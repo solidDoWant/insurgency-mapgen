@@ -65,7 +65,8 @@ def test_a_finished_stage_says_handed_on_and_a_failed_one_says_failed_at_best(fo
 def test_checkpoints_page_marks_the_best_card_only(folder: Path) -> None:
     _set_best(folder, 4000)
     html = live.render_pages(folder)["checkpoints.html"]
-    assert html.count("badge best") == 1
+    assert html.count("badge best") == 2  # in the table and on the card
+    assert re.findall(r'data-row="(\d+)">(?:(?!</tr>).)*badge best', html) == ["4000"]
     assert re.search(r'class="ckpt best" id="ckpt-4000"', html)
 
 

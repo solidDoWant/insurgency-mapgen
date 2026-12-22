@@ -2,6 +2,7 @@ import importlib.util
 import json
 import re
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -222,11 +223,6 @@ def test_charts_carry_their_numbers_in_a_values_table(built: Path) -> None:
     marks = re.search(r'data-regress="([^"]*)"', html)
     assert marks is not None
     assert "4500" in marks.group(1)
-
-
-def test_compare_mode_keeps_the_other_cards_until_two_are_ticked() -> None:
-    script = (Path(site.__file__).parent / "templates" / "site" / "site.js").read_text(encoding="utf-8")
-    assert "chosen.length > 1" in script
 
 
 def test_pages_apply_the_saved_theme_before_drawing(built: Path) -> None:
@@ -748,34 +744,78 @@ def test_stage_page_without_a_pin_has_no_pinned_section(built: Path) -> None:
     assert "Pinned lower-level" not in _text(built / f"stage-{site.slug(_curriculum()[0]['name'])}.html")
 
 
-def test_the_strip_labels_do_not_wrap_and_replay_is_an_icon(built: Path) -> None:
-    html = _text(built / "checkpoints.html")
-    css = _text(built / "site.css")
-    assert re.search(r"\.tl-node \.lbl \{[^}]*white-space: nowrap", css)
-    assert re.search(r"\.tl-node \.ep \{[^}]*white-space: nowrap", css)
-    assert re.search(r"\.timeline \{[^}]*minmax\(var\(--col\), 1fr\)", css)
-    assert "▸ replay" not in html
-    assert ">replay<" not in html
-
-
-def test_a_regression_in_a_side_metric_is_marked_on_its_card_but_not_in_the_strip(tmp_path: Path) -> None:
+def _checkpoints_page(tmp_path: Path, change: Callable[[dict[str, Any]], None]) -> str:
     run = tmp_path / "run"
     shutil.copytree(FIXTURE, run)
     document = json.loads(_text(run / "exams.json"))
-    first = document["exams"][0]
-    assert first["step"] == 500
-    first["training"]["policy"]["hit_rate"] = 0.95  # the side metric falls at step 1000; path_error keeps improving
+    change(document)
     (run / "exams.json").write_text(json.dumps(document), encoding="utf-8")
-    out = tmp_path / "site"
-    site.write_site(run, out)
-    html = _text(out / "checkpoints.html")
-    cards = re.findall(r'<section class="ckpt regression" id="ckpt-(\d+)"', html)
-    strip = re.findall(r'<a class="tl-node[^"]*regression[^"]*"[^>]*href="#ckpt-(\d+)"', html)
-    assert "1000" in cards
-    assert "1000" not in strip
+    site.write_site(run, tmp_path / "site")
+    return _text(tmp_path / "site" / "checkpoints.html")
 
 
-def test_timeline_play_mark_links_to_the_player_only_for_steps_with_a_replay(tmp_path: Path) -> None:
+def _marked(html: str) -> tuple[list[str], list[str]]:
+    """The steps marked as a regression in the tables, and on the cards."""
+    rows = re.findall(r'<tr class=regression data-row="(\d+)"', html)
+    return rows, re.findall(r'<section class="ckpt regression[^"]*" id="ckpt-(\d+)"', html)
+
+
+def test_a_fall_of_a_side_metric_is_no_regression_of_the_checkpoint(tmp_path: Path) -> None:
+    def change(document: dict[str, Any]) -> None:
+        first = document["exams"][0]
+        first["training"]["policy"]["hit_rate"] = 0.95  # falls at step 1000; the main metric keeps improving
+
+    assert _marked(_checkpoints_page(tmp_path, change)) == (["4500"], ["4500"])
+
+
+def test_a_stage_that_never_recovers_has_one_regression_mark(tmp_path: Path) -> None:
+    def change(document: dict[str, Any]) -> None:
+        stage = document["exams"][0]["stage"]
+        for index, exam in enumerate(document["exams"]):
+            exam["stage"] = stage
+            error = [5.0, 9.0, 5.1, 9.0][index % 4]  # lower is better; no exam is better than the first
+            exam["training"]["policy"]["path_error"] = error
+
+    html = _checkpoints_page(tmp_path, change)
+    assert _marked(html) == (["1000"], ["1000"])
+    row = re.search(r'data-row="1500".*?</tr>', html)
+    assert row is not None
+    assert "below" not in row.group(0)
+    row = re.search(r'data-row="2000".*?</tr>', html)
+    assert row is not None
+    assert '<td class="num below">+4</td>' in row.group(0)
+
+
+def test_each_stage_is_a_group_that_names_its_best_checkpoint_and_the_rules_that_hold(built: Path) -> None:
+    html = _text(built / "checkpoints.html")
+    exams = json.loads(_text(FIXTURE / "exams.json"))["exams"]
+    groups = re.findall(r'<details class="stage-group".*?</details>', html, re.S)
+    assert len(groups) == len({e["stage"] for e in exams})
+    for group in groups:
+        assert re.search(r'<span class="facts">\d+ checkpoints?.*best: step \d+, \d+ of \d+ rules hold', group)
+    assert re.findall(r'data-row="(\d+)"', html) == [str(e["step"]) for e in exams]
+    assert re.search(r"\.stage-group td \{[^}]*white-space: nowrap", _text(built / "site.css"))
+
+
+@pytest.mark.parametrize("training", [0.0, 0.004])
+def test_a_training_score_of_zero_has_no_hold_out_gap(tmp_path: Path, training: float) -> None:
+    def change(document: dict[str, Any]) -> None:
+        for exam in document["exams"]:
+            for split, value in (("training", 0.5), ("holdout", 0.4)):
+                exam[split]["policy"] = dict.fromkeys(exam[split]["policy"], value)
+        first = document["exams"][0]
+        first["training"]["policy"]["path_error"] = training
+        first["training"].setdefault("spread", {})["path_error"] = 0.01
+
+    html = _plain(_checkpoints_page(tmp_path, change))
+    assert "1 checkpoint has no gap (n/a)" in html
+    assert "Hold-out differs from training by 20.0%" in html
+    assert not re.search(r"\d{4,}\.\d%", html)
+
+
+def test_the_replay_column_links_to_the_player_or_says_why_there_is_no_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     folder = tmp_path / "run"
     shutil.copytree(FIXTURE, folder)
     ticks = 5
@@ -787,15 +827,20 @@ def test_timeline_play_mark_links_to_the_player_only_for_steps_with_a_replay(tmp
         "route_points": [[[4.0, 0.0, 0.0] for _ in range(ticks)]],
         "hits": [[0] * ticks],
     }
-    (folder / "replays" / "step-00004000.json").write_text(json.dumps(document), encoding="utf-8")
-    exam_steps = [e["step"] for e in json.loads(_text(folder / "exams.json"))["exams"]]
-    assert 4000 in exam_steps
-    assert len(exam_steps) > 1
-    out = tmp_path / "site"
-    site.write_site(folder, out)
-    html = _text(out / "checkpoints.html")
-    plays = re.findall(r'<a class="tl-play"[^>]*href="([^"]+)" title="Watch this checkpoint\'s replay"', html)
-    assert plays == [player.link(4000)]
+    replays = folder / "replays"
+    for old in replays.glob("step-*.json"):
+        old.unlink()
+    (replays / "step-00004000.json").write_text(json.dumps(document), encoding="utf-8")
+    monkeypatch.setattr(player, "MAX_BYTES", 2 << 20)
+    (replays / "step-00004500.json").write_text(json.dumps(document) + " " * (3 << 20), encoding="utf-8")
+    site.write_site(folder, tmp_path / "site")
+    html = _text(tmp_path / "site" / "checkpoints.html")
+    cells = dict(re.findall(r'data-row="(\d+)".*?<td>((?:(?!<td>).)*)</td></tr>', html))
+    assert f'href="{player.link(4000)}"' in cells.pop("4000")
+    assert "too large (3 MiB)" in cells.pop("4500")
+    assert "download replay data" in html
+    assert cells
+    assert all(">none<" in cell for cell in cells.values())
 
 
 def test_stage_page_lists_each_weapon_class_with_its_scores_and_verdict(tmp_path: Path) -> None:

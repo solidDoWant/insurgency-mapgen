@@ -51,6 +51,11 @@
       failed(false);
       if (document.querySelector("input.pick:checked")) { stale(); return; }
       var x = window.scrollX, y = window.scrollY;
+      // The reader's open and closed groups stay as they are.
+      page.querySelectorAll("details[id]").forEach(function (old) {
+        var same = fresh.querySelector("#" + CSS.escape(old.id));
+        if (same) { same.open = old.open; }
+      });
       revision = next;
       page.setAttribute("data-revision", next);
       page.replaceChildren.apply(page, Array.prototype.slice.call(fresh.childNodes));
