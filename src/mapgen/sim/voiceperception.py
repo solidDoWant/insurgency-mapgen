@@ -2,7 +2,7 @@
 
 A character who reloads or throws a grenade shouts it. Other players hear the shout as they hear any sound: the
 bot gets a noisy bearing and a noisy distance, and never the speaker or the words
-(`mapgen.sim.grenadeperception.heard_rows`, the same rows as heard landings). Nothing here is a rule or a reward:
+(`mapgen.sim.grenadeperception.SoundLog`, the same rows as heard landings). Nothing here is a rule or a reward:
 a policy learns what to do with the shout.
 
 * **Range.** The close voice is the sound script's `TALKING` level, 60 dB. The engine's range for it, from the
@@ -22,6 +22,7 @@ from typing import Any, Final
 import numpy as np
 
 from mapgen.sim.constants import TICK
+from mapgen.sim.grenadeperception import Sounds
 
 # What the sound scripts give the close voice, and the range the engine makes of it.
 CLOSE_VOICE_RANGE: Final = 500.0
@@ -62,14 +63,13 @@ class VoiceLog:
         self._reloading = now.copy()
         return self.speak(RELOAD, began, tick=tick, positions=positions, alive=alive)
 
-    def world(self) -> dict[str, Any]:
-        """The shouts as sounds, in the keys `mapgen.sim.grenadeperception.heard_rows` reads: one column per agent,
-        the speaker's place at the time, and the agent as the one who made it (so the speaker never hears itself)."""
+    def sounds(self, tick: int) -> Sounds:
+        """The shouts made at `tick`: one column per agent, the speaker's place at the time, and the agent as the one
+        who made it (so the speaker never hears itself)."""
         rounds, agents = self.spoke_tick.shape
-        return {
-            "where": self.where,
-            "landed": self.spoke_tick >= 0,
-            "landed_tick": self.spoke_tick,
-            "thrower": np.broadcast_to(np.arange(agents), (rounds, agents)),
-            "level_db": np.full((rounds, agents), VOICE_DB, np.float32),
-        }
+        return Sounds(
+            made=self.spoke_tick == tick,
+            where=self.where,
+            maker=np.broadcast_to(np.arange(agents), (rounds, agents)),
+            level_db=np.full((rounds, agents), VOICE_DB, np.float32),
+        )
