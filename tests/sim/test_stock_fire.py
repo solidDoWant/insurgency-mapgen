@@ -41,6 +41,8 @@ CROUCHED = {
     ("dark", 1000): 0.39,
     ("dark", 2500): 0.44,
 }
+# Units from the attacker's area to the one around the corner.
+BESIDE = 400.0
 GOLDEN = Path("tests/fixtures/engine_golden.json")
 
 
@@ -51,12 +53,13 @@ def _two_errors(hits: np.ndarray[Any, Any], shots: np.ndarray[Any, Any]) -> floa
     return float(2.0 * np.sqrt((off**2).sum() / (tries * (tries - 1))) / shots.mean())
 
 
-def _line(distance: float, light: float) -> SimMap:
-    """The bot and the attacker on ground with nav light `light`, `distance` apart with a free line."""
+def _line(distance: float, light: float, *, corner: bool = False) -> SimMap:
+    """The bot and the attacker on ground with nav light `light`, `distance` apart with a free line. With `corner` a
+    third area lies beside the attacker's, out of the bot's sight."""
 
-    def area(number: int, x: float) -> SimArea:
-        corners = ((x - 40, -40.0, 0.0), (x + 40, -40.0, 0.0), (x + 40, 40.0, 0.0), (x - 40, 40.0, 0.0))
-        return SimArea(number, (x, 0.0, 0.0), 0, corners, None, corner_light=(light, light, light, light))
+    def area(number: int, x: float, y: float = 0.0) -> SimArea:
+        corners = ((x - 40, y - 40, 0.0), (x + 40, y - 40, 0.0), (x + 40, y + 40, 0.0), (x - 40, y + 40, 0.0))
+        return SimArea(number, (x, y, 0.0), 0, corners, None, corner_light=(light, light, light, light))
 
     seconds = distance / 220
     stage = SimStage(
@@ -66,6 +69,11 @@ def _line(distance: float, light: float) -> SimMap:
         SimZone("d", 3, ((0.0, 0.0, 0.0),), (1,)),
     )
     edges = (SimEdge(1, 2, distance, seconds, "walk"), SimEdge(2, 1, distance, seconds, "walk"))
+    if corner:
+        edges += (SimEdge(2, 3, BESIDE, BESIDE / 220, "walk"), SimEdge(3, 2, BESIDE, BESIDE / 220, "walk"))
+        areas = (area(1, 0.0), area(2, distance), area(3, distance, BESIDE))
+        sees = visibility_matrix([1, 2, 3], {1: [2], 2: [1, 3], 3: [2]})
+        return with_rays_like_nav(SimMap("corner", 2, areas, edges, sees, (stage,)))
     sees = visibility_matrix([1, 2], {1: [2], 2: [1]})
     return with_rays_like_nav(SimMap("line", 2, (area(1, 0.0), area(2, distance)), edges, sees, (stage,)))
 
@@ -162,3 +170,30 @@ def test_the_aim_of_a_stock_bot_climbs_with_the_gun_in_its_hand() -> None:
     smg, machine_gun = (climb(("weapon_mp5", "weapon_rpk"), row) for row in (0, 1))
     assert smg != pytest.approx(machine_gun, rel=0.05)
     assert climb(("weapon_rpk", "weapon_mp5"), 0) == pytest.approx(machine_gun)
+
+
+@pytest.mark.parametrize(("weapon", "fires"), [("weapon_rpk", True), ("weapon_mosin", False)])
+def test_a_stock_bot_fires_at_the_place_where_it_lost_its_enemy(
+    monkeypatch: pytest.MonkeyPatch, weapon: str, fires: bool
+) -> None:
+    monkeypatch.setattr(level2env, "defender_weapons", lambda count: [weapon] * count)
+    config = Level2Config(
+        stage=LEVEL2_STAGES[1], attackers=1, defenders=1, rounds=8, stock_defenders=True, time_limit=60.0
+    )
+    batch = Level2Env(_line(600.0, 1.0, corner=True), config, 5).batch
+    engagement = next(i for i, hook in enumerate(batch.hooks) if isinstance(hook, JaxEngagement))
+    batch.state["health"] = np.full_like(np.asarray(batch.state["health"]), 1e6)
+    shots, off = 0, []
+    for tick in range(round(6.0 / TICK)):
+        # The attacker stands in the open for 2.5 s, then around the corner.
+        batch.state["positions"] = np.tile(
+            np.array([[600.0, 0.0 if tick < 25 else BESIDE, 0.0], [0.0, 0.0, 0.0]], np.float32), (8, 1, 1)
+        )
+        batch.step()
+        if tick >= 27:
+            fired = np.asarray(batch.hook_state[engagement]["gun_shots"])[:, 1]
+            shots += int(fired.sum())
+            off += np.abs(np.asarray(batch.state["view"])[fired > 0, 1, 0]).tolist()
+    assert (shots > 8) == fires
+    # It points at the open place, 34 degrees from where the attacker is now.
+    assert max(off, default=0.0) < 6.0

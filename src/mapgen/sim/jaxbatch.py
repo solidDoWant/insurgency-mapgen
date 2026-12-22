@@ -4744,6 +4744,7 @@ class JaxPolicies:
             if team in stock_teams:
                 own[f"aim_error.{team}"] = np.zeros((rounds, p, 2), dtype=np.float32)
                 own[f"look.{team}"] = np.zeros((rounds, p, 4), dtype=np.float32)
+                own[f"suppress_at.{team}"] = np.full((rounds, p, 3), np.nan, dtype=np.float32)
             own.update({f"{name}.{team}": np.full((rounds, p), -1, dtype=np.int32) for name in _THROW_FIELDS})
             own[f"event_kind.{team}"] = np.full((rounds, p, EVENT_HISTORY), -1, dtype=np.int32)
             own[f"event_time.{team}"] = np.zeros((rounds, p, EVENT_HISTORY), dtype=np.float32)
@@ -4761,17 +4762,19 @@ class JaxPolicies:
             **self._stock_facts_state(batch, rounds),
         }
 
-    @staticmethod
-    def _shot_ranges(weapons: Sequence[str | None]) -> list[float]:
-        """How far a stock bot hears a shot of each weapon."""
+    def _gun_facts(self, weapons: Sequence[str | None]) -> None:
+        """How far a stock bot hears a shot of each weapon, and from where it fires each one from the hip at the place
+        of a lost enemy (NaN for a weapon it does not use that way)."""
         table = weapon_stats.load()["weapons"]
+        classes = [table.get(w or "", {}).get("class") or "" for w in weapons]
         other = fireperception.BOT_SHOT_RADIUS["rifle_automatic_fire"]
-        return [fireperception.BOT_SHOT_RADIUS.get(table.get(w or "", {}).get("class") or "", other) for w in weapons]
+        self._gun_range = jnp.asarray([fireperception.BOT_SHOT_RADIUS.get(c, other) for c in classes], jnp.float32)
+        self._gun_suppresses = jnp.asarray([fireperception.BOT_SUPPRESSES.get(c, np.nan) for c in classes], jnp.float32)
 
     def refill(self, weapons: Sequence[str]) -> None:
         """The guns of the catalogue changed (`JaxEngagement.refill`)."""
         if self._stock_teams:
-            self._gun_range = jnp.asarray(self._shot_ranges(weapons), jnp.float32)
+            self._gun_facts(weapons)
 
     def _stock_facts_state(self, batch: JaxBatch, rounds: int) -> State:
         """No shot yet of any agent, and the loudness of each gun of the catalogue to a stock bot; none without stock
@@ -4784,7 +4787,7 @@ class JaxPolicies:
         light = np.array([np.mean(a.corner_light) for a in self.sim_map.areas], np.float32)
         self._nav_light = jnp.asarray(batch.padded(light, 1.0, (0,)))
         self._low = jnp.asarray(batch.padded(crouch_only(self.sim_map), False, (0,)))
-        self._gun_range = jnp.asarray(self._shot_ranges(weapons or [None] * agents), jnp.float32)
+        self._gun_facts(weapons or [None] * agents)
         return {
             f"{_STOCK}shot_time": np.full((rounds, agents), -np.inf, dtype=np.float32),
             f"{_STOCK}shot_target": np.full((rounds, agents), -1, dtype=np.int32),
@@ -4831,7 +4834,25 @@ class JaxPolicies:
             flashed=core["flashed_until"][players] > tick if "flashed_until" in core else None,
             halt=jnp.where(core.get("motor_driven", False), -1, here)[players],
             kit_class=core.get("kit_class", never)[players],
+            gun_suppresses=self._gun_suppresses[core["gun_row"]] if "gun_row" in core else self._gun_suppresses,
+            **self._dangers(core, players),
         )
+
+    @staticmethod
+    def _dangers(core: State, players: Any) -> dict[str, Any]:
+        """`StockFacts.danger_seen` and `danger_away`: what lies on the ground near each of the `players`."""
+        if "danger_at" not in core:
+            shape = (players.shape[0], 2 * core["alive"].shape[0])
+            return {"danger_seen": jnp.zeros(shape, jnp.bool_), "danger_away": jnp.full(shape, jnp.inf, jnp.float32)}
+        line = core["danger_at"][None] - core["positions"][players][:, None]
+        yaw = jnp.degrees(jnp.arctan2(line[..., 1], line[..., 0]))
+        off = jnp.abs((yaw - core["view"][players, :1] + 180.0) % 360.0 - 180.0)
+        lies = ~jnp.isnan(core["danger_at"][:, 0])
+        away = jnp.linalg.norm(line, axis=-1) / jnp.maximum(core["danger_radius"], 1.0)
+        return {
+            "danger_seen": lies & core["danger_open"][players] & (off <= core["view_cone"][players, None] / 2.0),
+            "danger_away": jnp.where(lies, away, jnp.inf),
+        }
 
     def _area_fire_state(self, batch: JaxBatch, rounds: int) -> State:
         """Each team's empty recent fire per area; none with the summary off."""

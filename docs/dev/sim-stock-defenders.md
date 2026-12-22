@@ -24,7 +24,7 @@ A bot that sees no enemy still turns its head: to an enemy it lost within 256 un
 ## What it does not play
 
 - The sound of a bullet that passes within 100 units, and that of a grenade.
-- The retreat to cover, throws, and the bots' lines other than the sighting.
+- The retreat of a hurt or afraid bot, and the bots' lines other than the sighting. The throws, the reload in cover and the flight from a grenade are played (rows `stock_bot.grenades`, `stock_bot.cover` and `stock_bot.grenade_flight` of the ledger).
 - Arousal. In the library it changes only how fast a bot turns its head, how it tracks and how fast it notices. The parts for the aim penalty, the tolerance and the attack delay are computed and never read.
 
 The length of the sighting line is not read. The simulator uses 1.5 seconds, and that is a choice.

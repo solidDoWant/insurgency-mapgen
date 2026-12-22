@@ -51,6 +51,11 @@ def _tables_holding(area: int) -> StockTables:
         objective=jnp.zeros((1, 3), jnp.float32),
         zone=jnp.asarray([[[np.inf, np.inf, -np.inf, -np.inf]]], jnp.float32),
         reach=jnp.asarray([area], jnp.int32),
+        ids=jnp.asarray([area], jnp.int32),
+        centers=jnp.zeros((1, 3), jnp.float32),
+        cover=jnp.full((1, 1), -1, jnp.int32),
+        sees=jnp.full((1, 1), 0x80, jnp.uint8),
+        throws=jnp.full((1, 1), 0x80, jnp.uint8),
     )
 
 
@@ -142,9 +147,9 @@ def test_a_human_like_agent_climbs_onto_a_surface_and_a_stock_defender_does_not(
 def test_with_the_flags_off_a_stock_defender_walks_as_a_human_like_agent(backend: str) -> None:
     # On the map as built every edge is a stock bot's, so the class changes nothing: the stock defenders
     # play the same bytes as the same function that is not marked as a stock-bot policy. Neither gets what only a
-    # stock bot has: the facts, the aim error, the sprint rule and the turns of its head. The attacker stands in the
-    # defender's goal and no room sees another, because the two classes turn to a lost enemy by different rules, and a
-    # bot that looks aside walks slower.
+    # stock bot has: the facts, the aim error, the sprint rule, the turns of its head and the fire at a place. The
+    # attacker stands in the defender's goal and no room sees another, because the two classes turn to a lost enemy by
+    # different rules, and a bot that looks aside walks slower.
     played = apply_climbs(_climbs(), ClimbFeatures())
     blind = np.zeros_like(played.visibility)
     played = replace(played, visibility=blind, ray_visibility=blind)
@@ -152,7 +157,7 @@ def test_with_the_flags_off_a_stock_defender_walks_as_a_human_like_agent(backend
 
     def unmarked(obs: Any, *rest: Any) -> Any:
         orders, state = stock(obs._replace(stock=None, enemies=jnp.zeros_like(obs.enemies)), *rest)
-        return orders._replace(aim_error=None, hurry_over=None, look=None), state
+        return orders._replace(aim_error=None, hurry_over=None, look=None, suppress_at=None), state
 
     @stock_bot_policy
     def marked(*args: Any) -> Any:
