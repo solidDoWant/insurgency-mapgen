@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import multiprocessing
 import shutil
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -16,6 +18,7 @@ import pytest
 from mapgen.sim import level2env, level2exam, level2stage
 from mapgen.sim.curriculum_run import environments, stages_for
 from mapgen.sim.curriculum_trainer import FingerprintedEnvironment
+from mapgen.sim.jaxbatch import STEP_ROOM, keep_steps, step_traces
 from mapgen.sim.level2env import Level2Config, Level2Env, Level2EnvError, scripted_commander
 from mapgen.sim.level2policy import token_width
 from mapgen.sim.level2stage import LEVEL2, Level2Environment, _one_batch
@@ -26,17 +29,38 @@ from tests.sim.support import load_world
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint"
 
 
+# The maps of every run in this file, loaded once: the compiled programs belong to the map objects.
+_load = functools.cache(level2stage._load)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _forget_maps() -> Iterator[None]:
+    # The two equal runs play more kinds of environments than the usual room holds.
+    keep_steps(2 * STEP_ROOM)
+    yield
+    keep_steps(STEP_ROOM)
+    _load.cache_clear()
+
+
 @pytest.fixture(autouse=True)
-def _small_sweeps(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(level2exam, "SWEEP_NUMERIC", ("capture_time",))
+def _small_exams(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fewest cells of each kind that the rules read. `test_level2exam.py` checks the whole table."""
+    monkeypatch.setattr(level2stage, "_load", _load)
+    monkeypatch.setattr(level2exam, "TIERS", ("mid", "strong"))
+    monkeypatch.setattr(level2exam, "SKILLS", ("mid",))
+    monkeypatch.setattr(level2exam, "CROSS_SKILLS", ("mid",))
+    monkeypatch.setattr(level2exam, "SWEEP_NUMERIC", ())
     monkeypatch.setattr(level2exam, "SETTING_SWITCHES", ("bm2_respawn",))
+    monkeypatch.setattr(level2exam, "EXAM_BUDGETS", level2exam.EXAM_BUDGETS[:1])
 
 
 def _config(tmp_path: Path, **extra: Any) -> TrainConfig:
-    hold = tmp_path / "holdout_copy" / "holdout_copy.bsp"
-    hold.parent.mkdir(exist_ok=True)
-    for suffix in (".bsp", ".nav", ".txt"):
-        shutil.copy(FIXTURE / f"fixture_checkpoint{suffix}", hold.with_suffix(suffix))
+    # Beside the folders of the tests, so that every test names the same file.
+    hold = tmp_path.parent / "holdout_copy" / "holdout_copy.bsp"
+    if not hold.parent.exists():
+        hold.parent.mkdir()
+        for suffix in (".bsp", ".nav", ".txt"):
+            shutil.copy(FIXTURE / f"fixture_checkpoint{suffix}", hold.with_suffix(suffix))
     return TrainConfig(
         curriculum="level2",
         level2_train_maps=(str(FIXTURE / "fixture_checkpoint.bsp"),),
@@ -72,7 +96,9 @@ def _smoke(tmp_path: Path, name: str) -> tuple[bytes, bytes, dict[str, object]]:
 
 def test_smoke_run_is_the_same_for_a_seed_and_writes_what_the_exam_reads(tmp_path: Path) -> None:
     one = _smoke(tmp_path, "a")
+    built = step_traces()
     two = _smoke(tmp_path, "b")
+    assert step_traces() == built, "the second run built programs again that the first one had"
     assert one[0] == two[0]
     assert one[2] == two[2]
     report = json.loads(one[1])
@@ -84,6 +110,23 @@ def test_smoke_run_is_the_same_for_a_seed_and_writes_what_the_exam_reads(tmp_pat
     assert json.loads(defend[0])["schema"] == "level2_defend_exam"
     assert "defends_better_than_benchmark" in json.loads(defend[0])["rules"]
     assert (tmp_path / "a" / "metrics.jsonl").read_text().count('"phase": "ppo"') == 2
+
+
+def test_the_stages_of_a_run_share_the_loaded_maps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Their compiled programs belong to the map objects, so a stage with its own copy compiles all of them again."""
+    calls: list[tuple[str, ...]] = []
+
+    def load(maps: tuple[str, ...], *args: Any, **options: Any) -> Any:
+        calls.append(maps)
+        return _load(maps, *args, **options)
+
+    monkeypatch.setattr(level2stage, "_load", load)
+    config = _config(tmp_path)
+    stages = [e for e in environments(config, tmp_path / "run").values() if isinstance(e, Level2Environment)]
+    assert len(stages) == len(LEVEL2)
+    for stage in stages:
+        stage.maps()
+    assert sorted(calls) == sorted([config.level2_train_maps, config.level2_holdout_maps])
 
 
 def test_level2_starts_from_the_initialized_policy_without_cloning(tmp_path: Path) -> None:

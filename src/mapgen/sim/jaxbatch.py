@@ -253,7 +253,8 @@ _loops: collections.OrderedDict[Hashable, Callable[..., Any]] = collections.Orde
 _traces = collections.Counter[str]()
 # The jitted steps of `JaxBatch.step` (place, sense, each hook, finish) kept for batches with the same trace
 # key and shapes, the most recently used last. Each holds its first batch's objects alive.
-_STEP_CACHE_SIZE: Final = 64
+STEP_ROOM: Final = 64
+_step_room: list[int] = [STEP_ROOM]
 _steps: collections.OrderedDict[Hashable, Callable[..., Any]] = collections.OrderedDict()
 
 
@@ -335,9 +336,21 @@ def _keep_step(key: Hashable, fn: Callable[..., Any]) -> Callable[..., Any]:
     with _cache_lock:
         kept = _steps.setdefault(key, fn)
         _steps.move_to_end(key)
-        while len(_steps) > _STEP_CACHE_SIZE:
-            _steps.popitem(last=False)
+        _drop_old_steps()
         return kept
+
+
+def keep_steps(count: int) -> None:
+    """Keep up to `count` jitted steps (at least one) instead of `STEP_ROOM`. A run that builds batches of more kinds
+    in turn than there is room for traces the steps of each new batch again. Every kept step costs memory."""
+    with _cache_lock:
+        _step_room[0] = max(1, count)
+        _drop_old_steps()
+
+
+def _drop_old_steps() -> None:
+    while len(_steps) > _step_room[0]:
+        _steps.popitem(last=False)
 
 
 def step_traces() -> int:
