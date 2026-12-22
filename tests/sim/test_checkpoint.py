@@ -246,6 +246,15 @@ def test_defender_waves_are_limited_for_each_stage() -> None:
     assert [w["team"] for w in _outcome(batch, rules)["waves"]] == ["defenders"]  # ty: ignore[not-iterable]
 
 
+def test_the_defenders_get_the_waves_of_the_next_stage_when_a_stage_is_taken() -> None:
+    # The zone falls at 30 s. The defender's death at 1 s uses the first stage's only wave, the one at 32 s the next's.
+    waves = TrainingWaves(wave_dpr_defenders=0.5, wave_count_defenders_per_obj=1)
+    hooks = (_kill_at(1.0, 1), _kill_at(32.0, 1))
+    batch, rules = _play(_map(), _agents(1, 2), hooks=hooks, limit=33.0, waves=waves)
+    called: Any = _outcome(batch, rules)["waves"]
+    assert [w["team"] for w in called] == ["defenders", "defenders"]
+
+
 def test_the_dead_stay_dead_while_no_point_is_taken() -> None:
     # Six attackers wait outside the zone and two die: a minute later nobody has brought them back.
     hooks = (_kill_at(1.0, 0), _kill_at(1.0, 1))

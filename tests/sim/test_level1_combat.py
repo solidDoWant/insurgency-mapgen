@@ -52,7 +52,12 @@ MANY, RESPAWNS = 1, 2
 def _env(stage: int, seed: int = 5, **kw: Any) -> Level1Env:
     episode = kw.pop("episode", None)
     config = Level1Config(
-        stage=LEVEL1[stage].stage, learners=4, opponents_count=2, rounds=3, episode_seconds=20.0, **kw
+        stage=kw.pop("curriculum_stage", LEVEL1[stage].stage),
+        learners=4,
+        opponents_count=2,
+        rounds=3,
+        episode_seconds=20.0,
+        **kw,
     )
     return Level1Env(_region_map(), config, seed, explosive_tables=_tables(), episode=episode)
 
@@ -170,6 +175,16 @@ def test_a_dead_bot_respawns_in_a_spawn_area_when_the_wave_is_called() -> None:
     assert set(env.batch.area_ids[:, 0].tolist()) <= spawn_areas
     assert env.batch.team[0] == LEARNER_TEAM
     assert (env.batch.hook_state[-1]["waves"][:, 0] == 4).all()
+
+
+def test_with_respawns_but_no_training_waves_the_dead_stay_dead() -> None:
+    stage = LEVEL1[RESPAWNS].stage
+    game_only = replace(stage, features=replace(stage.features, training_waves=False))
+    env = _env(RESPAWNS, curriculum_stage=game_only, episode=_episode(wave_dpr_attackers_finale=0.2))
+    _kill_first_learner(env)
+    for _ in range(5):
+        env.step(None)
+    assert not np.asarray(env.batch.state["alive"])[:, 0].any()
 
 
 def test_the_wave_waits_until_enough_of_the_team_is_dead() -> None:
