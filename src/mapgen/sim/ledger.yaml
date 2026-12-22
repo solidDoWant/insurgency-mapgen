@@ -1053,18 +1053,18 @@ rows:
     used_by: [level0, level1, level2]
     owner: "#50: signed as a model choice"
   - id: w49.smoke_grenade
-    rule: "A smoke grenade makes a cloud at eye height above the target area for a fixed time."
+    rule: "A smoke grenade makes a cloud around the point where it goes off, for a fixed time."
     source: engine
-    value: "The blocker is a hard sphere on the line, centred on the detonation point. Its radius grows in a straight line from 67.5 units to 270 units over the first 5 s. It holds 270. It shrinks back to 67.5 over the last 5 s. Life is 60 s. The sight check and the line-of-fire check of bots both use it. These are the built-in values of the server library. The game uses them because the theater leaves the smoke keys unset. See `static_reads` in `tests/fixtures/engine_golden.json`."
+    value: "The blocker is a hard sphere on the line, centred on the detonation point. Its radius grows in a straight line from 67.5 units to 270 units over the first 5 s. It holds 270 until 20 s after the detonation. Then the grenade expires, and the sphere shrinks back to 67.5 over 5 s. Life is 25 s. The sight check and the line-of-fire check of bots both use it. These are the built-in values of the server library. The game uses them because the theater leaves the smoke keys unset. The 60 s in the library is only the life of a blocker whose grenade never expires. Timed captures from a real client agree: they show no smoke 30 s after the throw. See `static_reads` in `tests/fixtures/engine_golden.json`."
     implemented_at: [mapgen.sim.explosive_use.smoke_radii]
     engine_check: tests/sim/test_engine_static_reads.py::test_a_smoke_grenade_blocks_sight_for_the_read_life_and_not_after
     parity_case: none
     used_by: [level1]
     owner: "#4025"
   - id: perception.smoke_concealment
-    rule: "Our bots perceive smoke by depth, as players do: they partly see into and out of it. The engine blocker is separate and always hard."
+    rule: "Our bots perceive smoke by depth, as players do: they partly see into and out of it. The engine blocker has the same life, and it is always hard."
     source: placeholder
-    value: "skill knob `smoke.concealment`, default 1: the density of the cloud in the depth of a line (`Concealment.smoke_density`). The cloud is the growing sphere, with the 60 s life. A person sees a different cloud. It is never the blocker life. It lasts about 27 to 30 s (the particle effect), against 60 s for the blocker. A real client inside a thrown smoke showed a visible fraction of target contrast of about 0.2. The range is 0.1 to 0.35. It is one throw per camera position, at standing eye height, on a local listen server. It shows no trend with depth. The cloud is a set of dense puffs. What changes is the share of the view covered: 4 to 6 percent from outside the edge or the far side, 20 to 30 percent at the edge and the centre. The default of the knob is not set from this yet."
+    value: "skill knob `smoke.concealment`, default 1: the density of the cloud in the depth of a line (`Concealment.smoke_density`). The cloud is the growing sphere of the blocker, with the same 25 s life. The cloud that a person sees ends at about the same time: it is gone about 27 to 30 s after the throw. A real client inside a thrown smoke showed a visible fraction of target contrast of about 0.2. The range is 0.1 to 0.35. It is one throw per camera position, at standing eye height, on a local listen server. It shows no trend with depth. The cloud is a set of dense puffs. What changes is the share of the view covered: 4 to 6 percent from outside the edge or the far side, 20 to 30 percent at the edge and the centre. The default of the knob is not set from this yet."
     implemented_at: [mapgen.sim.concealment.cover_volumes]
     engine_check: none
     parity_case: none

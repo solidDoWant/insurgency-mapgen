@@ -12,7 +12,9 @@ from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.explosive_use import ExplosiveCommand, ExplosiveFeatures
+from mapgen.sim.concealment import cover_volumes, depth_through
+from mapgen.sim.constants import TICK
+from mapgen.sim.explosive_use import EYE_HEIGHT, ExplosiveCommand, ExplosiveFeatures
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.map import SimMap, SimObjective
 from mapgen.sim.settings import ROUND_SERVER
@@ -181,6 +183,62 @@ def test_a_longer_smoke_blocks_sight_longer(backend: str) -> None:
     off = 1 + SMOKE_FUSE
     assert not any(seen[off : off + 30])
     assert seen[off + 30]
+
+
+# In timed captures of a real client, no smoke is left 30 s after the throw.
+SMOKE_GONE_SECONDS = 30.0
+
+
+def _smoked_batch(backend: str, ticks: int) -> tuple[Any, list[bool]]:
+    """Two agents with a smoke of the default life between them, `ticks` ticks after it is thrown, and the sight."""
+    log = _SightLog()
+    sim = corridor_map()
+    hook = _hook(backend, _tables(sim), [{"smoke": 1}, {}], [ExplosiveCommand(0, 1, 0, "smoke", 5)], features=ALL_ON)
+    agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))]
+    batch = new_batch(backend, sim, agents, seed=1, rounds=1, time_limit=60.0, hooks=(hook, log), ends_on_arrival=False)
+    for _ in range(ticks):
+        batch.step()
+    return batch, log.seen
+
+
+def test_a_smoke_blocks_sight_at_15_seconds_and_no_longer_at_30(backend: str) -> None:
+    off = 1 + SMOKE_FUSE
+    gone = off + round(SMOKE_GONE_SECONDS / TICK)
+    _, seen = _smoked_batch(backend, gone)
+    # `seen` starts at tick 1.
+    assert not seen[off + round(15.0 / TICK) - 1], "the full-size cloud is between them"
+    assert seen[gone - 1], "the smoke is gone"
+
+
+def test_concealment_ends_with_the_smoke(backend: str) -> None:
+    off = 1 + SMOKE_FUSE
+    batch, _ = _smoked_batch(backend, off + 1)
+    state = batch.state
+    eyes = np.asarray(state["positions"])[0] + np.array([0.0, 0.0, EYE_HEIGHT])
+
+    def depth(seconds: float) -> float:
+        cover = cover_volumes(
+            np,
+            (),
+            smoke_center=np.asarray(state["smoke_center"])[0],
+            smoke_until=np.asarray(state["smoke_until"])[0],
+            smoke_radius=batch.smoke_radius,
+            smoke_life=batch.smoke_life_ticks,
+            tick=off + round(seconds / TICK),
+        )
+        return float(depth_through(np, eyes[:1], eyes[1:], **cover)[0, 0])
+
+    # The eyes pass 69 units above the centre of a cloud of 270 units.
+    full = 2 * (270.0**2 - EYE_HEIGHT**2) ** 0.5
+    assert depth(15.0) == pytest.approx(full, rel=1e-4)
+    assert depth(20.0) == pytest.approx(full, rel=1e-4), "full size until 20 s"
+    assert 0.0 < depth(23.0) < 0.8 * full, "the cloud shrinks after 20 s"
+    assert depth(SMOKE_GONE_SECONDS) == 0.0
+
+
+def test_a_smoke_cloud_is_centred_where_the_grenade_goes_off(backend: str) -> None:
+    batch, _ = _smoked_batch(backend, SMOKE_FUSE + 2)
+    np.testing.assert_allclose(np.asarray(batch.state["smoke_center"])[0, 0], (450.0, 50.0, 0.0))
 
 
 def _cache_taken(

@@ -89,8 +89,8 @@ def test_the_smoke_concealment_knob_scales_the_depth_through_a_cloud_that_has_gr
         )
         return float(depth_through(np, eyes, targets, **volumes)[0, 0])
 
-    assert depth(200, 1.0) == pytest.approx(540.0)  # full radius: a chord of 2 x 270
-    assert depth(200, 0.25) == pytest.approx(135.0)
-    assert depth(200, 0.0) == 0.0
-    assert depth(99, 1.0) == pytest.approx(135.0)  # a new cloud: a chord of 2 x 67.5
+    assert depth(550, 1.0) == pytest.approx(540.0)  # full radius: a chord of 2 x 270
+    assert depth(550, 0.25) == pytest.approx(135.0)
+    assert depth(550, 0.0) == 0.0
+    assert depth(449, 1.0) == pytest.approx(135.0)  # a new cloud, 25 s before its end: a chord of 2 x 67.5
     assert depth(700, 1.0) == 0.0  # the life is over
