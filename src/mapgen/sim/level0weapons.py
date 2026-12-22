@@ -408,4 +408,5 @@ def gun_start(tables: GunTables) -> dict[str, Any]:
         "load_stop": jnp.zeros(1, bool),
         "fire_mode": tables.start_mode.astype(jnp.int32),
         "changing": jnp.zeros(1, bool),
+        "swing": jnp.zeros(1, jnp.float32),
     }

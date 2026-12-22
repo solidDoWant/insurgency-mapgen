@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
+from mapgen.sim.constants import TICK
+from mapgen.sim.jaxbatch import JaxBatch
 from mapgen.sim.level0hook import Level0Hook
 from mapgen.sim.level0order import to_intents
 from mapgen.sim.level1env import LEARNER_TEAM
@@ -66,6 +72,62 @@ def test_a_scripted_bot_with_nobody_in_sight_turns_to_where_it_last_saw_an_enemy
         for name in ("turn_until", "turn_enemy"):
             batch.state[name] = np.full_like(np.asarray(batch.state[name]), -1)
         _forget(env)
+        # Nor does it turn to an enemy that it did see in the first step.
+        batch.state["turn_until"] = np.full(alive.shape, -1, np.int32)
         _look(env, bot, enemy, (x, y + 500.0, z), tick=batch.tick)
         batch.step()
     assert abs(_turn(float(np.asarray(batch.state["view"])[0, bot, 0]), 90.0)) < 10.0
+
+
+def _looks_until(apart: float, **changed: Any) -> int | None:
+    """The ticks for which a bot that sees nobody looks to an enemy `apart` units away; None when it does not.
+    `changed`: what differs from two quiet players with an open line between them."""
+    tick, nobody = 1000, np.zeros((2, 2), bool)
+    line = changed.pop("line", True)
+    state = {
+        "positions": np.asarray([[0.0, 0.0, 0.0], [apart, 0.0, 0.0]], np.float32),
+        "turn_point": np.full((2, 3), -1.0, np.float32),
+        "turn_until": np.full(2, -1),
+        "turn_enemy": np.asarray([1, -1]),
+        "turn_steps": np.zeros(2, bool),
+        "shot_db": np.full(2, 160.0, np.float32),
+        "fired_at": np.full(2, -1),
+        "own_shot_tick": np.full(2, -1),
+        "enemy_tick": np.full(2, -1),
+        "reached": nobody,
+        "alive": np.ones(2, bool),
+        "respawned": np.zeros(2, bool),
+        **{name: np.asarray(value) for name, value in changed.items()},
+    }
+    # Both stand, so neither hears a step.
+    state.setdefault("turn_from", state["positions"])
+    batch: Any = SimpleNamespace(_enemies=jnp.asarray(~np.eye(2, dtype=bool)))
+    out = JaxBatch._turns(batch, jax.tree.map(jnp.asarray, state), jnp.full((2, 2), line), jnp.asarray(nobody), tick)
+    until = int(out["turn_until"][0])
+    if until < tick:
+        return None
+    assert np.asarray(out["turn_point"])[0].tolist() == [apart, 0.0, 0.0]
+    return until - tick
+
+
+def test_a_scripted_bot_turns_its_head_for_the_times_and_the_distance_of_the_server_library() -> None:
+    golden = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text())
+    (read,) = (r["expected"] for r in golden["static_reads"] if r["name"] == "bot.head_turns")
+    ticks = {name: value / TICK for name, value in read.items()}
+    # Times end on a tick, so they are right to within one.
+    assert _looks_until(500.0, reached=[[False, False], [True, False]]) == pytest.approx(ticks["hit_seconds"], abs=1)
+    assert _looks_until(500.0, fired_at=[-1, 0]) == pytest.approx(ticks["shot_seconds"], abs=1)
+    assert _looks_until(500.0, fired_at=[-1, 0], line=False) is None
+    # A bot that fired itself a moment ago does not turn to a shot.
+    fight = round(ticks["combat_seconds"])
+    assert _looks_until(500.0, fired_at=[-1, 0], own_shot_tick=[1000 - fight, -1]) is None
+    assert _looks_until(500.0, fired_at=[-1, 0], own_shot_tick=[999 - fight, -1]) is not None
+    lost, far = round(ticks["lost_seconds"]), read["lost_range"]
+    assert _looks_until(far, enemy_tick=[1001 - lost, -1]) is not None
+    assert _looks_until(far, enemy_tick=[1000 - lost, -1]) is None
+    assert _looks_until(far + 1.0, enemy_tick=[1001 - lost, -1]) is None
+    assert _looks_until(far, enemy_tick=[1001 - lost, -1], line=False) is None
+
+
+def test_a_quiet_scripted_bot_does_not_turn_its_head() -> None:
+    assert _looks_until(100.0) is None

@@ -331,7 +331,19 @@ def gun_state(guns: Sequence[Gun], tables: GunTables, rounds: int) -> dict[str, 
         "load_stop": np.zeros((rounds, count), bool),
         "fire_mode": np.tile(np.asarray(own.start_mode), (rounds, 1)),
         "changing": np.zeros((rounds, count), bool),
+        "swing": np.zeros((rounds, count), np.float32),
     }
+
+
+# Seconds from the start of a swing to its hit test. The game sweeps the swing's box from one side to the other between
+# the `StartTime` and the `EndTime` of the theater's swing (0.1 and 0.34 s for each melee weapon), so it meets a target
+# straight ahead half way between them.
+SWING_LANDS: Final = 0.22
+
+
+def swing_lands(g: dict[str, Any]) -> Any:
+    """Whose swing, made in an earlier tick, meets its target in the coming one."""
+    return (g["swing"] > 0.0) & (g["swing"] <= TICK + _SLACK)
 
 
 def switch_seconds(out: GunTables, new: GunTables, *, racked: Any, in_zone: Any = False) -> Any:
@@ -471,6 +483,8 @@ def switch_guns(catalogue: GunTables, g: dict[str, Any], to: Any, *, in_zone: An
         "wait": jnp.where(request, seconds, g["wait"]),
         # A burst under way ends with the switch.
         "queue": jnp.where(request, 0, g["queue"]),
+        # A swing under way hits nobody.
+        "swing": jnp.where(request, 0.0, g["swing"]),
     }
 
 
@@ -667,7 +681,8 @@ def gun_tick(
     (`mapgen.sim.jaxresupply`). Both give it the pending gun and a full kit. `aiming`: the agent has a
     target it may shoot now; `live`: the round is not over; `target`: the agent each one aims at.
     `key` draws the errors of the ammo estimate. Returns the new state; its ``shots`` are the rounds fired
-    this tick.
+    this tick. A swing of a melee weapon is a shot in the tick of its hit test (`SWING_LANDS` after its start), whatever
+    the trigger does meanwhile. A death or a switch before it ends the swing.
 
     The agent's decisions to reload read its estimate of the rounds in the gun, never the true count. Each
     round fired takes one off the estimate plus a random error that grows when an enemy fires at the agent
@@ -726,6 +741,7 @@ def gun_tick(
             **g,
             "clip": jnp.where(swings & alive, t.start_rounds, g["clip"]),
             "estimate": jnp.where(swings & alive, t.start_rounds.astype(f), g["estimate"]),
+            "swing": jnp.where(swings & alive & ~fresh, g["swing"], 0.0),
         }
     drawing: Any = jnp.bool_(False)
     if hands_free_at is not None:
@@ -740,6 +756,7 @@ def gun_tick(
             "reload": jnp.where(away, 0.0, g["reload"]),
             "load_stop": g["load_stop"] & ~away,
             "changing": g["changing"] & ~away,
+            "swing": jnp.where(away, 0.0, g["swing"]),
         }
     g, loaded = _load_tick(t, g, aiming=aiming, live=live)
     g = _change_mode(t, g, ordered_mode(t, burst, semi), alive & live & mode_button)
@@ -761,12 +778,22 @@ def gun_tick(
     after, burst_state = _burst_after(t, g, (mode, limit, shots, clip), after, alive=alive)
     wait = jnp.where(shots > 0, after, wait - TICK)
     shot_at = jnp.where(shots > 0, (jnp.asarray(tick) - 1).astype(f) * TICK + g["wait"], -1.0)
+    swing = g["swing"]
+    if t.melee is not None:
+        # A swing counts as this gun's shot in the tick in which it meets its target, not in that of the press.
+        lands = swings & swing_lands(g)
+        begun = swings & (shots > 0)
+        shot_at = jnp.where(swings, jnp.where(lands, (jnp.asarray(tick) - 1).astype(f) * TICK + swing, -1.0), shot_at)
+        shots = jnp.where(swings, lands.astype(shots.dtype), shots)
+        swing = jnp.where(begun, g["wait"] + SWING_LANDS, swing)
+        swing = jnp.where(swings, jnp.maximum(swing - TICK, 0.0), 0.0)
     g = {
         **g,
         "clip": clip,
         "wait": jnp.maximum(wait, 0.0),
         "shots": shots,
         "shot_at": shot_at,
+        "swing": swing.astype(f),
         "estimate": estimate,
         "burst": burst,
         # The first draw has ended.
@@ -819,6 +846,7 @@ __all__ = [
     "ROUNDS",
     "START",
     "START_UP",
+    "SWING_LANDS",
     "TACTICAL",
     "TOP_UP",
     "GunTables",
@@ -839,6 +867,7 @@ __all__ = [
     "rounds_carried",
     "spare_loads",
     "stray_chances",
+    "swing_lands",
     "switch_guns",
     "switch_seconds",
 ]
