@@ -38,7 +38,8 @@ NEARBY: Final = 8  # the nearby areas a throw can name: the first rows of the ar
 # holds no round or the target is not there.
 THROW_KINDS: Final = (0, 1, 3, 2)
 LAUNCHER_KIND_INDEX: Final = THROW_KINDS.index(2)
-THROW_TARGETS: Final = SLOTS + NEARBY
+THROW_TARGETS: Final = SLOTS + NEARBY + 1  # the last is the weapon cache of the stage
+THROW_CACHE: Final = SLOTS + NEARBY
 # None, then each of these to the left or the right. Level 1 orders no strafe-and-shoot: a learned level 0 has no output
 # for it, and it sidesteps by itself, because it chooses its path at every step.
 ORDERED_PRIMITIVES: Final = (PIE_CORNER, PEEK)
@@ -65,11 +66,11 @@ CHOICE_ORDER: Final = (
     "siderail",
     "night_vision",
 )
-AIM_NONE, AIM_GOAL, AIM_MOVE = 0, 1 + SLOTS, 2 + SLOTS  # the slots are choices 1 to SLOTS
+AIM_NONE, AIM_GOAL, AIM_MOVE, AIM_CACHE = 0, 1 + SLOTS, 2 + SLOTS, 3 + SLOTS  # the slots are choices 1 to SLOTS
 HEAD_SIZES: Final = {
     "speed": 3,  # walk, run, sprint
     "stance": 2,  # stand, crouch
-    "aim": 3 + SLOTS,
+    "aim": 4 + SLOTS,
     "fire": 2,
     "primitive": PRIMITIVES,
     "primitive_hold": len(HOLD_SECONDS),
@@ -154,17 +155,36 @@ def slot_rows(obs: Observation) -> Any:
 
 
 def _target_rows(obs: Observation) -> Any:
-    """R x L x THROW_TARGETS: the area row of each throw target (enemy slots, then the nearby rows)."""
+    """R x L x (THROW_TARGETS - 1): the area row of each throw target but the cache (enemy slots, then the nearby
+    rows)."""
     rows = jnp.asarray(obs.area_features).shape[-2]
     near = jnp.broadcast_to(jnp.arange(NEARBY), (*jnp.asarray(obs.alive).shape, NEARBY))
     return jnp.concatenate([slot_rows(obs), jnp.minimum(near, max(rows - 1, 0))], axis=-1)
+
+
+def cache_stands(obs: Observation) -> Any:
+    """R x L: the stage has a weapon cache that is not destroyed."""
+    shape = jnp.asarray(obs.alive).shape
+    stands = False if obs.cache_stands is None else jnp.asarray(obs.cache_stands, jnp.bool_)[:, None]
+    return jnp.broadcast_to(stands, shape)
+
+
+def _target_areas(obs: Observation) -> Any:
+    """R x L x THROW_TARGETS: the nav area of each throw target."""
+    rows = _target_rows(obs)
+    areas = jnp.take_along_axis(jnp.asarray(obs.area_ids), rows, axis=-1)
+    cache = -1 if obs.cache_area is None else jnp.asarray(obs.cache_area, areas.dtype)[:, None, None]
+    return jnp.concatenate([areas, jnp.broadcast_to(cache, (*areas.shape[:-1], 1)).astype(areas.dtype)], axis=-1)
 
 
 def _target_reached(obs: Observation) -> Any:
     """R x L x THROW_TARGETS: the throw table reaches the area of the target."""
     rows = _target_rows(obs)
     features = jnp.asarray(obs.area_features)
-    return jnp.take_along_axis(features[..., _REACH], rows, axis=-1) > 0.5
+    reached = jnp.take_along_axis(features[..., _REACH], rows, axis=-1) > 0.5
+    shape = rows.shape[:-1]
+    cache = jnp.zeros(shape, jnp.bool_) if obs.cache_reach is None else jnp.asarray(obs.cache_reach, jnp.bool_)
+    return jnp.concatenate([reached, cache[..., None]], axis=-1)
 
 
 def _target_exists(obs: Observation) -> Any:
@@ -182,7 +202,7 @@ def _target_exists(obs: Observation) -> Any:
         ],
         axis=-1,
     )
-    return real & known & near_exists
+    return jnp.concatenate([real & known & near_exists, cache_stands(obs)[..., None]], axis=-1)
 
 
 def _fire_lasting(obs: Observation, shape: tuple[int, ...]) -> Any:
@@ -270,7 +290,15 @@ def head_masks(obs: Observation) -> dict[str, Any]:
         return true((*shape, n), jnp.bool_)
 
     yes = true((*shape, 1), jnp.bool_)
-    aim = jnp.concatenate([yes, _slots(jnp.asarray(obs.enemy_known, jnp.bool_)), true((*shape, 2), jnp.bool_)], axis=-1)
+    aim = jnp.concatenate(
+        [
+            yes,
+            _slots(jnp.asarray(obs.enemy_known, jnp.bool_)),
+            true((*shape, 2), jnp.bool_),
+            cache_stands(obs)[..., None],
+        ],
+        axis=-1,
+    )
     can_load = (jnp.asarray(obs.ammo) < jnp.asarray(obs.magazine_capacity)) & (jnp.asarray(obs.magazines) > 0)
     reload = jnp.stack([jnp.ones(shape, jnp.bool_), can_load], axis=-1)
     held = jnp.stack([jnp.asarray(obs.explosives_held)[..., k] > 0 for k in THROW_KINDS], axis=-1)  # R x L x kinds
@@ -340,9 +368,7 @@ def scripted_choices(obs: Observation) -> Choices:
     throw_kind = jnp.asarray(intent.throw_kind, jnp.int32)
     kind_index = jnp.argmax(kinds == throw_kind[..., None], axis=-1)
     in_kinds = (kinds == throw_kind[..., None]).any(axis=-1)
-    target_areas = jnp.take_along_axis(jnp.asarray(obs.area_ids)[..., None, :], _target_rows(obs)[..., None], axis=-1)[
-        ..., 0
-    ]
+    target_areas = _target_areas(obs)
     target = jnp.argmax(target_areas == jnp.asarray(intent.throw_area, jnp.int32)[..., None], axis=-1)
     thrown = in_kinds & (target_areas == jnp.asarray(intent.throw_area, jnp.int32)[..., None]).any(axis=-1)
     return Choices(
@@ -386,7 +412,9 @@ def orders_from_choices(obs: Observation, choices: Choices, move_row: Any) -> He
     relative = jnp.where(
         in_slot[..., None], slot_point, jnp.where((aim == AIM_GOAL)[..., None], goal_point, move_point)
     )
-    has_point = (aim != AIM_NONE) & ~((aim == AIM_GOAL) & ~goal_has)
+    if obs.cache_position is not None:
+        relative = jnp.where((aim == AIM_CACHE)[..., None], jnp.asarray(obs.cache_position, jnp.float32), relative)
+    has_point = (aim != AIM_NONE) & ~((aim == AIM_GOAL) & ~goal_has) & ~((aim == AIM_CACHE) & ~cache_stands(obs))
     primitive = jnp.asarray(choices.primitive)
     on = primitive > 0
     kind = jnp.where(on, jnp.asarray(ORDERED_PRIMITIVES)[jnp.maximum(primitive - 1, 0) // 2], NO_PRIMITIVE)
@@ -395,8 +423,7 @@ def orders_from_choices(obs: Observation, choices: Choices, move_row: Any) -> He
     code = jnp.maximum(throw - 1, 0)
     kind_index = code // THROW_TARGETS
     target = code % THROW_TARGETS
-    area_row = jnp.take_along_axis(_target_rows(obs), target[..., None], axis=-1)[..., 0]
-    area = jnp.take_along_axis(jnp.asarray(obs.area_ids), area_row[..., None], axis=-1)[..., 0]
+    area = jnp.take_along_axis(_target_areas(obs), target[..., None], axis=-1)[..., 0]
     thrown = throw > 0
     speed_choice = jnp.asarray(choices.speed)
     kinds = jnp.asarray(THROW_KINDS, jnp.int32)
@@ -573,6 +600,7 @@ def urgency_values(choice: Any) -> Any:
 
 
 __all__ = [
+    "AIM_CACHE",
     "AIM_GOAL",
     "AIM_MOVE",
     "AIM_NONE",
@@ -589,6 +617,7 @@ __all__ = [
     "RUN",
     "SLOTS",
     "SPRINT",
+    "THROW_CACHE",
     "THROW_KINDS",
     "THROW_TARGETS",
     "Choices",

@@ -122,6 +122,11 @@ def flat_input(obs: Observation) -> Any:  # noqa: PLR0912, PLR0915
     if obs.explosives_held is not None:
         # Only with the heads on, so the input keeps its width with them off.
         parts.append(own(jnp.asarray(obs.explosives_held, f) / CARRIED_SCALE))
+    if obs.cache_position is not None:
+        # Only with the heads on, so the input keeps its width with them off: the place and the distance of the cache.
+        stands = jnp.asarray(obs.cache_stands, f)[:, None]
+        away = jnp.asarray(obs.cache_position, f) / UNITS * stands[..., None]
+        parts += [per_round(obs.cache_stands), own(away), own(jnp.linalg.norm(away, axis=-1)), own(obs.cache_reach)]
     if obs.enemy_uncertainty is not None:
         # Only with the position-noise switch on, so the input keeps its width with it off.
         parts.append(own(jnp.minimum(jnp.asarray(obs.enemy_uncertainty, f), UNCERTAINTY_UNITS) / UNCERTAINTY_UNITS))

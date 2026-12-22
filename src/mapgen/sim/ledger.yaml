@@ -1832,8 +1832,8 @@ rows:
     value: "200 health for each new cache (`ins_cache_health`). A blast takes its damage times one minus distance over radius, with the distance to a point 59.5 units on the near side of the center and 22 units up. These two numbers come from the three m67 losses. A fire counts to a point 24.7 units on the near side, and the first hit of a fire grenade takes nothing. This is a fit to the four fire losses, and the engine code of it is not read. Cover counts as for a player. Bullets and the defenders do nothing to it, and no damage counts in a counterattack. The blast of the cache itself is not modelled."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: tests/sim/test_explosive_use.py::test_a_cache_loses_the_health_measured_in_the_game
-    parity_case: none
-    used_by: [level2]
+    parity_case: unguarded
+    used_by: [level1, level2]
     owner: "#4025"
   - id: w57.suppression
     rule: "A round that passes close to a head raises its suppression, which holds and then decays."

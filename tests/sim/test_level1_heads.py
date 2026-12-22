@@ -64,6 +64,7 @@ from mapgen.sim.level1policy import ScriptedLevel1Policy
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED, WALK_SPEED
 from mapgen.sim.policy import TeamOrders
 from mapgen.sim.weaponlights import OWN_FIELDS
+from tests.sim.test_level0hook import _fixture_field, _plug
 from tests.sim.test_level1env import _config, _goto, _gun_state, _region_map, _tables, stand_in_secondary
 
 ROWS = 6
@@ -98,12 +99,12 @@ def test_head_sizes_match_the_design_table() -> None:
     assert HEAD_SIZES == {
         "speed": 3,
         "stance": 2,
-        "aim": 7,
+        "aim": 8,
         "fire": 2,
         "primitive": 5,
         "primitive_hold": 4,
         "reload": 2,
-        "throw": 1 + 4 * 12,
+        "throw": 1 + 4 * 13,
         "urgency": 3,
         "pickup": 5,
         "switch": 2,
@@ -120,7 +121,7 @@ def test_the_aim_mask_removes_exactly_the_empty_enemy_slots(known: list[bool]) -
     obs = _obs()
     enemy_known = jnp.broadcast_to(jnp.asarray(known), np.asarray(obs.enemy_known).shape)
     mask = np.asarray(head_masks(obs._replace(enemy_known=enemy_known))["aim"])
-    expected = [True, *known, *([False] * (SLOTS - len(known))), True, True]
+    expected = [True, *known, *([False] * (SLOTS - len(known))), True, True, False]  # no cache in this stage
     assert mask.shape[-1] == len(expected)
     assert (mask == np.asarray(expected)).all()
 
@@ -177,7 +178,7 @@ def test_the_throw_mask_needs_a_held_kind_and_a_target_the_table_reaches() -> No
 
 
 def test_the_throw_head_has_a_choice_for_each_kind_and_target() -> None:
-    assert HEAD_SIZES["throw"] == 1 + 4 * (SLOTS + NEARBY)
+    assert HEAD_SIZES["throw"] == 1 + 4 * (SLOTS + NEARBY + 1)  # the enemy slots, the nearby areas, the cache
 
 
 def test_a_launcher_shot_needs_a_round_and_a_target_but_no_throw_table() -> None:
@@ -532,20 +533,29 @@ def test_the_heads_are_chosen_in_the_order_the_masks_need() -> None:
     assert (np.asarray(c.primitive_hold) == 0).all()
 
 
-def _second_gun_env(monkeypatch: pytest.MonkeyPatch) -> Level1Env:
+def _second_gun_env(monkeypatch: pytest.MonkeyPatch, *, plugged: bool = False) -> Level1Env:
+    """An env whose bots carry a second gun; `plugged`: the learners play a level 0 that takes orders."""
     stand_in_secondary(monkeypatch)
     config = _config(1, heads=True, area_rows=ROWS, secondary_gun=True)
-    return Level1Env(_region_map(), config, 3, explosive_tables=_tables())
+    return Level1Env(
+        _region_map(),
+        config,
+        3,
+        explosive_tables=_tables(),
+        level0=_plug("scripted") if plugged else None,
+        hull_field=_fixture_field() if plugged else None,
+    )
 
 
 def _engagement(env: Level1Env) -> JaxEngagement:
     return next(h for h in env.batch.hooks if isinstance(h, JaxEngagement))
 
 
+@pytest.mark.parametrize("plugged", [False, True])
 def test_a_switch_order_puts_the_secondary_in_hand_and_holds_fire_for_the_switch_time(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, *, plugged: bool
 ) -> None:
-    env = _second_gun_env(monkeypatch)
+    env = _second_gun_env(monkeypatch, plugged=plugged)
     obs = _obs(env)
     shape = np.asarray(obs.alive).shape
     learners = np.flatnonzero(env.batch.team == LEARNER_TEAM)
@@ -566,19 +576,21 @@ def test_a_switch_order_puts_the_secondary_in_hand_and_holds_fire_for_the_switch
         )
     )[:, learners[0]]
     assert (expected > TICK).all()
-    for _ in range(3):
-        env.step(_goto(env, 0)._replace(orders=orders))
+    none_asked = orders_from_choices(obs, _choices(shape), jnp.zeros(shape, jnp.int32))
+    first, second = before["kit"][:, learners[0]], before["list_kit"][:, learners[0], 1]
+    wait = np.full(len(first), np.nan)
+    # An order reaches a level 0 a step late in some rounds, so each round is read in the tick of its switch.
+    for step in range(3):
+        env.step(_goto(env, 0)._replace(orders=orders if step == 0 else none_asked))
         after = _gun_state(env)
-        if (after["kit"][:, learners[0]] != before["kit"][:, learners[0]]).all():
-            break
-    else:
-        pytest.fail("the switch order never reached the gun")
-    assert (after["kit"][:, learners[0]] == before["list_kit"][:, learners[0], 1]).all()
-    assert (after["list_kit"][:, learners[0], 0] == before["kit"][:, learners[0]]).all()
+        swapped = np.isnan(wait) & (after["kit"][:, learners[0]] == second)
+        wait[swapped] = after["wait"][swapped, learners[0]]
+    # One tick of the switch has passed: the secondary fires no sooner than the rest of the switch time.
+    np.testing.assert_allclose(wait, expected - TICK, atol=1e-5)
+    assert (after["kit"][:, learners[0]] == second).all()
+    assert (after["list_kit"][:, learners[0], 0] == first).all()
     # The learner not asked keeps its primary.
     assert (after["kit"][:, learners[1]] == before["kit"][:, learners[1]]).all()
-    # One tick of the switch has passed: the secondary fires no sooner than the rest of the switch time.
-    np.testing.assert_allclose(after["wait"][:, learners[0]], expected - TICK, atol=1e-5)
     assert (after["shots"][:, learners[0]] == 0).all()
 
 
