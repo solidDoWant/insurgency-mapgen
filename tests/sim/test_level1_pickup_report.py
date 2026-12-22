@@ -9,7 +9,6 @@ from typing import Any
 import numpy as np
 import pytest
 
-from mapgen.sim import level1heads
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import EYE_HEIGHT
 from mapgen.sim.guns import GUNS
@@ -23,12 +22,6 @@ from tests.sim.test_level1env import _region_map, _tables
 
 __all__ = ["pickups_played"]  # the fixture
 pytestmark = pytest.mark.usefixtures("pickups_played")
-
-
-@pytest.fixture
-def pickups_played(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Let the pickup head pick an item, as it will once a level presses use."""
-    monkeypatch.setattr(level1heads, "PICKUPS_PLAYED", True)
 
 
 def _env() -> Level1Env:
@@ -93,7 +86,6 @@ def _lay_item_in_front_of_learner_0(env: Level1Env) -> None:
     )
 
 
-@pytest.mark.usefixtures("pickups_played")
 def test_a_pickup_order_ends_done_when_the_bot_takes_the_ordered_item() -> None:
     env = _env()
     env.step()
@@ -134,7 +126,6 @@ def test_a_level_1_bot_draws_the_gun_it_picked_up_before_the_gun_can_fire() -> N
     np.testing.assert_allclose(np.asarray(own["gun_wait"])[:, learner], 0.0312 + draw, atol=1e-4)
 
 
-@pytest.mark.usefixtures("pickups_played")
 def test_a_pickup_order_ends_not_found_two_seconds_after_the_bot_reaches_an_empty_point() -> None:
     env = _env()
     env.step()
