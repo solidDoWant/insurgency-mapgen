@@ -763,8 +763,7 @@ class Level0Hook:
         self._teams = jnp.asarray(np.asarray(batch.team)[players], jnp.int32)
         rounds = batch.alive.shape[0]
         # The bots stand where the batch placed them; from now on the motor moves them.
-        placed = jax.vmap(batch._place)(batch.state)
-        batch.state["positions"] = np.asarray(placed["positions"])
+        batch.state["positions"] = batch.start_positions()
         driven = np.zeros(batch.alive.shape, bool)
         driven[:, players] = True
         batch.state["motor_driven"] = driven

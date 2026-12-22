@@ -47,7 +47,8 @@ Respawns. The mode has no reinforcement waves. When a stage is taken and the
 round goes on, every dead agent of both teams respawns in the spawn zones of
 the next stage; living agents stay where they are. If the capture starts a
 counterattack, this happens when the counterattack ends and the attackers still
-hold the zone. The capture of the last stage ends the round, so nobody respawns; if it
+hold the zone. Each takes a spawn point of its own, at random (`mapgen.sim.spawnplaces`).
+The capture of the last stage ends the round, so nobody respawns; if it
 starts a counterattack, the dead attackers respawn at once. An attack
 team that has died out loses at once, also in the tick in which a counterattack
 would have ended.
@@ -87,6 +88,7 @@ delay, its limit of one bot respawn each second, and its countdown hints.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from typing import Any, Final
 
 import jax.numpy as jnp
@@ -95,6 +97,7 @@ from mapgen.model.nav import Vec3
 from mapgen.sim.agentspec import SimCoreError
 from mapgen.sim.map import SimMap, SimObjective
 from mapgen.sim.settings import ROUND_SERVER, GameSettings
+from mapgen.sim.spawnplaces import Place, at_points, zone_places
 
 SCHEMA_NAME: Final = "sim_checkpoint"
 SCHEMA_VERSION: Final = 1
@@ -171,12 +174,16 @@ class CheckpointRules:
         self.settings = settings
         self.attacking_team = sim_map.attacking_team
         self.stages = sim_map.stages
-        self._respawn = [self._respawn_areas(i) for i in range(len(self.stages))]
         self._ready = False
 
-    def respawn_areas(self, index: int) -> tuple[tuple[int, ...], tuple[int, ...]]:
-        """The nav areas attackers and defenders respawn in on stage `index`."""
-        return self._respawn[index]
+    def respawn_places(self, index: int, attackers: int, defenders: int) -> tuple[Sequence[Place], Sequence[Place]]:
+        """The places at which so many attackers and defenders respawn on stage `index`."""
+        stage = self.stages[index]
+        ours = zone_places(self.sim_map, stage.attacker_spawn, attackers)
+        theirs: Sequence[Place] = zone_places(self.sim_map, stage.defender_spawn, defenders)
+        if self.settings.bm2_respawn and stage.objective is not None:
+            theirs = at_points(self.sim_map, self._bm2_points(index, stage.objective)) or theirs
+        return ours, theirs
 
     @property
     def time_limit(self) -> float:
@@ -184,32 +191,6 @@ class CheckpointRules:
         return round_limit(self.settings, len(self.stages))
 
     # -- spawn placement -------------------------------------------------
-
-    def _area_of(self, point: Vec3) -> int:
-        best = min(
-            self.sim_map.areas,
-            key=lambda a: (
-                0
-                if min(c[0] for c in a.corners) <= point[0] <= max(c[0] for c in a.corners)
-                and min(c[1] for c in a.corners) <= point[1] <= max(c[1] for c in a.corners)
-                else 1,
-                abs(a.center[2] - point[2]),
-                math.dist(a.center, point),
-                a.id,
-            ),
-        )
-        return best.id
-
-    def _respawn_areas(self, index: int) -> tuple[tuple[int, ...], tuple[int, ...]]:
-        """The areas attackers and defenders respawn in on this stage."""
-        stage = self.stages[index]
-        attackers = stage.attacker_spawn.nav_areas if stage.attacker_spawn else ()
-        defenders = stage.defender_spawn.nav_areas if stage.defender_spawn else ()
-        if self.settings.bm2_respawn and stage.objective is not None:
-            points = self._bm2_points(index, stage.objective)
-            if points:
-                defenders = tuple(self._area_of(p) for p in points)
-        return tuple(attackers), tuple(defenders)
 
     def _bm2_points(self, index: int, objective: SimObjective) -> list[Vec3]:
         s = self.settings

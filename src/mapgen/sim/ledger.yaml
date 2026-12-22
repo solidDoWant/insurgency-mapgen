@@ -79,7 +79,7 @@ rows:
   - id: move.players_block
     rule: "Enemies block each other. Teammates walk through each other."
     source: engine
-    value: "Static read of the server library: `CINSPlayer::ShouldCollide` (0x282890) and `CINSPlayer::PlayerSolidMask` (0x2829d0). Two boxes 32 units wide. The switch `bot_collision` of level 0 is off by default."
+    value: "Static read of the server library: `CINSPlayer::ShouldCollide` (0x282890) and `CINSPlayer::PlayerSolidMask` (0x2829d0). Two boxes 32 units wide. No rule pushes teammates apart: no convar changes this mask, and the two push-away rules of the library act on props and on a prone player at a wall. But a stock bot steers: `CINSNextBot::AvoidPlayers` adds up to 50 units a second to its move, away from living teammates within 72 units. That is not played. The switch `bot_collision` of level 0 is off by default."
     implemented_at: [mapgen.sim.hullfield.players_move]
     engine_check: tests/sim/test_engine_rule_checks.py::test_a_player_blocks_a_player_of_the_other_team_and_not_a_teammate
     parity_case: unguarded
@@ -835,6 +835,15 @@ rows:
     parity_case: none
     used_by: [level2]
     owner: "#4313"
+  - id: round.spawn_points
+    rule: "Each player spawns at a spawn point of its own: a random one of its team's active zone where nobody stands."
+    source: engine
+    value: "Static read of `CSpawnSystem_Default::GetNextSpawnPoint` and `CINSRules::IsSpawnPointValid`: a random one of the points of the team that are switched on and in which the player's box fits. The simulator takes the points from the map export, at the start and at each respawn. A player starts at its point (x and y) on the floor of the nav area under it. Not played: the direction a point faces (it is not in the export). With fewer points than players, which happens only on maps cut for tests and in the training regions of level 1, the others stand spread inside the zone's areas."
+    implemented_at: [mapgen.sim.spawnplaces.zone_places, mapgen.sim.jaxbatch.JaxCheckpointRules]
+    engine_check: tests/sim/test_spawn_points.py::test_players_start_at_random_spawn_points_and_never_two_at_one
+    parity_case: none
+    used_by: [level1, level2]
+    owner: "#3916"
   - id: round.capture_heal
     rule: A capture gives each living player of the capturing team half of its missing health.
     source: engine

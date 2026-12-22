@@ -189,6 +189,7 @@ RULE_SOURCES: Final = {
         "ordercontract",
         "policy",
         "routes",
+        "spawnplaces",
         "team_skills",
         "utilityorder",
     ],
