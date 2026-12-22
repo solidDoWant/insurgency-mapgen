@@ -533,7 +533,7 @@ rows:
     value: "Static read: `IsLasersightsOn` has no caller in the spread, recoil or aim code of the server. Its callers are the bot notice test (row `bot.notices_light`) and bot behaviours. The TUG 3.9 lasers set no spread, recoil or damage key. In the game a person aims from the hip with the dot. A learner knows its aim exactly, so it gains nothing."
     implemented_at: [mapgen.sim.weaponlights.siderail_kind]
     engine_check: tests/sim/test_weaponlights.py::test_a_laser_changes_no_shot_and_an_order_without_an_accessory_lights_nothing
-    parity_case: none
+    parity_case: unguarded
     used_by: [level1, level2]
     owner: "#4506"
   - id: bot.notices_light
