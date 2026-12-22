@@ -162,6 +162,11 @@ class Gateway:
         """Ask the service to drop a build that is still queued; an error means it was too late."""
         self.json(f"/builds/{build_id}/cancel", b"")
 
+    def record_gate_timeout(self, build_id: str, pull_request: int, commit: str) -> None:
+        """Tell the service that the gate of ``pull_request`` stopped waiting for this check of ``commit``."""
+        body = json.dumps({"pull_request": pull_request, "commit": commit}).encode()
+        self.json(f"/builds/{build_id}/gate-timeout", body)
+
     def download(self, path: str, target: Path) -> None:
         with self._open(path) as response, target.open("wb") as out:
             remaining = MAX_ARTIFACT_BYTES
