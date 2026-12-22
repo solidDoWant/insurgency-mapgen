@@ -4,7 +4,9 @@ the damage of a blast (the game applies armour to bullets only)."""
 from __future__ import annotations
 
 import itertools
+import json
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -21,6 +23,7 @@ from mapgen.sim.jaxexplosives import JaxExplosives
 from tests.sim.jax_support import DEFEND, corridor_map
 from tests.sim.test_explosive_use import FRAG_FUSE, NO_WALL
 
+GOLDEN = Path(__file__).parent.parent / "fixtures" / "engine_golden.json"
 FRAG = ExplosiveFeatures(frag=True)
 
 
@@ -89,7 +92,8 @@ def test_a_blast_has_no_hold_so_the_level_falls_at_once() -> None:
     top = max(range(len(seen)), key=lambda t: float(seen[t][1]))
     assert float(seen[top][1]) == 100.0
     # No hold: the tick after the blast already loses a tick of the measured decay.
-    assert float(seen[top + 1][1]) == pytest.approx(100.0 - jaxsuppression.DECAY_PER_SECOND * TICK, abs=1e-3)
+    values = {v["name"]: v.get("expected") for v in json.loads(GOLDEN.read_text())["values"]}
+    assert float(seen[top + 1][1]) == pytest.approx(100.0 - values["suppression_decay.rate"] * TICK, abs=1e-3)
 
 
 def test_a_blast_suppresses_once_and_only_with_the_switch_on() -> None:

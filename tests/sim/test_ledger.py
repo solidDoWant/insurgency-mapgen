@@ -37,6 +37,21 @@ def test_a_known_duplicate_whose_copy_is_gone_is_reported() -> None:
     assert set(stale) == set(ledger.KNOWN_DUPLICATES)
 
 
+def test_an_engine_check_that_reads_the_games_numbers_through_a_helper_is_accepted() -> None:
+    assert ledger.uses_game_data("tests/sim/test_ladder_values.py::test_crouch_eye_height_is_the_measured_one", ROOT)
+
+
+def test_a_level_that_imports_a_rule_it_cannot_play_is_left_out_by_name() -> None:
+    row = next(r for r in ledger.load() if r["id"] == "round.cache_destroy")
+    assert ledger.problems([row], ROOT) == []
+    assert "does not list level1" in ledger.problems([{**row, "id": "another"}], ROOT)[0]
+    assert {i for i, _ in ledger.IMPORTED_NOT_PLAYED} <= {r["id"] for r in ledger.load()}
+
+
+def test_every_quoted_check_is_named_by_a_row() -> None:
+    assert ledger.stale_quotes(ledger.load()) == []
+
+
 def test_the_page_matches_the_data_file() -> None:
     page = ROOT / "docs" / "dev" / "mechanics-ledger.md"
     assert page.read_text(encoding="utf-8") == ledger.render(ledger.load())
@@ -53,6 +68,7 @@ def test_the_page_matches_the_data_file() -> None:
         ({"source": "not_modelled", "owner": "#50: "}, "says what #50 decided"),
         ({"implemented_at": ["mapgen.sim.movement.NOT_THERE"]}, "does not exist"),
         ({"engine_check": "tests/sim/test_ledger.py::test_not_there"}, "engine_check"),
+        ({"engine_check": "tests/sim/test_ledger.py::test_the_page_matches_the_data_file"}, "uses no game data"),
         ({"used_by": ["level0", "level1"]}, "no parity_case"),
         ({"used_by": ["level0", "level1"], "parity_case": "not_a_case"}, "not a case of the parity guard"),
         ({"implemented_at": ["mapgen.sim.fogsight.see_chance", "mapgen.sim.motor.Command"]}, "KNOWN_DUPLICATES"),

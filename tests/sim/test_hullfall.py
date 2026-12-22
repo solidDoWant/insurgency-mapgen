@@ -77,7 +77,8 @@ def test_a_fall_lands_at_the_speed_of_contact_whatever_the_step(dt: float, heigh
         z, speed, landed = fall_step(z, speed, jnp.float32(0.0), dt)
         if float(landed) > 0.0:
             break
-    assert float(landed) == pytest.approx(math.sqrt(2.0 * GRAVITY * height), abs=0.5)
+    # 800: the default of `sv_gravity`, read in the server library.
+    assert float(landed) == pytest.approx(math.sqrt(2.0 * 800.0 * height), abs=0.5)
 
 
 def test_a_drop_just_under_the_fatal_drop_is_not_fatal_at_a_long_step() -> None:
@@ -320,7 +321,7 @@ def _drop_run(height: float, steps: int = 70) -> tuple[list[float], list[bool], 
 
 def test_a_250_unit_drop_takes_the_engines_damage_from_the_learners_health() -> None:
     lost, done, health = _drop_run(250.0)
-    expected = 100.0 * (math.sqrt(2.0 * GRAVITY * 250.0) - 560.0) / (720.0 - 560.0)
+    expected = 100.0 * (math.sqrt(2.0 * 800.0 * 250.0) - 560.0) / (720.0 - 560.0)
     assert lost[-1] == pytest.approx(expected, rel=1e-4)
     assert health[0] == 1.0
     assert health[-1] == 0.5, "a hurt learner reads the one hurt value, not what is left"
