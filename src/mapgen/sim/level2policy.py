@@ -445,7 +445,7 @@ def ppo_loss(
         params,
         Inputs(batch["tokens"], batch["context"], batch["enemies"], batch["sounds"]),
         batch["alive"],
-        Masks(batch["mask_area"], batch["mask_route"]),
+        Masks(batch["mask_area"], batch["mask_route"], batch["mask_resupply"]),
     )
     new = log_prob(logits, batch["actions"])
     ratio = jnp.exp(new - batch["logp"])
