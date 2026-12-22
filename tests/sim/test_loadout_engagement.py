@@ -9,6 +9,7 @@ from typing import Any
 
 from mapgen.analyze.output import dumps
 from mapgen.sim import loadout
+from mapgen.sim.guns import stock_spreads
 from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.jaxplay import ATTACK, DEFEND, Played, play, prepare, sampled_loadouts
 from mapgen.sim.jaxscripted import scripted_policies
@@ -19,7 +20,8 @@ from mapgen.sim.screen import load_sim_map
 # The round document of the fixture round below, played with the loadout variety off.
 # Re-pinned when a fire cycle began to play in whole game ticks, and when checkpoint lost its reinforcement waves
 # and a capture began to bring back the dead: the rounds change, the loadouts do not.
-PLAYED_SHA256 = "c28405784a552b9d004038657ae7d17fbf9158ac7595c9024f9e142b6d7a763a"
+# Re-pinned again when the map got the areas and links that players walk: the bots take other ways.
+PLAYED_SHA256 = "36a932f3495b4ada9f77c0ea9c195ee2cded7a867984ee42a3a20fc4f389b5f0"
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 
 
@@ -41,7 +43,7 @@ def test_the_engagement_model_takes_the_weapon_and_optic_from_the_loadout() -> N
     kits = [loadout.kit("template_designated_marksman_security"), loadout.kit("template_fighter_insurgent")]
     prepared = prepare(sim, _policies(sim), attackers=1, defenders=1, seed=1, rounds=1, time_limit=30.0, loadouts=kits)
     engage = _engagement(prepared)
-    assert engage.guns == tuple(kit_guns(["weapon_m14", "weapon_akm"]))
+    assert engage.guns == tuple(kit_guns(["weapon_m14", "weapon_akm"], stock_spreads(False)))
     assert engage.optics == ("optic_elcan", "none")
     assert [spec.loadout for spec in prepared.batch.agents] == [k.view() for k in kits]
 
@@ -64,7 +66,7 @@ def test_with_loadout_variety_on_agents_play_sampled_class_kits() -> None:
     )
     kits = sampled_loadouts(6, 6, 3)
     assert [spec.loadout for spec in prepared.batch.agents] == [k.view() for k in kits]
-    assert _engagement(prepared).guns == tuple(kit_guns([k.primary for k in kits]))
+    assert _engagement(prepared).guns == tuple(kit_guns([k.primary for k in kits], stock_spreads(False)))
     assert {k.team for k in kits[:6]} == {"security"}
     assert {k.team for k in kits[6:]} == {"insurgents"}
     assert len({k.template for k in kits}) > 2

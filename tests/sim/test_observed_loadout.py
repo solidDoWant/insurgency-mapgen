@@ -31,7 +31,8 @@ BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_c
 # The round document of `_played` before the loadout entered the observation.
 # Re-pinned when a fire cycle began to play in whole game ticks, and when checkpoint lost its reinforcement waves
 # and a capture began to bring back the dead: the rounds change, the observation does not.
-PLAYED_SHA256 = "c28405784a552b9d004038657ae7d17fbf9158ac7595c9024f9e142b6d7a763a"
+# Re-pinned again when the map got the areas and links that players walk: the bots take other ways.
+PLAYED_SHA256 = "36a932f3495b4ada9f77c0ea9c195ee2cded7a867984ee42a3a20fc4f389b5f0"
 KIT_ITEMS = {
     "primary",
     "engagement_class",
