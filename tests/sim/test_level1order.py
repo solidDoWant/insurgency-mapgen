@@ -199,7 +199,7 @@ def test_the_utility_row_and_the_order_age() -> None:
     env.step(_goto(env, area))
     obs = env.observation()
     _, now = _bot(env)
-    assert np.asarray(obs.utility_kind)[0, 0].tolist() == [0, 1, 0, 0]
+    assert np.asarray(obs.utility_kind)[0, 0].tolist() == [name == "smoke" for name in UTILITY_NAMES[1:]]
     np.testing.assert_allclose(np.asarray(obs.utility_center)[0, 0], _center(env, area) - now, atol=1e-3)
     assert np.asarray(obs.order_age)[0, 0] == pytest.approx(0.2, abs=1e-6)
     assert np.asarray(obs.utility_age)[0, 0] == pytest.approx(0.2, abs=1e-6)
