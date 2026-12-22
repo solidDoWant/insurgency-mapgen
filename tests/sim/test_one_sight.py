@@ -11,6 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import level0env
 from mapgen.sim import sight as sightrule
 from mapgen.sim.agentspec import AgentSpec, SimCoreError
@@ -44,9 +45,13 @@ def _strip(sees: bool = True) -> SimMap:
     return SimMap("sight_strip", None, tuple(areas), tuple(edges), matrix, (), ray_visibility=matrix)
 
 
-def _field(boxes: list[tuple[float, ...]]) -> HullField:
+def _field(boxes: list[tuple[float, ...]], *, glass: bool = False, grate: bool = False) -> HullField:
+    """The strip's floor with `boxes` on it, of glass with `glass` and of a fence with `grate`."""
     box = np.array([-100.0 - PAD, -100.0 - PAD, AREAS * SPACING + PAD, 100.0 + PAD])
-    return build_field(_box_mesh([FLOOR, *boxes]), box, (-4 * PAD, 300.0 + 4 * PAD))
+    solid = _box_mesh([FLOOR, *boxes])
+    marked = np.arange(len(solid.faces)) >= 12
+    mesh = CollisionMesh(solid.vertices, solid.faces, glass_faces=glass & marked, grate_faces=grate & marked)
+    return build_field(mesh, box, (-4 * PAD, 300.0 + 4 * PAD))
 
 
 def _grid(field: HullField) -> tuple[Any, ...]:

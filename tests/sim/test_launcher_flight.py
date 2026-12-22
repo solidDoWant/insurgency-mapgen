@@ -9,6 +9,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -24,9 +26,11 @@ from mapgen.sim.launcher_flight import (
 )
 from mapgen.sim.launchers import LauncherTableError, load_table
 from mapgen.sim.settings import ROUND_SERVER
+from mapgen.sim.sightfield import solid_grid_of
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.support import BACKENDS, checkpoint_rules, new_batch
 from tests.sim.test_explosive_use import ALL_ON, _batch, _cache_map, _hook, _own, _tables
+from tests.sim.test_one_sight import _field
 
 GRENADE = {"frag": "grenade_m67", "smoke": "grenade_m18", "launcher": "grenade_m203_he"}
 ROCKET = {"frag": "grenade_m67", "smoke": "grenade_m18", "launcher": "rocket_rpg7"}
@@ -175,9 +179,13 @@ def test_launcher_landings_are_the_same_bytes_in_two_runs() -> None:
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_a_shooter_with_a_wider_aim_error_scatters_more(backend: str) -> None:
     # Only the shooter's own aim error knob counts: the other agent's knob changes nothing.
-    sloppy = _landings(backend, 0.0, aim_spread=(6.0, 0.5))
-    steady = _landings(backend, 0.0, aim_spread=(0.5, 6.0))
-    assert np.ptp(sloppy[:, 1]) > 2.0 * np.ptp(steady[:, 1]) > 0.0
+    # The middle round of each is compared: the aim error has far outliers, and the corridor cuts them off.
+    middle = _landings(backend, 0.0)[0, 1]
+    sloppy, steady = (
+        np.median(np.abs(_landings(backend, 0.0, aim_spread=knobs)[:, 1] - middle))
+        for knobs in ((6.0, 0.5), (0.5, 6.0))
+    )
+    assert sloppy > 2.0 * steady > 0.0
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -386,3 +394,38 @@ def test_a_dud_makes_no_blast_in_the_environment(backend: str) -> None:
     assert int(own["blast_kills"]) == 0
     assert float(np.asarray(batch.health)[0, 1]) == 100.0
     assert not bool(own["launch_armed"][0])
+
+
+WALL = (300.0, -100.0, 0.0, 304.0, 100.0, 200.0)
+
+
+def _field_stop(boxes: list[tuple[float, ...]], direction: tuple[float, float, float], **marks: bool) -> np.ndarray:
+    """Where a rocket stops that leaves (0, 0, 60) in `direction` over the strip of the sight tests."""
+    field = _field(boxes, **marks)
+    rects = np.array([[-1000.0, -1000.0, 1000.0, 1000.0]], np.float32)
+    values = np.array([200.0, 7000.0, 3500.0, 0.0, 0.0, 0.0, 0.0], np.float32)
+    _, point, *_ = fly(
+        jnp, jnp.array([0.0, 0.0, 60.0]), jnp.array(direction), jnp.asarray(values), 0, jnp.asarray(rects),
+        jnp.zeros((1, 4)), jnp.ones((1, 1), bool), jnp.asarray(flight_times(), jnp.float32),
+        jax.tree.map(jnp.asarray, area_grid(rects)), None, solid_grid_of(field),
+    )  # fmt: skip
+    return np.asarray(point)
+
+
+def test_a_wall_a_pane_and_a_fence_stop_a_rocket() -> None:
+    ahead = (1.0, 0.0, 0.0)
+    free = _field_stop([], ahead)
+    assert free[0] > 600.0
+    for marks in ({}, {"glass": True}, {"grate": True}):
+        stop = _field_stop([WALL], ahead, **marks)
+        assert 285.0 <= stop[0] <= 300.0
+        assert stop[2] == pytest.approx(60.0)
+    # Over the wall nothing stops it.
+    assert _field_stop([(300.0, -100.0, 0.0, 304.0, 100.0, 40.0)], ahead)[0] == pytest.approx(free[0])
+
+
+def test_a_rocket_that_meets_the_floor_of_the_field_stops_on_it() -> None:
+    down = np.array([1.0, 0.0, -0.3]) / math.hypot(1.0, 0.3)
+    stop = _field_stop([], (float(down[0]), 0.0, float(down[2])))
+    assert stop[0] == pytest.approx(200.0, abs=30.0)
+    assert -1.0 <= stop[2] <= 8.0

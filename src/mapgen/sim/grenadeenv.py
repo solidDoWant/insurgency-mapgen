@@ -65,6 +65,7 @@ from mapgen.sim.explosives import (
     throw_speed,
 )
 from mapgen.sim.flash import FLASH_FADE_DISTANCE, FLASH_RADIUS
+from mapgen.sim.flashlines import CORNER_SHARE, CORNERS
 from mapgen.sim.grenade_reaction import REACTION_SECONDS
 from mapgen.sim.grenadebounce import LONG, ROUND, settle
 from mapgen.sim.level0env import Level0Config
@@ -160,8 +161,9 @@ IMPACT: Final = tuple(fuse <= 0.0 for fuse in ALL_FUSES)
 # at its theater radius (`grenade_m67` `detonatedamage` 160, `detonatedamageradius` 750), the engine's own rule
 # (`CINSRules::RadiusDamage`), so an eye at `radius * (1 - FULL_HEALTH / damage)` = 281.25 units takes exactly 100. A
 # frag throw succeeds when it kills a player who stands at the target (`blast_share`), a smoke throw when it goes off
-# this near the target point, a flash throw when it goes off as near and blinds that player (`flash_share`): a flash
-# blinds over so wide a radius that nearly every throw in sight would succeed.
+# this near the target point, a flash throw when it goes off as near and that player's eye sees it (`flash_share`): a
+# flash blinds over so wide a radius that nearly every throw in sight would succeed. A flash that only reaches the
+# player round an edge scores its part and is no success.
 SUCCESS_RADIUS: Final = SCORE_RADIUS * (1.0 - FULL_HEALTH / FRAG_DAMAGE)
 
 
@@ -545,7 +547,9 @@ def throw(ep: Episode, action: Action, config: Level0Config) -> Outcome:
     flash = np.asarray(ep.grenade) == GRENADES.index("flash")
     if flash.any():
         blinds = flash_share(ep, blast, ran, _meshes(config))
-        share, near = np.where(flash, blinds, share), near & (~flash | (blinds > 0.0))
+        # So near, a flash in sight gives over 0.9, more than all the points round an edge together.
+        seen = blinds > CORNER_SHARE * len(CORNERS)
+        share, near = np.where(flash, blinds, share), near & (~flash | seen)
     return Outcome(error, near, dwell, blast_time, share)
 
 
@@ -557,10 +561,28 @@ def _to_eye(ep: Episode, blast: Floats) -> tuple[Floats, Floats]:
     )
 
 
+def _flash_reaches(mesh: CollisionMesh, start: Floats, eye: Floats) -> Floats:
+    """The rule of `mapgen.sim.flashlines.flash_shares` on a mesh: the share of a flash at each of `start` that reaches
+    each of `eye`, over the line or past an edge."""
+    ahead = eye - start
+    ahead = ahead / np.maximum(np.linalg.norm(ahead, axis=1, keepdims=True), 1e-6)
+    right = np.stack([ahead[:, 1], -ahead[:, 0], np.zeros(len(ahead))], axis=1)
+    right = right / np.maximum(np.linalg.norm(right, axis=1, keepdims=True), 1e-6)
+    around = np.zeros(len(start))
+    for aside, up in CORNERS:
+        end = start + aside * right + up * np.cross(right, ahead)
+        way = mesh.first_hits(np.stack([start, end], axis=1), "view").points - start
+        # The point is 1 unit before the wall that the way meets.
+        far = np.linalg.norm(way, axis=1, keepdims=True)
+        point = start + way * np.maximum(1.0 - 1.0 / np.maximum(far, 1e-6), 0.0)
+        around += CORNER_SHARE * mesh.visible_many(np.stack([point, eye], axis=1))
+    return np.where(mesh.visible_many(np.stack([start, eye], axis=1)), 1.0, around)
+
+
 def flash_share(ep: Episode, blast: Floats, ran: Any, meshes: Mapping[Any, CollisionMesh]) -> Floats:
     """The seconds that a flash at `blast` blinds a player at the target who looks at it, as a share of the longest
-    blindness: the distance rule of `mapgen.sim.flash`, after the player ran `ran` units away from it. A wall on the
-    line to the eye stops all of it."""
+    blindness: the distance rule of `mapgen.sim.flash`, after the player ran `ran` units away from it, and the lines of
+    `mapgen.sim.flashlines` on the map's own mesh."""
     start, eye = _to_eye(ep, blast)
     line = eye - start
     distance = np.hypot(np.linalg.norm(line[:, :2], axis=1) + ran, line[:, 2])
@@ -569,7 +591,7 @@ def flash_share(ep: Episode, blast: Floats, ran: Any, meshes: Mapping[Any, Colli
     for key in sorted(set(keys.tolist())):
         rows = np.flatnonzero((keys == key) & (share > 0.0))
         if len(rows):
-            share[rows] *= meshes[key].open_many(np.stack([start[rows], eye[rows]], axis=1), "blast")
+            share[rows] *= _flash_reaches(meshes[key], start[rows], eye[rows])
     return np.asarray(share)
 
 

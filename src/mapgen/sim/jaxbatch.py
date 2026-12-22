@@ -204,7 +204,7 @@ from mapgen.sim.sight import (
     smoke_hides,
 )
 from mapgen.sim.sightfield import CELL as SIGHT_CELL
-from mapgen.sim.sightfield import RISE, grid_of
+from mapgen.sim.sightfield import RISE, blast_grid_of, grid_of, solid_grid_of
 from mapgen.sim.weapon_slots import MAX_GUNS
 
 if TYPE_CHECKING:
@@ -1074,6 +1074,8 @@ class JaxBatch:
             )
         self._sight_grid = None if hull_field is None else grid_of(hull_field)
         self._floor_lines: Callable[[State, Any], Any] | None = None
+        self._blast_grid = None if hull_field is None else blast_grid_of(hull_field)
+        self._solid_grid = None if hull_field is None else solid_grid_of(hull_field)
         # What stops a blast (`mapgen.sim.jaxexplosives`).
         self._hull_grid = None
         if hull_field is not None:

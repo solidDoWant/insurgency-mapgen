@@ -19,12 +19,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Final
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import bipod, hullfield, jaxdrops, level0env, rays, sightfield
+from mapgen.sim import bipod, explosives, hullfield, jaxdrops, launcher_flight, level0env, rays, sightfield
 from mapgen.sim.hullfield import HullField, build_field, mesh_triangles
 from mapgen.sim.jaxmotor import motor_state
 from mapgen.sim.level0hook import Level0Hook
@@ -53,7 +54,8 @@ PASSES: Final[dict[str, frozenset[str]]] = {
 WATCHED: Final = frozenset({
     "visible_many", "walkable_many", "first_hits", "open_many", "ray_sees_pairs", "grid_sees", "grid_sees_many",
     "with_ray_visibility", "ray_visibility", "_vis", "sees_area", "items_in_sight", "point_sight", "no_wall", "grid_of",
-    "_sight_grid", "_blast_grid", "blast_grid_of", "line_clear", "lines_clear", "eye_line_clear", "sight_clear",
+    "_sight_grid", "_blast_grid", "blast_grid_of",
+    "_solid_grid", "solid_grid_of", "solid_at", "line_clear", "lines_clear", "eye_line_clear", "sight_clear",
     "sight_solid", "hull_sight", "hull_sights", "blast_lines", "walls_on_line", "link_passable", "rays.cast",
     "JaxExplosives._sight", "hand_reaches",
 })  # fmt: skip
@@ -79,13 +81,20 @@ READERS: Final[dict[str, str]] = {
     "scripts/sim/measure-human-limits.py Geometry.open visible_many": "view",
     "sim/bipod.py can_deploy.clear_ahead line_clear": "bipod",
     "sim/bipod.py can_deploy.rests line_clear": "bipod",
+    "sim/cacheattack.py cache_reach ray_visibility": "thing",
     "sim/climbs.py apply_climbs ray_visibility": HANDS_ON,
     "sim/doors.py apply_doors ray_visibility": HANDS_ON,
     "sim/evolve.py with_rays ray_visibility": HANDS_ON,
     "sim/evolve.py with_rays with_ray_visibility": HANDS_ON,
+    "sim/explosives.py _shut_by_glass open_many": "blast",
     "sim/explosives.py blast_exposure ray_visibility": "blast",
+    # The light of a flash passes what a view passes.
+    "sim/flashlines.py flash_shares blast_lines": "view",
+    "sim/flashlines.py flash_shares.around.sees blast_lines": "view",
     "sim/grenadebounce.py settle.cast first_hits": "thing",
     "sim/grenadeenv.py _clear open_many": "thing",
+    "sim/grenadeenv.py _flash_reaches first_hits": "view",
+    "sim/grenadeenv.py _flash_reaches visible_many": "view",
     "sim/grenadeenv.py blast_share open_many": "blast",
     "sim/grenadeenv.py fly open_many": "thing",
     "sim/grenadeenv.py start_points open_many": "thing",
@@ -97,8 +106,10 @@ READERS: Final[dict[str, str]] = {
     "sim/jaxbatch.py JaxBatch.__init__ ray_visibility": HANDS_ON,
     "sim/jaxbatch.py JaxBatch._lines_of_sight _sight_grid": "view",
     "sim/jaxbatch.py JaxBatch._tables _vis": HANDS_ON,
+    "sim/jaxbatch.py JaxBatch._tables blast_grid_of": HANDS_ON,
     "sim/jaxbatch.py JaxBatch._tables grid_of": HANDS_ON,
     "sim/jaxbatch.py JaxBatch._tables ray_visibility": HANDS_ON,
+    "sim/jaxbatch.py JaxBatch._tables solid_grid_of": HANDS_ON,
     "sim/jaxbatch.py JaxBatch.eyes_to_floor _sight_grid": HANDS_ON,
     "sim/jaxbatch.py JaxBatch.eyes_to_floor.lines eye_line_clear": "view",
     "sim/jaxbatch.py JaxEngagement._drops _vis": HANDS_ON,
@@ -108,13 +119,18 @@ READERS: Final[dict[str, str]] = {
     "sim/jaxdrops.py play_tick hand_reaches": "thing",
     "sim/jaxdrops.py play_tick items_in_sight": "thing",
     "sim/jaxdrops.py play_tick sees_area": HANDS_ON,
-    "sim/jaxexplosives.py JaxExplosives._shares.cast _sight_grid": HANDS_ON,
+    "sim/jaxexplosives.py JaxExplosives._shares.cast _blast_grid": HANDS_ON,
     "sim/jaxexplosives.py JaxExplosives._shares.cast blast_lines": "blast",
+    "sim/jaxexplosives.py JaxExplosives._shares.flash _sight_grid": HANDS_ON,
     "sim/jaxexplosives.py JaxExplosives._shift JaxExplosives._sight": "thing",
+    "sim/jaxexplosives.py JaxExplosives._shift blast_lines": "thing",
+    "sim/jaxexplosives.py JaxExplosives._shift _solid_grid": HANDS_ON,
+    "sim/jaxexplosives.py JaxExplosives.tick.shot _solid_grid": HANDS_ON,
     "sim/jaxexplosives.py JaxExplosives.setup JaxExplosives._sight": "thing",
     "sim/jaxexplosives.py JaxExplosives.setup ray_visibility": HANDS_ON,
     "sim/jaxplay.py ray_map ray_visibility": HANDS_ON,
     "sim/jaxplay.py ray_map with_ray_visibility": HANDS_ON,
+    "sim/launcher_flight.py _open_share solid_at": "thing",
     "sim/level0env.py _bipod_surface sight_solid": HANDS_ON,
     "sim/level0env.py _draw sight_solid": HANDS_ON,
     "sim/level0env.py _exposure lines_clear": "view",
@@ -156,6 +172,7 @@ READERS: Final[dict[str, str]] = {
     "sim/regions.py _export_one ray_visibility": HANDS_ON,
     "sim/screen.py load_sim_map with_ray_visibility": HANDS_ON,
     "sim/screen.py play_screen ray_visibility": HANDS_ON,
+    "sim/throwcache.py tables_digest ray_visibility": HANDS_ON,
     "sim/sight.py pair_sight eye_line_clear": "view",
     "sim/sight.py sees eye_line_clear": "view",
 }
@@ -165,9 +182,9 @@ UNREAD: Final = {"walls_on_line": "bullet"}
 WAITS: Final[dict[str, str]] = {
     "sim/bipod.py can_deploy.clear_ahead line_clear": "gear",
     "sim/bipod.py can_deploy.rests line_clear": "gear",
-    "sim/explosives.py blast_exposure ray_visibility": "blast",
+    "sim/cacheattack.py cache_reach ray_visibility": "level2",
     "sim/jaxbatch.py JaxPolicies._perceive_fire no_wall": "engine",
-    "sim/jaxexplosives.py JaxExplosives._shares.cast blast_lines": "blast",
+    # The area table, which only a world without a hull field reads.
     "sim/jaxexplosives.py JaxExplosives._shift JaxExplosives._sight": "blast",
     "sim/jaxexplosives.py JaxExplosives.setup JaxExplosives._sight": "blast",
     "sim/level0env.py _sees_along sight_clear": "l0combat, l12combat",
@@ -265,10 +282,35 @@ def _sight_line(barrier: str) -> Any:
     return sightfield.line_clear(sightfield.grid_of(_field(barrier)), *_points(60.0))
 
 
-def _blast(barrier: str) -> Any:
+def _blast(barrier: str, grid: Callable[[HullField], Any] = sightfield.blast_grid_of) -> Any:
     start, end = _points(60.0)
-    view = getattr(sightfield, "blast_grid_of", sightfield.grid_of)(_field(barrier))
-    return hullfield.blast_lines(_hull(barrier), view, start.at[2].set(2.0), end[None], 600.0)[0]
+    return hullfield.blast_lines(_hull(barrier), grid(_field(barrier)), start.at[2].set(2.0), end[None], 600.0)[0]
+
+
+def _flash(barrier: str) -> Any:
+    return _blast(barrier, sightfield.grid_of)
+
+
+def _carried(barrier: str) -> Any:
+    return _blast(barrier, sightfield.solid_grid_of)
+
+
+def _rocket(barrier: str) -> bool:
+    """A rocket flies in the field that it is given."""
+    start, _ = _points(60.0)
+    rects = np.array([[-300.0, -300.0, 500.0, 500.0]], np.float32)
+    values = jnp.array([1000.0, 0.0, 1000.0, 0.0, 0.0, 0.0, 0.0])
+    _, point, *_ = launcher_flight.fly(
+        jnp, start, jnp.array([1.0, 0.0, 0.0]), values, 0, jnp.asarray(rects), jnp.zeros((1, 4)),
+        jnp.ones((1, 1), bool), jnp.asarray(launcher_flight.flight_times(), jnp.float32),
+        jax.tree.map(jnp.asarray, launcher_flight.area_grid(rects)), None, sightfield.solid_grid_of(_field(barrier)),
+    )  # fmt: skip
+    return float(point[0]) > RIGHT
+
+
+def _blast_table(barrier: str) -> bool:
+    shut = explosives._shut_by_glass(_sim(barrier), _mesh(barrier), 600.0)
+    return bool(np.unpackbits(explosives.blast_exposure(_sim(barrier), 600.0, shut), axis=1)[0, 1])
 
 
 def _areas(barrier: str) -> bool:
@@ -336,6 +378,7 @@ PLAYS: Final[dict[str, Callable[[str], Any]]] = {
     "walkable_many": lambda b: _mesh(b).walkable_many(_segments())[0],
     "sim/grenadebounce.py settle.cast first_hits": lambda b: not _mesh(b).first_hits(_segments(), "grenade").hit[0],
     "sim/grenadeenv.py _clear open_many": lambda b: _mesh(b).open_many(_segments(), "grenade")[0],
+    "sim/grenadeenv.py _flash_reaches first_hits": lambda b: not _mesh(b).first_hits(_segments(), "view").hit[0],
     "sim/grenadeenv.py blast_share open_many": lambda b: _mesh(b).open_many(_segments(), "blast")[0],
     "sim/grenadeenv.py fly open_many": lambda b: _mesh(b).open_many(_segments(), "grenade")[0],
     "sim/grenadeenv.py start_points open_many": lambda b: _mesh(b).open_many(_segments(), "grenade")[0],
@@ -345,6 +388,12 @@ PLAYS: Final[dict[str, Callable[[str], Any]]] = {
     **dict.fromkeys(("lines_clear", "eye_line_clear", "sight_clear", "_sight_grid", "sight_solid"), _sight_line),
     **dict.fromkeys(("point_sight", "no_wall"), _sight_line),
     "blast_lines": _blast,
+    "sim/explosives.py _shut_by_glass open_many": lambda b: _mesh(b).open_many(_segments(), "blast")[0],
+    "sim/explosives.py blast_exposure ray_visibility": _blast_table,
+    "sim/jaxexplosives.py JaxExplosives._shift blast_lines": _carried,
+    "sim/launcher_flight.py _open_share solid_at": _rocket,
+    "sim/flashlines.py flash_shares blast_lines": _flash,
+    "sim/flashlines.py flash_shares.around.sees blast_lines": _flash,
     "walls_on_line": _round,
     "link_passable": _walk,
     "rays.cast": _ring,

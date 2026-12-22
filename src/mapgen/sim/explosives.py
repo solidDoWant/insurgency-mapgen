@@ -42,7 +42,7 @@ import numpy.typing as npt
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.navgraph import GRAVITY
 from mapgen.sim import theater_values
-from mapgen.sim.map import SimMap, SimMapError, eye_height
+from mapgen.sim.map import SimMap, SimMapError, eye_height, eye_points
 
 if TYPE_CHECKING:
     from mapgen.sim.grenadetable import LandingTable
@@ -172,14 +172,36 @@ def _unpack(matrix: npt.NDArray[np.uint8], count: int) -> npt.NDArray[np.bool_]:
     return np.unpackbits(matrix, axis=1, count=count).astype(np.bool_)
 
 
-def blast_exposure(sim: SimMap, radius: float) -> npt.NDArray[np.uint8]:
-    """The packed blast matrix of one radius: row i, bit j is set when a blast in area i reaches area j."""
+def _shut_by_glass(sim: SimMap, mesh: CollisionMesh, radius: float) -> npt.NDArray[np.bool_]:
+    """Which pairs of areas within `radius` a blast does not join because of glass: no line between their eye points
+    is open for a blast. A view passes the glass, so the ray matrix joins them."""
+    count = len(sim.areas)
+    shut = np.zeros((count, count), np.bool_)
+    if count == 0 or not mesh.glass_faces.any():
+        return shut
+    centers = np.array([a.center for a in sim.areas], dtype=np.float64)
+    eyes = np.stack([eye_points(a) for a in sim.areas])
+    for i in range(count - 1):
+        near = np.flatnonzero(np.linalg.norm(centers[i + 1 :] - centers[i], axis=1) <= radius) + i + 1
+        middle = np.stack([np.broadcast_to(eyes[i, 0], (len(near), 3)), eyes[near, 0]], axis=1)
+        near = near[~mesh.open_many(middle, "blast")]
+        ends = np.broadcast_to(eyes[near][:, None], (len(near), eyes.shape[1], *eyes.shape[1:]))
+        pairs = np.stack([np.broadcast_to(eyes[i][None, :, None], ends.shape), ends], axis=3)
+        shut[i, near] = ~mesh.open_many(pairs.reshape(-1, 2, 3), "blast").reshape(*ends.shape[:3]).any(axis=(1, 2))
+    return shut | shut.T
+
+
+def blast_exposure(sim: SimMap, radius: float, shut: npt.NDArray[np.bool_] | None = None) -> npt.NDArray[np.uint8]:
+    """The packed blast matrix of one radius: row i, bit j is set when a blast in area i reaches area j. `shut` marks
+    the pairs that glass keeps apart. Only a world without a hull field reads it."""
     count = len(sim.areas)
     if count == 0:
         return np.zeros((0, 0), dtype=np.uint8)
     centers = np.array([a.center for a in sim.areas], dtype=np.float64)
     sight = _unpack(sim.visibility if sim.ray_visibility is None else sim.ray_visibility, count)
     reached = sight | sight.T
+    if shut is not None:
+        reached &= ~shut
     # In blocks of rows: the differences of every pair of a big map at once take gigabytes.
     for start in range(0, count, _BLOCK):
         rows = slice(start, start + _BLOCK)
@@ -310,6 +332,7 @@ def build_tables(
     radii = tuple(sorted({*blast_radii(explosive_facts(document)), *fire_radii(document)}))
     # The landing table flies every kind at the stock gravity: one matrix serves all of them.
     thrown_gravity(explosive_facts(document))
+    shut = _shut_by_glass(sim, mesh, max(radii))
     centers = [a.center for a in sim.areas]
     landing = grenadetable.build(centers, mesh, eye_heights=[eye_height(a) for a in sim.areas], targets=targets)
     prone = grenadetable.build(centers, mesh, prone=True, targets=targets)
@@ -317,7 +340,7 @@ def build_tables(
         sim.nav_sha256,
         radii,
         throw_speed(document).value,
-        tuple(blast_exposure(sim, r) for r in radii),
+        tuple(blast_exposure(sim, r, shut) for r in radii),
         _throw_matrix(landing, targets),
         landing,
         _throw_matrix(prone, targets),

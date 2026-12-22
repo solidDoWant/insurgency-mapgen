@@ -14,6 +14,7 @@ from flax import serialization
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import curriculum, grenadeenv, grenadeexam, grenadestage
 from mapgen.sim.flash import FLASH_RADIUS, FLASH_SECONDS, flash_duration
+from mapgen.sim.flashlines import CORNER_SHARE
 from mapgen.sim.grenadeenv import OPEN, OVER, Action, Episode, aimed, cooking, cover_blind
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.regions import Region, RegionSource
@@ -281,6 +282,36 @@ def test_a_flash_blinds_less_far_away_and_not_at_all_behind_a_wall() -> None:
         assert seconds(ran) == pytest.approx(flash_duration(float(np.hypot(150.0 + ran, 66.0)), 0.0, True))
     assert seconds(FLASH_RADIUS) == 0.0
     assert seconds(0.0, wall) == 0.0
+
+
+def test_a_flash_reaches_over_a_low_wall_in_part_and_through_glass_and_a_fence_in_full() -> None:
+    ep = _episode(_config(FLOOR), OPEN, 0, 1, FLASH)
+    blast, ran = ep.target + np.array([[150.0, 0.0, -8.0]]), np.zeros(1)
+    clear = float(grenadeenv.flash_share(ep, blast, ran, {0: _mesh(FLOOR)})[0])
+    # Only the point 50 units above the flash sees the eye over this wall.
+    low = _mesh(FLOOR, _box((440.0, -400.0, 0.0), (460.0, 400.0, 55.0)))
+    assert float(grenadeenv.flash_share(ep, blast, ran, {0: low})[0]) == pytest.approx(CORNER_SHARE * clear)
+    solid = _mesh(FLOOR, _box((440.0, -400.0, 0.0), (460.0, 400.0, 260.0)))
+    marked = np.arange(len(solid.faces)) >= 12
+    glass = CollisionMesh(solid.vertices, solid.faces, glass_faces=marked)
+    fence = CollisionMesh(solid.vertices, solid.faces, grate_faces=marked)
+    for mesh in (glass, fence):
+        assert float(grenadeenv.flash_share(ep, blast, ran, {0: mesh})[0]) == clear
+
+
+def test_a_flash_that_reaches_the_target_only_round_an_edge_scores_and_is_no_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    low = _box((440.0, -400.0, 0.0), (460.0, 400.0, 55.0))
+    outcomes = []
+    for config in (_config(FLOOR), _config(FLOOR, low)):
+        ep = _episode(config, OPEN, 0, 1, FLASH)
+        blast, still = ep.target + np.array([[150.0, 0.0, -8.0]]), np.ones(1)
+        flight = grenadeenv.Flight(blast, blast, np.ones(1, bool), still, still, 1)
+        monkeypatch.setattr(grenadeenv, "fly", lambda *_, flight=flight: flight)
+        outcomes.append(grenadeenv.throw(ep, grenadestage.reference_thrower(ep, 0), config))
+    assert [bool(out.success[0]) for out in outcomes] == [True, False]
+    assert float(outcomes[1].reward[0]) == pytest.approx(CORNER_SHARE * float(outcomes[0].reward[0]))
 
 
 def test_a_flash_thrown_over_cover_goes_off_in_the_air_and_still_blinds() -> None:

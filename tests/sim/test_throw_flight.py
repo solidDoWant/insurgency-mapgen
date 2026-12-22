@@ -80,6 +80,31 @@ def test_a_level_frag_falls_at_the_recorded_speed_after_27_ticks() -> None:
     assert (after - before) / (low - high) == pytest.approx(290.0, abs=10.0)
 
 
+@pytest.mark.parametrize(("way", "speed"), [("still", 0.0), ("ahead", 170.0), ("back", -110.0)])
+def test_a_throw_on_the_move_leaves_at_the_measured_speed(way: str, speed: float) -> None:
+    golden = GOLDEN[f"throw_velocity.{way}.ahead"]
+    flown = _fly(_mesh(_floor(0.0)), velocity=(speed, 0.0, 0.0))
+    # It starts 18 units from the eye.
+    assert (float(flown.touch[0, 0]) - 18.0) / float(flown.air[0]) == pytest.approx(
+        golden["expected"], abs=golden["tolerance"]
+    )
+
+
+@pytest.mark.parametrize(("way", "speed"), [("still", 0.0), ("right", 102.0)])
+def test_a_throw_leaves_with_the_measured_speed_to_the_side(way: str, speed: float) -> None:
+    golden = GOLDEN[f"throw_velocity.{way}.side"]
+    flown = _fly(_mesh(_floor(0.0)), velocity=(0.0, -speed, 0.0))
+    assert -float(flown.touch[0, 1]) / float(flown.air[0]) == pytest.approx(golden["expected"], abs=golden["tolerance"])
+
+
+def test_a_level_throw_leaves_without_an_upward_part_as_measured() -> None:
+    golden = GOLDEN["throw_velocity.still.up"]
+    flown = _fly(_mesh(_floor(0.0)))
+    seconds = float(flown.air[0])
+    upward = (float(flown.touch[0, 2]) - EYE + 0.5 * FALL * seconds**2) / seconds
+    assert upward == pytest.approx(golden["expected"], abs=golden["tolerance"])
+
+
 def test_each_explosive_falls_at_the_theaters_factor_of_the_maps_gravity_and_at_085_without_one() -> None:
     assert explosives.fall_gravity({}) == pytest.approx(680.0)
     assert explosives.fall_gravity({"gravity": Fact(0.5, "f", "k")}) == pytest.approx(400.0)

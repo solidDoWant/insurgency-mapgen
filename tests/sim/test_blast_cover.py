@@ -6,12 +6,14 @@ import functools
 import json
 from collections.abc import Sequence
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives, jaxsuppression
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
@@ -24,9 +26,12 @@ from mapgen.sim.explosive_use import (
     ExplosiveFeatures,
 )
 from mapgen.sim.flash import MAX_ALPHA
+from mapgen.sim.flashlines import CORNER_SHARE
 from mapgen.sim.jaxbatch import DeviceState, JaxBatch, device_tree
 from mapgen.sim.jaxexplosives import BODY_SHARE, JaxExplosives
+from mapgen.sim.sightfield import solid_grid_of
 from tests.sim.test_explosive_use import NO_WALL
+from tests.sim.test_hull_clip import _box_mesh
 from tests.sim.test_one_sight import _field, _strip
 
 ON = ExplosiveFeatures(frag=True, flash=True, fire=True)
@@ -42,10 +47,11 @@ GOLDEN = {row["name"]: row for row in json.loads(GOLDEN_FILE.read_text(encoding=
 
 @functools.cache
 def _started(
-    boxes: tuple[tuple[float, ...], ...], victims: int, team: int
+    boxes: tuple[tuple[float, ...], ...], victims: int, team: int, glass: bool, rocket: bool
 ) -> tuple[JaxBatch, dict[str, Any], dict[str, Any]]:
     """The strip of nav areas with `boxes` on it after its first tick, and its state and hook state then. The thrower,
-    agent 0, stands at its far end. The compiled steps serve every test on the same world."""
+    agent 0, stands at its far end. With `glass` the boxes are of glass, and with
+    `rocket` a frag has the blast of an RPG-7 rocket. The compiled steps serve every test on the same world."""
     sim = _strip()
     agents = [AgentSpec(THROWER, ((5,),))] + [AgentSpec(team, ((0,),))] * victims
     hook = JaxExplosives(
@@ -54,8 +60,9 @@ def _started(
         [],
         features=ON,
         policy_throws=True,
+        definitions={"frag": "rocket_rpg7"} if rocket else {},
     )
-    field = _field(list(boxes))
+    field = _field(list(boxes), glass=glass)
     batch = JaxBatch(
         sim, agents, seed=1, rounds=1, time_limit=60.0, hooks=(hook,), hull_field=field, ends_on_arrival=False
     )
@@ -86,13 +93,17 @@ def _hurt(
     boxes: Sequence[tuple[float, ...]] | None = None,
     ticks: int = 1,
     team: int = ENEMY,
+    glass: bool = False,
+    rocket: bool = False,
 ) -> tuple[JaxBatch, list[list[float]]]:
     """What each victim (x, y, stance) has lost after each tick from the blast on, and the batch."""
-    batch, began, own = _started(tuple(boxes or ()), len(victims), team)
+    batch, began, own = _started(tuple(boxes or ()), len(victims), team, glass, rocket)
     batch.tick, batch.state, batch.hook_state[0] = 1, DeviceState(dict(began)), DeviceState(dict(own))
     state = batch.state
     positions, crouched = np.array(state["positions"]), np.zeros((1, len(victims) + 1), bool)
     prone = crouched.copy()
+    # Beside every line of these tests: a player on the line of a flash or a blast would be in its way.
+    positions[0, 0] = (480.0, 90.0, 0.0)
     for i, (x, y, stance) in enumerate(victims, start=1):
         positions[0, i] = (x, y, 0.0)
         crouched[0, i], prone[0, i] = stance == CROUCH, stance == PRONE
@@ -143,8 +154,78 @@ def test_a_wall_takes_a_quarter_of_a_frag_from_an_eye_within_40_units_and_all_fr
         open_line, behind = (_hurt([(x, 0.0, PRONE)], FRAG, (0.0, 0.0, 0.0), boxes=b)[1][0][0] for b in ([], wall))
         assert open_line > 100.0
         assert behind == pytest.approx(open_line * share, rel=1e-4)
+        golden = GOLDEN[f"blast_cover.weapon_m67.{'inside' if share else 'outside'}_radius"]
+        assert behind / open_line == pytest.approx(golden["expected"], abs=golden["tolerance"])
     # Every wall stops a fire.
     assert _hurt([(34.0, 0.0, PRONE)], FIRE, (0.0, 0.0, 0.0), boxes=wall)[1][0][0] == 0.0
+
+
+def test_a_wall_takes_a_quarter_of_a_rocket_within_200_units() -> None:
+    wall = [(8.0, -100.0, 0.0, 24.0, 100.0, 200.0)]
+    for x, name in ((150.0, "inside"), (260.0, "outside")):
+        open_line, behind = (
+            _hurt([(x, 0.0, PRONE)], FRAG, (0.0, 0.0, 0.0), boxes=b, rocket=True)[1][0][0] for b in ([], wall)
+        )
+        golden = GOLDEN[f"blast_cover.weapon_rpg7.{name}_radius"]
+        assert open_line > 100.0
+        assert behind / open_line == pytest.approx(golden["expected"], abs=golden["tolerance"])
+
+
+@pytest.mark.parametrize("distance", [240, 294])
+def test_a_frag_in_the_open_takes_what_the_game_took(distance: int) -> None:
+    golden = GOLDEN[f"blast_open.weapon_m67.damage_at_{distance}"]
+    beside = float(np.sqrt(distance**2 - EYES[STAND] ** 2))
+    _, lost = _hurt([(beside, 0.0, STAND)], FRAG, (0.0, 0.0, 0.0))
+    assert lost[0][0] == pytest.approx(golden["expected"], abs=golden["tolerance"])
+
+
+def test_a_pane_stops_a_blast_and_a_fire_and_lets_a_flash_through() -> None:
+    pane = [(60.0, -100.0, 0.0, 64.0, 100.0, 200.0)]
+    victim, at = [(150.0, 0.0, STAND)], (0.0, 0.0, 0.0)
+    for kind in (FRAG, FIRE):
+        assert _hurt(victim, kind, at)[1][0][0] > 0.0
+        assert _hurt(victim, kind, at, boxes=pane, glass=True)[1][0][0] == 0.0
+    behind, clear, walled = (
+        _flashed(_hurt(victim, FLASH, at, boxes=boxes, glass=glass)[0])
+        for boxes, glass in ((pane, True), ([], False), (pane, False))
+    )
+    assert behind == clear > 0
+    assert walled == 0
+
+
+def _flashed(batch: JaxBatch) -> int:
+    """The ticks that the first victim is blind."""
+    return int(np.asarray(batch.state["blind_ticks"])[0, 1])
+
+
+# Between a flash at x 0 and a player at x 150: past one side of it, over it, past both sides, and none of these.
+@pytest.mark.parametrize(
+    ("wall", "points"),
+    [
+        ((60.0, -100.0, 0.0, 76.0, 30.0, 200.0), 1),
+        ((60.0, -100.0, 0.0, 76.0, 100.0, 50.0), 1),
+        ((60.0, -20.0, 0.0, 76.0, 20.0, 200.0), 2),
+        ((60.0, -100.0, 0.0, 76.0, 100.0, 200.0), 0),
+    ],
+)
+def test_a_flash_reaches_round_an_edge_for_a_sixth_of_its_time_by_each_point(
+    wall: tuple[float, ...], points: int
+) -> None:
+    victim, at = [(150.0, 0.0, STAND)], (0.0, 0.0, 0.0)
+    full = _hurt(victim, FLASH, at)[0]
+    batch = _hurt(victim, FLASH, at, boxes=[wall])[0]
+    assert _flashed(batch) == pytest.approx(CORNER_SHARE * points * _flashed(full), abs=1.0)
+    # The strength stays that of the whole flash.
+    peak = [float(np.asarray(b.state["blind_peak"])[0, 1]) for b in (full, batch)]
+    assert peak[1] == (peak[0] if points else 0.0)
+
+
+def test_another_player_on_the_line_hides_a_flash_but_for_the_points_beside_it() -> None:
+    far, at = (300.0, 0.0, STAND), (0.0, 0.0, 0.0)
+    full = _flashed(_hurt([far, (150.0, 90.0, STAND)], FLASH, at)[0])
+    behind = _flashed(_hurt([far, (150.0, 0.0, STAND)], FLASH, at)[0])
+    # Both sides see past the other player. The line from above meets it.
+    assert behind == pytest.approx(2 * CORNER_SHARE * full, abs=1.0)
 
 
 def test_another_player_on_the_line_takes_a_share_off_and_one_beside_it_does_not() -> None:
@@ -244,3 +325,32 @@ def test_a_second_flash_adds_the_time_that_is_left_of_the_first() -> None:
     # A flash behind the player is weaker (180 of 255) and shorter (0.6): the stronger strength stays.
     assert int(np.asarray(batch.state["blind_ticks"])[0, 1]) == first - 20 + round(0.6 * 8.0 / TICK)
     assert float(np.asarray(batch.state["blind_peak"])[0, 1]) == 1.0
+
+
+@pytest.mark.parametrize("marks", [{}, {"glass": True}, {"grate": True}])
+def test_a_wall_a_pane_and_a_fence_stop_a_grenade_that_its_runner_carries(marks: dict[str, bool]) -> None:
+    batch, _, _ = _started((), 1, ENEMY, glass=False, rocket=False)
+    hook: Any = batch.hooks[0]
+    point, way = jnp.asarray([100.0, 0.0, 8.0]), jnp.asarray([300.0, 0.0])
+    free, _ = hook._shift(batch, point, 0, way)
+    assert np.asarray(free).tolist() == pytest.approx([400.0, 0.0, 8.0])
+    field = _field([(200.0, -100.0, 0.0, 204.0, 100.0, 200.0)], **marks)
+    world: Any = SimpleNamespace(
+        _hull_grid=tuple(jnp.asarray(x) for x in (field.floors, field.free, field.origin)),
+        _solid_grid=solid_grid_of(field),
+    )
+    stopped, _ = hook._shift(world, point, 0, way)
+    assert 170.0 <= float(stopped[0]) <= 200.0
+
+
+def test_the_area_table_of_a_blast_is_shut_by_glass_and_open_through_a_fence() -> None:
+    sim = _strip()
+    mesh = _box_mesh([(-500.0, -500.0, -20.0, 5000.0, 500.0, 0.0), (90.0, -500.0, 0.0, 94.0, 500.0, 300.0)])
+    marked = np.arange(len(mesh.faces)) >= 12
+    reaches = [
+        explosives.build_tables(sim, CollisionMesh(mesh.vertices, mesh.faces, **{mark: marked})).blast_reaches(
+            750.0, 0, 2
+        )
+        for mark in ("glass_faces", "grate_faces")
+    ]
+    assert reaches == [False, True]

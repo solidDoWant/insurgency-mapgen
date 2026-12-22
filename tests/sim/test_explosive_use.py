@@ -56,10 +56,10 @@ def _own(backend: str, batch: Any, hook: Any) -> dict[str, Any]:
     return {k: np.asarray(v)[0] for k, v in state.items()}
 
 
-def _cache_map(sight: int = 10, x: float = 550.0) -> SimMap:
-    """The corridor with a cache in area 6 in the first stage, `x` units along it."""
+def _cache_map(sight: int = 10, x: float = 550.0, z: float = 0.0) -> SimMap:
+    """The corridor with a cache in area 6 in the first stage, `x` units along it and its origin `z` above the floor."""
     sim = corridor_map(sight=sight)
-    cache = SimObjective("cache", (x, 50.0, 0.0), (6,))
+    cache = SimObjective("cache", (x, 50.0, z), (6,))
     return replace(sim, stages=(replace(sim.stages[0], objective=cache), *sim.stages[1:]))
 
 
@@ -310,14 +310,41 @@ def _cache_loss(batch: Any) -> float:
 
 
 CACHE_TRIES = [
-    ("frag", "weapon_m67", "grenade_m67", "blast", (100, 300, 600)),
     ("fire", "weapon_anm14", "grenade_anm14", "fire", (50, 200)),
     ("fire", "weapon_molotov", "grenade_molotov", "fire", (50, 200)),
 ]
+# Logged in the game in one tick: how far from the middle of the cache an explosive went off along the floor, and the
+# health the cache lost (build-01MAF7NHMBREZ19J32R76N2BEY). The origin of that cache is 8 units above the floor.
+CACHE_BANGS = [
+    ("grenade_m67", 39.31, 150.328),
+    ("grenade_m67", 240.88, 108.392),
+    ("grenade_m67", 539.72, 44.759),
+    ("rocket_rpg7", 130.35, 199.504),
+    ("rocket_rpg7", 289.08, 163.277),
+    ("rocket_rpg7", 560.47, 100.972),
+]
+
+
+@pytest.mark.parametrize(("definition", "distance", "lost"), CACHE_BANGS)
+def test_a_blast_is_measured_to_the_middle_of_the_cache(
+    backend: str, definition: str, distance: float, lost: float
+) -> None:
+    batch, _ = _batch(
+        backend,
+        _cache_map(x=550.0 - distance, z=8.0),
+        # The two players stand on the other side of the blast, so nobody is in its way.
+        (10, 9),
+        [{"frag": 1}, {}],
+        [ExplosiveCommand(0, 1, 0, "frag", 6)],
+        rules=True,
+        features=ExplosiveFeatures(frag=True),
+        definitions={"frag": definition},
+    )
+    assert _cache_loss(batch) == pytest.approx(lost, abs=0.5)
 
 
 @pytest.mark.parametrize(("tried", "distance"), [(row[:4], d) for row in CACHE_TRIES for d in row[4]])
-def test_a_cache_loses_the_health_measured_in_the_game(
+def test_a_cache_loses_the_health_a_fire_took_in_the_game(
     backend: str, tried: tuple[str, str, str, str], distance: int
 ) -> None:
     """The explosive goes off in the area of the cache, which stands `distance` units along the corridor from there."""
@@ -325,7 +352,7 @@ def test_a_cache_loses_the_health_measured_in_the_game(
     row = GOLDEN[f"cache.attacker.{cause}.{weapon}.{distance}.0.lost"]
     batch, _ = _batch(
         backend,
-        _cache_map(x=550.0 - distance),
+        _cache_map(x=550.0 - distance, z=8.0),
         # The two players stand on the other side of the blast, so nobody is in its way.
         (10, 9),
         [{kind: 1}, {}],
@@ -335,29 +362,6 @@ def test_a_cache_loses_the_health_measured_in_the_game(
         definitions={kind: definition},
     )
     assert _cache_loss(batch) == pytest.approx(row["expected"], abs=max(row["tolerance"], 0.01 * row["expected"]))
-
-
-@pytest.mark.parametrize("distance", [100, 300, 600])
-def test_a_cache_loses_what_a_rocket_took_in_the_game_when_it_lands_a_little_short(backend: str, distance: int) -> None:
-    """The measured rocket was fired from 1200 units at the floor `distance` units from the cache. It drops on its way,
-    so it lands up to 35 units nearer to the shooter."""
-    lost = float(GOLDEN[f"cache.attacker.blast.weapon_rpg7.{distance}.0.lost"]["expected"])
-    aimed, short = (
-        _cache_loss(
-            _batch(
-                backend,
-                _cache_map(x=550.0 - distance - off),
-                (10, 9),
-                [{"frag": 1}, {}],
-                [ExplosiveCommand(0, 1, 0, "frag", 6)],
-                rules=True,
-                features=ExplosiveFeatures(frag=True),
-                definitions={"frag": "rocket_rpg7"},
-            )[0]
-        )
-        for off in (0.0, 35.0)
-    )
-    assert short <= lost <= aimed
 
 
 def test_the_next_cache_starts_with_full_health(backend: str) -> None:

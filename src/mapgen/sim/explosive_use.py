@@ -298,14 +298,15 @@ def flash_rise(xp: Any, eyes: Any, yaw: Any, centre: Any, sees: Any) -> Any:
     return xp.where(sees, FLASH_RISE * xp.maximum(1.0 - distance / FLASH_RADIUS, 0.0) * share, 0.0)
 
 
-def flash_blinds(xp: Any, eyes: Any, yaw: Any, centre: Any, sees: Any, *, tick: Any, blind: Any) -> Any:
+def flash_blinds(xp: Any, eyes: Any, yaw: Any, centre: Any, share: Any, *, tick: Any, blind: Any) -> Any:
     """The blind state (`blind_peak`, `blind_from`, `blind_ticks`, each A) after a flash at `centre` this tick.
-    `eyes` is A x 3, `yaw` A (radians) and `sees` A (whether the blast sees each agent). A flash on a blinded agent
+    `eyes` is A x 3, `yaw` A (radians) and `share` A (the part of the flash's time that
+    reaches each agent: `mapgen.sim.flashlines`). A flash on a blinded agent
     lasts its own time plus what is left of the first, at the stronger of the two strengths."""
     peak0, start0, length0 = blind
     distance, angle = seen_from(xp, eyes, yaw, centre)
-    peak, seconds = flash_peaks(xp, distance, angle, sees)
-    length = xp.round(seconds / TICK).astype(xp.int32)
+    peak, seconds = flash_peaks(xp, distance, angle, share > 0.0)
+    length = xp.round(seconds * share / TICK).astype(xp.int32)
     hit = length > 0
     left = xp.maximum(start0 + length0 - tick, 0)
     return (
@@ -521,13 +522,14 @@ class ExplosiveSettings:
         launch_area: Any,
         geometry: tuple[Any, Any, Any, Any, Any],
         wobble: Any = None,
+        solid: Any = None,
     ) -> tuple[Any, Any, Any, Any, Any]:
         """Fire a launcher round from a player at `position` (feet) at `aim_point`, with the aim error knob
         `aim_spread` (degrees): the stop tick of its flight, point, area, armed flag and speed
         (`mapgen.sim.launcher_flight.fly`). `draws` holds four standard draws: the shooter's aim error in yaw and
         pitch (`aim_noise` on the JAX core) and the launcher spread in yaw and pitch (normal). `wobble` (`wobbles` x
         2) holds the even draws in -1..1 of a rocket's turns. `geometry` is (area rectangles, corner heights, sight
-        matrix, flight times, area grid)."""
+        matrix, flight times, area grid), and `solid` the field whose walls stop the round (JAX only)."""
         rects, heights, sight, times, grid = geometry
         eye = position + xp.asarray([0.0, 0.0, EYE_HEIGHT], dtype=position.dtype)
         line = aim_point - eye
@@ -547,7 +549,7 @@ class ExplosiveSettings:
         if wobble is not None and self.wobbles():
             assert self.round is not None
             turns = wobble_turns(xp, times, values, self.round.wobble, self.round.wobble_interval, wobble)
-        return fly(xp, eye, turned_line, values, launch_area, rects, heights, sight, times, grid, turns)
+        return fly(xp, eye, turned_line, values, launch_area, rects, heights, sight, times, grid, turns, solid)
 
     def blast_matrices(self, areas: int) -> np.ndarray[Any, np.dtype[np.bool_]]:
         """K x N x N: whether a blast of each kind's radius in area i reaches area j (none for smoke). A fire kind
