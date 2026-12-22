@@ -222,7 +222,11 @@ int TriggerButtons(int client, bool fire)
         {
             // An empty gun: no trigger, and no reload without an order.
         }
-        else if (g_switchMode[client] == g_clipWeapon[client])
+        else if (OrderModeStep(client, weapon, buttons))
+        {
+            // The gun changes to the ordered fire mode first.
+        }
+        else if (g_orderMode[client] == ORDER_MODE_NONE && g_switchMode[client] == g_clipWeapon[client])
         {
             // The weapon fired more than one round for a press: a burst. Tap the fire-mode button,
             // in place of the trigger, once the burst is over, until it fires one round per press.
@@ -1430,7 +1434,7 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     }
     // A puppet never sprints: a sprinting player cannot fire.
     buttons &= ~(INS_FORWARD | INS_BACKWARD | INS_LEFT | INS_RIGHT | INS_DUCK | INS_PRONE | INS_ATTACK1 | INS_JUMP
-        | INS_RELOAD | INS_SPRINT | INS_FIREMODE | INS_USE);
+        | INS_RELOAD | INS_SPRINT | INS_FIREMODE | INS_USE | INS_LEAN_LEFT | INS_LEAN_RIGHT);
     if (jump)
     {
         buttons |= INS_JUMP;
@@ -1467,6 +1471,10 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     if (g_stance[client] == 1 && !prone && !throwing)
     {
         buttons |= INS_DUCK;
+    }
+    if (!throwing)
+    {
+        buttons |= OrderLeanKey(client, prone || wantProne);
     }
     if (throwing)
     {

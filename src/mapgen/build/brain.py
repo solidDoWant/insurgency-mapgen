@@ -73,7 +73,7 @@ from mapgen.build.puppet_throw import ThrowOrders
 from mapgen.sim.doors import PLAYER_MODES
 from mapgen.sim.evolve import ATTACK, decode, genome_vector
 from mapgen.sim.explosive_use import FIRE_KINDS, KINDS
-from mapgen.sim.intent import PRIMITIVES, Intent, Primitive
+from mapgen.sim.intent import FIRE_MODES, PRIMITIVES, Intent, Primitive
 from mapgen.sim.jaxlayered import JaxLayeredAttackerFactory
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.jaxscripted import JaxScriptedAttackerFactory, JaxTeamPolicy
@@ -354,6 +354,11 @@ def _intent(row: IntentArrays, p: int) -> Intent:
         reload=flag(row.reload),
         throw_kind=None if throw < 0 else (*KINDS, *FIRE_KINDS)[throw],
         throw_area=None if throw < 0 else integer(row.throw_area),
+        prone=row.prone is not None and flag(row.prone),
+        lean=0 if row.lean is None else integer(row.lean),
+        fire_mode=None if row.fire_mode is None or integer(row.fire_mode) < 0 else FIRE_MODES[integer(row.fire_mode)],
+        weapon_switch=row.weapon_switch is not None and flag(row.weapon_switch),
+        switch=row.switch is not None and flag(row.switch),
     )
 
 
@@ -588,6 +593,7 @@ class PuppetBrain:
                     w,
                     intent=_spaced(_wire_intent(o.player, i, waypoint), o),
                     aim_error=aim_errors.error(o.player, i, _aim_distance(o, aim_key(i))),
+                    stance="prone" if i.prone else w.stance,
                 )
                 for o, i, w in zip(observations, intents, wire, strict=True)
             ]

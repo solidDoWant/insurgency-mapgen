@@ -27,9 +27,15 @@ READ: Final[dict[str, str]] = {
     "primitive_side": "primitive",
     "reload": "reload",
     # `mapgen.build.puppet_throw` turns the kind and the area into view angles.
-    # An underbarrel launcher is not fired yet: a puppet cannot switch to it.
+    # An underbarrel launcher is not fired yet: `switch` takes out an RPG-7 or an AT4 only.
     "throw_kind": "throw",
     "throw_area": "throw",
+    # Prone is the stance of the command.
+    "prone": "stance",
+    "lean": "lean",
+    "fire_mode": "fire_mode",
+    "weapon_switch": "weapon_switch",
+    "switch": "switch",
 }
 
 # Field: why no puppet needs it. These steer level 0 itself or the training, not the body.
@@ -44,13 +50,9 @@ MISSING: Final[dict[str, str]] = {
     "pickup": "the brain never sets it; a puppet picks nothing up",
     "slide": "the brain drops it; a puppet neither sprints nor slides",
     "view_change": "the brain drops it; the plugin turns the view to the aim target with its own rule",
-    "lean": "the brain drops it; a puppet stands upright",
     "aim_group": "the brain drops it; the plugin aims at the same point of every target",
-    "switch": "the brain drops it; a puppet keeps the gun in its hands",
-    "weapon_switch": "the brain drops it; a puppet keeps the gun in its hands",
-    "fire_mode": "the brain drops it; the plugin switches a gun that fires a burst to one round for each press",
-    "prone": "the brain drops it; a puppet stands or crouches",
     "bipod": "the brain drops it; a puppet never deploys one",
+    "primitive_hold": "the brain drops it; the plugin holds every peek for 0.4 seconds",
 }
 
 # Orders of the simulator that are not in its intent, by the place that holds them, and what a puppet does.

@@ -20,6 +20,9 @@ PIE_CORNER = "pie_corner"
 PEEK = "peek"
 STRAFE_SHOOT = "strafe_shoot"
 PRIMITIVES = (PIE_CORNER, PEEK, STRAFE_SHOOT)
+# The fire modes in the order of `mapgen.sim.jaxmotor` (FIRE_AUTO, FIRE_SEMI, FIRE_BURST).
+FIRE_MODES = ("auto", "semi", "burst")
+FLAGS = ("prone", "weapon_switch", "switch")
 
 
 @dataclass(frozen=True)
@@ -54,7 +57,9 @@ class Intent:
     dropped item that the game's use search finds from the agent's eye and view (`mapgen.sim.jaxdrops`);
     it does nothing when drops are off. `throw_kind` (one of
     `mapgen.sim.explosive_use.KINDS` or `FIRE_KINDS`) and `throw_area` (a nav area) ask for an explosive of that kind
-    on that area; they come together, and level 0 refuses a throw the bot cannot make.
+    on that area; they come together, and level 0 refuses a throw the bot cannot make. `prone` overrides `crouch`.
+    `lean` is -1 (left), 0 or 1 (right). `fire_mode` is one of `FIRE_MODES`, None for the gun's own. `weapon_switch`
+    swaps the primary and the secondary, `switch` takes the launcher out or puts it away.
     """
 
     move_to: int | None = None
@@ -69,6 +74,11 @@ class Intent:
     pickup: bool = False
     throw_kind: str | None = None
     throw_area: int | None = None
+    prone: bool = False
+    lean: int = 0
+    fire_mode: str | None = None
+    weapon_switch: bool = False
+    switch: bool = False
 
     def __post_init__(self) -> None:
         if (self.throw_kind is None) != (self.throw_area is None):
@@ -76,9 +86,13 @@ class Intent:
         kinds = (*KINDS, *FIRE_KINDS)
         if self.throw_kind is not None and self.throw_kind not in kinds:
             raise PolicyFormatError(f"intent.throw_kind: {self.throw_kind!r} is not one of {kinds}")
+        if self.fire_mode is not None and self.fire_mode not in FIRE_MODES:
+            raise PolicyFormatError(f"intent.fire_mode: {self.fire_mode!r} is not one of {FIRE_MODES}")
+        if self.lean not in {-1, 0, 1}:
+            raise PolicyFormatError("intent.lean: expected -1, 0 or 1")
 
     def to_dict(self) -> dict[str, object]:
-        """The JSON form. The reload and throw keys appear only when set, so an intent without them is the
+        """The JSON form. The keys from `reload` on appear only when set, so an intent without them is the
         same bytes as before they existed."""
         p = self.primitive
         extra: dict[str, object] = {}
@@ -89,6 +103,13 @@ class Intent:
         if self.throw_kind is not None:
             extra["throw_kind"] = self.throw_kind
             extra["throw_area"] = self.throw_area
+        for key in FLAGS:
+            if getattr(self, key):
+                extra[key] = True
+        if self.lean:
+            extra["lean"] = self.lean
+        if self.fire_mode is not None:
+            extra["fire_mode"] = self.fire_mode
         return {
             **extra,
             "aim_at": self.aim_at,
@@ -124,6 +145,12 @@ class Intent:
         throw_kind = d.get("throw_kind")
         if throw_kind is not None and not isinstance(throw_kind, str):
             raise PolicyFormatError(f"{where}.throw_kind: expected a string")
+        for key in FLAGS:
+            if not isinstance(d.get(key, False), bool):
+                raise PolicyFormatError(f"{where}.{key}: expected a boolean")
+        fire_mode = d.get("fire_mode")
+        if fire_mode is not None and not isinstance(fire_mode, str):
+            raise PolicyFormatError(f"{where}.fire_mode: expected a string")
         raw = d.get("primitive")
         primitive = None
         if raw is not None:
@@ -145,6 +172,9 @@ class Intent:
             pickup=bool(d.get("pickup", False)),
             throw_kind=throw_kind,
             throw_area=opt_int("throw_area"),
+            lean=opt_int("lean") or 0,
+            fire_mode=fire_mode,
+            **{key: bool(d.get(key, False)) for key in FLAGS},
         )
 
 
@@ -159,6 +189,7 @@ class IntentPolicy(Protocol):
 
 
 __all__ = [
+    "FIRE_MODES",
     "INTENT_SCHEMA_VERSION",
     "PEEK",
     "PIE_CORNER",
