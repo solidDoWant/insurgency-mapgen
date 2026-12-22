@@ -165,6 +165,12 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 | `w45.grenade_bounce` | After its first contact a grenade loses speed, slides along the floor and stops. | measured | Fitted to the `grenade_bounce.*` rows. A contact takes all of the speed into the surface. Friction takes 0.56 (m67) or 0.45 (m18) of that speed off the speed along the surface. The grenade then slows down by a constant for each shape and floor, 303 to 439 units per second squared. No grenade rises more than 7 units off a floor, so the model has no rebound. A wall drops a grenade at its foot. The measured share 0.36 to 0.38 of the speed after the wall is the part of one tick before the contact: the same throws end 6 units from it. The product of the friction of the grenade (0.8) and of the floor (0.8) gives 435 at the fall of 680, and the m67 on metal needs 439. So the engine multiplies the two values. The throw distances `grenade.*.overhand.0.0.distance` are not in the fit, and the model gives them within 3%. A single stop is an example: on two maps with the same pads it moved by up to 6%. Not measured: the slide of the f1, flash and incendiary (as the m67), a slope, and a contact at an angle to a wall. A cooked throw goes off as it lands, so the scripted throws do not slide. | `mapgen.sim.grenadebounce.settle` | tests/sim/test_grenade_bounce.py::test_a_grenade_travels_as_far_as_measured_on_each_floor | unguarded | `level0`, `level1`, `level2` | #4362 |
 | `w46.release_and_fuse` | A grenade leaves the hand a measured time after the press, and the fuse starts at a measured time. Cooking shortens the flight. | measured | release 1.81 s overhand and 1.48 s underhand. The molotov has one throw, released after 2.14 s. A cooked grenade leaves the hand 0.09 s after the end of the cook. This is a fit to the distances of two throws held for 2.5 s, and two others agree with it. Fuse starts 1.39 s (m84: 1.44 s) after the press, overhand, or at the release, underhand. The landing table holds the cook, the release and the blast of each kind, and levels 1 and 2 play them for players and for scripted throws. The time from the press to the blast does not depend on the release of an uncooked throw. The throw distances do, and they are checked too (`test_the_throw_distances_that_are_not_in_the_fit_agree`). | `mapgen.sim.grenadeenv.press_seconds` | tests/sim/test_grenadetable.py::test_each_kind_goes_off_at_its_own_time_from_the_press | unguarded | `level0`, `level1`, `level2` | #4240 |
 | `w47.armed_grenade_at_death` | A player who dies with an armed grenade drops it, and it goes off on the rest of its fuse. A cancelled cookable grenade stays in the hand. | measured | measured rules, behind `fuse_timing`. It is on in every stage of level 1, and level 2 plays the features of the last one. A dropped molotov breaks as it reaches the ground, 0.47 s after the death. The switch away from an armed grenade is checked too (`test_a_switch_away_from_an_armed_grenade_does_what_the_game_measured`): the smoke and the flash go off in the hand, and the molotov is kept. | `mapgen.sim.jaxexplosives.JaxExplosives` | tests/sim/test_engine_value_checks.py::test_a_holder_killed_with_an_armed_grenade_drops_it_and_it_goes_off_after_the_measured_time | unguarded | `level1`, `level2` | #4240 |
+| `c4.blast` | A C4 or an IED goes off with the blast of the other explosives. | measured | 380 damage times one minus distance over 1200, with the distance to the eye. 70 free hits between 246 and 725 units lie within 0.03 of it, for the C4 and the IED. A player on the line takes a quarter off, once. Behind a wall of 4 or 12 units an eye at 229 and 234 units takes three quarters, and one at 420 units nothing, so the penetration radius is between these; the theater says 240. The owner takes full damage. Line of blast, cover, armour, the factor for teammates and the loss of a cache are the code of a frag. The loss of a cache is not measured for a charge. No stage turns it on yet. | `mapgen.sim.jaxexplosives.JaxExplosives` | none | unguarded | `level1`, `level2` | none |
+| `c4.throw` | A C4 or an IED is thrown a short way and stays where it lands. | theater | throw speed 400 standing and 350 prone. The theater sets no `Gravity`, so it falls as a grenade does. Measured with a level view: the first contact is 186 to 193 units ahead after 0.42 to 0.44 s, and a C4 rests at 238 to 259 units. An IED rolls on to 294 and 371 units. Here both slide by the model of a round grenade. It has its own column in the landing table, so its reach is its own. The roll is not used. Sticking to a wall is not modelled: in the game a C4 (`AllowPlant` 1), but not an IED, can be planted on a surface within 48 units of the eye (static read). | `mapgen.sim.grenadeenv.throw_speeds` | none | unguarded | `level0`, `level1`, `level2` | none |
+| `c4.trigger` | The owner sets the charge off with the trigger, at any distance, and it goes off its fuse after the press. | engine | static read of `CINSRemoteBase` (server library sha256 5d7fa541): a press sets off all charges of the player, and no distance limit is set. Measured: without a press nothing happens for 6 s, and a press then works. The fuse is the theater's. Two charges that are due in one tick go off one tick apart, which is this project's own limit. | `mapgen.sim.jaxexplosives.JaxExplosives` | none | unguarded | `level1`, `level2` | none |
+| `c4.times` | A charge leaves the hand a set time after the press, and its trigger needs time to be taken in hand. | measured | Release 0.94 s after the press. The trigger takes a press 1.24 s after the release (C4); the IED 1.36 s, and it uses the value of the C4 here. The charge goes off 0.52 s after the press. From a pistol the press comes 1.14 s after the switch starts. A rifle takes 0.10 s longer to put away (from the view models), so 1.24 s is played for every gun. | `mapgen.sim.jaxexplosives.JaxExplosives` | none | unguarded | `level1`, `level2` | none |
+| `c4.owner_death` | The charge of a player who dies is gone, unless its fuse already runs. | measured | The charge is gone 0.5 s after the death without a blast (one try), and at once here. Static read: the death removes the weapon, and `CINSRemoteBase::UpdateOnRemove` removes its charges. That a charge whose fuse runs still goes off, and that one in the hand or in the air is gone too, is read and not measured. | `mapgen.sim.jaxexplosives.JaxExplosives` | none | unguarded | `level1`, `level2` | none |
+| `c4.one_charge` | A player has one charge out at a time. | model_choice | the game keeps a list of a player's charges without a limit that is known here; the theater lets a player carry 1. The owner can pick a charge up again in the game, and here not. Enemies do not notice a charge that lies. | `mapgen.sim.jaxexplosives.JaxExplosives` | none | unguarded | `level1`, `level2` | #3916 |
 | `explosives.set_off` | Damage from a bullet or a blast can set off a grenade or a charge that lies in the world. | not_modelled | nothing sets an explosive off early. A teammate can do it in the game only with `mp_friendlyfire_explosives` 1, which our servers set. Static read. | none | none | none | `level0` | #50: left out by the owner (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536) |
 | `explosives.direct_hit` | A thrown molotov or napalm round that hits a player directly does damage by its speed and does not go off. | not_modelled | a throw never hits a player directly. Not known: if a frag does this too. Static read. | none | none | none | `level0` | #4505: the owner wants it played (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536) |
 | `explosives.deafness` | A blast or a flash deafens a player for a time. | not_modelled | no deafness. The rule was not read in the library. | none | none | none | `level0` | #4505: the owner wants it played (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536) |
@@ -210,7 +216,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 ## Measured, not checked
 
-19 rows come from the engine or a measurement and have no engine check:
+23 rows come from the engine or a measurement and have no engine check:
 
 - `move.stock_hurry`
 - `stance.prone.fire`
@@ -229,12 +235,16 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 - `sound.callout_ranges`
 - `w4.weapon_lowering`
 - `w20.reload_in_sprint`
+- `c4.blast`
+- `c4.trigger`
+- `c4.times`
+- `c4.owner_death`
 - `perception.kill_feed_time`
 - `respawn.new_kit`
 
 ## Shared rules with no parity case
 
-51 rules that more than one level plays have no guard case:
+57 rules that more than one level plays have no guard case:
 
 - `move.step_height`
 - `move.players_block`
@@ -277,6 +287,12 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 - `w45.grenade_bounce`
 - `w46.release_and_fuse`
 - `w47.armed_grenade_at_death`
+- `c4.blast`
+- `c4.throw`
+- `c4.trigger`
+- `c4.times`
+- `c4.owner_death`
+- `c4.one_charge`
 - `w48.blast_damage`
 - `w51.fire_area`
 - `w54.launcher_flight`
