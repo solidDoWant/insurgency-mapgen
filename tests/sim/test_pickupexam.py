@@ -13,7 +13,7 @@ import numpy as np
 from mapgen.sim import pickupexam
 from mapgen.sim.level0env import Level0Config, scripted_policy
 
-STAGES_NAMED = ["movement", "aim", "move-and-shoot"]
+STAGES_NAMED = ["movement", "turn", "static-fire", "track", "aim", "move-and-shoot"]
 TRAINING = Level0Config(guns="full", episode_seconds=6.0, map_seeds=2)
 BATCH = 8
 

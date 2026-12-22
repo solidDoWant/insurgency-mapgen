@@ -18,8 +18,11 @@ from mapgen.sim.level0hook import scripted_level0
 from mapgen.sim.level1env import OPPONENT_TEAM, Level0Plug, Level1Config, Level1Env
 from mapgen.sim.level1heads import head_masks
 from tests.sim.test_level0hook import _fixture_field
-from tests.sim.test_level1_pickup_head import CAPACITY, ROWS, _decide
+from tests.sim.test_level1_pickup_head import CAPACITY, ROWS, _decide, pickups_played
 from tests.sim.test_level1env import _region_map, _tables
+
+__all__ = ["pickups_played"]  # the fixture
+pytestmark = pytest.mark.usefixtures("pickups_played")
 
 
 @pytest.fixture
@@ -97,8 +100,9 @@ def test_a_pickup_order_ends_done_when_the_bot_takes_the_ordered_item() -> None:
     _lay_item_in_front_of_learner_0(env)
     _decide(env, env.observation(), pickup=1)
     assert env.pickup_orders()[0].all()
-    env.step()
-    env.step()
+    # The order reaches level 0 after its latency.
+    for _ in range(5):
+        env.step()
     held, _ = env.pickup_orders()
     # Learner 0 looks at the item, so its press of use takes it: its order is done. Learner 1 took nothing and is
     # still under way.
@@ -117,8 +121,12 @@ def test_a_level_1_bot_draws_the_gun_it_picked_up_before_the_gun_can_fire() -> N
     own["item_gun"][:, 0] = opponent
     assert np.asarray(own["gun_kit"])[:, learner].tolist() == [learner]
     _decide(env, env.observation(), pickup=1)
-    env.batch.step()
-    own = env.batch.hook_state[env.batch.hooks.index(env._engagement)]
+    # The order reaches level 0 after its latency; the wait starts in the tick that takes the gun.
+    for _ in range(20):
+        env.batch.step()
+        own = env.batch.hook_state[env.batch.hooks.index(env._engagement)]
+        if np.asarray(own["gun_kit"])[0, learner] == opponent:
+            break
     assert np.asarray(own["gun_kit"])[:, learner].tolist() == [opponent]
     draw = GUNS[env._weapons[opponent]].draw
     assert draw is not None

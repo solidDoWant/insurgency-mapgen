@@ -40,7 +40,12 @@ def _placed(item_offset: tuple[float, float, float], *, search: float = 10.0, ha
     motors = motors._replace(
         yaw=motors.yaw.at[:, level0env.LEARNER].set(0.0), pitch=motors.pitch.at[:, level0env.LEARNER].set(pitch)
     )
-    return level0env.with_order(state, order)._replace(motors=motors, pickup_search=jnp.full(2, search, jnp.float32))
+    # The press counts in the step that it is made: no input delay.
+    return level0env.with_order(state, order)._replace(
+        motors=motors,
+        pickup_search=jnp.full(2, search, jnp.float32),
+        decision_noise=jnp.zeros_like(state.decision_noise),
+    )
 
 
 def _presses(use: bool = True, fire: bool = False) -> Any:
