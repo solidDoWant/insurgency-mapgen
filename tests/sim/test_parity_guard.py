@@ -169,7 +169,7 @@ def _drop_landing(level: str) -> float:
 
 
 def _landing_view(level: str) -> float:
-    """The degrees that the landing below the plateau throws the view of the learner up."""
+    """The degrees that the landing below the plateau throws the view of the learner down."""
     play = world.landing_view_level0 if level == "level0" else world.landing_view_level1
     return play(PLATEAU_START, FLOOR, 40)
 

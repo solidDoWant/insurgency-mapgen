@@ -58,6 +58,7 @@ from mapgen.sim import (
     jaxcache,
     jaxdrops,
     jaxguns,
+    jumping,
     kit_values,
     ladders,
     leaning,
@@ -110,6 +111,7 @@ from mapgen.sim.jaxmotor import (
     standing_on_ladder,
     teacher_view_change,
     to_world,
+    with_jump,
 )
 from mapgen.sim.level0tables import (
     MapTables,
@@ -514,6 +516,10 @@ class Level0Config:
     # some ticks later, and the health the landing costs (the engine's rule, `hullfield.fall_damage`) adds to
     # `fall_lost`. Off: it lands in the tick it leaves the ledge, and the state, the steps and the output are as before.
     falling: bool = False
+    # Let the learner jump (`mapgen.sim.jumping`; needs `falling`): its intent asks for it, the game's rules decide, and
+    # the hull flies until it lands. An episode without a hull field has no height to jump over, so no bot jumps there.
+    # Off: the state, the steps and the output are as before.
+    jumping: bool = False
     # Let the target fire back at the learner (needs `falling`, whose health pool the damage comes off, and a gun).
     # The target aims through the same motor as the learner, with the episode's `reaction_time` and `aim_spread`:
     # each time the learner comes into its clear line of sight is a new aim target, so its aim holds still for the
@@ -604,8 +610,13 @@ class Level0Config:
         if not (self.ray_step > 0.0) or round(rays.RANGE / self.ray_step) * self.ray_step != rays.RANGE:
             raise Level0EnvError("ray_step must be above 0 and divide the ray range")
         self._check_gun()
+        self._check_jump()
         if self.batch < 1 or not (self.dt > 0.0) or not (self.episode_seconds >= self.dt):
             raise Level0EnvError("batch must be at least 1 and episode_seconds at least one step of dt > 0")
+
+    def _check_jump(self) -> None:
+        if self.jumping and not self.falling:
+            raise Level0EnvError("a jump needs falling: a bot that jumps comes down over time")
 
     def _ladder_maps(self) -> tuple[MicroMap, ...]:
         """With `ladder_training`, the `ladder` micro-maps that join the regions, since the stock maps have no ladder:
@@ -1171,6 +1182,9 @@ class StepInfo(NamedTuple):
     # The episode was still running when the step began: a dead bot, or one at its goal, plays no more steps, and a
     # mean over an episode is over these steps only (None: every step counts).
     running: Any = None
+    # With the jump on (None without it): the learner took off in this step, and it is in the air at its end.
+    jumped: Any = None
+    airborne: Any = None
 
 
 # What a step of an ended episode records as nothing: the frozen bot does not see, shoot, hit or fall.
@@ -2714,6 +2728,10 @@ def _wall_ahead(state: Level0State, motor: MotorState) -> jax.Array:
     return result
 
 
+def _with_jump(motors: MotorState, jumps: bool) -> MotorState:
+    return with_jump(motors) if jumps else motors
+
+
 def _with_crouch(motors: MotorState, crouch: bool) -> MotorState:
     """The bots' motor states with a standing eye state when the crouch switch is on, else unchanged."""
     if not crouch:
@@ -2741,7 +2759,10 @@ def leaned_points(motor: MotorState) -> tuple[jax.Array, jax.Array]:
 
 
 def _with_switch_history(past: IntentArrays, config: Level0Config) -> IntentArrays:
-    """The intent history with a switch column (launcher out) when the stage plays a launcher, else without."""
+    """The intent history with a switch column (launcher out) when the stage plays a launcher and a jump column with
+    the jump on, else without."""
+    if config.jumping:
+        past = past._replace(jump=jnp.zeros(past.fire.shape, jnp.bool_))
     return past if not config.has_launcher_inputs else past._replace(switch=jnp.ones(past.fire.shape, jnp.bool_))
 
 
@@ -2766,6 +2787,10 @@ def _applied(state: Level0State, action: IntentArrays, key: jax.Array) -> tuple[
         action = action._replace(switch=None)
     elif action.switch is None:
         action = action._replace(switch=jnp.ones(state.history.switch.shape[1:], jnp.bool_))
+    if state.history.jump is None:
+        action = action._replace(jump=None)
+    elif action.jump is None:
+        action = action._replace(jump=jnp.zeros(state.history.jump.shape[1:], jnp.bool_))
     if state.history.use is None:
         action = action._replace(use=None)
     elif action.use is None:
@@ -2780,6 +2805,9 @@ def _applied(state: Level0State, action: IntentArrays, key: jax.Array) -> tuple[
     lag = jnp.minimum(drawn, state.lag + 1)
     applied = _taught(jax.tree.map(lambda past: past[lag], history), state.primitives, state.slides)
     applied = applied._replace(fire=applied.fire & _can_fire(state)[LEARNER])
+    if applied.jump is not None:
+        # Without a hull field there is no height, so nothing to jump over.
+        applied = applied._replace(jump=applied.jump & state.has_hull)
     return history, applied._replace(view_change=None) if scripted else applied, lag
 
 
@@ -3167,7 +3195,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         climbing=False if state.climb_link is None else state.climb_link[LEARNER] >= 0,
         melee=_melee_of(state),
         body_fits=_body_fits(state, before),
-        grounded=True if state.fall_speed is None else state.fall_speed[LEARNER] <= 0.0,
+        grounded=True if state.fall_speed is None else state.fall_speed[LEARNER] == 0.0,
         water=water.depth(jnp, state.water[state.map_id], agents[LEARNER]),
         **lowering,
         **_through(state, model),
@@ -3284,6 +3312,14 @@ def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> 
                 nav = jax.vmap(episode)(jnp.arange(batch))
             return jnp.where(state.has_hull[:, None, None], hull, nav)
 
+        if state.motors.airborne_jump is not None:
+            # A bot in the air flies: no step up, and walls and roofs at the height of its feet.
+            flies = _in_air(state, motion)[:, :bots].reshape(-1)
+            ways = (starts.reshape(-1, 3), ends.reshape(-1, 3))
+            air = jax.lax.cond(jnp.any(flies), lambda: _flight(state, motion, *ways, bots), lambda: _no_flight(ways[0]))
+            place = jnp.concatenate([air.position[:, :2], air.floor[:, None]], axis=1)
+            hull = jnp.where(flies[:, None], place, hull.reshape(-1, 3)).reshape(batch, bots, 3)
+
         # The nav ground reads every link of the episode's map for each bot, the largest part of a step's memory
         # traffic, and a batch on regions with a mesh throws all of it away: run it only when an episode needs it.
         moved: jax.Array = jax.lax.cond(jnp.all(state.has_hull), lambda: hull, with_nav)
@@ -3303,9 +3339,14 @@ def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> 
             floors = result[..., 2]
         else:
             speed = state.fall_speed
+            if state.motors.airborne_jump is not None:
+                speed = jnp.where(_take_offs(state, motion), -jumping.TAKE_OFF_SPEED, speed)
 
             def air_height(i: int, z: jax.Array, floor: jax.Array) -> jax.Array:
-                return hullfield.fall_step(z, speed[:, i, None], floor, state.dt[:, None])[0]
+                dt = state.dt[:, None]
+                if state.motors.airborne_jump is not None:
+                    return jumping.air_step(z, speed[:, i, None], floor, jnp.inf, False, dt)[0]
+                return hullfield.fall_step(z, speed[:, i, None], floor, dt)[0]
 
             result, floors = hullfield.players_fall(
                 *players, world=world, air_height=air_height, falls=~_grounded(state, None)
@@ -3789,6 +3830,7 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
             landed=landed,
             side=jax.random.uniform(jax.random.fold_in(key, 13), minval=-1.0, maxval=1.0),
             struck=struck,
+            **_jump_punch(motion),
         ),
         watched=watched,
         carried_out=carried_out,
@@ -3828,8 +3870,18 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
             launcher_kind=state.launcher_kind,
             launcher_range=None if state.launcher_kind is None else jnp.linalg.norm(shot - target.position),
             fall_health=fall_health,
+            jumped=None if before.airborne_jump is None else motion.learner.airborne_jump & ~before.airborne_jump,
         ),
     )
+
+
+def _jump_punch(motion: _Motion) -> dict[str, Any]:
+    """What a jump of the learner adds to its view punch (`viewpunch.step`): the take-off, and the steeper landing."""
+    after = motion.learner.airborne_jump
+    if after is None:
+        return {}
+    takes_off = after & ~motion.before.airborne_jump
+    return {"jumped": after, "added": jnp.where(takes_off, jnp.asarray(jumping.TAKE_OFF_PUNCH, jnp.float32), 0.0)}
 
 
 def _at_doors(state: Level0State, motion: _Motion) -> tuple[_Motion, jax.Array]:
@@ -3861,6 +3913,65 @@ def _grounded(state: Level0State, climbs: tuple[jax.Array, jax.Array] | None) ->
     return grounded
 
 
+def _take_offs(state: Level0State, motion: _Motion) -> jax.Array:
+    """The bots (batch x 2) that jump in this step."""
+    after = jnp.stack([motion.learner.airborne_jump, motion.target.airborne_jump], axis=1)
+    result: jax.Array = after & ~state.motors.airborne_jump
+    return result
+
+
+def _in_air(state: Level0State, motion: _Motion) -> jax.Array:
+    """The bots (batch x 2) that `jumping.fly` moves in this step: those that jump, and those in the air since a step
+    before, by a jump or over a ledge."""
+    after = jnp.stack([motion.learner.airborne_jump, motion.target.airborne_jump], axis=1)
+    return (after | (state.fall_speed != 0.0)) & ~_grounded(state, None)
+
+
+def _no_flight(starts: jax.Array) -> jumping.Flight:
+    still = jnp.zeros(starts.shape[0], jnp.float32)
+    return jumping.Flight(starts, still, still, starts[:, 2])
+
+
+def _flight(  # noqa: PLR0917
+    state: Level0State, motion: _Motion, starts: jax.Array, ends: jax.Array, bots: int, head: Any = None
+) -> jumping.Flight:
+    """The step in the air of the first `bots` bots of every episode (rows of batch x `bots`), whether they are in the
+    air or not, from `starts` toward `ends`. `head` (a row each): the head of an enemy under the bot."""
+    heights_table, origin = state.hull_heights, state.hull_origin
+    if state.passage is not None:
+        heights_table, origin = state.passage.heights, state.passage.origin[state.map_id]
+    stances = jnp.stack(_body_stances(motion)[:bots], axis=1).reshape(-1)
+    heights = jnp.asarray(hullfield.STANCE_HEIGHTS, jnp.float32)[stances]
+
+    def one(m: Any, origin: Any, start: Any, end: Any, speed: Any, up: Any, height: Any, dt: Any, head: Any) -> Any:  # noqa: PLR0917
+        return jumping.fly((heights_table, None, origin, m), start, end, speed, up, height, dt, head=head)
+
+    result: jumping.Flight = jax.vmap(one)(
+        jnp.repeat(state.map_id, bots),
+        jnp.repeat(origin, bots, axis=0),
+        starts,
+        ends,
+        state.fall_speed[:, :bots].reshape(-1),
+        _take_offs(state, motion)[:, :bots].reshape(-1),
+        heights,
+        jnp.repeat(state.dt, bots),
+        jnp.full(starts.shape[0], -jnp.inf, jnp.float32) if head is None else head,
+    )
+    return result
+
+
+def _after_flight(
+    state: Level0State, new: Level0State, info: StepInfo, climbs: tuple[jax.Array, jax.Array] | None
+) -> tuple[Level0State, StepInfo]:
+    """`new` and `info` with the jumps of the bots that are down again ended, when the jump is on."""
+    if new.motors.airborne_jump is None:
+        return new, info
+    # A bot on the ground has no speed; in the air it always has some at the end of a step.
+    airborne = (new.fall_speed != 0.0) & ~_grounded(state, climbs)
+    motors = jumping.flown(new.motors, airborne, (state.time + state.dt)[:, None])
+    return new._replace(motors=motors), info._replace(airborne=airborne[:, LEARNER])
+
+
 def _falls(
     state: Level0State,
     motion: _Motion,
@@ -3879,6 +3990,18 @@ def _falls(
     before = jnp.stack([motion.before.position, state.motors.position[:, TARGET]], axis=1)
     height, speed, landed = hullfield.fall_step(before[..., 2], state.fall_speed, floors, state.dt[:, None])
     grounded = _grounded(state, climbs)
+    if state.motors.airborne_jump is not None:
+        flies = _in_air(state, motion)
+        ways = (before.reshape(-1, 3), positions.reshape(-1, 3))
+        # The place is settled, by the world and by the other player: the flight to it gives the height.
+        air = jax.lax.cond(
+            jnp.any(flies),
+            lambda: _flight(state, motion, *ways, 2, floors.reshape(-1)),
+            lambda: _no_flight(ways[0]),
+        )
+        height = jnp.where(flies, air.position[:, 2].reshape(flies.shape), height)
+        speed = jnp.where(flies, air.speed.reshape(flies.shape), speed)
+        landed = jnp.where(flies, air.landed.reshape(flies.shape), landed)
     held = jnp.where(grounded, positions[..., 2], height)
     speed = jnp.where(grounded, 0.0, speed)
     landed = jnp.where(grounded, 0.0, landed)
@@ -3985,6 +4108,7 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
     if fall is not None:
         lost = fall[1] if info.taken is None else fall[1].at[:, LEARNER].add(info.taken)
         new = new._replace(fall_speed=fall[0], fall_lost=lost, under_water=under)
+        new, info = _after_flight(state, new, info, climbs)
         # The learner's own health follows its falls and the target's rounds, and losing all of it ends the episode.
         obs = obs._replace(health=_health(lost))
         done = done | _dead(lost)
@@ -4504,9 +4628,12 @@ def _draw(
                 _with_crouch(
                     _with_lean(
                         _with_weapon_lowering(
-                            motors
-                            if config.guns == "off"
-                            else motors._replace(punch=jnp.zeros((batch, 2, 2), jnp.float32)),
+                            _with_jump(
+                                motors
+                                if config.guns == "off"
+                                else motors._replace(punch=jnp.zeros((batch, 2, 2), jnp.float32)),
+                                config.jumping,
+                            ),
                             config.weapon_lowering,
                         ),
                         config.lean,

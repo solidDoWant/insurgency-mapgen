@@ -823,15 +823,22 @@ def watch_view(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]
     return to_intents(order)._replace(view_change=jnp.zeros(2, jnp.float32)), jnp.maximum(carry, own.view[1])
 
 
+def watch_view_down(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
+    """`watch_view` with the most degrees that the view it saw pointed down."""
+    intents, _ = watch_view(params, carry, own, order)
+    return intents, jnp.maximum(carry, -own.view[1])
+
+
 def highest_view(env: Level1Env) -> float:
-    """The highest pitch that the learner of `env`, a `watch_view`, has seen."""
+    """The highest pitch that the learner of `env`, a `watch_view`, has seen. For
+    `watch_view_down` it is the lowest, negated."""
     hook, own = env._level0_hook, env.batch.hook_state[0]
     assert hook is not None
     return float(jax.tree_util.tree_unflatten(hook._tree, [own[n] for n in hook._names])["carry"].net[0, 0])
 
 
 def landing_view_level0(start: Point, goal: Point, ticks: int) -> float:
-    """The most degrees that a walk of a level 0 learner off a ledge throws the view it sees above its aim."""
+    """The most degrees that a walk of a level 0 learner off a ledge throws the view it sees below its aim."""
     config = replace(
         level0env.Level0Config(batch=2, episode_seconds=ticks * TICK + 2.0, falling=True),
         region_sources={"parity_coop": yard()},
@@ -847,13 +854,13 @@ def landing_view_level0(start: Point, goal: Point, ticks: int) -> float:
         action = action._replace(move_point=jnp.tile(jnp.asarray(goal, jnp.float32), (2, 1)))
         result = stepper(state, action._replace(view_change=jnp.zeros((2, 2), jnp.float32)))
         state, obs = result.state, result.observation
-        most = max(most, float(np.asarray(obs.pitch)[0] - np.asarray(state.motors.pitch)[0, 0]))
+        most = max(most, float(np.asarray(state.motors.pitch)[0, 0] - np.asarray(obs.pitch)[0]))
     return most
 
 
 def landing_view_level1(start: Point, goal: Point, ticks: int) -> float:
-    """The same for a learner of level 1's world: the highest pitch its level 0 is given, its aim being level."""
-    env = level1_env(yard(), start, watch_view, carry=NO_VIEW_SEEN)
+    """The same for a learner of level 1's world: the lowest pitch its level 0 is given, its aim being level."""
+    env = level1_env(yard(), start, watch_view_down, carry=NO_VIEW_SEEN)
     goto = move_to_area(env, nearest_area(yard(), goal))
     for _ in range(ticks):
         env.step(goto)

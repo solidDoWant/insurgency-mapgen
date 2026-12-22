@@ -61,7 +61,7 @@ tests/sim/test_stance_room.py::test_a_body_passes_the_measured_gap_of_its_stance
 tests/sim/test_stance_room.py::test_a_prone_bot_gets_up_as_far_as_the_ceiling_lets_it: "static read of `CheckStance`: a taller stance only where its body fits, tried again while the order stays"
 tests/sim/test_stuckguard.py::test_the_stuck_start_jump_side_and_end_follow_the_plugins_guard: "the plugin's own guard, played beside the simulator"
 tests/sim/test_viewpunch.py::test_a_bullet_throws_the_view_up_by_its_damage_and_the_place_it_hits: "static read of the view punch in the damage code of the player, stated in the test"
-tests/sim/test_viewpunch.py::test_a_landing_throws_the_view_up_by_its_speed: "static read of `CINSGameMovement::DoFallEffects` with the theater keys `stamina/land_viewpunch_*`"
+tests/sim/test_viewpunch.py::test_a_landing_throws_the_view_as_measured: "measured on five plain drops each: 0.750 degrees down at 275 units/s, 4.875 up at 562.5"
 tests/sim/test_voice_lines.py::test_a_voice_carries_as_far_as_the_engines_sound_filter_lets_a_60_db_sound: "static read of `CPASAttenuationFilter::Filter` (2000 / attenuation), and the `TALKING` level of the sound scripts"
 tests/sim/test_water.py::test_a_burning_player_who_steps_into_water_is_out_and_the_fire_lights_no_one_in_it: "static read of `CINSPlayer::FlameThink`: out from 1 unit of water"
 tests/sim/test_water.py::test_water_slows_a_player_by_its_depth_and_the_stance: "static read of `CINSGameMovement::CheckWater` and `GetStanceMaxSpeed`: 12 and 42 units, 0.72"
