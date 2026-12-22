@@ -840,9 +840,9 @@ rows:
     rule: "A player sees a bullet hit something in front of it, also right beside it."
     source: model_choice
     value: "The last 4 impacts of the last 5 s, each with its age, kind and place, never the shooter. An impact is seen inside a view of 90 degrees, when walls, the eye line and smoke leave the line to it open. `position_noise` gives the error of the place and the time. At levels 1 and 2 a round still lands on its target, also when it misses."
-    implemented_at: [mapgen.sim.fireperception.observe_fire, mapgen.sim.jaxbatch.JaxBatch.point_sight]
+    implemented_at: [mapgen.sim.fireperception.observe_fire]
     engine_check: none
-    parity_case: none
+    parity_case: unguarded
     used_by: [level1, level2]
     owner: "#4272: where a missed round ends"
   - id: perception.tracers
@@ -851,7 +851,7 @@ rows:
     value: "Known from names only: `tracer_type`, `tracer_frequency` and `tracer_lowammo` of the ammunition in the theater, and tracer ammunition as a loadout choice. Nobody has read what the game draws. A bot hears the shot and sees its impact, so it lacks the line and the hint that a gun is nearly empty."
     implemented_at: []
     engine_check: none
-    parity_case: none
+    parity_case: not_modelled
     used_by: [level1, level2]
     owner: "#3916"
   - id: perception.radial_markers
@@ -860,7 +860,7 @@ rows:
     value: "Known from the names of the `sv_radial_*` settings only (duration, cooldown, view cone). Nobody has read the code. Callouts stand in for it: a teammate tells of an enemy it sees (`perception.callout_habits`)."
     implemented_at: []
     engine_check: none
-    parity_case: none
+    parity_case: not_modelled
     used_by: [level1, level2]
     owner: "#3916"
   - id: perception.tactical_map
@@ -1292,7 +1292,7 @@ rows:
     value: "skill knob `w42.armour_misread` (the chance at 2,000 units, default 0.5). 0 up to 300 units, then a straight line to 2,000. A recorded round has no sign of what a player thinks an enemy wears."
     implemented_at: [mapgen.sim.level0loadout.misread_shift]
     engine_check: none
-    parity_case: none
+    parity_case: unguarded
     used_by: [level0, level1]
     owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
   - id: w42.weapon_misread
