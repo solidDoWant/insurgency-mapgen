@@ -48,10 +48,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# What a breakable loses for each point of damage: the defaults of `func_breakdmg_bullet` and `func_breakdmg_club` (a melee
-# hit and a thrown grenade). The engine check agrees for bullets: a breakable of health 50 stands after one round of the
-# m4a1 (98 damage) and breaks at the second. `func_breakdmg_explosive` is 1.25, but the same breakable broke at 50 points
-# of blast damage and not at 40, so the measured 1 is played.
+# What a breakable loses for each point of damage: the defaults of `func_breakdmg_bullet` and `func_breakdmg_club` (a
+# melee hit and a thrown grenade). The engine check agrees for bullets: a breakable of health 50 stands after one round
+# of the m4a1 (98 damage) and breaks at the second. `func_breakdmg_explosive` is 1.25, but the same breakable broke at
+# 50 points of blast damage and not at 40, so the measured 1 is played.
 FACTORS: Final[Mapping[str, float]] = {"bullet": 0.5, "club": 1.5, "blast": 1.0}
 # The damage that a thrown grenade does to what it touches (`ResolveFlyCollisionCustom`), and its cause.
 GRENADE_DAMAGE: Final = 10.0
