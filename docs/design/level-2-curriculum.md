@@ -26,12 +26,14 @@ Each stage starts from the result of the stage before it (see "When a stage ends
 
 | Stage | Teaches | `objectives` | `respawns` | `counterattacks` | Explosives and smoke (*new*) | Episode |
 |---|---|---|---|---|---|---|
-| **L2-a respawns** | Groups and roles in a fight, with no objective | `none` | on | off | off | 120 game s from the stage start |
+| **L2-a respawns** | Groups and roles in a fight, with no objective | `none` | on, with no effect | off | off | 120 game s from the stage start |
 | **L2-b one checkpoint** | Take or hold one capture zone | `capture`, first stage only (*new* stage limit) | on | off | off | one objective clock, cut at 300 game s |
 | **L2-c several checkpoints** | Carry the team from one capture to the next | `capture` | on | off | off | up to 3 stages from a sampled start stage, cut at 900 game s |
 | **L2-d caches** | Destroy or guard caches, ranged destroy with launchers | `cache` | on | off | on | up to 3 stages, cut at 900 game s |
 | **L2-e counterattacks** | Hold a taken objective against a counterattack, then go on | `all` | on | on | on | full round |
 | **L2-f class mix** | Choose the class mix of the team (item D) | `all` | on | on | on | full round |
+
+**Respawns.** Level 2 plays the game's rule in every stage: there are no reinforcement waves. When a point is taken and the round goes on, the dead of both teams respawn at the spawns of the next stage. If a counterattack starts, they wait until it ends. A capture also gives each living attacker half of its missing health. A stage with one objective or with none (L2-a and L2-b) therefore brings nobody back.
 
 Every stage has `teammates` on. `doors` and `climbs` stay at their defaults (off), as in calibration, so that level 2 trains on the map that calibration checked. They turn on in the last stage, L2-f, once the simulator models them fully: today the door opening times wait on a measurement in the game. Loadout variety (*new*) is off in L2-a to L2-e, where every agent has the one fixed kit. It is on in L2-f only, the stage that teaches the class mix.
 
@@ -62,7 +64,7 @@ The commander gives orders to groups. It never picks a named tactic (item 10). O
    - **Start time *T*.** Now, or after 5, 10, 20 or 40 game seconds.
    - **Sync with group *G*** (optional, only when the `sync` knob allows it). The group leaves so that it arrives at its area when group *G* arrives at its own. The arrival times come from the walk table of the simulator map. The `coordination_jitter` knob adds a random offset to each synced start.
 4. **Utility (optional).** One group uses smoke or an explosive at a candidate area. This head is masked off when the stage's explosives switch is off, or when no member of the group carries one. With the contract on, the mask reads the last delivered `kit` report of each member.
-5. **Class mix (L2-f only).** At each respawn wave, the class of each bot that respawns, within the game's class and squad slot limits. The change applies at the respawn, as in the game (item D). This head is masked off in every other stage, and when loadout variety is off.
+5. **Class mix (L2-f only).** At each respawn, the class of each bot that respawns, within the game's class and squad slot limits. The change applies at the respawn, as in the game (item D). This head is masked off in every other stage, and when loadout variety is off.
 
 **Candidate areas.** The goal and utility areas are picked from a list of at most 64 nav areas, made fresh at each decision by a fixed rule: the areas of the active objective, the hold candidates of the stock-defender rule (within `HOLD_MAX` of the objective, the 24 nearest), the waypoints of each considered route, the last known positions of enemies, and the team's spawn areas. The list is sorted by area id. The model points at one entry. The list is a primitive: it names places, not plans.
 
@@ -95,7 +97,7 @@ The commander sees only what its bots report (item 10, information knobs). One d
 - **Its own bots,** one token each: position, nav area, health, alive or dead, the time to respawn, the current group and order, the skill knobs of the bot (the level-0 knobs and the level-1 inputs), the kit block of its gun (only the columns the simulator plays; `Level2Config.kit_stats`), the ammo estimate and the number of magazines (the bot's own estimate, never the true count).
 - **Known enemies,** one token each: the last reported position and the time since that report. A report arrives after the `report_delay` knob, and is lost with the chance `report_drop`.
 - **The objective:** the active stage, its kind, the capture progress, whether a counterattack runs, the time left on the clock, and the stages left.
-- **Counts:** own bots alive, own waves left, and the number of enemies reported in the last 10 seconds. The true enemy count is not an input, because a player does not see it.
+- **Counts:** own bots alive, and the number of enemies reported in the last 10 seconds. The true enemy count is not an input, because a player does not see it.
 - **The candidate areas,** one token each: position relative to the objective, walk time from each group's center, light level, and whether the area sees the objective.
 - **The routes,** one token each: the length and the walk time.
 - **Kits** (behind `Level2Config.kit_stats`, off by default): the kit block of each of the commander's own bots, added to its token. Each bot plays a gun of its own (attackers by slot, defenders by their share of kills) with that gun's cycle, magazine and reloads, and its rounds hit by hit group. The block holds only the columns the simulator plays (the cycle, magazine, spare magazines, both reloads, the chambered round and the drop-partial flag; a round-by-round gun's spares stay 0), and every other column is 0. The level-2 fingerprint records the token width and the played columns, so an older checkpoint reads `retrain`.

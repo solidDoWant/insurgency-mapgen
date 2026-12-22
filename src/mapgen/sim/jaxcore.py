@@ -2,7 +2,7 @@
 
 It plays a `mapgen.sim.workload.Scenario`: movement on the nav graph, the ray
 visibility lookup, the engagement model and the checkpoint rules (captures, caches,
-stages, waves and the end of a round), the rules of `mapgen.sim.jaxbatch`. Routes and geometry are built
+stages, respawns and the end of a round), the rules of `mapgen.sim.jaxbatch`. Routes and geometry are built
 on the host; the tick loop is one jitted
 `lax.while_loop`, `vmap`ped over rounds, so nothing leaves the device while
 rounds play.
@@ -65,7 +65,6 @@ class _State(NamedTuple):
     outcome: Any
     stage_done: Any  # S, tick a stage was taken or -1
     deadline: Any  # tick the round clock of the active objective runs out
-    waves: Any  # 3: attacker waves, defender waves, defender waves of the stage
     sanity: Any  # the sanity rule's state (`mapgen.sim.sanity`)
 
 
@@ -251,9 +250,6 @@ class JaxSimulator:
         stage_done = jnp.where(taken, s.stage_done.at[s.stage].set(tick), s.stage_done)
         win = taken & last
         advance = taken & ~last
-        waves = jnp.where(
-            advance, s.waves.at[0].add(cfg.wave_capture_increment).at[2].set(cfg.wave_count_defenders_per_obj), s.waves
-        )
         stage = jnp.where(advance, s.stage + 1, s.stage)
         capture = jnp.where(taken, 0.0, capture)
         deadline = jnp.where(advance, tick + self.clock, s.deadline)
@@ -262,46 +258,32 @@ class JaxSimulator:
             stage=stage,
             capture=capture,
             stage_done=stage_done,
-            waves=waves,
             outcome=jnp.where(win, 1, s.outcome),
             over=s.over | win | timeout,
             ended=jnp.where(win | timeout, tick, s.ended),
             deadline=deadline,
         )
-        return self._waves(s)
+        s = self._respawn_dead(s, advance & cfg.capture_respawns)
+        wiped = ~s.over & ~(s.alive & self.team_attacks).any()
+        return s._replace(
+            over=s.over | wiped, outcome=jnp.where(wiped, 2, s.outcome), ended=jnp.where(wiped, tick, s.ended)
+        )
 
-    def _waves(self, s: _State) -> _State:
-        cfg = self.scenario.settings
-        dead = ~s.alive
-        finale = s.stage == self.stages - 1
+    def _respawn_dead(self, s: _State, taken: Any) -> _State:
+        """When a stage was taken and the round goes on, the dead of both teams come back at the next stage's spawns."""
         revive = jnp.zeros(self.count, bool)
         area = s.goal
-        waves = s.waves
         for side, members in ((0, self.team_attacks), (1, ~self.team_attacks)):
-            ratio = (dead & members).sum() / members.sum()
-            if side == 0:
-                threshold = jnp.where(finale, cfg.wave_dpr_attackers_finale, cfg.wave_dpr_attackers)
-                budget = waves[0] > 0
-            else:
-                threshold = jnp.where(finale, cfg.wave_dpr_defenders_finale, cfg.wave_dpr_defenders)
-                budget = (waves[1] > 0) & (waves[2] > 0)
             size = self.place_count[s.stage, side]
-            called = ~s.over & budget & (ratio > 0) & (ratio >= threshold - 1e-9) & (size > 0)
-            who = dead & members & called
-            rank = jnp.cumsum(dead & members) - 1
-            chosen = self.places[s.stage, side, rank % jnp.maximum(size, 1)]
+            who = ~s.alive & members & taken & (size > 0)
+            rank = jnp.cumsum(~s.alive & members) - 1
             revive |= who
-            area = jnp.where(who, chosen, area)
-            if side == 0:
-                waves = jnp.where(called, waves.at[0].add(-1), waves)
-            else:
-                waves = jnp.where(called, waves.at[1].add(-1).at[2].add(-1), waves)
+            area = jnp.where(who, self.places[s.stage, side, rank % jnp.maximum(size, 1)], area)
         s = s._replace(
             alive=s.alive | revive,
             edge=jnp.where(revive, -1, s.edge),
             progress=jnp.where(revive, 0.0, s.progress),
             goal=area,
-            waves=waves,
         )
         return self._place(s)
 
@@ -341,14 +323,6 @@ class JaxSimulator:
 
     def _init(self) -> _State:
         count, f = self.count, jnp.float32
-        waves = jnp.asarray(
-            [
-                self.scenario.settings.wave_count_attackers,
-                self.scenario.settings.wave_count_defenders,
-                self.scenario.settings.wave_count_defenders_per_obj,
-            ],
-            jnp.int32,
-        )
         s = _State(
             edge=jnp.full(count, -1, jnp.int32),
             progress=jnp.zeros(count, f),
@@ -365,7 +339,6 @@ class JaxSimulator:
             outcome=jnp.asarray(0, jnp.int32),
             stage_done=jnp.full(self.stages, -1, jnp.int32),
             deadline=jnp.asarray(self.clock, jnp.int32),
-            waves=waves,
             sanity={k: jnp.asarray(v) for k, v in sanity_init(count).items()},
         )
         return self._place(s)

@@ -186,8 +186,9 @@ def _net_inputs() -> tuple[Any, Any, Any]:
 # level-1 round with combat began to hit by hit group: the health and deaths change, the pickup head does not.
 # Re-pinned again when a bot that owns its view began to walk slower to the side and back: the positions change, the
 # pickup head does not. Re-pinned again when a fire cycle began to play in whole game ticks: the rounds change, the
-# pickup head does not.
-DIGEST_BEFORE_THE_PICKUP_HEAD = "b4a964a2ce1630e032becf30212d25e6dba13f2db6d16389754318de58e872dc"
+# pickup head does not. Re-pinned again when the training waves got a random draw of their own: the net reads other wave
+# values, so one bot uses another explosive. With the old wave values the run still gives the digest it had before.
+DIGEST_BEFORE_THE_PICKUP_HEAD = "68836e3ca560bf07812019c1c308f2a65a62a3949af9679013c11b0ecb3ab06d"
 
 
 def _hooked_env(contract: bool) -> Level1Env:

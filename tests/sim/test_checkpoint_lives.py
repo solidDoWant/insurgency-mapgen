@@ -173,8 +173,8 @@ def test_a_pool_on_the_low_line_holds_the_reinforcement_until_the_next_loss(back
     assert reinforced["defenders_countdown"][0] == pytest.approx(50.0 - 0.4, abs=0.15)
 
 
-def test_waves_stay_the_default_and_the_batched_state_has_no_lives_keys() -> None:
-    assert ROUND_SERVER.respawn_mode == "waves"
+def test_the_games_rule_stays_the_default_and_the_batched_state_has_no_lives_keys() -> None:
+    assert ROUND_SERVER.respawn_mode == "game"
     rules = JaxCheckpointRules(_map(), ROUND_SERVER)
     assert rules.trace_key() == "checkpoint-rules"
     batch, _ = _play(_map(), _agents(1, 2, attack_at=2), ROUND_SERVER, limit=1.0, backend="jax")
@@ -182,16 +182,22 @@ def test_waves_stay_the_default_and_the_batched_state_has_no_lives_keys() -> Non
     assert not {"pool", "countdown", "respawn_at", "was_alive"} & set(own)
 
 
-def test_a_dead_defender_in_waves_mode_waits_for_a_wave_not_the_respawn_delay() -> None:
-    # Waves mode: one of two defenders dead is a ratio of 0.5, which calls a wave the same tick.
-    batch, rules = _play(_map(), _agents(1, 2, attack_at=2), ROUND_SERVER, hooks=(_kill_at(5.0, VICTIM),), limit=5.5)
-    assert batch.alive[0, VICTIM]
-    assert [w["team"] for w in rules.document(batch)["rounds"][0]["waves"]] == ["defenders"]
+def test_without_lives_mode_a_dead_defender_does_not_respawn_after_the_delay() -> None:
+    batch, rules = _play(_map(), _agents(1, 2, attack_at=2), ROUND_SERVER, hooks=(_kill_at(5.0, VICTIM),), limit=7.0)
+    assert not batch.alive[0, VICTIM]
     assert "defenders_pool" not in rules.respawn_state(batch)
 
 
+def test_in_lives_mode_a_capture_brings_back_the_attackers_and_leaves_the_defenders_to_their_pool() -> None:
+    # Attacker 1 and the defender die for good: the pool of 2 lives is spent by 5 s. Attacker 0 takes the zone.
+    kills = ((3.0, 1), (2.0, 3), (4.0, 3), (6.0, 3))
+    batch, state = _run(_lives(lives_per_player=1), (), 31.0, attackers=2, attack_at=3, agent_kills=kills)
+    assert batch.alive[0].tolist() == [True, True, True, False]
+    assert state["defenders_pool"][0] == 2
+
+
 def test_respawns_switched_off_also_switch_off_the_lives_pool() -> None:
-    assert Features(respawns=False).game_settings(_lives()).respawn_mode == "waves"
+    assert Features(respawns=False).game_settings(_lives()).respawn_mode == "game"
 
 
 def test_an_unknown_respawn_mode_is_refused() -> None:

@@ -1,4 +1,4 @@
-"""The checkpoint rules: captures, caches, stages, counterattacks, waves and the end of a round.
+"""The checkpoint rules: captures, caches, stages, counterattacks, respawns and the end of a round.
 
 The rules are played by `mapgen.sim.jaxbatch.JaxCheckpointRules`; this module holds the constants and the
 functions they share, and `CheckpointRules`, which places the respawns.
@@ -7,10 +7,10 @@ The values are in `mapgen.sim.settings` (a cvar named on each).
 
 Stages. A round starts on stage 0. Only the active stage's objective counts.
 When it is taken, the next stage becomes active and the spawn zones of that
-stage take over (waves respawn there). The round ends when the last stage's
+stage take over. The round ends when the last stage's
 objective is taken (attackers win), when a counterattack retakes a capture
-zone or when no attacker is alive after the wave check (defenders win), or when the round clock runs out
-(time limit). Dead defenders with no waves left do not end the round: the game's checkpoint rule only
+zone or when no attacker is alive (defenders win), or when the round clock runs out
+(time limit). Dead defenders do not end the round: the game's checkpoint rule only
 counts the attackers.
 
 Round clock. As in the game, the clock resets at each capture: each objective
@@ -38,21 +38,30 @@ duration ends, the defenders win. Otherwise the counterattack ends and the
 stage advances. The last stage uses the finale delay and duration. A cache
 stage has no counterattack. With counterattacks off, a stage advances at once.
 
-Waves. When the dead share of a team reaches its dead-player ratio and the team
-has waves left, every dead agent of the team respawns in the active stage's
-spawn zone (the respawn wave time of our servers is zero). The attackers have
-`wave_count_attackers` waves, plus `wave_capture_increment` for each capture.
-The defenders have `wave_count_defenders` waves in all and
-`wave_count_defenders_per_obj` for each stage. The last stage uses the finale
-ratios. With `bm2_respawn`, the defenders appear instead at the spawn points
+Respawns. The mode has no reinforcement waves. When a stage is taken and the
+round goes on, every dead agent of both teams respawns in the spawn zones of
+the next stage; living agents stay where they are. If the capture starts a
+counterattack, this happens when the counterattack ends and the attackers still
+hold the zone. The last capture ends the round, so nobody respawns. An attack
+team that has died out loses at once, also in the tick in which a counterattack
+would have ended.
+With `bm2_respawn`, the defenders appear instead at the spawn points
 the `bm2_respawn` plugin would pick: any team's spawn point within `bm2_objmax`
 of the active objective (the radius grows by `bm2_retry_step` until a point
 is found, by `bm2_retry_extra` at most), and, from the second stage on, at
 least `bm2_capped` from the previous objective.
 
+Heal. A capture also gives each living attacker half of the health it misses,
+rounded down to a whole point. It does not wait for a counterattack to end.
+
+Training waves. A training stage with nothing to capture may add reinforcement
+waves (`mapgen.sim.settings.TrainingWaves`), which are no rule of the game: when
+the dead share of a team reaches its ratio and the team has waves left, its
+dead respawn in the active stage's spawn zone.
+
 Lives. With `respawn_mode` "lives" the defenders respawn as the `bm2_respawn`
-plugin of our servers has them, instead of in waves (the attackers keep their
-waves). The defenders share a pool of `lives_per_player` lives for each
+plugin of our servers has them, and a capture brings back the attackers only.
+The defenders share a pool of `lives_per_player` lives for each
 attacker. A defender that dies while the pool has lives respawns alone
 `respawn_delay` seconds later, in the active stage's defender respawn areas,
 and the pool loses one life then (never below zero). While the pool is low (at

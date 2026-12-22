@@ -308,7 +308,8 @@ def test_play_rounds_plays_the_rounds_from_its_first_round_as_play_does() -> Non
     assert not np.array_equal(later.ended_at, first.ended_at, equal_nan=True)
 
 
-STRICT = SanitySettings(stall_seconds=2.0, idle_seconds=1.0, camp_seconds=1.0)
+# In two against two the kills come in quick turns, so only a short stall flags several of these rounds.
+STRICT = SanitySettings(stall_seconds=0.5, idle_seconds=1.0, camp_seconds=1.0)
 
 
 def test_the_summary_carries_the_flags_and_a_normal_batch_is_not_suspect() -> None:
@@ -354,9 +355,11 @@ def test_flagged_rounds_are_not_recorded_when_the_cap_is_zero(tmp_path: Path) ->
 
 
 def test_the_replay_caption_names_the_flags_of_the_round(tmp_path: Path) -> None:
-    _, arrays, records = play.play(_scenario(), seed=SEED, rounds=1, record=(0,), sanity=STRICT)
-    assert records[0]["flags"][0]
-    assert records[0]["flags"].tolist() == arrays["flags"][0].tolist()
+    # Round 0 is over in 2 s with no flag, and round 1 stalls.
+    _, arrays, records = play.play(_scenario(), seed=SEED, rounds=2, record=(0, 1), sanity=STRICT)
+    assert not records[0]["flags"].any()
+    assert records[1]["flags"][0]
+    assert records[1]["flags"].tolist() == arrays["flags"][1].tolist()
 
 
 def _play_command(folder: Path, *seed: str) -> tuple[bytes, bytes, str]:

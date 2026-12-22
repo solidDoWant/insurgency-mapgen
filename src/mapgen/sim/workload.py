@@ -62,8 +62,8 @@ class Scenario:
     def __post_init__(self) -> None:
         if self.settings.counterattack_disable is False or self.settings.bm2_respawn:
             raise WorkloadError("the port needs counterattacks off and bm2_respawn off")
-        if self.settings.respawn_mode != "waves":
-            raise WorkloadError("the port needs the waves respawn mode")
+        if self.settings.respawn_mode != "game":
+            raise WorkloadError("the port needs the game's respawn mode")
         if self.sim_map.attacking_team is None or not self.sim_map.stages:
             raise WorkloadError("the scenario needs a map with an attacking team and stages")
         if not (len(self.teams) == len(self.spawns) == len(self.weapons)):
