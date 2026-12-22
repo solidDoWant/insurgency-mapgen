@@ -1731,6 +1731,9 @@ def rounds_level0(case: RoundCase) -> np.ndarray[Any, Any]:
         target_health=jnp.full_like(state.target_health, UNHURT),
         # The target can stand beyond the yard: the areas alone say that the learner sees it.
         has_hull=jnp.zeros_like(state.has_hull),
+        # It keeps its place in the step, on ground that has no end: a round meets the target where the step puts it.
+        half_width=jnp.full_like(state.half_width, 1e5),
+        target_route=jnp.broadcast_to(target, state.target_route.shape),
         seen_times=state.seen_times.at[:, 0].set(state.time),
         seen_points=state.seen_points.at[:, 0].set(target),
     )

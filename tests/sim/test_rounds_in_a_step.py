@@ -42,7 +42,14 @@ def _started(config: Level0Config, seed: int = 1) -> tuple[Level0State, Any]:
     """Episodes whose bots cannot die, and whose guns are ready and neither kick nor spread."""
     state, obs = reset(jax.random.key(seed), config)
     still = jax.tree.map(jnp.zeros_like, (state.recoil_table, state.target_recoil_table))
+    # A round takes a full health wherever it lands: a bot that walks is often hit in an arm or a leg.
+    deadly = [
+        model._replace(factors=jnp.full_like(model.factors, 10.0))
+        for model in (state.hit_model, state.target_hit_model)
+    ]
     return state._replace(
+        hit_model=deadly[0],
+        target_hit_model=deadly[1],
         target_health=jnp.full(BATCH, HEALTH, jnp.float32),
         fall_lost=state.fall_lost - HEALTH,
         recoil_table=still[0],
@@ -70,7 +77,6 @@ def test_the_health_lost_is_that_of_every_round_that_left_the_magazine() -> None
         landed = lost > 0.0
         assert landed.sum() > 50
         assert set(fired[landed].tolist()) == {1, 2}
-        # One round of the rifle takes a full health this near.
         assert lost[landed].tolist() == (100.0 * fired[landed]).tolist()
 
 
@@ -149,7 +155,8 @@ def _duel(lead: float, key: int = 5) -> tuple[np.ndarray[Any, Any], np.ndarray[A
 @pytest.mark.parametrize("lead", [0.05, -0.05])
 def test_only_the_one_whose_gun_is_ready_later_in_the_step_dies(lead: float) -> None:
     def dies_first(lead: float) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
-        learner, target = _duel(lead)
+        # Twelve rounds of the draw: about one pair in four hits.
+        learner, target = (np.concatenate(dead) for dead in zip(*(_duel(lead, key) for key in (5, 105)), strict=True))
         return (target, learner) if lead > 0.0 else (learner, target)
 
     # The pairs whose first gun hits when the second one fires nothing in the step: no aim is certain to hit.
