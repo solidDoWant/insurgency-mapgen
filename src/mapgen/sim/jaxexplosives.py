@@ -1106,7 +1106,7 @@ class JaxExplosives(ExplosiveSettings):
         drop_tick, drop_at, drop_area = own.get("drop_tick"), own.get("drop_at"), own.get("drop_area")
         land_point = own.get("land_point")
         land_release, land_air, press_at = own.get("land_release"), own.get("land_air"), own.get("press_at")
-        land_from = own.get("land_from")
+        land_from, land_row = own.get("land_from"), own.get("land_row")
         targets = own["command_target"]
         # Who throws prone: a host that models the stance writes ``prone`` in the core state. Without it nobody does.
         lying = core["prone"].astype(jnp.int32) if "prone" in core else jnp.zeros(alive.shape, jnp.int32)
@@ -1128,7 +1128,6 @@ class JaxExplosives(ExplosiveSettings):
             again, land_point, land_air, blast_tick, land_row = self._leave(
                 batch, own, core, there, lying, blast_tick, tick, velocity
             )
-            own = {**own, "land_row": land_row}
             walked = jnp.where((there & ~again)[:, None], positions[thrower, :2] - own["press_at"], 0.0)
             drift = jnp.where(again[:, None], 0.0, velocity[thrower] * land_air[:, None])
             carried = drift + walked
@@ -1146,14 +1145,14 @@ class JaxExplosives(ExplosiveSettings):
             arc_end = land_point
             if self._through is not None:
                 # A throw at a whole pane is followed until the pane.
-                row = jnp.maximum(own["land_row"], 0)
-                at_pane = (own["land_row"] >= 0) & (self._through["after"][row, 0] <= land_air + TICK / 2)
+                row = jnp.maximum(land_row, 0)
+                at_pane = (land_row >= 0) & (self._through["after"][row, 0] <= land_air + TICK / 2)
                 arc_end = jnp.where(at_pane[:, None], self._through["first"][row], land_point)
             touched, speed, falls = self._touches(flies, own, (land_from, arc_end, land_release, arc), core, tick)
             stops, body = touched.any(axis=-1), jnp.argmax(touched, axis=-1)
             land_air = jnp.where(stops, (tick - land_release).astype(jnp.float32) * TICK, land_air)
             land_point = jnp.where(stops[:, None], falls.at[:, 2].add(LAND_HEIGHT), land_point)
-            own = {**own, "land_row": jnp.where(stops, -1, own["land_row"])}
+            land_row = jnp.where(stops, -1, land_row)
             targets = jnp.where(stops, area[body], targets).astype(targets.dtype)
             # It bounces off a teammate, and off a protected player, and takes no health from them.
             touched = touched & (self._team[own["command_agent"]][:, None] != self._team) & hurtable
@@ -1262,7 +1261,8 @@ class JaxExplosives(ExplosiveSettings):
             flying = live & (state == PENDING) & (kinds != LAUNCHER)
             if local is not None:
                 flying = flying & ~local
-            throws = {**own, "land_from": land_from, "land_point": land_point, "land_air": land_air}
+            arcs = {"land_from": land_from, "land_point": land_point, "land_air": land_air, "land_row": land_row}
+            throws = {**own, **arcs}
             core = {**core, "breaking_taken": self._breaks(batch, core, throws, breaks, spots, kinds, flying, tick)}
         if cache_lost is not None:
             hurting = bursts & (kinds != FLASH) & (kinds != FIRE) & (kinds != INCENDIARY) & self._attacks[throwers]
@@ -1290,7 +1290,7 @@ class JaxExplosives(ExplosiveSettings):
             """What the grenade of slot `i` does in this tick."""
             (
                 (targets, count, state, blast_tick, hands_free_at, local, release, drop_tick, drop_at, drop_area),
-                (land_point, land_release, land_air, press_at),
+                (land_point, land_release, land_air, press_at, land_row),
                 (launch_point, launch_origin, launch_armed, launch_speed, smoke_center, smoke_until, charge, fire),
                 (health, alive, damage, victims, kills, ignited, blast_from, blast_hit_tick, blast_rise),
                 (punch, deaf, blind, stopped),
@@ -1383,7 +1383,8 @@ class JaxExplosives(ExplosiveSettings):
                 land_point = land_point.at[i].set(jnp.where(taken, lands_at, land_point[i]))
                 land_release = land_release.at[i].set(jnp.where(taken, tick + release_after, land_release[i]))
                 land_air = land_air.at[i].set(jnp.where(taken, lands_after, land_air[i]))
-                own = {**own, "land_row": own["land_row"].at[i].set(jnp.where(taken, through, own["land_row"][i]))}
+                assert land_row is not None
+                land_row = land_row.at[i].set(jnp.where(taken, through, land_row[i]))
                 press_at = press_at.at[i].set(jnp.where(taken, positions[agent, :2], press_at[i]))
             if launcher:
                 fires = lands & ~thrown
@@ -1511,7 +1512,7 @@ class JaxExplosives(ExplosiveSettings):
                 smoke_until = smoke_until.at[at].set(jnp.where(smokes, tick + self._smoke_ticks + 1, smoke_until[at]))
             return (
                 (targets, count, state, blast_tick, hands_free_at, local, release, drop_tick, drop_at, drop_area),
-                (land_point, land_release, land_air, press_at),
+                (land_point, land_release, land_air, press_at, land_row),
                 (launch_point, launch_origin, launch_armed, launch_speed, smoke_center, smoke_until, charge, fire),
                 (health, alive, damage, victims, kills, ignited, blast_from, blast_hit_tick, blast_rise),
                 (punch, deaf, blind, stopped),
@@ -1539,7 +1540,7 @@ class JaxExplosives(ExplosiveSettings):
 
         begin = (
             (targets, count, state, blast_tick, hands_free_at, local, release, drop_tick, drop_at, drop_area),
-            (land_point, land_release, land_air, press_at),
+            (land_point, land_release, land_air, press_at, land_row),
             (launch_point, launch_origin, launch_armed, launch_speed, smoke_center, smoke_until, charge, fire),
             (health, alive, damage, victims, kills, ignited, blast_from, blast_hit_tick, blast_rise),
             (punch, deaf, blind, stopped),
@@ -1547,7 +1548,7 @@ class JaxExplosives(ExplosiveSettings):
         begin = jax.tree.map(lambda x: jax.lax.convert_element_type(x, x.dtype), begin)
         (
             (targets, count, state, blast_tick, hands_free_at, local, release, drop_tick, drop_at, drop_area),
-            (land_point, land_release, land_air, press_at),
+            (land_point, land_release, land_air, press_at, land_row),
             (launch_point, launch_origin, launch_armed, launch_speed, smoke_center, smoke_until, charge, fire),
             (health, alive, damage, victims, kills, ignited, blast_from, blast_hit_tick, blast_rise),
             (punch, deaf, blind, stopped),
@@ -1604,6 +1605,7 @@ class JaxExplosives(ExplosiveSettings):
         if land_point is not None:
             own["land_point"], own["land_release"], own["land_air"] = land_point, land_release, land_air
             own["press_at"] = press_at
+            own["land_row"] = land_row
             own["land_from"] = land_from
             own["stood_at"] = jnp.where(alive[:, None], positions, jnp.nan)
             own["stood_in"] = area
