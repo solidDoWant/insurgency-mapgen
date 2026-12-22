@@ -28,7 +28,7 @@ import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.aimed_zoom import DEFAULT_FOV, zoom_factor
+from mapgen.sim.aimed_zoom import DEFAULT_FOV, magnifies, zoom_factor
 from mapgen.sim.armour import HIT_GROUPS, group_factor
 from mapgen.sim.constants import TICK
 from mapgen.sim.engagement import DEFAULT_PARAMS as ENGAGEMENT_DEFAULTS
@@ -234,9 +234,10 @@ def prepare(
     `armour` (off by default) scales the kill rate of the shots at each agent by the damage factor of the armour
     in its kit for the hit group the shooter aims at (`mapgen.sim.armour.group_factor`).
 
-    `aimed_zoom` (off by default) lengthens each agent's half distance by the zoom of its weapon's sights
-    (`mapgen.sim.aimed_zoom`), for a player whose FOV setting is `view_fov` degrees. A magnified optic sets the aimed
-    FOV to its scope FOV."""
+    A magnified optic in an agent's kit lengthens that agent's half distance by the zoom of its scope FOV
+    (`mapgen.sim.aimed_zoom`), for a player whose FOV setting is `view_fov` degrees. Other optics and iron sights get
+    no zoom unless `aimed_zoom` (off by default) is on: then each agent's half distance is also lengthened by the zoom
+    of its weapon's own sights."""
     if loadouts is None and loadout_variety:
         loadouts = sampled_loadouts(attackers, defenders, seed)
     if loadouts is None:
@@ -253,6 +254,11 @@ def prepare(
         replace(spec, loadout=view) for spec, view in zip(spawn_agents(sim, attackers, defenders), views, strict=True)
     ]
     hook = policies(len(agents))
+    scoped = [magnifies(view.optic) for view in views]
+    zoom = [
+        zoom_factor(weapon, view_fov, optic=view.optic) if aimed_zoom or magnified else 1.0
+        for weapon, view, magnified in zip(weapons, views, scoped, strict=True)
+    ]
     teams = [spec.team for spec in agents]
     engage = JaxEngagement(
         ["rifle"] * len(agents),
@@ -268,9 +274,8 @@ def prepare(
         )
         if armour
         else None,
-        aimed_zoom=[zoom_factor(w, view_fov, optic=v.optic) for w, v in zip(weapons, views, strict=True)]
-        if aimed_zoom
-        else None,
+        # None when no agent has a zoom, so that those rounds keep the step function without the factors.
+        aimed_zoom=zoom if aimed_zoom or any(scoped) else None,
     )
     rules = JaxCheckpointRules(sim)
     watch = JaxSanity(sanity)

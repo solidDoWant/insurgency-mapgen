@@ -56,7 +56,7 @@ CHOICE_ORDER: Final = (
 )
 AIM_NONE, AIM_GOAL, AIM_MOVE = 0, 1 + SLOTS, 2 + SLOTS  # the slots are choices 1 to SLOTS
 HEAD_SIZES: Final = {
-    "speed": 3,  # walk, run, sprint (reserved: always masked)
+    "speed": 3,  # walk, run, sprint (masked unless the bot has stamina)
     "stance": 2,  # stand, crouch
     "aim": 3 + SLOTS,
     "fire": 2,
@@ -72,7 +72,7 @@ HEAD_SIZES: Final = {
 }
 PICKUP_NONE: Final = 0  # the index of "none" in the pickup head; slot k is choice 1 + k
 RUN: Final = 1  # the index of "run" in the speed head
-SPRINT: Final = 2  # the index of "sprint" in the speed head, masked until stamina exists
+SPRINT: Final = 2  # the index of "sprint" in the speed head
 _REL = FEATURES.index("rel_x")
 _REACH = FEATURES.index("throw_reach")
 _POINT_TOLERANCE: Final = 8.0  # world units: an aim point this near an enemy slot is that slot
@@ -176,6 +176,12 @@ def fire_mask(mask: Any, speed: Any) -> Any:
     return mask & ~((jnp.asarray(speed) == SPRINT)[..., None] & (jnp.arange(2) == 1))
 
 
+def _speed_mask(obs: Observation, shape: tuple[int, ...]) -> Any:
+    """R x L x 3: walk and run, and sprint for a bot with stamina left (never without stamina in the observation)."""
+    some = jnp.zeros(shape, jnp.bool_) if obs.stamina is None else jnp.asarray(obs.stamina) > 0.0
+    return jnp.stack([jnp.ones(shape, jnp.bool_), jnp.ones(shape, jnp.bool_), some], axis=-1)
+
+
 def hold_mask(primitive: Any) -> Any:
     """R x L x holds: a hold needs a primitive, so only the first hold is possible when the primitive is none."""
     on = jnp.asarray(primitive) > 0
@@ -233,7 +239,7 @@ def head_masks(obs: Observation) -> dict[str, Any]:
     )  # R x L x kinds x targets
     throw = (held[..., :, None] & reached).reshape(*shape, -1)
     return {
-        "speed": jnp.concatenate([true((*shape, SPRINT), jnp.bool_), jnp.zeros((*shape, 1), jnp.bool_)], axis=-1),
+        "speed": _speed_mask(obs, shape),
         "stance": full(HEAD_SIZES["stance"]),
         "aim": aim,
         "fire": _fire_lasting(obs, shape),

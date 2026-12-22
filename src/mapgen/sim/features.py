@@ -31,10 +31,10 @@ run has none of that feature:
 - `armour`: off, the engagement model ignores armour. On, the rounds that `mapgen.sim.jaxplay.prepare` plays with it
   scale the kill rate of shots at each agent by the damage factor of the armour in its kit (`mapgen.sim.armour`).
   Like `racking`, it is not part of the scenario: the engagement hook reads the switch.
-- `aimed_zoom`: off, the engagement model's half distance does not depend on the sights. On, the rounds that
-  `mapgen.sim.jaxplay.prepare` plays with it lengthen each agent's half distance by the zoom of its weapon's
-  sights, or of its magnified optic (`mapgen.sim.aimed_zoom`). Like `racking`, it is not part of the scenario: the
-  engagement hook reads the switch.
+- `aimed_zoom`: off, only a magnified optic in an agent's kit lengthens its half distance, by the zoom of its
+  scope. On, the rounds that `mapgen.sim.jaxplay.prepare` plays with it also lengthen every other agent's half
+  distance by the zoom of its weapon's sights (`mapgen.sim.aimed_zoom`). Like `racking`, it is not part of the
+  scenario: the engagement hook reads the switch.
 - `slide`: off, a level-0 bot cannot slide (neither a chosen slide nor a crouch from a sprint). On, the
   level-0 environment lets the policy choose a slide, which a
   bot that has sprinted long enough starts with the measured profile (`mapgen.sim.jaxmotor`). Like `racking`,
