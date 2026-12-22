@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# Tests scripts/agents/pytest-remote-inner.sh, the test runner's side, with fake
+# systemd-run, systemctl, nix, uv and git.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+work=$(mktemp -d)
+trap '[[ ! -s $work/uv.pid ]] || kill -KILL "$(cat "$work/uv.pid")" 2>/dev/null || true; rm -rf "$work"' EXIT
+export FAKE=$work HOME=$work/home TMPDIR=$work/tmp
+tree=$HOME/wt/current
+mkdir -p "$work/bin" "$work/tmp" "$tree/scripts/agents"
+cp "$here/pytest-remote-inner.sh" "$here/run-capped-inner.sh" "$tree/scripts/agents/"
+cat >"$work/bin/systemd-run" <<'INNER'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"$FAKE/systemd-run.log"
+while [[ $1 != -- ]]; do shift; done
+shift
+exec "$@"
+INNER
+cat >"$work/bin/systemctl" <<'INNER'
+#!/usr/bin/env bash
+echo "$*" >>"$FAKE/systemctl.log"
+[[ ! -s $FAKE/uv.pid ]] || kill -TERM "$(cat "$FAKE/uv.pid")"
+INNER
+cat >"$work/bin/nix" <<'INNER'
+#!/usr/bin/env bash
+[[ "$1 $2" == "develop -c" ]] || exit 9
+exec "${@:3}"
+INNER
+cat >"$work/bin/uv" <<'INNER'
+#!/usr/bin/env bash
+echo "$*" >"$FAKE/uv.log"
+echo $$ >"$FAKE/uv.pid"
+[[ -z ${FAKE_HANG:-} ]] || exec sleep 1000
+rm "$FAKE/uv.pid"
+exit "${FAKE_STATUS:-0}"
+INNER
+cat >"$work/bin/git" <<'INNER'
+#!/usr/bin/env bash
+[[ "$1 $2 $3" == "worktree remove --force" ]] && rm -rf "$4"
+INNER
+chmod +x "$work"/bin/*
+export PATH="$work/bin:$PATH"
+cd "$tree"
+
+fail() {
+	echo "FAIL: $1" >&2
+	cat "$work/out" "$work/uv.log" >&2 2>/dev/null || true
+	exit 1
+}
+# run ARGS...: runs the script with an input that stays open, as ssh gives it.
+run() {
+	got=0
+	rm -f "$work"/*.log
+	./scripts/agents/pytest-remote-inner.sh "$@" >"$work/out" 2>&1 < <(exec sleep 20) || got=$?
+}
+workers() { grep -qF -- "-n 3 --dist loadgroup" "$work/uv.log"; }
+
+run -q tests/sim/test_a.py
+[[ $got -eq 0 ]] || fail "exit $got, want 0"
+grep -qF "run --locked pytest -n 3 --dist loadgroup -q tests/sim/test_a.py" "$work/uv.log" || fail "a file run has no workers"
+grep -qx MemoryMax=16G "$work/systemd-run.log" || fail "no memory cap"
+[[ -z $(ls -A "$work/tmp") ]] || fail "the environment file is left behind"
+FAKE_STATUS=1 run tests/sim
+[[ $got -eq 1 ]] || fail "test failure: exit $got, want 1"
+for args in "tests/sim/test_a.py::test_b" "-s tests/sim/test_a.py" "-sv tests/sim" "-xs tests/sim" \
+	"--capture=no tests/sim" "--capture no tests/sim" "--capture=tee-sys tests/sim" "-p no:xdist tests/sim"; do
+	# shellcheck disable=SC2086 # a list of arguments
+	run $args
+	! workers || fail "$args: runs in workers"
+	grep -qF -- "$args" "$work/uv.log" || fail "$args: pytest got other arguments"
+done
+for args in "-rs tests/sim" "-x -q tests/sim" "--capture fd tests/sim" "-k slow tests/sim"; do
+	# shellcheck disable=SC2086 # a list of arguments
+	run $args
+	workers || fail "$args: runs in one process"
+done
+
+# Only worktrees that no run used for three days go.
+mkdir "$HOME/wt/old" "$HOME/wt/recent"
+touch -d '5 days ago' "$HOME/wt/old" "$tree"
+run tests/sim
+[[ ! -e $HOME/wt/old && -e $HOME/wt/recent && -e $tree ]] || fail "the wrong worktrees were removed"
+
+# With every slot taken a run waits, and starts once one is free.
+exec 8>"$HOME/.cache/mapgen-test-slots/1"
+flock -n 8
+rm -f "$work"/*.log
+PYTEST_REMOTE_SLOTS=1 ./scripts/agents/pytest-remote-inner.sh tests/sim >"$work/out" 2>&1 < <(exec 8>&-; exec sleep 20) 8>&- &
+pid=$!
+for _ in $(seq 100); do grep -q waiting "$work/out" && break; sleep 0.05; done
+grep -q waiting "$work/out" || fail "a run without a slot does not say that it waits"
+[[ ! -e $work/uv.log ]] || fail "a run without a slot started"
+exec 8>&-
+wait "$pid" || fail "the run that waited failed"
+[[ -e $work/uv.log ]] || fail "the run that waited never started"
+
+# The end of the input stops the run.
+rm -f "$work"/*.log
+mkfifo "$work/input"
+FAKE_HANG=1 ./scripts/agents/pytest-remote-inner.sh tests/sim >"$work/out" 2>&1 <"$work/input" &
+pid=$!
+exec 7>"$work/input"
+for _ in $(seq 100); do [[ -s $work/uv.pid ]] && break; sleep 0.05; done
+running=$(cat "$work/uv.pid")
+exec 7>&-
+for _ in $(seq 100); do kill -0 "$running" 2>/dev/null || break; sleep 0.05; done
+! kill -0 "$running" 2>/dev/null || fail "the run goes on after its caller is gone"
+grep -q '^--user stop mapgen-pytest-.*\.scope$' "$work/systemctl.log" || fail "the scope was not stopped"
+wait "$pid" 2>/dev/null && fail "a stopped run reports success"
+echo "pytest-remote-inner_test.sh: ok"
