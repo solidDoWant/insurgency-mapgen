@@ -1242,22 +1242,13 @@ rows:
     used_by: [level0, level1]
     owner: "#3921"
   - id: w27.hit_silhouette
-    rule: "With a hit model, view, aim error and spread must land on a cell of the target's hit-group silhouette for a hit. The same cell sets the damage. A shooter within 45 degrees of the front or the back of the target's body meets the measured front view. Any other shooter meets the side view."
-    source: model_choice
-    value: "level 0 and levels 1 and 2 (same disc spread and pellets). Every round of a step lands, not one for each step. No shooter that stands for a puppet has an aim punch on its bullets (row `w8.recoil_aim_punch`). The bullets of a simulated stock bot follow it. The left and the right side share one map. The body faces the aim, or the last move of a bot that aims at nothing."
+    rule: "View, aim error and spread must land on a cell of the target's hit-group silhouette for a hit, also where no damage is asked for. The same cell sets the damage. A shooter within 45 degrees of the front or the back of the target's body meets the measured front view. Any other shooter meets the side view."
+    source: measured
+    value: "The map is measured shot by shot on the player model, for each stance. Level 0 and levels 1 and 2 (same disc spread and pellets). Every round of a step lands, not one for each step. No shooter that stands for a puppet has an aim punch on its bullets (row `w8.recoil_aim_punch`). The bullets of a simulated stock bot follow it. The left and the right side share one map. The body faces the aim, or the last move of a bot that aims at nothing."
     implemented_at: [mapgen.sim.bullet_hits.seen_view, mapgen.sim.jaxmotor.landing_damage, mapgen.sim.jaxbullets.BulletHits]
-    engine_check: none
+    engine_check: tests/sim/test_bullet_hits.py::test_a_round_at_the_leg_of_a_prone_target_seen_from_its_side_takes_what_the_engine_measured
     parity_case: shot_damage_from_the_side
     used_by: [level0, level1]
-    owner: "#3928"
-  - id: w28.hit_disc
-    rule: "Without a hit model, a round hits with an aim offset inside a disc at the target's distance."
-    source: model_choice
-    value: "the switch `target_health` is off. The disc size is unverified. Levels 1 and 2 do not play it: their rounds always land on the silhouette."
-    implemented_at: [mapgen.sim.jaxmotor.hit_box_offset]
-    engine_check: none
-    parity_case: none
-    used_by: [level0]
     owner: "#3928"
   - id: w29.hit_accounting
     rule: "A hit is a round fired with the target in sight. The target's health falls by the damage of the landing cell, and the reward pays health removed over 100."

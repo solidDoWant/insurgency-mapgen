@@ -37,7 +37,7 @@ import json
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
-from functools import partial
+from functools import cache, partial
 from typing import Any, Final, NamedTuple
 
 import jax
@@ -555,6 +555,13 @@ def hit_model(
     )
 
 
+@cache
+def plain_shape() -> HitModel:
+    """The body that the rounds of a bot meet when no hit model is asked for: a standing player with no armour."""
+    with jax.ensure_compile_time_eval():
+        return hit_model("weapon_m4a1")
+
+
 def landing_damage(
     model: HitModel, yaw_offset: Any, pitch_offset: Any, distance: Any, bearing: Any = None
 ) -> jax.Array:
@@ -968,9 +975,8 @@ def primitive_seconds(kind: Any, speed: Any, hold: Any) -> Any:
 def hit_box_offset(yaw_error: Any, pitch_error: Any, distance: Any) -> Any:
     """How far a shot line is from the centre of a target's hit box, in hit box sizes: the angle between the line
     and the line to the target's aim point (yaw and pitch errors in degrees), divided by the angle that a hit box
-    of `BODY_RADIUS` subtends at `distance`. A shot hits when this is at most 1, so the same angle that hits at
-    5 m misses at 50 m. The simulator's hit test uses this function when no hit model is set; with one, the
-    silhouette decides."""
+    of `BODY_RADIUS` subtends at `distance`. A measure of the aim for rewards and tests (at most 1 is on target): what a
+    round hits is up to the silhouette (`landing_damage`)."""
     size = jnp.degrees(jnp.arctan2(BODY_RADIUS, distance))
     return jnp.hypot(yaw_error, pitch_error) / size
 
@@ -1414,7 +1420,6 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         yaw = jnp.where(turning, state.yaw + turned(dyaw), state.yaw)
         pitch = jnp.where(turning, state.pitch + dpitch, state.pitch)
         yaw, pitch = held(yaw, pitch)
-        off = jnp.stack([_wrap(yaw_t - yaw), pitch_t - pitch])
         # A pie-corner with nothing to aim at looks along the way.
         path_yaw, _ = look_at(pos, new)
         moved = jnp.any(new != pos)
@@ -1429,7 +1434,6 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         reacting = (kind != AIM_NONE) & ~turning
         change = jnp.where(reacting, 0.0, change)
         yaw, pitch = held(*clamp_view(state.yaw + turned(change[0]), state.pitch + change[1]))
-        off = jnp.stack([_wrap(yaw_t - (yaw + error[0])), pitch_t - (pitch + error[1])])
     lean, lean_offsets = None, None
     if state.lean is not None:
         # Prone has no lean: a prone bot is upright at once and a lean asked for does nothing.
@@ -1442,22 +1446,17 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         # The bot aims at where it believes the other one is; its rounds meet the one that is there.
         target, distance = foe, jnp.linalg.norm(foe - new)
         yaw_t, pitch_t = look_at(new, foe)
-        view_error = error if intent.view_change is not None else jnp.zeros(2, jnp.float32)
-        off = jnp.stack([_wrap(yaw_t - (yaw + view_error[0])), pitch_t - (pitch + view_error[1])])
+    # Without a hit model no damage is asked for, and a round hits by the same shape.
+    shape = plain_shape() if hits is None else hits
     # The share of a round's damage that the walls on its way leave (0: a wall stops it).
     passed: Any = None
     if through is not None:
         shot_error = error if intent.view_change is not None else jnp.zeros(2, jnp.float32)
         shooter = state._replace(position=new, yaw=yaw, lean_offsets=lean_offsets, eye=eye)
         off_target = jnp.stack([_wrap(yaw + shot_error[0] - yaw_t), pitch + shot_error[1] - pitch_t])
-        aimed_at = jnp.float32(_HULL_HALF_HEIGHT) if hits is None else hits.aim_height
+        aimed_at = shape.aim_height
         end = target + _beside(off_target, yaw_t, distance) + jnp.array([0.0, 0.0, 1.0]) * aimed_at
         passed = through(shooter, end, intent.fire)
-    # Each pellet is on target inside the hit box, and a round is when any pellet that it fires is.
-    in_box = hit_box_offset(_wrap(off[0] - turns.turn[:, 0]), off[1] - turns.turn[:, 1], distance) <= 1.0
-    on_target = turning & jnp.any(in_box & pellets_fired, axis=1)
-    if passed is not None:
-        on_target = on_target & (passed > 0.0)
     if prone_yaw is not None:
         prone_yaw = jnp.where(body_held, prone_yaw, yaw)
     landing = None
@@ -1473,21 +1472,22 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         chest = jnp.float32(bullet_damage.HIT_GROUPS.index("chest"))
         landed = jnp.stack([jnp.where(touched, chest, -1.0), jnp.where(touched, melee[1], 0.0)])[None]
         landing = jnp.where(swinging, landed, jnp.array([float(-1), 0.0])).astype(jnp.float32)
-    elif hits is not None:
+    else:
         # Where the round lands, relative to the aim point: the view, the target's aim error and the bullets' turn.
         shot_error = error if intent.view_change is not None else jnp.zeros(2, jnp.float32)
         yaw_off = _wrap(yaw + shot_error[0] + turns.turn[:, 0] - yaw_t)
         pitch_off = pitch + shot_error[1] + turns.turn[:, 1] - pitch_t
         if passed is not None:
-            hits = hits._replace(damage_factor=passed if hits.damage_factor is None else hits.damage_factor * passed)
-        each = jax.vmap(lambda y, p: landing_damage(hits, y, p, distance, yaw_t))(yaw_off, pitch_off)
+            before = shape.damage_factor
+            shape = shape._replace(damage_factor=passed if before is None else before * passed)
+        each = jax.vmap(lambda y, p: landing_damage(shape, y, p, distance, yaw_t))(yaw_off, pitch_off)
         landed = jax.vmap(pellet_sum, in_axes=(None, 0))(each, pellets_fired)
         if passed is not None:
             landed = jnp.where(passed > 0.0, landed, jnp.array([float(-1), 0.0]))
-        # With a hit model, a round hits when it lands on a silhouette cell, the same shape that pays the damage.
+        # A round hits when it lands on a silhouette cell, the same shape that pays the damage.
         on_target = turning & (landed[:, 0] >= 0)
         shooting = intent.fire & ~sliding & ~banned & ~jnp.asarray(climbing, jnp.bool_) & (kind != AIM_NONE)
-        landing = jnp.where(shooting, landed, jnp.array([float(-1), 0.0]))
+        landing = None if hits is None else jnp.where(shooting, landed, jnp.array([float(-1), 0.0]))
     if one_round:
         # No axis of rounds.
         on_target = on_target[0]
