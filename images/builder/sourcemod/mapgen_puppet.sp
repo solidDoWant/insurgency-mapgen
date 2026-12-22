@@ -497,6 +497,7 @@ char COST_NAMES[][] = {"run_cmd", "game_frame"};
 #include "mapgen_round_rules.inc"
 #include "mapgen_bot_fire.inc"
 #include "mapgen_fire_control.inc"
+#include "mapgen_throw.inc"
 #include "mapgen_door_state.inc"
 
 public void OnPluginStart()
@@ -788,6 +789,7 @@ void ResetCommand(int client)
     g_fire[client] = false;
     g_pronePressed[client] = false;
     g_usePress[client] = false;
+    ThrowReset(client);
     g_hasIntent[client] = false;
     g_heldAimKind[client] = AIM_NONE;
     g_aimError[client][0] = 0.0;
@@ -1057,6 +1059,7 @@ public void Event_WeaponFire(Event event, const char[] name, bool dontBroadcast)
 public void Event_GrenadeThrown(Event event, const char[] name, bool dontBroadcast)
 {
     GrenadeThrown(GetClientOfUserId(event.GetInt("userid")));
+    ThrowReleased(GetClientOfUserId(event.GetInt("userid")));
     CombatActed(GetClientOfUserId(event.GetInt("userid")), PROTECTION_THROW);
 }
 
@@ -1253,6 +1256,11 @@ JSONObject Observe(int client, float t)
     delete view;
     observation.SetInt("health", GetClientHealth(client));
     AddGun(observation, client);
+    char throwing[16];
+    if (ThrowStateName(client, throwing, sizeof(throwing)))
+    {
+        observation.SetString("throw", throwing);
+    }
     AddContacts(observation, client);
     AddObjective(observation);
     AddEvents(observation, client);
@@ -1602,6 +1610,11 @@ int ApplyCommand(JSONObject command, char[] field, int fieldSize)
             strcopy(field, fieldSize, "intent");
             return COMMAND_BAD;
         }
+    }
+    if (!ReadThrow(command, client))
+    {
+        strcopy(field, fieldSize, "throw");
+        return COMMAND_BAD;
     }
     g_hasIntent[client] = hasIntent;
     g_move[client] = move;

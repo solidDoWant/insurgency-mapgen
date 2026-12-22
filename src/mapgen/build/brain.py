@@ -69,9 +69,10 @@ from mapgen.build.puppet_protocol import (
     to_wire,
     write_response,
 )
+from mapgen.build.puppet_throw import ThrowOrders
 from mapgen.sim.doors import PLAYER_MODES
 from mapgen.sim.evolve import ATTACK, decode, genome_vector
-from mapgen.sim.explosive_use import KINDS
+from mapgen.sim.explosive_use import FIRE_KINDS, KINDS
 from mapgen.sim.intent import PRIMITIVES, Intent, Primitive
 from mapgen.sim.jaxlayered import JaxLayeredAttackerFactory
 from mapgen.sim.jaxmotor import IntentArrays
@@ -203,7 +204,9 @@ def _aim_distance(observation: Observation, key: AimKey) -> float | None:
 
 
 def _wire_intent(player: int, intent: Intent, waypoint: Callable[[int, PathToArea], Vec3]) -> Intent:
-    """The intent as the plugin reads it: a walk to a nav area becomes a walk to its next waypoint."""
+    """The intent as the plugin reads it: a walk to a nav area becomes a walk to its next waypoint, and a throw goes
+    into the command (`mapgen.build.puppet_throw`)."""
+    intent = replace(intent, throw_kind=None, throw_area=None)
     if intent.move_to is None:
         return intent
     point = intent.move_point if intent.move_point is not None else waypoint(player, PathToArea(intent.move_to))
@@ -349,7 +352,7 @@ def _intent(row: IntentArrays, p: int) -> Intent:
         if kind == 0
         else Primitive(PRIMITIVES[kind - 1], vec(row.primitive_point), integer(row.primitive_side)),
         reload=flag(row.reload),
-        throw_kind=None if throw < 0 else KINDS[throw],
+        throw_kind=None if throw < 0 else (*KINDS, *FIRE_KINDS)[throw],
         throw_area=None if throw < 0 else integer(row.throw_area),
     )
 
@@ -396,6 +399,8 @@ class PuppetBrain:
         self._restarted: set[int] = set()
         self._slots: dict[int, _Slots] = {}
         self._blocked: set[tuple[int, int]] = set()
+        self._throws: dict[int, ThrowOrders] = {}
+        self._throws: dict[int, ThrowOrders] = {}
         self._by_hammerid = {d.hammerid: d for d in sim_map.doors if d.hammerid is not None}
         self._by_lump = {d.entity: d for d in sim_map.doors}
         # The last reported state of each door and window of the round, by entity index.
@@ -429,6 +434,8 @@ class PuppetBrain:
             self._send_door_map = True
             self._walks = {}
             self._aim_errors = {}
+            self._throws = {}
+            self._throws = {}
             for team, policy in self._policies.items():
                 policy.restart([derive_seed(self._round_base, team)])
                 self._restarted.add(team)
@@ -437,7 +444,7 @@ class PuppetBrain:
         wire: list[WireCommand | None] = [None] * len(step.observations)
         for team in sorted({step.team_of(i) for i in range(len(step.observations))}):
             rows = [i for i in range(len(step.observations)) if step.team_of(i) == team]
-            for i, command in zip(rows, self._team_commands(team, [step.observations[i] for i in rows]), strict=True):
+            for i, command in zip(rows, self._team_commands(step, team, rows), strict=True):
                 if team == SECURITY_TEAM and step.charge is not None and not self._hold:
                     wire[i] = self._clear_blast(command, step.observations[i], step.charge)
                 else:
@@ -519,8 +526,9 @@ class PuppetBrain:
             )
         return replace(wire, move="stop", aim=look, intent=intent, use=self._state(door) in PRESS_STATES)
 
-    def _team_commands(self, team: int, observations: Sequence[Observation]) -> list[WireCommand]:
-        """The wire commands of one team's puppets, from that team's own policy and slots."""
+    def _team_commands(self, step: PuppetStep, team: int, rows: Sequence[int]) -> list[WireCommand]:
+        """The wire commands of one team's puppets, the observations `rows`, from that team's own policy and slots."""
+        observations = [step.observations[i] for i in rows]
         policy = self._policy(team)
         if team not in self._restarted:
             policy.restart([derive_seed(self._round_base, team)])
@@ -583,6 +591,14 @@ class PuppetBrain:
                 )
                 for o, i, w in zip(observations, intents, wire, strict=True)
             ]
+            throws = self._throws.setdefault(team, ThrowOrders())
+            states = [step.throw_states[i] if step.throw_states else None for i in rows]
+            wire = [
+                replace(
+                    w, throw=throws.step(o.player, i, state, time=o.time, position=o.position, center=self._area_center)
+                )
+                for o, i, w, state in zip(observations, intents, wire, states, strict=True)
+            ]
         else:
             # A command without an intent gets the same aim error as an intent with its target.
             wire = [
@@ -596,6 +612,9 @@ class PuppetBrain:
                 for o, w in zip(observations, wire, strict=True)
             ]
         return wire
+
+    def _area_center(self, area: int) -> Vec3:
+        return self._graph.nodes[area]["position"]
 
     def _route_graph(self, o: Observation) -> "nx.DiGraph[int]":
         """The graph the puppet's route runs on: without the areas its stage has lost to a broken floor.

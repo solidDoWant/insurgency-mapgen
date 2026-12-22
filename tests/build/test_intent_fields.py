@@ -19,12 +19,16 @@ FIELDS = set(IntentArrays._fields) | {f.name for f in dataclasses.fields(Intent)
 
 
 def plugin_keys() -> set[str]:
-    """The keys that `ReadIntent` and `OrdersReload` take out of the wire's intent and keep."""
+    """The keys that `ReadIntent` and `OrdersReload` take out of the wire's intent and keep, and the throw."""
     source = puppet_source()
+    assert "ReadThrow(command, client)" in source
     starts = [source.index(f"bool {name}(JSONObject ") for name in ("ReadIntent", "OrdersReload")]
     body = "".join(source[start : source.index("\n}\n", start)] for start in starts)
     keys = set(re.findall(r'intent\.Get\w*\("(\w+)"', body))
-    return (keys | set(re.findall(r'ReadOptional\w+\(intent, "(\w+)"', body))) - {"schema_version", "aim_error"}
+    return (keys | set(re.findall(r'ReadOptional\w+\(intent, "(\w+)"', body)) | {"throw"}) - {
+        "schema_version",
+        "aim_error",
+    }
 
 
 def test_every_field_of_an_intent_is_read_or_has_a_reason() -> None:
@@ -41,12 +45,14 @@ def test_the_plugin_reads_just_the_keys_of_the_table() -> None:
 def test_the_brain_passes_on_each_field_the_plugin_reads() -> None:
     idle = jax.tree_util.tree_map(lambda leaf: jnp.asarray(leaf)[None], idle_intents(1))
     before = _intent(idle, 0)
+    # The command's throw is not part of the wire's intent, so look at the intent the brain starts from.
     # A field that has an effect only together with others is set with them.
     together = {
         "move_point": ("has_move_point",),
         "aim_point": ("has_aim_point",),
         "primitive_point": ("primitive",),
         "primitive_side": ("primitive",),
+        "throw_area": ("throw_kind",),
     }
     for name in READ:
         base = idle._replace(**{k: jnp.ones_like(getattr(idle, k)) for k in together.get(name, ())})

@@ -11,7 +11,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
-from mapgen.sim.explosive_use import KINDS
+from mapgen.sim.explosive_use import FIRE_KINDS, KINDS
 from mapgen.sim.policy import Observation, PolicyFormatError, Vec3, _int, _mapping, _number, _vec
 
 INTENT_SCHEMA_VERSION = 1
@@ -53,7 +53,7 @@ class Intent:
     `reload` asks for a reload; level 0 starts one only when the gun allows it. `pickup` asks to pick up the
     dropped item that the game's use search finds from the agent's eye and view (`mapgen.sim.jaxdrops`);
     it does nothing when drops are off. `throw_kind` (one of
-    `mapgen.sim.explosive_use.KINDS`) and `throw_area` (a nav area) ask for an explosive of that kind
+    `mapgen.sim.explosive_use.KINDS` or `FIRE_KINDS`) and `throw_area` (a nav area) ask for an explosive of that kind
     on that area; they come together, and level 0 refuses a throw the bot cannot make.
     """
 
@@ -73,8 +73,9 @@ class Intent:
     def __post_init__(self) -> None:
         if (self.throw_kind is None) != (self.throw_area is None):
             raise PolicyFormatError("intent: throw_kind and throw_area come together")
-        if self.throw_kind is not None and self.throw_kind not in KINDS:
-            raise PolicyFormatError(f"intent.throw_kind: {self.throw_kind!r} is not one of {KINDS}")
+        kinds = (*KINDS, *FIRE_KINDS)
+        if self.throw_kind is not None and self.throw_kind not in kinds:
+            raise PolicyFormatError(f"intent.throw_kind: {self.throw_kind!r} is not one of {kinds}")
 
     def to_dict(self) -> dict[str, object]:
         """The JSON form. The reload and throw keys appear only when set, so an intent without them is the

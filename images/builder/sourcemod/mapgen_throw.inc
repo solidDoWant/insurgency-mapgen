@@ -1,0 +1,311 @@
+// The throw a puppet is ordered to make: included by mapgen_puppet.sp.
+//
+// A command's `throw` names a kind and up to THROW_ARCS arcs (view yaw and pitch, cook, flight) with the speed and the
+// gravity of the flight, all from the simulator's thrower (mapgen.build.puppet_throw). The puppet stands still and
+// upright, draws a throwable of the kind, turns its view to the first arc that nothing blocks, holds the attack button
+// for the cook and lets go. It keeps its view until the grenade leaves the hand and then draws its old weapon again.
+//
+// The brain sends new arcs until the pin is out, because the puppet still slides when the order comes. The arc is
+// chosen in the tick of the press. A kind the puppet does not hold, or no clear arc, ends the order with a log line.
+
+#define THROW_ARCS 2
+// As the simulator's check of an arc (`mapgen.sim.explosives`): the grenade starts THROW_FORWARD along the view, and
+// the arc is tested along THROW_SEGMENTS straight pieces.
+#define THROW_FORWARD 18.0
+#define THROW_SEGMENTS 24
+// The puppet presses when it is slower than this (units a second) and its view is this close to the arc (degrees).
+#define THROW_STILL_SPEED 5.0
+#define THROW_AIM_DEGREES 0.05
+// The longest each part may take (seconds): the draw with the turn and the stop, and the release after letting go.
+#define THROW_DRAW_SECONDS 4.0
+#define THROW_RELEASE_SECONDS 3.0
+
+enum { THROW_NONE, THROW_DRAW, THROW_HOLD, THROW_LET_GO };
+
+char THROW_KINDS[][] = {"frag", "smoke", "flash", "fire", "incendiary"};
+// The throwables of each kind, in the order of THROW_KINDS.
+char THROW_CLASSES[][] = {
+    " weapon_m67 weapon_f1 weapon_m26a2 ",
+    " weapon_m18 weapon_m18_us weapon_m18_ins weapon_m18_impact ",
+    " weapon_m84 ",
+    " weapon_molotov ",
+    " weapon_anm14 "
+};
+
+int g_throwState[MAXPLAYERS + 1];
+int g_throwKind[MAXPLAYERS + 1];
+int g_throwArcs[MAXPLAYERS + 1];
+// Each arc: the view's pitch as the engine counts it (down is positive), its yaw, the cook and the flight.
+float g_throwArc[MAXPLAYERS + 1][THROW_ARCS][4];
+float g_throwSpeed[MAXPLAYERS + 1];
+float g_throwGravity[MAXPLAYERS + 1];
+float g_throwSince[MAXPLAYERS + 1];
+float g_throwView[MAXPLAYERS + 1][3];
+float g_throwCook[MAXPLAYERS + 1];
+int g_throwWeapon[MAXPLAYERS + 1];
+int g_throwOld[MAXPLAYERS + 1];
+bool g_throwReleased[MAXPLAYERS + 1];
+bool g_throwPin[MAXPLAYERS + 1];
+int g_throwUsed[MAXPLAYERS + 1];
+
+void ThrowReset(int client)
+{
+    g_throwState[client] = THROW_NONE;
+    g_throwReleased[client] = false;
+}
+
+// What an observation says of the puppet's throw; false when it makes none.
+bool ThrowStateName(int client, char[] name, int size)
+{
+    strcopy(name, size, g_throwState[client] == THROW_DRAW ? "drawing" : "armed");
+    return g_throwState[client] != THROW_NONE;
+}
+
+// The first throwable of `kind` that `client` holds with one left to throw, or -1.
+int ThrowFind(int client, int kind)
+{
+    int slots = GetEntPropArraySize(client, Prop_Send, "m_hMyWeapons");
+    for (int i = 0; i < slots; i++)
+    {
+        int weapon = GetEntPropEnt(client, Prop_Send, "m_hMyWeapons", i);
+        if (weapon <= 0 || !IsValidEntity(weapon))
+        {
+            continue;
+        }
+        char name[66];
+        GetEntityClassname(weapon, name, 64);
+        Format(name, sizeof(name), " %s ", name);
+        if (StrContains(THROW_CLASSES[kind], name) != -1 && MeasureReserve(client, weapon) > 0)
+        {
+            return weapon;
+        }
+    }
+    return -1;
+}
+
+void ThrowEnd(int client, const char[] result)
+{
+    LogToGame("mapgen_puppet throw uid=%d kind=%s result=%s t=%.2f", GetClientUserId(client),
+        THROW_KINDS[g_throwKind[client]], result, RoundTime());
+    int old = EntRefToEntIndex(g_throwOld[client]);
+    if (old != INVALID_ENT_REFERENCE && GetEntPropEnt(old, Prop_Send, "m_hOwnerEntity") == client)
+    {
+        MeasureSwitch(client, old);
+    }
+    ThrowReset(client);
+}
+
+// Reads the optional `throw` of a command; false when it is malformed. A running throw takes new arcs until its press.
+bool ReadThrow(JSONObject command, int client)
+{
+    if (!command.HasKey("throw") || command.IsNull("throw"))
+    {
+        return true;
+    }
+    JSONObject order = view_as<JSONObject>(command.Get("throw"));
+    if (order == null)
+    {
+        return false;
+    }
+    char name[16];
+    bool ok = order.GetString("kind", name, sizeof(name));
+    int kind = IndexOf(name, THROW_KINDS, sizeof(THROW_KINDS));
+    float speed = order.GetFloat("speed");
+    float gravity = order.GetFloat("gravity");
+    float arcs[THROW_ARCS][4];
+    int count = 0;
+    JSONArray list = view_as<JSONArray>(order.Get("arcs"));
+    delete order;
+    if (list != null)
+    {
+        for (; count < list.Length && count < THROW_ARCS; count++)
+        {
+            JSONObject arc = view_as<JSONObject>(list.Get(count));
+            arcs[count][0] = -arc.GetFloat("pitch");
+            arcs[count][1] = arc.GetFloat("yaw");
+            arcs[count][2] = arc.GetFloat("cook");
+            arcs[count][3] = arc.GetFloat("flight");
+            delete arc;
+        }
+        delete list;
+    }
+    if (!ok || kind < 0 || count == 0 || speed <= 0.0)
+    {
+        return false;
+    }
+    if (g_throwState[client] == THROW_NONE)
+    {
+        int weapon = ThrowFind(client, kind);
+        g_throwKind[client] = kind;
+        int held = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
+        g_throwOld[client] = held > 0 && IsValidEntity(held) ? EntIndexToEntRef(held) : INVALID_ENT_REFERENCE;
+        if (weapon == -1 || MeasureSwitch(client, weapon) == -1)
+        {
+            ThrowEnd(client, weapon == -1 ? "none_held" : "no_switch");
+            return true;
+        }
+        g_throwWeapon[client] = EntIndexToEntRef(weapon);
+        g_throwSince[client] = GetGameTime();
+        g_throwReleased[client] = false;
+        g_throwState[client] = THROW_DRAW;
+    }
+    if (g_throwState[client] == THROW_DRAW)
+    {
+        g_throwArcs[client] = count;
+        for (int i = 0; i < count; i++)
+        {
+            for (int k = 0; k < 4; k++)
+            {
+                g_throwArc[client][i][k] = arcs[i][k];
+            }
+        }
+        g_throwSpeed[client] = speed;
+        g_throwGravity[client] = gravity;
+    }
+    return true;
+}
+
+// Whether nothing of the world stands in the way of arc `index` from `eye` to its target.
+bool ThrowClear(int client, int index, const float eye[3])
+{
+    float view[3];
+    float forth[3];
+    view[0] = g_throwArc[client][index][0];
+    view[1] = g_throwArc[client][index][1];
+    GetAngleVectors(view, forth, NULL_VECTOR, NULL_VECTOR);
+    float from[3];
+    from = eye;
+    for (int i = 0; i <= THROW_SEGMENTS; i++)
+    {
+        float t = g_throwArc[client][index][3] * float(i) / float(THROW_SEGMENTS);
+        float to[3];
+        for (int k = 0; k < 3; k++)
+        {
+            to[k] = eye[k] + forth[k] * (THROW_FORWARD + g_throwSpeed[client] * t);
+        }
+        to[2] -= 0.5 * g_throwGravity[client] * t * t;
+        Handle trace = TR_TraceRayFilterEx(from, to, MASK_SOLID, RayType_EndPoint, TraceSkipPlayers);
+        bool hit = TR_DidHit(trace);
+        delete trace;
+        if (hit)
+        {
+            return false;
+        }
+        from = to;
+    }
+    return true;
+}
+
+public bool TraceSkipPlayers(int entity, int mask)
+{
+    return entity == 0 || entity > MaxClients;
+}
+
+// The game's grenade_thrown event of `client`.
+void ThrowReleased(int client)
+{
+    if (client > 0 && g_throwState[client] >= THROW_HOLD)
+    {
+        g_throwReleased[client] = true;
+    }
+}
+
+// One user command of a throw: turns `view` and sets `buttons`. True while the puppet throws; it then stands still and
+// upright and does nothing else with its hands.
+bool ThrowStep(int client, const float eye[3], float view[3], int &buttons)
+{
+    if (g_throwState[client] == THROW_NONE)
+    {
+        return false;
+    }
+    float now = GetGameTime();
+    int weapon = EntRefToEntIndex(g_throwWeapon[client]);
+    if (g_throwState[client] == THROW_DRAW)
+    {
+        if (weapon == INVALID_ENT_REFERENCE || now - g_throwSince[client] > THROW_DRAW_SECONDS)
+        {
+            ThrowEnd(client, weapon == INVALID_ENT_REFERENCE ? "grenade_gone" : "not_drawn");
+            return true;
+        }
+        int arc = 0;
+        while (arc < g_throwArcs[client] && !ThrowClear(client, arc, eye))
+        {
+            arc++;
+        }
+        // While it still slides, an arc may be blocked that is clear from where it stops.
+        bool blocked = arc == g_throwArcs[client];
+        arc = blocked ? 0 : arc;
+        float step = TurnStep(client, GetTickInterval());
+        view[0] = TurnToward(view[0], g_throwArc[client][arc][0], step);
+        view[1] = TurnToward(view[1], g_throwArc[client][arc][1], step);
+        view[2] = 0.0;
+        float velocity[3];
+        GetEntPropVector(client, Prop_Data, "m_vecVelocity", velocity);
+        if (GetVectorLength(velocity) > THROW_STILL_SPEED || !MeasureRackReady(client, weapon)
+            || GetEntProp(client, Prop_Send, "m_iCurrentStance") != 0)
+        {
+            return true;
+        }
+        if (blocked)
+        {
+            ThrowEnd(client, "no_clear_arc");
+            return true;
+        }
+        if (FloatAbs(view[0] - g_throwArc[client][arc][0]) > THROW_AIM_DEGREES
+            || FloatAbs(TurnToward(0.0, g_throwArc[client][arc][1] - view[1], 180.0)) > THROW_AIM_DEGREES)
+        {
+            return true;
+        }
+        g_throwView[client] = view;
+        g_throwCook[client] = g_throwArc[client][arc][2];
+        g_throwSince[client] = now;
+        g_throwState[client] = THROW_HOLD;
+        g_throwPin[client] = false;
+        g_throwUsed[client] = arc;
+        buttons |= INS_ATTACK1;
+        return true;
+    }
+    view = g_throwView[client];
+    if (g_throwReleased[client])
+    {
+        ThrowEnd(client, "thrown");
+        return true;
+    }
+    if (g_throwState[client] == THROW_HOLD)
+    {
+        if (!g_throwPin[client])
+        {
+            // The game takes the press only when the draw is over, which `m_flNextPrimaryAttack` does not show. The
+            // cook counts from there.
+            if (weapon == INVALID_ENT_REFERENCE || now - g_throwSince[client] > THROW_DRAW_SECONDS)
+            {
+                ThrowEnd(client, weapon == INVALID_ENT_REFERENCE ? "grenade_gone" : "no_pin");
+                return true;
+            }
+            buttons |= INS_ATTACK1;
+            if (GetEntProp(weapon, Prop_Send, "m_bPinPulled") == 0)
+            {
+                return true;
+            }
+            g_throwPin[client] = true;
+            g_throwSince[client] = now;
+            LogToGame("mapgen_puppet throw uid=%d kind=%s result=pin arc=%d pitch=%.2f yaw=%.2f cook=%.2f eye=%.1f,%.1f,%.1f t=%.2f",
+                GetClientUserId(client), THROW_KINDS[g_throwKind[client]], g_throwUsed[client], view[0], view[1],
+                g_throwCook[client], eye[0], eye[1], eye[2], RoundTime());
+            return true;
+        }
+        if (now - g_throwSince[client] < g_throwCook[client])
+        {
+            buttons |= INS_ATTACK1;
+            return true;
+        }
+        g_throwSince[client] = now;
+        g_throwState[client] = THROW_LET_GO;
+        return true;
+    }
+    if (now - g_throwSince[client] > THROW_RELEASE_SECONDS)
+    {
+        ThrowEnd(client, "no_release");
+    }
+    return true;
+}
