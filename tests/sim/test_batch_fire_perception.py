@@ -10,7 +10,9 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.guns import GUNS, Gun
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement, JaxPolicies, JaxTeam
+from mapgen.sim.map import SimMap
 from mapgen.sim.policy import TeamObservations, TeamOrders
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 
@@ -32,13 +34,26 @@ def _record(obs: TeamObservations, state: Any, params: Any, key: Any) -> tuple[T
     return orders, jnp.stack([obs.heard_time, obs.seen_fire_time])
 
 
-def _batch(*, perceive: bool, observer: int = OBSERVER) -> JaxBatch:
+def _stretched(factor: float) -> SimMap:
+    """The corridor with every area `factor` times as far along it."""
+    sim_map = corridor_map(sight=4)
+
+    def far(p: tuple[float, float, float]) -> tuple[float, float, float]:
+        return (p[0] * factor, p[1], p[2])
+
+    areas = tuple(replace(a, center=far(a.center), corners=tuple(far(c) for c in a.corners)) for a in sim_map.areas)
+    return replace(sim_map, areas=areas)
+
+
+def _batch(
+    *, perceive: bool, observer: int = OBSERVER, sim_map: SimMap | None = None, guns: list[Gun] | None = None
+) -> JaxBatch:
     agents = [
         AgentSpec(ATTACK, ((TARGET,),)),
         AgentSpec(ATTACK, ((observer,),)),
         AgentSpec(DEFEND, ((SHOOTER,),)),
     ]
-    sim_map = corridor_map(sight=4)
+    sim_map = sim_map or corridor_map(sight=4)
     # A ray matrix cast on a mesh holds no cell for an area and itself.
     count = len(sim_map.areas)
     assert sim_map.ray_visibility is not None
@@ -56,7 +71,7 @@ def _batch(*, perceive: bool, observer: int = OBSERVER) -> JaxBatch:
         rounds=2,
         time_limit=30.0,
         hooks=(
-            JaxEngagement(["rifle"] * 3, rate_scales=[0.0] * 3),
+            JaxEngagement(["rifle"] * 3, rate_scales=[0.0] * 3, guns=guns),
             JaxPolicies(sim_map, teams, [OBSERVER], fire_perception=perceive),
         ),
         ends_on_arrival=False,
@@ -95,6 +110,20 @@ def test_a_player_sees_an_impact_in_its_own_area() -> None:
     target = np.asarray(batch.state["positions"])[:, 0]
     at_target = np.linalg.norm(seen - target[:, None], axis=-1) < 1.0
     assert at_target.any(axis=1).all()
+
+
+def test_a_silenced_shot_is_not_heard_where_a_loud_one_is() -> None:
+    # The observer is 4900 units from the shooter: inside the 6000 of a gunshot, outside the 4400 of a silenced one.
+    # The others hold empty guns, so its shots are the only ones.
+    empty = replace(GUNS["weapon_m4a1"], magazine=0, spares=0)
+    for silenced in (False, True):
+        gun = replace(GUNS["weapon_m4a1"], silenced=silenced)
+        batch = _batch(perceive=True, sim_map=_stretched(7.0), guns=[empty, empty, gun])
+        for _ in range(40):
+            batch.step()
+        assert np.all(np.asarray(batch.hook_state[0]["gun_clip"])[:, 2] < 30)  # it fired
+        heard = ~np.isnan(_seen_by_attackers(batch)[:, 0, 1, 0])
+        assert np.all(heard != silenced)
 
 
 def test_without_fire_perception_the_observation_has_no_fire_fields() -> None:

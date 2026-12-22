@@ -7,16 +7,17 @@ It holds no other theater text, so it may be committed (principle 1). ``python -
 theater path (the server's TUG theater; see ``docs/design/game-mechanics.md``, "Weapon stat vector"). With ``<out>`` the
 slots go next to it, as ``<out>_slots.json``. The same theater gives byte-identical output.
 
-`vector` is the one path from a table to a network input. It describes the gun the simulator plays, built by
-the simulator's own code: the `mapgen.sim.guns.Gun` row of `mapgen.sim.kits.kit_guns` (a stand-in's reload and
-rack times filled in field by field), the reload upgrades through `mapgen.sim.guns.with_upgrade`, and the recoil
-and spread through `mapgen.sim.level0recoil.table_of`. The upgrades apply in order: ``ammo_type_override``,
-``magsize_override``, the optic's ``fov_wpn_scope`` and ``reload_speed``; ``attach_weapon`` names the
-underbarrel weapon (`Configured.underbarrel`). An upgrade's other keys (``recoil_*_frac``, ``spread_frac``,
-``bolt_speed``, ...) are not in the vector: the simulator does not play them. An upgrade with none of these keys
-is a no-op. A value is in the vector only when the simulator uses it. The mechanic-descriptor blocks
-(`DESCRIPTOR_BLOCKS`) hold a place in the layout and stay 0 until the simulator plays their mechanic. Burst fire is
-played: ``cycling_burst`` is a flag, and the rounds of a burst and its delay are continuous values.
+`vector` is the one path from a table to a network input. It describes the gun the simulator plays, built by the
+simulator's own code: the `mapgen.sim.guns.Gun` row of `mapgen.sim.kits.kit_guns` (a stand-in's reload and rack times
+filled in field by field), the reload, draw, holster and bolt rates of its upgrades through
+`mapgen.sim.guns.with_rates`, and the recoil and spread through `mapgen.sim.level0recoil.table_of` of `fitted_values`.
+`configure` is the one place that applies upgrades to a gun: the magazine, ammo, optic, spread, recoil, rates, weight
+and abilities (silencer, flashlight, laser) of all of them. ``attach_weapon`` names the underbarrel weapon
+(`Configured.underbarrel`). The free-aim and sway keys of an upgrade act only in a player's own client and are not
+played. An upgrade with none of the played keys is a no-op. A value is in the vector only when the simulator uses it.
+The mechanic-descriptor blocks (`DESCRIPTOR_BLOCKS`) hold a place in the layout and stay 0 until the simulator plays
+their mechanic. Burst fire is played: ``cycling_burst`` is a flag, and the rounds of a burst and its delay are
+continuous values.
 
 Each value has a fixed scale to about [-1, 1]: one-hots and flags are -1 or 1, damage is health / 100 * 2 - 1,
 and every other value is affine on its own range (``linear``) or on the range of log(1 + x) (``log1p``). The
@@ -38,6 +39,7 @@ import math
 import sys
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import cache
 from itertools import combinations
 from pathlib import Path
 from typing import Any, Final
@@ -53,21 +55,20 @@ from mapgen.sim.guns import (
     GUNS,
     MEASURED,
     MELEE_CLASS,
-    RELOAD_UPGRADES,
     TABLE_FILE,
     TABLE_SHA256,
     TUG_TIMES,
     Gun,
     max_range,
     table_row,
-    with_upgrade,
+    with_rates,
 )
 
 SCHEMA_VERSION: Final = 3
 # The key of the weapon slots (`mapgen.sim.weapon_slots`) in the table in memory; they are written to their own file.
 SLOTS_KEY: Final = "slots"
 # The version of `LAYOUT` and `ARMOUR_LAYOUT`: a change of the names or their order raises it.
-LAYOUT_VERSION: Final = 5
+LAYOUT_VERSION: Final = 6
 
 # The weapon classes: the table holds only weapons of these classes (grenades, explosives, the healthkit and
 # the defibrillator are not weapons the simulator plays), and the class one-hot names each.
@@ -128,10 +129,14 @@ RATE_KEYS: Final = ("draw_speed", "holster_speed", "reload_speed", "bolt_speed")
 # The keys kept from each section. A key ending in "/" keeps every key under it.
 _WEAPON_KEYS: Final = (
     "rounds_per_minute",
+    # The time from a bolt or pump gun's shot to its cocking step.
+    "fire_cycle",
     "bursts",
     "burst_delay",
     "closed_bolt",
     "ballistics/singlereload",
+    # A magazine reload throws the old magazine away.
+    "ammo_clip/lose_rounds_reload",
     "ammo_clip/clip_max_rounds",
     "ammo_clip/clip_default",
     "ballistics/spread",
@@ -163,7 +168,25 @@ _GEAR_KEYS: Final = (
 # level-0 episode, which equips no gear on its shooter, plays the default kit's.
 KIT_GEAR: Final = "sec_chest_rig"
 _PLAYER_KEYS: Final = tuple(f"damage/damagehitgroups/hitgroup_{g}" for g in BULLET_HIT_GROUPS)
-_UPGRADE_KEYS: Final = ("magsize_override", "reload_speed", "optics_fov_override/fov_wpn_scope")
+# What each fitted upgrade multiplies, with 1 when it does not set the key: `Configured.rates`. The engine reads
+# ``recoil_lateral_frac`` for the vertical kick and ``recoil_vertical_frac`` for the lateral one
+# (`CINSWeapon::CreateRecoil`), so the keys are named here by what they do.
+VERTICAL_KICK_KEY: Final = "recoil/recoil_lateral_frac"
+LATERAL_KICK_KEY: Final = "recoil/recoil_vertical_frac"
+SPREAD_KEY: Final = "spread_frac"
+_RATE_KEYS: Final = (
+    *RATE_KEYS,
+    "draw_speed_next_weapon",
+    "holster_speed_prev_weapon",
+    SPREAD_KEY,
+    VERTICAL_KICK_KEY,
+    LATERAL_KICK_KEY,
+)
+_UPGRADE_KEYS: Final = ("magsize_override", "optics_fov_override/fov_wpn_scope", "weight", "length", *_RATE_KEYS)
+# What an upgrade's ``weapon_mods`` block sets on one weapon: any key of the weapon itself
+# (`CINSWeapon::ApplyWeaponUpgradeMods` reads the block over the weapon's own definition).
+# The ``weapon_abilities`` of an upgrade that the simulator knows.
+SILENCER, FLASHLIGHT, LASER = "silencer", "flashlight", "lasersights"
 _UPGRADE_NAMES: Final = ("ammo_type_override", "attach_weapon", "upgrade_slot", "lock_slot")
 
 # The recoil values of `mapgen.sim.level0recoil.RecoilTable` in the vector, by vector name and field. Over the
@@ -228,6 +251,8 @@ DESCRIPTOR_BLOCKS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
         "cycling",
         ("automatic", "semi", "burst", "bolt", "pump", "round_by_round", "closed_bolt"),
     ),
+    # What the upgrades of the gun can do besides its numbers.
+    ("ability", ("silencer", "flashlight", "laser")),
 )
 # The TUG gear sets no ``penetration_power_loss``, so it has no slot; the damage samples still read it.
 ARMOUR_LAYOUT: Final = ("armour_chest", "armour_stomach", "armour_head")
@@ -329,6 +354,22 @@ def _section(
     return theater_files.resolve_imports(block, whole)
 
 
+def _abilities(node: theater_files.Node) -> list[str]:
+    return sorted({word for word in (_name(node, "weapon_abilities") or "").replace(",", " ").split() if word})
+
+
+def _mods(definition: theater_files.Node) -> dict[str, dict[str, Any]]:
+    """The ``weapon_mods`` of an upgrade: for each weapon, the values and abilities it sets."""
+    block = definition.child("weapon_mods")
+    out = {}
+    for weapon in block.children if block is not None else ():
+        if weapon.value is None:
+            values, abilities = _keep(_flat(weapon), _WEAPON_KEYS), _abilities(weapon)
+            if values or abilities:
+                out[weapon.name.lower()] = {"abilities": abilities, "values": values}
+    return out
+
+
 def _upgrade(definition: theater_files.Node) -> dict[str, Any]:
     scopes: dict[str, float] = {}
     override = definition.child("optics_fov_override")
@@ -343,6 +384,8 @@ def _upgrade(definition: theater_files.Node) -> dict[str, Any]:
         **{key: _name(definition, key) for key in _UPGRADE_NAMES},
         "allowed_weapons": _names(definition, "allowed_weapons"),
         "excluded_upgrades": _names(definition, "excluded_upgrades"),
+        "abilities": _abilities(definition),
+        "mods": _mods(definition),
         "scope_by_weapon": scopes,
         "values": _keep(_flat(definition), _UPGRADE_KEYS),
     }
@@ -445,9 +488,18 @@ class Configured:
     weapon_type: str | None
     ammo: str | None
     magazine: int | None  # the ``magsize_override`` of the upgrades; None keeps the weapon's own
-    reload_upgrades: tuple[str, ...]
     scope_fov: float
     underbarrel: str | None
+    # The product over the upgrades of each key of `_RATE_KEYS`.
+    rates: Mapping[str, float]
+    weight: float  # what the upgrades add to the weight the player carries
+    length: float  # what the upgrades add to the length of the gun, in units
+    abilities: frozenset[str]
+    mods: Mapping[str, Any]  # the weapon values that the upgrades replace (``weapon_mods``)
+
+    @property
+    def silenced(self) -> bool:
+        return SILENCER in self.abilities
 
 
 def _check_legal(doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str]) -> None:
@@ -477,9 +529,8 @@ def configure(doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str] = ())
     """`weapon` of the table with `upgrades` applied in order. Raises `WeaponStatsError` for an unknown weapon
     or upgrade (the table holds only the firearms of `CLASSES`), an upgrade whose ``allowed_weapons`` leaves the weapon
     out (an empty list fits no weapon), two upgrades in one ``upgrade_slot``, and an upgrade in a slot another
-    one locks (``lock_slot``) or names in its ``excluded_upgrades``. A ``reload_speed`` that the simulator does
-    not play (an upgrade outside `mapgen.sim.guns.RELOAD_UPGRADES`: the weapon skins that load faster) changes
-    nothing."""
+    one locks (``lock_slot``) or names in its ``excluded_upgrades``. The engine multiplies the rates and fractions of
+    all fitted upgrades, whatever their slot, so a weapon skin with a ``reload_speed`` loads faster too."""
     row = doc["weapons"].get(weapon)
     if row is None:
         raise WeaponStatsError(f"the table has no firearm {weapon!r}")
@@ -488,21 +539,60 @@ def configure(doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str] = ())
     _check_legal(doc, weapon, upgrades)
     ammo = row["ammo"]
     magazine: int | None = None
-    reloads: list[str] = []
-    scope, underbarrel = 0.0, None
+    scope, underbarrel, weight, length = 0.0, None, 0.0, 0.0
+    rates = dict.fromkeys(_RATE_KEYS, 1.0)
+    abilities: set[str] = set()
+    mods: dict[str, Any] = {}
     for name in upgrades:
         upgrade = doc["upgrades"][name]
         own = upgrade["values"]
         ammo = upgrade["ammo_type_override"] or ammo
         if "magsize_override" in own:
             magazine = int(own["magsize_override"])
-        if "reload_speed" in own and name in RELOAD_UPGRADES:
-            reloads.append(name)
+        for key in _RATE_KEYS:
+            rates[key] *= float(own.get(key, 1.0))
+        weight += float(own.get("weight", 0.0))
+        length += float(own.get("length", 0.0))
+        mod = upgrade["mods"].get(weapon, {"abilities": (), "values": {}})
+        mods.update(mod["values"])
+        abilities |= {*upgrade["abilities"], *mod["abilities"]}
         scope = float(upgrade["scope_by_weapon"].get(weapon, own.get("optics_fov_override/fov_wpn_scope", scope)))
         underbarrel = upgrade["attach_weapon"] or underbarrel
     return Configured(
-        weapon, tuple(upgrades), row["class"], row["type"], ammo, magazine, tuple(reloads), scope, underbarrel
+        weapon=weapon,
+        upgrades=tuple(upgrades),
+        weapon_class=row["class"],
+        weapon_type=row["type"],
+        ammo=ammo,
+        magazine=magazine,
+        scope_fov=scope,
+        underbarrel=underbarrel,
+        rates=rates,
+        weight=weight,
+        length=length,
+        abilities=frozenset(abilities),
+        mods=mods,
     )
+
+
+# The weapon keys that a fraction of the fitted upgrades multiplies.
+_FITTED: Final[Mapping[str, str]] = {
+    "ballistics/spread": SPREAD_KEY,
+    "recoil/recoil_vertical_range": VERTICAL_KICK_KEY,
+    "recoil/recoil_lateral_range": LATERAL_KICK_KEY,
+}
+
+
+def fitted_values(doc: Mapping[str, Any], configured: Configured) -> dict[str, Any]:
+    """The theater values of the configured weapon with the spread and recoil fractions of its upgrades applied. Every
+    reader of a drawn gun's spread or recoil takes them from here."""
+    values = {**doc["weapons"][configured.weapon]["values"], **configured.mods}
+    for key, fraction in _FITTED.items():
+        rate = configured.rates[fraction]
+        if key in values and rate != 1.0:
+            got = values[key]
+            values[key] = [float(x) * rate for x in got] if isinstance(got, list) else float(got) * rate
+    return values
 
 
 def single_reload(doc: Mapping[str, Any], weapon: str) -> bool:
@@ -537,11 +627,14 @@ def row(doc: Mapping[str, Any], weapon: str) -> Gun:
 
 def gun(doc: Mapping[str, Any], configured: Configured) -> Gun:
     """The `Gun` the simulator plays for the configured weapon: its `row`, with the reloads and rack time it lacks
-    filled in from `stand_in` by `mapgen.sim.kits.kit_guns`, then the upgrades' magazine and reload upgrades
-    (`mapgen.sim.guns.with_upgrade`)."""
+    filled in from `stand_in` by `mapgen.sim.kits.kit_guns`, then the upgrades' magazine and rates
+    (`mapgen.sim.guns.with_rates`)."""
     weapon = configured.weapon
     if configured.weapon_class == MELEE_CLASS:
         return row(doc, weapon)
+    if configured.mods:
+        own = doc["weapons"][weapon]
+        doc = {**doc, "weapons": {**doc["weapons"], weapon: {**own, "values": {**own["values"], **configured.mods}}}}
     source = stand_in(doc, weapon)
     sources = {weapon: source} if source != weapon else {}
     base = row(doc, weapon)
@@ -561,8 +654,24 @@ def gun(doc: Mapping[str, Any], configured: Configured) -> Gun:
     (played,) = kits.kit_guns([weapon], {**measured, weapon: base}, sources=sources)
     if configured.magazine is not None:
         played = replace(played, magazine=configured.magazine)
-    for name in configured.reload_upgrades:
-        played = with_upgrade(played, name)
+    rates = configured.rates
+    played = with_rates(
+        played,
+        reload=rates["reload_speed"],
+        draw=rates["draw_speed"],
+        holster=rates["holster_speed"],
+        bolt=rates["bolt_speed"],
+        fire_cycle=float(doc["weapons"][weapon]["values"].get("fire_cycle", 0.0)),
+        next_draw=rates["draw_speed_next_weapon"],
+        previous_holster=rates["holster_speed_prev_weapon"],
+    )
+    played = replace(
+        played,
+        silenced=configured.silenced,
+        flashlight=FLASHLIGHT in configured.abilities,
+        laser=LASER in configured.abilities,
+        length=configured.length,
+    )
     return _with_gear_ammo(doc, configured, played)
 
 
@@ -599,7 +708,14 @@ def _kit_values(values: Mapping[str, Any]) -> dict[str, Any]:
 
 def _recoil(values: Mapping[str, Any], weapon: str) -> dict[str, float]:
     """The recoil and spread values of a weapon, through `mapgen.sim.level0recoil`."""
-    return _kit_recoil(_kit_values(values), weapon)
+    items = ((k, tuple(v) if isinstance(v, list) else v) for k, v in values.items())
+    return dict(_cached_recoil(tuple(sorted(items)), weapon))
+
+
+@cache
+def _cached_recoil(items: tuple[tuple[str, Any], ...], weapon: str) -> Mapping[str, float]:
+    """`_recoil` of one set of values: most upgrades leave them alone, and each new one costs many small arrays."""
+    return _kit_recoil(_kit_values({k: list(v) if isinstance(v, tuple) else v for k, v in items}), weapon)
 
 
 def _kit_recoil(kit: Mapping[str, Any], weapon: str) -> dict[str, float]:
@@ -619,21 +735,14 @@ def _kit_recoil(kit: Mapping[str, Any], weapon: str) -> dict[str, float]:
     return out
 
 
-def raw_values(
-    doc: Mapping[str, Any], configured: Configured, _recoil_cache: dict[str, dict[str, float]] | None = None
-) -> dict[str, float]:
+def raw_values(doc: Mapping[str, Any], configured: Configured) -> dict[str, float]:
     """The continuous values of the configured weapon before scaling, by `CONTINUOUS` name."""
-    values = doc["weapons"][configured.weapon]["values"]
+    values = fitted_values(doc, configured)
     played = gun(doc, configured)
     if configured.weapon_class == MELEE_CLASS:
         swing = _gun_values(played)
         return {name: swing.get(name, 0.0) if name in _MELEE_VALUES else 0.0 for name, _ in CONTINUOUS}
-    if _recoil_cache is not None and configured.weapon in _recoil_cache:
-        recoil = _recoil_cache[configured.weapon]
-    else:
-        recoil = _recoil(values, configured.weapon)
-        if _recoil_cache is not None:
-            _recoil_cache[configured.weapon] = recoil
+    recoil = _recoil(values, configured.weapon)
     if configured.scope_fov > 0:
         aimed = configured.scope_fov
     elif "fov/fov_plr_ironsight" in values:
@@ -668,11 +777,20 @@ def _gun_values(played: Gun) -> dict[str, float]:
     }
 
 
-def _changes_stats(name: str, upgrade: Mapping[str, Any]) -> bool:
-    """The upgrade changes a value of the vector: a ``reload_speed`` outside `mapgen.sim.guns.RELOAD_UPGRADES`
-    (the weapon skins that load faster) is not played, so it changes nothing."""
-    played = {k: v for k, v in upgrade["values"].items() if k != "reload_speed" or name in RELOAD_UPGRADES}
-    return bool(played or upgrade["ammo_type_override"] or upgrade["scope_by_weapon"])
+# The upgrade keys that change no value of the vector: the weight, the length, and what a sling does to the other gun.
+_NOT_IN_VECTOR: Final = frozenset(
+    {"weight", "length", "holster_speed", "draw_speed_next_weapon", "holster_speed_prev_weapon"}
+)
+
+
+def _changes_stats(upgrade: Mapping[str, Any]) -> bool:
+    """The upgrade changes a continuous value or a damage sample of the vector."""
+    return bool(
+        set(upgrade["values"]) - _NOT_IN_VECTOR
+        or any(mod["values"] for mod in upgrade["mods"].values())
+        or upgrade["ammo_type_override"]
+        or upgrade["scope_by_weapon"]
+    )
 
 
 def configurations(doc: Mapping[str, Any]) -> Iterator[Configured]:
@@ -683,7 +801,7 @@ def configurations(doc: Mapping[str, Any]) -> Iterator[Configured]:
         fitting = [
             name
             for name, upgrade in sorted(doc["upgrades"].items())
-            if weapon in upgrade["allowed_weapons"] and _changes_stats(name, upgrade)
+            if weapon in upgrade["allowed_weapons"] and _changes_stats(upgrade)
         ]
         for count in (1, 2):
             for chosen in combinations(fitting, count):
@@ -698,9 +816,8 @@ def configurations(doc: Mapping[str, Any]) -> Iterator[Configured]:
 def scales(doc: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     """The scale of each continuous value: its kind and its range over `configurations`."""
     seen: dict[str, list[float]] = {name: [] for name, _ in CONTINUOUS}
-    cache: dict[str, dict[str, float]] = {}
     for configured in configurations(doc):
-        for name, value in raw_values(doc, configured, cache).items():
+        for name, value in raw_values(doc, configured).items():
             if configured.weapon_class != MELEE_CLASS or name in _MELEE_VALUES:
                 seen[name].append(value)
     return {
@@ -1066,6 +1183,7 @@ __all__ = [
     "CONTINUOUS",
     "DAMAGE_RANGES",
     "DESCRIPTOR_BLOCKS",
+    "FLASHLIGHT",
     "HEAD_RANGES",
     "HIT_GROUPS",
     "INTERIM_BY_FEED",
@@ -1074,6 +1192,8 @@ __all__ = [
     "KIT_LAYOUT",
     "KIT_LAYOUT_VERSION",
     "KIT_WIDTH",
+    "LASER",
+    "LATERAL_KICK_KEY",
     "LAYOUT",
     "LAYOUT_VERSION",
     "MAX_PELLETS",
@@ -1082,8 +1202,11 @@ __all__ = [
     "PLAYED_SPREAD",
     "RECOIL_WEIGHTS",
     "SCHEMA_VERSION",
+    "SILENCER",
     "SLOTS_KEY",
+    "SPREAD_KEY",
     "TABLE_FILE",
+    "VERTICAL_KICK_KEY",
     "Configured",
     "WeaponStatsError",
     "armour_vector",
@@ -1091,6 +1214,7 @@ __all__ = [
     "configure",
     "constant_scales",
     "fingerprint",
+    "fitted_values",
     "gun",
     "gun_vector",
     "kit_fingerprint",

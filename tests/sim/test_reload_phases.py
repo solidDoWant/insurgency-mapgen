@@ -17,7 +17,7 @@ import pytest
 
 from mapgen.sim import guns, weapon_stats
 from mapgen.sim.constants import TICK
-from mapgen.sim.guns import Gun, with_upgrade
+from mapgen.sim.guns import Gun, with_rates
 from mapgen.sim.jaxguns import EMPTY, NONE, TACTICAL, gun_state, gun_tables, gun_tick
 from mapgen.sim.settings import AmmoNoise
 
@@ -228,7 +228,7 @@ def test_every_magazine_weapon_has_a_gap_and_a_faster_reload_shortens_it() -> No
         gun = guns.GUNS[weapon]
         assert gun.reload_fire_gap, weapon
         assert gun.empty_fire_gap, weapon
-    fast = with_upgrade(guns.GUNS["weapon_m4a1"], "perk_quick_reload")
+    fast = with_rates(guns.GUNS["weapon_m4a1"], reload=1.5)
     assert fast.reload_fire_gap == pytest.approx(1.03 / 1.5)
     assert fast.empty_fire_gap == pytest.approx((guns.GUNS["weapon_m4a1"].empty_fire_gap or 0.0) / 1.5)
 

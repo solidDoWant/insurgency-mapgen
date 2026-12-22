@@ -10,7 +10,7 @@ import numpy as np
 from mapgen.analyze.output import dumps
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
-from mapgen.sim.guns import GUNS, Choice, Gun, with_upgrade
+from mapgen.sim.guns import GUNS, Choice, Gun, with_rates
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from mapgen.sim.jaxguns import FINISH
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
@@ -225,7 +225,7 @@ def _fire_5_reload_fire_10_reload(gun: Gun) -> tuple[list[int], list[int]]:
 
 def test_reloads_keep_the_partial_magazines_with_their_rounds_and_refill_nothing() -> None:
     # Engine check, no upgrade and quick reload: 30_30_30 -> 30_30_24 -> 30_24_20.
-    for gun in (RIFLE, with_upgrade(RIFLE, "perk_quick_reload")):
+    for gun in (RIFLE, with_rates(RIFLE, reload=1.5)):
         first, second = _fire_5_reload_fire_10_reload(gun)
         assert sorted(first) == [24, 30, 30]
         assert sorted(second) == [20, 24, 30]
@@ -233,15 +233,15 @@ def test_reloads_keep_the_partial_magazines_with_their_rounds_and_refill_nothing
 
 def test_the_speed_reload_upgrade_drops_the_partial_magazine_and_reloads_faster() -> None:
     # Engine check: 30_30_30 -> 30_30 -> 30, reload 1.421 s against 2.843 s without it.
-    first, second = _fire_5_reload_fire_10_reload(with_upgrade(RIFLE, "weapon_mod_speed_reload"))
+    first, second = _fire_5_reload_fire_10_reload(replace(with_rates(RIFLE, reload=2.0), drop_partial=True))
     assert sorted(m for m in first if m) == [30, 30]
     assert sorted(m for m in second if m) == [30]
 
 
 def test_reload_upgrades_scale_the_magazine_reload_times_by_the_theater_speed() -> None:
     base = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.843, empty=2.843)
-    quick = with_upgrade(base, "perk_quick_reload")
-    speed = with_upgrade(base, "weapon_mod_speed_reload")
+    quick = with_rates(base, reload=1.5)
+    speed = replace(with_rates(base, reload=2.0), drop_partial=True)
     assert abs(quick.tactical - 1.890) < 0.01  # ty: ignore[unsupported-operator]
     assert abs(speed.tactical - 1.421) < 0.01  # ty: ignore[unsupported-operator]
     assert [base.drop_partial, quick.drop_partial, speed.drop_partial] == [False, False, True]

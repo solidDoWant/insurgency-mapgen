@@ -114,7 +114,7 @@ class Gun:
     round of its magazine.
 
     `drop_partial`: a magazine reload throws the old magazine away with its rounds instead of keeping it
-    (the ``weapon_mod_speed_reload`` upgrade, `with_upgrade`).
+    (the theater ``lose_rounds_reload``, which the ``weapon_mod_speed_reload`` upgrade sets).
 
     `burst_rounds`: the rounds one trigger pull fires in burst mode (0: the weapon has no burst mode), and
     `burst_delay` the seconds from its last round until the next burst may start. `burst_only`: burst is the
@@ -165,6 +165,14 @@ class Gun:
     has_semi: bool = False
     semi_only: bool = False
     cycle_measured: bool = False
+    # What this gun's upgrades (a sling) divide the other gun's times by in a switch: the draw of the gun taken
+    # after it, and the holster of the gun put away for it.
+    next_draw_rate: float = 1.0
+    previous_holster_rate: float = 1.0
+    silenced: bool = False  # a silencer is on: its shots are heard less far
+    flashlight: bool = False  # a weapon light is fitted
+    laser: bool = False  # a laser sight is fitted
+    length: float = 0.0  # what its upgrades add to the reach that a near wall blocks (a silencer: 8 or 12 units)
 
     @property
     def played_cycle(self) -> float | None:
@@ -198,30 +206,47 @@ class Gun:
         return tuple(f.name for f in fields(self) if f.name in needed and getattr(self, f.name) is None)
 
 
-# The weapon upgrades that change a magazine reload: the theater ``reload_speed`` (the reload time is divided
-# by it) and whether the reload drops the old magazine. The engine check of the TUG 3.9 theater measured
-# both: quick reload keeps the partial magazine, speed reload drops it. Nothing in either theater refills one.
-RELOAD_UPGRADES: Final[Mapping[str, tuple[float, bool]]] = {
-    "perk_quick_reload": (1.5, False),
-    "weapon_mod_speed_reload": (2.0, True),
-}
+def _divided(seconds: float | None, rate: float) -> float | None:
+    return None if seconds is None else seconds / rate
 
 
-def with_upgrade(gun: Gun, upgrade: str) -> Gun:
-    """`gun` with a reload upgrade: its magazine reloads are `reload_speed` times faster, and speed reload
-    drops the partial magazine. Raises KeyError for an upgrade that does not change reloads."""
-    speed, drop = RELOAD_UPGRADES[upgrade]
-
-    def faster(seconds: float | None) -> float | None:
-        return None if seconds is None else seconds / speed
-
+def with_rates(
+    gun: Gun,
+    *,
+    reload: float = 1.0,
+    draw: float = 1.0,
+    holster: float = 1.0,
+    bolt: float = 1.0,
+    fire_cycle: float = 0.0,
+    next_draw: float = 1.0,
+    previous_holster: float = 1.0,
+) -> Gun:
+    """`gun` with its animations sped up by the rates of its fitted upgrades. The engine divides the length of each
+    sequence by the rate: `reload` for a magazine reload and for every part of a round-by-round one, `draw` for the draw
+    and the rack that follows a spawn, `holster` for putting the gun away, and `bolt` for the cocking step of a bolt or
+    pump gun, which starts when `fire_cycle` seconds have passed since the shot."""
+    cycle = gun.cycle
+    if bolt != 1.0 and cycle is not None:
+        fired = min(fire_cycle, cycle)
+        cycle = fired + (cycle - fired) / bolt
+    away = gun.draw if gun.holster is None else gun.holster
     return replace(
         gun,
-        tactical=faster(gun.tactical),
-        empty=faster(gun.empty),
-        reload_fire_gap=faster(gun.reload_fire_gap),
-        empty_fire_gap=faster(gun.empty_fire_gap),
-        drop_partial=gun.drop_partial or drop,
+        cycle=cycle,
+        tactical=_divided(gun.tactical, reload),
+        empty=_divided(gun.empty, reload),
+        first_round=_divided(gun.first_round, reload),
+        per_round=_divided(gun.per_round, reload),
+        chamber_time=_divided(gun.chamber_time, reload),
+        interrupt=_divided(gun.interrupt, reload),
+        finish=_divided(gun.finish, reload),
+        reload_fire_gap=_divided(gun.reload_fire_gap, reload),
+        empty_fire_gap=_divided(gun.empty_fire_gap, reload),
+        draw=_divided(gun.draw, draw),
+        rack=_divided(gun.rack, draw),
+        holster=gun.holster if holster == draw == 1.0 else _divided(away, holster),
+        next_draw_rate=gun.next_draw_rate * next_draw,
+        previous_holster_rate=gun.previous_holster_rate * previous_holster,
     )
 
 
@@ -256,7 +281,7 @@ def _measured(**fields: Any) -> Gun:
 # TUG weapon content installed (``/workspace/ops-logs/3143/tug/check-tug1..6/``). The weapon names are the theater's
 # (the theater defines ``weapon_m107`` in lower case; the engine compares names without case).
 # The reloads equal the stock theater's, and the base reload is not scaled by the theater's ``reload_speed``
-# (only `with_upgrade` scales it). The SMGs do not rack under TUG (the rack is the redraw), unlike the stock
+# (only `with_rates` scales it). The SMGs do not rack under TUG (the rack is the redraw), unlike the stock
 # theater, where `weapon_ump45` and `weapon_mp5` racked in 1.1718 s and `weapon_sterling` in 2.6718 s.
 # `weapon_c96carbine` and `weapon_sten` measured the rack ready before the redraw ready (a negative extra): they do
 # not rack, and their rack is the redraw.
@@ -765,6 +790,7 @@ def table_row(
         burst_only=modes == ["burst"],
         has_semi="semi" in modes,
         semi_only=modes == ["semi"],
+        drop_partial=bool(values.get("ammo_clip/lose_rounds_reload", 0.0)),
     )
 
 
