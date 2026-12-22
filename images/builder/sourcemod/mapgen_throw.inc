@@ -19,17 +19,21 @@
 // The longest each part may take (seconds): the draw with the turn and the stop, and the release after letting go.
 #define THROW_DRAW_SECONDS 4.0
 #define THROW_RELEASE_SECONDS 3.0
+// A rocket leaves the tube this long after the shot (measured: 0.31 s); the view stays on the line until then.
+#define THROW_ROCKET_SECONDS 0.5
 
 enum { THROW_NONE, THROW_DRAW, THROW_HOLD, THROW_LET_GO };
 
-char THROW_KINDS[][] = {"frag", "smoke", "flash", "fire", "incendiary"};
+char THROW_KINDS[][] = {"frag", "smoke", "flash", "fire", "incendiary", "launcher"};
+#define THROW_LAUNCHER 5
 // The throwables of each kind, in the order of THROW_KINDS.
 char THROW_CLASSES[][] = {
     " weapon_m67 weapon_f1 weapon_m26a2 ",
     " weapon_m18 weapon_m18_us weapon_m18_ins weapon_m18_impact ",
     " weapon_m84 ",
     " weapon_molotov ",
-    " weapon_anm14 "
+    " weapon_anm14 ",
+    " weapon_rpg7 weapon_at4 "
 };
 
 int g_throwState[MAXPLAYERS + 1];
@@ -75,7 +79,9 @@ int ThrowFind(int client, int kind)
         char name[66];
         GetEntityClassname(weapon, name, 64);
         Format(name, sizeof(name), " %s ", name);
-        if (StrContains(THROW_CLASSES[kind], name) != -1 && MeasureReserve(client, weapon) > 0)
+        // A launcher counts with a round loaded; it does not reload first.
+        int left = kind == THROW_LAUNCHER ? MeasureClip(weapon) : MeasureReserve(client, weapon);
+        if (StrContains(THROW_CLASSES[kind], name) != -1 && left > 0)
         {
             return weapon;
         }
@@ -210,6 +216,38 @@ void ThrowReleased(int client)
     }
 }
 
+// One user command of a launcher shot with the view on its line: presses until the round leaves the tube.
+bool LauncherStep(int client, int weapon, float now, const float view[3], const float eye[3], int &buttons)
+{
+    if (g_throwPin[client])
+    {
+        if (now - g_throwSince[client] >= THROW_ROCKET_SECONDS)
+        {
+            ThrowEnd(client, "fired");
+        }
+        return true;
+    }
+    if (weapon != INVALID_ENT_REFERENCE && MeasureClip(weapon) > 0)
+    {
+        if (now - g_throwSince[client] > THROW_DRAW_SECONDS)
+        {
+            ThrowEnd(client, "no_shot");
+            return true;
+        }
+        // Taps: the launcher takes a new press only, and none before its draw is over.
+        if (GetGameTickCount() % 4 < 2)
+        {
+            buttons |= INS_ATTACK1;
+        }
+        return true;
+    }
+    g_throwPin[client] = true;
+    g_throwSince[client] = now;
+    LogToGame("mapgen_puppet throw uid=%d kind=launcher result=shot pitch=%.2f yaw=%.2f eye=%.1f,%.1f,%.1f t=%.2f",
+        GetClientUserId(client), view[0], view[1], eye[0], eye[1], eye[2], RoundTime());
+    return true;
+}
+
 // One user command of a throw: turns `view` and sets `buttons`. True while the puppet throws; it then stands still and
 // upright and does nothing else with its hands.
 bool ThrowStep(int client, const float eye[3], float view[3], int &buttons)
@@ -270,6 +308,10 @@ bool ThrowStep(int client, const float eye[3], float view[3], int &buttons)
     {
         ThrowEnd(client, "thrown");
         return true;
+    }
+    if (g_throwState[client] == THROW_HOLD && g_throwKind[client] == THROW_LAUNCHER)
+    {
+        return LauncherStep(client, weapon, now, view, eye, buttons);
     }
     if (g_throwState[client] == THROW_HOLD)
     {

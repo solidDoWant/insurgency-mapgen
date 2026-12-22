@@ -22,7 +22,8 @@ import numpy as np
 
 from mapgen.analyze.output import FLOAT_PLACES
 from mapgen.model.spawnsafety import EYE_HEIGHT
-from mapgen.sim.explosives import LAND_HEIGHT, launch_pitch
+from mapgen.sim.explosive_use import DEFAULT_LAUNCHER_RANGE
+from mapgen.sim.explosives import LAND_HEIGHT, START_FORWARD, launch_pitch
 from mapgen.sim.grenadeenv import (
     ENTITIES,
     GRAVITIES,
@@ -34,10 +35,10 @@ from mapgen.sim.grenadeenv import (
     scripted_policy,
 )
 from mapgen.sim.intent import Intent
+from mapgen.sim.launcher_flight import round_values
 from mapgen.sim.policy import Vec3
 
-# The kinds of `mapgen.sim.explosive_use` that a puppet throws, and their names in `grenadeenv.ENTITIES`. A launcher is
-# not thrown.
+# The kinds of `mapgen.sim.explosive_use` that a puppet throws, and their names in `grenadeenv.ENTITIES`.
 THROWN: Final[dict[str, str]] = {
     "frag": "frag",
     "smoke": "smoke",
@@ -45,6 +46,12 @@ THROWN: Final[dict[str, str]] = {
     "fire": "molotov",
     "incendiary": "incendiary",
 }
+# The kind that is fired and not thrown: a rocket, which flies straight at the middle of the area (`launcher_flight`).
+LAUNCHER: Final = "launcher"
+# The start speed of the rocket (`rocket_rpg7`). The plugin checks the line with it; the rocket speeds up on its way.
+ROCKET_SPEED: Final = round_values("rocket_rpg7").start_speed
+# The plugin checks the line up to this far before the middle of the area, which lies on the floor (units).
+FLOOR_MARGIN: Final = 32.0
 # What the plugin says of a puppet's throw: the grenade comes out, or the pin is out.
 DRAWING, ARMED = "drawing", "armed"
 THROW_STATES: Final = (DRAWING, ARMED)
@@ -84,6 +91,8 @@ class WireThrow:
 def wire_throw(kind: str, position: Vec3, target: Vec3) -> WireThrow | None:
     """The throw of `kind` by a puppet that stands at `position` at the area whose centre is `target`; None when no
     throw carries that far or the kind is not thrown."""
+    if kind == LAUNCHER:
+        return _rocket(position, target)
     if kind not in THROWN:
         return None
     index = list(ENTITIES).index(THROWN[kind])
@@ -116,6 +125,20 @@ def wire_throw(kind: str, position: Vec3, target: Vec3) -> WireThrow | None:
         if np.isfinite(launch_pitch(max(distance, 1.0), way[2], THROW_SPEED, gravity, bool(both[i] == OVER)))
     )
     return WireThrow(kind, arcs, gravity=gravity) if arcs else None
+
+
+def _rocket(position: Vec3, target: Vec3) -> WireThrow | None:
+    way = np.asarray(target, np.float64) - np.asarray(position, np.float64) - np.array([0.0, 0.0, EYE_HEIGHT])
+    distance = float(np.linalg.norm(way))
+    if distance > DEFAULT_LAUNCHER_RANGE:
+        return None
+    line = ThrowArc(
+        yaw=round(math.degrees(math.atan2(way[1], way[0])), FLOAT_PLACES),
+        pitch=round(math.degrees(math.atan2(way[2], np.hypot(way[0], way[1]))), FLOAT_PLACES),
+        cook=0.0,
+        flight=round(max(distance - FLOOR_MARGIN - START_FORWARD, 0.0) / ROCKET_SPEED, FLOAT_PLACES),
+    )
+    return WireThrow(LAUNCHER, (line,), speed=ROCKET_SPEED)
 
 
 @dataclass
