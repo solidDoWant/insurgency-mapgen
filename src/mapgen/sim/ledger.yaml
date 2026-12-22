@@ -873,17 +873,10 @@ rows:
     used_by: [level0, level1, level2]
     owner: "#4024, #3781"
   - id: w14.reload_start
-<<<<<<< HEAD
     rule: "An agent starts a reload by a press of reload. One press is one reload: a press during a reload does nothing. Nothing reloads by itself. A reload starts while the gun holds less than its magazine plus the chambered round, and a spare holds rounds, whatever the agent believes."
     source: engine
-    value: "the puppet plugin presses reload for its bot when the gun is dry. Level 0 plays only what is asked. The scripted teams of the batch start their own empty reloads, and tactical ones out of sight."
+    value: "The puppet plugin presses reload for its bot when the gun is dry. A learner reloads on its order only. The scripted bots of levels 1 and 2 order a reload when they believe the gun dry, and at half a magazine or less with no enemy in sight (`scripted_reload`; the half is our choice). The simulated stock bots do so with one round or none, as in the game (`CINSNextBot::ShouldReload`, static read). Scripted play outside the levels (`jaxplay`) still reloads by itself."
     implemented_at: [mapgen.sim.jaxguns._start_reloads, mapgen.sim.level0guns.tick]
-=======
-    rule: "An agent starts a reload by asking for it. In the game, a player with an empty magazine presses reload. Nothing reloads by itself."
-    source: model_choice
-    value: "A learner reloads on its order only. The scripted bots of levels 1 and 2 order a reload when they believe the gun dry, and at half a magazine or less with no enemy in sight (`scripted_reload`; the half is our choice). The simulated stock bots do so with one round or none, as in the game (`CINSNextBot::ShouldReload`, static read). Scripted play outside the levels (`jaxplay`) still reloads by itself."
-    implemented_at: [mapgen.sim.level0guns.tick, mapgen.sim.jaxbatch.JaxBatch]
->>>>>>> 542ddbe7 (fix(sim): scripted bots of levels 1 and 2 order their reloads)
     engine_check: none
     parity_case: reload_start
     used_by: [level0, level1, level2]
