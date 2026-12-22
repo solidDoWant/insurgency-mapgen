@@ -301,7 +301,7 @@ class RegionSource:
             if self.mesh is not None:
                 h.update(np.ascontiguousarray(self.mesh.vertices).tobytes())
                 h.update(np.ascontiguousarray(self.mesh.faces).tobytes())
-                for clear in (self.mesh.glass_faces, self.mesh.grate_faces):
+                for clear in (self.mesh.glass_faces, self.mesh.grate_faces, self.mesh.pane_faces):
                     if clear.any():
                         h.update(np.ascontiguousarray(clear).tobytes())
             self._digest = h.hexdigest()
@@ -1026,6 +1026,7 @@ def write_mesh(path: Path, mesh: CollisionMesh) -> None:
             "no_floor_faces": mesh.no_floor_faces,
             "glass_faces": mesh.glass_faces,
             "grate_faces": mesh.grate_faces,
+            "pane_faces": mesh.pane_faces,
             "face_materials": mesh.face_materials,
         },
     )
@@ -1202,6 +1203,7 @@ _FACE_MARKS: Final = {
     "no_floor_faces": "no-floor",
     "glass_faces": "glass",
     "grate_faces": "grate",
+    "pane_faces": "pane",
 }
 
 
@@ -1250,6 +1252,7 @@ def read_mesh(path: Path) -> CollisionMesh:
             no_floor_faces=arrays.get("no_floor_faces"),
             glass_faces=arrays.get("glass_faces"),
             grate_faces=arrays.get("grate_faces"),
+            pane_faces=arrays.get("pane_faces"),
             face_materials=materials,
         )
     except ValueError as error:

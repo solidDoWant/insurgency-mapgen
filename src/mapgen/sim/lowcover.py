@@ -176,6 +176,7 @@ def mesh_with_cover(mesh: CollisionMesh, boxes: npt.NDArray[np.float64]) -> Coll
         no_floor_faces=np.concatenate([mesh.no_floor_faces, more]),
         glass_faces=np.concatenate([mesh.glass_faces, more]),
         grate_faces=np.concatenate([mesh.grate_faces, more]),
+        pane_faces=np.concatenate([mesh.pane_faces, more]),
         face_materials=np.concatenate([mesh.face_materials, np.full(len(faces), UNKNOWN, np.uint8)]),
     )
 

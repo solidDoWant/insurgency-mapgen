@@ -25,7 +25,8 @@ What goes into the mesh:
   do not block sight and are left out.
 - A brush whose contents are only window or grate (glass that does not break, fences) stops a player and lets sight
   through, by the engine's contents flags. So does a pane that breaks (``is_glass``), whatever its contents. Their
-  faces are marked in ``glass_faces`` (a window, or a pane that breaks) and ``grate_faces``.
+  faces are marked in ``glass_faces`` (a window, or a pane that breaks) and ``grate_faces``. The panes that a round
+  breaks are also marked in ``pane_faces``.
 - Brush sides flagged as 2D or 3D sky are left out (the sky is not a wall), and
   so are bevel planes, which the compiler adds for collision and which have no
   area. Nodraw sides of a solid brush stay: the brush is still solid.
@@ -180,6 +181,7 @@ class BrushPlanes:
     drawn: NDArray[np.bool_]
     glass: bool = False
     grate: bool = False
+    pane: bool = False
 
 
 def brush_planes(
@@ -226,6 +228,15 @@ def is_glass(entity: Entity) -> bool:
     classname = entity["classname"].lower()
     return classname == "func_breakable_surf" or (
         classname == "func_breakable" and (entity["material", "0"].strip() or "0") in _GLASS_MATERIALS
+    )
+
+
+def is_pane(entity: Entity) -> bool:
+    """Whether a brush entity is glass that a round breaks: not one of unbreakable glass, nor one that only a trigger
+    breaks (spawn flag 1)."""
+    return is_glass(entity) and (
+        entity["classname"].lower() == "func_breakable_surf"
+        or (entity["material", "0"].strip() != "7" and not int(entity["spawnflags", "0"].strip() or "0") & 1)
     )
 
 
@@ -483,7 +494,7 @@ def labelled_collision_brushes(
     world = next(iter(worldspawn), None)
     placements: dict[int, tuple[Matrix | None, Vec | None]] = {}
     sources: dict[int, str] = {}
-    panes: set[int] = set()
+    glass: dict[int, bool] = {}
     label = "world"
     sky = sky_areas(bsp)
     brush_index = {id(brush): i for i, brush in enumerate(bsp.brushes)}
@@ -500,14 +511,16 @@ def labelled_collision_brushes(
                 placements.setdefault(id(brush), placement)
                 sources.setdefault(id(brush), label)
                 if entity is not world and is_glass(entity):
-                    panes.add(id(brush))
+                    glass[id(brush)] = is_pane(entity)
     for brush in bsp.brushes:
         found = placements.get(id(brush))
         if found is None:
             continue
         planes = brush_planes(brush, *found, contents=contents, exclude=exclude)
         if planes is not None:
-            yield sources[id(brush)], replace(planes, glass=True, grate=False) if id(brush) in panes else planes
+            if id(brush) in glass:
+                planes = replace(planes, glass=True, grate=False, pane=glass[id(brush)])
+            yield sources[id(brush)], planes
 
 
 def _brush_polygons(brush: BrushPlanes) -> list[tuple[int, NDArray[np.float64]]]:
@@ -674,6 +687,7 @@ def _brush_mesh(brushes: Iterable[BrushPlanes]) -> tuple[CollisionMesh, list[tup
     sides: list[tuple[int, int]] = []
     glass: list[bool] = []
     grate: list[bool] = []
+    pane: list[bool] = []
     used = 0
     for index, brush in enumerate(brushes):
         for side, polygon in _brush_polygons(brush):
@@ -684,10 +698,11 @@ def _brush_mesh(brushes: Iterable[BrushPlanes]) -> tuple[CollisionMesh, list[tup
             sides += [(index, side)] * len(fan)
             glass += [brush.glass] * len(fan)
             grate += [brush.grate] * len(fan)
+            pane += [brush.pane] * len(fan)
             used += size
     vertices = np.concatenate(vertex_blocks) if vertex_blocks else np.zeros((0, 3), dtype=np.float64)
     faces = np.concatenate(face_blocks) if face_blocks else np.zeros((0, 3), dtype=np.int64)
-    return CollisionMesh(vertices, faces, glass_faces=glass, grate_faces=grate), sides
+    return CollisionMesh(vertices, faces, glass_faces=glass, grate_faces=grate, pane_faces=pane), sides
 
 
 def mesh_from_brushes(brushes: Iterable[BrushPlanes]) -> CollisionMesh:
@@ -995,6 +1010,7 @@ def load_collision_mesh(
         no_floor_faces=no_floor_faces,
         glass_faces=np.pad(brushes.glass_faces, (0, count - len(brush_sides))),
         grate_faces=np.pad(brushes.grate_faces, (0, count - len(brush_sides))),
+        pane_faces=np.pad(brushes.pane_faces, (0, count - len(brush_sides))),
         face_materials=None
         if reader is None
         else _sight_materials(
@@ -1050,6 +1066,7 @@ class CollisionMesh:
         no_floor_faces: ArrayLike | None = None,
         glass_faces: ArrayLike | None = None,
         grate_faces: ArrayLike | None = None,
+        pane_faces: ArrayLike | None = None,
         face_materials: ArrayLike | None = None,
     ) -> None:
         """`prop_faces` marks, per face, the faces that come from static props (none when left out);
@@ -1059,7 +1076,7 @@ class CollisionMesh:
         bounds a closed solid and faces out of it. `inside_solid` leaves them out.
         `no_floor_faces` marks faces that stop sight but that a player falls through: `floor_below` skips them.
         `glass_faces` marks glass and `grate_faces` marks fences and grates: sight passes both (`see_through_faces`),
-        and everything else finds them solid.
+        and everything else finds them solid. `pane_faces` marks the glass that a round breaks.
         `face_materials` holds a material code per face (``mapgen.geometry.materials``), unknown when left out."""
         self.vertices = np.asarray(vertices, dtype=np.float64).reshape(-1, 3)
         self.faces = np.asarray(faces, dtype=np.int64).reshape(-1, 3)
@@ -1069,6 +1086,7 @@ class CollisionMesh:
         self.no_floor_faces = _marks(no_floor_faces, len(self.faces), "no_floor_faces")
         self.glass_faces = _marks(glass_faces, len(self.faces), "glass_faces")
         self.grate_faces = _marks(grate_faces, len(self.faces), "grate_faces")
+        self.pane_faces = _marks(pane_faces, len(self.faces), "pane_faces")
         self.see_through_faces = self.glass_faces | self.grate_faces
         self.face_materials = _materials(face_materials, len(self.faces))
         self._sight_faces = self.faces[~self.clip_faces & ~self.see_through_faces]
