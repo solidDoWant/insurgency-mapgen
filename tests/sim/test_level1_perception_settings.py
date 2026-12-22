@@ -149,12 +149,21 @@ def _hears_a_reload(config: Level1Config) -> bool:
 
 
 def _hears_of_a_sighting(config: Level1Config) -> bool:
-    """Whether learner 0 has been told that learner 1 sees an enemy, which it did all along."""
+    """Whether learner 0 is ever told that learner 1 sees an enemy, which it does on every other tick. Each of those
+    short sightings may be called out or not, so many of them are played."""
     env = _env(config)
-    env.play(None, seconds=3.0)
-    for snapshot in env._history:
-        snapshot.sees[:, 1] = True
-    return bool(np.asarray(env.observation().ally_sees_enemy)[:, 0, 1].any())
+
+    def sighted(last_seen: np.ndarray[Any, Any], team: np.ndarray[Any, Any], tick: int) -> np.ndarray[Any, Any]:
+        sees = np.zeros(last_seen.shape[:2], bool)
+        sees[:, 1] = tick % 2 == 0
+        return sees
+
+    env._sighted = sighted  # type: ignore[method-assign]
+    for _ in range(60):
+        env.step(None)
+        if np.asarray(env.observation().ally_sees_enemy)[:, 0, 1].any():
+            return True
+    return False
 
 
 DARK = {"position_noise": {**EXACT, "darkness": {"per_dark": 0.0, "miss_dark": 1.0}}}
