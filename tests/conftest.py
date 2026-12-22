@@ -1,6 +1,7 @@
 """Shared fixtures. Corpus tests take `corpus_dir` (or `corpus_maps`), which
 skip them when the official corpus is absent: CI has no game files."""
 
+import contextlib
 import ctypes
 import gc
 import logging
@@ -245,6 +246,8 @@ def build_service() -> tuple[str, str]:
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    # The hook belongs to xdist, which may be off. Marked here so that compile_budget needs no pytest to import.
+    pytest.hookimpl(optionalhook=True)(compile_budget.pytest_testnodedown)
     config.pluginmanager.register(compile_budget, "mapgen-compile-budget")
 
 
@@ -258,8 +261,8 @@ def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
     directory = os.environ.get("JAX_COMPILATION_CACHE_DIR")
     if not directory or not Path(directory).is_dir():
         return
-    sizes = [f.stat().st_size for f in Path(directory).rglob("*") if f.is_file()]
-    terminalreporter.write_line(f"jax compilation cache {directory}: {len(sizes)} files, {sum(sizes)} bytes")
+    limit = os.environ.get("JAX_COMPILATION_CACHE_MAX_SIZE")
+    terminalreporter.write_line(jax_cache_summary(Path(directory), limit))
     if any(_jax_compiles.values()):
         terminalreporter.write_line(jax_compile_summary(_jax_compiles))
 
@@ -289,6 +292,17 @@ def _on_jax_duration(event: str, duration_secs: float, **_: str | int) -> None:
         _jax_compiles["compiles"] += 1
         _jax_compiles["compile_seconds"] += duration_secs
         compile_budget.record(duration_secs)
+
+
+def jax_cache_summary(directory: Path, limit: str | None) -> str:
+    """One line: the programs in the cache folder, their size and JAX's limit on it. Only the program files count,
+    as in JAX's own check: with the small files beside them, a full cache would look larger than its limit."""
+    sizes = []
+    for program in directory.glob("*-cache"):
+        with contextlib.suppress(FileNotFoundError):  # another process that shares the folder can drop it meanwhile
+            sizes.append(program.stat().st_size)
+    shown = f"limit {limit} bytes" if limit and limit != "-1" else "no limit"
+    return f"jax compilation cache {directory}: {len(sizes)} programs, {sum(sizes)} bytes ({shown})"
 
 
 def jax_compile_summary(counts: dict[str, float]) -> str:

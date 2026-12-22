@@ -3,7 +3,8 @@
 # the unit tests that reach a changed file (tests/ci/select_tests.py), minus the test files that already
 # passed with the same inputs (scripts/ci/cached-tests.sh), and a split stage (sim,
 # sim-2 to sim-15, sim-slow to sim-slow-3, sim-pipeline, solve) runs only its test files that changed or import a changed
-# file, or is skipped when none does; the `scripts` stage is skipped. `master` runs
+# file, or is skipped when none does; the `scripts` stage runs only the test files select_tests.script_tests
+# picks, each as its own program under the system Python as on master, or is skipped. `master` runs
 # every stage; no label gives a pull request a full run.
 #
 # A split stage's COMMAND is the memory gate around `make test-selected-py`; it starts, and waits for
@@ -32,8 +33,18 @@ stage=$1
 shift
 
 if [ "$stage" = scripts ]; then
-  echo "fast-lane: $stage runs on master; skipped on a pull request"
-  exit 0
+  selected=$(select_tests "$stage") || exit 1
+  if [ -z "$selected" ]; then
+    echo "fast-lane: $stage skipped: no test of it reaches the changed files"
+    exit 0
+  fi
+  echo "fast-lane: $stage runs only the test files that reach the changed files:"
+  echo "$selected"
+  status=0
+  for test in $selected; do
+    "./$test" || status=1
+  done
+  exit "$status"
 fi
 
 if [ "$stage" != unit ]; then

@@ -16,6 +16,14 @@
 // - mapgen_puppet_measure_damage_shots above 0 makes each try fire that many shots at the chest, hit or
 //   miss, so two distances and two weapons compare over the same count.
 //
+// - mapgen_puppet_measure_damage_walls 1 replaces the distances and the armour: each weapon has one try at
+//   each station measure_damage_wall_<thickness> of MEASURE_DAMAGE_WALLS, with the target, in no armour,
+//   MEASURE_DAMAGE_WALL_DISTANCE units north of it. A wood wall of that many units stands between them (none
+//   for 0, the lane the walls compare with). Each bullet gives one damage_wall line and neither a damage nor
+//   a damage_shot line. The line gives the thickness of the wall and the gap from the eye to its face, both
+//   traced in the map along the bullet's line (0 with no wall), the hit group the bullet hit (none for a
+//   bullet the wall stopped), and the health lost without the cap below.
+//
 // - Target: the target's health and its maximum health (m_iMaxHealth) are raised to MEASURE_DAMAGE_HEALTH
 //   before each bullet, so no bullet kills it. The health lost is the player_hurt event's dmg_health, the
 //   damage the game took off for that hit: a measured run read the health back after the hit and always
@@ -62,6 +70,10 @@
 #define MEASURE_DAMAGE_DISTANCES 4
 #define MEASURE_DAMAGE_MAX_DISTANCE 3000
 #define MEASURE_DAMAGE_MAX_SHOTS 50
+// The wall tries: the target's distance from the shooter, and the g_tryVariant of a wall try, the entry of
+// g_damageDistance after the distances of the run. Such a try keeps its wall's thickness in g_tryHeight.
+#define MEASURE_DAMAGE_WALL_DISTANCE 200
+#define MEASURE_DAMAGE_WALL MEASURE_DAMAGE_DISTANCES
 // The index of the chest in MEASURE_DAMAGE_GROUP_NAMES, the group of a try with a fixed shot count.
 #define MEASURE_DAMAGE_CHEST 1
 // The gear id of an empty gear slot.
@@ -72,8 +84,10 @@
 // the server runs the command when a client sends it.
 #define DAMAGE_CLIENT_CAN_RUN (1 << 10)
 
-// The distances of the running step, from mapgen_puppet_measure_damage_distances.
-int g_damageDistance[MEASURE_DAMAGE_DISTANCES];
+// The distances of the running step, from mapgen_puppet_measure_damage_distances, then the wall tries' one.
+int g_damageDistance[MEASURE_DAMAGE_DISTANCES + 1];
+// The thickness of the wall at each wall station of fixture_measure, in units.
+int MEASURE_DAMAGE_WALLS[] = {0, 4, 12};
 // The planned groups, in try order, with the game's hit group number of each (insurgencydy.inc in tug2:
 // 1 head, 2 chest, 3 stomach, 4 left arm, 5 right arm, 6 left leg, 7 right leg) and its aim point:
 // across to the target's right, and up from its feet. A standing player's eyes are about 64 units up.
@@ -87,6 +101,7 @@ ConVar g_measureDamage;
 ConVar g_measureArmour;
 ConVar g_measureDamageDistances;
 ConVar g_measureDamageShots;
+ConVar g_measureDamageWalls;
 Handle g_removeAllGear = null;
 Handle g_gearInSlot = null;
 
@@ -110,6 +125,11 @@ int g_damageClip = -1;
 bool g_damageFired = false;
 int g_damagePellets = 0;
 int g_damageLost = 0;
+// The hit group it hit (an index of MEASURE_DAMAGE_GROUP_NAMES, -1 for none), and, in a wall try, the gap
+// from the eye to the wall and the wall's thickness on its line.
+int g_damageTraced = -1;
+float g_damageGap = 0.0;
+float g_damageThickness = 0.0;
 int g_damageFriendlyFire = -1;
 float g_damageFriendlyScale = 1.0;
 
@@ -119,6 +139,7 @@ void DamageCreateConVars()
     g_measureArmour = CreateConVar("mapgen_puppet_measure_armour", "", "Comma-separated theater gear names of the armour items the damage target wears in turn, after a try with none");
     g_measureDamageDistances = CreateConVar("mapgen_puppet_measure_damage_distances", "300,3000", "Comma-separated distances of the damage tries in units, at most 4, each 1 to 3000");
     g_measureDamageShots = CreateConVar("mapgen_puppet_measure_damage_shots", "0", "Shots at the chest of each damage try, hit or miss; 0 tries each hit group until it is hit", _, true, 0.0, true, float(MEASURE_DAMAGE_MAX_SHOTS));
+    g_measureDamageWalls = CreateConVar("mapgen_puppet_measure_damage_walls", "0", "1: each damage weapon fires at the wall stations measure_damage_wall_<thickness>, at a target with no armour behind the wall, in place of the tries at the distances", _, true, 0.0, true, 1.0);
 }
 
 // Prepares the RemoveAllGear and GetGearInSlot calls from the gamedata the puppet plugin already reads.
@@ -144,8 +165,42 @@ bool DamageKind(int kind)
     return kind == MEASURE_DAMAGE;
 }
 
+// Whether try `t`, a damage try, fires at a wall station.
+bool DamageWallTry(int t)
+{
+    return g_tryVariant[t] == MEASURE_DAMAGE_WALL;
+}
+
+// Sets the ammo and the armour of the try that MeasureAdd just added; `before` is the number of tries before it.
+void DamageNameTry(int before, const char[] ammo, const char[] armour)
+{
+    if (g_measureTries > before)
+    {
+        strcopy(g_tryAmmo[before], sizeof(g_tryAmmo[]), ammo);
+        strcopy(g_tryArmour[before], sizeof(g_tryArmour[]), armour);
+    }
+}
+
+// The wall tries of one weapon: one at each wall station of the map, with no armour.
+void DamageAddWallTries(const char[] weapon, const char[] ammo)
+{
+    char name[64];
+    float origin[3];
+    for (int i = 0; i < sizeof(MEASURE_DAMAGE_WALLS); i++)
+    {
+        FormatEx(name, sizeof(name), "measure_damage_wall_%d", MEASURE_DAMAGE_WALLS[i]);
+        if (!MeasureStation(name, origin))
+        {
+            continue;
+        }
+        int before = g_measureTries;
+        MeasureAdd(MEASURE_DAMAGE, origin, MEASURE_DAMAGE_WALLS[i], MEASURE_DAMAGE_WALL, weapon);
+        DamageNameTry(before, ammo, "none");
+    }
+}
+
 // The damage tries: for each weapon of mapgen_puppet_measure_damage, each armour (none first) and each
-// distance with a station, one try. A map without measure_damage_target has none.
+// distance with a station, one try; or its wall tries. A map without measure_damage_target has none.
 void DamageAddTries()
 {
     if (!MeasureStation("measure_damage_target", g_damageTarget))
@@ -175,6 +230,7 @@ void DamageAddTries()
             g_damageDistance[distances++] = distance;
         }
     }
+    g_damageDistance[MEASURE_DAMAGE_WALL] = MEASURE_DAMAGE_WALL_DISTANCE;
     float origin[3];
     for (int w = 0; w < count; w++)
     {
@@ -187,6 +243,11 @@ void DamageAddTries()
         TrimString(parts[1]);
         if (parts[0][0] == '\0' || parts[1][0] == '\0')
         {
+            continue;
+        }
+        if (g_measureDamageWalls.BoolValue)
+        {
+            DamageAddWallTries(parts[0], parts[1]);
             continue;
         }
         for (int a = 0; a < armours; a++)
@@ -202,11 +263,7 @@ void DamageAddTries()
                 origin[1] -= float(g_damageDistance[d]);
                 int before = g_measureTries;
                 MeasureAdd(MEASURE_DAMAGE, origin, 0, d, parts[0]);
-                if (g_measureTries > before)
-                {
-                    strcopy(g_tryAmmo[before], sizeof(g_tryAmmo[]), parts[1]);
-                    strcopy(g_tryArmour[before], sizeof(g_tryArmour[]), armour[a]);
-                }
+                DamageNameTry(before, parts[1], armour[a]);
             }
         }
     }
@@ -274,7 +331,7 @@ bool DamageSetTarget(int client, int t)
     return true;
 }
 
-// Stands the target at measure_damage_target, facing the shooter's station, with no speed.
+// Stands the target at its point, facing the shooter's station, with no speed.
 void DamagePlaceTarget()
 {
     float toward[3];
@@ -302,13 +359,9 @@ bool DamageTargetView(int client, float angles[3])
     return true;
 }
 
-// The view of the shooter in a damage try: from its eyes toward the aim point of the planned group.
-void DamageView(int client, float angles[3])
+// The aim point of the planned group on the target.
+void DamageAimPoint(float aim[3])
 {
-    if (g_damageVictim == 0 || g_damageGroup >= MEASURE_DAMAGE_GROUPS)
-    {
-        return;
-    }
     float origin[3];
     GetClientAbsOrigin(g_damageVictim, origin);
     // The target's right, seen from the shooter: the target faces the shooter.
@@ -320,12 +373,22 @@ void DamageView(int client, float angles[3])
     right[0] = toward[1];
     right[1] = -toward[0];
     right[2] = 0.0;
-    float aim[3];
     for (int i = 0; i < 3; i++)
     {
         aim[i] = origin[i] + right[i] * MEASURE_DAMAGE_AIM[g_damageGroup][0];
     }
     aim[2] += MEASURE_DAMAGE_AIM[g_damageGroup][1];
+}
+
+// The view of the shooter in a damage try: from its eyes toward the aim point of the planned group.
+void DamageView(int client, float angles[3])
+{
+    if (g_damageVictim == 0 || g_damageGroup >= MEASURE_DAMAGE_GROUPS)
+    {
+        return;
+    }
+    float aim[3];
+    DamageAimPoint(aim);
     float eye[3];
     float line[3];
     float view[3];
@@ -401,6 +464,33 @@ public void DamageTrace(int victim, int attacker, int inflictor, float damage, i
     }
 }
 
+// Measures the wall between the shooter's eye and the aim point: the near face from the eye, the far face
+// from the aim point back. Both are 0 when nothing of the world stands between them.
+void DamageMeasureWall(int client)
+{
+    g_damageGap = 0.0;
+    g_damageThickness = 0.0;
+    float eye[3];
+    float aim[3];
+    float near[3];
+    float far[3];
+    GetClientEyePosition(client, eye);
+    DamageAimPoint(aim);
+    Handle trace = TR_TraceRayFilterEx(eye, aim, MASK_SHOT, RayType_EndPoint, TraceWorldOnly);
+    bool hit = TR_DidHit(trace);
+    TR_GetEndPosition(near, trace);
+    delete trace;
+    if (!hit)
+    {
+        return;
+    }
+    trace = TR_TraceRayFilterEx(aim, eye, MASK_SHOT, RayType_EndPoint, TraceWorldOnly);
+    TR_GetEndPosition(far, trace);
+    delete trace;
+    g_damageGap = GetVectorDistance(eye, near);
+    g_damageThickness = GetVectorDistance(near, far);
+}
+
 // Writes the line of the bullet in flight, once all of its events are in. A press that fired nothing
 // (no weapon_fire event, no round gone from the clip, nothing on the target) is not a shot.
 void DamageLogShot(int client, int weapon)
@@ -418,6 +508,14 @@ void DamageLogShot(int client, int weapon)
     int t = g_measureTry;
     char map[64];
     GetCurrentMap(map, sizeof(map));
+    if (DamageWallTry(t))
+    {
+        LogToGame("mapgen_puppet measure damage_wall map=%s uid=%d weapon=%s ammo=%s armour=%s hitgroup=%s traced=%s distance=%d wall=%d thickness=%.2f gap=%.2f shot=%d result=%s pellets=%d lost=%d",
+            map, GetClientUserId(client), g_tryWeapon[t], g_tryAmmo[t], g_tryArmour[t], MEASURE_DAMAGE_GROUP_NAMES[g_damageGroup],
+            g_damageTraced == -1 ? "none" : MEASURE_DAMAGE_GROUP_NAMES[g_damageTraced], g_damageDistance[g_tryVariant[t]],
+            g_tryHeight[t], g_damageThickness, g_damageGap, g_damageShots, g_damageLost > 0 ? "hit" : "miss", g_damagePellets, g_damageLost);
+        return;
+    }
     LogToGame("mapgen_puppet measure damage_shot map=%s uid=%d weapon=%s ammo=%s armour=%s hitgroup=%s distance=%d shot=%d result=%s pellets=%d lost=%d",
         map, GetClientUserId(client), g_tryWeapon[t], g_tryAmmo[t], g_tryArmour[t], MEASURE_DAMAGE_GROUP_NAMES[g_damageGroup],
         g_damageDistance[g_tryVariant[t]], g_damageShots, g_damageLost > 0 ? "hit" : "miss", g_damagePellets, g_damageLost);
@@ -460,6 +558,9 @@ void DamageAct(int client, int &buttons, float now)
     if (g_measureStep == 0)
     {
         DamageReset();
+        // The target's point of each try is its distance north of the shooter's station.
+        g_damageTarget = g_tryStation[t];
+        g_damageTarget[1] += float(g_damageDistance[g_tryVariant[t]]);
         if (!DamageSetTarget(client, t))
         {
             return;
@@ -552,6 +653,11 @@ void DamageAct(int client, int &buttons, float now)
         g_damageFired = false;
         g_damagePellets = 0;
         g_damageLost = 0;
+        g_damageTraced = -1;
+        if (DamageWallTry(t))
+        {
+            DamageMeasureWall(client);
+        }
     }
 }
 
@@ -587,6 +693,7 @@ void DamageHurt(int victim, int attacker, int hitgroup, int damage)
         return;
     }
     g_damageHit = true;
+    g_damageTraced = traced;
     int lost = damage;
     if (lost > MEASURE_DAMAGE_SPAWN_HEALTH)
     {
@@ -599,6 +706,12 @@ void DamageHurt(int victim, int attacker, int hitgroup, int damage)
     if (traced == g_damageGroup)
     {
         g_measureStep = 2;
+    }
+    if (DamageWallTry(g_measureTry))
+    {
+        // The bullet's damage_wall line has it all; a damage line would read as a hit in the open.
+        DamageRaiseHealth();
+        return;
     }
     int t = g_measureTry;
     char map[64];

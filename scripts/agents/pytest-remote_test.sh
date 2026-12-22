@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Tests scripts/agents/pytest-remote.sh in a throwaway repository, with a fake
+# pytest-capped.sh (the local run) and fake ssh, rsync and git push.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/bin" "$work/tmp" "$work/repo/scripts/agents"
+cp "$here/pytest-remote.sh" "$work/repo/scripts/agents/"
+cat >"$work/repo/scripts/agents/pytest-capped.sh" <<'INNER'
+#!/bin/sh
+echo "local PYTEST_REMOTE=$PYTEST_REMOTE $*"
+INNER
+cat >"$work/bin/rsync" <<'INNER'
+#!/bin/sh
+exit "${FAKE_RSYNC:-0}"
+INNER
+cat >"$work/bin/git" <<INNER
+#!/bin/sh
+[ "\$1" = push ] && exit "\${FAKE_PUSH:-0}"
+[ "\$1" = rev-parse ] && echo "$work/repo"
+INNER
+cat >"$work/bin/ssh" <<'INNER'
+#!/usr/bin/env bash
+last=${*: -1}
+[[ $last == *pytest-remote-inner.sh* ]] || exit 0
+echo "remote $last"
+if [[ -n ${FAKE_HANG:-} ]]; then
+	: >"$FAKE_HANG"
+	cat >/dev/null # until the caller is gone
+	: >"$FAKE_HANG.ended"
+fi
+exit "${FAKE_STATUS:-0}"
+INNER
+chmod +x "$work"/bin/* "$work"/repo/scripts/agents/*
+echo runner@example >"$work/runner"
+cd "$work/repo"
+export PATH="$work/bin:$PATH" TMPDIR="$work/tmp" PYTEST_REMOTE_FILE="$work/runner"
+
+fail() {
+	echo "FAIL: $1" >&2
+	cat "$work/out" >&2
+	exit 1
+}
+# run ARGS...: runs the script, leaves its exit status in $got.
+run() {
+	got=0
+	./scripts/agents/pytest-remote.sh "$@" >"$work/out" 2>&1 || got=$?
+}
+went() { grep -q "^$1 " "$work/out" || fail "$2: not a $1 run"; }
+
+run tests/sim/test_a.py -k 'one or two'
+went remote "a simulator test"
+grep -qF 'one\\\ or\\\ two' "$work/out" || fail "the -k expression was split"
+run -q -p no:cacheprovider tests/sim/test_a.py::test_b
+went remote "a run with a plugin option"
+FAKE_STATUS=1 run tests/sim
+[[ $got -eq 1 ]] || fail "test failure: exit $got, want 1"
+went remote "a failing run"
+
+for args in "tests/ci" "tests/sim/a.py tests/report/b.py" "-q" "tests/sim/a.py --pdb" "/tmp/x.py" "tests/sim -m corpus" \
+	"tests/sim/../ci"; do
+	# shellcheck disable=SC2086 # a list of arguments
+	run $args
+	went local "$args"
+	grep -qF "local PYTEST_REMOTE=0 $args" "$work/out" || fail "$args: the local run got other arguments"
+done
+PYTEST_REMOTE_FILE=$work/none run tests/sim
+went local "no runner set up"
+FAKE_PUSH=1 run tests/sim
+went local "the runner does not answer"
+FAKE_RSYNC=1 run tests/sim
+went local "a failed copy"
+FAKE_STATUS=255 run tests/sim
+went local "a lost connection"
+
+# A killed run ends the runner's input, which is what stops it there.
+for signal in TERM KILL; do
+	rm -f "$work"/hang*
+	FAKE_HANG=$work/hang ./scripts/agents/pytest-remote.sh tests/sim >"$work/out" 2>&1 &
+	pid=$!
+	for _ in $(seq 100); do [[ -e $work/hang ]] && break; sleep 0.05; done
+	kill "-$signal" "$pid"
+	wait "$pid" 2>/dev/null || true
+	if [[ $signal == KILL ]]; then
+		for _ in $(seq 100); do [[ -e $work/hang.ended ]] && break; sleep 0.05; done
+		[[ -e $work/hang.ended ]] || fail "$signal: the remote run goes on"
+	fi
+	! grep -q '^local' "$work/out" || fail "$signal: a killed run started again locally"
+done
+echo "pytest-remote_test.sh: ok"

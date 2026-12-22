@@ -5,8 +5,11 @@ weapon for each ammo type that a Security class can carry (the first by name, so
 same pairs) and that has a ``damage`` curve (a grenade, a rocket or a charge fires no bullet, so the try
 could not equip or measure it), and the armour items from the theater's ``player_gear`` that scale a hit
 group, or the items the request names. A request may name its own ``weapon=ammo`` pairs instead, with the
-distances and the shots of each try. A weapon with no positive ``rounds_per_minute`` cycles by hand (a
-bolt action or a pump), so its damage step takes longer and the plan gives it a longer cost.
+distances and the shots of each try. A named weapon needs no class that carries it, because the plugin gives
+it to the puppet; some theaters list only gear in their Security classes. A weapon with no positive
+``rounds_per_minute`` cycles by hand (a bolt action or a pump), so its damage step takes longer and the plan
+gives it a longer cost. A request for the wall tries takes no armour: the wall is the only difference
+between them.
 """
 
 from __future__ import annotations
@@ -69,18 +72,15 @@ def manual_weapons(theater: Theater) -> frozenset[str]:
 
 
 def requested_pairs(theater: Theater, entries: Sequence[str]) -> tuple[tuple[str, str], ...]:
-    """The ``(weapon, ammo)`` of each ``weapon=ammo`` entry of a request, checked against ``theater``: the
-    weapon must be one a Security class can carry (the puppet joins that class), and the ammo one the theater
-    has."""
-    carried = frozenset().union(
-        *(allowed_weapons(theater).get(t.lower(), frozenset()) for _, _, t in security_slots(theater))
-    )
+    """The ``(weapon, ammo)`` of each ``weapon=ammo`` entry of a request, checked against ``theater``: it
+    must define both. The plugin gives the puppet the weapon, so no class has to carry it."""
+    weapon_names = {record.name for record in records(theater)["weapons"]}
     ammo_names = {record.name for record in records(theater)["ammo"]}
     pairs = []
     for entry in entries:
         weapon, _, ammo = entry.lower().partition("=")
-        if weapon not in carried:
-            raise EngineCheckError(f"no Security class of the theater can carry the weapon {weapon!r}")
+        if weapon not in weapon_names:
+            raise EngineCheckError(f"the theater has no weapon {weapon!r}")
         if ammo not in ammo_names:
             raise EngineCheckError(f"the theater has no ammo {ammo!r} (give each entry as weapon=ammo)")
         pairs.append((weapon, ammo))
@@ -95,11 +95,13 @@ def damage_work(
     weapons_ammo: Sequence[str] = (),
     distances: Sequence[int] = (),
     shots: int | None = None,
+    *,
+    walls: bool = False,
 ) -> DamageWork:
     """The damage lane of ``theater``; ``armour`` replaces the armour items the theater gives and
-    ``weapons_ammo`` (``weapon=ammo`` entries) its pairs."""
+    ``weapons_ammo`` (``weapon=ammo`` entries) its pairs. ``walls`` fires at the wall stations instead."""
     pairs = requested_pairs(theater, weapons_ammo) if weapons_ammo else damage_pairs(theater)
-    names = tuple(armour) if armour else gear_armour(theater)
+    names = tuple(armour) if armour else () if walls else gear_armour(theater)
     weapons = [weapon for weapon, _ in pairs]
     return DamageWork(
         pairs,
@@ -108,4 +110,5 @@ def damage_work(
         manual_weapons(theater) & frozenset(weapons),
         tuple(sorted(set(distances))),
         shots,
+        walls,
     )

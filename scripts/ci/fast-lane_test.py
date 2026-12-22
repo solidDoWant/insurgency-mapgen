@@ -64,11 +64,23 @@ def run(
 
 
 class FastLane(unittest.TestCase):
-    def test_the_scripts_stage_is_skipped(self) -> None:
-        result = run("scripts")
+    def test_the_scripts_stage_no_change_reaches_is_skipped(self) -> None:
+        result = run("scripts", selection="")
         self.assertEqual(result.returncode, 0)
         self.assertNotIn("FULL-RAN", result.stdout)
         self.assertNotIn("MAKE", result.stdout)
+        self.assertIn("skipped", result.stdout)
+
+    def test_the_scripts_stage_runs_the_reached_test_as_a_program_and_keeps_its_failure(self) -> None:
+        for status in (0, 1):
+            with tempfile.TemporaryDirectory(dir=SCRIPT.parents[2]) as tmp:
+                test = pathlib.Path(tmp) / "fake_test.sh"
+                test.write_text(f"#!/bin/sh\necho SCRIPT-RAN\nexit {status}\n")
+                test.chmod(0o755)
+                result = run("scripts", selection=str(test.relative_to(SCRIPT.parents[2])))
+            self.assertEqual(result.returncode, status, result.stderr)
+            self.assertIn("SCRIPT-RAN", result.stdout)
+            self.assertNotIn("FULL-RAN", result.stdout)
 
     def test_a_split_stage_no_change_reaches_is_skipped(self) -> None:
         for stage in ("sim", "sim-2", "sim-4", "solve", "sim-pipeline"):

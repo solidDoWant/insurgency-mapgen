@@ -39,7 +39,7 @@ To measure the effect of the `maxrange` of a weapon on its bullets, name the wea
 "damage_shots": 10
 ```
 
-Replace each `AMMO` with the `ammo_type` of the weapon in the theater file. Then download `measure.json` and return the `damage_shots` rows.
+Replace each `AMMO` with the `ammo_type` of the weapon in the theater file. The theater must define the weapon, but its classes do not have to list it. The Security classes of `theater_tug_39_default_checkpoint` list only gear, so a damage check with that theater must name its weapons in `"damage_weapons"`. Without them, the check fails at once. Then download `measure.json` and return the `damage_shots` rows.
 
 ```json
 {"map_name": "fixture_measure", "weapons": {...}, "theater": "NAME", "damage": true}
@@ -61,3 +61,28 @@ Add `"magazine_sequence"` to `options.json` to log the rounds of each magazine t
 - `pattern` is a list of up to 16 entries. `fire N` fires N rounds, from 1 to 200. `reload` presses reload and waits for the end of the reload. You can leave it out. The default is the pattern of the example.
 
 The worker reads the names from the theater that the server plays. If the weapon or an upgrade is not in that theater, the check stops at once with the error `unknown upgrade NAME`. Download `measure.json` from the build. Its `magazine_sequence` rows give, for each reload, the rounds of each carried magazine, the chambered round and the reload time. A weapon whose ammo uses no magazines, such as a revolver, has null in place of the magazine lists.
+
+## Measure a throw after a sprint and the reload of an underbarrel launcher
+
+Add `"measure_steps"` to `options.json` to run one or both of these measurement steps:
+
+- `sprint_release_throw` sprints with a grenade in hand, lets go of sprint, waits from 0 to 0.5 seconds and presses fire one time. The rows tell how long after a sprint the game refuses a throw.
+- `underbarrel_reload` fires and reloads the launcher under a rifle. The rows give the reload time of the launcher.
+
+For example:
+
+```json
+{"map_name": "fixture_measure", "weapons": {...}, "theater": "NAME",
+ "measure_steps": ["sprint_release_throw", "underbarrel_reload"],
+ "measure_grenades": ["weapon_m67", "weapon_m84", "weapon_molotov"],
+ "measure_weapons": ["weapon_m4a1", "weapon_m16a4", "weapon_akm", "weapon_enfield"]}
+```
+
+- `measure_grenades` lists the grenades of the `sprint_release_throw` step, from 1 to 8. This step needs the list.
+- `measure_weapons` lists the rifles of the `underbarrel_reload` step. This step needs the list. The four rifles of the example are the only ones that the step knows. They do not have to be in `weapons`.
+
+The worker looks for each name in the theater that the server plays. If a name is not there, the check stops at once with the error `NAME: not in the theater the server plays`. The stock theater has no `weapon_enfield`. If you leave out `"theater"`, remove that rifle from the list.
+
+The check does all its usual runs too. Each grenade adds one run: `sprint-throw-1`, `sprint-throw-2` and so on, in the order of the names. A run takes about 2 minutes for a frag or a stun grenade, and about 5 minutes for a fire grenade. The rifles add one run, `underbarrel`, of about 1 minute.
+
+Download `measure.json` from the build. The results are in its `sprint_release_throw` and `underbarrel_reload` rows. If a try failed, the log of its run (for example `engine-underbarrel.log`) has a `measure_failed` line with the reason.

@@ -550,10 +550,14 @@ ENGINE_CHECK_OPTION_KEYS: Final = frozenset(
         "damage_weapons",
         "damage_distances",
         "damage_shots",
+        "damage_walls",
         "magazine_sequence",
         "light_rounds",
         "cache",
         "burst",
+        "measure_steps",
+        "measure_grenades",
+        "measure_weapons",
     }
 )
 
@@ -577,6 +581,8 @@ class EngineCheckInput:
     damage_weapons: list[str] = field(default_factory=list)
     damage_distances: list[int] = field(default_factory=list)
     damage_shots: int | None = None
+    # Fire through the fixture's wood walls, and past them in the open, in place of the tries at the distances.
+    damage_walls: bool = False
     # Add the magazine run (``mapgen.build.engine_check.MagazineSequence``): the weapon, the theater upgrade
     # names it plays the pattern with (once with none, then once with each) and the pattern; no weapon, no run.
     magazine_weapon: str | None = None
@@ -588,6 +594,11 @@ class EngineCheckInput:
     cache: bool = False
     # Add the burst run (``mapgen.build.engine_check.plan``).
     burst: bool = False
+    # Add the sprint-throw and underbarrel runs (``mapgen.build.engine_check.ReloadPressWork``): the steps,
+    # the throwables of the one and the rifles of the other; no step, no run.
+    measure_steps: list[str] = field(default_factory=list)
+    measure_grenades: list[str] = field(default_factory=list)
+    measure_weapons: list[str] = field(default_factory=list)
     # The ``options.json`` keys the upload set, and the builder image tag of the gateway that took it. A worker
     # refuses a key it does not know; the workflow fails the build when the worker's tag differs.
     option_keys: list[str] = field(default_factory=list)

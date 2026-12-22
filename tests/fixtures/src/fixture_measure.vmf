@@ -7682,6 +7682,158 @@ world
 			"visgroupautoshown" "1"
 		}
 	}
+	solid
+	{
+		"id" "131"
+		side
+		{
+			"id" "781"
+			"plane" "(-304 3126 0) (-176 3126 0) (-176 3130 0)"
+			"material" "maps/floor/ir_floor_wood_dm"
+			"uaxis" "[1 0 0 0] 0.25"
+			"vaxis" "[0 -1 0 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "782"
+			"plane" "(-304 3130 128) (-176 3130 128) (-176 3126 128)"
+			"material" "maps/floor/ir_floor_wood_dm"
+			"uaxis" "[1 0 0 0] 0.25"
+			"vaxis" "[0 -1 0 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "786"
+			"plane" "(-304 3130 0) (-176 3130 0) (-176 3130 128)"
+			"material" "maps/floor/ir_floor_wood_dm"
+			"uaxis" "[1 0 0 0] 0.25"
+			"vaxis" "[0 0 -1 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "785"
+			"plane" "(-176 3126 0) (-304 3126 0) (-304 3126 128)"
+			"material" "maps/floor/ir_floor_wood_dm"
+			"uaxis" "[1 0 0 0] 0.25"
+			"vaxis" "[0 0 -1 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "784"
+			"plane" "(-176 3130 0) (-176 3126 0) (-176 3126 128)"
+			"material" "maps/floor/ir_floor_wood_dm"
+			"uaxis" "[0 1 0 0] 0.25"
+			"vaxis" "[0 0 -1 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "783"
+			"plane" "(-304 3130 128) (-304 3126 128) (-304 3126 0)"
+			"material" "maps/floor/ir_floor_wood_dm"
+			"uaxis" "[0 1 0 0] 0.25"
+			"vaxis" "[0 0 -1 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		editor
+		{
+			"color" "255 255 255"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
+	solid
+	{
+		"id" "132"
+		side
+		{
+			"id" "787"
+			"plane" "(-304 3626 0) (-176 3626 0) (-176 3638 0)"
+			"material" "maps/floor/ir_floor_wood_dm"
+			"uaxis" "[1 0 0 0] 0.25"
+			"vaxis" "[0 -1 0 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "788"
+			"plane" "(-304 3638 128) (-176 3638 128) (-176 3626 128)"
+			"material" "maps/floor/ir_floor_wood_dm"
+			"uaxis" "[1 0 0 0] 0.25"
+			"vaxis" "[0 -1 0 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "792"
+			"plane" "(-304 3638 0) (-176 3638 0) (-176 3638 128)"
+			"material" "maps/floor/ir_floor_wood_dm"
+			"uaxis" "[1 0 0 0] 0.25"
+			"vaxis" "[0 0 -1 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "791"
+			"plane" "(-176 3626 0) (-304 3626 0) (-304 3626 128)"
+			"material" "maps/floor/ir_floor_wood_dm"
+			"uaxis" "[1 0 0 0] 0.25"
+			"vaxis" "[0 0 -1 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "790"
+			"plane" "(-176 3638 0) (-176 3626 0) (-176 3626 128)"
+			"material" "maps/floor/ir_floor_wood_dm"
+			"uaxis" "[0 1 0 0] 0.25"
+			"vaxis" "[0 0 -1 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		side
+		{
+			"id" "789"
+			"plane" "(-304 3638 128) (-304 3626 128) (-304 3626 0)"
+			"material" "maps/floor/ir_floor_wood_dm"
+			"uaxis" "[0 1 0 0] 0.25"
+			"vaxis" "[0 0 -1 0] 0.25"
+			"rotation" "0"
+			"lightmapscale" "16"
+			"smoothing_groups" "0"
+		}
+		editor
+		{
+			"color" "255 255 255"
+			"visgroupshown" "1"
+			"visgroupautoshown" "1"
+		}
+	}
 	editor
 	{
 		"color" "255 255 255"
@@ -12402,6 +12554,51 @@ entity
 		"visgroupshown" "1"
 		"visgroupautoshown" "1"
 		"logicalpos" "[0 158]"
+	}
+}
+entity
+{
+	"id" "159"
+	"angles" "0 90 0"
+	"classname" "info_target"
+	"origin" "-240 2600 8"
+	"targetname" "measure_damage_wall_0"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 159]"
+	}
+}
+entity
+{
+	"id" "160"
+	"angles" "0 90 0"
+	"classname" "info_target"
+	"origin" "-240 3100 8"
+	"targetname" "measure_damage_wall_4"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 160]"
+	}
+}
+entity
+{
+	"id" "161"
+	"angles" "0 90 0"
+	"classname" "info_target"
+	"origin" "-240 3600 8"
+	"targetname" "measure_damage_wall_12"
+	editor
+	{
+		"color" "255 255 255"
+		"visgroupshown" "1"
+		"visgroupautoshown" "1"
+		"logicalpos" "[0 161]"
 	}
 }
 cameras

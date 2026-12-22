@@ -78,7 +78,7 @@ For a brush face or a displacement, the material comes from the `$surfaceprop` o
 
 Each case shoots one round and reads the health lost (`engine-check.md` describes the test setup).
 
-1. **Wall use.** Fire 5.45 at a 4 unit thick wood wall from 10 units. Expect the round to come out with 0.7 of the damage that it does with no wall. A 12 unit wood wall (use 180, more than the 150 left) must stop the round.
+1. **Wall use.** Fire 5.45 at a 4 unit thick wood wall from 10 units. Expect the round to come out with 0.7 of the damage that it does with no wall. A 12 unit wood wall (use 180, more than the 150 left) must stop the round. The engine check measures this case with `"damage_walls": true` (see "Damage through a wall" in [`engine-check.md`](engine-check.md)). The eye of its shooter is 26 units from the wall, because a player is 32 units wide. The power is 149.9 there, so the expected results are the same.
 2. **Body.** Two unarmoured players in a line, one 7.62x51 round. Expect both to be hit, the second with the `PenetrationDamage` factor read at the use of the first body (thickness times 35). With 5.45 (power 150, body cost 35), a first body thicker than 4.28 units must stop the round before the second.
 3. **Armour.** A target with heavy armour behind one with none: same result as case 2 plus the hit group factor of the armour, because the loss is 0.
 

@@ -13,6 +13,14 @@ row for each weapon, ammo type, armour item, planned hit group and distance: the
 ``misses``, the ``pellets`` of each shot (sorted) and the median health ``lost`` over all shots. Spread
 lowers the pellets little by little with distance; a range limit cuts them or the damage to nothing.
 
+A try at a wall station writes one ``damage_wall`` line for every bullet in place of both. ``WallShots``
+gives one row for each weapon, ammo type, armour item, planned hit group, distance and ``wall`` (the
+station's thickness, 0 for the open lane), with the ``thickness`` of the wall and the ``gap`` from the
+shooter's eye to its face, both measured in the map along the bullet's line (medians; the gap is null in
+the open). A bullet the wall stopped is a miss and counts as a loss of 0, so the median ``lost`` of a wall
+that stops the round is 0; a bullet that hit another hit group than the planned one is a ``mismatch`` and
+its loss is left out.
+
 The reader works on already parsed ``key=value`` fields; ``mapgen.build.measure`` parses the lines and calls
 it for the ``damage`` kind.
 """
@@ -37,6 +45,11 @@ SHOT_FIELDS = frozenset(
 )
 SHOT_RESULTS = ("hit", "miss")
 MAX_PELLETS = 1000
+WALL_KIND = "damage_wall"
+WALL_FIELDS = SHOT_FIELDS | {"traced", "wall", "thickness", "gap"}
+# What a wall line's ``traced`` says of a bullet that hit no named hit group.
+NO_GROUP = "none"
+MAX_WALL = 1024.0
 
 
 class DamageError(ValueError):
@@ -66,6 +79,12 @@ def _count(fields: Mapping[str, str], key: str, upper: float) -> int:
     return int(value)
 
 
+def _result(fields: Mapping[str, str]) -> str:
+    if fields["result"] not in SHOT_RESULTS:
+        raise DamageError(f"result must be one of {list(SHOT_RESULTS)}: {fields['result']!r}")
+    return fields["result"]
+
+
 @dataclass
 class ShotCounts:
     """The ``damage_shot`` lines read so far: the ``(result, pellets, lost)`` of each shot."""
@@ -80,12 +99,11 @@ class ShotCounts:
             _group(fields, "hitgroup"),
             _bounded(fields, "distance", MAX_DISTANCE),
         )
-        if fields["result"] not in SHOT_RESULTS:
-            raise DamageError(f"result must be one of {list(SHOT_RESULTS)}: {fields['result']!r}")
+        result = _result(fields)
         _count(fields, "shot", MAX_LOST)
         pellets = _count(fields, "pellets", MAX_PELLETS)
         lost = _bounded(fields, "lost", MAX_LOST)
-        self.shots.setdefault(key, []).append((fields["result"], pellets, lost))
+        self.shots.setdefault(key, []).append((result, pellets, lost))
 
     def rows(self) -> list[dict[str, object]]:
         return [
@@ -105,9 +123,65 @@ class ShotCounts:
             for weapon, ammo, armour, group, distance in [key]
         ]
 
-    def sections(self) -> dict[str, object]:
-        """The ``damage_shots`` section, only when the run logged its lines."""
-        return {"damage_shots": self.rows()} if self.shots else {}
+
+@dataclass(frozen=True)
+class _WallShot:
+    """One ``damage_wall`` line; ``lost`` is None for a hit on another group than the planned one."""
+
+    hit: bool
+    pellets: int
+    thickness: float
+    gap: float
+    lost: float | None
+
+
+@dataclass
+class WallShots:
+    """The ``damage_wall`` lines read so far, by weapon, ammo, armour, planned group, distance and wall."""
+
+    shots: dict[tuple[str, str, str, str, float, int], list[_WallShot]] = field(default_factory=dict)
+
+    def add(self, fields: Mapping[str, str]) -> None:
+        planned = _group(fields, "hitgroup")
+        traced = NO_GROUP if fields["traced"] == NO_GROUP else _group(fields, "traced")
+        wall = _count(fields, "wall", MAX_WALL)
+        hit = _result(fields) == "hit"
+        _count(fields, "shot", MAX_LOST)
+        lost = _bounded(fields, "lost", MAX_LOST)
+        shot = _WallShot(
+            hit=hit,
+            pellets=_count(fields, "pellets", MAX_PELLETS),
+            thickness=_bounded(fields, "thickness", MAX_WALL),
+            gap=_bounded(fields, "gap", MAX_DISTANCE),
+            lost=None if hit and traced != planned else lost,
+        )
+        distance = _bounded(fields, "distance", MAX_DISTANCE)
+        key = (fields["weapon"], fields["ammo"], fields["armour"], planned, distance, wall)
+        self.shots.setdefault(key, []).append(shot)
+
+    def rows(self) -> list[dict[str, object]]:
+        return [_wall_row(key, shots) for key, shots in sorted(self.shots.items())]
+
+
+def _wall_row(key: tuple[str, str, str, str, float, int], shots: list[_WallShot]) -> dict[str, object]:
+    weapon, ammo, armour, group, distance, wall = key
+    counted = [shot.lost for shot in shots if shot.lost is not None]
+    return {
+        "weapon": weapon,
+        "ammo": ammo,
+        "armour": armour,
+        "hitgroup": group,
+        "distance": distance,
+        "wall": wall,
+        "thickness": round(statistics.median(shot.thickness for shot in shots), 4),
+        "gap": round(statistics.median(shot.gap for shot in shots), 4) if wall else None,
+        "shots": len(shots),
+        "hits": sum(shot.hit for shot in shots),
+        "misses": sum(not shot.hit for shot in shots),
+        "mismatches": len(shots) - len(counted),
+        "pellets": sorted(shot.pellets for shot in shots),
+        "lost": statistics.median(counted) if counted else None,
+    }
 
 
 @dataclass
@@ -116,8 +190,14 @@ class Damage:
 
     lost: dict[tuple[str, str, str, str, float], list[float]] = field(default_factory=dict)
     mismatches: dict[tuple[str, str, str, str, float], int] = field(default_factory=dict)
-    # The damage_shot lines of the same run.
+    # The damage_shot and damage_wall lines of the same run.
     shots: ShotCounts = field(default_factory=ShotCounts)
+    walls: WallShots = field(default_factory=WallShots)
+
+    def sections(self) -> dict[str, object]:
+        """The ``damage_shots`` and ``damage_walls`` sections, each only when the run logged its lines."""
+        sections = {"damage_shots": self.shots.rows(), "damage_walls": self.walls.rows()}
+        return {name: rows for name, rows in sections.items() if rows}
 
     def add(self, fields: Mapping[str, str]) -> None:
         planned, traced = _group(fields, "hitgroup"), _group(fields, "traced")

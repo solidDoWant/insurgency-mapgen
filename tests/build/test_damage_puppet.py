@@ -214,3 +214,57 @@ def test_a_teammate_s_hit_counts_in_full_for_the_step_and_the_factor_is_put_back
     assert "scale.FloatValue = 1.0;" in setup
     restore = _source()[_source().index("void DamageRestore(") : _source().index("void DamageAct(")]
     assert "scale.FloatValue = g_damageFriendlyScale;" in restore
+
+
+def test_the_plugin_s_wall_lines_read_as_one_row_for_each_wall() -> None:
+    formats = re.findall(r'LogToGame\("(mapgen_puppet measure damage_wall [^"]*)"', _source())
+    assert len(formats) == 1
+    line = formats[0]
+    start = ("fixture_measure", 7, "weapon_ak74", "545x39", "none", "chest")
+    lines = [
+        line % (*start, "chest", 200, 0, 0.0, 0.0, 1, "hit", 1, 60),
+        line % (*start, "chest", 200, 4, 4.03, 26.1, 1, "hit", 1, 42),
+        line % (*start, "none", 200, 12, 12.09, 26.1, 1, "miss", 0, 0),
+    ]
+    rows = read_measurements(lines, {})["damage_walls"]
+    assert isinstance(rows, list)
+    assert [(r["wall"], r["thickness"], r["gap"], r["hits"], r["lost"]) for r in rows] == [
+        (0, 0.0, None, 1, 60.0),
+        (4, 4.03, 26.1, 1, 42.0),
+        (12, 12.09, 26.1, 0, 0.0),
+    ]
+
+
+def test_a_wall_try_logs_no_open_damage_line_and_measures_the_wall_on_the_bullet_s_line() -> None:
+    source = _source()
+    hurt = source[source.index("void DamageHurt(") :]
+    # The open rows are compared with the theater, which knows nothing of the wall.
+    wall = hurt.index("if (DamageWallTry(g_measureTry))")
+    assert wall < hurt.index("return;", wall) < hurt.index("LogToGame(")
+    assert hurt.index("g_damageLost += damage;") < wall
+    trace = source[source.index("void DamageMeasureWall(") : source.index("void DamageLogShot(")]
+    # One trace from the eye finds the near face, one back from the aim point the far face.
+    assert "TR_TraceRayFilterEx(eye, aim, MASK_SHOT, RayType_EndPoint, TraceWorldOnly)" in trace
+    assert "TR_TraceRayFilterEx(aim, eye, MASK_SHOT, RayType_EndPoint, TraceWorldOnly)" in trace
+
+
+def test_the_wall_tries_stand_at_the_fixture_s_wall_stations_with_the_target_behind_the_wall() -> None:
+    source = _source()
+    walls = [int(w) for w in _array("MEASURE_DAMAGE_WALLS")]
+    assert walls == [0, 4, 12]
+    found = re.search(r"#define MEASURE_DAMAGE_WALL_DISTANCE (\d+)\n", source)
+    assert found is not None
+    distance = int(found.group(1))
+    fixture = VMF.parse(Keyvalues.parse((FIXTURES / "fixture_measure.vmf").read_text()))
+    origins = {ent["targetname"]: ent.get_origin() for ent in fixture.entities if ent["targetname"]}
+    for wall in walls:
+        station = origins[f"measure_damage_wall_{wall}"]
+        # What stands between the shooter's eye and a chest at the target, along the shooter's line.
+        between = [
+            (low.y - station.y, high.y - low.y)
+            for low, high in (s.get_bbox() for s in fixture.brushes)
+            if low.x < station.x < high.x and low.z <= 50 and high.z >= 72
+            if station.y < high.y and low.y < station.y + distance + 16
+        ]
+        # A player is 32 units wide, so the wall's face stands 10 units in front of its body.
+        assert between == ([(26, wall)] if wall else [])

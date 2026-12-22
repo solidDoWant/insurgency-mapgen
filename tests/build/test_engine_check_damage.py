@@ -29,8 +29,11 @@ def theater_text(
     armour: list[str],
     thrown: frozenset[str] = frozenset(),
     rpm: dict[str, int] | None = None,
+    *,
+    gear_only: bool = False,
 ) -> str:
     """A theater: each weapon with its ammo type, one rifleman class that can carry them all, the armour.
+    With ``gear_only`` the class lists one gear item and no weapon.
 
     An ammo type in ``thrown`` has no damage curve, as a grenade's has none. ``rpm`` gives the
     ``rounds_per_minute`` of a weapon; by default every weapon has 600, the others none.
@@ -54,6 +57,8 @@ def theater_text(
         _block(a, '        "damagehitgroups"\n        {\n            "hitgroup_chest" "0.5"\n        }') for a in armour
     )
     allowed = "".join(f'                "weapon" "{name}"\n' for name in weapons)
+    if gear_only:
+        allowed = '                "gear" "sec_light_armor"\n'
     return (
         '"theater"\n{\n'
         + _block("weapons", guns)
@@ -355,3 +360,129 @@ def test_the_check_runs_the_requested_weapon_and_writes_its_shot_rows(tmp_path: 
     assert [(r["weapon"], r["distance"], r["misses"]) for r in rows] == [("weapon_g00", 1600.0, 1)]
     seen = [json.loads(line) for line in (tmp_path / "seen.jsonl").read_text().splitlines()]
     assert [e["run"] for e in seen if e["run"].startswith("damage")] == ["damage-1"]
+
+
+def _gear_only_theater() -> Theater:
+    return load(lambda _name: theater_text(SHOTGUNS, [], gear_only=True).encode("latin-1"), "t.theater")
+
+
+def test_a_requested_weapon_is_accepted_when_the_classes_list_only_gear() -> None:
+    work = damage_work(_gear_only_theater(), None, ["weapon_toz=buck", "weapon_m590=buck_b"], [1400, 1600], 10)
+    assert work.pairs == (("weapon_m590", "buck_b"), ("weapon_toz", "buck"))
+    (run,) = _damage_runs(ec.plan(WEAPON_TABLE, None, work))
+    convars = dict(run.convars)
+    assert convars["mapgen_puppet_measure_damage"] == "weapon_m590=buck_b,weapon_toz=buck"
+    # No class carries them, so the puppet keeps its class and the plugin gives it the weapon.
+    assert convars["mapgen_puppet_measure_classes"] == ""
+
+
+def test_a_requested_weapon_the_theater_does_not_define_is_named_in_the_error() -> None:
+    with pytest.raises(ec.EngineCheckError, match="the theater has no weapon 'weapon_none'"):
+        damage_work(_gear_only_theater(), None, ["weapon_none=buck"])
+
+
+def test_a_request_without_weapons_is_told_to_name_them_when_the_classes_list_only_gear() -> None:
+    with pytest.raises(ec.EngineCheckError, match="damage_weapons"):
+        damage_work(_gear_only_theater())
+
+
+def test_the_check_runs_a_requested_weapon_under_a_named_theater_whose_classes_list_only_gear(tmp_path: Path) -> None:
+    shot = (
+        f"{STAMP} measure damage_shot map=fixture_measure uid=2 weapon=weapon_g00 ammo=ammo00 armour=none "
+        "hitgroup=chest distance=1600 shot=1 result=miss pellets=0 lost=0"
+    )
+    runs = dict(RUNS)
+    runs["damage-1"] = [shot, _step("damage", "weapon_g00"), RUNS["ladder"][-1]]
+    acts, folder = _setup(tmp_path, runs)
+    game = tmp_path / "server" / "insurgency"
+    # The stock theater does not have the weapon, so the check must read the named one.
+    archive = VPK(game / "insurgency_misc_dir.vpk", mode="w")
+    archive.add_file("scripts/theaters/default_checkpoint.theater", theater_text(SHOTGUNS, []).encode("latin-1"))
+    archive.write_dirfile()
+    theaters = game / "scripts" / "theaters"
+    theaters.mkdir(parents=True)
+    (theaters / "gear_only.theater").write_text(theater_text(_guns(1), [], gear_only=True), encoding="latin-1")
+    request = EngineCheckInput(
+        build_id=BUILD,
+        map_name=MAP,
+        weapons=WEAPONS,
+        theater="gear_only",
+        damage=True,
+        damage_weapons=["weapon_g00=ammo00"],
+        damage_distances=[1600],
+        damage_shots=1,
+    )
+    result = asyncio.run(ActivityEnvironment().run(acts.engine_check, request))
+    assert result.status == "ok", result.errors
+    rows = json.loads((folder / "measure.json").read_text())["damage_shots"]
+    assert [(r["weapon"], r["distance"], r["misses"]) for r in rows] == [("weapon_g00", 1600.0, 1)]
+
+
+def test_a_wall_request_fires_through_the_walls_with_no_armour_and_a_fixed_shot_count() -> None:
+    theater = _theater({"weapon_ak74": "545x39", "weapon_b": "ball"}, ["gear_a"])
+    work = damage_work(theater, weapons_ammo=["weapon_ak74=545x39"], walls=True)
+    (run,) = _damage_runs(ec.plan(WEAPON_TABLE, None, work))
+    convars = dict(run.convars)
+    assert convars["mapgen_puppet_measure_damage_walls"] == "1"
+    assert convars["mapgen_puppet_measure_damage"] == "weapon_ak74=545x39"
+    # The theater's armour is left out: the wall is the only thing that differs between the tries.
+    assert convars["mapgen_puppet_measure_armour"] == ""
+    assert convars["mapgen_puppet_measure_damage_shots"] == "10"
+    (chosen,) = _damage_runs(ec.plan(WEAPON_TABLE, None, damage_work(theater, shots=3, walls=True)))
+    assert dict(chosen.convars)["mapgen_puppet_measure_damage_shots"] == "3"
+    (plain,) = _damage_runs(ec.plan(WEAPON_TABLE, None, damage_work(theater)))
+    assert "mapgen_puppet_measure_damage_walls" not in dict(plain.convars)
+
+
+def test_a_wall_request_with_armour_or_distances_is_an_error() -> None:
+    theater = _theater(SHOTGUNS, ["gear_a"])
+    with pytest.raises(ec.EngineCheckError):
+        damage_work(theater, ["gear_a"], walls=True)
+    with pytest.raises(ec.EngineCheckError):
+        damage_work(theater, distances=[300], walls=True)
+
+
+def _wall_line(wall: int, thickness: float, lost: int) -> str:
+    return (
+        f"{STAMP} measure damage_wall map=fixture_measure uid=2 weapon=weapon_g00 ammo=ammo00 armour=none "
+        f"hitgroup=chest traced={'chest' if lost else 'none'} distance=200 wall={wall} thickness={thickness} "
+        f"gap={26.1 if wall else 0.0} shot=1 result={'hit' if lost else 'miss'} pellets={int(lost > 0)} lost={lost}"
+    )
+
+
+def test_a_wall_line_counts_as_progress() -> None:
+    assert ec.RunProgress().read(_wall_line(12, 12.09, 0), 5.0)
+
+
+def test_the_check_writes_the_three_losses_and_the_thicknesses_of_a_wall_request(tmp_path: Path) -> None:
+    runs = dict(RUNS)
+    runs["damage-1"] = [
+        *(_wall_line(*shot) for shot in ((0, 0.0, 50), (4, 4.03, 40), (12, 12.09, 0))),
+        _step("damage", "weapon_g00"),
+        RUNS["ladder"][-1],
+    ]
+    acts, folder = _setup(tmp_path, runs)
+    archive = VPK(tmp_path / "server" / "insurgency" / "insurgency_misc_dir.vpk", mode="w")
+    archive.add_file(
+        "scripts/theaters/default_checkpoint.theater", theater_text(_guns(9), ["gear_a"]).encode("latin-1")
+    )
+    archive.write_dirfile()
+    request = EngineCheckInput(
+        build_id=BUILD,
+        map_name=MAP,
+        weapons=WEAPONS,
+        damage=True,
+        damage_weapons=["weapon_g00=ammo00"],
+        damage_walls=True,
+        option_keys=["damage", "damage_walls", "damage_weapons", "map_name", "weapons"],
+    )
+    result = asyncio.run(ActivityEnvironment().run(acts.engine_check, request))
+    assert result.status == "ok", result.errors
+    rows = json.loads((folder / "measure.json").read_text())["damage_walls"]
+    assert [(r["wall"], r["thickness"], r["lost"]) for r in rows] == [(0, 0.0, 50.0), (4, 4.03, 40.0), (12, 12.09, 0.0)]
+    # The round server of the run is told to fire at the walls.
+    seen = [json.loads(line) for line in (tmp_path / "seen.jsonl").read_text().splitlines()]
+    (cfg,) = [e["cfg"] for e in seen if e["run"] == "damage-1"]
+    assert 'mapgen_puppet_measure_damage_walls "1"' in cfg
+    # The comparison has no wall rows: the theater gives the loss in the open.
+    assert json.loads((folder / "theater_compare.json").read_text())["rows"] == []

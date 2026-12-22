@@ -14,6 +14,7 @@ from typing import Any, NamedTuple
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives, level0env
@@ -981,3 +982,71 @@ def health_reading_level2(health: float) -> float:
     sight = jnp.eye(core["alive"].shape[0], dtype=jnp.bool_)
     seen = policies.observations(core, sight, 0, team, agent_squared_distances(core["positions"]))
     return float(np.asarray(seen.health)[0])
+
+
+RACK_STEPS_LIMIT = 100  # longer than any rack time
+
+
+def _rack_measure(rack: float, step: Any) -> float:
+    """How many steps after its rack time of `rack` seconds a spawned gun is ready. `step` plays one step with the
+    trigger released and returns the gun's remaining wait."""
+    assert rack > TICK, "the gun has no rack time to wait"
+    steps = next((n for n in range(1, RACK_STEPS_LIMIT + 1) if step() <= 0.0), RACK_STEPS_LIMIT)
+    return float(steps - np.ceil(rack / TICK - 1e-3))
+
+
+def rack_wait_level0() -> float:
+    """Level 0's learner, with the weapon draw, from its spawn."""
+    config = level0env.Level0Config(
+        batch=2,
+        episode_seconds=RACK_STEPS_LIMIT * TICK,
+        knob_ranges=GUN_NO_ERROR,
+        guns="full",
+        episode_loadout=True,
+        target_health=True,
+        weapon_draw=True,
+        map_seeds=1,
+    )
+    state, obs = level0env.reset(jax.random.key(3), config)
+    stepper = jax.jit(level0env.step)
+    rack = float(np.asarray(state.gun["wait"])[0, 0])
+    assert rack == pytest.approx(float(np.ravel(state.gun_table.rack)[0]))
+    keys = itertools.count()
+
+    def step() -> float:
+        nonlocal state, obs
+        action = level0env.scripted_policy(obs, jax.random.key(next(keys)))
+        result = stepper(state, action._replace(fire=jnp.zeros_like(action.fire)))
+        state, obs = result.state, result.observation
+        return float(state.gun["wait"][0, 0])
+
+    return _rack_measure(rack, step)
+
+
+def _rack_of(env: Any) -> float:
+    """The rack time of the gun agent 0 of `env`'s world holds."""
+    engagement: Any = level1_engagement(env)
+    held = _held_guns(env)
+    return float(np.asarray(engagement._guns.rack)[int(np.asarray(held["gun_kit"])[0, 0])])
+
+
+def _batch_rack_wait(env: Any, advance: Any) -> float:
+    def step() -> float:
+        advance()
+        return float(_held_guns(env)["gun_wait"][0, 0])
+
+    return _rack_measure(_rack_of(env), step)
+
+
+def rack_wait_level1() -> float:
+    """The learner of level 1's world from its spawn, with no enemy in sight."""
+    source = yard()
+    env = level1_env(source, FLOOR_START)
+    stay = move_to_area(env, nearest_area(source, FLOOR_START))
+    return _batch_rack_wait(env, lambda: env.step(stay))
+
+
+def rack_wait_level2() -> float:
+    """A bot of level 2's world from its spawn, with no enemy in sight."""
+    env = level2_env(yard(), FLOOR_START, FLOOR_START)
+    return _batch_rack_wait(env, env.tick)
