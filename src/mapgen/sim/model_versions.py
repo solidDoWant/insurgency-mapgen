@@ -19,9 +19,9 @@ from mapgen.hashing import code_only
 # Walking, running, jumping, crouching, stairs and slopes.
 MOVEMENT_VERSION: Final = 46
 # The gun's fire rate, magazine, reload and ammunition rules.
-GUN_VERSION: Final = 53
+GUN_VERSION: Final = 54
 # Recoil, aim punch (and whose bullets follow it) and weapon spread.
-RECOIL_VERSION: Final = 14
+RECOIL_VERSION: Final = 15
 # Where a bullet lands and what it hits.
 HIT_MODEL_VERSION: Final = 43
 # Climbing and leaving ladders.
