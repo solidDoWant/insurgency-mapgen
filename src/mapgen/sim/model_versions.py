@@ -3,8 +3,16 @@
 A checkpoint records these (`mapgen.sim.fingerprint`). Bump a number when the model's behaviour changes, so a
 checkpoint trained against the old behaviour is examined again. `tests/sim/test_model_versions.py` pins a hash of
 each model's source files and fails when a file changes without its number.
+
+The code that only level 1 and level 2 play in full has no number: their checkpoints record a digest of it
+(`rule_digest`), so nobody has to remember a bump. `RULE_SOURCES` lists that code, and a test keeps the list complete.
 """
 
+import ast
+import functools
+import hashlib
+from collections.abc import Iterable
+from pathlib import Path
 from typing import Final
 
 # Walking, running, jumping, crouching, stairs and slopes.
@@ -58,3 +66,190 @@ MODEL_SOURCES: Final = {
     "weapon_lowering": ("jaxmotor.py",),
     "pickup": ("jaxdrops.py",),
 }
+
+# The other modules and data files a level-1 or level-2 round plays, by what they rule.
+RULE_SOURCES: Final = {
+    # Who fires, who is hit, and the scripted level 0 below the orders.
+    "engagement": [
+        "agentspec",
+        "aimed_zoom",
+        "bipod",
+        "breaks",
+        "bullet_pierce",
+        "constants",
+        "engagement",
+        "jaxbatch",
+        "jaxbullets",
+        "jaxlayered",
+        "jaxplay",
+        "jaxresupply",
+        "jaxskills",
+        "jaxsuppression",
+        "kit_values",
+        "kits",
+        "launcher_flight",
+        "launchers",
+        "level0draw",
+        "level0env",
+        "level0hook",
+        "level0io",
+        "level0loadout",
+        "level0order",
+        "level0orderinput",
+        "level0tables",
+        "level0weapons",
+        "loadout",
+        "motorconstants",
+        "rays",
+        "settings",
+        "skill_params",
+        "skillknobs",
+        "stuckguard",
+        "target_styles",
+        "theater_reads",
+        "theater_values",
+        "wall_penetration",
+        "weapon_slots",
+        "weapon_stats",
+        "weapon_timings",
+        "weightmotion",
+        "aimed_zoom.json",
+        "class_limits.json",
+        "kit_shares.json",
+        "kit_values.json",
+        "launcher_table.json",
+        "live_classes.json",
+        "weapon_timings.json",
+    ],
+    "explosives": [
+        "explosive_use",
+        "explosives",
+        "fire",
+        "flash",
+        "grenade_reaction",
+        "grenadeenv",
+        "grenadetable",
+        "jaxexplosives",
+    ],
+    # What a bot sees, hears and is told.
+    "perception": [
+        "concealment",
+        "enemyevents",
+        "fireperception",
+        "firesight",
+        "fog",
+        "fogsight",
+        "glare",
+        "grenadeperception",
+        "healthbit",
+        "jaxsightmemory",
+        "kitreport",
+        "lighting",
+        "lowcover",
+        "sight",
+        "sightings",
+        "teamchannels",
+        "voiceperception",
+    ],
+    # The rules of a round, its orders and the scripted sides.
+    "rounds": [
+        "areafeatures",
+        "checkpoint",
+        "commander",
+        "intent",
+        "jaxscripted",
+        "jaxstock",
+        "level1contract",
+        "level1env",
+        "level1hints",
+        "level1items",
+        "level1order",
+        "level1own",
+        "level2env",
+        "ordercontract",
+        "policy",
+        "routes",
+        "team_skills",
+        "utilityorder",
+    ],
+    "world": [
+        "areageometry",
+        "areagrid",
+        "climbs",
+        "doors",
+        "ground",
+        "hullfield",
+        "hullroutes",
+        "inferlinks",
+        "map",
+        "micromaps",
+        "reach",
+        "regionmap",
+        "regions",
+        "terrain",
+        "walks",
+    ],
+}
+# The modules that those import and that change no round, each with the reason.
+NO_RULE: Final = {
+    "aot": "compiles",
+    "builderhash": "names the code that built a map",
+    "calibrate": "fits the simulator to telemetry",
+    "calibration_inputs": "describes a fit",
+    "curriculum": "the stages and exams of a run, which the run's own config records",
+    "episode_record": "writes recordings",
+    "export_check": "checks exported maps",
+    "features": "the switches of a stage, which the run's own config records",
+    "jaxcache": "compiles",
+    "mdl_sequences": "reads model files for `weapon_timings.json`",
+    "ranges": "reports exam results",
+    "record": "writes recordings",
+    "sanity": "flags odd rounds after they are played",
+    "setuptiming": "times the setup",
+    "simdevice": "picks the device",
+    "startup": "prints progress",
+    "workload": "the speed bench",
+}
+
+
+def code_digest(paths: Iterable[Path]) -> str:
+    """The SHA-256 of what files do: the syntax tree of a Python file without docstrings, so a comment changes
+    nothing, and the bytes of a data file."""
+    digest = hashlib.sha256()
+    for path in paths:
+        if path.suffix != ".py":
+            digest.update(path.name.encode() + b"\0" + path.read_bytes().replace(b"\r\n", b"\n") + b"\0")
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) and (
+                ast.get_docstring(node, clean=False) is not None
+            ):
+                node.body = node.body[1:]
+        digest.update(path.name.encode() + b"\0" + ast.dump(tree).encode() + b"\0")
+    return digest.hexdigest()
+
+
+def rule_files(group: str) -> list[Path]:
+    """The files of one group of `RULE_SOURCES`."""
+    return [Path(__file__).with_name(name if "." in name else f"{name}.py") for name in RULE_SOURCES[group]]
+
+
+@functools.cache
+def rule_digest(group: str) -> str:
+    """The digest of one group of `RULE_SOURCES`, as this process's checkout has it."""
+    return code_digest(rule_files(group))
+
+
+def played_models() -> dict[str, int | str]:
+    """Every simulator model that a level-1 or level-2 round plays, but the hit model, which needs combat."""
+    return {
+        "gun": GUN_VERSION,
+        "ladders": LADDERS_VERSION,
+        "movement": MOVEMENT_VERSION,
+        "pickup": PICKUP_VERSION,
+        "recoil": RECOIL_VERSION,
+        "turn_aim_limits": TURN_AIM_LIMITS_VERSION,
+        "weapon_lowering": WEAPON_LOWERING_VERSION,
+        **{f"{group}_rules": rule_digest(group) for group in RULE_SOURCES},
+    }
