@@ -20,7 +20,7 @@ MOVEMENT_VERSION: Final = 37
 # The gun's fire rate, magazine, reload and ammunition rules.
 GUN_VERSION: Final = 45
 # Recoil, aim punch (and whose bullets follow it) and weapon spread.
-RECOIL_VERSION: Final = 11
+RECOIL_VERSION: Final = 12
 # Where a bullet lands and what it hits.
 HIT_MODEL_VERSION: Final = 36
 # Climbing and leaving ladders.
@@ -51,7 +51,7 @@ MODEL_SOURCES: Final = {
         "weapon_slots.json",
         "theater_reads.json",
     ),
-    "recoil": ("level0recoil.py", "theater_reads.json"),
+    "recoil": ("level0recoil.py", "viewpunch.py", "theater_reads.json"),
     "hit_model": (
         "jaxmotor.py",
         "bullet_hits.py",

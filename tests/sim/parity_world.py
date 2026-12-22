@@ -719,6 +719,56 @@ def corrected_level1(ticks: int, steps: int = 20) -> np.ndarray[Any, Any]:
     return np.asarray(off)
 
 
+# The carry of `watch_view` before its first step: no view seen yet.
+NO_VIEW_SEEN = np.float32(-90.0)
+
+
+def watch_view(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
+    """A level 0 that walks where its order says and never turns, with the highest pitch it has seen as its carry."""
+    from mapgen.sim.level0order import to_intents  # noqa: PLC0415
+
+    del params
+    return to_intents(order)._replace(view_change=jnp.zeros(2, jnp.float32)), jnp.maximum(carry, own.view[1])
+
+
+def highest_view(env: Level1Env) -> float:
+    """The highest pitch that the learner of `env`, a `watch_view`, has seen."""
+    hook, own = env._level0_hook, env.batch.hook_state[0]
+    assert hook is not None
+    return float(jax.tree_util.tree_unflatten(hook._tree, [own[n] for n in hook._names])["carry"].net[0, 0])
+
+
+def landing_view_level0(start: Point, goal: Point, ticks: int) -> float:
+    """The most degrees that a walk of a level 0 learner off a ledge throws the view it sees above its aim."""
+    config = replace(
+        level0env.Level0Config(batch=2, episode_seconds=ticks * TICK + 2.0, falling=True),
+        region_sources={"parity_coop": yard()},
+        region_count=1,
+        held_out=(),
+    )
+    state, obs = level0env.reset(jax.random.key(3), config)
+    position = state.motors.position.at[:, 0].set(jnp.asarray(start, jnp.float32))
+    state = state._replace(motors=state.motors._replace(position=position))
+    stepper, most = jax.jit(level0env.step), 0.0
+    for k in range(ticks):
+        action = level0env.scripted_policy(obs, jax.random.key(k))
+        action = action._replace(move_point=jnp.tile(jnp.asarray(goal, jnp.float32), (2, 1)))
+        result = stepper(state, action._replace(view_change=jnp.zeros((2, 2), jnp.float32)))
+        state, obs = result.state, result.observation
+        most = max(most, float(np.asarray(obs.pitch)[0] - np.asarray(state.motors.pitch)[0, 0]))
+    return most
+
+
+def landing_view_level1(start: Point, goal: Point, ticks: int) -> float:
+    """The same for a learner of level 1's world: the highest pitch its level 0 is given, its aim being level."""
+    env = level1_env(yard(), start, watch_view, carry=NO_VIEW_SEEN)
+    goto = move_to_area(env, nearest_area(yard(), goal))
+    for _ in range(ticks):
+        env.step(goto)
+    assert float(np.asarray(env.batch.state["view"])[0, 0, 1]) == 0.0
+    return highest_view(env)
+
+
 def climb_level1(ticks: int = CLIMB_TICKS) -> float:
     """The degrees that the view of a learner in level 1's world climbs for each round it fires, over `ticks` steps of
     holding the trigger at an enemy it sees (made unkillable, so the trigger stays held) and asking for no turn."""
