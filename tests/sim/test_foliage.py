@@ -45,6 +45,15 @@ def test_a_wide_flat_plant_is_a_row_of_balls_and_a_round_one_is_one_ball() -> No
     assert flat[:, 1].min() - flat[:, 3].max() < 60.0  # a line near its end meets a ball
 
 
+def test_a_plant_of_thin_leaves_is_a_ball_as_large_as_its_side_view() -> None:
+    """Two thin crossed leaves of 100 by 140 units, one end of the first cut off: they hold next to no volume."""
+    leaves = [_box_mesh([(-0.5, -30.0, 0.0, 0.5, 70.0, 140.0)]), _box_mesh([(-50.0, -0.5, 0.0, 50.0, 0.5, 140.0)])]
+    ball = foliage.fitted_balls(foliage.shape_of([ConvexPiece(m.vertices, m.faces) for m in leaves]))
+    assert ball.shape == (1, 5)
+    assert np.pi * ball[0, 3] ** 2 == pytest.approx(100.0 * 140.0, rel=0.03)
+    np.testing.assert_allclose(ball[0, :3], [0.0, 20.0, 70.0], atol=2.0)
+
+
 def _view_brush() -> BrushPlanes:
     normals = np.concatenate([np.eye(3), -np.eye(3)])
     dists = np.array([*BUSH[3:], *(-c for c in BUSH[:3])])

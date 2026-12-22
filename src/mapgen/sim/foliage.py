@@ -118,12 +118,14 @@ def foliage_of(balls: npt.ArrayLike = (), brushes: Sequence[BrushPlanes] = ()) -
 
 
 class Shape(NamedTuple):
-    """The solid of a plant: points (N x 3, in the model's axes) that fill it, the volume that each stands for, and the
-    area that it covers seen along x plus the area seen along y."""
+    """The solid of a plant: points (N x 3, in the model's axes) that fill it, the volume that each stands for, the area
+    that it covers seen along x plus the area seen along y, and the middle (x, y, z) of these views. Thin leaves cover
+    much and fill little, so the points say little about where a line meets them."""
 
     points: Any
     volume: float
     area: float
+    middle: Any
 
 
 def shape_of(pieces: Sequence[ConvexPiece]) -> Shape:
@@ -139,7 +141,10 @@ def shape_of(pieces: Sequence[ConvexPiece]) -> Shape:
         tri = piece.points[piece.triangles]
         normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
         inside |= (points @ normals.T <= (normals * tri[:, 0]).sum(axis=1) + 1e-6).all(axis=1)
-    return Shape(points[inside], step**3, sum(_side_area(pieces, side) for side in (0, 1)))
+    along_y, along_x = (_side(pieces, side) for side in (0, 1))
+    area = along_y[0] + along_x[0]
+    height = (along_y[0] * along_y[1][1] + along_x[0] * along_x[1][1]) / area
+    return Shape(points[inside], step**3, area, np.array([along_y[1][0], along_x[1][0], height]))
 
 
 def _view(low: npt.NDArray[np.float64], high: npt.NDArray[np.float64]) -> tuple[npt.NDArray[np.float64], float]:
@@ -149,8 +154,9 @@ def _view(low: npt.NDArray[np.float64], high: npt.NDArray[np.float64]) -> tuple[
     return np.array(np.meshgrid(*axes, indexing="ij"), np.float64).reshape(2, -1).T, fine**2
 
 
-def _side_area(pieces: Sequence[ConvexPiece], side: int) -> float:
-    """The area that the pieces cover together, seen along the other horizontal axis than `side` (0 for x, 1 for y)."""
+def _side(pieces: Sequence[ConvexPiece], side: int) -> tuple[float, npt.NDArray[np.float64]]:
+    """The area that the pieces cover together, seen along the other horizontal axis than `side` (0 for x, 1 for y), and
+    the middle of that area (its place on `side` and its height)."""
     flats = [p.points[np.unique(p.triangles)][:, [side, 2]] for p in pieces]
     corners = np.concatenate(flats)
     cells, area = _view(corners.min(axis=0), corners.max(axis=0))
@@ -158,7 +164,7 @@ def _side_area(pieces: Sequence[ConvexPiece], side: int) -> float:
     for flat in flats:
         planes = ConvexHull(flat).equations
         covered |= (cells @ planes[:, :2].T + planes[:, 2] <= 0.0).all(axis=1)
-    return float(covered.sum()) * area
+    return float(covered.sum()) * area, cells[covered].mean(axis=0)
 
 
 def fitted_balls(shape: Shape, count: int | None = None) -> npt.NDArray[np.float64]:
@@ -184,6 +190,9 @@ def fitted_balls(shape: Shape, count: int | None = None) -> npt.NDArray[np.float
     sizes = np.bincount(group, minlength=len(at)) * volume
     at, sizes = at[sizes > 0], sizes[sizes > 0]
     radii = np.cbrt(3.0 * sizes / (4.0 * np.pi))
+    # Without overlap the balls would cover twice pi times the sum of their squares, seen from two sides.
+    radii = radii * np.sqrt(shape.area / (2.0 * np.pi * (radii**2).sum()))
+    at = at + np.asarray(shape.middle) - np.average(at, axis=0, weights=radii**2)
     radii = radii * _side_scale(at, radii, shape.area)
     density = float(sizes.sum() / (4.0 / 3.0 * np.pi * radii**3).sum())
     return np.column_stack([at, radii, np.full(len(at), density)])
