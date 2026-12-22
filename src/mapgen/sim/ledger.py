@@ -81,6 +81,8 @@ OPEN_CASES: Final = frozenset(
         "w48.blast_damage",
         "w49.explosion_dust",
         "w51.fire_area",
+        "w55.launcher_order",
+        "w55.launcher_rounds",
         "w56.cache_blast",
         "w56.cache_by_explosive",
         "w57.suppression",

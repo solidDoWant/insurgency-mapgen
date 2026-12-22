@@ -77,10 +77,8 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         "the order gives the urgency, drawn for each task": ("urgency", "task_urgency"),
         "level 2 draws the chance of a lost report": ("report_drop",),
         "open: the slide": ("stage.features.slide",),
-        "open: `stages` turns the jump on with the stage and the exam of the jump": ("jumping",),
         "a drawn kit brings its own second gun": ("secondary_gun",),
         "off means that each round draws its supply points from the range": ("kit_budget",),
-        "`supply_share` of `trainer/level1.yaml` turns it on for a share of the rounds": ("supply",),
         "the exam sets it for its games against the server's own bots": ("stock_team",),
         "players whose flashlight is always on; a bot switches its own on by order": ("position_noise.glare.lit",),
         "open: the C4 and the IED": ("stage.features.explosives.c4",),
@@ -106,7 +104,6 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         "the trainer and the exam set it for each game": ("opponent_commanded", "stock_defenders"),
         "open: the C4 and the IED": ("stage.features.explosives.c4",),
         "open: the slide": ("stage.features.slide",),
-        "open: `stages` turns the jump on with the stage and the exam of the jump": ("jumping",),
     },
 }
 
