@@ -74,7 +74,9 @@ def test_every_drawn_kit_keeps_the_prices_the_access_and_the_counts_of_the_theat
             bought = [
                 *(("weapon", g.weapon) for g in kit.guns),
                 *(("weapon_upgrade", u) for g in kit.guns for u in g.upgrades),
-                *(("weapon", name) for name in counts),
+                # Each one in a slot is a purchase of its own.
+                *(("weapon", name) for name, count in counts.items() for _ in range(count)),
+                *(("weapon", name) for name in kit.class_tools),
                 *(("gear", name) for name in kit.gear),
             ]
             allowed = {entry["value"] for entry in theater["classes"][kit.template]["allowed_items"]}
@@ -84,7 +86,7 @@ def test_every_drawn_kit_keeps_the_prices_the_access_and_the_counts_of_the_theat
                 price += row["cost"]["value"] if row["cost"] else 0
                 assert row["teams"] is None or kit.team in row["teams"]["value"], name
                 assert not (row["restricted"] and row["restricted"]["value"]) or f"{kind}:{name}" in allowed, name
-            assert price <= budget
+            assert price == kit.cost <= budget
             for name, count in counts.items():
                 # The theater counts the rounds in reserve; a launcher has one in the tube and none in reserve.
                 assert 1 <= count <= max(theater["carry"][name]["value"], 1), name
