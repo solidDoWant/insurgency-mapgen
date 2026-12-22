@@ -169,7 +169,7 @@ rows:
   - id: stance.body_height
     rule: The body of a player is as high as its stance. It passes a gap only if the body fits under it.
     source: measured
-    value: "75 units standing, 49 crouched, 24 prone (the view vectors of the server library). Measured: standing passes 76 and not 72, crouched 52 and not 48, prone 28 and not 24. The body gets its new height when the stance change starts. In the game this moment is not measured."
+    value: "75 units standing, 49 crouched, 24 prone (the view vectors of the server library). A gap as high as the body is too low, because the engine keeps 1/32 unit between a hull and a surface. Measured: standing passes 76 and not 72, crouched 52 and not 48, prone 28 and not 24. The body gets its new height when the stance change starts. In the game this moment is not measured."
     implemented_at: [mapgen.sim.hullfield.STANCE_HEIGHTS]
     engine_check: tests/sim/test_stance_room.py::test_a_body_passes_the_measured_gap_of_its_stance_and_not_a_lower_one
     parity_case: low_ceiling_distance

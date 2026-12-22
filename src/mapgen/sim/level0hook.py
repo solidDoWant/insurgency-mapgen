@@ -531,14 +531,16 @@ PICKUP_LEAVES: Final = (PICKUP_HAS, PICKUP_POINT, PICKUP_KIND)
 class Level0Switches(NamedTuple):
     """The switches of level 0's own environment (`mapgen.sim.level0env.Level0Config`) a level 0 was trained with,
     which its motor keeps under level 1: `lean` (the Q and E keys; a leaning bot's rounds start from its leaned shot
-    start), `crouch` (an eye that follows the stance) and `weapon_lowering` (a sprint, a slide or a wall within
-    `weapon_reach` of the eye lowers the weapon, which then fires no round) and `ladders` (`ladder_training`: the
-    network reads the next link of the order's route, `level0io.next_link_input`). `loadout_guns` is the gun mode
-    (`off`, `aim`, `full`) of a network trained with `episode_loadout`, which reads its own weapon's stat vector
-    (`level0loadout.weapon_vectors`, with the bursts columns when `loadout_bursts`); None when it reads none."""
+    start), `crouch` (the eye follows the stance, and the bot has the stance rules of the motor: the room to stand up,
+    the waits and the speeds of prone; on unless a test takes it away) and `weapon_lowering` (a sprint, a slide or a
+    wall within `weapon_reach` of the eye lowers the weapon, which then fires no round) and `ladders`
+    (`ladder_training`: the network reads the next link of the order's route, `level0io.next_link_input`).
+    `loadout_guns` is the gun mode (`off`, `aim`, `full`) of a network trained with `episode_loadout`, which reads its
+    own weapon's stat vector (`level0loadout.weapon_vectors`, with the bursts columns when `loadout_bursts`); None when
+    it reads none."""
 
     lean: bool = False
-    crouch: bool = False
+    crouch: bool = True
     weapon_lowering: bool = False
     weapon_reach: float = 0.0
     ladders: bool = False

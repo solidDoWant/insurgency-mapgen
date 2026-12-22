@@ -50,6 +50,8 @@ HULL_HALF_WIDTH: Final = 17.0
 STANCE_HEIGHTS: Final = (75.0, 49.0, 24.0)
 # The engine's step size (sv_stepsize): the highest rise a walk takes without a jump.
 STEP_HEIGHT: Final = 18.0
+# The engine stops a hull this far (units) from a surface (`DIST_EPSILON`), so a gap as high as the body is too low.
+CLEARANCE: Final = 1.0 / 32.0
 # Floors per cell: the walkable surfaces one over another (a floor, a landing over it, a roof).
 LAYERS: Final = 4
 # Grid spacing of the field, units: under half the hull, so the footprint spans whole cells.
@@ -1168,7 +1170,7 @@ def _fits(grid: tuple[Any, ...], z: Any, xy: Any, height: Any, rise: Any) -> tup
     layer = jnp.argmax(under, axis=-1)
     floor = jnp.max(under, axis=-1)
     roof = floor + jnp.take_along_axis(room, layer[..., None], axis=-1)[..., 0]
-    low = jnp.any(jnp.isfinite(floor) & (roof < support + height))
+    low = jnp.any(jnp.isfinite(floor) & (roof < support + height + CLEARANCE))
     # A cell with no floor in reach is solid up to its lowest floor, or open to nothing.
     solid = jnp.any(~jnp.isfinite(floor) & near)
     return ~solid & ~wall & ~low & jnp.all(inside | ~near), support

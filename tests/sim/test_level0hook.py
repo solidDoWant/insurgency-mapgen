@@ -840,7 +840,7 @@ def test_a_learner_whose_weapon_meets_a_wall_fires_no_rounds_with_weapon_lowerin
 
 
 def test_level0s_stance_goes_into_the_batch_and_back_into_its_input() -> None:
-    env = _play(_plug("crouches"), ticks=2)
+    env = _play(_plug("crouches", Level0Switches(crouch=False)), ticks=2)
     learners = env.learners
     alive = np.asarray(env.batch.alive)[:, :learners]
     assert alive.any()

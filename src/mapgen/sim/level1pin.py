@@ -89,8 +89,8 @@ class PinnedLevel0:
     def switches(self) -> Level0Switches:
         """The switches of level 0's environment the pinned network was trained with that its layout records
         (`weapon_lowering`, `ladders`; none for the scripted level 0). Pass them as the `switches` of the
-        `Level0Plug`. The layout holds the lean and crouch columns whatever the run's switches were, so `lean` and
-        `crouch` stay off here and the caller sets them."""
+        `Level0Plug`. The layout holds the lean columns whatever the run's switches were, so `lean` stays off here and
+        the caller sets it."""
         layout = self.record.get("fingerprint", {}).get("layout", {})
         observation = layout.get("observation", {})
         return Level0Switches(
