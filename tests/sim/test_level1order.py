@@ -21,7 +21,15 @@ from mapgen.sim.level1env import (
     scripted_commands,
 )
 from mapgen.sim.level1exam import Task, give_orders, group_inputs, task_order
-from mapgen.sim.level1order import GoalOrder, HeldOrder, OrderError, hold_order, next_waypoints, shortest_path
+from mapgen.sim.level1order import (
+    ROUTE_REJOIN,
+    GoalOrder,
+    HeldOrder,
+    OrderError,
+    hold_order,
+    next_waypoints,
+    shortest_path,
+)
 from mapgen.sim.level1run import settings_of
 from mapgen.sim.level1setupvalue import setup_inputs
 from mapgen.sim.ordercontract import (
@@ -141,6 +149,16 @@ def _goal_two_links_away(env: Level1Env, start: int) -> tuple[int, int]:
     raise AssertionError("the fixture has no area two links from the bot")
 
 
+def _route_start(env: Level1Env, start: int, goal: int) -> int:
+    """An area next to `start` and near enough that a bot there is on a route from that area: only the rest of the
+    route lies ahead of it."""
+    here = _center(env, start)
+    for x in sorted(env.sim_map.graph().successors(start)):
+        if x != goal and np.linalg.norm(_center(env, x) - here) < ROUTE_REJOIN:
+            return x
+    raise AssertionError("the fixture has no area near the bot")
+
+
 @pytest.mark.parametrize(
     ("kind", "urgency", "with_route", "with_watch"),
     list(itertools.product(("move", "take", "hold", "leave"), (0.0, 1.0), (False, True), (False, True))),
@@ -151,9 +169,8 @@ def test_the_observation_holds_exactly_the_order(kind: str, urgency: float, with
     goal, middle = _goal_two_links_away(env, area)
     watch = (here[0] + 100.0, here[1] - 50.0, here[2] + 10.0) if with_watch else None
     if with_route:
-        # A route that starts at the middle area: the bot is nearest to its first point, so only X lies ahead.
-        assert np.linalg.norm(_center(env, middle) - here) < 512.0
-        order = GoalOrder(kind, goal, urgency, route=(middle, goal), watch=watch)
+        # The bot is nearest to the first point of its route, so only X lies ahead.
+        order = GoalOrder(kind, goal, urgency, route=(_route_start(env, area, goal), goal), watch=watch)
         expected_waypoints = (goal, goal, goal)
     else:
         order = GoalOrder(kind, goal, urgency, watch=watch)

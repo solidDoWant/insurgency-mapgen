@@ -345,6 +345,7 @@ NOT_BUILDER = {
     "mapgen.sim": "the package",
     "mapgen.sim.builderhash": "the hash itself",
     "mapgen.sim.limits": "constants of the motor; `RUN_SPEED` is in the hash",
+    "mapgen.sim.regions": "only the type of a region, which is cut from a finished map",
     "mapgen.sim.settings": "game settings",
     "mapgen.sim.setuptiming": "timings",
     "mapgen.sim.startup": "progress lines",

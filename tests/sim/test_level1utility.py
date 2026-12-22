@@ -18,6 +18,7 @@ import pytest
 from mapgen.sim import level1env, level1exam, level1progress, level1route, level1utility
 from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.jaxskills import MOVE_TO
 from mapgen.sim.level1env import (
     UTILITY_LATE,
     UTILITY_NO_KIT,
@@ -35,7 +36,6 @@ from mapgen.sim.level1utility import NO_UTILITY, utility_orders
 from mapgen.sim.ordercontract import UTILITY_DEADLINE
 from mapgen.sim.settings import ROUND_SERVER
 from tests.sim.test_level1env import _config, _region_map, _tables
-from tests.sim.test_level1policy import _two_away
 from tests.sim.test_level1trainer import LEVEL1, _sim
 from tests.sim.test_level1trainer import _tables as _trainer_tables
 
@@ -45,11 +45,17 @@ SMOKE, FRAG = KINDS.index("smoke"), KINDS.index("frag")
 UTILITY_ONLY = Rewards(dealt=0.0, taken=0.0, teammates=0.0, goal=0.0, time=0.0, team_share=0.0)
 
 
+def _throw_area(env: Level1Env, start: int) -> int:
+    """An area next to `start` where no learner of any round starts, so that every one of them has to throw."""
+    starts = set(np.asarray(env.observation().area).ravel().tolist())
+    return next(n for n in sorted(env.sim_map.graph().successors(start)) if n not in starts)
+
+
 def _ordered(seconds: float = 6.0) -> tuple[Level1Env, int, int]:
     config = replace(_config(0, contract=True, heads=True, area_rows=6), episode_seconds=seconds)
     env = Level1Env(_region_map(), config, 3, explosive_tables=_tables())
     start = int(np.asarray(env.observation().area)[0, 0])
-    y = _two_away(env, start)
+    y = _throw_area(env, start)
     env.set_order(GoalOrder("hold", start, utility_kind="smoke", utility_area=y))
     return env, start, y
 
@@ -79,6 +85,14 @@ def _blast_tick(env: Level1Env) -> int:
     own = next(o for h, o in zip(env.batch.hooks, env.batch.hook_state, strict=True) if isinstance(h, JaxExplosives))
     slot = np.asarray(own["command_state"]).shape[1] - len(env.batch.team) + int(env._players[0])
     return int(np.asarray(own["blast_tick"])[0, slot])
+
+
+def _blasts_in(env: Level1Env, area: int) -> int:
+    """The number of rounds in which the learner's own item went off in `area`, read from the explosives hook."""
+    own = next(o for h, o in zip(env.batch.hooks, env.batch.hook_state, strict=True) if isinstance(h, JaxExplosives))
+    slot = np.asarray(own["command_state"]).shape[1] - len(env.batch.team) + int(env._players[0])
+    where = np.asarray(own["command_target"])[:, slot] == [a.id for a in env.sim_map.areas].index(area)
+    return int(np.count_nonzero(where & (np.asarray(own["blast_tick"])[:, slot] > 0)))
 
 
 def test_a_scripted_utility_order_is_done_when_its_smoke_goes_off_in_y() -> None:
@@ -189,15 +203,42 @@ def _forget_kept() -> Iterator[None]:
 
 
 def test_the_exam_reports_the_share_of_utility_orders_done_and_the_time_to_done() -> None:
-    report = _scripted_report()
+    # A thrower who runs gives the item its speed, which can carry it past a small area, so not every order need be done
+    # (the test below has throwers who stand). The hook that flies the items says in which area each went off.
+    went_off: list[Callable[[], int]] = []
+
+    def watched(env: Level1Env, task: Task) -> Level1Policy:
+        went_off.append(functools.partial(_blasts_in, env, task.area))
+        return scripted_benchmark(env, task)
+
+    report = _report(policy=watched)
+    done = sum(count() for count in went_off)
     assert report["orders"] == 4
-    assert report["done"] == 4
-    assert report["share_done"] == 1.0
+    assert report["done"] == done
+    assert report["share_done"] == done / 4
+    assert done >= 3
     assert report["deadline"] == UTILITY_DEADLINE
     seconds = report["seconds_to_done"]
     assert 0.0 < seconds["median"] <= UTILITY_DEADLINE
     assert math.isfinite(seconds["mean"])
-    assert json.dumps(report, sort_keys=True) == json.dumps(_report(), sort_keys=True)
+    assert json.dumps(report, sort_keys=True) == json.dumps(_scripted_report(), sort_keys=True)
+
+
+def test_every_utility_order_is_done_when_the_throwers_stand_still() -> None:
+    def standing(env: Level1Env, task: Task) -> Level1Policy:
+        scripted = ScriptedLevel1Policy(env, task.area)
+
+        def policy(obs: Observation) -> Action:
+            action = scripted(obs)
+            stay = jnp.full_like(action.kind, MOVE_TO)
+            return action._replace(kind=stay, area=jnp.asarray(obs.area), waypoints=jnp.full_like(action.waypoints, -1))
+
+        return policy
+
+    report = _report(policy=standing)
+    assert report["orders"] == 4
+    assert report["done"] == 4
+    assert report["share_done"] == 1.0
 
 
 def test_a_policy_that_never_throws_does_none_of_its_utility_orders() -> None:
@@ -262,8 +303,8 @@ def _exam(config: Any, monkeypatch: pytest.MonkeyPatch, route_rules: dict[str, b
 
 def test_the_exam_reports_utility_orders_only_with_the_contract_switch(monkeypatch: pytest.MonkeyPatch) -> None:
     on = _exam(CONTRACT, monkeypatch)
-    assert on[UTILITY_KEY]["orders"] > 0
-    assert on[UTILITY_KEY]["done"] == on[UTILITY_KEY]["orders"]
+    assert on[UTILITY_KEY]["done"] > 0
+    assert on[UTILITY_KEY] == _scripted_report()
     off = _exam(replace(CONTRACT, contract=False, heads=False), monkeypatch)
     assert UTILITY_KEY not in off
 
@@ -294,7 +335,7 @@ def test_an_order_for_smoke_fails_at_once_for_a_bot_that_carries_none() -> None:
     # Only the first round's bot loses its smoke; the second round's bot is the same bot with its smoke.
     counts[0, first, SMOKE] = 0
     env.batch.state["explosive_count"] = counts
-    env.set_order(GoalOrder("hold", start, utility_kind="smoke", utility_area=_two_away(env, start)))
+    env.set_order(GoalOrder("hold", start, utility_kind="smoke", utility_area=_throw_area(env, start)))
     assert env.utility_failed()[:, 0].tolist() == [UTILITY_NO_KIT, UTILITY_NOT_FAILED]
 
 
@@ -307,7 +348,7 @@ def test_an_order_for_a_kind_the_stage_has_off_fails_at_once() -> None:
     )
     env = Level1Env(_region_map(), config, 3, explosive_tables=_tables())
     start = int(np.asarray(env.observation().area)[0, 0])
-    env.set_order(GoalOrder("hold", start, utility_kind="smoke", utility_area=_two_away(env, start)))
+    env.set_order(GoalOrder("hold", start, utility_kind="smoke", utility_area=_throw_area(env, start)))
     assert (env.utility_failed() == UTILITY_NO_KIT).all()
 
 
@@ -351,7 +392,7 @@ def _two_bot_env(seconds: float = 6.0) -> tuple[Level1Env, int, int]:
     config = replace(base, stage=replace(base.stage, features=features), episode_seconds=seconds)
     env = Level1Env(_region_map(), config, 3, explosive_tables=_tables())
     start = int(np.asarray(env.observation().area)[0, 0])
-    return env, start, _two_away(env, start)
+    return env, start, _throw_area(env, start)
 
 
 def test_only_the_bot_with_a_utility_order_is_done() -> None:
