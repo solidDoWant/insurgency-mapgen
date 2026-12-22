@@ -27,7 +27,7 @@ THROW_RULES = {f"{n}_{k}" for n in ("success", "error") for k in curriculum.THRO
     "success_flash_over",
     "success_incendiary_over",
 }
-FRAG, SMOKE, FLASH = (grenadeenv.GRENADES.index(kind) for kind in ("frag", "smoke", "flash"))
+FRAG, SMOKE, FLASH, INCENDIARY = (grenadeenv.GRENADES.index(k) for k in ("frag", "smoke", "flash", "incendiary"))
 
 
 def _box(low: tuple[float, float, float], high: tuple[float, float, float]) -> tuple[np.ndarray, np.ndarray]:
@@ -148,13 +148,33 @@ def test_a_reset_gives_each_geometry_the_pairs_the_mesh_decides() -> None:
     assert across[4:].all()
 
 
-def _exam(policy: grenadeenv.Policy, benchmark: grenadeenv.Policy, warm: grenadeenv.Policy) -> dict[str, Any]:
-    return grenadeexam.run(policy, benchmark=benchmark, warm_start=warm, training=_config(FLOOR, WALL), batch=8)
+def _exam(
+    policy: grenadeenv.Policy, benchmark: grenadeenv.Policy, warm: grenadeenv.Policy, batch: int = 8
+) -> dict[str, Any]:
+    return grenadeexam.run(policy, benchmark=benchmark, warm_start=warm, training=_config(FLOOR, WALL), batch=batch)
+
+
+def _stronger(ep: Episode, seed: int) -> Action:
+    """The aimed throw, held so that it goes off as it lands. An incendiary over cover takes a lower arc: on the high
+    one it bursts so far above the target that it earns nothing, as a bad throw does."""
+    action = cooking(aimed)(ep, seed)
+    low = (np.asarray(ep.grenade) == INCENDIARY) & (np.asarray(ep.geometry) == OVER)
+    far = np.asarray(ep.distance) > 800.0
+    return Action(
+        action.yaw,
+        np.where(low, np.where(far, 0.61, 0.73), action.pitch),
+        np.where(low, ~far, action.underhand),
+        np.where(low, 0.0, action.cook),
+    )
 
 
 def test_the_exam_passes_a_stronger_thrower() -> None:
-    # A molotov and a charge are not held, so a thrower that only holds no grenade throws these two as well.
-    result = _exam(cooking(aimed), aimed, _off_by(1.5))
+    # A molotov and a charge are not held, so a thrower that holds no grenade throws these two as well.
+    # Half of the open throws of this map go to the thrower's own feet, where a wrong direction costs nothing.
+    result = _exam(_stronger, aimed, _off_by(1.5), batch=32)
+    judged = {(rule, kind): ok for rule in ("near_benchmark", "beats_warm_start") for kind, ok in result[rule].items()}
+    failed = [each for each, ok in judged.items() if not ok]
+    assert failed == []
     assert result["passed"]
 
 
@@ -184,7 +204,10 @@ def test_the_exam_is_the_same_bytes_twice(tmp_path: Path) -> None:
 
 def test_the_exam_rules_match_the_declared_pass_rule() -> None:
     names = {m.key for m in curriculum.LEVEL0_GRENADES.metrics}
-    assert {f"{n}_{g}" for n in ("success", "error", "dwell") for g in curriculum.THROW_KINDS} <= names
+    declared = {f"{n}_{g}" for n in ("success", "error", "dwell") for g in curriculum.THROW_KINDS}
+    # A molotov breaks at once and a charge has no fuse: their seconds on the ground are always 0.
+    never = {f"dwell_{kind}_{way}" for kind in curriculum.NEVER_WAIT for way in curriculum.THROW_GEOMETRIES}
+    assert names & declared == declared - never
     assert {r.metric for r in curriculum.LEVEL0_GRENADES.rules} >= {f"error_{g}" for g in curriculum.THROW_KINDS}
     assert curriculum.LEVEL0_GRENADES.starts_from == curriculum.LEVEL0_POSITIONAL.name
     assert set(curriculum.THROW_KINDS) == {f"{g}_{c}" for g in grenadeenv.ENTITIES for c in ("open", "over")}
