@@ -26,6 +26,7 @@
 !images/builder/sourcemod/mapgen_measure_cache.inc
 !images/builder/sourcemod/mapgen_measure_suppression.inc
 !images/builder/sourcemod/mapgen_light.inc
+!images/builder/sourcemod/mapgen_stock_fire.inc
 !images/builder/sourcemod/mapgen_door.inc
 !images/builder/sourcemod/mapgen_door_state.inc
 !images/builder/sourcemod/mapgen_breakable.inc

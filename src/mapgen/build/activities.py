@@ -1772,6 +1772,7 @@ class BuildActivities:
             reload_press=reload_press,
             ammo=request.ammo,
             combat=combat,
+            stock_fire=request.stock_fire,
         )
         nav = self._engine_nav(request.map_name, folder) if any(run.bots for lane in lanes for run in lane) else None
         return lanes, found, nav

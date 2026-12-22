@@ -182,6 +182,33 @@
 				"library"	"server"
 				"linux"		"@_ZN19CINSWeaponMagazines9RemoveAllEv"
 			}
+			// The vision of a stock bot, read by the stock_fire step of mapgen_puppet with SDKCall, not
+			// detoured. GetVisionInterface(): the bot's IVision. Args: (this CINSNextBot*, the player entity).
+			// ForgetAllKnownEntities(): empties the bot's list of known players. Args: (this CINSBotVision*).
+			// GetKnown(entity): the bot's CKnownEntity of a player, null without one. Args: (this IVision*,
+			// CBaseEntity*). IsVisibleInFOVNow(): whether the bot has it in view. Args: (this CKnownEntity*).
+			// The symbols of server_srv.so (sha256
+			// 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483).
+			"CINSNextBot::GetVisionInterface"
+			{
+				"library"	"server"
+				"linux"		"@_ZNK11CINSNextBot18GetVisionInterfaceEv"
+			}
+			"CINSBotVision::ForgetAllKnownEntities"
+			{
+				"library"	"server"
+				"linux"		"@_ZN13CINSBotVision22ForgetAllKnownEntitiesEv"
+			}
+			"IVision::GetKnown"
+			{
+				"library"	"server"
+				"linux"		"@_ZNK7IVision8GetKnownEPK11CBaseEntity"
+			}
+			"CKnownEntity::IsVisibleInFOVNow"
+			{
+				"library"	"server"
+				"linux"		"@_ZNK12CKnownEntity17IsVisibleInFOVNowEv"
+			}
 			// CINSPlayer::Resupply(): the game's own refill of a player's ammo, the fill of the
 			// magazine inventory when AddMags does not resolve. Args: (this CINSPlayer*). The symbol
 			// comes from the same tug2 gamedata file and commit.
