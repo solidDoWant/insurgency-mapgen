@@ -287,6 +287,8 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
             "mate_here": "known_places",
             "enemy_uncertainty": config.position_noise is not None,
             "team_counts": config.team_counts,
+            # `time_left` is the clock of the stage; it was the end of the training round.
+            "clock": "stage",
             # The rows of the grenades and of the fires join the flat input with their switches on.
             **({"live_grenades": True} if config.live_grenades else {}),
             **({"fire_rows": True} if config.fire_rows else {}),

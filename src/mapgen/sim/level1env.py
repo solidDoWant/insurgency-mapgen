@@ -106,6 +106,7 @@ from mapgen.sim.jaxexplosives import CACHE_MIDDLE, LYING, NO_CHARGE, JaxExplosiv
 from mapgen.sim.jaxguns import agent_tables, capacity, spare_loads
 from mapgen.sim.jaxkits import JaxKits
 from mapgen.sim.jaxmotor import FIRE_WEAPON, PEEK_HOLD, IntentArrays, command, idle_intents, scripted_command
+from mapgen.sim.jaxprotection import JaxSpawnProtection
 from mapgen.sim.jaxresupply import JaxResupply
 from mapgen.sim.jaxsightmemory import NEVER, JaxSightMemory
 from mapgen.sim.jaxskills import (
@@ -174,6 +175,7 @@ from mapgen.sim.settings import (
     LOW_LIGHT,
     MEASURED_AIM_RANGE,
     ROUND_SERVER,
+    SETTING_RANGES,
     Concealment,
     Darkness,
     GameSettings,
@@ -280,6 +282,22 @@ def _class_index(weapon: str) -> int:
     """The index of a gun's engagement class, -1 for a gun with none."""
     name = engagement_class(weapon)
     return -1 if name is None else ENGAGEMENT_CLASSES.index(name)
+
+
+def drawn_clocks(seed: int, first_round: int, rounds: int, shortest: float) -> np.ndarray[Any, Any]:
+    """The clock of the stage at the start of each round (seconds): uniform from `shortest`, the length of a round, up
+    to the longest `round_time` a server sets, so that a bot has seen every value that it meets at level 2. Each round
+    draws from its own number, whatever batch it plays in."""
+    longest = max(float(SETTING_RANGES["round_time"].high), shortest)
+    return np.asarray(
+        [
+            np.random.default_rng(np.random.SeedSequence([seed, CLOCK_STREAM, first_round + r])).uniform(
+                shortest, longest
+            )
+            for r in range(rounds)
+        ],
+        np.float32,
+    )
 
 
 @dataclass(frozen=True)
@@ -524,6 +542,7 @@ GRENADE_LOOK_STREAM: Final = 0x10_000F
 LAUNCHER_LOOK_STREAM: Final = 0x10_0010
 ITEM_LOOK_STREAM: Final = 0x10_0011
 CHARGE_LOOK_STREAM: Final = 0x10_0013
+CLOCK_STREAM: Final = 0x10_0014
 
 
 def _slow_errors(seed: int, tick: int, team: int, shape: tuple[int, ...]) -> np.ndarray[Any, Any]:
@@ -677,7 +696,9 @@ class Observation(NamedTuple):
     """What the learner sees, with a leading axis of rounds (R) and L learners."""
 
     time: Any  # R: game seconds
-    time_left: Any  # R: game seconds until the round's time limit, never below 0
+    # R: the clock of the running stage that a player sees, in game seconds, never below 0. A round of training is a cut
+    # out of a longer one: it draws its clock (`Level1Env.clock`), and no input says when the cut ends.
+    time_left: Any
     # R: the objective of the stage. A level-1 goal is an area, so neither field is played: both stay
     # 0, so a checkpoint keeps its shape when the level-2 objectives fill them (0 is "no objective").
     objective_status: Any
@@ -1832,6 +1853,9 @@ class Level1Env:
         self._cache_health = CacheHealth() if self._cache is not None and throws else None
         if self._cache_health is not None:
             hooks.append(self._cache_health)
+        if cache_round:
+            # The attackers start in a real spawn zone, where nobody can hurt them at first, as at level 2.
+            hooks.append(JaxSpawnProtection(self.episode.settings))
         self.batch = JaxBatch(
             self.sim_map,
             agents,
@@ -1864,6 +1888,7 @@ class Level1Env:
         if self._feeds_items:
             # Who sees whom, teammates too, for the shots each bot saw (`_feed_items`).
             self.batch.state["pair_sight"] = np.zeros((*np.shape(self.batch.state["alive"]), len(agents)), bool)
+        self.clock = drawn_clocks(self.seed, first_round, config.rounds, config.episode_seconds)
         self._ticks = max(1, round(DECISION_STEP / TICK))
         # Teammate sight per round, compiled once: built fresh each step it costs about as much as the step itself.
         self.mate_sight = jax.jit(jax.vmap(self.batch.teammate_sight, in_axes=(0, None)))
@@ -2217,7 +2242,7 @@ class Level1Env:
             ),
             map=MapKnowledge(
                 time=jnp.full(rounds, self.time, jnp.float32),
-                time_left=jnp.full(rounds, max(self.config.episode_seconds - self.time, 0.0), jnp.float32),
+                time_left=jnp.asarray(np.maximum(self.clock - self.time, 0.0), jnp.float32),
                 settings=to_device(self.episode.settings_vector()),
                 ally_mask=to_device(ally),
                 area_mask=rows["area_mask"],
