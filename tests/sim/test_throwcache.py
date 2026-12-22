@@ -12,6 +12,7 @@ import pytest
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import level2env, throwcache
 from mapgen.sim.explosives import ExplosiveTables
+from mapgen.sim.grenadetable import LandingTable
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env
 from mapgen.sim.map import SIM_CACHE_ENV
 from tests.sim.test_level2_cache import NO_MESH, _sim
@@ -36,6 +37,10 @@ def builds(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 def _same(a: ExplosiveTables, b: ExplosiveTables) -> None:
     for field in fields(ExplosiveTables):
         one, two = getattr(a, field.name), getattr(b, field.name)
+        if isinstance(one, LandingTable):
+            assert isinstance(two, LandingTable)
+            assert one.flat().keys() == two.flat().keys()
+            one, two = tuple(one.flat().values()), tuple(two.flat().values())
         if not isinstance(one, tuple):
             one, two = (one,), (two,)
         for x, y in zip(one, two, strict=True):

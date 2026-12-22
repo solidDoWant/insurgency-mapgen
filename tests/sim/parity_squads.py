@@ -530,18 +530,31 @@ OUTSIDE: Point = (4 * SPACING, SPACING, 0.0)
 
 
 @functools.cache
+def window_mesh() -> CollisionMesh:
+    """The yard with the window, for the throws: its wall is too high to throw over."""
+    yard = world.window_yard(world.WINDOW).mesh
+    assert yard is not None
+    x, far = (world.WINDOW.mins[0] + world.WINDOW.maxs[0]) / 2, world.SIDE * SPACING + 100.0
+    top = world._box_mesh([(x - 8.0, -200.0, 200.0, x + 8.0, far, 4000.0)])
+    glass = np.concatenate([yard.glass_faces, np.zeros(len(top.faces), np.bool_)])
+    return CollisionMesh(
+        np.concatenate([yard.vertices, top.vertices]),
+        np.concatenate([yard.faces, top.faces + len(yard.vertices)]),
+        glass_faces=glass,
+        pane_faces=glass,
+    )
+
+
+@functools.cache
 def _window_tables() -> Any:
-    source = world.window_yard(world.WINDOW)
-    assert source.mesh is not None
-    return explosives.build_tables(source.sim, source.mesh)
+    return explosives.build_tables(world.window_yard(world.WINDOW).sim, window_mesh())
 
 
 def _window_level0(broken: bool) -> np.ndarray[Any, Any]:
     from mapgen.sim import grenadeenv, grenadetable  # noqa: PLC0415
     from mapgen.sim.explosives import LAND_HEIGHT  # noqa: PLC0415
 
-    mesh = world.window_yard(world.WINDOW).mesh
-    assert mesh is not None
+    mesh = window_mesh()
     aim = np.array([[*OUTSIDE[:2], LAND_HEIGHT]])
     episode = grenadetable._episode(0, np.zeros(1), np.array([[*INSIDE[:2], EYE_HEIGHT]]), aim, prone=False)
     meshes = {0: grenadetable.without_panes(mesh) if broken else mesh}

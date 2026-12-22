@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import grenadetable
 from mapgen.sim.explosives import build_tables
 from mapgen.sim.grenadeenv import ENTITIES, fly, scripted_policy
@@ -24,10 +25,9 @@ LEVELS = ("level1", "level2")
 
 def _yard() -> tuple[Any, CollisionMesh, int, int]:
     source = world.window_yard(world.WINDOW)
-    assert source.mesh is not None
     index = {a.id: i for i, a in enumerate(source.sim.areas)}
     here, there = (index[world.nearest_area(source, p)] for p in (squads.INSIDE, squads.OUTSIDE))
-    return source.sim, source.mesh, here, there
+    return source.sim, squads.window_mesh(), here, there
 
 
 def _table(mesh: CollisionMesh, sim: Any) -> grenadetable.LandingTable:
@@ -68,7 +68,7 @@ def test_a_grenade_that_strays_into_a_pane_has_both_landings() -> None:
     centers = np.array([a.center for a in sim.areas], np.float64)
     for row in strays[:4]:
         here, there, kind = (int(leaf[row]) for leaf in (through.here, through.there, through.kind))
-        eye, aim = centers[[here]] + (0.0, 0.0, 64.0), centers[[there]] + (0.0, 0.0, grenadetable.LAND_HEIGHT)
+        eye, aim = centers[[here]] + (0.0, 0.0, EYE_HEIGHT), centers[[there]] + (0.0, 0.0, grenadetable.LAND_HEIGHT)
         episode = grenadetable._episode(kind, table.geometry[[here], there, kind], eye, aim, prone=False)
         gone = fly(episode, scripted_policy(episode, 0), {0: grenadetable.without_panes(mesh)})
         np.testing.assert_allclose(through.landing[row], gone.blast[0], atol=1e-2)
