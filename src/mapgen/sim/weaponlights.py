@@ -25,6 +25,7 @@ from __future__ import annotations
 from typing import Any, Final
 
 import jax.numpy as jnp
+import numpy as np
 
 from mapgen.sim.settings import Glare
 
@@ -39,6 +40,28 @@ SHOWS_HALF_ANGLE: Final = (0.0, 90.0, 15.0)
 
 # How far off the view, in degrees, the centre of the area where the light falls may lie.
 SPOT_HALF_ANGLE: Final = 10.0
+
+
+# What a bot knows of its own lights (`own_fields`), in this order.
+OWN_FIELDS: Final = ("has_flashlight", "has_laser", "siderail_on", "has_goggles", "goggles_on", "light_here")
+
+
+def own_fields(state: Any, light: Any, full_light: float) -> Any:
+    """R x A x len(`OWN_FIELDS`), each 0 to 1: the accessory of the gun in hand, whether it is on, whether the bot has
+    night vision goggles, whether they are on, and the light where the bot stands as a share of `full_light`. `light`
+    (areas) is the light level of each area; a map with no light data has 0 everywhere, which reads as full light."""
+    kind, goggles = np.asarray(state["siderail_kind"]), np.asarray(state["night_vision_gear"])
+    here = np.asarray(light, np.float32)[np.asarray(state["area_index"])]
+    share = np.minimum(here / full_light, 1.0) if np.any(np.asarray(light) > 0.0) else np.ones(here.shape)
+    fields = (
+        kind == FLASHLIGHT,
+        kind == LASER,
+        np.asarray(state["siderail_on"]),
+        goggles,
+        goggles & np.asarray(state["night_vision_order"]),
+        share,
+    )
+    return np.stack([np.asarray(f, np.float32) for f in fields], axis=-1)
 
 
 def siderail_kind(tables: Any) -> Any:

@@ -21,6 +21,7 @@ from mapgen.sim.jaxmotor import FIRE_BURST, NO_PRIMITIVE, PEEK, IntentArrays, id
 from mapgen.sim.level1areanet import AreaNet
 from mapgen.sim.level1env import (
     LEARNER_TEAM,
+    Action,
     Level1Env,
     Level1EnvError,
     Observation,
@@ -62,6 +63,7 @@ from mapgen.sim.level1learned import LearnedLevel1Policy, flat_input
 from mapgen.sim.level1policy import ScriptedLevel1Policy
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED, WALK_SPEED
 from mapgen.sim.policy import TeamOrders
+from mapgen.sim.weaponlights import OWN_FIELDS
 from tests.sim.test_level1env import _config, _goto, _gun_state, _region_map, _tables, stand_in_secondary
 
 ROWS = 6
@@ -107,6 +109,8 @@ def test_head_sizes_match_the_design_table() -> None:
         "switch": 2,
         "fire_mode": 3,
         "bipod": 2,
+        "siderail": 2,
+        "night_vision": 2,
     }
 
 
@@ -318,7 +322,7 @@ def test_the_net_has_a_head_for_each_choice_and_none_with_the_switch_off() -> No
     assert "pickup" not in plain_out[2]
     assert "switch" not in plain_out[2]
     assert "fire_mode" not in plain_out[2]
-    assert "bipod" not in plain_out[2]
+    assert not {"bipod", "siderail", "night_vision"} & set(plain_out[2])
 
 
 def test_the_learned_policy_sends_orders_that_the_environment_takes() -> None:
@@ -603,3 +607,39 @@ def test_the_fire_mode_and_the_bipod_are_ordered_only_with_a_gun_that_has_them()
     orders = orders_from_choices(obs, asked, jnp.zeros(shape, jnp.int32))
     assert (np.asarray(orders.fire_mode) == FIRE_BURST).all()
     assert np.asarray(orders.bipod).all()
+
+
+def test_the_light_heads_open_only_for_what_the_bot_has() -> None:
+    obs = _first_observation()
+    shape = np.asarray(obs.alive).shape
+    for has, open_heads in ((None, set()), ("has_laser", {"siderail"}), ("has_goggles", {"night_vision"})):
+        lights = np.zeros((*shape, len(OWN_FIELDS)), np.float32)
+        if has is not None:
+            lights[..., OWN_FIELDS.index(has)] = 1.0
+        masks = head_masks(obs._replace(own_lights=jnp.asarray(lights)))
+        assert {n for n in ("siderail", "night_vision") if np.asarray(masks[n])[..., 1].any()} == open_heads
+
+
+def test_an_order_of_level_1_switches_the_light_and_the_goggles_until_the_next_order() -> None:
+    env = _env(contract=True)
+    env.batch.state["night_vision_gear"] = np.ones_like(np.asarray(env.batch.state["night_vision_gear"]))
+    env.play(None, seconds=0.3)
+    obs = env.observation()
+    shape = np.asarray(obs.alive).shape
+    still = no_action(env.learners)
+    action = Action(*(jnp.broadcast_to(x, (env.config.rounds, *x.shape)) for x in still if x is not None))
+    mine = env.batch.team == LEARNER_TEAM
+
+    def on(**asked: int) -> tuple[bool, bool, float]:
+        orders = orders_from_choices(obs, _choices(shape, **asked), jnp.zeros(shape, jnp.int32))
+        env.step(action._replace(orders=orders))
+        env.step()  # no new decision: the switches stay
+        siderail, goggles = (np.asarray(env.batch.state[n]) for n in ("siderail_order", "night_vision_order"))
+        assert not siderail[:, ~mine].any()
+        assert not goggles[:, ~mine].any()
+        read = np.asarray(env.observation().own_lights)[..., OWN_FIELDS.index("goggles_on")]
+        return bool(siderail[:, mine].all()), bool(goggles[:, mine].all()), float(read.mean())
+
+    assert on(siderail=1, night_vision=1) == (True, True, 1.0)
+    assert on(siderail=1) == (True, False, 0.0)
+    assert on() == (False, False, 0.0)

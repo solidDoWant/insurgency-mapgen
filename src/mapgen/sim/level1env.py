@@ -482,6 +482,10 @@ class HeadOrders(NamedTuple):
     bipod: Any = None
     # The fire mode asked (`mapgen.sim.jaxmotor.FIRE_WEAPON`, `FIRE_SEMI` or `FIRE_BURST`).
     fire_mode: Any = None
+    # true: the flashlight or laser of the gun is on; the night vision goggles are on. The host writes them into the
+    # batch's `siderail_order` and `night_vision_order`: they never enter the skills' state.
+    siderail: Any = None
+    night_vision: Any = None
 
 
 def no_orders(players: int) -> HeadOrders:
@@ -629,6 +633,7 @@ class Observation(NamedTuple):
     gun_modes: Any = None
     has_bipod: Any = None
     own_bipod_down: Any = None
+    own_lights: Any = None
     skill_intent: Any = None
     skill_aim_slot: Any = None
     # With `Level1Config.team_critic` (else None), for the host only: the true `TeamTruth` of the learners' team and
@@ -813,6 +818,7 @@ class OwnState(NamedTuple):
     gun_modes: Any = None
     has_bipod: Any = None
     own_bipod_down: Any = None
+    own_lights: Any = None  # R x L x `weaponlights.OWN_FIELDS`: the bot's light, laser and goggles, and the light here
     own_kit: Any = None  # with `Level1Config.kit_stats`, else None
     own_armour: Any = None  # with `Level1Config.armour_classes`, else None
     own_protected: Any = None
@@ -1031,6 +1037,7 @@ def observe(knowledge: Knowledge) -> Observation:
         gun_modes=own.gun_modes,
         has_bipod=own.has_bipod,
         own_bipod_down=own.own_bipod_down,
+        own_lights=own.own_lights,
         skill_intent=knowledge.skill_intent,
         skill_aim_slot=knowledge.skill_aim_slot,
         team_truth=knowledge.team_truth,
@@ -3039,7 +3046,10 @@ class Level1Env:
             pickup = action.orders.pickup_slot, action.orders.has_pickup, action.orders.pickup_point
             if pickup[0] is not None and not self.config.contract:
                 raise Level1EnvError("a pickup order needs the contract switch")
-            orders = action.orders._replace(pickup_slot=None, has_pickup=None, pickup_point=None)
+            self._switch_lights(action.orders, team)
+            orders = action.orders._replace(
+                pickup_slot=None, has_pickup=None, pickup_point=None, siderail=None, night_vision=None
+            )
             action = action._replace(orders=self._resolve_slots(orders, team))
             if team == LEARNER_TEAM:
                 self._orders = action.orders
@@ -3059,6 +3069,17 @@ class Level1Env:
             self._known_items[team].decide()
         if pickup is not None and pickup[0] is not None:
             self._hold_pickups(team, *pickup)
+
+    def _switch_lights(self, orders: HeadOrders, team: int) -> None:
+        """Switch each bot's flashlight or laser and its night vision as ordered, from the next tick: the game switches
+        them in the tick of the key press (static read of `CINSWeapon::ToggleSiderailAccessory` and
+        `CINSGearNVG::OnBeginUse`). A bot whose orders are not active has them off."""
+        players = self._team_players(team)
+        for name, asked in (("siderail_order", orders.siderail), ("night_vision_order", orders.night_vision)):
+            if asked is not None:
+                held = np.array(self.batch.state[name])
+                held[:, players] = np.asarray(orders.active) & np.asarray(asked)
+                self.batch.state[name] = held
 
     def _hold_pickups(self, team: int, slot: Any, has_pickup: Any, point: Any) -> None:
         """Keep each bot's pickup order: the handle of the item in the slot it named, as the decision saw the slots
@@ -3486,8 +3507,9 @@ class Level1Env:
         return (np.asarray(gun["gun_list_kit"])[:, players] >= 0).sum(axis=-1) > 1
 
     def gun_choices(self, team: int = LEARNER_TEAM) -> dict[str, Any]:
-        """The `gun_modes`, `has_bipod` and `own_bipod_down` of `OwnState` for the players of `team`. Only a level 0
-        carries out a fire mode or a bipod order, so without one plugged in only the weapon's own mode is open."""
+        """The `gun_modes`, `has_bipod`, `own_bipod_down` and `own_lights` of `OwnState` for the players of `team`. Only
+        a level 0 carries out a fire mode or a bipod order, so without one plugged in only the weapon's own mode is
+        open."""
         players = self._team_players(team)
         shape = (self.config.rounds, len(players))
         modes = np.zeros((*shape, 3), bool)
@@ -3509,7 +3531,15 @@ class Level1Env:
             "gun_modes": to_device(modes),
             "has_bipod": to_device(held),
             "own_bipod_down": to_device(down),
+            "own_lights": to_device(self._own_lights()[:, players]),
         }
+
+    def _own_lights(self) -> np.ndarray[Any, Any]:
+        """R x A x `weaponlights.OWN_FIELDS`."""
+        light = np.array([a.light for a in self.batch.sim_map.areas], np.float32)
+        noise = self.config.position_noise
+        dark = (noise.darkness if noise is not None else None) or Darkness()
+        return weaponlights.own_fields(self.batch.state, light, dark.full_light)
 
     def step(
         self, action: Action | None = None, opponent_action: Action | None = None, report: int = LEARNER_TEAM
