@@ -34,9 +34,9 @@ import re
 import resource
 import sys
 import time
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -1260,13 +1260,54 @@ def read_mesh(path: Path) -> CollisionMesh:
         raise RegionError(f"{path}: {error}") from error
 
 
-def _read_exported(map_path: Path, mesh_path: Path) -> tuple[SimMap, CollisionMesh]:
-    """The map and mesh of an export, the map with its climbs: what a hull-link worker reads for itself."""
+def without_player_clip(mesh: CollisionMesh) -> CollisionMesh:
+    """`mesh` without the faces of player clip: what a sight line, a round or a grenade meets."""
+    if not mesh.clip_faces.any():
+        return mesh
+    kept = ~mesh.clip_faces
+    return CollisionMesh(
+        mesh.vertices,
+        mesh.faces[kept],
+        mesh.prop_faces[kept],
+        None,
+        mesh.sheet_faces[kept],
+        no_floor_faces=mesh.no_floor_faces[kept],
+        glass_faces=mesh.glass_faces[kept],
+        grate_faces=mesh.grate_faces[kept],
+        pane_faces=mesh.pane_faces[kept],
+        face_materials=mesh.face_materials[kept],
+    )
+
+
+# A class of its own and not a field of `SimMap`: a change to `mapgen.sim.map` makes every export stale.
+@dataclass(frozen=True, eq=False)
+class ExportedMap(SimMap):
+    """A map read from an export. It has no BSP and takes its collision mesh from the exported mesh file."""
+
+    mesh_path: Path | None = None
+
+    def collision_mesh(
+        self, models_root: Path | None = None, *, player_clip: bool = False, game_dir: Path | None = None
+    ) -> CollisionMesh:
+        """The exported mesh, which holds the props and the materials already; `player_clip` as in `SimMap`."""
+        assert self.mesh_path is not None
+        mesh = read_mesh(self.mesh_path)
+        return mesh if player_clip else without_player_clip(mesh)
+
+
+def _read_exported_files(map_path: Path, mesh_path: Path) -> tuple[SimMap, CollisionMesh]:
+    """The map and mesh of an export, the map as the exporter built it."""
     try:
         sim = read_sim_map(map_path)
     except SimMapError as error:
         raise RegionError(str(error)) from error
-    mesh = read_mesh(mesh_path)
+    parts = {f.name: getattr(sim, f.name) for f in fields(sim)}
+    return ExportedMap(**parts, mesh_path=mesh_path.resolve()), read_mesh(mesh_path)
+
+
+def _read_exported(map_path: Path, mesh_path: Path) -> tuple[SimMap, CollisionMesh]:
+    """The map and mesh of an export, the map with its climbs: what a hull-link worker reads for itself."""
+    sim, mesh = _read_exported_files(map_path, mesh_path)
     return apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), mesh
 
 
@@ -1289,13 +1330,8 @@ def refuse_stale_export(folder: Path, names: Collection[str]) -> None:
         )
 
 
-def load_exported_sources(
-    folder: Path, names: Collection[str] = STOCK_MAPS, *, allow_stale: bool = False
-) -> dict[str, RegionSource]:
-    """The region sources of the maps in `names` from a folder `export_sources` wrote, with no BSP, nav or
-    models: the same sources `load_sources` gives from the corpus. An export that other code wrote is refused
-    (`refuse_stale_export`), unless `allow_stale` (for a measurement or a picture; training and exams never set it)."""
-    loaded = {}
+def _exported_files(folder: Path, names: Collection[str], *, allow_stale: bool) -> dict[str, tuple[Path, Path]]:
+    """The map file and the mesh file of each map in `names`; a missing file or a stale export raises."""
     files = {}
     for name in sorted(names):
         map_path = _map_file(folder, name, MAP_SUFFIX)
@@ -1306,14 +1342,54 @@ def load_exported_sources(
         files[name] = (map_path, mesh_path)
     if not allow_stale:
         refuse_stale_export(folder, names)
+    return files
+
+
+def _load_exported(
+    files: Mapping[str, tuple[Path, Path]], load: Callable[[Path, Path], tuple[SimMap, CollisionMesh]]
+) -> dict[str, tuple[SimMap, CollisionMesh]]:
+    loaded = {}
     for name, (map_path, mesh_path) in files.items():
         with setuptiming.timed("map_read", name):
-            loaded[name] = _read_exported(map_path, mesh_path)
+            loaded[name] = load(map_path, mesh_path)
         if loaded[name][0].map_name != name:
             raise RegionError(f"{map_path}: holds map {loaded[name][0].map_name!r}")
+    return loaded
+
+
+def load_exported_sources(
+    folder: Path, names: Collection[str] = STOCK_MAPS, *, allow_stale: bool = False
+) -> dict[str, RegionSource]:
+    """The region sources of the maps in `names` from a folder `export_sources` wrote, with no BSP, nav or
+    models: the same sources `load_sources` gives from the corpus. An export that other code wrote is refused
+    (`refuse_stale_export`), unless `allow_stale` (for a measurement or a picture; training and exams never set it)."""
+    files = _exported_files(folder, names, allow_stale=allow_stale)
+    loaded = _load_exported(files, _read_exported)
     with setuptiming.timed("hull_links"):
         swept = with_hull_links_many(loaded, folder, files=files, load=_read_exported)
     return {name: RegionSource(swept[name], loaded[name][1]) for name in sorted(loaded)}
+
+
+def with_checked_links(
+    maps: Mapping[str, tuple[SimMap, CollisionMesh]],
+    cache: Path,
+    files: Mapping[str, tuple[Path, Path]] | None = None,
+) -> dict[str, SimMap]:
+    """Whole maps with the links left out that a hull cannot pass (`with_hull_links_many`), the climbs still aside for
+    the stage to add. The links of the climbs are checked too, so a map shares its stored links with its regions."""
+    climbs = ClimbFeatures(ladders=True, surfaces=True)
+    climbed = {name: (apply_climbs(sim, climbs), mesh) for name, (sim, mesh) in maps.items()}
+    swept = with_hull_links_many(climbed, cache, files=files, load=_read_exported)
+    return {name: replace(maps[name][0], blocked_links=swept[name].blocked_links) for name in sorted(maps)}
+
+
+def load_exported_maps(folder: Path, names: Collection[str]) -> dict[str, tuple[SimMap, CollisionMesh]]:
+    """The whole maps in `names` with their meshes, from a folder `export_sources` wrote: what level 2 plays. A stale
+    export is refused, as in `load_exported_sources`."""
+    files = _exported_files(folder, names, allow_stale=False)
+    loaded = _load_exported(files, _read_exported_files)
+    linked = with_checked_links(loaded, folder, files)
+    return {name: (linked[name], loaded[name][1]) for name in linked}
 
 
 __all__ = [
@@ -1328,6 +1404,7 @@ __all__ = [
     "REGION_HELD_OUT_MAPS",
     "STOCK_MAPS",
     "WORKSHOP_MAPS",
+    "ExportedMap",
     "Region",
     "RegionError",
     "RegionSource",
@@ -1337,6 +1414,7 @@ __all__ = [
     "export_sources",
     "held_out_maps",
     "ladder_edge_held_out",
+    "load_exported_maps",
     "load_exported_sources",
     "load_sources",
     "read_mesh",
@@ -1345,5 +1423,7 @@ __all__ = [
     "sample_regions",
     "shared_sources",
     "split_anchors",
+    "with_checked_links",
+    "without_player_clip",
     "write_mesh",
 ]

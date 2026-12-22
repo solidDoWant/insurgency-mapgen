@@ -650,9 +650,10 @@ class TrainConfig(BaseModel):
     # End a stage as failed when its main metric (or its fire rate against the scripted shooter's) is under the warm
     # start on two exams in a row. The `collapse` alert is logged either way.
     stop_on_collapse: bool = False
-    # The level-2 curriculum: the compiled maps to train on and to hold out (never both), or `corpus` for the
-    # calibration's split of the stock maps. Teams, rounds per environment and seconds per round, the exam's
-    # rounds and seconds, and the PPO iterations of each stage (`level2_iterations`).
+    # The level-2 curriculum: the compiled maps to train on and to hold out (never both), with `region_files` the names
+    # of maps in that export. Without them `corpus` or `region_files` gives the calibration's split of the stock maps.
+    # Teams, rounds per environment and seconds per round, the exam's rounds and seconds, and the PPO iterations of
+    # each stage (`level2_iterations`).
     level2_train_maps: tuple[str, ...] = ()
     level2_holdout_maps: tuple[str, ...] = ()
     # The stages (from 0) without a route to the objective that this run accepts, by map name. Any other such stage

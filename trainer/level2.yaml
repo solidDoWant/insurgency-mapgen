@@ -1,6 +1,7 @@
 # The level-2 run with every rule of the game that is built. It trains the stages of `level2env.LEVEL2_STAGES` in order;
 # the last one plays capture points, caches and counterattacks. Copy this file into an empty run folder as `config.yaml`,
-# and add `corpus` (or `level2_train_maps` and `level2_holdout_maps`).
+# and add `region_files`, the folder that `mapgen sim export-regions` wrote (or `corpus`). `level2_train_maps` and
+# `level2_holdout_maps` name other maps than the stock ones.
 #
 # The exams of the run play these switches too.
 seed: 1

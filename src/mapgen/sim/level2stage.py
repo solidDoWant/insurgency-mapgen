@@ -203,21 +203,27 @@ def scripted_of(side: Side, sim: SimMap, tables: AttackTables) -> Any:
     return scripted_defend_commander(sim)
 
 
-def _load(paths: tuple[str, ...]) -> dict[str, SimMap]:
-    from mapgen.sim.hullroutes import with_hull_links  # noqa: PLC0415 - heavy import, only a level-2 run needs it
-    from mapgen.sim.level0tables import map_world  # noqa: PLC0415
+def _load(maps: tuple[str, ...], exported: Path | None = None) -> dict[str, SimMap]:
+    """The maps of a run by name: from the compiled map files `maps`, or with `exported`, a folder that
+    `mapgen sim export-regions` wrote, from its maps of these names."""
+    from mapgen.sim.level0tables import map_world  # noqa: PLC0415 - heavy import, only a level-2 run needs it
     from mapgen.sim.map import sim_cache_dir  # noqa: PLC0415
+    from mapgen.sim.regions import load_exported_maps, with_checked_links  # noqa: PLC0415
     from mapgen.sim.screen import load_sim_map  # noqa: PLC0415
 
-    maps: dict[str, SimMap] = {}
-    for p in paths:
-        sim = load_sim_map(Path(p))
+    if exported is None:
         # Props and player clip block the hull.
-        mesh = sim.collision_mesh(player_clip=True)
-        linked = with_hull_links(sim, mesh, sim_cache_dir())
-        with startup.step("hull_field", Path(p).stem):
-            maps[Path(p).stem] = map_world(linked, mesh)
-    return maps
+        built = {Path(p).stem: load_sim_map(Path(p)) for p in maps}
+        read = {name: (sim, sim.collision_mesh(player_clip=True)) for name, sim in built.items()}
+        linked = with_checked_links(read, sim_cache_dir())
+        read = {name: (linked[name], mesh) for name, (_, mesh) in read.items()}
+    else:
+        read = load_exported_maps(exported, maps)
+    worlds: dict[str, SimMap] = {}
+    for name, (sim, mesh) in read.items():
+        with startup.step("hull_field", name):
+            worlds[name] = map_world(sim, mesh)
+    return worlds
 
 
 def refuse_routeless_stages(maps: Mapping[str, SimMap], accepted: Mapping[str, Collection[int]]) -> None:
@@ -236,17 +242,20 @@ def refuse_routeless_stages(maps: Mapping[str, SimMap], accepted: Mapping[str, C
         )
 
 
-def _stock_paths(corpus: Path) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """The training and the hold-out map files of the calibration's split of the stock maps."""
+def _stock_names() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The training and the hold-out maps of the calibration's split of the stock maps."""
     from mapgen.sim.calibrate import LEFT_OUT_MAPS  # noqa: PLC0415
     from mapgen.sim.regions import CALIBRATION_HELD_OUT_MAPS, STOCK_MAPS  # noqa: PLC0415
 
     names = [n for n in sorted(STOCK_MAPS) if n not in LEFT_OUT_MAPS]
     held = CALIBRATION_HELD_OUT_MAPS
-    return (
-        tuple(str(corpus / n / f"{n}.bsp") for n in names if n not in held),
-        tuple(str(corpus / n / f"{n}.bsp") for n in names if n in held),
-    )
+    return tuple(n for n in names if n not in held), tuple(n for n in names if n in held)
+
+
+def _stock_paths(corpus: Path) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The map files of `_stock_names` in the corpus folder."""
+    train, held = _stock_names()
+    return tuple(str(corpus / n / f"{n}.bsp") for n in train), tuple(str(corpus / n / f"{n}.bsp") for n in held)
 
 
 def _decide(  # noqa: PLR0917
@@ -409,14 +418,20 @@ class Level2Environment:
     def __init__(self, config: TrainConfig, run_dir: Path, index: int) -> None:
         self._scripted = ScriptedReference()
         self.config, self.run_dir, self.index = config, run_dir, index
-        if config.corpus is not None and not (config.level2_train_maps or config.level2_holdout_maps):
-            train, hold = _stock_paths(Path(config.corpus))
-        else:
-            train, hold = config.level2_train_maps, config.level2_holdout_maps
+        self._exported = None if config.region_files is None else Path(config.region_files)
+        train, hold = config.level2_train_maps, config.level2_holdout_maps
+        if not (train or hold):
+            if config.corpus is not None:
+                train, hold = _stock_paths(Path(config.corpus))
+            elif self._exported is not None:
+                train, hold = _stock_names()
         if not train or not hold:
             raise TrainerError(
-                "a level-2 run needs training maps and hold-out maps (level2_train_maps, level2_holdout_maps)"
+                "a level-2 run needs training maps and hold-out maps (level2_train_maps, level2_holdout_maps), or the "
+                "stock maps in corpus or region_files"
             )
+        if self._exported is not None and (files := [m for m in (*train, *hold) if Path(m).suffix or "/" in m]):
+            raise TrainerError(f"with region_files the level-2 maps are names of the export, not files: {files}")
         names = {Path(p).stem for p in train} & {Path(p).stem for p in hold}
         if names:
             raise TrainerError(f"a hold-out map is also a training map: {sorted(names)}")
@@ -446,7 +461,7 @@ class Level2Environment:
 
     def maps(self) -> tuple[dict[str, SimMap], dict[str, SimMap]]:
         if self._maps is None:
-            train, hold = _load(self._paths[0]), _load(self._paths[1])
+            train, hold = (_load(paths, self._exported) for paths in self._paths)
             # The links as the stage plays them, without those through glass or a door that no player opens. Every
             # objective stays in, so the message numbers the stages of the map.
             whole = replace(self.stage.features, objectives="all", stages=None)
