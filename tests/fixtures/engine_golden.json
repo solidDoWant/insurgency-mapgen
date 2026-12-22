@@ -52,6 +52,335 @@
       "tolerance": 0.012
     },
     {
+      "expected": 30,
+      "name": "ammo_dry.weapon_m16a1.shots",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 30,
+      "name": "ammo_dry.weapon_mp5.shots",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 75,
+      "name": "ammo_dry.weapon_rpk.shots",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 20,
+      "name": "ammo_dry.weapon_scar.shots",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 30,
+      "name": "ammo_dry.weapon_uzi.shots",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 1.515,
+      "name": "ammo_hold.weapon_m40a1.full.after_last",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 4.953,
+      "name": "ammo_hold.weapon_m40a1.full.end",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 4.5,
+      "name": "ammo_hold.weapon_m40a1.full.last",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 5,
+      "name": "ammo_hold.weapon_m40a1.full.loaded",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 6.015,
+      "name": "ammo_hold.weapon_m40a1.full.shot",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 0.89,
+      "name": "ammo_hold.weapon_m40a1.start.end",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 0,
+      "name": "ammo_hold.weapon_m40a1.start.loaded",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 0.953,
+      "name": "ammo_hold.weapon_m590.full.after_last",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 8.781,
+      "name": "ammo_hold.weapon_m590.full.end",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 8.453,
+      "name": "ammo_hold.weapon_m590.full.last",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 9,
+      "name": "ammo_hold.weapon_m590.full.loaded",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 9.406,
+      "name": "ammo_hold.weapon_m590.full.shot",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 1.297,
+      "name": "ammo_hold.weapon_m590.start.after_last",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 2.906,
+      "name": "ammo_hold.weapon_m590.start.end",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 2.234,
+      "name": "ammo_hold.weapon_m590.start.last",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 1,
+      "name": "ammo_hold.weapon_m590.start.loaded",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 3.531,
+      "name": "ammo_hold.weapon_m590.start.shot",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 0,
+      "name": "ammo_pickup.weapon_m4a1.weapon_m249.loaded",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 1,
+      "name": "ammo_pickup.weapon_m4a1.weapon_mk18.loaded",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 0,
+      "name": "ammo_pickup.weapon_mp5.weapon_sterling.loaded",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 4.64,
+      "name": "ammo_reload.weapon_m16a1.ready",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 2.843,
+      "name": "ammo_reload.weapon_m16a1.seconds",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 4.531,
+      "name": "ammo_reload.weapon_mp5.ready",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 3.14,
+      "name": "ammo_reload.weapon_mp5.seconds",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 6.031,
+      "name": "ammo_reload.weapon_rpk.ready",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 5.312,
+      "name": "ammo_reload.weapon_rpk.seconds",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 4.578,
+      "name": "ammo_reload.weapon_scar.ready",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 2.843,
+      "name": "ammo_reload.weapon_scar.seconds",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 5.718,
+      "name": "ammo_reload.weapon_uzi.ready",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 4.203,
+      "name": "ammo_reload.weapon_uzi.seconds",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 1,
+      "name": "ammo_spares.weapon_m1014.chambered",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 4,
+      "name": "ammo_spares.weapon_m1014.clip",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 26,
+      "name": "ammo_spares.weapon_m1014.reserve",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 1,
+      "name": "ammo_spares.weapon_m590.chambered",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 8,
+      "name": "ammo_spares.weapon_m590.clip",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 40,
+      "name": "ammo_spares.weapon_m590.reserve",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 1,
+      "name": "ammo_spares.weapon_toz.chambered",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 6,
+      "name": "ammo_spares.weapon_toz.clip",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 30,
+      "name": "ammo_spares.weapon_toz.reserve",
+      "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 237.0,
+      "name": "bot_damage.0.0.chest.lost",
+      "reason": "operator run build-01MAEP7BRXW2HWTY00VSRK7XNQ of the bot_damage step (a stock bot with weapon_aks74u, a puppet victim that the game does not count as a bot); the values 1, 0.25 and 0 differ by less than the spread of one value",
+      "status": "pending",
+      "tolerance": 8
+    },
+    {
+      "expected": 240,
+      "name": "bot_damage.0.25.chest.lost",
+      "reason": "operator run build-01MAEP7BRXW2HWTY00VSRK7XNQ of the bot_damage step (a stock bot with weapon_aks74u, a puppet victim that the game does not count as a bot); the values 1, 0.25 and 0 differ by less than the spread of one value",
+      "status": "pending",
+      "tolerance": 8
+    },
+    {
+      "expected": 239.0,
+      "name": "bot_damage.1.0.chest.lost",
+      "reason": "operator run build-01MAEP7BRXW2HWTY00VSRK7XNQ of the bot_damage step (a stock bot with weapon_aks74u, a puppet victim that the game does not count as a bot); the values 1, 0.25 and 0 differ by less than the spread of one value",
+      "status": "pending",
+      "tolerance": 8
+    },
+    {
       "expected": "yes",
       "name": "breakable.breakable_crate.bullet.broke",
       "status": "measured"
@@ -1853,6 +2182,153 @@
       "status": "measured"
     },
     {
+      "expected": 1.0,
+      "name": "hit_slow.arm.run.lowest",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending",
+      "tolerance": 0.02
+    },
+    {
+      "expected": 1.0,
+      "name": "hit_slow.arm.sprint.lowest",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending",
+      "tolerance": 0.02
+    },
+    {
+      "expected": 0.6,
+      "name": "hit_slow.chest.run.lowest",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending",
+      "tolerance": 0.02
+    },
+    {
+      "expected": 1.188,
+      "name": "hit_slow.chest.run.modifier_back",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending",
+      "tolerance": 0.05
+    },
+    {
+      "expected": 0.6,
+      "name": "hit_slow.chest.sprint.lowest",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending",
+      "tolerance": 0.02
+    },
+    {
+      "expected": 1.188,
+      "name": "hit_slow.chest.sprint.modifier_back",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending",
+      "tolerance": 0.05
+    },
+    {
+      "expected": 0.6,
+      "name": "hit_slow.chest_armour.sprint.lowest",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending",
+      "tolerance": 0.02
+    },
+    {
+      "expected": 1.188,
+      "name": "hit_slow.chest_armour.sprint.modifier_back",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending",
+      "tolerance": 0.05
+    },
+    {
+      "expected": 1.0,
+      "name": "hit_slow.head.run.lowest",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending",
+      "tolerance": 0.02
+    },
+    {
+      "expected": 1.0,
+      "name": "hit_slow.head.sprint.lowest",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending",
+      "tolerance": 0.02
+    },
+    {
+      "expected": 1.0,
+      "name": "hit_slow.leg.crouch.lowest",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending",
+      "tolerance": 0.02
+    },
+    {
+      "expected": 0.2,
+      "name": "hit_slow.leg.run.lowest",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending",
+      "tolerance": 0.02
+    },
+    {
+      "expected": 2.391,
+      "name": "hit_slow.leg.run.modifier_back",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending",
+      "tolerance": 0.05
+    },
+    {
+      "expected": 0.2,
+      "name": "hit_slow.leg.sprint.lowest",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending",
+      "tolerance": 0.02
+    },
+    {
+      "expected": 2.391,
+      "name": "hit_slow.leg.sprint.modifier_back",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending",
+      "tolerance": 0.05
+    },
+    {
+      "expected": 0.2,
+      "name": "hit_slow.leg_arm.sprint.lowest",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending",
+      "tolerance": 0.02
+    },
+    {
+      "expected": 0.547,
+      "name": "hit_slow.leg_arm.sprint.modifier_back",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending",
+      "tolerance": 0.05
+    },
+    {
+      "expected": 0.6,
+      "name": "hit_slow.stomach.run.lowest",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending",
+      "tolerance": 0.02
+    },
+    {
+      "expected": 1.188,
+      "name": "hit_slow.stomach.run.modifier_back",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending",
+      "tolerance": 0.05
+    },
+    {
+      "expected": 0.601,
+      "name": "hit_slow.stomach.sprint.lowest",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending",
+      "tolerance": 0.02
+    },
+    {
+      "expected": 1.188,
+      "name": "hit_slow.stomach.sprint.modifier_back",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending",
+      "tolerance": 0.05
+    },
+    {
       "expected": 49.75,
       "name": "jump_apex",
       "status": "measured",
@@ -2809,6 +3285,90 @@
       "tolerance": 0.016
     },
     {
+      "expected": 0,
+      "name": "round_rules.balanced.progress",
+      "reason": "operator run build-01MAEPNV5SYBMCV7G4GX66B5MH of the round rules on fixture_checkpoint (6 Security and 2 Insurgent puppets, mp_cp_capture_time 30, mp_cp_deteriorate_time 0, 2 tries that agree); logged each 0.1 s; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 0.0,
+      "name": "round_rules.contested.captured_after_defender_leaves",
+      "reason": "operator run build-01MAEPNV5SYBMCV7G4GX66B5MH of the round rules on fixture_checkpoint (6 Security and 2 Insurgent puppets, mp_cp_capture_time 30, mp_cp_deteriorate_time 0, 2 tries that agree); logged each 0.1 s; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.2
+    },
+    {
+      "expected": 65.1,
+      "name": "round_rules.counter_held.ends",
+      "reason": "operator run build-01MAEPNV5SYBMCV7G4GX66B5MH of the round rules on fixture_checkpoint (6 Security and 2 Insurgent puppets, mp_cp_capture_time 30, mp_cp_deteriorate_time 0, 2 tries that agree); logged each 0.1 s; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.2
+    },
+    {
+      "expected": 12.0,
+      "name": "round_rules.counter_held.wave",
+      "reason": "operator run build-01MAEPNV5SYBMCV7G4GX66B5MH of the round rules on fixture_checkpoint (6 Security and 2 Insurgent puppets, mp_cp_capture_time 30, mp_cp_deteriorate_time 0, 2 tries that agree); logged each 0.1 s; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.1
+    },
+    {
+      "expected": 22.0,
+      "name": "round_rules.counter_killed.ends",
+      "reason": "operator run build-01MAEPNV5SYBMCV7G4GX66B5MH of the round rules on fixture_checkpoint (6 Security and 2 Insurgent puppets, mp_cp_capture_time 30, mp_cp_deteriorate_time 0, 2 tries that agree); logged each 0.1 s; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.2
+    },
+    {
+      "expected": 7.5,
+      "name": "round_rules.fall_defender.empty_after",
+      "reason": "operator run build-01MAEPNV5SYBMCV7G4GX66B5MH of the round rules on fixture_checkpoint (6 Security and 2 Insurgent puppets, mp_cp_capture_time 30, mp_cp_deteriorate_time 0, 2 tries that agree); logged each 0.1 s; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.2
+    },
+    {
+      "expected": 15.1,
+      "name": "round_rules.five.captured",
+      "reason": "operator run build-01MAEPNV5SYBMCV7G4GX66B5MH of the round rules on fixture_checkpoint (6 Security and 2 Insurgent puppets, mp_cp_capture_time 30, mp_cp_deteriorate_time 0, 2 tries that agree); logged each 0.1 s; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.2
+    },
+    {
+      "expected": 70,
+      "name": "round_rules.heal.health_after",
+      "reason": "operator run build-01MAEPNV5SYBMCV7G4GX66B5MH of the round rules on fixture_checkpoint (6 Security and 2 Insurgent puppets, mp_cp_capture_time 30, mp_cp_deteriorate_time 0, 2 tries that agree); logged each 0.1 s; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 2,
+      "name": "round_rules.respawn.spawns_at_capture",
+      "reason": "operator run build-01MAEPNV5SYBMCV7G4GX66B5MH of the round rules on fixture_checkpoint (6 Security and 2 Insurgent puppets, mp_cp_capture_time 30, mp_cp_deteriorate_time 0, 2 tries that agree); logged each 0.1 s; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 0,
+      "name": "round_rules.respawn.spawns_before_capture",
+      "reason": "operator run build-01MAEPNV5SYBMCV7G4GX66B5MH of the round rules on fixture_checkpoint (6 Security and 2 Insurgent puppets, mp_cp_capture_time 30, mp_cp_deteriorate_time 0, 2 tries that agree); logged each 0.1 s; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 13.5,
+      "name": "round_rules.six.captured",
+      "reason": "operator run build-01MAEPNV5SYBMCV7G4GX66B5MH of the round rules on fixture_checkpoint (6 Security and 2 Insurgent puppets, mp_cp_capture_time 30, mp_cp_deteriorate_time 0, 2 tries that agree); logged each 0.1 s; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.2
+    },
+    {
+      "expected": 30.1,
+      "name": "round_rules.solo.captured",
+      "reason": "operator run build-01MAEPNV5SYBMCV7G4GX66B5MH of the round rules on fixture_checkpoint (6 Security and 2 Insurgent puppets, mp_cp_capture_time 30, mp_cp_deteriorate_time 0, 2 tries that agree); logged each 0.1 s; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.2
+    },
+    {
       "expected": 38.8,
       "name": "sights_speed.side.crouch_run",
       "reason": "steady sideways speed of a crouched run with the sights up, from the aim_range_mode lines of the operator's spread runs with six weapons (the most frequent value, the same for each weapon); the engine check strafes in no run",
@@ -3130,6 +3690,48 @@
       "tolerance": 0.0
     },
     {
+      "expected": "no",
+      "name": "spawn_protection.early.hurt",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending"
+    },
+    {
+      "expected": "no",
+      "name": "spawn_protection.fired_early.hurt",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending"
+    },
+    {
+      "expected": "yes",
+      "name": "spawn_protection.fired_late.hurt",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending"
+    },
+    {
+      "expected": "yes",
+      "name": "spawn_protection.late.hurt",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending"
+    },
+    {
+      "expected": "yes",
+      "name": "spawn_protection.outside.hurt",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending"
+    },
+    {
+      "expected": "no",
+      "name": "spawn_protection.thrown.hurt",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending"
+    },
+    {
+      "expected": "no",
+      "name": "spawn_protection.wave.hurt",
+      "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
+      "status": "pending"
+    },
+    {
       "expected": 0.203,
       "name": "sprint_release_throw.accepted_seconds",
       "reason": "a press this long after the sprint release threw, 30 of 30 tries; operator run of builder image sha-1af3048f3a88; the standard engine check has no step for it",
@@ -3262,6 +3864,48 @@
       "name": "stance_ticks.weapon_ump45.stand.prone.ticks",
       "status": "measured",
       "tolerance": 0
+    },
+    {
+      "expected": 0.0663,
+      "name": "stock_fire.bright.1000.hits_per_shot",
+      "reason": "operator run build-01MAENHSNA1YG2RHK6F245RBNQ of the stock-fire step (weapon_aks74u, difficulty 1, 10 tries, 6 of them with shots); the hits for each shot of the tries that fired. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
+      "status": "pending",
+      "tolerance": 0.03
+    },
+    {
+      "expected": 0.0169,
+      "name": "stock_fire.bright.2500.hits_per_shot",
+      "reason": "operator run build-01MAENHSNA1YG2RHK6F245RBNQ of the stock-fire step (weapon_aks74u, difficulty 1, 10 tries, 10 of them with shots); the hits for each shot of the tries that fired. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
+      "status": "pending",
+      "tolerance": 0.011
+    },
+    {
+      "expected": 0.314,
+      "name": "stock_fire.bright.300.hits_per_shot",
+      "reason": "operator run build-01MAENHSNA1YG2RHK6F245RBNQ of the stock-fire step (weapon_aks74u, difficulty 1, 10 tries, 4 of them with shots); the hits for each shot of the tries that fired. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
+      "status": "pending",
+      "tolerance": 0.172
+    },
+    {
+      "expected": 0.0247,
+      "name": "stock_fire.dark.1000.hits_per_shot",
+      "reason": "operator run build-01MAENHSNA1YG2RHK6F245RBNQ of the stock-fire step (weapon_aks74u, difficulty 1, 10 tries, 8 of them with shots); the hits for each shot of the tries that fired. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 0.0033,
+      "name": "stock_fire.dark.2500.hits_per_shot",
+      "reason": "operator run build-01MAENHSNA1YG2RHK6F245RBNQ of the stock-fire step (weapon_aks74u, difficulty 1, 10 tries, 10 of them with shots); the hits for each shot of the tries that fired. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
+      "status": "pending",
+      "tolerance": 0.007
+    },
+    {
+      "expected": 0.1701,
+      "name": "stock_fire.dark.300.hits_per_shot",
+      "reason": "operator run build-01MAENHSNA1YG2RHK6F245RBNQ of the stock-fire step (weapon_aks74u, difficulty 1, 10 tries, 8 of them with shots); the hits for each shot of the tries that fired. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
+      "status": "pending",
+      "tolerance": 0.102
     },
     {
       "expected": 0.0,

@@ -9,7 +9,9 @@ one player. It leaves out the cvars of grenades, rockets, movement, hearing and 
 
 from __future__ import annotations
 
-# Under the game folder of the round server; ``mapgen_stock_fire.inc`` reads it.
+from collections.abc import Collection
+
+# Under the game folder of the round server; ``StockFireApplySettings`` (mapgen_stock_fire.inc) reads it.
 BOT_SETTINGS_FILE = "addons/sourcemod/data/mapgen_bot_settings.txt"
 BOT_SETTINGS: tuple[tuple[str, str], ...] = (
     ("ins_bot_difficulty", "1"),
@@ -69,6 +71,6 @@ BOT_SETTINGS: tuple[tuple[str, str], ...] = (
 )
 
 
-def settings_text() -> str:
-    """The settings file the plugin reads: one ``name value`` line for each cvar."""
-    return "".join(f"{name} {value}\n" for name, value in BOT_SETTINGS)
+def settings_text(without: Collection[str] = ()) -> str:
+    """The settings file the plugin reads: one ``name value`` line for each cvar that is not in ``without``."""
+    return "".join(f"{name} {value}\n" for name, value in BOT_SETTINGS if name not in without)
