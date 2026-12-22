@@ -1781,15 +1781,6 @@ rows:
     parity_case: none
     used_by: [level0]
     owner: "#50: left out by the owner (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
-  - id: explosives.direct_hit
-    rule: "A thrown molotov or napalm round that hits a player directly does damage by its speed and does not go off."
-    source: not_modelled
-    value: "a throw never hits a player directly. Not known: if a frag does this too. Static read."
-    implemented_at: []
-    engine_check: none
-    parity_case: none
-    used_by: [level0]
-    owner: "#4505: the owner wants it played (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   - id: explosives.screen_shake
     rule: "A blast shakes the screen of the players near it."
     source: not_modelled
@@ -1880,6 +1871,15 @@ rows:
     parity_case: not_modelled
     used_by: []
     owner: "#4036: later, with the server plugins"
+  - id: explosives.direct_hit
+    rule: "A thrown grenade that touches an enemy hurts them by its speed and falls down there, its fuse running on. It does not hurt a teammate. A molotov flies through players."
+    source: engine
+    value: "0.0204 health for each unit a second. Measured with an m18 at 598 to 996 units a second. An m67 did as much as an m18 at about 1000. An m18 and an m67 bounced off a teammate and took nothing. A molotov touched nobody in 9 throws. The path to where the grenade lands is an arc from the eyes of the thrower to that place, so a contact after a bounce is not played. Neither is the way a grenade bounces off a player: it falls down 24 units before them, a number chosen by an agent. The scripted grenade commands have no arc and hit nobody."
+    implemented_at: [mapgen.sim.directhit.contact]
+    engine_check: tests/sim/test_directhit.py::test_a_smoke_that_touches_a_player_hurts_once_and_goes_off_in_front_of_them
+    parity_case: unguarded
+    used_by: [level1, level2]
+    owner: "#4505"
   - id: explosives.fire_out
     rule: "Water puts out a burning player, and a molotov or an incendiary grenade does nothing in it."
     source: engine

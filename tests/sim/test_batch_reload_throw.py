@@ -48,10 +48,15 @@ def _team(*, reload: bool | None = None, kind: int | None = None, area: int = -1
 
 
 def _batch(
-    team: JaxTeam, *, counts: list[dict[str, int]] | None = None, sight: int = 10, seconds: float = 12.0
+    team: JaxTeam,
+    *,
+    counts: list[dict[str, int]] | None = None,
+    sight: int = 10,
+    seconds: float = 12.0,
+    defender: int = 6,
 ) -> JaxBatch:
     sim = corridor_map(sight=sight)
-    agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((6,),))]
+    agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((defender,),))]
     hooks: list[Any] = [JaxPolicies(sim, {ATTACK: team}, [1])]
     if counts is not None:
         tables = explosives.build_tables(sim, CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int)))
