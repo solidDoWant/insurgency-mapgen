@@ -573,7 +573,8 @@ def _scores(policy: Policy, training: Level0Config, batch: int, seed: int) -> di
     return out
 
 
-# The speed and stance each gait of the hold exam orders: (name, speed in units a second, crouched).
+# The speed and stance each gait of the hold exam orders: (name, speed in units a second, crouched). They are the speeds
+# with the sights down, so the exam orders the sights down.
 GAITS: Final = (
     ("walk", WALK_SPEED, False),
     ("run", RUN_SPEED, False),
@@ -617,6 +618,7 @@ def sight_after_hold(
     state = with_order(
         state,
         state.order._replace(
+            sights=None if state.order.sights is None else jnp.zeros(batch, jnp.bool_),
             primitive_hold=jnp.full(batch, hold, jnp.float32),
             speed=jnp.full(batch, speed, jnp.float32),
             crouch=jnp.full(batch, crouch, jnp.bool_),
