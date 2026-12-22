@@ -1,4 +1,4 @@
-"""Weapon and player values that the theater holds and the simulator reads: weight, bipod, optics, melee, range
+"""Weapon and player values that the theater holds and the simulator reads: weight, bipod, sights, optics, melee, range
 cut-off and hold-breath ("focus") rules.
 
 ``python -m mapgen.sim.theater_reads <theater path> [<out>]`` reads a theater (``mapgen.build.theater``, with the
@@ -18,11 +18,12 @@ from mapgen.analyze.output import dumps
 from mapgen.build import theater as theater_files
 from mapgen.build.theater import Node
 
-SCHEMA_VERSION: Final = 3
+SCHEMA_VERSION: Final = 4
 READS_FILE: Final = Path(__file__).with_name("theater_reads.json")
 
 _BIPOD_KEYS: Final = ("bipod_length", "bipod_height", "bipod_yaw_limit", "bipod_pitch_min", "bipod_pitch_max")
 _WEAPON_SCALARS: Final = ("weapon_weight", "fire_cycle", "rounds_per_minute")
+_SIGHTS_KEYS: Final = ("in_time", "out_time")
 _MELEE_KEYS: Final = ("MeleeRange", "MeleeDamage", "MeleeDamageBehindBonus", "MeleeWeaponIdleTime")
 _BIPOD_SWAY_KEYS: Final = (
     "sway_radius_bipod_frac",
@@ -83,6 +84,12 @@ def _weapon(definition: Node) -> dict[str, Any]:
         row["maxrange"] = cutoff
     if "bipod" in _abilities(definition):
         row["built_in_bipod"] = True
+    if "ironsight" in _abilities(definition):
+        # Seconds to raise and to lower the sights, and what they leave of a round's kick.
+        sights: dict[str, Any] = _pick(definition.child("ironsights"), _SIGHTS_KEYS)
+        sights.update(_pick(definition.child("recoil"), ("recoil_ironsight_frac",)))
+        sights["recoil_by_weight"] = _curve(_walk(definition, ("recoil", "RecoilIronSightFracByWeight")))
+        row["sights"] = sights
     melee = _pick(definition.child("melee"), _MELEE_KEYS)
     if melee:
         row["melee"] = melee
