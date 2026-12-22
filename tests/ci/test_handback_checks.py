@@ -145,6 +145,19 @@ def wait_for(done: Callable[[], bool]) -> None:
         time.sleep(0.05)
 
 
+def first_text(path: Path) -> str:
+    """The text of the file once it has some, from the one read that found it: `mutate.py` runs a test in two checkouts
+    at once, and the second run empties the file before it writes its own text."""
+    texts = [""]
+
+    def has_text() -> bool:
+        texts.append(path.read_text() if path.exists() else "")
+        return texts[-1] != ""
+
+    wait_for(has_text)
+    return texts[-1]
+
+
 def test_the_tests_run_on_the_merge_with_the_current_master(repo: Repo) -> None:
     repo.write("tests/test_new.py", "from mod import double\n\n\ndef test_new():\n    assert double(1) == 2\n")
     repo.commit()
@@ -225,8 +238,7 @@ def test_a_killed_check_leaves_no_test_running_and_no_checkout(repo: Repo, tool:
     )
     state = repo.state()
     process = repo.start(tool, "../mutations.toml" if tool == "mutate.py" else "tests/test_slow.py")
-    wait_for(lambda: pid_file.exists() and pid_file.read_text() != "")
-    pid = int(pid_file.read_text())
+    pid = int(first_text(pid_file))
     process.send_signal(number)
     process.communicate(timeout=60)
     wait_for(lambda: not is_alive(pid))
