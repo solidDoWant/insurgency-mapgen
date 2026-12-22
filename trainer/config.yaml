@@ -50,6 +50,10 @@ aim_iterations: 10000
 shoot_iterations: 10000
 positional_iterations: 10000
 grenade_iterations: 10000
+# The grenade stage picks each batch from a pool of this many drawn batches, and draws one new batch every so many steps:
+# drawing a batch from the maps takes many times longer than training on it.
+grenade_pool_batches: 4
+grenade_pool_steps: 32
 # From `mapgen sim train-profile` on the RTX 4090 (stock-map regions, fused steps, 20 steps per timing):
 #   rollout_episodes   PPO steps/s   episodes/s   peak device memory
 #              2,048          44.5          91k              0.35 GB

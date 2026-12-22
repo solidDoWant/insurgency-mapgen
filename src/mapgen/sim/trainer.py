@@ -624,6 +624,11 @@ class TrainConfig(BaseModel):
     skill_iterations: int = Field(default=100, ge=1)
     aim_iterations: int = Field(default=100, ge=1)
     grenade_iterations: int = Field(default=100, ge=1)
+    # The grenade stage draws its throws from the maps, which takes far longer than a training step. So it keeps the
+    # throws of `grenade_pool_batches` batches, and each step picks its batch from them at random. A new batch takes the
+    # place of the oldest every `grenade_pool_steps` steps. 1 and 1 draw every batch anew.
+    grenade_pool_batches: int = Field(default=4, ge=1, le=32)
+    grenade_pool_steps: int = Field(default=32, ge=1)
     shoot_iterations: int = Field(default=100, ge=1)
     positional_iterations: int = Field(default=100, ge=1)
     continue_after_cap: bool = False

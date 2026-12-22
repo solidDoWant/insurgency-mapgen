@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -312,6 +313,57 @@ def test_a_step_with_the_real_settings_trains_the_throws_of_every_kind() -> None
     # The last inputs are the throw: its three numbers, the kind and the geometry. Each kind moves its own weights.
     kinds = kernel[-grenadestage.THROW_FEATURES :][3 : 3 + len(grenadeenv.GRENADES)]
     assert (np.abs(kinds).max(axis=1) > 0.0).all()
+
+
+def _pool_environment(batches: int, steps: int) -> grenadestage.GrenadeEnvironment:
+    config = TrainConfig(hidden=8, rollout_episodes=48, grenade_pool_batches=batches, grenade_pool_steps=steps)
+    env = grenadestage.GrenadeEnvironment(config)
+    env.train_config = replace(_config(FLOOR, WALL), batch=48)
+    return env
+
+
+def _rows(ep: Episode) -> list[tuple[Any, ...]]:
+    """The throws of `ep`, each as its kind, geometry, hand and target."""
+    fields = (ep.grenade[:, None], ep.geometry[:, None], ep.origin, ep.target)
+    return [tuple(row) for row in np.concatenate(fields, axis=1).tolist()]
+
+
+def test_each_step_picks_from_the_pool_with_the_shares_of_one_draw() -> None:
+    env = _pool_environment(3, 4)
+    for step in (0, 3, 4, 9):
+        ep = env._pooled(step)
+        drawn = [env._episodes(env.base + step // 4 + i, env.train_config) for i in range(3)]
+        for name in ("grenade", "geometry"):
+            np.testing.assert_array_equal(getattr(ep, name), getattr(drawn[0], name))
+        pool = Counter(row for batch in drawn for row in _rows(batch))
+        assert not Counter(_rows(ep)) - pool  # no throw comes more often than the pool holds it
+
+
+def test_the_pool_follows_from_the_seed_and_the_step_alone() -> None:
+    whole = _pool_environment(3, 4)
+    steps = [_bytes(whole._pooled(step)) for step in range(10)]
+    assert len({b"".join(step) for step in steps}) == len(steps)
+    grenadeenv.clear_memory()
+    resumed = _pool_environment(3, 4)
+    assert [_bytes(resumed._pooled(step)) for step in range(7, 10)] == steps[7:]
+
+
+def test_a_new_batch_is_drawn_every_so_many_steps_and_the_memory_has_a_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    grenadeenv.clear_memory()
+    monkeypatch.setattr(grenadeenv, "KEPT_BATCHES", 4)
+    env, before = _pool_environment(3, 4), grenadeenv.builds
+    built = []
+    for step in range(17):
+        env._pooled(step)
+        built.append(grenadeenv.builds - before)
+        assert len(grenadeenv._MEMO) <= 4
+    assert built == [3 + step // 4 for step in range(17)]
+
+
+def test_a_pool_of_one_batch_for_one_step_trains_on_every_batch_as_it_is_drawn() -> None:
+    env = _pool_environment(1, 1)
+    for step in (0, 5):
+        assert sorted(_rows(env._pooled(step))) == sorted(_rows(env._episodes(env.base + step, env.train_config)))
 
 
 def test_a_level0_checkpoint_keeps_every_weight_it_has_and_training_never_changes_them() -> None:

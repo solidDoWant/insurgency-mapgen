@@ -202,6 +202,23 @@ class GrenadeEnvironment:
         geometries = (count // len(GRENADES)) % len(GEOMETRIES)
         return grenadeenv.reset(seed, config, geometries.astype(np.int64), (count % len(GRENADES)).astype(np.int64))
 
+    def _pooled(self, step: int) -> Episode:
+        """The throws of training step `step`, picked at random from a pool of drawn batches. The pool holds
+        `grenade_pool_batches` of them, and every `grenade_pool_steps` steps a new one takes the place of the oldest.
+        Which batches those are, and the pick, follow from the seed and the step alone, so a resumed run trains on the
+        same throws. Each place of a batch keeps its kind and geometry, so their shares are those of one draw."""
+        first = step // self.config.grenade_pool_steps
+        size = self.config.grenade_pool_batches
+        batches = [self._episodes(self.base + first + i, self.train_config) for i in range(size)]
+        kind = np.asarray(batches[0].grenade) * len(GEOMETRIES) + np.asarray(batches[0].geometry)
+        rng = np.random.default_rng((self.base, step))
+        batch, place = np.empty(len(kind), np.int64), np.empty(len(kind), np.int64)
+        for one in np.unique(kind):
+            places = np.flatnonzero(kind == one)
+            picked = rng.choice(size * len(places), len(places), replace=False)
+            batch[places], place[places] = picked // len(places), places[picked % len(places)]
+        return Episode(*(np.stack(fields)[batch, place] for fields in zip(*batches, strict=True)))
+
     def _sampled(self, params: Any, x: Any, key: jax.Array) -> Any:
         mean, log_std = self._apply(params, x)
         return mean + jnp.exp(log_std) * jax.random.normal(key, mean.shape)
@@ -252,7 +269,7 @@ class GrenadeEnvironment:
         return _State(params, self.update_optimizer.init(params["throw"]), 0)
 
     def step(self, state: _State, step: int) -> _State:
-        ep = self._episodes(self.base + step, self.train_config)
+        ep = self._pooled(step)
         x = jnp.asarray(features(ep, self.config.orders))
         raw = self._sample(state.params, x, jax.random.fold_in(jax.random.key(self.base), step))
         action = to_action(raw)
