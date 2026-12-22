@@ -224,7 +224,8 @@ class CopyWriter:
 
     def player(self, player: Mapping[str, Any]) -> None:
         """One row for each life of the player; the samples are added separately."""
-        for index, life in enumerate(player["lives"] or [None]):
+        lives: list[Any] = player["lives"] or [None]
+        for index, life in enumerate(lives):
             row: dict[str, Any] = {"player": player["id"], "bot": player["bot"], "team": player["team"]}
             if life is not None:
                 kit = life["kit"]
@@ -335,8 +336,8 @@ def _players(rows: Sequence[Mapping[str, Any]], samples: Mapping[tuple[str, int]
 
 def _events(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     events = []
-    for e, row in enumerate(rows):
-        kind = EVENT_ALIASES.get(row["type"], row["type"])
+    for e, written in enumerate(rows):
+        row, kind = written, EVENT_ALIASES.get(written["type"], written["type"])
         if kind != row["type"] and row["attacker"] is None:
             # The copy holds the event as the plugin wrote it, with the attacker in `by`.
             row = {**row, "attacker": row["by"], "by": None}

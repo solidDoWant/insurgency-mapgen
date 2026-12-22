@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import gzip
 import zlib
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Final, Protocol
@@ -54,7 +54,7 @@ class LimitedReader:
 
 
 @contextmanager
-def open_json(path: Path) -> Iterator[LimitedReader]:
+def open_json(path: Path) -> Generator[LimitedReader]:
     """The JSON text of a plain or gzip file; a file that cannot be read or is not JSON is a `TraceError`."""
     try:
         with path.open("rb") as raw:
@@ -70,7 +70,7 @@ def open_json(path: Path) -> Iterator[LimitedReader]:
 
 
 @contextmanager
-def _open_tokens(path: Path) -> Iterator[Tokens]:
+def _open_tokens(path: Path) -> Generator[Tokens]:
     with open_json(path) as stream:
         tokens: Tokens = ijson.basic_parse(stream, use_float=True)
         yield tokens
