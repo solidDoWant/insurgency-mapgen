@@ -109,5 +109,23 @@
       "tell_coop": null,
       "verticality_coop": 0
     }
+  },
+  "team_blockers": {
+    "source": "the file of each stock map: the entities func_teamblocker plus the brushes whose contents hold one of the two bits that stop a single team (0x800, 0x1000)",
+    "maps": {
+      "buhriz_coop": 0,
+      "contact_coop": 0,
+      "district_coop": 0,
+      "drycanal_coop": 0,
+      "embassy_coop": 0,
+      "heights_coop": 0,
+      "market_coop": 0,
+      "ministry_coop": 0,
+      "revolt_coop": 0,
+      "siege_coop": 0,
+      "sinjar_coop": 0,
+      "tell_coop": 0,
+      "verticality_coop": 0
+    }
   }
 }
