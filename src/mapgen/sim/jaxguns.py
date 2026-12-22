@@ -73,9 +73,9 @@ falls to 0 at the edge of the cone (half-width `BODY_RADIUS` plus the spread's w
 distance), so a wider spread reaches agents further off the line. Only agents in front of the shooter, no
 further than the target and within the gun's cutoff count. A round of a gun with more than one pellet
 hits another enemy in sight with `1 - exp(-rate * exposure * closeness)`, the target's kill chance scaled
-by the closeness, so one shot can hit several enemies; a single bullet hits only its target. A round hits
-a teammate with `1 - exp(-friendly * pellets * closeness)`, so the chance grows with the spread, the
-closeness to the line and the pellet count.
+by the closeness, so one shot can hit several enemies; a single bullet hits only its target.
+This is the kill-rate model's rule, which plays no friendly fire. A bullet (`mapgen.sim.jaxbullets`) hits whoever its
+line meets, a teammate too.
 """
 
 from __future__ import annotations
@@ -131,7 +131,6 @@ class GunTables(NamedTuple):
     spread_pitch: Any  # the pitch share of the spread (`mapgen.sim.guns.Gun.spread_pitch`)
     pellets: Any
     cutoff: Any  # inf without a cutoff
-    friendly: Any
     rack: Any
     rack_in_zone: Any  # the gun racks only when it is first drawn in a spawn zone
     draw: Any  # 0 where not measured
@@ -196,7 +195,6 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         spread_pitch=floats("spread_pitch"),
         pellets=jnp.asarray([g.pellets for g in guns], jnp.float32),
         cutoff=jnp.asarray([np.inf if g.cutoff is None else g.cutoff for g in guns], jnp.float32),
-        friendly=floats("friendly"),
         rack=floats("rack"),
         rack_in_zone=jnp.asarray([g.rack_in_zone for g in guns]),
         draw=floats("draw"),
@@ -253,18 +251,12 @@ def cone_closeness(positions: Any, target: Any, reach: Any, spread_tan: Any) -> 
     return jnp.where(inside, jnp.clip(1 - off / width, 0.0, 1.0), 0.0)
 
 
-def stray_chances(
-    t: GunTables, *, closeness: Any, rate: Any, exposure: Any, rounds: Any, enemy: Any, team: Any
-) -> tuple[Any, Any]:
-    """A x A each: the chance that shooter s's rounds this tick hit agent j besides its target, for an
-    enemy (`enemy[s, j]`: an enemy in s's sight) and for a teammate. `rate[s, j]` is s's kill rate on j and
-    `exposure[s]` the seconds of fire of its target's kill chance; `rounds[s]` the rounds it fired."""
+def stray_chances(t: GunTables, *, closeness: Any, rate: Any, exposure: Any, enemy: Any) -> Any:
+    """A x A: the chance that shooter s's rounds this tick hit an enemy j besides its target (`enemy[s, j]`: an enemy
+    in s's sight). `rate[s, j]` is s's kill rate on j and `exposure[s]` the seconds of fire of its target's kill
+    chance. Only the kill-rate model has this rule: a bullet has its own line (`mapgen.sim.jaxbullets`)."""
     spray = (t.pellets > 1)[:, None] & enemy
-    hit_enemy = jnp.where(spray, 1 - jnp.exp(-rate * exposure[:, None] * closeness), 0.0)
-    mates = team[:, None] == team[None, :]
-    friendly = (t.friendly * t.pellets * rounds.astype(jnp.float32))[:, None] * closeness
-    hit_mate = jnp.where(mates, 1 - jnp.exp(-friendly), 0.0)
-    return hit_enemy, hit_mate
+    return jnp.where(spray, 1 - jnp.exp(-rate * exposure[:, None] * closeness), 0.0)
 
 
 def gun_state(guns: Sequence[Gun], tables: GunTables, rounds: int) -> dict[str, np.ndarray[Any, Any]]:

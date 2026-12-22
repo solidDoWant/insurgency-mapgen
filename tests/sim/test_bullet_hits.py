@@ -345,13 +345,13 @@ def test_a_bot_without_a_motor_faces_the_enemy_it_sees_else_the_way_it_moved() -
 
 def test_the_rounds_of_a_batch_read_the_way_each_bot_faces(monkeypatch: pytest.MonkeyPatch) -> None:
     given = []
-    real = BulletHits.tick_with_punch
+    real = BulletHits.tick
 
     def spy(self: Any, **kwargs: Any) -> Any:
         given.append(kwargs["facing"])
         return real(self, **kwargs)
 
-    monkeypatch.setattr(BulletHits, "tick_with_punch", spy)
+    monkeypatch.setattr(BulletHits, "tick", spy)
     # A step that another test compiled would not call the spy.
     clear_loop_cache()
     _bullet_duel()

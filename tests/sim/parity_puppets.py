@@ -82,6 +82,7 @@ PUPPETS: Final[dict[str, Puppet]] = {
     "burst": Puppet(gun=BURST_GUN, reloads=True),
     "tube": Puppet(gun=TUBE_GUN, reloads=True),
     "gap": Puppet(gun=GAP_GUN, reloads=True),
+    "at_the_sky": Puppet(gun=MAGAZINE_GUN, reloads=True, look_up=ASK_DEGREES),
     "spawned": Puppet(fire=False, racked=False),
     "leaning": Puppet(fire=False, lean=1),
     "leaning_crouched": Puppet(fire=False, lean=1, crouched=True),

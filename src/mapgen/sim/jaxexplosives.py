@@ -109,7 +109,7 @@ from mapgen.sim.jaxmotor import (
     idle_intents,
 )
 from mapgen.sim.jaxprotection import unshielded
-from mapgen.sim.jaxresupply import in_own_spawn_zone, spawn_zone_table
+from mapgen.sim.jaxresupply import friendly_factor, in_own_spawn_zone, spawn_zone_table
 from mapgen.sim.jaxsuppression import BLAST_RISE as SUPPRESSION_RISE
 from mapgen.sim.launcher_flight import area_grid, area_under, flight_times
 
@@ -703,9 +703,7 @@ class JaxExplosives(ExplosiveSettings):
         """Per agent, the factor on the damage `thrower`'s explosive does to it, as the game scales every kind of
         damage: 1 for an enemy and for the thrower itself; for a teammate the friendly factor, or the spawn-area
         factor when the teammate or the thrower is in a spawn area (`in_spawn`, per agent)."""
-        mates = (self._team == self._team[thrower]) & (jnp.arange(self._team.shape[0]) != thrower)
-        friendly = jnp.where(in_spawn | in_spawn[thrower], self._friendly[1], self._friendly[0])
-        return jnp.where(mates, friendly, 1.0)
+        return friendly_factor(self._team, in_spawn, self._friendly, thrower)
 
     def _burn(  # noqa: PLR0917
         self,

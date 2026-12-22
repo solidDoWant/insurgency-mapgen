@@ -201,15 +201,14 @@ def test_a_policy_that_stands_still_loses_and_its_own_team_is_measured() -> None
 
 
 def test_a_living_agent_has_no_killer_so_a_respawned_one_does_not_keep_the_old_one() -> None:
-    engagement: Any = SimpleNamespace(_team=jnp.array([0, 0, 1, 1]))
     previous = jnp.array([2, 3, -1, -1], jnp.int32)  # agents 0 and 1 were killed by 2 and 3 in earlier lives
     reached = jnp.zeros((4, 4), bool).at[2, 1].set(True)  # this tick enemy 2 kills agent 1; agent 0 lives
     before = jnp.array([True, True, True, True])
     after = jnp.array([True, False, True, True])
-    killer = JaxEngagement._killer_of(engagement, reached, before, after, previous)
+    killer = JaxEngagement._killer_of(reached, before, after, previous)
     assert killer.tolist() == [-1, 2, -1, -1]
     # Agent 0 dies of something else this tick (no enemy rounds reached it): -1, not its old killer.
-    killer = JaxEngagement._killer_of(engagement, jnp.zeros((4, 4), bool), before, after.at[0].set(False), previous)
+    killer = JaxEngagement._killer_of(jnp.zeros((4, 4), bool), before, after.at[0].set(False), previous)
     assert killer.tolist() == [-1, -1, -1, -1]
 
 

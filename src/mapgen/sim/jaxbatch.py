@@ -77,6 +77,7 @@ from mapgen.analyze.output import dumps
 from mapgen.sim import (
     areagrid,
     bullet_damage,
+    bullet_pierce,
     deafness,
     drowning,
     fireperception,
@@ -119,11 +120,12 @@ from mapgen.sim.explosive_use import (
     stand_in_yaw,
     turned_view,
 )
+from mapgen.sim.fireperception import open_point
 from mapgen.sim.firesight import fire_extent
 from mapgen.sim.fogsight import master_fog
 from mapgen.sim.guns import Gun, max_range
 from mapgen.sim.healthbit import health_bit
-from mapgen.sim.hullfield import HullField, drop_damage
+from mapgen.sim.hullfield import HULL_HALF_WIDTH, HullField, drop_damage
 from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.jaxdrops import (
     GUN_SLOTS,
@@ -157,7 +159,8 @@ from mapgen.sim.jaxguns import (
 )
 from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT, PRONE_EYE_HEIGHT, STAND_EYE_HEIGHT, scripted_reload
 from mapgen.sim.jaxprotection import unshielded
-from mapgen.sim.jaxresupply import in_own_spawn_zone, spawn_zone_table
+from mapgen.sim.jaxresupply import friendly_factor, in_own_spawn_zone, spawn_zone_table
+from mapgen.sim.level0guns import ROUNDS_PER_STEP
 from mapgen.sim.map import Movement, SimMap, crouch_only
 from mapgen.sim.movement import GAIT_SPEEDS, RUN_SPEED, SPRINT_SPEED
 from mapgen.sim.policy import (
@@ -880,6 +883,9 @@ class JaxBatch:
             "siderail_on": np.zeros((rounds, count), dtype=bool),
             # Published with them: what the upgrades of each held gun add to the reach that a near wall blocks, units.
             "gun_length": np.zeros((rounds, count), dtype=np.float32),
+            # Published by the engagement model: where the last round of each agent ended, at a player it hit or at the
+            # first wall on its way.
+            "shot_end": np.zeros((rounds, count, 3), dtype=np.float32),
             # Published by the engagement model: the rounds each agent fired this tick, which a level 0 motor turns
             # into recoil on its next step.
             "shots_fired": np.zeros((rounds, count), dtype=np.int32),
@@ -888,6 +894,9 @@ class JaxBatch:
             # Published by a level 0 motor: the yaw and pitch, in degrees, that the last round's kick still turns each
             # agent's view before its next round leaves (`mapgen.sim.level0recoil.kick_before_shot`).
             "kick_ahead": np.zeros((rounds, count, 2), dtype=np.float32),
+            # Published by it too: how far, in degrees, the kicks of the rounds before it in the same tick turn each
+            # round of this tick (`mapgen.sim.level0recoil.kick_between`).
+            "kick_between": np.zeros((rounds, count, ROUNDS_PER_STEP, 2), dtype=np.float32),
             # The pitch, in degrees, that each agent's rounds leave above its view: the aim punch of its earlier
             # rounds. Only a stock bot's bullets follow it in the engine, so the engagement model writes it for the
             # simulated stock bots only. A learner stands for a puppet: its entry must stay 0.
@@ -1017,7 +1026,7 @@ class JaxBatch:
         widths = [(0, self.size(n) - n if axis in axes else 0) for axis, n in enumerate(array.shape)]
         return np.pad(array, widths, constant_values=fill)
 
-    def _tables(
+    def _tables(  # noqa: PLR0915
         self, sim_map: SimMap, sight_table: tuple[Any, Any] | Literal[False] | None, hull_field: HullField | None
     ) -> None:
         """The map's per-edge and per-area arrays on the device, padded to their buckets when the batch pads."""
@@ -1096,8 +1105,16 @@ class JaxBatch:
         self._solid_grid = None if hull_field is None else solid_grid_of(hull_field)
         # What stops a blast (`mapgen.sim.jaxexplosives`).
         self._hull_grid = None
+        # What stops a round: a bullet passes a closed door that a player opens.
+        self._wall_grid = None
+        self._wall_materials = None
         if hull_field is not None:
             self._hull_grid = tuple(jnp.asarray(x) for x in (hull_field.floors, hull_field.free, hull_field.origin))
+            walls = hull_field if hull_field.passage is None else hull_field.passage
+            self._wall_grid = tuple(jnp.asarray(x) for x in (walls.floors, walls.free, walls.origin))
+            if walls.materials is not None:
+                self._wall_materials = jnp.asarray(walls.materials)
+                self._wall_costs = jnp.asarray(bullet_pierce.wall_costs())
 
     # -- host helpers ----------------------------------------------------
 
@@ -1457,6 +1474,54 @@ class JaxBatch:
             xp=jnp,
         )
         return missed
+
+    def shot_lines(self, s: State) -> Any:
+        """A x A: the pairs of living agents with nothing solid between their eyes where they stand now, after the
+        hooks before moved them: a round of the row can reach the column. Smoke, fire, fog and a flash hide a player
+        and stop no round."""
+        area = s["area_index"]
+        if "motor_driven" in s:
+            area = jnp.where(s["motor_driven"], self.area_at(s["positions"]), area)
+        lines = pair_sight(self._sight_table, self._sight_grid, area, s["positions"], self._eyes(s))
+        apart = ~jnp.eye(area.shape[0], dtype=jnp.bool_)
+        return lines & apart & s["alive"][:, None] & s["alive"][None, :]
+
+    def shot_walls(self, s: State, lines: Any, off: Any) -> Any:
+        """A x A: the power the walls between two agents take from a round (`mapgen.sim.wall_penetration`): 0 on an open
+        line (`lines`: `shot_lines`), inf where no round gets through. `off` (A x A, degrees) is how far each agent is
+        off the line of a round that leaves this tick, inf for the agents that fire none.
+
+        Reading the walls of a line costs much more than a sight test. So one tick reads at most `WALL_LINES` of them,
+        those of the agents nearest to a line of fire, and every other wall stops the round."""
+        closed = jnp.where(lines, 0.0, jnp.inf)
+        if self._wall_materials is None or self._wall_grid is None:
+            return closed
+        grid, codes = self._wall_grid, self._wall_materials
+        count = off.shape[0]
+        alive = s["alive"][:, None] & s["alive"][None, :] & ~jnp.eye(count, dtype=jnp.bool_)
+        near = jnp.where(~lines & alive & (off < WALL_ANGLE), off, jnp.inf).reshape(-1)
+        found, pick = jax.lax.top_k(-near, min(WALL_LINES, near.shape[0]))
+        eyes = self._eyes(s)
+
+        shooter, body = pick // count, pick % count
+        use = functools.partial(
+            bullet_pierce.wall_use, grid, materials=codes, costs=self._wall_costs, longest=bullet_pierce.longest_way()
+        )
+        taken = jax.vmap(use)(eyes[shooter], eyes[body])
+        taken = jnp.where(jnp.isfinite(found), taken, jnp.inf)
+        return closed.reshape(-1).at[pick].min(taken).reshape(count, count)
+
+    def shot_end(self, s: State, target: Any, line: Any) -> Any:
+        """A x 3: where a round of each agent ends when it hits no player: at the first wall along `line` (A x 2, the
+        yaw and pitch in degrees it leaves by), NaN when it meets none. Without a field of the map's walls, at the
+        player `target` (A)."""
+        grid = self._wall_grid
+        if grid is None:
+            return s["positions"][target]
+        yaw, pitch = jnp.radians(line[:, 0]), jnp.radians(line[:, 1])
+        way = jnp.stack([jnp.cos(pitch) * jnp.cos(yaw), jnp.cos(pitch) * jnp.sin(yaw), jnp.sin(pitch)], axis=-1)
+        eyes = self._eyes(s)
+        return jax.vmap(lambda eye, end: open_point(grid, eye, end))(eyes, eyes + LONGEST_SHOT * way)
 
     def pair_sight(self, s: State, tick: Any) -> Any:
         """A x A: the pairs of living agents, of any team, where the row sees the column this tick."""
@@ -2687,6 +2752,14 @@ _THROW_FIELDS: Final = ("throw_kind", "throw_area")
 
 # The prefix of the gun state's keys (`mapgen.sim.jaxguns`) in the engagement hook's state.
 _GUN: Final = "gun_"
+# The random stream (`jax.random.fold_in` of the engagement's key) of who gets a kill that several shooters share.
+CREDIT_STREAM: Final = 6
+# The longest line the engine traces (units).
+LONGEST_SHOT: Final = 56755.84
+# How many lines through walls one tick of a round reads, and how far off a line of fire (degrees) a player behind a
+# wall can be to be on it. A gun's spread and the width of a player are inside this angle.
+WALL_LINES: Final = 2
+WALL_ANGLE: Final = 3.0
 
 
 # The age of a hit that never came (or a life that began since).
@@ -2781,6 +2854,8 @@ class JaxEngagement:
         aim_punch: Sequence[bool] | None = None,
         kit_table: KitTable | None = None,
         spawn_drops: bool = False,
+        game_settings: GameSettings = ROUND_SERVER,
+        spawn_areas: bool = True,
     ) -> None:
         known = {name for name, _ in params.base_rate}
         for weapon in weapons:
@@ -2806,13 +2881,17 @@ class JaxEngagement:
             raise ValueError("drops need guns")
         self.drops, self.spawn_drops = drops, spawn_drops
         self._slot_names = (bullet_weapons, secondary_weapons)
+        # The factors on the damage of a bullet to a teammate, outside and inside a spawn zone, and whether the spawn
+        # zones of the map's stages are the game's (`mapgen.sim.jaxexplosives.JaxExplosives`).
+        self.friendly_factors = (game_settings.friendly_fire_damage, game_settings.friendly_fire_damage_spawn_area)
+        self.spawn_areas = spawn_areas
         # The drawn kits (`mapgen.sim.kit_table`), which the `mapgen.sim.jaxkits.JaxKits` hook before this one deals.
         self.kit_table = kit_table
         if kit_table is not None:
             if guns is not None or kits or secondaries is not None or armour_rounds is not None:
                 raise ValueError("drawn kits bring their own guns and armour")
             guns = kit_table.guns[:1] * len(weapons)
-        # With it, the hook state counts the teammates each agent's stray rounds killed (``team_kills``). Off, the
+        # With it, the hook state counts the teammates each agent's rounds killed (``team_kills``). Off, the
         # state and the step function are those without the count.
         self.team_kill_credit = team_kill_credit
         # With it, the hook state holds ``rounds_fired`` and ``rounds_hit`` (A, running totals of the rounds each agent
@@ -2927,7 +3006,7 @@ class JaxEngagement:
         self._crouch_target = jnp.asarray(p.lookup("target_stance", "crouch"), f)
         reactions = self.reactions or (p.reaction_time,) * count
         self._ready_at = jnp.asarray([r - TICK / 2 for r in reactions], f)
-        self._team = jnp.asarray(batch.team)
+        self._place_teams(batch)
         rounds = batch.alive.shape[0]
         own: State = {
             "visible_for": np.zeros((rounds, count, count), dtype=np.float32),
@@ -3008,6 +3087,13 @@ class JaxEngagement:
             own["blast_seen"] = np.full((rounds, count), -1, dtype=np.int32)
         self._stance = jnp.asarray([2 if spec.gait == "prone" else int(spec.gait == "crouch") for spec in batch.agents])
         return own
+
+    def _place_teams(self, batch: JaxBatch) -> None:
+        """Each agent's team and the device tables of `_friendly_factors`."""
+        self._team = jnp.asarray(batch.team)
+        self._friendly = jnp.asarray(self.friendly_factors, jnp.float32)
+        zone, self._spawn_side = spawn_zone_table(batch)
+        self._spawn_zone = zone & self.spawn_areas
 
     def _check_secondaries(
         self,
@@ -3209,13 +3295,11 @@ class JaxEngagement:
         reborn = jnp.asarray(core.get("respawned", jnp.zeros(core["alive"].shape, bool)))
         seen_for = jnp.where(reborn[:, None] | reborn[None, :], 0.0, own["visible_for"])
         visible_for = jnp.where(sight, seen_for + TICK, 0.0)
-        ready = sight & (visible_for >= self._ready_at[:, None])
+        # The rounds leave from the places after this tick's moves, so a hit needs an open line there.
+        lines = batch.shot_lines(core)
+        ready = sight & lines & (visible_for >= self._ready_at[:, None])
         squared = agent_squared_distances(core["positions"])
-        nearest = jnp.argmin(jnp.where(ready, squared, jnp.inf), axis=1)
-        # A player on a ladder or with the eyes under water cannot fire, and an agent whose level 0 holds its
-        # fire (`mapgen.sim.level0hook.Level0Hook`) fires no round.
-        has = ready.any(axis=1) & ~core["climbing"] & (core["under_water"] == 0.0)
-        has = has & ~core.get("fire_hold", jnp.asarray(False))
+        has, nearest, walls = self._triggers(batch, core, ready, lines, squared)
         # The square root of the one distance each shooter's rate needs, not of the whole matrix.
         d = jnp.sqrt(jnp.take_along_axis(squared, nearest[:, None], axis=1)[:, 0])
         target = jnp.where(self._crouch_only[core["area_index"]], self._crouch_target, self._target)
@@ -3282,11 +3366,12 @@ class JaxEngagement:
             has = has & (guns["shots"] > 0)
             exposure = guns["shots"].astype(jnp.float32) * tables.cycle
             rate = jnp.where(d <= tables.cutoff, rate, 0.0)
-        chance = jnp.where(has, 1 - jnp.exp(-rate * exposure), 0.0)
+        in_line = jnp.take_along_axis(ready, nearest[:, None], axis=1)[:, 0]
         hurtable = unshielded(core)
-        shot = has & (jax.random.uniform(key, (len(self.weapons),)) < chance) & ~core["round_over"] & hurtable[nearest]
+        chance = jnp.where(has & in_line & hurtable[nearest], 1 - jnp.exp(-rate * exposure), 0.0)
+        shot = has & (jax.random.uniform(key, (len(self.weapons),)) < chance) & ~core["round_over"]
         hits = jnp.zeros(len(self.weapons), bool).at[nearest].max(shot)
-        direct = shot[:, None] & (jnp.arange(count)[None, :] == nearest[:, None])
+        reached = shot[:, None] & (jnp.arange(count)[None, :] == nearest[:, None])
         core = {**core, "fired_at": jnp.where(has & ~core["round_over"], nearest, -1).astype(jnp.int32)}
         if self._guns is not None:
             offset = jnp.maximum(guns["shot_at"] - (jnp.asarray(tick) - 1).astype(jnp.float32) * TICK, 0.0)
@@ -3301,7 +3386,7 @@ class JaxEngagement:
         if self._bullets is not None:
             facing = self._facing(core, own, sight)
             after["facing"], after["facing_from"] = facing, core["positions"]
-            core, hits, direct, gained, landed = self._bullet_hits(
+            core, hits, reached, gained, landed = self._bullet_hits(
                 core,
                 own,
                 key=key,
@@ -3311,6 +3396,7 @@ class JaxEngagement:
                 target=nearest,
                 distance=d,
                 blind=blind,
+                walls=walls,
                 facing=facing,
             )
             after["aim_group"] = own["aim_group"]
@@ -3334,49 +3420,54 @@ class JaxEngagement:
         if self.count_rounds:
             fired_now = jnp.where(has & ~core["round_over"], guns["shots"], 0) if self._guns is not None else landed
             after.update(self._round_totals(own, fired_now, landed))
-        core = self._punch(core, own, after, key)
-        if self._guns is None:
-            alive = core["alive"] & ~hits
-            after.update(
-                kills=own["kills"] + self._kills_of(direct, core["alive"], alive),
-                killer=self._killer_of(direct, core["alive"], alive, own["killer"]),
+        if self._guns is not None and self._bullets is None:
+            # The kill-rate model has no bullets, so it needs a rule for the enemies next to the target. With bullets,
+            # each pellet lands where it goes.
+            strays = self._stray(
+                core,
+                sight & lines,
+                key,
+                tables=tables,
+                squared=squared,
+                target=target,
+                nearest=nearest,
+                d=d,
+                exposure=exposure,
             )
-            return {**core, "alive": alive, "reached": direct}, after
-        fired = has & ~core["round_over"]
-        stray, mates = self._stray(
-            core,
-            sight,
-            key,
-            tables=tables,
-            squared=squared,
-            target=target,
-            nearest=nearest,
-            d=d,
-            exposure=exposure,
-            rounds=jnp.where(fired, guns["shots"], 0),
-        )
-        stray, mates = stray & hurtable[None, :], mates & hurtable[None, :]
-        # With bullets, each pellet lands where it goes: there is no other rule for the players near the target.
-        strays = fired[:, None] & stray & (self._bullets is None)
-        stray = strays.any(axis=0)
-        reached, mates = fired[:, None] & mates, (fired[:, None] & mates).any(axis=0)
-        killed = (mates & core["alive"]).sum().astype(jnp.int32)
-        alive = core["alive"] & ~hits & ~stray & ~mates
+            reached = reached | ((has & ~core["round_over"])[:, None] & strays & hurtable[None, :])
+            hits = reached.any(axis=0)
+        alive = core["alive"] & ~hits
+        counts, friendly_kills = self._kill_counts(own, reached, core["alive"], alive, key)
+        after.update(counts)
         if self._bullets is not None:
-            core = {**self._publish_hits(core, stray | mates), "health": jnp.where(alive, core["health"], 0.0)}
-        after.update(
-            kills=own["kills"] + self._kills_of(direct | (fired[:, None] & strays), core["alive"], alive),
-            killer=self._killer_of(direct | (fired[:, None] & strays), core["alive"], alive, own["killer"]),
-            **self._mate_credit(own, reached, core["alive"] & ~(direct | strays).any(axis=0)),
-        )
-        if self._bullets is not None and "blast_hit_tick" in core:
-            core = self._mark_gunfire_hits(core, direct | strays, tick)
-        return {
+            core = {**self._publish_hits(core), "health": jnp.where(alive, core["health"], 0.0)}
+            if self.health_noise is not None and "blast_hit_tick" in core:
+                core = self._mark_gunfire_hits(core, reached, tick)
+        fought = {
             **core,
             "alive": alive,
-            "friendly_kills": core["friendly_kills"] + killed,
-            "reached": direct | strays,
-        }, after
+            "friendly_kills": core["friendly_kills"] + friendly_kills,
+            "reached": reached,
+            "shot_end": self._shot_end(batch, core, nearest, reached),
+        }
+        return self._punch(fought, own, after, key), after
+
+    @staticmethod
+    def _killers(reached: Any, died: Any, key: Any) -> Any:
+        """S x J: the shooter that killed each player in `died` (J), one of those whose rounds reached it
+        (`reached`, S x J). Rounds that hit in one tick have no order here, so each of those shooters is as
+        likely."""
+        draws = jnp.where(reached, jax.random.uniform(key, reached.shape, minval=1e-6), 0.0)
+        first = jnp.argmax(draws, axis=0)
+        return reached & died[None, :] & (jnp.arange(reached.shape[0])[:, None] == first[None, :])
+
+    def _shot_end(self, batch: JaxBatch, core: State, target: Any, reached: Any) -> Any:
+        """A x 3: where each agent's rounds end (``shot_end``): at the nearest player they reached (`reached`, S x J),
+        else at the first wall on their line."""
+        line = self._shot_line(core, target)
+        away = jnp.where(reached, agent_squared_distances(core["positions"]), jnp.inf)
+        hit = core["positions"][jnp.argmin(away, axis=1)]
+        return jnp.where(reached.any(axis=1)[:, None], hit, batch.shot_end(core, target, line))
 
     @staticmethod
     def _punch_tables(aim_punch: Sequence[bool] | None, guns: Sequence[str]) -> tuple[Any, Any]:
@@ -3470,15 +3561,15 @@ class JaxEngagement:
         has: Any,
         target: Any,
         distance: Any,
+        walls: Any,
         blind: Any = None,
         facing: Any = None,
     ) -> tuple[State, Any, Any, Any, Any]:
-        """The switch's direct hits: each round fired at the nearest target takes read health; a target at 0
-        dies. `facing` (A, radians) is the way each agent's body faces. Gives the core with the new health, who died
-        (A), which shooter reached which agent (A x A), the suppression gained and how many of each shooter's rounds hit
-        (A)."""
+        """The switch's hits: each round takes read health from the players on its line that it can reach (`walls`,
+        A x A: `JaxBatch.shot_walls`), a teammate too; a player at 0 dies. Gives the core with the new health, who died
+        (A), which shooter's rounds hurt which agent (A x A), the suppression gained and how many of each shooter's
+        rounds hit an enemy (A). `facing` (A, radians) is the way each agent's body faces."""
         assert self._bullets is not None
-        count = len(self.weapons)
         fired = has & ~core["round_over"]
         crouched = self._crouch_only[core["area_index"]]
         stance = jnp.where(crouched & (self._stance == 0), 1, self._stance)
@@ -3488,7 +3579,7 @@ class JaxEngagement:
         if "prone" in core:
             stance = jnp.where(core["prone"], STANCES.index("prone"), stance)
         aim_group = self._aim_group(core, own)
-        lost, landed, gained, punch = self._bullets.tick_with_punch(
+        hits = self._bullets.tick(
             key=key,
             shots=jnp.where(fired, guns["shots"], 0),
             target=target,
@@ -3502,25 +3593,68 @@ class JaxEngagement:
             view_error=self._view_error(core, target),
             armour=own.get("armour_groups"),
             positions=core["positions"],
-            bodies=self._opponents(core),
+            bodies=jnp.isfinite(walls) & ~self._inside_teammate(core),
+            walls=walls,
+            # Nobody else can hurt a player under spawn protection.
+            friendly=self._friendly_factors(core) * unshielded(core)[None, :],
+            mates=self._team[:, None] == self._team[None, :],
             facing=facing,
             # The rounds are those of the gun in hand: from the kit, after a switch or picked up.
             weapon_rows=guns["kit"],
+            kicks=jnp.radians(core["kick_between"]) if "kick_between" in core else None,
         )
-        hurtable = unshielded(core)
-        lost, landed = jnp.where(hurtable, lost, 0.0), jnp.where(hurtable[target], landed, 0)
         if "bullet_punch" in core:
-            core = {**core, "bullet_punch": jnp.where(hurtable, punch, jnp.nan)}
-        health = jnp.maximum(core["health"] - lost, 0.0)
+            core = {**core, "bullet_punch": hits.punch}
+        health = jnp.maximum(core["health"] - hits.lost, 0.0)
         if self.suppression:
             core = {**core, "wounded": health < core["health"]}
         died = core["alive"] & (health <= 0.0)
-        direct = (fired & (landed > 0))[:, None] & (jnp.arange(count)[None, :] == target[:, None])
-        return {**core, "health": health}, died, direct, gained, landed
+        return {**core, "health": health}, died, hits.dealt > 0.0, hits.gained, hits.landed
 
-    def _opponents(self, core: State) -> Any:
-        """A x A: whether agent j is a living opponent of agent i, so a round of i can hit it."""
-        return (self._team[:, None] != self._team[None, :]) & core["alive"][None, :]
+    def _inside_teammate(self, core: State) -> Any:
+        """A x A: the teammates whose hull overlaps the shooter's. In the game two players never overlap, so a round
+        never starts inside a teammate. Bots of a world without motors all stand on the middle of their area."""
+        apart = jnp.abs(core["positions"][:, None, :2] - core["positions"][None, :, :2]).max(axis=-1)
+        return (self._team[:, None] == self._team[None, :]) & (apart < 2 * HULL_HALF_WIDTH)
+
+    def _triggers(self, batch: JaxBatch, core: State, ready: Any, lines: Any, squared: Any) -> tuple[Any, Any, Any]:
+        """Who holds the trigger this tick (A), the agent each one's line of fire goes to or passes nearest (A), and the
+        power the walls before each agent take from a round (A x A: `JaxBatch.shot_walls`).
+
+        A scripted or stock agent fires at the nearest enemy that it has seen for its reaction time (`ready`, A x A). An
+        agent whose level 0 pulls the trigger (``own_trigger``, `mapgen.sim.level0hook.Level0Hook`) fires whenever it
+        does, along its view, with or without an enemy there."""
+        # A player on a ladder or with the eyes under water cannot fire, and an agent whose level 0 holds its fire fires
+        # no round.
+        free = ~core["climbing"] & (core["under_water"] == 0.0) & ~core.get("fire_hold", jnp.asarray(False))
+        nearest = jnp.argmin(jnp.where(ready, squared, jnp.inf), axis=1)
+        has = ready.any(axis=1) & free
+        pulls = core.get("own_trigger", jnp.zeros_like(has))
+        has = jnp.where(pulls, core["alive"] & free, has)
+        off = self._off_line(core, nearest)
+        walls = batch.shot_walls(core, lines, jnp.where(has[:, None], off, jnp.inf))
+        # Any player when a round of the agent can reach none.
+        return has, jnp.where(pulls, jnp.argmin(off + jnp.where(jnp.isfinite(walls), 0.0, 1e6), axis=1), nearest), walls
+
+    def _kill_counts(self, own: State, reached: Any, before: Any, after: Any, key: Any) -> tuple[State, Any]:
+        """The new ``kills``, ``killer`` and (with the count on) ``team_kills``, and how many players a teammate killed:
+        `reached` (S x J) is whose rounds hit whom, `before` and `after` (A) who lived before and after them."""
+        killed = self._killers(reached, before & ~after, jax.random.fold_in(key, CREDIT_STREAM))
+        enemy = self._team[:, None] != self._team[None, :]
+        counts: State = {
+            "kills": own["kills"] + (killed & enemy).sum(axis=1).astype(jnp.int32),
+            "killer": self._killer_of(killed & enemy, before, after, own["killer"]),
+        }
+        if self.team_kill_credit:
+            counts["team_kills"] = own["team_kills"] + (killed & ~enemy).sum(axis=1).astype(jnp.int32)
+        return counts, (killed & ~enemy).sum().astype(jnp.int32)
+
+    def _friendly_factors(self, core: State) -> Any:
+        """S x J: the factor on the damage of shooter s's rounds to agent j (`jaxresupply.friendly_factor`)."""
+        in_spawn = in_own_spawn_zone(self._spawn_zone, self._spawn_side, core)
+        return jax.vmap(lambda shooter: friendly_factor(self._team, in_spawn, self._friendly, shooter))(
+            jnp.arange(self._team.shape[0])
+        )
 
     @staticmethod
     def _aim_group(core: State, own: State) -> Any:
@@ -3533,63 +3667,69 @@ class JaxEngagement:
 
     @staticmethod
     def _view_error(core: State, target: Any) -> Any:
-        """A x 2: how far, in radians, the view of each agent its motor turns (``view`` in the core state, NaN for
+        """A x 2: how far, in radians, the rounds of each agent its motor turns (``view`` in the core state, NaN for
         the others) is off the line to its target, in yaw and pitch, measured as the motor aims (from the agent's
         position to the target's, or from a leaning agent's shot start, ``shot_from``); None when no motor turns a
         view."""
-        view = core.get("view")
-        if view is None:
+        if "view" not in core:
             return None
+        view = JaxEngagement._leaves(core)
         line = core["positions"][target] - core.get("shot_from", core["positions"])
         yaw = jnp.degrees(jnp.arctan2(line[:, 1], line[:, 0]))
         pitch = jnp.degrees(jnp.arctan2(line[:, 2], jnp.hypot(line[:, 0], line[:, 1])))
-        # A stock bot's rounds leave above its view by the aim punch of its earlier rounds; 0 for everyone else.
-        punch = core.get("aim_punch", jnp.zeros(view.shape[0], jnp.float32))
-        error = jnp.stack([view[:, 0] - yaw, view[:, 1] - pitch + punch], axis=-1)
-        # The rest of the last round's kick turns the view before the next round leaves.
-        error = error + core.get("kick_ahead", jnp.zeros((view.shape[0], 2), jnp.float32))
+        error = view - jnp.stack([yaw, pitch], axis=-1)
         return jnp.radians((error + 180.0) % 360.0 - 180.0)
 
-    def _publish_hits(self, core: State, struck: Any) -> State:
+    def _publish_hits(self, core: State) -> State:
         """With suppression on, the core with ``hit`` (A): the living agents that a round wounded or killed this
-        tick, ``wounded`` (from `_bullet_hits`) or `struck` (a stray round's kill)."""
+        tick, ``wounded`` (from `_bullet_hits`)."""
         if not self.suppression:
             return core
         others = {name: value for name, value in core.items() if name != "wounded"}
-        return {**others, "hit": core["alive"] & (core["wounded"] | struck) & ~core["round_over"]}
+        return {**others, "hit": core["alive"] & core["wounded"] & ~core["round_over"]}
 
-    def _mate_credit(self, own: State, reached: Any, alive: Any) -> State:
-        """The new ``team_kills`` (A) when the count is on, else nothing: `reached` (S x J) is which teammates each
-        shooter's stray rounds hit. A teammate hit by several shooters counts for the lowest-numbered one, and `alive`
-        leaves out the agents an enemy's rounds hit too: they count as an enemy kill only."""
-        if not self.team_kill_credit:
-            return {}
-        victims = reached & alive[None, :]
-        killer = jnp.argmax(victims, axis=0)
-        mine = (killer[None, :] == jnp.arange(reached.shape[0])[:, None]) & victims.any(axis=0)[None, :]
-        return {"team_kills": own["team_kills"] + mine.sum(axis=1).astype(jnp.int32)}
-
-    def _kills_of(self, reached: Any, before: Any, after: Any) -> Any:
-        """The enemies each shooter killed this tick (A): `reached` (S x J) is who each shooter's rounds hit. An
-        agent killed by several shooters counts for the lowest-numbered one; a teammate's death counts for none."""
-        enemy = self._team[:, None] != self._team[None, :]
-        credited = reached & enemy
-        killer = jnp.argmax(credited, axis=0)
-        died = before & ~after & credited.any(axis=0)
-        mine = killer[None, :] == jnp.arange(reached.shape[0])[:, None]
-        return (mine & died[None, :]).sum(axis=1).astype(jnp.int32)
-
-    def _killer_of(self, reached: Any, before: Any, after: Any, previous: Any) -> Any:
-        """The shooter of each agent's last death (A): `reached` is as in `_kills_of` and the lowest-numbered shooter
-        counts. An agent that died of anything else has -1; a living agent has -1 too, so a respawned one that dies to
-        a blast, fire or a fall does not keep its old killer; a dead agent keeps `previous`."""
-        credited = reached & (self._team[:, None] != self._team[None, :])
-        killer = jnp.where(credited.any(axis=0), jnp.argmax(credited, axis=0), -1).astype(jnp.int32)
+    @staticmethod
+    def _killer_of(killed: Any, before: Any, after: Any, previous: Any) -> Any:
+        """The enemy that made each agent's last death (A), from `killed` (S x J, `_killers` without the teammates). An
+        agent that died of anything else has -1; a living agent has -1 too, so a respawned one that dies to a blast,
+        fire or a fall does not keep its old killer; a dead agent keeps `previous`."""
+        killer = jnp.where(killed.any(axis=0), jnp.argmax(killed, axis=0), -1).astype(jnp.int32)
         return jnp.where(before & ~after, killer, jnp.where(after, -1, previous)).astype(jnp.int32)
 
     def _worn(self, core: State, own: State) -> State:
         """`own` with the armour of each agent's kit of this life, when the kits are drawn."""
         return own if self.kit_table is None else {**own, "armour_groups": core["kit_armour"]}
+
+    @staticmethod
+    def _leaves(core: State) -> Any:
+        """A x 2: the yaw and pitch (degrees) by which the rounds of each agent its motor turns leave (NaN for the
+        others): its view with its aim error, the rest of the last round's kick, which turns the view before the next
+        round leaves, and a stock bot's aim punch by its earlier rounds."""
+        view = core["view"] + core.get("shot_error", 0.0) + core.get("kick_ahead", 0.0)
+        return view.at[:, 1].add(core.get("aim_punch", 0.0))
+
+    def _shot_line(self, core: State, target: Any) -> Any:
+        """A x 2: the yaw and pitch (degrees) each agent's rounds leave by, before the spread: its view and its aim
+        error when a motor turns it, else the line to its `target`."""
+        line = core["positions"][target] - core.get("shot_from", core["positions"])
+        yaw = jnp.degrees(jnp.arctan2(line[:, 1], line[:, 0]))
+        pitch = jnp.degrees(jnp.arctan2(line[:, 2], jnp.hypot(line[:, 0], line[:, 1])))
+        straight = jnp.stack([yaw, pitch], axis=-1)
+        if "view" not in core:
+            return straight
+        view = self._leaves(core)
+        return jnp.where(jnp.isnan(view), straight, view)
+
+    def _off_line(self, core: State, target: Any) -> Any:
+        """A x A: how far each agent is off the line of fire of each shooter (its view, else the line to its `target`),
+        in degrees past the agent's half width; inf for the shooter itself."""
+        way = core["positions"][None, :, :] - core.get("shot_from", core["positions"])[:, None, :]
+        flat = jnp.hypot(way[..., 0], way[..., 1])
+        line = self._shot_line(core, target)
+        yaw = jnp.degrees(jnp.arctan2(way[..., 1], way[..., 0])) - line[:, :1]
+        pitch = jnp.degrees(jnp.arctan2(way[..., 2], flat)) - line[:, 1:]
+        off = jnp.hypot((yaw + 180.0) % 360.0 - 180.0, pitch) - jnp.degrees(jnp.arctan2(BODY_RADIUS, flat))
+        return jnp.where(jnp.eye(flat.shape[0], dtype=jnp.bool_), jnp.inf, off)
 
     def _stray(
         self,
@@ -3603,27 +3743,17 @@ class JaxEngagement:
         nearest: Any,
         d: Any,
         exposure: Any,
-        rounds: Any,
-    ) -> tuple[Any, Any]:
-        """A x A each: whether shooter s's rounds this tick hit agent j besides its target, an enemy and a
-        teammate. They are drawn from a key of their own, so the target's draw keeps its bytes."""
+    ) -> Any:
+        """A x A: whether shooter s's rounds this tick hit enemy j besides its target, in the kill-rate model. They are
+        drawn from a key of their own, so the target's draw keeps its bytes."""
         t = tables
         reach = jnp.minimum(d + BODY_RADIUS, t.cutoff)
         closeness = cone_closeness(core["positions"], nearest, reach, t.spread_tan)
         rate = (self._rate * self._shooter)[:, None] * target[None, :] / (1 + squared / self._half[:, None] ** 2)
-        hit_enemy, hit_mate = stray_chances(
-            t,
-            closeness=closeness,
-            rate=rate,
-            exposure=exposure,
-            rounds=rounds,
-            enemy=sight,
-            team=self._team,
-        )
+        chance = stray_chances(t, closeness=closeness, rate=rate, exposure=exposure, enemy=sight)
         count = len(self.weapons)
         draws = jax.random.uniform(jax.random.fold_in(key, 1), (count, count))
-        alive = core["alive"][None, :]
-        return alive & (draws < hit_enemy), alive & (draws < hit_mate)
+        return core["alive"][None, :] & (draws < chance)
 
     def trace_key(self) -> Hashable:
         return (
@@ -4338,11 +4468,11 @@ class JaxPolicies:
         else:
             yaw = stand_in_yaw(jnp, own[f"{_FIRE}view_yaw"], own[f"{_FIRE}view_from"], positions, sight)
         yaw = driven_yaw(jnp, core.get("view"), yaw)
-        shots = fireperception.shots_of(core["fired_at"], positions, core["shot_db"])
-        area = core["area_index"]
-        end = area[jnp.clip(core["fired_at"], 0, area.shape[0] - 1)]
+        shots = fireperception.shots_of(core["fired_at"] >= 0, positions, core["shot_end"], core["shot_db"])
+        ends = core["shot_end"]
+        end = fireperception.nearest_area(ends, batch._centers)
         seen_from = batch.point_sight(core, shots.impact, end, tick)
-        walled = batch.muffled(core, batch._eyes(core), area)
+        walled = batch.muffled(core, batch._eyes(core), core["area_index"])
         now = jnp.asarray(tick, jnp.float32) * jnp.float32(TICK)
         hearing = deafness.hearing(jnp, core, tick)
         out: State = {f"{_FIRE}view_yaw": yaw, f"{_FIRE}view_from": positions}

@@ -34,7 +34,11 @@ def _lost_to_first_round(level: str) -> float:
 
     def shoot(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
         del params, own
-        return to_intents(order)._replace(fire=jnp.bool_(True), aim_at=jnp.int32(1)), carry
+        # It looks along +x, straight at the other one: at this distance the aim error of a bot can miss for seconds.
+        # A gun that reloads on the order fires nothing.
+        ahead = jnp.zeros(2, jnp.float32)
+        intents = to_intents(order)._replace(fire=jnp.bool_(True), view_change=ahead, reload=jnp.bool_(False))
+        return intents, carry
 
     source = world.yard(sees=True)
     if level == "level1":
@@ -55,6 +59,8 @@ def _lost_to_first_round(level: str) -> float:
             env.step(stay)
         lost = float((1e6 - np.asarray(batch.state["health"])).max())
         if lost > 0:
+            # Both levels play suppression without being asked to.
+            assert np.asarray(batch.state["suppression"]).max() > 0.0
             return lost
     raise AssertionError(f"nobody of {level} hit the player in front of it")
 
@@ -118,10 +124,14 @@ def test_one_shotgun_shell_never_kills_a_second_enemy_outright() -> None:
     rounds, health = 32, 1e6
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),)), AgentSpec(DEFEND, ((10,),))]
     engagement = JaxEngagement(["rifle"] * 3, reactions=[0.1] * 3, guns=[GUNS[PUMP]] * 3, bullet_weapons=[PUMP] * 3)
-    batch = JaxBatch(corridor_map(), agents, seed=5, rounds=rounds, time_limit=20.0, hooks=(engagement,))
+    # They stand at the end of their routes, and an arrival must not end the round.
+    batch = JaxBatch(
+        corridor_map(), agents, seed=5, rounds=rounds, time_limit=20.0, hooks=(engagement,), ends_on_arrival=False
+    )
     batch.state["health"] = np.full((rounds, 3), health, np.float32)
     fired = np.zeros(rounds)
-    for _ in range(20):
+    # The first draw of the gun takes 2.1 s.
+    for _ in range(40):
         batch.step()
         fired += np.asarray(batch.hook_state[0]["gun_shots"])[:, 0]
     assert fired.min() > 0

@@ -23,11 +23,13 @@ Each tick a player takes in at most the nearest heard shot and the nearest seen 
 
 from __future__ import annotations
 
+import math
 from typing import Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
 
+from mapgen.sim import hullfield
 from mapgen.sim.hullfield import HULL_HALF_WIDTH
 from mapgen.sim.settings import PositionNoise
 
@@ -265,17 +267,15 @@ def observation_fields(buffers: FireBuffers) -> dict[str, Any]:
     return buffers._asdict()
 
 
-def shots_of(fired_at: Any, positions: Any, level_db: Any) -> Shots:
-    """The shots of one tick from the engagement model: agent `s` fired at agent `fired_at[s]` (-1 for no
-    shot), so one slot per agent. The round ends at its target; the model draws no tracers."""
-    count = fired_at.shape[0]
-    live = fired_at >= 0
-    target = jnp.clip(fired_at, 0, count - 1)
+def shots_of(live: Any, positions: Any, ends: Any, level_db: Any) -> Shots:
+    """The shots of one tick from the engagement model, one slot per agent: which agents fired (`live`, A) and where
+    the round of each ended (`ends`, A x 3; NaN: it hit nothing). The model draws no tracers."""
+    count = live.shape[0]
     return Shots(
         live=live,
         shooter=jnp.arange(count, dtype=jnp.int32),
         origin=positions,
-        impact=positions[target],
+        impact=ends,
         level_db=jnp.broadcast_to(jnp.asarray(level_db, jnp.float32), (count,)),
         kind=jnp.full(count, IMPACT, jnp.int32),
         tracer=jnp.zeros(count, jnp.bool_),
@@ -324,3 +324,29 @@ def observe_area_fire(amount: Any, *, dt: Any, areas: Any) -> Any:
     faded = jnp.where(faded < FADE_FLOOR, 0.0, faded)
     taken = areas >= 0
     return faded.at[jnp.where(taken, areas, 0)].add(taken.astype(jnp.float32))
+
+
+def open_point(grid: tuple[Any, ...], start: Any, end: Any) -> jax.Array:
+    """Where the straight line from `start` to `end` (points, 3) meets the first wall of the field `grid`, at the
+    sample points of `hull_sights`: the last sample point in open space before it. NaN when nothing is in the way."""
+    floors, free, origin = grid[:3]
+    nx, ny = hullfield._extent(floors)
+    samples = math.ceil(math.hypot(nx, ny)) + 1
+    # Only the part over the field can meet a wall, so the samples go there.
+    delta = end - start
+    step = jnp.where(jnp.abs(delta[:2]) < 1e-6, 1e-6, delta[:2])
+    low = (origin[:2] - hullfield.CELL / 2 - start[:2]) / step
+    high = (origin[:2] + (jnp.asarray([nx, ny], jnp.float32) - 0.5) * hullfield.CELL - start[:2]) / step
+    last = jnp.clip(jnp.min(jnp.maximum(low, high)), 0.0, 1.0)
+    t = last * (jnp.arange(samples, dtype=jnp.float32) + 1.0) / samples
+    points = start + delta * t[:, None]
+    cell = jnp.round((points[:, :2] - origin[:2]) / hullfield.CELL).astype(jnp.int32)
+    inside = (cell[:, 0] >= 0) & (cell[:, 0] < nx) & (cell[:, 1] >= 0) & (cell[:, 1] < ny)
+    i, j = jnp.clip(cell[:, 0], 0, nx - 1), jnp.clip(cell[:, 1], 0, ny - 1)
+    f, room = hullfield._heights(floors, free, (i, j) if len(grid) == 3 else (grid[3], i, j), origin)
+    z = points[:, 2:3]
+    shut = ~jnp.any((f <= z) & (z <= f + room), axis=-1) & jnp.any(jnp.isfinite(f), axis=-1) & inside
+    first = jnp.argmax(shut)
+    before = jnp.where(first > 0, t[jnp.maximum(first - 1, 0)], 0.0)
+    result: jax.Array = jnp.where(jnp.any(shut), start + delta * before, jnp.nan)
+    return result

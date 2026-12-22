@@ -40,7 +40,7 @@ def _level1_damage(weapon: str, distance: float, pellets: int, slots: int | None
         [weapon] * SHOOTERS, [0.1] * SHOOTERS, aim_spread=[0.0] * SHOOTERS, pellet_slots=[slots or pellets] * SHOOTERS
     )
     self_target = jnp.arange(SHOOTERS, dtype=jnp.int32)
-    lost, landed, _ = bullets.tick(
+    lost, landed, *_ = bullets.tick(
         key=jax.random.key(3),
         shots=jnp.ones(SHOOTERS, jnp.int32),
         target=self_target,

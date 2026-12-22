@@ -99,7 +99,8 @@ def test_the_bullets_of_the_engagement_give_the_punch_of_the_damage_they_take() 
         "bodies": jnp.array([[False, True], [False, False]]),
     }
     for extra in ({}, through):
-        lost, _, _, punch = bullets.tick_with_punch(**args, **extra)
+        hits = bullets.tick(**args, **extra)
+        lost, punch = hits.lost, hits.punch
         assert float(lost[1]) > 0.0
         assert float(punch[1]) == pytest.approx(min(0.1 * float(lost[1]), 4.0))
         assert math.isnan(float(punch[0]))

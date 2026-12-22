@@ -415,8 +415,8 @@ rows:
     value: "0.3 s, in the 0.15 to 0.6 s range that training samples. The recorded rounds hold it only to about 0.2 to 0.6 s: people turn toward an enemy before it is in sight, and their first shot (median 0.59 s) has the choice to shoot in it."
     implemented_at: [mapgen.sim.limits.MIN_REACTION]
     engine_check: none
-    parity_case: none
-    used_by: [level0]
+    parity_case: unguarded
+    used_by: [level0, level1, level2]
     owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
   - id: aim.tracking_lag
     rule: A bot aims at where a moving target was a short time ago.
@@ -1073,7 +1073,7 @@ rows:
   - id: w7.recoil_view_kick
     rule: "Each round kicks the view up and sideways by a random draw from the weapon's ranges. The kick turns the view over 7 server ticks. A round that leaves earlier than that replaces it."
     source: theater
-    value: "theater recoil ranges, times 1.8496 for a kick that plays to its end and 1.7285 for one that the next round replaces after 6 ticks (static read; a client rose 1.43 on the m249 and 1.74 on the m4a1). A puppet of our plugin rises 1.48 on the m249, 1.72 on the m4a1 and 1.89 on the ump45: the server turns its view only while its weapon prediction is off, which the plugin does during each of its commands. A step turns the view by what plays in it, and the rest comes in the next step. Levels 0 and 1 use one order: the rounds leave, the kick turns the view, the bot looks, the bot turns. The part that plays between the bot's turn and its next round turns that round and is not seen before. Level 2 has no learner. The recoil is that of the gun in hand (from the kit, a switch or a pickup)."
+    value: "theater recoil ranges, times 1.8496 for a kick that plays to its end and 1.7285 for one that the next round replaces after 6 ticks (static read; a client rose 1.43 on the m249 and 1.74 on the m4a1). A puppet of our plugin rises 1.48 on the m249, 1.72 on the m4a1 and 1.89 on the ump45: the server turns its view only while its weapon prediction is off, which the plugin does during each of its commands. A step turns the view by what plays in it, and the rest comes in the next step. When a gun fires several rounds in one step, each later one leaves with the kick of those before it, at every level (`kick_between`). Levels 0 and 1 use one order: the rounds leave, the kick turns the view, the bot looks, the bot turns. The part that plays between the bot's turn and its next round turns that round and is not seen before. Level 2 has no learner. The recoil is that of the gun in hand (from the kit, a switch or a pickup)."
     implemented_at: [mapgen.sim.level0recoil.after_shots]
     engine_check: tests/sim/test_level0_recoil.py::test_held_fire_climbs_as_far_as_the_client_measured
     parity_case: recoil_view_climb
@@ -1307,7 +1307,7 @@ rows:
   - id: w31.bullet_damage_model
     rule: "With `combat` on, level 1 plays each round with an aim error and a spread, and takes health by the hit group. Level 2 always does."
     source: model_choice
-    value: "same TUG hit-group map and damage function as level 0: every factor (distance, bodies, hit group, armour) before the cap at full health, then one rounding for each bullet. Disc spread and pellets as level 0, an optional heavy-tailed human aim error. A shooter that stands for a puppet has no aim punch on its bullets (row `w8.recoil_aim_punch`). All rounds of a step count together at levels 1 and 2, so two bots can kill each other in one step. Level 0 plays them in order (row `w40.target_shoots_back`)."
+    value: "same TUG hit-group map and damage function as level 0: every factor (distance, bodies, hit group, armour) before the cap at full health, then one rounding for each bullet. Disc spread and pellets as level 0, an optional heavy-tailed human aim error. A shooter that stands for a puppet has no aim punch on its bullets (row `w8.recoil_aim_punch`). All rounds of a step count together at levels 1 and 2, so two bots can kill each other in one step. Level 0 plays them in order (row `w40.target_shoots_back`). A bot whose level 0 holds its trigger fires along its view, with or without an enemy in sight. A round can hit every player with an open line from the eye of its shooter. Smoke, fog and a flash do not stop it."
     implemented_at: [mapgen.sim.jaxbullets.BulletHits, mapgen.sim.jaxmotor.landing_damage]
     engine_check: none
     parity_case: shot_damage_no_armour
@@ -1327,7 +1327,7 @@ rows:
     source: theater
     value: "the TUG theater's damage curves and hit-group factors, and the TUG hit shapes, at every level. A drawn weapon of level 0 reads them from `weapon_stats.json`. The rest reads `theater_values.json`, and the ammo of a pistol from `weapon_stats.json`."
     implemented_at: [mapgen.sim.bullet_hits.jax_round_damage]
-    engine_check: none
+    engine_check: tests/sim/test_trigger_and_hits.py::test_the_bullets_of_the_levels_take_the_health_the_engine_measured
     parity_case: shot_damage_off_chest
     used_by: [level0, level1, level2]
     owner: "#3921"
@@ -1361,12 +1361,12 @@ rows:
   - id: w37.penetration
     rule: "A round goes through thin walls and bodies and loses damage."
     source: engine
-    value: "bodies, level 1 bullet model: a round along a line hits every opponent on it, nearest first. Each hit takes the ammo penetration power at its distance minus the penetration value P. At 0 or less the round stops. Damage is scaled by the ammo penetration-damage curve read at P, before the cap at full health and the rounding. A body adds its cost 35 (TUG 3.9) times its thickness 16 (an assumed width) to P. Level 0 has one opposing body, so a round has nothing behind it. Walls, level 0: `mapgen.sim.bullet_pierce.solid_on_line` adds up the solid on the line of a round times the cost of its material, and the share of the damage follows from the sum. A wall of unknown material or a too thick one stops the round, and so does every wall for a launcher's round. The rounds of one step share one line. `mapgen.sim.wall_penetration` states the same rule for a list of surfaces. Levels 1 and 2 have no walls in it yet (#4058). The engine confirms the wall rule: 10 bullets each of 5.45 and 7.62x51 behind no wall, 4.06 and 12.08 units of wall took 244/0/0 and 478/48/48, as the rule gives at 50 a unit. In the running game every brush face and displacement has the default surface property (447 traced points, all index 0: walls, wood, glass, grate, sand, displacement), so its cost is 50 and never halved, whatever the texture's file says. The trace read the index, not the name, and no static prop. Rule: the bullet-penetration page of the developer docs."
+    value: "levels 1 and 2: a round along a line hits every living player on it, teammates too, nearest first (at most 4), and loses power in every wall between. Each hit takes the ammo penetration power at its distance minus the penetration value P. At 0 or less the round stops. Damage is scaled by the ammo penetration-damage curve read at P, before the cap at full health and the rounding. A body adds its cost 35 (TUG 3.9) times its thickness 16 (an assumed width) to P. Level 0 has one opposing body, so a round has nothing behind it. `mapgen.sim.wall_penetration` plays the wall rule for a list of surfaces. Levels 1 and 2 play the wall rule on the hull field by the same function (cells of 8 units, so a thinner wall counts as 8 units). They read at most 2 lines through walls in one tick, those of the players nearest to a line of fire. A closed door that a player opens is no wall for a round (`door.bullets`). Glass and grates count as solid walls. A wall of unknown material stops the round. A teammate behind a wall loses nothing. The engine confirms the wall rule: 10 bullets each of 5.45 and 7.62x51 behind no wall, 4.06 and 12.08 units of wall took 244/0/0 and 478/48/48, as the rule gives at 50 a unit. In the running game every brush face and displacement has the default surface property (447 traced points, all index 0: walls, wood, glass, grate, sand, displacement), so its cost is 50 and never halved, whatever the texture's file says. The trace read the index, not the name, and no static prop. Rule: the bullet-penetration page of the developer docs. Walls, level 0: `mapgen.sim.bullet_pierce.solid_on_line` adds up the solid on the line of a round times the cost of its material, and the share of the damage follows from the sum. A wall of unknown material or a too thick one stops the round, and so does every wall for a launcher's round. The rounds of one step share one line. `mapgen.sim.wall_penetration` states the same rule for a list of surfaces."
     implemented_at: [mapgen.sim.bullet_pierce.chain_factors]
     engine_check: "tests/sim/test_wall_penetration.py::test_a_target_behind_a_brush_wall_loses_what_the_engine_measured"
     parity_case: through_a_body
-    used_by: [level1, level2]
-    owner: "#4045: bodies #4057, walls #4058. No run measured the thickness of a body"
+    used_by: [level0, level1, level2]
+    owner: "#4045: walls at level 0 #4058. No run measured the thickness of a body"
   - id: w38.damage_falloff
     rule: "Damage falls with distance. The `maxrange` key can stop a bullet."
     source: theater
@@ -1378,13 +1378,40 @@ rows:
     owner: "#4024, #3928"
   - id: w39.bullet_friendly_fire
     rule: "A round that hits a teammate hurts it."
-    source: not_modelled
-    value: "the factor is 0 for every gun. In the game a bullet does the damage factor of `friendly_fire.damage_factor`: 0.25, and 0 in a spawn area."
-    implemented_at: [mapgen.sim.jaxguns.stray_chances]
-    engine_check: none
-    parity_case: none
-    used_by: [level1]
+    source: engine
+    value: "the damage factor of `friendly_fire.damage_factor`: 0.25, and 0 when either player stands in the spawn area of its team. It multiplies the damage before the cap and the rounding. The teammate takes penetration power from the round as an enemy does. A round passes a teammate whose hull overlaps the shooter's: in the game two players never overlap, but bots without a motor stand on one point. Level 0 has no teammate."
+    implemented_at: [mapgen.sim.jaxresupply.friendly_factor]
+    engine_check: "tests/sim/test_trigger_and_hits.py::test_a_teammate_loses_the_share_of_a_bullet_that_the_game_measured"
+    parity_case: unguarded
+    used_by: [level1, level2]
     owner: "#4255"
+  - id: bullet.leaves_at_the_trigger
+    rule: "A round leaves when its shooter pulls the trigger. The game does not ask if the shooter sees an enemy."
+    source: engine
+    value: "a learner's bot fires at each trigger pull of its level 0, along its view and with its aim error, at all levels. Its muzzle event has the place where the round ends. `tests/sim/test_trigger_and_hits.py` checks it at levels 1 and 2. The scripted opponents pull their trigger by a rule: an enemy in sight for the reaction time, and an open line after the move."
+    implemented_at: [mapgen.sim.jaxbatch.JaxEngagement]
+    engine_check: none
+    parity_case: blind_fire
+    used_by: [level0, level1, level2]
+    owner: "#4272"
+  - id: tick.order_of_a_shot
+    rule: "In one tick all players move first. Then the simulator looks for open lines at the new places, and then the rounds land."
+    source: model_choice
+    value: "the same order at all levels. The game handles the players one after the other. So a player that is handled later can still be at its old place when a round lands."
+    implemented_at: [mapgen.sim.jaxbatch.JaxEngagement]
+    engine_check: none
+    parity_case: unguarded
+    used_by: [level0, level1, level2]
+    owner: "#4310"
+  - id: kill.credit
+    rule: "The player whose round takes the last health of a player gets the kill."
+    source: engine
+    value: "rounds of one tick have no order. When more than one player hit the dead player in that tick, one of them gets the kill at random. So a death is never counted twice. A kill of a teammate is no kill of an enemy, and it has its own count."
+    implemented_at: [mapgen.sim.jaxbatch.JaxEngagement]
+    engine_check: none
+    parity_case: unguarded
+    used_by: [level1, level2]
+    owner: "#4299"
   - id: friendly_fire.damage_factor
     rule: "A teammate takes a quarter of the damage of a blast or a fire. If it or the attacker is in a spawn zone of their team, it takes none. The attacker itself takes all of it."
     source: engine
@@ -1910,11 +1937,11 @@ rows:
   - id: w57.suppression
     rule: "A round that passes close to a head raises its suppression, which holds and then decays."
     source: measured
-    value: "within 64 units of the head segment. Hold 1.1093 s and decay measured. Increment and resistance from the theater. Blasts and flashbangs: `w57.suppression_from_blasts`."
+    value: "within 64 units of the head segment. Hold 1.1093 s and decay measured. Increment and resistance from the theater. On in both levels: each living enemy whose head the round passes gets it, with an open line, and a teammate does not. No increment of a pistol has been read from the theater, so its rounds add none here. Blasts and flashbangs: `w57.suppression_from_blasts`."
     implemented_at: [mapgen.sim.jaxsuppression.Suppression]
     engine_check: tests/sim/test_suppression.py::test_the_level_holds_then_falls_at_the_measured_rate
-    parity_case: none
-    used_by: [level1]
+    parity_case: unguarded
+    used_by: [level1, level2]
     owner: "#3921"
   - id: w57.suppression_from_blasts
     rule: "Explosions, flashbangs and passing rockets raise suppression."
@@ -1922,8 +1949,8 @@ rows:
     value: "a blast raises the suppression of each player it reaches by 100, with a hold time of 0. The theater's resistance does not apply (static read, `suppression.blast.*` in `static_reads`). A flashbang adds 100 times one minus distance over 1500 units, times 1 in front, 0.7 beside and 0.4 behind the player. The hit of a fire adds none. A blast or flash suppresses each player that its line reaches. A passing rocket adds none beyond its blast. The aim of a stock bot does not get wider: at level 100 its median angle is 3.53 degrees at 500 units and 3.57 at 1000, and in the control at level 0 it is 3.72 and 3.40 (20 tries each)."
     implemented_at: [mapgen.sim.jaxsuppression.step]
     engine_check: tests/sim/test_blast_suppression.py::test_a_blast_has_no_hold_so_the_level_falls_at_once
-    parity_case: none
-    used_by: [level1]
+    parity_case: unguarded
+    used_by: [level1, level2]
     owner: "#4034"
   - id: w58.suppression_sway
     rule: "Suppression widens a player's sway by its stance."
@@ -1931,8 +1958,8 @@ rows:
     value: "standing angle measured, crouch fraction from the theater, prone 0.2 from the design. No round reads the sway. The screen effect is not modelled."
     implemented_at: [mapgen.sim.jaxsuppression.sway_degrees]
     engine_check: tests/sim/test_suppression.py::test_the_sway_radius_at_a_held_level_matches_the_engine_s_sway_angle
-    parity_case: none
-    used_by: [level1]
+    parity_case: unguarded
+    used_by: [level1, level2]
     owner: "#3921"
   - id: w59.drop_on_death
     rule: "A dead player's primary guns, in hand or put away, become items at its death position, each with its loaded clip. A gun of the secondary slot and a gun with an empty magazine never drop: a round in the chamber alone does not count. One grenade of each kind that it holds drops, and the others are gone. A player that dies in its own spawn zone drops nothing; a bot of the bot team does."

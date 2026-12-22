@@ -271,6 +271,12 @@ def _fire_cycle(level: str) -> float:
     return _rounds_fired(_gun(level, "magazine"))
 
 
+def _blind_fire(level: str) -> float:
+    """The rounds a gun fires at the sky in the window from its first round, with the trigger held and no enemy in
+    view."""
+    return _rounds_fired(_gun(level, "at_the_sky"))
+
+
 def _semi_only(level: str) -> float:
     """The rounds a semi-only gun fires in the window from its first round while the trigger stays held."""
     return _rounds_fired(_gun(level, "semi"))
@@ -395,8 +401,10 @@ def _rack_wait(level: str) -> float:
 # narrower error changes the share.
 SPREAD_CASE = world.RoundCase("weapon_m4a1", 8000.0, 0.0, True)
 AIM_ERROR_CASE = world.RoundCase("weapon_m4a1", 400.0, 2.0, False)
-# Two rounds in one step: each lands on its own.
+# Two rounds in one step: the second leaves with the kick of the first. Far away it always misses for that. Near by most
+# of them hit, so a level that loses the second round fails there.
 BURST_CASE = SPREAD_CASE._replace(rounds=2)
+NEAR_BURST_CASE = BURST_CASE._replace(distance=300.0)
 PELLETS_CASE = world.RoundCase("weapon_m590", 600.0, 0.0, True)
 
 
@@ -627,6 +635,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "shot_damage_from_the_side": (_shot_from_the_side, 0.01),
     "shot_kills_from_full_health": (_shot_kills_from_full_health, 0.01),
     "fire_cycle": (_fire_cycle, 0.0),
+    "blind_fire": (_blind_fire, 0.0),
     "burst_fire": (_burst, 0.0),
     "semi_only_fire": (_semi_only, 0.0),
     "magazines": (_magazines, 0.0),
@@ -641,6 +650,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "spread_cone": (functools.partial(_round_hits, SPREAD_CASE), None),
     "aim_error": (functools.partial(_round_hits, AIM_ERROR_CASE), None),
     "rounds_in_one_step": (functools.partial(_round_damage, BURST_CASE), None),
+    "rounds_in_one_step_near": (functools.partial(_round_damage, NEAR_BURST_CASE), None),
     "shotgun_pellets": (functools.partial(_round_damage, PELLETS_CASE), None),
     "recoil_view_climb": (recoil_climb, None),
     "recoil_corrected_6_ticks": (functools.partial(_recoil_corrected, 6), 0.05),

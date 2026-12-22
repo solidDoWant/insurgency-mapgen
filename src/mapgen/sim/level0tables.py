@@ -223,7 +223,7 @@ def map_world(sim: SimMap, mesh: CollisionMesh) -> SimMap:
     pad = hullfield.PAD
     box = np.concatenate([corners[:, :2].min(axis=0) - pad, corners[:, :2].max(axis=0) + pad])
     span = (float(corners[:, 2].min()) - pad * 4, float(corners[:, 2].max()) + pad * 4)
-    triangles = hullfield.mesh_triangles(mesh)
+    triangles = hullfield.mesh_triangles(mesh, materials=mesh.face_materials)
     field = _field_with_doors(sim, mesh, triangles, box=box, span=span)
     return replace(sim, hull_field=field)
 

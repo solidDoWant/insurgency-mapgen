@@ -17,7 +17,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import explosives, level0env, level0weapons
+from mapgen.sim import explosives, level0env, level0guns, level0weapons
 from mapgen.sim import sight as sightrule
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import DEFAULT_SMOKE_LIFE_TICKS
@@ -26,8 +26,8 @@ from mapgen.sim.hullfield import PAD, HullField, build_field
 from mapgen.sim.jaxguns import gun_state, gun_tables
 from mapgen.sim.jaxmotor import idle_intents
 from mapgen.sim.kits import attacker_weapons
-from mapgen.sim.level0hook import Level0Switches, scripted_level0
-from mapgen.sim.level0recoil import kick_before_shot
+from mapgen.sim.level0hook import Level0Hook, Level0Switches, scripted_level0
+from mapgen.sim.level0recoil import kick_before_shot, kick_between
 from mapgen.sim.level0tables import region_world
 from mapgen.sim.level1env import Action, Level0Plug, Level1Config, Level1Env, Opponents, no_action
 from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap, visibility_matrix, with_water
@@ -285,7 +285,7 @@ def level1_env(
         level0=Level0Plug(level0, carry=carry, switches=Level0Switches() if switches is None else switches)
         if combat
         else None,
-        hull_field=field_of(source),
+        hull_field=field_of(source) if field is None else field,
     )
     far = np.asarray(env.batch.state["positions"]).copy()
     far[:, 0] = np.asarray(start, np.float32)
@@ -383,6 +383,7 @@ def level2_env(
     walks: bool = True,
     zone: Sequence[int] = (),
     server: GameSettings | None = None,
+    field: HullField | None = None,
     **config: Any,
 ) -> Any:
     """Level 2's world with one bot of `side` spawned in the area of `start`, ordered aggressively to the area of `goal`
@@ -391,7 +392,7 @@ def level2_env(
     `stage` (else the one-checkpoint stage), `size` (bots on each side), `rounds`, the explosive `tables`, the `server`
     settings and `config` (other fields of `Level2Config`) make other worlds. Without `walks` nobody has an order.
     `zone`: more areas of the objective. A bot can be ordered only to an area that the stage's plans name, and these
-    are named."""
+    are named. `field` is the hull field, built from `source` unless given."""
     from mapgen.sim.level2env import (  # noqa: PLC0415
         UTILITY_NONE,
         CommanderKnobs,
@@ -425,7 +426,7 @@ def level2_env(
         settings,
         3,
         episode=drawn if server is None else replace(drawn, settings=server),
-        hull_field=field_of(source),
+        hull_field=field_of(source) if field is None else field,
         explosive_tables=tables,
     )
 
@@ -606,6 +607,7 @@ def _shot_in(
         has=jnp.asarray([True, False]),
         target=jnp.asarray([1, 0], jnp.int32),
         distance=jnp.full(2, distance, jnp.float32),
+        walls=jnp.where(jnp.eye(2, dtype=jnp.bool_), jnp.inf, 0.0),
     )
     return 100.0 - float(after["health"][1])
 
@@ -757,7 +759,9 @@ def corrected_level0(ticks: int, steps: int = 20) -> np.ndarray[Any, Any]:
     for k in range(steps):
         action = level0env.scripted_policy(obs, jax.random.key(k))
         turn = jnp.stack([jnp.zeros_like(obs.pitch), -obs.pitch], axis=-1)
-        action = _standing(action)._replace(fire=jnp.ones_like(action.fire), view_change=turn)
+        # No aim: a bot holds its view still while it reacts to a new target.
+        no_aim = {"aim_at": jnp.full_like(action.aim_at, -1), "has_aim_point": jnp.zeros_like(action.has_aim_point)}
+        action = _standing(action)._replace(fire=jnp.ones_like(action.fire), view_change=turn, **no_aim)
         pitch, clip = float(leaves(state, action)), int(state.gun["clip"][0, 0])
         result = stepper(state, action)
         state, obs = result.state, result.observation
@@ -771,7 +775,10 @@ def _hold_and_correct(params: Any, carry: Any, own: Any, order: Any) -> tuple[An
 
     del params
     turn = jnp.stack([jnp.float32(0.0), -own.view[1]])
-    return to_intents(order)._replace(fire=jnp.bool_(True), reload=jnp.bool_(False), view_change=turn), carry
+    # No reload: an order asks for one when no enemy is in sight, and level 0's own case never does.
+    # No aim either: a bot holds its view still while it reacts to a new target, and its rounds leave meanwhile.
+    own_view = {"aim_at": jnp.int32(-1), "has_aim_point": jnp.bool_(False), "view_change": turn}
+    return to_intents(order)._replace(fire=jnp.bool_(True), reload=jnp.bool_(False), **own_view), carry
 
 
 def corrected_level1(ticks: int, steps: int = 20) -> np.ndarray[Any, Any]:
@@ -1598,9 +1605,14 @@ def rounds_level1(case: RoundCase) -> np.ndarray[Any, Any]:
         "round_over": jnp.zeros((), jnp.bool_),
     }
 
+    hook = next(h for h in env.batch.hooks if isinstance(h, Level0Hook))
+    recoil = jax.tree.map(lambda leaf: leaf[0], hook.recoil_tables)
+
     def health_lost(key: Any) -> Any:
+        # The hook gives each round of the step the kicks of the rounds before it.
+        kicks = kick_between(recoil, jax.random.fold_in(key, 1), level0guns.ROUNDS_PER_STEP)
         after, *_ = engagement._bullet_hits(
-            core,
+            {**core, "kick_between": jnp.asarray(core["kick_between"]).at[0].set(kicks)},
             {},
             key=key,
             guns={"shots": jnp.asarray([case.rounds, 0], jnp.int32), "kit": jnp.arange(2)},
@@ -1608,6 +1620,7 @@ def rounds_level1(case: RoundCase) -> np.ndarray[Any, Any]:
             has=jnp.asarray([True, False]),
             target=jnp.asarray([1, 0], jnp.int32),
             distance=jnp.full(2, case.distance, jnp.float32),
+            walls=jnp.where(jnp.eye(2, dtype=jnp.bool_), jnp.inf, 0.0),
         )
         return UNHURT - after["health"][1]
 

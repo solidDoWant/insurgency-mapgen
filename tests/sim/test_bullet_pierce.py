@@ -26,7 +26,7 @@ def _fire(weapon: str, *, switch: bool, side: float = 0.0) -> np.ndarray[Any, An
     bullets = BulletHits([weapon] * 3, [0.1] * 3, aim_spread=[0.0] * 3)
     positions = jnp.asarray([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [200.0, side, 0.0]], jnp.float32)
     opponents = jnp.asarray([[False, True, True], [False] * 3, [False] * 3])
-    lost, _, _ = bullets.tick(
+    lost, *_ = bullets.tick(
         key=jax.random.key(0),
         shots=jnp.asarray([1, 0, 0], jnp.int32),
         target=jnp.asarray([1, 0, 0], jnp.int32),
@@ -104,26 +104,6 @@ def test_the_bullet_model_gives_the_factors_of_the_shared_chain_for_two_bodies()
     assert lost[2] == bullet_damage.health_taken(whole * factors[1])
 
 
-def test_a_batch_lets_a_round_reach_only_living_opponents() -> None:
-    from mapgen.sim.agentspec import AgentSpec  # noqa: PLC0415
-    from mapgen.sim.guns import GUNS  # noqa: PLC0415
-    from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement  # noqa: PLC0415
-    from tests.sim.jax_support import ATTACK, DEFEND, corridor_map  # noqa: PLC0415
-
-    gun = GUNS["weapon_m4a1"]
-    engagement = JaxEngagement(
-        ["rifle"] * 3, guns=[gun] * 3, bullet_weapons=["weapon_m4a1"] * 3, reactions=[0.1] * 3, rate_scales=[0.0] * 3
-    )
-    agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))]
-    JaxBatch(corridor_map(), agents, seed=1, rounds=1, time_limit=5.0, hooks=(engagement,))
-    reach = np.asarray(engagement._opponents({"alive": jnp.asarray([True, True, True])}))
-    # A friendly body is skipped, and so is a dead one.
-    assert reach.tolist() == [[False, False, True], [False, False, True], [True, True, False]]
-    dead = np.asarray(engagement._opponents({"alive": jnp.asarray([True, True, False])}))
-    assert not dead[:, 2].any()
-    assert dead[2].tolist() == [True, True, False]
-
-
 def test_a_batch_round_hits_two_opponents_in_line() -> None:
     from types import SimpleNamespace  # noqa: PLC0415
 
@@ -160,6 +140,7 @@ def test_a_batch_round_hits_two_opponents_in_line() -> None:
         has=jnp.asarray([True, False, False]),
         target=jnp.asarray([1, 0, 0], jnp.int32),
         distance=jnp.full(3, 100.0, jnp.float32),
+        walls=jnp.where(jnp.eye(3, dtype=jnp.bool_), jnp.inf, 0.0),
     )
     health = np.asarray(after["health"])
     assert health[0] == 100.0
