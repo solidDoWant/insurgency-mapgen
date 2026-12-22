@@ -12,7 +12,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import level0env
+from mapgen.sim import level0env, weightmotion
 from mapgen.sim.hullfield import (
     FATAL_DROP,
     GRAVITY,
@@ -23,6 +23,7 @@ from mapgen.sim.hullfield import (
     fall_step,
     hull_move,
 )
+from mapgen.sim.jaxmotor import RUN_SPEED
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.regions import RegionSource
 from tests.sim.test_hull_clip import SIDE, SPACING, _box_mesh
@@ -231,18 +232,86 @@ def test_a_learner_that_walks_off_a_ledge_falls_over_ticks_and_pays_the_engines_
     assert lost[-1] == lost[landed]
 
 
+def _fly_off(top: float, back: bool) -> tuple[np.ndarray, np.ndarray, int, float]:
+    """The x and the height after each tick of a learner that runs off a ledge `top` high, the tick it leaves the
+    ground, and its speed along x at the end of that tick. From the next tick on it has no move order, or with `back`
+    an order to run back over the edge."""
+    config = replace(
+        level0env.Level0Config(batch=1, episode_seconds=12.0, falling=True),
+        region_sources={"ledge_coop": _ledge_yard(top=top)},
+        region_count=1,
+        held_out=(),
+    )
+    state, obs = level0env.reset(jax.random.key(3), config)
+    position = state.motors.position.at[:, 0].set(jnp.array([SPACING / 2, 0.0, top], jnp.float32))
+    state = state._replace(motors=state.motors._replace(position=position))
+    stepper = jax.jit(level0env.step)
+    xs, heights, left, speed = [], [], None, 0.0
+    for k in range(40):
+        action = level0env.scripted_policy(obs, jax.random.key(k))
+        goal = (400.0, 0.0, 0.0) if left is None or not back else (-100.0, 0.0, top)
+        action = action._replace(
+            move_point=jnp.array([goal], jnp.float32),
+            has_move_point=jnp.array([left is None or back]),
+            speed=jnp.array([RUN_SPEED], jnp.float32),
+        )
+        result = stepper(state, action)
+        state, obs = result.state, result.observation
+        if left is None and float(state.fall_speed[0, 0]) > 0.0:
+            left, speed = k, float(state.walk.velocity[0, 0])
+        xs.append(float(state.motors.position[0, 0, 0]))
+        heights.append(float(state.motors.position[0, 0, 2]))
+    assert left is not None
+    return np.array(xs), np.array(heights), left, speed
+
+
+def test_a_stop_order_does_not_hold_a_learner_in_the_air() -> None:
+    top, dt = 128.0, level0env.Level0Config().dt
+    xs, heights, left, speed = _fly_off(top, back=False)
+    seconds = math.sqrt(2.0 * top / GRAVITY)
+    landed = left + math.ceil(seconds / dt - 1e-6) - 1
+    assert heights[landed - 1] > 1.0
+    assert heights[landed] == pytest.approx(0.0, abs=1e-3)
+    # It flies on at the speed it left the ledge with for the time of the fall (0.57 s: 96 units at the full run speed),
+    # give or take the tick it lands in.
+    assert speed > 0.9 * RUN_SPEED
+    assert xs[landed] - xs[left - 1] == pytest.approx(speed * seconds, abs=speed * dt)
+    assert np.diff(xs[left : landed + 1]) == pytest.approx(speed * dt, abs=0.01)
+    # On the ground it stops.
+    assert xs[-1] == xs[-2]
+
+
+def test_an_order_to_run_back_in_the_air_does_not_take_a_learner_back_over_the_edge() -> None:
+    top = 128.0
+    xs, heights, left, _ = _fly_off(top, back=True)
+    # The order brakes it in the air, and then moves it back at the little speed that the air allows.
+    assert xs[left + 1] > xs[left]
+    assert xs[left + 1] - xs[left] < RUN_SPEED * 0.1
+    assert np.diff(xs[left + 1 : left + 5]).min() >= -weightmotion.AIR_GAIN_SPEED * 0.1 * 1.05
+    assert xs.min() >= SPACING / 2 - 1.0
+    assert xs[heights < 1.0].min() >= EDGE
+    assert heights[-1] == pytest.approx(0.0, abs=1e-3)
+
+
 def test_a_learner_that_walks_off_a_ledge_lands_in_one_tick_when_falling_is_off() -> None:
     heights = _walk(False).heights
     assert set(np.round(heights, 3)) == {PLATEAU, 0.0}
 
 
 AWAY = (300.0, 300.0, 0.0)
-ENEMY_BELOW = (211.0, -142.0, 0.0)  # the enemy walks to about x 246, y 4 on the ground, in the learner's way
+# A learner that walks off the ledge on this line lands at about x 234.
+LANE_Y = -22.0
+ENEMY_BELOW = (172.0, -160.0, 0.0)  # the enemy walks to where the learner comes down, and waits there
+
+
+def _over(enemy: tuple[float, float, float]) -> _Walk:
+    """The walk off the ledge along `LANE_Y` with an enemy that starts at `enemy`."""
+    return _walk(True, start=(SPACING, LANE_Y, PLATEAU), goal=(400.0, LANE_Y, 0.0), enemy=enemy, steps=40)
 
 
 def test_an_enemy_far_below_does_not_hold_a_falling_learner() -> None:
-    free = _walk(True, enemy=AWAY, steps=40)
-    below = _walk(True, enemy=ENEMY_BELOW, steps=40)
+    free = _over(AWAY)
+    below = _over(ENEMY_BELOW)
     first = int(np.argmax(free.heights < PLATEAU - 1e-3))
     # While the learner's box is clear of the enemy's at the start and the end of the step, it moves as it does
     # with no enemy near, over the enemy's head.
@@ -255,7 +324,7 @@ def test_an_enemy_far_below_does_not_hold_a_falling_learner() -> None:
 
 
 def test_a_learner_falling_over_an_enemy_lands_on_his_head_and_never_ends_a_step_inside_his_box() -> None:
-    below = _walk(True, enemy=ENEMY_BELOW, steps=40)
+    below = _over(ENEMY_BELOW)
     over_him = np.all(
         np.abs(below.enemy[:, :2] - np.stack([below.xs, below.ys], axis=-1)) < 2 * HULL_HALF_WIDTH, axis=-1
     )
@@ -268,8 +337,8 @@ def test_a_learner_falling_over_an_enemy_lands_on_his_head_and_never_ends_a_step
 
 
 def test_a_learner_that_falls_onto_an_enemy_stands_on_his_head_while_he_stays() -> None:
-    free = _walk(True, enemy=AWAY, steps=40)
-    held = _walk(True, enemy=ENEMY_BELOW, steps=40)
+    free = _over(AWAY)
+    held = _over(ENEMY_BELOW)
     first = int(np.argmax(free.heights < PLATEAU - 1e-3))
     landed = first + int(np.argmin(free.speeds[first:] > 0.0))
     assert held.heights[landed] == pytest.approx(STANCE_HEIGHTS[0], abs=1e-3)

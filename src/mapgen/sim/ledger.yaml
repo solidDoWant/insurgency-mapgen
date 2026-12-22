@@ -256,6 +256,15 @@ rows:
     parity_case: none
     used_by: [movement, level0]
     owner: "#50"
+  - id: fall.air_control
+    rule: A player in the air keeps its speed and direction and can steer only a little. An order to stop does nothing, and an order to go back stops it fast but takes it back slowly.
+    source: engine
+    value: "no friction. While the speed along the ordered direction is below 30 units/s, the player gains 10 x its ordered speed a second along it. Static read of `CGameMovement::AirAccelerate` (0x1fd930), which `CINSGameMovement::AirMove` (0x2295e0) uses unchanged. The 10 is `sv_airaccelerate` from the console of a running server. The top speed of the gait still cuts the velocity in each tick. A peek, a strafe and a slide do not start or go on in the air, except a slide that began on the ground. The scripted target of level 0 has no velocity: it still turns and stops in the air."
+    implemented_at: [mapgen.sim.weightmotion.air_step]
+    engine_check: none
+    parity_case: drop_drift
+    used_by: [movement, level0, level1, level2]
+    owner: "#3916"
   - id: fall.view_kick
     rule: "A landing after a fall kicks the view that the player sees up and to a random side. The kick fades like that of a hit."
     source: engine

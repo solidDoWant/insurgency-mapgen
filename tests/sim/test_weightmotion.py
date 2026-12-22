@@ -3,6 +3,7 @@ and distances are the ones a static read of the server library gives."""
 
 import json
 from pathlib import Path
+from typing import Any
 
 import jax.numpy as jnp
 import numpy as np
@@ -164,3 +165,44 @@ def test_a_blocked_step_leaves_the_speed_that_was_made() -> None:
 def test_the_kit_weight_input_is_the_weight_over_the_heaviest_kit() -> None:
     weight = kit_values.weapon_kit_weight(kit_values.load(), "weapon_m4a1")
     assert float(wm.weight_input(weight)) == pytest.approx(weight / 640.0)
+
+
+def _fly(start: tuple[float, float], wish: tuple[float, float], seconds: float, dt: float = 0.1) -> tuple[Any, Any]:
+    """The velocity at the end of a fall of `seconds` with the run order `wish` (0, 0: none), and the way it covers."""
+    velocity, place = jnp.asarray(start, jnp.float32), np.zeros(2)
+    for _ in range(round(seconds / dt)):
+        velocity, move = wm.air_step(velocity, jnp.asarray(wish, jnp.float32) * 1e5, jnp.inf, _top(RUN), dt)
+        place = place + np.asarray(move)
+    return np.asarray(velocity), place
+
+
+def test_a_bot_in_the_air_with_no_order_keeps_its_velocity() -> None:
+    velocity, place = _fly((RUN, 0.0), (0.0, 0.0), 0.5)
+    assert velocity == pytest.approx([RUN, 0.0], abs=1e-3)
+    assert place == pytest.approx([RUN * 0.5, 0.0], abs=0.01)
+
+
+def test_an_order_to_the_side_adds_a_little_speed_in_the_air() -> None:
+    # The first tick starts across the wish, so the bot gains the whole share, and no more in all later ticks.
+    velocity, _ = _fly((RUN * 0.9, 0.0), (0.0, 1.0), 1.0)
+    assert velocity == pytest.approx([RUN * 0.9, wm.AIR_GAIN_SPEED], abs=0.05)
+
+
+def test_an_order_along_the_flight_adds_nothing_above_the_gain_speed() -> None:
+    velocity, _ = _fly((100.0, 0.0), (1.0, 0.0), 1.0)
+    assert velocity == pytest.approx([100.0, 0.0], abs=1e-3)
+    velocity, _ = _fly((0.0, 0.0), (1.0, 0.0), 1.0)
+    assert velocity == pytest.approx([wm.AIR_GAIN_SPEED, 0.0], abs=1e-3)
+
+
+def test_an_order_to_go_back_brakes_a_flight_and_takes_it_back_slowly() -> None:
+    velocity, place = _fly((RUN, 0.0), (-1.0, 0.0), 0.1)
+    assert velocity == pytest.approx([RUN - wm.AIR_ACCELERATION * RUN * 0.1, 0.0], abs=0.5)
+    assert 5.0 < place[0] < RUN * 0.1
+    velocity, _ = _fly((RUN, 0.0), (-1.0, 0.0), 1.0)
+    assert velocity == pytest.approx([-wm.AIR_GAIN_SPEED, 0.0], abs=1e-2)
+
+
+def test_a_top_speed_below_the_flight_cuts_it() -> None:
+    velocity, _ = wm.air_step(jnp.array([RUN, 0.0]), jnp.zeros(2), jnp.inf, _top(60.0), 0.1)
+    assert np.asarray(velocity) == pytest.approx([60.0, 0.0], abs=1e-3)

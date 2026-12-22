@@ -3074,6 +3074,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         climbing=False if state.climb_link is None else state.climb_link[LEARNER] >= 0,
         melee=_melee_of(state),
         body_fits=_body_fits(state, before),
+        grounded=True if state.fall_speed is None else state.fall_speed[LEARNER] <= 0.0,
         **lowering,
         **_through(state, model),
         foe=target.position,

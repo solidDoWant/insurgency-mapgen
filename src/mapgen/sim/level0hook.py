@@ -926,7 +926,7 @@ class Level0Hook:
         intents = held_by_bipod(intents, motors.bipod_stance, surface)
         has_walk = has_walk & (intents.move_to >= 0)
         step = jax.vmap(
-            lambda m, i, w, h, k, a, c, s, f, b: motor_step(
+            lambda m, i, w, h, k, a, c, s, f, b, g: motor_step(
                 m,
                 i,
                 now,
@@ -941,8 +941,10 @@ class Level0Hook:
                 bipod_surface=s,
                 body_fits=f,
                 bipod_seconds=b,
+                grounded=g,
             )
         )
+        climbs = mine["climb_link"] >= 0
         bots = (
             motors,
             intents,
@@ -950,10 +952,11 @@ class Level0Hook:
             has_walk,
             keys,
             wall,
-            mine["climb_link"] >= 0,
+            climbs,
             surface,
             self._body_fits(motors),
             self._bipod_seconds(core),
+            climbs | (mine["fall_speed"] <= 0.0),
         )
         if intents.view_change is None or count == p.shape[0]:
             moved = step(*bots)

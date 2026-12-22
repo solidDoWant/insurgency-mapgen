@@ -21,6 +21,8 @@ The top speed itself changes over time in two cases. After a sprint the run limi
 `DecelerationByWeight` rate (`Walk.run_limit`). In a change into or out of prone the limit goes in a straight line from
 the speed of the old stance to the speed of the new one (`TopSpeed`).
 
+In the air (`air_step`) there is no friction, and the game's `AirAccelerate` takes the place of `Accelerate`.
+
 These rules are a static read of the server library. An engine run measured the stops and the strafe that turns around.
 """
 
@@ -42,6 +44,11 @@ FRICTION: Final = ((60.0, 4.2), (640.0, 5.0))
 STOP_SPEED: Final = 75.0
 # The wish speed that the engine's `Accelerate` uses at least.
 ACCELERATE_FLOOR: Final = 250.0
+# In the air: the speed along the ordered direction up to which a bot gains speed (the constant of
+# `CGameMovement::AirAccelerate`), and the acceleration as a multiple of the ordered speed (`sv_airaccelerate`, read
+# from the console of a running server). The game changes neither for its players.
+AIR_GAIN_SPEED: Final = 30.0
+AIR_ACCELERATION: Final = 10.0
 # The theater's maximum weight: the weight input is the carried weight over this.
 MAX_WEIGHT: Final = 640.0
 # The ticks a step is played in: a step of 0.1 s gives ticks of 1/60 s, close to the engine's 1/64 s.
@@ -137,6 +144,38 @@ def step(  # noqa: PLR0917
     return velocity.astype(jnp.float32), move.astype(jnp.float32)
 
 
+def air_step(  # noqa: PLR0917
+    velocity: Any,
+    way: Any,
+    ordered: Any,
+    top: TopSpeed,
+    dt: Any,
+    fractions: Callable[[Any], Any] = lambda direction: direction,
+) -> tuple[Any, Any]:
+    """`step` for a bot in the air: no ground slows it, and it steers only a little.
+
+    The bot keeps its velocity, cut to the top speed. While the part of the velocity along the ordered direction is
+    below `AIR_GAIN_SPEED`, it gains `AIR_ACCELERATION` times its ordered speed a second along it. So a bot with no
+    order flies on, a turn to the side adds at most `AIR_GAIN_SPEED`, and an order to go back stops it fast but takes
+    it back no faster than that. It flies past the point it walks to."""
+    h = dt / SUBSTEPS
+    heads = (way**2).sum() > 0.0
+    move = jnp.zeros(2, jnp.float32)
+    for i in range(SUBSTEPS):
+        limit = _top_at(top, i * h)
+        rest = way - move
+        wish = fractions(rest / jnp.maximum(jnp.sqrt((rest**2).sum()), ON_GOAL))
+        share = jnp.where(heads, jnp.sqrt((wish**2).sum()), 0.0)
+        along = wish / jnp.maximum(share, 1e-9)
+        speed = jnp.sqrt((velocity**2).sum())
+        kept = velocity * (jnp.minimum(speed, limit) / jnp.maximum(speed, 1e-9))
+        wished = share * jnp.minimum(ordered, limit)
+        missing = jnp.maximum(jnp.minimum(wished, AIR_GAIN_SPEED) - (kept * along).sum(), 0.0)
+        velocity = kept + along * jnp.minimum(AIR_ACCELERATION * wished * h, missing)
+        move = move + velocity * h
+    return velocity.astype(jnp.float32), move.astype(jnp.float32)
+
+
 def held_back(walk: Walk, start: Any, wanted: Any, reached: Any, dt: Any) -> Walk:
     """The walk of bots (... x 3 points) that asked to go from `start` to `wanted` and got to `reached`: where the
     world stopped or turned the step, the velocity is the one of the step that was made."""
@@ -148,6 +187,8 @@ def held_back(walk: Walk, start: Any, wanted: Any, reached: Any, dt: Any) -> Wal
 __all__ = [
     "ACCELERATE_FLOOR",
     "ACCELERATION",
+    "AIR_ACCELERATION",
+    "AIR_GAIN_SPEED",
     "DECELERATION",
     "FRICTION",
     "MAX_WEIGHT",
@@ -156,6 +197,7 @@ __all__ = [
     "SUBSTEPS",
     "TopSpeed",
     "Walk",
+    "air_step",
     "at_rest",
     "curves_at",
     "held_back",
