@@ -215,6 +215,7 @@ def order_from_intents(
         move_next=intents.move_next,
         weapon_switch=intents.weapon_switch,
         fire_mode=intents.fire_mode,
+        prone=intents.prone,
         bipod=intents.bipod,
     )
 
@@ -272,6 +273,7 @@ def to_intents(order: Order) -> IntentArrays:
         move_next=order.move_next,
         weapon_switch=order.weapon_switch,
         fire_mode=order.fire_mode,
+        prone=order.prone,
         bipod=order.bipod,
     )
 
@@ -411,8 +413,11 @@ row_14 = _unchanged
 
 
 def row_15(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
-    """A weapon lowered for a short cause: the game wins, no round until the fade-in after the cause ends."""
+    """A weapon lowered for a short cause: the game wins, no round until the fade-in after the cause ends. A prone bot
+    keeps the fire: the trigger stops its crawl, which raises the weapon."""
     applies = order.fire & ctx.weapon_lowered
+    if order.prone is not None:
+        applies = applies & ~jnp.asarray(order.prone, jnp.bool_)
     return order._replace(fire=_pick(applies, False, order.fire)), _flag(applies, CHANGED)
 
 

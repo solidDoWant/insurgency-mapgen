@@ -20,6 +20,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim.jaxguns import NONE
+from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
 from mapgen.sim.regions import RegionSource
 from tests.sim import parity_puppets as puppets
 from tests.sim import parity_world as world
@@ -104,6 +105,24 @@ def _side_walk(level: str) -> float:
     """The flat distance walked in one second by a bot that owns its view and keeps it at a right angle to its walk."""
     trace = _trace("flat", "level0_across" if level == "level0" else level + "_across", FLAT_START, FLAT_GOAL, 12)
     return float(np.linalg.norm(trace.positions[9, :2] - np.asarray(FLAT_START[:2])))
+
+
+# Told to stand up again after 0.4 s, a bot still has to wait until the game lets it leave prone.
+GAITS = {
+    "sprint": world.Gait(SPRINT_SPEED),
+    "crawl": world.Gait(RUN_SPEED, prone_for=60.0),
+    "rise": world.Gait(RUN_SPEED, prone_for=0.4),
+    "prone_fire": world.Gait(RUN_SPEED, prone_for=60.0, fire=True),
+}
+GAIT_GOAL: Point = (192.0, 288.0, 0.0)
+
+
+def _gait(name: str, steps: int, level: str, *, roof: bool = False) -> float:
+    """The flat distance that a bot of `GAITS` comes in `steps` steps, under a low ceiling with `roof`."""
+    source = world.yard(roof=roof)
+    goal = world.center_of(source, GAIT_GOAL)
+    run = world.run_level0 if level == "level0" else world.run_level1_gait
+    return run(source, FLAT_START, goal, steps, gait=GAITS[name]).walked(FLAT_START)
 
 
 def _stair_up(level: str) -> float:
@@ -340,6 +359,11 @@ STANDARD_ERRORS = 4.0
 RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "flat_walk_distance": (_flat_walk, 1.0),
     "side_walk_distance": (_side_walk, 1.0),
+    "sprint_distance": (functools.partial(_gait, "sprint", 10), 1.0),
+    "crawl_distance": (functools.partial(_gait, "crawl", 15), 1.0),
+    "prone_rise_distance": (functools.partial(_gait, "rise", 25), 1.0),
+    "prone_fire_distance": (functools.partial(_gait, "prone_fire", 15), 1.0),
+    "low_ceiling_distance": (functools.partial(_gait, "rise", 30, roof=True), 1.0),
     "stair_up_steps": (_stair_up, 0.0),
     "stair_down_steps": (_stair_down, 0.0),
     "drop_damage": (_drop_damage, 0.01),
@@ -398,8 +422,17 @@ GUN_RULES = (
 )
 # Level 2 fires through level 1's engagement (`JaxEngagement`), so its cases would play the same code again.
 ROUND_RULES = ("spread_cone", "aim_error", "shotgun_pellets")
+# Level 2's bots get no sprint and no prone order from their skills.
+GAIT_RULES = (
+    "sprint_distance",
+    "crawl_distance",
+    "prone_rise_distance",
+    "prone_fire_distance",
+    "low_ceiling_distance",
+)
 # Level 2's bots have no lean: their skills give no lean order.
 NO_LEVEL_2 = (
+    *GAIT_RULES,
     *GUN_RULES,
     *ROUND_RULES,
     "recoil_view_climb",

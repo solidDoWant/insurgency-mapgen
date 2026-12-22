@@ -232,13 +232,11 @@ def test_the_choices_map_to_level_0_intents() -> None:
     assert (np.asarray(rest.throw_kind) == -1).all()
 
 
-def test_the_speed_head_masks_sprint_and_a_sprint_order_drops_fire() -> None:
+def test_the_speed_head_opens_every_gait_and_a_sprint_order_drops_fire() -> None:
     env = _env()
     obs = _obs(env)
     shape = np.asarray(obs.alive).shape
-    mask = np.asarray(head_masks(obs)["speed"])
-    assert mask[..., :SPRINT].all()
-    assert not mask[..., SPRINT].any()
+    assert np.asarray(head_masks(obs)["speed"]).all()
     orders = orders_from_choices(obs, _choices(shape, speed=SPRINT, fire=1), jnp.zeros(shape, jnp.int32))
     assert (np.asarray(orders.speed) == np.float32(SPRINT_SPEED)).all()
     assert not np.asarray(orders.fire).any()

@@ -11,7 +11,7 @@ import pytest
 
 from mapgen.sim import bullet_hits, stamina, theater_values
 from mapgen.sim.jaxmotor import MotorState, hit_model, idle_intents, motor_state, motor_step, with_stamina
-from mapgen.sim.level1heads import SPRINT, head_masks
+from mapgen.sim.level1heads import SPRINT, fire_mask, head_masks
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
 from tests.sim.test_level1_heads import _env, _obs
 
@@ -73,26 +73,17 @@ def test_the_full_bar_is_linear_between_the_curve_points() -> None:
     assert stamina.stamina_max(350.0) == pytest.approx(ends / 2)
 
 
-def test_a_long_sprint_empties_the_bar_and_ends_the_sprint() -> None:
+def test_a_long_sprint_empties_the_bar_and_goes_on() -> None:
     full = _theater("staminamaxbyweight/640")
     last = round(full / (_theater("stamina_sprint_take") * DT))  # the tick that takes the last of the bar
-    states, speeds = _run(_bot(640.0), last + 50, _intent(SPRINT_SPEED))
+    states, speeds = _run(_bot(640.0), last + 20, _intent(SPRINT_SPEED))
     assert float(states[0].stamina) == pytest.approx(full - _theater("stamina_sprint_take") * DT)
     assert float(states[last - 2].stamina) > 0.0
-    assert float(states[last - 1].stamina) == 0.0
-    assert speeds[:last] == pytest.approx([SPRINT_SPEED] * last, rel=1e-3)
-    # Still asking to sprint: the run speed on every tick, although the bar refills.
-    assert speeds[last:] == pytest.approx([RUN_SPEED] * 50, rel=1e-3)
-    assert float(states[-1].stamina) == pytest.approx(50 * _theater("stamina_regain") * DT)
-
-
-def test_a_released_sprint_starts_again_on_the_regained_stamina() -> None:
-    empty = _bot(640.0)._replace(stamina=jnp.float32(0.0))
-    states, _ = _run(empty, 20, _intent(SPRINT_SPEED))
-    states, speeds = _run(states[-1], 5, _intent(RUN_SPEED), start=20)
-    assert speeds == pytest.approx([RUN_SPEED] * 5, rel=1e-3)
-    _, speeds = _run(states[-1], 3, _intent(SPRINT_SPEED), start=25)
-    assert speeds == pytest.approx([SPRINT_SPEED] * 3, rel=1e-3)
+    assert [float(s.stamina) for s in states[last - 1 :]] == [0.0] * 21
+    # The game does not read the bar: the sprint goes on at its speed.
+    assert speeds == pytest.approx([SPRINT_SPEED] * len(speeds), rel=1e-3)
+    states, _ = _run(states[-1], 10, _intent(RUN_SPEED), start=last + 20)
+    assert float(states[-1].stamina) == pytest.approx(10 * _theater("stamina_regain") * DT)
 
 
 def test_the_regain_stops_at_the_full_bar() -> None:
@@ -127,18 +118,46 @@ def test_a_sprinting_bot_lands_no_hit(path: str) -> None:
     assert all(int(s.landing[0]) != bullet_hits.MISS and float(s.landing[1]) > 0.0 for s in states)
 
 
-def test_a_bot_with_an_empty_bar_runs_and_fires() -> None:
-    empty = _bot(60.0)._replace(stamina=jnp.float32(0.0))
-    states, _ = _run(empty, 20, _intent(SPRINT_SPEED, fire=jnp.bool_(True)))
-    assert all(bool(s.fired) for s in states)
+def _turned(angle: float, speed: float) -> tuple[float, bool]:
+    """The speed of a bot that orders `speed` along +x and looks `angle` degrees off it, and whether it sprints."""
+    way = np.radians(angle)
+    look = jnp.asarray([10000.0 * np.cos(way), 10000.0 * np.sin(way), 0.0], jnp.float32)
+    bot = motor_state([0.0, 0.0, 0.0], yaw=angle)
+    new = _STEP(
+        bot,
+        _intent(speed)._replace(has_aim_point=jnp.bool_(True), aim_point=look),
+        jnp.float32(0.0),
+        DT,
+        jnp.zeros((1, 3), jnp.float32),
+        jnp.zeros(1, jnp.bool_),
+        jnp.zeros(3, jnp.float32),
+        jnp.bool_(False),
+        jax.random.key(0),
+    )
+    return float(jnp.linalg.norm(new.position)) / DT, float(new.sprint_time) > 0.0
 
 
-def test_the_level_one_mask_opens_sprint_only_with_stamina_left() -> None:
-    obs = _obs(_env())
-    shape = np.asarray(obs.alive).shape
-    some = np.zeros(shape, np.float32)
-    some.flat[0] = 0.25
-    mask = np.asarray(head_masks(obs._replace(stamina=jnp.asarray(some)))["speed"])
-    assert mask[..., :SPRINT].all()
-    np.testing.assert_array_equal(mask[..., SPRINT], some > 0.0)
-    assert not np.asarray(head_masks(obs)["speed"])[..., SPRINT].any()
+# Forward: the theater's sprint speed, and with a side key too its fractions. With no forward key the player runs, at
+# the speeds the engine check measured for a run to the side (102) and back (110.5).
+@pytest.mark.parametrize(
+    ("angle", "speed", "sprints"),
+    [
+        (0.0, 288.0, True),
+        (45.0, 237.5, True),
+        (90.0, 102.0, False),
+        (135.0, 170.0 * np.hypot(0.65, 0.6) / np.sqrt(2.0), False),
+        (180.0, 110.5, False),
+    ],
+)
+def test_a_bot_sprints_only_with_the_forward_key(angle: float, speed: float, sprints: bool) -> None:
+    for side in (1.0, -1.0):
+        made, sprinted = _turned(side * angle, SPRINT_SPEED)
+        assert made == pytest.approx(speed, abs=0.1)
+        assert sprinted is sprints
+
+
+def test_level_one_can_always_choose_a_sprint_and_never_fires_in_it() -> None:
+    masks = head_masks(_obs(_env()))
+    assert np.asarray(masks["speed"])[..., SPRINT].all()
+    fire = np.asarray(fire_mask(masks["fire"], np.full(np.shape(masks["fire"])[:2], SPRINT)))
+    assert not fire[..., 1].any()

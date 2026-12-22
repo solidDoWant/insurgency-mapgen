@@ -1,8 +1,8 @@
 """Sprint stamina, from the theater's player block (the stock values of the committed theater values).
 
 A sprint takes `SPRINT_TAKE` a second and anything else gives `REGAIN` a second back, up to the maximum of the
-carried weight. An empty bar ends the sprint: the bot goes at most at the run speed and does not sprint again until
-it stops asking to (a press of the sprint key starts a sprint). The jump and damage costs are not modelled, and the
+carried weight. An empty bar neither ends nor slows a sprint (`CINSPlayer::CanSprint` does not read the stamina, and
+the checkpoint theater sets no curve that slows a sprint by it). The jump and damage costs are not modelled, and the
 crouched and prone regain use the standing value, the only one the theater sets.
 """
 
@@ -35,11 +35,10 @@ def stamina_max(weight: float) -> float:
     return float(np.interp(weight, [w for w, _ in MAX_BY_WEIGHT], [s for _, s in MAX_BY_WEIGHT]))
 
 
-def step(stamina: Any, full: Any, winded: Any, sprinting: Any, asks_sprint: Any, *, dt: float) -> tuple[Any, Any]:
-    """(stamina, winded) after `dt` seconds. `winded` holds from the empty bar until the sprint is no longer asked
-    for."""
+def step(stamina: Any, full: Any, sprinting: Any, *, dt: float) -> Any:
+    """The stamina after `dt` seconds."""
     left = jnp.where(sprinting, jnp.maximum(stamina - SPRINT_TAKE * dt, 0.0), jnp.minimum(stamina + REGAIN * dt, full))
-    return left.astype(jnp.float32), (winded & asks_sprint) | (left <= 0.0)
+    return left.astype(jnp.float32)
 
 
 __all__ = ["MAX_BY_WEIGHT", "REGAIN", "SPRINT_TAKE", "stamina_max", "step"]

@@ -14,13 +14,13 @@ rows:
     used_by: [movement, level0, level1, level2]
     owner: "#50"
   - id: move.speed.sprint
-    rule: A sprinting player goes at the theater sprint speed. It is the fastest speed a bot can ask for.
+    rule: A sprinting player goes at the theater sprint speed. A sprint needs the forward key, a standing player and a move.
     source: theater
-    value: "288 units/s (player `speed/speed_sprint`)"
+    value: "288 units/s (player `speed/speed_sprint`). With no forward key (straight to the side or any way back) the player runs. An empty stamina bar neither ends nor slows a sprint. The key rule and the stamina rule are static reads of the server library (`CanSprint`)."
     implemented_at: [mapgen.sim.limits.MAX_SPEED]
     engine_check: tests/sim/test_engine_rule_checks.py::test_a_bot_goes_at_the_theater_speed_of_its_gait_and_stance
-    parity_case: none
-    used_by: [movement, level0]
+    parity_case: sprint_distance
+    used_by: [movement, level0, level1, level2]
     owner: "#50"
   - id: move.speed.walk
     rule: A player at the walk gait goes at the theater walk speed.
@@ -113,7 +113,7 @@ rows:
     used_by: [sight, level0]
     owner: "#50"
   - id: stance.eye.change
-    rule: The eye moves between the standing and the crouched height in the measured number of ticks.
+    rule: The eye moves between the standing and the crouched height in the measured number of ticks. A stance change that the body has no room for does not happen (row `stance.room`).
     source: measured
     value: "ticks from `engine_golden.json` at 64 ticks/s"
     implemented_at: [mapgen.sim.jaxmotor.next_eye]
@@ -131,23 +131,68 @@ rows:
     used_by: [sight, level0]
     owner: "#3933"
   - id: stance.prone.time
-    rule: A change into prone takes the measured number of ticks, from standing and from crouched. The player keeps moving, and its top speed goes from the one of the old stance to the one of the new.
+    rule: A change into prone takes the measured number of ticks, from standing and from crouched. The player keeps moving. In each part of the change its top speed goes to the one of the new stance at once and then back toward the one of the old stance, until the part ends.
     source: measured
-    value: "30 ticks from standing and 17 from crouched at 64 ticks/s, the same for every weapon. The eye goes from 69 or 44 to 16. The top speed changes in a straight line (a static read of the server library, not measured). Getting up from prone is not measured, so the simulator gives it no time."
+    value: "30 ticks from standing, 17 from crouched and 46 from prone to standing at 64 ticks/s, the same for every weapon. The eye goes from 69 or 44 to 16 and back. A standing player goes through a crouch. The top speed in a part is new + (old - new) x (share of the time)^4 (`CINSGameMovement::CheckParameters`). Measured at a full run: 170 to 54 in 0.48 s over 44 units. Prone to crouched takes 0.5 s (a static read, not measured). A change between standing and a crouch does not play this curve: it is at most 3 units of way."
     implemented_at: [mapgen.sim.jaxmotor.PRONE_DOWN_SECONDS]
     engine_check: tests/sim/test_motor_prone.py::test_going_prone_lowers_the_eye_over_the_measured_ticks
-    parity_case: none
+    parity_case: crawl_distance
     used_by: [level0]
     owner: "#3933"
   - id: stance.prone.rise_wait
-    rule: A player cannot leave prone for a while after going prone.
-    source: engine
-    value: "1.35 s from standing and 0.85 s from crouched. A static read of the server library (`UTIL_ProneThreshold`), not tested in game."
+    rule: A player cannot leave prone for a while after going prone. A player that leaves prone for a crouch waits again before it stands up.
+    source: measured
+    value: "0.85 s after the prone change begins. A standing player crouches first (14 ticks), so 69 ticks after the press. From crouched 55 ticks; the engine, asked every 2 ticks, took it at 56. The 0.85 s is a static read (`UTIL_ProneThreshold`). The second wait is a static read too."
     implemented_at: [mapgen.sim.jaxmotor.PRONE_RISE_WAIT_SECONDS]
     engine_check: tests/sim/test_motor_prone.py::test_a_prone_bot_cannot_get_up_before_the_game_lets_it
-    parity_case: none
+    parity_case: prone_rise_distance
     used_by: [level0]
     owner: "#3933"
+  - id: stance.prone.speed
+    rule: A prone player crawls at the theater prone speed.
+    source: theater
+    value: "54 units/s (player `speed/speed_prone`)"
+    implemented_at: [mapgen.sim.movement.PRONE_SPEED]
+    engine_check: none
+    parity_case: crawl_distance
+    used_by: [level0, level1, level2]
+    owner: "#3933"
+  - id: stance.prone.fire
+    rule: A prone player that holds the trigger does not move. So it can fire, with or without a bipod.
+    source: engine
+    value: "A static read of the server library (`AllowPlayerMove`), not measured."
+    implemented_at: [mapgen.sim.jaxmotor.motor_step]
+    engine_check: none
+    parity_case: prone_fire_distance
+    used_by: [level0, level1, level2]
+    owner: "#3933"
+  - id: stance.body_height
+    rule: The body of a player is as high as its stance. It passes a gap only if the body fits under it.
+    source: measured
+    value: "75 units standing, 49 crouched, 24 prone (the view vectors of the server library). Measured: standing passes 76 and not 72, crouched 52 and not 48, prone 28 and not 24. The body gets its new height when the stance change starts. In the game this moment is not measured."
+    implemented_at: [mapgen.sim.hullfield.STANCE_HEIGHTS]
+    engine_check: tests/sim/test_stance_room.py::test_a_body_passes_the_measured_gap_of_its_stance_and_not_a_lower_one
+    parity_case: low_ceiling_distance
+    used_by: [movement, level0, level1, level2]
+    owner: "#3933"
+  - id: stance.room
+    rule: A player rises to a taller stance only where the taller body fits. Else it keeps its stance, eye height and speed, and tries again.
+    source: engine
+    value: "A static read of the server library (`CheckStance`). A prone player under a ceiling that a crouched body passes gets up to a crouch. If the present body does not fit either (a place inside a solid), the simulator lets the bot rise."
+    implemented_at: [mapgen.sim.hullfield.body_fits]
+    engine_check: none
+    parity_case: low_ceiling_distance
+    used_by: [movement, level0, level1, level2]
+    owner: "#4246"
+  - id: move.stamina
+    rule: A sprint takes stamina and everything else gives it back, up to the maximum of the carried weight.
+    source: theater
+    value: "2.5 a second both ways, maximum 120 (weight 60) to 40 (weight 640). The bar changes no speed and no shot in the simulator, so no environment carries it. Jump and damage costs are not modelled."
+    implemented_at: [mapgen.sim.stamina.step]
+    engine_check: none
+    parity_case: none
+    used_by: []
+    owner: "#3934"
   - id: stance.lean.offset
     rule: A lean moves the shot start and the head box by the measured offsets, by stance.
     source: measured
@@ -855,9 +900,9 @@ rows:
     used_by: [level0, level1, level2]
     owner: "#3927"
   - id: w4.weapon_lowering
-    rule: "The weapon is lowered while sprinting, sliding or with a wall within reach, and it cannot fire until it is raised."
+    rule: "The weapon is lowered while the player sprints or slides, has a wall within reach, changes into or out of prone, or crawls. It cannot fire until it is raised."
     source: measured
-    value: "raise time 0.2 s. The game also lowers it on a jump, a prone change and a crawl. The simulator does not. Measured: a player who holds fire while crawling stops at once, and the first round leaves after 0.22 s (`movement.weapon_m4a1.crawl_fire`)."
+    value: "raise time 0.2 s. A crawl lowers it after 0.25 s (a static read of the server library, as is the prone change). The game also lowers it on a jump, which the simulator does not have. Measured: a player who holds fire while crawling stops at once, and the first round leaves after 0.22 s (`movement.weapon_m4a1.crawl_fire`)."
     implemented_at: [mapgen.sim.jaxmotor.motor_step]
     engine_check: none
     parity_case: none

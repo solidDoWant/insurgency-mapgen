@@ -61,8 +61,33 @@ class Trace:
         return float(self.positions[-1, 2])
 
 
+class Gait(NamedTuple):
+    """How a bot is told to walk: its speed, for how many seconds it is told to lie down, and whether it holds the
+    trigger."""
+
+    speed: float
+    prone_for: float = 0.0
+    fire: bool = False
+
+    def fields(self, now: Any) -> dict[str, Any]:
+        """The intent fields of one bot `now` seconds after its walk began."""
+        walks = jnp.asarray(now, jnp.float32) > -TICK / 2
+        return {
+            "speed": jnp.float32(self.speed),
+            "prone": walks & (jnp.asarray(now, jnp.float32) < self.prone_for - TICK / 2),
+            "fire": walks & self.fire,
+        }
+
+
+# A ceiling that only a prone body passes, over this stretch of the walk along +y from the ground's first column.
+ROOF = (24.0, 90.0)
+ROOF_HEIGHT = 40.0
+
+
 @functools.cache
-def yard(top: float = PLATEAU, *, ladder: bool = False, stairs: bool = False, sees: bool = False) -> RegionSource:
+def yard(
+    top: float = PLATEAU, *, ladder: bool = False, stairs: bool = False, sees: bool = False, roof: bool = False
+) -> RegionSource:
     """A `SIDE` x `SIDE` yard whose first two columns stand on a plateau `top` high. The plateau meets the ground
     with a drop; with `stairs` a flight of steps joins them instead; with `ladder` a ladder link joins them and the
     plateau ends short of it."""
@@ -97,6 +122,8 @@ def yard(top: float = PLATEAU, *, ladder: bool = False, stairs: bool = False, se
         # Step m is m * STEP_RISE high and reaches STEP_RUN further out than step m + 1.
         boxes += [(-200.0, -200.0, 0.0, EDGE - (m - 1) * STEP_RUN, far, m * STEP_RISE) for m in range(1, count)]
     boxes.append((-200.0, -200.0, 0.0, plateau_end, far, top))
+    if roof:
+        boxes.append((EDGE, ROOF[0], ROOF_HEIGHT, far, ROOF[1], ROOF_HEIGHT + 20.0))
     if not sees:
         # Walls around the far corner, where the enemy stands: the sight of a world without the area matrix (level
         # 2's eye line alone) does not see the learner through them either.
@@ -135,11 +162,13 @@ def field_of(source: RegionSource) -> HullField:
     return _fields[id(source)][1]
 
 
-def run_level0(source: RegionSource, start: Point, goal: Point, steps: int, *, across: bool = False) -> Trace:
+def run_level0(
+    source: RegionSource, start: Point, goal: Point, steps: int, *, across: bool = False, gait: Gait | None = None
+) -> Trace:
     """The learner of level 0's environment walking from `start` to `goal`, with a target parked out of the way."""
     config = replace(
         # The same for every walk, so that they share one program: long enough for the longest, and with ladders.
-        level0env.Level0Config(batch=2, episode_seconds=12.0, falling=True, ladder_training=True),
+        level0env.Level0Config(batch=2, episode_seconds=12.0, falling=True, ladder_training=True, crouch=True),
         region_sources={"parity_coop": source},
         region_count=1,
         held_out=(),
@@ -162,6 +191,12 @@ def run_level0(source: RegionSource, start: Point, goal: Point, steps: int, *, a
         route=jnp.tile(jnp.asarray(route), (2, 1, 1)),
         route_arc=jnp.tile(jnp.asarray(arc), (2, 1)),
     )
+    if gait is not None:
+        # No random delay of the intents: a step more or less in a stance would be a difference between the levels.
+        state = state._replace(
+            history=state.history._replace(prone=jnp.zeros_like(state.history.crouch)),
+            decision_noise=jnp.zeros_like(state.decision_noise),
+        )
     stepper = jax.jit(level0env.step)
     positions, lost = [], []
     for k in range(steps):
@@ -169,6 +204,9 @@ def run_level0(source: RegionSource, start: Point, goal: Point, steps: int, *, a
         action = action._replace(move_point=jnp.tile(jnp.asarray(goal, jnp.float32), (2, 1)))
         if across:
             action = action._replace(view_change=jnp.zeros((2, 2), jnp.float32))
+        if gait is not None:
+            fields = gait.fields(k * TICK)
+            action = action._replace(**{name: jnp.broadcast_to(value, (2,)) for name, value in fields.items()})
         result = stepper(state, action)
         state, obs = result.state, result.observation
         positions.append(np.asarray(state.motors.position)[0, 0])
@@ -254,6 +292,26 @@ def run_level1(source: RegionSource, start: Point, goal: Point, steps: int) -> T
         positions.append(np.asarray(env.batch.positions)[0, 0].copy())
         lost.append(100.0 - float(np.asarray(env.batch.state["health"])[0, 0]))
     return Trace(np.asarray(positions), np.asarray(lost))
+
+
+def run_level1_gait(source: RegionSource, start: Point, goal: Point, steps: int, gait: Gait) -> Trace:
+    """`run_level1` for a learner whose level 0 walks by `gait`. The step before the walk, in
+    which the bot has no order yet, is left out."""
+    from mapgen.sim.level0order import to_intents  # noqa: PLC0415
+
+    def walk(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
+        del params
+        # The clock reads one step at the first intent, and the bot gets its order to walk one step after that.
+        return to_intents(order)._replace(**gait.fields(own.now - 2 * TICK)), carry
+
+    env = level1_env(source, start, walk, switches=Level0Switches(crouch=True))
+    goto = move_to_area(env, nearest_area(source, goal))
+    positions, lost = [], []
+    for _ in range(steps + 1):
+        env.step(goto)
+        positions.append(np.asarray(env.batch.positions)[0, 0].copy())
+        lost.append(100.0 - float(np.asarray(env.batch.state["health"])[0, 0]))
+    return Trace(np.asarray(positions[1:]), np.asarray(lost[1:]))
 
 
 def run_level1_across(source: RegionSource, start: Point, goal: Point, steps: int) -> Trace:

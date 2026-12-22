@@ -144,6 +144,7 @@ from mapgen.sim.policy import (
     DECISION_STEP,
     EVENT_HISTORY,
     EVENT_KINDS,
+    STANCES,
     LoadoutArrays,
     TeamObservations,
     TeamOrders,
@@ -2979,6 +2980,8 @@ class JaxEngagement:
         if "crouched" in core:
             # The stance a level 0 carries out (`mapgen.sim.level0hook.Level0Hook`).
             stance = jnp.where(core["crouched"] & (stance == 0), 1, stance)
+        if "prone" in core:
+            stance = jnp.where(core["prone"], STANCES.index("prone"), stance)
         aim_group = self._aim_group(core, own)
         lost, landed, gained = self._bullets.tick(
             key=key,
