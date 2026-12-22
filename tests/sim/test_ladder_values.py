@@ -90,5 +90,5 @@ def test_a_climb_waits_for_the_measured_mount_time(backend: str, up: bool) -> No
     # The agent stands at the foot of a ladder 50 units from the area's middle, then mounts before it rises.
     still = sum(1 for z in zs if math.isclose(z, start, abs_tol=1e-3)) * 0.1
     walk = 50.0 / RUN_SPEED
-    mount = ladders.MOUNT_UP_SECONDS if up else ladders.MOUNT_DOWN_SECONDS
+    mount, _ = _golden()[f"ladder.{'up' if up else 'down'}.mount"]
     assert still == pytest.approx(walk + mount, abs=0.15)

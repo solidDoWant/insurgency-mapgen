@@ -67,6 +67,12 @@ CARRIED_BY: Final[dict[str, str]] = {
     "mapgen.sim.doors": "mapgen.sim.features",
 }
 
+# A rule whose code a level imports but can never play, with the reason. `used_by` then leaves the level out.
+IMPORTED_NOT_PLAYED: Final[dict[tuple[str, str], str]] = {
+    ("round.cache_destroy", "level1"): "every level 1 map has one stage, and its objective is None",
+    ("w56.cache_by_explosive", "level1"): "every level 1 map has one stage, and its objective is None",
+}
+
 # A rule played in two places is allowed only here, each with the issue that removes the copy.
 KNOWN_DUPLICATES: Final[dict[str, str]] = {
     "door.blocks": "#4314",
@@ -90,6 +96,17 @@ KNOWN_DUPLICATES: Final[dict[str, str]] = {
     "w54.launcher_flight": "#3962",
     "w55.launcher_level0": "#3962",
 }
+
+
+# The committed files that hold the game's own numbers, and the module that reads each. A test that reads one of them
+# (itself, or through a helper of the tests) compares the simulator with the game.
+_GAME_DATA: Final = re.compile(
+    r"engine_golden|theater_values|theater_reads|weapon_timings|weapon_stats|kit_values|class_limits|weapon_slots"
+    r"|launcher_table|hit_groups|aimed_zoom.load"
+)
+# The engine checks that read no such file, each with the source of the number that the test states. An `engine_check`
+# that neither reads a file nor is listed there compares the simulator with itself, and `problems` refuses it.
+QUOTES_PATH: Final = Path(__file__).with_name("ledger_quotes.yaml")
 
 
 def load(path: Path = LEDGER_PATH) -> list[dict[str, Any]]:
@@ -120,6 +137,55 @@ def test_exists(node: str, root: Path) -> bool:
     return (
         path.is_file() and re.search(rf"^def {re.escape(name)}\(", path.read_text(encoding="utf-8"), re.M) is not None
     )
+
+
+@functools.cache
+def quoted_checks() -> dict[str, str]:
+    """The checks of `ledger_quotes.yaml`, each with the source of its number."""
+    quotes: dict[str, str] = YAML(typ="safe").load(QUOTES_PATH)
+    return quotes
+
+
+def _definitions(tree: ast.Module) -> dict[str, ast.stmt]:
+    """The top-level statement that gives each name of a module its value."""
+    found: dict[str, ast.stmt] = {}
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef | ast.ClassDef):
+            found[node.name] = node
+        elif isinstance(node, ast.Assign | ast.AnnAssign):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            found |= {n.id: node for t in targets for n in ast.walk(t) if isinstance(n, ast.Name)}
+        elif isinstance(node, ast.ImportFrom):
+            found |= {a.asname or a.name: node for a in node.names}
+    return found
+
+
+def uses_game_data(node: str, root: Path) -> bool:
+    """Whether a `path::name` test reads a file of the game's numbers, itself or through what it uses in the tests."""
+    file, _, name = node.partition("::")
+    todo, done = [(file, name)], set[tuple[str, str]]()
+    while todo:
+        at = todo.pop()
+        if at in done or not (root / at[0]).is_file():
+            continue
+        done.add(at)
+        text = (root / at[0]).read_text(encoding="utf-8")
+        found = _definitions(ast.parse(text)).get(at[1])
+        if found is None:
+            continue
+        if isinstance(found, ast.ImportFrom):
+            module = found.module or ""
+            real = next(a.name for a in found.names if at[1] in (a.asname, a.name))
+            if _GAME_DATA.search(f"{module}.{real}"):
+                return True
+            if module.startswith("tests."):
+                todo.append((module.replace(".", "/") + ".py", real))
+            continue
+        if _GAME_DATA.search(ast.unparse(found)):
+            return True
+        todo += [(at[0], n.id) for n in ast.walk(found) if isinstance(n, ast.Name)]
+        todo += [(at[0], n.arg) for n in ast.walk(found) if isinstance(n, ast.arg)]
+    return False
 
 
 def shared(row: dict[str, Any]) -> bool:
@@ -234,6 +300,16 @@ def unchecked(rows: list[dict[str, Any]]) -> list[str]:
     return [str(r["id"]) for r in rows if r["source"] in ("engine", "measured") and r["engine_check"] == "none"]
 
 
+def _check_problems(rid: str, check: str, root: Path) -> list[str]:
+    if check == "none":
+        return []
+    if not test_exists(check, root):
+        return [f"{rid}: engine_check {check!r} does not exist"]
+    if check not in quoted_checks() and not uses_game_data(check, root):
+        return [f"{rid}: engine_check {check!r} uses no game data"]
+    return []
+
+
 def problems(rows: list[dict[str, Any]], root: Path) -> list[str]:
     """Every way the rows break the ledger's rules, one line each."""
     found: list[str] = []
@@ -258,11 +334,9 @@ def problems(rows: list[dict[str, Any]], root: Path) -> list[str]:
             f"{rid}: the environment of {level} imports {name}, and used_by does not list {level}"
             for level in sorted(LEVELS - set(row["used_by"]))
             for name in row["implemented_at"]
-            if imports_code(level, name)
+            if imports_code(level, name) and (rid, level) not in IMPORTED_NOT_PLAYED
         ]
-        check = row["engine_check"]
-        if check != "none" and not test_exists(check, root):
-            found.append(f"{rid}: engine_check {check!r} does not exist")
+        found += _check_problems(rid, row["engine_check"], root)
         case = row["parity_case"]
         if shared(row) and case == "none":
             found.append(f"{rid}: played by {sorted(LEVELS & set(row['used_by']))} and has no parity_case")
@@ -275,6 +349,11 @@ def problems(rows: list[dict[str, Any]], root: Path) -> list[str]:
         if len(row["implemented_at"]) > 1 and rid not in KNOWN_DUPLICATES:
             found.append(f"{rid}: implemented in {len(row['implemented_at'])} places and not in KNOWN_DUPLICATES")
     return found
+
+
+def stale_quotes(rows: list[dict[str, Any]]) -> list[str]:
+    """The checks of `ledger_quotes.yaml` that no row names."""
+    return sorted(set(quoted_checks()) - {str(r["engine_check"]) for r in rows})
 
 
 def stale_duplicates(rows: list[dict[str, Any]]) -> list[str]:

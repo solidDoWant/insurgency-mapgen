@@ -95,8 +95,10 @@ def test_a_move_on_open_ground_is_taken_with_the_feet_on_the_floor() -> None:
     assert np.allclose(out, [12.0, 5.0, 0.0])
 
 
-def test_a_step_of_the_step_height_is_climbed_and_one_higher_is_a_wall() -> None:
-    # A block ahead (x from 20), its top at the step height, then one unit higher.
+def test_a_step_of_18_units_is_climbed_and_one_higher_is_a_wall() -> None:
+    # A block ahead (x from 20), its top at 18 units (the default of `sv_stepsize`, read in the server library), then
+    # one unit higher.
+    assert STEP_HEIGHT == 18.0
     climbed = _move(_field((20.0, -100.0, 0.0, 100.0, 100.0, STEP_HEIGHT)), [0.0, 0.0, 0.0], [10.0, 0.0, 0.0])
     blocked = _move(_field((20.0, -100.0, 0.0, 100.0, 100.0, STEP_HEIGHT + 1.0)), [0.0, 0.0, 0.0], [10.0, 0.0, 0.0])
     assert np.allclose(climbed, [10.0, 0.0, STEP_HEIGHT])

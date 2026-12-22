@@ -70,18 +70,18 @@ rows:
   - id: move.step_height
     rule: "A player walks up a step of at most 18 units without a jump. A higher one is a wall."
     source: engine
-    value: "18 units, the default of `sv_stepsize` (static read of the server library, 0x12c1f4). No test compares the simulator with it yet."
+    value: "18 units, the default of `sv_stepsize` (static read of the server library, 0x12c1f4)."
     implemented_at: [mapgen.sim.hullfield.hull_move]
-    engine_check: none
+    engine_check: tests/sim/test_hullfield.py::test_a_step_of_18_units_is_climbed_and_one_higher_is_a_wall
     parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#3916"
   - id: move.players_block
     rule: "Enemies block each other. Teammates walk through each other."
     source: engine
-    value: "two boxes 32 units wide. The switch `bot_collision` of level 0 is off by default. No measurement is named in the code."
+    value: "Static read of the server library: `CINSPlayer::ShouldCollide` (0x282890) and `CINSPlayer::PlayerSolidMask` (0x2829d0). Two boxes 32 units wide. The switch `bot_collision` of level 0 is off by default."
     implemented_at: [mapgen.sim.hullfield.players_move]
-    engine_check: none
+    engine_check: tests/sim/test_engine_rule_checks.py::test_a_player_blocks_a_player_of_the_other_team_and_not_a_teammate
     parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#3916"
@@ -189,14 +189,14 @@ rows:
     source: derived
     value: "step 18 units, contact speed sqrt(2 * gravity * drop)"
     implemented_at: [mapgen.sim.hullfield.drop_damage]
-    engine_check: tests/sim/test_hullfall.py::test_a_drop_of_a_step_is_walked_without_falling
+    engine_check: tests/sim/test_hullfall.py::test_a_250_unit_drop_takes_the_engines_damage_from_the_learners_health
     parity_case: drop_damage
     used_by: [movement, level0, level1]
     owner: "#50"
   - id: fall.time
     rule: A fall takes the time its height takes under gravity, and the player lands at the contact speed.
     source: derived
-    value: "gravity 800 units/s^2"
+    value: "gravity 800 units/s^2, the default of `sv_gravity` (static read of the server library, 0x12bcab)"
     implemented_at: [mapgen.sim.hullfield.fall_step]
     engine_check: tests/sim/test_hullfall.py::test_a_fall_lands_at_the_speed_of_contact_whatever_the_step
     parity_case: none
@@ -239,9 +239,9 @@ rows:
     used_by: [movement, level0]
     owner: "#50"
   - id: ladder.eye_height
-    rule: The eye of a player on a ladder is 69 units above the feet for the whole climb.
+    rule: "The eye of a player on a ladder is 69 units above the feet for the whole climb, if the player holds no crouch."
     source: measured
-    value: "69 units, which is also the standing eye height, so a climbing bot keeps it"
+    value: "69 units, which is also the standing eye height. The measured climbs held no crouch. With crouch held on a ladder the simulator lowers the eye to 44; it is not known what the game does."
     implemented_at: [mapgen.sim.jaxmotor.next_eye]
     engine_check: tests/sim/test_engine_rule_checks.py::test_the_eye_of_a_climbing_bot_is_at_the_measured_height
     parity_case: none
@@ -259,9 +259,9 @@ rows:
   - id: view.pitch_clamp
     rule: The game keeps the view pitch within 89 degrees up or down and wraps the yaw.
     source: engine
-    value: "+-89 degrees. No read of the server library or measurement is named for it yet."
+    value: "+-89 degrees, the default of `cl_pitchup` and `cl_pitchdown` (static read of the client library). Both have the cheat flag."
     implemented_at: [mapgen.sim.jaxmotor.clamp_view]
-    engine_check: none
+    engine_check: tests/sim/test_engine_rule_checks.py::test_the_view_stops_89_degrees_up_and_down_and_the_yaw_wraps
     parity_case: none
     used_by: [level0]
     owner: "#50"
@@ -270,7 +270,7 @@ rows:
     source: model_choice
     value: "cap 180 degrees/s times the theater fraction (sprint 0.85, lean 0.95, crawl 0.5)"
     implemented_at: [mapgen.sim.jaxmotor.view_limit]
-    engine_check: tests/sim/test_turning.py::test_a_state_with_a_fraction_gets_the_cap_times_the_fraction
+    engine_check: none
     parity_case: none
     used_by: [level0]
     owner: "#50: signed as a model choice"
@@ -442,7 +442,7 @@ rows:
     source: engine
     value: "Static read of the sound scripts: the close voice is the TALKING level (60 dB), heard inside 500 units, by enemies too (the scripts have no team filter). A reload shout repeats after 30 s, a grenade shout after 7 s. Past 1000 units the game plays a radio version. Whether enemies hear it is not decided, so it is not modelled (unresolved). Only reload and grenade shouts are played. Off by default. A level-1 run turns it on with `voice_lines` and `live_grenades` in its `level1:` mapping."
     implemented_at: [mapgen.sim.voiceperception.CLOSE_VOICE_RANGE]
-    engine_check: tests/sim/test_voice_lines.py::test_an_enemy_inside_the_voice_range_hears_a_reload_and_one_outside_does_not
+    engine_check: none
     parity_case: none
     used_by: [level1]
     owner: "#4032"
@@ -535,8 +535,8 @@ rows:
     value: "5 s. Level 1 plays the same checkpoint rules, but its stages have no cache objective."
     implemented_at: [mapgen.sim.settings.GameSettings]
     engine_check: none
-    parity_case: unguarded
-    used_by: [level1, level2]
+    parity_case: none
+    used_by: [level2]
     owner: "#50: signed as a model choice"
   - id: round.counterattack
     rule: A counterattack gives the defenders a clock after the point is taken, with its own capture speed.
@@ -895,7 +895,7 @@ rows:
     source: theater
     value: "theater zoom factor. Only the calibration path passes it, behind the `aimed_zoom` switch (a magnified optic needs no switch, row `w25.optics`). Level 0 does not model it."
     implemented_at: [mapgen.sim.aimed_zoom.zoom_factor]
-    engine_check: none
+    engine_check: tests/sim/test_engine_rule_checks.py::test_sights_up_make_the_half_distance_longer_by_the_theater_field_of_view
     parity_case: none
     used_by: [level1]
     owner: "#3921"
@@ -904,7 +904,7 @@ rows:
     source: theater
     value: "a magnified optic (theater scope FOV above 0) zooms the kill-rate half distance by its scope. Only scripted rounds with class kits play it. Other optics get no zoom. It has no effect on level-0 bullets and gives no narrower field of view."
     implemented_at: [mapgen.sim.aimed_zoom.magnifies]
-    engine_check: tests/sim/test_aimed_zoom.py::test_a_magnified_optic_changes_the_played_round_and_a_red_dot_does_not
+    engine_check: none
     parity_case: none
     used_by: [level1]
     owner: "#50: signed as zoom for magnified optics only"
@@ -954,7 +954,7 @@ rows:
     used_by: [level0]
     owner: "#50: signed as a practice rule (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   - id: w30.kill_rate
-    rule: "Level 1 without a level 0 hook kills by a chance per round. The chance depends on distance, stance and weapon class. There is no hitbox and no health taken by a shot. Level 2 always fires bullets."
+    rule: "A shot of a scripted round, or of level 1 with `combat` off, kills by a chance per round. The chance depends on distance, stance and weapon class. There is no hitbox and no health taken by a shot. Level 1 with `combat` on and level 2 always fire bullets."
     source: model_choice
     value: "rate = base x stance factors / (1 + (d / half distance)^2). Base rates rifle 0.9, smg 0.8, shotgun 1.2, sniper 0.6. Half distances 1200, 700, 350 and 3000 units. Reaction 0.3 s. All are for calibration to fit."
     implemented_at: [mapgen.sim.settings.EngagementParams, mapgen.sim.jaxmotor.landing_damage]
@@ -1001,7 +1001,7 @@ rows:
   - id: w35.health
     rule: "A player has 100 health at spawn. Damage lowers it. At 0 it dies. It never regenerates, and a resupply restores it."
     source: engine
-    value: "100. Three constants of the same value. `CINSPlayer::SharedSpawn()` sets health and full health to 100 at each spawn (static read of the server library)."
+    value: "100. Three constants of the same value. `CINSPlayer::SharedSpawn()` sets health and full health to 100 at each spawn. Health comes back only on a map with the global state `player_regenerates_health`. The bonus for an outnumbered team (`sv_health_bonus_enable`) is off by default (static read of the server library)."
     implemented_at: [mapgen.sim.bullet_damage.FULL_HEALTH]
     engine_check: tests/sim/test_engine_rule_checks.py::test_a_bot_spawns_with_the_engines_100_health_and_does_not_heal_by_itself
     parity_case: shot_kills_from_full_health
@@ -1206,14 +1206,23 @@ rows:
     used_by: [level1]
     owner: "#4054: the opacity is open for the owner session"
   - id: perception.kill_feed
-    rule: "A kill shows on the kill feed in the tick of the death, for 6 s."
+    rule: "A kill shows on the kill feed in the tick of the death."
     source: engine
-    value: "No extra delay beyond the tick of the death plus the network, about 15 to 30 ms plus the network. Show time 6 s (`CHANNELS.kill_feed_delay` is 0, `CHANNELS.kill_feed_show` is 6)."
+    value: "No extra delay beyond the tick of the death plus the network, about 15 to 30 ms (`CHANNELS.kill_feed_delay` is 0)."
     implemented_at: [mapgen.sim.teamchannels.CHANNELS]
     engine_check: tests/sim/test_alive_counts.py::test_the_enemy_count_drops_in_the_step_of_the_death_with_no_kill_feed_delay
     parity_case: none
     used_by: [level1]
     owner: "#4054"
+  - id: perception.kill_feed_time
+    rule: "A line of the kill feed stays for 6 s."
+    source: engine
+    value: "Not played: nothing reads `CHANNELS.kill_feed_show`. A bot knows the new enemy count from the death on, for good."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: []
+    owner: "#3916"
   - id: w50.flashbang
     rule: "A flashbang blinds each living agent that sees the blast, by distance and angle. Its blast damages like a frag."
     source: placeholder
@@ -1283,8 +1292,8 @@ rows:
     value: "no cache health. Frags, fire and C4 do nothing. The game's `ins_cache_health` is 200. This is the library default and the measured `cache_health`. The measured `cache.attacker.*` values give the damage of each explosive. The simulator does not play health."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
-    parity_case: unguarded
-    used_by: [level1, level2]
+    parity_case: none
+    used_by: [level2]
     owner: "#4025"
   - id: w57.suppression
     rule: "A round that passes close to a head raises its suppression, which holds and then decays."
@@ -1348,7 +1357,7 @@ rows:
     engine_check: none
     parity_case: unguarded
     used_by: [level1, level2]
-    owner: "#50: signed as a model choice"
+    owner: "#4251: not signed. The old signature on #50 was for \"items never leave\", before the rule was read"
   - id: w63.ordered_pickup
     rule: "In level 0 a bot picks up an item once its order asks for it. The item must be free, the time inside the search limit and the use search must find it. Nothing enters its inventory."
     source: model_choice
