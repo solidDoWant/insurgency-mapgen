@@ -148,13 +148,13 @@ The corpus determinism test reads its first pass through the cache. It runs the 
 
 ### Cheap simulator tests
 
-Most of the time and memory of a simulator test goes to compiled programs, not to the simulation. Each new environment configuration compiles its own reset (about 6 s) and often its own step (about 4 s). The programs of a file stay in memory until the file ends. So the goal is few programs per file. `tests/sim/level0_shared.py` has the helpers:
+Most of the time and memory of a simulator test goes to compiled programs, not to the simulation. Each new `Level0Config` compiles its own reset (about 6 s) and often its own step (about 4 s). The programs of a file stay in memory until the file ends. So the goal is few programs per file. `tests/sim/level0_shared.py` has the helpers:
 
-- `SMALL`: the configuration to use when the test needs no other. Configurations that differ only in their knob ranges share one reset.
+- `SMALL`: the default `Level0Config` for a test. Two of them that differ only in their knob ranges share one reset.
 - `episode(seed, config, policy)`: a finished episode, kept for the next test that asks for it. It is read-only and holds NumPy arrays only, so it keeps no program in memory.
 - `play(seed, config, policy)`: the same, but played now. Use it to compare two runs. A policy of the test's own also plays as one compiled scan.
-- `reset_shapes(config)`: the shapes of a reset, without a compile. Use it when the test asks only for a size or counts calls.
-- `quick_compiles()`: less optimisation by the compiler. Use it only for tests that ask if training runs at all. Do not use it where a test pins values, compares bytes or measures time.
+- `reset_shapes(config)`: the shapes of a reset, without a compile. It is for tests that read only a size or count calls.
+- `quick_compiles()`: less optimisation by the compiler. It is only for tests that show that training runs. A test that pins values, compares bytes or measures time must not use it.
 
 Do not keep an environment or a compiled function for the whole session: it keeps its programs in memory for files that do not need them.
 
