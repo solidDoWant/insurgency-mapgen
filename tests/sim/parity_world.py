@@ -14,18 +14,14 @@ from typing import Any, NamedTuple
 import jax
 import jax.numpy as jnp
 import numpy as np
-import pytest
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import explosives, level0env
+from mapgen.sim import explosives, level0env, level0weapons
 from mapgen.sim import sight as sightrule
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import DEFAULT_SMOKE_LIFE_TICKS
-from mapgen.sim.guns import Gun
 from mapgen.sim.hullfield import PAD, HullField, build_field
-from mapgen.sim.jaxguns import gun_state, gun_tables
 from mapgen.sim.jaxmotor import idle_intents
-from mapgen.sim.kits import attacker_weapons
 from mapgen.sim.level0hook import Level0Switches, scripted_level0
 from mapgen.sim.level1env import Action, Level0Plug, Level1Config, Level1Env, no_action
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
@@ -60,6 +56,7 @@ class Trace:
         return float(self.positions[-1, 2])
 
 
+@functools.cache
 def yard(top: float = PLATEAU, *, ladder: bool = False, stairs: bool = False, sees: bool = False) -> RegionSource:
     """A `SIDE` x `SIDE` yard whose first two columns stand on a plateau `top` high. The plateau meets the ground
     with a drop; with `stairs` a flight of steps joins them instead; with `ladder` a ladder link joins them and the
@@ -118,20 +115,26 @@ def center_of(source: RegionSource, point: Point) -> Point:
     return (float(area.center[0]), float(area.center[1]), float(area.center[2]))
 
 
+# The hull field of each yard, with the yard so that its id is not used again. Worlds over one field object can share
+# their compiled ticks.
+_fields: dict[int, tuple[RegionSource, HullField]] = {}
+
+
 def field_of(source: RegionSource) -> HullField:
-    corners = np.asarray([c for a in source.sim.areas for c in a.corners], np.float64)
-    box = np.concatenate([corners[:, :2].min(axis=0) - PAD, corners[:, :2].max(axis=0) + PAD])
-    span = (float(corners[:, 2].min()) - 4 * PAD, float(corners[:, 2].max()) + 4 * PAD)
-    assert source.mesh is not None
-    return build_field(source.mesh, box, span)
+    if id(source) not in _fields:
+        corners = np.asarray([c for a in source.sim.areas for c in a.corners], np.float64)
+        box = np.concatenate([corners[:, :2].min(axis=0) - PAD, corners[:, :2].max(axis=0) + PAD])
+        span = (float(corners[:, 2].min()) - 4 * PAD, float(corners[:, 2].max()) + 4 * PAD)
+        assert source.mesh is not None
+        _fields[id(source)] = (source, build_field(source.mesh, box, span))
+    return _fields[id(source)][1]
 
 
-def run_level0(
-    source: RegionSource, start: Point, goal: Point, steps: int, *, ladder: bool = False, across: bool = False
-) -> Trace:
+def run_level0(source: RegionSource, start: Point, goal: Point, steps: int, *, across: bool = False) -> Trace:
     """The learner of level 0's environment walking from `start` to `goal`, with a target parked out of the way."""
     config = replace(
-        level0env.Level0Config(batch=2, episode_seconds=steps * TICK + 2.0, falling=True, ladder_training=ladder),
+        # The same for every walk, so that they share one program: long enough for the longest, and with ladders.
+        level0env.Level0Config(batch=2, episode_seconds=12.0, falling=True, ladder_training=True),
         region_sources={"parity_coop": source},
         region_count=1,
         held_out=(),
@@ -175,10 +178,11 @@ def level1_env(
     *,
     switches: Level0Switches | None = None,
     weapon_spread: bool = False,
-    field: HullField | None = None,
+    carry: Any = (),
+    rounds: int = 1,
 ) -> Level1Env:
-    """A level-1 world of one learner and one standing opponent on `source`, the learner moved to `start`. `field` is
-    the hull field of `source`, built here unless given."""
+    """A level-1 world of one learner and one standing opponent on `source`, the learner moved to `start`. `carry` is
+    what one bot's `level0` starts with."""
     nav = source.sim
     ids = tuple(a.id for a in nav.areas)
     region = Region(
@@ -190,7 +194,7 @@ def level1_env(
         stage=LEVEL1[0].stage,
         learners=1,
         opponents_count=1,
-        rounds=1,
+        rounds=rounds,
         episode_seconds=60.0,
         weapon_spread=weapon_spread,
     )
@@ -199,8 +203,8 @@ def level1_env(
         config,
         3,
         explosive_tables=tables,
-        level0=Level0Plug(level0, switches=Level0Switches() if switches is None else switches),
-        hull_field=field_of(source) if field is None else field,
+        level0=Level0Plug(level0, carry=carry, switches=Level0Switches() if switches is None else switches),
+        hull_field=field_of(source),
     )
     far = np.asarray(env.batch.state["positions"]).copy()
     far[:, 0] = np.asarray(start, np.float32)
@@ -210,16 +214,26 @@ def level1_env(
     return env
 
 
+def set_carry(env: Level1Env, carry: Any) -> None:
+    """Give the level 0 of each learner of `env` its own carry (rounds x learners, one row each)."""
+    hook: Any = env.batch.hooks[0]
+    own = env.batch.hook_state[0]
+    tree = jax.tree.unflatten(hook._tree, [own[name] for name in hook._names])
+    tree["carry"] = tree["carry"]._replace(net=carry)
+    for name, leaf in zip(hook._names, jax.tree.leaves(tree), strict=True):
+        own[name] = np.asarray(leaf)
+
+
 def move_to_area(env: Level1Env, area: int) -> Action:
     """The action that sends every learner of `env` to `area`."""
     from mapgen.sim.jaxskills import MOVE_TO  # noqa: PLC0415
 
-    base = no_action(env.learners)
+    base, rounds = no_action(env.learners), env.config.rounds
     return Action(
-        jnp.full((1, env.learners), MOVE_TO, jnp.int32),
-        jnp.full((1, env.learners), area, jnp.int32),
-        jnp.broadcast_to(base.point, (1, *base.point.shape)),
-        jnp.broadcast_to(base.waypoints, (1, *base.waypoints.shape)),
+        jnp.full((rounds, env.learners), MOVE_TO, jnp.int32),
+        jnp.full((rounds, env.learners), area, jnp.int32),
+        jnp.broadcast_to(base.point, (rounds, *base.point.shape)),
+        jnp.broadcast_to(base.waypoints, (rounds, *base.waypoints.shape)),
     )
 
 
@@ -255,9 +269,24 @@ def run_level1_across(source: RegionSource, start: Point, goal: Point, steps: in
     return Trace(np.asarray(positions), np.asarray(lost))
 
 
-def level2_env(source: RegionSource, start: Point, goal: Point, side: str = "attack") -> Any:
+def level2_env(
+    source: RegionSource,
+    start: Point,
+    goal: Point,
+    side: str = "attack",
+    *,
+    stage: Any = None,
+    size: int = 1,
+    rounds: int = 1,
+    tables: Any = None,
+    walks: bool = True,
+    **config: Any,
+) -> Any:
     """Level 2's world with one bot of `side` spawned in the area of `start`, ordered aggressively to the area of `goal`
-    by its commander. The enemy stands in the far corner."""
+    by its commander. The enemy stands in the far corner.
+
+    `stage` (else the one-checkpoint stage), `size` (bots on each side), `rounds`, the explosive `tables` and `config`
+    (other fields of `Level2Config`) make other worlds. Without `walks` nobody has an order."""
     from mapgen.sim.level2env import (  # noqa: PLC0415
         UTILITY_NONE,
         Level2Config,
@@ -275,21 +304,25 @@ def level2_env(source: RegionSource, start: Point, goal: Point, side: str = "att
     def centre(area: int) -> Point:
         return tuple(float(x) for x in nav.areas[area].center)  # ty: ignore[invalid-explicit-return]
 
-    stage = SimStage(
+    zones = SimStage(
         0,
         SimObjective("capture_zone", centre(target), (target,)),
         SimZone("attack", 2, (centre(attack),), (attack,)),
         SimZone("defend", 3, (centre(defend),), (defend,)),
     )
     env = Level2Env(
-        replace(nav, attacking_team=2, stages=(stage,)),
-        Level2Config(stage=ONE, attackers=1, defenders=1, rounds=1, learner=side),  # ty: ignore[invalid-argument-type]
+        replace(nav, attacking_team=2, stages=(zones,)),
+        Level2Config(stage=stage or ONE, attackers=size, defenders=size, rounds=rounds, learner=side, **config),  # ty: ignore[invalid-argument-type]
         3,
         hull_field=field_of(source),
+        explosive_tables=tables,
     )
 
+    if not walks:
+        return env
+
     def one(value: float, dtype: Any) -> Any:
-        return jnp.full((1, 1), value, dtype)
+        return jnp.full((rounds, size), value, dtype)
 
     env.set_orders(
         Orders(
@@ -404,41 +437,6 @@ def _shot_in(env: Any, armour: str, yaw_degrees: float, distance: float) -> floa
     return 100.0 - float(after["health"][1])
 
 
-ASK_DEGREES = 30.0
-
-
-def pitch_level0(ticks: int = 40) -> float:
-    """The pitch, in degrees, of a learner of level 0's environment that asks its motor to turn the view up by
-    `ASK_DEGREES` every step, after `ticks` steps."""
-    config = replace(level0env.Level0Config(batch=2, episode_seconds=ticks * TICK + 2.0), region_count=1, held_out=())
-    config = replace(config, region_sources={"parity_coop": yard()})
-    state, obs = level0env.reset(jax.random.key(3), config)
-    stepper = jax.jit(level0env.step)
-    for k in range(ticks):
-        action = level0env.scripted_policy(obs, jax.random.key(k))
-        action = action._replace(view_change=jnp.tile(jnp.asarray([0.0, ASK_DEGREES], jnp.float32), (2, 1)))
-        result = stepper(state, action)
-        state, obs = result.state, result.observation
-    return float(np.asarray(state.motors.pitch)[0, 0])
-
-
-def pitch_level1(ticks: int = 40) -> float:
-    """The pitch of a learner in level 1's world whose level 0 asks for the same view change every step, after
-    `ticks` steps of the world."""
-    from mapgen.sim.level0order import to_intents  # noqa: PLC0415
-
-    def look_up(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
-        del params, own
-        return to_intents(order)._replace(view_change=jnp.asarray([0.0, ASK_DEGREES], jnp.float32)), carry
-
-    source = yard()
-    env = level1_env(source, FLOOR_START, look_up)
-    stay = move_to_area(env, nearest_area(source, FLOOR_START))
-    for _ in range(ticks):
-        env.step(stay)
-    return float(np.asarray(env.batch.state["view"])[0, 0, 1])
-
-
 def run_level1_opponent(source: RegionSource, start: Point, goal: Point, steps: int) -> Trace:
     """The opponent of level 1's world, a scripted bot, walking from `start` to the centre of the area of `goal` on a
     walk of the policies' next-hop table (the way a scripted team's policy sends it), the learner standing in the far
@@ -461,16 +459,6 @@ def run_level1_opponent(source: RegionSource, start: Point, goal: Point, steps: 
     return Trace(np.asarray(positions), np.asarray(lost))
 
 
-class GunTrace(NamedTuple):
-    """The learner's gun after each step: the rounds in the clip, the reload under way (`jaxguns.NONE` for none), the
-    bot's estimate of its clip and the rounds in the spare magazines."""
-
-    clip: np.ndarray[Any, Any]
-    kind: np.ndarray[Any, Any]
-    estimate: np.ndarray[Any, Any]
-    spares: np.ndarray[Any, Any]
-
-
 GUN_NO_ERROR = {
     "reaction_time": (0.0, 0.0),
     "aim_spread": (0.0, 0.0),
@@ -479,123 +467,13 @@ GUN_NO_ERROR = {
 }
 
 
-def _gun_trace(rows: list[tuple[Any, Any, Any, Any]]) -> GunTrace:
-    return GunTrace(*(np.asarray(column, np.float64) for column in zip(*rows, strict=True)))
-
-
-def run_gun_level0(gun: Gun, steps: int, *, reload_when_dry: bool = True) -> GunTrace:
-    """Level 0's learner holding the trigger with `gun`. It asks for a reload when its own count says the gun is
-    empty, or never."""
-    config = level0env.Level0Config(
-        batch=2, episode_seconds=steps * TICK + 2.0, knob_ranges=GUN_NO_ERROR, guns="full", gun=gun, map_seeds=1
-    )
-    state, obs = level0env.reset(jax.random.key(3), config)
-    stepper = jax.jit(level0env.step)
-    rows = []
-    for k in range(steps):
-        action = level0env.scripted_policy(obs, jax.random.key(k))
-        dry = (obs.ammo_estimate < 0.5) & ~jnp.asarray(obs.reloading, jnp.bool_) if reload_when_dry else False
-        action = action._replace(fire=jnp.ones_like(action.fire), reload=jnp.zeros_like(action.reload) | dry)
-        result = stepper(state, action)
-        state, obs = result.state, result.observation
-        g = state.gun
-        rows.append((g["clip"][0, 0], g["kind"][0, 0], g["estimate"][0, 0], g["mags"][0, 0].sum()))
-    return _gun_trace(rows)
-
-
 def _held_guns(env: Level1Env) -> dict[str, Any]:
     return next(s for s in env.batch.hook_state if "gun_clip" in s)
 
 
-def run_gun_level1(gun: Gun, steps: int, *, reload_when_dry: bool = True) -> GunTrace:
-    """The learner of level 1's world, holding the trigger with `gun` at an enemy it sees (made unkillable, so the
-    round goes on), asking for a reload as level 0's learner does."""
-    from mapgen.sim.level0order import to_intents  # noqa: PLC0415
-
-    def hold_trigger(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
-        del params
-        dry = (own.ammo_estimate < 0.5) & ~own.reloading if reload_when_dry else jnp.bool_(False)
-        return to_intents(order)._replace(fire=jnp.bool_(True), reload=dry), carry
-
-    source = yard(sees=True)
-    env = level1_env(source, FLOOR_START, hold_trigger)
-    engagement = level1_engagement(env)
-    tables = gun_tables([gun, gun])
-    engagement._guns = tables
-    held = _held_guns(env)
-    # The engagement keeps the burst fields only for a catalogue with a burst gun; this one has the gun asked for.
-    for name, value in gun_state([gun, gun], tables, 1, bursting=True).items():
-        if "gun_" + name in held or name in ("queue", "held"):
-            held["gun_" + name] = jnp.asarray(value)
-    stay = move_to_area(env, nearest_area(source, FLOOR_START))
-    rows = []
-    for _ in range(steps):
-        health = np.asarray(env.batch.state["health"]).copy()
-        health[:, 1] = 1e6
-        env.batch.state["health"] = health
-        env.step(stay)
-        held = _held_guns(env)
-        rows.append(
-            (held["gun_clip"][0, 0], held["gun_kind"][0, 0], held["gun_estimate"][0, 0], held["gun_mags"][0, 0].sum())
-        )
-    return _gun_trace(rows)
-
-
 CLIMB_TICKS = 12
-CLIMB_EPISODES = 8
 # Health that no burst takes away, small enough that a 32-bit float still holds the loss of one round.
 UNKILLABLE = 1e5
-
-
-def _hold_level0(ticks: int, *, spread: bool = True) -> tuple[Any, Any, Any]:
-    """The state of `CLIMB_EPISODES` level 0 episodes after `ticks` steps of holding the trigger and asking for no
-    turn, with the view pitch and the clip they started from."""
-    weapon = attacker_weapons(1)[0]
-    config = level0env.Level0Config(
-        batch=CLIMB_EPISODES,
-        episode_seconds=ticks * TICK + 2.0,
-        knob_ranges=GUN_NO_ERROR,
-        guns="full",
-        weapon=weapon,
-        map_seeds=1,
-    )
-    state, obs = level0env.reset(jax.random.key(3), config)
-    if not spread:
-        state = state._replace(recoil_table=state.recoil_table._replace(spread=jnp.float32(0.0)))
-    stepper = jax.jit(level0env.step)
-    start = np.asarray(state.motors.pitch)[:, 0]
-    clip = np.asarray(state.gun["clip"])[:, 0]
-    for k in range(ticks):
-        action = level0env.scripted_policy(obs, jax.random.key(k))
-        action = action._replace(
-            fire=jnp.ones_like(action.fire), view_change=jnp.zeros((CLIMB_EPISODES, 2), jnp.float32)
-        )
-        result = stepper(state, action)
-        state, obs = result.state, result.observation
-    return state, start, clip
-
-
-def climb_level0(ticks: int = CLIMB_TICKS) -> float:
-    """The mean degrees that the view of a level 0 learner climbs for each round it fires, over `ticks` steps of
-    holding the trigger and asking for no turn, in `CLIMB_EPISODES` episodes."""
-    state, start, clip = _hold_level0(ticks)
-    fired = clip - np.asarray(state.gun["clip"])[:, 0]
-    return float(np.sum(np.asarray(state.motors.pitch)[:, 0] - start) / np.sum(fired))
-
-
-def punch_level0(ticks: int = CLIMB_TICKS) -> float:
-    """The mean degrees that the rounds of a level 0 learner leave above its view after `ticks` steps of holding the
-    trigger with a weapon of no spread."""
-    state, _, _ = _hold_level0(ticks, spread=False)
-    assert np.asarray(state.recoil.pitch).min() > 0.0
-    return float(np.mean(np.asarray(state.motors.punch)[:, 0, 1]))
-
-
-@functools.cache
-def _open_yard() -> tuple[RegionSource, HullField]:
-    """The yard whose areas see each other, and its hull field: envs over one field can share their compiled ticks."""
-    source = yard(sees=True)
-    return source, field_of(source)
 
 
 def _hold_trigger(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
@@ -608,8 +486,8 @@ def _hold_trigger(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, A
 def climb_level1(ticks: int = CLIMB_TICKS) -> float:
     """The degrees that the view of a learner in level 1's world climbs for each round it fires, over `ticks` steps of
     holding the trigger at an enemy it sees (made unkillable, so the trigger stays held) and asking for no turn."""
-    source, field = _open_yard()
-    env = level1_env(source, FLOOR_START, _hold_trigger, field=field)
+    source = yard(sees=True)
+    env = level1_env(source, FLOOR_START, _hold_trigger)
     stay = move_to_area(env, nearest_area(source, FLOOR_START))
     start, fired = 0.0, 0
     for k in range(ticks + 1):
@@ -624,53 +502,6 @@ def climb_level1(ticks: int = CLIMB_TICKS) -> float:
             # The last step's rounds have not kicked the view yet.
             fired += int(np.asarray(env.batch.state["shots_fired"])[0, 0])
     return (float(np.asarray(env.batch.state["view"])[0, 0, 1]) - start) / max(fired, 1)
-
-
-LEAN_TICKS = 20
-
-
-def _leaned_start(position: Any, shot: Any) -> float:
-    """How far a shot starts from the bot's position: the distance in the plane and the height, combined."""
-    return float(np.linalg.norm(np.asarray(shot) - np.asarray(position)))
-
-
-def lean_level0(crouched: bool, lean: int = 1, ticks: int = LEAN_TICKS) -> float:
-    """How far a learner of level 0's environment that holds a lean (`lean`: -1 left, 1 right) moves its shot start from
-    its position, after `ticks` steps."""
-    from mapgen.sim.level0env import leaned_points  # noqa: PLC0415
-
-    config = replace(level0env.Level0Config(batch=2, episode_seconds=ticks * TICK + 2.0, lean=True), region_count=1)
-    config = replace(config, region_sources={"parity_coop": yard()}, held_out=())
-    state, obs = level0env.reset(jax.random.key(3), config)
-    stepper = jax.jit(level0env.step)
-    for k in range(ticks):
-        action = level0env.scripted_policy(obs, jax.random.key(k))
-        action = action._replace(
-            lean=jnp.full(action.fire.shape, lean, jnp.int32),
-            crouch=jnp.full(action.fire.shape, crouched, jnp.bool_),
-            move_point=jnp.tile(jnp.asarray(FLOOR_START, jnp.float32), (2, 1)),
-        )
-        result = stepper(state, action)
-        state, obs = result.state, result.observation
-    motor = jax.tree.map(lambda leaf: leaf[0, 0], state.motors)
-    shot, _ = leaned_points(motor)
-    return _leaned_start(motor.position, shot)
-
-
-def lean_level1(crouched: bool, lean: int = 1, ticks: int = LEAN_TICKS) -> float:
-    """The same hold of a lean by a learner in level 1's world, read from where the world starts its rounds."""
-    from mapgen.sim.level0order import to_intents  # noqa: PLC0415
-
-    def hold_lean(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
-        del params, own
-        return to_intents(order)._replace(lean=jnp.int32(lean), crouch=jnp.bool_(crouched)), carry
-
-    source = yard()
-    env = level1_env(source, FLOOR_START, hold_lean, switches=Level0Switches(lean=True))
-    stay = move_to_area(env, nearest_area(source, FLOOR_START))
-    for _ in range(ticks):
-        env.step(stay)
-    return _leaned_start(np.asarray(env.batch.positions)[0, 0], np.asarray(env.batch.state["shot_from"])[0, 0])
 
 
 # Pairs of standing points (viewer, target) on the plain yard: the plateau's edge looking across the yard, the
@@ -979,12 +810,12 @@ def hold_level1(
     first step its view is put on the enemy, and it asks for no turn, so only its recoil moves the view. With
     `respawn`, the learner then comes back to life and plays one more step. `punch_share` sets the share of each kick
     that becomes aim punch, and `kick` scales the kick."""
-    source, field = _open_yard()
+    source = yard(sees=True)
     # The recoil table is a constant of the compiled tick, and envs over one level 0 can share that tick. So a run with
     # a changed table gets a level 0 of its own.
     changed = punch_share is not None or kick != 1.0
     level0 = functools.partial(_hold_trigger) if changed else _hold_trigger
-    env = level1_env(source, FLOOR_START, level0, field=field)
+    env = level1_env(source, FLOOR_START, level0)
     hook: Any = env._level0_hook
     table = hook.recoil_tables
     hook.recoil_tables = table._replace(
@@ -1013,11 +844,6 @@ def hold_level1(
     return Held(
         float(np.asarray(env.batch.state["aim_punch"])[0, 0]), float(np.asarray(recoil.pitch)[0, 0]), np.asarray(lost)
     )
-
-
-def punch_level1() -> float:
-    """The degrees that the rounds of level 1's learner leave above its view after a held burst, without the spread."""
-    return hold_level1().bullet_punch
 
 
 def health_reading_level0(health: float) -> float:
@@ -1053,40 +879,12 @@ def health_reading_level2(health: float) -> float:
 RACK_STEPS_LIMIT = 100  # longer than any rack time
 
 
-def _rack_measure(rack: float, step: Any) -> float:
-    """How many steps after its rack time of `rack` seconds a spawned gun is ready. `step` plays one step with the
-    trigger released and returns the gun's remaining wait."""
+def rack_measure(rack: float, step: Any) -> float:
+    """The rack time `rack` of a spawned gun in seconds, plus 100 for each step the gun is ready after it. `step` plays
+    one step with the trigger released and returns the gun's remaining wait."""
     assert rack > TICK, "the gun has no rack time to wait"
     steps = next((n for n in range(1, RACK_STEPS_LIMIT + 1) if step() <= 0.0), RACK_STEPS_LIMIT)
-    return float(steps - np.ceil(rack / TICK - 1e-3))
-
-
-def rack_wait_level0() -> float:
-    """Level 0's learner, with the weapon draw, from its spawn."""
-    config = level0env.Level0Config(
-        batch=2,
-        episode_seconds=RACK_STEPS_LIMIT * TICK,
-        knob_ranges=GUN_NO_ERROR,
-        guns="full",
-        episode_loadout=True,
-        target_health=True,
-        weapon_draw=True,
-        map_seeds=1,
-    )
-    state, obs = level0env.reset(jax.random.key(3), config)
-    stepper = jax.jit(level0env.step)
-    rack = float(np.asarray(state.gun["wait"])[0, 0])
-    assert rack == pytest.approx(float(np.ravel(state.gun_table.rack)[0]))
-    keys = itertools.count()
-
-    def step() -> float:
-        nonlocal state, obs
-        action = level0env.scripted_policy(obs, jax.random.key(next(keys)))
-        result = stepper(state, action._replace(fire=jnp.zeros_like(action.fire)))
-        state, obs = result.state, result.observation
-        return float(state.gun["wait"][0, 0])
-
-    return _rack_measure(rack, step)
+    return float(100.0 * (steps - np.ceil(rack / TICK - 1e-3)) + rack)
 
 
 def _rack_of(env: Any) -> float:
@@ -1101,15 +899,7 @@ def _batch_rack_wait(env: Any, advance: Any) -> float:
         advance()
         return float(_held_guns(env)["gun_wait"][0, 0])
 
-    return _rack_measure(_rack_of(env), step)
-
-
-def rack_wait_level1() -> float:
-    """The learner of level 1's world from its spawn, with no enemy in sight."""
-    source = yard()
-    env = level1_env(source, FLOOR_START)
-    stay = move_to_area(env, nearest_area(source, FLOOR_START))
-    return _batch_rack_wait(env, lambda: env.step(stay))
+    return rack_measure(_rack_of(env), step)
 
 
 def rack_wait_level2() -> float:
@@ -1153,7 +943,7 @@ def _draw_batch() -> tuple[Any, Any, Any]:
 def rounds_level0(case: RoundCase) -> np.ndarray[Any, Any]:
     """The health the first round of each of `SEEDED_ROUNDS` learners takes in one step of level 0's environment. Each
     learner has just seen the target and looks straight at it, with its gun racked and no perturbed stats."""
-    from mapgen.sim import level0loadout, level0weapons  # noqa: PLC0415
+    from mapgen.sim import level0loadout  # noqa: PLC0415
 
     state, action, stepper = _draw_batch()
     index = jnp.full(SEEDED_ROUNDS, level0weapons.catalogue_index(case.weapon), jnp.int32)

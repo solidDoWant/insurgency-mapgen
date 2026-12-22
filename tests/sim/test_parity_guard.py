@@ -4,26 +4,26 @@ One learner and one enemy on a small map built in code: the same start, the same
 environment, in level 1's world (`JaxBatch` with `Level0Hook`) and in level 2's world (`Level2Env`). Each rule is
 its own case for each of the two upper levels, with level 0 as the reference. A case where an upper level disagrees
 today is `xfail(strict=True)`: the change that makes the worlds agree makes the case pass, so it must
-remove the marker."""
+remove the marker.
+
+The tables of all rules are here. `OTHER_FILES` names the files that play a part of them (`test_parity_*.py`)."""
 
 from __future__ import annotations
 
 import functools
 import math
-from collections.abc import Callable
-from dataclasses import replace
+from collections.abc import Callable, Iterable
+from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
 import pytest
 
-from mapgen.sim.guns import Gun
 from mapgen.sim.jaxguns import NONE
 from mapgen.sim.regions import RegionSource
+from tests.sim import parity_puppets as puppets
 from tests.sim import parity_world as world
 from tests.sim.parity_world import Point, Trace
-
-pytestmark = pytest.mark.xdist_group("heavy-sim-files")
 
 Level = Literal["level1", "level2"]
 Samples = np.ndarray[Any, Any]
@@ -54,7 +54,7 @@ def _trace(kind: str, level: str, start: Point, goal: Point, steps: int) -> Trac
     source = _yard(kind)
     target = world.center_of(source, goal)
     if level == "level0":
-        return world.run_level0(source, start, target, steps, ladder=kind == "ladder")
+        return world.run_level0(source, start, target, steps)
     if level == "level1":
         return world.run_level1(source, start, target, steps)
     if level in ("level0_across", "level1_across"):
@@ -70,15 +70,6 @@ def _steps_to_arrive(trace: Trace, goal: Point) -> float:
     """The first step at which the learner is within `ARRIVED` of `goal` in the plane; one past the last when never."""
     gap = np.linalg.norm(trace.positions[:, :2] - np.asarray(goal[:2]), axis=-1)
     return float(np.argmax(gap <= ARRIVED)) if (gap <= ARRIVED).any() else float(len(gap))
-
-
-def _recoil_climb(level: str) -> float:
-    return world.climb_level0() if level == "level0" else world.climb_level1()
-
-
-def _recoil_punch(level: str) -> float:
-    """The degrees that the aim punch turns a learner's rounds up after a held burst."""
-    return world.punch_level0() if level == "level0" else world.punch_level1()
 
 
 def _first_step(mask: np.ndarray) -> float:
@@ -169,115 +160,102 @@ def _shot_kills_from_full_health(level: str) -> float:
     return _shot(level, "none", 0.0)
 
 
-# One gun for each rule, with the trigger held and level 0's learner and level 1's learner playing the same gun.
-MAGAZINE_GUN = Gun(cycle=0.25, magazine=5, spares=2, chamber=False, tactical=1.0, empty=1.5)
-BURST_GUN = Gun(
-    cycle=0.1,
-    magazine=9,
-    spares=1,
-    chamber=False,
-    tactical=1.0,
-    empty=1.5,
-    burst_rounds=3,
-    burst_delay=0.5,
-    burst_only=True,
-)
-TUBE_GUN = Gun(
-    cycle=0.3,
-    magazine=4,
-    spares=6,
-    chamber=False,
-    round_by_round=True,
-    first_round=0.5,
-    per_round=0.3,
-    chamber_time=0.4,
-    interrupt=0.2,
-    no_interrupt=True,
-)
-GAP_GUN = Gun(cycle=0.25, magazine=5, spares=2, chamber=False, tactical=1.0, empty=1.5, reload_fire_gap=0.5)
-SEMI_GUN = replace(MAGAZINE_GUN, has_semi=True, semi_only=True)
 WINDOW = 8  # steps after the first round, in which the rounds fired are counted
 
 
-def _gun(level: str, gun: Gun, steps: int = 60, *, reload_when_dry: bool = True) -> world.GunTrace:
-    """The learner's gun in a world, holding the trigger. Level 1's learner sees an enemy a little after the start,
-    so each measure begins at its own first round."""
-    play = world.run_gun_level0 if level == "level0" else world.run_gun_level1
-    return play(gun, steps, reload_when_dry=reload_when_dry)
+def _puppets(level: str) -> puppets.Puppets:
+    return puppets.level0() if level == "level0" else puppets.level1()
 
 
-def _rounds_fired(trace: world.GunTrace, gun: Gun, window: int = WINDOW) -> float:
+def _gun(level: str, puppet: str) -> puppets.Puppets:
+    """The gun of `puppet` in a world. Level 1's bot sees its enemy a little after the start, so each measure begins at
+    its own first round."""
+    return _puppets(level).of(puppet)
+
+
+def _rounds_fired(trace: puppets.Puppets, window: int = WINDOW) -> float:
     """The rounds fired in the `window` steps from the first round."""
-    first = int(_first_step(trace.clip < gun.magazine))
-    return float(gun.magazine - trace.clip[first + window])
+    first = int(_first_step(trace.clip < trace.clip[0]))
+    return float(trace.clip[0] - trace.clip[first + window])
 
 
-def _first_reload(trace: world.GunTrace) -> tuple[int, int]:
+def _first_reload(trace: puppets.Puppets) -> tuple[int, int]:
     """The step the first reload starts and the step after it ends."""
     start = int(_first_step(trace.kind != NONE))
     return start, start + int(_first_step(trace.kind[start:] == NONE))
 
 
-def _reload_steps(trace: world.GunTrace) -> float:
+def _reload_steps(trace: puppets.Puppets) -> float:
     start, end = _first_reload(trace)
     return float(end - start)
 
 
 def _fire_cycle(level: str) -> float:
-    return _rounds_fired(_gun(level, MAGAZINE_GUN), MAGAZINE_GUN)
+    return _rounds_fired(_gun(level, "magazine"))
 
 
 def _semi_only(level: str) -> float:
     """The rounds a semi-only gun fires in the window from its first round while the trigger stays held."""
-    return _rounds_fired(_gun(level, SEMI_GUN), SEMI_GUN)
+    return _rounds_fired(_gun(level, "semi"))
 
 
 def _burst(level: str) -> float:
-    return _rounds_fired(_gun(level, BURST_GUN), BURST_GUN, 10)
+    return _rounds_fired(_gun(level, "burst"), 10)
 
 
 def _magazines(level: str) -> float:
-    """The rounds in the spare magazines at the start, and the rounds a first reload takes from them."""
-    trace = _gun(level, MAGAZINE_GUN)
-    return float(trace.spares[0] * 100 + trace.spares[0] - trace.spares[-1])
+    """The rounds in the spare magazines at the start, and the rounds the first reload takes from them."""
+    trace = _gun(level, "magazine")
+    return float(trace.spares[0] * 100 + trace.spares[0] - trace.spares[_first_reload(trace)[1]])
 
 
 def _reload_time(level: str) -> float:
-    return _reload_steps(_gun(level, MAGAZINE_GUN))
+    return _reload_steps(_gun(level, "magazine"))
 
 
 def _reload_start(level: str) -> float:
-    """The steps a gun reloads in 60 when nothing asks, and the rounds it holds at the end."""
-    trace = _gun(level, MAGAZINE_GUN, reload_when_dry=False)
+    """The steps a gun reloads when nothing asks, and the rounds it holds at the end."""
+    trace = _gun(level, "never_reloads")
     return float((trace.kind != NONE).sum() * 100 + trace.clip[-1])
 
 
 def _round_by_round_reload(level: str) -> float:
-    trace = _gun(level, TUBE_GUN, 90)
+    trace = _gun(level, "tube")
     return _reload_steps(trace) * 100 + float(trace.clip[_first_reload(trace)[1]])
 
 
 def _reload_to_fire_gap(level: str) -> float:
     """The steps from the end of the first reload to the next round."""
-    trace = _gun(level, GAP_GUN)
+    trace = _gun(level, "gap")
     ended = _first_reload(trace)[1]
     return _first_step(trace.clip[ended:] < trace.clip[ended])
 
 
 def _count_after_reload(level: str) -> float:
     """The bot's count of its gun minus the rounds in it, at the end of the first reload."""
-    trace = _gun(level, MAGAZINE_GUN)
+    trace = _gun(level, "magazine")
     ended = _first_reload(trace)[1]
     return float(trace.estimate[ended] - trace.clip[ended])
 
 
+def recoil_climb(level: str) -> Samples:
+    """The degrees that the view of each bot climbs for each round of a whole magazine, with no turn asked."""
+    sprays = [_gun(level, name) for name in puppets.SPRAYS]
+    return np.asarray([(t.pitch[-1] - t.pitch[0]) / (t.clip[0] - t.clip[-1]) for t in sprays])
+
+
+def _recoil_punch(level: str) -> float:
+    """The most degrees that the aim punch turns a round of a bot up while it empties a magazine."""
+    return float(max(np.abs(_gun(level, name).punch).max() for name in puppets.SPRAYS))
+
+
 def _lean_standing(level: str) -> float:
     """How far a standing bot holding a right lean moves its shot start from its position."""
-    return world.lean_level0(False) if level == "level0" else world.lean_level1(False)
+    return float(_gun(level, "leaning").leaned[-1])
 
 
 def _lean_crouched(level: str) -> float:
-    return world.lean_level0(True) if level == "level0" else world.lean_level1(True)
+    return float(_gun(level, "leaning_crouched").leaned[-1])
 
 
 def _sight(level: str) -> float:
@@ -285,7 +263,8 @@ def _sight(level: str) -> float:
     return {"level0": world.sight_level0, "level1": world.sight_level1, "level2": world.sight_level2}[level](source)
 
 
-def _obscured(kind: str, level: str) -> float:
+@functools.cache
+def obscured(kind: str, level: str) -> float:
     """Sight past the obscurant `kind`: one bit for a pair it lets through, one for a pair it hides."""
     source = _yard("plain")
     look = {"level0": world.obscured_level0, "level1": world.obscured_level1, "level2": world.obscured_level2}
@@ -299,9 +278,12 @@ def _own_health(health: float, level: str) -> float:
 
 
 def _rack_wait(level: str) -> float:
-    """The steps a spawned gun is ready after its rack time."""
-    wait = {"level0": world.rack_wait_level0, "level1": world.rack_wait_level1, "level2": world.rack_wait_level2}
-    return wait[level]()
+    """The rack time of the same spawned gun in seconds, plus 100 for each step the gun is ready after it."""
+    if level == "level2":
+        return world.rack_wait_level2()
+    trace = _gun(level, "spawned")
+    waits = iter(trace.wait[1:])
+    return world.rack_measure(float(trace.wait[0]), lambda: float(next(waits)))
 
 
 # Rounds at the chest of a standing target. At the rifle's distances a bit under half of the rounds hit, so a wider or a
@@ -358,11 +340,11 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "reload_to_fire_gap": (_reload_to_fire_gap, 0.0),
     "ammo_count_after_reload": (_count_after_reload, 0.0),
     "pickup_search": (_pickup_search, 0.0),
-    "spawn_rack_wait": (_rack_wait, 0.0),
+    "spawn_rack_wait": (_rack_wait, 1e-5),
     "spread_cone": (functools.partial(_round_hits, SPREAD_CASE), None),
     "aim_error": (functools.partial(_round_hits, AIM_ERROR_CASE), None),
     "shotgun_pellets": (functools.partial(_round_damage, PELLETS_CASE), None),
-    "recoil_view_climb": (_recoil_climb, 0.3),
+    "recoil_view_climb": (recoil_climb, None),
     "recoil_aim_punch": (_recoil_punch, 0.0),
     "lean_shot_start_standing": (_lean_standing, 0.01),
     "lean_shot_start_crouched": (_lean_crouched, 0.01),
@@ -370,9 +352,9 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "own_health_unhurt": (functools.partial(_own_health, 100.0), 0.0),
     "own_health_one_point_hurt": (functools.partial(_own_health, 99.0), 0.0),
     "own_health_nearly_dead": (functools.partial(_own_health, 1.0), 0.0),
-    "sight_through_smoke": (functools.partial(_obscured, "smoke"), 0.0),
-    "sight_through_fire": (functools.partial(_obscured, "fire"), 0.0),
-    "sight_fog_at_range": (functools.partial(_obscured, "fog"), 0.0),
+    "sight_through_smoke": (functools.partial(obscured, "smoke"), 0.0),
+    "sight_through_fire": (functools.partial(obscured, "fire"), 0.0),
+    "sight_fog_at_range": (functools.partial(obscured, "fog"), 0.0),
 }
 # Level 2's bots fire and reload by their scripted skills, not on an order to hold the trigger, so the gun rules are
 # played in level 0 and level 1 only.
@@ -425,35 +407,10 @@ def _means(reference: float | Samples, other: float | Samples) -> tuple[float, f
     return float(first.mean()), float(second.mean()), STANDARD_ERRORS * error
 
 
-def _cases() -> list[object]:
-    cases: list[object] = []
-    for rule in RULES:
-        for level in LEVELS:
-            if rule in NO_LEVEL_2 and level == "level2":
-                continue
-            reason = DISAGREE.get((rule, level))
-            marks = [pytest.mark.xfail(strict=True, reason=reason)] if reason else []
-            cases.append(pytest.param(rule, level, marks=marks, id=f"{rule}-{level}"))
-    return cases
-
-
-@pytest.mark.parametrize(("rule", "level"), _cases())
-def test_a_level_gives_the_outcome_level_0_gives_for_the_same_situation(rule: str, level: Level) -> None:
-    measure, tolerance = RULES[rule]
-    reference, other = measure("level0"), measure(level)
-    if tolerance is None:
-        reference, other, tolerance = _means(reference, other)
-    assert other == pytest.approx(reference, abs=tolerance), f"{rule}: level 0 {reference}, {level} {other}"
-
-
-@pytest.mark.parametrize("level", ["level0", "level1"])
-def test_the_aim_punch_turns_no_round_of_a_learner(level: str) -> None:
-    assert _recoil_punch(level) == 0.0
-
-
-# The rules of how a bot moves, which level 1's scripted team and level 2's scripted defenders obey too.
-MOVEMENT_RULES = (
+# The rules by the file that plays them. The files run in parallel, and each keeps the worlds of its rules only.
+MOVE_RULES = (
     "flat_walk_distance",
+    "side_walk_distance",
     "stair_up_steps",
     "stair_down_steps",
     "drop_damage",
@@ -461,34 +418,67 @@ MOVEMENT_RULES = (
     "ladder_height",
     "ladder_climb_steps",
 )
+PUPPET_RULES = (
+    *GUN_RULES,
+    "spawn_rack_wait",
+    "recoil_view_climb",
+    "recoil_aim_punch",
+    "lean_shot_start_standing",
+    "lean_shot_start_crouched",
+)
+SIGHT_RULES = (
+    "sight",
+    "sight_through_smoke",
+    "sight_through_fire",
+    "sight_fog_at_range",
+    "own_health_unhurt",
+    "own_health_one_point_hurt",
+    "own_health_nearly_dead",
+)
+OTHER_FILES: dict[str, tuple[str, ...]] = {
+    "test_parity_moves.py": MOVE_RULES,
+    "test_parity_puppets.py": PUPPET_RULES,
+    "test_parity_sight.py": SIGHT_RULES,
+}
+# The rest is played here.
+RULES_HERE = tuple(rule for rule in RULES if not any(rule in rules for rules in OTHER_FILES.values()))
 
 
-@pytest.mark.parametrize("rule", MOVEMENT_RULES)
-def test_level_1s_scripted_team_moves_as_level_0_does(rule: str) -> None:
+def cases(rules: Iterable[str]) -> list[object]:
+    """A test case for each of `rules` at each level that plays it."""
+    found: list[object] = []
+    for rule in rules:
+        for level in LEVELS:
+            if rule in NO_LEVEL_2 and level == "level2":
+                continue
+            reason = DISAGREE.get((rule, level))
+            marks = [pytest.mark.xfail(strict=True, reason=reason)] if reason else []
+            found.append(pytest.param(rule, level, marks=marks, id=f"{rule}-{level}"))
+    return found
+
+
+@functools.cache
+def _reference(rule: str) -> float | Samples:
+    """Level 0's outcome of `rule`, measured once for all the cases that compare with it."""
+    return RULES[rule][0]("level0")
+
+
+def check(rule: str, level: str) -> None:
+    """Fail when `level` gives another outcome than level 0 for the situation of `rule`."""
     measure, tolerance = RULES[rule]
-    reference, other = measure("level0"), measure("level1_opponent")
-    assert other == pytest.approx(reference, abs=tolerance), f"{rule}: level 0 {reference}, opponent {other}"
+    reference, other = _reference(rule), measure(level)
+    if tolerance is None:
+        reference, other, tolerance = _means(reference, other)
+    assert other == pytest.approx(reference, abs=tolerance), f"{rule}: level 0 {reference}, {level} {other}"
 
 
-@pytest.mark.parametrize("rule", MOVEMENT_RULES)
-def test_level_2s_defender_moves_as_level_0_does(rule: str) -> None:
-    measure, tolerance = RULES[rule]
-    reference, other = measure("level0"), measure("level2_defender")
-    assert other == pytest.approx(reference, abs=tolerance), f"{rule}: level 0 {reference}, defender {other}"
+@pytest.mark.parametrize(("rule", "level"), cases(RULES_HERE))
+def test_a_level_gives_the_outcome_level_0_gives_for_the_same_situation(rule: str, level: str) -> None:
+    check(rule, level)
 
 
-PITCH_LIMIT = 89.0
-
-
-@pytest.mark.parametrize("level", ["level0", "level1"])
-def test_a_long_look_up_stops_at_the_pitch_limit(level: str) -> None:
-    """Level 2 has no view: its bots go from skills to `command` to the batch with no level 0 hook, so no case."""
-    pitch = world.pitch_level0() if level == "level0" else world.pitch_level1()
-    assert pitch == pytest.approx(PITCH_LIMIT, abs=0.01)
-
-
-@pytest.mark.parametrize("kind", ["smoke", "fire", "fog"])
-@pytest.mark.parametrize("level", ["level0", "level1", "level2"])
-def test_smoke_fire_and_fog_hide_the_far_pair_and_let_the_open_pair_through(kind: str, level: str) -> None:
-    """The open pair is seen (bit 0) and the pair past the obscurant is not (bit 1), at every level."""
-    assert _obscured(kind, level) == 1.0
+def test_each_rule_is_played_by_exactly_one_file_that_exists() -> None:
+    elsewhere = [rule for rules in OTHER_FILES.values() for rule in rules]
+    assert sorted([*elsewhere, *RULES_HERE]) == sorted(RULES)
+    for name in OTHER_FILES:
+        assert "cases(" in (Path(__file__).parent / name).read_text(encoding="utf-8"), name
