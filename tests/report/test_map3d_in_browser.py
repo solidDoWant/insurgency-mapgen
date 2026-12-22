@@ -208,8 +208,9 @@ def viewer_with_roof(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 def _yellow_pixels(shot: Path) -> int:
+    """The yellow pixels of the 3D view: the bars above and below it are cut off, as smoothed text has yellow edges."""
     with Image.open(shot) as image:
-        raw = image.convert("RGB").tobytes()
+        raw = image.convert("RGB").crop((0, 40, image.width, image.height - 40)).tobytes()
     return sum(1 for r, g, b in zip(raw[0::3], raw[1::3], raw[2::3], strict=True) if r > 200 and g > 170 and b < 120)
 
 
@@ -255,9 +256,10 @@ def test_areas_on_top_draws_the_picked_area_through_the_roof(
 def test_picking_an_area_moves_the_camera_to_it(browser: Browser, viewer: Path) -> None:
     with browser.open(viewer.as_uri(), 1280, 800) as page:
         page.settle()
-        assert page.evaluate("map3d.cameraTarget()") != [200, 0, 0]
+        platform = [200, 0, map3d_fixture.PLATFORM_HEIGHT]
+        assert page.evaluate("map3d.cameraTarget()") != platform
         page.evaluate("map3d.pickArea(2)")
-        assert page.evaluate("map3d.cameraTarget()") == [200, 0, 0]
+        assert page.evaluate("map3d.cameraTarget()") == platform
 
 
 def test_the_ray_agrees_with_the_matrix_when_only_a_corner_sample_sees_through(
@@ -274,6 +276,7 @@ def test_the_ray_agrees_with_the_matrix_when_only_a_corner_sample_sees_through(
     assert not mesh.visible_many([[[0, 0, 64], [100, 0, 64]]])[0]
     write_sim_map(sim, tmp_path / "export")
     write_mesh(tmp_path / "export" / f"{map3d_fixture.NAME}{MESH_SUFFIX}", mesh)
+    stamp_export(tmp_path / "export", map3d_fixture.NAME)
     map3d.write_viewer(tmp_path / "export", tmp_path / "viewer")
     with browser.open((tmp_path / "viewer" / map3d.PAGE).as_uri(), 1280, 800) as page:
         page.settle()

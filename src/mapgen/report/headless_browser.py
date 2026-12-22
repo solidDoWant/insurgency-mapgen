@@ -123,6 +123,8 @@ class Browser:
                 "--headless",
                 "--no-sandbox",
                 "--disable-gpu",
+                # Without a GPU, a recent Chromium gives a page no WebGL (the 3D views) unless this is set.
+                "--enable-unsafe-swiftshader",
                 "--hide-scrollbars",
                 "--allow-file-access-from-files",
                 f"--user-data-dir={profile}",
