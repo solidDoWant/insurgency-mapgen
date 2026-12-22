@@ -36,7 +36,7 @@ not-code:
 # runs and the run ends as skipped (the command's first output line becomes the report text).
 superseded-check: sh scripts/ci/run-superseded.sh "$(git rev-parse HEAD)"
 # Once per run, before any stage starts (docs/dev/ci-fast-lane.md, "Planned once per run"): builds the one
-# Python environment every stage uses read-only, and on a pull request writes every stage's test files at
+# Python environment every stage uses, and on a pull request writes every stage's test files at
 # once and skips the stages with none, so no container starts for them. If it fails, the stages do both themselves.
 prepare: ./scripts/ci/prepare.sh
 stages:

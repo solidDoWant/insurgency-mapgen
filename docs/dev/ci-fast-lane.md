@@ -33,7 +33,7 @@ The pull request pod has 4 GiB of memory and 4 CPUs (`.tekton/pull-request.yaml`
 
 The run's prepare command, `scripts/ci/prepare.sh` (`prepare` in `ci.yaml`), runs once before any stage starts. It does two things that each stage used to do for itself:
 
-- It builds the Python environment once, in the run's shared folder (`CI_SHARED_DIR`). Every stage sees that folder read-only. The `Makefile` uses the environment when `venv.ready` is there, and then `scripts/ci/uv-sync.sh` installs nothing. The bytecode is compiled once too.
+- It builds the Python environment once, in the run's shared folder (`CI_SHARED_DIR`). Every stage sees that folder read-only, but the environment itself is on the cache volume, which a stage could write: no stage may change it. The `Makefile` uses the environment when `venv.ready` is there, and then `scripts/ci/uv-sync.sh` installs nothing. The bytecode is compiled once too.
 - That environment stays on the cache volume, in `$(uv cache dir)/run-venvs/<key>`, and `$CI_SHARED_DIR/venv` links to it. The key is a hash of `uv.lock` and the path of the Python program. The golden cache of the last good `master` run carries the folder, so most runs only install this repository's own packages (under a second). If the key is new or the last build did not finish, the environment is built again and the old one is removed. The log says which: `using the kept environment` or `no kept environment`.
 - On a pull request, it writes every stage's test files at once (`python3 -m tests.ci.select_tests --plan DIR`) to `plan/<stage>` and prints the `left to master` lines once. `scripts/ci/fast-lane.sh` reads the stage's file. Each stage with nothing to run goes into `skip`, so no container starts for it and the stage is reported as skipped.
 

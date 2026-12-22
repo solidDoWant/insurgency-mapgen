@@ -42,10 +42,15 @@ environment() {
   rm -rf "$kept.uv-tmp"
   if [ ! -f "$kept/compiled" ]; then
     # uv does not compile what it links. Python would otherwise compile every module again in each run.
-    # Some packages ship files that are not valid Python 3 (test data), so compileall's status is not the build's.
-    # shellcheck disable=SC2016 # the inner shell expands $1 and $2
-    ./scripts/ci/timed.sh "compile bytecode (shared venv)" sh -c '"$1" -m compileall -q -j 0 "$2" >/dev/null 2>&1 || true' sh "$kept/bin/python" "$kept/lib"
-    touch "$kept/compiled"
+    # Some packages ship files that are not valid Python 3 (test data): compile_dir reports them and goes on, and
+    # that is fine. It fails only if it was stopped, or one of its workers was. Then this run uses what is there,
+    # and without the marker the next run builds the environment again.
+    if ./scripts/ci/timed.sh "compile bytecode (shared venv)" "$kept/bin/python" -c \
+      'import compileall, sys; compileall.compile_dir(sys.argv[1], quiet=2, workers=0)' "$kept/lib"; then
+      touch "$kept/compiled"
+    else
+      echo "prepare: compiling the bytecode did not finish; the next run builds the environment again" >&2
+    fi
   fi
   ln -s "$kept" "$venv"
   touch "$shared/venv.ready"
