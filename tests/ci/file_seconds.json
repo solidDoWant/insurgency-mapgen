@@ -333,7 +333,7 @@
   "tests/sim/test_parity_guard.py": 769.43,
   "tests/sim/test_pellets.py": 122.27,
   "tests/sim/test_perception_reads.py": 0.25,
-  "tests/sim/test_perfgate.py": 0.49,
+  "tests/sim/test_perfcompare.py": 0.49,
   "tests/sim/test_pickupexam.py": 31.69,
   "tests/sim/test_play.py": 159.54,
   "tests/sim/test_play_loop.py": 94.33,

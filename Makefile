@@ -298,7 +298,7 @@ test-solve-py: ## Run only the slow solver property tests (the CI `solve` stage)
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SOLVE_TESTS)
 
 .PHONY: perf
-perf: ## Time each sim path on a small fixed workload and print the rates (CI `perf` stage: PERF_ARGS="--history DIR/history.json" gates them).
+perf: ## Time each sim path on a small fixed workload and print the rates (PERF_ARGS="--compare" gates them against perf-baseline.json, as the CI `perf` stage does).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	./scripts/ci/timed.sh perf $(UV_RUN) mapgen sim perf $(PERF_ARGS)
 

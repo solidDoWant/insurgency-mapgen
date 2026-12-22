@@ -46,8 +46,8 @@ shift
 # real peaks add up past the dind limit; the sidecar then stalls and every stage runs into its hang guard.
 # The runs: the last five master runs of each stage up to push-r4hg6 (2026-12-22 07:15Z), from 2026-12-21 on; for `sim` to
 # `sim-15` the last three full ones that ended by 08:09Z (push-8sbcd, push-tw5gh, push-r4hg6). `sim-slow-2`, whose
-# files are paused, keeps the only peak it has. `perf` plans the 1.6 GiB its stage showed in the run
-# tables of 2026-12-16. `lint` plans the 710 MiB of one local `make lint` (nearly all of it ty with two threads);
+# files are paused, keeps the only peak it has. `perf` plans the 2967 MiB that its two processes and their parent took in a
+# local run (2026-12-22), plus 10%. `lint` plans the 710 MiB of one local `make lint` (nearly all of it ty with two threads);
 # the next master runs replace it.
 # `make refresh-stage-tables` sets the rows of `sim` to `sim-15` for the files each has now.
 # tests/ci/test_sim_groups.py checks that every
@@ -76,7 +76,7 @@ expected_mib() {
 	unit) echo 1856 ;;
 	solve) echo 384 ;;
 	lint) echo 768 ;;
-	perf) echo 1664 ;;
+	perf) echo 3264 ;;
 	*) echo 0 ;;
 	esac
 }

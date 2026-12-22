@@ -1,0 +1,4 @@
+{
+  "commit": "163a60d649dbe5dd168d86bc82dd66a7f2f83dbf",
+  "why": "the first baseline: master when the gate began to compare two commits side by side. It is slower than 3bfc17fb, an hour of rule changes earlier: level2_game 24%, warm_check 16%, level1_exam 12%"
+}

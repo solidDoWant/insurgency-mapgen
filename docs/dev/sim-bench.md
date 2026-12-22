@@ -191,9 +191,15 @@ The timings change from machine to machine. The other fields (levels, team size,
 
 Each benchmark plays its workload once to compile (not timed), then 3 times. The rate is the median of the 3. `--only NAME` runs one benchmark; `--out FILE` writes the rates as JSON (`sim_perf_bench`).
 
-The CI stage `perf` is its own stage. It passes `--history` and fails when a rate:
+### Comparing two commits
 
-- is below its budget in `perf-budgets.json` (a benchmark with no budget has only the next check), or
-- is more than 25% below master's rate: the median of the last 5 master rates. With no saved master rate yet, only the budget applies.
+A rate says as much about the load of the machine as about the code. So the gate never judges a rate on its own. `mapgen sim perf --compare [COMMIT]` runs both commits at the same time, one process each, and they play in turns of about a second (A B, B A, ...). A load slows both turns of a pair, so their ratio stays. The default commit is the one in `perf-baseline.json`.
 
-A master run saves its rates to `perf/history.json` in the CI cache when the gate passes (`--save-history`), the same way as the compile counts. The stage runs on master only: in the shared 4-CPU pull request pod the rates fell to a fraction of the budgets and failed most runs. To check a change's rates before a merge, run `mapgen sim perf` on the host. The decision logic is `mapgen.sim.perfgate`. Do not run the stage again to beat noise.
+1. Each benchmark plays 6 pairs. A median ratio of 0.9 or more passes.
+2. A benchmark below 0.9 is measured again, by new processes, with 12 pairs. It fails when this second median is below 0.75, so when this commit is more than 25% slower.
+
+A failure prints both rates, the load average, and how much of the time a process waited for a CPU.
+
+The CI stage `perf` runs this on master only. **The baseline moves only when somebody moves it**, so many small losses add up until the gate fails. Then make the slow path faster. To accept the loss, set `commit` in `perf-baseline.json` to a newer master commit, and give the reason in `why`. Move it also after a large gain, so that the gain is not lost again unseen. The baseline runs with the libraries of this commit. If a library change breaks it, the gate says so, and the baseline has to move. A benchmark that the baseline does not have is not compared.
+
+The code is `mapgen.sim.perfcompare`. Of the baseline it uses `BENCHES`, `REPETITIONS` and `FIXTURE_BSP` in `mapgen.sim.perfbench`.

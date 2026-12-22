@@ -388,7 +388,7 @@ Simulator tests run on small fixture maps (Phase 2's fixtures compiled with nav)
 
 ## Performance budgets
 
-Each sim path has a budget: the lowest rate that may merge. The benchmark is `mapgen sim perf` (see [the perf gate](../dev/sim-bench.md#the-perf-gate)). The CI gate reads the CI-runner column from `perf-budgets.json`. The host column is for people: nothing in CI reads it.
+The CI gate compares each sim path with the commit in `perf-baseline.json`, side by side on the same machine, and fails when it is more than 25% slower (see [comparing two commits](../dev/sim-bench.md#comparing-two-commits)). A fixed lowest rate for the CI runner did not work: the load of the node changed the rate of one commit by a factor of 4. The targets below are for people; nothing in CI reads them.
 
 | Path | Benchmark | Unit | Target on the RTX 4090 host | Target on a CI runner |
 | --- | --- | --- | --- | --- |
@@ -403,8 +403,7 @@ Each sim path has a budget: the lowest rate that may merge. The benchmark is `ma
 How the targets were set:
 
 - Each target is the measured median minus 20%, rounded down to 3 significant figures. The CI-runner medians are from the benchmarks PR. The host medians are the median of 3 runs of `mapgen sim perf` on the host (commit `beee308`, JAX 0.12.1, driver 616.92). The measured medians are 2018, 1.245, 14.1, 0.43, 23.8, 0.30 and 2.55 on the CI runner, in table order, and 961.3, 9.411, 20.36, 1.328, 11.46, 1.319 and 3.212 on the host.
-- 20% sits inside the gate's 25% limit on a drop from master, so a budget never hides a drop that the master check would catch, and normal run-to-run noise does not fail a build.
-- A target is never above a measured rate. Raising a rate is the job of the performance audit's issues, not of this table. When an issue raises a rate, it raises the budget in the same PR, from a new measurement.
+- A target is never above a measured rate. Raising a rate is the job of the performance audit's issues, not of this table. When an issue raises a rate, it moves the baseline in the same PR.
 - The level-0 host rows are below the CI-runner rows. They are set from the measured host rates and are not raised. The level-0 GPU fix is tracked in its own issue, and the operator's re-run there gives the new numbers.
 
 ## Order of work

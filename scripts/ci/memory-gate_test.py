@@ -412,7 +412,7 @@ class MemoryGate(unittest.TestCase):
 
     def test_a_push_run_plans_lint_and_perf(self) -> None:
         self.assertIn("expected 768 MiB", self.plan_of("lint", ""))
-        self.assertIn("expected 1664 MiB", self.plan_of("perf", ""))
+        self.assertIn("expected 3264 MiB", self.plan_of("perf", ""))
 
     def test_the_default_budget_is_80_percent_of_the_8_gib_push_pod(self) -> None:
         env = {**os.environ, "MEMORY_GATE_DIR": str(self.dir / "gate"), "MEMORY_GATE_SETTLE": "0"}

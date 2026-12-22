@@ -131,7 +131,7 @@
   "tests/sim/test_observed_loadout.py": 770,
   "tests/sim/test_order_fire_scores.py": 2489,
   "tests/sim/test_overfit.py": 527,
-  "tests/sim/test_perfgate.py": 1224,
+  "tests/sim/test_perfcompare.py": 1224,
   "tests/sim/test_policy.py": 770,
   "tests/sim/test_positional_routes.py": 1247,
   "tests/sim/test_progress.py": 378,
