@@ -20,7 +20,7 @@ from mapgen.sim.level1exam import LiveLevel0
 from mapgen.sim.level1observations import Counts, Recorder, observations
 from mapgen.sim.settings import GameSettings
 from tests.sim.test_level0hook import _fixture_field
-from tests.sim.test_level1env import _config, _region_map, _tables, no_action_batch
+from tests.sim.test_level1env import _config, _region_map, _region_world, _tables, no_action_batch
 
 pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
 
@@ -40,7 +40,7 @@ def _cell(live: bool, *, limits: Any = None, previous: Any = None, config: Level
     """The observations of the policy's rounds of one cell: what `level1exam.run` reports for a skill setting."""
     counts = Counts()
     level1exam.play_cell(
-        [_region_map()],
+        [_region_world()],
         CONFIG,
         level1exam.scripted_benchmark,
         level1exam.scripted_benchmark,
@@ -214,7 +214,7 @@ def _elo(workers: int) -> dict[str, float]:
     pool = {"scripted_benchmark": level1exam.scripted_benchmark, "other": level1exam.scripted_benchmark}
     return level1exam.elo_ratings(
         pool,
-        [_region_map()],
+        [_region_world()],
         CONFIG,
         games=3,
         settings=GameSettings(),
@@ -251,7 +251,7 @@ def test_the_setup_balance_prints_how_many_of_its_groups_it_has_played(
     monkeypatch.setattr(startup.Ticker, "INTERVAL", 0.0)
     level1exam.setup_balance(
         level1exam.scripted_benchmark,
-        [_region_map()],
+        [_region_world()],
         CONFIG,
         settings=GameSettings(),
         games=6,
@@ -271,7 +271,7 @@ def _balance(workers: int, calls: list[str] | None = None) -> bytes:
 
     result = level1exam.setup_balance(
         level1exam.scripted_benchmark,
-        [_region_map()],
+        [_region_world()],
         CONFIG,
         settings=GameSettings(),
         games=6,

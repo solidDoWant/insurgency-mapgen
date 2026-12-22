@@ -18,7 +18,7 @@ from mapgen.sim.fireperception import RECENT_SECONDS
 from mapgen.sim.level1blast import BlastTally
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env
 from mapgen.sim.teamchannels import CHANNELS
-from tests.sim.test_level1env import _config, _region_map, _tables
+from tests.sim.test_level1env import _config, _region_map, _region_world, _tables
 from tests.sim.test_live_grenades import _facing, _stand, _throw
 
 OLD = int(RECENT_SECONDS / TICK) + 20
@@ -286,7 +286,7 @@ def test_the_exam_reports_both_blast_numbers_for_the_policy_in_both_seatings(mon
     report = level1exam.run(
         level1exam.scripted_benchmark,
         warm_start=level1exam.scripted_benchmark,
-        regions=[_region_map()],
+        regions=[_region_world()],
         inference_p99_ms=0.5,
         config=config,
         episodes=4,
