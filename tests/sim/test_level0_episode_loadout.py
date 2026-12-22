@@ -185,8 +185,8 @@ def test_the_rest_of_the_input_does_not_change_with_the_loadout() -> None:
     from mapgen.sim.level0env import _observe as observe_one  # noqa: PLC0415
     from mapgen.sim.level0env import map_episodes  # noqa: PLC0415
 
-    on, _ = reset(jax.random.key(2), replace(_config(), batch=4))
-    off, _ = reset(jax.random.key(2), replace(_config(loadout=False), batch=4))
+    on, _ = reset(jax.random.key(2), _config())
+    off, _ = reset(jax.random.key(2), _config(loadout=False))
     with_loadout = np.asarray(trainer.features(map_episodes(observe_one, on)))
     without = np.asarray(trainer.features(map_episodes(observe_one, off)))
     assert with_loadout.shape[-1] == without.shape[-1] + trainer.LOADOUT_FEATURES + trainer.ARMOUR_FEATURES
@@ -272,12 +272,12 @@ def test_the_network_input_grows_by_the_loadout_features_only_with_the_switch_on
     from mapgen.sim.level0env import _observe as observe_one  # noqa: PLC0415
     from mapgen.sim.level0env import map_episodes  # noqa: PLC0415
 
-    state, _ = reset(jax.random.key(2), replace(_config(), batch=2))
+    state, _ = reset(jax.random.key(2), _config())
     obs = map_episodes(observe_one, state)
     assert trainer.features(obs).shape[-1] == trainer.feature_count(False, False, True, armour_seen=True)
     assert trainer.feature_count(False, False, True) == trainer.FEATURES + trainer.LOADOUT_FEATURES
     assert trainer.feature_count(True, True, True) == trainer.feature_count(True, True) + trainer.LOADOUT_FEATURES
-    plain, _ = reset(jax.random.key(2), replace(_config(loadout=False), batch=2))
+    plain, _ = reset(jax.random.key(2), _config(loadout=False))
     off = map_episodes(observe_one, plain)
     assert trainer.features(off).shape[-1] == trainer.feature_count()
     own = trainer.features(obs)[:, trainer.FEATURES :]
