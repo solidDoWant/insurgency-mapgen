@@ -254,8 +254,12 @@ def test_the_aim_exam_counts_only_targets_that_are_really_above_or_below() -> No
     seen: Any = SimpleNamespace(position=bot, target_position=bot + heights[None, :, None] * np.array([0.0, 0.0, 1.0]))
     nothing: Any = None
     played = level0env.Rollout(seen, nothing, nothing, nothing)
-    counts = {kind: aimexam.of_kind(played, kind) for kind in aimexam.KINDS}
+    counts = {kind: int(aimexam.of_kind(played, kind).sum()) for kind in aimexam.KINDS}
     assert counts == {"static": 5, "moving": 5, "above": 1, "below": 2}
+    # The scores of a kind come from its own episodes alone.
+    below = np.asarray(aimexam.kind_only(played, "below").observations.target_position)
+    assert (below[0, :, 2] <= -aimexam.VERTICAL_GAP).all()
+    assert below.shape == (1, 2, 3)
 
 
 @pytest.fixture(scope="module")

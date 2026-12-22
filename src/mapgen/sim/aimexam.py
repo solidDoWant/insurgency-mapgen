@@ -513,16 +513,25 @@ def map_fallback_counts(seed: int, config: Level0Config) -> dict[str, float]:
     return dict(sorted(total.items()))
 
 
-def of_kind(played: Rollout, kind: str) -> int:
-    """How many episodes of `played` have a target of `kind`: a map with no floor high or low enough plays an episode
+def of_kind(played: Rollout, kind: str) -> np.ndarray:
+    """Which episodes of `played` have a target of `kind`: a map with no floor high or low enough plays an episode
     asked to be above or below with a target on the bot's level (`with_kinds`)."""
     seen = played.observations
     height = np.asarray(seen.target_position[0] - seen.position[0])[:, 2]
     if kind == "above":
-        return int((height >= VERTICAL_GAP).sum())
+        return height >= VERTICAL_GAP
     if kind == "below":
-        return int((height <= -VERTICAL_GAP).sum())
-    return len(height)
+        return height <= -VERTICAL_GAP
+    return np.ones(len(height), np.bool_)
+
+
+def kind_only(played: Rollout, kind: str) -> Rollout:
+    """The episodes of `played` with a target of `kind`; all of them when there is none, so that the scores are
+    numbers (a rule on them then has 0 episodes and judges nothing)."""
+    chosen = of_kind(played, kind)
+    if chosen.all() or not chosen.any():
+        return played
+    return jax.tree.map(lambda leaf: leaf[:, chosen], played)
 
 
 def kind_scores(
@@ -542,8 +551,8 @@ def kind_scores(
         played = rollout(jax.random.key(seed), config, policy, kinds)
         setups = reset_counted(jax.random.split(jax.random.key(seed))[0], config, kinds)[2]
         pooled.extend(ranges.from_rollout(played, config.dt, setups.fell))
-        counted = {"episodes": float(of_kind(played, name))}
-        each.append({**aim_scores(played, config), **level0env.setup_totals(setups), **counted})
+        counted = {"episodes": float(of_kind(played, name).sum())}
+        each.append({**aim_scores(kind_only(played, name), config), **level0env.setup_totals(setups), **counted})
         for key, count in level0env.fallbacks_by_map(setups, config).items():
             by_map[key] = by_map.get(key, 0.0) + count
     mean = {key: float(np.mean([e[key] for e in each])) for key in each[0]}
