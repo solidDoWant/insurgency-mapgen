@@ -33,6 +33,8 @@ FLAME_SCALE: Final = MAX_FLAMES
 KINDS: Final = 8  # width of the one-hot of a goal kind
 UNCERTAINTY_UNITS: Final = 400.0  # game units that scale a position error to about 1
 FIRE_AGE_SCALE: Final = 10.0  # seconds that scale the age of a fire to about 1
+CUT_SCALE: Final = 30.0  # seconds: about the length of a training round
+CUT_HORIZON: Final = 10.0  # seconds: how far the discount of the training looks ahead
 HINT_COUNT_SCALE: Final = 100.0  # lives and players that scale the server's "enemies alive" hint to about 1
 REINFORCE_SCALE: Final = 140.0  # the longest announced countdown, in seconds
 HINT_AGE_CAP: Final = 120.0  # seconds after which an announcement ages no more in the input
@@ -365,21 +367,24 @@ def network_input(obs: Observation) -> Any:
 
 
 def critic_input(obs: Observation) -> Any:
-    """R x L x D: the true team state (`Observation.team_truth`) scaled to about -1..1, the same for each learner of a
-    round. The value head reads it in training; no policy head does. None when the observation holds none."""
-    truth = obs.team_truth
-    if truth is None:
+    """R x L x D: the true team state (`Observation.team_truth`, when it is there) scaled to about -1..1, and the end of
+    the training round: the seconds left, and last how much a reward paid at the end counts now. The same for each
+    learner of a round. The value head reads it in training; no policy head does. None when the observation does not
+    say when the round ends."""
+    if obs.round_left is None:
         return None
     f = jnp.float32
     rounds, learners = obs.alive.shape
-    row = jnp.concatenate(
-        [
+    left = jnp.asarray(obs.round_left, f)[:, None]
+    parts = [left / CUT_SCALE, jnp.exp(-left / CUT_HORIZON)]
+    if (truth := obs.team_truth) is not None:
+        parts = [
             jnp.asarray(truth.alive, f),
             jnp.asarray(truth.health, f) / 100.0,
             (jnp.asarray(truth.position, f) / UNITS).reshape(rounds, -1),
-        ],
-        axis=-1,
-    )
+            *parts,
+        ]
+    row = jnp.concatenate(parts, axis=-1)
     return jnp.broadcast_to(row[:, None, :], (rounds, learners, row.shape[-1]))
 
 

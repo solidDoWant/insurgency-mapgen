@@ -92,7 +92,7 @@ def level1_input_widths(params: Any) -> dict[str, int]:
     widths = {"area_row": _rows(layers, "Dense_0"), "pooled_and_flat": _rows(layers, "Dense_2")}
     value = _rows(layers, "value") if "value" in layers else HIDDEN
     if value != HIDDEN:
-        # Only a value head that reads more than the hidden layer (the team critic) is recorded.
+        # Only a value head that reads more than the hidden layer (the critic of a training run) is recorded.
         widths["value"] = value
     return widths
 
@@ -292,6 +292,8 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
             "team_counts": config.team_counts,
             # `time_left` is the clock of the stage; it was the end of the training round.
             "clock": "stage",
+            # The value head reads when the training round ends (`level1learned.critic_input`).
+            "critic": "round_end",
             # The rows of the grenades and of the fires join the flat input with their switches on.
             **({"live_grenades": True} if config.live_grenades else {}),
             **({"fire_rows": True} if config.fire_rows else {}),

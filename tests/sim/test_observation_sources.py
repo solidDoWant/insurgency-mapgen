@@ -84,7 +84,7 @@ def _reader_view(env: Any) -> dict[str, bytes]:
     obs, learners = env.observation(), env.learners
     out = {}
     for name, value in zip(obs._fields, obs, strict=True):
-        if value is not None and name not in ("ally_alive", "skill_intent", "team_truth"):
+        if value is not None and name not in ("ally_alive", "skill_intent", "team_truth", "round_left"):
             leaf = np.asarray(value)
             mine = leaf[:, 0] if leaf.ndim >= 2 and leaf.shape[1] == learners else leaf
             out[name] = mine.tobytes()

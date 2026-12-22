@@ -1,4 +1,4 @@
-"""The training-only team critic: the value head reads the true team state, no policy head does."""
+"""What only the value head reads in training: the end of the round, and with a switch the true team state."""
 
 from __future__ import annotations
 
@@ -15,9 +15,9 @@ import pytest
 from mapgen.sim import fingerprint
 from mapgen.sim.areafeatures import FEATURES
 from mapgen.sim.level1areanet import HIDDEN, AreaNet, critic_width_of
-from mapgen.sim.level1env import TEAM_TRUTH_COLUMNS, Action, Level1Config, Level1Episode
+from mapgen.sim.level1env import CUT_COLUMNS, TEAM_TRUTH_COLUMNS, Action, Level1Config, Level1Episode
 from mapgen.sim.level1exam import Task, skill_knobs
-from mapgen.sim.level1learned import LearnedLevel1Policy, critic_input, flat_input
+from mapgen.sim.level1learned import CUT_HORIZON, LearnedLevel1Policy, critic_input, flat_input
 from mapgen.sim.level1policy import ScriptedLevel1Policy
 from mapgen.sim.level1trainer import (
     Batch,
@@ -67,7 +67,8 @@ def test_a_net_without_the_critic_keeps_the_old_value_head_shape() -> None:
     plain = AreaNet().init(jax.random.PRNGKey(0), areas, mask, flat)
     with_critic = AreaNet(critic_width=WIDTH).init(jax.random.PRNGKey(0), areas, mask, flat, critic)
     plain_rows = plain["params"]["value"]["kernel"].shape[0]
-    assert with_critic["params"]["value"]["kernel"].shape[0] == plain_rows + WIDTH
+    # The hidden layer a second time, times what the end of the round counts now.
+    assert with_critic["params"]["value"]["kernel"].shape[0] == 2 * plain_rows + WIDTH
 
 
 def test_a_saved_actor_plays_without_the_critic_input() -> None:
@@ -84,7 +85,7 @@ def test_a_saved_actor_plays_without_the_critic_input() -> None:
 def test_the_truth_is_off_by_default_and_adds_no_policy_input() -> None:
     off, on = _env(1), _env(1, team_critic=True)
     assert off.observation().team_truth is None
-    assert critic_input(off.observation()) is None
+    assert critic_input(off.observation()).shape[-1] == CUT_COLUMNS
     assert flat_input(on.observation()).shape == flat_input(off.observation()).shape
     np.testing.assert_array_equal(np.asarray(flat_input(on.observation())), np.asarray(flat_input(off.observation())))
 
@@ -93,13 +94,30 @@ def test_the_truth_shows_an_enemy_death_at_once_and_the_width_follows_the_teams(
     env = _env(1, team_critic=True, team_counts=True, combat=False)
     env.step(None)
     before = critic_input(env.observation())
-    assert before.shape[-1] == env.config.critic_width() == TEAM_TRUTH_COLUMNS * 4
+    assert before.shape[-1] == env.config.critic_width() == TEAM_TRUTH_COLUMNS * 4 + CUT_COLUMNS
     _kill(env, 3)
     after = critic_input(env.observation())
     # The enemy alive flag is the fourth entry of the alive block (two learners, then two enemies).
     assert float(np.asarray(before)[0, 0, 3]) == 1.0
     assert float(np.asarray(after)[0, 0, 3]) == 0.0
     assert float(np.asarray(after)[0, 0, 2]) == 1.0
+
+
+def test_only_the_value_head_reads_when_the_round_ends() -> None:
+    env = _env(1, area_rows=6)
+    early = env.observation()
+    env.play(None, seconds=1.0)
+    late = env.observation()
+    assert np.allclose(np.asarray(early.round_left) - np.asarray(late.round_left), 1.0, atol=1e-3)
+    # The same observation at two distances from the end of the round.
+    near, far = early._replace(round_left=jnp.full(2, 0.5)), early._replace(round_left=jnp.full(2, 20.0))
+    net = AreaNet(critic_width=env.config.critic_width())
+    params = net.init(jax.random.PRNGKey(0), near.area_features, near.area_mask, flat_input(near), critic_input(near))
+    flat, scores, value, _ = _forward(net, params, near)
+    other_flat, other_scores, other_value, _ = _forward(net, params, far)
+    np.testing.assert_array_equal(np.asarray(flat), np.asarray(other_flat))
+    np.testing.assert_array_equal(np.asarray(scores), np.asarray(other_scores))
+    assert not np.allclose(np.asarray(value), np.asarray(other_value))
 
 
 def _noise_batch(seed: int, rounds: int = 256) -> tuple[Any, Any, Any, Any, Any]:
@@ -109,6 +127,8 @@ def _noise_batch(seed: int, rounds: int = 256) -> tuple[Any, Any, Any, Any, Any]
     mask = jnp.ones((rounds, 3, ROWS), bool)
     flat = jnp.asarray(rng.normal(size=(rounds, 3, FLAT)).astype(np.float32))
     critic = rng.normal(size=(rounds, 3, WIDTH)).astype(np.float32)
+    # The last column is what a reward at the end of the round counts now, in rounds of up to 30 s.
+    critic[..., -1] = np.exp(-rng.uniform(0.0, 30.0, size=critic.shape[:-1]) / CUT_HORIZON)
     target = jnp.asarray(critic[..., 0] * 2.0 - critic[..., 1])
     return areas, mask, flat, jnp.asarray(critic), target
 
@@ -155,7 +175,7 @@ def test_the_checkpoint_fingerprint_reads_the_critic_and_the_value_shape() -> No
     assert verdict == fingerprint.Verdict("retrain", ("observation",))
     areas, mask, flat, critic = _inputs()
     wide = AreaNet(critic_width=WIDTH).init(jax.random.PRNGKey(0), areas, mask, flat, critic)
-    assert fingerprint.level1_input_widths(wide)["value"] == HIDDEN + WIDTH
+    assert fingerprint.level1_input_widths(wide)["value"] == 2 * HIDDEN + WIDTH
     plain = AreaNet().init(jax.random.PRNGKey(0), areas, mask, flat)
     stored = fingerprint.level1_fingerprint(level1, params=plain)
     changed = fingerprint.level1_fingerprint(on, params=wide)
@@ -236,7 +256,7 @@ def test_a_run_with_the_critic_trains_resumes_and_plays_without_it(tmp_path: Pat
     level1 = replace(LEVEL1, team_critic=True)
     train([_sim()], level1, CONFIG, tmp_path, tables_for=lambda _m: _tables())
     params = load_params(tmp_path / "checkpoints" / "level1-00002.msgpack")
-    assert params["params"]["value"]["kernel"].shape[0] == 128 + level1.critic_width()
+    assert params["params"]["value"]["kernel"].shape[0] == 2 * HIDDEN + level1.critic_width()
     with pytest.raises(Exception, match="team_critic"):
         train([_sim()], LEVEL1, CONFIG, tmp_path, tables_for=lambda _m: _tables(), resume=True)
     env = _env(0, area_rows=6)

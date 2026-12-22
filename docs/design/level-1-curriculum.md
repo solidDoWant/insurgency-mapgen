@@ -321,7 +321,7 @@ In the respawn stage, each life is a part of the episode. A death ends the life'
 
 No reward term counts cover, stance, primitives, reloads, throws, shots fired or sight lines.
 
-With `Level1Config.team_critic` on, the value head may read `Observation.team_truth` in training: the true alive flag, health and position of both teams. The policy heads never get it, and `team_truth` is a host-only field. Play and the exams run the network with zeros in its place, so a saved policy plays without the input. The one exception is the setup-value measurement (`level1setupvalue.step_zero_value`), which reads the value at step 0 with the true team state on purpose, so its setup advantage is the critic's, not a deployable value's. This is a training aid for the value, not a reward term, and nothing in it reads the round result.
+The value head reads when the training round ends (`Observation.round_left`), because the goal is paid at that moment. No policy head reads it: a player sees only the clock of the stage, and a training round is a cut out of a longer one. With `Level1Config.team_critic` on, the value head may also read `Observation.team_truth` in training: the true alive flag, health and position of both teams. The policy heads never get it, and `team_truth` is a host-only field. Play and the exams run the network with zeros in its place, so a saved policy plays without the input. The one exception is the setup-value measurement (`level1setupvalue.step_zero_value`), which reads the value at step 0 with the true team state on purpose, so its setup advantage is the critic's, not a deployable value's. This is a training aid for the value, not a reward term, and nothing in it reads the round result.
 
 ## Start of the training
 
