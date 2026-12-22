@@ -282,6 +282,10 @@ class Darkness:
 LOW_LIGHT: Final = Darkness()
 # The strength of low light in an exam, as a share of the sizes in `Darkness`.
 EXAM_LOW_LIGHT: Final = 0.5
+# The same as the range that an exam draws from.
+EXAM_LIGHT: Final = (EXAM_LOW_LIGHT, EXAM_LOW_LIGHT)
+# The range that training draws the strength from.
+TRAINING_LOW_LIGHT: Final = (0.0, 1.0)
 
 
 @dataclass(frozen=True)

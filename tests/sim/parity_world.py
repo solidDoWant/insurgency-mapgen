@@ -33,7 +33,7 @@ from mapgen.sim.level1env import Action, Level0Plug, Level1Config, Level1Env, Op
 from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap, visibility_matrix, with_water
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource
-from mapgen.sim.settings import Concealment, GameSettings, PositionNoise
+from mapgen.sim.settings import Concealment, Darkness, GameSettings, PositionNoise
 from tests.sim.test_hull_clip import SIDE, SPACING, _box_mesh
 
 TICK = 0.1  # a decision step: level 0's step and level 1's
@@ -1225,6 +1225,8 @@ OBSCURED_VIEWER: Point = (240.0, 0.0, 0.0)
 OBSCURED_TARGET: Point = (240.0, 300.0, 0.0)
 SMOKE_CENTRE: Point = (240.0, 150.0, 64.0)
 SMOKE_RADIUS = 60.0
+# Darkness in which nobody sees a target.
+BLACK = Darkness(full_light=300.0, miss_dark=1.0)
 DENSE_SMOKE = Concealment(miss_per_depth=10.0)
 FIRE_CENTRE: Point = (240.0, 150.0, 0.0)
 FIRE_RADIUS = 50.0
@@ -1238,6 +1240,15 @@ def _obscured_pairs(kind: str) -> tuple[tuple[Point, Point], ...]:
     if kind == "fog":
         return ((OBSCURED_VIEWER, NEAR_TARGET), (OBSCURED_VIEWER, OBSCURED_TARGET))
     return ((OBSCURED_VIEWER, (420.0, 0.0, 0.0)), (OBSCURED_VIEWER, OBSCURED_TARGET))
+
+
+def lit(source: RegionSource) -> RegionSource:
+    """`source` in full light but for the areas around `OBSCURED_TARGET`, which have none."""
+    areas = tuple(
+        replace(a, light=0.0 if np.hypot(*np.subtract(a.center, OBSCURED_TARGET)[:2]) < 1.5 * SPACING else 1000.0)
+        for a in source.sim.areas
+    )
+    return RegionSource(replace(source.sim, areas=areas), source.mesh)
 
 
 def _obscurants(kind: str, xp: Any = jnp) -> sightrule.Obscurants:
@@ -1258,6 +1269,8 @@ def _obscurants(kind: str, xp: Any = jnp) -> sightrule.Obscurants:
             xp.zeros(2, bool),
         )
         return sightrule.Obscurants(fire=fire)
+    if kind == "darkness":
+        return sightrule.Obscurants()  # each level reads the light of its map
     return sightrule.Obscurants(fog=sightrule.Fog(*FOG))
 
 
@@ -1268,6 +1281,8 @@ def obscured_level0(source: RegionSource, kind: str) -> float:
         region_sources={"parity_coop": source},
         region_count=1,
         held_out=(),
+        low_light=BLACK,
+        low_light_strength=(1.0, 1.0),
     )
     state, _ = level0env.reset(jax.random.key(3), config)
     seen = []
@@ -1305,6 +1320,9 @@ def _obscured_batch(batch: Any, kind: str) -> float:
         extra["fire_kind"] = np.zeros((rounds, 1), np.int32)
         extra["fire_center"] = np.broadcast_to(np.asarray(FIRE_CENTRE, np.float32), (rounds, 1, 3)).copy()
         extra["flame_until"] = np.zeros((rounds, agents, 1), np.int32)
+    elif kind == "darkness":
+        batch.low_light = BLACK
+        extra["low_light_strength"] = np.ones(rounds, np.float32)
     else:
         batch._fog = FOG
     seen = []

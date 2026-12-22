@@ -30,6 +30,7 @@ from mapgen.report.episode_schema import FULL_SCHEMA, EpisodeSchemaError, valida
 from mapgen.sim import episode_record, level0env
 from mapgen.sim.curriculum import CURRICULUM, LEVEL0_MOVE_AND_SHOOT, LEVEL0_MOVEMENT, LEVEL0_STAGE
 from mapgen.sim.level0env import LEARNER, TARGET
+from mapgen.sim.settings import EXAM_LIGHT
 from mapgen.sim.trainer import REPLAY_DIR, Trainer, TrainerError, to_intent
 
 FULL_SUFFIX: Final = ".full.json"
@@ -191,4 +192,4 @@ def _run(  # noqa: PLR0917
 
 
 def _exam_env(trainer: Trainer) -> level0env.Level0Config:
-    return replace(trainer.env, batch=trainer.config.exam_episodes, holdout=False)
+    return replace(trainer.env, batch=trainer.config.exam_episodes, holdout=False, low_light_strength=EXAM_LIGHT)

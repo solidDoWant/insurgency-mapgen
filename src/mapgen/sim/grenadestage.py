@@ -44,6 +44,7 @@ from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
 from mapgen.sim.grenadeenv import GEOMETRIES, GRENADES, Action, Episode, scripted_policy
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.movement import RUN_SPEED, WALK_SPEED
+from mapgen.sim.settings import EXAM_LIGHT
 from mapgen.sim.trainer import (
     ORDER_FEATURES,
     TrainConfig,
@@ -255,7 +256,9 @@ class GrenadeEnvironment:
         return bytes(serialization.to_bytes({"params": state.params, "resume": resume}))
 
     def _table(self, policy: grenadeenv.Policy, holdout: bool, seed: int) -> Table:
-        config = replace(self.train_config, batch=self.config.exam_episodes, holdout=holdout)
+        config = replace(
+            self.train_config, batch=self.config.exam_episodes, holdout=holdout, low_light_strength=EXAM_LIGHT
+        )
         return grenadeexam.exam_table(policy, config, seed)
 
     def _reference(self, holdout: bool, seed: int) -> dict[str, Any]:

@@ -28,6 +28,7 @@ from mapgen.sim.level0env import Level0Config, Observation, Policy
 from mapgen.sim.level0exam import ExamError
 from mapgen.sim.level0order import item_aim_point
 from mapgen.sim.level0orderinput import STAGES as ORDER_STAGES
+from mapgen.sim.settings import EXAM_LIGHT
 
 # The stages whose orders can carry a pickup. The positional stage's order always holds a primitive, and the pickup
 # waits until a primitive ends (the conflict table's pickup + primitive row), so it has nothing to pick up.
@@ -67,7 +68,15 @@ def stage_config(training: Level0Config, stage: str, batch: int) -> Level0Config
     Every episode has one order, so the item lies at the goal the bot is sent to (no follow-up order)."""
     if stage not in STAGES:
         raise ExamError(f"stage must be one of {list(STAGES)}, not {stage!r}")
-    return replace(training, orders=True, order_stage=stage, holdout=True, batch=batch, follow_up_share=0.0)
+    return replace(
+        training,
+        orders=True,
+        order_stage=stage,
+        holdout=True,
+        batch=batch,
+        follow_up_share=0.0,
+        low_light_strength=EXAM_LIGHT,
+    )
 
 
 def _with_pickup(state: level0env.Level0State) -> level0env.Level0State:

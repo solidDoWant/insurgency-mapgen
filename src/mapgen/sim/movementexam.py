@@ -49,6 +49,7 @@ from mapgen.sim.level0env import LEARNER, REACH_RADIUS, Level0Config, Policy, wi
 from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.movement import CROUCH_WALK_SPEED, WALK_SPEED
 from mapgen.sim.regions import Region
+from mapgen.sim.settings import EXAM_LIGHT
 from mapgen.sim.terrain import edge_terrain
 
 # Version of the exam's numbers. 2 added the target-blocking numbers (`blocked_rate`, `blocked_time`). 3: a setup drawn
@@ -599,7 +600,15 @@ def exam_config(
 ) -> Level0Config:
     """The exam configuration: hold-out maps (or `maps`), mid skill, the training episode length."""
     mid = {name: ((lo + hi) / 2.0,) * 2 for name, (lo, hi) in training.knob_ranges.items()}
-    config = replace(training, holdout=holdout, batch=batch, knob_ranges=mid, fixed_maps=maps, goal_ranges=True)
+    config = replace(
+        training,
+        holdout=holdout,
+        batch=batch,
+        knob_ranges=mid,
+        fixed_maps=maps,
+        goal_ranges=True,
+        low_light_strength=EXAM_LIGHT,
+    )
     if training.ladder_training:
         # Ladder episodes are sampled like the other non-flat kinds, so the exam has enough of them to judge.
         config = replace(config, terrain_shares={**training.terrain_shares, "ladder": LADDER_EXAM_SHARE})

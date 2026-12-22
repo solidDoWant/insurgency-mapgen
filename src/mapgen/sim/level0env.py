@@ -121,7 +121,7 @@ from mapgen.sim.movement import WALK_SPEED
 from mapgen.sim.ranges import RANGE_BUCKETS, RANGE_NAMES, fire_asked
 from mapgen.sim.regions import MAX_AREAS, RADIUS, SIGHT_GRID, Region, RegionSource, sample_regions
 from mapgen.sim.round_order import rounds_that_count
-from mapgen.sim.settings import DEFAULT_KNOBS, HUMAN_AIM, MEASURED_AIM_RANGE
+from mapgen.sim.settings import DEFAULT_KNOBS, EXAM_LIGHT, HUMAN_AIM, LOW_LIGHT, MEASURED_AIM_RANGE, Darkness
 from mapgen.sim.skillknobs import DEFAULT_SKILLS, SkillOverrides
 from mapgen.sim.somerows import for_some
 
@@ -416,6 +416,10 @@ class Level0Config:
     # Put a low wall (`mapgen.sim.lowcover`) in a corner of every area of the stock-map regions, in the hull
     # field the moves, routes and sight lines read. Off: the maps are as they are. Micro-maps have no field.
     low_cover: bool = False
+    # Low light hides a target in a dark area of a stock map (`mapgen.sim.settings.Darkness`); None gives none. Each
+    # episode draws its strength from `low_light_strength`: an exam's value, unless the run's trainer sets the range.
+    low_light: Darkness | None = LOW_LIGHT
+    low_light_strength: tuple[float, float] = EXAM_LIGHT
     # Give the target health and let it die. Off: the target is never hurt and every state, step and output is as
     # before. On: the learner's rounds that hit the target take the motor's damage (`mapgen.sim.jaxmotor.hit_model`
     # of `weapon` against the target wearing `target_armour`) from the health a player starts with; at 0 or less
@@ -997,6 +1001,11 @@ class Level0State(NamedTuple):
     # The way through the doors that a player opens (`level0tables.Passage`, shared) and D: the time from which each
     # door of the episode's map stands open; None when no map has such a door.
     passage: Any = None
+    # With low light on the maps (`MapTables.dark`, shared; else None): the chance that the learner misses a target in
+    # total darkness this episode, and the key of its looks (`mapgen.sim.sight.held_draws`).
+    dark: Any = None
+    miss_dark: Any = None
+    look_key: Any = None
     doors_open: Any = None
     fall_lost: Any = None
     # The skill knobs `w42.armour_misread` (with `armour_seen`) and `damage.bot_scale` (with `falling`), one per
@@ -1074,6 +1083,7 @@ SHARED_FIELDS: Final = (
     "launcher_arming",
     "passage",
     "water",
+    "dark",
 )
 # The `in_axes` / `out_axes` of a `jax.vmap` over the episodes of a `Level0State`.
 EPISODE_AXES: Final[Any] = Level0State._make(None if name in SHARED_FIELDS else 0 for name in Level0State._fields)
@@ -1223,6 +1233,8 @@ def knob_range_array(config: Level0Config) -> jax.Array:
         (config.urgency_value or 0.0, 0.0),
         (float(weapon), float(config.steps)),
         (_goal_distance(config), float(group)),
+        # The range of the strength of low light: training and its exams share a program.
+        config.low_light_strength,
     ]
     return jnp.asarray(rows, jnp.float32)
 
@@ -1242,6 +1254,7 @@ def program_key(config: Level0Config) -> str:
         urgency_value=fixed,
         exam_weapon=held,
         exam_class=None if config.exam_class is None else level0draw.GROUPS[0],
+        low_light_strength=(0.0, 0.0),
     )
     # `gun` is left out of the config's repr and comparison, so name it here: two configs that differ only in
     # the gun override must not share a compiled program.
@@ -1738,11 +1751,16 @@ def peek_line_point(obs: Observation) -> jax.Array:
 def _in_sight(state: Level0State, obscurants: sightrule.Obscurants | None = None, tick: Any = 0) -> jax.Array:
     """Whether the learner's eye sees the target now. A leaning learner looks from where its shots start, and a
     crouched one from its lower eye. Level 0's world has no smoke, fires, fog or flash, so it passes no
-    `obscurants`; given some, they filter the pair at `tick` as they do in the match simulator."""
+    `obscurants`; given some, they filter the pair at `tick` as they do in the match simulator. Darkness hides the
+    target by the light of its area, with a look that holds, as there."""
     mine = jax.tree.map(lambda a: a[LEARNER], state.motors)
     learner, _ = leaned_points(mine)
     target = state.motors.position[TARGET]
     by_area = seen_from(state, area_of(state, learner), target)
+    if state.dark is not None:
+        miss = state.miss_dark * state.dark[state.map_id][area_of(state, target)]
+        viewers = sightrule.Viewers(key=state.look_key, miss=jnp.broadcast_to(miss, (2, 2)))
+        obscurants, tick = (obscurants or sightrule.Obscurants())._replace(viewers=viewers), state.step
     up = jnp.array([0.0, 0.0, 1.0])
     seen = sightrule.sees(
         by_area,
@@ -3967,6 +3985,7 @@ TABLE_FIELDS: Final = {
     "ladder_ends": "ladder_ends",
     "passage": "passage",
     "water": "water",
+    "dark": "dark",
 }
 
 
@@ -4321,6 +4340,7 @@ def _draw(
         if ranges.shape[0] > len(KNOBS) + 2
         else (None, None, None)
     )
+    strengths = ranges[len(KNOBS) + 3] if ranges.shape[0] > len(KNOBS) + 3 else jnp.asarray(config.low_light_strength)
     ranges = ranges[: len(KNOBS)]
     route_points, history = _route_points(config), _history_length(config)
     seen = _seen_length(config)
@@ -4470,6 +4490,7 @@ def _draw(
         urgency=_episode_urgency(config, key, batch, fixed_urgency),
         bot_collision=jnp.ones(batch, jnp.bool_) if config.bot_collision else None,
         fall_speed=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
+        **_low_light_fields(config, t, k_next, strengths),
         passage=t.passage,
         doors_open=None
         if t.passage is None
@@ -4485,6 +4506,15 @@ def _draw(
         lambda s: _remember(s, None, True if whole_ring else None), in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES
     )(state)
     return result, fell_back
+
+
+def _low_light_fields(config: Level0Config, tables: MapTables, keys: jax.Array, strengths: jax.Array) -> dict[str, Any]:
+    """The fields of low light for the episodes of `keys`, with a strength for each from the range `strengths`."""
+    if config.low_light is None or tables.dark is None:
+        return {}
+    look = jax.vmap(lambda k: jax.random.fold_in(k, sightrule.LOW_LIGHT_SEED))(keys)
+    strength = strengths[0] + jax.vmap(jax.random.uniform)(look) * (strengths[1] - strengths[0])
+    return {"dark": tables.dark, "miss_dark": strength * config.low_light.miss_dark, "look_key": look}
 
 
 def _episode_urgency(config: Level0Config, key: jax.Array, batch: int, fixed: Any = None) -> Any:
