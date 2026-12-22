@@ -2,7 +2,7 @@
 
 A sprint takes `SPRINT_TAKE` a second and anything else gives `REGAIN` a second back, up to the maximum of the
 carried weight. An empty bar neither ends nor slows a sprint (`CINSPlayer::CanSprint` does not read the stamina, and
-the checkpoint theater sets no curve that slows a sprint by it). The jump and damage costs are not modelled, and the
+the checkpoint theater sets no curve that slows a sprint by it). The damage cost is not modelled, and the
 crouched and prone regain use the standing value, the only one the theater sets.
 """
 
@@ -26,6 +26,8 @@ def _value(key: str) -> float:
 # Stamina a second.
 SPRINT_TAKE: Final = _value("stamina_sprint_take")
 REGAIN: Final = _value("stamina_regain")
+# What a jump takes off the bar at once.
+JUMP_TAKE: Final = _value("stamina_jump_take")
 # (carried weight, maximum stamina) points of the theater's curve.
 MAX_BY_WEIGHT: Final = tuple((float(w), _value(f"staminamaxbyweight/{w}")) for w in (60, 640))
 
@@ -41,4 +43,4 @@ def step(stamina: Any, full: Any, sprinting: Any, *, dt: float) -> Any:
     return left.astype(jnp.float32)
 
 
-__all__ = ["MAX_BY_WEIGHT", "REGAIN", "SPRINT_TAKE", "stamina_max", "step"]
+__all__ = ["JUMP_TAKE", "MAX_BY_WEIGHT", "REGAIN", "SPRINT_TAKE", "stamina_max", "step"]

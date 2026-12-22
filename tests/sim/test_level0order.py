@@ -297,6 +297,22 @@ def test_a_reload_under_way_goes_on_unless_fire_interrupts_a_round_by_round_relo
     assert (bool(asked.reload), flag) == (True, lo.KEPT)
 
 
+def test_a_bot_stands_and_runs_to_a_link_that_only_a_jump_passes() -> None:
+    crouched, lying, walks = _order(crouch=True), _order(prone=True), _order(speed=lo.WALK_SPEED)
+    for order in (crouched, lying, walks):
+        out, flag = _run(36, order, _ctx(jump_ahead=True))
+        assert not bool(out.crouch)
+        assert out.prone is None or not bool(out.prone)
+        assert not float(out.speed) < RUN
+        assert int(flag) == lo.CHANGED
+        _, flag = _run(36, order, _ctx(jump_ahead=False))
+        assert int(flag) == lo.KEPT
+    # A run and a sprint are fast enough as they are.
+    for speed in (RUN, 1.5 * RUN):
+        _, flag = _run(36, _order(speed=speed), _ctx(jump_ahead=True))
+        assert int(flag) == lo.KEPT
+
+
 def test_a_crouch_with_a_ladder_ahead_stands_the_bot_up() -> None:
     crouched = _order(crouch=True, speed=RUN)
     out, flag = _run(36, crouched, _ctx(ladder_ahead=True))

@@ -38,8 +38,8 @@ from mapgen.sim.micromaps import SPACING
 
 # The output of a level-0 network: the move as an offset of the bot (x, y, z in `MOVE_SCALE` units), the view
 # change (yaw and pitch in `VIEW_SCALE` degrees), then the choices fire, peek, pie corner, side (set: right, clear:
-# left), jump and use (it takes the item of a pickup order). The jump is reserved: nothing plays it yet, and the
-# network never chooses it (`with_reserved_off`).
+# left), jump and use (it takes the item of a pickup order). A network without the jump switch
+# (`mapgen.sim.trainer.TrainConfig.jumping`) never chooses the jump (`with_reserved_off`).
 # There is no reload choice: level 0 reloads when its order says so (level 1 decides when). A network with lean
 # on also gives `LEAN_CHOICES` (slide, lean left, lean right), and one with a launcher `SWITCH_CHOICES` after those
 # (launcher out: set). There is no crouch, gait or fire-mode output: the motor applies those from the order.
@@ -181,8 +181,10 @@ def _target_columns(own: Level0Input, order: Order) -> list[jax.Array]:
     return [jnp.where(seen, numbers, 0.0).astype(jnp.float32), aim.astype(jnp.float32)]
 
 
-def with_reserved_off(logits: Any) -> jax.Array:
-    """The choice logits (... x at least `CHOICES`) with the reserved jump never chosen."""
+def with_reserved_off(logits: Any, jumps: bool = False) -> jax.Array:
+    """The choice logits (... x at least `CHOICES`), without `jumps` with the jump never chosen."""
+    if jumps:
+        return jnp.asarray(logits)
     return jnp.asarray(logits).at[..., JUMP].set(NEVER_CHOSEN)
 
 
@@ -296,13 +298,16 @@ def action_intents(
     peek_point: Callable[[], Any],
     aim_at: Callable[[int], Any] | None = None,
     walks: Any = None,
+    *,
+    jumps: bool = False,
 ) -> IntentArrays:
     """The motor intents of a batch of network outputs (`action`, batch x columns) for bots at `position`: move to the
     offset point, turn the view, fire, press use, and a peek (about the point `peek_point()` gives) or a pie corner
     (around the offset point) on the side asked. No reload: the network has no reload output, and the reload is the
     order's. The aim target is `aim_at(batch)`, or the idle one without it. `walks` says whose order gives them
     somewhere to go (`level0order.may_walk`; None: every bot's): the others stand still, whatever move the network
-    gives. Both are functions so the caller's program computes them where it always did.
+    gives. Both are functions so the caller's program computes them where it always did. With `jumps` the intents carry
+    the jump key; without it they have none.
 
     An action with one more column than `ACTION` (the slide bit) also asks for a slide. Two more after it
     (`LEAN_CHOICES` in all) ask for a lean left and a lean right (both or neither: upright). One more after those
@@ -326,6 +331,7 @@ def action_intents(
         view_change=(action[:, MOVE:GAUSSIAN] * VIEW_SCALE).astype(jnp.float32),
         fire=action[:, GAUSSIAN] > CHOICE_THRESHOLD,
         use=action[:, GAUSSIAN + USE] > CHOICE_THRESHOLD,
+        jump=action[:, GAUSSIAN + JUMP] > CHOICE_THRESHOLD if jumps else None,
         primitive=jnp.where(pie, PIE_CORNER, jnp.where(peek, PEEK, NO_PRIMITIVE)).astype(jnp.int32),
         primitive_point=jnp.where(pie[:, None], point, peek_point()),
         primitive_side=jnp.where(action[:, GAUSSIAN + 3] > CHOICE_THRESHOLD, 1, -1).astype(jnp.int32),

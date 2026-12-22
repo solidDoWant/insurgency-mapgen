@@ -45,7 +45,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.model.spawnsafety import EYE_HEIGHT
-from mapgen.sim import jaxcache, settings, stamina, theater_reads, turning, weightmotion
+from mapgen.sim import jaxcache, jumping, settings, stamina, theater_reads, turning, weightmotion
 from mapgen.sim.flash import GOLDEN_FILE
 from mapgen.sim.jaxguns import BODY_RADIUS
 from mapgen.sim.limits import (
@@ -308,6 +308,8 @@ class IntentArrays(NamedTuple):
     # The bot holds the aim button, which raises the sights (`mapgen.sim.sights`); `None` (no leaves): no sights in
     # play, the same compiled code as before.
     sights: Any = None
+    # The bot presses the jump key; `None` (no leaves): the jump switch is off.
+    jump: Any = None
 
 
 def idle_intents(players: int) -> IntentArrays:
@@ -475,6 +477,12 @@ class MotorState(NamedTuple):
     stamina_max: Any = None
     # With the sights in play (None without them): how far they are up, from 0 (at the hip) to 1.
     sights: Any = None
+    # With the jump in play (`with_jump`; None without it): the time from which the bot can jump again, whether its last
+    # intent asked for a jump, whether it is in the air by a jump, and when it last landed from one (`NEVER`: not yet).
+    jump_ready_at: Any = None
+    jump_held: Any = None
+    airborne_jump: Any = None
+    landed_at: Any = None
 
 
 class HitModel(NamedTuple):
@@ -1150,6 +1158,42 @@ def _next_bipod(
     return jnp.where(down, ordered, -1).astype(jnp.int32)
 
 
+def with_jump(motors: MotorState) -> MotorState:
+    """`motors` with the state of a jump: every bot is on the ground and can jump."""
+    shape = motors.yaw.shape
+    return motors._replace(
+        jump_ready_at=jnp.full(shape, NEVER, jnp.float32),
+        jump_held=jnp.zeros(shape, jnp.bool_),
+        airborne_jump=jnp.zeros(shape, jnp.bool_),
+        landed_at=jnp.full(shape, NEVER, jnp.float32),
+    )
+
+
+def _asks_jump(intent: IntentArrays) -> jax.Array:
+    return jnp.bool_(False) if intent.jump is None else jnp.asarray(intent.jump, jnp.bool_)
+
+
+def _takes_off(state: MotorState, intent: IntentArrays, now: Any, *, on_ground: Any, blocked: Any) -> jax.Array:
+    """Whether the bot jumps in this step (`mapgen.sim.jumping.take_off`). It has to stand at its full height before the
+    step: a change of stance, in either direction, keeps it down."""
+    upright, changing = jnp.bool_(True), jnp.bool_(False)
+    if state.stance is not None:
+        upright = state.stance == 0
+    if state.stance_until is not None:
+        changing = now < state.stance_until - SLACK
+    if state.eye is not None:
+        changing = changing | (state.eye < EYE_HEIGHT - SLACK)
+    if state.bipod_stance is not None:
+        blocked = blocked | (state.bipod_stance >= 0)
+    # A throw keeps the bot on the ground, as it does the puppet.
+    blocked = blocked | (intent.throw_kind >= 0)
+    ground = jnp.asarray(on_ground, jnp.bool_) & ~state.airborne_jump
+    result: jax.Array = jumping.take_off(
+        _asks_jump(intent), state.jump_held, now, state.jump_ready_at, upright, changing, ground, blocked
+    )
+    return result
+
+
 def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     state: MotorState,
     intent: IntentArrays,
@@ -1216,6 +1260,11 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     only a little (`mapgen.sim.weightmotion.air_step`): a stop order, a peek or a strafe does not hold it, and it starts
     no slide. The caller plays the height of its fall.
 
+    A bot with the state of a jump (`with_jump`) takes off when `intent.jump` asks for it and the game allows it
+    (`_takes_off`). It is in the air from this step on: `airborne_jump` of the new state is set, and the caller moves
+    the bot (`mapgen.sim.jumping.fly`) and clears it at the landing (`mapgen.sim.jumping.flown`). A bot in the air
+    cannot go prone, and it fires as on the ground.
+
     A bot with `climbing` set is on a ladder and fires no round, as in the game.
 
     A peek holds its spot for `peek_hold` seconds (when None: the intent's `primitive_hold`, and without one
@@ -1256,6 +1305,9 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     since = jnp.where(same_primitive, state.primitive_since, now)
     origin = jnp.where(same_primitive, state.origin, pos)
     prone = jnp.bool_(False) if intent.prone is None else jnp.asarray(intent.prone, jnp.bool_)
+    if state.airborne_jump is not None:
+        # Nobody lies down in the air. A bot that already lies stays as it is.
+        prone = prone & (jnp.asarray(grounded) | (state.stance == _PRONE if state.stance is not None else False))
     if water is not None:
         # Nobody goes prone in deep water; a bot that already lies stays down.
         lies = jnp.bool_(False) if state.stance is None else state.stance == _PRONE
@@ -1291,6 +1343,18 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         stance_until = jnp.where(changes, now + seconds, state.stance_until).astype(jnp.float32)
         stance_held = now < stance_until - SLACK
         change_left = stance_until - now
+    if state.landed_at is not None and state.walk is not None:
+        # Back on the ground a jumper is a runner: whatever is over the run speed is gone at once.
+        lands = state.landed_at >= now - SLACK
+        fast = jnp.linalg.norm(state.walk.velocity)
+        kept = jnp.where(lands, jnp.minimum(1.0, RUN_SPEED / jnp.maximum(fast, 1e-6)), 1.0)
+        run_limit = jnp.where(lands, RUN_SPEED, state.walk.run_limit)
+        state = state._replace(walk=weightmotion.Walk(state.walk.velocity * kept, run_limit))
+    in_slide = jnp.isfinite(state.slide_since) & (now - state.slide_since < SLIDE_SECONDS - SLACK)
+    takes_off = jnp.bool_(False)
+    if state.airborne_jump is not None:
+        takes_off = _takes_off(state, intent, now, on_ground=grounded, blocked=in_slide | jnp.asarray(climbing))
+        grounded = grounded & ~takes_off
     speed = limit_speed(intent.speed, intent.crouch, prone)
     asked = jnp.where(jnp.isnan(intent.speed), jnp.inf, intent.speed)
     if stance_from is not None:
@@ -1426,6 +1490,13 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         height = pos[2] + jnp.where(has_goal, rise, 0.0)
         walked = jnp.concatenate([pos[:2] + move, height[None]])
         # In the air the ground gives no hold: not to a walk, and not to a peek or a strafe.
+        if state.airborne_jump is not None:
+            # The jump has ended the sprint and keeps its speed all the same: the limit cuts it at the landing.
+            jumps = state.airborne_jump | takes_off
+            least = jnp.where(jumps, jnp.linalg.norm(walk.velocity), 0.0)
+            top = weightmotion.TopSpeed(
+                jnp.maximum(start, least), jnp.maximum(gait, least), jnp.where(jumps, 0.0, rate)
+            )
         flying, flown = weightmotion.air_step(walk.velocity, way, wished, top, dt, by_view)
         velocity = jnp.where(grounded, velocity, flying)
         walked = jnp.where(grounded, walked, jnp.concatenate([pos[:2] + flown, pos[2:]]))
@@ -1436,7 +1507,6 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     # The barrier keeps the walk compiled as it is without a slide, so the positions stay byte-identical.
     new = jax.lax.optimization_barrier(new)  # type: ignore[no-untyped-call]
     # Slide: from a sprint, the intent starts one; it runs its measured course and the bot cannot fire in it.
-    in_slide = jnp.isfinite(state.slide_since) & (now - state.slide_since < SLIDE_SECONDS - SLACK)
     starts = (
         (intent.slide | intent.crouch)
         & ~prone
@@ -1462,10 +1532,14 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     step_length = jnp.linalg.norm((new - pos)[:2])
     # A bot that slows down after a sprint no longer sprints, however fast it still is.
     sprinting = ~sliding & ~intent.crouch & ~prone & (speed > SPRINT_ABOVE) & (step_length > SPRINT_ABOVE * dt)
+    if state.airborne_jump is not None:
+        # A take-off ends the sprint: the player keeps the speed in the air and has the weapon up.
+        sprinting = sprinting & ~state.airborne_jump & ~takes_off
     sprint_time = jnp.where(sprinting, state.sprint_time + dt, 0.0)
     left = None
     if state.stamina is not None:
         left = stamina.step(state.stamina, state.stamina_max, sprinting, dt=dt)
+        left = jnp.where(takes_off, jnp.maximum(left - stamina.JUMP_TAKE, 0.0), left)
     crawl_time, crawls = state.crawl_time, jnp.bool_(False)
     if crawl_time is not None:
         crawl_time = jnp.where(prone & ~stance_held & (step_length > 0.0), crawl_time + dt, 0.0).astype(jnp.float32)
@@ -1551,6 +1625,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         # The game takes no lean in these states: the player goes back upright, at the lean speed.
         refused = sprinting | sliding | stance_held
         refused = refused | jnp.asarray(climbing, jnp.bool_) | jnp.asarray(lean_blocked, jnp.bool_)
+        # `CINSPlayer::CanLean`: nobody leans in the air.
+        refused = refused | ~jnp.asarray(grounded, jnp.bool_)
         if bipod_stance is not None:
             refused = refused | (bipod_stance >= 0)
         if state.eye is not None:
@@ -1684,6 +1760,12 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         stamina=left,
         stamina_max=state.stamina_max,
         sights=sights,
+        jump_ready_at=None
+        if state.jump_ready_at is None
+        else jnp.where(takes_off, now + jumping.JUMP_WAIT, state.jump_ready_at).astype(jnp.float32),
+        jump_held=None if state.jump_held is None else _asks_jump(intent),
+        airborne_jump=None if state.airborne_jump is None else state.airborne_jump | takes_off,
+        landed_at=state.landed_at,
     )
 
 
@@ -1772,5 +1854,6 @@ __all__ = [
     "to_world",
     "view_limit",
     "view_relative_step",
+    "with_jump",
     "with_stamina",
 ]

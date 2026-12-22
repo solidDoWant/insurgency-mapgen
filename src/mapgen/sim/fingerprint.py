@@ -177,6 +177,9 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
     }
     if config.launcher is not None or config.launcher_mix:
         layout["action_heads"]["switch"] = trainer.SWITCH_CHOICES
+    if config.jumping:
+        # A network that never could choose the jump has learnt nothing about it.
+        layout["action_heads"]["jump"] = True
     if config.episode_loadout:
         # The loadout inputs are the weapon stat vector and, with `armour_seen`, the armour vector: their layout and
         # their scales are the input's.

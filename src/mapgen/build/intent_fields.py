@@ -62,6 +62,7 @@ NOT_NEEDED: Final[dict[str, str]] = {
 # Field: what a puppet does instead, because the plugin does not carry the order out yet.
 MISSING: Final[dict[str, str]] = {
     "sights": "the plugin does not hold the aim button yet; a puppet shoots from the hip",
+    "jump": "the plugin has no jump key yet, so a puppet stays on the ground; no policy jumps while the switch is off",
 }
 
 # Orders of the simulator that are not in its intent, by the place that holds them, and what a puppet does.

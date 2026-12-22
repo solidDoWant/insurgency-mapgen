@@ -8,7 +8,7 @@ level-0 conflict table decides each pair (`docs/design/phase-4.md`, "Measured co
 launcher-switch row (a switch in the step of a fire or a reload: the switch wins) are pure functions of the order and
 the bot's state (`OrderContext`), and rows 28 and 29 keep actions already under way (a pressed throw, a reload), which
 the level-0 carry records. Rows 31 to 35 are held for the launcher pairs of level 1 and change nothing yet. Row 36
-stands the bot up for a ladder. Each row gives a flag: `KEPT` (the row did not change the order), `CHANGED` or
+stands the bot up for a ladder or a jump. Each row gives a flag: `KEPT` (the row did not change the order), `CHANGED` or
 `DROPPED` (a part of the order was thrown away). A row whose table flag is "-" never sets a flag, but it keeps its
 index, so the row vector keeps its width when a rule changes.
 
@@ -47,7 +47,7 @@ KEPT, CHANGED, DROPPED = 0, 1, 2
 # need, so a network that reads the row vector keeps its width: the first 29 are the order's heads, the next is a
 # launcher switch with a fire or a reload, and the next five are held (a flag-less "-" row each) for the pairs a
 # launcher adds at level 1: a switch with a throw, a sprint, a pickup, a primitive, and a launcher shot with a
-# reload under way. Row 36 is a crouch or a crawl with a ladder ahead.
+# reload under way. Row 36 is a crouch or a crawl with a ladder or a jump ahead, or a walk with a jump ahead.
 ROWS: Final = 36
 ROW_WIDTH: Final = ROWS + 1
 # The mean seconds an order of level 1 takes to reach level 0: the delay of a benchmark with level 1 on a second thread.
@@ -140,6 +140,8 @@ class OrderContext(NamedTuple):
     launcher_out: Any = None
     # The next link of the order's route is a ladder (None: no ladder is known, as in a round without them).
     ladder_ahead: Any = None
+    # Only a jump passes the next link of the order's route (None: the bot cannot jump).
+    jump_ahead: Any = None
 
 
 def sprint_just_released(now: Any, sprinted_at: Any) -> Any:
@@ -183,6 +185,7 @@ def order_context(
     allow_reload_sprint: Any,
     sprint_released: Any,
     ladder_ahead: Any = None,
+    jump_ahead: Any = None,
 ) -> OrderContext:
     """The context the rows read, from what the bot knows (`throw_point`: the point of the area the order throws at,
     the bot's position with no throw) and the carry (`throwing`, its kind and area, where it goes, and when the gun
@@ -202,6 +205,7 @@ def order_context(
         allow_reload_sprint=allow_reload_sprint,
         sprint_released=sprint_released,
         ladder_ahead=ladder_ahead,
+        jump_ahead=jump_ahead,
     )
 
 
@@ -611,12 +615,20 @@ row_31 = row_32 = row_33 = row_34 = row_35 = _unchanged
 
 
 def row_36(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
-    """Crouch or prone + a ladder as the route's next link: the bot stands. Only a standing player gets on a ladder
-    (`level0env.climb_ladders`), so a bot that kept low would wait in front of it for ever."""
-    if ctx.ladder_ahead is None:
+    """Crouch or prone + a ladder or a jump as the route's next link: the bot stands. Only a standing player gets on a
+    ladder (`level0env.climb_ladders`) or jumps, so a bot that kept low would wait in front of it for ever. In front of
+    a jump a walk becomes a run: whether a jump passes a link is judged at the run speed."""
+    if ctx.ladder_ahead is None and ctx.jump_ahead is None:
         return order, jnp.asarray(KEPT)
+    jump = jnp.bool_(False) if ctx.jump_ahead is None else jnp.asarray(ctx.jump_ahead)
+    ahead = jump if ctx.ladder_ahead is None else jump | jnp.asarray(ctx.ladder_ahead)
     prone = jnp.bool_(False) if order.prone is None else jnp.asarray(order.prone, jnp.bool_)
-    applies = jnp.asarray(ctx.ladder_ahead) & (order.crouch | prone)
+    applies = ahead & (order.crouch | prone)
+    if ctx.jump_ahead is not None:
+        # A speed that the order leaves open (NaN) is a run.
+        slow = jump & (order.speed < RUN_SPEED)
+        order = order._replace(speed=_pick(slow, RUN_SPEED, order.speed))
+        applies = applies | slow
     order = order._replace(
         crouch=_pick(applies, False, order.crouch), prone=None if order.prone is None else prone & ~applies
     )
