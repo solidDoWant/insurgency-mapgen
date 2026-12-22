@@ -21,7 +21,7 @@ import jax.numpy as jnp
 
 from mapgen.sim.jaxmotor import PEEK, PIE_CORNER, SLACK, IntentArrays, idle_intents, scripted_reload
 from mapgen.sim.limits import DECISION_NOISE, MIN_REACTION, RUN_SPEED, SHARE_DELAY
-from mapgen.sim.policy import DECISION_STEP, TeamObservations
+from mapgen.sim.policy import DECISION_STEP, TeamObservations, new_lives
 from mapgen.sim.skill_params import BOUNDS, SkillParams
 from mapgen.sim.team_skills import SIGHT_MEMORY
 
@@ -143,7 +143,7 @@ def skills(  # noqa: PLR0915
     players = obs.alive.shape[0]
     live = obs.alive & obs.active
     # A bot that died is forgotten and starts afresh when it respawns.
-    gone = ~obs.alive & live.any()
+    gone = new_lives(obs)
     fresh = skill_state(players, state.known.shape[0], goals.waypoints.shape[1])
 
     def reset(old: Any, new: Any) -> Any:

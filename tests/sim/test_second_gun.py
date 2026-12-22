@@ -125,8 +125,8 @@ def test_a_respawn_gives_the_primary_in_hand_and_a_full_secondary() -> None:
     batch = _duel([PISTOL, None])
     _run(batch, SWITCH_TICK + 1)
     assert batch.hook_state[0]["gun_kit"][0, 0] == 2
-    # The agent was dead at the last tick and is alive now: a respawn.
-    batch.hook_state[0]["gun_alive"][0, 0] = False
+    # It died and came back since the last tick: a respawn.
+    batch.state["respawns"][0, 0] += 1
     state = _run(batch, 1, switch_at=-1)[0]
     assert state["kit"][0] == 0
     assert state["stash_kit"][0] == 2

@@ -698,6 +698,11 @@ class JaxBatch:
             # How often each agent was placed while dead (`place_round`): a respawn. A host that compares `alive`
             # before and after a tick misses a death that a respawn undid in the same tick; this count shows it.
             "respawns": np.zeros((rounds, count), dtype=np.int32),
+            # Set at the start of each tick (`_mark_new_lives`): who began a new life since the last tick, also when
+            # the death and the respawn fell in one tick. Every hook reads this mark and none compares ``alive``
+            # with an earlier tick. `lives` is the count of `respawns` the mark was last read against.
+            "respawned": np.zeros((rounds, count), dtype=bool),
+            "lives": np.zeros((rounds, count), dtype=np.int32),
             "round_over": np.zeros(rounds, dtype=bool),
             "ended_tick": np.full(rounds, -1, dtype=np.int32),
             "arrived_tick": np.where(route_length == 0, 0, -1).astype(np.int32),
@@ -1189,10 +1194,16 @@ class JaxBatch:
         return s, sight
 
     def _sense(self, s: State, tick: Any, passes: int | None = None) -> tuple[State, Any, Any]:
-        """Move (see `_move` for `passes` and the flag it returns), then look."""
-        moved, left = self._move(s, tick, passes)
+        """Mark the new lives, move (see `_move` for `passes` and the flag it returns), then look."""
+        moved, left = self._move(self._mark_new_lives(s), tick, passes)
         s, sight = self._sight(moved, tick)
         return s, sight, left
+
+    @staticmethod
+    def _mark_new_lives(s: State) -> State:
+        """The state with ``respawned``: who respawned since the last tick began. This is the only place that decides
+        it, so every hook of the tick renews the same agents."""
+        return {**s, "respawned": s["respawns"] != s["lives"], "lives": s["respawns"]}
 
     def _hook_fn(self, i: int) -> Callable[..., tuple[State, State]]:
         hook = self.hooks[i]
@@ -1213,6 +1224,7 @@ class JaxBatch:
             "ended_tick": jnp.where(done, tick, s["ended_tick"]),
             "round_over": s["round_over"] | done,
             "health": jnp.where(s["alive"], s["health"], 0.0),
+            **_clear_eyes(s, ~s["alive"]),
         }
 
     def place_round(self, s: State, mask: Any, area_index: Any) -> State:
@@ -1237,6 +1249,7 @@ class JaxBatch:
         if "flame_until" in s:
             # A player placed again starts a new life without its old flames.
             s["flame_until"] = jnp.where(mask[:, None], -1, s["flame_until"])
+        s = {**s, **_clear_eyes(s, mask)}
         return self._place(s)
 
     # -- stepping --------------------------------------------------------
@@ -2347,9 +2360,9 @@ class JaxEngagement:
     (A, in the core state, which a policy or level 0 writes), aims with ``view`` (the yaw and pitch after the turn
     limits that level 0 publishes; an agent with no view cannot use) from its eye, and an item the engine's area
     sight test hides from the eye is not found. The items are ``item_*`` in the hook state. Grenades drop only when
-    the explosives hook comes before this one (its ``explosive_count``), and a picked-up grenade reaches that hook
-    as ``grenade_gain``. The kind of the item each agent took this tick is ``picked_kind`` (-1 for none), which
-    `Level0Hook` gives level 0 at the next tick. Drops need guns."""
+    the explosives hook comes before this one (its ``explosive_count``), and that hook takes the grenades dropped
+    (below 0) and picked up from ``grenade_gain``. The kind of the item each agent took this tick is ``picked_kind``
+    (-1 for none), which `Level0Hook` gives level 0 at the next tick. Drops need guns."""
 
     def __init__(
         self,
@@ -2590,7 +2603,7 @@ class JaxEngagement:
             return g
         assert self._guns is not None
         alive = core["alive"]
-        fresh = (alive & ~g["alive"]) | (alive & core.get("resupplied", False))
+        fresh = alive & (core.get("respawned", False) | core.get("resupplied", False))
         row = jnp.asarray(self._secondary_rows, jnp.int32)
         g = restock_secondary(self._guns, g, fresh, row, racking=self.racking)
         request = jnp.asarray(core.get("switch_weapon", False)) & alive & ~core["round_over"] & ~fresh
@@ -2642,7 +2655,8 @@ class JaxEngagement:
             "draw_seconds": tables.draw,
         }
         if nades is not None and "grenade_gain" in core:
-            core = {**core, "explosive_count": kept + gained, "grenade_gain": gained}
+            # The change of this tick: a dead agent's grenades lie on the ground, so they leave its count.
+            core = {**core, "explosive_count": kept + gained, "grenade_gain": kept + gained - nades}
         return core, {**after, **items, **{_GUN + k: v for k, v in g.items()}}
 
     def _health_reading(self, core: State, own: State, key: Any) -> tuple[State, State]:
@@ -2660,7 +2674,10 @@ class JaxEngagement:
     def _fight(  # noqa: PLR0915
         self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any
     ) -> tuple[State, State]:
-        visible_for = jnp.where(sight, own["visible_for"] + TICK, 0.0)
+        # A new life has no sighting from the old one, on either side of it.
+        reborn = jnp.asarray(core.get("respawned", jnp.zeros(core["alive"].shape, bool)))
+        seen_for = jnp.where(reborn[:, None] | reborn[None, :], 0.0, own["visible_for"])
+        visible_for = jnp.where(sight, seen_for + TICK, 0.0)
         ready = sight & (visible_for >= self._ready_at[:, None])
         squared = agent_squared_distances(core["positions"])
         nearest = jnp.argmin(jnp.where(ready, squared, jnp.inf), axis=1)
@@ -2696,6 +2713,7 @@ class JaxEngagement:
                 self._guns,
                 self._switch_guns(held, core),
                 alive=core["alive"],
+                respawned=core.get("respawned", False),
                 resupplied=core.get("resupplied", False),
                 aiming=has & ~core["round_over"],
                 sees=sight.any(axis=1),
@@ -2753,11 +2771,12 @@ class JaxEngagement:
             if gained is not None:
                 # A dead agent starts again at 0 when it respawns.
                 alive = core["alive"]
+                kept = alive & ~reborn
                 # A blast that struck an agent since this hook last looked suppresses it, whichever hook ran first.
                 struck = core["blast_strike_tick"] if "blast_strike_tick" in core else own["blast_seen"]
                 level, after["suppression_hold"] = jaxsuppression.step(
-                    jnp.where(alive, core["suppression"], 0.0),
-                    jnp.where(alive, own["suppression_hold"], 0.0),
+                    jnp.where(kept, core["suppression"], 0.0),
+                    jnp.where(kept, own["suppression_hold"], 0.0),
                     jnp.where(alive, gained, 0.0),
                     TICK,
                     blast=jnp.where(alive & (struck > own["blast_seen"]), core["blast_rise"], 0.0)
@@ -3004,6 +3023,12 @@ class JaxEngagement:
         )
 
 
+def _clear_eyes(s: State, mask: Any) -> State:
+    """The flash fields of `s` with no flash for the agents in `mask` (dead, or placed again): the game ends a flash
+    at every change of a player's state. Nothing in a state without flashes."""
+    return {k: jnp.where(mask, 0, s[k]) for k in ("blind_peak", "blind_from", "blind_ticks") if k in s}
+
+
 def agent_squared_distances(positions: Any) -> Any:
     """A x A: the squared distance between every two agents of one round. The engagement model and the
     policy hook both call this on the same positions, so the compiler computes it once a tick for both.
@@ -3228,7 +3253,8 @@ class JaxPolicies:
         self._slot = jnp.asarray(slot)
         self._in_team = jnp.asarray(slot < len(order))
         self._tree: dict[int, Any] = {}
-        own: State = {}
+        # The respawn counts at the last decision, so the next one tells each player's policy of its new life.
+        own: State = {"lives": np.asarray(batch.state["respawns"]).copy()}
         for team, players in self._players.items():
             leaves, self._tree[team] = jax.tree_util.tree_flatten(self.teams[team].init(len(players)))
             for k, leaf in enumerate(leaves):
@@ -3405,9 +3431,11 @@ class JaxPolicies:
         key: Any = None,
         smoke_radius: float | None = None,
         smoke_life: int = DEFAULT_SMOKE_LIFE_TICKS,
+        lives: Any = None,
     ) -> TeamObservations:
         """What one team's players observe in one round; `squared` is `agent_squared_distances` of the
-        positions. `mates` holds the teammate sight (A x A) and the team's seen hits, when observed."""
+        positions. `lives` (A) is the respawn counts at the last decision. `mates` holds the teammate sight
+        (A x A) and the team's seen hits, when observed."""
         players = jnp.asarray(self._players[team])
         positions, squared_seen = core["positions"], squared[players]
         enemies = sight[players]
@@ -3449,6 +3477,7 @@ class JaxPolicies:
             event_source=events.get("event_source"),
             loadout=None if self._loadout is None else LoadoutArrays(*(f[players] for f in self._loadout)),
             explosives=core["explosive_count"][players] if "explosive_count" in core else None,
+            respawned=None if lives is None else (core["respawns"] != lives)[players],
             **(fire or {}),
             **under_fire,
         )
@@ -3608,7 +3637,7 @@ class JaxPolicies:
         mates = self._watch_mates(batch, core, own, tick=tick) if self._mates_under_fire else {}
         own = {**own, **fire, **mates}
         area_fire = self._summarise_fire(batch, core, own, tick=tick) if self.recent_fire else {}
-        new_own = dict(own)
+        new_own = {**own, "lives": core["respawns"]}
         moves: list[Any] = []
         stays: list[Any] = []
         agents = core["alive"].shape[0]
@@ -3638,6 +3667,7 @@ class JaxPolicies:
                 key=jax.random.fold_in(key, _POSITION_STREAM + team),
                 smoke_radius=batch.smoke_radius,
                 smoke_life=batch.smoke_life_ticks,
+                lives=own["lives"],
             )
             for name, value in events.items():
                 new_own[f"{name}.{team}"] = value

@@ -117,8 +117,8 @@ def test_a_respawn_unracks_the_gun() -> None:
     batch = _duel(racking=True)
     states = _steps(batch, 100)
     assert states[-1]["racked"][0]
-    # The gun state saw the agent dead last tick, so this tick is its respawn.
-    batch.hook_state[0]["gun_alive"][0, 0] = False
+    # It died and came back since the last tick: a respawn.
+    batch.state["respawns"][0, 0] += 1
     after = _steps(batch, 1)[0]
     assert not after["racked"][0]
     assert after["racking"][0]
