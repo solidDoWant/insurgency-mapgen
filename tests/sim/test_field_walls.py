@@ -123,6 +123,34 @@ def test_the_floor_under_two_solids_that_end_at_one_height_is_kept(clip: int) ->
     assert _walks_across(field)
 
 
+def test_the_floor_under_a_thin_plate_with_a_slanted_underside_is_kept() -> None:
+    # A lamp on a ceiling: its flat top is a triangle thinner than a cell, which counts as a cell wide, and a wide one,
+    # so a line near the edge they share meets both. Of the ceiling only the underside is there, as the export leaves
+    # out the sides of a brush that show sky.
+    ceiling = _with([(-200.0, -200.0, 200.0, 200.0, 200.0, 400.0)])
+    steep = 0.45
+    top = [[0.0, 0.0, 180.0], [30.0, 0.0, 180.0], [30.0, 6.0, 180.0], [0.0, 30.0, 180.0]]
+    under = [[x, y, 150.0 + steep * x] for x, y, _ in top]
+    plate = [[0, 1, 2], [0, 2, 3], [4, 6, 5], [4, 7, 6]]
+    sides = [[a, a + 4, b + 4] for a, b in ((0, 1), (1, 2), (2, 3), (3, 0))]
+    sides += [[a, b + 4, b] for a, b in ((0, 1), (1, 2), (2, 3), (3, 0))]
+    heights = ceiling.vertices[ceiling.faces][:, :, 2]
+    under_ceiling, ground = (heights == 200.0).all(axis=1), heights.max(axis=1) <= 0.0
+    faces = np.concatenate([ceiling.faces[under_ceiling | ground], np.array(plate + sides) + len(ceiling.vertices)])
+    mesh = CollisionMesh(np.concatenate([ceiling.vertices, np.array(top + under)]), faces)
+    field = build_field(mesh, BOX, SPAN)
+    assert np.isclose(field.floors, 0.0).any(axis=-1).all()
+
+
+def test_the_floor_under_a_thin_slab_beside_a_wide_one_is_kept() -> None:
+    # A strip thinner than a cell lies against a wide slab, both on one more slab: their tops are level and share an
+    # edge, and so do their undersides.
+    field = build_field(
+        _with([(0.0, -100.0, 90.0, 60.0, 100.0, 100.0), (60.0, -100.0, 90.0, 64.0, 100.0, 100.0)]), BOX, SPAN
+    )
+    assert np.isclose(field.floors, 0.0).any(axis=-1).all()
+
+
 @pytest.mark.parametrize("x", [0.0, 1.5, 3.5, 6.0])
 @pytest.mark.parametrize("lean", [0.0, 5.0])
 def test_an_upright_displacement_stops_a_view_a_round_and_a_walk_wherever_the_grid_lies(x: float, lean: float) -> None:
