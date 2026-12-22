@@ -404,7 +404,8 @@ def gun_start(tables: GunTables) -> dict[str, Any]:
         "pending": jnp.full(1, -1, jnp.int32),
         "racked": jnp.zeros(1, bool),
         "queue": jnp.zeros(1, jnp.int32),
-        "held": jnp.zeros(1, bool),
         "trigger": jnp.zeros(1, bool),
         "load_stop": jnp.zeros(1, bool),
+        "fire_mode": tables.start_mode.astype(jnp.int32),
+        "changing": jnp.zeros(1, bool),
     }

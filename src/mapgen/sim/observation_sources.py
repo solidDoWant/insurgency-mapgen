@@ -68,9 +68,10 @@ LEVEL0: Final[dict[str, Source]] = {
     "ammo_estimate": OWN,
     "reloading": OWN,
     "shot_wait": OWN,
-    "trigger_held": OWN,
     "recoil_settled": OWN,
     "bipod_down": OWN,
+    # The fire mode of its gun and whether a change of it is under way: the bot pressed the button itself.
+    "fire_mode": OWN,
     "magazines": OWN,
     "weapon_wait": OWN,
     # The launcher in the bot's hands: out or away, and a switch under way. It knows both, as it knows its ammunition.
@@ -159,6 +160,7 @@ LEVEL1: Final[dict[str, Source]] = {
     "own_bipod_down": OWN,
     "has_sights": OWN,
     "own_sights": OWN,
+    "own_fire_mode": OWN,
     "own_lights": OWN,
     "own_charge": OWN,
     "own_charge_position": OWN,

@@ -229,6 +229,12 @@ def derive_bipod(models: list[mdl_sequences.Model]) -> dict[str, float] | None:
     return None if down is None or up is None else {"down": down, "up": up}
 
 
+def derive_mode_change(models: list[mdl_sequences.Model]) -> float | None:
+    """The time a change of the fire mode takes: the length of ``ACT_VM_FIREMODE``, after which the gun can fire. The
+    server also has a sequence for a gun held at the eye, which is up to 4 ticks shorter or longer."""
+    return _length(_first(models, "ACT_VM_FIREMODE"), 1.0)
+
+
 def _document() -> dict[str, Any]:
     doc: dict[str, Any] = json.loads(TABLE_FILE.read_text(encoding="utf-8"))
     if doc.get("schema_version") != SCHEMA_VERSION:
@@ -252,6 +258,11 @@ def load_bipod() -> dict[str, dict[str, float]]:
     """The committed table's bipod times: weapon, then ``down`` and ``up``."""
     bipod: dict[str, dict[str, float]] = _document()["bipod"]
     return bipod
+
+
+def load_mode_changes() -> dict[str, float]:
+    """The committed fire mode change times by weapon (`derive_mode_change`)."""
+    return dict(_document().get("mode_change", {}))
 
 
 def load_underbarrel() -> dict[str, dict[str, dict[str, float | None]]]:
@@ -290,12 +301,14 @@ def table_json(
     underbarrel: Mapping[str, Mapping[str, Mapping[str, float | None]]] | None = None,
     by_round: Mapping[str, Mapping[str, float]] | None = None,
     bipod: Mapping[str, Mapping[str, float]] | None = None,
+    mode_change: Mapping[str, float] | None = None,
 ) -> bytes:
     """The committed table: numbers and weapon names only (no model content)."""
     doc = {
         "schema_version": SCHEMA_VERSION,
         "tick": TICK,
         "bipod": bipod or {},
+        "mode_change": mode_change or {},
         "by_round": by_round or {},
         "underbarrel": underbarrel or {},
         "weapons": timings,
@@ -333,8 +346,11 @@ def main(argv: list[str] | None = None) -> int:
     underbarrel = load_underbarrel()
     for launcher, rows in derive_underbarrel_all(view_models, read, underbarrel_hosts(stats["upgrades"])).items():
         underbarrel[launcher] = {**underbarrel.get(launcher, {}), **rows}
-    by_round, bipod = load_rounds(), load_bipod()
+    by_round, bipod, mode_change = load_rounds(), load_bipod(), load_mode_changes()
     for weapon in sorted(view_models):
+        press = derive_mode_change(mdl_sequences.load(read, view_models[weapon]))
+        if press is not None and len(stats["weapons"].get(weapon, {}).get("fire_modes", [])) > 1:
+            mode_change[weapon] = press
         change = derive_bipod(mdl_sequences.load(read, view_models[weapon]))
         if change is not None:
             bipod[weapon] = change
@@ -343,7 +359,7 @@ def main(argv: list[str] | None = None) -> int:
             if rounds is not None:
                 by_round[weapon] = rounds
     out = Path(args[2]) if len(args) == 3 else TABLE_FILE
-    out.write_bytes(table_json(timings, underbarrel, by_round, bipod))
+    out.write_bytes(table_json(timings, underbarrel, by_round, bipod, mode_change))
     return 0
 
 

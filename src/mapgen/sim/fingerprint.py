@@ -51,7 +51,8 @@ SIDECAR_SUFFIX: Final = ".fingerprint.json"
 # the order's area, not to its aim point.
 # 20: the input holds the sights: ordered, and how far up.
 # 21: the input says whether the order sets off a charge.
-ORDER_INTERFACE_VERSION: Final = 21
+# 22: the input holds the fire mode of the gun in hand, and a change of the mode takes time.
+ORDER_INTERFACE_VERSION: Final = 22
 # The way level 0's environment casts the ray ring; a checkpoint with a ring of another version reads other values.
 RAY_CAST_VERSION: Final = 2
 

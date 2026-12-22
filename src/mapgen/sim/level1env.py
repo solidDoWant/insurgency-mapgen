@@ -88,6 +88,7 @@ from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
 from mapgen.sim.explosives import ExplosiveTables, build_tables
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.fireperception import BEARING_NOISE, DISTANCE_NOISE, SEEN_KINDS, hearing_range
+from mapgen.sim.guns import BURST, SEMI
 from mapgen.sim.healthbit import health_bit
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import (
@@ -103,7 +104,7 @@ from mapgen.sim.jaxbatch import (
 )
 from mapgen.sim.jaxdrops import FREE, ITEM, ItemTables, items_in_sight
 from mapgen.sim.jaxexplosives import CACHE_MIDDLE, LYING, NO_CHARGE, JaxExplosives
-from mapgen.sim.jaxguns import agent_tables, capacity, spare_loads
+from mapgen.sim.jaxguns import MODE_FEATURES, agent_tables, capacity, spare_loads
 from mapgen.sim.jaxkits import JaxKits
 from mapgen.sim.jaxmotor import FIRE_WEAPON, PEEK_HOLD, IntentArrays, command, idle_intents, scripted_command
 from mapgen.sim.jaxprotection import JaxSpawnProtection
@@ -816,6 +817,7 @@ class Observation(NamedTuple):
     own_bipod_down: Any = None
     has_sights: Any = None
     own_sights: Any = None
+    own_fire_mode: Any = None
     own_lights: Any = None
     own_charge: Any = None
     own_charge_position: Any = None
@@ -1024,11 +1026,13 @@ class OwnState(NamedTuple):
     # and `can_prone` R x L, whether an order to lie down is carried out.
     # `has_sights` R x L, whether it has sights that an order can raise (none without `Level1Config.sights`), and
     # `own_sights` R x L, how far they are up (0 to 1).
+    # `own_fire_mode` is `mapgen.sim.jaxguns.mode_seen` of the gun, what level 0 reads too.
     gun_modes: Any = None
     has_bipod: Any = None
     own_bipod_down: Any = None
     has_sights: Any = None
     own_sights: Any = None
+    own_fire_mode: Any = None
     own_lights: Any = None  # R x L x `weaponlights.OWN_FIELDS`: the bot's light, laser and goggles, and the light here
     gun_rows: Any = None  # with `Level1Config.sees_guns`, else None
     gun_mask: Any = None
@@ -1292,6 +1296,7 @@ def observe(knowledge: Knowledge) -> Observation:
         own_bipod_down=own.own_bipod_down,
         has_sights=own.has_sights,
         own_sights=own.own_sights,
+        own_fire_mode=own.own_fire_mode,
         own_lights=own.own_lights,
         own_charge=own.own_charge,
         own_charge_position=own.own_charge_position,
@@ -4080,23 +4085,26 @@ class Level1Env:
         self._voice.speak(GRENADE, thrown, tick=tick, positions=positions, alive=alive)
 
     def gun_choices(self, team: int = LEARNER_TEAM) -> dict[str, Any]:
-        """The `gun_modes`, `has_bipod`, `own_bipod_down`, `has_sights`, `own_sights`, `own_lights` and `can_prone` of
-        `OwnState` for the players of `team`. Only a level 0 carries out a fire mode, a bipod, a prone or a sights
-        order, so without one plugged in only the weapon's own mode is open, and the bot stays on its feet."""
+        """The `gun_modes`, `has_bipod`, `own_bipod_down`, `has_sights`, `own_sights`, `own_fire_mode`, `own_lights` and
+        `can_prone` of `OwnState` for the players of `team`. Only a level 0 carries out a fire mode, a bipod, a prone or
+        a sights order, so without one plugged in only the weapon's own mode is open, and the bot stays on its feet."""
         players = self._team_players(team)
         shape = (self.config.rounds, len(players))
         modes = np.zeros((*shape, 3), bool)
         modes[..., 0] = True
         held = down = aims = np.zeros(shape, bool)
         up = np.zeros(shape, np.float32)
+        seen = np.zeros((*shape, MODE_FEATURES), np.float32)
         hook = self._level0_hook if team == LEARNER_TEAM else None
         if hook is not None and self.config.combat:
             tables = self._engagement._guns
             assert tables is not None
             gun = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
             kit = np.asarray(gun["gun_kit"])[:, players]
-            modes[..., 1] = (np.asarray(tables.has_semi) & ~np.asarray(tables.semi_only))[kit]
-            modes[..., 2] = ((np.asarray(tables.burst_rounds) > 0) & ~np.asarray(tables.burst_only))[kit]
+            start = np.asarray(tables.start_mode)
+            modes[..., 1] = (np.asarray(tables.has_semi) & (start != SEMI))[kit]
+            modes[..., 2] = ((np.asarray(tables.burst_rounds) > 0) & (start != BURST))[kit]
+            seen = np.asarray(self.batch.state["mode_seen"])[:, players]
             stance = hook.learners_now(self.batch.hook_state[0])["motor"].bipod_stance
             if stance is not None and hook.recoil_tables is not None:
                 held = np.asarray(hook.recoil_tables.has_bipod)[kit]
@@ -4110,6 +4118,7 @@ class Level1Env:
             "own_bipod_down": to_device(down),
             "has_sights": to_device(aims),
             "own_sights": to_device(up),
+            "own_fire_mode": to_device(seen),
             "own_lights": to_device(self._own_lights()[:, players]),
             "can_prone": to_device(np.full(shape, hook is not None)),
         }

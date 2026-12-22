@@ -112,6 +112,9 @@ NO_PRIMITIVE, PIE_CORNER, PEEK, STRAFE_SHOOT = 0, 1, 2, 3
 # per press) and burst. A weapon that lacks the mode asked fires in its own.
 FIRE_WEAPON, FIRE_AUTO, FIRE_SEMI, FIRE_BURST = -1, 0, 1, 2
 FIRE_MODES: Final = 4
+# The modes that level 1 orders, and so the ones that level 0 is trained with. "The weapon's own" is the mode the gun
+# starts in (`mapgen.sim.guns.Gun.start_mode`): automatic for every gun that has it, so automatic is no separate choice.
+ORDERED_FIRE_MODES: Final = (FIRE_WEAPON, FIRE_SEMI, FIRE_BURST)
 AIM_NONE, AIM_AGENT, AIM_POINT = 0, 1, 2
 
 # The slide, as measured in the engine on flat ground and down a 15 degree slope (the same for every weapon):

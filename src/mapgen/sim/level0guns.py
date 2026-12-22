@@ -29,7 +29,15 @@ import jax.numpy as jnp
 from mapgen.sim import jaxguns
 from mapgen.sim.constants import TICK
 from mapgen.sim.guns import GUNS, Gun, stat_row
-from mapgen.sim.jaxguns import GunTables, gun_state, gun_tables, gun_tick, magazines_carried, racking_now
+from mapgen.sim.jaxguns import (
+    GunTables,
+    gun_state,
+    gun_tables,
+    gun_tick,
+    magazines_carried,
+    mode_seen,
+    racking_now,
+)
 from mapgen.sim.launchers import load_table
 from mapgen.sim.level0order import DRAW_SECONDS
 from mapgen.sim.settings import LEVEL0_AMMO_NOISE
@@ -314,6 +322,7 @@ def tick(
         # A knife has no ammunition: it swings once each cycle and never runs dry.
         unlimited = jnp.bool_(True)
     launcher = "out" in g
+    in_hand: Any = True
     if launcher:
         # The gun the state of `gun_tick` knows; the launcher keys ride along unchanged.
         extra = {
@@ -332,6 +341,7 @@ def tick(
         if "armed" in extra:
             # In a mix of rifle and launcher episodes, only a launcher episode can put its weapon away.
             wanted = jnp.where(extra["armed"][0], wanted, was_out)
+        in_hand = was_out & wanted
         firing = firing & was_out & wanted
         reload = reload & was_out & wanted
     one = jnp.ones(1, jnp.bool_)
@@ -348,6 +358,7 @@ def tick(
         reload_request=reload[None],
         burst=jnp.asarray(burst)[None],
         semi=jnp.asarray(semi)[None],
+        mode_button=in_hand,
     )
     full = tables.start_rounds[g["kit"]]
     kept = {
@@ -399,6 +410,11 @@ def observe_burst(tables: GunTables, g: dict[str, Any]) -> Any:
     burst is under way or the weapon has none). It sees its own trigger finger go on."""
     rounds = jnp.maximum(tables.burst_rounds[g["kit"][0]], 1)
     return g["queue"][0] / rounds
+
+
+def observe_mode(g: dict[str, Any]) -> Any:
+    """What the bot knows of its gun's fire mode (`mapgen.sim.jaxguns.mode_seen`)."""
+    return mode_seen(g["fire_mode"][0], g["changing"][0])
 
 
 def observe_launcher(g: dict[str, Any]) -> tuple[Any, Any]:

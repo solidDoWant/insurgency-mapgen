@@ -20,18 +20,25 @@ agent's ammunition at the start of a round and `gun_tick` advances it by one tic
 * ``estimate`` and ``burst``: the rounds the agent believes are in its gun, and the rounds it fired in
   its current burst. Policies see the estimate, never ``clip`` (`gun_tick`);
 * ``racked``: the gun has been drawn since it was given (a spawn or a resupply);
-* ``queue`` and ``held``: the rounds left in the burst under way and whether the trigger
-  has been held since a burst started.
+* ``queue``: the rounds left in the burst under way;
+* ``fire_mode`` and ``changing``: the fire mode the gun is in (`mapgen.sim.guns.MODES`), and whether its change still
+  keeps it from firing.
 
-Burst fire (`gun_tick` gets ``burst``, the fire mode each agent asks for). A weapon fires
-bursts when its only mode is burst (`GunTables.burst_only`), or when it has a burst mode and its agent asks for it.
+Fire modes (static read of ``CINSWeaponBallistic``). A gun starts in the highest mode it has (`Gun.start_mode`), and
+keeps the mode it is in when it is put away, and in the next life when the same gun is given again. `gun_tick` gets
+the mode the agent asks for (``burst`` or ``semi``; neither is the mode the gun starts in). While the gun is in another
+mode, the agent presses the fire mode button: each press goes one mode on, in the order of `MODES` and round again. A
+press works only when the gun could fire, and then the gun fires nothing for `Gun.mode_change` seconds. In a reload a
+press works at once and takes no time. The click of the change is a sound of the player's own view: nobody else
+hears it.
+
+Burst fire. A weapon fires bursts when it is in its burst mode.
 A trigger pull starts a burst: the first round leaves at once, and the burst fires ``burst_rounds`` rounds a fire
 cycle apart, whether or not the trigger stays held. Then the gun waits ``burst_delay`` seconds from the last round
-(not a fire cycle: the delay replaces it). A held trigger starts no second burst: the next one starts at the first
-tick after a release. A burst ends early when the magazine runs dry or a reload starts. Semi-automatic fire (a state
-with ``queue``; `gun_tick` gets ``semi``): one round per press. ``fire`` means "keep firing", and the bot taps the
-trigger as the gun is ready again, so such a gun fires at its cycle too, which is at least the two ticks of a press and
-a release (`_PRESS_SECONDS`). This is how the server plays it
+(not a fire cycle: the delay replaces it). A burst ends early when the magazine runs dry or a reload starts.
+Semi-automatic fire: one round per press. ``fire`` means "keep firing", and the bot taps the trigger as the gun is
+ready again: a gun in burst mode fires burst after burst, and one in semi fires at its cycle too, which is at least the
+two ticks of a press and a release (`_PRESS_SECONDS`). This is how the server plays it
 (``CINSWeaponBallistic::PrimaryAttack`` at ``0x2ee770`` queues the ``bursts`` rounds after the first, and
 ``ItemPostFrame`` at ``0x2f0550`` fires them and then waits the burst delay).
 
@@ -89,7 +96,7 @@ import numpy as np
 
 from mapgen.sim import fireperception
 from mapgen.sim.constants import TICK
-from mapgen.sim.guns import DRAW_SECONDS, TICK_RATE, Gun, takes_magazines_of
+from mapgen.sim.guns import AUTO, BURST, DRAW_SECONDS, MODES, SEMI, TICK_RATE, Gun, takes_magazines_of
 from mapgen.sim.settings import LEVEL0_AMMO_NOISE, AmmoNoise
 
 NONE: Final = 0
@@ -107,6 +114,7 @@ _PRESS_SECONDS: Final = 2 / TICK_RATE
 
 # Float32 slack when a time is compared with a tick boundary.
 _SLACK: Final = 1e-5
+MODE_FEATURES: Final = len(MODES) + 1  # the numbers of `mode_seen`
 # Half the width of a player's hull (32 units in the Source engine): a round this close to an agent hits it.
 BODY_RADIUS: Final = 16.0
 
@@ -140,10 +148,10 @@ class GunTables(NamedTuple):
     drop_partial: Any
     burst_rounds: Any  # rounds of a burst; 0 without a burst mode
     burst_delay: Any
-    burst_only: Any
+    start_mode: Any  # the fire mode the gun starts in (`mapgen.sim.guns.Gun.start_mode`)
+    mode_change: Any  # the seconds a change of the fire mode takes
     no_interrupt: Any  # a fire press does not stop a round-by-round load
     has_semi: Any  # the weapon has a semi-automatic mode
-    semi_only: Any  # semi is the weapon's only mode: it fires one round per press whatever the order says
     next_draw_rate: Any  # what this gun's upgrades divide the draw of the gun taken after it by
     previous_holster_rate: Any  # what they divide the holster of the gun put away for it by
     silenced: Any  # a silencer is on: its shots are heard less far
@@ -206,10 +214,10 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         drop_partial=jnp.asarray([g.drop_partial for g in guns]),
         burst_rounds=jnp.asarray([g.burst_rounds for g in guns], jnp.int32),
         burst_delay=floats("played_burst_delay"),
-        burst_only=jnp.asarray([g.burst_only for g in guns]),
+        start_mode=jnp.asarray([g.start_mode for g in guns], jnp.int32),
+        mode_change=floats("played_mode_change"),
         no_interrupt=jnp.asarray([g.no_interrupt for g in guns]),
         has_semi=jnp.asarray([g.has_semi for g in guns]),
-        semi_only=jnp.asarray([g.semi_only for g in guns]),
         next_draw_rate=floats("next_draw_rate"),
         previous_holster_rate=floats("previous_holster_rate"),
         fits=jnp.asarray(_fits(guns, guns)),
@@ -307,7 +315,6 @@ def gun_state(guns: Sequence[Gun], tables: GunTables, rounds: int) -> dict[str, 
     mags = np.asarray(own.start_mags)
     return {
         "queue": np.zeros((rounds, count), np.int32),
-        "held": np.zeros((rounds, count), bool),
         "clip": np.tile(np.asarray(own.start_rounds), (rounds, 1)),
         "mags": np.tile(mags, (rounds, 1, 1)),
         "wait": np.tile(np.asarray(own.rack, np.float32), (rounds, 1)),
@@ -322,6 +329,8 @@ def gun_state(guns: Sequence[Gun], tables: GunTables, rounds: int) -> dict[str, 
         "racked": np.zeros((rounds, count), bool),
         "trigger": np.zeros((rounds, count), bool),
         "load_stop": np.zeros((rounds, count), bool),
+        "fire_mode": np.tile(np.asarray(own.start_mode), (rounds, 1)),
+        "changing": np.zeros((rounds, count), bool),
     }
 
 
@@ -340,8 +349,8 @@ def gun_list(catalogue: GunTables, rows: Any) -> dict[str, Any]:
     a kit with no primary starts with its first secondary in hand.
 
     ``list_kit`` holds the row of each gun, also of the one in hand. The other ``list_`` fields are the ammunition of
-    the guns that are put away; those of the gun in hand are ``clip``, ``mags``, ``estimate`` and ``racked``, and its
-    place is ``hand``."""
+    the guns that are put away; those of the gun in hand are ``clip``, ``mags``, ``estimate``, ``racked`` and
+    ``fire_mode``, and its place is ``hand``."""
     rows = jnp.asarray(rows, jnp.int32)
     t = agent_tables(catalogue, jnp.maximum(rows, 0))
     return {
@@ -350,23 +359,29 @@ def gun_list(catalogue: GunTables, rows: Any) -> dict[str, Any]:
         "list_mags": t.start_mags,
         "list_estimate": t.start_rounds.astype(jnp.float32),
         "list_racked": jnp.zeros(rows.shape, bool),
+        "list_fire_mode": t.start_mode,
         "hand": jnp.argmax(rows >= 0, axis=-1).astype(jnp.int32),
     }
 
 
 def deal_guns(catalogue: GunTables, g: dict[str, Any], fresh: Any, rows: Any) -> dict[str, Any]:
     """Gives the agents in `fresh` (a respawn or a resupply) the guns `rows` (A x G), every gun full, with the first one
-    in hand. `gun_tick` fills the gun in hand."""
+    in hand. `gun_tick` fills the gun in hand. A gun that the agent had in the same place keeps its fire mode, as the
+    game remembers a player's choice for each weapon."""
     new = gun_list(catalogue, rows)
+    old = put_away(g, fresh)
+    new["list_fire_mode"] = jnp.where(new["list_kit"] == g["list_kit"], old["list_fire_mode"], new["list_fire_mode"])
 
     def pick(name: str) -> Any:
         return jnp.where(fresh.reshape(-1, *(1,) * (g[name].ndim - 1)), new[name], g[name])
 
     first = jnp.take_along_axis(new["list_kit"], new["hand"][:, None], axis=1)[:, 0]
+    mode = jnp.take_along_axis(new["list_fire_mode"], new["hand"][:, None], axis=1)[:, 0]
     return {
         **g,
         **{name: pick(name) for name in new},
         "kit": jnp.where(fresh, jnp.maximum(first, 0), g["kit"]),
+        "fire_mode": jnp.where(fresh, mode, g["fire_mode"]),
         "pending": jnp.where(fresh, -1, g["pending"]),
     }
 
@@ -400,14 +415,14 @@ def _put(values: Any, place: Any, new: Any, who: Any) -> Any:
     return jax.vmap(lambda row, k, v, on: row.at[k].set(jnp.where(on, v, row[k])))(values, place, new, who)
 
 
-_STOWED: Final = ("clip", "mags", "estimate", "racked")
+STOWED: Final = ("clip", "mags", "estimate", "racked", "fire_mode")
 
 
 def put_away(g: dict[str, Any], who: Any) -> dict[str, Any]:
     """The gun state with the gun in hand of the agents in `who` written back to its place in the list.
     A gun put away has had its first draw, so it racks no more."""
     held = {**g, "racked": g["racked"] | who} if "racked" in g else g
-    return {**g, **{f"list_{n}": _put(g[f"list_{n}"], g["hand"], held[n], who) for n in _STOWED if n in g}}
+    return {**g, **{f"list_{n}": _put(g[f"list_{n}"], g["hand"], held[n], who) for n in STOWED if n in g}}
 
 
 def rounds_carried(g: dict[str, Any]) -> Any:
@@ -435,7 +450,7 @@ def switch_guns(catalogue: GunTables, g: dict[str, Any], to: Any, *, in_zone: An
     place = jnp.maximum(to, 0)
     row = _at(g["list_kit"], place)
     request = (to >= 0) & (row >= 0) & (place != g["hand"])
-    new = {name: _at(g[f"list_{name}"], place) for name in _STOWED}
+    new = {name: _at(g[f"list_{name}"], place) for name in STOWED}
     out = agent_tables(catalogue, g["kit"])
     taken = agent_tables(catalogue, jnp.maximum(row, 0))
     seconds = switch_seconds(out, taken, racked=new["racked"], in_zone=in_zone)
@@ -448,13 +463,14 @@ def switch_guns(catalogue: GunTables, g: dict[str, Any], to: Any, *, in_zone: An
         "mags": jnp.where(pick, new["mags"], g["mags"]),
         "estimate": jnp.where(request, new["estimate"], g["estimate"]),
         "racked": jnp.where(request, new["racked"], g["racked"]),
+        "fire_mode": jnp.where(request, new["fire_mode"], g["fire_mode"]),
+        "changing": g["changing"] & ~request,
         "burst": jnp.where(request, 0, g["burst"]),
         "kind": jnp.where(request, NONE, g["kind"]),
         "reload": jnp.where(request, 0.0, g["reload"]),
         "wait": jnp.where(request, seconds, g["wait"]),
         # A burst under way ends with the switch.
         "queue": jnp.where(request, 0, g["queue"]),
-        "held": g["held"] & ~request,
     }
 
 
@@ -488,15 +504,48 @@ def _start_phase(g: dict[str, Any]) -> Any:
     return (g["kind"] == START) | (g["kind"] == START_UP)
 
 
-def _burst_trigger(t: GunTables, g: dict[str, Any], aiming: Any, burst: Any, semi: Any) -> tuple[Any, Any, Any, Any]:
+def ordered_mode(t: GunTables, burst: Any, semi: Any) -> Any:
+    """The fire mode each agent asks for: burst or semi where its gun has that mode, else the one the gun starts in."""
+    single = jnp.where(jnp.asarray(semi) & t.has_semi, SEMI, t.start_mode)
+    return jnp.where(jnp.asarray(burst) & (t.burst_rounds > 0), BURST, single)
+
+
+def mode_after(t: GunTables, mode: Any) -> Any:
+    """The fire mode that one press of the fire mode button gives a gun in `mode`: the next of `MODES` that it has."""
+    has = jnp.stack([t.has_semi, t.burst_rounds > 0, t.start_mode == AUTO], axis=-1)
+    ways = (jnp.asarray(mode)[..., None] + 1 + jnp.arange(len(MODES))) % len(MODES)
+    there = jnp.take_along_axis(has, ways, axis=-1)
+    found = jnp.take_along_axis(ways, jnp.argmax(there, axis=-1)[..., None], axis=-1)[..., 0]
+    return jnp.where(there.any(axis=-1), found, mode).astype(jnp.int32)
+
+
+def mode_seen(fire_mode: Any, changing: Any) -> Any:
+    """What a player knows of the fire mode of its gun, as `MODE_FEATURES` numbers: which one it is in, and whether the
+    change to it is still under way."""
+    modes = jnp.asarray(fire_mode)[..., None] == jnp.asarray(MODES)
+    return jnp.concatenate([modes, jnp.asarray(changing, bool)[..., None]], axis=-1).astype(jnp.float32)
+
+
+def _change_mode(t: GunTables, g: dict[str, Any], asked: Any, can: Any) -> dict[str, Any]:
+    """Presses the fire mode button of the agents in `can` whose gun is not in the mode `asked`."""
+    loading = g["kind"] != NONE
+    ready = loading | ((g["wait"] < TICK - _SLACK) & (g["queue"] <= 0))
+    press = can & (g["fire_mode"] != asked) & ready
+    slow = press & ~loading
+    return {
+        **g,
+        "fire_mode": jnp.where(press, mode_after(t, g["fire_mode"]), g["fire_mode"]),
+        "wait": jnp.where(slow, jnp.maximum(g["wait"], 0.0) + t.mode_change, g["wait"]),
+        "changing": g["changing"] | slow,
+    }
+
+
+def _burst_trigger(t: GunTables, g: dict[str, Any], aiming: Any) -> tuple[Any, Any, Any, Any]:
     """Per agent: whether it fires bursts, whether it fires one round per press, whether its trigger works this tick,
-    and the most rounds it may fire. A burst under way goes on without the trigger; a new one needs the trigger after
-    a release."""
-    ones = jnp.ones_like(aiming)
-    mode = (t.burst_only | (jnp.asarray(burst) & (t.burst_rounds > 0))) & ones
-    single = ((t.semi_only | (jnp.asarray(semi) & t.has_semi)) & ones) & ~mode
+    and the most rounds it may fire. A burst under way goes on without the trigger."""
+    mode, single = g["fire_mode"] == BURST, g["fire_mode"] == SEMI
     under_way = g["queue"] > 0
-    trigger = jnp.where(mode, under_way | (aiming & ~g["held"]), aiming)
+    trigger = (mode & under_way) | aiming
     left = jnp.where(under_way, g["queue"], t.burst_rounds)
     limit = jnp.where(mode, jnp.minimum(g["clip"], left), g["clip"])
     return mode, single, trigger, limit
@@ -508,7 +557,6 @@ def _burst_after(
     fired: tuple[Any, Any, Any, Any],
     after: Any,
     *,
-    aiming: Any,
     alive: Any,
 ) -> tuple[Any, dict[str, Any]]:
     """The wait after this tick's rounds and the burst fields: the last round of a burst waits the burst delay
@@ -518,11 +566,9 @@ def _burst_after(
     under_way = g["queue"] > 0
     remaining = jnp.where(mode & (shots > 0), limit - shots, jnp.where(under_way, g["queue"], 0))
     finished = mode & (shots > 0) & (remaining <= 0)
-    started = mode & (shots > 0) & ~under_way
     keep = mode & (clip > 0) & alive & (g["kind"] == NONE)
     state = {
         "queue": jnp.where(keep, jnp.maximum(remaining, 0), 0).astype(jnp.int32),
-        "held": mode & aiming & (g["held"] | started),
     }
     return after + jnp.where(finished, t.burst_delay - t.cycle, 0.0), state
 
@@ -612,6 +658,7 @@ def gun_tick(
     burst: Any = False,
     cancel_reload: Any = False,
     semi: Any = False,
+    mode_button: Any = True,
     hands_free_at: Any = None,
 ) -> dict[str, Any]:
     """One tick of every agent's gun in one round. `catalogue` holds the guns the agents' ``kit`` and
@@ -635,9 +682,9 @@ def gun_tick(
     A spawn or a resupply leaves the gun unracked, and it waits its rack time from the start of that tick before it
     can fire.
 
-    `burst` (per agent): the agent asks for burst mode; it applies to a weapon that
-    has one, and a burst-only weapon fires bursts either way. `semi` (the same): the agent asks for one round per
-    press; it applies to a weapon that has a semi mode, and a semi-only weapon fires so either way.
+    `burst` (per agent): the agent asks for burst mode; it applies to a weapon that has one. `semi` (the same): it asks
+    for one round per press; it applies to a weapon that has a semi mode. With neither, it asks for the mode the gun
+    starts in. `mode_button`: the agent can press the fire mode button (it holds this gun, not its launcher).
 
     `hands_free_at` (per agent, seconds; None: nobody throws): when the grenade of the agent's last throw leaves its
     hand. Until then the gun is put away, which stops a reload and a first draw. Then the agent draws the gun again: it
@@ -661,7 +708,6 @@ def gun_tick(
         "estimate": jnp.where(fresh, t.start_rounds.astype(f), g["estimate"]),
         "burst": jnp.where(fresh, 0, g["burst"]),
         "queue": jnp.where(fresh, 0, g["queue"]),
-        "held": g["held"] & ~fresh,
         "mags": jnp.where(fresh[:, None], t.start_mags, g["mags"]),
         "wait": jnp.where(fresh, t.rack, g["wait"]),
         "racked": g["racked"] & ~fresh,
@@ -670,6 +716,8 @@ def gun_tick(
         "reload": jnp.where(fresh | ~alive | cancel_reload, 0.0, g["reload"]),
         "trigger": g["trigger"] & ~fresh,
         "load_stop": g["load_stop"] & ~(fresh | ~alive | cancel_reload),
+        "fire_mode": jnp.where(swap, t.start_mode, g["fire_mode"]),
+        "changing": g["changing"] & ~fresh,
     }
     if t.melee is not None:
         # A knife has no ammunition: it is ready for another swing in every tick.
@@ -691,11 +739,13 @@ def gun_tick(
             "kind": jnp.where(away, NONE, g["kind"]),
             "reload": jnp.where(away, 0.0, g["reload"]),
             "load_stop": g["load_stop"] & ~away,
+            "changing": g["changing"] & ~away,
         }
     g, loaded = _load_tick(t, g, aiming=aiming, live=live)
+    g = _change_mode(t, g, ordered_mode(t, burst, semi), alive & live & mode_button)
     # Fire: every cycle that starts inside this tick, while rounds last.
     wait = g["wait"]
-    mode, single, trigger, limit = _burst_trigger(t, g, aiming, burst, semi)
+    mode, single, trigger, limit = _burst_trigger(t, g, aiming)
     can = trigger & alive & live & (g["kind"] == NONE) & (g["clip"] > 0) & (wait < TICK - _SLACK)
     cycle = jnp.where(single, jnp.maximum(t.cycle, _PRESS_SECONDS), t.cycle)
     cycles = jnp.floor((TICK - _SLACK - wait) / cycle).astype(jnp.int32) + 1
@@ -708,7 +758,7 @@ def gun_tick(
     estimate = jnp.where(loaded, clip.astype(f), jnp.where(click, 0.0, estimate))
     burst = jnp.where(shots > 0, g["burst"] + shots, 0)
     after = wait + shots.astype(f) * cycle - TICK
-    after, burst_state = _burst_after(t, g, (mode, limit, shots, clip), after, aiming=aiming, alive=alive)
+    after, burst_state = _burst_after(t, g, (mode, limit, shots, clip), after, alive=alive)
     wait = jnp.where(shots > 0, after, wait - TICK)
     shot_at = jnp.where(shots > 0, (jnp.asarray(tick) - 1).astype(f) * TICK + g["wait"], -1.0)
     g = {
@@ -722,6 +772,8 @@ def gun_tick(
         # The first draw has ended.
         "racked": g["racked"] | (shots > 0) | (wait <= _SLACK),
         "trigger": aiming,
+        # The first round after a change starts the fire cycle's wait: the change is over.
+        "changing": g["changing"] & (shots == 0) & (wait > _SLACK),
         **burst_state,
     }
     return _start_reloads(t, g, reload_request & alive & live & ~drawing)

@@ -117,7 +117,8 @@ class Gun:
 
     `burst_rounds`: the rounds one trigger pull fires in burst mode (0: the weapon has no burst mode), and
     `burst_delay` the seconds from its last round until the next burst may start. `burst_only`: burst is the
-    weapon's only fire mode. See `mapgen.sim.jaxguns` for how a burst plays.
+    weapon's only fire mode. See `mapgen.sim.jaxguns` for how a burst plays. `no_auto`: the weapon has no automatic
+    mode although it has a burst mode. `mode_change` is the time a change of the fire mode takes.
 
     `cycle` and `burst_delay` are the theater's numbers, which a bot reads; a gun plays them in whole server ticks
     (`played_cycle`, `played_burst_delay`). `cycle_measured`: `cycle` is a time measured in the game, so it already
@@ -165,6 +166,8 @@ class Gun:
     # The weapon has a semi-automatic mode (one round per press), and semi is its only mode.
     has_semi: bool = False
     semi_only: bool = False
+    no_auto: bool = False
+    mode_change: float | None = None  # None: not known, and a change then takes `STAND_IN_MODE_CHANGE`
     cycle_measured: bool = False
     # What this gun's upgrades (a sling) divide the other gun's times by in a switch: the draw of the gun taken
     # after it, and the holster of the gun put away for it.
@@ -178,6 +181,20 @@ class Gun:
     flashlight: bool = False  # a weapon light is fitted
     laser: bool = False  # a laser sight is fitted
     length: float = 0.0  # what its upgrades add to the reach that a near wall blocks (a silencer: 8 or 12 units)
+
+    @property
+    def start_mode(self) -> int:
+        """The fire mode a player finds the gun in: the highest of `MODES` that it has (static read of
+        ``CINSWeaponBallistic::OnDeploy``). A gun with no choice (a bolt or a pump) counts as automatic: its cycle is
+        its own."""
+        if self.semi_only:
+            return SEMI
+        return BURST if self.burst_rounds and (self.burst_only or self.no_auto) else AUTO
+
+    @property
+    def played_mode_change(self) -> float:
+        """The seconds in which the gun cannot fire while its fire mode changes."""
+        return STAND_IN_MODE_CHANGE if self.mode_change is None else self.mode_change
 
     @property
     def played_cycle(self) -> float | None:
@@ -667,6 +684,13 @@ _EMPTY_FIRE_GAPS: Final[Mapping[str, float]] = {
     "weapon_mp5": 1.391,
     "weapon_scar": 1.735,
 }
+# The fire modes in the order in which the fire mode button goes through them; after the last it starts again.
+SEMI: Final = 0
+BURST: Final = 1
+AUTO: Final = 2
+MODES: Final = (SEMI, BURST, AUTO)
+# The change of the fire mode of a gun with no view model time: the most common length of the others.
+STAND_IN_MODE_CHANGE: Final = 0.8437
 # Interim: a magazine weapon whose view model is not read (`mapgen.sim.weapon_timings`) takes the median of the measured
 # gaps.
 STAND_IN_FIRE_GAP: Final = 0.92
@@ -824,6 +848,8 @@ def table_row(
         tracer=tracer_rounds(ammo_type),
         has_semi="semi" in modes,
         semi_only=modes == ["semi"],
+        no_auto=bursts and "full" not in modes,
+        mode_change=weapon_timings.load_mode_changes().get(weapon),
         drop_partial=bool(values.get("ammo_clip/lose_rounds_reload", 0.0)),
     )
 

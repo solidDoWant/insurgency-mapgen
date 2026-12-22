@@ -21,7 +21,7 @@ import jax.numpy as jnp
 
 from mapgen.sim.explosive_use import FIRE_KINDS
 from mapgen.sim.explosive_use import KINDS as THROW_KINDS
-from mapgen.sim.jaxmotor import FIRE_MODES, FIRE_WEAPON, NO_PRIMITIVE, PEEK, PIE_CORNER
+from mapgen.sim.jaxmotor import FIRE_MODES, FIRE_WEAPON, NO_PRIMITIVE, ORDERED_FIRE_MODES, PEEK, PIE_CORNER
 from mapgen.sim.level0order import PICKUP_NONE, RELOAD_IN_SPRINT, Order, OrderContext, resolve
 from mapgen.sim.micromaps import SPACING
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED, WALK_SPEED
@@ -237,11 +237,11 @@ def _any_stance(key: Any, order: Order) -> Order:
 
 
 def _firing(key: Any, order: Order) -> Order:
-    """`order` with a fire mode drawn fairly among the weapon's own and the three modes: the motor fires in the
-    weapon's own mode when the weapon lacks the one asked."""
-    mode = jax.random.randint(jax.random.fold_in(key, 3), (), FIRE_WEAPON, FIRE_MODES - 1)
+    """`order` with a fire mode drawn fairly among those that level 1 orders: a gun fires in the
+    mode it starts in when it lacks the one asked."""
+    drawn = jax.random.randint(jax.random.fold_in(key, 3), (), 0, len(ORDERED_FIRE_MODES))
     trigger = jax.random.bernoulli(jax.random.fold_in(key, 7), TRIGGER_SHARE)
-    return order._replace(fire_mode=mode.astype(jnp.int32), detonate=trigger)
+    return order._replace(fire_mode=jnp.asarray(ORDERED_FIRE_MODES, jnp.int32)[drawn], detonate=trigger)
 
 
 def _to_goal(key: Any, p: Placed) -> Order:
