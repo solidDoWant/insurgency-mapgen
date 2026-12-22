@@ -1205,11 +1205,11 @@ class JaxExplosives(ExplosiveSettings):
                 alive = alive & ~burnt
             if flash:
                 flashes = off & (kind == FLASH)
-                reached = shares[i] * alive
+                dazzled = shares[i] * alive
                 ears = jnp.linalg.norm(positions - centre, axis=-1)
-                deaf = deafness.after_flash(jnp, deaf, ears, flashes & (reached > 0.0), tick)
-                after = flash_blinds(jnp, eyes, yaw, centre, reached, tick=tick, blind=blind)
-                rise = flash_rise(jnp, eyes, yaw, centre, reached > 0.0)
+                deaf = deafness.after_flash(jnp, deaf, ears, flashes & (dazzled > 0.0), tick)
+                after = flash_blinds(jnp, eyes, yaw, centre, dazzled, tick=tick, blind=blind)
+                rise = flash_rise(jnp, eyes, yaw, centre, dazzled > 0.0)
                 blast_rise = blast_rise + jnp.where(flashes, rise, 0.0)
                 blind = (
                     jnp.where(flashes, after[0], blind[0]),
