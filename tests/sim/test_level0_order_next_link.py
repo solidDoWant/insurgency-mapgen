@@ -29,7 +29,7 @@ def test_the_builder_gives_a_ladders_foot_and_top_as_offsets_from_the_bot() -> N
     link = np.asarray(next_link_input(position, jnp.zeros(3), jnp.array([100.0, 0.0, 200.0]), ends, True))
     assert link.shape == (NEXT_LINK_FEATURES,)
     np.testing.assert_allclose(
-        link, [1.0, 40 / MOVE_SCALE, 0.0, 0.0, 40 / MOVE_SCALE, 0.0, 200 / MOVE_SCALE], rtol=1e-6
+        link, [1.0, 40 / MOVE_SCALE, 0.0, 0.0, 40 / MOVE_SCALE, 0.0, 200 / MOVE_SCALE, 0.0], rtol=1e-6
     )
 
 
@@ -37,7 +37,7 @@ def test_the_builder_gives_a_walk_between_the_two_area_centres_and_nothing_at_th
     position = jnp.array([10.0, 0.0, 0.0])
     here, there = jnp.zeros(3), jnp.array([100.0, 0.0, 0.0])
     walk = np.asarray(next_link_input(position, here, there, jnp.full((2, 3), jnp.nan), True))
-    np.testing.assert_allclose(walk, [0.0, -10 / MOVE_SCALE, 0.0, 0.0, 90 / MOVE_SCALE, 0.0, 0.0], rtol=1e-6)
+    np.testing.assert_allclose(walk, [0.0, -10 / MOVE_SCALE, 0.0, 0.0, 90 / MOVE_SCALE, 0.0, 0.0, 0.0], rtol=1e-6)
     ended = np.asarray(next_link_input(position, here, there, jnp.full((2, 3), jnp.nan), False))
     assert (ended == 0.0).all()
 

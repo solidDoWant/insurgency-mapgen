@@ -37,7 +37,14 @@ from mapgen.sim.curriculum import (
     TIME_MARGIN,
 )
 from mapgen.sim.hullfield import FATAL_DROP, HULL_HALF_WIDTH, SAFE_DROP
-from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT, SLACK, SLIDE_DISTANCE, SLIDE_SECONDS, STAND_EYE_HEIGHT
+from mapgen.sim.jaxmotor import (
+    CROUCH_EYE_HEIGHT,
+    PRONE_EYE_HEIGHT,
+    SLACK,
+    SLIDE_DISTANCE,
+    SLIDE_SECONDS,
+    STAND_EYE_HEIGHT,
+)
 from mapgen.sim.level0env import LEARNER, REACH_RADIUS, Level0Config, Policy, within_reach
 from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.movement import CROUCH_WALK_SPEED, WALK_SPEED
@@ -55,24 +62,30 @@ from mapgen.sim.terrain import edge_terrain
 # 8: an episode with a follow-up order is graded at its last goal, its time counted from the follow-up.
 # 9: an on-arrival follow-up is also given when the bot goes past its first goal along the route.
 # 10: a fall is the health it costs (`fall_health_<kind>`), not a depth below the route.
-SCHEMA_VERSION: Final = 10
+# 11: the gaits have a sprint and a crawl of their own.
+SCHEMA_VERSION: Final = 11
 # A ladder rule judged on fewer distinct ladders than this (over all maps of the exam side) is a too small sample.
 LADDER_MIN_DISTINCT: Final = 2
 # A step holds the ordered speed when the bot's ground speed is within this share of it.
 SPEED_TOLERANCE: Final = 0.15
 # The eye height halfway between standing and crouched: a lower eye is a crouched bot.
 CROUCH_EYE_MID: Final = (STAND_EYE_HEIGHT + CROUCH_EYE_HEIGHT) / 2.0
+# And the one halfway between crouched and prone.
+PRONE_EYE_MID: Final = (CROUCH_EYE_HEIGHT + PRONE_EYE_HEIGHT) / 2.0
 # The terrain kinds on which the ground speed is the bot's own gait.
 WALKED_KINDS: Final = ("flat", "slope", "stairs")
 # The ordered gaits of the episodes, as the exam labels them.
-GAITS: Final = ("stand_walk", "stand_run", "crouch_walk", "crouch_run")
+GAITS: Final = ("stand_walk", "stand_run", "stand_sprint", "crouch_walk", "crouch_run", "prone")
 
 
-def gait_label(speed: float, crouch: bool) -> str:
-    """The label of an ordered speed (after the stance's gait rule) and stance: `stand_walk`, `stand_run`,
-    `crouch_walk` or `crouch_run`."""
+def gait_label(speed: float, crouch: bool, prone: bool = False) -> str:
+    """The label of an ordered speed (after the stance's gait rule) and stance: one of `GAITS`."""
+    if prone:
+        return "prone"
     if crouch:
         return "crouch_walk" if speed <= CROUCH_WALK_SPEED else "crouch_run"
+    if speed > RUN_SPEED:
+        return "stand_sprint"
     return "stand_walk" if speed <= WALK_SPEED else "stand_run"
 
 
@@ -330,10 +343,17 @@ def _held_steps(
     eye = state.motors.eye
     if eye is None:
         # Without the crouch switch the bot always stands, so only a standing order is held.
-        stance_ok = ~np.asarray(order.crouch, bool)
+        stance_ok = ~np.asarray(order.crouch, bool) & ~_prone(order)
     else:
-        stance_ok = (np.asarray(eye)[:, LEARNER] < CROUCH_EYE_MID) == np.asarray(order.crouch, bool)
+        height = np.asarray(eye)[:, LEARNER]
+        lies = height < PRONE_EYE_MID
+        stance_ok = np.where(_prone(order), lies, ~lies & ((height < CROUCH_EYE_MID) == np.asarray(order.crouch, bool)))
     return speed_ok, stance_ok
+
+
+def _prone(order: level0order.Order) -> np.ndarray:
+    """Which orders ask for prone."""
+    return np.zeros(np.shape(order.crouch), bool) if order.prone is None else np.asarray(order.prone, bool)
 
 
 def _order_notes(state: level0env.Level0State, tally: np.ndarray, goal_distances: np.ndarray) -> list[dict[str, Any]]:
@@ -341,11 +361,11 @@ def _order_notes(state: level0env.Level0State, tally: np.ndarray, goal_distances
     that held the ordered speed (row 1) and stance (row 2), and `ideal_seconds`, the time the ordered gait takes to
     come within reach of the goal (`level0env.ideal_seconds`, the quantity the `time` reward term is graded against)."""
     speeds = np.asarray(level0order.ordered_speed(state.order), float)
-    crouch = np.asarray(state.order.crouch, bool)
+    crouch, prone = np.asarray(state.order.crouch, bool), _prone(state.order)
     ideal = np.asarray(level0env.ideal_seconds(state), float)
     return [
         {
-            "gait": gait_label(float(speeds[i]), bool(crouch[i])),
+            "gait": gait_label(float(speeds[i]), bool(crouch[i]), bool(prone[i])),
             "order_steps": int(tally[0, i]),
             "speed_steps": int(tally[1, i]),
             "stance_steps": int(tally[2, i]),

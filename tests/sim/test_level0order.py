@@ -294,7 +294,10 @@ def test_a_crouch_with_a_ladder_ahead_stands_the_bot_up() -> None:
     crouched = _order(crouch=True, speed=RUN)
     out, flag = _run(36, crouched, _ctx(ladder_ahead=True))
     assert (bool(out.crouch), flag) == (False, lo.CHANGED)
-    for order, ladder in ((crouched, False), (_order(speed=RUN), True)):
+    lying = _order(prone=jnp.bool_(True), speed=RUN)
+    out, flag = _run(36, lying, _ctx(ladder_ahead=True))
+    assert (bool(out.prone), flag) == (False, lo.CHANGED)
+    for order, ladder in ((crouched, False), (lying, False), (_order(speed=RUN), True)):
         same, flag = _run(36, order, _ctx(ladder_ahead=ladder))
         assert (_same(same, order), flag) == (True, lo.KEPT)
     # The crouch gait row reads the stance this row leaves: the bot runs to the ladder.

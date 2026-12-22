@@ -87,6 +87,7 @@ from mapgen.sim.level0env import (
     climb_on_ladders,
     eye_height,
     is_crouched,
+    is_prone,
     leaned_points,
 )
 from mapgen.sim.level0io import (
@@ -478,6 +479,7 @@ def learner_input(
         view=jnp.stack([motors.yaw, motors.pitch], axis=-1),
         velocity=velocity,
         crouched=jnp.broadcast_to(is_crouched(motors), batch),
+        prone=jnp.broadcast_to(is_prone(motors), batch),
         ammo_estimate=ammo_estimate,
         reloading=reloading,
         weapon_ready=ready,

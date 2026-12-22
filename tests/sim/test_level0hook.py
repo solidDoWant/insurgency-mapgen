@@ -234,8 +234,8 @@ def _params(bias: list[float]) -> dict[str, jax.Array]:
 
 
 # Move along +x and fire, or along -x and hold fire (the level-0 trainer's action: move, view, then the choices).
-EAST_FIRING = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
-WEST_HOLDING = [-1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+EAST_FIRING = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
+WEST_HOLDING = [-1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
 
 @functools.cache
@@ -1007,20 +1007,21 @@ def test_a_respawned_learner_starts_level0_over() -> None:
 
 @functools.cache
 def _run_east_at_a_wall() -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
-    """The learners' places (steps + 1 x R x L x 2) while they run east for six steps, and their velocities after the
-    last one. A wall stands 30 units east of the first learner's spawn in the first round (512.5, 0); every other way is
-    clear."""
+    """The learners' places (steps + 1 x R x L x 2) while they run east for six steps, and their velocities before
+    and after the last one. A wall stands 30 units east of the first learner's spawn in the first round (512.5, 0);
+    every other way is clear."""
     ground = (-800.0, -300.0, -20.0, 800.0, 300.0, 0.0)
     wall = (545.0, -300.0, 0.0, 565.0, 300.0, 200.0)
     field = build_field(_boxes(ground, wall), np.array([-780.0, -280.0, 780.0, 280.0]), (-100.0, 300.0))
     config = _config(1)
     plug = _plug("east when ordered")
     env = Level1Env(_region_map(), config, 3, explosive_tables=_tables(), level0=plug, hull_field=field)
-    places = [_learner_xy(env).copy()]
+    places, velocities = [_learner_xy(env).copy()], []
     for _ in range(6):
         env.step(no_action_batch(env))
         places.append(_learner_xy(env).copy())
-    return np.stack(places), np.asarray(_motor(env).walk.velocity)[:, : env.learners]
+        velocities.append(np.array(_motor(env).walk.velocity)[:, : env.learners])
+    return np.stack(places), np.stack(velocities[-2:])
 
 
 def test_an_order_through_a_wall_stops_the_learner_at_the_wall() -> None:
@@ -1032,8 +1033,16 @@ def test_an_order_through_a_wall_stops_the_learner_at_the_wall() -> None:
 
 
 def test_a_learner_that_a_wall_stops_in_level_1_keeps_only_the_speed_it_made() -> None:
-    places, velocity = _run_east_at_a_wall()
-    np.testing.assert_allclose(velocity, (places[-1] - places[-2]) / TICK, atol=0.5)
+    places, (before, velocity) = _run_east_at_a_wall()
+    made = (places[-1] - places[-2]) / TICK
+    np.testing.assert_allclose(velocity[0, 0], made[0, 0], atol=0.5)
+    # The others keep the speed at the end of the tick. The way they made is the mean over it, so it lies between the
+    # speeds at its start and its end.
+    low, high = np.minimum(before, velocity), np.maximum(before, velocity)
+    open_way = np.ones(made.shape[:2], bool)
+    open_way[0, 0] = False
+    assert (made[open_way] >= low[open_way] - 0.05).all(), (before, made, velocity)
+    assert (made[open_way] <= high[open_way] + 0.05).all(), (before, made, velocity)
     # Only the first learner of the first round meets the wall, head-on: no speed is left toward it.
     toward_wall = velocity[..., 0].ravel()
     assert abs(toward_wall[0]) < 1.0, velocity
