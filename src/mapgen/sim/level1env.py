@@ -55,6 +55,7 @@ from mapgen.sim import (
     firesight,
     kit_table,
     level1guns,
+    stepperception,
     theater_values,
     weaponlights,
 )
@@ -192,6 +193,7 @@ from mapgen.sim.sight import (
 from mapgen.sim.simdevice import on_sim_device, to_device
 from mapgen.sim.skill_params import SkillParams
 from mapgen.sim.skillknobs import DEFAULT_TEAM_SKILLS, TeamSkills
+from mapgen.sim.stepperception import StepBuffers
 from mapgen.sim.teamchannels import CHANNELS
 from mapgen.sim.utilityorder import ordered_item_went_off
 from mapgen.sim.voiceperception import GRENADE, VoiceLog
@@ -334,6 +336,9 @@ class Level1Config:
     # hear it as one more heard sound in the `grenade_heard_*` rows (`mapgen.sim.voiceperception`). Needs
     # `live_grenades`. Off: nothing changes.
     voice_lines: bool = False
+    # The footsteps switch: the observation gets the steps the learner hears (`Observation.step_heard_*`,
+    # `mapgen.sim.stepperception`). Off: they are None and nobody makes a sound with its steps.
+    footsteps: bool = False
     # The fire-rows switch: the observation gets the fires the learner sees and the ones it hears
     # (`Observation.flame_seen_*`, `flame_heard_*`), all 0 in a stage without fire. Off: they are None.
     fire_rows: bool = False
@@ -790,6 +795,14 @@ class Observation(NamedTuple):
     # With `Level1Config.live_grenades` (else None), R x L: how deaf a blast or a flash has left the learner now, from 0
     # (it hears as always) to 1 (it hears nothing). Its ears ring, so it knows (`mapgen.sim.deafness`).
     own_deaf: Any = None
+    # With `Level1Config.footsteps` (else None), R x L x `SLOTS`: the last step the learner heard of each of up to
+    # `SLOTS` other players in the last `fireperception.RECENT_SECONDS`, newest first: seconds since, a noisy bearing
+    # (degrees, +x is 0, +y is 90) and a noisy distance, from where the learner stood then. A row never says whose
+    # step it is, a teammate's or an enemy's. Empty rows hold 0.
+    step_heard_known: Any = None
+    step_heard_ago: Any = None
+    step_heard_bearing: Any = None
+    step_heard_distance: Any = None
     # With `Level1Config.fire_rows` (else None), R x L x `FIRE_SLOTS`, nearest fire first, an empty slot all 0 and
     # false. The fires the learner sees (its area sees the fire's area, no smoke cloud is on the line from its eye
     # and no flash blinds it) or a teammate told it of: where each burns relative to the learner (x 3) and the
@@ -989,6 +1002,11 @@ class Perception(NamedTuple):
     grenade_heard_bearing: Any = None
     grenade_heard_distance: Any = None
     grenade_heard_known: Any = None
+    # With `Level1Config.footsteps` (else None): the `Observation.step_heard_*` fields.
+    step_heard_known: Any = None
+    step_heard_ago: Any = None
+    step_heard_bearing: Any = None
+    step_heard_distance: Any = None
     flame_seen_position: Any = None
     flame_seen_ago: Any = None
     flame_seen_known: Any = None
@@ -1198,6 +1216,10 @@ def observe(knowledge: Knowledge) -> Observation:
         gun_mask=own.gun_mask,
         gun_place=own.gun_place,
         enemy_gun=memory.enemy_gun,
+        step_heard_known=seen.step_heard_known,
+        step_heard_ago=seen.step_heard_ago,
+        step_heard_bearing=seen.step_heard_bearing,
+        step_heard_distance=seen.step_heard_distance,
         own_armour=own.own_armour,
         own_protected=own.own_protected,
         own_suppression=own.own_suppression,
@@ -1867,7 +1889,12 @@ class Level1Env:
                 params,
             )
         return JaxPolicies(
-            sim, teams, [int(a.id) for a in ordered], fire_perception=True, position_noise=self.config.position_noise
+            sim,
+            teams,
+            [int(a.id) for a in ordered],
+            fire_perception=True,
+            position_noise=self.config.position_noise,
+            footsteps=self.config.footsteps,
         )
 
     @property
@@ -2023,6 +2050,7 @@ class Level1Env:
                 **self._seen_fire(team, position),
                 **self._hit_reading(players, alive),
                 **(self._grenade_reading(players) if self.config.live_grenades else {}),
+                **(self._heard_steps(team, players) if self.config.footsteps else {}),
                 **fire,
                 **item_sight,
             ),
@@ -2847,6 +2875,14 @@ class Level1Env:
             "heard_distance": zero(np.asarray(own[f"perceived.heard_distance.{team}"])),
             "heard_known": to_device(known),
         }
+
+    def _heard_steps(self, team: int, players: np.ndarray[Any, Any]) -> dict[str, Any]:
+        """The heard-step rows of `team`'s players, from the buffers of the fire perception hook."""
+        own = self.batch.hook_state[0]
+        buffers = StepBuffers(*(own[f"steps.{name}.{team}"] for name in StepBuffers._fields))
+        side = np.asarray(self.batch.team)
+        rows = stepperception.rows(buffers, now=float(self.batch.time), mates=side[players][:, None] == side[None, :])
+        return {f"step_heard_{name}": to_device(value) for name, value in rows._asdict().items()}
 
     def _seen_fire(self, team: int, position: np.ndarray[Any, Any]) -> dict[str, Any]:
         """The seen-impact slots of `team`'s players, from the buffers of the fire perception hook."""

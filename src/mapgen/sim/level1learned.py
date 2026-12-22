@@ -212,6 +212,14 @@ def flat_input(obs: Observation) -> Any:  # noqa: PLR0912, PLR0915
             own(obs.ally_saw_grenade),
             own(obs.own_deaf),
         ]
+    if obs.step_heard_known is not None:
+        # Only with the footsteps switch on, so the input keeps its width with it off.
+        parts += [
+            own(jnp.minimum(jnp.asarray(obs.step_heard_ago, f), 5.0) / 5.0),
+            own(jnp.asarray(obs.step_heard_bearing, f) / 180.0),
+            own(jnp.asarray(obs.step_heard_distance, f) / UNITS),
+            own(obs.step_heard_known),
+        ]
     if obs.own_alive_count is not None:
         # Only with the team-count switch on, so the input keeps its width with it off.
         parts.append(own(jnp.asarray(obs.own_alive_count, f) / COUNT_SCALE))

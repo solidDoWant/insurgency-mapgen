@@ -119,6 +119,7 @@ def _level1_config(stored: Mapping[str, Any]) -> Level1Config:
         team_counts=observation.get("team_counts", False),
         live_grenades=observation.get("live_grenades", False),
         fire_rows=observation.get("fire_rows", False),
+        footsteps=observation.get("footsteps", False),
         team_critic=observation.get("team_critic", False),
         respawn_lives=observation.get("respawn_lives", False),
         secondary_gun="switch" in named,

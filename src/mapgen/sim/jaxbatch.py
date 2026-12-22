@@ -83,6 +83,7 @@ from mapgen.sim import (
     jaxcache,
     jaxsuppression,
     level0recoil,
+    stepperception,
     turning,
     water,
     weapon_slots,
@@ -3621,6 +3622,9 @@ class JaxTeam:
 _FIRE = "perceived."
 _STOCK = "stock."
 _FIRE_STREAM = 1000
+# The prefix of the heard steps in `JaxPolicies`'s own state, and their random stream.
+_STEPS = "steps."
+_STEP_STREAM = 3000
 _POSITION_STREAM = 2000
 # The prefix of the teammate hits each player has seen, in `JaxPolicies`'s own state.
 _MATES = "teammates."
@@ -3651,6 +3655,9 @@ class JaxPolicies:
     end, at its target, is in the player's view and its area sees the target's area. The view is the one the
     bot's motor turns, and for a bot without a motor the flash's stand-in (`mapgen.sim.explosive_use.stand_in_yaw`).
 
+    With `footsteps` on (it needs fire perception), each player also keeps the last step it heard of every other agent
+    (`mapgen.sim.stepperception`), every tick.
+
     With the engagement model's suppression on, each player also sees the suppression level of the teammates
     it sees and, every tick, takes in the hits they take (`teammate_suppression` and `teammate_hit_time`).
     """
@@ -3664,10 +3671,12 @@ class JaxPolicies:
         fire_perception: bool = False,
         recent_fire: bool = False,
         position_noise: PositionNoise | None = None,
+        footsteps: bool = False,
     ) -> None:
-        if recent_fire and not fire_perception:
-            raise ValueError("the recent-fire summary needs fire perception")
+        if (recent_fire or footsteps) and not fire_perception:
+            raise ValueError("the recent-fire summary and the footsteps need fire perception")
         self.fire_perception = fire_perception
+        self.footsteps = footsteps
         # The position-reading switch: seen enemies and seen fire are observed with an error.
         self.position_noise = position_noise
         # The batch's low light (`Darkness`), which adds to the error; set when the batch is known.
@@ -3694,6 +3703,7 @@ class JaxPolicies:
             tuple((team, tuple(int(p) for p in players)) for team, players in self._players.items()),
             tuple((team, fn) for team, (fn, _) in self._fns.items()),
             self.fire_perception,
+            self.footsteps,
             self._mates_under_fire,
             self._reloads_on_order,
             self.recent_fire,
@@ -4169,7 +4179,45 @@ class JaxPolicies:
         for team, players in self._players.items():
             for name, value in fireperception.empty_buffers(len(players))._asdict().items():
                 own[f"{_FIRE}{name}.{team}"] = np.broadcast_to(np.asarray(value), (rounds, *value.shape)).copy()
+        if self.footsteps:
+            own[f"{_STEPS}left"] = np.zeros((rounds, agents), dtype=np.float32)
+            for team, players in self._players.items():
+                for name, value in stepperception.empty_buffers(len(players), agents)._asdict().items():
+                    own[f"{_STEPS}{name}.{team}"] = np.broadcast_to(np.asarray(value), (rounds, *value.shape)).copy()
         return own
+
+    def _hear_steps(self, core: State, own: State, *, walled: Any, hearing: Any, key: Any, now: Any) -> State:
+        """Each team's heard steps after this tick, and the pause of every walker, under their `own` names."""
+        positions = core["positions"]
+        # The first tick has no place before it.
+        velocity = jnp.nan_to_num((positions - own[f"{_FIRE}view_from"]) / TICK)
+        still = jnp.zeros(positions.shape[0], jnp.bool_)
+        climbing = core["climbing"]
+        volume = stepperception.step_volume(
+            velocity, crouched=core.get("crouched", still), prone=core.get("prone", still), climbing=climbing
+        )
+        walks = core["alive"] & ~core["round_over"]
+        made, left = stepperception.steps_made(own[f"{_STEPS}left"], volume, walks)
+        out: State = {f"{_STEPS}left": left}
+        for team, players in self._players.items():
+            p = jnp.asarray(players)
+            heard = stepperception.hear_steps(
+                stepperception.StepBuffers(
+                    *(own[f"{_STEPS}{name}.{team}"] for name in stepperception.StepBuffers._fields)
+                ),
+                made=made,
+                volume=volume,
+                climbing=climbing,
+                now=now,
+                players=p,
+                positions=positions,
+                alive=walks[p],
+                walled=walled[p],
+                key=jax.random.fold_in(key, _STEP_STREAM + team),
+                hearing=None if hearing is None else hearing[p],
+            )
+            out.update({f"{_STEPS}{name}.{team}": value for name, value in heard._asdict().items()})
+        return out
 
     def _heard_points(self, core: State, own: State) -> tuple[Any, Any]:
         """The newest heard shot of every agent as a point (A x 3, at its noisy bearing and distance) and the
@@ -4245,6 +4293,8 @@ class JaxPolicies:
                 hearing=None if hearing is None else hearing[p],
             )
             out.update({f"{_FIRE}{name}.{team}": value for name, value in updated._asdict().items()})
+        if self.footsteps:
+            out.update(self._hear_steps(core, own, walled=walled, hearing=hearing, key=key, now=now))
         return out
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:  # noqa: PLR0915

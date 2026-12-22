@@ -881,6 +881,7 @@ class _Trainer:
             "updates": self.updates,
             "log_lines": len(self.log),
             "fire_rows": self.level1.fire_rows,
+            "footsteps": self.level1.footsteps,
             "kit_stats": self.level1.kit_stats,
             "armour_classes": self.level1.armour_classes,
             "drawn_kits": self.level1.drawn_kits,
@@ -919,6 +920,7 @@ class _Trainer:
             )
         for switch in (
             "fire_rows",
+            "footsteps",
             "kit_stats",
             "armour_classes",
             "drawn_kits",
