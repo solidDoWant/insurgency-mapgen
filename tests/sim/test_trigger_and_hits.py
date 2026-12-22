@@ -12,7 +12,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import armour, bullet_damage, bullet_hits, fireperception, theater_values
+from mapgen.sim import armour, bullet_damage, bullet_hits, fireperception, speedfactors, theater_values
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.fireperception import open_point
 from mapgen.sim.guns import GUNS
@@ -110,6 +110,14 @@ def test_a_round_misses_a_target_that_the_shooter_looks_away_from() -> None:
             pitch_error=jnp.zeros(1),
         )
         assert int(group[0]) == bullet_hits.MISS
+
+
+def test_a_round_of_a_teammate_slows_the_player_it_hits_as_much_as_that_of_an_enemy() -> None:
+    line = [(0.0, 0.0, 0.0), (300.0, 0.0, 0.0)]
+    enemy, mate = (_hits("weapon_ak74", line, mates=mates) for mates in ([], [1]))
+    assert 0.0 < float(mate.lost[1]) < float(enemy.lost[1])
+    slowed = [float(speedfactors.after_hit(jnp.ones(2), hits.group)[1]) for hits in (enemy, mate)]
+    assert slowed[0] == slowed[1] < 1.0
 
 
 def test_a_teammate_takes_power_from_the_round_that_goes_on() -> None:
