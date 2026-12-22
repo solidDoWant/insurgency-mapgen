@@ -10,6 +10,7 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 
 from mapgen.sim import jaxmotor, level0order, theater_values, turning, weightmotion
@@ -382,6 +383,23 @@ def test_a_prone_bot_that_lies_still_turns_its_view_only_near_its_body() -> None
     crawling = turn(lying, 2.0, 60, 200, **ask)
     assert float(crawling.yaw) == pytest.approx(150.0, abs=1e-2)
     assert float(crawling.prone_yaw) == pytest.approx(150.0, abs=1e-2)
+
+
+def test_the_view_range_holds_from_the_start_of_a_change_into_prone() -> None:
+    # The game takes the stance and the way of the body at the press, so the view never jumps back when the bot lies.
+    ask = {"has_move_point": jnp.bool_(True), "move_point": jnp.asarray(FAR, jnp.float32)}
+    for fields in ({}, ask):
+        state, yaws = _prone_state()._replace(yaw=jnp.float32(30.0)), [30.0]
+        for i in range(60):
+            intent = _intent(prone=jnp.bool_(True), view_change=jnp.asarray([5.0, 0.0], jnp.float32), **fields)
+            state = _step(state, i * DT, intent)
+            if float(state.stance_until) > (i + 1) * DT:
+                assert float(state.prone_yaw) == pytest.approx(30.0)
+                yaws.append(float(state.yaw))
+        turns = np.diff(yaws)
+        assert len(yaws) > 20
+        assert float(yaws[-1]) == pytest.approx(30.0 + 80.0, abs=2.0)
+        assert ((turns >= 0.0) & (turns <= 5.0 + 1e-3)).all()
 
 
 def test_getting_up_and_going_prone_from_a_crouch_cover_the_measured_ways() -> None:

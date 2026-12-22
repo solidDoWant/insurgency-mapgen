@@ -443,8 +443,8 @@ class MotorState(NamedTuple):
     prone_ready_at: Any = None
     # With `stance`: the seconds the bot has crawled without a break (`CRAWL_LOWER_SECONDS`).
     crawl_time: Any = None
-    # With `stance` (None: no limit): the way a prone bot's body points, in degrees. A bot that lies still turns its
-    # view only within a range around it (`prone_yaw_change`).
+    # With `stance` (None: no limit): the way a prone bot's body points, in degrees. From the moment it goes down, a bot
+    # that does not crawl turns its view only within a range around it (`prone_yaw_change`).
     prone_yaw: Any = None
     # With a bipod weapon in play (None without it): the stance the bipod was deployed in (an index into `STANCES`),
     # -1 while it is folded.
@@ -1339,13 +1339,16 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     if crawl_time is not None:
         crawl_time = jnp.where(prone & ~stance_held & (step_length > 0.0), crawl_time + dt, 0.0).astype(jnp.float32)
         crawls = crawl_time > CRAWL_LOWER_SECONDS + SLACK
-    # A bot that goes prone lies the way it looks, and a crawl turns the body with the view.
-    prone_yaw, lies_still = state.prone_yaw, prone & ~stance_held & (step_length <= CRAWL_TURNS_BODY_ABOVE * dt)
+    # A bot that goes prone lies the way it looked when it started to, and a crawl turns the body with the view. The
+    # range holds from the start of the change on, also for a bot that still slides forward.
+    prone_yaw, body_held = state.prone_yaw, prone & (stance_held | (step_length <= CRAWL_TURNS_BODY_ABOVE * dt))
+    if prone_yaw is not None:
+        prone_yaw = jnp.where(goes_down, state.yaw, prone_yaw)
 
     def turned(change: Any) -> Any:
         if prone_yaw is None:
             return change
-        return jnp.where(lies_still, prone_yaw_change(change, _wrap(state.yaw - prone_yaw)), change)
+        return jnp.where(body_held, prone_yaw_change(change, _wrap(state.yaw - prone_yaw)), change)
 
     # No weapon fires in a sprint, a prone change (after its crouch) or a crawl, with or without the lowering switch.
     banned = (sprinting & ~jnp.asarray(sprint_shoot, jnp.bool_)) | (stance_held & ~crouches_down) | crawls
@@ -1434,7 +1437,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     if passed is not None:
         on_target = on_target & (passed > 0.0)
     if prone_yaw is not None:
-        prone_yaw = jnp.where(lies_still | (stance_held & prone & ~goes_down), prone_yaw, yaw)
+        prone_yaw = jnp.where(body_held, prone_yaw, yaw)
     landing = None
     if melee is not None:
         from mapgen.sim import bullet_damage  # noqa: PLC0415
