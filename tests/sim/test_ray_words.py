@@ -84,6 +84,9 @@ READERS: Final[dict[str, str]] = {
     "sim/evolve.py with_rays ray_visibility": HANDS_ON,
     "sim/evolve.py with_rays with_ray_visibility": HANDS_ON,
     "sim/explosives.py blast_exposure ray_visibility": "blast",
+    # The light of a flash passes what a view passes.
+    "sim/flashlines.py flash_shares blast_lines": "view",
+    "sim/flashlines.py flash_shares.around.sees blast_lines": "view",
     "sim/grenadebounce.py settle.cast first_hits": "thing",
     "sim/grenadeenv.py _clear open_many": "thing",
     "sim/grenadeenv.py blast_share open_many": "blast",
@@ -97,6 +100,7 @@ READERS: Final[dict[str, str]] = {
     "sim/jaxbatch.py JaxBatch.__init__ ray_visibility": HANDS_ON,
     "sim/jaxbatch.py JaxBatch._lines_of_sight _sight_grid": "view",
     "sim/jaxbatch.py JaxBatch._tables _vis": HANDS_ON,
+    "sim/jaxbatch.py JaxBatch._tables blast_grid_of": HANDS_ON,
     "sim/jaxbatch.py JaxBatch._tables grid_of": HANDS_ON,
     "sim/jaxbatch.py JaxBatch._tables ray_visibility": HANDS_ON,
     "sim/jaxbatch.py JaxBatch.eyes_to_floor _sight_grid": HANDS_ON,
@@ -108,8 +112,9 @@ READERS: Final[dict[str, str]] = {
     "sim/jaxdrops.py play_tick hand_reaches": "thing",
     "sim/jaxdrops.py play_tick items_in_sight": "thing",
     "sim/jaxdrops.py play_tick sees_area": HANDS_ON,
-    "sim/jaxexplosives.py JaxExplosives._shares.cast _sight_grid": HANDS_ON,
+    "sim/jaxexplosives.py JaxExplosives._shares.cast _blast_grid": HANDS_ON,
     "sim/jaxexplosives.py JaxExplosives._shares.cast blast_lines": "blast",
+    "sim/jaxexplosives.py JaxExplosives._shares.flash _sight_grid": HANDS_ON,
     "sim/jaxexplosives.py JaxExplosives._shift JaxExplosives._sight": "thing",
     "sim/jaxexplosives.py JaxExplosives.setup JaxExplosives._sight": "thing",
     "sim/jaxexplosives.py JaxExplosives.setup ray_visibility": HANDS_ON,
@@ -167,7 +172,6 @@ WAITS: Final[dict[str, str]] = {
     "sim/bipod.py can_deploy.rests line_clear": "gear",
     "sim/explosives.py blast_exposure ray_visibility": "blast",
     "sim/jaxbatch.py JaxPolicies._perceive_fire no_wall": "engine",
-    "sim/jaxexplosives.py JaxExplosives._shares.cast blast_lines": "blast",
     "sim/jaxexplosives.py JaxExplosives._shift JaxExplosives._sight": "blast",
     "sim/jaxexplosives.py JaxExplosives.setup JaxExplosives._sight": "blast",
     "sim/level0env.py _sees_along sight_clear": "l0combat, l12combat",
@@ -265,10 +269,13 @@ def _sight_line(barrier: str) -> Any:
     return sightfield.line_clear(sightfield.grid_of(_field(barrier)), *_points(60.0))
 
 
-def _blast(barrier: str) -> Any:
+def _blast(barrier: str, grid: Callable[[HullField], Any] = sightfield.blast_grid_of) -> Any:
     start, end = _points(60.0)
-    view = getattr(sightfield, "blast_grid_of", sightfield.grid_of)(_field(barrier))
-    return hullfield.blast_lines(_hull(barrier), view, start.at[2].set(2.0), end[None], 600.0)[0]
+    return hullfield.blast_lines(_hull(barrier), grid(_field(barrier)), start.at[2].set(2.0), end[None], 600.0)[0]
+
+
+def _flash(barrier: str) -> Any:
+    return _blast(barrier, sightfield.grid_of)
 
 
 def _areas(barrier: str) -> bool:
@@ -345,6 +352,8 @@ PLAYS: Final[dict[str, Callable[[str], Any]]] = {
     **dict.fromkeys(("lines_clear", "eye_line_clear", "sight_clear", "_sight_grid", "sight_solid"), _sight_line),
     **dict.fromkeys(("point_sight", "no_wall"), _sight_line),
     "blast_lines": _blast,
+    "sim/flashlines.py flash_shares blast_lines": _flash,
+    "sim/flashlines.py flash_shares.around.sees blast_lines": _flash,
     "walls_on_line": _round,
     "link_passable": _walk,
     "rays.cast": _ring,
