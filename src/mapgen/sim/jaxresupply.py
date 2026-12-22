@@ -35,6 +35,30 @@ if TYPE_CHECKING:
 RESUPPLY_DELAY: Final = 15.0
 
 
+def spawn_zone_table(batch: JaxBatch) -> tuple[Any, Any]:
+    """The spawn zones of the batch's map as device arrays: whether an area is in the zone of a team in a stage
+    (stages x teams x areas), and each agent's row in the team axis (`in_own_spawn_zone` reads both)."""
+    g = batch.geometry
+    stages = batch.sim_map.stages
+    teams = sorted({int(t) for t in batch.team})
+    zone = np.zeros((max(1, len(stages)), len(teams), len(g.ids)), dtype=bool)
+    for i, stage in enumerate(stages):
+        for spawn in (stage.attacker_spawn, stage.defender_spawn):
+            if spawn is None or spawn.team not in teams:
+                continue
+            for area in spawn.nav_areas:
+                if area in g.index:
+                    zone[i, teams.index(spawn.team), g.index[area]] = True
+    # Padded areas are in no zone.
+    side = jnp.asarray([teams.index(int(t)) for t in batch.team], jnp.int32)
+    return jnp.asarray(batch.padded(zone, False, (2,))), side
+
+
+def in_own_spawn_zone(zone: Any, side: Any, core: State) -> Any:
+    """Per agent, whether it stands in the spawn zone of its team in the round's stage."""
+    return zone[jnp.clip(core["stage"], 0, zone.shape[0] - 1), side, core["area_index"]]
+
+
 class JaxResupply:
     """The resupply hook: `delay` seconds between two refreshes of one agent."""
 
@@ -48,28 +72,14 @@ class JaxResupply:
         return ()
 
     def setup(self, batch: JaxBatch) -> State:
-        g = batch.geometry
-        stages = batch.sim_map.stages
-        teams = sorted({int(t) for t in batch.team})
-        zone = np.zeros((max(1, len(stages)), len(teams), len(g.ids)), dtype=bool)
-        for i, stage in enumerate(stages):
-            for spawn in (stage.attacker_spawn, stage.defender_spawn):
-                if spawn is None or spawn.team not in teams:
-                    continue
-                for area in spawn.nav_areas:
-                    if area in g.index:
-                        zone[i, teams.index(spawn.team), g.index[area]] = True
-        # Padded areas are in no zone.
-        self._zone = jnp.asarray(batch.padded(zone, False, (2,)))
-        self._side = jnp.asarray([teams.index(int(t)) for t in batch.team], jnp.int32)
+        self._zone, self._side = spawn_zone_table(batch)
         self._delay_ticks = jnp.asarray(max(1, round(self.delay / TICK)), jnp.int32)
         rounds, agents = batch.alive.shape
         batch.state["resupplied"] = np.zeros((rounds, agents), dtype=bool)
         return {"next_tick": np.zeros((rounds, agents), dtype=np.int32)}
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
-        stage = jnp.clip(core["stage"], 0, self._zone.shape[0] - 1)
-        inside = self._zone[stage, self._side, core["area_index"]]
+        inside = in_own_spawn_zone(self._zone, self._side, core)
         live = core["alive"] & ~core["round_over"]
         now = live & inside & (tick >= own["next_tick"])
         next_tick = jnp.where(now, tick + self._delay_ticks, own["next_tick"])
@@ -79,4 +89,4 @@ class JaxResupply:
         return core, {"next_tick": next_tick}
 
 
-__all__ = ["RESUPPLY_DELAY", "JaxResupply"]
+__all__ = ["RESUPPLY_DELAY", "JaxResupply", "in_own_spawn_zone", "spawn_zone_table"]

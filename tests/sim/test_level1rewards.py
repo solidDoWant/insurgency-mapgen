@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,6 +18,7 @@ from mapgen.sim.kits import attacker_weapons, kit_guns
 from mapgen.sim.level1env import Level1Config, Level1Env
 from mapgen.sim.level1run import settings_of
 from mapgen.sim.level1trainer import Level1TrainConfig, Rewards, Step, _advantages, _returns, bot_rewards
+from mapgen.sim.settings import ROUND_SERVER
 from tests.sim.test_level1env import _region_map, _tables
 
 pytestmark = pytest.mark.xdist_group("heavy-sim-files")
@@ -200,6 +202,8 @@ def test_a_bot_hit_for_sixty_and_then_killed_loses_a_hundred_in_all() -> None:
 
 
 FRAG, SMOKE_KIND = 0, 1
+# A frag that kills teammates too, so that one throw gives a teammate kill to credit.
+FULL_FRIENDLY_FIRE = replace(ROUND_SERVER, friendly_fire_damage=1.0)
 
 
 def _blast_round(
@@ -223,7 +227,8 @@ def _blast_round(
             own[key] = column
     batch.hook_state[index] = own
     if as_enemy is not None:
-        # The credit reads the batch's teams, and the blast does not: this learner counts as an opponent.
+        # The credit reads the batch's teams now, and the blast read them at the start: this learner counts as an
+        # opponent, and the blast still treats it as a teammate.
         team = np.array(batch.team)
         team[as_enemy] = team[4]
         batch.team = team
@@ -237,7 +242,7 @@ def _blast_round(
 
 def test_a_frag_and_a_smoke_in_one_tick_credit_only_the_frags_thrower_with_the_real_record() -> None:
     # Passive opponents: nothing else kills the victims in the seconds the grenades take to land.
-    env = _env(combat=False, opponents="passive")
+    env = _env(combat=False, opponents="passive", settings=FULL_FRIENDLY_FIRE)
     # Agent 0's frag on area 2 kills agent 3, who counts as an enemy here; agent 1's smoke kills nobody.
     credit = _blast_round(env, [(0, FRAG, 2), (1, SMOKE_KIND, 3)], as_enemy=3)
     assert credit[0, 0].tolist() == [1, 0, 0, 0, 0, 0]
@@ -247,7 +252,7 @@ def test_a_frag_and_a_smoke_in_one_tick_credit_only_the_frags_thrower_with_the_r
 
 def test_two_frags_in_one_tick_each_credit_their_own_thrower_with_the_real_record() -> None:
     # Passive opponents: nothing else kills the victims in the seconds the grenades take to land.
-    env = _env(combat=False, opponents="passive")
+    env = _env(combat=False, opponents="passive", settings=FULL_FRIENDLY_FIRE)
     # Agent 0's frag kills teammate 3; agent 2's frag kills teammates 0 and 1 (agent 0 included).
     credit = _blast_round(env, [(0, FRAG, 2), (2, FRAG, 0)])
     assert credit[1, 0].tolist() == [1, 0, 2, 0, 0, 0]

@@ -55,6 +55,7 @@ from mapgen.sim.fire import (
 )
 from mapgen.sim.grenadeenv import FUSE_START, RELEASE
 from mapgen.sim.jaxmotor import aim_noise, allowed_throws, idle_intents
+from mapgen.sim.jaxresupply import in_own_spawn_zone, spawn_zone_table
 from mapgen.sim.launcher_flight import area_grid, area_under, flight_times
 
 # The random stream of the launcher aim and spread draws (`jax.random.fold_in` of the tick's key).
@@ -86,6 +87,7 @@ class JaxExplosives(ExplosiveSettings):
         view_turns: bool = False,
         record_victims: bool = False,
         record_damage: bool = False,
+        spawn_areas: bool = True,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
@@ -99,6 +101,9 @@ class JaxExplosives(ExplosiveSettings):
         if record_damage and not record_victims:
             raise ValueError("recording blast damage needs the blast victims")
         self.record_damage = record_damage
+        # Whether the spawn zones of the map's stages are the game's spawn areas. Off for a training region, whose
+        # stage only says where bots may appear: no agent is then in a spawn area.
+        self.spawn_areas = spawn_areas
         self.policy_throws = policy_throws
         # With `view_turns`, the view the flash uses turns at the level-0 motor's standing turn limit toward the
         # nearest enemy in sight, else where an enemy was last seen or fire was heard (`VIEW_MEMORY` seconds), else
@@ -217,6 +222,9 @@ class JaxExplosives(ExplosiveSettings):
         # Only an attacker's launcher hit counts on the cache, which belongs to the defending side.
         self._attacks = jnp.asarray(batch.team == batch.sim_map.attacking_team)
         self._team = jnp.asarray(batch.team)
+        self._friendly = jnp.asarray(self.friendly_factors, f)
+        zone, self._spawn_side = spawn_zone_table(batch)
+        self._spawn_zone = zone & self.spawn_areas
         self._release = jnp.asarray([ticks(s) for s in RELEASE], jnp.int32)
         self._fuse_start = jnp.asarray([ticks(s) for s in FUSE_START], jnp.int32)
         self._from_pin = jnp.asarray(self.fuse_from_pin)
@@ -330,6 +338,14 @@ class JaxExplosives(ExplosiveSettings):
         }
         return {k: np.concatenate([table[k], extra[k]], axis=1) if k in extra else table[k] for k in table}
 
+    def _damage_factor(self, thrower: Any, in_spawn: Any) -> Any:
+        """Per agent, the factor on the damage `thrower`'s explosive does to it, as the game scales every kind of
+        damage: 1 for an enemy and for the thrower itself; for a teammate the friendly factor, or the spawn-area
+        factor when the teammate or the thrower is in a spawn area (`in_spawn`, per agent)."""
+        mates = (self._team == self._team[thrower]) & (jnp.arange(self._team.shape[0]) != thrower)
+        friendly = jnp.where(in_spawn | in_spawn[thrower], self._friendly[1], self._friendly[0])
+        return jnp.where(mates, friendly, 1.0)
+
     def _burn(  # noqa: PLR0917
         self,
         fire: dict[str, Any],
@@ -343,9 +359,11 @@ class JaxExplosives(ExplosiveSettings):
         positions: Any,
         area: Any,
         alive: Any,
+        factor: Any,
     ) -> tuple[Any, Any, Any, Any]:
         """Start the fire of command slot `i` when `starts`, and burn the agents in the fires of that slot this
-        tick (`fire` is updated in place). Returns who is hurt, by how much (the fires of
+        tick (`fire` is updated in place). `factor` scales the damage per agent (`_damage_factor`); a hit that
+        takes no health is no hit, so it sets nobody alight. Returns who is hurt, by how much (the fires of
         one slot add up), the centre of the nearest fire that reached each agent, and how many fires hit it."""
         place = fire["fire_next"][i] % FIRE_RING
         for name, value in (("fire_center", centre), ("fire_area", source), ("fire_kind", kind), ("fire_start", tick)):
@@ -366,7 +384,9 @@ class JaxExplosives(ExplosiveSettings):
         due = ((since + 1) * TICK_MS // every - since * TICK_MS // every).astype(jnp.float32)  # per ring place
         falloff = jnp.maximum(1.0 - across / jnp.maximum(radius[None], 1.0), 0.0)
         damage = jnp.where(
-            burning[None] & near & reach & alive[:, None], self._fire_damage[kinds][None] * due[None] * falloff, 0.0
+            burning[None] & near & reach & alive[:, None],
+            self._fire_damage[kinds][None] * due[None] * falloff * factor[:, None],
+            0.0,
         )
         hits = damage > 0.0
         # The nearest fire (by distance) among the ones that reached the agent gives the hit direction.
@@ -441,6 +461,7 @@ class JaxExplosives(ExplosiveSettings):
             count = jnp.where(resupplied[:, None] & ~core["round_over"], self._start, count)
         alive, health, area, positions = core["alive"], core["health"], core["area_index"], core["positions"]
         live = ~core["round_over"]
+        in_spawn = in_own_spawn_zone(self._spawn_zone, self._spawn_side, core)
         hit = core.get("cache_hit")
         if hit is not None:
             hit = jnp.full_like(hit, -1)
@@ -634,7 +655,8 @@ class JaxExplosives(ExplosiveSettings):
             else:
                 dud_killed, dud_taken = jnp.zeros_like(alive), jnp.zeros_like(health)
             falloff = jnp.linalg.norm(positions - centre, axis=-1) / jnp.maximum(self._radius[kind], 1.0)
-            strength = jnp.maximum(self._damage[kind] * (1.0 - falloff), 0.0)
+            factor = self._damage_factor(agent, in_spawn)
+            strength = jnp.maximum(self._damage[kind] * (1.0 - falloff), 0.0) * factor
             reach = self._blast[kind, jnp.where(at_holder, area[agent], target)]
             struck = blasts & reach[area] & alive
             if damage is not None:
@@ -654,7 +676,7 @@ class JaxExplosives(ExplosiveSettings):
                 starts = off & ((kind == FIRE) | (kind == INCENDIARY))
                 source = jnp.where(at_holder, area[agent], target)
                 hurt, damaged, nearest, hits = self._burn(
-                    fire, i, starts, centre, kind, source, live, tick, positions, area, alive
+                    fire, i, starts, centre, kind, source, live, tick, positions, area, alive, factor
                 )
                 health = jnp.where(hurt, jnp.maximum(health - damaged, 0.0), health)
                 # A burn hurts like a blast does: the hit direction points at the nearest fire that reached the victim.

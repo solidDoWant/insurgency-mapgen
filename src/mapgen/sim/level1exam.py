@@ -201,7 +201,9 @@ def skill_knobs(skill: str, count: int, seed: int) -> tuple[Level0Knobs, ...]:
 # whether it applies only when the stage has respawns. A setting is swept when `SETTING_RANGES` has a range for
 # its field and the stage turns on what it needs; otherwise the report lists it as not swept, with the reason.
 LISTED_SETTINGS: Final[dict[str, tuple[str, bool]]] = {
-    "friendly_fire_explosives": ("friendly_fire_explosives", False),
+    # The factor on the damage to a teammate. `mp_friendlyfire_explosives` is not it: that variable only lets
+    # teammates set off each other's explosives by shooting them.
+    "friendly_fire_damage": ("friendly_fire_damage", False),
     "bot_damage": ("bot_damage", False),
     "respawn_delay": ("respawn_delay", True),
     "resupply_delay": ("resupply_delay", True),

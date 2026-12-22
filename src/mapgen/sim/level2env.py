@@ -1324,6 +1324,7 @@ class Level2Env:
                 features=self.explosives,
                 policy_throws=True,
                 launcher_spread=INTERIM_LAUNCHER_SPREAD if self.explosives.launcher else None,
+                game_settings=self.settings,
             ),
         )
 

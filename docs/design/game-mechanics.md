@@ -2958,7 +2958,8 @@ All numbers are in the theater explosives block, key `<entity>/<key>`. Keys: `De
 | 40 mm smoke (`grenade_m203_smoke`, `grenade_m79_smoke`; `grenade_gp25_smoke` is defined but no table row fires it) | none | n/a | 0 (impact) | The server theater sets `ArmDelay` 0, which overrides the 0.06 in the TUG base theater, so the round arms at once. The GP-25 smoke rows attach `weapon_m203_smoke` and fire `grenade_m203_smoke`. Start speed 3000, carried 5. |
 | M79 napalm (`grenade_m79_napalm`) | 200 | 550 | 0 (impact) | Start speed 2000, arms at once, burns 15 s (`AreaDamage*` keys): radius 240 to 260 over 5 s, 17 every 0.44 s. The magazine upgrade gives 2 rounds. |
 | Enfield rifle grenade (`grenade_rifle_enfield`) | 120 | 750 | 0 (impact) | Start speed 2500, no arming delay, carried 5. Underbarrel on the Enfield. |
-| Friendly fire | Explosives hurt teammates (`mp_friendlyfire_explosives 1`). | server cfg | | |
+
+Friendly fire: `mp_friendlyfire 1` lets players hurt their teammates. The game multiplies the damage of a bullet, a blast or a fire to a teammate by `mp_friendlyfire_damage` (default 0.25). If the victim or the attacker is in an active spawn zone of their team, the factor is `mp_friendlyfire_damage_spawnarea` (default 0). The server cfg sets neither factor. Damage to yourself is not reduced. `mp_friendlyfire_explosives` does not switch blast damage. It only lets teammates set off each other's explosives by shooting them. (`CINSPlayer::OnTakeDamage` in `server_srv.so`, sha256 `5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483`.)
 
 Sources of the launcher rows: the server's own TUG theater (`merged_sha256` in `src/mapgen/sim/launcher_table.json`). The arming distance is `ArmDelay` times `RocketStartSpeed`. The rocket and grenade gravity are the operator's static read of the server library (a source is written beside each). The full per-launcher table is `src/mapgen/sim/launcher_table.json` (`mapgen.sim.launchers`).
 
@@ -3291,7 +3292,8 @@ More differences that the baselines do not record:
 | Capture deterioration | not set | 0 | `mp_cp_deteriorate_time`, checkpoint cfg |
 | Supply points | not set | 120 for players and bots | `mp_supply_token_base`, `mp_supply_token_bot_base`, checkpoint cfg |
 | Resupply delay | not set | 15 s, with no penalty | `mp_player_resupply_coop_delay_base`, `_max`, `_penalty` (0), checkpoint cfg |
-| Friendly fire | not set | 1, also for explosives | `mp_friendlyfire`, `mp_friendlyfire_explosives`, main cfg |
+| Friendly fire | not set | 1. The damage factors are not set, so the defaults apply: 0.25, and 0 in a spawn area | `mp_friendlyfire`, main cfg |
+| Teammates set off each other's explosives by shooting them | not set | 1 | `mp_friendlyfire_explosives`, main cfg |
 | Co-op bot count | AI teammates 1, teammate count 0 | min and max 25 | `mp_coop_min_bots`, `mp_coop_max_bots`, main cfg |
 | Revive and heal | not set (no plugin) | on, with revive times 4, 6, 8 and 10 s and fatal chances 0.10 (body) and 0.375 (head) | `sm_revive_enabled`, `sm_*_revive_time`, `sm_respawn_fatal_chance`, `sm_respawn_fatal_head_chance`, respawn cfg |
 | Elite counterattacks | not set | on | `sm_elite_counter_attacks`, respawn cfg |

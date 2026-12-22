@@ -365,12 +365,12 @@ The exam also reports the exam observations (below) at each setting. They are in
 
 ### Server-settings sweeps
 
-The exam sweeps the item-11 settings that level 1 sees: friendly fire for explosives, `bot_damage`, the respawn delay and the resupply delay and penalty. The respawn and resupply settings apply to the respawn stage only. Each numeric setting plays the low end, the centre and the high end of its range. Each switch plays on and off. The other settings stay at the centre.
+The exam sweeps the item-11 settings that level 1 sees: the damage factor for teammates (`mp_friendlyfire_damage`), `bot_damage`, the respawn delay and the resupply delay and penalty. The respawn and resupply settings apply to the respawn stage only. Each numeric setting plays the low end, the centre and the high end of its range. Each switch plays on and off. The other settings stay at the centre.
 
 Two rule checks apply at the sweep points:
 
 - With a longer resupply delay, resupplies per life do not rise.
-- With friendly fire for explosives on, the teammate damage is reported. It is not a pass rule, because friendly fire is not a zero target.
+- The teammate damage is reported. It is not a pass rule, because friendly fire is not a zero target.
 
 ### Elo
 
