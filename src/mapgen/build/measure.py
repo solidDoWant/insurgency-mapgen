@@ -98,7 +98,8 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
 
 - ``damage``: for each weapon, ammo type, armour item, planned hit group and distance, the ``tries`` that
   traced the planned group, the ``mismatches`` (bullets that traced another group; reported, not counted)
-  and the median health ``lost`` (null without a counted try); see ``mapgen.build.measure_damage``.
+  and the median health ``lost`` (null without a counted try); see ``mapgen.build.measure_damage``, also for
+  the ``damage_shots`` and ``damage_walls`` sections, which a run has only when it logged their lines.
 
 - ``door``: for each door (its targetname) and input that the puppet tried at it closed (for example ``near``,
   ``bump`` or ``use``), the door's ``class`` (``DOOR_CLASSES``), the tries, ``opened`` (``yes``, ``no`` or
@@ -235,7 +236,16 @@ from mapgen.build.measure_cache import FIELDS as CACHE_FIELDS
 from mapgen.build.measure_cache import KIND as CACHE_KIND
 from mapgen.build.measure_cache import Cache, CacheError
 from mapgen.build.measure_damage import FIELDS as DAMAGE_FIELDS
-from mapgen.build.measure_damage import SHOT_FIELDS, SHOT_KIND, Damage, DamageError, ShotCounts
+from mapgen.build.measure_damage import (
+    SHOT_FIELDS,
+    SHOT_KIND,
+    WALL_FIELDS,
+    WALL_KIND,
+    Damage,
+    DamageError,
+    ShotCounts,
+    WallShots,
+)
 from mapgen.build.measure_drop_settle import FIELDS as DROP_SETTLE_FIELDS
 from mapgen.build.measure_drop_settle import KIND as DROP_SETTLE_KIND
 from mapgen.build.measure_drop_settle import DropSettle, DropSettleError
@@ -269,7 +279,7 @@ from mapgen.build.measure_suppression import KINDS as SUPPRESSION_KINDS
 from mapgen.build.measure_suppression import Suppression, SuppressionError
 from mapgen.stats import median
 
-SCHEMA_VERSION = 36
+SCHEMA_VERSION = 37
 STEP_NAMES = (
     "jump",
     "mantle",
@@ -455,6 +465,7 @@ _FIELDS = {
     "crouch_gap": {"map", "uid", "stance", "gap", "passed"},
     "damage": set(DAMAGE_FIELDS),
     SHOT_KIND: set(SHOT_FIELDS),
+    WALL_KIND: set(WALL_FIELDS),
     "lean": set(LEAN_FIELDS),
     "hitgroup": set(HITGROUP_FIELDS),
     SEQUENCE_KIND: set(SEQUENCE_FIELDS),
@@ -1684,7 +1695,7 @@ class _WeaponLines:
         ]
 
 
-def _add_damage(damage: Damage | ShotCounts, fields: Mapping[str, str]) -> None:
+def _add_damage(damage: Damage | ShotCounts | WallShots, fields: Mapping[str, str]) -> None:
     for key in ("weapon", "ammo", "armour"):
         _name(fields, key)
     try:
@@ -1874,6 +1885,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         **dict.fromkeys(CROUCH_KINDS, crouch.add),
         "damage": lambda _, fields: _add_damage(damage, fields),
         SHOT_KIND: lambda _, fields: _add_damage(damage.shots, fields),
+        WALL_KIND: lambda _, fields: _add_damage(damage.walls, fields),
         "lean": lambda _, fields: _add_lean(lean, fields, lean_ticks),
         "hitgroup": lambda _, fields: _add_hitgroup(hitgroups, fields),
         SEQUENCE_KIND: lambda _, fields: _add_sequence(sequences, fields),
@@ -1934,7 +1946,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         {kind: reload_press.rows(kind) for kind in reload_press.kinds()}
         | drop_settle.sections()
         | bounce.sections()
-        | damage.shots.sections()
+        | damage.sections()
     )
     return pressed | {
         "schema_version": SCHEMA_VERSION,

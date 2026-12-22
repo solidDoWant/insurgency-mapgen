@@ -27,7 +27,8 @@ play at the same time (a lane plays its runs one after the other):
 - ``damage-1``, ``damage-2``, ...: only when the check asks for the damage lane (``DamageWork``). The
   weapon=ammo pairs go, longest first, into the fewest runs of at most ``DAMAGE_PAIRS_PER_RUN`` pairs whose
   planned time stays within ``DAMAGE_RUN_SECONDS``, each run on the lane with the least planned time so far;
-  ``theater_compare.json`` then holds the comparison with the theater.
+  ``theater_compare.json`` then holds the comparison with the theater. With ``walls`` these runs fire at the
+  fixture's wall stations instead, and ``measure.json`` holds ``damage_walls``.
 - ``magazine``: only when the check asks for it (``MagazineSequence``). One weapon plays a pattern of shots
   and reloads, once with no upgrade and once with each named upgrade; the run goes on the lane with the least
   planned time.
@@ -199,6 +200,8 @@ MAX_DAMAGE_PAIRS = 32
 MAX_DAMAGE_DISTANCES = 4
 MAX_DAMAGE_DISTANCE = 3000
 MAX_DAMAGE_SHOTS = 50
+# The shots of each wall try when the request names none: enough for a median that a stray does not move.
+WALL_SHOTS = 10
 DEFAULT_DAMAGE_DISTANCES = 2
 MAX_DAMAGE_RUNS = 8
 # The planned wall seconds a damage run may hold, its start included: half the worker's 600 s limit of a
@@ -257,6 +260,8 @@ PLUGIN_LINE = "mapgen_puppet "
 DAMAGE_LINE = "mapgen_puppet measure damage "
 # The line of one bullet, hit or miss: a try whose bullets all miss writes no damage line.
 DAMAGE_SHOT_LINE = "mapgen_puppet measure damage_shot "
+# The line of one bullet of a wall try, which writes neither of the two above.
+DAMAGE_WALL_LINE = "mapgen_puppet measure damage_wall "
 # The line of one light try; a light step of many rounds runs longer than STEP_SECONDS.
 LIGHT_LINE = "mapgen_puppet measure light "
 # The lines of the launcher step; a try watches its round for seconds and writes its shot line only at its end.
@@ -443,7 +448,7 @@ class RunProgress:
         if self.first_at is None:
             self.first_at = now
         if STEP_END not in line:
-            kinds = (DAMAGE_LINE, DAMAGE_SHOT_LINE, LIGHT_LINE, LAUNCHER_LINE, SPRINT_THROW_LINE)
+            kinds = (DAMAGE_LINE, DAMAGE_SHOT_LINE, DAMAGE_WALL_LINE, LIGHT_LINE, LAUNCHER_LINE, SPRINT_THROW_LINE)
             return any(kind in line for kind in kinds)
         self.last_step_at = now
         fields = dict(part.split("=", 1) for part in line.split(STEP_END, 1)[1].split() if "=" in part)
@@ -501,8 +506,13 @@ class DamageWork:
     distances: tuple[int, ...] = ()
     # The shots at the chest of each try; none tries each hit group until it is hit.
     shots: int | None = None
+    # Fire at the fixture's wall stations (an open lane and wood walls of two thicknesses) in place of the
+    # tries at the distances and with the armour.
+    walls: bool = False
 
     def __post_init__(self) -> None:
+        if self.walls and (self.armour or self.distances):
+            raise EngineCheckError("the wall tries of the damage lane take no armour items and no distances")
         if len(self.distances) > MAX_DAMAGE_DISTANCES or not all(0 < d <= MAX_DAMAGE_DISTANCE for d in self.distances):
             raise EngineCheckError(
                 f"the damage lane takes at most {MAX_DAMAGE_DISTANCES} distances of 1 to {MAX_DAMAGE_DISTANCE} "
@@ -684,6 +694,7 @@ class ReloadPressWork:
 def _damage_runs(work: DamageWork) -> list[EngineRun]:
     """The damage runs of :func:`damage_groups`, numbered from 1."""
     runs = []
+    shots = WALL_SHOTS if work.walls and work.shots is None else work.shots
     for number, pairs in enumerate(damage_groups(work), start=1):
         weapons = [weapon for weapon, _ in pairs]
         runs.append(
@@ -702,7 +713,8 @@ def _damage_runs(work: DamageWork) -> list[EngineRun]:
                         if work.distances
                         else []
                     ),
-                    *([("mapgen_puppet_measure_damage_shots", str(work.shots))] if work.shots is not None else []),
+                    *([("mapgen_puppet_measure_damage_shots", str(shots))] if shots is not None else []),
+                    *([("mapgen_puppet_measure_damage_walls", "1")] if work.walls else []),
                 ),
             )
         )

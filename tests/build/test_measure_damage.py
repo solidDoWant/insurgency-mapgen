@@ -165,3 +165,92 @@ def test_a_run_without_shot_lines_has_no_shot_section() -> None:
 def test_a_malformed_shot_line_is_rejected(bad: dict[str, str]) -> None:
     with pytest.raises(MeasureError):
         read_measurements([shot(**bad)], {})
+
+
+def wall_shot(**changes: str) -> str:
+    fields = {
+        "map": "m",
+        "uid": "2",
+        "weapon": "weapon_ak74",
+        "ammo": "545x39",
+        "armour": "none",
+        "hitgroup": "chest",
+        "traced": "chest",
+        "distance": "200",
+        "wall": "4",
+        "thickness": "4.03",
+        "gap": "26.10",
+        "shot": "1",
+        "result": "hit",
+        "pellets": "1",
+        "lost": "42",
+        **changes,
+    }
+    return f"{PREFIX}_wall " + " ".join(f"{key}={value}" for key, value in fields.items())
+
+
+def wall_rows(*lines: str) -> list[dict[str, object]]:
+    return read_measurements(list(lines), {})["damage_walls"]  # type: ignore[return-value]
+
+
+STOPPED = {"traced": "none", "result": "miss", "pellets": "0", "lost": "0"}
+OPEN = {"wall": "0", "thickness": "0.00", "gap": "0.00"}
+
+
+def test_the_wall_rows_give_the_loss_and_the_measured_thickness_of_the_open_and_each_wall() -> None:
+    lines = [
+        wall_shot(**OPEN, lost="60"),
+        wall_shot(**OPEN, shot="2", lost="62"),
+        wall_shot(lost="42"),
+        wall_shot(shot="2", lost="44", thickness="4.05"),
+        wall_shot(wall="12", thickness="12.09", **STOPPED),
+        wall_shot(wall="12", thickness="12.09", shot="2", **STOPPED),
+    ]
+    document = read_measurements(lines, {})
+    row = {
+        "weapon": "weapon_ak74",
+        "ammo": "545x39",
+        "armour": "none",
+        "hitgroup": "chest",
+        "distance": 200.0,
+        "shots": 2,
+        "mismatches": 0,
+    }
+    assert document["damage_walls"] == [
+        {**row, "wall": 0, "thickness": 0.0, "gap": None, "hits": 2, "misses": 0, "pellets": [1, 1], "lost": 61.0},
+        {**row, "wall": 4, "thickness": 4.04, "gap": 26.1, "hits": 2, "misses": 0, "pellets": [1, 1], "lost": 43.0},
+        {**row, "wall": 12, "thickness": 12.09, "gap": 26.1, "hits": 0, "misses": 2, "pellets": [0, 0], "lost": 0.0},
+    ]
+    # A bullet at a wall says nothing about the damage in the open.
+    assert document["damage"] == []
+    assert "damage_shots" not in document
+    assert to_json(document) == to_json(read_measurements(list(reversed(lines)), {}))
+
+
+def test_a_wall_bullet_that_hit_another_group_is_reported_and_its_loss_is_not_counted() -> None:
+    lines = [wall_shot(lost="42"), wall_shot(shot="2", traced="leftarm", lost="20")]
+    (row,) = wall_rows(*lines)
+    assert (row["shots"], row["hits"], row["misses"], row["mismatches"], row["lost"]) == (2, 2, 0, 1, 42.0)
+    (stray,) = wall_rows(lines[1])
+    assert (stray["mismatches"], stray["lost"]) == (1, None)
+
+
+def test_a_run_without_wall_lines_has_no_wall_section() -> None:
+    assert "damage_walls" not in read_measurements([damage(), shot()], {})
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"wall": "4.5"},
+        {"wall": "-4"},
+        {"thickness": "nan"},
+        {"gap": "-1"},
+        {"traced": "elbow"},
+        {"result": "graze"},
+        {"lost": "10001"},
+    ],
+)
+def test_a_malformed_wall_line_is_rejected(bad: dict[str, str]) -> None:
+    with pytest.raises(MeasureError):
+        read_measurements([wall_shot(**bad)], {})

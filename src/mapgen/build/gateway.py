@@ -97,6 +97,8 @@ MAX_UPLOAD_MEMBERS = 3
 # An engine-check upload may add the fixture's nav mesh and the hash of the VMF it was made from, which
 # runs with stock bots need.
 NAV_SUFFIXES = (".nav", ec.NAV_SOURCE_SUFFIX)
+# The options of an engine check that shape its damage lane; each needs ``damage``.
+DAMAGE_OPTIONS = ("damage_armour", "damage_weapons", "damage_distances", "damage_shots", "damage_walls")
 RETENTION = timedelta(days=14)
 PRUNE_INTERVAL = timedelta(hours=1)
 
@@ -325,6 +327,8 @@ class EngineCheckOptions(pydantic.BaseModel):
         default_factory=list, max_length=ec.MAX_DAMAGE_DISTANCES
     )
     damage_shots: int | None = pydantic.Field(default=None, ge=1, le=ec.MAX_DAMAGE_SHOTS)
+    # Fire at the wood wall stations of the fixture in place of the tries at the distances.
+    damage_walls: bool = False
     # Add the magazine run: a weapon's pattern of shots and reloads, with and without upgrades.
     magazine_sequence: MagazineSequenceOptions | None = None
     # The rounds of light tries; none keeps the plugin's default, which the gate runs.
@@ -365,9 +369,11 @@ class EngineCheckOptions(pydantic.BaseModel):
 
     @pydantic.model_validator(mode="after")
     def _damage_options_need_damage(self) -> EngineCheckOptions:
-        for name in ("damage_armour", "damage_weapons", "damage_distances", "damage_shots"):
+        for name in DAMAGE_OPTIONS:
             if getattr(self, name) and not self.damage:
                 raise ValueError(f"{name} needs damage")
+        if self.damage_walls and (self.damage_armour or self.damage_distances):
+            raise ValueError("damage_walls takes no damage_armour and no damage_distances")
         return self
 
     @pydantic.model_validator(mode="after")
@@ -762,8 +768,7 @@ def _damage_request(options: EngineCheckOptions) -> dict[str, Any]:
     """The damage lane's keys of the stored request: only the ones the upload set."""
     if not options.damage:
         return {}
-    names = ("damage_armour", "damage_weapons", "damage_distances", "damage_shots")
-    return {"damage": True} | {name: getattr(options, name) for name in names if getattr(options, name)}
+    return {"damage": True} | {name: getattr(options, name) for name in DAMAGE_OPTIONS if getattr(options, name)}
 
 
 async def _post_engine_check(request: web.Request) -> web.Response:
@@ -812,6 +817,7 @@ async def _post_engine_check(request: web.Request) -> web.Response:
         damage_weapons=options.damage_weapons,
         damage_distances=options.damage_distances,
         damage_shots=options.damage_shots,
+        damage_walls=options.damage_walls,
         magazine_weapon=None if options.magazine_sequence is None else options.magazine_sequence.weapon,
         magazine_upgrades=[] if options.magazine_sequence is None else options.magazine_sequence.upgrades,
         magazine_pattern=[] if options.magazine_sequence is None else options.magazine_sequence.pattern,

@@ -264,6 +264,17 @@ AIM_RANGE_MIN_HALF = 96
 DAMAGE_TARGET = (0, 4400, 8)
 DAMAGE_DISTANCES = (300, 3000)
 
+# The wall lanes, west of the damage lane: the shooter stands at measure_damage_wall_<thickness>, facing
+# north, and the plugin puts the target 200 units north of it. A wall of that many units of wood stands
+# DAMAGE_WALL_GAP units north of the station: a player is 32 units wide, so its body is 10 units from the
+# wall. The lane of thickness 0 has no wall. The wood is the material of the wood bounce pad.
+DAMAGE_WALL_X = -240
+DAMAGE_WALLS = ((0, 2600), (4, 3100), (12, 3600))
+DAMAGE_WALL_GAP = 26
+DAMAGE_WALL_HALF_WIDTH = 64
+DAMAGE_WALL_HEIGHT = 128
+WOOD = "maps/floor/ir_floor_wood_dm"
+
 
 # The slide lanes, west of the other stations, along +x. measure_slide starts a flat lane long enough for
 # a sprint, a slide, a pause and a second sprint and slide. The slope lane runs flat to SLIDE_RAMP_X0,
@@ -645,7 +656,7 @@ BOUNCE_WALL_HALF_WIDTH = 80
 BOUNCE_LANES = (
     ("concrete", -1500, "dev/dev_measuregeneric01"),
     ("dirt", -1700, "dev/dev_sand"),
-    ("wood", -1900, "maps/floor/ir_floor_wood_dm"),
+    ("wood", -1900, WOOD),
     ("metal", -2100, "maps/metal/metalgrate01"),
     ("wall", -2300, ""),
 )
@@ -702,6 +713,17 @@ def breakables(vmf: VMF) -> None:
             vmf.create_ent("info_target", origin=station, angles="0 180 0", targetname=f"measure_{name}_{n}")
 
 
+def damage_walls(vmf: VMF) -> None:
+    """The stations of the wall lanes and the wood wall of each lane that has one."""
+    x, half = DAMAGE_WALL_X, DAMAGE_WALL_HALF_WIDTH
+    for thickness, y in DAMAGE_WALLS:
+        name = f"measure_damage_wall_{thickness}"
+        vmf.create_ent("info_target", origin=f"{x} {y} 8", angles="0 90 0", targetname=name)
+        if thickness:
+            face = y + DAMAGE_WALL_GAP
+            box(vmf, (x - half, face, 0), (x + half, face + thickness, DAMAGE_WALL_HEIGHT), WOOD)
+
+
 def measure_room() -> tuple[VMF, str]:
     """A hall for the engine measurements: a flat jump station, a reload station and a row of ledges.
 
@@ -713,7 +735,8 @@ def measure_room() -> tuple[VMF, str]:
     height on the west face of a small wall; the teammate steps aside to `measure_fire_aside`, 128 units
     north of its station.
     The damage target `measure_damage_target` and its shooter stations `measure_damage_<distance>`
-    (`DAMAGE_DISTANCES`) stand on a clear line in the north-east of the hall.
+    (`DAMAGE_DISTANCES`) stand on a clear line in the north-east of the hall, with the wall lanes
+    (`damage_walls`) west of that line.
     The slide stations (`SLIDE_STATIONS`) stand in the west part of the hall, with the ramp of the slope lane.
     The door lanes (`DOORS`) and the breakables (`breakables`) stand north of the slide lanes.
     The ladder (`ladder`) and the low gaps (`low_gaps`) stand in the north-west corner of the hall.
@@ -765,6 +788,8 @@ def measure_room() -> tuple[VMF, str]:
         StartDisabled="0",
         spawnflags="4097",
     )
+    # Last, so that the brushes and entities before it keep their ids in the VMF.
+    damage_walls(vmf)
     return vmf, script("security", ["cp1"], ["spawnzone_1"])
 
 

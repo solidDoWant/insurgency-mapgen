@@ -147,6 +147,7 @@ def test_measure_fixture_has_one_station_for_each_ledge_height_in_front_of_a_led
             "measure_damage_target",
             "measure_damage_300",
             "measure_damage_3000",
+            *(f"measure_damage_wall_{thickness}" for thickness in (0, 4, 12)),
             *(f"measure_mantle_{h}" for h in heights),
             "measure_ladder_foot",
             "measure_ladder_top",
@@ -453,6 +454,39 @@ def test_measure_fixture_has_a_damage_target_with_a_clear_shooter_station_at_300
         for low, high in (s.get_bbox() for s in solids):
             crosses = low.x < high_x and high.x > low_x and low.y < high_y and high.y > low_y
             assert not (crosses and high.z > 0 and low.z < 88), (distance, low, high)
+
+
+def test_measure_fixture_has_a_wood_wall_of_4_and_of_12_units_and_an_open_lane_to_shoot_at() -> None:
+    vmf = load_vmf("fixture_measure")
+    solids = list(vmf.brushes) + [s for e in vmf.entities for s in e.solids]
+    for thickness in (0, 4, 12):
+        name = f"measure_damage_wall_{thickness}"
+        station = _station(vmf, name)
+        assert _yaw(vmf, name) == 90
+        # The lane, as wide as a player, from the shooter to behind a target 200 units north of it.
+        in_lane = [
+            s
+            for s in solids
+            for low, high in [s.get_bbox()]
+            if low.x < station.x + 32
+            and high.x > station.x - 32
+            and low.y < station.y + 232
+            and high.y > station.y - 32
+            if high.z > 0 and low.z < 88
+        ]
+        if thickness == 0:
+            assert in_lane == []
+            continue
+        (wall,) = in_lane
+        low, high = wall.get_bbox()
+        assert high.y - low.y == thickness
+        # Every face is the wood material, so the bullet enters and leaves through wood.
+        assert {side.mat.lower() for side in wall.sides} == {"maps/floor/ir_floor_wood_dm"}
+        # It stands on the floor and is higher and wider than the two players.
+        assert low.z == 0
+        assert high.z >= 88
+        assert low.x <= station.x - 32
+        assert high.x >= station.x + 32
 
 
 def test_measure_fixture_has_a_ladder_from_a_foot_station_up_to_a_platform_with_a_top_station() -> None:
