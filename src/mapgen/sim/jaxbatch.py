@@ -349,9 +349,12 @@ def _bound(owners: Sequence[object], inputs: Sequence[Mapping[str, Any]]) -> Gen
                 object.__setattr__(owner, name, value)
 
 
+_type_name = functools.lru_cache(maxsize=None)(lambda dtype: str(np.dtype(dtype).name))
+
+
 def _dtype_name(value: Any) -> str:
-    dtype = value.dtype if hasattr(value, "dtype") else np.result_type(value)
-    return str(np.dtype(dtype).name)
+    name: str = _type_name(value.dtype if hasattr(value, "dtype") else np.result_type(value))
+    return name
 
 
 def _shapes(tree: Any) -> tuple[Any, ...]:

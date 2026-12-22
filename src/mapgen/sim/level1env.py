@@ -2110,6 +2110,8 @@ class Level1Env:
         nearest = start + along[..., None] * line
         near = ((nearest - centers[:, None, None]) ** 2).sum(-1) <= now[:, None, None, :] ** 2
         through = (near & up[:, None]).any(-1)  # R x A x C
+        if not through.any():
+            return np.ones(through.shape, bool)
         hidden = 1.0 - smoked_fire_seen_chance(np.sqrt(length[..., 0]))
         key = jax.random.fold_in(jax.random.fold_in(jax.random.PRNGKey(DETECT_SEED), tick), 1)
         draws = np.asarray(jax.random.uniform(key, through.shape))
@@ -3091,7 +3093,10 @@ class Level1Env:
         area, alive = np.asarray(state["area_index"]), np.asarray(state["alive"], bool)
         positions = np.asarray(state["positions"], np.float64)
         vis = np.asarray(self.batch._vis)
-        sees = None if self._throws_hook() else np.asarray(items_in_sight(vis, area, after[ITEM + "area"]))
+        if self._throws_hook():
+            sees = self._sees_points(np.arange(area.shape[1]), after[ITEM + "pos"], after[ITEM + "area"])
+        else:
+            sees = np.asarray(items_in_sight(vis, area, after[ITEM + "area"]))
         watches = np.asarray(items_in_sight(vis, area, area))
         own = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
         shots = np.asarray(own["gun_shots"], np.int64) if "gun_shots" in own else np.zeros(area.shape, np.int64)
@@ -3109,12 +3114,7 @@ class Level1Env:
             if players.size == 0:
                 continue
             memory = self.known_items(team)
-            seen = (
-                self._sees_points(players, after[ITEM + "pos"], after[ITEM + "area"])
-                if sees is None
-                else sees[:, players]
-            )
-            visible = seen & alive[:, players, None]
+            visible = sees[:, players] & alive[:, players, None]
             watch = watches[:, players] & alive[:, players, None]
             fired = self._seen_fired.setdefault(team, np.zeros(watch.shape, np.int64))
             fired += np.where(watch, shots[:, None, :], 0)

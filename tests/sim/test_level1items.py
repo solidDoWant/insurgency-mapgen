@@ -248,3 +248,31 @@ def test_a_not_found_for_an_item_whose_world_index_was_reused_leaves_the_new_ite
     assert m.pickup_mask()[0, 0].tolist() == [True, False, False, False]
     assert rows["item_not_found"][0, 0, 0] == 0.0
     np.testing.assert_allclose(rows["item_position"][0, 0, 0], [900.0 / 128, 0, 0])
+
+
+def test_the_kept_slots_are_those_of_a_sort_after_every_sighting() -> None:
+    """More items in sight than slots, some moved, over many ticks: the memory holds what adding the items one by one,
+    each followed by a full sort and a cut to `SLOTS`, leaves."""
+    rng = np.random.default_rng(5)
+    m = memory()
+    expected: list[dict[str, Any]] = []
+    here = np.asarray(HERE[0, 0], np.float64)
+    spots = np.round(rng.uniform(-300, 300, (9, 3)))
+    for tick in range(60):
+        now = float(tick)
+        spots[rng.integers(9)] += rng.choice([0.0, 1.0, 500.0]) * rng.choice([-1.0, 1.0])
+        kinds = rng.choice([FIREARM, GRENADE], 9)
+        entries = [{"kind": int(k), "pos": tuple(p)} for k, p in zip(kinds, spots.tolist(), strict=True)]
+        shown = np.flatnonzero(rng.random(9) < 0.6)
+        m.see_items(world(entries), seen(*shown.tolist()), HERE, now)
+        for n in shown.tolist():
+            old = next((s for s in expected if s["item"] == n), None)
+            fresh = {"item": n, "at": tuple(spots[n].tolist()), "seen": now, "kind": int(kinds[n])}
+            if old is None:
+                expected.append(fresh)
+            else:
+                old.update(fresh)
+            expected.sort(key=lambda s: (-s["seen"], float(np.linalg.norm(np.array(s["at"]) - here)), s["item"]))
+            del expected[SLOTS:]
+        got = [{"item": s.item, "at": tuple(s.position), "seen": s.seen_at, "kind": s.kind} for s in m.slots[0][0]]
+        assert got == expected
