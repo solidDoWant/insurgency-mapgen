@@ -360,21 +360,22 @@ class Asked(NamedTuple):
 
     kind: Any
     area: Any
-    plants: Any  # its charge, on the side of the plateau
+    plants: Any = None  # its charge, on the side of the plateau; None: nobody plants
 
 
 def _throws(params: Any, asked: Asked, own: Any, order: Any) -> tuple[Any, Any]:
     from mapgen.sim.level0order import to_intents  # noqa: PLC0415
 
     del params, own
+    plants = jnp.zeros(jnp.shape(asked.kind), jnp.bool_) if asked.plants is None else asked.plants
     return to_intents(order)._replace(
-        throw_kind=jnp.where(asked.plants, -1, asked.kind),
+        throw_kind=jnp.where(plants, -1, asked.kind),
         throw_area=asked.area,
         fire=jnp.bool_(False),
         detonate=jnp.bool_(True),
-        plant=asked.plants,
+        plant=plants,
         take_back=jnp.bool_(False),
-        has_aim_point=asked.plants,
+        has_aim_point=plants,
         # Straight ahead: the motor turns the view as seen from the feet.
         aim_point=jnp.asarray([world.EDGE, 0.0, 0.0], jnp.float32),
         crouch=jnp.bool_(False),
