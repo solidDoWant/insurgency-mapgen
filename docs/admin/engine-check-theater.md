@@ -39,7 +39,7 @@ To measure the effect of the `maxrange` of a weapon on its bullets, name the wea
 "damage_shots": 10
 ```
 
-Replace each `AMMO` with the `ammo_type` of the weapon in the theater file. Then download `measure.json` and return the `damage_shots` rows.
+Replace each `AMMO` with the `ammo_type` of the weapon in the theater file. The theater must define the weapon, but its classes do not have to list it. The Security classes of `theater_tug_39_default_checkpoint` list only gear, so a damage check with that theater must name its weapons in `"damage_weapons"`. Without them, the check fails at once. Then download `measure.json` and return the `damage_shots` rows.
 
 ```json
 {"map_name": "fixture_measure", "weapons": {...}, "theater": "NAME", "damage": true}
