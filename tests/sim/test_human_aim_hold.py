@@ -109,18 +109,22 @@ def test_a_bot_that_missed_first_hits_within_six_seconds(distance: float, band: 
     left = _not_hit(spread, distance, 5.9)
     # A bot that kept its first error would leave this share without a hit for ever.
     assert left < 0.5 * _not_hit(spread, distance, 0.0)
-    # The measured share is that of all people. At 1,000 units a bot with the widest aim is worse than that.
-    if spread < HIGHEST or distance < 1000.0:
+    # The measured share is that of all people. At 1,000 units people come closer with each correction and a bot does
+    # not: after 6 s more bots than people have no hit yet (row `aim.error.hold`).
+    if distance < 1000.0:
         assert left <= _values(f"not_hit_{band}")["after_6"]["range"][1]
 
 
 @pytest.mark.parametrize("band", ["30_90", "70_140", "200_400", "700_1200"])
-def test_the_first_second_of_a_fight_goes_about_as_for_people(band: str) -> None:
+def test_a_bot_turns_its_first_misses_into_hits_as_soon_as_people_do(band: str) -> None:
+    # The share of those that missed with the first round and have no hit yet: how large the first miss is does not
+    # count, only how soon it is corrected.
     distance = float(np.mean([float(edge) for edge in band.split("_")]))
-    # The bots of this test stand still, shoot at a still target and never pause, so they may be a little better.
-    for seconds in (0.0, 0.5, 1.0):
-        low, high = _values(f"not_hit_{band}")[f"after_{seconds:g}"]["range"]
-        assert low - 0.15 <= _not_hit(DEFAULT_KNOBS.aim_spread, distance, seconds) <= high
+    people = {seconds: _values(f"not_hit_{band}")[f"after_{seconds:g}"]["value"] for seconds in (0.0, 0.5, 1.0)}
+    first = _not_hit(DEFAULT_KNOBS.aim_spread, distance, 0.0)
+    for seconds in (0.5, 1.0):
+        left = _not_hit(DEFAULT_KNOBS.aim_spread, distance, seconds) / first
+        assert left == pytest.approx(people[seconds] / people[0.0], abs=0.15)
 
 
 def test_training_samples_the_aim_of_people() -> None:

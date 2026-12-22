@@ -1002,7 +1002,12 @@ def aim_corrected(key: jax.Array, dt: Any, distance: Any) -> jax.Array:
     """`mapgen.sim.limits.aim_corrected` for one step of `dt` seconds: whether the bot draws its next aim error now."""
     if not settings.HUMAN_AIM:
         return jnp.bool_(False)
-    hold = jnp.interp(distance, jnp.asarray(AIM_HOLD_DISTANCES), jnp.asarray(AIM_HOLD_SECONDS))
+    # `jnp.interp` finds the segment with a loop, which costs the GPU a host copy per pass. The sum of what each
+    # segment adds up to `distance` is the same value.
+    ends, seconds = np.array(AIM_HOLD_DISTANCES), np.array(AIM_HOLD_SECONDS)
+    lengths = np.diff(ends)
+    along = jnp.clip((distance - ends[:-1]) / lengths, 0.0, 1.0)
+    hold = seconds[0] + jnp.sum(along * np.diff(seconds))
     drawn: jax.Array = jax.random.uniform(jax.random.fold_in(key, CORRECTION_STREAM)) < -jnp.expm1(-dt / hold)
     return drawn
 
