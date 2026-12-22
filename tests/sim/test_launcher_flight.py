@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import json
+import math
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -11,7 +14,14 @@ import pytest
 
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import ExplosiveCommand
-from mapgen.sim.launcher_flight import area_grid, flight_times, fly, round_values
+from mapgen.sim.launcher_flight import (
+    area_grid,
+    flight_times,
+    fly,
+    round_values,
+    wobble_count,
+    wobble_turns,
+)
 from mapgen.sim.launchers import LauncherTableError, load_table
 from mapgen.sim.settings import ROUND_SERVER
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
@@ -292,6 +302,41 @@ def _stop(values: list[float]) -> tuple[int, Any]:
         np.ones((1, 1), bool), np.asarray(flight_times()), area_grid(rects),
     )  # fmt: skip
     return int(tick), point
+
+
+def _first_turns(shots: int) -> np.ndarray[Any, Any]:
+    """The yaw and pitch (degrees) of `shots` rockets at the third game tick after the launch, as the
+    game's were read."""
+    rpg = round_values("rocket_rpg7")
+    values = [rpg.start_speed, rpg.acceleration, rpg.top_speed, 0.0, 0.0, 0.0, 0.0]
+    draws = np.random.default_rng(5).uniform(-1.0, 1.0, (shots, wobble_count(rpg.wobble_interval), 2))
+    at = np.array([3 / 64])
+    return np.degrees([wobble_turns(np, at, values, rpg.wobble, rpg.wobble_interval, d)[0] for d in draws])
+
+
+def test_a_rocket_leaves_as_wide_as_measured() -> None:
+    golden = {r["name"]: r for r in json.loads(Path("tests/fixtures/engine_golden.json").read_text())["values"]}
+    axis, most = (golden[f"rocket_spread.weapon_rpg7.{k}_degrees"] for k in ("axis", "max"))
+    turns = _first_turns(4000)
+    assert np.sqrt((turns**2).mean(axis=0)) == pytest.approx([axis["expected"]] * 2, abs=axis["tolerance"])
+    # The largest of 20 shots, in the middle of 200 such series.
+    largest = np.median(np.hypot(*turns.T).reshape(200, 20).max(axis=1))
+    assert largest == pytest.approx(most["expected"], abs=most["tolerance"])
+
+
+def test_the_turns_of_a_rocket_add_up_and_the_flight_follows_them() -> None:
+    rpg = round_values("rocket_rpg7")
+    values = np.array([rpg.start_speed, rpg.acceleration, rpg.top_speed, 0.0, 0.0, 0.0, 0.0])
+    times = np.asarray(flight_times())
+    draws = np.zeros((wobble_count(rpg.wobble_interval), 2))
+    draws[:3, 0] = 1.0
+    turns = wobble_turns(np, times, values, rpg.wobble, rpg.wobble_interval, draws)
+    assert np.degrees(turns[-1]) == pytest.approx([3.0 * rpg.wobble, 0.0], abs=0.01)
+    rects = np.array([[-9e4, -9e4, 9e4, 9e4]])
+    fired = (np.array([0.0, 0.0, 50.0]), np.array([1.0, 0.0, 0.0]), values, 0, rects, np.full((1, 4), -10.0))
+    _, point, *_ = fly(np, *fired, np.ones((1, 1), bool), times, area_grid(rects), turns)
+    # Straight ahead at first and 3 degrees off for most of the flight.
+    assert 2.5 < math.degrees(math.atan2(point[1], point[0])) < 3.0
 
 
 def test_a_round_that_appears_late_stops_later() -> None:

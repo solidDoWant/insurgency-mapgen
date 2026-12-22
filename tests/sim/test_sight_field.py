@@ -10,10 +10,10 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim.hullfield import HullField, build_field, mesh_triangles
+from mapgen.sim.hullfield import HullField, blast_lines, build_field, mesh_triangles
 from mapgen.sim.sight import pair_sight
 from mapgen.sim.sightfield import CELL, SightFieldError, grid_of, line_clear, lines_clear
-from tests.sim.test_field_walls import _walks_across, _with
+from tests.sim.test_field_walls import _grid, _walks_across, _with
 from tests.sim.test_hullfield import BOX
 
 SPAN = (-100.0, 300.0)
@@ -68,6 +68,15 @@ def test_a_player_clip_hides_nothing_and_still_stops_the_mover() -> None:
     assert _sees(clip)
     assert not _sees(solid)
     assert not _walks_across(clip)
+
+
+def test_a_player_clip_is_no_cover_from_a_blast_and_a_wall_is() -> None:
+    wall = (-10.0, -200.0, 0.0, 10.0, 200.0, 200.0)
+    for floor in (0.0, 3.0):
+        start, eye = jnp.array([-FAR, 0.0, floor + 1.0]), jnp.array([[FAR, 0.0, floor + STANDING]])
+        for clip in (0, 1):
+            field = _field(_mesh((-200.0, -200.0, -20.0, 200.0, 200.0, floor), wall, clip=clip))
+            assert bool(blast_lines(_grid(field), grid_of(field), start, eye, 750.0)[0]) is bool(clip)
 
 
 @pytest.mark.parametrize("offset", [0.0, 2.0, 5.0, 7.0])

@@ -32,8 +32,8 @@ from tests.sim.test_one_sight import _field, _strip
 ON = ExplosiveFeatures(frag=True, flash=True, fire=True)
 KIND_NAMES = {FRAG: "frag", FLASH: "flash", FIRE: "fire", INCENDIARY: "incendiary"}
 STAND, CROUCH, PRONE = "stand", "crouch", "prone"
-# The eye of each stance above the point 1 unit over a blast at the same feet.
-EYES = {STAND: 68.0, CROUCH: 43.0, PRONE: 15.0}
+# The eye of each stance above the point 1 unit over the origin of a grenade at the same feet, which lies 2 units up.
+EYES = {STAND: 66.0, CROUCH: 41.0, PRONE: 13.0}
 FULL = 1000.0
 THROWER, ENEMY = 2, 3
 GOLDEN_FILE = Path(__file__).parents[1] / "fixtures" / "engine_golden.json"
@@ -108,7 +108,7 @@ def _hurt(
 
 
 def test_a_frag_at_the_feet_hurts_by_the_distance_to_the_eye_of_each_stance() -> None:
-    for stance, expected in ((STAND, 145.5), (CROUCH, 150.8), (PRONE, 156.8)):
+    for stance, expected in ((STAND, 145.9), (CROUCH, 151.3), (PRONE, 157.2)):
         _, lost = _hurt([(0.0, 0.0, stance)], FRAG, (0.0, 0.0, 0.0))
         assert lost[0][0] == pytest.approx(160.0 * (1.0 - EYES[stance] / 750.0), abs=0.01)
         assert lost[0][0] == pytest.approx(expected, abs=0.1)
@@ -137,12 +137,14 @@ def test_a_crouched_player_behind_a_low_wall_loses_nothing_and_a_standing_one_is
         assert (lost[-1][0] > 0.0) == hurt
 
 
-def test_a_wall_nearer_than_the_penetration_radius_does_not_stop_a_frag_and_stops_a_fire() -> None:
-    wall = [(20.0, -100.0, 0.0, 36.0, 100.0, 200.0)]
-    assert _hurt([(90.0, 0.0, STAND)], FRAG, (0.0, 0.0, 0.0), boxes=wall)[1][0][0] > 0.0
-    assert _hurt([(90.0, 0.0, STAND)], FIRE, (0.0, 0.0, 0.0), boxes=wall)[1][0][0] == 0.0
-    # The same wall from 60 units away is out of the frag's 40.
-    assert _hurt([(90.0, 0.0, STAND)], FRAG, (-40.0, 0.0, 0.0), boxes=wall)[1][0][0] == 0.0
+def test_a_wall_takes_a_quarter_of_a_frag_from_an_eye_within_40_units_and_all_from_a_farther_one() -> None:
+    wall = [(8.0, -100.0, 0.0, 24.0, 100.0, 200.0)]
+    for x, share in ((34.0, 1.0 - BODY_SHARE), (60.0, 0.0)):
+        open_line, behind = (_hurt([(x, 0.0, PRONE)], FRAG, (0.0, 0.0, 0.0), boxes=b)[1][0][0] for b in ([], wall))
+        assert open_line > 100.0
+        assert behind == pytest.approx(open_line * share, rel=1e-4)
+    # Every wall stops a fire.
+    assert _hurt([(34.0, 0.0, PRONE)], FIRE, (0.0, 0.0, 0.0), boxes=wall)[1][0][0] == 0.0
 
 
 def test_another_player_on_the_line_takes_a_share_off_and_one_beside_it_does_not() -> None:
@@ -175,12 +177,14 @@ def test_a_slope_under_the_blast_is_no_cover() -> None:
     """A ramp of 1 in 2 in steps finer than a cell, uphill from the blast to a prone player."""
     steps: list[Any] = [(8.0 * i, -100.0, 0.0, 8.0 * (i + 1), 100.0, 4.0 * i + 2.0) for i in range(1, 25)]
     from mapgen.sim.hullfield import blast_lines  # noqa: PLC0415
+    from mapgen.sim.sightfield import grid_of  # noqa: PLC0415
     from tests.sim.test_field_walls import _grid  # noqa: PLC0415
 
-    grid = _grid(_field(steps))
+    field = _field(steps)
+    grid, view = _grid(field), grid_of(field)
     for x in (40.0, 80.0, 160.0):
         eye = jnp.asarray([[x, 0.0, x / 2 + 16.0]], jnp.float32)
-        assert bool(blast_lines(grid, jnp.asarray([4.0, 0.0, 1.0], jnp.float32), eye, 0.0, 750.0)[0])
+        assert bool(blast_lines(grid, view, jnp.asarray([4.0, 0.0, 1.0], jnp.float32), eye, 750.0)[0])
 
 
 @pytest.mark.parametrize("weapon", ["weapon_molotov", "weapon_anm14"])
@@ -190,6 +194,31 @@ def test_a_teammate_beside_a_fire_loses_what_the_game_took(weapon: str) -> None:
     kind = FIRE if weapon == "weapon_molotov" else INCENDIARY
     _, lost = _hurt([(48.0, 0.0, STAND)], kind, (0.0, 0.0, 0.0), ticks=80, team=THROWER)
     assert abs(min(lost[-1][0], 100.0) - row["expected"]) <= row["tolerance"]
+
+
+@pytest.mark.parametrize("stance", ["standing", "crouched"])
+def test_a_fire_60_units_away_takes_what_the_game_took_at_both_eye_heights(stance: str) -> None:
+    row = GOLDEN[f"fire_height.{stance}.first_tick_damage"]
+    _, lost = _hurt([(60.0, 0.0, STAND if stance == "standing" else CROUCH)], FIRE, (0.0, 0.0, 0.0))
+    assert abs(lost[0][0] - row["expected"]) <= row["tolerance"]
+
+
+@pytest.mark.parametrize("weapon", ["molotov", "anm14"])
+def test_a_fire_burns_as_long_and_grows_as_far_as_measured(weapon: str) -> None:
+    measured = {k: GOLDEN[f"fire_burn.weapon_{weapon}.{k}"] for k in ("tick_damage", "tick_seconds", "seconds")}
+    sim = _strip()
+    hook = JaxExplosives(explosives.build_tables(sim, NO_WALL), [{"fire": 1}], [], features=ON)
+    fire = hook.fire_values["fire" if weapon == "molotov" else "incendiary"]
+    assert abs(fire.damage - measured["tick_damage"]["expected"]) <= measured["tick_damage"]["tolerance"]
+    assert abs(fire.tick_seconds - measured["tick_seconds"]["expected"]) <= measured["tick_seconds"]["tolerance"]
+    # The first hit comes with the start of the fire, and the game's time runs from there to the last tick.
+    ticks = int(fire.lifetime / fire.tick_seconds)
+    last = ticks * fire.tick_seconds
+    assert ticks == round(measured["seconds"]["expected"] / measured["tick_seconds"]["expected"])
+    assert abs(last - measured["seconds"]["expected"]) <= measured["seconds"]["tolerance"]
+    for name, seconds in (("first_radius", fire.tick_seconds), ("last_radius", last)):
+        row = GOLDEN[f"fire_burn.weapon_{weapon}.{name}"]
+        assert abs(fire.radius_at(seconds) - row["expected"]) <= row["tolerance"]
 
 
 @pytest.mark.parametrize("distance", [200, 600, 1200])

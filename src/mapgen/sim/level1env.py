@@ -2063,13 +2063,11 @@ class Level1Env:
         hand (a cooked one) is neither: nobody sees or hears it."""
         _, own = self._grenade_hook()
         tick = int(self.batch.tick)
-        batch = self.batch.state
         kind, state = np.asarray(own["command_kind"]), np.asarray(own["command_state"])
         agent = np.asarray(own["command_agent"])
         # A grenade lands where and when its flight ends (the landing table).
         landed_tick = np.asarray(own["land_release"]) + np.round(np.asarray(own["land_air"]) / TICK).astype(np.int64)
         local = np.asarray(own["local"]) if "local" in own else np.zeros(kind.shape, bool)
-        rows = np.arange(kind.shape[0])[:, None]
         # A grenade armed in a live hand is in the hand. One whose holder died while it was armed lies where the
         # holder fell, from the tick the hook dropped it; a holder killed by the blast itself never dropped it.
         drop_tick = np.asarray(own["drop_tick"]) if "drop_tick" in own else np.full(kind.shape, -1)
@@ -2077,8 +2075,10 @@ class Level1Env:
         landed_tick = np.where(dropped, drop_tick, landed_tick)
         thrown = (kind != EXPLOSIVE_KINDS.index("launcher")) & (~local | dropped)
         landed = thrown & ((state == PENDING) | (state == GONE_OFF)) & (landed_tick <= tick)
-        target = np.where(dropped, np.asarray(batch["area_index"])[rows, agent], np.asarray(own["command_target"]))
-        where = np.where(dropped[..., None], np.asarray(batch["positions"])[rows, agent], np.asarray(own["land_point"]))
+        target, where = np.asarray(own["command_target"]), np.asarray(own["land_point"])
+        if "drop_at" in own:
+            target = np.where(dropped, np.asarray(own["drop_area"]), target)
+            where = np.where(dropped[..., None], np.asarray(own["drop_at"]), where)
         return {
             "where": where,
             "target": target,

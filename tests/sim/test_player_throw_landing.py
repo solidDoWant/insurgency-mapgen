@@ -196,3 +196,22 @@ def test_a_flash_goes_off_at_its_own_time() -> None:
     assert round(seconds / TICK) != round(_level0_throw(FRAG)[1] / TICK)
     on = ExplosiveFeatures(frag=True, smoke=True, flash=True)
     assert _ticks(FLASH, on, {"flash": 1})[0] == 1 + round(seconds / TICK)
+
+
+def test_a_holder_who_dies_and_respawns_in_one_tick_leaves_the_armed_grenade_where_they_died() -> None:
+    batch = _world("frag", 6)
+    for _ in range(10):
+        batch.step()
+    fell = np.asarray(batch.state["positions"])[0, 0].copy()
+    batch.state["alive"] = np.array([[False, True]])
+    batch.place(np.array([[True, False]]), np.array([[9, 6]]))
+    batch.step()
+    own = batch.hook_state[1]
+    slot = int(np.argmax(np.asarray(own["drop_tick"])[0]))
+    assert int(np.asarray(own["drop_tick"])[0, slot]) == batch.tick
+    np.testing.assert_allclose(np.asarray(own["drop_at"])[0, slot], fell, atol=1.0)
+    while int(np.asarray(batch.hook_state[1]["command_state"])[0, slot]) != GONE_OFF:
+        batch.step()
+    # The new life stands 850 units from the grenade, out of its reach.
+    assert float(np.asarray(batch.state["health"])[0, 0]) == 100.0
+    assert float(np.asarray(batch.state["health"])[0, 1]) < 100.0

@@ -98,6 +98,8 @@ CONTACT_HALVINGS: Final = 11
 MAX_FLIGHT: Final = 4.0
 # A throw at the thrower's own feet aims this far ahead, so that it has a direction (units).
 MIN_AIM: Final = 1.0
+# The aim of a moving thrower and the flight time depend on each other: this many passes settle both.
+LEAD_PASSES: Final = 8
 # How many pairs of areas an episode looks at to find the geometry it was asked for.
 CANDIDATES: Final = 24
 MAX_COOK: Final = 5.2
@@ -105,6 +107,14 @@ MAX_COOK: Final = 5.2
 SETTLE_BEFORE: Final = 1e-4
 # A start point that a wall stops ends this far in front of it: half the box the game sweeps from the eye.
 START_CLEARANCE: Final = 2.0
+# How high over the floor the origin of a grenade that lies on it is, units (measured: the logs of the m67, and the
+# damage of a molotov at two eye heights).
+REST_HEIGHT: Final = 2.0
+# The game measures a blast from this far over the origin (static read of `CINSRules::RadiusDamage`).
+BLAST_RISE: Final = 1.0
+# The share of a blast that something on the line to the eye takes off, when it does not stop all of it: another player,
+# or a wall with the eye within the penetration radius (static read of `CINSRules::RadiusDamage`; measured for a wall).
+BODY_SHARE: Final = 0.25
 
 Floats = npt.NDArray[np.float64]
 
@@ -512,29 +522,21 @@ def throw(ep: Episode, action: Action, config: Level0Config) -> Outcome:
 
 def blast_share(ep: Episode, blast: Floats, ran: Any, meshes: Mapping[Any, CollisionMesh]) -> Floats:
     """The share of a frag's damage that a player standing at the target takes from a blast at `blast`, after it ran
-    `ran` units away from it: the rule of `mapgen.sim.jaxexplosives` on the map's own mesh. The distance goes from
-    1 unit above the blast to the eye, and a wall that the line enters past the penetration radius stops it all. The
-    cover is that of the place the target left."""
-    start = blast + np.array([0.0, 0.0, 1.0])
+    `ran` units away from it: the rule of `mapgen.sim.jaxexplosives` on the map's own mesh. The distance goes from 1
+    unit above the origin of the lying grenade to the eye, and a wall on the line stops it all, or takes `BODY_SHARE`
+    off when the eye is within the penetration radius. The cover is that of the place the target left."""
+    start = blast + np.array([0.0, 0.0, REST_HEIGHT + BLAST_RISE])
     eye = np.asarray(ep.target, np.float64) + np.array([0.0, 0.0, EYE_HEIGHT - LAND_HEIGHT])
     line = eye - start
     length = np.linalg.norm(line, axis=1)
     flat = np.linalg.norm(line[:, :2], axis=1) + ran
     share = np.maximum(1.0 - np.hypot(flat, line[:, 2]) / SCORE_RADIUS, 0.0)
-    # The part of the line that a wall blocks starts past the penetration radius, and past a wall it is inside of there.
-    steps = FRAG_PENETRATION + 4.0 * np.arange(math.ceil((SCORE_RADIUS - FRAG_PENETRATION) / 4.0) + 1)
     keys = np.asarray(ep.map_id)
     for key in sorted(set(keys.tolist())):
-        rows = np.flatnonzero((keys == key) & (share > 0.0) & (length > FRAG_PENETRATION))
-        if not len(rows):
-            continue
-        way = line[rows] / length[rows, None]
-        begin = start[rows] + way * FRAG_PENETRATION
-        for i in np.flatnonzero(meshes[key].inside_solid(begin)):
-            along = steps[steps < length[rows[i]]]
-            free = np.flatnonzero(~meshes[key].inside_solid(start[rows[i]] + way[i] * along[:, None]))
-            begin[i] = start[rows[i]] + way[i] * along[free[0]] if len(free) else eye[rows[i]]
-        share[rows] *= meshes[key].visible_many(np.stack([begin, eye[rows]], axis=1))
+        rows = np.flatnonzero((keys == key) & (share > 0.0))
+        if len(rows):
+            clear = meshes[key].visible_many(np.stack([start[rows], eye[rows]], axis=1))
+            share[rows] *= np.where(clear, 1.0, np.where(length[rows] <= FRAG_PENETRATION, 1.0 - BODY_SHARE, 0.0))
     return np.asarray(share)
 
 
@@ -547,20 +549,34 @@ def landing_time(ep: Episode, action: Action) -> Any:
 
 
 def aimed(ep: Episode, seed: int) -> Action:
-    """The low arc to the target in the open, the high arc over cover, thrown overhand and let go at once. The aim does
-    not lead for the thrower's own velocity."""
+    """The low arc to the target in the open, the high arc over cover, thrown overhand and let go at once. The game adds
+    the thrower's whole velocity to the grenade, so the aim is at the point from which that velocity carries the
+    grenade back to the target."""
     del seed
     high = np.asarray(ep.geometry == OVER)
-    distance = np.maximum(ep.distance, MIN_AIM)
     speed, gravity = _speed(ep.prone), _gravity(ep.grenade)
-    pitch = np.where(
-        high,
-        launch_pitch(distance, ep.rise, speed, gravity, True),
-        launch_pitch(distance, ep.rise, speed, gravity, False),
-    )
+    own = np.broadcast_to(np.asarray(ep.velocity, np.float64), (len(ep.geometry), 3))
+    ahead = np.asarray(ep.distance, np.float64)
+    along = own[:, 0] * np.cos(ep.bearing) + own[:, 1] * np.sin(ep.bearing)
+    across = own[:, 1] * np.cos(ep.bearing) - own[:, 0] * np.sin(ep.bearing)
+
+    def arc(seconds: Any) -> tuple[Any, Any]:
+        x, y = ahead - along * seconds, -across * seconds
+        distance, rise = np.maximum(np.hypot(x, y), MIN_AIM), ep.rise - own[:, 2] * seconds
+        pitch = np.where(
+            high,
+            launch_pitch(distance, rise, speed, gravity, True),
+            launch_pitch(distance, rise, speed, gravity, False),
+        )
+        return np.where(np.hypot(x, y) > 0.0, np.arctan2(y, x), 0.0), np.nan_to_num(pitch, nan=0.7)
+
+    yaw, pitch = arc(np.zeros(len(ahead)))
+    if own.any():
+        for _ in range(LEAD_PASSES):
+            yaw, pitch = arc(landing_time(ep, Action(yaw, pitch, np.zeros(len(ahead), np.bool_), np.zeros(len(ahead)))))
     return Action(
-        yaw=np.zeros(len(ep.geometry)),
-        pitch=np.nan_to_num(pitch, nan=0.7),
+        yaw=yaw,
+        pitch=pitch,
         underhand=np.zeros(len(ep.geometry), np.bool_),
         cook=np.zeros(len(ep.geometry)),
     )

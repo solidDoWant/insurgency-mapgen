@@ -1481,13 +1481,17 @@ def hull_sights(grid: tuple[Any, ...], eye: Any, ends: Any) -> jax.Array:
     return clear
 
 
-def blast_lines(grid: tuple[Any, ...], start: Any, ends: Any, near: Any, reach: float) -> jax.Array:
-    """Whether the line from a blast at `start` to each of `ends` (points, (k, 3)) is open: no wall on it goes in
-    farther than `near` from the start (the blast's penetration radius). A line longer than `reach` is not open.
+def blast_lines(grid: tuple[Any, ...], view: Any, start: Any, ends: Any, reach: float) -> jax.Array:
+    """Whether the line from a blast at `start` to each of `ends` (points, (k, 3)) meets no wall. A line longer than
+    `reach` counts as closed.
 
-    The walls are those `hull_sight` reads. A blast lies on the floor, and a cell of the field holds one height for
-    `CELL` units of ground. So the line starts above the floor of its own cell, and a floor blocks it only when it
-    rises more than half a cell above it: a slope is no cover, and all real cover is higher."""
+    A wall is a place that both `hull_sight` and the sight field `view` (`sightfield.lines_clear`) read as solid. The
+    hull field alone holds the player clip, which stops no blast, and has no air over a steep roof. The sight field
+    alone takes the ground under a flat line for a wall. A blast lies on the floor, and a cell of the field holds one
+    height for `CELL` units of ground. So the line starts above the floor of its own cell, and a floor blocks it only
+    when it rises more than half a cell above it: a slope is no cover, and all real cover is higher."""
+    from mapgen.sim.sightfield import RISE, boxes_solid  # noqa: PLC0415
+
     floors, free, origin = grid[:3]
     nx, ny = _extent(floors)
     samples = math.ceil(reach / CELL) + 1
@@ -1509,9 +1513,9 @@ def blast_lines(grid: tuple[Any, ...], start: Any, ends: Any, near: Any, reach: 
     z = points[..., 2:]
     open_here = jnp.any((f - CELL / 2 <= z) & (z <= f + room), axis=-1)
     solid = ~open_here & jnp.any(jnp.isfinite(f), axis=-1) & inside
-    before = jnp.concatenate([jnp.zeros((len(ends), 1), jnp.bool_), solid[:, :-1]], axis=1)
-    enters = solid & ~before & (share[None] * length[:, None] > near)
-    return (length <= reach) & ~jnp.any(enters, axis=1)
+    # A box of the sight field can stand up to half its height out of a flat floor: read it from one box up.
+    solid &= boxes_solid(view, points.at[..., 2].max(start[2] + RISE))
+    return (length <= reach) & ~jnp.any(solid, axis=1)
 
 
 def players_on_line(start: Any, ends: Any, feet: Any, heights: Any, solid: Any) -> jax.Array:

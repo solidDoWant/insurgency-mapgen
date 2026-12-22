@@ -246,12 +246,12 @@ def test_a_frag_behind_a_wall_does_not_reach_a_target_inside_its_radius() -> Non
     # 150 units past the target's place, then with a wall 260 units high between the two.
     blast = ep.target + np.array([[150.0, 0.0, -8.0]])
     open_ground = grenadeenv.blast_share(ep, blast, ran, {0: _mesh(FLOOR)})
-    assert float(open_ground[0]) == np.float64(1.0 - np.hypot(150.0, 68.0) / 750.0)
+    assert float(open_ground[0]) == np.float64(1.0 - np.hypot(150.0, 66.0) / 750.0)
     far_wall = _box((440.0, -400.0, 0.0), (460.0, 400.0, 260.0))
     assert float(grenadeenv.blast_share(ep, blast, ran, {0: _mesh(FLOOR, far_wall)})[0]) == 0.0
-    # The line enters this wall 30 units from the blast: inside the frag's penetration radius of 40.
+    # A wall beside the blast stops it too: only an eye within the frag's penetration radius of 40 is hurt behind one.
     near_wall = _box((500.0, -400.0, 0.0), (520.0, 400.0, 260.0))
-    assert float(grenadeenv.blast_share(ep, blast, ran, {0: _mesh(FLOOR, near_wall)})[0]) == float(open_ground[0])
+    assert float(grenadeenv.blast_share(ep, blast, ran, {0: _mesh(FLOOR, near_wall)})[0]) == 0.0
     low_wall = _box((440.0, -400.0, 0.0), (460.0, 400.0, 30.0))
     assert float(grenadeenv.blast_share(ep, blast, ran, {0: _mesh(FLOOR, low_wall)})[0]) == float(open_ground[0])
 
