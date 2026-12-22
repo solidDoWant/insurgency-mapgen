@@ -46,7 +46,9 @@ from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.curriculum import THROW_GEOMETRIES, THROW_GRENADES
 from mapgen.sim.explosives import (
     ARC_SEGMENTS,
+    CHARGE_THROW_SPEED,
     LAND_HEIGHT,
+    PRONE_CHARGE_THROW_SPEED,
     PRONE_ROLL_SPEED,
     PRONE_ROLL_UP_SPEED,
     PRONE_THROW_SPEED,
@@ -76,7 +78,10 @@ ENTITIES: Final = {
     "molotov": "grenade_molotov",
     "flash": "grenade_m84",
     "incendiary": "grenade_anm14",
+    "c4": "grenade_c4",
 }
+# The place of the charge in `ENTITIES`: the last, after all grenades.
+CHARGE: Final = len(ENTITIES) - 1
 # Seconds from the press to the release, and from the press to the start of the fuse (overhand, underhand).
 RELEASE: Final = (1.81, 1.48)
 FUSE_START: Final = (1.39, 1.48)
@@ -85,10 +90,17 @@ FUSE_START: Final = (1.39, 1.48)
 COOK_RELEASE: Final = 6.0 / 64.0
 # A molotov has one throw: the underhand button throws it overhand too, and it leaves the hand this late.
 MOLOTOV_RELEASE: Final = 2.14
+# A charge, measured in the game: seconds from the press to the release, from the release until its owner can press the
+# trigger (the IED needs 1.36), and from the order to set it off with a gun in hand until the press. The last is 1.14
+# after a pistol; a rifle takes 0.10 longer to put away.
+CHARGE_RELEASE: Final = 0.94
+TRIGGER_READY: Final = 1.24
+TRIGGER_DRAW: Final = 1.24
 # How each of `ENTITIES` slides after it lands (`mapgen.sim.grenadebounce`).
 SHAPES: Final = tuple(LONG if kind == "smoke" else ROUND for kind in ENTITIES)
 # `RELEASE` of each of `ENTITIES`.
-RELEASES: Final = tuple((MOLOTOV_RELEASE,) * 2 if kind == "molotov" else RELEASE for kind in ENTITIES)
+_ONE_THROW: Final = {"molotov": (MOLOTOV_RELEASE,) * 2, "c4": (CHARGE_RELEASE,) * 2}
+RELEASES: Final = tuple(_ONE_THROW.get(kind, RELEASE) for kind in ENTITIES)
 # `FUSE_START` of each of `ENTITIES`: the pin of the m84 comes out 3 engine ticks later (measured).
 _FLASH_START: Final = (FUSE_START[0] + 3.0 / 64.0, FUSE_START[1])
 FUSE_STARTS: Final = tuple(_FLASH_START if kind == "flash" else FUSE_START for kind in ENTITIES)
@@ -183,9 +195,13 @@ class Outcome(NamedTuple):
 Policy = Callable[[Episode, int], Action]
 
 
-def _speed(prone: Any) -> Any:
-    """The overhand throw speed of a standing or a prone thrower."""
-    return np.where(np.asarray(prone, np.bool_), PRONE_THROW_SPEED, THROW_SPEED)
+def throw_speeds(grenade: Any, prone: Any) -> Any:
+    """The overhand throw speed of each of `grenade` (an index into `ENTITIES`) by a standing or a prone thrower."""
+    charge = np.asarray(grenade) == CHARGE
+    standing = np.where(charge, CHARGE_THROW_SPEED, THROW_SPEED)
+    return np.where(
+        np.asarray(prone, np.bool_), np.where(charge, PRONE_CHARGE_THROW_SPEED, PRONE_THROW_SPEED), standing
+    )
 
 
 def _gravity(grenade: Any) -> Any:
@@ -296,7 +312,7 @@ def find_geometry(  # noqa: PLR0917
     bearing = np.arctan2(flat[:, 1], flat[:, 0])
     rise = target[:, 2] - origin[:, 2]
     map_id = np.asarray(map_id)
-    speed = np.broadcast_to(_speed(prone), distance.shape)
+    speed = np.broadcast_to(throw_speeds(grenade, prone), distance.shape)
     gravity = np.broadcast_to(_gravity(grenade), distance.shape)
 
     def clear_arc(high: bool, wanted: npt.NDArray[np.bool_]) -> npt.NDArray[np.bool_]:
@@ -384,12 +400,13 @@ def press_seconds(grenade: Any, underhand: Any, cook: Any) -> Any:
 
 def flight_seconds(grenade: Any, underhand: Any, cook: Any) -> Any:
     """Seconds from the release to the blast: the fuse's end, or for an impact explosive the longest flight (it goes
-    off at its first contact, which `throw` finds)."""
+    off at its first contact, which `throw` finds). A charge has no timer, so it flies until it lands."""
     under = np.asarray(underhand).astype(np.int64)
     release = press_seconds(grenade, underhand, cook)
     blast = np.asarray(FUSE_STARTS)[np.asarray(grenade), under] + np.asarray(ALL_FUSES)[np.asarray(grenade)]
     fused = np.clip(blast - release, 0.0, MAX_FLIGHT)
-    return np.where(np.asarray(IMPACT)[np.asarray(grenade)], MAX_FLIGHT, fused)
+    timed = ~np.asarray(IMPACT)[np.asarray(grenade)] & (np.asarray(grenade) != CHARGE)
+    return np.where(timed, fused, MAX_FLIGHT)
 
 
 class Flight(NamedTuple):
@@ -446,7 +463,7 @@ def fly(ep: Episode, action: Action, meshes: Mapping[Any, CollisionMesh]) -> Fli
     cook = np.asarray(action.cook, np.float64)
     pitch = np.asarray(action.pitch, np.float64)
     flight = flight_seconds(ep.grenade, under, cook)
-    speed = np.where(under, np.where(prone, PRONE_ROLL_SPEED, ROLL_SPEED), _speed(prone))
+    speed = np.where(under, np.where(prone, PRONE_ROLL_SPEED, ROLL_SPEED), throw_speeds(ep.grenade, prone))
     lift = np.where(under, np.where(prone, PRONE_ROLL_UP_SPEED, ROLL_UP_SPEED), 0.0)
     yaw = ep.bearing + np.asarray(action.yaw, np.float64)
     horizontal = speed * np.cos(pitch)
@@ -498,6 +515,8 @@ def fly(ep: Episode, action: Action, meshes: Mapping[Any, CollisionMesh]) -> Fli
             np.asarray(SHAPES)[np.asarray(ep.grenade)[rolls]],
             fall,
         )
+    # A charge has no timer: it comes to lie, and its flight ends, when it lands.
+    flight = np.where(np.asarray(ep.grenade) == CHARGE, air, flight)
     return Flight(blast, touch, hit, flight, air, steps)
 
 
@@ -543,7 +562,10 @@ def blast_share(ep: Episode, blast: Floats, ran: Any, meshes: Mapping[Any, Colli
 def landing_time(ep: Episode, action: Action) -> Any:
     """Seconds from the release to the first touch of the target's height, for an overhand throw that meets nothing."""
     gravity = _gravity(ep.grenade)
-    up = _speed(ep.prone) * np.sin(action.pitch) + np.broadcast_to(ep.velocity, (len(ep.rise), 3))[:, 2]
+    up = (
+        throw_speeds(ep.grenade, ep.prone) * np.sin(action.pitch)
+        + np.broadcast_to(ep.velocity, (len(ep.rise), 3))[:, 2]
+    )
     rise = ep.rise - START_FORWARD * np.sin(action.pitch)
     return (up + np.sqrt(np.maximum(up**2 - 2 * gravity * rise, 0.0))) / gravity
 
@@ -554,7 +576,7 @@ def aimed(ep: Episode, seed: int) -> Action:
     grenade back to the target."""
     del seed
     high = np.asarray(ep.geometry == OVER)
-    speed, gravity = _speed(ep.prone), _gravity(ep.grenade)
+    speed, gravity = throw_speeds(ep.grenade, ep.prone), _gravity(ep.grenade)
     own = np.broadcast_to(np.asarray(ep.velocity, np.float64), (len(ep.geometry), 3))
     ahead = np.asarray(ep.distance, np.float64)
     along = own[:, 0] * np.cos(ep.bearing) + own[:, 1] * np.sin(ep.bearing)
@@ -583,13 +605,15 @@ def aimed(ep: Episode, seed: int) -> Action:
 
 
 def cooking(policy: Policy) -> Policy:
-    """`policy` with its overhand throws timed to go off as they land: held for as long as the fuse leaves."""
+    """`policy` with its overhand throws timed to go off as they land: held for as long as the fuse leaves. A charge is
+    thrown at once."""
 
     def timed(ep: Episode, seed: int) -> Action:
         action = policy(ep, seed)
         off = np.asarray(FUSE_STARTS)[ep.grenade, 0] + np.asarray(ALL_FUSES)[ep.grenade]
         cook = off - landing_time(ep, action) - COOK_RELEASE
-        return action._replace(cook=np.where(action.underhand, 0.0, np.clip(cook, 0.0, MAX_COOK)))
+        at_once = np.asarray(action.underhand) | (np.asarray(ep.grenade) == CHARGE)
+        return action._replace(cook=np.where(at_once, 0.0, np.clip(cook, 0.0, MAX_COOK)))
 
     return timed
 
@@ -626,4 +650,5 @@ __all__ = [
     "scripted_policy",
     "start_points",
     "throw",
+    "throw_speeds",
 ]

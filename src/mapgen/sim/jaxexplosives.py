@@ -12,6 +12,13 @@ from there to the target, the throw is that of the press: its landing point move
 by the horizontal velocity times the seconds the grenade is in the air. The point stops at a wall, by the rule of the
 launcher rounds: where no nav area is, or where the area under it does not see the area it started over.
 
+A charge (`c4`) is thrown like a grenade and then lies where it landed (`charge_state`), one per player. The player
+sets it off with ``detonate_request`` (`grenadeenv.TRIGGER_DRAW` seconds to take the trigger in hand and press it) and
+it goes off its fuse later, through the slot of the charges: one per round and tick, the next one a tick later. These
+rules are static reads of `CINSRemoteBase` and `CGrenadeRemoteBase`: a press sets off all charges of the player at any
+distance. When the player dies the weapon goes and takes its charges along, but not one whose fuse runs already. So a
+charge whose thrower dies before it lands is gone too.
+
 Blasts and fire ticks hurt a player by one rule, the engine's (`CINSRules::RadiusDamage`, static read). The distance
 goes from 1 unit above the origin of the explosive (`REST_HEIGHT` over the floor for a grenade that lies on it) to
 the player's eye, at the height of its stance, and the damage falls in a
@@ -40,6 +47,7 @@ from mapgen.sim import turning, viewpunch
 from mapgen.sim.agentspec import SimCoreError
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import (
+    C4,
     EYE_HEIGHT,
     FIRE,
     FLASH,
@@ -74,16 +82,18 @@ from mapgen.sim.flash import FLASH_RADIUS
 from mapgen.sim.grenadeenv import (
     BLAST_RISE,
     BODY_SHARE,
+    CHARGE_RELEASE,
     COOK_RELEASE,
     ENTITIES,
     FUSE_START,
     LEAD_PASSES,
     MOLOTOV_RELEASE,
-    PRONE_THROW_SPEED,
     RELEASE,
     REST_HEIGHT,
-    THROW_SPEED,
+    TRIGGER_DRAW,
+    TRIGGER_READY,
     press_seconds,
+    throw_speeds,
 )
 from mapgen.sim.hullfield import STANCE_HEIGHTS, blast_lines, players_on_line
 from mapgen.sim.jaxmotor import (
@@ -121,6 +131,9 @@ SMOKE_PLACES = 8
 
 # Seconds from the death of its holder until a dropped molotov reaches the ground and breaks (measured).
 DROP_SECONDS = 0.4687
+
+# What a player's charge does (`charge_state`): there is none, it lies, or it is being set off.
+NO_CHARGE, LYING, SET_OFF = range(3)
 
 # A simulation tick in whole milliseconds.
 TICK_MS = round(TICK * 1000)
@@ -163,6 +176,8 @@ class JaxExplosives(ExplosiveSettings):
         # stage only says where bots may appear: no agent is then in a spawn area.
         self.spawn_areas = spawn_areas
         self.policy_throws = policy_throws
+        if self.features.c4 and not policy_throws:
+            raise ValueError("a charge flies by the landing table, so it needs policy throws")
         # With `view_turns`, the view the flash uses turns at the level-0 motor's standing turn limit toward the
         # nearest enemy in sight, else where an enemy was last seen or fire was heard (`VIEW_MEMORY` seconds), else
         # the move; the sight memory hook must publish the view (`JaxSightMemory(publish_view=True)`).
@@ -194,6 +209,8 @@ class JaxExplosives(ExplosiveSettings):
         names = list(ENTITIES)
         column = {**{k: names.index(k) for k in names}, "fire": names.index("molotov"), "launcher": 0}
         self._land_kind = jnp.asarray([column[k] for k in self.kinds], jnp.int32)
+        rows = np.asarray([column[k] for k in self.kinds])
+        self._throw_speeds = jnp.asarray(np.stack([throw_speeds(rows, prone) for prone in (False, True)]), jnp.float32)
 
     def _shift(self, point: Any, area: Any, shift: Any) -> tuple[Any, Any]:
         """Where a landing `point` over `area` ends when the grenade is carried `shift` (x, y) further, and the area
@@ -226,7 +243,7 @@ class JaxExplosives(ExplosiveSettings):
         # On a low arc the time in the air goes with the distance of the point aimed at. A high arc keeps its time.
         way = self._land_point[entry][:, :2] - core["positions"][thrower, :2]
         far = jnp.maximum(jnp.linalg.norm(way, axis=-1), 1.0)
-        speed = jnp.where(lying[thrower] == 1, PRONE_THROW_SPEED, THROW_SPEED)
+        speed = self._throw_speeds[lying[thrower], kind]
         low = far >= math.sqrt(0.5) * speed * still
         air = still
         for _ in range(LEAD_PASSES):
@@ -279,6 +296,40 @@ class JaxExplosives(ExplosiveSettings):
         radii = [r for r, on in zip(self.radius, self.features.enabled(), strict=True) if on]
         fires = [v.radius for v in self.fire_values.values()]
         return max(*radii, *fires, FLASH_RADIUS if self.features.flash else 0.0, 1.0)
+
+    def _trigger(self, core: State, own: State, lost: Any, tick: Any) -> tuple[State, Any]:
+        """The players' charges before this tick's blasts: those of the dead are gone, a trigger that is asked for is
+        taken in hand, and the first charge whose fuse ends goes into the slot of the charges. Returns the hook state
+        and which players press the trigger for a new charge (their hands are then busy until the press)."""
+        state, when = own["charge_state"], own["charge_tick"]
+        fuse = self._fuse[C4]
+        # The fuse runs from the press on, and from then on the owner's death does not matter.
+        pressed = (state == SET_OFF) & (tick > when - fuse)
+        state = jnp.where((lost | ~core["alive"]) & ~pressed, NO_CHARGE, state)
+        asked = core.get("detonate_request")
+        live = ~core["round_over"]
+        pulls = jnp.zeros_like(lost) if asked is None else live & asked & core["alive"] & (state == LYING)
+        press = jnp.maximum(tick + self._trigger_draw, when)
+        state, when = jnp.where(pulls, SET_OFF, state), jnp.where(pulls, press + fuse, when)
+        due = live & (state == SET_OFF) & (when <= tick)
+        first, slot = jnp.argmax(due), self._static_slots - 1
+        goes = due.any()
+        out = {
+            **own,
+            "charge_state": state.at[first].set(jnp.where(goes, NO_CHARGE, state[first])),
+            "charge_tick": when,
+        }
+        fill = {
+            "command_agent": first,
+            "command_kind": C4,
+            "command_target": own["charge_area"][first],
+            "command_state": PENDING,
+            "blast_tick": tick,
+            "land_point": own["charge_at"][first],
+        }
+        for name, value in fill.items():
+            out[name] = own[name].at[slot].set(jnp.where(goes, value, own[name][slot]))
+        return out, pulls
 
     def _shares(  # noqa: PLR0917
         self, batch: JaxBatch, needed: Any, points: Any, kinds: Any, sources: Any, core: State
@@ -345,14 +396,15 @@ class JaxExplosives(ExplosiveSettings):
         table = self.command_table(rounds, agents, g.index)
         width = table["command_tick"].shape[1]
         if self.policy_throws:
-            table = self._with_victims(self._with_policy_slots(table, agents), agents)
+            table = self._with_victims(self._with_policy_slots(table, agents, charges=self.features.c4), agents)
             ids = g.ids.astype(np.int64)
             # Padded to the batch's bucket with -1 (no area), so regions whose nav ids end elsewhere share a shape.
             lookup = np.full(batch.size(int(ids.max()) + 1), -1, dtype=np.int32)
             for area, i in g.index.items():
                 lookup[area] = i
             self._area_index = jnp.asarray(lookup)
-            self._static_slots = width
+            # The slots before those of the players; the last of them is that of the charges.
+            self._static_slots = width + int(self.features.c4)
             self._landing_arrays(batch)
             shape = table["command_tick"].shape
             table["land_point"] = np.zeros((*shape, 3), dtype=np.float32)
@@ -364,6 +416,14 @@ class JaxExplosives(ExplosiveSettings):
             # Where each living agent stood a tick ago (NaN: dead, or no tick yet), for its velocity.
             table["stood_at"] = np.full((rounds, agents, 3), np.nan, dtype=np.float32)
             table["stood_in"] = np.zeros((rounds, agents), dtype=np.int32)
+        if self.features.c4:
+            # Each player's charge: what it does, from when on the trigger can be pressed (`LYING`) or when it goes off
+            # (`SET_OFF`), and where it lies.
+            table["charge_state"] = np.full((rounds, agents), NO_CHARGE, dtype=np.int32)
+            table["charge_tick"] = np.zeros((rounds, agents), dtype=np.int32)
+            table["charge_at"] = np.zeros((rounds, agents, 3), dtype=np.float32)
+            table["charge_area"] = np.zeros((rounds, agents), dtype=np.int32)
+            self._trigger_draw, self._trigger_ready = ticks(TRIGGER_DRAW), ticks(TRIGGER_READY)
         f = jnp.float32
         self._enabled = jnp.asarray(self.features.enabled())
         self._fuse = jnp.asarray([ticks(s) for s in self.fuse], jnp.int32)
@@ -397,7 +457,11 @@ class JaxExplosives(ExplosiveSettings):
         zone, self._spawn_side = spawn_zone_table(batch)
         self._spawn_zone = zone & self.spawn_areas
         self._release = jnp.asarray(
-            [[ticks(s) for s in ((MOLOTOV_RELEASE,) * 2 if k == "fire" else RELEASE)] for k in self.kinds], jnp.int32
+            [
+                [ticks(s) for s in {"fire": (MOLOTOV_RELEASE,) * 2, "c4": (CHARGE_RELEASE,) * 2}.get(k, RELEASE)]
+                for k in self.kinds
+            ],
+            jnp.int32,
         )
         self._fuse_start = jnp.asarray([ticks(s) for s in FUSE_START], jnp.int32)
         self._from_pin = jnp.asarray(self.fuse_from_pin)
@@ -505,12 +569,15 @@ class JaxExplosives(ExplosiveSettings):
         return {**table, "command_victims": np.zeros(shape, dtype=bool), **extra}
 
     @staticmethod
-    def _with_policy_slots(table: State, agents: int) -> State:
-        """The command table with one waiting slot per agent added after the scripted commands."""
+    def _with_policy_slots(table: State, agents: int, *, charges: bool = False) -> State:
+        """The command table with one waiting slot per agent added after the scripted commands. With `charges` one
+        more stands before them, for the charge that goes off in a tick."""
         rounds = table["command_tick"].shape[0]
+        owners = np.append(np.zeros(int(charges), np.int32), np.arange(agents, dtype=np.int32))
+        agents += int(charges)
         extra = {
             "command_tick": np.full((rounds, agents), -1, dtype=np.int32),
-            "command_agent": np.tile(np.arange(agents, dtype=np.int32), (rounds, 1)),
+            "command_agent": np.tile(owners, (rounds, 1)),
             "command_kind": np.zeros((rounds, agents), dtype=np.int32),
             "command_target": np.zeros((rounds, agents), dtype=np.int32),
             "command_state": np.full((rounds, agents), WAITING, dtype=np.int32),
@@ -636,6 +703,9 @@ class JaxExplosives(ExplosiveSettings):
         known = (area >= 0) & (area < self._area_index.shape[0]) & (target >= 0)
         slot = slice(self._static_slots, None)
         free = own["command_state"][slot] != PENDING
+        if self.features.c4:
+            # A player has one charge out at a time (this project's own limit: the kits carry one).
+            free = free & ((allowed.throw_kind != C4) | (own["charge_state"] == NO_CHARGE))
         take = known & (allowed.throw_kind >= 0) & free & ~core["round_over"]
         out = dict(own)
         out["command_tick"] = own["command_tick"].at[slot].set(jnp.where(take, tick, own["command_tick"][slot]))
@@ -678,6 +748,11 @@ class JaxExplosives(ExplosiveSettings):
                 },
             }
         alive, health, area, positions = core["alive"], core["health"], core["area_index"], core["positions"]
+        charges = self.features.c4
+        if charges:
+            own, pulls = self._trigger(core, own, lost, tick)
+            state, blast_tick = own["command_state"], own["blast_tick"]
+            charge = {k: own[k] for k in ("charge_state", "charge_tick", "charge_at", "charge_area")}
         live = ~core["round_over"]
         in_spawn = in_own_spawn_zone(self._spawn_zone, self._spawn_side, core)
         hurtable = unshielded(core)
@@ -692,6 +767,9 @@ class JaxExplosives(ExplosiveSettings):
         damage = own.get("command_damage")
         blast_from, blast_hit_tick = core["blast_from"], core["blast_hit_tick"]
         hands_free_at = jnp.where(alive, core["hands_free_at"], NEVER_THREW)
+        if charges:
+            press = (charge["charge_tick"] - self._fuse[C4]).astype(jnp.float32) * TICK
+            hands_free_at = jnp.where(pulls, press, hands_free_at)
         blast_rise = jnp.zeros(alive.shape, jnp.float32)
         eyes = batch._eyes(core)
         punch = jnp.full(alive.shape, jnp.nan, jnp.float32)
@@ -797,6 +875,8 @@ class JaxExplosives(ExplosiveSettings):
             sources = jnp.where(local, jnp.where(on_floor, own["drop_area"], area[throwers]), sources)
         going = live & (state == PENDING) & (blast_tick == tick)
         bursts = going & (blasting(jnp, kinds, self._radius) | (kinds == FLASH))
+        if charges:
+            bursts = bursts.at[self._static_slots - 1].set(going[self._static_slots - 1])
         if fire["fire_start"] is None:
             shares = self._shares(batch, bursts, spots, kinds, sources, core)
         else:
@@ -849,7 +929,8 @@ class JaxExplosives(ExplosiveSettings):
                 usable = due & (target >= 0) & (unset <= enemy.any())
             usable = usable & self._enabled[kind] & alive[agent] & (count[agent, kind] > 0)
             thrown = kind != LAUNCHER
-            used = usable & jnp.where(thrown, self._throw[lying[agent], area[agent], target], True)
+            # A charge has its own, shorter reach: the landing table alone knows it.
+            used = usable & jnp.where(thrown & (kind != C4), self._throw[lying[agent], area[agent], target], True)
             # A throw is level 0's: its flight, cook and fuse come from the landing table, for a player and for a
             # scripted command alike.
             players = self.policy_throws
@@ -862,7 +943,7 @@ class JaxExplosives(ExplosiveSettings):
                 assert drop_area is not None
                 # The holder dies with the grenade armed in the hand: it drops and goes off on the rest of its fuse.
                 # A grenade kept in the hand falls where its holder died, still on its cooked fuse.
-                armed = live & (state[i] == PENDING) & thrown & (lost[agent] | ~alive[agent])
+                armed = live & (state[i] == PENDING) & thrown & (kind != C4) & (lost[agent] | ~alive[agent])
                 held = armed & local[i]
                 held = held & (drop_tick[i] < 0) & (blast_tick[i] > tick)
                 drop_tick = drop_tick.at[i].set(jnp.where(held, tick, drop_tick[i]))
@@ -930,10 +1011,26 @@ class JaxExplosives(ExplosiveSettings):
                 launch_speed = launch_speed.at[i].set(jnp.where(fires, speed, launch_speed[i]))
             blast_tick = blast_tick.at[i].set(jnp.where(lands, jnp.maximum(fuse_at, tick + 1), blast_tick[i]))
 
+            goes_off = charges and i == self._static_slots - 1
+            if charges and not goes_off:
+                # The charge of a thrower who died is gone, in the hand or in the air.
+                gone = (state[i] == PENDING) & (kind == C4) & (lost[agent] | ~alive[agent])
+                state = state.at[i].set(jnp.where(gone, NOTHING, state[i]))
             off = live & (state[i] == PENDING) & (blast_tick[i] == tick)
             state = state.at[i].set(jnp.where(off, GONE_OFF, state[i]))
             centre = spots[i]
-            blasts = off & blasting(jnp, kind, self._radius)
+            blasts = off if goes_off else off & blasting(jnp, kind, self._radius)
+            if charges and not goes_off:
+                lands_now = off & (kind == C4)
+                assert land_release is not None
+                laid = {
+                    "charge_state": LYING,
+                    "charge_tick": jnp.maximum(land_release[i] + self._trigger_ready, tick),
+                    "charge_at": centre,
+                    "charge_area": sources[i],
+                }
+                for name, value in laid.items():
+                    charge[name] = charge[name].at[agent].set(jnp.where(lands_now, value, charge[name][agent]))
             if launcher:
                 dud = off & (kind == LAUNCHER) & ~launch_armed[i]
                 blasts = blasts & ~dud
@@ -1061,6 +1158,8 @@ class JaxExplosives(ExplosiveSettings):
             own["local"], own["release"] = local, release
             if drop_tick is not None:
                 own["drop_tick"], own["drop_at"], own["drop_area"] = drop_tick, drop_at, drop_area
+        if charges:
+            own.update(charge)
         if victims is not None:
             own["command_victims"] = victims
         if damage is not None:
@@ -1069,12 +1168,12 @@ class JaxExplosives(ExplosiveSettings):
 
 
 def blasting(xp: Any, kind: Any, radius: Any) -> Any:
-    """Which kinds do damage when they go off: not smoke and not a flash, and only with a radius. A fire kind does its
-    first hit so, and then burns.
+    """Which kinds do damage at the end of their flight: not smoke and not a flash, not a charge (it lies until its
+    trigger sets it off), and only with a radius. A fire kind does its first hit so, and then burns.
     `xp` is `numpy` or `jax.numpy`; `radius` is the table of the radius of each kind (a kind past its end has the
     last one's, as a device array reads it)."""
     reach = radius[xp.minimum(kind, radius.shape[0] - 1)]
-    return (kind != SMOKE) & (kind != FLASH) & (reach > 0)
+    return (kind != SMOKE) & (kind != FLASH) & (kind != C4) & (reach > 0)
 
 
 __all__ = ["JaxExplosives", "blasting"]

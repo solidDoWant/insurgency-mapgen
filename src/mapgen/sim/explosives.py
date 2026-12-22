@@ -92,7 +92,11 @@ PRONE_ROLL_UP_SPEED: Final = 200.0
 PRONE_EYE_HEIGHT: Final = 16.0
 # The halvings of a flight time in `launch_pitch`: a few seconds halved this often is far below a millionth of one.
 _HALVINGS: Final = 44
-# The explosives thrown by hand. The throw matrix is one for all of them.
+# The throw speeds of a charge, standing and prone: `GrenadeThrowSpeed` and `GrenadeThrowSpeedProne` of
+# `weapon_c4_clicker` and `weapon_c4_ied` in the server's theater.
+CHARGE_THROW_SPEED: Final = 400.0
+PRONE_CHARGE_THROW_SPEED: Final = 350.0
+# The grenades thrown by hand. The throw matrix is one for all of them; a charge has its own reach.
 THROWN: Final = ("grenade_anm14", "grenade_f1", "grenade_m18", "grenade_m67", "grenade_m84", "grenade_molotov")
 # A grenade lands on the floor; the aim point is this high above the centre of the target area.
 LAND_HEIGHT: Final = 8.0
@@ -288,9 +292,9 @@ def build_tables(sim: SimMap, mesh: CollisionMesh, values: Mapping[str, object] 
         radii,
         throw_speed(document).value,
         tuple(blast_exposure(sim, r) for r in radii),
-        np.packbits(landing.valid.all(axis=-1), axis=1),
+        np.packbits(landing.grenades().all(axis=-1), axis=1),
         landing,
-        np.packbits(prone.valid.all(axis=-1), axis=1),
+        np.packbits(prone.grenades().all(axis=-1), axis=1),
         prone,
     )
 
@@ -360,7 +364,9 @@ def read_tables(path: Path, sim: SimMap) -> ExplosiveTables:
 
 __all__ = [
     "ARC_SEGMENTS",
+    "CHARGE_THROW_SPEED",
     "DEFAULT_GRAVITY_FACTOR",
+    "PRONE_CHARGE_THROW_SPEED",
     "PRONE_EYE_HEIGHT",
     "PRONE_ROLL_SPEED",
     "PRONE_ROLL_UP_SPEED",
