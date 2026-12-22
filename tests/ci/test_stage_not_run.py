@@ -51,8 +51,8 @@ def test_a_stopped_stage_names_every_file_it_did_not_finish(tmp_path: Path, work
     assert done.returncode == 124
     assert done.stdout.splitlines()[-3:] == [
         "=== 4 tests in 2 files did not run: the stage stopped first ===",
-        "FAILED test_b.py - did not run: 2 of 3 tests",
-        "FAILED test_c.py - did not run: 2 of 2 tests",
+        "NOT RUN test_b.py: 2 of 3 tests",
+        "NOT RUN test_c.py: 2 of 2 tests",
     ], done.stdout + done.stderr
 
 

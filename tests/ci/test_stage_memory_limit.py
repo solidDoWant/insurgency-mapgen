@@ -2,6 +2,8 @@
 
 import importlib.util
 import re
+import subprocess
+from pathlib import Path
 from types import ModuleType
 
 from tests.ci import stage_closure as sc
@@ -58,3 +60,23 @@ def test_a_failed_test_beside_a_killed_stage_still_counts() -> None:
     verdict = _guard().classify(_runs(FAILED_WORKER + _own_limit_line(), "FAILED tests/sim/test_b.py::test_b\n"))
     assert verdict["kind"] == "test"
     assert [stage["name"] for stage in verdict["stages"]] == ["sim-1"]
+
+
+def _not_run_lines(folder: Path) -> str:
+    """What a stage prints last when it was stopped or killed before one of its two tests ended."""
+    plan = folder / "plan"
+    quick, hangs = "tests/sim/test_b.py::test_quick", "tests/sim/test_b.py::test_hangs"
+    plan.write_text(f"{quick}\n{hangs}\ndone {quick}\n")
+    script = str(sc.ROOT / "scripts/ci/stage-not-run.sh")
+    return subprocess.run([script, plan], capture_output=True, text=True, check=True).stdout
+
+
+def test_a_killed_stage_that_names_what_it_did_not_run_has_no_failed_test(tmp_path: Path) -> None:
+    # `timeout` returns 137 when pytest does not end within 10 s of the stop, and then no line tells of the hang guard.
+    lines = _not_run_lines(tmp_path)
+    assert "tests/sim/test_b.py: 1 of 2 tests" in lines
+    assert _guard().classify(_runs(lines))["kind"] == "infra"
+    # CI cuts a long report anywhere.
+    assert {_guard().classify(_runs(lines[:end]))["kind"] for end in range(1, len(lines))} == {"infra"}
+    verdict = _guard().classify(_runs("FAILED tests/sim/test_a.py::test_a\n" + lines))
+    assert verdict["kind"] == "test"
