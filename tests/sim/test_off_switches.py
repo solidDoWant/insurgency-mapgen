@@ -27,7 +27,6 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         ),
         "each stage sets its own gun": ("guns",),
         "one launcher for a whole run, which excludes the mix": ("launcher",),
-        "open: rockets and grenade launchers": ("launcher_mix", "launcher_share"),
         "the positional stage turns it on for itself": ("target_fires",),
         "open: `stages` turns the jump on with the stage and the exam of the jump": ("jumping",),
         "the settings of another level": (
@@ -56,7 +55,6 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         "the gait and stance come from the order": ("crouch",),
         "stock guns have no barrel length in the theater": ("weapon_reach",),
         "one launcher for a whole run, which excludes the mix": ("launcher",),
-        "open: rockets and grenade launchers": ("launcher_mix", "launcher_share"),
         "open: the slide": ("stage.features.slide",),
         "open: `stages` turns the jump on with the stage and the exam of the jump": ("jumping",),
         "open: TUG allows a reload in a sprint": ("allow_reload_sprint",),
@@ -67,7 +65,6 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         "level 2 teaches objectives and counterattacks": (
             *("stage.features.counterattacks", "stage.features.objectives", "stage.features.stages"),
         ),
-        "open: level 0 does not carry out the order of a launcher shot yet": ("launcher_orders",),
         "a rule of a server plugin, not of the game": ("stage.features.explosives.player_burn",),
         "`Features.flash` turns the flash on": ("stage.features.explosives.flash",),
         "the old kill-rate path, which only the calibration plays": ("stage.features.armour",),
@@ -80,8 +77,10 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         "the order gives the urgency, drawn for each task": ("urgency", "task_urgency"),
         "level 2 draws the chance of a lost report": ("report_drop",),
         "open: the slide": ("stage.features.slide",),
+        "open: `stages` turns the jump on with the stage and the exam of the jump": ("jumping",),
         "a drawn kit brings its own second gun": ("secondary_gun",),
         "off means that each round draws its supply points from the range": ("kit_budget",),
+        "`supply_share` of `trainer/level1.yaml` turns it on for a share of the rounds": ("supply",),
         "the exam sets it for its games against the server's own bots": ("stock_team",),
         "players whose flashlight is always on; a bot switches its own on by order": ("position_noise.glare.lit",),
         "open: the C4 and the IED": ("stage.features.explosives.c4",),
@@ -107,6 +106,7 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         "the trainer and the exam set it for each game": ("opponent_commanded", "stock_defenders"),
         "open: the C4 and the IED": ("stage.features.explosives.c4",),
         "open: the slide": ("stage.features.slide",),
+        "open: `stages` turns the jump on with the stage and the exam of the jump": ("jumping",),
     },
 }
 

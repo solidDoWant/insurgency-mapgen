@@ -20,7 +20,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import level0hook, level0orderinput, level1env, level1guns, level1heads
+from mapgen.sim import level0hook, level0launcher, level0orderinput, level1env, level1guns, level1heads
 from mapgen.sim.areafeatures import FEATURES
 from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.grenadeenv import GRENADES, Episode
@@ -44,8 +44,6 @@ SPRINT: Final = 3  # as `level0orderinput.speed_class` counts
 ONE_SIDED: Final[dict[tuple[str, Any, str], str]] = {
     # The network's features do not hold it: level 0 passes the switch on to the gun.
     ("switch_to", True, HEADS): "#3932",
-    # Open: no level-0 stage practises an ordered launcher round yet. It is a shot, not a throw of the grenade stage.
-    ("throw_kind", KINDS.index("launcher"), HEADS): "#50",
     # The grenade stage does not throw the charge.
     ("throw_kind", KINDS.index("c4"), HEADS): "#3916",
     # Level 1 orders the weapon's own mode instead, which is this one for each gun that has it.
@@ -117,7 +115,6 @@ def _open_observation() -> Any:
         enemy_known=there,
         enemy_in_sight=there & (np.arange(SLOTS) > 0),
         explosives_held=np.ones((*one, len(KINDS)), np.int32),
-        may_order_launcher=np.ones(one, np.bool_),  # as in a round with a weapon cache
         ammo=np.full(one, 5),
         magazine_capacity=np.full(one, 30),
         magazines=np.full(one, 3),
@@ -168,6 +165,9 @@ def _given() -> Values:
                 # The order names the area that the bot stands in, or another one.
                 there = order._replace(move_to=jnp.ones(1, jnp.int32), move_next=jnp.full(1, -1))
                 there = jax.tree.map(jnp.atleast_1d, there)  # some fields hold one value for all bots
+                # Level 0 takes the launcher out for its order, and never reads it as a throw.
+                away = jax.tree.map(jnp.asarray, level0launcher.fresh((1,)))
+                there = level0launcher.carried_out(there, away, jnp.float32(0.0))
                 for stays in (True, False):
                     read = with_area_move_point(there, jnp.ones((1, 3)), jnp.ones(1, jnp.bool_), jnp.array([stays]))
                     # Level 0 reads the order after the conflict rows, in play as in training.

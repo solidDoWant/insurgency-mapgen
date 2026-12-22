@@ -4,6 +4,7 @@ their drawn weapon."""
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import jax
@@ -12,7 +13,16 @@ import numpy as np
 import pytest
 
 from mapgen.sim import level0guns, level0weapons, weapon_stats
-from mapgen.sim.level0env import Level0Config, Level0EnvError, _episode_hits, reset, rollout, scripted_policy
+from mapgen.sim.level0env import (
+    Level0Config,
+    Level0EnvError,
+    _episode_hits,
+    reset,
+    reset_counted,
+    rollout,
+    scripted_policy,
+)
+from mapgen.sim.weaponexam import at_class, at_weapon
 
 NO_ERROR = {
     "reaction_time": (0.0, 0.0),
@@ -102,6 +112,34 @@ def test_a_full_share_plays_launchers_only_and_no_share_draws_only_guns() -> Non
     none, _ = reset(jax.random.key(7), _config(0.0))
     assert not (np.asarray(none.launcher_kind) > 0).any()
     assert jnp.all(none.loadout_ammo < len(level0weapons.catalogue_weapons()))
+
+
+def test_a_setup_that_is_drawn_again_keeps_its_launcher_or_its_gun() -> None:
+    config = _config(0.25)
+    key = jax.random.key(8)
+    first, _ = reset(key, config)
+    # A rule that refuses every gun episode: with a new launcher draw each time, the whole batch would end up with one.
+    kept, _, setups = reset_counted(key, config, valid=lambda s: s.launcher_kind > 0)
+    assert int(np.asarray(setups.rejected).sum()) > 0
+    np.testing.assert_array_equal(np.asarray(kept.launcher_kind), np.asarray(first.launcher_kind))
+    assert (np.asarray(kept.launcher_kind) == 0).any()
+
+
+@pytest.mark.parametrize("at", [lambda env: at_weapon(env, "weapon_l85a2"), lambda env: at_class(env, "smg")])
+def test_the_exam_on_one_weapon_or_class_plays_no_launcher(at: Any) -> None:
+    env = SimpleNamespace(trainer=SimpleNamespace(env=_config(0.25), _scripted=None))
+    with at(env):
+        assert env.trainer.env.launcher_share == 0.0
+    assert env.trainer.env.launcher_share == 0.25
+
+
+def test_a_stage_that_leaves_launchers_out_plays_with_a_target_that_fires() -> None:
+    fires = {"falling": True, "target_fires": True}
+    with pytest.raises(Level0EnvError, match="target_fires"):
+        _config(0.25, **fires)
+    played = rollout(jax.random.key(4), _config(0.0, **fires), scripted_policy)
+    assert not (np.asarray(played.info.launcher_kind) > 0).any()
+    assert np.isfinite(np.asarray(played.rewards)).all()
 
 
 def test_the_aim_stage_of_a_curriculum_run_trains_on_launcher_and_drawn_gun_episodes(tmp_path: Path) -> None:

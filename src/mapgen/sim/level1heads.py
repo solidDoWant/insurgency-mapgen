@@ -195,6 +195,15 @@ def _target_areas(obs: Observation) -> Any:
     return jnp.concatenate([areas, jnp.broadcast_to(cache, (*areas.shape[:-1], 1)).astype(areas.dtype)], axis=-1)
 
 
+def _target_points(obs: Observation, rel: Any) -> Any:
+    """R x L x THROW_TARGETS x 3: where a launcher shot at each throw target is aimed, relative to the bot: at the
+    enemy, the middle of the nearby area (`rel`: the points of the area rows) or the middle of the weapon cache."""
+    near = jnp.take_along_axis(rel, _target_rows(obs)[..., SLOTS:, None], axis=-2)
+    shape = (*near.shape[:-2], 1, 3)
+    cache = jnp.zeros(shape) if obs.cache_position is None else jnp.asarray(obs.cache_position)[..., None, :]
+    return jnp.concatenate([slot_points(obs), near, jnp.broadcast_to(cache, shape)], axis=-2).astype(jnp.float32)
+
+
 def _target_reached(obs: Observation) -> Any:
     """R x L x THROW_TARGETS: the throw table reaches the area of the target."""
     rows = _target_rows(obs)
@@ -358,8 +367,6 @@ def head_masks(obs: Observation) -> dict[str, Any]:
     can_load = (jnp.asarray(obs.ammo) < jnp.asarray(obs.magazine_capacity)) & (jnp.asarray(obs.magazines) > 0)
     reload = jnp.stack([jnp.ones(shape, jnp.bool_), can_load], axis=-1)
     held = jnp.stack([jnp.asarray(obs.explosives_held)[..., k] > 0 for k in THROW_KINDS], axis=-1)  # R x L x kinds
-    may = jnp.zeros(shape, jnp.bool_) if obs.may_order_launcher is None else jnp.asarray(obs.may_order_launcher)
-    held = held.at[..., LAUNCHER_KIND_INDEX].set(held[..., LAUNCHER_KIND_INDEX] & may)
     exists = _target_exists(obs)  # R x L x targets
     # A hand throw needs the throw table to reach the target, and a charge its own; a launcher shot needs none.
     reached = jnp.stack(
@@ -486,7 +493,19 @@ def orders_from_choices(obs: Observation, choices: Choices, move_row: Any) -> He
     target = code % THROW_TARGETS
     area = jnp.take_along_axis(_target_areas(obs), target[..., None], axis=-1)[..., 0]
     thrown = throw > 0
+    # A launcher is aimed and fired like a gun, so its order aims at its own target and fires, whatever the aim, fire
+    # and speed heads chose: at the enemy when the bot sees it, else at the point.
+    launches = thrown & (kind_index == LAUNCHER_KIND_INDEX)
+    enemy = target < SLOTS
+    shot_slot = jnp.clip(target, 0, SLOTS - 1)
+    shot_point = jnp.take_along_axis(_target_points(obs, rel), target[..., None, None], axis=-2)[..., 0, :]
+    seen = jnp.take_along_axis(_slots(jnp.asarray(obs.enemy_in_sight, jnp.bool_)), shot_slot[..., None], axis=-1)
+    slot = jnp.where(launches, shot_slot, slot)
+    in_slot, in_sight = jnp.where(launches, enemy, in_slot), jnp.where(launches, seen[..., 0], in_sight)
+    has_point = has_point | launches
+    relative = jnp.where(launches[..., None], shot_point, relative)
     speed_choice = jnp.asarray(choices.speed)
+    speed_choice = jnp.where(launches & (speed_choice == SPRINT), RUN, speed_choice)
     prone = (jnp.asarray(choices.stance) == PRONE) & (speed_choice != SPRINT)
     kinds = jnp.asarray(THROW_KINDS, jnp.int32)
     orders = HeadOrders(
@@ -499,7 +518,7 @@ def orders_from_choices(obs: Observation, choices: Choices, move_row: Any) -> He
         aim_agent=jnp.full(aim.shape, -1, jnp.int32),
         has_aim_point=has_point,
         aim_point=jnp.where(has_point[..., None], position + relative, 0.0).astype(jnp.float32),
-        fire=(jnp.asarray(choices.fire) == 1) & (speed_choice != SPRINT),
+        fire=launches | ((jnp.asarray(choices.fire) == 1) & (speed_choice != SPRINT)),
         primitive_hold=jnp.asarray(HOLD_SECONDS, jnp.float32)[jnp.asarray(choices.primitive_hold)],
         primitive=jnp.where(has_point & ~prone, kind, NO_PRIMITIVE).astype(jnp.int32),
         primitive_side=side.astype(jnp.int32),

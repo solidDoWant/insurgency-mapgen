@@ -656,7 +656,8 @@ class Level0Config:
             raise Level0EnvError("launcher_mix and launcher are exclusive: a mix draws its launcher per episode")
         if self.launcher_share > 0.0 and not self.launcher_mix:
             raise Level0EnvError("a launcher_share needs launcher_mix rows to draw from")
-        if self.mixes_launcher and self.target_fires:
+        if self.mixes_launcher and self.launcher_share > 0.0 and self.target_fires:
+            # With a share of 0 every episode plays a gun, as in the stages that leave launchers out.
             raise Level0EnvError("a launcher mix does not play with target_fires yet")
         if self.mixes_launcher and self.target_health and not self.weapon_draw:
             # Only the drawn weapons' hit model has rows to hold the launchers' rounds beside the guns'.
@@ -2371,19 +2372,20 @@ def _gun_fields(
     *,
     weapon: dict[str, Any] | None = None,
     second: tuple[Any, Any] | None = None,
+    launcher_key: jax.Array | None = None,
 ) -> dict[str, Any]:
     """The gun's fields of a new batch: none with `guns` off. With `drawn` (the learner's and the target's
     weapon draws), each episode gets its own drawn, perturbed gun and recoil tables, with a row for
-    the `second` gun of `_second_draw` too. `weapon` as in `_draw`."""
+    the `second` gun of `_second_draw` too. `weapon` and `launcher_key` as in `_draw`."""
     if config.guns == "off":
         # A bot with the launcher inputs reads zeros where the stage has no gun.
         return {"launcher_zero": jnp.zeros(config.batch, jnp.bool_)} if config.launcher_mix else {}
     if drawn is not None and config.mixes_launcher:
-        return _drawn_mixed_gun_fields(config, key, drawn, second)
+        return _drawn_mixed_gun_fields(config, key, drawn, second, launcher_key)
     if drawn is not None:
         return _drawn_gun_fields(config, key, drawn, second)
     if config.mixes_launcher:
-        return _mixed_gun_fields(config, key)
+        return _mixed_gun_fields(config, key, launcher_key)
     held = weapon_tables(config) if weapon is None else weapon
     tables, gun = held["gun_table"], held["gun"]
     if config.guns == "full" and config.start_rounds > 0.0:
@@ -2397,11 +2399,13 @@ def _gun_fields(
     }
 
 
-def _mixed_gun_fields(config: Level0Config, key: jax.Array) -> dict[str, Any]:
+def _mixed_gun_fields(config: Level0Config, key: jax.Array, launcher_key: jax.Array | None = None) -> dict[str, Any]:
     """The gun fields of a batch with a launcher mix: each episode's own gun and recoil tables (the rifle's, or one
-    of the launcher rows'), its gun state and its weapon index, with the shared fields holding the rifle's."""
+    of the launcher rows'), its gun state and its weapon index, with the shared fields holding the rifle's.
+    `launcher_key` as in `_draw`."""
     rifle = level0guns.learner_gun(config.weapon, config.gun)
     k_pick, k_start = jax.random.split(key)
+    k_pick = k_pick if launcher_key is None else launcher_key
     tables, gun, pick, arming = level0guns.mixed(
         rifle, config.launcher_mix, config.launcher_share, k_pick, config.batch
     )
@@ -2478,11 +2482,13 @@ def _per_episode(mask: Any, launcher: Any, rifle: Any) -> Any:
     return jax.tree.map(pick, launcher, rifle)
 
 
-def _drawn_mixed_gun_fields(config: Level0Config, key: jax.Array, drawn: Any, second: Any = None) -> dict[str, Any]:
+def _drawn_mixed_gun_fields(
+    config: Level0Config, key: jax.Array, drawn: Any, second: Any = None, launcher_key: jax.Array | None = None
+) -> dict[str, Any]:
     """The gun fields of a batch with a launcher mix and a weapon draw: an episode that plays a launcher has the
     launcher's tables and gun state (`_mixed_gun_fields`), and every other episode its drawn weapon's
     (`_drawn_gun_fields`). A bot with a launcher carries no `second` gun."""
-    launchers = _mixed_gun_fields(config, key)
+    launchers = _mixed_gun_fields(config, key, launcher_key)
     mask = launchers["launcher_kind"] > 0
     rifle = _drawn_gun_fields(config, key, drawn, None if second is None else (second[0] & ~mask, second[1]))
     if second is not None:
@@ -4659,6 +4665,7 @@ def reset_counted(
             knob_ranges=knob_ranges,
             draw_shares=draw_shares,
             weapon=weapon,
+            launcher_key=_launcher_key(key),
         )
         # The route check judges the drawn walk: a setup may hold a bot or target still on purpose.
         walks = route_whole(drawn) & ~within_reach(drawn.route[:, 0], drawn.goal)
@@ -4751,6 +4758,13 @@ def _kind_draws(key: jax.Array, batch: int) -> jax.Array:
     return jax.vmap(lambda k: jax.random.uniform(jax.random.split(jax.random.fold_in(k, 1))[0], ()))(keys)
 
 
+def _launcher_key(key: jax.Array) -> jax.Array:
+    """The key that picks the launchers of a batch from its `key`: the one a first draw makes itself. An episode keeps
+    its launcher, or its gun, when its setup is drawn again. A rule that refuses the setups of one more often would
+    otherwise change `launcher_share`."""
+    return jax.random.split(jax.random.fold_in(key, 9))[0]
+
+
 def _draw(
     key: jax.Array,
     config: Level0Config,
@@ -4762,10 +4776,12 @@ def _draw(
     knob_ranges: jax.Array | None = None,
     draw_shares: jax.Array | None = None,
     weapon: dict[str, Any] | None = None,
+    launcher_key: jax.Array | None = None,
 ) -> tuple[Level0State, jax.Array]:
     """`config.batch` new episodes from `key` with the range bucket of each, and which of them found no area in
     their bucket. No validity rule. Without `whole_ring` the ring is left empty for the caller to cast. `tables`
-    are the maps' tables (default: `map_tables(config)`), `weapon` the weapon's (default: `weapon_tables(config)`)."""
+    are the maps' tables (default: `map_tables(config)`), `weapon` the weapon's (default: `weapon_tables(config)`).
+    `launcher_key` picks the episodes of a launcher mix that play a launcher, and which one (default: from `key`)."""
     t = map_tables(config) if tables is None else tables
     centers, neighbors, counts, visible, bounds, sight = t.centers, t.links, t.counts, t.visible, t.bounds, t.sight
     half_width, terrain, floors, link_floors = t.half_width, t.terrain, t.floors, t.link_floors
@@ -4836,6 +4852,7 @@ def _draw(
         drawn := _weapon_draws(config, key, exam_row, draw_shares, exam_group),
         weapon=weapon,
         second=second,
+        launcher_key=launcher_key,
     )
     state = Level0State(
         key=k_next,

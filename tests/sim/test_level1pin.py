@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -11,10 +12,18 @@ import pytest
 from flax import serialization
 
 from mapgen.sim import curriculum_run, fingerprint
-from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVEMENT
+from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVEMENT, LEVEL1_FIRE
 from mapgen.sim.grenadestage import THROW_FEATURES
 from mapgen.sim.level0hook import Level0Switches
-from mapgen.sim.level1pin import Level0PinError, Level0Spec, examine_checkpoint, parse_level0, pin_level0, record_level0
+from mapgen.sim.level1pin import (
+    Level0PinError,
+    Level0Spec,
+    examine_checkpoint,
+    parse_level0,
+    pin_level0,
+    record_level0,
+    refuse_untrained_launcher,
+)
 from mapgen.sim.level1run import settings_of
 from mapgen.sim.trainer import TrainConfig, initial_params, level0_net, read_config
 
@@ -219,6 +228,9 @@ def test_the_default_trainer_config_loads_and_its_checkpoint_is_kept_under_level
     assert (config.orders, config.senses, config.falling) == (True, True, True)
     pinned = pin_level0(_checkpoint(tmp_path, config=config.model_copy(update={"hidden": 8})), examiner=_no_exams)
     assert pinned.record["check"] == "ok"
+    # Launchers are in the mix that the owner chose, and level 1 fills their inputs.
+    assert (len(config.launcher_mix), config.launcher_share) == (2, 0.25)
+    assert pinned.switches.launcher
 
 
 def test_a_checkpoint_without_the_order_input_is_refused(tmp_path: Path) -> None:
@@ -227,16 +239,40 @@ def test_a_checkpoint_without_the_order_input_is_refused(tmp_path: Path) -> None
         pin_level0(spec, examiner=_no_exams)
 
 
+MIX = {"launcher_mix": ("weapon_rpg7", "weapon_at4"), "launcher_share": 0.25}
+
+
+def test_a_checkpoint_of_a_launcher_mix_is_kept_and_its_plug_fills_the_launcher_inputs(tmp_path: Path) -> None:
+    pinned = pin_level0(_checkpoint(tmp_path, config=CONFIG.model_copy(update=MIX)), examiner=_no_exams)
+    assert pinned.record["check"] == "ok"
+    assert pinned.switches.launcher
+
+
 @pytest.mark.parametrize(
-    ("update", "named"),
-    [({"launcher": "weapon_rpg7"}, "launcher")],
+    ("mix", "launcher_stage", "cache_share", "refused"),
+    [
+        (MIX, True, 0.25, False),
+        ({}, True, 0.0, True),
+        ({**MIX, "launcher_share": 0.0}, True, 0.0, True),
+        ({}, False, 0.25, True),
+        ({}, False, 0.0, False),
+    ],
 )
-def test_a_checkpoint_with_an_input_level1_does_not_fill_is_refused(
-    tmp_path: Path, update: dict[str, Any], named: str
+def test_a_run_that_may_order_a_launcher_shot_refuses_a_level0_without_launcher_episodes(
+    tmp_path: Path, mix: dict[str, Any], launcher_stage: bool, cache_share: float, refused: bool
 ) -> None:
-    spec = _checkpoint(tmp_path, config=CONFIG.model_copy(update={"guns": "aim", **update}))
-    with pytest.raises(Level0PinError, match=rf"{named} input.*retrain"):
-        pin_level0(spec, examiner=_no_exams)
+    config = CONFIG.model_copy(update=mix)
+    pinned = pin_level0(_checkpoint(tmp_path, config=config), examiner=_no_exams)
+    (tmp_path / "run" / "config.yaml").write_text(json.dumps(config.model_dump(mode="json")), encoding="utf-8")
+    level1, _ = settings_of({"stage": LEVEL1_FIRE.name, "heads": True, "kit_stats": True})
+    features = level1.stage.features
+    explosives = replace(features.explosives, launcher=launcher_stage)
+    level1 = replace(level1, stage=replace(level1.stage, features=replace(features, explosives=explosives)))
+    if refused:
+        with pytest.raises(Level0PinError, match="not trained with launchers"):
+            refuse_untrained_launcher(pinned, level1, cache_share)
+    else:
+        refuse_untrained_launcher(pinned, level1, cache_share)
 
 
 @pytest.mark.parametrize("update", [{"ray_crouch": True}, {"ray_step": 48.0}])
@@ -282,6 +318,8 @@ def test_a_refused_run_records_the_refusal_in_run_json_and_still_raises(tmp_path
     run = tmp_path / "run"
     run.mkdir()
     with pytest.raises(Level0PinError, match="action_heads"):
-        _check_level0(run, {"level0": {"path": str(spec.path), "sha256": spec.sha256}})
+        _check_level0(
+            run, {"level0": {"path": str(spec.path), "sha256": spec.sha256}}, settings_of({"kit_stats": True})[0], 0.0
+        )
     recorded = json.loads((run / "run.json").read_text())["level0"]
     assert (recorded["check"], recorded["fields"]) == ("retrain", ["action_heads"])

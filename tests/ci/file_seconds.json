@@ -190,6 +190,7 @@
   "tests/sim/test_ladder_values.py": 1.4,
   "tests/sim/test_ladderallowance.py": 61.89,
   "tests/sim/test_launcher_flight.py": 71.53,
+  "tests/sim/test_launcher_mix_training.py": 500.0,
   "tests/sim/test_launchers.py": 0.33,
   "tests/sim/test_league.py": 0.56,
   "tests/sim/test_lean.py": 61.26,

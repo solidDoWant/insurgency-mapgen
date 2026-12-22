@@ -46,7 +46,18 @@ import numpy as np
 from jax.core import Tracer
 
 from mapgen.model.navgraph import JUMP_HEIGHT, STEP_HEIGHT
-from mapgen.sim import bipod, breakage, jumping, kit_values, leaning, level0recoil, viewpunch, water, weightmotion
+from mapgen.sim import (
+    bipod,
+    breakage,
+    jumping,
+    kit_values,
+    leaning,
+    level0launcher,
+    level0recoil,
+    viewpunch,
+    water,
+    weightmotion,
+)
 from mapgen.sim import rays as ray_ring
 from mapgen.sim.armour import group_factor
 from mapgen.sim.bullet_damage import HIT_GROUPS
@@ -668,6 +679,7 @@ class Level0Switches(NamedTuple):
     the waits and the speeds of prone; on unless a test takes it away) and `weapon_lowering` (a sprint, a slide or a
     wall within `weapon_reach` of the eye lowers the weapon, which then fires no round) and `ladders`
     (`ladder_training`: the network reads the next link of the order's route, `level0io.next_link_input`).
+    `launcher` (`launcher_mix`): the network reads whether its launcher is out and whether a switch is under way.
     `loadout_guns` is the gun mode (`off`, `aim`, `full`) of a network trained with `episode_loadout`, which reads its
     own weapon's stat vector (`level0loadout.weapon_vectors`, with the bursts columns when `loadout_bursts`); None when
     it reads none. `loadout_drawn`: it was trained with drawn guns (`weapon_draw`), so it reads the vector of a drawn
@@ -684,6 +696,7 @@ class Level0Switches(NamedTuple):
     own_armour: bool = False
     own_weight: bool = False
     loadout_drawn: bool = False
+    launcher: bool = False
 
 
 def _with_weight(curves: Any, motors: MotorState) -> MotorState:
@@ -715,6 +728,14 @@ def gun_vectors(catalogue: Sequence[str | DrawnGun], guns: str, bursts: bool, dr
         else:
             rows[gun] = np.where(played, _stat_vector(gun), 0.0).astype(np.float32)
     return np.stack([rows[gun] for gun in catalogue])
+
+
+def _launcher_vector(row: str, guns: str, bursts: bool) -> jax.Array:
+    """The stat vector that a learner reads with the launcher of table `row` in its hands, as in its training."""
+    from mapgen.sim import level0guns, level0loadout, level0weapons  # noqa: PLC0415
+
+    played = level0loadout.played_columns(guns, drawn=True, bursts=bursts)
+    return jnp.asarray(level0weapons.launcher_vector(level0guns.blast_damage(row), played))
 
 
 @cache
@@ -761,6 +782,20 @@ def armour_class_of(factors: Any) -> jax.Array:
     return jax.nn.one_hot(nearest, len(classes), dtype=jnp.float32)
 
 
+@cache
+def _holster_of(gun: str | DrawnGun) -> float:
+    """The seconds that putting one gun of a catalogue away takes; the draw time where it is not measured, as in
+    `mapgen.sim.jaxguns.switch_seconds`. An empty hand takes none."""
+    from mapgen.sim import weapon_stats  # noqa: PLC0415
+
+    doc = weapon_stats.load()
+    name, upgrades = (gun, ()) if isinstance(gun, str) else (gun.weapon, gun.upgrades)
+    if name not in doc["weapons"]:
+        return 0.0
+    played = weapon_stats.gun(doc, weapon_stats.configure(doc, name, upgrades))
+    return float((played.draw if played.holster is None else played.holster) or 0.0)
+
+
 class Level0Hook:
     """A JAX hook that wraps `policies` and plays `level0` (a frozen level 0: `(carry, input, order) -> (intents,
     carry)`) for the players of `team` through the motor, and the scripted level 0 for the players of
@@ -799,7 +834,17 @@ class Level0Hook:
         pickups: bool = False,
         gun_catalogue: Sequence[str | DrawnGun] = (),
         sights: bool = False,
+        launcher: str | None = None,
     ) -> None:
+        # The launcher that the learners play themselves (`mapgen.sim.level0launcher`), a row of the launcher table.
+        self.launcher: level0launcher.Times | None = None
+        self.launcher_vector: Any = None
+        if launcher is not None and level0 is not None and switches is not None and switches.launcher:
+            self.launcher = level0launcher.times_of(launcher)
+            self._holsters = jnp.asarray([_holster_of(gun) for gun in gun_catalogue] or [0.0], jnp.float32)
+            if switches.loadout_guns is not None:
+                self.launcher_vector = _launcher_vector(launcher, switches.loadout_guns, switches.loadout_bursts)
+        self._launcher_row = launcher
         self.pickups = pickups
         self.sights = sights
         self.gun_catalogue = tuple(gun_catalogue)
@@ -981,6 +1026,7 @@ class Level0Hook:
             # The area each learner's last order named (-1: none), and whether the bot stood in it when that began.
             "ordered_to": np.full((rounds, learned), -1, np.int32),
             "stays": np.zeros((rounds, learned), np.bool_),
+            **self._launcher_state(batch, rounds, learned),
         }
         if self.field is not None and self.field.gates is not None:
             # The time from which each door stands open (`mapgen.sim.doors.walk_through`).
@@ -1020,6 +1066,14 @@ class Level0Hook:
             np.full((rounds, ordered), -1.0, np.float32),
         )
         return orders, {} if learned else {"search": search}
+
+    def _launcher_state(self, batch: JaxBatch, rounds: int, learners: int) -> dict[str, Any]:
+        """The learners' launchers at the start (none in play: nothing), and in the batch's state the line of each
+        agent's launcher round where the agent aims it itself (else not finite)."""
+        if self.launcher is None:
+            return {}
+        batch.state["launch_direction"] = np.full(np.shape(batch.state["positions"]), np.nan, np.float32)
+        return {"hands": level0launcher.fresh((rounds, learners))}
 
     def _script_queue(self) -> Any:
         """One scripted bot's queue of intents on their way before the first step: idle ones."""
@@ -1065,6 +1119,7 @@ class Level0Hook:
             self.pickups,
             self.recoil_tables is not None,
             self.sights,
+            None if self.launcher is None else self._launcher_row,
         )
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:  # noqa: PLR0912, PLR0915 - one tick of the bots: each step of their motor and world
@@ -1098,7 +1153,7 @@ class Level0Hook:
         )
         sightings = (mine["sighted"], mine["seen_times"], mine["seen_points"])
         ordered = (mine["ordered_to"], mine["stays"])
-        script_queue = mine["script_queue"]
+        script_queue, hands, launches = mine["script_queue"], mine.get("hands"), None
         if jax.tree.leaves(script_queue):
             intents, script_queue = jax.vmap(delayed_order)(script_queue, intents, mine["early"][count:])
         if count:
@@ -1108,6 +1163,7 @@ class Level0Hook:
             )
             orders, ordered = self._with_move_points(batch, self._orders(state, own), positions[learners], ordered)
             orders, queue = jax.vmap(delayed_order)(mine["queue"], orders, mine["early"][:count])
+            hands, orders, launches = self._hands(core, hands, orders, present[learners], now)
             mine_motors = jax.tree.map(lambda leaf: leaf[:count], motors)
             ammo = core["ammo_estimate"][learners] if "ammo_estimate" in core else jnp.zeros(count, jnp.float32)
             measured = core["draw_seconds"][learners] if "draw_seconds" in core else jnp.zeros(count, jnp.float32)
@@ -1141,6 +1197,7 @@ class Level0Hook:
                 own_weight=self._own_weight(core),
             )
             inputs = inputs._replace(view=jnp.stack([seen_yaw, seen_pitch], axis=-1))
+            inputs = self._launcher_inputs(inputs, hands, now)
             inputs = self._route_inputs(inputs, batch, positions[learners], orders)
             inputs, sightings = self._sightings(inputs, sightings, core, sight, orders.aim_at, mine_motors.tracking_lag)
             assert self.level0 is not None
@@ -1162,11 +1219,10 @@ class Level0Hook:
         intents = self._jump_orders(batch, positions[p], intents, motors.jump_held)
         guard, intents = self._unstuck(mine, intents, positions[p], walk_to, has_walk, tick)
         if self.jumping and "hands_free_at" in core:
-            # Nobody jumps while a throw runs.
-            intents = intents._replace(jump=intents.jump & (core["hands_free_at"][p] <= now))
+            intents = intents._replace(jump=intents.jump & self._no_throw_runs(core, hands, now))
         keys = jax.random.split(jax.random.fold_in(key, MOTOR_STREAM), p.shape[0])
         wall = self._wall_ahead(motors, core["gun_length"][p])
-        intents = standing_on_ladder(self._bipod_in_hand(core, intents), mine["climb_link"] >= 0)
+        intents = standing_on_ladder(self._bipod_in_hand(core, intents, hands, now), mine["climb_link"] >= 0)
         surface, over = self._bipod_surface(core, motors, intents)
         motors, drawn, sights_ready = self._sights_ready(core, mine, motors, now)
         intents = held_by_bipod(intents, motors.bipod_stance, surface)
@@ -1304,6 +1360,8 @@ class Level0Hook:
         if count:
             learned_part = jax.tree.map(lambda leaf: leaf[:count], intents)
             core, rest = self._requests(core, rest, learned_part, live[:count], tick)
+            pressed = live[:count] & learned_part.fire & ~lowered[:count] & (climb_link[:count] < 0)
+            core = self._launch(core, hands, launches, pressed, now)
         velocity = jnp.where(live[:, None], (climbed - positions[p]) / TICK, 0.0)
         tree = {
             "motor": moved,
@@ -1328,6 +1386,7 @@ class Level0Hook:
         if "recoil" in mine:
             tree["recoil"] = mine["recoil"]
             core, tree["recoil_key"] = self._kicks(core, moved, velocity, key)
+        tree |= {} if hands is None else {"hands": hands}
         if doors is not None:
             tree["doors"] = doors
         leaves = jax.tree_util.tree_leaves(tree)
@@ -1777,6 +1836,62 @@ class Level0Hook:
         place = jnp.where(seen[:, None], place, inputs.position)
         return inputs._replace(target_in_sight=seen, target_seen=place), (aim_at.astype(jnp.int32), times, points)
 
+    def _hands(self, core: State, hands: Any, orders: Order, live: Any, now: Any) -> tuple[Any, Order, Any]:
+        """The learners' launchers at this step, their orders as level 0 reads them, and the area of each launcher
+        order (-1: none). With no launcher in play the orders stay as they are."""
+        if self.launcher is None:
+            return hands, orders, None
+        p = self._players[: self._learners]
+        asked = live & (orders.throw_kind == level0launcher.LAUNCHER) & (orders.throw_area >= 0)
+        area = jnp.where(asked, orders.throw_area, -1)
+        held = core["explosive_count"][p, level0launcher.LAUNCHER]
+        free = core["hands_free_at"][p] <= now
+        away = self._holsters[self._guns_in_hand(core)] if self.gun_catalogue else jnp.float32(0.0)
+        hands = level0launcher.step(hands, self.launcher, wants=asked, held=held, free=free, now=now, holster=away)
+        return hands, level0launcher.carried_out(orders, hands, now), area
+
+    def _launch(self, core: State, hands: Any, area: Any, pressed: Any, now: Any) -> State:
+        """`core` with the learners' launcher shots: a press of fire with the launcher ready sends the round along the
+        view, in this tick. Until the launcher is away the gun is not in the hands."""
+        if hands is None:
+            return core
+        p = self._players[: self._learners]
+        fires = pressed & level0launcher.ready(hands, now) & (area >= 0)
+        kind, target = core["throw_request_kind"], core["throw_request_area"]
+        line = jnp.where(hands.out[:, None], level0launcher.view_direction(core["view"][p]), jnp.nan)
+        busy = level0launcher.busy(hands, now)
+        return {
+            **core,
+            "throw_request_kind": kind.at[p].set(jnp.where(fires, level0launcher.LAUNCHER, kind[p])),
+            "throw_request_area": target.at[p].set(jnp.where(fires, area, target[p])),
+            "launch_direction": core["launch_direction"].at[p].set(line.astype(jnp.float32)),
+            "hands_free_at": core["hands_free_at"]
+            .at[p]
+            .set(level0launcher.hands_free_at(hands, core["hands_free_at"][p], now)),
+            "fire_hold": core["fire_hold"].at[p].set(core["fire_hold"][p] | busy),
+        }
+
+    def _launcher_inputs(self, inputs: Level0Input, hands: Any, now: Any) -> Level0Input:
+        """`inputs` with what the bot knows of its launcher, for a network that reads it: whether it is out and whether
+        a switch is under way, and with it out its round, its reload and its stat vector in place of the gun's. A bot
+        with no launcher in play reads the zeros of a gun episode of level 0's launcher mix."""
+        if not self.switches.launcher:
+            return inputs
+        if hands is None:
+            away = jnp.zeros(jnp.shape(inputs.reloading), jnp.bool_)
+            return inputs._replace(launcher_out=away, launcher_switching=away)
+        loaded = jnp.where(hands.reloading, 0.0, 1.0)
+        vector = inputs.own_weapon
+        if vector is not None and self.launcher_vector is not None:
+            vector = jnp.where(hands.out[:, None], self.launcher_vector, vector)
+        return inputs._replace(
+            launcher_out=hands.out,
+            launcher_switching=(hands.until > now) & ~hands.reloading,
+            ammo_estimate=jnp.where(hands.out, loaded, inputs.ammo_estimate),
+            reloading=jnp.where(hands.out, hands.reloading, inputs.reloading),
+            own_weapon=vector,
+        )
+
     def _route_inputs(self, inputs: Level0Input, batch: JaxBatch, positions: Any, orders: Any) -> Level0Input:
         """`inputs` with what the learners' routes give: the next link of each order's move area (with ladders on),
         whether it is a ladder (on every map with one, as `_climb` plays them whatever the network reads), whether
@@ -1926,12 +2041,21 @@ class Level0Hook:
             slide=intents.slide & slides, slide_off=jnp.broadcast_to(~slides, jnp.shape(intents.slide))
         )
 
-    def _bipod_in_hand(self, core: State, intents: IntentArrays) -> IntentArrays:
+    def _no_throw_runs(self, core: State, hands: Any, now: Any) -> Any:
+        """Which bots may jump: nobody jumps while a throw runs. A launcher in a learner's hands is no throw, as in
+        level 0's own launcher episodes."""
+        free = core["hands_free_at"][self._players] <= now
+        if hands is None:
+            return free
+        return free.at[: self._learners].set(free[: self._learners] | level0launcher.busy(hands, now))
+
+    def _bipod_in_hand(self, core: State, intents: IntentArrays, hands: Any, now: Any) -> IntentArrays:
         """The intents with the bipod order only for a bot that holds a weapon with one: a learner whose gun in hand
-        has a bipod. A deployed bipod whose order this drops folds."""
+        has a bipod, with no launcher in its hands. A deployed bipod whose order this drops folds."""
         if intents.bipod is None or self.recoil_tables is None:
             return intents
-        has = self._recoil_in_hand(core).has_bipod
+        has = jnp.asarray(self._recoil_in_hand(core).has_bipod, jnp.bool_)
+        has = has if hands is None else has & ~level0launcher.busy(hands, now)
         held = jnp.zeros(intents.fire.shape, jnp.bool_).at[: self._learners].set(has)
         return intents._replace(bipod=jnp.asarray(intents.bipod, jnp.bool_) & held)
 
@@ -2034,6 +2158,14 @@ class Level0Hook:
 
         return jax.vmap(ahead)(motors, reaches)
 
+    @staticmethod
+    def _renewed_hands(mine: dict[str, Any], back: Any) -> dict[str, Any]:
+        """The learners' launchers (none in play: nothing), away for a bot that came back to life."""
+        if "hands" not in mine:
+            return {}
+        hands = jax.tree.map(lambda leaf: jnp.where(back, jnp.zeros_like(leaf), leaf), mine["hands"])
+        return {"hands": hands}
+
     def _renew(self, mine: dict[str, Any], back: Any, positions: Any, facing: Any = 0.0) -> dict[str, Any]:
         """A bot that came back to life starts over: a fresh motor where it stands, with its first view
         `facing`, no memory, no order on its way.
@@ -2058,6 +2190,7 @@ class Level0Hook:
             "fall_speed": jnp.where(back, 0.0, mine["fall_speed"]),
             "sighted": jnp.where(back[: self._learners], -1, mine["sighted"]),
             "ordered_to": jnp.where(back[: self._learners], -1, mine["ordered_to"]),
+            **self._renewed_hands(mine, back[: self._learners]),
             "view_punch": jnp.where(back[: self._learners, None], 0.0, mine["view_punch"]),
             "guard": jax.tree.map(
                 lambda fresh, old: jnp.where(back[self._learners :], fresh, old),

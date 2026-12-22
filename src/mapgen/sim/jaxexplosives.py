@@ -1235,6 +1235,9 @@ class JaxExplosives(ExplosiveSettings):
                     jax.random.uniform(jax.random.fold_in(stream, 2), (self.wobbles(), 2), minval=-1.0, maxval=1.0),
                     batch._solid_grid,
                     passed,
+                    (batch._eyes(core)[shooter], core["launch_direction"][shooter])
+                    if "launch_direction" in core
+                    else None,
                 )
 
             # A loop of at most one pass: a tick in which nobody fires a launcher works out no flight.

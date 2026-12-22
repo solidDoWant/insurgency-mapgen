@@ -12,6 +12,8 @@ benchmark playing the same class, so a weak rare class cannot hide behind the co
 `classes`, each with the `training` and `holdout` parts, and a stage passes only when it passes at every class too.
 `mapgen.sim.curriculum.StageDeclaration.class_rows` is the per-class report.
 
+Neither of these exams plays a launcher (`launcher_share` is 0 in them), so each judges the weapon or class it names.
+
 The exam's JSON holds the exam of the drawn weapons as before, and under `weapons` the exam on each held-out weapon
 (`{"weapon_l85a2": {...}, ...}`, each with the `training` and `holdout` parts). With the switch off nothing is
 added. `mapgen.sim.curriculum.StageDeclaration.weapon_rows` is the report: one row per weapon with the learner's
@@ -40,7 +42,7 @@ def switched_on(env: Any) -> bool:
 
 
 @contextlib.contextmanager
-def _at(env: Any, cache: str, name: str, **changes: str) -> Generator[None]:
+def _at(env: Any, cache: str, name: str, **changes: Any) -> Generator[None]:
     """Run the body with every exam episode of `env` set by `changes` (fields of the stage's `Level0Config`), and with
     scripted scores cached in `env.<cache>` under `name`."""
     trainer = env.trainer
@@ -71,13 +73,13 @@ def _at(env: Any, cache: str, name: str, **changes: str) -> Generator[None]:
 def at_weapon(env: Any, weapon: str) -> contextlib.AbstractContextManager[None]:
     """Run the body with every exam episode of `env` playing held-out `weapon`, and with scripted scores cached per
     weapon."""
-    return _at(env, "_weapon_caches", weapon, exam_weapon=weapon)
+    return _at(env, "_weapon_caches", weapon, exam_weapon=weapon, launcher_share=0.0)
 
 
 def at_class(env: Any, group: str) -> contextlib.AbstractContextManager[None]:
     """Run the body with every exam episode of `env` drawing its weapon from share group `group` alone, and with
     scripted scores cached per group."""
-    return _at(env, "_class_caches", group, exam_class=group)
+    return _at(env, "_class_caches", group, exam_class=group, launcher_share=0.0)
 
 
 def exam_on_weapons(env: Any, exam: Callable[[Any], dict[str, Any]], state: Any) -> dict[str, Any]:

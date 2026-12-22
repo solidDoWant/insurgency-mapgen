@@ -1314,7 +1314,7 @@ rows:
   - id: w23.launcher_switch
     rule: "A launcher takes a measured time to take out and to put away."
     source: measured
-    value: "launcher table. A launcher that is a weapon of its own comes out after the rifle is put away, so its time has the rifle's holster time in it. The wait after a shot, before the launcher can be put away, is not played: the game showed 0.7 to 0.8 s after the ammunition falls, and more measurements are under way. The launcher mix is off in the committed trainer settings."
+    value: "launcher table. A launcher that is a weapon of its own comes out after the rifle is put away, so its time has the rifle's holster time in it. The game measures the same: 1.71 s until the RPG-7 is ready and 1.53 s for the AT4, with an M4A1 in hand. It also accepts the switch back at once after a shot, as played here. The launcher mix of `trainer/config.yaml` plays it in the aim and move-and-shoot stages."
     implemented_at: [mapgen.sim.level0guns.launcher_gun]
     engine_check: tests/sim/test_level0_launcher.py::test_putting_the_at4_away_after_a_shot_takes_its_after_fire_holster_plus_the_played_weapons_draw
     parity_case: none
@@ -2074,23 +2074,43 @@ rows:
   - id: w54.launcher_flight
     rule: "A launcher round leaves the eye toward the aim point with an aim error. A rocket accelerates along its nose with no gravity, and its nose wobbles. A grenade round falls."
     source: engine
-    value: "13 measured rows for flight and timing. The wobble is a static read of `CBaseRocketMissile::AccelerateThink`: at the launch and then every `rocketwobblefrequency` seconds the nose turns by an even draw of up to `rocketwobble` degrees each way in yaw and in pitch, and the turns add up. Its first turn gives the measured first motion of the RPG-7 (0.5 degrees on each axis), so the launchers have no other spread. The turn later in the flight is not checked against the game. A wall, a pane, a fence and the floor of the hull field stop the round (static read of the trace mask). The last stage of level 1 turns launchers on: in each round one opponent with a launcher in its kit fires it at the nearest enemy. A learner may order a shot only in a round with a weapon cache (`Level1Config.launcher_orders`)."
+    value: "13 measured rows for flight and timing. The wobble is a static read of `CBaseRocketMissile::AccelerateThink`: at the launch and then every `rocketwobblefrequency` seconds the nose turns by an even draw of up to `rocketwobble` degrees each way in yaw and in pitch, and the turns add up. Its first turn gives the measured first motion of the RPG-7 (0.5 degrees on each axis), so the launchers have no other spread. The turn later in the flight is not checked against the game. A wall, a pane, a fence and the floor of the hull field stop the round (static read of the trace mask). The last stage of level 1 and the rounds with a weapon cache play rockets: a learned level 0 aims them with its own view, and the opponents fire them with an aim error."
     implemented_at: [mapgen.sim.launcher_flight.fly, mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: tests/sim/test_launcher_flight.py::test_a_rocket_leaves_as_wide_as_measured
     parity_case: launcher_flight
     used_by: [level1, level2]
     switch: {level1: stage.features.explosives.launcher, level2: stage.features.explosives.launcher}
-    owner: "#3962, #50: signed as later"
+    owner: "#3962, #50"
   - id: w55.launcher_level0
     rule: "In level 0 a launcher is a one-round gun with a cycle of its reload or 1 s and spread from the table. A shot is scored by the hit test."
     source: placeholder
-    value: "launcher table. The spread of a rocket is the disc with the root mean square of its first wobble turn, which is the measured one. Level 0 leaves out the later turns, which start after about 500 units. The spread of the grenade launchers is 0, as measured from the hip. Off in the committed trainer settings."
+    value: "launcher table. The spread of a rocket is the disc with the root mean square of its first wobble turn, which is the measured one. Level 0 leaves out the later turns, which start after about 500 units. The spread of the grenade launchers is 0, as measured from the hip. In `trainer/config.yaml` a launcher (M203 HE or RPG-7) is played in 0.25 of the aim and move-and-shoot episodes, by an owner decision (#50)."
     implemented_at: [mapgen.sim.level0guns.launcher_gun, mapgen.sim.launcher_flight.fly]
     engine_check: tests/sim/test_level0_launcher.py::test_a_rocket_leaves_as_wide_as_measured
     parity_case: none
     used_by: [level0]
     switch: {level0: launcher_mix}
-    owner: "#3962, #50: signed as later"
+    owner: "#3962"
+  - id: w55.launcher_order
+    rule: "A player takes the launcher out, waits until it is up, aims it, fires, and reloads it or puts it away."
+    source: placeholder
+    value: "Under level 1 a learned level 0 does it, with the measured times of the launcher table (`mapgen.sim.level0launcher`). The network aims and presses fire, and the round leaves along its view. Not so for the scripted bots, the opponents and level 2's own bots: the explosives code fires their round at the middle of a nav area with an aim error, at once and out of any hand. Two more parts are simpler than the game: the network's own choice to switch is not read under level 1, because the order says it, and level 1 does not see that a launcher is on its way out."
+    implemented_at: [mapgen.sim.level0launcher.step, mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: none
+    parity_case: unguarded
+    used_by: [level1, level2]
+    switch: {level1: stage.features.explosives.launcher, level2: stage.features.explosives.launcher}
+    owner: "#3962"
+  - id: w55.launcher_rounds
+    rule: "Each launcher fires its own round: the RPG-7 and the AT4 a rocket each, the M203 and the GP-25 an HE or a smoke round."
+    source: placeholder
+    value: "Not so at levels 1 and 2 yet: one environment plays one round type, the rocket of the RPG-7. An AT4 would fly as an RPG-7. The M203, the GP-25, the M79 and smoke rounds are not played there, and a drawn kit with an M79 has nothing to fire. Level 0 plays the M203 HE round and the RPG-7 in training."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: none
+    parity_case: unguarded
+    used_by: [level1, level2]
+    switch: {level1: stage.features.explosives.launcher, level2: stage.features.explosives.launcher}
+    owner: "#3962"
   - id: w56.cache_by_explosive
     rule: "The explosives and fires of the attackers take health from the active cache, which is destroyed when it has none left."
     source: measured

@@ -39,10 +39,10 @@ lean: true
 # It knows its own armour class and the weight it carries. The weight slows it, and its armour takes part of a hit.
 own_armour: true
 own_weight: true
-# A mix of rifle and launcher episodes in the aim and move-and-shoot stages (docs/dev/sim-trainer.md). Off here: it
-# changes the network input, and level 1 cannot pin a network with the launcher input yet. To train it, uncomment:
-# launcher_mix: [weapon_m203_he+underbarrel_m203_he, weapon_rpg7]
-# launcher_share: 0.25
+# A mix of rifle and launcher episodes in the aim and move-and-shoot stages (docs/dev/sim-trainer.md). The
+# share is an owner decision. A bot learns to take the launcher out, to aim it and to live with its one round.
+launcher_mix: [weapon_m203_he+underbarrel_m203_he, weapon_rpg7]
+launcher_share: 0.25
 ppo_iterations: 5000
 # The stage caps are safety limits: a stage normally ends when its held-out exam stops improving.
 skill_iterations: 5000
