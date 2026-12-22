@@ -51,6 +51,7 @@ SIM_PINNED_TESTS = (
     "tests/sim/test_parity_guard.py",
     "tests/sim/test_parity_puppets.py",
     "tests/sim/test_parity_moves.py",
+    "tests/sim/test_parity_pickup.py",
     "tests/sim/test_parity_sight.py",
     "tests/sim/test_parity_squads.py",
     "tests/sim/test_play_loop.py",

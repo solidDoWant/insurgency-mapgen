@@ -542,6 +542,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "reload_to_fire_gap": (_reload_to_fire_gap, 0.0),
     "ammo_count_after_reload": (_count_after_reload, 0.0),
     "pickup_search": (_pickup_search, 0.0),
+    "ordered_pickup": (world.ordered_pickups, 0.0),
     "spawn_rack_wait": (_rack_wait, 1e-5),
     "spread_cone": (functools.partial(_round_hits, SPREAD_CASE), None),
     "aim_error": (functools.partial(_round_hits, AIM_ERROR_CASE), None),
@@ -702,9 +703,11 @@ SQUAD_RULES = (
     "round_end",
     "through_a_body",
 )
+PICKUP_RULES = ("pickup_search", "ordered_pickup")
 OTHER_FILES: dict[str, tuple[str, ...]] = {
     "test_parity_squads.py": SQUAD_RULES,
     "test_parity_moves.py": MOVE_RULES,
+    "test_parity_pickup.py": PICKUP_RULES,
     "test_parity_puppets.py": PUPPET_RULES,
     "test_parity_sight.py": SIGHT_RULES,
 }
