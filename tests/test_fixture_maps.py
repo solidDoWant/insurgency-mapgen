@@ -324,7 +324,7 @@ def test_measure_fixture_keeps_the_outer_size_that_the_golden_throw_distances_we
 def test_measure_fixture_has_a_clear_pad_longer_than_the_longest_roll_for_each_bounce_surface(surface: str) -> None:
     vmf = load_vmf("fixture_measure")
     origin = _station(vmf, f"measure_bounce_{surface}")
-    # The farthest grenade of the golden bounce rows travels 1635 units along x.
+    # The farthest grenade of the golden bounce rows travels 1677 units along x.
     end = origin.x + 1700
     solids = [*vmf.brushes, *(s for e in vmf.entities for s in e.solids)]
     near = [

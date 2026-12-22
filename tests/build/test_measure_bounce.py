@@ -113,6 +113,6 @@ def test_golden_pads_differ_by_surface_as_the_rerun_measured() -> None:
     travel = {
         s: entries[f"grenade_bounce.weapon_m67.{s}.x_travel"]["expected"] for s in ("concrete", "dirt", "wood", "metal")
     }
-    assert travel == {"concrete": 1308.51, "dirt": 1372.77, "wood": 1346.03, "metal": 1267.26}
+    assert travel == {"concrete": 1294.82, "dirt": 1454.79, "wood": 1364.16, "metal": 1225.86}
     contacts = {entries[f"grenade_bounce.weapon_m67.{s}.first_contact"]["expected"] for s in travel}
     assert contacts == {27}
