@@ -11,13 +11,16 @@ import datetime as dt
 import io
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import textwrap
 import time
 import types
 import unittest
+import uuid
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # no __pycache__ in the checkout
@@ -1906,7 +1909,8 @@ class SchedulerTest(unittest.TestCase):
             "fingerprint": "fp",
             **run_extra,
         }
-        self.sched.finish("mid", 0)
+        self.sched.end("mid", 0)
+        self.wait_idle()
         return self.sched.state["sessions"]["worker:1"]
 
     def test_pr_ready_with_an_operator_comment_from_the_session_resumes_the_worker(self):
@@ -1963,12 +1967,226 @@ class SchedulerTest(unittest.TestCase):
     def test_precheck_failures_are_the_fail_lines_of_make_precheck(self):
         wt = Path(self.tmp.name) / "wt"
         wt.mkdir()
-        (wt / "Makefile").write_text("precheck:\n\t@echo 'PASS: a'; echo 'FAIL: b - why'; exit 1\n")
+        (wt / "Makefile").write_text("precheck:\n\t@echo 'PASS: a'; printf 'FAIL: b - why \\377\\n'; exit 1\n")
         self.assertEqual(
-            s.Scheduler.precheck_failures(self.sched, {"key": "k", "worktree": str(wt)}), ["FAIL: b - why"]
+            s.Scheduler.precheck_failures(self.sched, {"key": "k", "worktree": str(wt)}), ["FAIL: b - why \ufffd"]
         )
         (wt / "Makefile").write_text("precheck:\n\t@echo 'PASS: a'\n")
         self.assertEqual(s.Scheduler.precheck_failures(self.sched, {"key": "k", "worktree": str(wt)}), [])
+
+    def start_slow_precheck(self):
+        """Ends a worker whose precheck runs until the returned event is set."""
+        go = threading.Event()
+        self.addCleanup(go.set)
+
+        def slow(run):
+            go.wait(20)
+            return []
+
+        self.sched.precheck_failures = slow
+        wait_idle, self.wait_idle = self.wait_idle, lambda: None
+        self.sched.state["sessions"]["worker:1"] = {}
+        self.finish_pr_ready_run([], marker=f"no-process-{uuid.uuid4()}", worktree=None)
+        self.wait_idle = wait_idle
+        return go
+
+    def test_a_running_precheck_uses_no_slot_and_does_not_stop_the_loop(self):
+        self.write_config('{"slots": 1, "max_new_work_slots": 1}')
+        self.gh.snap = snap([issue(1), issue(2)])
+        go = self.start_slow_precheck()
+        self.sched.state["running"]["mid"]["tier"] = 5
+        began = time.time()
+        self.assertEqual(self.sched.reap(), 0)
+        self.sched.poll()
+        self.assertLess(time.time() - began, 10)
+        self.assertTrue(self.sched.state["running"]["mid"]["checking"])
+        self.assertEqual([e["key"] for e in self.events("launch")], ["worker:2"])
+        self.assertIn("prechecks: 1;", self.sched.status_text(brief=True))
+        self.assertEqual(self.sched.state["sessions"]["worker:1"], {})
+        go.set()
+        self.wait_idle()
+        self.assertEqual(self.sched.state["sessions"]["worker:1"]["handoff"]["state"], "pr-ready")
+
+    def end_workers(self, count):
+        """Ends `count` workers that hand back pr-ready."""
+        self.disable_planner()
+        log = Path(self.tmp.name) / "many.jsonl"
+        log.write_text(json.dumps({"type": "result", "result": "HANDOFF: pr-ready", "is_error": False}) + "\n")
+        for n in range(count):
+            self.sched.state["running"][f"j{n}"] = {
+                "key": f"worker:{n}",
+                "role": "issue-worker",
+                "started": s.iso(s.now_utc()),
+                "marker": f"no-process-{uuid.uuid4()}",
+                "log": str(log),
+                "claims": [],
+                "locks": [],
+            }
+            self.assertEqual(self.sched.end(f"j{n}", 0), 0)
+
+    def test_a_crash_in_a_precheck_does_not_count_as_a_pass(self):
+        def crash(run):
+            raise UnicodeDecodeError("utf-8", b"x", 0, 1, "bad byte")
+
+        self.sched.precheck_failures = crash
+        self.end_workers(1)
+        self.wait_idle()
+        sess = self.sched.state["sessions"]["worker:0"]
+        self.assertEqual(sess["handoff"]["state"], "incomplete")
+        self.assertIn("bad byte", sess["precheck_failed"][0])
+        self.assertEqual(len(self.events("precheck_error")), 1)
+
+    def test_only_three_prechecks_run_at_once_and_a_stop_starts_no_waiting_one(self):
+        go, began = threading.Event(), []
+        self.addCleanup(go.set)
+        self.sched.precheck_failures = lambda run: began.append(run["key"]) or go.wait(20) and []
+        self.end_workers(5)
+        deadline = time.time() + 5
+        while len(began) < 3 and time.time() < deadline:
+            time.sleep(0.02)
+        time.sleep(0.3)
+        self.assertEqual(len(began), 3)
+        self.sched.stop_prechecks()
+        go.set()
+        for check in self.sched.prechecks.values():
+            check["thread"].join(5)
+            self.assertFalse(check["thread"].is_alive())
+        self.assertEqual(len(began), 3)
+        self.assertEqual(len(self.sched.state["running"]), 5)
+
+    def test_every_way_out_of_the_loop_stops_the_prechecks(self):
+        def crash():
+            raise subprocess.TimeoutExpired("nix", 900)
+
+        for poll, changed in ((crash, False), (lambda: None, True)):
+            self.sched.prechecks_stopped = False
+            self.sched.poll = poll
+            self.sched.code_changed = lambda changed=changed: changed
+            old = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)}
+            try:
+                if changed:
+                    self.assertEqual(self.sched.run(), s.EXIT_RESTART)
+                else:
+                    self.assertRaises(subprocess.TimeoutExpired, self.sched.run)
+            finally:
+                for sig, handler in old.items():
+                    signal.signal(sig, handler)
+            self.assertTrue(self.sched.prechecks_stopped)
+
+    def run_once(self, precheck):
+        self.sched.precheck_failures = precheck
+        self.sched.poll = lambda: self.end_workers(1)
+        old = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)}
+        try:
+            return self.sched.run(once=True)
+        finally:
+            for sig, handler in old.items():
+                signal.signal(sig, handler)
+
+    def test_once_waits_for_the_precheck_it_started(self):
+        self.assertEqual(self.run_once(lambda run: time.sleep(0.5) or []), 0)
+        self.assertEqual(self.sched.state["running"], {})
+        self.assertEqual(self.sched.state["sessions"]["worker:0"]["handoff"]["state"], "pr-ready")
+
+    def test_a_signal_ends_the_wait_of_once(self):
+        go = threading.Event()
+        self.addCleanup(go.set)
+
+        def precheck(run):
+            os.kill(os.getpid(), signal.SIGTERM)
+            go.wait(20)
+            return []
+
+        self.assertEqual(self.run_once(precheck), 128 + signal.SIGTERM)
+        self.assertIn("j0", self.sched.state["running"])
+
+    def make_worktree(self, recipe):
+        wt = Path(self.tmp.name) / "wt"
+        wt.mkdir()
+        (wt / "Makefile").write_text(f"precheck:\n\t@{recipe}\n")
+        return wt
+
+    def test_a_precheck_left_by_a_killed_scheduler_ends_before_the_next_one_starts(self):
+        wt = self.make_worktree("sleep 60")
+        left = subprocess.Popen(["make", "precheck"], cwd=wt, start_new_session=True)
+        self.addCleanup(left.wait)
+        self.addCleanup(left.kill)
+        deadline = time.time() + 5
+        while s.proc_cmdline(left.pid).split() != ["make", "precheck"] and time.time() < deadline:
+            time.sleep(0.02)
+        other = Path(self.tmp.name) / "other"
+        other.mkdir()
+        self.sched.stop_stale_precheck(str(other))
+        self.assertIsNone(left.poll())
+        ended = []
+        threading.Thread(target=left.wait, daemon=True).start()
+        self.sched.precheck_failures = lambda run: []
+        self.end_workers(1)
+        self.sched.prechecks.pop("j0")["thread"].join(5)
+        self.sched.state["running"]["j0"]["worktree"] = str(wt)
+        self.sched.precheck_failures = lambda run: ended.append(left.poll()) or []
+        self.sched.reconcile()
+        self.wait_idle()
+        self.assertEqual(ended, [-signal.SIGTERM])
+
+    def test_the_time_limit_holds_when_a_child_outside_the_group_keeps_the_output_open(self):
+        wt = self.make_worktree("setsid sleep 20 & sleep 20")
+        self.sched.cfg["precheck_timeout_s"] = 1
+        began = time.time()
+        self.assertEqual(s.Scheduler.precheck_failures(self.sched, {"key": "k", "worktree": str(wt)}), [])
+        self.assertLess(time.time() - began, 12)
+
+    def test_a_restart_during_a_precheck_runs_it_again_and_keeps_the_exit_code(self):
+        self.start_slow_precheck()
+        after = s.Scheduler(
+            self.repo, github=self.gh, claude_bin="false", log_dir=self.sched.log_dir, out=io.StringIO()
+        )
+        self.assertEqual(after.state["running"]["mid"]["rc"], 0)
+        ran = []
+        after.precheck_failures = lambda run: ran.append(run["key"]) or ["FAIL: x"]
+        after.reconcile()
+        deadline = time.time() + 20
+        while after.state["running"] and time.time() < deadline:
+            time.sleep(0.05)
+            after.reap()
+        self.assertEqual(ran, ["worker:1"])
+        self.assertEqual(after.state["sessions"]["worker:1"]["precheck_failed"], ["FAIL: x"])
+
+    def test_a_worker_that_does_not_hand_back_pr_ready_gets_no_precheck(self):
+        log = Path(self.tmp.name) / "other.jsonl"
+        for text, rc in (("HANDOFF: incomplete", 0), ("HANDOFF: pr-ready", 1)):
+            log.write_text(json.dumps({"type": "result", "result": text, "is_error": rc != 0}) + "\n")
+            self.assertFalse(self.sched.wants_precheck({"role": "issue-worker", "log": str(log)}, rc))
+
+    def test_stop_prechecks_and_the_time_limit_end_the_whole_precheck(self):
+        wt = Path(self.tmp.name) / "wt"
+        wt.mkdir()
+        (wt / "Makefile").write_text("precheck:\n\t@sleep 60 & echo $$! >child; wait\n")
+        run = {"key": "k", "worktree": str(wt)}
+
+        def child_ended():
+            pid = int((wt / "child").read_text())
+            deadline = time.time() + 5
+            while s.pid_alive(pid) and "sleep" in s.proc_cmdline(pid) and time.time() < deadline:
+                time.sleep(0.05)
+            return "sleep" not in s.proc_cmdline(pid)
+
+        self.sched.cfg["precheck_timeout_s"] = 1
+        began = time.time()
+        self.assertEqual(s.Scheduler.precheck_failures(self.sched, run), [])
+        self.assertLess(time.time() - began, 30)
+        self.assertTrue(child_ended())
+        (wt / "child").unlink()
+        self.sched.cfg["precheck_timeout_s"] = 60
+        thread = threading.Thread(target=s.Scheduler.precheck_failures, args=(self.sched, run), daemon=True)
+        thread.start()
+        deadline = time.time() + 10
+        while not ((wt / "child").exists() and (wt / "child").read_text().strip()) and time.time() < deadline:
+            time.sleep(0.05)
+        self.sched.stop_prechecks()
+        thread.join(10)
+        self.assertFalse(thread.is_alive())
+        self.assertTrue(child_ended())
 
     def test_failed_precheck_converts_a_pr_opened_in_the_run_to_a_draft(self):
         self.sched.precheck_failures = lambda run: ["FAIL: x"]
@@ -2077,9 +2295,9 @@ class SchedulerTest(unittest.TestCase):
         self.gh.snap = snap([issue(1, status="status:todo")], [p])
         seen = []
         real = self.sched.finish
-        self.sched.finish = lambda job_id, rc: (
+        self.sched.finish = lambda job_id, *result: (
             seen.append(dict(self.sched.state["running"][job_id])),
-            real(job_id, rc),
+            real(job_id, *result),
         )
         self.sched.poll()
         self.wait_idle()
@@ -2229,9 +2447,9 @@ class SchedulerTest(unittest.TestCase):
         world = snap([issue(1, status="status:todo")], [p])
         seen = []
         real = self.sched.finish
-        self.sched.finish = lambda job_id, rc: (
+        self.sched.finish = lambda job_id, *result: (
             seen.append(dict(self.sched.state["running"][job_id])),
-            real(job_id, rc),
+            real(job_id, *result),
         )
         self.sched.launch(s.Job("worker:1", "issue-worker", 4, 1, "r", "t", 1, None, ()), world)
         self.wait_idle()
