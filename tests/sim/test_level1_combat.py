@@ -13,14 +13,14 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import weapon_stats, weaponlights
+from mapgen.sim import turning, weapon_stats, weaponlights
 from mapgen.sim.areafeatures import FEATURES
 from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.healthbit import HURT
 from mapgen.sim.jaxbatch import DeviceState
 from mapgen.sim.jaxsightmemory import JaxSightMemory
-from mapgen.sim.kits import attacker_weapons, kit_guns, secondary_of
+from mapgen.sim.kits import SECURITY_VEST, attacker_weapons, kit_guns, secondary_of
 from mapgen.sim.level1env import (
     KNOB_NAMES,
     KNOB_RANGES,
@@ -703,7 +703,7 @@ def test_a_player_that_comes_back_to_life_has_no_mark_of_its_last_life() -> None
 
 
 def test_an_enemy_kit_is_known_only_to_the_learner_that_saw_that_enemy() -> None:
-    env = _env(MANY, kit_stats=True)
+    env = _env(MANY, kit_stats=True, weapon_misread=0.0)
     weapons = attacker_weapons(len(env.batch.team))
     enemy = int(np.flatnonzero(env.batch.team != LEARNER_TEAM)[0])
     obs = env.observation()
@@ -725,7 +725,7 @@ def test_an_enemy_kit_is_known_only_to_the_learner_that_saw_that_enemy() -> None
 
 
 def _played_kits(weapons: list[str]) -> np.ndarray:
-    guns = kit_guns(weapons)
+    guns = kit_guns(weapons, vests=[SECURITY_VEST] * len(weapons))  # the vest adds spare magazines
     return weapon_stats.played_kit_vectors(
         weapon_stats.load(),
         weapons,
@@ -806,23 +806,20 @@ def test_with_the_health_noise_on_a_bot_reads_the_hurt_bit_and_the_flash_of_a_hi
     assert (np.asarray(obs.health_age) == 0.0).all()
 
 
-def _view_turns() -> float:
-    """The most any bot's view turns in one tick over two seconds with the position noise on, radians."""
+def test_with_the_switch_on_the_view_turns_no_faster_than_the_motor_limit_a_tick() -> None:
     env = _env(MANY, 3, **NOISY)
     env.play(None, seconds=0.5)
-    most = 0.0
+    # Each bot turns no faster than the rate it drew, and no stance turns faster than the active limit.
+    rates = np.asarray([knobs.turn_rate for knobs in env.episode.knobs[: len(env.batch.team)]])
+    limit = np.radians(np.minimum(rates, turning.ACTIVE_BASE_TURN_RATE)) * TICK
+    most = np.zeros(limit.shape)
     for _ in range(20):
         before = np.asarray(env.batch.state["view_yaw"]).copy()
         env.batch.step()
         delta = np.asarray(env.batch.state["view_yaw"]) - before
-        most = max(most, float(np.abs((delta + np.pi) % (2 * np.pi) - np.pi).max()))
-    return most
-
-
-def test_with_the_switch_on_the_view_turns_no_faster_than_the_motor_limit_a_tick() -> None:
-    limit = float(np.radians(180.0) * TICK)
-    turned = _view_turns()
-    assert 0.0 < turned <= limit + 1e-5
+        most = np.maximum(most, np.abs((delta + np.pi) % (2 * np.pi) - np.pi).max(axis=0))
+    assert most.max() > 0.0
+    assert (most <= limit + 1e-5).all(), (most, limit)
 
 
 def _remembered_error(seconds_ago: float, noise: PositionNoise | None, seeds: int) -> np.ndarray[Any, Any]:

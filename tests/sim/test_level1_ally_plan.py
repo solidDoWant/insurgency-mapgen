@@ -14,6 +14,7 @@ from mapgen.sim.level1env import Level1Env
 from mapgen.sim.level1order import GoalOrder, shortest_path
 from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.policy import DECISION_STEP
+from mapgen.sim.skillknobs import TeamSkills
 from mapgen.sim.teamchannels import CHANNELS
 from tests.sim.test_level1env import _env, _goto, no_action_batch
 
@@ -96,30 +97,54 @@ def test_a_new_order_shows_after_the_delay_and_the_old_plan_stays_until_then() -
     assert column[ids == other].min() == 1.0
 
 
+def _moved(env: Level1Env, tick: int) -> np.ndarray[Any, Any]:
+    """The velocity of each player at `tick`, from its places at that tick and the snapshot before."""
+    at = next(h for h in env._history if h.tick == tick)
+    before = [h for h in env._history if h.tick < tick][-1]
+    return np.asarray((at.positions - before.positions) / ((at.tick - before.tick) * TICK))
+
+
+def _by_callouts_only() -> Level1Env:
+    """Learners that never see each other and never look at the map, so only a callout tells of a teammate."""
+    env = _env(1, contract=True, team_skills=TeamSkills(map_period=0.0))
+    watch = env._watch_mates
+    env._watch_mates = lambda tick, sees_enemy, sees_mate: watch(tick, sees_enemy, None)  # type: ignore[method-assign]
+    return env
+
+
 def test_an_ally_velocity_is_the_called_out_one_and_stays_until_the_next_call() -> None:
-    env = _env(1, contract=True)
+    env = _by_callouts_only()
     assert not np.asarray(env.observation().ally_velocity).any()
     _walk(env, CHANNELS.position_period + CHANNELS.position_delay + DECISION_STEP)
     first = np.asarray(env.observation().ally_velocity)
     assert np.linalg.norm(first, axis=-1).max() > 0.0
     assert not first[:, 0, 0].any()
     assert not first[:, 1, 1].any()
-    # Out of sight or not, the row holds the last report: stopping changes nothing until the next call.
+    # Out of sight, the row holds the last report: stopping changes nothing until the next call.
     _play(env, 5)
     np.testing.assert_array_equal(np.asarray(env.observation().ally_velocity), first)
 
 
 def test_an_ally_velocity_matches_the_snapshots_of_the_called_out_tick() -> None:
-    env = _env(1, contract=True)
+    env = _by_callouts_only()
     _walk(env, CHANNELS.position_period + CHANNELS.position_delay + DECISION_STEP, _middle_area(env))
-    tick = round(CHANNELS.position_period / TICK)
-    at = next(h for h in env._history if h.tick == tick)
-    before = [h for h in env._history if h.tick < tick][-1]
-    moved = (at.positions - before.positions) / ((at.tick - before.tick) * TICK)
+    moved = _moved(env, round(CHANNELS.position_period / TICK))
     seen = np.asarray(env.observation().ally_velocity)
     assert np.linalg.norm(moved[:, 0]) > 0.0
     np.testing.assert_allclose(seen[:, 1, 0], moved[:, 0], atol=1e-3)
     np.testing.assert_allclose(seen[:, 0, 1], moved[:, 1], atol=1e-3)
+
+
+def test_the_velocity_of_an_ally_in_sight_is_the_one_it_has_now() -> None:
+    env = _env(1, contract=True, team_skills=TeamSkills(map_period=0.0))
+    # Past the first callout, so the row of a teammate in sight could still hold that older report.
+    _walk(env, CHANNELS.position_period + CHANNELS.position_delay + DECISION_STEP, _middle_area(env))
+    obs = env.observation()
+    sees = np.asarray(obs.ally_in_sight)[:, 0, 1]
+    now = _moved(env, int(env.batch.tick))[:, 1]
+    called = _moved(env, round(CHANNELS.position_period / TICK))[:, 1]
+    assert (sees & (np.linalg.norm(now - called, axis=-1) > 0.1)).any()
+    np.testing.assert_allclose(np.asarray(obs.ally_velocity)[sees, 0, 1], now[sees], atol=1e-3)
 
 
 def test_the_ally_plan_and_velocity_columns_give_the_same_bytes_twice() -> None:
