@@ -3424,6 +3424,7 @@ def passive_target(state: Level0State, armed: Level0State) -> Level0State:
     table = rows(armed.target_gun_table)
     return state._replace(
         target_gun=rows(armed.target_gun),
+        target_recoil_table=rows(armed.target_recoil_table),
         target_gun_table=table._replace(cutoff=jnp.zeros_like(table.cutoff)),
         target_hit_model=armed.target_hit_model,
         target_sees=jnp.zeros(count, jnp.bool_),

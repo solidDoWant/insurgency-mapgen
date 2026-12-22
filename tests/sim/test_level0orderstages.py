@@ -110,7 +110,7 @@ def test_a_run_with_orders_refuses_a_starting_checkpoint_without_them(tmp_path: 
     fingerprint.write_sidecar(checkpoint, fingerprint.level0_fingerprint(config.model_copy(update={"orders": False})))
     trainer = CurriculumTrainer(tmp_path / "run", {LEVEL0_MOVEMENT.name: env})
     with pytest.raises(CurriculumError, match="order interface"):
-        trainer.run(checkpoint=checkpoint)
+        trainer.run(start=LEVEL0_MOVEMENT.name, checkpoint=checkpoint)
 
 
 def test_orders_and_urgency_cannot_both_be_on() -> None:
