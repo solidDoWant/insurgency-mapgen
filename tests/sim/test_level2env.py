@@ -557,7 +557,8 @@ def test_each_bot_fires_its_own_guns_cycle_and_magazine() -> None:
         env.tick()
     fired = np.asarray(env.batch.hook_state[env._engage]["gun_clip"])
     assert (fired < clip).any()
-    assert (fired <= clip).all()
+    # A reload of a gun with a round in the chamber leaves the magazine plus that round.
+    assert (fired <= clip + np.array([int(g.chamber) for g in guns])).all()
 
 
 def test_a_round_takes_health_by_hit_group_so_a_hit_bot_can_live_on_wounded() -> None:
