@@ -203,6 +203,43 @@ def test_apply_takes_the_measured_value_only_where_the_derivation_does_not_settl
     assert rounds == {**dict.fromkeys(T.COLUMNS), "rack": 1.0, "draw": 0.7}
 
 
+def test_the_models_give_the_measured_loading_times_of_a_gun_that_loads_round_by_round() -> None:
+    table = T.load_rounds()
+    measured = {w: g for w, g in MEASURED.items() if g.round_by_round}
+    # The insert sequence of the ksg has no fill event.
+    assert set(measured) - set(table) == {"weapon_ksg"}
+    for weapon in sorted(set(measured) & set(table)):
+        for column in T.ROUND_COLUMNS:
+            # Measured times are cut to 3 or 4 decimals. The end of a load is within one tick.
+            slack = 0.0011 if column in ("first_round", "per_round") else T.TICK + 0.0011
+            want = getattr(measured[weapon], column)
+            assert table[weapon][column] == pytest.approx(want, abs=slack), (weapon, column)
+
+
+def test_the_revolver_loads_in_the_times_of_its_own_model() -> None:
+    doc = weapon_stats.load()
+    gun = weapon_stats.gun(doc, weapon_stats.configure(doc, "weapon_cobra"))
+    # The start of 2.3881 s, up to a tick, and a round at the first instant of each insert of 0.9827 s.
+    assert (gun.first_round, gun.per_round, gun.finish) == (2.3906, 0.9843, 0.9843)
+    # A press after a round waits for the rest of its insert, the end of 1.7391 s and one tick.
+    assert gun.interrupt == 2.75
+
+
+def test_loading_times_need_a_start_a_fill_event_and_an_end() -> None:
+    start = ("s", "ACT_VM_RELOAD", 30.0, 31, [])
+    insert = ("i", "ACT_VM_RELOAD_INSERT", 30.0, 16, [(0.5, 46)])
+    end = ("e", "ACT_VM_RELOAD_END", 30.0, 16, [])
+
+    def rounds(*sequences: Any) -> dict[str, float] | None:
+        return T.derive_rounds(M.load(reader({"v.mdl": build_mdl(list(sequences))}), "v.mdl"))
+
+    # Start 1 s and insert 0.5 s with the round at 0.25 s; the end takes 0.5 s.
+    assert rounds(start, insert, end) == {"first_round": 1.25, "per_round": 0.5, "finish": 0.25, "interrupt": 0.7656}
+    assert rounds(start, insert) is None
+    assert rounds(insert, end) is None
+    assert rounds(start, ("i", "ACT_VM_RELOAD_INSERT", 30.0, 16, []), end) is None
+
+
 @pytest.mark.corpus
 def test_the_committed_table_is_what_the_game_models_give(corpus_dir: Path, tmp_path: Path) -> None:
     views = json.loads((corpus_dir / "MANIFEST.json").read_text())["weapon_models_by_weapon"]

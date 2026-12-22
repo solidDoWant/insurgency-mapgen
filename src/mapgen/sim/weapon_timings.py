@@ -14,6 +14,10 @@ weapon's view model (and the models it ``$includemodel``s, read by `mapgen.sim.m
 * ``holster``: the length of the ``ACT_VM_HOLSTER`` sequence over ``holster_speed``. It is not rounded to a tick: the
   eight measured holsters are the length itself, and the draw that follows ends on a tick.
 
+A gun that loads round by round (``by_round`` in the table) plays a start sequence, ``ACT_VM_RELOAD_INSERT`` once per
+round and an end sequence (`derive_rounds`). The rule gives the measured ``first_round`` and ``per_round`` of 13 of the
+14 measured guns. The ksg has no fill event.
+
 An underbarrel launcher is drawn and loaded with its host rifle's view model, so its times are per host rifle
 (``underbarrel`` in the table, launcher then host): ``empty``, the fill event of ``ACT_VM_RELOADEMPTY_GLSETUP``,
 and ``draw``, the length of ``ACT_VM_DRAW_GLSETUP``, both at rate 1. The reload times of the
@@ -43,10 +47,11 @@ from typing import Any, Final
 from mapgen.analyze.output import dumps
 from mapgen.sim import mdl_sequences
 
-SCHEMA_VERSION: Final = 4
+SCHEMA_VERSION: Final = 5
 TICK: Final = 1 / 64
 FILL_EVENT: Final = 46
 COLUMNS: Final = ("tactical", "empty", "rack", "draw", "holster", "reload_fire_gap", "empty_fire_gap")
+ROUND_COLUMNS: Final = ("first_round", "per_round", "finish", "interrupt")
 TABLE_FILE: Final = Path(__file__).with_name("weapon_timings.json")
 
 # The cells the documented formulas do not settle from the theater and the models: these take the engine-measured
@@ -144,6 +149,30 @@ def derive(models: list[mdl_sequences.Model], rates: Mapping[str, Any] | None = 
     }
 
 
+def derive_rounds(models: list[mdl_sequences.Model]) -> dict[str, float] | None:
+    """The loading times of a gun that loads round by round, or `None` when its models do not hold them all.
+
+    ``first_round`` is the start plus the fill event of the insert, ``per_round`` the insert, ``finish`` the rest of the
+    last insert. ``interrupt`` is that rest, the end sequence and the tick after it at which the round leaves. The last
+    two are within a tick of the measured guns. A gun with its own start sequence has it in ``ACT_VM_RELOAD_START``.
+    """
+    start = _first(models, "ACT_VM_RELOAD_START") or _first(models, "ACT_VM_RELOAD")
+    insert, end = _first(models, "ACT_VM_RELOAD_INSERT"), _first(models, "ACT_VM_RELOAD_END")
+    if start is None or insert is None or end is None:
+        return None
+    fills = [c * insert.duration for c, event in insert.events if event == FILL_EVENT and 0.0 <= c <= 1.0]
+    if not fills:
+        return None
+    per_round = to_tick(insert.duration)
+    rest = round(per_round - fills[0], 4)
+    return {
+        "first_round": to_tick(round(to_tick(start.duration) + fills[0], 4)),
+        "per_round": per_round,
+        "finish": to_tick(rest),
+        "interrupt": to_tick(round(rest + to_tick(end.duration), 4) + TICK - 1e-4),
+    }
+
+
 def derive_all(
     view_models: Mapping[str, str],
     read: Callable[[str], bytes | None],
@@ -202,6 +231,12 @@ def load() -> dict[str, dict[str, float | None]]:
     return weapons
 
 
+def load_rounds() -> dict[str, dict[str, float]]:
+    """The committed table's loading times of the guns that load round by round."""
+    by_round: dict[str, dict[str, float]] = _document()["by_round"]
+    return by_round
+
+
 def load_underbarrel() -> dict[str, dict[str, dict[str, float | None]]]:
     """The committed table's underbarrel times: launcher, then host rifle."""
     underbarrel: dict[str, dict[str, dict[str, float | None]]] = _document()["underbarrel"]
@@ -236,9 +271,16 @@ def apply(
 def table_json(
     timings: Mapping[str, Mapping[str, float | None]],
     underbarrel: Mapping[str, Mapping[str, Mapping[str, float | None]]] | None = None,
+    by_round: Mapping[str, Mapping[str, float]] | None = None,
 ) -> bytes:
     """The committed table: numbers and weapon names only (no model content)."""
-    doc = {"schema_version": SCHEMA_VERSION, "tick": TICK, "underbarrel": underbarrel or {}, "weapons": timings}
+    doc = {
+        "schema_version": SCHEMA_VERSION,
+        "tick": TICK,
+        "by_round": by_round or {},
+        "underbarrel": underbarrel or {},
+        "weapons": timings,
+    }
     return dumps(doc)
 
 
@@ -272,8 +314,14 @@ def main(argv: list[str] | None = None) -> int:
     underbarrel = load_underbarrel()
     for launcher, rows in derive_underbarrel_all(view_models, read, underbarrel_hosts(stats["upgrades"])).items():
         underbarrel[launcher] = {**underbarrel.get(launcher, {}), **rows}
+    by_round = load_rounds()
+    for weapon in sorted(view_models):
+        if weapon in stats["weapons"] and weapon_stats.single_reload(stats, weapon):
+            rounds = derive_rounds(mdl_sequences.load(read, view_models[weapon]))
+            if rounds is not None:
+                by_round[weapon] = rounds
     out = Path(args[2]) if len(args) == 3 else TABLE_FILE
-    out.write_bytes(table_json(timings, underbarrel))
+    out.write_bytes(table_json(timings, underbarrel, by_round))
     return 0
 
 

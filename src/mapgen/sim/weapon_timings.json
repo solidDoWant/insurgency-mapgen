@@ -1,5 +1,91 @@
 {
-  "schema_version": 4,
+  "by_round": {
+    "weapon_cobra": {
+      "finish": 0.9843,
+      "first_round": 2.3906,
+      "interrupt": 2.75,
+      "per_round": 0.9843
+    },
+    "weapon_doi2ins_m1897": {
+      "finish": 0.3281,
+      "first_round": 1.125,
+      "interrupt": 0.9531,
+      "per_round": 0.7343
+    },
+    "weapon_enfield": {
+      "finish": 0.375,
+      "first_round": 1.6875,
+      "interrupt": 2.1718,
+      "per_round": 0.9218
+    },
+    "weapon_gol": {
+      "finish": 0.4375,
+      "first_round": 1.25,
+      "interrupt": 1.5,
+      "per_round": 0.8125
+    },
+    "weapon_kar98": {
+      "finish": 0.3906,
+      "first_round": 1.3125,
+      "interrupt": 1.3437,
+      "per_round": 0.8437
+    },
+    "weapon_m1014": {
+      "finish": 0.375,
+      "first_round": 1.2031,
+      "interrupt": 1.0937,
+      "per_round": 0.875
+    },
+    "weapon_m40a1": {
+      "finish": 0.4375,
+      "first_round": 1.25,
+      "interrupt": 1.5,
+      "per_round": 0.8125
+    },
+    "weapon_m500": {
+      "finish": 0.3281,
+      "first_round": 1.125,
+      "interrupt": 0.9531,
+      "per_round": 0.7343
+    },
+    "weapon_m590": {
+      "finish": 0.3281,
+      "first_round": 1.125,
+      "interrupt": 0.9531,
+      "per_round": 0.7343
+    },
+    "weapon_mosin": {
+      "finish": 0.3906,
+      "first_round": 1.3125,
+      "interrupt": 1.3437,
+      "per_round": 0.8437
+    },
+    "weapon_nova": {
+      "finish": 0.3593,
+      "first_round": 1.0937,
+      "interrupt": 0.9531,
+      "per_round": 0.7343
+    },
+    "weapon_remingtonmsr": {
+      "finish": 0.4375,
+      "first_round": 1.2187,
+      "interrupt": 1.5312,
+      "per_round": 0.8125
+    },
+    "weapon_spas12": {
+      "finish": 0.3281,
+      "first_round": 1.125,
+      "interrupt": 0.9531,
+      "per_round": 0.7343
+    },
+    "weapon_toz": {
+      "finish": 0.3281,
+      "first_round": 1.125,
+      "interrupt": 0.9531,
+      "per_round": 0.7343
+    }
+  },
+  "schema_version": 5,
   "tick": 0.015625,
   "underbarrel": {
     "weapon_gp25_he": {

@@ -650,6 +650,7 @@ MEASURED.update({weapon: replace(gun, draw=_DRAWS[weapon]) for weapon, gun in ME
 
 TABLE_FILE: Final = Path(__file__).with_name("weapon_stats.json")
 _TIMINGS: Final = weapon_timings.load()
+_ROUND_TIMES: Final = weapon_timings.load_rounds()
 _SLOTS: Final = json.loads(Path(__file__).with_name("weapon_slots.json").read_text(encoding="utf-8"))["weapons"]
 
 
@@ -726,6 +727,15 @@ def table_row(
     if feed and own.chamber_time is None:
         # Only a gun with ``tacticalreload`` has a longer start when it is empty, and each of those is measured.
         own = replace(own, chamber_time=0.0)
+    if feed and own.first_round is None and (rounds := _ROUND_TIMES.get(weapon)):
+        # Not measured in the game: the times of its view model.
+        own = replace(
+            own,
+            first_round=rounds["first_round"],
+            per_round=rounds["per_round"],
+            finish=rounds["finish"],
+            interrupt=rounds["interrupt"],
+        )
     yaw, pitch = spread_angles(values.get("ballistics/spread"))
     ammo = doc.get("ammo", {}).get(doc["weapons"][weapon].get("ammo"), {})
     return replace(
