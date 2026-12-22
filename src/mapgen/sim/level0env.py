@@ -2122,9 +2122,28 @@ def _weapon_draws(
     return own, target
 
 
-def _gun_fields(config: Level0Config, key: jax.Array, drawn: Any = None) -> dict[str, Any]:
+def weapon_tables(config: Level0Config) -> dict[str, Any]:
+    """What a reset reads of the one weapon all its episodes play: its gun table, a fresh gun, its recoil table and
+    its hit model. Empty where the episodes draw their weapons. A compiled reset takes them as an argument, not as
+    constants, so the resets of two weapons with tables of the same sizes are the same program text, and the disk cache
+    compiles it once."""
+    held: dict[str, Any] = {}
+    if config.guns != "off" and not config.draws_weapon and not config.mixes_launcher:
+        played = level0guns.learner_gun(config.weapon, config.gun, config.launcher)
+        tables, gun = level0guns.initial(played, config.batch)
+        if config.launcher is not None:
+            gun = level0guns.with_launcher(gun, config.launcher, level0guns.learner_gun(config.weapon, config.gun))
+        held.update(gun=gun, gun_table=tables, recoil_table=_recoil_table(config, played))
+    if config.target_health and not (config.draws_weapon or config.plays_melee or config.episode_loadout):
+        held["hit_model"] = hit_model(config.weapon, aim_group=config.aim_group, armour=config.target_armour)
+    return held
+
+
+def _gun_fields(
+    config: Level0Config, key: jax.Array, drawn: Any = None, weapon: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """The gun's fields of a new batch: none with `guns` off. With `drawn` (the learner's and the target's
-    weapon draws), each episode gets its own drawn, perturbed gun and recoil tables."""
+    weapon draws), each episode gets its own drawn, perturbed gun and recoil tables. `weapon` as in `_draw`."""
     if config.guns == "off":
         # A bot with the launcher inputs reads zeros where the stage has no gun.
         return {"launcher_zero": jnp.zeros(config.batch, jnp.bool_)} if config.launcher_mix else {}
@@ -2134,18 +2153,16 @@ def _gun_fields(config: Level0Config, key: jax.Array, drawn: Any = None) -> dict
         return _drawn_gun_fields(config, key, drawn)
     if config.mixes_launcher:
         return _mixed_gun_fields(config, key)
-    played = level0guns.learner_gun(config.weapon, config.gun, config.launcher)
-    tables, gun = level0guns.initial(played, config.batch)
+    held = weapon_tables(config) if weapon is None else weapon
+    tables, gun = held["gun_table"], held["gun"]
     if config.guns == "full" and config.start_rounds > 0.0:
         gun = level0guns.partial_start(tables, gun, config.start_rounds, key)
-    if config.launcher is not None:
-        gun = level0guns.with_launcher(gun, config.launcher, level0guns.learner_gun(config.weapon, config.gun))
     return {
         "gun": gun,
         "gun_table": tables,
         "gun_unlimited": jnp.full(config.batch, config.guns == "aim", jnp.bool_),
         "recoil": level0recoil.initial(config.batch),
-        "recoil_table": _recoil_table(config, played),
+        "recoil_table": held["recoil_table"],
     }
 
 
@@ -2284,7 +2301,11 @@ def _recoil_table(config: Level0Config, played: Gun) -> level0recoil.RecoilTable
 
 
 def _health_fields(
-    config: Level0Config, key: jax.Array, drawn: Any = None, launcher_kind: Any = None
+    config: Level0Config,
+    key: jax.Array,
+    drawn: Any = None,
+    launcher_kind: Any = None,
+    weapon: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The target's health fields of a new batch: none with `target_health` off. With `episode_loadout` the model
     holds every ammo and armour an episode may draw, and each episode gets its draw from `key`. With `drawn` (the
@@ -2298,10 +2319,7 @@ def _health_fields(
         # The motor takes a swing's damage from the gun table, not from a bullet hit model.
         return fields
     if not config.episode_loadout:
-        return {
-            "hit_model": hit_model(config.weapon, aim_group=config.aim_group, armour=config.target_armour),
-            **fields,
-        }
+        return {"hit_model": (weapon_tables(config) if weapon is None else weapon)["hit_model"], **fields}
     ammo, armour = level0loadout.draw(key, config.batch, len(level0loadout.ammo_types()))
     model = hit_model(
         config.weapon,
@@ -3519,32 +3537,36 @@ def reset(
     if draw_shares is not None:
         raise Level0EnvError("draw_shares are an argument of a compiled caller's reset only")
     tables = map_tables(config) if tables is None else tables
-    state, obs, _ = _compiled_reset(config)(key, tables, knob_range_array(config))
+    state, obs, _ = _compiled_reset(config)(key, tables, knob_range_array(config), weapon_tables(config))
     return with_tables(state, tables), obs
 
 
-_RESETS: dict[str, Callable[[jax.Array, MapTables, jax.Array], tuple[Level0State, Observation, Setups]]] = {}
+_RESETS: dict[str, Callable[..., tuple[Level0State, Observation, Setups]]] = {}
 
 
 def reset_setups(key: jax.Array, config: Level0Config) -> Setups:
     """How many setups `reset(key, config)` kept and rejected for each map, from the same compiled program."""
-    return _compiled_reset(config)(key, map_tables(config), knob_range_array(config))[2]
+    return _compiled_reset(config)(key, map_tables(config), knob_range_array(config), weapon_tables(config))[2]
 
 
 def _compiled_reset(
     config: Level0Config,
-) -> Callable[[jax.Array, MapTables, jax.Array], tuple[Level0State, Observation, Setups]]:
+) -> Callable[..., tuple[Level0State, Observation, Setups]]:
     """`reset` for `config` as one compiled program taking the key and the maps' tables and returning the state
     without them (`without_tables`), kept by the config text: called eagerly, the draw dispatches a few hundred
     small programs, each compiled on first use. A new key gives the same episodes as the eager draw. The knob
-    ranges (`knob_range_array`) are its last argument, so configurations that differ only in them share it."""
+    ranges (`knob_range_array`) are an argument, so configurations that differ only in them share it. The weapon's
+    tables (`weapon_tables`) are one too: another weapon is another entry here, but the same
+    program text if its tables have the same sizes."""
     cache_key = draw_program_key(config)
     kept = _RESETS.get(cache_key)
     if kept is not None:
         return kept
 
-    def draw(k: jax.Array, tables: MapTables, ranges: jax.Array) -> tuple[Level0State, Observation, Setups]:
-        state, obs, setups = reset_counted(k, config, tables=tables, knob_ranges=ranges)
+    def draw(
+        k: jax.Array, tables: MapTables, ranges: jax.Array, weapon: dict[str, Any] | None = None
+    ) -> tuple[Level0State, Observation, Setups]:
+        state, obs, setups = reset_counted(k, config, tables=tables, knob_ranges=ranges, weapon=weapon)
         return without_tables(state), obs, setups
 
     fn = jax.jit(draw)
@@ -3671,12 +3693,14 @@ def reset_counted(
     *,
     knob_ranges: jax.Array | None = None,
     draw_shares: jax.Array | None = None,
+    weapon: dict[str, Any] | None = None,
 ) -> tuple[Level0State, Observation, Setups]:
     """`reset`, with the number of setups kept and rejected per map. `tables` are the maps' tables (default:
     `map_tables(config)`); a compiled caller passes them as an argument, so its program holds no copy of them.
     `knob_ranges` (default: `knob_range_array(config)`) likewise, so configurations that differ only in their
     ranges share one program (`program_key`). `draw_shares` replaces the weapon draw's group shares
-    (`level0draw.adapted_shares`); a traced argument, so a compiled caller serves every value of them.
+    (`level0draw.adapted_shares`); a traced argument, so a compiled caller serves every value of them. `weapon`
+    (default: `weapon_tables(config)`) likewise.
 
     `setup` changes each drawn state (an exam's scenario) before it is judged. `valid` says which episodes are
     playable (default: the target is in sight for `config.min_sight_share` of the steps, or all when that is 0).
@@ -3716,6 +3740,7 @@ def reset_counted(
             kind_draws=kind_draws,
             knob_ranges=knob_ranges,
             draw_shares=draw_shares,
+            weapon=weapon,
         )
         # The route check judges the drawn walk: a setup may hold a bot or target still on purpose.
         walks = route_whole(drawn) & ~within_reach(drawn.route[:, 0], drawn.goal)
@@ -3818,10 +3843,11 @@ def _draw(
     kind_draws: jax.Array | None = None,
     knob_ranges: jax.Array | None = None,
     draw_shares: jax.Array | None = None,
+    weapon: dict[str, Any] | None = None,
 ) -> tuple[Level0State, jax.Array]:
     """`config.batch` new episodes from `key` with the range bucket of each, and which of them found no area in
     their bucket. No validity rule. Without `whole_ring` the ring is left empty for the caller to cast. `tables`
-    are the maps' tables (default: `map_tables(config)`)."""
+    are the maps' tables (default: `map_tables(config)`), `weapon` the weapon's (default: `weapon_tables(config)`)."""
     t = map_tables(config) if tables is None else tables
     centers, neighbors, counts, visible, bounds, sight = t.centers, t.links, t.counts, t.visible, t.bounds, t.sight
     half_width, terrain, floors, link_floors = t.half_width, t.terrain, t.floors, t.link_floors
@@ -3885,7 +3911,10 @@ def _draw(
         motors = motors._replace(position=motors.position.at[:, TARGET].set(parked))
         target_route = jnp.broadcast_to(parked[:, None], target_route.shape)
     guns = _gun_fields(
-        config, jax.random.fold_in(key, 9), drawn := _weapon_draws(config, key, exam_row, draw_shares, exam_group)
+        config,
+        jax.random.fold_in(key, 9),
+        drawn := _weapon_draws(config, key, exam_row, draw_shares, exam_group),
+        weapon,
     )
     state = Level0State(
         key=k_next,
@@ -3963,7 +3992,7 @@ def _draw(
         ray_reach=rays.reach_samples(config.ray_step),
         ray_heights=rays.stance_heights(config.ray_crouch),
         **guns,
-        **_health_fields(config, jax.random.fold_in(key, 10), drawn, guns.get("launcher_kind")),
+        **_health_fields(config, jax.random.fold_in(key, 10), drawn, guns.get("launcher_kind"), weapon),
         **_target_fire_fields(config, drawn),
         **(
             {"own_armour_class": level0loadout.draw(jax.random.fold_in(key, 12), batch, 1)[1]}
