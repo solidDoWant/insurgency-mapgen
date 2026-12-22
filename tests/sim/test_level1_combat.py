@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import copy
+import functools
+from collections.abc import Iterator
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
@@ -15,6 +18,7 @@ from mapgen.sim.areafeatures import FEATURES
 from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.healthbit import HURT
+from mapgen.sim.jaxbatch import DeviceState
 from mapgen.sim.jaxsightmemory import JaxSightMemory
 from mapgen.sim.kits import attacker_weapons, kit_guns, secondary_of
 from mapgen.sim.level1env import (
@@ -51,6 +55,46 @@ def _env(stage: int, seed: int = 5, **kw: Any) -> Level1Env:
         stage=LEVEL1[stage].stage, learners=4, opponents_count=2, rounds=3, episode_seconds=20.0, **kw
     )
     return Level1Env(_region_map(), config, seed, explosive_tables=_tables(), episode=episode)
+
+
+# Every hook of a batch is part of the key its compiled steps are kept under, so a config that changes one hook compiles
+# all of them again (about 15 s). The tests of the perception noise therefore share one env config, with every switch
+# of the position noise and the health noise on, and give the observation the noise they test after the play.
+NOISY: dict[str, Any] = {
+    "position_noise": PositionNoise(concealment=Concealment(), darkness=Darkness(), glare=Glare(lit=(5,))),
+    "health_noise": HealthNoise(),
+}
+# Long enough for a sighting to be three seconds old.
+PLAYED_SECONDS = 3.5
+
+
+@functools.cache
+def _played(seed: int, noisy: bool) -> tuple[Level1Env, dict[str, Any], list[dict[str, Any]]]:
+    """An env that has played `PLAYED_SECONDS`, and copies of its state and hook states at that time."""
+    env = _env(MANY, seed, **(NOISY if noisy else {}))
+    env.play(None, seconds=PLAYED_SECONDS)
+    return env, env.batch.state.copy(), [state.copy() for state in env.batch.hook_state]
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _forget_played() -> Iterator[None]:
+    yield
+    _played.cache_clear()
+
+
+def _after_play(seed: int, noise: PositionNoise | None, light: float | None = None) -> Level1Env:
+    """The env of `seed` after its play, as if no test had touched it, whose observation has `noise` (None: the switch
+    off, also during the play), in its own light or in a map lit to `light` everywhere."""
+    env, state, hooks = _played(seed, noise is not None)
+    env = copy.copy(env)
+    env.batch = copy.copy(env.batch)
+    env.batch.state = DeviceState(copy.deepcopy(state))
+    env.batch.hook_state = [DeviceState(copy.deepcopy(own)) for own in hooks]
+    env.config = replace(env.config, position_noise=noise)
+    if light is not None:
+        areas = tuple(replace(a, light=light) for a in env.batch.sim_map.areas)
+        env.batch.sim_map = replace(env.batch.sim_map, areas=areas)
+    return env
 
 
 def _bytes(seed: int) -> bytes:
@@ -136,6 +180,55 @@ def test_the_wave_waits_until_enough_of_the_team_is_dead() -> None:
     for _ in range(5):
         env.step(None)
     assert not np.asarray(env.batch.state["alive"])[:, 0].any()
+
+
+def _kill_learner_in_engagement(env: Level1Env, victim: int) -> None:
+    """Make the engagement hook kill `victim` in the first tick it runs, as a bullet would."""
+    hook, batch = env._engagement, env.batch
+    real = hook.tick
+    done: list[bool] = []
+
+    def tick(batch: Any, core: Any, own: Any, **kw: Any) -> Any:
+        core, own = real(batch, core, own, **kw)
+        if not done:
+            done.append(True)
+            core = {**core, "alive": core["alive"].at[victim].set(False), "health": core["health"].at[victim].set(0.0)}
+        return core, own
+
+    hook.tick = tick  # type: ignore[method-assign]
+    # The batch finds its compiled steps by the hooks' settings, which this patch does not change: under the hook's own
+    # name it would play the plain step of an earlier env, or leave the patched one for a later env.
+    index = batch.hooks.index(hook)
+    name = ("hook", index, "kills", victim)
+    batch._jit_hooks[index] = batch._tick_fn(name, functools.partial(batch._hook_fn, index), (0, 0, 0, 0, None))
+
+
+def test_a_death_that_a_wave_undoes_in_the_same_step_is_still_a_death() -> None:
+    env = _env(
+        RESPAWNS, episode=_episode(wave_dpr_attackers=0.2, wave_dpr_attackers_finale=0.2, wave_count_attackers=5)
+    )
+    _kill_learner_in_engagement(env, 0)
+    info = env.step(None)
+    assert np.asarray(env.batch.state["alive"])[:, 0].all()
+    assert info.died[:, 0].all()
+    assert not info.died[:, 1:].any()
+    assert (info.deaths == 1).all()
+    assert (info.taken[:, 0] == 100.0).all()
+    assert (info.kills == 0).all()
+
+
+def test_the_group_score_counts_a_death_that_a_wave_brought_back() -> None:
+    env = _env(
+        RESPAWNS, episode=_episode(wave_dpr_attackers=0.2, wave_dpr_attackers_finale=0.2, wave_count_attackers=5)
+    )
+    victim = int(np.flatnonzero(env.batch.team == LEARNER_TEAM)[0])
+    _kill_learner_in_engagement(env, victim)
+    outcome = Outcome(env, Task("hold", 0), Task("hold", 0))
+    env.step(None)
+    assert np.asarray(env.batch.state["alive"])[:, victim].all()
+    _, kills, deaths = outcome.scores()
+    assert deaths.tolist() == [1.0, 1.0, 1.0]
+    assert kills.tolist() == [0.0, 0.0, 0.0]
 
 
 def test_nobody_respawns_with_the_switch_off() -> None:
@@ -343,55 +436,10 @@ def test_with_the_health_noise_off_a_bot_reads_only_whether_it_is_hurt_with_age_
     assert (np.asarray(obs.health_age) == 0.0).all()
 
 
-def test_with_the_health_noise_on_a_bot_reads_the_hurt_bit_and_the_flash_of_a_hit() -> None:
-    env = _env(MANY, health_noise=HealthNoise())
-    env.play(None, seconds=1.0)
-    obs = env.observation()
-    assert (np.asarray(obs.health)[:, 0] == 100.0).all()
-    assert (np.asarray(obs.health_age) == 0.0).all()
-    _set_health(env, 0, 60.0)
-    env.step(None)
-    obs = env.observation()
-    assert (np.asarray(obs.health)[:, 0] == HURT).all()
-    assert (np.asarray(obs.health_age)[:, 0] > 0.0).all()
-    assert (np.asarray(obs.health_age)[:, 0] <= HealthNoise().flash).all()
-    assert (np.asarray(obs.health_age)[:, 1] == 0.0).all()
-    env.play(None, seconds=HealthNoise().flash + 0.5)
-    obs = env.observation()
-    assert (np.asarray(obs.health)[:, 0] == HURT).all()
-    assert (np.asarray(obs.health_age) == 0.0).all()
-
-
 def test_a_dead_bot_reads_no_health() -> None:
     env = _env(MANY)
     _kill_first_learner(env)
     assert (np.asarray(env.observation().health)[:, 0] == 0.0).all()
-
-
-def _remembered_error(seconds_ago: float, noise: PositionNoise | None, seeds: int) -> np.ndarray[Any, Any]:
-    """The error of the position a learner remembers of an enemy it saw `seconds_ago` ago, over several seeds."""
-    errors = []
-    for seed in range(seeds):
-        env = _env(MANY, seed, position_noise=noise)
-        enemy = int(np.flatnonzero(env.batch.team != LEARNER_TEAM)[0])
-        # The sighting is placed in the past, so the round must have run at least that long.
-        env.play(None, seconds=seconds_ago + 0.5)
-        _forget(env)
-        here = np.asarray(env.observation().position)[:, 0]
-        _look(env, 0, enemy, (10.0, 20.0, 30.0), tick=env.batch.tick - round(seconds_ago / TICK))
-        obs = env.observation()
-        slot = int(np.flatnonzero(np.asarray(obs.enemy_known)[0, 0])[0])
-        errors.append(np.asarray(obs.enemy_position)[:, 0, slot] - (np.array([10.0, 20.0, 30.0]) - here))
-    return np.asarray(errors)
-
-
-def test_a_remembered_enemy_position_is_exact_without_the_switch_and_less_exact_the_longer_ago_with_it() -> None:
-    assert np.all(_remembered_error(3.0, None, 4) == 0.0)
-    noise = PositionNoise(near=1.0, per_range=0.0, per_second_unseen=5.0)
-    recent = np.std(_remembered_error(0.5, noise, 10))
-    old = np.std(_remembered_error(3.0, noise, 10))
-    assert 0.6 * (1.0 + 5.0 * 0.5) < recent < 1.5 * (1.0 + 5.0 * 0.5)
-    assert 0.6 * (1.0 + 5.0 * 3.0) < old < 1.5 * (1.0 + 5.0 * 3.0)
 
 
 def _hear(env: Level1Env, listener: int, *, heard_at: float, bearing: float, distance: float) -> None:
@@ -453,25 +501,6 @@ def test_a_stage_without_objectives_gives_an_empty_objective() -> None:
     assert not np.asarray(obs.capture_progress).any()
 
 
-def _view_turns(noise: PositionNoise | None) -> float:
-    """The most any bot's view turns in one tick over two seconds, radians."""
-    env = _env(MANY, 3, position_noise=noise)
-    env.play(None, seconds=0.5)
-    most = 0.0
-    for _ in range(20):
-        before = np.asarray(env.batch.state["view_yaw"]).copy()
-        env.batch.step()
-        delta = np.asarray(env.batch.state["view_yaw"]) - before
-        most = max(most, float(np.abs((delta + np.pi) % (2 * np.pi) - np.pi).max()))
-    return most
-
-
-def test_with_the_switch_on_the_view_turns_no_faster_than_the_motor_limit_a_tick() -> None:
-    limit = float(np.radians(180.0) * TICK)
-    turned = _view_turns(PositionNoise())
-    assert 0.0 < turned <= limit + 1e-5
-
-
 def _area_column(obs: Any, name: str) -> Any:
     return np.asarray(obs.area_features)[..., FEATURES.index(name)]
 
@@ -521,95 +550,6 @@ def test_the_area_set_repeats_for_the_same_seed() -> None:
     assert np.asarray(a.area_features).tobytes() == np.asarray(b.area_features).tobytes()
 
 
-def _seen_now(noise: PositionNoise, *, smoke: bool, seed: int) -> Any:
-    """The observation of a learner that sees an enemy at a point this tick, with a smoke cloud on the point or none."""
-    env = _env(MANY, seed, position_noise=noise)
-    enemy = int(np.flatnonzero(env.batch.team != LEARNER_TEAM)[0])
-    env.play(None, seconds=2.0)
-    _forget(env)
-    if smoke:
-        state = env.batch.state
-        assert env.batch.smoke_radius is not None
-        centers, until = np.asarray(state["smoke_center"]).copy(), np.asarray(state["smoke_until"]).copy()
-        centers[:, 0], until[:, 0] = (10.0, 20.0, 30.0), env.batch.tick + 100
-        state["smoke_center"], state["smoke_until"] = centers, until
-    _look(env, 0, enemy, (10.0, 20.0, 30.0), tick=env.batch.tick)
-    return env.observation()
-
-
-def test_smoke_over_a_seen_enemy_adds_error_to_its_remembered_position_and_may_hide_it_from_sight() -> None:
-    cover = PositionNoise(
-        near=1.0, per_range=0.0, per_second_unseen=0.0, concealment=Concealment(per_depth=0.5, miss_per_depth=0.0)
-    )
-    hidden = PositionNoise(
-        near=1.0, per_range=0.0, per_second_unseen=0.0, concealment=Concealment(per_depth=0.0, miss_per_depth=1.0)
-    )
-
-    def spread(noise: PositionNoise, smoke: bool) -> float:
-        errors = []
-        for run in range(6):
-            obs = _seen_now(noise, smoke=smoke, seed=run)
-            slot = int(np.flatnonzero(np.asarray(obs.enemy_known)[0, 0])[0])
-            errors.append(
-                np.asarray(obs.enemy_position)[:, 0, slot]
-                - (np.array([10.0, 20.0, 30.0]) - np.asarray(obs.position)[:, 0])
-            )
-        return float(np.std(np.asarray(errors)))
-
-    assert spread(cover, smoke=False) < 1.5  # no cloud: only the 1-unit error
-    assert spread(cover, smoke=True) > 5.0  # the cloud adds half a unit for each unit of depth
-    assert np.asarray(_seen_now(hidden, smoke=False, seed=1).enemy_in_sight)[:, 0].any()
-    assert not np.asarray(_seen_now(hidden, smoke=True, seed=1).enemy_in_sight)[:, 0].any()
-
-
-def _remembered_in_light(noise: PositionNoise, light: float, seed: int) -> Any:
-    """The observation of a learner that saw an enemy this tick, in a map lit to `light` everywhere."""
-    env = _env(MANY, seed, position_noise=noise)
-    enemy = int(np.flatnonzero(env.batch.team != LEARNER_TEAM)[0])
-    env.play(None, seconds=2.0)
-    _forget(env)
-    env.batch.sim_map = replace(
-        env.batch.sim_map, areas=tuple(replace(a, light=light) for a in env.batch.sim_map.areas)
-    )
-    _look(env, 0, enemy, (10.0, 20.0, 30.0), tick=env.batch.tick)
-    return env.observation()
-
-
-def test_a_remembered_enemy_in_the_dark_has_more_position_error_and_may_be_missed() -> None:
-    def noise(per_dark: float, miss_dark: float) -> PositionNoise:
-        dark = Darkness(full_light=100.0, per_dark=per_dark, miss_dark=miss_dark)
-        return PositionNoise(near=1.0, per_range=0.0, per_second_unseen=0.0, darkness=dark)
-
-    def spread(light: float) -> float:
-        errors = []
-        for run in range(6):
-            obs = _remembered_in_light(noise(10.0, 0.0), light, run)
-            slot = int(np.flatnonzero(np.asarray(obs.enemy_known)[0, 0])[0])
-            errors.append(
-                np.asarray(obs.enemy_position)[:, 0, slot]
-                - (np.array([10.0, 20.0, 30.0]) - np.asarray(obs.position)[:, 0])
-            )
-        return float(np.std(np.asarray(errors)))
-
-    assert spread(100.0) < 1.5  # full light: only the 1-unit error
-    assert spread(0.0) > 5.0
-    assert np.asarray(_remembered_in_light(noise(0.0, 1.0), 100.0, 1).enemy_in_sight)[:, 0].any()
-    assert not np.asarray(_remembered_in_light(noise(0.0, 1.0), 0.0, 1).enemy_in_sight)[:, 0].any()
-
-
-def test_a_remembered_enemy_with_a_lit_flashlight_is_not_hidden_by_the_dark() -> None:
-    probe = _env(MANY, 1)
-    enemy = int(np.flatnonzero(probe.batch.team != LEARNER_TEAM)[0])
-    dark = Darkness(full_light=100.0, per_dark=0.0, miss_dark=1.0)
-
-    def in_sight(glare: Glare) -> bool:
-        noise = PositionNoise(near=1.0, per_range=0.0, per_second_unseen=0.0, darkness=dark, glare=glare)
-        return bool(np.asarray(_remembered_in_light(noise, 0.0, 1).enemy_in_sight)[:, 0].any())
-
-    assert in_sight(Glare(lit=(enemy,), flashlight_light=1.0))
-    assert not in_sight(Glare(lit=(), flashlight_light=1.0))
-
-
 def _struck(env: Level1Env, victim: int, *, offset: tuple[float, float], view_degrees: float, tick_back: int) -> None:
     """Stand in for the explosives hook: a blast `offset` from the learner `victim` struck it `tick_back` ticks ago,
     while its view pointed `view_degrees` (+x is 0, +y is 90)."""
@@ -648,50 +588,6 @@ def test_a_blast_at_the_edge_of_the_front_quarter_is_still_in_front() -> None:
     assert (np.asarray(env.observation().hit_direction)[:, 1] == HIT_FRONT).all()
     _struck(env, 1, offset=(-100.0, 99.0), view_degrees=90.0, tick_back=0)
     assert (np.asarray(env.observation().hit_direction)[:, 1] == HIT_LEFT).all()
-
-
-def _kill_learner_in_engagement(env: Level1Env, victim: int) -> None:
-    """Make the engagement hook kill `victim` in the first tick it runs, as a bullet would."""
-    hook = env._engagement
-    real = hook.tick
-    done: list[bool] = []
-
-    def tick(batch: Any, core: Any, own: Any, **kw: Any) -> Any:
-        core, own = real(batch, core, own, **kw)
-        if not done:
-            done.append(True)
-            core = {**core, "alive": core["alive"].at[victim].set(False), "health": core["health"].at[victim].set(0.0)}
-        return core, own
-
-    hook.tick = tick  # type: ignore[method-assign]
-
-
-def test_a_death_that_a_wave_undoes_in_the_same_step_is_still_a_death() -> None:
-    env = _env(
-        RESPAWNS, episode=_episode(wave_dpr_attackers=0.2, wave_dpr_attackers_finale=0.2, wave_count_attackers=5)
-    )
-    _kill_learner_in_engagement(env, 0)
-    info = env.step(None)
-    assert np.asarray(env.batch.state["alive"])[:, 0].all()
-    assert info.died[:, 0].all()
-    assert not info.died[:, 1:].any()
-    assert (info.deaths == 1).all()
-    assert (info.taken[:, 0] == 100.0).all()
-    assert (info.kills == 0).all()
-
-
-def test_the_group_score_counts_a_death_that_a_wave_brought_back() -> None:
-    env = _env(
-        RESPAWNS, episode=_episode(wave_dpr_attackers=0.2, wave_dpr_attackers_finale=0.2, wave_count_attackers=5)
-    )
-    victim = int(np.flatnonzero(env.batch.team == LEARNER_TEAM)[0])
-    _kill_learner_in_engagement(env, victim)
-    outcome = Outcome(env, Task("hold", 0), Task("hold", 0))
-    env.step(None)
-    assert np.asarray(env.batch.state["alive"])[:, victim].all()
-    _, kills, deaths = outcome.scores()
-    assert deaths.tolist() == [1.0, 1.0, 1.0]
-    assert kills.tolist() == [0.0, 0.0, 0.0]
 
 
 def test_an_enemy_kit_is_known_only_to_the_learner_that_saw_that_enemy() -> None:
@@ -782,8 +678,27 @@ def test_the_kit_switch_off_leaves_the_kit_fields_empty() -> None:
     assert obs.enemy_kit is None
 
 
+def test_with_the_health_noise_on_a_bot_reads_the_hurt_bit_and_the_flash_of_a_hit() -> None:
+    env = _env(MANY, **NOISY)
+    env.play(None, seconds=1.0)
+    obs = env.observation()
+    assert (np.asarray(obs.health)[:, 0] == 100.0).all()
+    assert (np.asarray(obs.health_age) == 0.0).all()
+    _set_health(env, 0, 60.0)
+    env.step(None)
+    obs = env.observation()
+    assert (np.asarray(obs.health)[:, 0] == HURT).all()
+    assert (np.asarray(obs.health_age)[:, 0] > 0.0).all()
+    assert (np.asarray(obs.health_age)[:, 0] <= HealthNoise().flash).all()
+    assert (np.asarray(obs.health_age)[:, 1] == 0.0).all()
+    env.play(None, seconds=HealthNoise().flash + 0.5)
+    obs = env.observation()
+    assert (np.asarray(obs.health)[:, 0] == HURT).all()
+    assert (np.asarray(obs.health_age) == 0.0).all()
+
+
 def test_with_the_health_noise_on_the_direction_mark_lasts_one_second() -> None:
-    env = _env(MANY, health_noise=HealthNoise())
+    env = _env(MANY, **NOISY)
     env.play(None, seconds=3.0)
     # The view points along +y; the source lies to the left of it.
     _struck(env, 1, offset=(-100.0, 0.0), view_degrees=90.0, tick_back=int(HealthNoise().mark / TICK))
@@ -795,13 +710,141 @@ def test_with_the_health_noise_on_the_direction_mark_lasts_one_second() -> None:
     assert (np.asarray(obs.hit_ago)[:, 1] == 0.0).all()
 
 
+def _view_turns() -> float:
+    """The most any bot's view turns in one tick over two seconds with the position noise on, radians."""
+    env = _env(MANY, 3, **NOISY)
+    env.play(None, seconds=0.5)
+    most = 0.0
+    for _ in range(20):
+        before = np.asarray(env.batch.state["view_yaw"]).copy()
+        env.batch.step()
+        delta = np.asarray(env.batch.state["view_yaw"]) - before
+        most = max(most, float(np.abs((delta + np.pi) % (2 * np.pi) - np.pi).max()))
+    return most
+
+
+def test_with_the_switch_on_the_view_turns_no_faster_than_the_motor_limit_a_tick() -> None:
+    limit = float(np.radians(180.0) * TICK)
+    turned = _view_turns()
+    assert 0.0 < turned <= limit + 1e-5
+
+
+def _remembered_error(seconds_ago: float, noise: PositionNoise | None, seeds: int) -> np.ndarray[Any, Any]:
+    """The error of the position a learner remembers of an enemy it saw `seconds_ago` ago, over several seeds."""
+    # The sighting is placed in the past, so the round must have run at least that long.
+    assert seconds_ago < PLAYED_SECONDS
+    errors = []
+    for seed in range(seeds):
+        env = _after_play(seed, noise)
+        enemy = int(np.flatnonzero(env.batch.team != LEARNER_TEAM)[0])
+        _forget(env)
+        here = np.asarray(env.observation().position)[:, 0]
+        _look(env, 0, enemy, (10.0, 20.0, 30.0), tick=env.batch.tick - round(seconds_ago / TICK))
+        obs = env.observation()
+        slot = int(np.flatnonzero(np.asarray(obs.enemy_known)[0, 0])[0])
+        errors.append(np.asarray(obs.enemy_position)[:, 0, slot] - (np.array([10.0, 20.0, 30.0]) - here))
+    return np.asarray(errors)
+
+
+def test_a_remembered_enemy_position_is_exact_without_the_switch_and_less_exact_the_longer_ago_with_it() -> None:
+    assert np.all(_remembered_error(3.0, None, 4) == 0.0)
+    noise = PositionNoise(near=1.0, per_range=0.0, per_second_unseen=5.0)
+    recent = np.std(_remembered_error(0.5, noise, 10))
+    old = np.std(_remembered_error(3.0, noise, 10))
+    assert 0.6 * (1.0 + 5.0 * 0.5) < recent < 1.5 * (1.0 + 5.0 * 0.5)
+    assert 0.6 * (1.0 + 5.0 * 3.0) < old < 1.5 * (1.0 + 5.0 * 3.0)
+
+
+def _seen_now(noise: PositionNoise, *, smoke: bool, seed: int) -> Any:
+    """The observation of a learner that sees an enemy at a point this tick, with a smoke cloud on the point or none."""
+    env = _after_play(seed, noise)
+    enemy = int(np.flatnonzero(env.batch.team != LEARNER_TEAM)[0])
+    _forget(env)
+    if smoke:
+        state = env.batch.state
+        assert env.batch.smoke_radius is not None
+        centers, until = np.asarray(state["smoke_center"]).copy(), np.asarray(state["smoke_until"]).copy()
+        centers[:, 0], until[:, 0] = (10.0, 20.0, 30.0), env.batch.tick + 100
+        state["smoke_center"], state["smoke_until"] = centers, until
+    _look(env, 0, enemy, (10.0, 20.0, 30.0), tick=env.batch.tick)
+    return env.observation()
+
+
+def test_smoke_over_a_seen_enemy_adds_error_to_its_remembered_position_and_may_hide_it_from_sight() -> None:
+    cover = PositionNoise(
+        near=1.0, per_range=0.0, per_second_unseen=0.0, concealment=Concealment(per_depth=0.5, miss_per_depth=0.0)
+    )
+    hidden = PositionNoise(
+        near=1.0, per_range=0.0, per_second_unseen=0.0, concealment=Concealment(per_depth=0.0, miss_per_depth=1.0)
+    )
+
+    def spread(noise: PositionNoise, smoke: bool) -> float:
+        errors = []
+        for run in range(6):
+            obs = _seen_now(noise, smoke=smoke, seed=run)
+            slot = int(np.flatnonzero(np.asarray(obs.enemy_known)[0, 0])[0])
+            errors.append(
+                np.asarray(obs.enemy_position)[:, 0, slot]
+                - (np.array([10.0, 20.0, 30.0]) - np.asarray(obs.position)[:, 0])
+            )
+        return float(np.std(np.asarray(errors)))
+
+    assert spread(cover, smoke=False) < 1.5  # no cloud: only the 1-unit error
+    assert spread(cover, smoke=True) > 5.0  # the cloud adds half a unit for each unit of depth
+    assert np.asarray(_seen_now(hidden, smoke=False, seed=1).enemy_in_sight)[:, 0].any()
+    assert not np.asarray(_seen_now(hidden, smoke=True, seed=1).enemy_in_sight)[:, 0].any()
+
+
+def _remembered_in_light(noise: PositionNoise, light: float, seed: int) -> Any:
+    """The observation of a learner that saw an enemy this tick, in a map lit to `light` everywhere."""
+    env = _after_play(seed, noise, light)
+    enemy = int(np.flatnonzero(env.batch.team != LEARNER_TEAM)[0])
+    _forget(env)
+    _look(env, 0, enemy, (10.0, 20.0, 30.0), tick=env.batch.tick)
+    return env.observation()
+
+
+def test_a_remembered_enemy_in_the_dark_has_more_position_error_and_may_be_missed() -> None:
+    def noise(per_dark: float, miss_dark: float) -> PositionNoise:
+        dark = Darkness(full_light=100.0, per_dark=per_dark, miss_dark=miss_dark)
+        return PositionNoise(near=1.0, per_range=0.0, per_second_unseen=0.0, darkness=dark)
+
+    def spread(light: float) -> float:
+        errors = []
+        for run in range(6):
+            obs = _remembered_in_light(noise(10.0, 0.0), light, run)
+            slot = int(np.flatnonzero(np.asarray(obs.enemy_known)[0, 0])[0])
+            errors.append(
+                np.asarray(obs.enemy_position)[:, 0, slot]
+                - (np.array([10.0, 20.0, 30.0]) - np.asarray(obs.position)[:, 0])
+            )
+        return float(np.std(np.asarray(errors)))
+
+    assert spread(100.0) < 1.5  # full light: only the 1-unit error
+    assert spread(0.0) > 5.0
+    assert np.asarray(_remembered_in_light(noise(0.0, 1.0), 100.0, 1).enemy_in_sight)[:, 0].any()
+    assert not np.asarray(_remembered_in_light(noise(0.0, 1.0), 0.0, 1).enemy_in_sight)[:, 0].any()
+
+
+def test_a_remembered_enemy_with_a_lit_flashlight_is_not_hidden_by_the_dark() -> None:
+    probe = _env(MANY, 1)
+    enemy = int(np.flatnonzero(probe.batch.team != LEARNER_TEAM)[0])
+    dark = Darkness(full_light=100.0, per_dark=0.0, miss_dark=1.0)
+
+    def in_sight(glare: Glare) -> bool:
+        noise = PositionNoise(near=1.0, per_range=0.0, per_second_unseen=0.0, darkness=dark, glare=glare)
+        return bool(np.asarray(_remembered_in_light(noise, 0.0, 1).enemy_in_sight)[:, 0].any())
+
+    assert in_sight(Glare(lit=(enemy,), flashlight_light=1.0))
+    assert not in_sight(Glare(lit=(), flashlight_light=1.0))
+
+
 def _glare_scene(glare: Glare | None, aimed_at_learner: bool, seed: int) -> Any:
     """A learner at the origin looks along +x at an enemy seen beside another enemy's lit flashlight 60 units ahead."""
     noise = PositionNoise(near=1.0, per_range=0.0, per_second_unseen=0.0, glare=glare)
-    env = _env(MANY, seed, position_noise=noise)
+    env = _after_play(seed, noise)
     enemies = np.flatnonzero(env.batch.team != LEARNER_TEAM)
     seen, bearer = int(enemies[0]), int(enemies[1])
-    env.play(None, seconds=2.0)
     _forget(env)
     state = env.batch.state
     where = np.asarray(state["positions"]).copy()
