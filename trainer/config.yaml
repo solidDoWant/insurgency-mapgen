@@ -1,7 +1,7 @@
 # The level-0 curriculum run for the RTX 4090 (trainer/run.sh). The run folder is the folder that holds this
 # file; copy it into an empty folder first.
 #
-# Expected length: 5,000 PPO iterations of 16,384 five-second episodes is about 82 million episodes. On the
+# Expected length: 5,000 PPO iterations of 16,384 episodes is about 82 million episodes. On the
 # RTX 4090 that is 14.8 iterations per second, so the movement stage's PPO part takes about 6 minutes of device
 # time. The trainer prints its own rate to standard error.
 #
