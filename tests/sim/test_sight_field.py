@@ -108,6 +108,77 @@ def test_a_wall_taller_than_the_field_and_a_thin_fence_stop_a_view() -> None:
     assert _sees(plank)
 
 
+def _placed(mesh: CollisionMesh, degrees: float, by: Any = (0.0, 0.0)) -> CollisionMesh:
+    """`mesh` turned about the upright through (0, 0), then moved by `by`."""
+    corners = np.array(mesh.vertices)
+    corners[:, :2] = _turn(corners[:, :2], degrees) + np.asarray(by)
+    return CollisionMesh(corners, mesh.faces)
+
+
+def _turn(points: Any, degrees: float) -> Any:
+    c, s = np.cos(np.radians(degrees)), np.sin(np.radians(degrees))
+    return np.asarray(points, float) @ np.array([[c, s], [-s, c]])
+
+
+def _open_share(mesh: CollisionMesh, places: Any, degrees: float, by: Any, skew: float = 0.0) -> float:
+    """The share of the lines through the wall at x = 0 that are open. They cross the places y of the wall, `skew` units
+    to the side of straight on, before all is turned and moved as `_placed` does."""
+    field = _field(_joined(_mesh(), _placed(mesh, degrees, by)))
+    ends = [
+        np.column_stack([_turn([(x, y + side) for y in places], degrees) + np.asarray(by), np.full(len(places), 64.0)])
+        for x, side in ((-60.0, 0.0), (60.0, skew))
+    ]
+    look = jax.vmap(lambda a, b: line_clear(grid_of(field), a, b))
+    return float(np.asarray(look(jnp.asarray(ends[0], jnp.float32), jnp.asarray(ends[1], jnp.float32))).mean())
+
+
+SHIFTS = np.random.default_rng(1).uniform(-4.0, 4.0, (6, 2))
+
+
+@pytest.mark.parametrize("degrees", [0.0, 15.0, 30.0, 45.0])
+@pytest.mark.parametrize("thick", [1.0, 2.0, 4.0])
+def test_a_plate_thinner_than_a_cell_stops_a_view_at_every_angle_to_the_grid(thick: float, degrees: float) -> None:
+    """Between the middles of the cells there is room for the whole plate: before, up to all lines passed one of 1 unit.
+    Those left go through the corner where two boxes meet."""
+    plate = _mesh((-thick / 2, -150.0, 0.0, thick / 2, 150.0, 200.0))
+    share = np.mean([_open_share(plate, np.arange(-60.0, 60.0, 1.5), degrees, by, 20.0) for by in SHIFTS])
+    assert share <= (0.0 if degrees == 0.0 else 0.1)
+
+
+@pytest.mark.parametrize("degrees", [0.0, 15.0, 30.0, 45.0])
+def test_a_doorway_of_16_units_in_a_thin_wall_stays_open(degrees: float) -> None:
+    wall = _mesh((-2.0, -150.0, 0.0, 2.0, -8.0, 200.0), (-2.0, 8.0, 0.0, 2.0, 150.0, 200.0))
+    share = np.mean([_open_share(wall, np.linspace(-5.0, 5.0, 9), degrees, by) for by in SHIFTS])
+    assert share >= 0.8
+
+
+@pytest.mark.parametrize("fault", ["inwards", "missing"])
+def test_a_wall_with_one_wrong_side_stops_a_view(fault: str) -> None:
+    """The top of a wall 40 units thick faces inwards or is missing, so nothing on the way down enters the wall."""
+    wall = _mesh((-20.0, -150.0, 0.0, 20.0, 150.0, 200.0))
+    tri = np.asarray(wall.vertices)[np.asarray(wall.faces)]
+    top = (tri[:, :, 2] > 199.0).all(axis=1)
+    assert top.sum() == 2
+    faces = np.asarray(wall.faces).copy()
+    if fault == "inwards":
+        faces[top] = faces[top][:, ::-1]
+    else:
+        faces = faces[~top]
+    broken = CollisionMesh(np.asarray(wall.vertices), faces)
+    assert _open_share(broken, np.arange(-60.0, 60.0, 1.5), 0.0, (0.0, 0.0)) == 0.0
+
+
+def test_two_sides_that_meet_are_no_solid() -> None:
+    """Nobody knows how far a solid with only two sides reaches, so the space behind them stays open."""
+    wall = _mesh((-20.0, -150.0, 0.0, 20.0, 150.0, 200.0))
+    tri = np.asarray(wall.vertices)[np.asarray(wall.faces)]
+    kept = (np.abs(tri[:, :, 0]) <= 20.0).all(axis=1) & (tri[:, :, 2] >= 0.0).all(axis=1)
+    kept &= (tri[:, :, 1] < -149.0).all(axis=1) | (tri[:, :, 2] > 199.0).all(axis=1)
+    assert kept.sum() == 4
+    corner = CollisionMesh(np.asarray(wall.vertices), np.asarray(wall.faces)[kept])
+    assert _open_share(corner, np.arange(-60.0, 60.0, 1.5), 0.0, (0.0, 0.0)) == 1.0
+
+
 def test_the_answer_for_a_random_pair_is_that_of_rays_on_the_mesh_and_the_same_both_ways() -> None:
     """Rays on the mesh are the reference. Only lines that pass a box's edge within a cell may differ."""
     boxes = [
