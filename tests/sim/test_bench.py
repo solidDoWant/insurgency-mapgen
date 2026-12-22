@@ -130,9 +130,9 @@ def test_the_ported_round_clock_resets_at_each_capture() -> None:
 
 def test_a_capture_brings_back_the_dead_and_a_wiped_attack_team_loses_the_ported_round() -> None:
     settings = replace(ROUND_SERVER, round_time=120.0)
-    on = play_jax(objective_scenario(corridor_map(), 4, 3, settings=settings), seed=3, rounds=64)
+    on = play_rounds(objective_scenario(corridor_map(), 4, 3, settings=settings), seed=3, rounds=64, first_round=0)
     without = replace(settings, capture_respawns=False)
-    off = play_jax(objective_scenario(corridor_map(), 4, 3, settings=without), seed=3, rounds=64)
+    off = play_rounds(objective_scenario(corridor_map(), 4, 3, settings=without), seed=3, rounds=64, first_round=0)
     first, last = (slice(None), 0), (slice(None), -1)
     # Nothing differs up to the first capture; then the side that got its dead back takes more last stages.
     assert np.array_equal(on.stage_done[first], off.stage_done[first], equal_nan=True)
