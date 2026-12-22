@@ -23,6 +23,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim.bullet_hits import interp
 from mapgen.sim.constants import TICK
 from mapgen.sim.fireperception import (
     BEARING_NOISE,
@@ -117,7 +118,9 @@ def step_range(share: Any) -> Any:
         gains = np.asarray(gunshot_gain(STEP_DB, _DISTANCES), np.float64)
     # `interp` wants rising values: the gain falls with the distance. Nearly a line in the logarithms.
     needed = jnp.log(STEP_GAIN / jnp.maximum(share, 1e-6))
-    found = jnp.interp(needed, jnp.asarray(np.log(gains[::-1]), jnp.float32), jnp.asarray(np.log(_DISTANCES[::-1])))
+    rising, ranges = np.log(gains[::-1]), np.log(_DISTANCES[::-1])
+    # Without the search loop of `jnp.interp`, which the GPU pays for in every tick.
+    found = jax.vmap(lambda x: interp(x, rising, ranges))(jnp.ravel(needed)).reshape(jnp.shape(needed))
     return jnp.where(needed > np.log(gains[0]), 0.0, jnp.exp(found))
 
 
