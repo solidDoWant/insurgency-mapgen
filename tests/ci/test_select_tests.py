@@ -62,7 +62,7 @@ def test_the_stage_paths_guard_always_runs() -> None:
 
 
 def test_a_documentation_change_selects_nothing_else() -> None:
-    assert st.affected(["docs/user/loop.md", "SPEC.md"]) == ["tests/ci"]
+    assert st.affected(["docs/user/loop.md", "SPEC.md"]) == list(st.ALWAYS)
 
 
 def test_tests_with_their_own_stage_are_never_selected() -> None:
@@ -91,7 +91,7 @@ def test_a_change_to_the_ci_config_selects_only_the_config_checks() -> None:
         "ci.yaml",
         ".tekton/pull-request.yaml",
     ):
-        assert st.affected([file]) == ["tests/ci"]
+        assert st.affected([file]) == list(st.ALWAYS)
 
 
 def test_a_change_to_an_image_run_selects_the_build_tests_only() -> None:
@@ -99,7 +99,7 @@ def test_a_change_to_an_image_run_selects_the_build_tests_only() -> None:
     assert "tests/build/test_image_runs.py" in selected
     assert "tests/build/test_builder_image.py" in selected
     assert "tests/ci" in selected
-    assert all(f.startswith(("tests/build/", "tests/ci")) for f in selected)
+    assert all(f.startswith("tests/build/") or f in st.ALWAYS for f in selected)
 
 
 def test_a_change_to_an_image_run_does_not_force_a_full_master_run() -> None:
@@ -114,7 +114,7 @@ def test_config_changes_add_nothing_to_the_tests_of_the_other_changed_files() ->
 def test_a_changed_data_file_selects_the_tests_that_name_it() -> None:
     # tests/build/test_theater.py-style readers name the file; the JSON itself is not Python.
     selected = st.affected(["src/mapgen/build/bot_speeds.json"])
-    assert selected != ["tests/ci"]
+    assert selected != list(st.ALWAYS)
     assert all(f.startswith("tests/") for f in selected)
 
 
@@ -123,15 +123,16 @@ def test_a_changed_fixture_selects_the_tests_that_name_its_folder() -> None:
     selected = st.affected(["tests/fixtures/synthetic_run/curriculum.json"])
     assert "tests/ci" in selected
     assert "tests/report/test_site.py" in selected
-    assert len(selected) < 20
+    assert "tests/analyze/test_doors.py" not in selected
+    assert len(selected) < 80
 
 
 def test_a_data_file_nobody_names_selects_only_the_config_checks() -> None:
-    assert st.affected(["images/builder/sourcemod/" + "nobody_" + "reads_this.inc"]) == ["tests/ci"]
+    assert st.affected(["gone-" + "folder/" + "nobody_" + "reads_this.inc"]) == list(st.ALWAYS)
 
 
 def test_a_deleted_module_selects_only_the_tests_that_name_it() -> None:
-    assert st.affected(["src/mapgen/analyze/" + "never_" + "existed.py"]) == ["tests/ci"]
+    assert st.affected(["src/mapgen/analyze/" + "never_" + "existed.py"]) == list(st.ALWAYS)
     assert "tests/analyze/test_doors.py" in st.affected(
         ["src/mapgen/analyze/doors_gone.py", "src/mapgen/analyze/doors.py"]
     )
@@ -259,13 +260,13 @@ def test_a_page_a_test_reads_selects_the_tests_that_name_it() -> None:
 def test_a_page_in_a_folder_with_a_shared_page_name_selects_only_the_tests_that_read_that_folder() -> None:
     selected = st.affected(["images/builder/sourcemod/README.md"])
     assert "tests/build/test_lean_puppet.py" in selected
-    assert "tests/build/test_door_puppet.py" not in selected
-    assert st.affected(["docs/user/README.md"]) == ["tests/ci"]
+    assert "tests/analyze/test_doors.py" not in selected
+    assert st.affected(["docs/user/README.md"]) == list(st.ALWAYS)
 
 
 def test_a_page_no_test_reads_stays_not_code() -> None:
-    assert st.affected(["docs/user/loop.md"]) == ["tests/ci"]
-    assert st.master_selection("unit", ["docs/user/loop.md"]) == ["tests/ci"]
+    assert st.affected(["docs/user/loop.md"]) == list(st.ALWAYS)
+    assert st.master_selection("unit", ["docs/user/loop.md"]) == list(st.ALWAYS)
 
 
 def test_a_pull_request_runs_the_split_stage_test_that_imports_a_changed_module() -> None:

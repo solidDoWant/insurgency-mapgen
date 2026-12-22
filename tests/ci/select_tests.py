@@ -9,9 +9,9 @@ Usage: python3 -m tests.ci.select_tests [BASE]
 Prints one test file per line. A change under `.tekton/images/` selects the tests in `tests/build`.
 A change to the CI config (`ci.yaml`, `Makefile`, the rest of `.tekton/`, the
 dependency files) selects no test by itself: `tests/ci` checks its consistency and `master` runs the
-rest. A data file selects the tests whose source names it, and the tests that import the Python files
-that sit beside it. The tests of the split stages (`sim`, `solve`, ...) are never listed here: each split stage
-runs the ones that reach a change (`--stage`). The tests in tests/ci always run. No stage runs a file that
+rest. A data file selects the tests whose source names it or its folder (`named_data`), and the tests that import
+the Python files that sit beside it. The tests of the split stages (`sim`, `solve`, ...) are never listed here: each
+split stage runs the ones that reach a change (`--stage`). The tests in tests/ci always run. No stage runs a file that
 tests/paused_model_tests.txt pauses, on a pull request or on master.
 """
 
@@ -28,7 +28,9 @@ from pathlib import Path
 from tests.ci import sim_groups
 from tests.ci import stage_closure as sc
 
-ALWAYS = ("tests/ci",)
+# These look at the repository as a whole (they list its files, read its history or collect every test), so no graph
+# says what they depend on: every run runs them, and the result cache never skips them (tests/ci/result_cache.py).
+ALWAYS = ("tests/ci", "tests/test_corpus_map_selection.py")
 # Test files that pin a whole run's output (a digest, a checkpoint fingerprint, a level-to-level parity check). They
 # reach almost every simulator file only through env construction or a fixture factory, so the import graph misses
 # them. A pull request that changes a file under SIM_SOURCE_PREFIX runs each of them, whatever the graph says.
@@ -87,6 +89,116 @@ def names_data_file(text: str, file: str) -> bool:
     return bool(folder) and bool(re.search(rf"[\"']{re.escape(folder)}[\"']", text, re.IGNORECASE))
 
 
+# Folders whose name stands in most tests; a test that names one does not read every file somewhere under it.
+WIDE_FOLDERS = ("tests/fixtures", "src/mapgen")
+
+
+@functools.cache
+def _folders_of(file: str) -> tuple[Path, ...]:
+    """The folders that stand for a data file when a test names them: its own, and the ones above it from the second
+    level down (a test that names `deploy/chart` can run a program that reads all of it)."""
+    own = Path(file).parent
+    above = [p for p in own.parents if len(p.parts) > 1 and p.as_posix() not in WIDE_FOLDERS]
+    return (own, *above) if own.parts else ()
+
+
+_PATTERN = re.compile(r"[\w.\[\]-]*\*[\w.*\[\]-]*")
+
+
+def _in_named_folders(source: str, files: tuple[str, ...]) -> set[str]:
+    """The files in a folder that a test's strings name, by its name alone (`ROOT / "sourcemod"`) or by its path, and
+    the files under a named folder, at any depth, whose name a pattern among the strings matches (`"fixtures"` and
+    `"**/*.nav"`). Such a test never shows the name of a file."""
+    strings = sc.strings(sc.ROOT / source)
+    names = sc.folder_names(sc.ROOT / source)
+    paths = "\n".join(text for text in strings if "/" in text)
+    last = {text.rpartition("/")[2] for text in strings if "*" in text}
+    patterns = [p for p in last if _PATTERN.fullmatch(p) and re.search(r"\w", p)]
+
+    @functools.cache
+    def named(folder: Path) -> bool:
+        path = folder.as_posix()
+        # The path must end there: `deploy/chart/values.yaml` names one file, not the folder.
+        end = r"/?(?![\w/.-])"
+        ends = (path, *(folder.relative_to(p).as_posix() for p in folder.parents if p.parts))
+        return not names.isdisjoint(ends) or (
+            "/" in path and path in paths and re.search(rf"(?<![\w.-]){re.escape(path)}{end}", paths) is not None
+        )
+
+    def matched(file: str) -> bool:
+        name = Path(file).name
+        return any(fnmatch.fnmatch(name, p) for p in patterns) and any(map(named, Path(file).parents))
+
+    return {file for file in files if any(map(named, _folders_of(file))) or matched(file)}
+
+
+@functools.cache
+def _data_files_in(checkout: Path) -> tuple[str, ...]:
+    out = subprocess.run(["git", "ls-files"], cwd=checkout, check=True, capture_output=True, text=True).stdout
+    return tuple(f for f in sorted(out.splitlines()) if not f.endswith(".py") and (checkout / f).is_file())
+
+
+def _fixture_folder(file: str) -> str:
+    """The name of the fixture (`tests/fixtures/<name>/...`) that a file belongs to, or an empty string."""
+    parts = Path(file).parts
+    return parts[2] if parts[:2] == ("tests", "fixtures") and len(parts) > 3 else ""
+
+
+def named_data(source: str) -> frozenset[str]:
+    """The data files (every tracked file that is not Python) that a Python file names: by the file's name, by its
+    fixture folder, or, for a file under tests/, by a folder or a pattern. And the files that belong to those
+    (`_named_beside`): the base of a page template, the includes of a plugin, the `.stages` file of a log.
+
+    Only strings count. A comment or a docstring that points to a page opens nothing, and would put the page into the
+    cache key of every test that imports the module.
+    """
+    stat = (sc.ROOT / source).stat()
+    return _named_data_in(sc.ROOT, source, stat.st_mtime_ns, stat.st_size)
+
+
+@functools.cache
+def _named_data_in(checkout: Path, source: str, mtime_ns: int, size: int) -> frozenset[str]:
+    found = _named_directly(source, tuple(f for f in _data_files_in(checkout) if f != "uv.lock"))
+    for data in tuple(found):
+        found |= _named_beside(checkout, data)
+    return frozenset(found)
+
+
+def _named_directly(source: str, files: tuple[str, ...]) -> set[str]:
+    text = "\n".join(f'"{value}"' for value in sc.strings(sc.ROOT / source))
+    found = {f for f in files if names_data_file(text, f)}
+    found |= {f for f in files if (holder := _fixture_folder(f)) and f'"{holder}"' in text}
+    if source.startswith("tests/"):
+        found |= _in_named_folders(source, files)
+    return found
+
+
+def _sources_naming(file: str, sources: dict[str, str]) -> set[str]:
+    """The Python files whose `named_data` holds a file. It parses only those that hold a part of its name or a `*`."""
+    beside = [f for f in _data_files_in(sc.ROOT) if Path(f).parent == Path(file).parent]
+    files = (file, *(f for f in beside if file in _named_beside(sc.ROOT, f)))
+    parts = {"*", *(part for f in files for part in Path(f).parts)}
+    return {s for s, text in sources.items() if any(p in text for p in parts) and _named_directly(s, files)}
+
+
+@functools.cache
+def _named_beside(checkout: Path, data: str) -> frozenset[str]:
+    """The files beside a data file that it names, or whose name is its own plus an ending (`run.log.stages`)."""
+    beside = [
+        f
+        for f in _data_files_in(checkout)
+        if f != data and not f.endswith(".md") and Path(f).parent == Path(data).parent
+    ]
+    if not beside or data.endswith(".md"):
+        return frozenset()
+    found = {f for f in beside if f.startswith(f"{data}.")}
+    try:
+        text = (checkout / data).read_text()
+    except UnicodeDecodeError:
+        return frozenset(found)
+    return frozenset(found | {f for f in beside if f'"{Path(f).name}"' in text or f"<{Path(f).name}>" in text})
+
+
 def named_pages() -> frozenset[str]:
     """The tracked Markdown pages that some test file names, so a change to one can break that test."""
     return _named_pages_in(sc.ROOT)
@@ -103,6 +215,11 @@ def _not_code(file: str) -> bool:
     if file.endswith(".md") and file in named_pages():
         return False
     return any(fnmatch.fnmatch(file, pattern) for pattern in NOT_CODE)
+
+
+def always_runs(file: str) -> bool:
+    """Whether a test file looks at the whole repository, so that every run runs it."""
+    return any(file == entry or file.startswith(f"{entry}/") for entry in ALWAYS)
 
 
 def is_paused(file: str) -> bool:
@@ -138,6 +255,17 @@ def _graph_files_in(checkout: Path) -> tuple[Path, ...]:
     return tuple(sorted(p for root in roots for p in root.rglob("*.py") if "__pycache__" not in p.parts))
 
 
+def nodes() -> tuple[Path, ...]:
+    """Every Python file that can stand between a changed file and a test, with the scripts that tests load."""
+    return _nodes_in(sc.ROOT)
+
+
+@functools.cache
+def _nodes_in(checkout: Path) -> tuple[Path, ...]:
+    others = [p for f in ("scripts", ".tekton", "images") for p in sorted((checkout / f).rglob("*.py"))]
+    return (*_graph_files_in(checkout), *(p for p in others if "__pycache__" not in p.parts))
+
+
 def _is_test(file: str) -> bool:
     return bool(re.search(r"(^|/)(test_[^/]*|[^/]*_test)\.py$", file)) and file.startswith("tests/")
 
@@ -168,7 +296,7 @@ def _referencing(file: str, sources: dict[str, str]) -> set[str]:
     """
     path = Path(file)
     name = path.stem if path.suffix == ".py" else path.name
-    holder = path.parts[2] if path.parts[:2] == ("tests", "fixtures") and len(path.parts) > 3 else ""
+    holder = _fixture_folder(file)
 
     def naming(candidates: dict[str, str]) -> set[str]:
         return {
@@ -188,7 +316,7 @@ def _referencing(file: str, sources: dict[str, str]) -> set[str]:
 @functools.cache
 def _dependents() -> dict[str, set[str]]:
     dependents: dict[str, set[str]] = defaultdict(set)
-    for path in _graph_files():
+    for path in nodes():
         name = str(path.relative_to(sc.ROOT))
         for dependency in sc.dependencies(path):
             dependents[str(dependency.relative_to(sc.ROOT))].add(name)
@@ -210,6 +338,8 @@ def reached_tests(changed: list[str]) -> set[str]:
             continue
         sources = sources if sources is not None else _sources()
         relevant |= _referencing(file, sources)
+        if not file.endswith(".py"):
+            relevant |= _sources_naming(file, sources)
     dependents = _dependents()
     reached = set(relevant)
     todo = deque(relevant)

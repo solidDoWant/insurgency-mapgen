@@ -32,14 +32,20 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
     monkeypatch.setattr(sc, "ROOT", tmp_path)
-    for cached in (rc._forward, rc._data_files, rc._named_data, rc._digest):
-        cached.cache_clear()
+    _forget()
     return tmp_path
 
 
+def _forget() -> None:
+    """Drop what the modules keep per checkout, as a new process would."""
+    for module in (rc, st, sc):
+        for cached in vars(module).values():
+            if hasattr(cached, "cache_clear"):
+                cached.cache_clear()
+
+
 def _key(repo: Path, test: str) -> str:
-    for cached in (rc._forward, rc._data_files, rc._named_data, rc._digest):
-        cached.cache_clear()
+    _forget()
     return rc.key(test)
 
 
@@ -111,8 +117,7 @@ def test_inputs_lists_the_closure_the_named_data_and_the_lock_file_of_another_ch
     try:
         assert rc.main(["inputs", str(repo), "tests/test_a.py", "tests/gone.py"]) == 0
     finally:
-        for cached in (rc._forward, rc._data_files, rc._named_data, rc._digest):
-            cached.cache_clear()
+        _forget()
     found = json.loads(capsys.readouterr().out)
     assert found == {
         "tests/test_a.py": sorted(
@@ -205,3 +210,123 @@ def test_an_interrupted_session_or_a_pull_request_saves_nothing(tmp_path: Path) 
     assert _cached_tests(tmp_path / "interrupted", "2", save=True) == []
     assert _cached_tests(tmp_path / "killed", "", save=True) == []
     assert _cached_tests(tmp_path / "pull-request", "1", save=False) == []
+
+
+def _write(repo: Path, files: dict[str, str]) -> None:
+    for name, text in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+
+
+# What a test does, the file it so depends on, and what else has to be there.
+WAYS_TO_DEPEND: dict[str, tuple[str, str, dict[str, str]]] = {
+    "loads a script by its path": (
+        "spec_from_file_location('tool', ROOT / 'scripts' / 'tool.py')",
+        "scripts/tool.py",
+        {},
+    ),
+    "loads a script that imports the module beside it": (
+        "spec_from_file_location('tool', ROOT / 'scripts/tool.py')",
+        "scripts/part.py",
+        {"scripts/tool.py": "import part\n"},
+    ),
+    "loads a helper by its path": ("run_path('tests/fixtures/src/make.py')", "tests/fixtures/src/make.py", {}),
+    "starts a module as a program": ("run([python, '-m', 'mapgen.tool'])", "src/mapgen/tool.py", {}),
+    "runs code it holds as text": (
+        "run([python, '-c', 'from mapgen.deep import tool, other'])",
+        "src/mapgen/deep/tool.py",
+        {"src/mapgen/deep/__init__.py": ""},
+    ),
+    "lists a folder": ("sorted((ROOT / 'images' / 'plugins').iterdir())", "images/plugins/one.inc", {}),
+    "names a folder by its path": ("run(['helm', 'lint', 'deploy/chart'])", "deploy/chart/templates/a.tpl", {}),
+    "matches a pattern": ("(ROOT / 'fixtures').glob('**/*.nav')", "tests/fixtures/box/box.nav", {}),
+    "reads the file that goes with a log": ("read_log('data/run.log')", "data/run.log.stages", {"data/run.log": ""}),
+    "reads a page whose base is another page": (
+        "open('templates/run.html')",
+        "src/templates/base.html",
+        {"src/templates/run.html": '{% extends "base.html" %}\n'},
+    ),
+}
+
+
+@pytest.mark.parametrize("way", WAYS_TO_DEPEND)
+def test_a_file_a_test_depends_on_without_an_import_changes_its_key_and_selects_it(repo: Path, way: str) -> None:
+    code, file, others = WAYS_TO_DEPEND[way]
+    _write(repo, {"src/mapgen/__init__.py": "", **others, file: "one\n" if not file.endswith(".py") else "A = 1\n"})
+    _write(repo, {"tests/test_a.py": f"def test_a():\n    {code}\n"})
+    before, other = _key(repo, "tests/test_a.py"), _key(repo, "tests/test_b.py")
+    _write(repo, {file: "two\n" if not file.endswith(".py") else "A = 2\n"})
+    assert _key(repo, "tests/test_a.py") != before
+    assert _key(repo, "tests/test_b.py") == other
+    assert st.reached_tests([file]) == {"tests/test_a.py"}
+
+
+def test_a_plugin_that_conftest_loads_is_an_input_of_every_test(repo: Path) -> None:
+    _write(repo, {"tests/conftest.py": 'pytest_plugins = ["tests.plugin"]\n', "tests/plugin.py": "A = 1\n"})
+    before = _key(repo, "tests/test_b.py")
+    _write(repo, {"tests/plugin.py": "A = 2\n"})
+    assert _key(repo, "tests/test_b.py") != before
+    assert {"tests/test_a.py", "tests/test_b.py"} <= st.reached_tests(["tests/plugin.py"])
+
+
+@pytest.mark.parametrize(
+    ("file", "text"),
+    [
+        ("tests/helper.py", '"""See docs/page.md."""\n\n# docs/page.md says why.\nVALUE = 1\n'),
+        ("tests/helper.py", 'def value():\n    """As in docs/page.md."""\n    return 1\n\n\nVALUE = 1\n'),
+        ("tests/conftest.py", 'REASON = "set LIVE=1 to run it (see docs/page.md)"\n'),
+        ("tests/conftest.py", 'import sys\n\nloaded = sys.modules.get("mapgen.page")\n'),
+    ],
+)
+def test_a_name_that_opens_nothing_is_no_input(repo: Path, file: str, text: str) -> None:
+    _write(repo, {file: text, "docs/page.md": "one\n", "src/mapgen/__init__.py": "", "src/mapgen/page.py": "A = 1\n"})
+    before = _key(repo, "tests/test_a.py")
+    _write(repo, {"docs/page.md": "two\n", "src/mapgen/page.py": "A = 2\n"})
+    assert _key(repo, "tests/test_a.py") == before
+
+
+def test_a_test_of_the_whole_repository_always_runs_and_is_never_saved(
+    repo: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    store = tmp_path_factory.mktemp("store")
+    whole = ["tests/ci/test_c.py", "tests/test_corpus_map_selection.py"]
+    _write(repo, dict.fromkeys(whole, "def test_c():\n    pass\n"))
+    _forget()
+    rc.record(store, [*whole, "tests/test_b.py"])
+    assert len(list(store.iterdir())) == 1
+    (store / rc.key(whole[0])).touch()
+    assert rc.filter_passed(store, [*whole, "tests/test_b.py"]) == (whole, 1)
+
+
+def test_no_page_is_in_the_key_of_every_test() -> None:
+    # Pages change with most merges. One page in every key, and no test file ever hits the cache again.
+    _forget()
+    shared = set.intersection(*(rc.inputs(f) for f in rc.unit_tests()))
+    assert "uv.lock" in shared
+    assert [f for f in sorted(shared) if f.endswith(".md")] == []
+
+
+def test_every_test_file_runs_again_after_a_day(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    before = _key(repo, "tests/test_a.py")
+    now = rc.time.time()
+    monkeypatch.setattr(rc.time, "time", lambda: now + rc.DAY_SECONDS)
+    assert _key(repo, "tests/test_a.py") != before
+
+
+def test_the_pytest_settings_are_an_input_of_every_test(repo: Path) -> None:
+    before = _key(repo, "tests/test_a.py")
+    _write(repo, {"pyproject.toml": "[tool.pytest]\n"})
+    assert _key(repo, "tests/test_a.py") != before
+
+
+def test_the_hit_rate_is_left_for_the_end_of_the_stage_log_without_the_files_that_always_run(
+    repo: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path_factory.mktemp("store")
+    _write(repo, {"tests/ci/test_c.py": "def test_c():\n    pass\n"})
+    _forget()
+    rc.record(folder / "keys", ["tests/test_b.py"])
+    monkeypatch.setenv("MAPGEN_RESULT_CACHE_FILE", str(folder / "rate"))
+    rc.main(["filter", str(folder / "keys"), "tests"])
+    assert (folder / "rate").read_text() == "1 of 2\n"

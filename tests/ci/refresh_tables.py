@@ -18,7 +18,8 @@ It does not touch tests/ci/file_peaks.json, the peaks that a pull request stage 
 files, so its peak does not show the peak of one file. When a change makes a test file heavier, set its peak there by
 hand, or record it from the log of a pull request run (`python3 -m tests.ci.file_peaks --record LOG`).
 
-It prints the planned seconds of each stage before and after. This script reads only the standard library.
+It prints the planned seconds of each stage before and after, and warns when the result cache of `unit` had no hit in
+the last 10 master runs. This script reads only the standard library.
 """
 
 import argparse
@@ -54,6 +55,7 @@ _CUT_SHORT = re.compile(
     r"|^\[?gw\d+\]? node down|worker '\w+' crashed"
     r"|^make: \*\*\* .* Error (?!1$)\d+$"
 )
+_HITS = re.compile(r"result cache: (\d+) of (\d+) test files already passed")
 _SIM = re.compile(r"sim(-\d+)?")
 
 
@@ -179,6 +181,23 @@ def fetch(count: int) -> list[str]:
     return logs
 
 
+def hit_rate(lines: list[str]) -> str:
+    """What the result cache of `unit` skipped (tests/ci/result_cache.py), from the line each master run prints."""
+    rates = [(int(m[1]), int(m[2])) for line in lines if (m := _HITS.search(line)) and int(m[2])]
+    if not rates:
+        return "WARNING: no master run printed a hit rate of the result cache"
+    hits, lookups = sum(h for h, _ in rates), sum(n for _, n in rates)
+    text = f"result cache: {hits} of {lookups} unit test files skipped in the last {len(rates)} master runs"
+    return text if hits else f"WARNING: {text}; it is dead, see docs/dev/ci-fast-lane.md"
+
+
+def fetch_hit_lines(count: int = 10) -> list[str]:
+    now = datetime.now(UTC)
+    pods = f'{{kubernetes.namespace.name="{NAMESPACE}"}} kubernetes.pod.name:~"^insurgency-mapgen-push-.*-ci-pod$"'
+    text = f'{pods} "result cache:" "already passed" | sort by (_time desc) | limit {count} | fields _msg'
+    return [row["_msg"] for row in query(text, now - timedelta(days=LOOKBACK_DAYS), now)]
+
+
 def show(label: str, groups: list[list[str]], table: dict[str, float], root: Path) -> None:
     planned = [sum(sim_groups.cost(root, f, table) for f in files) for files in groups]
     print(f"{label}: longest stage {max(planned):.0f} s, shortest {min(planned):.0f} s")
@@ -208,3 +227,5 @@ if __name__ == "__main__":
     parser.add_argument("--logs", nargs="+", type=Path, help="read these files instead of VictoriaLogs")
     options = parser.parse_args()
     refresh([p.read_text(errors="replace") for p in options.logs] if options.logs else fetch(options.runs))
+    if not options.logs:
+        print(hit_rate(fetch_hit_lines()))

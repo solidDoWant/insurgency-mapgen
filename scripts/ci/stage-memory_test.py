@@ -56,6 +56,11 @@ class StageMemory(unittest.TestCase):
         self.assertRegex(table.read_text(), pattern)
         self.assertEqual(len(table.read_text().splitlines()), 1)
 
+    def test_prints_the_hit_rate_of_the_result_cache_when_the_command_wrote_one(self) -> None:
+        result = run(self.cgroup, "sh", "-c", 'echo "3 of 9" >"$MAPGEN_RESULT_CACHE_FILE"')
+        self.assertIn("::: result cache of unit: 3 of 9 test files skipped\n", result.stdout)
+        self.assertNotIn("result cache", run(self.cgroup, "true").stdout)
+
     def test_table_line_counts_the_seconds_the_stage_queued_at_the_memory_gate(self) -> None:
         (self.cgroup / "memory.peak").write_text("1048576\n")
         gate = self.cgroup / "gate"

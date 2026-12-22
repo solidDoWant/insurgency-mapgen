@@ -1,4 +1,9 @@
-"""The import graph of the tests: which files a test pulls in, directly or not."""
+"""The graph of the tests: which Python files a test pulls in, directly or not.
+
+A test pulls in what it imports. It can also load a file by its path, start one as a program, or run code it holds as
+text, so a string in a file under tests/ counts too when it names a Python file or a module of the repository, or
+holds an import. (Docstrings don't count.) That can name a file the test never runs, which only makes it run more often.
+"""
 
 import ast
 import functools
@@ -84,6 +89,110 @@ def _parsed_imports(checkout: Path, path: Path, mtime_ns: int, size: int) -> fro
     return frozenset(found)
 
 
+# A Python file, a module of the repository, and an import statement, inside a string of a test.
+_FILE_IN_TEXT = re.compile(r"[\w./-]*\w\.py\b")
+_MODULE_IN_TEXT = re.compile(r"\b(?:mapgen|mapgen_trace|tests|scripts)(?:\.\w+)+")
+_IMPORT_IN_TEXT = re.compile(r"\bfrom\s+([\w.]+)\s+import\s+\(?([\w ,]+)")
+# Every folder can have these, so the bare name says nothing.
+_COMMON_NAMES = ("__init__.py", "conftest.py")
+
+
+@functools.cache
+def _python_files(checkout: Path) -> dict[str, tuple[Path, ...]]:
+    """The Python files a test may name, by file name: all but the tests."""
+    found: dict[str, list[Path]] = {}
+    for folder in ("src", "packages", "scripts", "tests", ".tekton", "images"):
+        for path in sorted((checkout / folder).rglob("*.py")):
+            if "__pycache__" not in path.parts and not path.name.startswith("test_"):
+                found.setdefault(path.name, []).append(path)
+    return {name: tuple(paths) for name, paths in found.items()}
+
+
+def _is_lookup(node: ast.AST) -> bool:
+    """`sys.modules.get("...")`: it asks whether a module is loaded, and loads nothing."""
+    return isinstance(node, ast.Call) and ast.unparse(node.func) == "sys.modules.get"
+
+
+def strings(path: Path) -> tuple[str, ...]:
+    """The strings of a Python file that can name what it loads: no docstrings and no lookups of a loaded module.
+    Every test has the conftest files, so there a text with a space in it (a message that points to a page) is left out
+    too."""
+    stat = path.stat()
+    return _parsed_strings(ROOT, path, stat.st_mtime_ns, stat.st_size)
+
+
+@functools.cache
+def _parsed_strings(checkout: Path, path: Path, mtime_ns: int, size: int) -> tuple[str, ...]:
+    found: list[str] = []
+    todo: list[ast.AST] = [ast.parse(path.read_text())]
+    while todo:
+        node = todo.pop()
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            found.append(node.value)
+        if (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)) or _is_lookup(node):
+            continue
+        todo.extend(ast.iter_child_nodes(node))
+    if path.name == "conftest.py":
+        found = [text for text in found if not re.search(r"\s", text)]
+    return tuple(found)
+
+
+def folder_names(path: Path) -> frozenset[str]:
+    """The strings of a Python file as folder names: `ROOT / "images" / "builder"` names `images/builder`, and neither
+    `images` nor `builder` alone."""
+    stat = path.stat()
+    return _parsed_folder_names(ROOT, path, stat.st_mtime_ns, stat.st_size)
+
+
+@functools.cache
+def _parsed_folder_names(checkout: Path, path: Path, mtime_ns: int, size: int) -> frozenset[str]:
+    found: set[str] = set()
+    todo: list[ast.AST] = [ast.parse(path.read_text())]
+    while todo:
+        node = todo.pop()
+        parts: list[str] = []
+        while isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and isinstance(node.right, ast.Constant):
+            parts.insert(0, str(node.right.value).strip("/"))
+            node = node.left
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            parts.insert(0, node.value.strip("/"))
+        if parts:
+            found.add("/".join(parts))
+        todo.extend(ast.iter_child_nodes(node))
+    return frozenset(found)
+
+
+def _named(path: Path) -> list[Path]:
+    """The Python files that the strings of a file under tests/ name."""
+    stat = path.stat()
+    return list(_parsed_names(ROOT, path, stat.st_mtime_ns, stat.st_size))
+
+
+@functools.cache
+def _parsed_names(checkout: Path, path: Path, mtime_ns: int, size: int) -> tuple[Path, ...]:
+    found: set[Path] = set()
+    for text in _parsed_strings(checkout, path, mtime_ns, size):
+        for name in _FILE_IN_TEXT.findall(text):
+            base = name.rpartition("/")[2]
+            if "/" in name and (checkout / name).is_file():
+                found.add(checkout / name)
+            elif base not in _COMMON_NAMES:
+                found.update(_python_files(checkout).get(base, ()))
+        modules = _MODULE_IN_TEXT.findall(text)
+        for module, names in _IMPORT_IN_TEXT.findall(text):
+            modules += [module, *(f"{module}.{name.split()[0]}" for name in names.split(",") if name.strip())]
+        for module in modules:
+            found.update(_module_files(module))
+    # A named test is an example or an entry of a list, not a file that this one runs.
+    return tuple(sorted(f for f in found if not f.name.startswith("test_") and f != path))
+
+
+def _module_files(module: str) -> list[Path]:
+    """The files that importing a module runs: its own and the `__init__` of each parent package."""
+    parts = module.split(".")
+    return [f for end in range(1, len(parts) + 1) if (f := _module_file(".".join(parts[:end])))]
+
+
 def closure(test_paths: list[str]) -> set[str]:
     """Repository-relative files the given tests import, directly or not, plus the tests and their conftest files."""
     todo: list[Path] = []
@@ -102,19 +211,19 @@ def closure(test_paths: list[str]) -> set[str]:
 
 
 def dependencies(path: Path) -> list[Path]:
-    """The files one file pulls in directly: its imports, their parent packages and its conftest files."""
+    """The files one file pulls in directly: its imports, their parent packages, its conftest files and packages, and,
+    for a file under tests/, the files that its strings name. A script also finds the modules beside it."""
     found: list[Path] = []
+    folder = path.relative_to(ROOT).parts[0]
     for module in _imports(path):
-        parts = module.split(".")
-        # Importing a module also runs the __init__ of each parent package.
-        for end in range(1, len(parts) + 1):
-            file = _module_file(".".join(parts[:end]))
-            if file:
-                found.append(file)
+        found += _module_files(module)
+        beside = path.parent / f"{module.split('.')[0]}.py"
+        if folder == "scripts" and beside.is_file():
+            found.append(beside)
     for parent in path.parents:
         if parent == ROOT:
             break
-        conftest = parent / "conftest.py"
-        if conftest.is_file():
-            found.append(conftest)
+        found += [f for name in ("conftest.py", "__init__.py") if (f := parent / name).is_file() and f != path]
+    if folder == "tests":
+        found += _named(path)
     return found

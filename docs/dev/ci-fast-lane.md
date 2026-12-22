@@ -43,12 +43,13 @@ If either part fails, it leaves nothing behind, and the stages select their test
 
 ## The result cache
 
-`tests/ci/result_cache.py` gives each test file a key: a hash of the files in its import closure, the data files that closure names, and `uv.lock`. A test file whose key already passed cannot give a new result, so it is skipped. `scripts/ci/cached-tests.sh` does this for `unit`:
+`tests/ci/result_cache.py` gives each test file a key: a hash of the files it uses and of the setup files (`uv.lock`, `pyproject.toml`, `flake.nix`, `flake.lock`). A test file whose key already passed cannot give a new result, so it is skipped. The key also holds the day, so each file runs again after at most one day. `scripts/ci/cached-tests.sh` does this for `unit`:
 
 - The saved keys are files in `$(uv cache dir)/test-results`. The golden cache of the last good `master` run carries that folder.
 - A `master` run (`MAPGEN_SAVE_TEST_RESULTS=1`) runs the unit test files with no saved key. If every one passes, it saves their keys. If some tests fail after pytest ran every test (exit status 1), it saves the keys of the files with no failed test. A red `master` then still fills the cache. An interrupted or killed run saves nothing. A pull request run reads the keys and never saves.
-- The log prints `result cache: N of M test files already passed with the same inputs`. That is the hit rate.
-- A page the test names counts as an input too. A test that reads a file without naming it in the source (a path built at run time) is not tracked. Put the file name in the test as a literal. The one exception is `tests/ci/test_script_tests.py`: its key covers every script test, so a new script test makes it run again.
+- The end of the stage log prints the hit rate: `::: result cache of unit: N of M test files skipped`. If N stays 0, the cache is dead: some file that changes with most merges is in every key. `make refresh-stage-tables` warns about that. `python3 -m tests.ci.result_cache inputs . FILE` lists the files of a key.
+- The selector and the key use the same graph. It follows imports. In the strings of a test it also follows files, modules, folders and file name patterns. Names in comments and docstrings do not count. A file whose name is put together from parts is found only by its folder: name the folder in the test.
+- The tests in `tests/ci` and `tests/test_corpus_map_selection.py` read the whole repository, so they always run (`ALWAYS` in `tests/ci/select_tests.py`).
 
 ## Why `master` runs everything
 
