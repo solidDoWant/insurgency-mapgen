@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import fingerprint
+from mapgen.sim.fireperception import nearest_area
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env
 from mapgen.sim.soundreport import SOUND_KINDS, SOUND_SLOTS, SoundReports, loudest, team_sounds
 from tests.sim.test_level2_sightings import CONFIG, _env, _sim
@@ -70,8 +71,15 @@ def test_the_loudest_areas_come_first_and_a_small_map_leaves_slots_empty() -> No
 
 def test_a_kind_of_sound_counts_as_soon_as_the_hook_keeps_it() -> None:
     fire, steps = np.asarray([[1.0, 0.0]], np.float32), np.asarray([[0.0, 0.2]], np.float32)
-    amount = np.asarray(team_sounds({"area_fire.2": fire, "area_step.2": steps}, 2, np.zeros((2, 3))).amount)[0]
+    heard = team_sounds({"area_fire.2": fire, "area_step.2": steps}, 2, np.zeros((2, 3))).loudest()
+    amount = np.asarray(heard.amount)[0]
     np.testing.assert_allclose(amount[:2], [[1.0, 0.0, 0.0], [0.0, 0.0, 0.2]])
+
+
+def test_the_nearest_area_is_the_first_of_equally_near_ones_and_none_for_no_point() -> None:
+    centers = jnp.asarray([[9.0, 0.0, 0.0], [1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 5.0]])
+    points = jnp.asarray([[0.0, 0.0, 0.0], [0.0, 0.0, 4.0], [jnp.nan, 0.0, 0.0]])
+    assert nearest_area(points, centers).tolist() == [1, 3, -1]
 
 
 def test_a_saved_state_goes_on_with_what_was_heard() -> None:
