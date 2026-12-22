@@ -25,9 +25,8 @@ def _perceived(level: str, field: str, state: dict[str, Any], of: Any) -> np.nda
     of `of`: `state` gives the changes of the world for one of them. The level's own perception decides."""
     env = squads._env_level1() if level == "level1" else squads._env_level2()
     # The policies perceive. The hook that moves the bots wraps them, and keeps their state with its own.
-    hook, own = next(
-        (h.policies, o) for h, o in zip(env.batch.hooks, env.batch.hook_state, strict=True) if hasattr(h, "policies")
-    )
+    pairs: list[tuple[Any, Any]] = list(zip(env.batch.hooks, env.batch.hook_state, strict=True))
+    hook, own = next((h.policies, o) for h, o in pairs if hasattr(h, "policies"))
     core = {name: jnp.asarray(leaf[0]) for name, leaf in env.batch.state.items()}
     core |= {
         "alive": jnp.ones(4, jnp.bool_),
