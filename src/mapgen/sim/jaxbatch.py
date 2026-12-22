@@ -1645,7 +1645,8 @@ class JaxBatch:
         with no wall between, unless it fights; the enemy it lost, whom it follows while they are near and in the open;
         the enemy whose round hit it; the nearest enemy it sees. `line` and `sight` are those of `_lines_of_sight`."""
         rows, positions, foes = jnp.arange(sight.shape[0]), s["positions"], self._enemies
-        away = jnp.linalg.norm(positions[:, None] - positions[None], axis=-1)
+        # Squares, because the play loop takes no root of every pair.
+        away = ((positions[:, None] - positions[None]) ** 2).sum(axis=-1)
 
         def nearest(which: Any) -> tuple[Any, Any]:
             return which.any(axis=1), jnp.where(which, away, jnp.inf).argmin(axis=1).astype(jnp.int32)
@@ -1654,13 +1655,13 @@ class JaxBatch:
         level = jnp.broadcast_to(s["shot_db"], away.shape)
         share = deafness.hearing(jnp, s, tick)
         loud = fireperception.gunshot_range(level, 1.0 if share is None else share[:, None])
-        shots, shooter = nearest(foes & line & (s["fired_at"] >= 0)[None, :] & (away <= loud))
+        shots, shooter = nearest(foes & line & (s["fired_at"] >= 0)[None, :] & (away <= loud**2))
         shots &= (s["own_shot_tick"] < 0) | (tick - s["own_shot_tick"] > round(TURN_FIGHT / TICK))
         point = jnp.where(shots[:, None], positions[shooter], point)
         until = jnp.where(shots, tick + round(TURN_SHOT / TICK), until)
 
         lost = (s["enemy_tick"] >= 0) & (tick - s["enemy_tick"] < round(TURN_LOST / TICK)) & (last >= 0)
-        lost &= (away[rows, last] <= TURN_RANGE) & line[rows, last]
+        lost &= (away[rows, last] <= TURN_RANGE**2) & line[rows, last]
         point = jnp.where(lost[:, None], positions[last], point)
         until = jnp.where(lost, jnp.maximum(until, tick), until)
 
