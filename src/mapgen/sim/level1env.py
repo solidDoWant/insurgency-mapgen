@@ -899,6 +899,7 @@ class Perception(NamedTuple):
     """What each learner senses now, through the sight, hearing and blast models."""
 
     enemy_in_sight: Any
+    ally_in_sight: Any
     heard_ago: Any
     heard_bearing: Any
     heard_distance: Any
@@ -970,7 +971,6 @@ class TeamChannels(NamedTuple):
     objective_status: Any
     capture_progress: Any
     ally_position: Any
-    ally_in_sight: Any
     ally_place_known: Any
     ally_place_ago: Any
     ally_place_error: Any
@@ -1052,7 +1052,7 @@ def observe(knowledge: Knowledge) -> Observation:
         knobs=own.knobs,
         settings=known.settings,
         ally_position=team.ally_position,
-        ally_in_sight=team.ally_in_sight,
+        ally_in_sight=seen.ally_in_sight,
         ally_place_known=team.ally_place_known,
         ally_place_ago=team.ally_place_ago,
         ally_place_error=team.ally_place_error,
@@ -1887,6 +1887,7 @@ class Level1Env:
             ),
             perception=Perception(
                 enemy_in_sight=remembered["enemy_in_sight"],
+                ally_in_sight=to_device(self._mates.in_sight[np.ix_(np.arange(rounds), players, players)]),
                 **self._heard_fire(team),
                 **self._seen_fire(team, position),
                 **self._hit_reading(players, alive),
@@ -2162,7 +2163,6 @@ class Level1Env:
         relative = np.where(known[..., None], mates.place[rows] - position[:, :, None, :], 0.0)
         return {
             "ally_position": to_device(relative.astype(np.float32)),
-            "ally_in_sight": to_device(mates.in_sight[rows]),
             "ally_place_known": to_device(known),
             "ally_place_ago": to_device(np.where(known, (now - mates.tick[rows]) * TICK, 0.0).astype(np.float32)),
             "ally_place_error": to_device(mates.error[rows]),

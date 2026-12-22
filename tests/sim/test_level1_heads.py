@@ -537,8 +537,14 @@ def _second_gun_env(monkeypatch: pytest.MonkeyPatch, *, plugged: bool = False) -
     """An env whose bots carry a second gun; `plugged`: the learners play a level 0 that takes orders."""
     stand_in_secondary(monkeypatch)
     config = _config(1, heads=True, area_rows=ROWS, secondary_gun=True)
-    level0 = {"level0": _plug("scripted"), "hull_field": _fixture_field()} if plugged else {}
-    return Level1Env(_region_map(), config, 3, explosive_tables=_tables(), **level0)
+    return Level1Env(
+        _region_map(),
+        config,
+        3,
+        explosive_tables=_tables(),
+        level0=_plug("scripted") if plugged else None,
+        hull_field=_fixture_field() if plugged else None,
+    )
 
 
 def _engagement(env: Level1Env) -> JaxEngagement:
