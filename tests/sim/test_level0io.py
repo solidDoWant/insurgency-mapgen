@@ -74,7 +74,13 @@ def _hook_input(state: level0env.Level0State, obs: Observation) -> Level0Input:
         round_by_round=jnp.zeros(obs.time.shape, jnp.bool_),
         throw_point=learner.position,
         draw_seconds=jnp.zeros(obs.time.shape, jnp.float32),
-    )._replace(target_in_sight=~obs.target_never_seen & (obs.target_age <= 0.0), target_seen=obs.target_seen)
+    )._replace(
+        target_in_sight=~obs.target_never_seen & (obs.target_age <= 0.0),
+        target_seen=obs.target_seen,
+        # The hook takes the point after the next one from level 1's order (`Level0Hook._lookaheads`), which these
+        # episodes do not have.
+        lookahead=obs.lookahead,
+    )
 
 
 def _bot(tree: Any, bot: int) -> Any:
