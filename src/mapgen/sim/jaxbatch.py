@@ -2264,9 +2264,9 @@ class JaxEngagement:
     the sights-up view zooms in, so a target keeps its kill rate farther away. Left out, the half distance is the
     class's.
 
-    `optics`, one optic name per agent (``none`` for iron sights), is taken from the agents' loadouts. The
-    model does not change its result for any optic yet: what an optic changes in the engine (the aimed field
-    of view and the spread or sway while aimed) is not read from the game files yet.
+    `optics`, one optic name per agent (``none`` for iron sights), is taken from the agents' loadouts and only
+    carried here. A magnified optic reaches the result through `aimed_zoom`, which the caller fills
+    (`mapgen.sim.jaxplay.prepare`). No optic narrows the field of view or changes spread or sway.
 
     `drops` (the curriculum's drops switch, `mapgen.sim.jaxdrops`) makes a dead agent's gun, with its loaded rounds,
     and its grenades items at its death position, and lets an agent pick one up: it presses use with ``use_press``

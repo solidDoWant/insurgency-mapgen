@@ -97,6 +97,15 @@ def aimed_fov(base: float, delta: float) -> float:
     return base + scale * delta
 
 
+def magnifies(optic: str, values: Mapping[str, object] | None = None) -> bool:
+    """Whether `optic` is a magnified optic: its theater scope FOV is above 0. Iron sights ("none") and red dots are
+    not."""
+    values = load() if values is None else values
+    scopes = values["scopes"]
+    scope = scopes.get(optic) if isinstance(scopes, Mapping) else None
+    return scope is not None and float(scope["value"]) > 0
+
+
 def zoom_factor(
     weapon: str,
     base_fov: float = DEFAULT_FOV,

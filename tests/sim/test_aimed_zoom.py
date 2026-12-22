@@ -138,7 +138,8 @@ def _engagement(played: Played) -> JaxEngagement:
 
 def test_played_rounds_with_the_switch_off_have_no_zoom_and_the_same_bytes() -> None:
     sim = load_sim_map(BSP)
-    kits = [loadout.kit("template_designated_marksman_security"), loadout.kit("template_fighter_insurgent")]
+    marksman = replace(loadout.kit("template_designated_marksman_security"), optic="none")
+    kits = [marksman, loadout.kit("template_fighter_insurgent")]
 
     def run(**extra: Any) -> Played:
         played = prepare(
@@ -182,3 +183,45 @@ def test_a_played_magnified_optic_zooms_more_than_iron_sights() -> None:
     assert zoom is not None
     assert zoom[0] == zoom_factor(plain.primary, optic="optic_elcan")
     assert zoom[0] > 4 * zoom_factor(plain.primary)
+
+
+def _played(optic: str, **extra: Any) -> Played:
+    """Three marksmen with `optic` against three insurgents with iron sights, on the fixture map."""
+    sim = load_sim_map(BSP)
+    marksman = replace(loadout.kit("template_designated_marksman_security"), optic=optic)
+    played = prepare(
+        sim,
+        lambda agents: scripted_policies(sim, attackers=ATTACK, defenders=DEFEND),
+        attackers=3,
+        defenders=3,
+        seed=7,
+        rounds=4,
+        time_limit=60.0,
+        loadouts=[marksman] * 3 + [loadout.kit("template_fighter_insurgent")] * 3,
+        **extra,
+    )
+    played.batch.run()
+    return played
+
+
+def _bytes(played: Played) -> bytes:
+    return dumps(played.rules.document(played.batch))
+
+
+def test_only_a_magnified_optic_gets_the_zoom_by_default() -> None:
+    scoped = zoom_factor("weapon_m14", optic="optic_elcan")
+    assert scoped > 4 * zoom_factor("weapon_m14")
+    assert _engagement(_played("optic_elcan")).aimed_zoom == (scoped,) * 3 + (1.0,) * 3
+    assert _engagement(_played("optic_eotech")).aimed_zoom is None
+    assert _engagement(_played("none")).aimed_zoom is None
+
+
+def test_a_magnified_optic_changes_the_played_round_and_a_red_dot_does_not() -> None:
+    iron = _bytes(_played("none"))
+    assert _bytes(_played("optic_eotech")) == iron
+    assert _bytes(_played("optic_elcan")) != iron
+
+
+def test_the_players_fov_setting_reaches_the_magnified_optic() -> None:
+    zoom = _engagement(_played("optic_elcan", view_fov=70.0)).aimed_zoom
+    assert zoom == (zoom_factor("weapon_m14", 70.0, optic="optic_elcan"),) * 3 + (1.0,) * 3
