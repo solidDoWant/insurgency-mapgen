@@ -45,7 +45,7 @@ def test_respawn_stage_adds_respawns_and_class_mix_but_no_counterattacks() -> No
     assert _features("level1-3-many-v-many-respawns") == expected
 
 
-def test_fire_stage_is_the_respawn_stage_with_fire_switched_on() -> None:
+def test_fire_stage_is_the_respawn_stage_with_fire_and_launchers_switched_on() -> None:
     expected = Features(
         **{
             **_BASE.__dict__,
@@ -54,7 +54,7 @@ def test_fire_stage_is_the_respawn_stage_with_fire_switched_on() -> None:
             "training_waves": True,
             "loadout_variety": True,
             "drops": True,
-            "explosives": ExplosiveFeatures(frag=True, smoke=True, launcher=False, fire=True, fuse_timing=True),
+            "explosives": ExplosiveFeatures(frag=True, smoke=True, launcher=True, fire=True, fuse_timing=True),
         }
     )
     assert _features("level1-4-many-v-many-fire") == expected

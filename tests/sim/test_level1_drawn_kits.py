@@ -10,7 +10,7 @@ import pytest
 
 from mapgen.sim import kit_table, level1exam, level1guns, weapon_stats
 from mapgen.sim.curriculum import LEVEL1
-from mapgen.sim.explosive_use import ALL_KINDS
+from mapgen.sim.explosive_use import ALL_KINDS, GONE_OFF
 from mapgen.sim.kit_draw import EXAM_BUDGETS, Pool, kit_cost
 from mapgen.sim.level0loadout import ARMOUR_CLASSES
 from mapgen.sim.level1cache import cache_round, cache_sites
@@ -140,7 +140,8 @@ def test_the_scripted_fire_comes_from_an_opponent_that_holds_the_grenade() -> No
     held = env.kits.explosives[env.kits.lives[:, :, 0]]  # R x A x kinds
     opponents = np.flatnonzero(env.batch.team == OPPONENT_TEAM)
     commands = env._explosives.commands
-    assert len(commands) == 2 * 8
+    # A molotov, an incendiary and a launcher round.
+    assert len(commands) == 3 * 8
     threw = 0
     for c in commands:
         kind = ALL_KINDS.index(c.kind)
@@ -148,6 +149,33 @@ def test_the_scripted_fire_comes_from_an_opponent_that_holds_the_grenade() -> No
         assert (held[c.round, c.agent, kind] > 0) == (held[c.round, opponents, kind] > 0).any()
         threw += int(held[c.round, c.agent, kind] > 0)
     assert threw > 0
+
+
+def test_an_opponent_with_a_launcher_in_its_kit_fires_it_and_a_learner_sees_the_round() -> None:
+    # The round has to last past the launch, which comes 8 s into it.
+    play: dict[str, Any] = {"live_grenades": True, "scripted_fire": False, "episode_seconds": 12.0}
+    env = _env(stage=FIRE_STAGE, rounds=8, opponents_count=4, **play)
+    assert env.kits is not None
+    hook = env._explosives
+    assert hook is not None
+    launcher = ALL_KINDS.index("launcher")
+    assert [(c.round, c.kind) for c in hook.commands] == [(r, "launcher") for r in range(8)]
+    held = env.kits.explosives[env.kits.lives[:, :, 0], launcher]  # R x A
+    holds = np.asarray([held[c.round, c.agent] > 0 for c in hook.commands], np.bool_)
+    assert holds.any()
+    assert not holds.all()
+    seen = np.zeros(8, bool)
+    for _ in range(20):
+        env.play(None, seconds=0.5)
+        obs = env.observation()
+        rows = np.asarray(obs.grenade_known) & (np.asarray(obs.grenade_kind) == launcher)
+        seen |= rows.any(axis=(1, 2))
+    own = env.batch.hook_state[env.batch.hooks.index(hook)]
+    fired = np.asarray(own["command_state"])[:, 0] == GONE_OFF
+    assert fired.any()
+    assert not (fired & ~holds).any()
+    assert seen.any()
+    assert not (seen & ~fired).any()
 
 
 def test_the_drawn_kits_refuse_what_they_cannot_play() -> None:

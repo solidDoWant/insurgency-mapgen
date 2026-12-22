@@ -1298,8 +1298,8 @@ LEVEL1_RESPAWNS: Final = _level1(
 )
 
 # The respawn stage with fire on: a molotov and an incendiary are explosive kinds, a scripted opponent throws them
-# (`Level1Config.scripted_fire`), and the observation carries fire rows when the run's `Level1Config.fire_rows` is on
-# (`mapgen.sim.fire`).
+# (`Level1Config.scripted_fire`) and one fires its launcher (`Level1Config.scripted_launcher`), and the observation
+# carries fire rows when the run's `Level1Config.fire_rows` is on (`mapgen.sim.fire`).
 LEVEL1_FIRE: Final = _level1(
     "level1-4-many-v-many-fire",
     LEVEL1_RESPAWNS.name,
@@ -1310,7 +1310,7 @@ LEVEL1_FIRE: Final = _level1(
         training_waves=True,
         loadout_variety=True,
         drops=True,
-        explosives=replace(_LEVEL1_FEATURES.explosives, fire=True),
+        explosives=replace(_LEVEL1_FEATURES.explosives, fire=True, launcher=True),
     ),
 )
 

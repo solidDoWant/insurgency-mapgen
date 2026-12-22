@@ -113,7 +113,8 @@ The later stages add teammates, respawns and kit choices.
 | explosives: frag | on | on | on |
 | explosives: smoke | on | on | on |
 | explosives: flash | on | on | on |
-| explosives: launcher, C4 and IED | off | off | off |
+| explosives: launcher | off | off | off, on in the fire stage (the opponents fire) |
+| explosives: C4 and IED | off | off | off |
 | explosives: fire (molotov) | off | off | off, on in the fire stage |
 | suppression | on | on | on |
 | teammates (and friendly fire) | off | on | on |
@@ -126,7 +127,7 @@ The later stages add teammates, respawns and kit choices.
 | dropped items | off | off | on |
 | doors, glass that stops a walk (sight goes through), ladders and climb surfaces | on | on | on |
 
-C4 and IEDs belong with caches at level 2. Fire (molotov and incendiary, both kinds) is in the simulator behind `ExplosiveFeatures.fire`, off in the first three stages and on in the fire stage (`mapgen.sim.fire`). The lifetime, spread, damage per tick and tick spacing are the server theater's `areadamage*` values; the sound level is 75 dB. The distance a player sees a fire from is still an interim value. Counterattacks are a level-2 stage of the table. Objectives stay `none` in the stage because a level-1 goal is an area, and the rules of captures belong to level 2.
+C4 and IEDs belong with caches at level 2. Launchers (the RPG-7's rocket) are on in the fire stage: in each round the first opponent whose kit holds one fires it once (`Level1Config.scripted_launcher`), so the learners see, hear and avoid rockets. The learners themselves may not order a shot, except in the rounds with a weapon cache, until their level 0 carries it out (`Level1Config.launcher_orders`). Fire (molotov and incendiary, both kinds) is in the simulator behind `ExplosiveFeatures.fire`, off in the first three stages and on in the fire stage (`mapgen.sim.fire`). The lifetime, spread, damage per tick and tick spacing are the server theater's `areadamage*` values; the sound level is 75 dB. The distance a player sees a fire from is still an interim value. Counterattacks are a level-2 stage of the table. Objectives stay `none` in the stage because a level-1 goal is an area, and the rules of captures belong to level 2.
 
 **Rounds with a weapon cache.** A quarter of the training setups (`cache_share` of the trainer) have a weapon cache as the goal in every stage, so that a bot learns to destroy one before level 2 orders it (`mapgen.sim.level1cache`). The goal "take" then means to destroy the cache, and "hold" to keep it. The cache stands in an area that an attacker sees from a throwing distance; a region without one plays an ordinary goal. The attackers start in the third of the region furthest from it, the defenders in the nearest third. Each attacker also carries a launcher round. A bot that comes back to its starting third gets a new kit, at most every 15 seconds. The round ends when the cache falls, and the attackers lose when it still stands at the end. The scripted opponent attacks as in level 2: it throws from a distance, the launcher first. The exams of level 1 have no such round yet.
 

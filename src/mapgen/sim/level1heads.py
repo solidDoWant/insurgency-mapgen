@@ -352,6 +352,8 @@ def head_masks(obs: Observation) -> dict[str, Any]:
     can_load = (jnp.asarray(obs.ammo) < jnp.asarray(obs.magazine_capacity)) & (jnp.asarray(obs.magazines) > 0)
     reload = jnp.stack([jnp.ones(shape, jnp.bool_), can_load], axis=-1)
     held = jnp.stack([jnp.asarray(obs.explosives_held)[..., k] > 0 for k in THROW_KINDS], axis=-1)  # R x L x kinds
+    may = jnp.zeros(shape, jnp.bool_) if obs.may_order_launcher is None else jnp.asarray(obs.may_order_launcher)
+    held = held.at[..., LAUNCHER_KIND_INDEX].set(held[..., LAUNCHER_KIND_INDEX] & may)
     exists = _target_exists(obs)  # R x L x targets
     # A hand throw needs the throw table to reach the target, and a charge its own; a launcher shot needs none.
     reached = jnp.stack(
