@@ -79,7 +79,7 @@ _RAW = """
   }
   "player_gear"
   {
-    "vest" { "gear_weight" "12" }
+    "vest" { "gear_weight" "12" "explosive_damage_frac" "0.6" }
     "belt" { "gear_weight" "0" }
     "bare" { }
   }
@@ -126,6 +126,7 @@ def test_a_synthetic_theater_is_read_with_sources_and_in_order(tmp_path: Path) -
     assert doc["gear_weights"]["vest"]["value"] == 12.0
     assert doc["gear_weights"]["belt"]["value"] == 0.0
     assert "bare" not in doc["gear_weights"]
+    assert {name: cell["value"] for name, cell in doc["gear_blast_factors"].items()} == {"vest": 0.6}
     assert list(doc["upgrade_weights"]) == ["heavy_mod"]
     assert doc["bipod"]["upgrades"] == {"pod": {"allowed": ["weapon_gun"]}}
     assert list(doc["optics"]) == ["optic_a"]
@@ -136,6 +137,13 @@ def test_a_synthetic_theater_is_read_with_sources_and_in_order(tmp_path: Path) -
     assert doc["player"]["max_weight"]["value"] == 700.0
     assert [p["x"] for p in doc["player"]["curves"]["speed/FrictionByWeight"]] == [60.0, 640.0]
     assert dumps(doc) == dumps(theater_reads.document(theater_files.load_path(path)))
+
+
+def test_no_worn_item_of_the_theater_changes_blast_damage() -> None:
+    # The game multiplies blast damage by this factor of each worn item. The blast code plays no such factor, so a
+    # theater that sets one needs the rule there first (ledger row `armour.blasts`).
+    assert READS["gear_weights"]  # the worn items were read
+    assert {name: cell["value"] for name, cell in READS["gear_blast_factors"].items() if cell["value"] != 1.0} == {}
 
 
 def test_the_theater_gives_three_heavy_upgrades_and_seven_built_in_bipods() -> None:

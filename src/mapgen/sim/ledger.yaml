@@ -1793,7 +1793,7 @@ rows:
   - id: armour.blasts
     rule: "Armour can change damage from a blast."
     source: engine
-    value: "no effect: a static read of the server library, not measured. The game does multiply blast damage by the `explosive_damage_frac` of each worn gear, but no gear of the theater sets that key, so it is 1. A theater that sets it would need the rule. The round of a level 0 launcher ignores armour too, in the hit and in the learner's input."
+    value: "no effect: a static read of the server library, not measured. The game does multiply blast damage by the `explosive_damage_frac` of each worn gear, but no gear of the server's theater sets that key, so it is 1 (`gear_blast_factors` of the theater report, tested). Of the 162 stock theater files one sets it, `default_gear_test`, for the four body armours (0.5 and 0.75); the gear file of the ordinary modes does not. Not checked: whether a stock mode loads that test file. A theater that sets the key needs the rule. The round of a level 0 launcher ignores armour too, in the hit and in the learner's input."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: tests/sim/test_blast_suppression.py::test_an_armoured_and_an_unarmoured_agent_take_the_same_blast_damage
     parity_case: unguarded
