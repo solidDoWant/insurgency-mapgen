@@ -2195,6 +2195,12 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
 
     if (g_measureState == MEASURE_TELEPORT)
     {
+        // A movement try can fail before its preparation, and its cleanup moves the damage target: forget the
+        // one that an earlier damage try left.
+        if (MoveKind(g_tryKind[t]))
+        {
+            DamageReset();
+        }
         if (GrenadeWaitClear(client, now))
         {
             return Plugin_Changed;

@@ -221,9 +221,9 @@ def test_the_reader_knows_every_case_and_phase_the_plugin_plays() -> None:
     assert all(cases[value] == name for name, value in numbers.items())
 
 
-def _function(name: str) -> str:
-    """The body of a plugin function without its comments."""
-    body = re.search(rf"^\w+ {name}\([^)]*\)\n\{{\n(.*?)^\}}", _source(), re.S | re.M)
+def _function(name: str, source: str | None = None) -> str:
+    """The body of a plugin function, of the movement include or of `source`, without its comments."""
+    body = re.search(rf"^\w+ {name}\([^)]*\)\n\{{\n(.*?)^\}}", source or _source(), re.S | re.M)
     assert body is not None, name
     return re.sub(r"\s*//[^\n]*", "", body[1])
 
@@ -250,6 +250,16 @@ def test_the_runner_of_a_hit_try_goes_back_to_where_it_stood() -> None:
     # The reset forgets the runner.
     back = cleanup.index("TeleportEntity(g_damageVictim, g_moveRunnerHome, NULL_VECTOR, still);")
     assert back < cleanup.index("DamageReset();")
+
+
+def test_a_movement_try_forgets_the_target_of_an_earlier_damage_try_before_it_can_fail() -> None:
+    # The cleanup of a failed try moves the damage target back to a place that only the preparation saves.
+    command = _function("MeasureRunCmd", (SOURCEMOD / "mapgen_measure.inc").read_text())
+    began = command.index("if (g_measureState == MEASURE_TELEPORT)")
+    reset = re.search(r"if \(MoveKind\(g_tryKind\[t\]\)\)\s*\{\s*DamageReset\(\);\s*\}", command)
+    assert reset is not None
+    assert began < reset.start() < command.index("return", began)
+    assert reset.start() < command.index("MeasureFail(", began)
 
 
 def test_a_step_line_of_the_movement_step_is_read_for_a_weapon_outside_the_class_table() -> None:

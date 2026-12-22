@@ -389,7 +389,6 @@ bool MoveStartPrepare(int client, float now, int weapon)
     }
     if (g_tryVariant[t] == MOVE_HIT)
     {
-        DamageReset();
         g_damageVictim = GrenadeTeammate(client);
         if (g_damageVictim == 0)
         {
