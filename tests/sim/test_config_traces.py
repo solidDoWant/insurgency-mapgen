@@ -9,11 +9,13 @@ from __future__ import annotations
 import dataclasses
 from pathlib import Path
 
+import jax
 import pytest
 
 from mapgen.sim import level1trainer
 from mapgen.sim.curriculum import LEVEL0_GRENADES, LEVEL0_POSITIONAL
 from mapgen.sim.level2stage import LEVEL2
+from mapgen.sim.rehearsal import mix_episodes, rehearsal_counts
 from tests.sim import test_grenadeexam
 from tests.sim.run_configs import LEVEL0, STAGES0, STAGES1, level0_stages, level1_stage, level2_stage
 from tests.sim.trace_only import trace_only
@@ -45,6 +47,23 @@ def test_a_level0_stage_traces_with_the_earlier_stages_in_its_batch(
     assert env.episode_counts(env.episode_config().batch) == [64 // 4 // len(earlier)] * len(earlier)
     with trace_only():
         env.step(env.start(None), 0)
+
+
+@pytest.mark.parametrize("name", STAGES0[1:])
+def test_a_level0_stage_shares_a_batch_with_every_earlier_stage(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`mix_episodes` refuses parts whose shared tables or fields differ in shape. No episode is played."""
+    envs = level0_stages(tmp_path, monkeypatch, rollout_episodes=64)
+    env = envs[name]
+    if not hasattr(env, "rehearse_with"):
+        pytest.skip("this stage rehearses no other")
+    earlier = [envs[n] for n in STAGES0[: STAGES0.index(name)] if hasattr(envs[n], "draw_episodes")]
+    counts = rehearsal_counts(env.episode_config().batch, LEVEL0.rehearsal_share, len(earlier))
+    assert min(counts) > 0
+    with trace_only():
+        state, _, _ = mix_episodes(env, earlier, LEVEL0.rehearsal_share, jax.random.key(0))
+    assert state.step.shape == (env.episode_config().batch,)
 
 
 @pytest.mark.parametrize("name", STAGES1)
