@@ -50,6 +50,10 @@ play at the same time (a lane plays its runs one after the other):
   its spawn; a second Security puppet keeps the round alive. In the third, a stock Insurgent bot shoots the
   one Security player at each value of ``bot_damage``; it needs the fixture's nav mesh. Each goes on the lane
   with the least planned time, after every other run.
+- ``stock-fire``: only when the check asks for it (``stock_fire_run``). One stock Insurgent bot, with the bot
+  settings of the owner's servers (``mapgen.build.bot_settings``), and one still puppet: how the bot aims and
+  fires after it first sees the puppet, at each range in a dark and a bright room. It goes after the
+  other runs that a check can ask for, on the lane with the least planned time.
 - ``ladder``, after ``grenade`` on its round server: the ladder, crouch, lean and hit-group steps (``LADDER_STEPS``),
   with the kit of ``aim_range_weapon``.
 - ``light``: one stock Insurgent bot (``LIGHT_BOTS``) and one puppet. In each lit room of the fixture, the
@@ -101,8 +105,10 @@ from dataclasses import dataclass, field
 from mapgen.build.aim import read_aim
 from mapgen.build.aim_burst import read_aim_burst
 from mapgen.build.aim_range import read_aim_range
+from mapgen.build.bot_settings import BOT_SETTINGS_FILE, settings_text
 from mapgen.build.measure import WEAPON_CLASSES, read_measurements
 from mapgen.build.measure_ammo import STEPS as AMMO_STEPS
+from mapgen.build.measure_stock_fire import STEP as STOCK_FIRE_STEP
 from mapgen.build.playtest import MEASURE_FIXTURE, timescale_commands
 from mapgen.build.puppet_level0 import AimErrors
 from mapgen.sim.limits import AIM_ERROR_DEG, aim_spread_at
@@ -179,7 +185,8 @@ PICKUP_PUPPETS = 2
 # scans in each stance; they need no weapon of their own.
 LADDER_RUN = "ladder"
 # The light run: a stock Insurgent bot's time to its first shot at the puppet in each lit room of the
-# fixture. It is the only run with a bot, so the bot's shots disturb no other measurement.
+# fixture. Only this run, the bot-damage run and the stock-fire run have a bot, so its shots disturb no other
+# measurement.
 LIGHT_RUN = "light"
 LIGHT_STEPS = ("light",)
 LIGHT_BOTS = 1
@@ -256,6 +263,8 @@ AMMO_PICKUPS = (
     ("weapon_mp5", "weapon_sterling"),
     ("weapon_m4a1", "weapon_m249"),
 )
+# The stock-fire run: how a stock Insurgent bot aims and fires after it sees the puppet.
+STOCK_FIRE_RUN = "stock-fire"
 UNDERBARREL_HOSTS = ("weapon_akm", "weapon_enfield", "weapon_m16a4", "weapon_m4a1")
 # The steps a check can add with ``CombatRuleWork``, each in its own run: the slow-down of a hit runner, the
 # protection after a spawn and the health that a stock bot's bullets take at each value of ``bot_damage``.
@@ -296,6 +305,7 @@ RUN_NAMES = (
     HIT_SLOW_RUN,
     SPAWN_PROTECTION_RUN,
     BOT_DAMAGE_RUN,
+    STOCK_FIRE_RUN,
 )
 # The plugin's last line of every run, the fire-control test's included, whether it passed or failed.
 MEASURE_END = "mapgen_puppet measure_done "
@@ -310,6 +320,8 @@ DAMAGE_SHOT_LINE = "mapgen_puppet measure damage_shot "
 DAMAGE_WALL_LINE = "mapgen_puppet measure damage_wall "
 # The line of one light try; a light step of many rounds runs longer than STEP_SECONDS.
 LIGHT_LINE = "mapgen_puppet measure light "
+# The lines of the stock_fire step, which has 60 tries and runs longer than STEP_SECONDS.
+STOCK_FIRE_LINE = f"mapgen_puppet measure {STOCK_FIRE_STEP}"
 # The lines of the launcher step; a try watches its round for seconds and writes its shot line only at its end.
 LAUNCHER_LINE = "mapgen_puppet measure launcher_"
 # The line of one sprint_release_throw try; the step of a fire grenade waits for each fire to burn out, so it
@@ -440,6 +452,10 @@ SUPPRESSION_SECONDS = 58
 PICKUP_SECONDS = 188
 # Not yet measured: 45 tries of 10 to 25 game seconds, about 800 game seconds at TIMESCALE.
 AMMO_SECONDS = 200
+# Not yet measured: 60 tries (2 rooms, 3 ranges, 10 tries each) of a settle of 2 game seconds, a wait for the first
+# sight of about 3 (at most 20) and a watch of 10, about 900 game seconds at TIMESCALE. If every wait runs to its
+# end, the run takes 480 wall seconds, inside the worker's limit of 600.
+STOCK_FIRE_SECONDS = 230
 
 
 # A theater name is the stem of a file under scripts/theaters; it is also a server console argument.
@@ -503,8 +519,9 @@ class RunProgress:
 
     def read(self, line: str, now: float = 0.0) -> bool:
         """Note ``line``, read at clock reading ``now``; whether it shows progress: a step ended, or a
-        damage, light, launcher, sprint-throw or combat rule line was written (a step of a slow weapon, of
-        many light rounds, of a fire grenade or of many combat tries takes longer than the step limit)."""
+        damage, light, launcher, sprint-throw, combat rule or stock-fire line was written (a step of a slow
+        weapon, of many light rounds, of a fire grenade, of many combat tries or of a stock bot takes longer
+        than the step limit)."""
         if PLUGIN_LINE not in line:
             return False
         self.last_line = line
@@ -512,7 +529,7 @@ class RunProgress:
             self.first_at = now
         if STEP_END not in line:
             kinds = (DAMAGE_LINE, DAMAGE_SHOT_LINE, DAMAGE_WALL_LINE, LIGHT_LINE, LAUNCHER_LINE, SPRINT_THROW_LINE)
-            return any(kind in line for kind in (*kinds, *COMBAT_LINES))
+            return any(kind in line for kind in (*kinds, *COMBAT_LINES, STOCK_FIRE_LINE))
         self.last_step_at = now
         fields = dict(part.split("=", 1) for part in line.split(STEP_END, 1)[1].split() if "=" in part)
         self.step = f"{fields.get('name', '?')} weapon={fields.get('weapon', '?')} status={fields.get('status', '?')}"
@@ -925,6 +942,7 @@ def plan(
     reload_press: ReloadPressWork | None = None,
     ammo: bool = False,
     combat: CombatRuleWork | None = None,
+    stock_fire: bool = False,
 ) -> list[list[EngineRun]]:
     """The lanes of one check; each lane is a list of runs played one after the other.
 
@@ -935,7 +953,8 @@ def plan(
     ``LIGHT_DEFAULT_ROUNDS``. ``cache`` adds the two cache runs after the light runs. ``burst`` adds the burst
     run of every weapon of the table (the lane with the least planned time takes it). ``reload_press`` adds
     the sprint-throw and underbarrel runs last, each on the lane with the least planned time so far. ``ammo``
-    adds the ammunition run and ``combat`` the combat rule runs after them, in the same way.
+    adds the ammunition run, ``combat`` the combat rule runs and ``stock_fire`` the stock-fire run after them, in
+    the same way.
     """
     names = check_weapons(weapons)
     light = _light_runs(light_rounds)
@@ -1020,6 +1039,7 @@ def plan(
         *(reload_press.runs() if reload_press is not None else []),
         *([ammo_run()] if ammo else []),
         *(combat.runs() if combat is not None else []),
+        *([stock_fire_run()] if stock_fire else []),
     ]
     for run in asked:
         shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons, damage), n))
@@ -1051,6 +1071,17 @@ def ammo_run() -> EngineRun:
             ("mapgen_puppet_measure_ammo_vest", AMMO_VEST),
             ("mapgen_puppet_measure_ammo_pickup", ",".join(f"{picked}={carried}" for picked, carried in AMMO_PICKUPS)),
         ),
+    )
+
+
+def stock_fire_run() -> EngineRun:
+    """The stock-fire run: one stock bot with the servers' bot settings, and the puppet it fires at."""
+    return EngineRun(
+        name=STOCK_FIRE_RUN,
+        puppets=MEASURE_PUPPETS,
+        convars=(("mapgen_puppet_measure", "1"), ("mapgen_puppet_measure_steps", STOCK_FIRE_STEP)),
+        files=((BOT_SETTINGS_FILE, settings_text()),),
+        bots=LIGHT_BOTS,
     )
 
 
@@ -1125,6 +1156,7 @@ FIXED_RUN_SECONDS = {
     HIT_SLOW_RUN: STEP_COST_SECONDS[HIT_SLOW_STEP],
     SPAWN_PROTECTION_RUN: STEP_COST_SECONDS[SPAWN_PROTECTION_STEP],
     BOT_DAMAGE_RUN: STEP_COST_SECONDS[BOT_DAMAGE_STEP],
+    STOCK_FIRE_RUN: STOCK_FIRE_SECONDS,
 }
 
 

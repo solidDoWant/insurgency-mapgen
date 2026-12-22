@@ -60,6 +60,10 @@ void BulletEyeText(int client, char[] eyeText, int eyeSize, char[] viewText, int
 public void BulletDamage(int victim, int attacker, int inflictor, float damage, int damagetype, int weapon,
     const float damageForce[3], const float damagePosition[3], int damagecustom)
 {
+    if ((damagetype & BULLET_DAMAGE) != 0)
+    {
+        StockFireHit(victim, attacker, damage);
+    }
     if ((damagetype & BULLET_DAMAGE) == 0 || attacker < 1 || attacker > MaxClients || !IsPuppet(attacker)
         || !IsClientInGame(victim))
     {

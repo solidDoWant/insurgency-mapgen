@@ -221,6 +221,8 @@
 #define MEASURE_HIT_SLOW 37
 #define MEASURE_SPAWN_PROTECTION 38
 #define MEASURE_BOT_DAMAGE 39
+// The stock-fire tries, which need a stock Insurgent bot, are in mapgen_stock_fire.inc.
+#define MEASURE_STOCK_FIRE 40
 // The variants of a reload-press try, each its own step.
 #define RELOAD_PRESS_FIRE 0
 #define RELOAD_PRESS_THROW 1
@@ -425,7 +427,8 @@ char MEASURE_RELOAD_KINDS[][] = {"tactical", "empty", "interrupt"};
 #define MEASURE_STEP_HIT_SLOW 47
 #define MEASURE_STEP_SPAWN_PROTECTION 48
 #define MEASURE_STEP_BOT_DAMAGE 49
-char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot", "breakable", "pickup", "pickup_load", "drop_life", "drop_limit", "damage", "ladder", "ladder_exit", "crouch", "crouch_gap", "lean", "hitgroup", "magazine_sequence", "flash", "light", "cache", "suppression", "stance", "pickup_aim", "reload_fire", "reload_throw", "sprint_throw", "sprint_reload", "sprint_release_throw", "underbarrel_reload", "launcher_fire", "kit_change_at", "drop_settle", "grenade_bounce", "ammo_dry", "ammo_hold", "ammo_spares", "ammo_pickup", "hit_slow", "spawn_protection", "bot_damage"};
+#define MEASURE_STEP_STOCK_FIRE 50
+char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot", "breakable", "pickup", "pickup_load", "drop_life", "drop_limit", "damage", "ladder", "ladder_exit", "crouch", "crouch_gap", "lean", "hitgroup", "magazine_sequence", "flash", "light", "cache", "suppression", "stance", "pickup_aim", "reload_fire", "reload_throw", "sprint_throw", "sprint_reload", "sprint_release_throw", "underbarrel_reload", "launcher_fire", "kit_change_at", "drop_settle", "grenade_bounce", "ammo_dry", "ammo_hold", "ammo_spares", "ammo_pickup", "hit_slow", "spawn_protection", "bot_damage", "stock_fire"};
 
 // The inputs of a rack try (MeasureRackAct) and how the puppet gets the weapon, as the rack line names them.
 #define MEASURE_RACK_WAIT 0
@@ -704,7 +707,7 @@ void MeasureCreateConVars()
     g_measureAimLevels = CreateConVar("mapgen_puppet_measure_aim_range_levels", "", "The suppression levels the aim-distance test holds, separated by commas: 0, 50, 100; empty holds none");
     g_measureBurst = CreateConVar("mapgen_puppet_measure_burst", "0", "1: the measurement runs only the burst test: one try per weapon and measure_aim_range_<distance> wall that holds the trigger for 10 rounds, each command with its own seed; the walls are the distances of data/mapgen_aim_range.txt", _, true, 0.0, true, 1.0);
     g_measureAimRange = CreateConVar("mapgen_puppet_measure_aim_range", "0", "1: the measurement runs only the aim-distance test: one try per measure_aim_range_<distance> wall, each shot turned by the next offset of data/mapgen_aim_range.txt", _, true, 0.0, true, 1.0);
-    g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit, grenade, grenade_cancel, grenade_death, door, door_shot, breakable, pickup, pickup_load, drop_life, drop_limit, damage, ladder, ladder_exit, crouch, crouch_gap, lean, hitgroup, magazine_sequence, flash, light, cache, suppression, stance, pickup_aim, reload_fire, reload_throw, sprint_throw, sprint_reload, sprint_release_throw, underbarrel_reload, launcher_fire, kit_change_at, drop_settle, grenade_bounce, ammo_dry, ammo_hold, ammo_spares, ammo_pickup, hit_slow, spawn_protection, bot_damage); empty runs every step");
+    g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit, grenade, grenade_cancel, grenade_death, door, door_shot, breakable, pickup, pickup_load, drop_life, drop_limit, damage, ladder, ladder_exit, crouch, crouch_gap, lean, hitgroup, magazine_sequence, flash, light, cache, suppression, stance, pickup_aim, reload_fire, reload_throw, sprint_throw, sprint_reload, sprint_release_throw, underbarrel_reload, launcher_fire, kit_change_at, drop_settle, grenade_bounce, ammo_dry, ammo_hold, ammo_spares, ammo_pickup, hit_slow, spawn_protection, bot_damage, stock_fire); empty runs every step");
     GrenadeCreateConVars();
     FlashCreateConVars();
     CacheCreateConVars();
@@ -784,6 +787,7 @@ void MeasurePrepareMagazines()
         g_getMaxClip = EndPrepSDKCall();
     }
     AmmoPrepare(conf);
+    StockFirePrepare(conf);
     delete conf;
 }
 
@@ -1005,6 +1009,10 @@ int MeasureStepOf(int kind, int input)
     if (CombatKind(kind))
     {
         return MEASURE_STEP_HIT_SLOW + kind - MEASURE_HIT_SLOW;
+    }
+    if (kind == MEASURE_STOCK_FIRE)
+    {
+        return MEASURE_STEP_STOCK_FIRE;
     }
     return MEASURE_STEP_WALL;
 }
@@ -1349,6 +1357,7 @@ void MeasureBegin(int client)
         PickupAddTries();
         FlashAddTries();
         LightAddTries();
+        StockFireAddTries();
         CacheAddTries();
         SuppressionAddTries();
         CombatAddTries();
@@ -2505,6 +2514,12 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     if (g_tryKind[t] == MEASURE_LIGHT)
     {
         LightAct(client, now, map, uid);
+        return Plugin_Changed;
+    }
+
+    if (g_tryKind[t] == MEASURE_STOCK_FIRE)
+    {
+        StockFireAct(client, now, map, uid);
         return Plugin_Changed;
     }
 

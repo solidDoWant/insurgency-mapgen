@@ -137,3 +137,29 @@ When the build is complete, download `measure.json` and return these sections:
 2. Return `spawn_protection`. If the bullet took health, `hurt` is `yes`. A case with `tries` 0 has no result, because no bullet met the player.
 3. Return `bot_damage`, `bot_damage_values` and `bot_damage_victim`. If `is_bot` is `yes`, the game counted the player as a bot and did not apply `bot_damage`. The rows then do not show what `bot_damage` does to a person.
 4. Return the rows of the three steps in `steps`. If a step has the status `failed`, also return the `measure_failed` lines of the log of its run, for example `engine-hit-slow.log`.
+
+## Measure the fire of a stock bot
+
+Add `"stock_fire": true` to `options.json` to measure how a stock Insurgent bot aims and fires after it sees a player:
+
+```json
+{"map_name": "fixture_measure", "weapons": {...}, "theater": "NAME", "stock_fire": true}
+```
+
+The upload must hold the nav mesh of `fixture_measure`, as for the `light` run. The bot plays with the bot settings of our servers. They are in `src/mapgen/build/bot_settings.py`.
+
+The check does all its usual runs too. The option adds one run, `stock-fire`, of about 4 minutes. This time is an estimate. The run does 10 tries at 300, 1000 and 2500 units, in the dark room and in the bright room. The bot cannot walk in a try, so the distance does not change.
+
+Download `measure.json` from the build. Its `stock_fire` section has one row for each room (`light`) and distance (`range`):
+
+- `tries`, `seen` and `fired`: the number of all tries, of tries with a sight of the player, and of tries with a shot.
+- `first_shot`: the median time in seconds from the first sight to the first shot.
+- `seconds`: for each second after the first sight, the number of shots and hits, and the median `angle`. The angle is the degrees between the bullet and the chest of the player.
+- `hits_per_second`: the hits in each second of the 10 seconds after the first sight.
+- `burst_shots` and `burst_pause`: the median number of shots in a burst, and the median time in seconds between two bursts.
+- `weapons`: the weapons that the bot held. The game chooses them.
+- `muzzle_angles` and `lost_lines`: 0 in a good run. If `muzzle_angles` is above 0, that number of angles does not include the recoil. If `lost_lines` is above 0, the log does not have all the shots and hits.
+
+The `stock_fire_settings` section has one row for each bot setting. `asked` is the value of our servers, and `value` is the value that the game had in the run. If `kept` is false in a row, the bot did not play with the value of our servers. The difficulty of the bots (`ins_bot_difficulty`) is 1, which is normal.
+
+If a try failed, `engine-stock-fire.log` has a `measure_failed` line with the reason.

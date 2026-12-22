@@ -1236,6 +1236,11 @@ bool RackStep(int client)
 
 public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3], float angles[3], int &weapon)
 {
+    // The stock bot of a stock-fire try stays where the try put it.
+    if (StockFireHold(client, buttons, vel))
+    {
+        return Plugin_Changed;
+    }
     if (!g_roundLive || !IsPuppet(client) || !IsPlayerAlive(client))
     {
         return Plugin_Continue;

@@ -68,6 +68,8 @@ SERVER = """
         run = "aim-range"
     elif 'mapgen_puppet_measure_steps "ladder,' in cfg:
         run = "ladder"
+    elif 'mapgen_puppet_measure_steps "stock_fire"' in cfg:
+        run = "stock-fire"
     elif 'mapgen_puppet_measure_steps "light"' in cfg:
         run = "light"
     elif 'mapgen_puppet_measure_steps "cache"' in cfg:

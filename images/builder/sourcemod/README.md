@@ -2,7 +2,7 @@
 
 The builder image installs MetaMod:Source and SourceMod (both GPL, neither is game content) for the 32-bit Linux round server, and the project plugin `mapgen_telemetry`. The versions are the `MMSOURCE_BUILD` and `SOURCEMOD_BUILD` arguments of `../Dockerfile`. `SHA256SUMS` holds the checksum of each download; the image build stops if one does not match. To move to a newer version, change the argument and the sum together.
 
-The image build compiles `mapgen_telemetry.sp` and `mapgen_director.sp`, which both include `mapgen_cache.inc`, and `mapgen_puppet.sp`, which includes `mapgen_measure.inc` (with `mapgen_ladder.inc` for the ladder and crouch tries and `mapgen_magazine.inc` for the magazine sequence and `mapgen_ammo.inc` for the ammunition tries), `mapgen_bullet.inc`, `mapgen_fire_control.inc`, `mapgen_seating.inc` (making the puppets and seating them on a team and in a squad slot), `mapgen_drive.inc` (the per-tick user command and `OnPlayerRunCmd`) and `mapgen_door_state.inc` (the states of the doors and windows, the use press and the `door` lines), with the 64-bit `spcomp64` that ships in the SourceMod archive. The worker copies the addons into the server clone before it starts a round (`mapgen.build.playtest.install_sourcemod`).
+The image build compiles `mapgen_telemetry.sp` and `mapgen_director.sp`, which both include `mapgen_cache.inc`, and `mapgen_puppet.sp`, which includes `mapgen_measure.inc` (with `mapgen_ladder.inc` for the ladder and crouch tries and `mapgen_magazine.inc` for the magazine sequence and `mapgen_ammo.inc` for the ammunition tries and `mapgen_stock_fire.inc` for the stock-fire tries), `mapgen_bullet.inc`, `mapgen_fire_control.inc`, `mapgen_seating.inc` (making the puppets and seating them on a team and in a squad slot), `mapgen_drive.inc` (the per-tick user command and `OnPlayerRunCmd`) and `mapgen_door_state.inc` (the states of the doors and windows, the use press and the `door` lines), with the 64-bit `spcomp64` that ships in the SourceMod archive. The worker copies the addons into the server clone before it starts a round (`mapgen.build.playtest.install_sourcemod`).
 
 ## Log lines
 
@@ -270,6 +270,26 @@ The plugin gives the bot no commands. The bot remembers what it saw in the try b
 If no live bot is on the server 20 game seconds after the try starts, the try fails with `no_bot`.
 
 The bots of the game do not read the light from the BSP. They read four light values at the corners of each nav area, from the `.nav` file. A nav mesh that a dedicated server generates has the value 1.0 (fully lit) at every corner. So the rooms differ for the bot only when the nav mesh has light values from a listen server (`nav_update_lighting`).
+
+### Stock-fire tries
+
+The stock-fire tries measure how a stock Insurgent bot aims and fires after it sees a player. The code is in `mapgen_stock_fire.inc`. The run must have 1 stock bot, as for the light tries. The `stock_fire` step does 10 tries at each of 300, 1000 and 2500 units, in the dark room and in the bright room. Two tries in a row are in different rooms. In each try, these things occur:
+
+1. The puppet stands still at the light station of the room, without a weapon. Its health goes up to 10000.
+2. The plugin finds the live stock bot and fills its magazine. It moves the bot to the distance of the try, and turns it to the puppet. Then it makes the bot forget all the players that it knows.
+3. The plugin reads the vision of the bot in each command. The try starts its clock when the bot first has the puppet in view. If this does not occur in 20 game seconds, the `stock_fire` line gives a `sight` of -1.
+4. For 10 game seconds, the plugin writes one line for each shot of the bot and one line for each bullet that hits the puppet. Then the `stock_fire` line ends the try.
+
+The plugin removes the move input, the jump and the sprint from the commands of the bot, so the distance does not change. The bot does all other things as the game decides. For 2500 units, the bot and the puppet stand 50 units behind their stations.
+
+The run gives the bot settings of our servers in `data/mapgen_bot_settings.txt`, one `name value` line for each cvar. The plugin sets them before the first try. For each cvar, it writes a `stock_fire_setting` line with the value that the game then has. Without the file, the step has no tries.
+
+A try can fail with these reasons:
+
+- `bot_settings`: the game does not have a cvar of the file, or the file has no settings.
+- `no_vision_calls`: the plugin did not find the functions that read the vision of the bot.
+- `no_bot`: no live bot was on the server for 20 game seconds.
+- `bot_died`: the bot died or left in the try.
 
 ### Cache tries
 
