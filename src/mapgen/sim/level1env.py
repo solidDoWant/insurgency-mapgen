@@ -596,6 +596,9 @@ class Observation(NamedTuple):
     conflict_rows: Any = None
     round_in_play: Any = None
     in_weapon_lower_zone: Any = None
+    # R x L: each learner's sprint stamina left (`mapgen.sim.stamina`); None with no stamina in play, which masks
+    # the sprint choice.
+    stamina: Any = None
     # With `Level1Config.team_counts` (else None), R x L: how many players of the learner's team are alive now (the
     # scoreboard, itself included) and how many of the enemy team were alive `CHANNELS.kill_feed_delay` ago (the
     # kill feed: a kill shows late and nothing shows a live enemy count).

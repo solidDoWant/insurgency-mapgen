@@ -259,7 +259,7 @@ The action is factored into heads. Each head is a categorical choice. A mask rem
 | Head | Choices | Mask |
 |---|---|---|
 | Move | stop, follow the goal's path, one of the 8 nearby areas | areas not connected |
-| Speed | walk, run, sprint | sprint, until stamina is modelled (#1841) |
+| Speed | walk, run, sprint | sprint, with no stamina left (and always, until the environment reports stamina) |
 | Stance | stand, crouch | |
 | Aim | none, one of the 4 enemy slots (the last known position if not seen), the goal point, the move direction | empty slots |
 | Fire | no, yes | round not in play; a `func_weapon_lower` zone (defined, never set until the simulator has such zones); and, as a pair mask with the heads chosen in order, a sprint chosen (`allow_sprint_shoot` is 0) |
