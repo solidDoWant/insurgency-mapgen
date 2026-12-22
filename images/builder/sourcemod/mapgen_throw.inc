@@ -33,6 +33,18 @@
 #define CHARGE_TRIGGER_SECONDS 4.0
 // The damage radius of a charge (theater: `detonatedamageradius`), within which its owner does not set it off.
 #define CHARGE_RADIUS 1200.0
+// Planting a C4 on a surface (static read of `CINSRemoteBase`): the aim key has to stay down with a surface in view
+// until the charge is out, 0.57 s by the simulator (`grenadeenv.PLANT_SECONDS`), so the press waits until the C4 is
+// drawn: the first PLANT_DRAW_SECONDS at most. After a failed press the game wants the key up first, so it comes up for
+// a moment after each PLANT_PRESS_SECONDS.
+#define PLANT_DRAW_SECONDS 2.0
+#define PLANT_PRESS_SECONDS 1.5
+#define PLANT_UP_SECONDS 0.1
+// An order stands for this long after the answer that gave it. The whole plant, with the draw, may take the second.
+#define CHARGE_ORDER_SECONDS 0.4
+#define PLANT_SECONDS 6.0
+// The owner of a charge takes it back with use from this far (`level0order.TAKE_BACK_REACH`).
+#define TAKE_BACK_REACH 88.0
 
 enum { THROW_NONE, THROW_DRAW, THROW_HOLD, THROW_LET_GO };
 
@@ -71,12 +83,29 @@ float g_chargeSince[MAXPLAYERS + 1] = {-1.0, ...};
 bool g_chargePull[MAXPLAYERS + 1];
 float g_chargeThrown[MAXPLAYERS + 1];
 int g_chargeOld[MAXPLAYERS + 1];
+// The time at which the puppet took its charge out to plant it, or -1, and that of the first press, or -1. How long the
+// orders to plant and to take the charge back stand.
+float g_plantSince[MAXPLAYERS + 1] = {-1.0, ...};
+float g_plantPress[MAXPLAYERS + 1] = {-1.0, ...};
+// Whether the draw of the C4 has begun: until then its next attack is an old time.
+bool g_plantDraws[MAXPLAYERS + 1];
+float g_plantUntil[MAXPLAYERS + 1];
+float g_takeUntil[MAXPLAYERS + 1];
 
 void ThrowReset(int client)
 {
     g_throwState[client] = THROW_NONE;
     g_throwReleased[client] = false;
     g_chargeSince[client] = -1.0;
+    g_plantSince[client] = -1.0;
+    g_plantUntil[client] = 0.0;
+    g_takeUntil[client] = 0.0;
+}
+
+// Whether a charge or its trigger has the hands of the puppet.
+bool ChargeBusy(int client)
+{
+    return g_chargeSince[client] >= 0.0 || g_plantSince[client] >= 0.0;
 }
 
 // What an observation says of the puppet's throw; false when it makes none.
@@ -153,7 +182,8 @@ public bool TraceSkipAll(int entity, int mask)
 // would reach the puppet (`Level1Config.charge_hold`). The puppet keeps walking, but its hands are busy.
 void ChargeOrder(int client)
 {
-    if ((g_chargeSince[client] >= 0.0 && g_chargePull[client]) || g_throwState[client] != THROW_NONE)
+    if ((g_chargeSince[client] >= 0.0 && g_chargePull[client]) || g_plantSince[client] >= 0.0
+        || g_throwState[client] != THROW_NONE)
     {
         return;
     }
@@ -190,6 +220,95 @@ void ChargeOrder(int client)
     g_chargeOld[client] = held > 0 && held != trigger ? EntIndexToEntRef(held) : INVALID_ENT_REFERENCE;
     g_chargeSince[client] = GetGameTime();
     LogToGame("mapgen_puppet charge uid=%d result=draw t=%.2f", GetClientUserId(client), RoundTime());
+}
+
+// The order to plant a C4 (an IED sticks to nothing). The order's view and stand are those of the command: the simulator
+// turns the bot to the surface. Without a C4 in the kit, or with a charge out, it does nothing.
+void PlantOrder(int client)
+{
+    g_plantUntil[client] = GetGameTime() + CHARGE_ORDER_SECONDS;
+    if (ChargeBusy(client) || g_throwState[client] != THROW_NONE)
+    {
+        return;
+    }
+    int charge = ThrowFind(client, THROW_CHARGE);
+    char name[64];
+    if (charge == -1 || !GetEntityClassname(charge, name, sizeof(name)) || !StrEqual(name, "weapon_c4_clicker")
+        || ChargeOwned(client) != -1)
+    {
+        return;
+    }
+    int held = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
+    if (held != charge && MeasureSwitch(client, charge) == -1)
+    {
+        return;
+    }
+    g_chargeOld[client] = held > 0 && held != charge ? EntIndexToEntRef(held) : INVALID_ENT_REFERENCE;
+    g_plantSince[client] = GetGameTime();
+    g_plantPress[client] = -1.0;
+    g_plantDraws[client] = held == charge;
+    LogToGame("mapgen_puppet plant uid=%d result=draw t=%.2f", GetClientUserId(client), RoundTime());
+}
+
+// The order to take the lying charge back: the puppet presses use while it is in reach.
+void TakeBackOrder(int client)
+{
+    int charge = ChargeOwned(client);
+    if (charge == -1 || ChargeBusy(client))
+    {
+        return;
+    }
+    float at[3];
+    float eye[3];
+    GetEntPropVector(charge, Prop_Data, "m_vecAbsOrigin", at);
+    GetClientEyePosition(client, eye);
+    if (GetVectorDistance(at, eye) <= TAKE_BACK_REACH)
+    {
+        g_takeUntil[client] = GetGameTime() + CHARGE_ORDER_SECONDS;
+    }
+}
+
+// One user command of an order to plant or to take back. True while the hands are busy.
+bool PlantStep(int client, int &buttons)
+{
+    float now = GetGameTime();
+    if (g_plantSince[client] < 0.0)
+    {
+        if (now < g_takeUntil[client] && GetGameTickCount() % 4 < 2)
+        {
+            buttons |= INS_USE;
+        }
+        return false;
+    }
+    int held = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
+    bool out = g_plantPress[client] >= 0.0 && ChargeOwned(client) != -1;
+    if (!out && now < g_plantUntil[client] && now - g_plantSince[client] < PLANT_SECONDS)
+    {
+        bool ready = held > 0 && GetEntPropFloat(held, Prop_Send, "m_flNextPrimaryAttack") <= now;
+        g_plantDraws[client] = g_plantDraws[client] || (held > 0 && !ready);
+        if (g_plantPress[client] < 0.0
+            && ((ready && g_plantDraws[client]) || now - g_plantSince[client] > PLANT_DRAW_SECONDS))
+        {
+            g_plantPress[client] = now;
+        }
+        else if (g_plantPress[client] >= 0.0 && now - g_plantPress[client] > PLANT_PRESS_SECONDS + PLANT_UP_SECONDS)
+        {
+            g_plantPress[client] = now;
+        }
+        if (g_plantPress[client] >= 0.0 && now - g_plantPress[client] <= PLANT_PRESS_SECONDS)
+        {
+            buttons |= INS_AIM;
+        }
+        return true;
+    }
+    LogToGame("mapgen_puppet plant uid=%d result=%s t=%.2f", GetClientUserId(client),
+        out ? "planted" : now < g_plantUntil[client] ? "no_plant" : "dropped", RoundTime());
+    g_plantSince[client] = -1.0;
+    // As after a throw the gun comes back when the trigger is ready; with no charge out it comes back at once.
+    g_chargeSince[client] = now;
+    g_chargeThrown[client] = out ? now : now - CHARGE_READY_SECONDS;
+    g_chargePull[client] = false;
+    return true;
 }
 
 // One user command with the trigger in the hands: after a throw until it is ready, and for an order with taps until the

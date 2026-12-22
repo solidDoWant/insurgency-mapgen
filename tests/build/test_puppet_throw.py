@@ -37,10 +37,11 @@ from mapgen.build.puppet_throw import (
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim.explosive_use import FIRE_KINDS, KINDS
 from mapgen.sim.explosives import ARC_SEGMENTS, LAND_HEIGHT, START_FORWARD, explosive_facts
-from mapgen.sim.grenadeenv import CHARGE_THROW_SPEED, THROW_SPEED, TRIGGER_READY
+from mapgen.sim.grenadeenv import CHARGE_THROW_SPEED, PLANT_SECONDS, THROW_SPEED, TRIGGER_READY
 from mapgen.sim.intent import Intent
 from mapgen.sim.jaxmotor import idle_intents
 from mapgen.sim.jaxscripted import JaxTeamPolicy
+from mapgen.sim.level0order import TAKE_BACK_REACH
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import Observation, PolicyFormatError, StageState
 from tests.build.puppet_source import SOURCEMOD
@@ -95,8 +96,30 @@ def test_the_plugin_sets_off_only_a_charge_whose_blast_does_not_reach_the_puppet
     assert guard.startswith("if (g_throwReleased[client] && g_throwKind[client] != THROW_CHARGE)")
     orders = (SOURCEMOD / "mapgen_orders.inc").read_text()
     assert 'if (intent.HasKey("detonate") && intent.GetBool("detonate"))' in orders
-    # While the trigger is out no other order changes the weapon.
-    assert "g_throwState[client] != THROW_NONE || g_chargeSince[client] >= 0.0" in orders
+    # While a charge or its trigger is out no other order changes the weapon.
+    assert "g_throwState[client] != THROW_NONE || ChargeBusy(client)" in orders
+
+
+def test_the_plugin_plants_and_takes_back_a_charge_as_the_simulator_does() -> None:
+    source = (SOURCEMOD / "mapgen_throw.inc").read_text()
+    reach = re.search(r"#define TAKE_BACK_REACH ([\d.]+)", source)
+    assert reach is not None
+    assert float(reach[1]) == TAKE_BACK_REACH
+    # One press lasts longer than the charge needs to come out.
+    press = re.search(r"#define PLANT_PRESS_SECONDS ([\d.]+)", source)
+    assert press is not None
+    assert float(press[1]) > PLANT_SECONDS
+    # Only a C4 sticks to a surface, and only one charge of a puppet can be out.
+    plant = source[source.index("void PlantOrder(") : source.index("void TakeBackOrder(")]
+    assert '!StrEqual(name, "weapon_c4_clicker")' in plant
+    assert "ChargeOwned(client) != -1" in plant
+    orders = (SOURCEMOD / "mapgen_orders.inc").read_text()
+    for name, call in (("plant", "PlantOrder"), ("take_back", "TakeBackOrder")):
+        asks = orders.index(f'if (intent.HasKey("{name}") && intent.GetBool("{name}"))')
+        assert orders.index(f"{call}(client);") > asks
+    # The use key goes to the game although the hands are free.
+    drive = (SOURCEMOD / "mapgen_drive.inc").read_text()
+    assert drive.index("    buttons |= throwButtons;") < drive.index("    if (throwing || triggering)")
 
 
 def test_a_rocket_goes_straight_at_the_middle_of_the_area() -> None:

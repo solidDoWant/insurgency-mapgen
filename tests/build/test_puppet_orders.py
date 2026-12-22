@@ -80,11 +80,12 @@ def test_the_brain_names_the_gun_and_not_only_a_change(place: int) -> None:
     assert command.intent.to_dict()["weapon_place"] == place
 
 
-def test_the_brain_passes_the_order_to_set_the_charge_off() -> None:
-    asked, unasked = _command(detonate=True), _command(detonate=False)
+@pytest.mark.parametrize("order", ["detonate", "plant", "take_back"])
+def test_the_brain_passes_each_order_for_the_charge(order: str) -> None:
+    asked, unasked = _command(**{order: True}), _command(**{order: False})
     assert asked.intent is not None
     assert unasked.intent is not None
-    assert (asked.intent.detonate, unasked.intent.detonate) == (True, False)
+    assert (getattr(asked.intent, order), getattr(unasked.intent, order)) == (True, False)
 
 
 def test_the_places_of_the_wire_are_the_places_of_the_gun_list() -> None:

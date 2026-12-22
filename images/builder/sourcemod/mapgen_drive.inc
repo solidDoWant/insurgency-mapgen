@@ -1426,7 +1426,7 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
         fire = false;
     }
     // The trigger of a charge has the hands, but the puppet walks on.
-    bool triggering = !throwing && ChargeStep(client, throwButtons);
+    bool triggering = !throwing && (ChargeStep(client, throwButtons) || PlantStep(client, throwButtons));
     fire = fire && !triggering;
     CheckLineOfFire(client, eye, view, fire, dx, dy, scale);
     if (fireControl)
@@ -1509,9 +1509,10 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
         buttons |= OrderBipodKey(client);
         buttons |= OrderAimKey(client, buttons);
     }
+    // Also without busy hands: the use key that takes a charge back.
+    buttons |= throwButtons;
     if (throwing || triggering)
     {
-        buttons |= throwButtons;
         g_triggerDown[client] = false;
         g_fireModeDown[client] = false;
         g_reloadDown[client] = false;
