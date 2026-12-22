@@ -281,6 +281,29 @@ def problems(pool: Pool, kit: DrawnKit, budget: int) -> list[str]:
     return found
 
 
+def most_expensive(pool: Pool) -> int:
+    """No legal kit costs more than this: the dearest item in every place of the best gear."""
+    items = pool.classes["items"]
+
+    def dearest(kind: str, names: Sequence[str]) -> int:
+        return max((pool.cost(kind, n) for n in names), default=0)
+
+    upgrades: dict[str, list[str]] = {}
+    for name, row in pool.stats["upgrades"].items():
+        upgrades.setdefault(str(row["upgrade_slot"]), []).append(name)
+    gun = dearest("weapon", [n for n, r in pool.slots["weapons"].items() if r["gun"]]) + sum(
+        dearest("weapon_upgrade", names) for names in upgrades.values()
+    )
+    explosives = [n for n, r in pool.slots["weapons"].items() if r["slot"] == "explosive"]
+    places = max(weapon_slots.capacities(pool.slots, [g])["explosive"] for g in pool.slots["gear"])
+    worn: dict[str, list[str]] = {}
+    for name, row in pool.slots["gear"].items():
+        if name in items["gear"]:
+            worn.setdefault(str(row["gear_slot"]), []).append(name)
+    gear = sum(dearest("gear", names) for names in worn.values())
+    return weapon_slots.MAX_GUNS * gun + places * dearest("weapon", explosives) + gear
+
+
 def most_of(pool: Pool, explosive: str) -> int:
     """The most of one explosive that a player carries: the ``carry`` of its ammunition, and one launcher."""
     return 1 if explosive in LAUNCHERS else max(pool.carry.get(explosive, 0), 1)
@@ -483,10 +506,11 @@ def draw_kit(
     )
 
 
-def draw_team(
-    pool: Pool, budget: int, count: int, rng: np.random.Generator, settings: DrawSettings | None = None
-) -> list[DrawnKit]:
-    """The kits of `count` players of one side. A squad slot goes to one player, and a full list gives no more."""
+def draw_classes(
+    pool: Pool, count: int, rng: np.random.Generator, settings: DrawSettings | None = None
+) -> list[tuple[str, str]]:
+    """The class list (a team of `TEAMS`) and the class of each of `count` players of one side. A squad slot goes to one
+    player, and a full list gives no more."""
     settings = settings or DrawSettings()
     free = {team: live_classes.slots(pool.classes, team) for team in TEAMS}
     if count > sum(map(len, free.values())):
@@ -497,10 +521,19 @@ def draw_team(
         roster = TEAMS[0] if first else TEAMS[1]
         if not free[roster]:
             roster = TEAMS[1] if first else TEAMS[0]
-        template = free[roster].pop(int(rng.integers(len(free[roster]))))
-        measured = bool(rng.random() < settings.measured_share)
-        out.append(draw_kit(pool, roster, template, budget, rng, measured=measured))
+        out.append((roster, free[roster].pop(int(rng.integers(len(free[roster]))))))
     return out
+
+
+def draw_team(
+    pool: Pool, budget: int, count: int, rng: np.random.Generator, settings: DrawSettings | None = None
+) -> list[DrawnKit]:
+    """The kits of `count` players of one side."""
+    settings = settings or DrawSettings()
+    return [
+        draw_kit(pool, team, template, budget, rng, measured=bool(rng.random() < settings.measured_share))
+        for team, template in draw_classes(pool, count, rng, settings)
+    ]
 
 
 def draw_budgets(rng: np.random.Generator, settings: DrawSettings | None = None) -> tuple[int, int]:
@@ -568,11 +601,13 @@ __all__ = [
     "KitDrawError",
     "Pool",
     "draw_budgets",
+    "draw_classes",
     "draw_kit",
     "draw_round",
     "draw_team",
     "kit_cost",
     "load_shares",
+    "most_expensive",
     "most_of",
     "problems",
     "stock_classes",

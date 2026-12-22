@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import load_collision_mesh
-from mapgen.sim import level0env
+from mapgen.sim import level0env, weightmotion
 from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.hullfield import GRAVITY, PAD, HullField, build_field
@@ -1134,6 +1134,15 @@ def test_a_learner_that_a_wall_stops_in_level_1_keeps_only_the_speed_it_made() -
     toward_wall = velocity[..., 0].ravel()
     assert abs(toward_wall[0]) < 1.0, velocity
     assert toward_wall[1:].tolist() == pytest.approx([RUN_SPEED] * (toward_wall.size - 1), rel=0.01)
+
+
+def test_a_bot_moves_by_the_weight_of_its_drawn_kit() -> None:
+    env = _env_of(_plug("east when ordered"))
+    heavy = np.asarray(weightmotion.curves_at(320.0), np.float32)
+    assert not np.allclose(np.asarray(_motor(env).motion), heavy)
+    env.batch.state["kit_motion"] = np.tile(heavy, (*np.asarray(env.batch.state["alive"]).shape, 1))
+    env.step(no_action_batch(env))
+    np.testing.assert_allclose(np.asarray(_motor(env).motion), np.broadcast_to(heavy, _motor(env).motion.shape))
 
 
 def test_level1_envs_casts_the_learners_ray_ring_on_the_region_hull_field() -> None:

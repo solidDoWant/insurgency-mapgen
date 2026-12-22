@@ -557,8 +557,8 @@ def test_a_switch_order_puts_the_secondary_in_hand_and_holds_fire_for_the_switch
     expected = np.asarray(
         switch_seconds(
             agent_tables(tables, jnp.asarray(before["kit"])),
-            agent_tables(tables, jnp.asarray(np.maximum(before["stash_kit"], 0))),
-            racked=jnp.asarray(before["stash_racked"]),
+            agent_tables(tables, jnp.asarray(before["list_kit"][..., 1])),
+            racked=jnp.asarray(before["list_racked"][..., 1]),
         )
     )[:, learners[0]]
     assert (expected > TICK).all()
@@ -569,8 +569,8 @@ def test_a_switch_order_puts_the_secondary_in_hand_and_holds_fire_for_the_switch
             break
     else:
         pytest.fail("the switch order never reached the gun")
-    assert (after["kit"][:, learners[0]] == before["stash_kit"][:, learners[0]]).all()
-    assert (after["stash_kit"][:, learners[0]] == before["kit"][:, learners[0]]).all()
+    assert (after["kit"][:, learners[0]] == before["list_kit"][:, learners[0], 1]).all()
+    assert (after["list_kit"][:, learners[0], 0] == before["kit"][:, learners[0]]).all()
     # The learner not asked keeps its primary.
     assert (after["kit"][:, learners[1]] == before["kit"][:, learners[1]]).all()
     # One tick of the switch has passed: the secondary fires no sooner than the rest of the switch time.

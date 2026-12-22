@@ -106,14 +106,14 @@ def sway_degrees(weapons: Sequence[str], theater: str = "tug") -> Any:
 
 
 class Suppression:
-    """The suppression values of one batch: each agent's ammo increment (A) and the player's resistance."""
+    """The suppression values of one batch: each agent's ammo increment (A) and the player's resistance. `increments`
+    gives the increments of the rows instead of the ones `weapons` have in the theater values."""
 
-    def __init__(self, weapons: Sequence[str], theater: str = "tug") -> None:
+    def __init__(self, weapons: Sequence[str], theater: str = "tug", increments: Sequence[float] | None = None) -> None:
         values = theater_values.load()
-        self.increment = jnp.asarray(
-            [_cells(values, "weapon_ammo", w, theater).get("suppressionincrement", 0.0) for w in weapons],
-            jnp.float32,
-        )
+        if increments is None:
+            increments = [_cells(values, "weapon_ammo", w, theater).get("suppressionincrement", 0.0) for w in weapons]
+        self.increment = jnp.asarray(increments, jnp.float32)
         player = _cells(values, "player", "player_settings", theater)
         self.resistance = float(player["suppression/suppression_resistance"])
 

@@ -94,6 +94,8 @@ FRAG, SMOKE, LAUNCHER, FLASH, C4 = range(5)
 # without it the counts, the tables and the observation keep the columns of `KINDS`.
 FIRE_KINDS: Final = ("fire", "incendiary")
 FIRE, INCENDIARY = len(KINDS), len(KINDS) + 1
+# Every kind a kit can hold, in the order of the counts.
+ALL_KINDS: Final = (*KINDS, *FIRE_KINDS)
 DEFAULT_DEFINITIONS: Final = {
     "frag": "grenade_m67",
     "smoke": "grenade_m18",
@@ -145,7 +147,7 @@ class ExplosiveFeatures:
 
     def kinds(self) -> tuple[str, ...]:
         """The kinds the counts and tables hold: `KINDS`, and the fire kinds after them when it is on."""
-        return (*KINDS, *FIRE_KINDS) if self.fire else KINDS
+        return ALL_KINDS if self.fire else KINDS
 
 
 # A command target that means the area of the nearest living agent of another team, found when the command is due
@@ -565,6 +567,7 @@ class ExplosiveSettings:
 
 
 __all__ = [
+    "ALL_KINDS",
     "DEFAULT_LAUNCHER_RANGE",
     "DEFAULT_SMOKE_LIFE_TICKS",
     "DEFAULT_SMOKE_RADIUS",

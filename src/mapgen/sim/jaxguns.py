@@ -303,55 +303,7 @@ def switch_seconds(out: GunTables, new: GunTables, *, racked: Any, in_zone: Any 
     return out.holster / new.previous_holster_rate + draw / out.next_draw_rate
 
 
-def restock_secondary(catalogue: GunTables, g: dict[str, Any], fresh: Any, secondary: Any) -> dict[str, Any]:
-    """Gives the agents in `fresh` (a spawn, a respawn or a resupply) their primary in hand and a full secondary.
-    `secondary`: each agent's catalogue row of it, -1 for none."""
-    in_hand = (g["kit"] == secondary) & (secondary >= 0)
-    stash = agent_tables(catalogue, jnp.maximum(secondary, 0))
-    refill = fresh & (secondary >= 0)
-    return {
-        **g,
-        "kit": jnp.where(refill & in_hand, g["stash_kit"], g["kit"]),
-        "stash_kit": jnp.where(refill, secondary, g["stash_kit"]),
-        "stash_clip": jnp.where(refill, stash.start_rounds, g["stash_clip"]),
-        "stash_mags": jnp.where(refill[:, None], stash.start_mags, g["stash_mags"]),
-        "stash_estimate": jnp.where(refill, stash.start_rounds.astype(jnp.float32), g["stash_estimate"]),
-        "stash_racked": g["stash_racked"] & ~refill,
-    }
-
-
-def switch_guns(catalogue: GunTables, g: dict[str, Any], request: Any, *, in_zone: Any = False) -> dict[str, Any]:
-    """Swaps the gun in hand with the stashed one for each agent in `request`. The ammunition of each gun stays with
-    it, a reload under way stops (the magazines are untouched until a reload ends), and the new gun waits
-    `switch_seconds` before it fires. The gun put away has had its first draw, so it racks no more. `in_zone`: the
-    agent stands in its spawn zone."""
-    out = agent_tables(catalogue, g["kit"])
-    new = agent_tables(catalogue, jnp.maximum(g["stash_kit"], 0))
-    seconds = switch_seconds(out, new, racked=g["stash_racked"], in_zone=in_zone)
-    pick = request[:, None]
-    return {
-        **g,
-        "kit": jnp.where(request, g["stash_kit"], g["kit"]),
-        "stash_kit": jnp.where(request, g["kit"], g["stash_kit"]),
-        "clip": jnp.where(request, g["stash_clip"], g["clip"]),
-        "stash_clip": jnp.where(request, g["clip"], g["stash_clip"]),
-        "mags": jnp.where(pick, g["stash_mags"], g["mags"]),
-        "stash_mags": jnp.where(pick, g["mags"], g["stash_mags"]),
-        "estimate": jnp.where(request, g["stash_estimate"], g["estimate"]),
-        "stash_estimate": jnp.where(request, g["estimate"], g["stash_estimate"]),
-        "racked": jnp.where(request, g["stash_racked"], g["racked"]),
-        "stash_racked": g["stash_racked"] | request,
-        "burst": jnp.where(request, 0, g["burst"]),
-        "kind": jnp.where(request, NONE, g["kind"]),
-        "reload": jnp.where(request, 0.0, g["reload"]),
-        "wait": jnp.where(request, seconds, g["wait"]),
-        # A burst under way ends with the switch.
-        "queue": jnp.where(request, 0, g["queue"]),
-        "held": g["held"] & ~request,
-    }
-
-
-def gun_list(catalogue: GunTables, rows: Any, *, racking: bool) -> dict[str, Any]:
+def gun_list(catalogue: GunTables, rows: Any) -> dict[str, Any]:
     """The list of the guns that each agent carries (`rows`: ... x G catalogue rows, -1 for an empty place), every gun
     full, and the gun in hand: the first one of the list. The kit gives the order: the slots in the engine's order, so
     a kit with no primary starts with its first secondary in hand.
@@ -366,9 +318,34 @@ def gun_list(catalogue: GunTables, rows: Any, *, racking: bool) -> dict[str, Any
         "list_clip": t.start_rounds,
         "list_mags": t.start_mags,
         "list_estimate": t.start_rounds.astype(jnp.float32),
-        "list_racked": jnp.full(rows.shape, not racking),
+        "list_racked": jnp.zeros(rows.shape, bool),
         "hand": jnp.argmax(rows >= 0, axis=-1).astype(jnp.int32),
     }
+
+
+def deal_guns(catalogue: GunTables, g: dict[str, Any], fresh: Any, rows: Any) -> dict[str, Any]:
+    """Gives the agents in `fresh` (a respawn or a resupply) the guns `rows` (A x G), every gun full, with the first one
+    in hand. `gun_tick` fills the gun in hand."""
+    new = gun_list(catalogue, rows)
+
+    def pick(name: str) -> Any:
+        return jnp.where(fresh.reshape(-1, *(1,) * (g[name].ndim - 1)), new[name], g[name])
+
+    first = jnp.take_along_axis(new["list_kit"], new["hand"][:, None], axis=1)[:, 0]
+    return {
+        **g,
+        **{name: pick(name) for name in new},
+        "kit": jnp.where(fresh, jnp.maximum(first, 0), g["kit"]),
+        "pending": jnp.where(fresh, -1, g["pending"]),
+    }
+
+
+def next_gun(g: dict[str, Any]) -> Any:
+    """The place of the gun after the one in hand (A), round the list; the gun in hand when there is no other."""
+    count = g["list_kit"].shape[1]
+    places = (g["hand"][:, None] + 1 + jnp.arange(count)[None, :]) % count
+    there = jnp.take_along_axis(g["list_kit"], places, axis=1) >= 0
+    return jnp.take_along_axis(places, jnp.argmax(there, axis=1)[:, None], axis=1)[:, 0].astype(jnp.int32)
 
 
 def _at(values: Any, place: Any) -> Any:
@@ -389,6 +366,37 @@ def put_away(g: dict[str, Any], who: Any) -> dict[str, Any]:
     A gun put away has had its first draw, so it racks no more."""
     held = {**g, "racked": g["racked"] | who} if "racked" in g else g
     return {**g, **{f"list_{n}": _put(g[f"list_{n}"], g["hand"], held[n], who) for n in _STOWED if n in g}}
+
+
+def switch_guns(catalogue: GunTables, g: dict[str, Any], to: Any, *, in_zone: Any = False) -> dict[str, Any]:
+    """Each agent puts its gun away and takes the one at place `to` (A) of its list; -1, an empty place and the gun in
+    hand change nothing. The ammunition of each gun stays with it, a reload under way stops (the magazines are
+    untouched until a reload ends), and the new gun waits `switch_seconds` before it fires. The gun put away has had its
+    first draw, so it racks no more. `in_zone`: the agent stands in its spawn zone."""
+    place = jnp.maximum(to, 0)
+    row = _at(g["list_kit"], place)
+    request = (to >= 0) & (row >= 0) & (place != g["hand"])
+    new = {name: _at(g[f"list_{name}"], place) for name in _STOWED}
+    out = agent_tables(catalogue, g["kit"])
+    taken = agent_tables(catalogue, jnp.maximum(row, 0))
+    seconds = switch_seconds(out, taken, racked=new["racked"], in_zone=in_zone)
+    pick = request[:, None]
+    return {
+        **put_away(g, request),
+        "kit": jnp.where(request, row, g["kit"]),
+        "hand": jnp.where(request, place, g["hand"]),
+        "clip": jnp.where(request, new["clip"], g["clip"]),
+        "mags": jnp.where(pick, new["mags"], g["mags"]),
+        "estimate": jnp.where(request, new["estimate"], g["estimate"]),
+        "racked": jnp.where(request, new["racked"], g["racked"]),
+        "burst": jnp.where(request, 0, g["burst"]),
+        "kind": jnp.where(request, NONE, g["kind"]),
+        "reload": jnp.where(request, 0.0, g["reload"]),
+        "wait": jnp.where(request, seconds, g["wait"]),
+        # A burst under way ends with the switch.
+        "queue": jnp.where(request, 0, g["queue"]),
+        "held": g["held"] & ~request,
+    }
 
 
 def _take_magazine(t: GunTables, g: dict[str, Any], done: Any) -> dict[str, Any]:
@@ -689,14 +697,15 @@ __all__ = [
     "agent_tables",
     "capacity",
     "cone_closeness",
+    "deal_guns",
     "gun_list",
     "gun_state",
     "gun_tables",
     "gun_tick",
     "magazines_carried",
+    "next_gun",
     "put_away",
     "racking_now",
-    "restock_secondary",
     "spare_loads",
     "stray_chances",
     "switch_guns",

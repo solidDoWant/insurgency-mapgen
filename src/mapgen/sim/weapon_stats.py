@@ -166,6 +166,7 @@ _WEAPON_KEYS: Final = (
 )
 _AMMO_KEYS: Final = (
     "bulletcount",
+    "suppressionincrement",
     "damage/",
     "penetrationpower/",
     "penetrationdamage/",
@@ -639,10 +640,10 @@ def row(doc: Mapping[str, Any], weapon: str) -> Gun:
         raise WeaponStatsError(str(error)) from error
 
 
-def gun(doc: Mapping[str, Any], configured: Configured) -> Gun:
+def gun(doc: Mapping[str, Any], configured: Configured, *, kit_gear: bool = True) -> Gun:
     """The `Gun` the simulator plays for the configured weapon: its `row`, with the reloads and rack time it lacks
     filled in from `stand_in` by `mapgen.sim.kits.kit_guns`, then the upgrades' magazine and rates
-    (`mapgen.sim.guns.with_rates`)."""
+    (`mapgen.sim.guns.with_rates`). Without `kit_gear` it has the ammunition of a player with no vest."""
     weapon = configured.weapon
     if configured.weapon_class == MELEE_CLASS:
         return row(doc, weapon)
@@ -687,7 +688,7 @@ def gun(doc: Mapping[str, Any], configured: Configured) -> Gun:
         laser=LASER in configured.abilities,
         length=configured.length,
     )
-    return kits.with_vest(played, weapon, KIT_GEAR, doc[SLOTS_KEY])
+    return kits.with_vest(played, weapon, KIT_GEAR, doc[SLOTS_KEY]) if kit_gear else played
 
 
 def _reloads(played: Gun) -> tuple[float, float]:

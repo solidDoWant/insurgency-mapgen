@@ -19,7 +19,7 @@ from mapgen.hashing import code_only
 # Walking, running, jumping, crouching, stairs and slopes.
 MOVEMENT_VERSION: Final = 56
 # The gun's fire rate, magazine, reload and ammunition rules.
-GUN_VERSION: Final = 55
+GUN_VERSION: Final = 56
 # Recoil, aim punch (and whose bullets follow it) and weapon spread.
 RECOIL_VERSION: Final = 15
 # Where a bullet lands and what it hits.
@@ -32,7 +32,7 @@ TURN_AIM_LIMITS_VERSION: Final = 13
 WEAPON_LOWERING_VERSION: Final = 41
 # Which dropped item a use press picks up (`jaxdrops.py`): the reach, the aim rule, the item's box and the sight test
 # from the eye that the engagement hook plays; and how long a picked-up gun waits before it fires.
-PICKUP_VERSION: Final = 7
+PICKUP_VERSION: Final = 8
 
 # The files whose content each model is, relative to this folder: a change to one needs a bump of the version.
 MODEL_SOURCES: Final = {
@@ -87,6 +87,8 @@ RULE_SOURCES: Final = {
         "jaxresupply",
         "jaxskills",
         "jaxsuppression",
+        "kit_draw",
+        "kit_table",
         "kit_values",
         "kits",
         "launcher_flight",
@@ -100,6 +102,7 @@ RULE_SOURCES: Final = {
         "level0orderinput",
         "level0tables",
         "level0weapons",
+        "live_classes",
         "loadout",
         "motorconstants",
         "rays",

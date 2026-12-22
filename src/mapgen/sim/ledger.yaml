@@ -97,7 +97,7 @@ rows:
   - id: move.weight
     rule: Kit weight changes acceleration and friction a little. A heavy kit reaches its speed later, stops sooner and sprints slower.
     source: measured
-    value: "The bot has a velocity vector. In each tick, a velocity over the present top speed is cut to it. Friction takes max(speed, 75) x F a second. The bot gains A x max(s, 250) a second along its order. s is the ordered speed with the side and back fractions. A and F are the theater `AccelerationByWeight` and `FrictionByWeight` curves (4.2 to 4.1 and 4.2 to 5.0 from weight 60 to 640). After a sprint, the run limit falls from 288 to 170 at the `DecelerationByWeight` rate (300 to 450 units/s each second). All of this is a static read of the server library. Measured: a stop from a full run takes 0.44 s and 29.5 units with the m4a1, and 0.39 s and 27.0 units with the m1014. A strafe turns around in 0.08 s and is at full speed after 0.22 s. Not modelled: the lower top speed of a player that aims or takes a hit, and the walk in the air. In the theater only the m1014 (160), the m1911 series pistol (64) and the rifle grenade (25) weigh anything, so every stock kit weighs 0. The m1014 stops as a weight of 320 does, so its weight counts twice; the reason is not known. A drawn weapon (`weapon_draw`) keeps the weight of the `weapon` kit. The level-0 target and the bots outside the motor have no weight."
+    value: "The bot has a velocity vector. In each tick, a velocity over the present top speed is cut to it. Friction takes max(speed, 75) x F a second. The bot gains A x max(s, 250) a second along its order. s is the ordered speed with the side and back fractions. A and F are the theater `AccelerationByWeight` and `FrictionByWeight` curves (4.2 to 4.1 and 4.2 to 5.0 from weight 60 to 640). After a sprint, the run limit falls from 288 to 170 at the `DecelerationByWeight` rate (300 to 450 units/s each second). All of this is a static read of the server library. Measured: a stop from a full run takes 0.44 s and 29.5 units with the m4a1, and 0.39 s and 27.0 units with the m1014. A strafe turns around in 0.08 s and is at full speed after 0.22 s. Not modelled: the lower top speed of a player that aims or takes a hit, and the walk in the air. In the theater only the m1014 (160), the m1911 series pistol (64) and the rifle grenade (25) weigh anything, so every stock kit weighs 0. The m1014 stops as a weight of 320 does, so its weight counts twice; the reason is not known. A drawn kit (`mapgen.sim.jaxkits`) has its own weight. A drawn weapon (`weapon_draw`) keeps the weight of the `weapon` kit. The level-0 target and the bots outside the motor have no weight."
     implemented_at: [mapgen.sim.weightmotion.step]
     engine_check: tests/sim/test_weightmotion.py::test_each_measured_kit_stops_from_a_run_in_the_measured_time_and_distance
     parity_case: none
@@ -512,7 +512,7 @@ rows:
   - id: sight.night_vision
     rule: "Night vision goggles take the darkness away for their wearer alone."
     source: placeholder
-    value: "The wearer has no share of missing light. On the server the goggles only play a sound and set a networked switch (static read of `CINSGearNVG::OnBeginUse` and `OnEndUse`), so no bot reacts to them. The TUG 3.9 theater sells them to Security on every map for 0 points in the accessory slot. No stock co-op map is a night map, so they matter only in dark rooms. The effect counts only with `position_noise.darkness`, which is off by default. No level-1 head gives the order yet, and no kit writes `night_vision_gear` yet."
+    value: "The wearer has no share of missing light. On the server the goggles only play a sound and set a networked switch (static read of `CINSGearNVG::OnBeginUse` and `OnEndUse`), so no bot reacts to them. The TUG 3.9 theater sells them to Security on every map for 0 points in the accessory slot. No stock co-op map is a night map, so they matter only in dark rooms. The effect counts only with `position_noise.darkness`, which is off by default. A drawn kit with goggles sets `night_vision_gear` (`mapgen.sim.jaxkits`); the fixed class kits have none. No level-1 head gives the order yet."
     implemented_at: [mapgen.sim.weaponlights.dark_share]
     engine_check: none
     parity_case: none
@@ -1019,7 +1019,7 @@ rows:
   - id: w7.recoil_view_kick
     rule: "Each round kicks the view up and sideways by a random draw from the weapon's ranges. The kick turns the view over 7 server ticks. A round that leaves earlier than that replaces it."
     source: theater
-    value: "theater recoil ranges, times 1.8496 for a kick that plays to its end and 1.7285 for one that the next round replaces after 6 ticks (static read; a client rose 1.43 on the m249 and 1.74 on the m4a1). A puppet of our plugin rises 1.48 on the m249, 1.72 on the m4a1 and 1.89 on the ump45: the server turns its view only while its weapon prediction is off, which the plugin does during each of its commands. A step turns the view by what plays in it, and the rest comes in the next step. Levels 0 and 1 use one order: the rounds leave, the kick turns the view, the bot looks, the bot turns. The part that plays between the bot's turn and its next round turns that round and is not seen before. Level 2 has no learner."
+    value: "theater recoil ranges, times 1.8496 for a kick that plays to its end and 1.7285 for one that the next round replaces after 6 ticks (static read; a client rose 1.43 on the m249 and 1.74 on the m4a1). A puppet of our plugin rises 1.48 on the m249, 1.72 on the m4a1 and 1.89 on the ump45: the server turns its view only while its weapon prediction is off, which the plugin does during each of its commands. A step turns the view by what plays in it, and the rest comes in the next step. Levels 0 and 1 use one order: the rounds leave, the kick turns the view, the bot looks, the bot turns. The part that plays between the bot's turn and its next round turns that round and is not seen before. Level 2 has no learner. The recoil is that of the gun in hand (from the kit, a switch or a pickup)."
     implemented_at: [mapgen.sim.level0recoil.after_shots]
     engine_check: tests/sim/test_level0_recoil.py::test_held_fire_climbs_as_far_as_the_client_measured
     parity_case: recoil_view_climb
@@ -1280,7 +1280,7 @@ rows:
   - id: w34.shotgun_pellets
     rule: "A shotgun shot is several pellets, each with its own spread. The damage is the sum of the pellets that land."
     source: theater
-    value: "the `bulletcount` of the TUG ammo at every level: 25 for 4 buckshot, 10 for 00 buckshot. A pellet that misses the target can land on another player. There is no other rule for the players near the target. `tests/sim/test_level_bullets.py` fires a shell through the whole tick of levels 1 and 2. At level 0 the gun of the target fires its pellets too."
+    value: "the `bulletcount` of the TUG ammo at every level: 25 for 4 buckshot, 10 for 00 buckshot. A pellet that misses the target can land on another player. The pellets are those of the gun in hand, also after a switch or a pickup. There is no other rule for the players near the target. `tests/sim/test_level_bullets.py` fires a shell through the whole tick of levels 1 and 2. At level 0 the gun of the target fires its pellets too."
     implemented_at: [mapgen.sim.level0recoil.pellets_off, mapgen.sim.jaxbullets.BulletHits]
     engine_check: none
     parity_case: shotgun_pellets
@@ -1514,7 +1514,7 @@ rows:
   - id: w43.explosive_counts
     rule: "Each agent carries a count per kind of explosive. A use takes one. With none it cannot use one."
     source: model_choice
-    value: "level 2 kit: frag 1, smoke 1, launcher 1."
+    value: "level 2 kit: frag 1, smoke 1, launcher 1. A drawn kit brings its own counts (`mapgen.sim.kit_table`): one for each place that it fills, up to the theater `carry`. No level plays the drawn kits yet."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
     parity_case: explosives_used
@@ -1818,9 +1818,9 @@ rows:
     used_by: [level1]
     owner: "#3921"
   - id: w59.drop_on_death
-    rule: "A dead player's held gun, with its loaded clip, and its grenades become items at its death position. A gun with an empty clip leaves no item."
+    rule: "A dead player's primary guns, in hand or put away, become items at its death position, each with its loaded clip. A gun of the secondary slot and a gun with an empty magazine never drop: a round in the chamber alone does not count. Its grenades drop. A player that dies in its own spawn zone drops nothing; a bot of the bot team does."
     source: measured
-    value: "engine measurements. Items do not move after the drop. The empty clip is a static read of the server library (`CanBeDropped`). `drop_on_death` also knows the weapon slots: only primaries drop. The levels give it no slots yet, so each gun they play counts as a primary."
+    value: "The place and the clip are measured. The slot, clip and spawn-zone rules are a static read of the server library (`CanBeDropped`, `DropAllItems`). The game confirms the slot and the clip rule in three deaths (#4284); the spawn-zone rule is static only. The theater gives the slot. The attackers count as players. Items do not move after the drop."
     implemented_at: [mapgen.sim.jaxdrops.drop_on_death]
     engine_check: tests/sim/test_engine_value_checks.py::test_a_dropped_gun_is_never_removed_or_moved_and_the_measured_twenty_drops_all_stay
     parity_case: drop_on_death
@@ -1836,9 +1836,9 @@ rows:
     used_by: [level0, level1, level2]
     owner: "#50: signed as a model choice"
   - id: w61.pickup_rule
-    rule: "A firearm pickup puts the item's gun in hand and drops the held one. The agent has the rounds in the item, and keeps the spares that load into the new gun: those of the same ammunition type, in magazines no bigger than its own. The gun is in the inventory after 0.0312 s, and is then drawn before it can fire. It is not racked again. A reload stops. A grenade pickup adds one grenade."
+    rule: "A firearm pickup puts the item's gun in hand. In a slot with room, and in every empty slot, nothing drops. In a full slot one gun of that slot drops: the one in hand, else the last one. If the slot is still full the pickup fails. The agent has the rounds in the item, and keeps the spares of the dropped gun that load into the new one: those of the same ammunition type, in magazines no bigger than its own. The gun is in the inventory after 0.0312 s, and is then drawn before it can fire. It is not racked again. A reload and a burst stop. Its rounds do the damage of that gun, with all its pellets. The own gun comes back at the next respawn. A grenade pickup adds one grenade; a new kind needs a place in the explosive slot, or the last kind drops."
     source: measured
-    value: "0.0312 s plus the draw time of the picked-up gun. Carried mk18 magazines load into a picked-up m4a1. Carried m249 magazines do not, and sterling magazines do not load into an mp5 (`ammo_pickup.*` in the golden values, checked by `test_pickup_magazines.py`). The last two have one ammunition type, but a sterling magazine holds 34 rounds and an mp5 takes 30: that the size is the reason is our reading. Loose shells of one type are kept too, which is not measured. Ammo boxes and ammo-only pickups are not simulated. A bot takes an item with level 0's use press, which counts only for a pickup order (`level0order.with_use`). Level 1's pickup head may still only choose none (`level1heads.PICKUPS_PLAYED`): level 0 has no training with pickup orders yet."
+    value: "The slot rules are a static read of the server library (`BumpWeapon`, `OnPickedUp`). The game confirms a pickup into a free and into a full slot (#4284). A player with the `secondary2_sling` (no primary place) and two secondaries picked an akm up and kept both, 4 of 4 tries, so an empty slot takes a gun whatever the gear. A pickup of a second secondary is not measured. Only drawn kits limit the kinds of explosives. 0.0312 s plus the draw time of the picked-up gun. Carried mk18 magazines load into a picked-up m4a1. Carried m249 magazines do not, and sterling magazines do not load into an mp5 (`ammo_pickup.*` in the golden values, checked by `test_pickup_magazines.py`). The last two have one ammunition type, but a sterling magazine holds 34 rounds and an mp5 takes 30: that the size is the reason is our reading. Loose shells of one type are kept too, which is not measured. Ammo boxes and ammo-only pickups are not simulated. A bot takes an item with level 0's use press, which counts only for a pickup order (`level0order.with_use`). Level 1's pickup head may still only choose none (`level1heads.PICKUPS_PLAYED`): level 0 has no training with pickup orders yet."
     implemented_at: [mapgen.sim.jaxdrops.pickup_taking]
     engine_check: tests/sim/test_engine_value_checks.py::test_a_picked_up_gun_fires_the_measured_time_after_it_is_drawn_and_is_not_racked_again
     parity_case: pickup
@@ -1874,7 +1874,7 @@ rows:
   - id: w65.class_kits
     rule: "A player carries a class kit. A new gun asked for is held until the next respawn or resupply, then replaces the old one with a full kit."
     source: model_choice
-    value: "stock class kits (22 classes, 25 weapons). The live bot supply budget and the kit-change timing are interim. Level 0 reads only the weights of the kit table. The vest is one for each side or class (row `w11.magazines`)."
+    value: "stock class kits (22 classes, 25 weapons). With drawn kits (`mapgen.sim.jaxkits`) each life has a new kit: guns, ammunition, explosives, armour, weight and night vision goggles. No level plays those yet. The live bot supply budget and the kit-change timing are interim. Level 0 reads only the weights of the kit table. The vest of a fixed class kit is one for each side or class (row `w11.magazines`); a drawn kit has the vest it bought."
     implemented_at: [mapgen.sim.kit_values.load]
     engine_check: none
     parity_case: unguarded
@@ -1898,6 +1898,15 @@ rows:
     parity_case: none
     used_by: []
     owner: "#4346"
+  - id: kit.placed_charges
+    rule: "A player can carry a Geballte Ladung or an M79 grenade launcher in an explosive place."
+    source: not_modelled
+    value: "A drawn kit pays for them and gives them a place, but the bot has nothing to use there. A C4 or an IED of a kit counts as the kind `c4` (rows `c4.*`)."
+    implemented_at: []
+    engine_check: none
+    parity_case: not_modelled
+    used_by: []
+    owner: "#4346"
   - id: respawn.new_kit
     rule: "A respawn gives the whole kit again: a full gun with its magazines, the second gun, every grenade and a gun to rack. A reload, a burst and the reaction to an enemy start over. A death ends a flash. This holds also when the wave comes in the tick of the death."
     source: engine
@@ -1910,7 +1919,7 @@ rows:
   - id: weapon.slots
     rule: "The theater puts each weapon in a slot. A slot holds one weapon plus the `weapon_slots` numbers of all worn gear, also negative ones. The vest's extra ammunition follows the slot of the weapon, not its class."
     source: theater
-    value: "`weapon_slot`, `weapon_min_subslot`, `weapon_max_subslot`, gear `weapon_slots` and `extra_ammo` of the TUG theater. The base of 1 is an engine constant (static read). At most 3 guns. The levels play the extra ammunition. The kits do not use the capacities yet."
+    value: "`weapon_slot`, `weapon_min_subslot`, `weapon_max_subslot`, gear `weapon_slots` and `extra_ammo` of the TUG theater. The base of 1 is an engine constant (static read). At most 3 guns. The levels play the extra ammunition. A bot carries a list of guns (`mapgen.sim.jaxguns.gun_list`), each with its own rounds, magazines and rack state, and has the first gun of the first slot that is not empty in hand after a spawn. The engine changes a capacity already when the gear is bought. The simulator changes the capacity and the guns together at the next spawn or resupply (owner), and does not model the time in between."
     implemented_at: [mapgen.sim.weapon_slots.kit_problems]
     engine_check: none
     parity_case: none

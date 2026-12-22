@@ -62,7 +62,10 @@ def _batch(*, drops: bool, ratio: float) -> JaxBatch:
 def _use_up(batch: JaxBatch) -> None:
     """The victim has shot most of its kit, is in a reload, threw its grenades and is blind from a flash."""
     gun = batch.hook_state[GUNS]
-    worn = {"clip": 3, "estimate": 3.0, "mags": 1, "kind": 1, "reload": 1.0, "racked": True, "stash_clip": 0}
+    worn = {"clip": 3, "estimate": 3.0, "mags": 1, "kind": 1, "reload": 1.0, "racked": True, "list_clip": 0}
+    if "item_kind" in gun:
+        # It holds the gun of another bot, which it picked up.
+        worn |= {"kit": 0, "list_kit": 0}
     for name, value in worn.items():
         gun[f"gun_{name}"][0, VICTIM] = value
     batch.hook_state[NADES]["count"][0, VICTIM] = 0
@@ -73,8 +76,8 @@ def _use_up(batch: JaxBatch) -> None:
 
 def _life(batch: JaxBatch) -> dict[str, Any]:
     """What the victim carries and how well it sees."""
-    names = ("kit", "clip", "mags", "wait", "kind", "reload", "racked", "queue", "stash_kit", "stash_clip")
-    names += ("stash_mags", "stash_racked", "estimate", "stash_estimate")
+    names = ("kit", "clip", "mags", "wait", "kind", "reload", "racked", "queue", "hand", "list_kit", "list_clip")
+    names += ("list_mags", "list_racked", "estimate", "list_estimate")
     gun = batch.hook_state[GUNS]
     seen = {n: np.asarray(gun[f"gun_{n}"])[0, VICTIM].tolist() for n in names if f"gun_{n}" in gun}
     seen["grenades"] = np.asarray(batch.hook_state[NADES]["count"])[0, VICTIM].tolist()

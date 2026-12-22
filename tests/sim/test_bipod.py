@@ -327,12 +327,13 @@ def test_a_bot_at_a_ledge_in_the_hook_takes_the_order_from_level_one() -> None:
         carry=None,
         latency=0,
         field=ledge,
-        own_weapons=["weapon_m249", "weapon_m4a1"],
+        gun_catalogue=["weapon_m249", "weapon_m4a1"],
     )
     hook._learners = 2
+    hook._players = jnp.arange(2)
     motors = jax.tree.map(lambda a: jnp.stack([a, a]), _motor())
     intents = idle_intents(2)._replace(bipod=jnp.ones(2, jnp.bool_))
-    np.testing.assert_array_equal(np.asarray(hook._bipod_surface(motors, intents)), [True, False])
+    np.testing.assert_array_equal(np.asarray(hook._bipod_surface({}, motors, intents)), [True, False])
     order = _order_of(jax.tree.map(lambda a: a[0], intents))
     assert bool(order.bipod)
     assert not bool(_order_of(jax.tree.map(lambda a: a[0], idle_intents(1))).bipod)
@@ -349,11 +350,18 @@ def test_a_bot_ordered_at_a_ledge_deploys_and_sways_less_only_at_the_right_heigh
     assert float(bipod.sway_radius_factor(after.bipod_stance >= 0)) == sway
 
 
-def _level_one(monkeypatch: pytest.MonkeyPatch, *, ordered: bool, prone: bool, steps: bool = False) -> Level1Env:
-    """A level-1 world of one learner with an M249 and one enemy it sees, whose level 0 stays where it stands, holds
-    the trigger and passes on a bipod order when `ordered`. With `steps` it steps aside at every tick, as a learned
-    level 0 does."""
-    monkeypatch.setattr("mapgen.sim.level1env.attacker_weapons", lambda count: ["weapon_m249"] * count)
+def _level_one(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    ordered: bool,
+    prone: bool,
+    steps: bool = False,
+    guns: tuple[str, ...] = ("weapon_m249",) * 2,
+) -> Level1Env:
+    """A level-1 world of one learner with the first of `guns` and one enemy it sees with the second. The learner's
+    level 0 stays where it stands, holds the trigger and passes on a bipod order when `ordered`. With `steps` it steps
+    aside at every tick, as a learned level 0 does."""
+    monkeypatch.setattr("mapgen.sim.level1env.attacker_weapons", lambda count: list(guns)[:count])
 
     def hold(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
         del params
@@ -466,13 +474,42 @@ def test_a_learner_in_level_one_holds_its_fire_while_the_bipod_goes_down(monkeyp
     assert not down[-1]
 
 
-def test_a_learner_that_takes_its_second_gun_folds_the_bipod(monkeypatch: pytest.MonkeyPatch) -> None:
-    env = _level_one(monkeypatch, ordered=True, prone=True)
+def _hold(env: Level1Env, row: int) -> None:
+    """The learner has the gun of catalogue row `row` in its hand, as after a switch or a pickup, ready to fire."""
+    state = env.batch.hook_state[env.batch.hooks.index(env._engagement)]
+    held = np.array(state["gun_kit"])
+    held[:, 0] = row
+    state["gun_kit"] = held
+    for name, value in (("gun_racked", True), ("gun_wait", 0.0)):
+        ready = np.array(state[name])
+        ready[:, 0] = value
+        state[name] = ready
+    env.batch.state["gun_row"] = held.copy()
+
+
+def test_the_view_climbs_by_the_recoil_of_the_gun_in_hand(monkeypatch: pytest.MonkeyPatch) -> None:
+    def climbed(guns: tuple[str, str], row: int) -> float:
+        env = _level_one(monkeypatch, ordered=False, prone=False, guns=guns)
+        _hold(env, row)
+        # The view has no value before the first tick, and no round leaves in it.
+        _ticks(env, 1)
+        start = float(np.asarray(env.batch.state["view"])[0, 0, 1])
+        _ticks(env, 4)
+        return float(np.asarray(env.batch.state["view"])[0, 0, 1]) - start
+
+    rifle, machine_gun = "weapon_m4a1", "weapon_m249"
+    taken = climbed((machine_gun, rifle), 1)
+    assert taken == climbed((rifle, machine_gun), 0)
+    assert taken != climbed((machine_gun, rifle), 0)
+
+
+def test_a_learner_that_takes_a_gun_without_a_bipod_folds_the_bipod(monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _level_one(monkeypatch, ordered=True, prone=True, guns=("weapon_m249", "weapon_m4a1"))
     _ticks(env, 20)
     assert _down(env)
-    held = np.zeros(np.asarray(env.batch.state["alive"]).shape, bool)
-    held[:, 0] = True
-    env.batch.state["secondary_active"] = held
+    assert np.asarray(env.gun_choices()["has_bipod"]).all()
+    _hold(env, 1)
+    assert not np.asarray(env.gun_choices()["has_bipod"]).any()
     _ticks(env, 2)
     assert not _down(env)
 

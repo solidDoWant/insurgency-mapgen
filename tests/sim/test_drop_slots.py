@@ -26,8 +26,8 @@ from mapgen.sim.jaxdrops import (
 from mapgen.sim.jaxguns import gun_list, gun_tables
 
 SLOTS = weapon_slots.load()
-NAMES = ("weapon_m4a1", "weapon_akm", "weapon_mp5", "weapon_m9", "weapon_toz", "weapon_mk18")
-RIFLE, AKM, SMG, PISTOL, SHOTGUN, CARBINE = range(len(NAMES))
+NAMES = ("weapon_m4a1", "weapon_akm", "weapon_mp5", "weapon_m9", "weapon_toz", "weapon_mk18", "weapon_m249")
+RIFLE, AKM, SMG, PISTOL, SHOTGUN, CARBINE, OPEN_BOLT = range(len(NAMES))
 GUNS = [stat_row(n) for n in NAMES]
 TABLES = gun_tables(GUNS)
 HERE = jnp.zeros((1, 3), jnp.float32)
@@ -38,6 +38,7 @@ def _rules(capacity: tuple[int, int] = (1, 1), *, kinds: int = NO_LIMIT, keeps: 
     return CarryRules(
         slot=jnp.asarray(slots, jnp.int32),
         fits=TABLES.fits,
+        chamber=TABLES.chamber,
         capacity=jnp.asarray([capacity], jnp.int32),
         explosives=jnp.asarray([kinds], jnp.int32),
         keeps=jnp.asarray([keeps]),
@@ -46,7 +47,7 @@ def _rules(capacity: tuple[int, int] = (1, 1), *, kinds: int = NO_LIMIT, keeps: 
 
 def _guns(rows: list[int], hand: int, clips: list[int]) -> dict[str, Any]:
     """One agent with the guns `rows`, the one at place `hand` in its hand and `clips` rounds in each."""
-    g = gun_list(TABLES, jnp.asarray([rows + [-1] * (3 - len(rows))]), racking=False)
+    g = gun_list(TABLES, jnp.asarray([rows + [-1] * (3 - len(rows))]))
     g["list_clip"] = jnp.asarray([clips + [0] * (3 - len(clips))], jnp.int32)
     row = max(rows[hand], 0) if rows else 0
     return {
@@ -77,10 +78,21 @@ def _lying(items: ItemTables) -> list[tuple[int, int]]:
     [
         ([SMG], 0, [30], []),
         ([RIFLE], 0, [0], []),
+        ([RIFLE], 0, [1], []),
+        ([RIFLE], 0, [2], [(RIFLE, 2)]),
+        ([OPEN_BOLT], 0, [1], [(OPEN_BOLT, 1)]),
         ([RIFLE, PISTOL], 1, [12, 15], [(RIFLE, 12)]),
         ([RIFLE, AKM, PISTOL], 0, [5, 6, 7], [(RIFLE, 5), (AKM, 6)]),
     ],
-    ids=["secondary in hand", "empty primary", "stowed primary", "two primaries"],
+    ids=[
+        "secondary in hand",
+        "empty primary",
+        "a chambered round alone",
+        "one round more",
+        "no chamber",
+        "stowed primary",
+        "two primaries",
+    ],
 )
 def test_the_dead_leave_their_loaded_primaries(
     rows: list[int], hand: int, clips: list[int], left: list[tuple[int, int]]

@@ -560,6 +560,8 @@ class JaxExplosives(ExplosiveSettings):
             rects, heights, floor_grid = self._floor
             self._flight = (rects, heights, self._sight, jnp.asarray(flight_times(), f), floor_grid)
             self._aim_spread = jnp.asarray(self.aim_spread, f)
+        if "kit_explosives" in batch.state:
+            table["count"] = np.array(batch.state["kit_explosives"][..., : len(self.kinds)], dtype=np.int32)
         # What each agent holds, for the observation: a resupply sets it back to the starting counts.
         self._start = jnp.asarray(table["count"][0], jnp.int32)
         batch.state["explosive_count"] = np.array(table["count"], dtype=np.int32)
@@ -743,9 +745,11 @@ class JaxExplosives(ExplosiveSettings):
         if gain is not None:
             # The grenades the engagement hook's drops took (a death) and gave (a pickup) since this hook last ran.
             count = count + gain
+        # The counts a spawn gives: those of the kit of this life (`mapgen.sim.jaxkits`), or the same ones always.
+        start = core["kit_explosives"][:, : len(self.kinds)] if "kit_explosives" in core else self._start
         resupplied = core.get("resupplied")
         if resupplied is not None:
-            count = jnp.where(resupplied[:, None] & ~core["round_over"], self._start, count)
+            count = jnp.where(resupplied[:, None] & ~core["round_over"], start, count)
         respawned = core.get("respawned")
         # Whose life ended since the last tick, and where: a player who is back at once stood there a tick ago.
         lost, fell_at, fell_in = ~core["alive"], core["positions"], core["area_index"]
@@ -756,7 +760,7 @@ class JaxExplosives(ExplosiveSettings):
                 fell_at = jnp.where(back[:, None], own["stood_at"], fell_at)
                 fell_in = jnp.where(back, own["stood_in"], fell_in)
             # A new life has the explosives of its kit again, whatever the old one threw or dropped.
-            count = jnp.where(respawned[:, None], self._start, count)
+            count = jnp.where(respawned[:, None], start, count)
             # And it did not walk from where the old one stood.
             own = {
                 **own,

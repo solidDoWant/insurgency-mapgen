@@ -18,7 +18,7 @@ from flax import serialization
 from mapgen.geometry.collision import CollisionMesh, load_collision_mesh
 from mapgen.sim import explosives, fingerprint, level0env, level0loadout, level1run, weapon_stats
 from mapgen.sim.league import LeagueConfig
-from mapgen.sim.level0hook import frozen_level0, own_weapon_vectors, scripted_level0
+from mapgen.sim.level0hook import frozen_level0, gun_vectors, scripted_level0
 from mapgen.sim.level0io import GAUSSIAN
 from mapgen.sim.level0tables import region_hull_field, region_world
 from mapgen.sim.level1env import Level0Plug, Level1Env
@@ -165,7 +165,7 @@ def test_a_checkpoint_trained_with_the_own_weapon_input_plays_under_level1(tmp_p
 
 def test_the_own_weapon_input_is_the_row_level0_training_reads_for_the_weapon() -> None:
     weapons = ["weapon_mp5", "weapon_m14"]
-    rows = own_weapon_vectors(weapons, "full", False)
+    rows = gun_vectors(weapons, "full", False)
     ammo = level0loadout.ammo_types()
     assert rows.shape == (2, len(weapon_stats.LAYOUT))
     for row, weapon in zip(rows, weapons, strict=True):
@@ -175,9 +175,12 @@ def test_the_own_weapon_input_is_the_row_level0_training_reads_for_the_weapon() 
     assert not np.array_equal(rows[0], rows[1])
 
 
-def test_a_weapon_level0_never_draws_has_no_own_weapon_row() -> None:
-    with pytest.raises(ValueError, match="weapon_m590"):
-        own_weapon_vectors(["weapon_m590"], "full", False)
+def test_a_weapon_level0_never_draws_has_the_same_columns_of_its_own_row() -> None:
+    shotgun, rifle = gun_vectors(["weapon_m590", "weapon_mp5"], "full", False)
+    played = level0loadout.played_columns("full")
+    row = dict(zip(weapon_stats.LAYOUT, weapon_stats.vector(weapon_stats.load(), "weapon_m590"), strict=True))
+    np.testing.assert_array_equal(shotgun, [np.float32(v) if n in played else 0.0 for n, v in row.items()])
+    assert not np.array_equal(shotgun, rifle)
 
 
 # `crouch` is not listed: a pinned level 0 always has orders, where crouch is an order field the network sets, so the

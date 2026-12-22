@@ -82,7 +82,7 @@ def test_the_count_error_has_no_under_fire_term() -> None:
 def test_a_weapon_switch_ends_a_burst_under_way() -> None:
     import jax.numpy as jnp  # noqa: PLC0415
 
-    from mapgen.sim.jaxguns import gun_state, gun_tables, switch_guns  # noqa: PLC0415
+    from mapgen.sim.jaxguns import gun_list, gun_state, gun_tables, switch_guns  # noqa: PLC0415
 
     guns = [BURSTER, RIFLE]
     catalogue = gun_tables(guns)
@@ -91,16 +91,12 @@ def test_a_weapon_switch_ends_a_burst_under_way() -> None:
         **state,
         "queue": jnp.asarray([2], jnp.int32),
         "held": jnp.asarray([True]),
-        "stash_kit": jnp.asarray([1], jnp.int32),
-        "stash_clip": state["clip"],
-        "stash_mags": state["mags"],
-        "stash_estimate": state["estimate"],
-        "stash_racked": jnp.asarray([True]),
+        **gun_list(catalogue, jnp.asarray([[0, 1]])),
     }
-    kept = switch_guns(catalogue, state, jnp.asarray([False]))
+    kept = switch_guns(catalogue, state, jnp.asarray([-1]))
     assert int(kept["queue"][0]) == 2
     assert bool(kept["held"][0])
-    after = switch_guns(catalogue, state, jnp.asarray([True]))
+    after = switch_guns(catalogue, state, jnp.asarray([1]))
     assert int(after["queue"][0]) == 0
     assert not bool(after["held"][0])
 
