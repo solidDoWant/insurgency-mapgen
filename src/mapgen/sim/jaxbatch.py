@@ -2832,9 +2832,11 @@ class JaxCheckpointRules:
         counts = np.asarray(self.defender_counts, np.int64)
         if counts.shape != (len(alive),) or counts.min() < 1 or counts.max() > (~attacks).sum():
             raise SimCoreError("defender_counts needs one count for each round, from 1 to the defenders of the batch")
-        rng = np.random.default_rng(np.random.SeedSequence([batch.seed, batch.first_round, 8]))
+        # Each round draws from its own key, so it does not depend on the rounds beside it.
+        streams = [np.random.default_rng(np.random.SeedSequence([*(int(k) for k in key), 8])) for key in batch.keys]
+        draws = np.stack([stream.random(int((~attacks).sum())) for stream in streams])
         rank = np.zeros(alive.shape, np.int64)
-        rank[:, ~attacks] = rng.random((len(alive), int((~attacks).sum()))).argsort(axis=1).argsort(axis=1)
+        rank[:, ~attacks] = draws.argsort(axis=1).argsort(axis=1)
         self._present = attacks[None, :] | (rank < counts[:, None])
         batch.state["alive"] = alive & self._present
         batch.state["health"] = np.where(self._present, np.asarray(batch.state["health"]), np.float32(0.0))
