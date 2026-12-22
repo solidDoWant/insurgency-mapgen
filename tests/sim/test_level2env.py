@@ -321,7 +321,7 @@ def test_an_objective_kept_through_its_counterattack_is_rewarded_unless_retaken(
     assert (env._reward[1] == -env._reward[0]).all()
     # The defenders retaking the objective ends the counterattack too, but it is not kept.
     env._reward[:] = 0.0
-    env.batch.hook_state[2]["outcome"][0] = 2
+    env.batch.hook_state[env.batch.hooks.index(env.rules)]["outcome"][0] = 2
     env.score_outcomes(alive, done, counter)
     assert env._reward[0, 0] == 0.0
 
