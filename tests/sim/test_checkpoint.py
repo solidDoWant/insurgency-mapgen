@@ -6,6 +6,7 @@ import json
 import math
 from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -18,6 +19,13 @@ from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.settings import OWNER_SERVER, ROUND_SERVER, GameSettings, SettingsError, TrainingWaves, profile
 from tests.sim.support import BACKENDS, checkpoint_rules, new_batch, with_rays_like_nav
+
+# The game's own numbers of a checkpoint round, measured with puppets: name -> value.
+GOLDEN = {
+    v["name"].removeprefix("round_rules."): v["expected"]
+    for v in json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text())["values"]
+    if v["name"].startswith("round_rules.")
+}
 
 ATTACK, DEFEND = 2, 3
 
@@ -260,6 +268,7 @@ def test_the_dead_stay_dead_while_no_point_is_taken() -> None:
     hooks = (_kill_at(1.0, 0), _kill_at(1.0, 1))
     batch, rules = _play(_map(), _agents(6, 6, attack_at=2), hooks=hooks, limit=61.0)
     assert batch.alive[0].tolist() == [False] * 2 + [True] * 10
+    assert int(batch.state["respawns"].sum()) == GOLDEN["respawn.spawns_before_capture"]
     assert _outcome(batch, rules)["waves"] == []
 
 
@@ -282,6 +291,7 @@ def test_a_capture_brings_back_the_dead_of_both_teams_at_the_next_spawns(kind: s
     # The next stage's spawns are areas 2 and 7. The living stand where they stood, in areas 3 and 8.
     assert after.area_ids[0].tolist() == [3, 2, 8, 7]
     assert after.state["respawns"][0].tolist() == [0, 1, 0, 1]
+    assert int(after.state["respawns"].sum()) == GOLDEN["respawn.spawns_at_capture"]
     assert after.state["health"][0].tolist() == [100.0] * 4
 
 
@@ -314,7 +324,7 @@ def test_the_last_capture_brings_nobody_back() -> None:
     assert batch.alive[0].tolist() == [True, False, True, False]
 
 
-@pytest.mark.parametrize(("health", "healed"), [(40.0, 70.0), (41.0, 70.0), (100.0, 100.0)])
+@pytest.mark.parametrize(("health", "healed"), [(40.0, GOLDEN["heal.health_after"]), (41.0, 70.0), (100.0, 100.0)])
 @pytest.mark.parametrize("settings", ["plain", "counterattack"])
 def test_a_capture_gives_living_attackers_half_of_their_missing_health(
     settings: str, health: float, healed: float
