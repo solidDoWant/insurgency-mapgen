@@ -100,7 +100,10 @@ def test_an_unknown_launcher_is_refused() -> None:
 def test_the_first_round_waits_the_switch_time() -> None:
     shots = _shots()
     first = _first(shots)
-    switch = _entry(RPG, "switch_time")
+    # The rifle is put away first, then the launcher comes out.
+    holster = GUNS["weapon_m4a1"].holster
+    assert holster is not None
+    switch = holster + _entry(RPG, "switch_time")
     # The step that ends at `switch` seconds can fire: step k ends at (k + 1) / 10 s.
     assert abs((first + 1) / 10 - switch) <= 0.1 + 1e-6
     assert shots[:first].sum() == 0

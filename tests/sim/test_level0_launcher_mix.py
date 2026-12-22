@@ -67,7 +67,7 @@ def test_a_launcher_episode_plays_the_launcher_and_a_rifle_episode_the_rifle() -
     assert np.asarray(obs.launcher_out)[kind > 0].all()
     assert not np.asarray(obs.launcher_out)[kind == 0].any()
     # The launcher waits its draw time before the first round; the rifle has no wait.
-    switch = level0guns.launcher_values(ROWS[0])["switch_time"]
+    switch = level0guns.take_out_seconds(ROWS[0], rifle)
     wait = np.asarray(state.gun["wait"])[:, 0]
     assert wait[kind == 1] == pytest.approx(switch)
     assert (wait[kind == 0] == 0).all()

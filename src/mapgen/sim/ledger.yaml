@@ -1199,7 +1199,7 @@ rows:
   - id: w23.launcher_switch
     rule: "A launcher takes a measured time to take out and to put away."
     source: measured
-    value: "launcher table. The launcher mix is off in the committed trainer settings."
+    value: "launcher table. A launcher that is a weapon of its own comes out after the rifle is put away, so its time has the rifle's holster time in it. The wait after a shot, before the launcher can be put away, is not played: the game showed 0.7 to 0.8 s after the ammunition falls, and more measurements are under way. The launcher mix is off in the committed trainer settings."
     implemented_at: [mapgen.sim.level0guns.launcher_gun]
     engine_check: tests/sim/test_level0_launcher.py::test_putting_the_at4_away_after_a_shot_takes_its_after_fire_holster_plus_the_played_weapons_draw
     parity_case: none

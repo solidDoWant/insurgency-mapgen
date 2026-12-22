@@ -92,6 +92,15 @@ def blast_damage(row: str) -> float:
     return float(cell["value"])
 
 
+def take_out_seconds(row: str, rifle: Gun) -> float:
+    """Seconds from the order to take the launcher of table `row` out until it can fire, with `rifle` in the hands: the
+    row's ``switch_time``. A launcher that is a weapon of its own (a holster-only row) comes out after the rifle is put
+    away, which takes the rifle's holster time, as in every other switch (`mapgen.sim.jaxguns.switch_seconds`)."""
+    values = launcher_values(row)
+    draw = DEFAULT_DRAW if rifle.draw is None else rifle.draw
+    return values["switch_time"] + values["adds_draw"] * (draw if rifle.holster is None else rifle.holster)
+
+
 def put_away_after_fire_seconds(row: str, rifle: Gun) -> float:
     """Seconds to put the launcher of table `row` away after it fired: the row's ``switch_out_time_after_fire`` (plus
     the rifle's draw for a holster-only row, as `put_away_seconds`). A row without that value takes its plain put-away
@@ -192,11 +201,10 @@ def initial(gun: Gun, batch: int) -> tuple[GunTables, dict[str, Any]]:
 
 
 def with_launcher(g: dict[str, Any], row: str, rifle: Gun) -> dict[str, Any]:
-    """`g` with a launcher in hand: the launcher is drawn at the start, so it waits its switch time before the
-    first shot. The state holds the switch time, so `tick` charges it for each later switch too. Putting the launcher
+    """`g` with a launcher in hand: the bot takes the launcher out at the start, so it waits `take_out_seconds` before
+    the first shot. The state holds that time, so `tick` charges it for each later switch too. Putting the launcher
     away costs `put_away_seconds` with the `rifle` the episode plays."""
-    values = launcher_values(row)
-    switch = values["switch_time"]
+    switch = take_out_seconds(row, rifle)
     batch = g["wait"].shape[0]
     return {
         **g,
@@ -224,7 +232,7 @@ def mixed(
         # gun of a catalogue, and this catalogue is not the drawn guns' one.
         catalogue = gun_tables(guns)._replace(fits=None)
         start = _ready_state(guns, catalogue, 1)
-        switch = jnp.asarray([0.0, *(launcher_values(row)["switch_time"] for row in rows)], jnp.float32)
+        switch = jnp.asarray([0.0, *(take_out_seconds(row, rifle) for row in rows)], jnp.float32)
         switch_out = jnp.asarray([0.0, *(put_away_seconds(row, rifle) for row in rows)], jnp.float32)
         switch_out_fired = jnp.asarray([0.0, *(put_away_after_fire_seconds(row, rifle) for row in rows)], jnp.float32)
     k_use, k_row = jax.random.split(key)
