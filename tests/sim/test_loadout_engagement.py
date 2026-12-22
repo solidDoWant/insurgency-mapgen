@@ -3,12 +3,13 @@ the class kits."""
 
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from mapgen.analyze.output import dumps
-from mapgen.sim import loadout
+from mapgen.sim import jaxplay, loadout
 from mapgen.sim.guns import stock_spreads
 from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.jaxplay import ATTACK, DEFEND, Played, play, prepare, sampled_loadouts
@@ -17,11 +18,6 @@ from mapgen.sim.kits import kit_guns
 from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
 
-# The round document of the fixture round below, played with the loadout variety off.
-# Re-pinned when a fire cycle began to play in whole game ticks, and when checkpoint lost its reinforcement waves
-# and a capture began to bring back the dead: the rounds change, the loadouts do not.
-# Re-pinned again when the map got the areas and links that players walk: the bots take other ways.
-PLAYED_SHA256 = "36a932f3495b4ada9f77c0ea9c195ee2cded7a867984ee42a3a20fc4f389b5f0"
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 
 
@@ -80,9 +76,21 @@ def test_loadout_variety_samples_only_classes_whose_gun_can_be_played() -> None:
     assert drawn == played
 
 
-def test_with_loadout_variety_off_the_played_bytes_are_unchanged() -> None:
+def test_only_with_loadout_variety_on_do_the_sampled_kits_change_the_played_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     sim = load_sim_map(BSP)
-    played = play(
-        sim, _policies(sim), attackers=3, defenders=3, seed=7, rounds=4, time_limit=60.0, loadout_variety=False
-    )
-    assert hashlib.sha256(_round_bytes(played)).hexdigest() == PLAYED_SHA256
+
+    def rounds_with(*, variety: bool) -> bytes:
+        played = play(
+            sim, _policies(sim), attackers=3, defenders=3, seed=7, rounds=4, time_limit=60.0, loadout_variety=variety
+        )
+        return _round_bytes(played)
+
+    off, on = rounds_with(variety=False), rounds_with(variety=True)
+    assert on != off
+    other = [loadout.kit("template_support_security")] * 3 + [loadout.kit("template_fighter_insurgent")] * 3
+    assert other != sampled_loadouts(3, 3, 7)
+    monkeypatch.setattr(jaxplay, "sampled_loadouts", lambda *_: other)
+    assert rounds_with(variety=False) == off
+    assert rounds_with(variety=True) != on

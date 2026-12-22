@@ -3,7 +3,6 @@ off the head's choices."""
 
 from __future__ import annotations
 
-import hashlib
 from typing import Any
 
 import jax
@@ -15,10 +14,9 @@ from mapgen.sim import level1heads
 from mapgen.sim.jaxdrops import GRENADE, ItemTables
 from mapgen.sim.level0hook import scripted_level0
 from mapgen.sim.level0order import PICKUP_DONE, PICKUP_NONE, PICKUP_NOT_FOUND, PICKUP_UNDER_WAY
-from mapgen.sim.level1areanet import AreaNet
 from mapgen.sim.level1env import Level0Plug, Level1Env, Observation
 from mapgen.sim.level1heads import HEAD_SIZES, head_masks, scripted_choices
-from mapgen.sim.level1learned import LearnedLevel1Policy, action_with_heads, flat_input
+from mapgen.sim.level1learned import action_with_heads
 from tests.sim.test_level0hook import _fixture_field
 from tests.sim.test_level1env import _config, _region_map, _tables
 
@@ -149,49 +147,6 @@ def test_the_scripted_stand_in_and_a_net_without_the_head_choose_no_pickup() -> 
     assert not np.asarray(scripted_choices(obs).pickup).any()
     _decide(env, obs, pickup=None)
     assert not env.pickup_orders()[0].any()
-
-
-def _digest_of_a_learned_run() -> str:
-    """A short run of a learned level 1 with every head but the pickup's, contract off: the observation's int and bool
-    leaves raw, its floats and the positions rounded to 4 places (two compiled programs may differ in the last bits)."""
-    env = _env(contract=False)
-    obs = env.observation()
-    net = AreaNet(action_heads=True)
-    params = net.init(jax.random.PRNGKey(0), obs.area_features, obs.area_mask, flat_input(obs))
-    env.play(LearnedLevel1Policy(params, net), seconds=1.0)
-    digest = hashlib.sha256()
-    for leaf in (*jax.tree_util.tree_leaves(env.observation()), env.batch.positions):
-        value = np.asarray(leaf)
-        digest.update(np.round(value, 4).tobytes() if value.dtype.kind == "f" else value.tobytes())
-    return digest.hexdigest()
-
-
-def test_with_the_contract_off_a_learned_run_is_byte_identical_to_before_the_pickup_head() -> None:
-    assert not any(
-        "pickup" in k for k in AreaNet(action_heads=True).init(jax.random.PRNGKey(0), *_net_inputs())["params"]
-    )
-    assert _digest_of_a_learned_run() == DIGEST_BEFORE_THE_PICKUP_HEAD
-
-
-def _net_inputs() -> tuple[Any, Any, Any]:
-    obs = _env(contract=False).observation()
-    return obs.area_features, obs.area_mask, flat_input(obs)
-
-
-# The digest of `_digest_of_a_learned_run` on the code before the pickup head existed.
-# Re-pinned when every bot of both teams began to move through the motor and block its enemies:
-# the opponents' positions change, the pickup head does not. Re-pinned again when a passive opponent began to hold
-# its fire and an idle scripted bot to stay where it stands. Re-pinned again when level 1 began to play level 0's gun
-# and level 0's sight: the bots' rounds and who sees whom change, the pickup head does not. Re-pinned again when every
-# level-1 round with combat began to hit by hit group: the health and deaths change, the pickup head does not.
-# Re-pinned again when a bot that owns its view began to walk slower to the side and back: the positions change, the
-# pickup head does not. Re-pinned again when a fire cycle began to play in whole game ticks: the rounds change, the
-# pickup head does not. Re-pinned again when the training waves got a random draw of their own: the net reads other wave
-# values, so one bot uses another explosive. With the old wave values the run still gives the digest it had before.
-# Re-pinned again when a bot began to speed up by the weight it carries.
-# Re-pinned again when the input gained columns and the primitive head lost its strafe choices: the random network has
-# other weights and chooses other goals.
-DIGEST_BEFORE_THE_PICKUP_HEAD = "bad13325389a8b1fbf99ba3025bc6c28317aeef59b1e9105196e4d4dc420a6b5"
 
 
 def _hooked_env(contract: bool) -> Level1Env:

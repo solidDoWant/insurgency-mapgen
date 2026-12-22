@@ -1,8 +1,10 @@
-"""With the drops switch off, the engine and the level-1 environment play the runs they played before drops existed."""
+"""With the drops switch off, the engine and the level-1 environment play as if there were no drops: what only drops
+read changes nothing. The same change with the switch on does."""
 
 from __future__ import annotations
 
-import hashlib
+import functools
+from dataclasses import replace
 from typing import Any
 
 import jax
@@ -12,101 +14,82 @@ from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
-from mapgen.sim.level1env import Level1Config, Level1Env
-from mapgen.sim.skillknobs import TeamSkills
-from mapgen.sim.teamchannels import CHANNELS
+from mapgen.sim.level1env import Action, Level1Config, Level1Env, Observation
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.test_level1env import _goto, _region_map, _tables
 
 RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty=3.0)
 
-# The digests of the same runs before the drops switch was played by any engine path.
-# The contract digest was re-pinned after the contract dropped its ally kit columns and the own kit gained a
-# secondary-weapon block, and again when the utility kind row gained the launcher: each changes the observation,
-# none touches the drops-off run. Both level-1 digests were re-pinned when every bot of both teams began to move
-# through the motor and to block its enemies: the opponents' positions change, the drops-off rules do not.
-# Both were re-pinned again when the scripted bots stopped drifting while holding and held fire when passive:
-# the opponents move differently, the drops-off rules do not.
-# Both were re-pinned again when a bot that owns its view began to walk at the side and back speed fractions:
-# the bots aiming at an enemy move less, the drops-off rules do not.
-# The contract digest was re-pinned when the weapon stat vector gained the melee class, reach and damage: each
-# enemy kit block is wider by those columns, which are zero in this run. Every other value is unchanged.
-# Both level-1 digests were re-pinned when the motor began to speed bots up and stop them by the weight they carry:
-# the bots move differently, the drops-off rules do not.
-# Both level-1 digests were re-pinned when the observation gained the teammates' places by sight and tactical map, the
-# seen impacts and the spawn protection flag. That moves no bot. The same new pins hold the change of the walking links
-# (open stairs), which does.
-# The engine digest covers only the fields of `BATCH_FIELDS` and `ENGAGEMENT_FIELDS`, which say how the run was played.
-# An array that the batch gains or loses does not change it.
-ENGINE_DIGEST = "f8092387a65228aa2d79d5433b6586e4a903d5adcc106f6319d8ba6ffaf2da8d"
-# Both level-1 digests were re-pinned when the training waves got a random draw of their own: the wave values in the
-# observation's settings differ. Every other value of the observation, and every position, is unchanged.
-# Both were re-pinned again when a bot began to speed up by the weight it carries: its places change.
-LEVEL1_DIGEST = "ac7e4141832537a1a71480b8cf5c7404c7479f665c5dd482f1eee2068040031a"
-LEVEL1_CONTRACT_DIGEST = "014836eb19200327fd6733dfe45dc8bfd29ce088e24cbc2e6d0c1565277578d3"
-
-# The exact callout channel these digests were taken with: every sighting is called out, after one fixed delay.
-EXACT_CALLOUTS = TeamSkills(callout_chance=1.0, callout_delay=CHANNELS.sighting_delay, callout_jitter=0.0)
-
-
-# What the engine digest reads: where everyone ended, who is hurt and when the round ended, from the batch's state;
-# the kills and the ammunition, from the engagement's.
+# How a run was played: where everyone ended, who is hurt and when the round ended, from the batch's state; the kills
+# and the ammunition, from the engagement's.
 BATCH_FIELDS = ("positions", "health", "ended_tick")
 ENGAGEMENT_FIELDS = ("kills", "gun_clip", "gun_mags")
 
 
-def _digest(leaves: list[Any]) -> str:
-    """Floats rounded to 4 places (two compiled programs may differ in the last bits); ints and bools raw."""
-    sha = hashlib.sha256()
-    for leaf in leaves:
-        value = np.asarray(leaf)
-        if np.issubdtype(value.dtype, np.floating):
-            value = np.round(value.astype(np.float64), 4)
-        sha.update(str(value.dtype).encode())
-        sha.update(value.tobytes())
-    return sha.hexdigest()
+def _bytes(leaves: list[Any]) -> bytes:
+    return b"".join(np.asarray(leaf).tobytes() for leaf in leaves)
 
 
-def _engine_run(extra: dict[str, np.ndarray[Any, Any]] | None = None) -> str:
-    """Two rifles a side in a corridor, shooting until the time limit: the kills, the ammunition and the end state.
-    `extra` arrays join the batch's state before the first tick."""
+@functools.cache
+def _engine_run(*, drops: bool, use: bool | None = None) -> tuple[bytes, dict[str, np.ndarray[Any, Any]]]:
+    """Two rifles a side in a corridor, shooting until the time limit: how it was played, and the engagement's state.
+    `use`: whether everyone presses use all the time (None: the state does not say)."""
     agents = [AgentSpec(ATTACK, ((1, 10),))] * 2 + [AgentSpec(DEFEND, ((10, 1),))] * 2
-    engagement = JaxEngagement(["rifle"] * 4, reactions=[0.2] * 4, guns=[RIFLE] * 4)
+    engagement = JaxEngagement(["rifle"] * 4, reactions=[0.2] * 4, guns=[RIFLE] * 4, drops=drops)
     batch = JaxBatch(corridor_map(), agents, seed=5, rounds=3, time_limit=20.0, hooks=(engagement,))
-    batch.state.update(extra or {})
+    if use is not None:
+        batch.state["use_press"] = np.full((3, 4), use)
     batch.run()
-    assert set(extra or {}) <= set(batch.state)
-    own = batch.hook_state[0]
-    return _digest([*(batch.state[k] for k in BATCH_FIELDS), *(own[k] for k in ENGAGEMENT_FIELDS)])
+    own = {name: np.asarray(value) for name, value in batch.hook_state[0].items()}
+    return _bytes([*(batch.state[k] for k in BATCH_FIELDS), *(own[k] for k in ENGAGEMENT_FIELDS)]), own
 
 
-def _level1_run(*, contract: bool) -> str:
-    """A second of the level-1 stage with teammates, every learner sent to the farthest area."""
+def test_with_drops_off_pressing_use_changes_nothing_in_the_engine() -> None:
+    played, own = _engine_run(drops=False)
+    assert _engine_run(drops=False, use=True)[0] == played
+    assert _engine_run(drops=False, use=False)[0] == played
+    assert not [name for name in own if name.startswith("item_")]
+    # Someone died, so a run with drops has something to drop.
+    assert own["kills"].any()
+
+
+def test_with_drops_on_the_engine_plays_another_run() -> None:
+    assert _engine_run(drops=True)[0] != _engine_run(drops=False)[0]
+
+
+@functools.cache
+def _level1_run(*, drops: bool, use: bool = False) -> bytes:
+    """A second of the level-1 stage with teammates, every learner sent to the farthest area. One learner dies in
+    sight of its teammate, so there is something to drop. With `use` everyone presses use at each decision."""
+    stage = LEVEL1[1].stage
     config = Level1Config(
-        stage=LEVEL1[1].stage,
+        stage=replace(stage, features=replace(stage.features, drops=drops)),
         learners=2,
         opponents_count=2,
         rounds=2,
         episode_seconds=3.0,
-        contract=contract,
+        contract=True,
         area_rows=6,
-        team_skills=EXACT_CALLOUTS,
     )
     env = Level1Env(_region_map(), config, 3, explosive_tables=_tables())
+    env.step()
+    dead = int(env._players[1])
+    env.batch.state["alive"][:, dead] = False
+    env.batch.state["health"][:, dead] = 0.0
     target = max(a.id for a in env.sim_map.areas)
-    env.play(lambda obs: _goto(env, target), seconds=1.0)
-    obs = env.observation()
-    return _digest([*jax.tree_util.tree_leaves(obs), env.batch.positions])
+
+    def orders(obs: Observation) -> Action:
+        if use:
+            env.batch.state["use_press"] = np.ones(env.batch.state["alive"].shape, bool)
+        return _goto(env, target)
+
+    env.play(orders, seconds=1.0)
+    return _bytes([*jax.tree_util.tree_leaves(env.observation()), env.batch.positions])
 
 
-def test_with_drops_off_the_engine_plays_the_run_it_played_before() -> None:
-    assert _engine_run() == ENGINE_DIGEST
+def test_with_drops_off_pressing_use_changes_nothing_in_the_level1_environment() -> None:
+    assert _level1_run(drops=False, use=True) == _level1_run(drops=False)
 
 
-def test_an_unused_array_in_the_batch_state_does_not_change_the_engine_digest() -> None:
-    assert _engine_run({"unused": np.ones((3, 4), np.float32)}) == ENGINE_DIGEST
-
-
-def test_with_drops_off_the_level1_environment_plays_the_run_it_played_before() -> None:
-    assert _level1_run(contract=False) == LEVEL1_DIGEST
-    assert _level1_run(contract=True) == LEVEL1_CONTRACT_DIGEST
+def test_with_drops_on_the_level1_environment_plays_another_run() -> None:
+    assert _level1_run(drops=True) != _level1_run(drops=False)
