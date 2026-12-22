@@ -152,6 +152,12 @@ READERS: Final[dict[str, str]] = {
     "sim/jaxplay.py ray_map ray_visibility": HANDS_ON,
     "sim/jaxplay.py ray_map with_ray_visibility": HANDS_ON,
     "sim/launcher_flight.py _open_share solid_at": "thing",
+    "sim/breakage.py _blasted blast_lines": "blast",
+    # Whether a wall hides a breakable from the shooter. The panes on the way are taken from the table of breakables.
+    "sim/breakage.py _struck_by line_clear": "view",
+    "sim/jaxbatch.py JaxBatch._shots_break _sight_grid": HANDS_ON,
+    "sim/jaxexplosives.py JaxExplosives._breaks _blast_grid": HANDS_ON,
+    "sim/level0env.py _after_shots.met sight_solid": HANDS_ON,
     "sim/level0env.py _bipod_surface sight_solid": HANDS_ON,
     "sim/level0env.py _draw sight_solid": HANDS_ON,
     "sim/level0env.py _exposure lines_clear": "view",
@@ -313,7 +319,10 @@ def _sound(barrier: str) -> bool:
     eye, shot = _points(60.0)
     field = _field(barrier)
     batch = SimpleNamespace(
-        _eyes=lambda _: eye[None], _sight_grid=sightfield.grid_of(field), _blast_grid=sightfield.blast_grid_of(field)
+        _eyes=lambda _: eye[None],
+        _sight_grid=sightfield.grid_of(field),
+        _blast_grid=sightfield.blast_grid_of(field),
+        _breaking=None,
     )
     batch.no_wall = partial(JaxBatch.no_wall, cast(Any, batch))
     return not bool(JaxBatch.muffled(cast(Any, batch), {"area_index": jnp.zeros(1, int)}, shot[None], None)[0, 0])
@@ -448,6 +457,7 @@ PLAYS: Final[dict[str, Callable[[str], Any]]] = {
     **dict.fromkeys(("point_sight", "no_wall"), _sight_line),
     "muffled": _sound,
     "blast_lines": _blast,
+    "sim/breakage.py _struck_by line_clear": _sight_line,
     "sim/explosives.py _shut_by_glass open_many": lambda b: _mesh(b).open_many(_segments(), "blast")[0],
     "sim/explosives.py blast_exposure ray_visibility": _blast_table,
     "sim/jaxexplosives.py JaxExplosives._shift blast_lines": _carried,

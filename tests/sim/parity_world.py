@@ -1080,6 +1080,79 @@ def door_yard() -> RegionSource:
     return RegionSource(replace(source.sim, doors=(door,)), CollisionMesh(vertices, faces))
 
 
+LEVELS = ("level0", "level1", "level2")
+# The wall across the yard of the door tests, and a window from the floor up in its only doorway.
+_WINDOW_WALL, _WINDOW_ROW = 2.5 * SPACING, 1.0 * SPACING
+WINDOW = SimDoor(
+    1,
+    "breakable",
+    (_WINDOW_WALL - 1.0, _WINDOW_ROW - 40.0, 0.0),
+    (_WINDOW_WALL + 1.0, _WINDOW_ROW + 40.0, 112.0),
+    "none",
+    False,
+    True,
+    (),
+    glass=True,
+)
+
+
+@functools.cache
+def window_yard(*doors: SimDoor) -> RegionSource:
+    """The yard of the door tests with `doors` in its doorway, the faces of those of glass marked as glass."""
+    from tests.sim.test_door_walk import _source  # noqa: PLC0415
+
+    source = _source(*doors)
+    mesh = source.mesh
+    assert mesh is not None
+    # The boxes of the doors are the last of the mesh, each of 12 faces.
+    glass = np.zeros(len(mesh.faces), np.bool_)
+    for k, door in enumerate(reversed(doors)):
+        end = len(glass) - 12 * k
+        glass[end - 12 : end] = door.glass
+    return RegionSource(source.sim, CollisionMesh(mesh.vertices, mesh.faces, glass_faces=glass, pane_faces=glass))
+
+
+@functools.cache
+def window_field(*doors: SimDoor) -> HullField:
+    """The field of `window_yard` as level 2 builds it, with its breakables."""
+    from mapgen.sim.level0tables import map_world  # noqa: PLC0415
+
+    source = window_yard(*doors)
+    assert source.mesh is not None
+    built = map_world(source.sim, source.mesh).hull_field
+    assert built is not None
+    return built
+
+
+def window_walk(level: str, *, broken: bool, steps: int = 60) -> float:
+    """The furthest x that a bot of `level` reaches when it walks at a window in the only doorway of a wall."""
+    from unittest import mock  # noqa: PLC0415
+
+    source, taken = window_yard(WINDOW), np.float32(np.inf if broken else 0.0)
+    start, goal = (SPACING, _WINDOW_ROW, 0.0), (4.0 * SPACING, _WINDOW_ROW, 0.0)
+    real_reset, real1, real2 = level0env.reset, level1_env, level2_env
+
+    def reset(*args: Any, **more: Any) -> Any:
+        state, obs = real_reset(*args, **more)
+        return state._replace(breaking_taken=jnp.full_like(state.breaking_taken, taken)), obs
+
+    def with_damage(make: Any) -> Any:
+        def made(*args: Any, **more: Any) -> Any:
+            env = make(*args, **more)
+            shape = env.batch.state["breaking_taken"].shape
+            env.batch.state["breaking_taken"] = np.full(shape, taken, np.float32)
+            return env
+
+        return made
+
+    # Level 0 cuts its own field from the source.
+    _fields[id(source)] = (source, window_field(WINDOW))
+    names = {"level1_env": with_damage(real1), "level2_env": with_damage(real2)}
+    with mock.patch.object(level0env, "reset", reset), mock.patch.dict(globals(), names):
+        run = {"level0": run_level0, "level1": run_level1, "level2": run_level2}[level]
+        return float(run(source, start, goal, steps).positions[:, 0].max())
+
+
 # Two bots 60 units apart in one area, in the open.
 SAME_AREA_PAIRS: tuple[tuple[Point, Point], ...] = (((258.0, 192.0, 0.0), (318.0, 192.0, 0.0)),)
 

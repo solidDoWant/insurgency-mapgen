@@ -88,6 +88,7 @@ from mapgen.sim import (
     setuptiming,
     weapon_stats,
 )
+from mapgen.sim.breakage import attached
 from mapgen.sim.curriculum import (
     AIM_SKILL_SMOOTHING,
     LEVEL0_AIM,
@@ -1528,7 +1529,11 @@ class Trainer:
             self.sources = (
                 None
                 if stock is None
-                else shared_sources(Path(stock), c.region_maps or STOCK_MAPS, exported=c.corpus is None)
+                else attached(
+                    shared_sources(Path(stock), c.region_maps or STOCK_MAPS, exported=c.corpus is None),
+                    Path(stock),
+                    exported=c.corpus is None,
+                )
             )
             self.community_names: tuple[str, ...] = ()
             if c.community_region_files is not None and c.stage == "movement" and self.sources is not None:
@@ -1538,12 +1543,12 @@ class Trainer:
                 taken = set(self.community_names) & (set(self.sources) | set(c.extra_region_maps))
                 if taken:
                     raise ValueError(f"community_region_files holds maps already in use: {sorted(taken)}")
-                self.sources = {**self.sources, **shared_sources(folder, self.community_names, exported=True)}
+                more = shared_sources(folder, self.community_names, exported=True)
+                self.sources = {**self.sources, **attached(more, folder, exported=True)}
             if c.extra_region_files is not None and c.stage == "movement" and self.sources is not None:
-                self.sources = {
-                    **self.sources,
-                    **shared_sources(Path(c.extra_region_files), c.extra_region_maps, exported=True),
-                }
+                folder = Path(c.extra_region_files)
+                more = shared_sources(folder, c.extra_region_maps, exported=True)
+                self.sources = {**self.sources, **attached(more, folder, exported=True)}
         # Training draws how strong low light is in each episode; the exams keep the default, one strength.
         self.env = replace(self._env(c.rollout_episodes), low_light_strength=TRAINING_LOW_LIGHT)
         self.stop = threading.Event()

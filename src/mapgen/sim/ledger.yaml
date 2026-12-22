@@ -682,12 +682,12 @@ rows:
     used_by: [level0, level1, level2]
     owner: "#4314, #4058"
   - id: collision.breakable
-    rule: A `func_breakable` and `func_breakable_surf` block players until shots break them. Nothing breaks in the simulator, so they stay solid.
-    source: measured
-    value: "found in the game: they break. The simulator keeps them solid."
-    implemented_at: [mapgen.geometry.collision.SOLID_BRUSH_ENTITIES]
-    engine_check: none
-    parity_case: unguarded
+    rule: A `func_breakable` and a `func_breakable_surf` block players until they break. From then on the place is open, until the round starts again.
+    source: engine
+    value: "Static read of the server library (`CBreakable`, `CBreakableSurface`, `CGrenadeThrownBase`, `CINSRules::CleanUpMap`) and of the entity lists of the 13 stock maps. A window (`func_breakable_surf`, 581) goes as a whole at the first bullet, melee hit, thrown grenade or blast, whatever its health. A `func_breakable` (64) loses the damage times 0.5 (bullet), 1.5 (melee, and a thrown grenade of 10 damage) or 1.25 (blast), and breaks at 0: 43 of them break, all with a health of 10 or less, so at the first bullet. 13 have health 0 and never break, 8 only a trigger breaks. No player breaks one by running into it. The engine check agrees: a crate of health 50 takes two m4a1 rounds or 50 blast damage. Levels 0, 1 and 2 play it by one rule: rounds, melee hits, blasts and thrown grenades break, a body then passes where the hull fits, and a new round starts whole. Approximations: the rounds of a step break what is on the line of the view or to the target, without their spread, four breakables at most; a grenade goes along the arc to its first contact. Not played: a broken wooden board (34) still hides what is behind it and stops rounds and blasts; a grenade through a window that is broken already still loses speed, and a rocket still goes off at it; the breaking makes no sound for others; the routes do not know what broke. Left out: loose pots, jugs and bottles, and dropped guns that break glass, because they are small, block nobody and no order goes at them."
+    implemented_at: [mapgen.sim.breakage.hurt, mapgen.sim.breakage.open_patch]
+    engine_check: tests/sim/test_breakage.py::test_a_breakable_goes_when_its_health_is_used_up
+    parity_case: window_walk
     used_by: [level0, level1, level2]
     owner: "#3921"
   - id: collision.wall_toggle
@@ -747,7 +747,7 @@ rows:
   - id: collision.glass
     rule: People see and shoot through intact glass, and it blocks movement. The first bullet breaks it, and then a player can walk through it.
     source: measured
-    value: "One bullet breaks a pane (health 5 in the engine check, 0 to 10 on the 13 stock maps, which have 603 panes). In the simulator bots see through each pane and hit what they see behind it. A pane blocks movement for the whole round, because no pane breaks, and routes avoid it (`glass_blocks` at levels 1 and 2). Our bots do not jump, so they could not climb through a window either. Not played: a broken pane is hard to see through until its pieces fall, and breaking glass is loud. A blast behind a pane does no damage. A static read of the stock bots' sight ray shows that it passes brushes marked window or grate, and the owner says that people see through glass. World brushes of glass (598 on the stock maps) and glass of other entities (89) are see-through too. Measured in the game with glass 4 units thick: one round of any gun breaks a pane. That round keeps 0.10 of its damage from the m4a1 and does not come through from the m9; later rounds pass in full. Glass that never breaks takes the same from every round. Every level charges glass that never breaks by its thickness, with the material of every brush: at 4 units that gives 0.10 for the m4a1 and 0 for the m9. A pane that breaks costs nothing there, a simplification: the first round through it does too much damage. `CollisionMesh.pane_faces` tells the two apart. The game's sight ray passed both kinds."
+    value: "One bullet breaks a pane (health 5 in the engine check and on almost all of the 13 stock maps, which have 590 panes that break and 13 with health 0 that never do). In the simulator bots see through each pane and hit what they see behind it. A whole pane blocks movement, and a broken one does not (`collision.breakable`). Routes avoid both (`glass_blocks` at levels 1 and 2). Not played: a broken pane is hard to see through until its pieces fall, and breaking glass is loud. A blast behind a pane does no damage. A static read of the stock bots' sight ray shows that it passes brushes marked window or grate, and the owner says that people see through glass. World brushes of glass (598 on the stock maps) and glass of other entities (89) are see-through too. Measured in the game with glass 4 units thick: one round of any gun breaks a pane. That round keeps 0.10 of its damage from the m4a1 and does not come through from the m9; later rounds pass in full. Glass that never breaks takes the same from every round. Every level charges glass that never breaks by its thickness, with the material of every brush: at 4 units that gives 0.10 for the m4a1 and 0 for the m9. A pane that breaks costs nothing there, a simplification: the first round through it does too much damage. `CollisionMesh.pane_faces` tells the two apart. The game's sight ray passed both kinds."
     implemented_at: [mapgen.geometry.collision.is_glass]
     engine_check: "tests/sim/test_roundfield.py::test_a_pane_or_a_door_leaves_a_round_what_the_game_measured"
     parity_case: shot_damage_through_glass
@@ -772,9 +772,9 @@ rows:
     used_by: [level0]
     owner: "#50: signed as later, with the map features"
   - id: collision.destructible_cover
-    rule: Destructible cover does not break.
+    rule: Cover that the map marks as breakable breaks by the rule of `collision.breakable`. Loose props do not break.
     source: not_modelled
-    value: "cover is solid for the whole round"
+    value: "Boards and windows of the map break. Loose props (pots, jugs, bottles) stay as they are: they are small, block nobody, and no order goes at them."
     implemented_at: []
     engine_check: none
     parity_case: none

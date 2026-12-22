@@ -46,7 +46,7 @@ import numpy as np
 from jax.core import Tracer
 
 from mapgen.model.navgraph import JUMP_HEIGHT, STEP_HEIGHT
-from mapgen.sim import bipod, kit_values, leaning, level0recoil, viewpunch, water, weightmotion
+from mapgen.sim import bipod, breakage, kit_values, leaning, level0recoil, viewpunch, water, weightmotion
 from mapgen.sim import rays as ray_ring
 from mapgen.sim.armour import group_factor
 from mapgen.sim.bullet_damage import HIT_GROUPS
@@ -1049,6 +1049,7 @@ class Level0Hook:
             mine, ahead = self._recoil(core, mine, present[p], key)
         motion = core["kit_motion"][p] if "kit_motion" in core else mine["motor"].motion
         motors: MotorState = mine["motor"]._replace(position=positions[p], motion=motion)
+        gone = batch.broken(core)
         now = jnp.asarray(tick, jnp.float32) * jnp.float32(TICK)
         centers = batch._centers
         ids = self.policies._ids
@@ -1162,7 +1163,7 @@ class Level0Hook:
             wall,
             climbs,
             surface,
-            self._body_fits(motors),
+            self._body_fits(batch, motors, gone),
             self._bipod_seconds(core),
             climbs | (mine["fall_speed"] <= 0.0),
             self._lean_blocked(motors, intents),
@@ -1191,7 +1192,7 @@ class Level0Hook:
             gates = jax.tree.map(jnp.asarray, self.field.gates)
             target, doors = walk_through(gates, doors, positions[p], target, live, now)
         new_position, floors = self._players_move(
-            batch, positions[p], target, body, live, toward, mine["fall_speed"], falls
+            batch, positions[p], target, body, live, toward, mine["fall_speed"], falls, gone
         )
         # Level 0's own ladder rules (`climb_on_ladders`): the bot mounts, climbs and leaves a ladder as there.
         climbed, climb_link, climb_time = self._climb(
@@ -1618,16 +1619,18 @@ class Level0Hook:
         toward: Any,
         fall_speed: Any,
         falls: Any,
+        gone: Any = None,
     ) -> tuple[Any, Any]:
         """Where each bot ends up moving from `start` toward `target`, against the map (`_hull_move`) and its
         enemies: a living bot blocks the living bots of the other teams. Also the floor each bot falls against.
         With a hull field a bot that `falls` (falling at `fall_speed`) is tested at the height of its fall, as in
-        level 0's own environment (`hullfield.players_fall`); without one nobody falls (`hullfield.players_move`)."""
+        level 0's own environment (`hullfield.players_fall`); without one nobody falls (`hullfield.players_move`).
+        `gone` are the breakables that are broken (`JaxBatch.broken`)."""
         height = jnp.asarray(STANCE_HEIGHTS, jnp.float32)[stance]
         players = (start[None], target[None], height[None], self._teams[None], live[None])
 
         def world(a: Any, b: Any) -> Any:
-            return self._hull_move(batch, a[0], b[0], stance, toward)[None]
+            return self._hull_move(batch, a[0], b[0], stance, toward, gone)[None]
 
         if self.field is None:
             moved: Any = players_move(*players, world=world)
@@ -1639,7 +1642,9 @@ class Level0Hook:
         places, floors = players_fall(*players, world=world, air_height=air_height, falls=falls[None])
         return places[0], floors[0]
 
-    def _hull_move(self, batch: JaxBatch, start: Any, target: Any, stance: Any, toward: Any) -> Any:
+    def _hull_move(  # noqa: PLR0917
+        self, batch: JaxBatch, start: Any, target: Any, stance: Any, toward: Any, gone: Any = None
+    ) -> Any:
         """Where each bot ends up moving from `start` toward `target` against the map; `toward` is the index of
         the area its route goes to (-1: none)."""
         if self.field is None:
@@ -1659,7 +1664,13 @@ class Level0Hook:
         field = self.field if self.field.passage is None else self.field.passage
         grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
         height = jnp.asarray(STANCE_HEIGHTS, jnp.float32)[stance]
-        return jax.vmap(lambda a, b, h: hull_move_substeps(grid, a, b, h))(start, target, height)
+        moved = jax.vmap(lambda a, b, h: hull_move_substeps(grid, a, b, h))(start, target, height)
+        if gone is None:
+            return moved
+        table, walked = batch._breaking, (grid[:2], grid[2])
+        return jax.vmap(lambda a, b, h, whole: breakage.move(table, 0, gone, walked, a, b, h, whole))(
+            start, target, height, moved
+        )
 
     def _eye_offset(self, positions: Any, head_from: Any, moved: MotorState) -> Any:
         """A x 3: each agent's eye from where it stands (`positions`). A bot the motor drives looks from its head,
@@ -1700,14 +1711,18 @@ class Level0Hook:
         held = jnp.zeros(intents.fire.shape, jnp.bool_).at[: self._learners].set(has)
         return intents._replace(bipod=jnp.asarray(intents.bipod, jnp.bool_) & held)
 
-    def _body_fits(self, motors: MotorState) -> Any:
-        """The stances each bot's body fits in where it is (`hullfield.body_fits`); None with no hull field or no stance
-        state, where nothing is checked."""
+    def _body_fits(self, batch: JaxBatch, motors: MotorState, gone: Any) -> Any:
+        """The stances each bot's body fits in where it is (`hullfield.body_fits`), with the breakables `gone` out of
+        the way; None with no hull field or no stance state, where nothing is checked."""
         if motors.stance is None or self.field is None:
             return None
         field = self.field if self.field.passage is None else self.field.passage
         grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
-        return jax.vmap(lambda at: body_fits(grid, at))(motors.position)
+        fits = jax.vmap(lambda at: body_fits(grid, at))(motors.position)
+        if gone is None:
+            return fits
+        table, walked = batch._breaking, (grid[:2], grid[2])
+        return jax.vmap(lambda at, whole: breakage.stances(table, 0, gone, walked, at, whole))(motors.position, fits)
 
     def _sights_asked(self, intents: IntentArrays) -> IntentArrays:
         """The intents of all bots with who raises its sights: a learner by its order, a scripted bot by the rule."""

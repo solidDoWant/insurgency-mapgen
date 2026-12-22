@@ -1,0 +1,739 @@
+"""Glass and boards that break: which ones a map has, what breaks them, and what is open after that.
+
+The rule is a static read of the game's server library (`CBreakable`, `CBreakableSurface`, `CGrenadeThrownBase`) and
+of the entity lists of the 13 stock maps:
+
+- **Window** (`func_breakable_surf`): any bullet, melee hit, thrown grenade or blast damage opens the whole window,
+  whatever its health (`CBreakableSurface::TraceAttack` and `OnTakeDamage` call `Die`). `Die` makes it not solid.
+- **Breakable** (`func_breakable`): it loses the damage times a factor of the cause (`FACTORS`) and breaks at 0. One
+  with health 0 takes no damage at all, and neither does one that only a trigger breaks or one of unbreakable glass.
+- A running player breaks nothing: no breakable of the stock maps has the flag for it.
+- A broken one stays broken until the round is reset, which makes every entity new (`CINSRules::CleanUpMap`).
+
+Each of the 624 breakables that break goes at the first bullet: the most health is 10, and no round does less than 20.
+
+`Breakables` holds the D breakables of a map that something breaks. The state of a round is the damage that each has
+taken (`taken`, D); `broken` reads it. The hull field of the map stays as it was built, with all of them whole, and is
+shared by all rounds. `open_patch` cuts the small part of it round one bot and puts in the columns of the broken ones,
+so the normal hull functions work on it. `on_line` gives which ones a line crosses, and how far it goes through each."""
+
+from __future__ import annotations
+
+import functools
+import hashlib
+import json
+import logging
+import weakref
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, fields, replace
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import numpy.typing as npt
+
+from mapgen.analyze.doors import GLASS_SURFACE_CLASSES, read_items
+from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import hullfield, jumping
+from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH, LAYERS, HullField, MeshTriangles
+from mapgen.sim.map import SimDoor, SimMap
+from mapgen.sim.roundfield import FieldWithRounds
+from mapgen.sim.sightfield import line_clear
+from mapgen.sim.somerows import for_some
+
+if TYPE_CHECKING:
+    from mapgen.sim.regions import RegionSource
+
+logger = logging.getLogger(__name__)
+
+# What a breakable loses for each point of damage: the defaults of `func_breakdmg_bullet`, `func_breakdmg_club` (a melee
+# hit and a thrown grenade) and `func_breakdmg_explosive`. The engine check agrees for bullets: a breakable of health 50
+# stands after one round of the m4a1 (98 damage) and breaks at the second.
+FACTORS: Final[Mapping[str, float]] = {"bullet": 0.5, "club": 1.5, "blast": 1.25}
+# The damage that a thrown grenade does to what it touches (`ResolveFlyCollisionCustom`), and its cause.
+GRENADE_DAMAGE: Final = 10.0
+# The least damage of any round of the weapon table, taken for each round that meets a breakable: it breaks all of them.
+ONE_ROUND: Final = 20.0
+# The furthest a round looks for a breakable on its way (units), further than any line on a map is open.
+FAR: Final = 8192.0
+# The file with the health of each breakable, beside the mesh of an export.
+SUFFIX: Final = ".simbreaks.json"
+_VERSION: Final = 1
+# How far outside the box of an entity its faces may lie (units): the export rounds them.
+_SLACK: Final = 1.5
+# A bot moves at most this far in a step (units, sideways), so its patch reaches that far past its hull.
+_MOVE: Final = 48.0
+_REACH: Final = int(np.ceil((_MOVE + HULL_HALF_WIDTH) / CELL)) + 1
+# A bot is near a broken one when its hull, moved by a step, can touch it: up and down, the most of a jump and a fall.
+_UP: Final = hullfield.STANCE_HEIGHTS[0] + 32.0
+_DOWN: Final = 80.0
+# The thinnest box that a line can cross (units): a sheet of glass can have no thickness in the mesh.
+_THIN: Final = 0.5
+# A stacked table is padded to multiples of these, so that the maps of two draws share the compiled step.
+_BREAKABLES: Final = 32
+_COLUMNS: Final = 1024
+# The most breakables whose changed columns share a cell.
+_SHEETS: Final = 4
+# How far (units) a moving hull reaches below its feet and above its head: a step.
+_STEP: Final = hullfield.STEP_HEIGHT
+# Columns that differ by less than this (units) are the same with and without the breakable.
+_EQUAL: Final = 0.05
+
+
+class BreakageError(ValueError):
+    """The facts of a map's breakables are missing or belong to another mesh."""
+
+
+@dataclass(frozen=True)
+class Fact:
+    """What the entity says of one breakable: its health (None: nothing that a player does breaks it) and whether it is
+    a window, which the first hit opens."""
+
+    health: float | None
+    window: bool
+
+
+class Breakables(NamedTuple):
+    """The D breakables of a map (all of one map, or a leading M). A row past a map's own has health inf and lies
+    nowhere."""
+
+    centre: Any  # D x 3
+    axes: Any  # D x 3 x 3: the unit vectors of the box, one a row; the first goes through the pane
+    half: Any  # D x 3: half the size of the box along each axis
+    low: Any  # D x 3: the corners of the box along the map's axes, as low as half a cell outside
+    high: Any  # D x 3
+    health: Any  # D
+    window: Any  # D: the first hit opens it
+    glass: Any  # D: people see through it while it is whole
+    cost: Any  # D: the material code, for the power that it takes from a round
+    # The field where one is gone: for each cell and each of G sheets the row of `floors` and `free` (-1: none), and for
+    # each row the breakable it belongs to. Two in one column (windows one over the other) are on two sheets.
+    rows: Any  # X x Y x G
+    owner: Any  # C
+    floors: Any  # C x LAYERS
+    free: Any  # C x LAYERS
+
+
+# The facts of the meshes read in this process, by entity index.
+_FACTS: weakref.WeakKeyDictionary[CollisionMesh, Mapping[int, Fact]] = weakref.WeakKeyDictionary()
+
+
+def facts_of_bsp(bsp_path: Path) -> dict[int, Fact]:
+    """The facts of every breakable brush of the BSP, by entity index."""
+    found = {}
+    for item in read_items(bsp_path):
+        if item["group"] != "breakables" or item["kind"] == "prop":
+            continue
+        window = item["classname"].lower() in GLASS_SURFACE_CLASSES
+        breaks = "bullets" in item["broken_by"]
+        # A window opens at the first hit. Its health only says whether a blast reaches it: with 0 it takes no damage.
+        found[int(item["id"])] = Fact(float(item["health"]) if breaks else None, window)
+    return found
+
+
+def mesh_digest(mesh_path: Path) -> str:
+    return hashlib.sha256(mesh_path.read_bytes()).hexdigest()
+
+
+def write_facts(facts: Mapping[int, Fact], mesh_path: Path, out: Path) -> None:
+    """The file of a map's breakables (`SUFFIX`), bound to the mesh of its export."""
+    rows = {str(k): [f.health, f.window] for k, f in sorted(facts.items())}
+    out.write_text(json.dumps({"version": _VERSION, "mesh_sha256": mesh_digest(mesh_path), "breakables": rows}) + "\n")
+
+
+def read_facts(path: Path, mesh_path: Path) -> dict[int, Fact]:
+    """The facts in the file `path`, refused when they are of another mesh than `mesh_path`."""
+    if not path.is_file():
+        raise BreakageError(f"{path}: missing; build it with scripts/sim/export-breakables.py")
+    doc = json.loads(path.read_text())
+    if doc.get("version") != _VERSION or doc.get("mesh_sha256") != mesh_digest(mesh_path):
+        raise BreakageError(f"{path}: made for another mesh than {mesh_path}")
+    return {int(k): Fact(health, bool(window)) for k, (health, window) in doc["breakables"].items()}
+
+
+def keep_facts(mesh: CollisionMesh, facts: Mapping[int, Fact]) -> None:
+    """From now on the breakables of `mesh` have these facts."""
+    _FACTS[mesh] = dict(facts)
+
+
+def facts_key(mesh: CollisionMesh) -> tuple[Any, ...] | None:
+    """What sets the facts of `mesh` apart from those of an equal mesh, for the key of a cache."""
+    known = _FACTS.get(mesh)
+    return None if known is None else tuple(sorted((k, f.health, f.window) for k, f in known.items()))
+
+
+def _breaks(sim: SimMap) -> bool:
+    return any(d.kind != "door" for d in sim.doors)
+
+
+def facts_of_corpus(corpus: Path, name: str) -> dict[int, Fact]:
+    """The facts of the map `name` of a corpus folder."""
+    return facts_of_bsp(corpus / name / f"{name}.bsp")
+
+
+def attached(sources: dict[str, RegionSource], folder: Path, *, exported: bool = False) -> dict[str, RegionSource]:
+    """`sources` (`regions.shared_sources` of `folder`) with the facts of their breakables: from the BSP of a corpus
+    folder, or from the file beside the mesh of an export (`SUFFIX`). A map without that file
+    plays with all of them whole (`with_exported_facts`)."""
+    for name, source in sources.items():
+        if source.mesh is None or source.mesh in _FACTS or not _breaks(source.sim):
+            continue
+        if exported:
+            source.mesh = with_exported_facts(source.sim, source.mesh, folder, name)
+        else:
+            source.mesh = with_facts(source.sim, source.mesh, facts_of_corpus(folder, name))
+    return sources
+
+
+def with_facts(sim: SimMap, mesh: CollisionMesh, facts: Mapping[int, Fact]) -> CollisionMesh:
+    """`mesh` with the `facts` of its breakables kept, and the glass that never breaks out of its panes."""
+    keep_facts(mesh, facts)
+    return fixed_panes(sim, mesh)
+
+
+def with_exported_facts(sim: SimMap, mesh: CollisionMesh, folder: Path, name: str) -> CollisionMesh:
+    """`with_facts` of the map `name` of an export, from the file beside its mesh. Without the file nothing on the map
+    breaks, and its panes still cost a round nothing. A file of another mesh is refused."""
+    if not _breaks(sim):
+        return mesh
+    path = folder / f"{name}{SUFFIX}"
+    if path.is_file():
+        return with_facts(sim, mesh, read_facts(path, folder / f"{name}.simmesh.npz"))
+    _warn_whole(path)
+    keep_facts(mesh, {d.entity: Fact(None, d.glass) for d in sim.doors if d.kind != "door"})
+    return mesh
+
+
+@functools.cache
+def _warn_whole(path: Path) -> None:
+    logger.warning("%s: missing, so nothing on this map breaks; build it with scripts/sim/export-breakables.py", path)
+
+
+def _fact(mesh: CollisionMesh, door: SimDoor) -> Fact:
+    """The fact of a breakable. A mesh without facts (a map made in a test) has windows that one hit opens."""
+    known = _FACTS.get(mesh)
+    if known is None:
+        return Fact(1.0, door.glass)
+    if door.entity not in known:
+        raise BreakageError(f"no facts of the breakable with entity index {door.entity}")
+    return known[door.entity]
+
+
+def _faces_of(mesh: CollisionMesh, door: SimDoor) -> npt.NDArray[np.bool_]:
+    """The faces of `mesh` that belong to the breakable `door`: those in its box, for glass only faces of glass. A face
+    of the frame that lies on the box looks at the breakable, and the faces of the breakable look out of the box."""
+    corners = np.asarray(mesh.vertices, np.float64)[mesh.faces]
+    low, high = np.array(door.mins) - _SLACK, np.array(door.maxs) + _SLACK
+    inside: npt.NDArray[np.bool_] = ((corners >= low) & (corners <= high)).all(axis=(1, 2))
+    inside &= ~np.asarray(mesh.prop_faces, np.bool_) & ~np.asarray(mesh.clip_faces, np.bool_)
+    if door.glass:
+        return inside & np.asarray(mesh.glass_faces, np.bool_)
+    normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    flat = np.abs(normals) > 0.99 * np.linalg.norm(normals, axis=1, keepdims=True)
+    centre = (low + high) / 2
+    outward = np.where(corners.mean(axis=1) > centre, normals, -normals) > 0
+    side = (np.abs(corners - low) <= 2 * _SLACK).all(axis=1) | (np.abs(corners - high) <= 2 * _SLACK).all(axis=1)
+    frame = (flat & side & ~outward).any(axis=1)
+    return inside & ~frame & ~np.asarray(mesh.see_through_faces, np.bool_)
+
+
+def _box_of(corners: npt.NDArray[np.float64]) -> tuple[npt.NDArray[np.float64], ...]:
+    """The centre, axes and half sizes of the box round the faces `corners` (F x 3 x 3): its first axis is the normal
+    of the largest side, its second one lies level."""
+    normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    first = normals[np.argmax(np.linalg.norm(normals, axis=1))]
+    first = first / np.linalg.norm(first)
+    level = np.cross([0.0, 0.0, 1.0], first)
+    size = np.linalg.norm(level)
+    second = level / size if size > 1e-3 else np.array([1.0, 0.0, 0.0])
+    axes = np.stack([first, second, np.cross(first, second)])
+    along = corners.reshape(-1, 3) @ axes.T
+    low, high = along.min(axis=0), along.max(axis=0)
+    return (low + high) / 2 @ axes, axes, np.maximum((high - low) / 2, _THIN / 2)
+
+
+def fixed_panes(sim: SimMap, mesh: CollisionMesh) -> CollisionMesh:
+    """`mesh` with the glass that never breaks (health 0, a car's windows) taken out of its `pane_faces`: every round
+    pays for it."""
+    never = [d for d in sim.doors if d.kind != "door" and d.glass and _fact(mesh, d).health is None]
+    if not never:
+        return mesh
+    pane = np.array(mesh.pane_faces, np.bool_)
+    for door in never:
+        pane &= ~_faces_of(mesh, door)
+    out = CollisionMesh(
+        mesh.vertices,
+        mesh.faces,
+        mesh.prop_faces,
+        mesh.clip_faces,
+        mesh.sheet_faces,
+        no_floor_faces=mesh.no_floor_faces,
+        glass_faces=mesh.glass_faces,
+        grate_faces=mesh.grate_faces,
+        pane_faces=pane,
+        face_materials=mesh.face_materials,
+    )
+    known = _FACTS.get(mesh)
+    if known is not None:
+        _FACTS[out] = known
+    return out
+
+
+def _without(triangles: MeshTriangles, corners: npt.NDArray[np.float64], box: npt.NDArray[np.float64]) -> MeshTriangles:
+    """The triangles that reach into `box` (x and y), less those with the `corners` of a breakable."""
+    near = (triangles.hi[:, 0] >= box[0] - CELL) & (triangles.lo[:, 0] <= box[2] + CELL)
+    near &= (triangles.hi[:, 1] >= box[1] - CELL) & (triangles.lo[:, 1] <= box[3] + CELL)
+    ids = np.flatnonzero(near)
+    own = {c.tobytes() for c in corners}
+    ids = ids[[t.tobytes() not in own for t in triangles.tri[ids]]] if len(ids) else ids
+    return replace(
+        triangles,
+        tri=triangles.tri[ids],
+        lo=triangles.lo[ids],
+        hi=triangles.hi[ids],
+        sheet=triangles.sheet[ids],
+        material=None if triangles.material is None else triangles.material[ids],
+        width=None if triangles.width is None else triangles.width[ids],
+        sight=None,
+    )
+
+
+def breakables_of(  # noqa: PLR0915
+    sim: SimMap, mesh: CollisionMesh, triangles: MeshTriangles, field: HullField, z_span: tuple[float, float]
+) -> Breakables | None:
+    """The breakables of `sim` that reach into `field`, a field that a hull moves on, built from `triangles` (of `mesh`)
+    over the heights `z_span`; None when nothing on it breaks."""
+    nx, ny = field.floors.shape[:2]
+    first, last = field.origin, field.origin + (np.array([nx, ny]) - 1) * CELL
+    boxes: list[tuple[npt.NDArray[np.float64], ...]] = []
+    facts: list[Fact] = []
+    glass: list[bool] = []
+    codes: list[int] = []
+    sheets: list[npt.NDArray[np.int16]] = []
+    owner: list[npt.NDArray[np.int32]] = []
+    floors: list[npt.NDArray[np.float32]] = []
+    free: list[npt.NDArray[np.float32]] = []
+    count = 0
+    for door in sim.doors:
+        if door.kind == "door" or not (np.array(door.mins[:2]) <= last).all() or not (door.maxs[:2] >= first).all():
+            continue
+        fact = _fact(mesh, door)
+        if fact.health is None:
+            continue
+        faces = np.flatnonzero(_faces_of(mesh, door))
+        if len(faces) == 0:
+            logger.warning("%s: no face of the breakable %d is in the mesh", sim.map_name, door.entity)
+            continue
+        corners = np.asarray(mesh.vertices, np.float64)[mesh.faces[faces]]
+        low, high = corners.min(axis=(0, 1)), corners.max(axis=(0, 1))
+        at = np.maximum(np.floor((low[:2] - first) / CELL).astype(int) - 1, 0)
+        to = np.minimum(np.ceil((high[:2] - first) / CELL).astype(int) + 1, [nx - 1, ny - 1])
+        if (to < at).any():
+            continue
+        # `hullfield` puts the grid of a box half a unit before its corner, so these are cells of the field. It has one
+        # more cell on each side: a thin face that begins outside the box is not seen in the outermost ones.
+        box = np.concatenate([first + 0.5 + (at - 1) * CELL, first + (to + 1) * CELL])
+        part = hullfield.fields_from_hits([hullfield.field_hits(_without(triangles, corners, box), box, z_span)])[0]
+        new = part.floors[1:-1, 1:-1], part.free[1:-1, 1:-1]
+        here = (slice(at[0], to[0] + 1), slice(at[1], to[1] + 1))
+        same = _same(field.floors[here], new[0]) & _same(field.free[here], new[1])
+        cells = np.argwhere(~same.all(axis=-1))
+        number = len(boxes)
+        boxes.append((*_box_of(corners), low - CELL / 2, high + CELL / 2))
+        facts.append(fact)
+        glass.append(door.glass)
+        codes.append(int(np.bincount(np.asarray(mesh.face_materials)[faces]).argmax()))
+        if len(cells) == 0:
+            continue
+        i, j = (cells + at).T
+        sheet = next((s for s in sheets if (s[i, j] < 0).all()), None)
+        if sheet is None and len(sheets) == _SHEETS:
+            raise BreakageError(f"{sim.map_name}: more than {_SHEETS} breakables over one another")
+        if sheet is None:
+            sheet = np.full((nx, ny), -1, np.int16)
+            sheets.append(sheet)
+        sheet[i, j] = count + np.arange(len(cells))
+        count += len(cells)
+        owner.append(np.full(len(cells), number, np.int32))
+        floors.append(new[0][tuple(cells.T)])
+        free.append(new[1][tuple(cells.T)])
+    if not boxes:
+        return None
+    centre, axes, half, low_, high_ = (np.stack(leaf).astype(np.float32) for leaf in zip(*boxes, strict=True))
+    nothing = np.zeros((1, LAYERS), np.float32)
+    return Breakables(
+        centre=centre,
+        axes=axes,
+        half=half,
+        low=low_,
+        high=high_,
+        health=np.array([f.health for f in facts], np.float32),
+        window=np.array([f.window for f in facts], np.bool_),
+        glass=np.array(glass, np.bool_),
+        cost=np.array(codes, np.int32),
+        rows=np.stack([*sheets, *[np.full((nx, ny), -1, np.int16)] * (_SHEETS - len(sheets))], axis=-1),
+        owner=np.concatenate(owner or [np.zeros(1, np.int32)]),
+        floors=np.concatenate(floors or [nothing]),
+        free=np.concatenate(free or [nothing]),
+    )
+
+
+def of_field(field: HullField | None) -> Breakables | None:
+    """The breakables of `field` alone, stacked as the only map; None when nothing on it breaks."""
+    table = breakables_in(field)
+    if table is None:
+        return None
+    walked = field if field is None or field.passage is None else field.passage
+    assert walked is not None
+    size = (-(-len(table.health) // _BREAKABLES) * _BREAKABLES, -(-len(table.owner) // _COLUMNS) * _COLUMNS)
+    nx, ny = walked.floors.shape[:2]
+    return stacked([table], (nx, ny), size)
+
+
+def _nothing() -> Breakables:
+    """The breakables of a map without any."""
+    return Breakables(
+        centre=np.zeros((0, 3), np.float32),
+        axes=np.zeros((0, 3, 3), np.float32),
+        half=np.zeros((0, 3), np.float32),
+        low=np.zeros((0, 3), np.float32),
+        high=np.zeros((0, 3), np.float32),
+        health=np.zeros(0, np.float32),
+        window=np.zeros(0, np.bool_),
+        glass=np.zeros(0, np.bool_),
+        cost=np.zeros(0, np.int32),
+        rows=np.zeros((0, 0, _SHEETS), np.int16),
+        owner=np.zeros(0, np.int32),
+        floors=np.zeros((0, LAYERS), np.float32),
+        free=np.zeros((0, LAYERS), np.float32),
+    )
+
+
+def _same(a: npt.NDArray[np.float32], b: npt.NDArray[np.float32]) -> npt.NDArray[np.bool_]:
+    with np.errstate(invalid="ignore"):
+        return np.asarray((a == b) | (np.abs(a - b) <= _EQUAL), np.bool_)
+
+
+# What fills each leaf past a map's own rows. A box from inf to -inf touches nothing.
+_FILL: Final[Mapping[str, float]] = {"low": np.inf, "high": -np.inf, "health": np.inf, "rows": -1, "centre": np.inf}
+
+
+def table_size(sims: Sequence[SimMap]) -> tuple[int, int]:
+    """The breakables and the changed columns that a stacked table has room for: what no part of any of `sims` exceeds.
+    Two stages on the same maps so have tables of one shape. (0, 0) where nothing breaks."""
+    most, columns = 0, 0
+    for sim in sims:
+        size = np.array([np.subtract(d.maxs, d.mins)[:2] for d in sim.doors if d.kind != "door"]).reshape(-1, 2)
+        most = max(most, len(size))
+        columns = max(columns, int(np.prod(np.ceil((size + 2 * _SLACK) / CELL) + 3, axis=1).sum()))
+    return -(-most // _BREAKABLES) * _BREAKABLES, -(-columns // _COLUMNS) * _COLUMNS
+
+
+def stacked(tables: Sequence[Breakables | None], cells: tuple[int, int], size: tuple[int, int]) -> Breakables | None:
+    """The breakables of several maps in one table (map first), each padded to `size` (`table_size`) and the grid to
+    `cells`; None for a size of 0."""
+    if size[0] == 0:
+        return None
+    some = [t for t in tables if t is not None] or [_nothing()]
+    leaves = {}
+    for name in Breakables._fields:
+        parts = [np.asarray(getattr(t, name)) for t in some]
+        if name == "rows":
+            shape: tuple[int, ...] = (*cells, _SHEETS)
+        else:
+            shape = (size[1] if name in {"owner", "floors", "free"} else size[0], *parts[0].shape[1:])
+        whole = np.full((len(tables), *shape), _FILL.get(name, 0), parts[0].dtype)
+        for m, t in enumerate(tables):
+            if t is not None:
+                part = np.asarray(getattr(t, name))
+                whole[(m, *(slice(n) for n in part.shape))] = part
+        leaves[name] = whole
+    return Breakables(**leaves)
+
+
+def broken(table: Breakables, m: Any, taken: Any) -> Any:
+    """Which of the breakables (D) of map `m` are broken after the damage `taken` (D)."""
+    return taken >= table.health[m]
+
+
+def hurt(table: Breakables, m: Any, taken: Any, damage: Any, cause: str) -> Any:
+    """The damage taken after each breakable of map `m` has met `damage` (D, 0: none) of `cause` (a key of
+    `FACTORS`)."""
+    lost = jnp.where(table.window[m], jnp.where(damage > 0.0, jnp.inf, 0.0), damage * FACTORS[cause])
+    return taken + jnp.where(jnp.isfinite(table.health[m]), lost, 0.0)
+
+
+def on_line(table: Breakables, m: Any, start: Any, end: Any) -> tuple[Any, Any]:
+    """For each breakable (D) of map `m` how far the line from `start` to `end` (3) goes through its box, and how far
+    from `start` it enters. The way is 0 where the line misses it."""
+    axes, half, centre = table.axes[m], table.half[m], table.centre[m]
+    along = end - start
+    size = jnp.linalg.norm(along)
+    here = jnp.einsum("dij,dj->di", axes, start - centre)
+    step = jnp.einsum("dij,j->di", axes, along)
+    flat = jnp.abs(step) < 1e-6
+    safe = jnp.where(flat, 1.0, step)
+    one, two = (-half - here) / safe, (half - here) / safe
+    enter = jnp.where(flat, -jnp.inf, jnp.minimum(one, two)).max(axis=-1)
+    leave = jnp.where(flat, jnp.inf, jnp.maximum(one, two)).min(axis=-1)
+    misses = (flat & (jnp.abs(here) > half)).any(axis=-1) | ~jnp.isfinite(table.health[m])
+    enter, leave = jnp.maximum(enter, 0.0), jnp.minimum(leave, 1.0)
+    way = jnp.where(misses | (leave <= enter), 0.0, (leave - enter) * size)
+    return way, enter * size
+
+
+# The most whole breakables that the rounds of one shooter break in a step. The nearest go first.
+STRUCK: Final = 4
+
+
+def struck(  # noqa: PLR0917
+    table: Breakables, m: Any, taken: Any, start: Any, direction: Any, reach: Any, clear: Callable[[Any, Any], Any]
+) -> Any:
+    """Which of the whole breakables (D) of map `m` something that flies from `start` along the unit vector `direction`
+    for `reach` units meets. `clear(start, end)` says whether no wall is on a line: what lies behind a wall is not
+    met."""
+    way, enter = on_line(table, m, start, start + direction * reach)
+    met = (way > 0.0) & ~broken(table, m, taken)
+    most = min(STRUCK, met.shape[-1])
+    far, at = jax.lax.top_k(jnp.where(met, -enter, -jnp.inf), most)
+    # The line ends a cell before the breakable: a board stops the view itself.
+    ends = start + direction * jnp.maximum(jnp.where(met[at], -far, 0.0) - CELL, 0.0)[:, None]
+    open_ = jax.vmap(lambda end: clear(start, end))(ends)
+    return jnp.zeros(met.shape, jnp.bool_).at[at].set(met[at] & open_)
+
+
+def _struck_by(  # noqa: PLR0917
+    m: Any, taken: Any, start: Any, direction: Any, reach: Any, origin: Any, shared: Any
+) -> Any:
+    table, solid = shared
+    grid = (solid, origin) if solid.ndim == 3 else (solid, origin, m)
+    return struck(table, m, taken, start, direction, reach, lambda a, b: line_clear(grid, a, b))
+
+
+# Few shooters fire in a step, and only these look for a breakable on their way.
+_STRUCK: Final = for_some(_struck_by, False)
+
+
+def shot(  # noqa: PLR0917
+    table: Breakables, m: Any, taken: Any, fires: Any, start: Any, direction: Any, reach: Any, sight: tuple[Any, Any]
+) -> Any:
+    """`struck` for the rounds or the melee hit of a shooter that `fires`. `sight` is the sight field of all maps (or
+    of the one map) and the origin of this one."""
+    return _STRUCK(fires, (m, taken, start, direction, reach, sight[1]), (table, sight[0]))
+
+
+def crossed(table: Breakables, m: Any, taken: Any, start: Any, ends: Any) -> tuple[Any, Any]:
+    """For each line from `start` to one of `ends` (k x 3): whether it goes through a whole window, and whether it goes
+    through anything whole. The blast that breaks a window does not reach what is behind it."""
+    whole = ~broken(table, m, taken)
+    through = jax.vmap(lambda end: on_line(table, m, start, end)[0] > 0.0)(ends) & whole
+    return (through & table.window[m]).any(axis=-1), through.any(axis=-1)
+
+
+# The most breakables that one blast reaches: the nearest ones.
+BLASTED: Final = 16
+
+
+def _blasted(  # noqa: PLR0917
+    m: Any, taken: Any, start: Any, radius: Any, damage: Any, reach: Any, shared: Any
+) -> Any:
+    table, grid, view = shared
+    whole = ~broken(table, m, taken)
+    axes, half, centre = table.axes[m], table.half[m], table.centre[m]
+    real = jnp.isfinite(table.health[m])
+    centre = jnp.where(real[:, None], centre, 0.0)
+    away = jnp.linalg.norm(jnp.maximum(jnp.abs(jnp.einsum("dij,dj->di", axes, start - centre)) - half, 0.0), axis=-1)
+    met = whole & real & (away < radius)
+    most = min(BLASTED, met.shape[-1])
+    far, at = jax.lax.top_k(jnp.where(met, -away, -jnp.inf), most)
+    del far
+    # The game traces to the middle of the breakable, and what else is whole stands in the way.
+    ways, enters = jax.vmap(lambda end: on_line(table, m, start, end))(centre[at])
+    own = enters[jnp.arange(most), at]
+    behind = ((ways > 0.0) & whole & (enters < own[:, None] - _THIN)).any(axis=-1)
+    line = centre[at] - start
+    size = jnp.maximum(jnp.linalg.norm(line, axis=-1), 1e-6)
+    ends = start + line * (jnp.maximum(own - CELL, 0.0) / size)[:, None]
+    clear = hullfield.blast_lines(grid, view, start, ends, reach)
+    lost = jnp.maximum(damage * (1.0 - own / jnp.maximum(radius, 1.0)), 0.0)
+    return jnp.zeros(met.shape, jnp.float32).at[at].add(jnp.where(met[at] & clear & ~behind, lost, 0.0))
+
+
+def blasted(  # noqa: PLR0917
+    table: Breakables, taken: Any, goes_off: Any, start: Any, radius: Any, damage: Any, reach: float, field: Any
+) -> Any:
+    """D: the damage that a blast at `start` of `radius` and `damage` does to each breakable of the only map of `table`,
+    0 unless it `goes_off`. `field` holds the hull field and the sight field of the map. A line longer than `reach`
+    counts as closed."""
+    # `reach` sets how many places a line is read at, so it is no array.
+    few = _blast_of(reach)
+    return few(goes_off, (0, taken, start, radius, damage), (table, *field))
+
+
+@functools.cache
+def _blast_of(reach: float) -> Callable[..., Any]:
+    def one(m: Any, taken: Any, start: Any, radius: Any, damage: Any, shared: Any) -> Any:  # noqa: PLR0917
+        return _blasted(m, taken, start, radius, damage, reach, shared)
+
+    return for_some(one, 0.0)
+
+
+def near(table: Breakables, m: Any, gone: Any, at: Any) -> Any:
+    """Whether a bot with its feet at `at` (3) can touch the place of one that is `gone` (D) in a step."""
+    side = _MOVE + HULL_HALF_WIDTH
+    low, high = jnp.array([-side, -side, -_DOWN]), jnp.array([side, side, _UP])
+    return (gone & (table.low[m] <= at + high).all(axis=-1) & (table.high[m] >= at + low).all(axis=-1)).any()
+
+
+def open_patch(table: Breakables, m: Any, gone: Any, grid: tuple[Any, ...], at: Any) -> tuple[Any, Any, Any]:
+    """The part of the field `grid` (as `hullfield._fits` takes it) of map `m` round a bot with its feet at `at` (3),
+    with the columns of the breakables that are `gone` (D) and near its height put in: floors, free heights and
+    origin."""
+    packed, free, origin = grid[:3]
+    nx, ny = hullfield._extent(packed)
+    middle = jnp.round((at[:2] - origin[:2]) / CELL).astype(jnp.int32)
+    steps = jnp.arange(-_REACH, _REACH + 1)
+    i, j = middle[0] + steps, middle[1] + steps
+    inside = ((i >= 0) & (i < nx))[:, None] & ((j >= 0) & (j < ny))[None, :]
+    cells = (jnp.clip(i, 0, nx - 1)[:, None], jnp.clip(j, 0, ny - 1)[None, :])
+    floors, room = hullfield._heights(packed, free, cells if len(grid) == 3 else (grid[3], *cells), origin)
+    # A column that two of them changed (windows of two storeys) has each one's place open in its own row only. The one
+    # at the height of the body goes before one that a jump or a fall may reach.
+    rows = table.rows[(m, *cells)].astype(jnp.int32)
+    owner = table.owner[m, rows]
+    low, high = table.low[m, :, 2], table.high[m, :, 2]
+    level = gone & (low <= at[2] + _UP) & (high >= at[2] - _DOWN)
+    beside = level & (low <= at[2] + hullfield.STANCE_HEIGHTS[0] + _STEP) & (high >= at[2] - _STEP)
+    rank = jnp.where(rows >= 0, level[owner].astype(jnp.int32) + beside[owner], 0)
+    best = jnp.argmax(rank, axis=-1)[..., None]
+    row = jnp.take_along_axis(rows, best, axis=-1)[..., 0]
+    use = jnp.take_along_axis(rank, best, axis=-1) > 0
+    floors = jnp.where(use, table.floors[m, row], floors)
+    room = jnp.where(use, table.free[m, row], room)
+    corner = origin[:2] + (middle - _REACH) * CELL
+    return jnp.where(inside[..., None], floors, -jnp.inf), room, corner
+
+
+def _grid(heights: Any, origin: Any, m: Any) -> tuple[Any, ...]:
+    """The grid of `hullfield._fits`: `heights` is the packed table of all maps, or the floors and free heights of
+    one."""
+    return (*heights, origin) if isinstance(heights, tuple) else (heights, None, origin, m)
+
+
+def _moved(m: Any, gone: Any, origin: Any, start: Any, end: Any, height: Any, shared: Any) -> Any:  # noqa: PLR0917
+    table, heights = shared
+    patch = open_patch(table, m, gone, _grid(heights, origin, m), start)
+    return hullfield.hull_move_substeps(patch, start, end, height)
+
+
+def _stances(m: Any, gone: Any, origin: Any, at: Any, shared: Any) -> Any:
+    table, heights = shared
+    return hullfield.body_fits(open_patch(table, m, gone, _grid(heights, origin, m), at), at)
+
+
+# Few bots stand near a broken window, and only these move on a patch.
+_MOVED: Final = for_some(_moved, 0.0)
+_STANCES: Final = for_some(_stances, False)
+
+
+def move(  # noqa: PLR0917
+    table: Breakables, m: Any, gone: Any, field: tuple[Any, Any], start: Any, end: Any, height: Any, otherwise: Any
+) -> Any:
+    """Where a hull ends its move (`hullfield.hull_move_substeps`) on map `m` with the breakables `gone` (D) out of the
+    way. `field` is the packed field of all maps (or the floors and free heights of the one map) and the origin of
+    this one; `otherwise` is where the hull ends on the
+    field with every breakable whole, which is the answer for a bot that is not near a broken one."""
+    needs = near(table, m, gone, start)
+    return jnp.where(needs, _MOVED(needs, (m, gone, field[1], start, end, height), (table, field[0])), otherwise)
+
+
+def _flown(m: Any, gone: Any, origin: Any, way: tuple[Any, ...], shared: Any) -> Any:
+    table, heights = shared
+    start, end, speed, takes_off, height, dt, head = way
+    grid = open_patch(table, m, gone, _grid(heights, origin, m), start)
+    flight = jumping.fly(grid, start, end, speed, takes_off, height, dt, head=head)
+    return jnp.concatenate([flight.position, jnp.stack([flight.speed, flight.landed, flight.floor])])
+
+
+_FLOWN: Final = for_some(_flown, 0.0)
+
+
+def fly(  # noqa: PLR0917
+    table: Breakables, m: Any, gone: Any, field: tuple[Any, Any], way: tuple[Any, ...], otherwise: jumping.Flight
+) -> jumping.Flight:
+    """`jumping.fly` for a bot in the air, as `move` does it for one on the ground. `way` holds the arguments of
+    `jumping.fly` after the grid, `head` last."""
+    needs = near(table, m, gone, way[0])
+    found = _FLOWN(needs, (m, gone, field[1], way), (table, field[0]))
+    opened = jumping.Flight(found[:3], found[3], found[4], found[5])
+    return jax.tree.map(lambda new, old: jnp.where(needs, new, old), opened, otherwise)
+
+
+def stances(  # noqa: PLR0917
+    table: Breakables, m: Any, gone: Any, field: tuple[Any, Any], at: Any, otherwise: Any
+) -> Any:
+    """`hullfield.body_fits` at `at`, as `move` does it for a move."""
+    needs = near(table, m, gone, at)
+    return jnp.where(needs, _STANCES(needs, (m, gone, field[1], at), (table, field[0])), otherwise)
+
+
+@dataclass(frozen=True)
+class BreakingField(FieldWithRounds):
+    """A hull field with the breakables that reach into it, and with what a bullet meets."""
+
+    breakables: Breakables | None = None
+
+
+def with_breakables(field: HullField, table: Breakables | None) -> HullField:
+    """`field` with its breakables."""
+    if table is None:
+        return field
+    return BreakingField(**{f.name: getattr(field, f.name) for f in fields(field)}, breakables=table)
+
+
+def breakables_in(field: HullField | None) -> Breakables | None:
+    return getattr(field, "breakables", None)
+
+
+__all__ = [
+    "BLASTED",
+    "FACTORS",
+    "FAR",
+    "GRENADE_DAMAGE",
+    "ONE_ROUND",
+    "STRUCK",
+    "SUFFIX",
+    "Breakables",
+    "BreakageError",
+    "BreakingField",
+    "Fact",
+    "attached",
+    "blasted",
+    "breakables_in",
+    "breakables_of",
+    "broken",
+    "crossed",
+    "facts_key",
+    "facts_of_bsp",
+    "facts_of_corpus",
+    "fly",
+    "fixed_panes",
+    "hurt",
+    "keep_facts",
+    "mesh_digest",
+    "move",
+    "near",
+    "of_field",
+    "on_line",
+    "open_patch",
+    "read_facts",
+    "shot",
+    "stacked",
+    "stances",
+    "struck",
+    "table_size",
+    "with_breakables",
+    "write_facts",
+]

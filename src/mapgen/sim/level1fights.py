@@ -28,6 +28,7 @@ import numpy as np
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives, level1exam
+from mapgen.sim.breakage import attached
 from mapgen.sim.curriculum import LEVEL1_1V1, LEVEL1_MANY_V_MANY
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.level0tables import map_world, region_world
@@ -170,7 +171,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     stage = LEVEL1_MANY_V_MANY.stage if args.many else LEVEL1_1V1.stage
     config = Level1Config(stage=stage, rounds=args.rounds, episode_seconds=args.seconds)
     if args.corpus is not None:
-        sources = shared_sources(args.corpus, args.maps or STOCK_MAPS)
+        sources = attached(shared_sources(args.corpus, args.maps or STOCK_MAPS), args.corpus)
         sampled = sample_regions(sources, args.regions, level1exam.EXAM_SEED, holdout=False)
         pairs = [(region_world(r, sources[r.map_name]), sources[r.map_name]) for r in sampled]
         meshes = {id(sim): source.mesh for sim, source in pairs}

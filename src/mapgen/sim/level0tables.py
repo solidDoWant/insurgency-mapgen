@@ -15,7 +15,7 @@ import numpy as np
 import numpy.typing as npt
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import hullfield, hullroutes, lowcover, roundfield, water
+from mapgen.sim import breakage, hullfield, hullroutes, lowcover, roundfield, water
 from mapgen.sim.curriculum import TERRAIN_KINDS
 from mapgen.sim.doors import DoorGates, all_gates, gates_of
 from mapgen.sim.micromaps import MicroMap
@@ -168,7 +168,8 @@ def _field_with_doors(
     cover: np.ndarray | None = None,
 ) -> hullfield.HullField:
     """The field of `triangles` (those of `mesh` and of `cover`) over `box`. Where a door of `sim` that a player opens
-    reaches into it, it also holds the door's times and the field without the doors, which a hull moves against."""
+    reaches into it, it also holds the door's times and the field without the doors, which a hull moves against. Where
+    something on it breaks, it holds the breakables (`breakage.breakables_in`)."""
     solids = roundfield.round_triangles(mesh)
     if cover is not None:
         solids = lowcover.with_cover(solids, cover)
@@ -177,12 +178,15 @@ def _field_with_doors(
     )
     gates = gates_of(sim, (*box[:2], span[0]), (*box[2:], span[1]))
     if gates is None:
-        return built
+        return breakage.with_breakables(built, breakage.breakables_of(sim, mesh, triangles, built, span))
     bare = hullroutes.without_doors(sim, mesh)
     open_mesh = hullfield.mesh_triangles(bare, materials=bare.face_materials)
     if cover is not None:
         open_mesh = lowcover.with_cover(open_mesh, cover)
-    return replace(built, passage=hullfield.build_field(open_mesh, box, span), gates=gates)
+    passage = hullfield.build_field(open_mesh, box, span)
+    # The bots walk on the field without the doors, so what is open behind a broken window is read there too.
+    table = breakage.breakables_of(sim, mesh, open_mesh, passage, span)
+    return breakage.with_breakables(replace(built, passage=passage, gates=gates), table)
 
 
 def region_hull_field(
@@ -196,7 +200,7 @@ def region_hull_field(
     if mesh is None or bounds is None:
         return None
     assert source is not None
-    key: tuple[Any, ...] = (m.name, m.area_ids, source.digest, source.sim.doors)
+    key: tuple[Any, ...] = (m.name, m.area_ids, source.digest, source.sim.doors, breakage.facts_key(mesh))
     if low_cover:
         key += ("cover",)
     if key not in _FIELDS:
@@ -475,6 +479,8 @@ class MapTables(NamedTuple):
     # M x A: the share of missing light of each area (`mapgen.sim.settings.Darkness`), 0 on a map without light data.
     # None without `Level0Config.low_light` and when no area of the maps misses light.
     dark: Any = None
+    # What breaks on each map (`breakage.Breakables`); None when no map of the sources has a breakable.
+    breaking: Any = None
 
 
 class Passage(NamedTuple):
@@ -510,6 +516,10 @@ def map_tables(config: Level0Config) -> MapTables:
         config.low_cover,
         # The digest of a source has no doors, and the door tables are as wide as the most of any source.
         tuple(source.sim.doors for source in (config.region_sources or {}).values()),
+        tuple(
+            None if source.mesh is None else breakage.facts_key(source.mesh)
+            for source in (config.region_sources or {}).values()
+        ),
     )
     kept = _TABLES.get(cache_key)
     if kept is not None:
@@ -562,6 +572,7 @@ def map_tables(config: Level0Config) -> MapTables:
             edge_counts=count_of,
             ladder_ends=ladder_ends(maps, *shape) if config.ladder_training else NO_LADDER_ENDS,
             passage=passage,
+            breaking=_breaking(maps, config, hulls[0].shape[1:3]),
             water=water.boxes([_water_of(m, config.region_sources) for m in maps]),
             dark=dark,
         )
@@ -572,6 +583,17 @@ def map_tables(config: Level0Config) -> MapTables:
             tables = tables._replace(round_heights=tables.hull_heights, round_origin=tables.hull_origin)
     _TABLES[cache_key] = tables
     return tables
+
+
+def _breaking(maps: tuple[MicroMap | Region, ...], config: Level0Config, cells: tuple[int, ...]) -> Any:
+    """What breaks on each map, on the grid of `cells` that the hull fields are padded to."""
+    sources = config.region_sources or {}
+    size = breakage.table_size([s.sim for s in sources.values() if s.mesh is not None])
+    fields = [
+        region_hull_field(m, sources[m.map_name], config.low_cover) if isinstance(m, Region) and sources else None
+        for m in maps
+    ]
+    return breakage.stacked([breakage.breakables_in(f) for f in fields], (cells[0], cells[1]), size)
 
 
 def _water_of(m: MicroMap | Region, sources: Mapping[str, RegionSource] | None) -> tuple[water.Box, ...]:

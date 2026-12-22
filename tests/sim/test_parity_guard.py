@@ -120,6 +120,15 @@ def _wall_walk(level: str) -> float:
     return reached
 
 
+def _window_walk(level: str) -> float:
+    """How far a bot gets at a window in the only doorway of a wall, plus 1000 times how far it gets in as many steps
+    when the window is broken, in steps of a cell (levels differ by less in what they reach in a step)."""
+    whole = world.window_walk(level, broken=False)
+    through = world.window_walk(level, broken=True)
+    assert whole < world.WINDOW.mins[0] < world.WINDOW.maxs[0] < through
+    return whole + 1000.0 * round(through / (4 * CELL))
+
+
 def _wade(depth: int, level: str) -> float:
     """The flat distance walked in one second on a flat floor under `depth` units of water."""
     trace = _trace(f"flooded_{depth}", level, FLAT_START, FLAT_GOAL, 12)
@@ -639,6 +648,7 @@ def _charge_hold(level: str) -> float:
 RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "flat_walk_distance": (_flat_walk, 1.0),
     "wall_walk_distance": (_wall_walk, 1.0),
+    "window_walk": (_window_walk, 1.0),
     "side_walk_distance": (_side_walk, 1.0),
     "sprint_distance": (functools.partial(_gait, "sprint", 10), 1.0),
     "crawl_distance": (functools.partial(_gait, "crawl", 15), 1.0),
@@ -877,6 +887,7 @@ SQUAD_RULES = (
 )
 PICKUP_RULES = ("pickup_search", "ordered_pickup")
 OTHER_FILES: dict[str, tuple[str, ...]] = {
+    "test_breakage.py": ("window_walk",),
     "test_parity_squads.py": SQUAD_RULES,
     "test_parity_moves.py": MOVE_RULES,
     "test_parity_pickup.py": PICKUP_RULES,

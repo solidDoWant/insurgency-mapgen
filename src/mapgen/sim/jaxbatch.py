@@ -76,6 +76,7 @@ import numpy as np
 from mapgen.analyze.output import dumps
 from mapgen.sim import (
     areagrid,
+    breakage,
     bullet_damage,
     bullet_pierce,
     deafness,
@@ -346,6 +347,10 @@ def clear_loop_cache() -> None:
         _steps.clear()
         _map_tables.clear()
         _map_tables_owner.clear()
+
+
+# The height over its feet (units) at which a round goes through a player that it is fired at.
+_CHEST: Final = 48.0
 
 
 class _InputsMemo:
@@ -928,6 +933,7 @@ class JaxBatch:
             "own_shot_tick": np.full((rounds, count), -1, dtype=np.int32),
             "view_cone": np.full((rounds, count), IDLE_CONE, dtype=np.float32),
             **({"sight": np.zeros((rounds, count, count), dtype=bool)} if pair_sight else {}),
+            **self._nothing_broken(rounds),
         }
         self.hook_state: list[State] = [h.setup(self) if isinstance(h, JaxHook) else {} for h in self.hooks]
         self._jit_place = self._tick_fn("place", lambda: self._place, 0)
@@ -1128,7 +1134,6 @@ class JaxBatch:
             )
         self._sight_grid = None if hull_field is None else grid_of(hull_field)
         self._floor_lines: Callable[[State, Any], Any] | None = None
-        self._blast_grid = None if hull_field is None else blast_grid_of(hull_field)
         self._solid_grid = None if hull_field is None else solid_grid_of(hull_field)
         # What stops a blast (`mapgen.sim.jaxexplosives`).
         self._hull_grid = None
@@ -1136,6 +1141,10 @@ class JaxBatch:
         self._wall_grid = None
         self._wall_materials = None
         self._clear_solids = False
+        # What breaks on the map (`mapgen.sim.breakage`), None when nothing does.
+        self._breaking = jax.tree.map(jnp.asarray, breakage.of_field(hull_field))
+        whole = self._breaking is None
+        self._blast_grid = None if hull_field is None else blast_grid_of(hull_field, panes=whole)
         if hull_field is not None:
             self._hull_grid = tuple(jnp.asarray(x) for x in (hull_field.floors, hull_field.free, hull_field.origin))
             walls = roundfield.solids_of(hull_field)
@@ -1588,6 +1597,34 @@ class JaxBatch:
             clear = clear & jnp.where(self._stock_viewers[:, None], ~solid, partly)
         return clear & s["alive"][:, None]
 
+    def _nothing_broken(self, rounds: int) -> State:
+        """The state of the map's breakables at the start of a round: the damage that each has taken
+        (`breakage.broken`), rounds x D. Empty when nothing on the map breaks."""
+        if self._breaking is None:
+            return {}
+        return {"breaking_taken": np.zeros((rounds, self._breaking.health.shape[1]), dtype=np.float32)}
+
+    def broken(self, s: State) -> Any:
+        """D: which breakables of the map are broken in the round; None when nothing on it breaks."""
+        return None if self._breaking is None else breakage.broken(self._breaking, 0, s["breaking_taken"])
+
+    def _shots_break(self, s: State, targets: Any, reach: Any) -> State:
+        """The state after the rounds of each agent that fires at `targets` (A, -1: it does not) met what breaks on
+        their line, up to the first wall within `reach` (A). A round that misses flies on along the same line."""
+        if self._breaking is None or self._sight_grid is None:
+            return s
+        table, taken = self._breaking, s["breaking_taken"]
+        eyes = self._eyes(s)
+        ends = s["positions"][jnp.maximum(targets, 0)] + jnp.array([0.0, 0.0, _CHEST], jnp.float32)
+        line = ends - eyes
+        ahead = line / jnp.maximum(jnp.linalg.norm(line, axis=-1, keepdims=True), 1.0)
+        sight = self._sight_grid
+        hit = jax.vmap(lambda fires, a, b, far: breakage.shot(table, 0, taken, fires, a, b, far, sight))(
+            targets >= 0, eyes, ahead, jnp.minimum(reach, breakage.FAR)
+        )
+        lost = hit.sum(axis=0) * breakage.ONE_ROUND
+        return {**s, "breaking_taken": breakage.hurt(table, 0, taken, lost, "bullet")}
+
     def muffled(self, s: State, points: Any, areas: Any) -> Any:
         """A x S: a wall or a pane is between the eyes of each agent and each of `points`, which makes a sound from
         there quieter. A fence or a grate does not."""
@@ -1601,6 +1638,10 @@ class JaxBatch:
         grid = self._blast_grid if glass else self._sight_grid
         if grid is not None:
             clear = jax.vmap(lambda eye: jax.vmap(lambda point: eye_line_clear(grid, eye, point))(points))(eyes)
+            if glass and self._breaking is not None:
+                # The grid holds only the glass that never breaks. The rest counts as long as it is whole.
+                table, taken = self._breaking, s["breaking_taken"]
+                clear &= ~jax.vmap(lambda eye: breakage.crossed(table, 0, taken, eye, points)[1])(eyes)
         elif self._sight_table is None:
             clear = jnp.ones((eyes.shape[0], points.shape[0]), jnp.bool_)
         else:
@@ -3528,6 +3569,7 @@ class JaxEngagement:
                 "shot_db": tables.shot_db,
                 "shot_tracer": draws_line(tables.tracer, guns["clip"], guns["shots"]),
             }
+            core = batch._shots_break(core, jnp.where(core["shots_fired"] > 0, core["fired_at"], -1), tables.cutoff)
         landed = shot.astype(jnp.int32)
         if self._bullets is not None:
             facing = self._facing(core, own, sight)

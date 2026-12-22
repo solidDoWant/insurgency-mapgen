@@ -45,6 +45,7 @@ from mapgen.atomic import write_bytes_atomic
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.memory import device_memory_stats, process_memory_bytes
 from mapgen.sim import level1handover, setuptiming, startup
+from mapgen.sim.breakage import attached
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosives import ExplosiveTables, build_tables
 from mapgen.sim.features import CurriculumStage
@@ -330,7 +331,9 @@ def training_sources(config: TrainConfig) -> dict[str, RegionSource]:
     folder = config.corpus or config.region_files
     if folder is None:
         raise TrainerError("a level-1 run needs corpus or region_files")
-    return shared_sources(Path(folder), config.region_maps or STOCK_MAPS, exported=config.corpus is None)
+    exported = config.corpus is None
+    sources = shared_sources(Path(folder), config.region_maps or STOCK_MAPS, exported=exported)
+    return attached(sources, Path(folder), exported=exported)
 
 
 def training_regions(config: TrainConfig, seed: int) -> list[tuple[SimMap, RegionSource]]:
