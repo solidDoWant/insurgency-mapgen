@@ -131,9 +131,12 @@ READERS: Final[dict[str, str]] = {
     "sim/jaxbatch.py JaxBatch.eyes_to_floor _sight_grid": HANDS_ON,
     "sim/jaxbatch.py JaxBatch.eyes_to_floor.lines eye_line_clear": "view",
     "sim/jaxbatch.py JaxEngagement._drops _vis": HANDS_ON,
+    # Whether an item can be in view at all: one that is not vanishes.
+    "sim/jaxbatch.py JaxEngagement._item_state ray_visibility": "view",
     "sim/jaxbatch.py JaxPolicies._perceive_fire muffled": "sound",
     "sim/jaxbatch.py JaxPolicies._perceive_fire point_sight": "view",
     "sim/jaxbatch.py JaxPolicies._shine _vis": "view",
+    "sim/jaxbatch.py JaxPolicies._stock_facts _vis": "view",
     "sim/jaxdrops.py play_tick hand_reaches": "thing",
     "sim/jaxdrops.py play_tick items_in_sight": "thing",
     "sim/jaxdrops.py play_tick sees_area": HANDS_ON,
