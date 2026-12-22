@@ -108,7 +108,7 @@ A value is a number, a definition name, or a list of two to four numbers for a v
 - `capacities` gives the capacity of each slot for the gear that a player wears.
 - `kit_problems` gives the reasons why a kit does not fit the slots. The list is empty for a legal kit. It does not read the class rules or the supply budget.
 - `extra_ammo` gives the ammunition that the vest adds to a weapon.
-- `document` reads the slots from a `theater-records` report of schema 7 or later. It stops with an error if a player can carry more than `MAX_GUNS` guns in that theater.
+- `document` reads the slots from a `theater-records` report of schema 7 or later. If a player can carry more than `MAX_GUNS` guns in that theater, it stops with an error.
 
 `python -m mapgen.sim.weapon_timings <game directory> <view models json>` writes `src/mapgen/sim/weapon_timings.json`. The table holds the reload, rack and draw times of each weapon. The times come from the view models and the theater rates of the stat table. `docs/design/game-mechanics.md` gives the rules ("What the model data shows"). The view models file maps each weapon to the game path of its view model. The `weapon_models_by_weapon` key of the corpus manifest has this form. Run it again after you change the stat table. A weapon or host rifle that the view models file does not name keeps its row in the committed table. The table also holds the underbarrel launcher times, for each host rifle. The model reader (`mapgen.sim.mdl_sequences`) reads only the sequence and animation fields. It refuses a file with a count or an offset outside the file.
 
