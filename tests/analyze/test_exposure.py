@@ -67,6 +67,19 @@ def test_a_low_wall_gives_crouch_cover_not_full_cover() -> None:
     assert result.crouch_cover == result.steps
 
 
+def test_cover_behind_glass_that_a_player_cannot_walk_through_does_not_count() -> None:
+    # Past the end of the approach a tall wall hides the ground from the defender; a glass pane at y = 330 cuts it off.
+    cover = wall(950.0, 350.0, 600.0, 200.0)
+    assert measure_exposure(cover, APPROACH, DEFENDER).full_cover > 0
+    pane = [(800.0, 330.0, 0.0), (1300.0, 330.0, 0.0), (1300.0, 330.0, 200.0), (800.0, 330.0, 200.0)]
+    glazed = CollisionMesh(
+        np.concatenate([cover.vertices, pane]),
+        np.concatenate([cover.faces, [(4, 5, 6), (4, 6, 7)]]),
+        glass_faces=[False, False, True, True],
+    )
+    assert measure_exposure(glazed, APPROACH, DEFENDER).full_cover == 0
+
+
 def test_cover_farther_than_the_cover_distance_does_not_count() -> None:
     # A tall wall at x = 1000 - 300, wide enough to hide x >= 1000 only to the side: nothing within 128 of the approach.
     mesh = wall(-100.0, -500.0, 500.0, 200.0)  # behind the defender, hides nothing on the approach
