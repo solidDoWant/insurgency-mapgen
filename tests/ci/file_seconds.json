@@ -72,6 +72,7 @@
   "tests/sim/test_curriculum_run.py": 5.0,
   "tests/sim/test_curriculum_trainer.py": 87.88,
   "tests/sim/test_darkness.py": 36.6,
+  "tests/sim/test_declared_metrics.py": 390.0,
   "tests/sim/test_degenerate_policies.py": 85.39,
   "tests/sim/test_doors.py": 0.84,
   "tests/sim/test_drawtime.py": 6.4,

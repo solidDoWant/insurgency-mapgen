@@ -172,8 +172,8 @@ class AimEnvironment(Rehearsing):
         One rollout gives all of them, so they cost no extra episodes."""
         kinds = jnp.full(env.batch, aimexam.KINDS.index("moving"), jnp.int32)
         played, trace = aimexam.rollout_with_views(jax.random.key(seed), env, policy, kinds)
-        fell = aimexam.reset_counted(jax.random.split(jax.random.key(seed))[0], env, kinds)[2].fell
-        pool.extend(ranges.from_rollout(played, env.dt, fell))
+        setups = aimexam.reset_counted(jax.random.split(jax.random.key(seed))[0], env, kinds)[2]
+        pool.extend(ranges.from_rollout(played, env.dt, setups.fell))
         lead = aimexam.lead_angle(trace)
         result["lead_measured"] = 0.0 if lead is None else 1.0
         if lead is not None:
@@ -183,7 +183,7 @@ class AimEnvironment(Rehearsing):
         result["fire_attempts"] = float(aimexam.fire_attempts(trace))
         if on_target is not None:
             result["fire_on_target"] = round(on_target, 4)
-        return aimexam.aim_scores(played, env)
+        return {**aimexam.aim_scores(played, env), **level0env.setup_totals(setups)}
 
     def _score(self, policy: Any, holdout: bool, seed: int) -> dict[str, float]:
         c = self.config
@@ -200,7 +200,8 @@ class AimEnvironment(Rehearsing):
                 scores = self._moving_scores(policy, env, seed, result, pool)
             else:
                 scores = aimexam.kind_scores(policy, env, seed, kind, pool)
-            result[f"episodes_{kind}"] = float(env.batch)
+            # An episode asked to be above or below on a map with no such floor is none of its kind.
+            result[f"episodes_{kind}"] = scores.get("episodes", float(env.batch))
             result[f"hit_rate_{kind}"] = round(scores["hit_rate"], 4)
             result[f"hit_rate_in_sight_{kind}"] = round(scores["hit_rate_in_sight"], 4)
             result[f"hits_per_visible_second_{kind}"] = round(scores["hits_per_visible_second"], 4)

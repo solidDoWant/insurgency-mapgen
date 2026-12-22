@@ -801,7 +801,7 @@ _MOVEMENT_METRICS: Final = tuple(
 # With `falling` the exam also reports the health the learner's falls cost on routes with a drop
 # (`movementexam.drop_case`). The learner must lose no more than the scripted mover: none on a safe drop or a
 # route around a damaging one, and no more than the drop costs over a damaging one. The rules are in the stage only
-# when it is built with `falling` (`movement_stage`); the stage's `Level0Config` has no such switch yet.
+# when it is built with `falling` (`movement_stage`), as `curriculum_run.stages_for` does for a run with it on.
 FALL_HEALTH_CASES: Final = ("safe_drop", "around_drop", "damaging_drop")
 _FALL_HEALTH_METRICS: Final = tuple(
     StageMetric(f"fall_health_{case}", f"Fall health lost, {case.replace('_', ' ')} routes", "lower")
