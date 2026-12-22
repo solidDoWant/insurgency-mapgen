@@ -63,7 +63,10 @@ NOT_NEEDED: Final[dict[str, str]] = {
 }
 
 # Field: what a puppet does instead, because the plugin does not carry the order out yet.
-MISSING: Final[dict[str, str]] = {}
+MISSING: Final[dict[str, str]] = {
+    "plant": "a puppet throws its C4 and plants none",
+    "take_back": "a puppet leaves its lying C4 where it is",
+}
 
 # Orders of the simulator that are not in its intent, by the place that holds them, and what a puppet does.
 ELSEWHERE: Final[dict[str, str]] = {

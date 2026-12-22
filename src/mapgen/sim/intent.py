@@ -24,7 +24,7 @@ PRIMITIVES = (PIE_CORNER, PEEK, STRAFE_SHOOT)
 FIRE_MODES = ("auto", "semi", "burst")
 # The order to go back to the mode that the gun starts in (`jaxmotor.FIRE_WEAPON`).
 OWN_MODE = "own"
-FLAGS = ("prone", "switch", "slide", "use", "bipod", "sights", "detonate")
+FLAGS = ("prone", "switch", "slide", "use", "bipod", "sights", "detonate", "plant", "take_back")
 
 
 @dataclass(frozen=True)
@@ -71,7 +71,8 @@ class Intent:
     `sights` holds the aim button, which raises the sights of a gun.
     `use` presses the use key, which takes the item that the bot looks at. `jump` holds the jump key; one press is one
     jump, and the key has to be up before the next. None: a bot that never jumps by order.
-    `detonate` asks to set off the bot's lying charge (`c4`); without one it does nothing.
+    `detonate` asks to set off the bot's lying charge (`c4`); without one it does nothing. `plant` holds the plant
+    button of a carried C4 down, and `take_back` presses use on the bot's own lying charge.
     """
 
     move_to: int | None = None
@@ -100,6 +101,8 @@ class Intent:
     aim_heights: Vec3 | None = None
     primitive_hold: float | None = None
     detonate: bool = False
+    plant: bool = False
+    take_back: bool = False
 
     def __post_init__(self) -> None:
         if (self.throw_kind is None) != (self.throw_area is None):

@@ -48,7 +48,7 @@ def reads_guns(params: Any) -> bool:
 
 def head_on(name: str, *, urgency: bool, pickup: bool, switch: bool = False, gun_orders: bool = False) -> bool:
     """Whether a net with action heads has the head `name`: the urgency head only with `urgency`, the pickup head
-    only with `pickup`, the weapon-switch head only with `switch`, the fire-mode, bipod, light, detonate and
+    only with `pickup`, the weapon-switch head only with `switch`, the fire-mode, bipod, light, charge and
     sights heads only with `gun_orders`, every other head always."""
     if name == "urgency":
         return urgency
@@ -56,7 +56,7 @@ def head_on(name: str, *, urgency: bool, pickup: bool, switch: bool = False, gun
         return pickup
     if name == "switch":
         return switch
-    if name in {"fire_mode", "bipod", "siderail", "night_vision", "detonate", "sights"}:
+    if name in {"fire_mode", "bipod", "siderail", "night_vision", "charge", "sights"}:
         return gun_orders
     return True
 

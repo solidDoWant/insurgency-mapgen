@@ -598,6 +598,10 @@ class Action(NamedTuple):
     orders: Any = None
 
 
+# The asks of `HeadOrders` for a bot's charge.
+_CHARGE_ASKS: Final = ("detonate", "plant", "take_back")
+
+
 class HeadOrders(NamedTuple):
     """The intents of the level-1 heads other than the move (`mapgen.sim.level1heads`), one per learner (L, or
     R x L in a batch). They replace the intents of the scripted skills. `aim_slot` is the enemy slot aimed at (-1
@@ -634,6 +638,9 @@ class HeadOrders(NamedTuple):
     # true: set off the bot's own lying charge (`mapgen.sim.jaxexplosives`). While the blast would
     # reach the bot, `Level1Config.charge_hold` keeps the trigger back.
     detonate: Any = None
+    # true: plant the bot's charge on the surface it stands at; take its own lying charge back.
+    plant: Any = None
+    take_back: Any = None
     # The fire mode asked (`mapgen.sim.jaxmotor.FIRE_WEAPON`, `FIRE_SEMI` or `FIRE_BURST`).
     fire_mode: Any = None
     # true: the flashlight or laser of the gun is on; the night vision goggles are on. The host writes them into the
@@ -670,6 +677,8 @@ def no_orders(players: int) -> HeadOrders:
         switch_to=jnp.full(players, -1, jnp.int32),
         bipod=jnp.zeros(players, jnp.bool_),
         detonate=jnp.zeros(players, jnp.bool_),
+        plant=jnp.zeros(players, jnp.bool_),
+        take_back=jnp.zeros(players, jnp.bool_),
         fire_mode=jnp.full(players, FIRE_WEAPON, jnp.int32),
         prone=jnp.zeros(players, jnp.bool_),
         sights=jnp.full(players, SIGHTS_BY_RULE, jnp.int32),
@@ -810,6 +819,8 @@ class Observation(NamedTuple):
     own_lights: Any = None
     own_charge: Any = None
     own_charge_position: Any = None
+    own_plant: Any = None
+    own_plant_position: Any = None
     charge_reach: Any = None
     can_prone: Any = None
     skill_intent: Any = None
@@ -1028,6 +1039,10 @@ class OwnState(NamedTuple):
     # each row and, last, the weapon cache of the stage.
     own_charge: Any = None
     own_charge_position: Any = None
+    # `own_plant` R x L: the bot can plant a charge where it stands; `own_plant_position` R x L x 3: on which surface,
+    # relative to the bot (0 without one).
+    own_plant: Any = None
+    own_plant_position: Any = None
     charge_reach: Any = None
     can_prone: Any = None
     own_armour: Any = None  # with `Level1Config.armour_classes`, else None
@@ -1280,6 +1295,8 @@ def observe(knowledge: Knowledge) -> Observation:
         own_lights=own.own_lights,
         own_charge=own.own_charge,
         own_charge_position=own.own_charge_position,
+        own_plant=own.own_plant,
+        own_plant_position=own.own_plant_position,
         charge_reach=own.charge_reach,
         can_prone=own.can_prone,
         skill_intent=knowledge.skill_intent,
@@ -1445,6 +1462,8 @@ def _with_orders(intents: IntentArrays, o: HeadOrders) -> IntentArrays:
         switch_to=None if o.switch_to is None else jnp.where(o.active, o.switch_to, -1),
         bipod=intents.bipod if o.bipod is None else o.active & o.bipod,
         detonate=intents.detonate if o.detonate is None else o.active & o.detonate,
+        plant=intents.plant if o.plant is None else o.active & o.plant,
+        take_back=intents.take_back if o.take_back is None else o.active & o.take_back,
         fire_mode=intents.fire_mode
         if o.fire_mode is None
         else pick(o.fire_mode, FIRE_WEAPON if intents.fire_mode is None else intents.fire_mode),
@@ -1465,6 +1484,8 @@ def carry_out_throw(intents: IntentArrays, kind: Any, area: Any, asked: Any) -> 
         throw_only=asked,
         bipod=None,
         detonate=None,
+        plant=None,
+        take_back=None,
         fire_mode=None,
         primitive_hold=None,
         sights=None,
@@ -1502,6 +1523,8 @@ def _learners(
             reload=jnp.zeros_like(intents.reload),
             switch_to=None if intents.switch_to is None else jnp.full_like(intents.switch_to, -1),
             detonate=None if intents.detonate is None else jnp.zeros_like(intents.detonate),
+            plant=None if intents.plant is None else jnp.zeros_like(intents.plant),
+            take_back=None if intents.take_back is None else jnp.zeros_like(intents.take_back),
             throw_kind=jnp.full_like(intents.throw_kind, -1),
             throw_area=jnp.full_like(intents.throw_area, -1),
         )
@@ -2027,20 +2050,14 @@ class Level1Env:
             action = no_action(players, self.config.urgency, self.config.heads)
             order = idle_skill_intents(players) if level0 is None else None
             if order is not None and self.config.heads:
-                # The heads' orders carry a weapon switch, a bipod order, a trigger, a prone order, a fire mode, a
-                # hold and a sights order (`_with_orders`): the held intents do from the start.
+                # The heads' orders carry a weapon switch, a bipod order, a prone order, the asks for a charge, a fire
+                # mode, a hold and a sights order (`_with_orders`): the held intents do from the start.
                 off = jnp.zeros(players, jnp.bool_)
                 hold = jnp.full(players, PEEK_HOLD, jnp.float32)
                 mode = jnp.full(players, FIRE_WEAPON, jnp.int32)
-                order = order._replace(
-                    switch_to=jnp.full(players, -1, jnp.int32),
-                    bipod=off,
-                    detonate=off,
-                    prone=off,
-                    primitive_hold=hold,
-                    fire_mode=mode,
-                    sights=off,
-                )
+                flags = {n: off for n in ("bipod", "prone", "sights", *_CHARGE_ASKS)}
+                keep = jnp.full(players, -1, jnp.int32)
+                order = order._replace(switch_to=keep, primitive_hold=hold, fire_mode=mode, **flags)
             return LearnerState(GoalState(*action), skill_state(players, agents, ROUTE_WIDTH), order)
 
         def goal_init(players: int) -> LearnerState:
@@ -3677,12 +3694,12 @@ class Level1Env:
 
     def _resolve_slots(self, orders: HeadOrders, team: int) -> HeadOrders:
         """`orders` with `aim_agent` the agent in each `aim_slot`, as the enemy slots of the learners stand now, and
-        a bipod order, a trigger and a prone order (no bot's where it gives none), a fire mode (the weapon's own)
-        and a sights order (the rule's), which the batch's state always holds."""
+        a bipod order, a prone order and the asks for a charge (no bot's where it gives none), a fire mode (the
+        weapon's own) and a sights order (the rule's), which the batch's state always holds."""
         if orders.bipod is None:
             orders = orders._replace(bipod=np.zeros(np.shape(orders.fire), bool))
-        if orders.detonate is None:
-            orders = orders._replace(detonate=np.zeros(np.shape(orders.fire), bool))
+        asks = {n: np.zeros(np.shape(orders.fire), bool) for n in _CHARGE_ASKS if getattr(orders, n) is None}
+        orders = orders._replace(**asks)
         if orders.prone is None:
             orders = orders._replace(prone=np.zeros(np.shape(orders.fire), bool))
         if orders.fire_mode is None:
@@ -4104,13 +4121,16 @@ class Level1Env:
         return weaponlights.own_fields(self.batch.state, light, dark.full_light)
 
     def charge_choices(self, team: int, area_ids: np.ndarray[Any, Any]) -> dict[str, Any]:
-        """The `own_charge`, `own_charge_position` and `charge_reach` of `OwnState` for the players of `team`,
-        whose area rows are `area_ids` (R x L x rows, -1 for none)."""
+        """The `own_charge`, `own_plant`, their positions and the `charge_reach` of `OwnState` for the players of
+        `team`, whose area rows are `area_ids` (R x L x rows, -1 for none)."""
         players = self._team_players(team)
         hook, own = self._grenade_hook()
         state = self.batch.state
         lies = np.asarray(own["charge_state"])[:, players] == LYING
-        gap = np.asarray(own["charge_at"])[:, players] - np.asarray(state["positions"])[:, players]
+        at = np.asarray(state["positions"])[:, players]
+        gap = np.asarray(own["charge_at"])[:, players] - at
+        plants = np.asarray(state["can_plant"])[:, players]
+        surface = np.asarray(state["plant_point"])[:, players] - at
         # `[lying, from, to]`: the reach of a standing and of a prone thrower.
         reach = np.asarray(hook.charge_reach)
         prone = np.asarray(state["prone"]).astype(np.int64) if "prone" in state else 0 * np.asarray(state["area_index"])
@@ -4124,6 +4144,8 @@ class Level1Env:
         return {
             "own_charge": to_device(lies),
             "own_charge_position": to_device(np.where(lies[..., None], gap, 0.0).astype(np.float32)),
+            "own_plant": to_device(plants),
+            "own_plant_position": to_device(np.where(plants[..., None], surface, 0.0).astype(np.float32)),
             "charge_reach": to_device(reach[prone[:, players][..., None], here[..., None], targets] & known),
         }
 

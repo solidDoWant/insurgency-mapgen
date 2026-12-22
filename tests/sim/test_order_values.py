@@ -47,6 +47,10 @@ ONE_SIDED: Final[dict[tuple[str, Any, str], str]] = {
     # The grenade stage throws both fires, and no level-1 head can order one yet.
     ("throw_kind", FIRE, TRAINING): "#3916",
     ("throw_kind", INCENDIARY, TRAINING): "#3916",
+    # Level 0 reads both as an aim and a move point (`level0order.with_charge`) and has no input for them. No stage of
+    # its own practises one to the end yet.
+    ("plant", True, HEADS): "#3916",
+    ("take_back", True, HEADS): "#3916",
     # Level 1 orders the weapon's own mode instead, which is this one for each gun that has it.
     ("fire_mode", FIRE_AUTO, TRAINING): "#3937",
 }
@@ -87,7 +91,19 @@ def _values(orders: Order) -> Values:
         "fire_mode": set(column("fire_mode", FIRE_WEAPON).tolist()),
         **{
             name: {bool(v) for v in column(name, False)}
-            for name in ("crouch", "fire", "reload", "slide", "has_pickup", "prone", "bipod", "detonate", "sights")
+            for name in (
+                "crouch",
+                "fire",
+                "reload",
+                "slide",
+                "has_pickup",
+                "prone",
+                "bipod",
+                "detonate",
+                "plant",
+                "take_back",
+                "sights",
+            )
         },
         "switch_to": {bool(place >= 0) for place in column("switch_to", -1)},
     }
@@ -138,6 +154,7 @@ def _open_observation() -> Any:
         has_sights=np.ones(one, np.bool_),
         own_lights=np.ones((*one, len(OWN_FIELDS)), np.float32),
         own_charge=np.ones(one, np.bool_),
+        own_plant=np.ones(one, np.bool_),
         charge_reach=np.ones((*one, ROWS + 1), np.bool_),
         can_prone=np.ones(one, np.bool_),
     )

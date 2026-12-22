@@ -263,28 +263,51 @@ def drop_on_death(
     return items, {k: g[k] for k in names}, jnp.where(died if flat else gone, 0, grenades)
 
 
-def _use_search(items: ItemTables, eye: Any, view: Any, sees: Any) -> tuple[Any, Any]:
+class UseBox(NamedTuple):
+    """The box of a thing that the use search looks for."""
+
+    half: tuple[float, float, float] = ITEM_HALF_SIZE  # half its size (x, y, z)
+    middle: float = ITEM_CENTRE_HEIGHT  # the height of its middle above its origin
+
+
+ITEM_BOX: Final = UseBox()
+
+
+def ray_box(lo: Any, hi: Any, eye: Any, view: Any) -> tuple[Any, Any]:
+    """Whether the ray from `eye` along the unit `view` meets each box from `lo` to `hi` (... x 3), and how far away it
+    enters it (0 from inside)."""
+    # Slab test; a ray parallel to an axis only passes inside that slab.
+    parallel = jnp.abs(view) < 1e-9
+    inv = jnp.where(parallel, jnp.where(view < 0, -1e9, 1e9), 1.0 / jnp.where(parallel, 1.0, view))
+    t1, t2 = (lo - eye) * inv, (hi - eye) * inv
+    enter = jnp.maximum(jnp.minimum(t1, t2).max(axis=-1), 0.0)
+    return jnp.maximum(t1, t2).min(axis=-1) >= enter, enter
+
+
+def _use_search(items: ItemTables, eye: Any, view: Any, sees: Any, box: UseBox = ITEM_BOX) -> tuple[Any, Any]:
     """Which items the use search of one agent finds, and a score for each (higher wins): a ray hit scores 2
     less its distance in thousandths, a near match its dot product with the view."""
-    half = jnp.asarray(ITEM_HALF_SIZE, jnp.float32)
-    centre = items.pos + jnp.asarray([0.0, 0.0, ITEM_CENTRE_HEIGHT], jnp.float32)
+    half = jnp.asarray(box.half, jnp.float32)
+    centre = items.pos + jnp.asarray([0.0, 0.0, box.middle], jnp.float32)
     lo, hi = centre - half, centre + half
     nearest = jnp.clip(eye[None, :], lo, hi)
     to_box = nearest - eye[None, :]
     dist = jnp.sqrt((to_box**2).sum(axis=1))
-    # Ray against the widened box (slab test); a ray parallel to an axis only passes inside that slab.
-    parallel = jnp.abs(view) < 1e-9
-    inv = jnp.where(parallel, jnp.where(view < 0, -1e9, 1e9), 1.0 / jnp.where(parallel, 1.0, view))
-    t1 = (lo - RAY_TOLERANCE - eye[None, :]) * inv[None, :]
-    t2 = (hi + RAY_TOLERANCE - eye[None, :]) * inv[None, :]
-    enter = jnp.maximum(jnp.minimum(t1, t2).max(axis=1), 0.0)
-    leave = jnp.maximum(t1, t2).min(axis=1)
-    hit = (leave >= enter) & (enter <= PICKUP_REACH)
+    met, enter = ray_box(lo - RAY_TOLERANCE, hi + RAY_TOLERANCE, eye, view)
+    hit = met & (enter <= PICKUP_REACH)
     dot = (to_box * view[None, :]).sum(axis=1) / jnp.maximum(dist, 1e-6)
     near_match = (dist <= NEAR_AIM_RANGE) & (dot >= MIN_USE_DOT)
     found = (items.kind != FREE) & (hit | near_match) & sees
     score = jnp.where(hit, 2.0 - enter / 1000.0, dot)
     return found, score
+
+
+def finds_own(grid: tuple[Any, ...] | None, eye: Any, view: Any, point: Any, box: UseBox) -> Any:
+    """Whether one agent's use, from `eye` along the unit `view`, finds the thing of size `box` at `point` (3), with a
+    clear line to it in the hull field `grid` (None: every line is clear)."""
+    things = ItemTables(jnp.full(1, FIREARM), point[None], *(None,) * (len(ItemTables._fields) - 2))
+    found = _use_search(things, eye, view, jnp.bool_(True), box)[0][0]
+    return found if grid is None else found & hand_reaches(grid, eye[None], things, box)[0, 0]
 
 
 def use_pick(items: ItemTables, eye: Any, view: Any, sees: Any) -> tuple[Any, Any]:
@@ -492,7 +515,7 @@ def view_directions(view: Any) -> tuple[Any, Any]:
     return jnp.stack([flat * jnp.cos(yaw), flat * jnp.sin(yaw), jnp.sin(pitch)], axis=-1), has
 
 
-def hand_reaches(grid: tuple[Any, ...], eyes: Any, items: ItemTables) -> jax.Array:
+def hand_reaches(grid: tuple[Any, ...], eyes: Any, items: ItemTables, box: UseBox = ITEM_BOX) -> jax.Array:
     """A x capacity: whether the use search has a clear line from each eye (A x 3) to each item, in the hull field
     `grid` (as `hullfield.hull_sight` takes it). The game traces to the nearest point of the item's box, then to its
     centre, and one clear line is enough. The trace stops at glass and at grates as well as at walls, and so does a
@@ -505,26 +528,26 @@ def hand_reaches(grid: tuple[Any, ...], eyes: Any, items: ItemTables) -> jax.Arr
     if count > LINES:
         gap = jnp.where(items.kind == FREE, jnp.inf, jnp.square(items.pos[None] - eyes[:, None]).sum(axis=-1))
         nearest = jax.lax.top_k(-gap, LINES)[1]
-        found = jax.vmap(lambda eye, row: _reaches(grid, eye[None], items.pos[row])[0])(eyes, nearest)
+        found = jax.vmap(lambda eye, row: _reaches(grid, eye[None], items.pos[row], box)[0])(eyes, nearest)
         rows = jnp.arange(len(eyes))[:, None]
         spread: jax.Array = jnp.zeros((len(eyes), count), jnp.bool_).at[rows, nearest].set(found)
         return spread
-    return _reaches(grid, eyes, items.pos)
+    return _reaches(grid, eyes, items.pos, box)
 
 
-def _reaches(grid: tuple[Any, ...], eyes: Any, pos: Any) -> jax.Array:
+def _reaches(grid: tuple[Any, ...], eyes: Any, pos: Any, box: UseBox) -> jax.Array:
     """`hand_reaches` for the items at `pos` (N x 3): A x N."""
     floors, free, origin = grid[:3]
     nx, ny = _extent(floors)
-    half = jnp.asarray(ITEM_HALF_SIZE, jnp.float32)
-    centre = pos + jnp.asarray([0.0, 0.0, ITEM_CENTRE_HEIGHT], jnp.float32)
+    half = jnp.asarray(box.half, jnp.float32)
+    centre = pos + jnp.asarray([0.0, 0.0, box.middle], jnp.float32)
     eye = eyes[:, None]
     ends = jnp.stack(
         [jnp.clip(eye, centre - half, centre + half), jnp.broadcast_to(centre, (len(eyes), *centre.shape))]
     )
     line = ends - eye
     length = jnp.linalg.norm(line, axis=-1)
-    longest = PICKUP_REACH + float(np.linalg.norm(ITEM_HALF_SIZE)) + RAY_TOLERANCE
+    longest = PICKUP_REACH + float(np.linalg.norm(box.half)) + RAY_TOLERANCE
     samples = math.ceil(longest / CELL) + 1
     share = (jnp.arange(samples, dtype=jnp.float32) + 1.0) / (samples + 1.0)
     points = eye[..., None, :] + line[..., None, :] * share[:, None]
@@ -657,8 +680,10 @@ __all__ = [
     "SECONDARY",
     "CarryRules",
     "ItemTables",
+    "UseBox",
     "could_see",
     "drop_on_death",
+    "finds_own",
     "hand_reaches",
     "initial_items",
     "items_in_sight",
@@ -667,6 +692,7 @@ __all__ = [
     "pickup_tick",
     "plain_rules",
     "play_tick",
+    "ray_box",
     "use_pick",
     "view_directions",
 ]

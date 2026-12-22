@@ -37,9 +37,10 @@ Rules, for each command at its tick (ticks count from 1, as `JaxBatch` ticks do)
   reaches from the blast's area. The damage at the agent falls off linearly from the full ``detonatedamage``
   at the centre to 0 at ``detonatedamageradius`` (the Source engine's radius damage). It is taken from the
   agent's health (the cores' ``health``, 100 at a spawn); an agent whose health falls to 0 dies.
-* A charge is thrown a short way and stays where it lands. It has no timer: its owner sets it off with the trigger
-  (`detonate_request` in the core state), and it goes off its ``fusetime`` later as any blast does. The charge of an
-  owner who dies vanishes, unless its fuse already runs (`mapgen.sim.jaxexplosives`).
+* A charge is thrown a short way and stays where it lands, or a C4 is planted on a surface close by. It has no timer:
+  its owner sets it off with the trigger (`detonate_request` in the core state), and it goes off its ``fusetime``
+  later as any blast does. The charge of an owner who dies vanishes, unless its fuse already runs, and an owner can
+  take a lying one back (`mapgen.sim.jaxexplosives`).
 * A smoke grenade makes a cloud of `smoke_radius`, centred on the point where it goes off. From the tick after
   it goes off, for `smoke_seconds`, two agents do not see each other when the line between their
   eyes passes through the cloud.

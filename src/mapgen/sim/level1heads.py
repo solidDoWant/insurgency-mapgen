@@ -54,6 +54,8 @@ PRIMITIVES: Final = 1 + len(ORDERED_PRIMITIVES) * 2
 
 # The weapon's own mode first. Fully automatic is no choice: every gun that has it fires so by itself.
 ORDERED_FIRE_MODES: Final = (FIRE_WEAPON, FIRE_SEMI, FIRE_BURST)
+# The choices of the charge head. Each of the last three needs the hands, so they are one head.
+CHARGE_NONE, CHARGE_DETONATE, CHARGE_PLANT, CHARGE_TAKE_BACK = range(4)
 HOLD_SECONDS: Final = (0.4, 1.0, 2.0, 4.0)  # how long a primitive holds its spot
 # The order the heads are chosen in: a mask may read the heads before it, and none reads one after it.
 CHOICE_ORDER: Final = (
@@ -72,7 +74,7 @@ CHOICE_ORDER: Final = (
     "bipod",
     "siderail",
     "night_vision",
-    "detonate",
+    "charge",
     "sights",
 )
 AIM_NONE, AIM_GOAL, AIM_MOVE, AIM_CACHE = 0, 1 + SLOTS, 2 + SLOTS, 3 + SLOTS  # the slots are choices 1 to SLOTS
@@ -100,7 +102,7 @@ HEAD_SIZES: Final = {
     "siderail": 2,
     "night_vision": 2,
     # nothing, or set off the own lying charge; only with `Level1Config.contract`
-    "detonate": 2,
+    "charge": 4,
     # keep the sights down, or raise them and keep them up; only with `Level1Config.contract`
     "sights": 2,
 }
@@ -136,7 +138,7 @@ class Choices(NamedTuple):
     bipod: Any = None  # with the bipod head (`Level1Config.contract`), else None
     siderail: Any = None  # with the light heads (`Level1Config.contract`), else None
     night_vision: Any = None  # as `siderail`
-    detonate: Any = None  # with the detonate head (`Level1Config.contract`), else None
+    charge: Any = None  # with the charge head (`Level1Config.contract`), else None
     sights: Any = None  # with the sights head (`Level1Config.contract`), else None
 
 
@@ -323,10 +325,22 @@ def _has_mask(has: Any) -> Any:
     return jnp.stack([jnp.ones(has.shape, jnp.bool_), has], axis=-1)
 
 
+def _charge_mask(obs: Observation, none: Any) -> Any:
+    """R x L x 4: nothing, set the charge off, plant one, take the lying one back. `none` (R x L) is false."""
+    lies = none if obs.own_charge is None else jnp.asarray(obs.own_charge, jnp.bool_)
+    plants = none if obs.own_plant is None else jnp.asarray(obs.own_plant, jnp.bool_)
+    return jnp.stack([jnp.ones_like(lies), lies, plants, lies], axis=-1)
+
+
 def _gun_masks(obs: Observation, shape: tuple[int, ...]) -> dict[str, Any]:
-    """The masks of the fire-mode head (R x L x modes) and of the bipod, light, detonate and sights heads (R x L x 2):
-    the modes the gun in hand has, a switch only for what the bot has, and the trigger only while its charge lies.
-    Without these fields in the observation only the first choice is possible."""
+    """The masks of the fire-mode head (R x L x modes), of the bipod, light and sights heads (R x L x 2) and of the charge head
+    (R x L x 4): the modes the gun in hand has, a switch only for what the bot has, the trigger and taking the charge
+    back only while its charge lies, and planting only at a surface with a charge in the kit. Without these fields in
+    the observation only the first choice is possible.
+
+    To plant and to take back win over the aim, the fire, the reload, the throw, the primitive, the pickup and the
+    move of the same decision (`mapgen.sim.level0order.with_charge`). Those heads stay open, and their choice does not
+    count."""
     first = jnp.broadcast_to(jnp.arange(len(ORDERED_FIRE_MODES)) == 0, (*shape, len(ORDERED_FIRE_MODES)))
     none = jnp.zeros(shape, jnp.bool_)
     lights = None if obs.own_lights is None else jnp.asarray(obs.own_lights) > 0.0  # `weaponlights.OWN_FIELDS`
@@ -337,7 +351,7 @@ def _gun_masks(obs: Observation, shape: tuple[int, ...]) -> dict[str, Any]:
         "siderail": _has_mask(none if lights is None else lights[..., 0] | lights[..., 1]),
         "night_vision": _has_mask(none if lights is None else lights[..., 3]),
         "sights": _has_mask(none if obs.has_sights is None else obs.has_sights),
-        "detonate": _has_mask(none if obs.own_charge is None else obs.own_charge),
+        "charge": _charge_mask(obs, none),
     }
 
 
@@ -453,7 +467,7 @@ def scripted_choices(obs: Observation) -> Choices:
         bipod=zero,
         siderail=zero,
         night_vision=zero,
-        detonate=zero,
+        charge=zero,
         sights=zero if obs.has_sights is None else (sights_wanted(intent) & obs.has_sights).astype(jnp.int32),
     )
 
@@ -508,6 +522,7 @@ def orders_from_choices(obs: Observation, choices: Choices, move_row: Any) -> He
     speed_choice = jnp.where(launches & (speed_choice == SPRINT), RUN, speed_choice)
     prone = (jnp.asarray(choices.stance) == PRONE) & (speed_choice != SPRINT)
     kinds = jnp.asarray(THROW_KINDS, jnp.int32)
+    charge = jnp.zeros(aim.shape, jnp.int32) if choices.charge is None else choices.charge
     orders = HeadOrders(
         speed=jnp.where(
             speed_choice == SPRINT, SPRINT_SPEED, jnp.where(speed_choice == RUN, RUN_SPEED, WALK_SPEED)
@@ -531,11 +546,13 @@ def orders_from_choices(obs: Observation, choices: Choices, move_row: Any) -> He
         bipod=jnp.zeros(aim.shape, jnp.bool_) if choices.bipod is None else jnp.asarray(choices.bipod) == 1,
         siderail=None if choices.siderail is None else jnp.asarray(choices.siderail) == 1,
         night_vision=None if choices.night_vision is None else jnp.asarray(choices.night_vision) == 1,
-        detonate=jnp.zeros(aim.shape, jnp.bool_) if choices.detonate is None else jnp.asarray(choices.detonate) == 1,
         # A bot that has no such choice follows the rule.
         sights=jnp.full(aim.shape, SIGHTS_BY_RULE, jnp.int32)
         if choices.sights is None or obs.has_sights is None
         else jnp.where(obs.has_sights, jnp.asarray(choices.sights, jnp.int32), SIGHTS_BY_RULE),
+        detonate=jnp.asarray(charge) == CHARGE_DETONATE,
+        plant=jnp.asarray(charge) == CHARGE_PLANT,
+        take_back=jnp.asarray(charge) == CHARGE_TAKE_BACK,
         fire_mode=jnp.full(aim.shape, FIRE_WEAPON, jnp.int32)
         if choices.fire_mode is None
         else jnp.asarray(ORDERED_FIRE_MODES, jnp.int32)[jnp.asarray(choices.fire_mode)],
@@ -612,7 +629,7 @@ def choose(obs: Observation, logits: dict[str, Any], key: Any = None) -> Choices
     picked.setdefault("urgency", jnp.full(shape, URGENCIES.index(SCRIPTED_URGENCY), jnp.int32))
     picked.setdefault("primitive_hold", jnp.zeros(shape, jnp.int32))
     picked.setdefault("pickup", jnp.full(shape, PICKUP_NONE, jnp.int32))
-    for name in ("switch", "fire_mode", "bipod", "siderail", "night_vision", "detonate", "sights"):
+    for name in ("switch", "fire_mode", "bipod", "siderail", "night_vision", "charge", "sights"):
         picked.setdefault(name, jnp.zeros(shape, jnp.int32))
     return Choices(**picked)
 
@@ -697,6 +714,10 @@ __all__ = [
     "AIM_GOAL",
     "AIM_MOVE",
     "AIM_NONE",
+    "CHARGE_DETONATE",
+    "CHARGE_NONE",
+    "CHARGE_PLANT",
+    "CHARGE_TAKE_BACK",
     "CHOICE_ORDER",
     "HEAD_NAMES",
     "HEAD_SIZES",

@@ -727,6 +727,15 @@ def next_power_of_two(n: int) -> int:
     return 1 << max(n - 1, 0).bit_length()
 
 
+# The fields of `TeamOrders` that ask something of a bot's charge. They live in the core state only.
+_CHARGE_ASKS: Final = ("detonate", "plant", "take_back")
+
+
+def _with_ask(asks: Any, players: Any, ask: Any, observed: Any) -> Any:
+    """`asks` (A) with what the living `players` of a team ask (`ask`; None: nothing)."""
+    return asks if ask is None else asks.at[players].set(ask & observed.alive)
+
+
 # What `JaxBatch._eyes` reads of the state.
 _EYE_KEYS: Final = frozenset({"positions", "eye_offset", "alive", "crouched", "prone", "eye_z"})
 
@@ -5187,7 +5196,7 @@ class JaxPolicies:
         aims = jnp.full(agents, -1, jnp.int32)
         switches = jnp.full(agents, -1, jnp.int32)
         hurries = jnp.full(agents, jnp.inf, jnp.float32)
-        triggers = jnp.zeros(agents, jnp.bool_)
+        charge_asks = {name: jnp.zeros(agents, jnp.bool_) for name in _CHARGE_ASKS}
         squared = agent_squared_distances(core["positions"])
         seen_mates = (mates["sight"] if mates else batch.teammate_sight(core, tick)) if self._stock_teams else None
         team_keys = jax.random.split(key, len(self.teams))
@@ -5222,14 +5231,12 @@ class JaxPolicies:
             for field in TeamOrders._fields:
                 value = getattr(orders, field)
                 # A weapon switch or a trigger is a request of one tick: it lives in the core state only.
-                if value is not None and field not in ("switch_to", "hurry_over", "detonate"):
+                if value is not None and field not in ("switch_to", "hurry_over", *_CHARGE_ASKS):
                     new_own[f"{field}.{team}"] = value.astype(own[f"{field}.{team}"].dtype)
             players = jnp.asarray(self._players[team])
             if orders.switch_to is not None:
                 switches = switches.at[players].set(jnp.where(observed.alive, orders.switch_to, -1).astype(jnp.int32))
-            triggers = (
-                triggers if orders.detonate is None else triggers.at[players].set(orders.detonate & observed.alive)
-            )
+            charge_asks = {n: _with_ask(a, players, getattr(orders, n), observed) for n, a in charge_asks.items()}
             hurries = hurries if orders.hurry_over is None else hurries.at[players].set(orders.hurry_over)
             reload = scripted_reload(observed) if orders.reload is None else orders.reload
             if reload is not None:
@@ -5257,7 +5264,13 @@ class JaxPolicies:
             "throw_request_area": jnp.where(decide, throw_areas, -1),
             "switch_to": jnp.where(decide, switches, -1),
             # The hook of the explosives puts it into the state when charges are on.
-            **({"detonate_request": decide & triggers} if "detonate_request" in core else {}),
+            **({"detonate_request": decide & charge_asks["detonate"]} if "detonate_request" in core else {}),
+            # These two are buttons that a bot holds down until its next decision.
+            **{
+                f"{name}_request": jnp.where(decide, charge_asks[name], core[f"{name}_request"])
+                for name in ("plant", "take_back")
+                if f"{name}_request" in core
+            },
             **({"hurry_over": jnp.where(decide, hurries, core["hurry_over"])} if "hurry_over" in core else {}),
         }
         if "aim_request" in core:

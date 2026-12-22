@@ -65,6 +65,8 @@ CHARGE_THERE: Point = (2 * SPACING, 2 * SPACING, 0.0)
 # hand, and its trigger is not ready yet. It is far from the spawn area, for the damage to its teammate.
 OUT_OF_REACH: Point = (1700.0, 0.0, 0.0)
 GETS_AWAY = 12
+# Under the edge of the plateau, with its side before the eyes.
+AT_THE_CLIFF: Point = (world.EDGE + 30.0, 0.0, 0.0)
 # Nobody dies of a charge, so each bot shows all that it takes.
 TOUGH = 1000.0
 
@@ -78,7 +80,8 @@ class Scene(NamedTuple):
     which the thrower lives again. `asks_gun`: from the start, the thrower waits for the gun that its enemies carry.
     `leaves_after`: the steps after the throw began at which the thrower stands `OUT_OF_REACH`. `then_frag`: the step
     from which the thrower asks for a frag at `THERE` instead. `health`: what each bot starts with. `suppressed`: the
-    suppression that a round has just given to each bot. The thrower asks at every step to set off a charge."""
+    suppression that a round has just given to each bot. The thrower asks at every step to set off a charge. `plants`:
+    the thrower stands `AT_THE_CLIFF`, and lays its charge in its own area."""
 
     kind: int = FRAG
     target: Point = THERE
@@ -95,6 +98,7 @@ class Scene(NamedTuple):
     then_frag: int | None = None
     health: float = 100.0
     suppressed: float = 0.0
+    plants: bool = False
 
 
 def _around(distance: float, middle: Point = THERE) -> tuple[Point, Point, Point]:
@@ -137,6 +141,7 @@ SCENES: Final[dict[str, Scene]] = {
     "dies_after_press": _charge(leaves_after=GETS_AWAY, dies_after=25),
     # The charge lies after 1.4 s, a frag goes off 5.4 s after its press, and the round clock stops at 8 s.
     "frag_at_charge": _charge(then_frag=16),
+    "planted": _charge(leaves_after=GETS_AWAY, target=HERE, plants=True),
     **{f"launcher_{k}": Scene(kind=LAUNCHER, others=_around(SAFE)) for k in range(LAUNCHES)},
 }
 NAMES: Final = tuple(SCENES)
@@ -299,7 +304,7 @@ def _order_pickup(env: Any) -> None:
 def _play(env: Any, step: Callable[[int], None]) -> dict[str, Played]:
     """Play every scene in `env`, one `step` at a time, with the bots held where they stand and their guns empty."""
     batch, scenes = env.batch, list(SCENES.values())
-    places = np.asarray([[HERE, *t.others] for t in scenes], np.float32)
+    places = np.asarray([[AT_THE_CLIFF if t.plants else HERE, *t.others] for t in scenes], np.float32)
     areas = np.asarray(batch.area_at(jnp.asarray(places)))
     kinds: Any = np.asarray([max(t.kind, 0) for t in scenes])
     rows = np.arange(len(scenes))
@@ -355,6 +360,7 @@ class Asked(NamedTuple):
 
     kind: Any
     area: Any
+    plants: Any  # its charge, on the side of the plateau
 
 
 def _throws(params: Any, asked: Asked, own: Any, order: Any) -> tuple[Any, Any]:
@@ -366,6 +372,10 @@ def _throws(params: Any, asked: Asked, own: Any, order: Any) -> tuple[Any, Any]:
         throw_area=asked.area,
         fire=jnp.bool_(False),
         detonate=jnp.bool_(True),
+        plant=asked.plants,
+        take_back=jnp.bool_(False),
+        has_aim_point=asked.plants,
+        aim_point=jnp.asarray([world.EDGE, 0.0, EYE_HEIGHT], jnp.float32),
         crouch=jnp.bool_(False),
         move_to=jnp.int32(-1),
         has_move_point=jnp.bool_(False),
@@ -380,8 +390,11 @@ def _asked(step: int = 0) -> Asked:
     kinds = np.asarray(
         [[FRAG if frag else t.kind, NOTHING] for t, frag in zip(SCENES.values(), frags, strict=True)], np.int32
     )
+    plants = np.asarray([[t.plants, False] for t in SCENES.values()])
     targets = [THERE if frag else t.target for t, frag in zip(SCENES.values(), frags, strict=True)]
-    return Asked(kinds, np.asarray([[_area(target), -1] for target in targets], np.int32))
+    areas = np.asarray([[_area(target), -1] for target in targets], np.int32)
+    # A bot that plants does not throw.
+    return Asked(kinds, areas, plants)
 
 
 @functools.cache
@@ -403,7 +416,7 @@ def _env_level1() -> Level1Env:
         3,
         episode=Level1Episode((Level0Knobs(),) * 4, SERVER),
         explosive_tables=_yard_tables(),
-        level0=Level0Plug(_throws, carry=Asked(jnp.int32(-1), jnp.int32(-1))),
+        level0=Level0Plug(_throws, carry=Asked(jnp.int32(-1), jnp.int32(-1), jnp.bool_(False))),
         hull_field=world.field_of(source),
     )
     world.set_carry(env, asked)
@@ -467,6 +480,9 @@ def level2() -> dict[str, Played]:
     def step(k: int) -> None:
         asked = _asked(k)
         utility = np.where(asked.kind >= 0, asked.kind + 1, UTILITY_NONE).astype(np.int32)
+        if k == 0:
+            # In its first tick a bot does not know yet that it stands at a surface.
+            utility = np.where(asked.plants, UTILITY_NONE, utility)
         env.set_orders(idle._replace(utility=utility, utility_area=asked.area))
         env.set_orders(idle, side="defend")
         env.tick()

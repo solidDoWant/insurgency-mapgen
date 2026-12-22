@@ -128,6 +128,7 @@ from mapgen.sim.ordercontract import (
     GOAL_STATUS_NONE,
     GOAL_TAKE,
     URGENCIES,
+    UTILITY_C4,
     UTILITY_DEADLINE,
     UTILITY_NONE,
     UTILITY_STATUS_DONE,
@@ -723,7 +724,11 @@ def _commanded_attack(
     orders = scripted_command(intents, obs)._replace(throw_kind=intents.throw_kind, throw_area=intents.throw_area)
     # An order for a charge is an order to use it: the bot lays it, and sets it off at the first decision at which the
     # blast does not reach the bot itself (`charge_hold` of the explosives). With no charge lying the ask does nothing.
-    orders = orders._replace(detonate=live)
+    # In the area of the order the bot plants it instead, where a surface is near (`level0order.with_charge`). That
+    # takes a few decisions, so this order stands; the bot has one charge.
+    here = asked & (state.orders.utility == UTILITY_C4) & (state.orders.utility_area == obs.nav_area)
+    orders = orders._replace(detonate=live, plant=here)
+    asked = asked & ~here
     spent = state.orders._replace(
         utility=jnp.where(asked, UTILITY_NONE, state.orders.utility).astype(jnp.int32),
         utility_area=jnp.where(asked, -1, state.orders.utility_area).astype(jnp.int32),

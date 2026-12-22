@@ -290,6 +290,7 @@ def flat_input(obs: Observation) -> Any:  # noqa: PLR0912, PLR0915
     if obs.own_charge is not None:
         # Only with charges on. `charge_reach` is a mask of the throw head and not an input.
         parts += [own(obs.own_charge), own(jnp.asarray(obs.own_charge_position, f) / UNITS)]
+        parts += [own(obs.own_plant), own(jnp.asarray(obs.own_plant_position, f) / UNITS)]
     if obs.own_speed is not None:
         # Only with the level-0 state switch on, so the input keeps its width with it off.
         parts += [

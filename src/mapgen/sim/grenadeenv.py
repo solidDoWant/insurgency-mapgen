@@ -102,6 +102,13 @@ MOLOTOV_RELEASE: Final = 2.14
 CHARGE_RELEASE: Final = 0.94
 TRIGGER_READY: Final = 1.24
 TRIGGER_DRAW: Final = 1.24
+# Planting a C4 (static read of `CINSRemoteBase`, and the lengths of the animations of its view model): how far from the
+# eye the surface can be, the seconds from the press until the charge is out, and from then until the trigger is ready.
+PLANT_REACH: Final = 48.0
+PLANT_SECONDS: Final = 0.57
+PLANT_READY: Final = 1.03
+# Taking a lying charge back with the trigger in hand: the trigger is put away and the charge drawn before the next use.
+TAKE_BACK_SECONDS: Final = 1.28
 # Seconds from a blast that reaches a lying charge until the charge goes off (measured: 0.72 to 0.75).
 HIT_FUSE: Final = 0.73
 # How each of `ENTITIES` slides after it lands (`mapgen.sim.grenadebounce`).
