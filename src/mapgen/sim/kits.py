@@ -14,7 +14,7 @@ measured yet takes them from a measured weapon of the same class (`STAND_INS`); 
 weapons that did, and `report_block` marks them ``stand-in`` in the calibration report. It also lists the
 stock class kit primaries too (`loadout.kit_primaries`). A weapon with no measured rack time takes the rack time of
 the same stand-in (`rack_stand_ins`), also marked ``stand-in`` in the report. A weapon with no measured draw time
-takes the stand-in's in `kit_guns`; so does a weapon with no measured holster (`holster_stand_ins`, marked
+takes the stand-in's in `kit_guns`; so does a weapon with no holster time (`holster_stand_ins`, marked
 ``stand-in`` in ``kits.holsters``), and one with neither holsters for its own draw time.
 """
 
@@ -141,7 +141,7 @@ def rack_stand_ins(
 def holster_stand_ins(
     weapons: Sequence[str], table: Mapping[str, Gun] | None = None, sources: Mapping[str, str] = STAND_INS
 ) -> dict[str, str]:
-    """The weapons among `weapons` with no measured holster whose stand-in (`sources`) has one, with that stand-in. A
+    """The weapons among `weapons` with no holster time whose stand-in (`sources`) has one, with that stand-in. A
     weapon with neither keeps its draw time as the holster (`mapgen.sim.jaxguns.switch_seconds`)."""
     table = guns.GUNS if table is None else table
     return {

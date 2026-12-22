@@ -22,6 +22,7 @@ def _files() -> dict[str, bytes]:
             [
                 ("ready", "ACT_VM_READY", 30.0, 61, [(0.1, 46)]),
                 ("draw", "ACT_VM_DRAW", 30.0, 22, []),
+                ("put", "ACT_VM_HOLSTER", 34.0, 20, []),
                 ("rl", "ACT_VM_RELOAD", 30.0, 91, [(0.1, 5004), (0.5, 46)]),
             ],
             ["v_a_anims.mdl"],
@@ -40,6 +41,8 @@ def test_columns_come_from_the_activities_with_the_first_sequence_winning() -> N
         "empty": pytest.approx(2.1, abs=T.TICK),
         "rack": 2.0,
         "draw": pytest.approx(0.7, abs=T.TICK),
+        # 19 frames at 34 a second, cut to 4 decimals and not rounded up to a tick.
+        "holster": 0.5588,
         # The rest of the sequence after the event, up to a tick, and one tick more.
         "reload_fire_gap": pytest.approx(1.5 + T.TICK, abs=1e-3),
         "empty_fire_gap": pytest.approx(0.90625 + T.TICK, abs=1e-3),
@@ -79,6 +82,11 @@ def test_theater_rates_divide_the_reload_and_draw_times() -> None:
     assert derived["rack"] == 1.0
     assert derived["draw"] == pytest.approx(0.35, abs=T.TICK)
     assert (derived["draw"] or 0) >= 0.35
+
+
+def test_the_holster_rate_of_the_theater_divides_the_holster() -> None:
+    models = M.load(reader(_files()), "v_a.mdl")
+    assert T.derive(models, {"holster_speed": 2.0})["holster"] == 0.2794
 
 
 @pytest.mark.parametrize("rate", [0, -1.0, "fast"])
@@ -188,7 +196,7 @@ def test_apply_takes_the_measured_value_only_where_the_derivation_does_not_settl
     measured = {"tactical": 2.0, "empty": 3.0, "rack": 1.0, "draw": None}
     table = {"weapon_a": {"tactical": 2.01, "empty": 2.5, "rack": None, "draw": 0.7}}
     got = T.apply("weapon_a", measured, table, round_by_round=False, measured_cells={"weapon_a": frozenset({"empty"})})
-    gaps = {"reload_fire_gap": None, "empty_fire_gap": None}
+    gaps = {"holster": None, "reload_fire_gap": None, "empty_fire_gap": None}
     assert got == {"tactical": 2.01, "empty": 3.0, "rack": 1.0, "draw": 0.7, **gaps}
     assert T.apply("weapon_b", measured, table, round_by_round=False, measured_cells={}) == {**measured, **gaps}
     rounds = T.apply("weapon_a", measured, table, round_by_round=True, measured_cells={})

@@ -1,5 +1,5 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "tick": 0.015625,
   "underbarrel": {
     "weapon_gp25_he": {
@@ -107,15 +107,17 @@
     "weapon_9mmsidearm": {
       "draw": 0.4687,
       "empty": 1.2343,
-      "empty_fire_gap": null,
+      "empty_fire_gap": 0.5625,
+      "holster": 0.4571,
       "rack": 1.2812,
-      "reload_fire_gap": null,
+      "reload_fire_gap": 0.3906,
       "tactical": 1.2343
     },
     "weapon_acr": {
       "draw": 0.6093,
       "empty": 2.5468,
       "empty_fire_gap": 2.2187,
+      "holster": 0.5,
       "rack": 2.1406,
       "reload_fire_gap": 1.5625,
       "tactical": 2.3125
@@ -124,6 +126,7 @@
       "draw": 0.7187,
       "empty": 2.0468,
       "empty_fire_gap": 2.4531,
+      "holster": 0.6129,
       "rack": 1.9687,
       "reload_fire_gap": 1.5156,
       "tactical": 2.0468
@@ -132,6 +135,7 @@
       "draw": 0.7187,
       "empty": 2.2812,
       "empty_fire_gap": 2.2187,
+      "holster": 0.5588,
       "rack": 2.1875,
       "reload_fire_gap": 0.9218,
       "tactical": 2.2812
@@ -140,6 +144,7 @@
       "draw": 0.7187,
       "empty": 2.1718,
       "empty_fire_gap": 2.3281,
+      "holster": 0.5588,
       "rack": 2.0468,
       "reload_fire_gap": 1.0156,
       "tactical": 2.1718
@@ -148,6 +153,7 @@
       "draw": 0.7187,
       "empty": 2.2812,
       "empty_fire_gap": 2.2187,
+      "holster": 0.5588,
       "rack": 2.0468,
       "reload_fire_gap": 0.9218,
       "tactical": 2.2812
@@ -155,15 +161,17 @@
     "weapon_asval": {
       "draw": 0.7187,
       "empty": 2.1718,
-      "empty_fire_gap": null,
+      "empty_fire_gap": 2.3593,
+      "holster": 0.6176,
       "rack": 1.8125,
-      "reload_fire_gap": null,
+      "reload_fire_gap": 1.0625,
       "tactical": 2.1718
     },
     "weapon_at4": {
       "draw": 0.9687,
       "empty": null,
       "empty_fire_gap": null,
+      "holster": 1.0,
       "rack": 3.3906,
       "reload_fire_gap": null,
       "tactical": null
@@ -171,15 +179,17 @@
     "weapon_beretta93r": {
       "draw": 0.7343,
       "empty": 3.2187,
-      "empty_fire_gap": null,
+      "empty_fire_gap": 1.0156,
+      "holster": 0.7333,
       "rack": 1.6718,
-      "reload_fire_gap": null,
+      "reload_fire_gap": 0.625,
       "tactical": 2.4375
     },
     "weapon_c96carbine": {
       "draw": 1.5,
       "empty": 2.2656,
       "empty_fire_gap": 2.9218,
+      "holster": 0.8333,
       "rack": 1.5,
       "reload_fire_gap": 1.5312,
       "tactical": 2.2656
@@ -188,6 +198,7 @@
       "draw": 0.7343,
       "empty": 2.8437,
       "empty_fire_gap": 1.7968,
+      "holster": 0.6333,
       "rack": 1.5468,
       "reload_fire_gap": 0.8281,
       "tactical": 2.2812
@@ -196,6 +207,7 @@
       "draw": 0.7187,
       "empty": 2.875,
       "empty_fire_gap": 1.6875,
+      "holster": 0.5588,
       "rack": 2.25,
       "reload_fire_gap": 1.1562,
       "tactical": 2.7031
@@ -204,6 +216,7 @@
       "draw": 0.4687,
       "empty": null,
       "empty_fire_gap": null,
+      "holster": 0.4857,
       "rack": 2.5468,
       "reload_fire_gap": null,
       "tactical": null
@@ -212,6 +225,7 @@
       "draw": 0.7187,
       "empty": 2.875,
       "empty_fire_gap": 1.6875,
+      "holster": 0.5588,
       "rack": 2.25,
       "reload_fire_gap": 1.1562,
       "tactical": 2.7031
@@ -219,23 +233,26 @@
     "weapon_combatcommander": {
       "draw": 0.4375,
       "empty": 1.5468,
-      "empty_fire_gap": null,
+      "empty_fire_gap": 1.3593,
+      "holster": 0.4285,
       "rack": 1.2812,
-      "reload_fire_gap": null,
+      "reload_fire_gap": 0.875,
       "tactical": 1.7812
     },
     "weapon_deagle": {
       "draw": 0.4687,
       "empty": 1.9375,
-      "empty_fire_gap": null,
+      "empty_fire_gap": 0.9218,
+      "holster": 0.4571,
       "rack": 1.2812,
-      "reload_fire_gap": null,
+      "reload_fire_gap": 0.6875,
       "tactical": 1.9375
     },
     "weapon_doi2ins_m1897": {
       "draw": 0.7187,
       "empty": 2.2343,
-      "empty_fire_gap": null,
+      "empty_fire_gap": 0.6875,
+      "holster": 0.5588,
       "rack": 2.1718,
       "reload_fire_gap": null,
       "tactical": null
@@ -244,6 +261,7 @@
       "draw": 0.7343,
       "empty": 2.9062,
       "empty_fire_gap": 2.625,
+      "holster": 0.6333,
       "rack": 2.2812,
       "reload_fire_gap": 1.3593,
       "tactical": 2.3437
@@ -252,6 +270,7 @@
       "draw": 1.3593,
       "empty": 2.5,
       "empty_fire_gap": 5.75,
+      "holster": 0.5588,
       "rack": 4.5156,
       "reload_fire_gap": 2.8906,
       "tactical": 2.5
@@ -260,6 +279,7 @@
       "draw": 0.7187,
       "empty": 2.9062,
       "empty_fire_gap": 1.6562,
+      "holster": 0.5588,
       "rack": 2.25,
       "reload_fire_gap": 0.9531,
       "tactical": 2.9062
@@ -268,6 +288,7 @@
       "draw": 0.7187,
       "empty": 2.2812,
       "empty_fire_gap": 2.0937,
+      "holster": 0.5588,
       "rack": 1.8125,
       "reload_fire_gap": 0.8281,
       "tactical": 2.2812
@@ -276,6 +297,7 @@
       "draw": 0.7187,
       "empty": 2.4375,
       "empty_fire_gap": 2.2031,
+      "holster": 0.5588,
       "rack": 1.8281,
       "reload_fire_gap": 1.1562,
       "tactical": 2.0
@@ -283,15 +305,17 @@
     "weapon_fiveseven": {
       "draw": 0.5,
       "empty": 1.9687,
-      "empty_fire_gap": null,
+      "empty_fire_gap": 0.8906,
+      "holster": 0.5,
       "rack": 1.2812,
-      "reload_fire_gap": null,
+      "reload_fire_gap": 0.75,
       "tactical": 1.9375
     },
     "weapon_g33": {
       "draw": 0.7187,
       "empty": 2.2343,
       "empty_fire_gap": 2.125,
+      "holster": 0.5588,
       "rack": 1.8125,
       "reload_fire_gap": 0.8593,
       "tactical": 2.2343
@@ -300,6 +324,7 @@
       "draw": 0.6093,
       "empty": 2.5468,
       "empty_fire_gap": 2.2187,
+      "holster": 0.5,
       "rack": 2.1406,
       "reload_fire_gap": 1.5625,
       "tactical": 2.3125
@@ -308,6 +333,7 @@
       "draw": 0.7187,
       "empty": 2.1875,
       "empty_fire_gap": 2.875,
+      "holster": 0.5588,
       "rack": 2.6093,
       "reload_fire_gap": 1.3906,
       "tactical": 2.1875
@@ -315,31 +341,35 @@
     "weapon_glock17": {
       "draw": 0.7187,
       "empty": 1.9375,
-      "empty_fire_gap": null,
+      "empty_fire_gap": 1.2968,
+      "holster": 0.4571,
       "rack": 1.5781,
-      "reload_fire_gap": null,
+      "reload_fire_gap": 0.8593,
       "tactical": 1.9375
     },
     "weapon_glock18": {
       "draw": 0.7187,
       "empty": 1.9375,
-      "empty_fire_gap": null,
+      "empty_fire_gap": 1.2968,
+      "holster": 0.4571,
       "rack": 1.5781,
-      "reload_fire_gap": null,
+      "reload_fire_gap": 0.8593,
       "tactical": 1.9375
     },
     "weapon_glock33": {
       "draw": 0.5,
       "empty": 1.9687,
-      "empty_fire_gap": null,
+      "empty_fire_gap": 0.8906,
+      "holster": 0.5,
       "rack": 1.2812,
-      "reload_fire_gap": null,
+      "reload_fire_gap": 0.75,
       "tactical": 1.9375
     },
     "weapon_gol": {
       "draw": 0.7187,
       "empty": null,
       "empty_fire_gap": null,
+      "holster": 0.5588,
       "rack": 2.9687,
       "reload_fire_gap": null,
       "tactical": null
@@ -348,6 +378,7 @@
       "draw": 0.7187,
       "empty": 2.8437,
       "empty_fire_gap": 1.7187,
+      "holster": 0.5588,
       "rack": 2.25,
       "reload_fire_gap": 1.1562,
       "tactical": 2.7031
@@ -355,15 +386,17 @@
     "weapon_hkusp": {
       "draw": 0.5,
       "empty": 1.7343,
-      "empty_fire_gap": null,
+      "empty_fire_gap": 1.125,
+      "holster": 0.5,
       "rack": 1.875,
-      "reload_fire_gap": null,
+      "reload_fire_gap": 0.9531,
       "tactical": 1.8437
     },
     "weapon_honeybadger": {
       "draw": 0.7187,
       "empty": 2.875,
       "empty_fire_gap": 1.6875,
+      "holster": 0.5588,
       "rack": 2.25,
       "reload_fire_gap": 1.1562,
       "tactical": 2.7031
@@ -372,6 +405,7 @@
       "draw": 0.7343,
       "empty": null,
       "empty_fire_gap": null,
+      "holster": 0.5588,
       "rack": 2.9687,
       "reload_fire_gap": null,
       "tactical": null
@@ -380,6 +414,7 @@
       "draw": 0.625,
       "empty": 2.5781,
       "empty_fire_gap": 1.9531,
+      "holster": 0.5588,
       "rack": 2.2812,
       "reload_fire_gap": 1.0937,
       "tactical": 2.1093
@@ -388,6 +423,7 @@
       "draw": 0.7187,
       "empty": null,
       "empty_fire_gap": null,
+      "holster": 0.5483,
       "rack": 2.1718,
       "reload_fire_gap": null,
       "tactical": null
@@ -396,6 +432,7 @@
       "draw": 0.7187,
       "empty": 2.2812,
       "empty_fire_gap": 2.0937,
+      "holster": 0.5588,
       "rack": 1.8125,
       "reload_fire_gap": 0.8281,
       "tactical": 2.2812
@@ -404,6 +441,7 @@
       "draw": 0.7187,
       "empty": 2.5781,
       "empty_fire_gap": 1.9843,
+      "holster": 0.5588,
       "rack": 2.25,
       "reload_fire_gap": 1.0156,
       "tactical": 2.8437
@@ -412,6 +450,7 @@
       "draw": 1.0468,
       "empty": null,
       "empty_fire_gap": null,
+      "holster": 1.0,
       "rack": 3.3906,
       "reload_fire_gap": null,
       "tactical": null
@@ -419,7 +458,8 @@
     "weapon_m1014": {
       "draw": 0.7343,
       "empty": 2.6093,
-      "empty_fire_gap": null,
+      "empty_fire_gap": 0.7968,
+      "holster": 0.6333,
       "rack": 2.2031,
       "reload_fire_gap": null,
       "tactical": null
@@ -428,6 +468,7 @@
       "draw": 0.7187,
       "empty": 2.7343,
       "empty_fire_gap": 2.2968,
+      "holster": 0.5588,
       "rack": 1.5,
       "reload_fire_gap": 0.7968,
       "tactical": 2.7343
@@ -436,6 +477,7 @@
       "draw": 0.7187,
       "empty": 3.0156,
       "empty_fire_gap": 2.0156,
+      "holster": 0.5588,
       "rack": 1.5,
       "reload_fire_gap": 0.5156,
       "tactical": 3.0156
@@ -444,6 +486,7 @@
       "draw": 0.7343,
       "empty": 2.8437,
       "empty_fire_gap": 1.7968,
+      "holster": 0.6333,
       "rack": 1.5468,
       "reload_fire_gap": 0.8281,
       "tactical": 2.2812
@@ -452,6 +495,7 @@
       "draw": 0.7187,
       "empty": 2.8437,
       "empty_fire_gap": 1.7187,
+      "holster": 0.5588,
       "rack": 2.25,
       "reload_fire_gap": 1.0156,
       "tactical": 2.8437
@@ -459,15 +503,17 @@
     "weapon_m1911seriespistol": {
       "draw": 0.4687,
       "empty": 1.2968,
-      "empty_fire_gap": null,
+      "empty_fire_gap": 0.625,
+      "holster": 0.4571,
       "rack": 1.2812,
-      "reload_fire_gap": null,
+      "reload_fire_gap": 0.4687,
       "tactical": 1.2968
     },
     "weapon_m1918bar": {
       "draw": 1.5625,
       "empty": 4.9218,
       "empty_fire_gap": 1.5156,
+      "holster": 0.6969,
       "rack": 3.2343,
       "reload_fire_gap": 1.5156,
       "tactical": 3.5468
@@ -476,6 +522,7 @@
       "draw": 0.7343,
       "empty": 4.0781,
       "empty_fire_gap": 0.5625,
+      "holster": 0.6666,
       "rack": 1.5,
       "reload_fire_gap": 0.625,
       "tactical": 2.4687
@@ -484,6 +531,7 @@
       "draw": 0.7343,
       "empty": 2.1718,
       "empty_fire_gap": 2.4531,
+      "holster": 0.7333,
       "rack": 1.5,
       "reload_fire_gap": 1.0156,
       "tactical": 2.1406
@@ -492,6 +540,7 @@
       "draw": 1.8437,
       "empty": 2.1718,
       "empty_fire_gap": 2.2812,
+      "holster": 0.8484,
       "rack": 2.7031,
       "reload_fire_gap": 2.2812,
       "tactical": 3.5937
@@ -500,6 +549,7 @@
       "draw": 0.9062,
       "empty": 9.2812,
       "empty_fire_gap": 1.8281,
+      "holster": 0.6285,
       "rack": 2.6093,
       "reload_fire_gap": 1.8906,
       "tactical": 7.1875
@@ -508,6 +558,7 @@
       "draw": 0.9062,
       "empty": 9.2812,
       "empty_fire_gap": 1.8281,
+      "holster": 0.6285,
       "rack": 2.6093,
       "reload_fire_gap": 1.8906,
       "tactical": 7.1875
@@ -516,6 +567,7 @@
       "draw": 0.7187,
       "empty": null,
       "empty_fire_gap": null,
+      "holster": 0.5588,
       "rack": 2.9687,
       "reload_fire_gap": null,
       "tactical": null
@@ -523,15 +575,17 @@
     "weapon_m45seriespistol": {
       "draw": 0.4687,
       "empty": 1.2968,
-      "empty_fire_gap": null,
+      "empty_fire_gap": 0.625,
+      "holster": 0.4571,
       "rack": 1.2812,
-      "reload_fire_gap": null,
+      "reload_fire_gap": 0.4687,
       "tactical": 1.2968
     },
     "weapon_m4a1": {
       "draw": 0.7187,
       "empty": 2.8437,
       "empty_fire_gap": 1.7187,
+      "holster": 0.5588,
       "rack": 2.25,
       "reload_fire_gap": 1.0156,
       "tactical": 2.8437
@@ -540,6 +594,7 @@
       "draw": 0.7187,
       "empty": 2.8437,
       "empty_fire_gap": 1.7187,
+      "holster": 0.5588,
       "rack": 2.25,
       "reload_fire_gap": 1.1562,
       "tactical": 2.7031
@@ -548,6 +603,7 @@
       "draw": 0.7187,
       "empty": 2.2343,
       "empty_fire_gap": 0.6875,
+      "holster": 0.5588,
       "rack": 2.1718,
       "reload_fire_gap": null,
       "tactical": null
@@ -556,6 +612,7 @@
       "draw": 0.7187,
       "empty": 2.2343,
       "empty_fire_gap": 0.6875,
+      "holster": 0.5588,
       "rack": 2.1718,
       "reload_fire_gap": null,
       "tactical": null
@@ -564,6 +621,7 @@
       "draw": 0.9062,
       "empty": 9.2812,
       "empty_fire_gap": 1.8281,
+      "holster": 0.8571,
       "rack": 2.6093,
       "reload_fire_gap": 1.8906,
       "tactical": 7.1875
@@ -572,38 +630,43 @@
       "draw": 1.0,
       "empty": null,
       "empty_fire_gap": null,
+      "holster": 1.0,
       "rack": 1.6093,
-      "reload_fire_gap": null,
+      "reload_fire_gap": 0.75,
       "tactical": 3.875
     },
     "weapon_m79_napalm": {
       "draw": 1.0,
       "empty": null,
       "empty_fire_gap": null,
+      "holster": 1.0,
       "rack": 1.6093,
-      "reload_fire_gap": null,
+      "reload_fire_gap": 0.75,
       "tactical": 3.875
     },
     "weapon_m79_smoke": {
       "draw": 1.0,
       "empty": null,
       "empty_fire_gap": null,
+      "holster": 1.0,
       "rack": 1.6093,
-      "reload_fire_gap": null,
+      "reload_fire_gap": 0.75,
       "tactical": 3.875
     },
     "weapon_m9": {
       "draw": 0.4687,
       "empty": 1.9687,
-      "empty_fire_gap": null,
+      "empty_fire_gap": 0.8906,
+      "holster": 0.4571,
       "rack": 1.2812,
-      "reload_fire_gap": null,
+      "reload_fire_gap": 0.625,
       "tactical": 1.9687
     },
     "weapon_mac10": {
       "draw": 0.75,
       "empty": 4.2031,
       "empty_fire_gap": 1.5156,
+      "holster": 0.5757,
       "rack": 2.9218,
       "reload_fire_gap": 1.2031,
       "tactical": 2.4375
@@ -611,15 +674,17 @@
     "weapon_makarov": {
       "draw": 0.4375,
       "empty": 2.5156,
-      "empty_fire_gap": null,
+      "empty_fire_gap": 0.3593,
+      "holster": 0.4571,
       "rack": 1.2812,
-      "reload_fire_gap": null,
+      "reload_fire_gap": 0.5625,
       "tactical": 2.1406
     },
     "weapon_mg42": {
       "draw": 0.9062,
       "empty": 6.9062,
       "empty_fire_gap": 2.0781,
+      "holster": 0.6285,
       "rack": 3.1406,
       "reload_fire_gap": 2.0781,
       "tactical": 6.1562
@@ -628,6 +693,7 @@
       "draw": 0.7187,
       "empty": 2.1718,
       "empty_fire_gap": 2.4531,
+      "holster": 0.5588,
       "rack": 1.5,
       "reload_fire_gap": 0.9843,
       "tactical": 2.1718
@@ -636,6 +702,7 @@
       "draw": 0.7187,
       "empty": 2.8437,
       "empty_fire_gap": 1.7187,
+      "holster": 0.5588,
       "rack": 2.25,
       "reload_fire_gap": 1.0156,
       "tactical": 2.8437
@@ -643,15 +710,17 @@
     "weapon_mk18_m0": {
       "draw": 0.7187,
       "empty": 2.875,
-      "empty_fire_gap": null,
+      "empty_fire_gap": 1.6875,
+      "holster": 0.5588,
       "rack": 2.25,
-      "reload_fire_gap": null,
+      "reload_fire_gap": 1.1562,
       "tactical": 2.7031
     },
     "weapon_mk46": {
       "draw": 0.9062,
       "empty": 4.7656,
       "empty_fire_gap": 6.3437,
+      "holster": 0.6285,
       "rack": 2.6093,
       "reload_fire_gap": 3.1718,
       "tactical": 5.9062
@@ -660,6 +729,7 @@
       "draw": 0.7343,
       "empty": null,
       "empty_fire_gap": null,
+      "holster": 0.5588,
       "rack": 2.9687,
       "reload_fire_gap": null,
       "tactical": null
@@ -668,6 +738,7 @@
       "draw": 0.7031,
       "empty": 3.2343,
       "empty_fire_gap": 1.4218,
+      "holster": 0.5588,
       "rack": 1.7343,
       "reload_fire_gap": 0.8281,
       "tactical": 2.2031
@@ -675,15 +746,17 @@
     "weapon_mp443": {
       "draw": 0.7031,
       "empty": 1.9375,
-      "empty_fire_gap": null,
+      "empty_fire_gap": 0.9218,
+      "holster": 0.6,
       "rack": 1.2031,
-      "reload_fire_gap": null,
+      "reload_fire_gap": 0.75,
       "tactical": 1.9375
     },
     "weapon_mp5": {
       "draw": 0.6562,
       "empty": 3.1406,
       "empty_fire_gap": 1.3906,
+      "holster": 0.5588,
       "rack": 1.1718,
       "reload_fire_gap": 0.8593,
       "tactical": 2.3437
@@ -692,6 +765,7 @@
       "draw": 0.5468,
       "empty": 1.75,
       "empty_fire_gap": 0.7812,
+      "holster": 0.5333,
       "rack": 1.1718,
       "reload_fire_gap": 0.4843,
       "tactical": 1.2968
@@ -700,6 +774,7 @@
       "draw": 0.8437,
       "empty": 3.6406,
       "empty_fire_gap": 1.0468,
+      "holster": 0.5,
       "rack": 1.6093,
       "reload_fire_gap": 1.1875,
       "tactical": 2.0
@@ -708,6 +783,7 @@
       "draw": 0.7187,
       "empty": 2.2968,
       "empty_fire_gap": 0.7031,
+      "holster": 0.5588,
       "rack": 2.2031,
       "reload_fire_gap": null,
       "tactical": null
@@ -716,6 +792,7 @@
       "draw": 0.7343,
       "empty": 3.2187,
       "empty_fire_gap": 1.0156,
+      "holster": 0.7333,
       "rack": 1.6718,
       "reload_fire_gap": 0.625,
       "tactical": 2.4375
@@ -724,6 +801,7 @@
       "draw": 0.6562,
       "empty": 3.1406,
       "empty_fire_gap": 1.5156,
+      "holster": 0.6176,
       "rack": 1.2343,
       "reload_fire_gap": 0.8593,
       "tactical": 2.3437
@@ -732,6 +810,7 @@
       "draw": 0.9062,
       "empty": 9.2812,
       "empty_fire_gap": 1.8281,
+      "holster": 0.6285,
       "rack": 2.6093,
       "reload_fire_gap": 1.8906,
       "tactical": 7.1875
@@ -740,6 +819,7 @@
       "draw": 0.6875,
       "empty": 4.1718,
       "empty_fire_gap": 1.0625,
+      "holster": 0.7419,
       "rack": 1.5781,
       "reload_fire_gap": 0.8906,
       "tactical": 3.0781
@@ -748,6 +828,7 @@
       "draw": 0.6562,
       "empty": null,
       "empty_fire_gap": null,
+      "holster": 0.647,
       "rack": 3.0937,
       "reload_fire_gap": null,
       "tactical": null
@@ -756,14 +837,16 @@
       "draw": 1.1562,
       "empty": null,
       "empty_fire_gap": null,
+      "holster": 0.909,
       "rack": 4.7187,
-      "reload_fire_gap": null,
+      "reload_fire_gap": 2.0468,
       "tactical": 2.7812
     },
     "weapon_rpk": {
       "draw": 0.9375,
       "empty": 5.3125,
       "empty_fire_gap": 0.7187,
+      "holster": 0.6875,
       "rack": 2.1875,
       "reload_fire_gap": 1.0937,
       "tactical": 3.5468
@@ -771,15 +854,17 @@
     "weapon_saiga12auto": {
       "draw": 0.7187,
       "empty": 2.1718,
-      "empty_fire_gap": null,
+      "empty_fire_gap": 2.3281,
+      "holster": 0.5588,
       "rack": 2.0468,
-      "reload_fire_gap": null,
+      "reload_fire_gap": 1.0156,
       "tactical": 2.1718
     },
     "weapon_sandstorm_m110": {
       "draw": 1.2187,
       "empty": 2.9843,
       "empty_fire_gap": 2.375,
+      "holster": 0.5882,
       "rack": 2.25,
       "reload_fire_gap": 0.9687,
       "tactical": 2.8125
@@ -788,6 +873,7 @@
       "draw": 1.2187,
       "empty": 3.1718,
       "empty_fire_gap": 1.3906,
+      "holster": 0.5882,
       "rack": 2.1875,
       "reload_fire_gap": 1.2812,
       "tactical": 2.8906
@@ -796,6 +882,7 @@
       "draw": 0.7187,
       "empty": 2.8437,
       "empty_fire_gap": 1.7187,
+      "holster": 0.5588,
       "rack": 2.25,
       "reload_fire_gap": 1.1562,
       "tactical": 2.7031
@@ -804,6 +891,7 @@
       "draw": 0.7187,
       "empty": 2.7343,
       "empty_fire_gap": 1.8437,
+      "holster": 0.5588,
       "rack": 2.25,
       "reload_fire_gap": 0.5781,
       "tactical": 3.2968
@@ -812,6 +900,7 @@
       "draw": 0.7187,
       "empty": 2.1718,
       "empty_fire_gap": 2.3281,
+      "holster": 0.6129,
       "rack": 2.0468,
       "reload_fire_gap": 1.0156,
       "tactical": 2.1718
@@ -819,23 +908,26 @@
     "weapon_sigp220": {
       "draw": 0.5,
       "empty": 1.5,
-      "empty_fire_gap": null,
+      "empty_fire_gap": 1.2968,
+      "holster": 0.3428,
       "rack": 1.3125,
-      "reload_fire_gap": null,
+      "reload_fire_gap": 1.125,
       "tactical": 1.5
     },
     "weapon_sigp226": {
       "draw": 0.4687,
       "empty": 1.9687,
-      "empty_fire_gap": null,
+      "empty_fire_gap": 0.8906,
+      "holster": 0.4571,
       "rack": 1.2812,
-      "reload_fire_gap": null,
+      "reload_fire_gap": 0.7187,
       "tactical": 1.9687
     },
     "weapon_sks": {
       "draw": 0.7187,
       "empty": 4.0468,
       "empty_fire_gap": 0.5937,
+      "holster": 0.5588,
       "rack": 1.5,
       "reload_fire_gap": 0.8906,
       "tactical": 2.4062
@@ -844,6 +936,7 @@
       "draw": 0.7187,
       "empty": 2.2343,
       "empty_fire_gap": 0.6875,
+      "holster": 0.5588,
       "rack": 2.1718,
       "reload_fire_gap": null,
       "tactical": null
@@ -852,6 +945,7 @@
       "draw": 0.8437,
       "empty": 1.5781,
       "empty_fire_gap": 2.9531,
+      "holster": 0.5,
       "rack": 1.7343,
       "reload_fire_gap": 2.0156,
       "tactical": 1.1718
@@ -860,6 +954,7 @@
       "draw": 0.7187,
       "empty": 3.0156,
       "empty_fire_gap": 2.0156,
+      "holster": 0.5588,
       "rack": 1.9062,
       "reload_fire_gap": 0.5156,
       "tactical": 3.0156
@@ -868,6 +963,7 @@
       "draw": 1.5468,
       "empty": 2.4375,
       "empty_fire_gap": 2.9687,
+      "holster": 0.8333,
       "rack": 2.6406,
       "reload_fire_gap": 1.9687,
       "tactical": 2.4375
@@ -876,6 +972,7 @@
       "draw": 0.7343,
       "empty": 3.2187,
       "empty_fire_gap": 1.0156,
+      "holster": 0.6666,
       "rack": 2.6718,
       "reload_fire_gap": 0.625,
       "tactical": 2.4375
@@ -884,6 +981,7 @@
       "draw": 0.4843,
       "empty": 2.3281,
       "empty_fire_gap": 1.9531,
+      "holster": 0.4411,
       "rack": 1.5,
       "reload_fire_gap": 1.4531,
       "tactical": 2.3281
@@ -892,6 +990,7 @@
       "draw": 0.7187,
       "empty": 2.2031,
       "empty_fire_gap": 2.1562,
+      "holster": 0.5588,
       "rack": 1.8125,
       "reload_fire_gap": 1.0937,
       "tactical": 2.2343
@@ -900,6 +999,7 @@
       "draw": 0.6875,
       "empty": 2.2812,
       "empty_fire_gap": 2.25,
+      "holster": 0.6764,
       "rack": 1.6406,
       "reload_fire_gap": 1.0156,
       "tactical": 2.2812
@@ -908,6 +1008,7 @@
       "draw": 0.7187,
       "empty": 3.7812,
       "empty_fire_gap": 1.0,
+      "holster": 0.5588,
       "rack": 1.9062,
       "reload_fire_gap": 0.9062,
       "tactical": 2.4531
@@ -916,6 +1017,7 @@
       "draw": 0.7187,
       "empty": 2.2343,
       "empty_fire_gap": 0.6875,
+      "holster": 0.5588,
       "rack": 2.1718,
       "reload_fire_gap": null,
       "tactical": null
@@ -924,6 +1026,7 @@
       "draw": 0.6562,
       "empty": 3.3437,
       "empty_fire_gap": 1.25,
+      "holster": 0.5588,
       "rack": 1.1718,
       "reload_fire_gap": 0.7187,
       "tactical": 2.5468
@@ -932,6 +1035,7 @@
       "draw": 0.75,
       "empty": 4.2031,
       "empty_fire_gap": 1.5156,
+      "holster": 0.5757,
       "rack": 2.9218,
       "reload_fire_gap": 1.2031,
       "tactical": 2.4375

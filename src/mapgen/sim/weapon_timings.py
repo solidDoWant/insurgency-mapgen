@@ -11,6 +11,8 @@ weapon's view model (and the models it ``$includemodel``s, read by `mapgen.sim.m
   fire only when the sequence ends (`_gap_time`).
 * ``rack``: the length of the ``ACT_VM_READY`` sequence (the first draw after the game gives the weapon), and
   ``draw``: the length of the ``ACT_VM_DRAW`` sequence; both divided by the weapon's ``draw_speed``.
+* ``holster``: the length of the ``ACT_VM_HOLSTER`` sequence over ``holster_speed``. It is not rounded to a tick: the
+  eight measured holsters are the length itself, and the draw that follows ends on a tick.
 
 An underbarrel launcher is drawn and loaded with its host rifle's view model, so its times are per host rifle
 (``underbarrel`` in the table, launcher then host): ``empty``, the fill event of ``ACT_VM_RELOADEMPTY_GLSETUP``,
@@ -41,10 +43,10 @@ from typing import Any, Final
 from mapgen.analyze.output import dumps
 from mapgen.sim import mdl_sequences
 
-SCHEMA_VERSION: Final = 3
+SCHEMA_VERSION: Final = 4
 TICK: Final = 1 / 64
 FILL_EVENT: Final = 46
-COLUMNS: Final = ("tactical", "empty", "rack", "draw", "reload_fire_gap", "empty_fire_gap")
+COLUMNS: Final = ("tactical", "empty", "rack", "draw", "holster", "reload_fire_gap", "empty_fire_gap")
 TABLE_FILE: Final = Path(__file__).with_name("weapon_timings.json")
 
 # The cells the documented formulas do not settle from the theater and the models: these take the engine-measured
@@ -103,11 +105,20 @@ def _gap_time(seq: mdl_sequences.Sequence | None, rate: float) -> float | None:
     if seq is None:
         return None
     cycles = [c for c, event in seq.events if event == FILL_EVENT and 0.0 <= c <= 1.0]
-    return to_tick(to_tick((1.0 - cycles[0]) * seq.duration / rate) + TICK - 1e-4) if cycles else None
+    if not cycles:
+        return None
+    # The event times are 32-bit numbers: without this, a gap of 1 s plus 1e-7 s takes a tick more.
+    left = round((1.0 - cycles[0]) * seq.duration / rate, 4)
+    return to_tick(to_tick(left) + TICK - 1e-4)
 
 
 def _length(seq: mdl_sequences.Sequence | None, rate: float) -> float | None:
     return None if seq is None else to_tick(seq.duration / rate)
+
+
+def _exact_length(seq: mdl_sequences.Sequence | None, rate: float) -> float | None:
+    """The length cut to 4 decimals, not rounded to a tick."""
+    return None if seq is None else math.floor(seq.duration / rate * 10_000 + 1e-6) / 10_000
 
 
 def _rate(rates: Mapping[str, Any], key: str) -> float:
@@ -119,7 +130,7 @@ def _rate(rates: Mapping[str, Any], key: str) -> float:
 
 def derive(models: list[mdl_sequences.Model], rates: Mapping[str, Any] | None = None) -> dict[str, float | None]:
     """The timing columns of one weapon from its view model and includes and its theater values `rates`
-    (``reload_speed``, ``draw_speed``; see the module docstring)."""
+    (``reload_speed``, ``draw_speed``, ``holster_speed``; see the module docstring)."""
     rates = rates or {}
     reload, draw = _rate(rates, "reload_speed"), _rate(rates, "draw_speed")
     return {
@@ -127,6 +138,7 @@ def derive(models: list[mdl_sequences.Model], rates: Mapping[str, Any] | None = 
         "empty": _fill_time(_first(models, "ACT_VM_RELOADEMPTY"), reload),
         "rack": _length(_first(models, "ACT_VM_READY"), draw),
         "draw": _length(_first(models, "ACT_VM_DRAW"), draw),
+        "holster": _exact_length(_first(models, "ACT_VM_HOLSTER"), _rate(rates, "holster_speed")),
         "reload_fire_gap": _gap_time(_first(models, "ACT_VM_RELOAD"), reload),
         "empty_fire_gap": _gap_time(_first(models, "ACT_VM_RELOADEMPTY"), reload),
     }
@@ -212,7 +224,7 @@ def apply(
     out: dict[str, float | None] = {}
     for column in COLUMNS:
         value = derived.get(column)
-        if round_by_round and column not in ("rack", "draw"):
+        if round_by_round and column not in ("rack", "draw", "holster"):
             out[column] = None
         elif column in keep or value is None:
             out[column] = measured.get(column)

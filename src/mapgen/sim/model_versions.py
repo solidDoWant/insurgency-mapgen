@@ -10,7 +10,7 @@ from typing import Final
 # Walking, running, jumping, crouching, stairs and slopes.
 MOVEMENT_VERSION: Final = 30
 # The gun's fire rate, magazine, reload and ammunition rules.
-GUN_VERSION: Final = 37
+GUN_VERSION: Final = 38
 # Recoil, aim punch (and whose bullets follow it) and weapon spread.
 RECOIL_VERSION: Final = 10
 # Where a bullet lands and what it hits.
@@ -34,7 +34,15 @@ MODEL_SOURCES: Final = {
         "kinematics.py",
         "../../../tests/fixtures/engine_golden.json",
     ),
-    "gun": ("jaxguns.py", "guns.py", "level0guns.py", "weapon_stats.json", "weapon_slots.json", "theater_reads.json"),
+    "gun": (
+        "jaxguns.py",
+        "guns.py",
+        "level0guns.py",
+        "weapon_stats.json",
+        "weapon_timings.json",
+        "weapon_slots.json",
+        "theater_reads.json",
+    ),
     "recoil": ("level0recoil.py", "theater_reads.json"),
     "hit_model": (
         "jaxmotor.py",

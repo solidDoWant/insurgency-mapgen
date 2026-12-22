@@ -600,7 +600,8 @@ _DRAWS: Final[Mapping[str, float]] = {
     "weapon_uzi": 0.75,
 }
 # The measured holster time of each weapon: the seconds a switch spends putting the gun away (the operator's
-# engine check of the weapon switch, ``/workspace/ops-logs/3810/``). A weapon not here has none measured.
+# engine check of the weapon switch, ``/workspace/ops-logs/3810/``). Each is the length of the model's holster
+# sequence, which `mapgen.sim.weapon_timings` gives for every gun.
 _HOLSTERS: Final[Mapping[str, float]] = {
     **dict.fromkeys(("weapon_m4a1", "weapon_akm", "weapon_mp5", "weapon_m14", "weapon_m590"), 0.5588),
     "weapon_rpk": 0.6875,
@@ -714,7 +715,10 @@ def table_row(
     modes = doc["weapons"][weapon]["fire_modes"]
     bursts = "burst" in modes
     timings = weapon_timings.apply(
-        weapon, {c: getattr(own, c) for c in weapon_timings.COLUMNS}, timing_table, round_by_round=feed
+        weapon,
+        {**{c: getattr(own, c) for c in weapon_timings.COLUMNS}, "holster": _HOLSTERS.get(weapon)},
+        timing_table,
+        round_by_round=feed,
     )
     gaps = (timings["reload_fire_gap"], timings["empty_fire_gap"])
     if entry.get("type") == "ballistic" and not feed:
@@ -736,7 +740,7 @@ def table_row(
         rack=timings["rack"],
         rack_in_zone=_SLOTS.get(weapon, {}).get("slot") == "secondary",
         draw=timings["draw"],
-        holster=_HOLSTERS.get(weapon),
+        holster=timings["holster"],
         cutoff=max_range(weapon),
         cycle=60.0 / rpm if rpm > 0 and not measured else own.cycle,
         cycle_measured=measured,
