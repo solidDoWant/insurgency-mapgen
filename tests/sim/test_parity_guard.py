@@ -312,6 +312,14 @@ def _rounds_fired(trace: puppets.Puppets, window: int = WINDOW) -> float:
     return float(trace.clip[0] - trace.clip[first + window])
 
 
+def _fired_under_water(level: str) -> float:
+    """The rounds that leave the gun of a bot that holds the trigger in 9 seconds with the eyes far under water."""
+    play = puppets.level0 if level == "level0" else puppets.level1
+    clip = play(300.0).of("never_reloads").clip
+    assert _rounds_fired(_gun(level, "never_reloads"), 1) > 0.0, "the same bot fires on dry land"
+    return float(clip[0] - clip[-1])
+
+
 def _first_reload(trace: puppets.Puppets) -> tuple[int, int]:
     """The step the first reload starts and the step after it ends."""
     start = int(_first_step(trace.kind != NONE))
@@ -711,6 +719,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "wade_distance": (functools.partial(_wade, 20), 1.0),
     "deep_wade_distance": (functools.partial(_wade, 50), 1.0),
     "drowning_health": (_drowning, 0.0),
+    "fired_under_water": (_fired_under_water, 0.0),
     "landing_view": (_landing_view, 0.01),
     "drop_drift": (_drop_drift, 1.0),
     "ladder_height": (_ladder_mounts, 1.0),
@@ -815,6 +824,7 @@ NO_LEVEL_0: tuple[str, ...] = (
 # Level 2's bots fire and reload by their scripted skills, not on an order to hold the trigger, so the gun rules are
 # played in level 0 and level 1 only.
 GUN_RULES = (
+    "fired_under_water",
     "fire_cycle",
     "semi_only_fire",
     "burst_fire",

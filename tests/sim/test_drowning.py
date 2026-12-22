@@ -19,6 +19,7 @@ from tests.sim.jax_support import ATTACK, corridor_map
 from tests.sim.support import new_batch
 from tests.sim.test_fire_rows import _env
 from tests.sim.test_hullfall import _ledge_yard
+from tests.sim.test_rounds_in_a_step import CONFIG, _play, _started
 
 # The hits that the game gave a player held under water for 22 s (seconds since the eyes went under, health): the first
 # after 12.0 s, then one every 65 engine ticks.
@@ -126,12 +127,14 @@ def test_a_learner_knows_how_much_air_it_has_used() -> None:
     assert _env(rows=False).observation().own_air_used is None
 
 
-def test_a_player_with_the_eyes_under_water_fires_no_round() -> None:
-    state, _ = level0env.reset(jax.random.key(0), level0env.Level0Config(batch=2, falling=True))
-    one = level0env.map_episodes(level0env._can_fire, state)
-    assert np.asarray(one).all()
-    under = state.under_water.at[0, level0env.LEARNER].set(0.1)
-    assert np.asarray(level0env.map_episodes(level0env._can_fire, state._replace(under_water=under))).tolist() == [
-        [False, True],
-        [True, True],
-    ]
+def test_neither_bot_of_level_0_fires_with_the_eyes_under_water() -> None:
+    """The learner and its target hold the trigger at each other: rounds leave both guns on land and none in deep
+    water."""
+    state, obs = _started(CONFIG)
+    dry = _play(state, obs)
+    assert dry["fired"].sum() > 50
+    assert dry["target_fired"].sum() > 50
+    deep = jnp.asarray((((-9000.0, -9000.0, -5000.0), (9000.0, 9000.0, 5000.0)),), jnp.float32)
+    water = jnp.broadcast_to(deep, (len(state.water), *deep.shape))
+    wet = _play(state._replace(water=water, under_water=jnp.full_like(state.under_water, TICK)), obs)
+    assert (int(wet["fired"].sum()), int(wet["target_fired"].sum())) == (0, 0), "learner, target"

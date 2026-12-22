@@ -899,7 +899,10 @@ class JaxExplosives(ExplosiveSettings):
         if self.features.c4:
             # A player has one charge out at a time (this project's own limit: the kits carry one).
             free = free & ((allowed.throw_kind != C4) | (own["charge_state"] == NO_CHARGE))
-        take = known & (allowed.throw_kind >= 0) & free & ~core["round_over"]
+        # With the eyes under water no attack begins: no throw, no plant and no launcher shot. The trigger of a charge
+        # that lies already works there (`_trigger`).
+        dry = core["under_water"] == 0.0
+        take = known & (allowed.throw_kind >= 0) & free & dry & ~core["round_over"]
         out = dict(own)
         out["command_tick"] = own["command_tick"].at[slot].set(jnp.where(take, tick, own["command_tick"][slot]))
         out["command_kind"] = (

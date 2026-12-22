@@ -18,6 +18,7 @@ from mapgen.sim.guns import Gun
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement, JaxPolicies, JaxTeam
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxguns import EMPTY, NONE, TACTICAL
+from mapgen.sim.map import with_water
 from mapgen.sim.policy import TeamObservations, TeamOrders
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 
@@ -54,8 +55,11 @@ def _batch(
     sight: int = 10,
     seconds: float = 12.0,
     defender: int = 6,
+    water: float = 0.0,
 ) -> JaxBatch:
     sim = corridor_map(sight=sight)
+    if water:
+        sim = with_water(sim, [((-9000.0, -9000.0, -50.0), (9000.0, 9000.0, water))])
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((defender,),))]
     hooks: list[Any] = [JaxPolicies(sim, {ATTACK: team}, [1])]
     if counts is not None:
@@ -148,6 +152,32 @@ def test_a_policys_throw_request_lands_a_frag_that_kills_in_the_target_area() ->
     assert asked == FRAG_FUSE
     assert all(row[0] for row in alive)
     assert int(np.asarray(batch.hook_state[1]["count"])[0, 0, FRAG]) == 0
+
+
+def test_a_player_with_the_eyes_under_water_throws_nothing() -> None:
+    """The same order in water to the knees still throws, so it is the water over the eyes that stops it."""
+    left = []
+    for water in (10.0, 300.0):
+        batch = _batch(_team(kind=FRAG, area=6), counts=[{"frag": 1}, {}], water=water)
+        # The first order comes in the first tick: the player is under water by then.
+        batch.state["under_water"] = jnp.full_like(batch.state["under_water"], TICK if water > 100.0 else 0.0)
+        for _ in range(FRAG_FUSE + 20):
+            batch.step()
+        left.append(np.asarray(batch.hook_state[1]["count"])[:, 0, FRAG].tolist())
+    assert left == [[0, 0], [1, 1]]
+
+
+def test_a_player_with_the_eyes_under_water_fires_no_round_without_a_level_0_of_its_own() -> None:
+    fired = []
+    for water in (10.0, 300.0):
+        batch = _batch(_team(), water=water)
+        batch.state["under_water"] = jnp.full_like(batch.state["under_water"], TICK if water > 100.0 else 0.0)
+        before = np.asarray(_guns(batch)["clip"]).copy()
+        for _ in range(20):
+            batch.step()
+        fired.append((before - np.asarray(_guns(batch)["clip"])).max())
+    assert fired[0] > 0
+    assert fired[1] == 0
 
 
 def test_a_policys_throw_of_a_kind_it_does_not_hold_does_nothing() -> None:
