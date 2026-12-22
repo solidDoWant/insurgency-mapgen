@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for master-sim-run.py. Run: python3 scripts/agents/master-sim-run_test.py"""
 
+import contextlib
 import fcntl
 import importlib.util
 import json
@@ -27,20 +28,22 @@ def note(what):
 note("start")
 first = not os.path.exists(f"{home}/seen-{name}")
 open(f"{home}/seen-{name}", "w").close()
-def fail():
+def fail(killed):
     with open(os.environ["MAPGEN_FAILED_TESTS_FILE"], "a") as f:
         f.write(f"FAILED {name}::test_a\\n")
+    if killed:
+        os.kill(os.getpid(), signal.SIGKILL)
     note("end")
     sys.exit(1)
 if "slow" in name:
     time.sleep(0.4)
 if "red" in name or ("flaky" in name and first):
-    fail()
+    fail(killed="shot" in name)
 if "empty" in name:
     sys.exit(5)
 if "silent" in name:
     sys.exit(3)
-if "killed" in name:
+if "killed" in name or ("lost-once" in name and first):
     os.kill(os.getpid(), signal.SIGKILL)
 if "hang" in name:
     time.sleep(60)
@@ -135,24 +138,23 @@ class Runs(unittest.TestCase):
                 self.assertFalse((self.home / "passed" / f"key-{name}").exists())
 
     def test_a_file_that_hangs_is_stopped_at_its_limit(self):
-        with mock.patch.object(msr, "MIN_LIMIT", 0.5), mock.patch.object(msr, "MAX_LIMIT", 0.5):
+        with mock.patch.object(msr, "LIMIT", 0.5):
             began = time.monotonic()
             state, files = self.run_files({"hang": 1})
         self.assertLess(time.monotonic() - began, 20)
         self.assertEqual(state, "error")
         self.assertIn("after its limit", files["hang"]["reason"])
 
-    def test_the_limit_of_a_file_follows_its_usual_time(self):
-        limits = {}
+    def test_a_test_that_failed_before_its_file_was_killed_is_counted_as_flaky(self):
+        files = self.run_files({"flaky-shot": 1})[1]
+        self.assertEqual((files["flaky-shot"]["state"], files["flaky-shot"]["first"]["state"]), ("flaky", "no-result"))
+        self.assertIn("flaky-shot::test_a", (self.home / "flaky.tsv").read_text())
 
-        class File(msr.File):
-            def __init__(self, name, attempt, command, limit, *rest):
-                limits[name] = limit
-                super().__init__(name, attempt, command, limit, *rest)
-
-        with mock.patch.object(msr, "File", File):
-            self.run_files({"short": 1, "middle": 200, "long": 1000})
-        self.assertEqual(limits, {"short": msr.MIN_LIMIT, "middle": 800, "long": msr.MAX_LIMIT})
+    def test_a_file_that_passes_after_a_try_without_a_result_is_not_flaky(self):
+        state, files = self.run_files({"lost-once": 1})
+        self.assertEqual((state, files["lost-once"]["state"]), ("success", "passed"))
+        self.assertIn("SIGKILL", files["lost-once"]["first"]["reason"])
+        self.assertFalse((self.home / "flaky.tsv").exists())
 
     def test_failed_tests_decide_over_files_without_a_result(self):
         self.assertEqual(self.run_files({"red": 1, "empty": 1})[0], "failure")
@@ -255,16 +257,30 @@ class Trees(unittest.TestCase):
     def start(self):
         """Starts the script with a test file that hangs; returns it and the process ID of that file."""
         pytest = self.tree / ".venv" / "bin" / "pytest"
-        pytest.write_text('#!/bin/sh\necho $$ >"$HOME/pid.new"; mv "$HOME/pid.new" "$HOME/pid"; read x <"$HOME/fifo"\n')
+        # It ends by itself too, in case this test is killed before its cleanup.
+        pytest.write_text('#!/usr/bin/env bash\necho $$ >>"$HOME/pids"; read -rt 60 <>"$HOME/fifo"\n')
         os.mkfifo(self.home / "fifo")
+        self.addCleanup(self.end_tests)
         script = msr.subprocess.Popen(self.command(self.commit), env=self.environment(), stderr=msr.subprocess.DEVNULL)
         self.addCleanup(script.wait)
         self.addCleanup(script.kill)
         for _ in range(500):
-            if (self.home / "pid").exists():
-                return script, int((self.home / "pid").read_text())
+            if pids := self.started_tests():
+                return script, pids[0]
             time.sleep(0.02)
         self.fail("no file started")
+
+    def started_tests(self):
+        try:
+            return [int(line) for line in (self.home / "pids").read_text().splitlines(True) if line.endswith("\n")]
+        except FileNotFoundError:
+            return []
+
+    def end_tests(self):
+        """A killed script leaves its files running."""
+        for pid in self.started_tests():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, msr.signal.SIGKILL)
 
     def test_a_stopped_run_stops_its_tests_and_a_second_run_does_not_start_beside_it(self):
         script, test = self.start()
