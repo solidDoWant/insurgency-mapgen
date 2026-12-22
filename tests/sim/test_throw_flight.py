@@ -173,3 +173,58 @@ def test_the_table_of_a_throw_in_the_air_ends_at_the_blast() -> None:
     # Over a hole the grenade meets nothing: it is in the air until its fuse ends.
     flown = _fly(NOTHING)
     assert float(flown.air[0]) == float(flown.flight[0])
+
+
+class _CountedMesh:
+    """A mesh that counts the ray-cast calls made on it."""
+
+    def __init__(self, mesh: CollisionMesh) -> None:
+        self.mesh = mesh
+        self.calls = 0
+
+    def visible_many(self, segments: Any) -> Any:
+        self.calls += 1
+        return self.mesh.visible_many(segments)
+
+
+def _starts(walls: tuple[float, float], throws: int) -> tuple[np.ndarray, np.ndarray, list[int]]:
+    """How far each of `throws` level throws along x starts from its eye, how far its wall is, and the calls on each of
+    two meshes. The throws take the two maps in turn, each with a wall at that x; the eyes stand at x 0 to 4, and
+    every third one far behind."""
+    meshes = {
+        key: _CountedMesh(_mesh(_box((x, -100.0, -100.0), (x + 2.0, 100.0, 300.0)))) for key, x in enumerate(walls)
+    }
+    eyes = np.zeros((throws, 3))
+    eyes[:, 0] = np.arange(throws) % 5
+    eyes[::3, 0] = -500.0
+    zeros = np.zeros(throws)
+    ep = Episode(
+        grenade=np.zeros(throws, np.int64),
+        geometry=np.full(throws, grenadeenv.OPEN),
+        map_id=np.arange(throws) % 2,
+        origin=eyes,
+        target=np.full((throws, 3), 500.0),
+        bearing=zeros,
+        distance=np.full(throws, 500.0),
+        rise=zeros,
+        prone=np.zeros(throws, np.bool_),
+        velocity=np.zeros((throws, 3)),
+    )
+    points = grenadeenv.start_points(ep, Action(zeros, zeros, np.zeros(throws, np.bool_), zeros), meshes)  # type: ignore[arg-type]
+    gap = np.array(walls)[ep.map_id] - eyes[:, 0]
+    return points[:, 0] - eyes[:, 0], gap, [mesh.calls for mesh in meshes.values()]
+
+
+def test_each_throw_of_a_batch_stops_at_the_wall_of_its_own_map() -> None:
+    ahead, gap, _ = _starts((10.0, 7.0), 30)
+    far = gap > 18.0
+    assert ahead[far] == pytest.approx(18.0)
+    # A stopped start is at most a step of a unit and the clearance of 2 units short of its wall.
+    assert np.all(ahead[~far] <= gap[~far] + 0.02)
+    assert np.all(ahead[~far] >= gap[~far] - 3.0)
+
+
+def test_more_stopped_throws_take_no_more_ray_cast_calls() -> None:
+    few, many = _starts((10.0, 7.0), 6)[2], _starts((10.0, 7.0), 600)[2]
+    assert min(few) >= 1
+    assert many == few

@@ -49,13 +49,13 @@ float BounceMoveTurn(int t)
     return BounceKind(g_tryKind[t]) && g_tryVariant[t] == BOUNCE_MOVE_VARIANT ? 90.0 : 0.0;
 }
 
-// The BOUNCE_TRIES tries of `variant` at `station`. A try's height is the speed of the puppet.
-void BounceAddCase(const float station[3], int speed, int variant, const char[] weapon)
+// The BOUNCE_TRIES tries of variant `input` at `station`. A try's height is the speed of the puppet.
+void BounceAddCase(const float station[3], int speed, int input, const char[] weapon)
 {
     for (int n = 0; n < BOUNCE_TRIES; n++)
     {
         int before = g_measureTries;
-        MeasureAdd(MEASURE_BOUNCE, station, speed, variant, weapon);
+        MeasureAdd(MEASURE_BOUNCE, station, speed, input, weapon);
         if (g_measureTries > before)
         {
             g_tryBounceTry[before] = n;

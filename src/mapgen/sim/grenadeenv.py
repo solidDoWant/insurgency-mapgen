@@ -383,11 +383,13 @@ def start_points(ep: Episode, action: Action, meshes: Mapping[Any, CollisionMesh
     stopped = np.flatnonzero(~_clear(meshes, ep.map_id, np.stack([eye, eye + offset], axis=1)))
     # The way to a stopped start in steps of a unit or less: it goes to the last step before the first blocked one.
     steps = np.linspace(0.0, 1.0, math.ceil(math.hypot(START_FORWARD, UNDERHAND_RIGHT)) + 1)
-    for row in stopped.tolist():
-        points = eye[row] + offset[row] * steps[:, None]
-        free = meshes[int(ep.map_id[row])].visible_many(np.stack([points[:-1], points[1:]], axis=1))
-        walked = steps[-1] if free.all() else steps[int(free.argmin())]
-        share[row] = max(walked - START_CLEARANCE / length[row], 0.0)
+    for key in sorted(set(ep.map_id[stopped].tolist())):
+        rows = stopped[ep.map_id[stopped] == key]
+        points = eye[rows, None] + offset[rows, None] * steps[:, None]
+        segments = np.stack([points[:, :-1], points[:, 1:]], axis=2).reshape(-1, 2, 3)
+        free = meshes[key].visible_many(segments).reshape(len(rows), -1)
+        walked = np.where(free.all(axis=1), steps[-1], steps[free.argmin(axis=1)])
+        share[rows] = np.maximum(walked - START_CLEARANCE / length[rows], 0.0)
     return np.asarray(eye + offset * share[:, None])
 
 
