@@ -1,4 +1,4 @@
-"""Reader, validator and Parquet converter for human traces, with no dependency beyond pyarrow.
+"""Reader, validator and Parquet converter for human traces, with no dependency beyond pyarrow and ijson.
 
 The format is in `docs/dev/human-trace.md`. `mapgen` re-exports this package as
 `mapgen.sim.trace`, so there is one implementation; other projects install it alone

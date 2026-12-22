@@ -16,19 +16,21 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Self
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 
 from mapgen_trace.fields import TraceError, items, obj
-from mapgen_trace.v2 import EVENTS, MAX_EVENTS, MAX_LIVES, MAX_PLAYERS, MAX_SAMPLES
+from mapgen_trace.v2 import EVENT_ALIASES, EVENTS, MAX_EVENTS, MAX_LIVES, MAX_PLAYERS, MAX_SAMPLES
 
 TABLES: Final = ("samples", "events", "players")
 SUFFIXES: Final = tuple(f".{name}.parquet" for name in TABLES)
 COPY_SUFFIX: Final = ".trace.parquet"
 METADATA_KEY: Final = b"trace"
 MAX_FILE_BYTES: Final = 1 << 30
+# The writer holds this many rows of a table in memory, then writes them as one row group.
+ROWS_PER_GROUP: Final = 100_000
 MAX_ROWS: Final = {"samples": MAX_SAMPLES, "events": MAX_EVENTS, "players": MAX_PLAYERS * MAX_LIVES}
 
 _F64 = pa.float64()
@@ -105,6 +107,7 @@ _EVENT_FIELDS: list[tuple[str, pa.DataType]] = [
     *EVENT_COLUMNS,
 ]
 EVENTS_SCHEMA: Final = pa.schema(_EVENT_FIELDS)
+_EVENT_NAMES: Final = tuple(EVENTS_SCHEMA.names)
 # The events table as written before the `health` column was added; still readable.
 _EVENTS_WITHOUT_HEALTH: Final = pa.schema([f for f in _EVENT_FIELDS if f[0] != "health"])
 # One row for each life; a player with no life has one row whose life columns are null.
@@ -145,12 +148,82 @@ def _dumps(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
-def _tables(document: Mapping[str, Any]) -> dict[str, pa.Table]:
-    """The three tables of a version 2 document that the reader already accepted."""
-    rate, bot_rate = document["rate_hz"], document["bot_rate_hz"]
-    samples: dict[str, list[Any]] = {field.name: [] for field in SAMPLES}
-    players: dict[str, list[Any]] = {field.name: [] for field in PLAYERS}
-    for player in document["players"]:
+class _Table:
+    """One Parquet file, written a row group at a time under a temporary name."""
+
+    def __init__(self, path: Path, schema: pa.Schema, header: str) -> None:
+        self.path = path
+        self.partial = path.with_name(path.name + ".partial")
+        self._schema = schema.with_metadata({METADATA_KEY: header.encode()})
+        self._columns: list[list[Any]] = [[] for _ in schema]
+        self._groups = 0
+        self._writer = pq.ParquetWriter(self.partial, self._schema, compression="zstd")
+
+    def add(self, row: Sequence[Any]) -> None:
+        for column, value in zip(self._columns, row, strict=True):
+            column.append(value)
+        if len(self._columns[0]) >= ROWS_PER_GROUP:
+            self._flush()
+
+    def _flush(self) -> None:
+        columns = dict(zip(self._schema.names, self._columns, strict=True))
+        self._writer.write_table(pa.Table.from_pydict(columns, schema=self._schema))
+        self._columns = [[] for _ in self._columns]
+        self._groups += 1
+
+    def finish(self) -> None:
+        if self._columns[0] or not self._groups:
+            self._flush()
+        self._writer.close()
+
+    def discard(self) -> None:
+        try:
+            self._writer.close()
+        finally:
+            self.partial.unlink(missing_ok=True)
+
+
+class CopyWriter:
+    """Writes the three files of a Parquet copy next to `prefix`, holding at most `ROWS_PER_GROUP` rows of each table.
+
+    It takes the raw values of a document whose reader has accepted them. The files get their names when the
+    `with` block ends without an error, so a refused trace leaves nothing behind.
+    """
+
+    def __init__(self, document: Mapping[str, Any], prefix: Path) -> None:
+        header = _dumps({key: value for key, value in document.items() if key not in {"players", "events"}})
+        self.paths = [prefix.with_name(prefix.name + f".{name}.parquet") for name in TABLES]
+        self._tables: list[_Table] = []
+        try:
+            for name, path in zip(TABLES, self.paths, strict=True):
+                self._tables.append(_Table(path, SCHEMAS[name], header))
+        except BaseException:
+            self._discard()
+            raise
+        self._samples, self._events, self._players = self._tables
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, kind: type[BaseException] | None, error: object, trace: object) -> None:
+        if kind is not None:
+            self._discard()
+            return
+        try:
+            for table in self._tables:
+                table.finish()
+        except BaseException:
+            self._discard()
+            raise
+        for table in self._tables:
+            table.partial.replace(table.path)
+
+    def _discard(self) -> None:
+        for table in self._tables:
+            table.discard()
+
+    def player(self, player: Mapping[str, Any]) -> None:
+        """One row for each life of the player; the samples are added separately."""
         lives: list[Any] = player["lives"] or [None]
         for index, life in enumerate(lives):
             row: dict[str, Any] = {"player": player["id"], "bot": player["bot"], "team": player["team"]}
@@ -159,36 +232,30 @@ def _tables(document: Mapping[str, Any]) -> dict[str, pa.Table]:
                 row |= {"life": index, "start": life["start"], "end": life["end"], "died": life["died"]}
                 row |= {key: kit[key] for key in ("class", "primary", "primary_attachments", "secondary", "armor")}
                 row |= {"explosives": _dumps(kit["explosives"]), "mags": _dumps(life["mags"])}
-                step = 1 / (bot_rate if player["bot"] else rate) if life["samples"] else 0.0
-                for i, sample in enumerate(life["samples"]):
-                    samples["player"].append(player["id"])
-                    samples["life"].append(index)
-                    samples["t"].append(life["start"] + i * step)
-                    for (name, _), value in zip(SAMPLE_COLUMNS, sample, strict=True):
-                        samples[name].append(value)
-            for name, column in players.items():
-                column.append(row.get(name))
-    events: dict[str, list[Any]] = {field.name: [] for field in EVENTS_SCHEMA}
-    for event in document["events"]:
-        for name, column in events.items():
-            value = event.get(name)
-            column.append(_dumps(value) if name == "kit" and value is not None else value)
-    return {
-        "samples": pa.Table.from_pydict(samples, schema=SAMPLES),
-        "events": pa.Table.from_pydict(events, schema=EVENTS_SCHEMA),
-        "players": pa.Table.from_pydict(players, schema=PLAYERS),
-    }
+            self._players.add([row.get(name) for name in PLAYERS.names])
+
+    def sample(self, player: str, life: int, t: float, values: Sequence[Any]) -> None:
+        self._samples.add((player, life, t, *values))
+
+    def event(self, event: Mapping[str, Any]) -> None:
+        kit = event.get("kit")
+        self._events.add(
+            [_dumps(kit) if name == "kit" and kit is not None else event.get(name) for name in _EVENT_NAMES]
+        )
 
 
 def write_copy(document: Mapping[str, Any], prefix: Path) -> list[Path]:
     """Write the Parquet copy of an accepted version 2 document next to `prefix`; the paths written."""
-    header = _dumps({key: value for key, value in document.items() if key not in {"players", "events"}})
-    written = []
-    for name, table in _tables(document).items():
-        path = prefix.with_name(prefix.name + f".{name}.parquet")
-        pq.write_table(table.replace_schema_metadata({METADATA_KEY: header.encode()}), path, compression="zstd")
-        written.append(path)
-    return written
+    with CopyWriter(document, prefix) as writer:
+        for player in document["players"]:
+            writer.player(player)
+            rate = document["bot_rate_hz"] if player["bot"] else document["rate_hz"]
+            for index, life in enumerate(player["lives"]):
+                for i, sample in enumerate(life["samples"]):
+                    writer.sample(player["id"], index, life["start"] + i * (1 / rate), sample)
+        for event in document["events"]:
+            writer.event(event)
+    return writer.paths
 
 
 def _read_table(path: Path, name: str) -> tuple[pa.Table, bytes]:
@@ -269,8 +336,11 @@ def _players(rows: Sequence[Mapping[str, Any]], samples: Mapping[tuple[str, int]
 
 def _events(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     events = []
-    for e, row in enumerate(rows):
-        kind = row["type"]
+    for e, written in enumerate(rows):
+        row, kind = written, EVENT_ALIASES.get(written["type"], written["type"])
+        if kind != row["type"] and row["attacker"] is None:
+            # The copy holds the event as the plugin wrote it, with the attacker in `by`.
+            row = {**row, "attacker": row["by"], "by": None}
         if kind not in EVENTS:
             raise TraceError(f"events table row {e}.type: must be one of {', '.join(sorted(EVENTS))}")
         required, optional, _ = EVENTS[kind]

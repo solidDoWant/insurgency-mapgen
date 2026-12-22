@@ -12,10 +12,8 @@ engine and simulated rounds.
 
 from __future__ import annotations
 
-import gzip
 import json
 import math
-import zlib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Final
@@ -29,6 +27,7 @@ from mapgen_trace.fields import obj as _object
 from mapgen_trace.parquet import is_parquet, prefix_of, read_document, write_copy
 from mapgen_trace.record import SAMPLE_SECONDS, RoundRecord
 from mapgen_trace.record import objectives as _objectives
+from mapgen_trace.stream import copy_rows, open_json, read_outline
 from mapgen_trace.v2 import IDENTITY_EXEMPT, HumanTrace, parse_v2, round_record
 
 __all__ = ["HumanTrace", "TraceError", "convert_trace", "load_trace", "parse", "read_trace"]
@@ -41,8 +40,6 @@ MAX_RATE: Final = 128.0
 MAX_PLAYERS: Final = 64
 MAX_SAMPLES: Final = 2_000_000
 MAX_EVENTS: Final = 100_000
-MAX_FILE_BYTES: Final = 1 << 30
-GZIP_MAGIC: Final = b"\x1f\x8b"
 TOP_KEYS: Final = frozenset({"schema", "version", "session", "rate_hz", "stages", "round_seconds", "players", "events"})
 PLAYER_KEYS: Final = frozenset({"id", "team", "start", "samples"})
 EVENT_KEYS: Final = {"kill": frozenset({"type", "t", "victim"}), "capture": frozenset({"type", "t"})}
@@ -174,25 +171,13 @@ def _parse_v1(top: Mapping[str, object]) -> RoundRecord:
 
 def _document(path: Path) -> object:
     """The document in the file at `path`: plain or gzip JSON (at most `MAX_FILE_BYTES`) or a Parquet copy."""
-    if is_parquet(path):
-        try:
-            return read_document(path)
-        except TraceError as error:
-            raise type(error)(f"{path}: {error}") from error
     try:
-        with path.open("rb") as raw:
-            compressed = raw.read(2) == GZIP_MAGIC
-        with gzip.open(path, "rb") if compressed else path.open("rb") as stream:
-            data = stream.read(MAX_FILE_BYTES + 1)
-        if len(data) > MAX_FILE_BYTES:
-            raise TraceError(f"{path}: more than {MAX_FILE_BYTES} bytes of JSON")
-        text = data.decode("utf-8")
-        del data
-        return json.loads(text)
-    except TraceError:
-        raise
-    except (OSError, EOFError, zlib.error, UnicodeError) as error:
-        raise TraceError(f"{path}: {error}") from error
+        if is_parquet(path):
+            return read_document(path)
+        with open_json(path) as stream:
+            return json.loads(stream.read().decode("utf-8"))
+    except TraceError as error:
+        raise type(error)(f"{path}: {error}") from error
     except ValueError as error:
         raise TraceError(f"{path}: not JSON") from error
 
@@ -206,28 +191,34 @@ def read_trace(path: Path) -> RoundRecord:
         raise type(error)(f"{path}: {error}") from error
 
 
-def _load_v2(path: Path) -> tuple[Mapping[str, object], HumanTrace]:
-    document = _document(path)
-    try:
-        top, version = _version(document)
-        if version != 2:
-            raise TraceError("version: only version 2 holds the full trace")
-        trace = parse_v2(top)
-        refuse_identities(top, "", IDENTITY_EXEMPT)
-        return top, trace
-    except TraceError as error:
-        raise type(error)(f"{path}: {error}") from error
+def _checked_v2(document: object) -> tuple[Mapping[str, object], HumanTrace]:
+    top, version = _version(document)
+    if version != 2:
+        raise TraceError("version: only version 2 holds the full trace")
+    trace = parse_v2(top)
+    refuse_identities(top, "", IDENTITY_EXEMPT)
+    return top, trace
 
 
 def load_trace(path: Path) -> HumanTrace:
     """The whole version 2 trace at `path` (JSON or a Parquet copy): samples, kits, settings and events."""
-    return _load_v2(path)[1]
+    document = _document(path)
+    try:
+        return _checked_v2(document)[1]
+    except TraceError as error:
+        raise type(error)(f"{path}: {error}") from error
 
 
 def convert_trace(source: Path, out: Path) -> list[Path]:
     """Check the version 2 trace at `source` and write its Parquet copy at the prefix `out`; the files written.
 
     `out` is the shared prefix of the three files; a path ending in `.trace.parquet` names the same prefix.
+    JSON is streamed, so the memory used does not grow with the number of samples and events.
     """
-    top = _load_v2(source)[0]
-    return write_copy(top, prefix_of(out))
+    try:
+        if is_parquet(source):
+            return write_copy(_checked_v2(read_document(source))[0], prefix_of(out))
+        outline, trace = _checked_v2(read_outline(source))
+        return copy_rows(source, outline, trace, prefix_of(out))
+    except TraceError as error:
+        raise type(error)(f"{source}: {error}") from error

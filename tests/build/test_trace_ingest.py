@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pyarrow.parquet as pq
 import pytest
 
 import mapgen
@@ -190,8 +191,12 @@ def test_the_ingest_workflow_sets_a_heartbeat_timeout() -> None:
     assert "heartbeat_timeout=HEARTBEAT" in source
 
 
-PEAK_RSS_LIMIT_MB = 1024
-BIG_ROUND_COPIES = 740
+# A real round of 2.1 MB gzipped held 177.5 MB of JSON; the largest are three times that gzipped size.
+REAL_ROUND_BYTES = 177_500_000
+PEAK_RSS_LIMIT_MB = 512
+BIG_ROUND_PLAYERS = 8
+BIG_ROUND_SAMPLES = 2_800_000
+BIG_ROUND_EVENTS = 200_000
 
 _CHILD = """
 import resource, sys
@@ -204,54 +209,103 @@ print(found.ingested, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024
 """
 
 
-def _big_round(copies: int) -> bytes:
+def _write_big_round(path: Path) -> int:
+    """A valid round written piece by piece, so the test itself stays small; the bytes of JSON in it.
+
+    Its keys are in the least helpful order: the events come before the players they name, and each life's
+    samples before its start.
+    """
     rng = random.Random(1)
-    doc = document()
-    for player in doc["players"]:
-        rate = doc["bot_rate_hz"] if player["bot"] else doc["rate_hz"]
-        for life in player["lives"]:
-            # Full-precision noise on the numeric fields: real positions and angles compress poorly.
-            rows = [
-                [v + rng.random() if isinstance(v, float) and i < 3 else v for i, v in enumerate(r)]
-                for _ in range(copies)
-                for r in life["samples"]
-            ]
-            life["samples"] = rows
-            life["end"] = life["start"] + len(rows) / rate
-            life["mags"] = [[life["start"] + i, [30, 30, 30]] for i in range(int(life["end"] - life["start"]))]
-    doc["round_seconds"] = max(life["end"] for p in doc["players"] for life in p["lives"])
-    return packed(doc)
+    base = document()
+    life = base["players"][0]["lives"][0]
+    tail = life["samples"][0][8:]
+    rows = [[rng.uniform(-89, 89) for _ in range(8)] + tail for _ in range(1000)]
+    block = json.dumps(rows)[1:-1]
+    blocks = BIG_ROUND_SAMPLES // BIG_ROUND_PLAYERS // len(rows)
+    end = blocks * len(rows) / base["rate_hz"]
+    ids = [f"{i:032x}" for i in range(BIG_ROUND_PLAYERS)]
+    jump = json.dumps({"t": 1.0, "type": "jump", "player": ids[0], "pos": [1.5, 2.5, 3.5]})
+    life_end = json.dumps({"start": 0.0, "end": end, "died": True, "kit": life["kit"], "mags": []})
+    head = {key: value for key, value in base.items() if key not in {"players", "events"}} | {"round_seconds": end}
+    size = 0
+    path.parent.mkdir(parents=True)
+    with gzip.open(path, "wt", compresslevel=1, encoding="utf-8") as out:
+        size += out.write('{"events": [' + ",".join([jump] * BIG_ROUND_EVENTS) + '], "players": [')
+        for p, uid in enumerate(ids):
+            size += out.write("," * (p > 0) + f'{{"id": "{uid}", "bot": false, "team": 2, "lives": [{{"samples": [')
+            for b in range(blocks):
+                size += out.write("," * (b > 0) + block)
+            size += out.write("], " + life_end[1:] + "]}")
+        size += out.write("], " + json.dumps(head)[1:])
+    return size
 
 
-def test_a_round_of_the_largest_real_size_converts_within_the_memory_bound(tmp_path: Path) -> None:
+def test_a_round_several_times_a_large_real_one_converts_in_little_memory(tmp_path: Path) -> None:
     store = DirectoryStore(tmp_path / "bucket")
-    big = _big_round(BIG_ROUND_COPIES)
-    assert len(big) >= 7_000_000
-    store.write(GOOD, big)
-    del big
+    assert _write_big_round(store.root / GOOD) >= 3 * REAL_ROUND_BYTES
     package_paths = [str(Path(mapgen.__file__).parents[1]), str(Path(mapgen_trace.__file__).parents[1])]
     run = subprocess.run(
         [sys.executable, "-c", _CHILD, str(store.root), *package_paths],
         capture_output=True,
         text=True,
         check=False,
-        timeout=600,
+        timeout=1200,
         env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"},
     )
     assert run.returncode == 0, run.stderr[-2000:]
     ingested, peak_mb = (int(x) for x in run.stdout.split())
     assert ingested == 1, store.read("v2/2026/12/04/rejected/good.json")
+    samples, events, _ = (store.root / key for key in parquet_keys("good"))
+    assert pq.read_metadata(samples).num_rows == BIG_ROUND_SAMPLES
+    assert pq.read_metadata(events).num_rows == BIG_ROUND_EVENTS
     assert peak_mb < PEAK_RSS_LIMIT_MB
 
 
 def test_a_round_whose_worker_died_twice_is_rejected_and_later_rounds_convert(bucket: DirectoryStore) -> None:
-    bucket.write("v2/2026/12/04/inprogress/good.json", b'{"starts": 2}')
+    bucket.write("v2/2026/12/04/inprogress/good.json", b'{"reader": "reader-1", "starts": 2}')
     found = ingest_pass(bucket, PREFIX, "reader-1")
     marker = json.loads(bucket.read("v2/2026/12/04/rejected/good.json"))
     assert marker["error"] == "worker died converting it"
     assert not set(parquet_keys("good")) & set(bucket.list_keys(""))
     assert (found.ingested, found.rejected) == (0, 2)
     assert json.loads(bucket.read("v2/2026/12/04/inprogress/good.json"))["starts"] == 0
+
+
+def _reject(bucket: DirectoryStore, error: str, reader: str) -> None:
+    marker = {"error": error, "reader": reader}
+    bucket.write("v2/2026/12/04/rejected/good.json", json.dumps(marker).encode())
+
+
+def test_a_round_whose_worker_died_is_tried_again_by_a_new_reader_only(bucket: DirectoryStore) -> None:
+    _reject(bucket, "worker died converting it", "reader-1")
+    before = counts(bucket, PREFIX, "reader-1")
+    assert (before.rejected, before.pending) == (1, 0)
+    assert ingest_pass(bucket, PREFIX, "reader-1").ingested == 0
+    waiting = counts(bucket, PREFIX, "reader-2")
+    assert (waiting.rejected, waiting.pending) == (1, 2)  # broken stays rejected; good and unknown wait
+    found = ingest_pass(bucket, PREFIX, "reader-2")
+    assert set(parquet_keys("good")) <= set(bucket.list_keys(""))
+    assert (found.ingested, found.pending, found.rejected) == (1, 1, 1)
+
+
+def test_a_new_reader_does_not_retry_a_round_rejected_for_its_content(bucket: DirectoryStore) -> None:
+    _reject(bucket, "events[686].amount: outside 0.0 to 100000.0", "reader-1")
+    assert ingest_pass(bucket, PREFIX, "reader-2").ingested == 0
+
+
+def test_starts_of_an_older_reader_do_not_count(bucket: DirectoryStore) -> None:
+    # Written before the marker named its reader.
+    bucket.write("v2/2026/12/04/inprogress/good.json", b'{"starts": 2}')
+    ingest_pass(bucket, PREFIX, "reader-2")
+    assert set(parquet_keys("good")) <= set(bucket.list_keys(""))
+
+
+def test_a_retried_round_with_an_unknown_field_waits_for_the_next_reader(bucket: DirectoryStore) -> None:
+    bucket.write("v2/2026/12/04/rejected/unknown.json", b'{"error": "worker died converting it", "reader": "reader-1"}')
+    ingest_pass(bucket, PREFIX, "reader-2")
+    before = snapshot(bucket)
+    assert ingest_pass(bucket, PREFIX, "reader-2").pending == 1
+    assert snapshot(bucket) == before
 
 
 def test_an_unreadable_marker_does_not_block_the_pass(bucket: DirectoryStore) -> None:
@@ -261,7 +315,7 @@ def test_an_unreadable_marker_does_not_block_the_pass(bucket: DirectoryStore) ->
 
 
 def test_a_round_started_once_without_finishing_is_tried_again(bucket: DirectoryStore) -> None:
-    bucket.write("v2/2026/12/04/inprogress/good.json", b'{"starts": 1}')
+    bucket.write("v2/2026/12/04/inprogress/good.json", b'{"reader": "reader-1", "starts": 1}')
     ingest_pass(bucket, PREFIX, "reader-1")
     assert set(parquet_keys("good")) <= set(bucket.list_keys(""))
     assert json.loads(bucket.read("v2/2026/12/04/inprogress/good.json"))["starts"] == 0

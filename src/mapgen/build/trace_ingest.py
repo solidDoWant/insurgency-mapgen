@@ -6,7 +6,9 @@ round that is not yet done, runs the trace reader on the JSON:
 * it passes: the three Parquet files are written next to the JSON;
 * it fails: ``rejected/<round>.json`` with the error is written next to the JSON, and the round is not tried again;
 * it has an event type or a field the reader does not know yet: ``pending/<round>.json`` records the reader
-  version that refused it, and the round is tried again once the reader version changes.
+  version that refused it, and the round is tried again once the reader version changes;
+* its worker died twice while converting it: it is rejected too, but that says more about the reader's memory
+  than about the round, so it is also tried again once the reader version changes.
 
 The state is the bucket itself (the Parquet files, the ``rejected/`` and ``pending/`` objects), not a
 read it with any S3 client. Nothing is ever deleted or moved, because the ingest has no delete right.
@@ -38,6 +40,7 @@ PENDING_DIR: Final = "pending"
 INPROGRESS_DIR: Final = "inprogress"
 # A round whose conversion started this many times without finishing killed its worker each time.
 MAX_STARTS: Final = 2
+WORKER_DIED: Final = "worker died converting it"
 DEFAULT_PREFIX: Final = "v2/"
 BUILDER_TAG_ENV: Final = "MAPGEN_BUILDER_TAG"
 # An error text longer than this is cut, so a marker stays small.
@@ -182,9 +185,24 @@ def _is_source(key: str) -> bool:
     return key.endswith(JSON_SUFFIX) and folder not in (REJECTED_DIR, PENDING_DIR, INPROGRESS_DIR)
 
 
+def _marker(store: ObjectStore, key: str) -> Mapping[str, object]:
+    """A marker's content; an unreadable one reads as empty, so it cannot block the pass."""
+    try:
+        found = json.loads(store.read(key))
+    except ValueError:
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def _final(marker: Mapping[str, object], reader: str) -> bool:
+    """Whether a rejection stands: always, except a dead worker that ran another reader version."""
+    return marker.get("error") != WORKER_DIED or marker.get("reader") == reader
+
+
 def classify(store: ObjectStore, prefix: str, reader: str) -> dict[str, list[Round]]:
     """Sorts every round under `prefix` into ``ingested``, ``rejected``, ``pending`` (refused by this reader),
-    ``retry`` (refused by an older reader) and ``new``. Reads the pending markers, nothing else."""
+    ``retry`` (refused by an older reader, or its worker died with one) and ``new``. Reads only the rejected and
+    pending markers of rounds that are not ingested."""
     keys = store.list_keys(prefix)
     present = set(keys)
     groups: dict[str, list[Round]] = {"ingested": [], "rejected": [], "pending": [], "retry": [], "new": []}
@@ -194,11 +212,13 @@ def classify(store: ObjectStore, prefix: str, reader: str) -> dict[str, list[Rou
         item = Round(key)
         if all(item.parquet_key(part) in present for part in PARQUET_PARTS):
             groups["ingested"].append(item)
-        elif item.rejected_key in present:
+        elif item.rejected_key in present and _final(_marker(store, item.rejected_key), reader):
             groups["rejected"].append(item)
         elif item.pending_key in present:
-            marker = json.loads(store.read(item.pending_key))
+            marker = _marker(store, item.pending_key)
             groups["pending" if marker.get("reader") == reader else "retry"].append(item)
+        elif item.rejected_key in present:
+            groups["retry"].append(item)
         else:
             groups["new"].append(item)
     return groups
@@ -241,12 +261,11 @@ def _reject(store: ObjectStore, item: Round, reader: str, error: str) -> None:
     store.write(item.rejected_key, _dump({"error": error[:MAX_ERROR_CHARS], "reader": reader}))
 
 
-def _starts(store: ObjectStore, key: str) -> int:
-    """The start count of a round's marker; an unreadable marker counts as no start, so it cannot block the pass."""
-    try:
-        return int(json.loads(store.read(key))["starts"])
-    except (ValueError, KeyError, TypeError):
-        return 0
+def _starts(store: ObjectStore, key: str, reader: str) -> int:
+    """How many times this reader version started the round without finishing; an unreadable marker counts as none."""
+    marker = _marker(store, key)
+    starts = marker.get("starts")
+    return starts if isinstance(starts, int) and marker.get("reader") == reader else 0
 
 
 def ingest_pass(store: ObjectStore, prefix: str, reader: str, progress: Callable[[], None] | None = None) -> Counts:
@@ -260,6 +279,7 @@ def ingest_pass(store: ObjectStore, prefix: str, reader: str, progress: Callable
     Before a round converts, ``inprogress/<round>.json`` records how many times it was started, and it is set
     back to zero when the round ends. A worker killed by the kernel cannot report; the next pass sees the
     marker, and a round started `MAX_STARTS` times without finishing is rejected instead of killing a third.
+    Starts and rejections of this kind count only for the reader version that made them: a new one tries again.
     """
     groups = classify(store, prefix, reader)
     present = set(store.list_keys(prefix))
@@ -267,17 +287,17 @@ def ingest_pass(store: ObjectStore, prefix: str, reader: str, progress: Callable
     for item in todo:
         if progress is not None:
             progress()
-        starts = _starts(store, item.inprogress_key) if item.inprogress_key in present else 0
+        starts = _starts(store, item.inprogress_key, reader) if item.inprogress_key in present else 0
         if starts >= MAX_STARTS:
-            _reject(store, item, reader, "worker died converting it")
+            _reject(store, item, reader, WORKER_DIED)
             # The ingest cannot delete; a zero count lets the round run again once rejected/ is cleared.
-            store.write(item.inprogress_key, _dump({"starts": 0}))
+            store.write(item.inprogress_key, _dump({"starts": 0, "reader": reader}))
             continue
-        store.write(item.inprogress_key, _dump({"starts": starts + 1}))
+        store.write(item.inprogress_key, _dump({"starts": starts + 1, "reader": reader}))
         try:
             ingest_round(store, item, reader)
         except Exception as error:  # one bad round must not stop the later ones
             _reject(store, item, reader, f"{type(error).__name__}: {error}")
-        store.write(item.inprogress_key, _dump({"starts": 0}))
+        store.write(item.inprogress_key, _dump({"starts": 0, "reader": reader}))
         gc.collect()
     return counts(store, prefix, reader)

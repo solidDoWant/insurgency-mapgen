@@ -196,3 +196,17 @@ def test_events_copy_written_before_the_health_column_still_reads(tmp_path: Path
     assert [e for e in old.events if e.type == "cache_damage"] != []
     assert all(e.health is None for e in old.events)
     assert [replace(e, health=None) for e in current.events] == list(old.events)
+
+
+def test_a_cache_damaged_event_reads_from_the_copy_as_from_the_json(tmp_path: Path) -> None:
+    doc = document()
+    for event in doc["events"]:
+        if event["type"] == "cache_damage":
+            event["type"] = "cache_damaged"
+            event["by"] = event.pop("attacker", None)
+    source = tmp_path / "in.json"
+    source.write_text(json.dumps(doc))
+    copy = convert_trace(source, tmp_path / "round")[1]
+    assert "cache_damaged" in pq.read_table(copy).column("type").to_pylist()
+    assert any(e.type == "cache_damage" and e.attacker for e in load_trace(copy).events)
+    assert load_trace(copy) == load_trace(source)
