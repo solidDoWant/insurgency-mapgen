@@ -79,7 +79,7 @@ def test_played_rounds_with_the_switch_off_have_no_armour_and_the_same_bytes() -
     def run(**extra: Any) -> Played:
         played = prepare(
             sim,
-            lambda agents: scripted_policies(sim, attackers=1, defenders=1),
+            lambda agents: scripted_policies(sim, attackers=ATTACK, defenders=DEFEND),
             attackers=1,
             defenders=1,
             seed=1,

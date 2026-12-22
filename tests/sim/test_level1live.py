@@ -11,7 +11,9 @@ import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.sim import level1exam, startup
+from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1
+from mapgen.sim.grenadeenv import ALL_FUSES, ENTITIES, FUSE_STARTS
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.level0hook import scripted_level0
 from mapgen.sim.level0order import to_intents
@@ -124,7 +126,7 @@ def _fires_and_throws(params: Any, carry: Any, own: Any, order: Any) -> tuple[An
     return to_intents(order)._replace(fire=jnp.bool_(True), throw_kind=jnp.int32(0), throw_area=jnp.int32(9)), carry
 
 
-def _fought(plug: Level0Plug) -> list[Any]:
+def _fight(plug: Level0Plug) -> Recorder:
     env = Level1Env(
         _region_map(),
         _config(1, opponents="shooting"),
@@ -137,7 +139,11 @@ def _fought(plug: Level0Plug) -> list[Any]:
     for _ in range(80):
         env.step(no_action_batch(env))
         recorder.step()
-    return recorder.recordings()
+    return recorder
+
+
+def _fought(plug: Level0Plug) -> list[Any]:
+    return _fight(plug).recordings()
 
 
 def test_the_recording_counts_the_rounds_fired_and_the_rounds_that_hit() -> None:
@@ -146,13 +152,32 @@ def test_the_recording_counts_the_rounds_fired_and_the_rounds_that_hit() -> None
 
 
 def test_a_grenade_that_goes_off_at_the_ordered_area_scores_one_and_has_a_dwell() -> None:
-    for rec in _fought(Level0Plug(_fires_and_throws)):
+    """The throwers hold the armed grenade so that it goes off as it lands: the dwell is the flight of the landing
+    table for the area they stand in, not the whole fuse."""
+    landing = _tables().landing
+    assert landing is not None
+    ids = [int(a.id) for a in _region_map().areas]
+    frag = list(ENTITIES).index("frag")
+    recorder = _fight(Level0Plug(_fires_and_throws))
+    for rec in recorder.recordings():
         assert rec.throw_share is not None
         assert rec.throw_dwell is not None
-        throws = int((rec.throw_share > 0).sum())
-        assert throws >= 1
-        assert float(rec.throw_share.sum()) == throws
-        assert float(rec.throw_dwell.sum()) == pytest.approx(4.0 * throws)
+        thrown = np.argwhere(rec.throw_share > 0)
+        assert len(thrown) >= 1
+        assert float(rec.throw_share.sum()) == len(thrown)
+        for step, agent in thrown:
+            source = ids.index(int(rec.area[step, agent]))
+            flight = float(landing.flight[source, ids.index(9), frag])
+            assert 0.0 < flight < 4.0
+            # The press and the blast are each rounded to a tick.
+            assert float(rec.throw_dwell[step, agent]) == pytest.approx(flight, abs=TICK)
+    # However long a thrower holds the grenade, it goes off one fuse (4 s) after the pin is pulled.
+    last = recorder.frames[-1]
+    used = last["slot_release"] >= 0
+    assert used.any()
+    assert ALL_FUSES[frag] == pytest.approx(4.0)
+    fused = (last["slot_blast"] - last["slot_tick"])[used] * TICK
+    np.testing.assert_allclose(fused, FUSE_STARTS[frag][0] + 4.0, atol=TICK)
 
 
 def test_a_level0_that_throws_nothing_scores_no_throw() -> None:
