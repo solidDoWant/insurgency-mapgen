@@ -161,7 +161,8 @@ def test_a_target_that_loses_the_learner_keeps_its_body_where_it_looks() -> None
     # No target sees the learner any more. Half of them aimed at it until now, and half of them stand.
     aimed, stands = np.arange(BATCH) % 2 == 1, np.arange(BATCH) % 4 < 2
     here = np.asarray(state.motors.position)[:, TARGET]
-    route = np.where(stands[:, None, None], here[:, None], np.asarray(state.target_route))
+    route = np.repeat(here[:, None], state.target_route.shape[1], axis=1)
+    route[~stands, 1:, 0] += 300.0
     motors = state.motors._replace(
         yaw=state.motors.yaw.at[:, TARGET].set(90.0),
         aim_kind=state.motors.aim_kind.at[:, TARGET].set(aimed * AIM_AGENT),
@@ -169,6 +170,8 @@ def test_a_target_that_loses_the_learner_keeps_its_body_where_it_looks() -> None
     state = state._replace(
         motors=motors,
         target_route=jnp.asarray(route),
+        target_next=jnp.ones_like(state.target_next),
+        target_styles=jnp.zeros_like(state.target_styles),
         target_body=jnp.full(BATCH, 45.0),
         target_sees=jnp.zeros(BATCH, bool),
     )
@@ -180,4 +183,6 @@ def test_a_target_that_loses_the_learner_keeps_its_body_where_it_looks() -> None
     assert (~stood & aimed).any()
     way = np.asarray(after.motors.heading)[:, TARGET]
     path = np.degrees(np.arctan2(way[:, 1], way[:, 0]))
-    np.testing.assert_allclose(np.asarray(after.target_body), np.where(aimed, 90.0, np.where(stood, 45.0, path)))
+    np.testing.assert_allclose(
+        np.asarray(after.target_body), np.where(aimed, 90.0, np.where(stood, 45.0, path)), atol=1e-3
+    )

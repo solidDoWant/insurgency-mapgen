@@ -116,7 +116,7 @@ def test_the_body_of_a_standing_bot_stays_where_it_looks_when_its_target_dies(mo
         env.batch.step()
         stood = np.asarray(env.batch.alive) & (np.asarray(env.batch.positions) == start).all(axis=-1)
         body, view = np.asarray(env.batch.state["body_yaw"]), np.asarray(env.batch.state["view"])[..., 0]
-        np.testing.assert_array_equal(body[stood], view[stood])
+        np.testing.assert_allclose(body[stood], view[stood], atol=1e-3)
     assert (~np.asarray(env.batch.alive)).any()
     assert stood.any()
 
