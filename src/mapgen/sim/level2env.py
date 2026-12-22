@@ -346,6 +346,9 @@ class Level2Config:
     # The uncommanded defenders are the stock-defender policy, not the layered scripted defenders.
     # Only for an attack learner against defenders no commander leads.
     stock_defenders: bool = False
+    # The bots of both teams raise their sights (`Level1Config.sights`). Off: only the kick of the stock bots is the one
+    # with their sights up.
+    sights: bool = False
     # Which settings those stock bots have: our servers' (exams), the game's, or a draw between the two (training).
     stock_settings: SettingsChoice = "server"
     # The commander also sees the recent fire its bots perceived, per area (`CommanderObs.recent_fire`). Off
@@ -1459,6 +1462,7 @@ class Level2Env:
             latency=latency_steps(ORDER_LATENCY, TICK),
             field=hull_field,
             pickups=self.config.stage.features.drops,
+            sights=self.config.sights,
         )
 
     def order_pickups(self, has: Any, point: Any, kind: Any, side: Side = "attack") -> None:

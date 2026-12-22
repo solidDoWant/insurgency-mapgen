@@ -679,7 +679,7 @@ def test_a_burst_climbs_as_the_games_bots_measured_it() -> None:
     bots, table, one = 64, bot_recoil("weapon_aks74u"), jnp.int32(1)
     keys = jax.random.split(jax.random.key(0), (8, bots))
     punch = level0recoil.initial(bots)
-    shoot = jax.vmap(lambda state, key: level0recoil.after_shots(table, state, one, key, 0.092, deployed=True)[0])
+    shoot = jax.vmap(lambda state, key: level0recoil.after_shots(table, state, one, key, 0.092, aimed=1.0)[0])
     for number in range(1, 9):
         settled = np.degrees(
             np.arctan(float(aim_offset(OURS, 2500.0, 1.0, 1.6 + number / 10, 0.7 + number / 10)) / 2500)

@@ -73,6 +73,7 @@ from mapgen.sim.jaxmotor import (
     NO_PRIMITIVE,
     PEEK_HOLD,
     PIE_CORNER,
+    SLACK,
     STAND_EYE_HEIGHT,
     IntentArrays,
     MotorState,
@@ -94,6 +95,7 @@ from mapgen.sim.level0env import (
     _with_bipod,
     _with_crouch,
     _with_lean,
+    _with_sights,
     _with_weapon_lowering,
     climb_on_ladders,
     eye_height,
@@ -135,6 +137,7 @@ from mapgen.sim.level0order import (
     row_26,
     row_one_hot,
     same_primitive,
+    sights_wanted,
     sprint_just_released,
     to_intents,
     with_use,
@@ -194,14 +197,20 @@ class Level0Carry(NamedTuple):
 Level0 = Callable[[Any, Any, Level0Input, Order], tuple[IntentArrays, Any]]
 
 
-def level0_carry(net: Any = (), *, pickups: bool = False) -> Level0Carry:
-    """One bot's carry before its first step under the order rules: `net` the level 0's own carry, the idle order
-    as the last one, no primitive, no throw under way, the gun drawn and no row set.
-    With `pickups` (the hook's `pickups`), the orders carry a `pickup_kind` leaf."""
-    idle = _order_of(
+def _idle_order(*, pickups: bool, sights: bool) -> Order:
+    """The order of a bot that has none yet, with the leaves that the hook's `pickups` and `sights` give an order."""
+    order = _order_of(
         jax.tree.map(lambda leaf: leaf[0], idle_intents(1)),
         (jnp.bool_(False), jnp.zeros(3, jnp.float32), jnp.int32(-1)) if pickups else None,
     )
+    return order._replace(sights=jnp.bool_(False) if sights else None)
+
+
+def level0_carry(net: Any = (), *, pickups: bool = False, sights: bool = False) -> Level0Carry:
+    """One bot's carry before its first step under the order rules: `net` the level 0's own carry, the idle order
+    as the last one, no primitive, no throw under way, the gun drawn and no row set.
+    With `pickups` (the hook's `pickups`), the orders carry a `pickup_kind` leaf, with `sights` a `sights` leaf."""
+    idle = _idle_order(pickups=pickups, sights=sights)
     return Level0Carry(
         net=net,
         last_order=idle,
@@ -767,8 +776,10 @@ class Level0Hook:
         ray_crouch: bool = False,
         pickups: bool = False,
         gun_catalogue: Sequence[str | DrawnGun] = (),
+        sights: bool = False,
     ) -> None:
         self.pickups = pickups
+        self.sights = sights
         self.gun_catalogue = tuple(gun_catalogue)
         self.gun_vectors: Any = None
         # What a bot with the kit of each gun carries (`weightmotion.weight_input`), when level 0 reads its own weight.
@@ -883,8 +894,8 @@ class Level0Hook:
                 switches.crouch,
             ),
         )
-        if bipods:
-            one_round = _with_bipod(one_round, True)
+        one_round = _with_sights(_with_bipod(one_round, bipods), self.sights)
+        batch.state.update(self._sights_state(batch.alive.shape))
         placed_at = jnp.asarray(positions, jnp.float32)
         motors = jax.tree.map(lambda leaf: jnp.broadcast_to(leaf, (rounds, *leaf.shape)), one_round)
         motors = motors._replace(position=placed_at, origin=placed_at, slide_origin=placed_at)
@@ -896,11 +907,7 @@ class Level0Hook:
         batch.state["eye_offset"] = np.broadcast_to(
             np.array([0.0, 0.0, STAND_EYE_HEIGHT], np.float32), np.shape(batch.state["positions"])
         ).copy()
-        idle = _order_of(
-            jax.tree.map(lambda leaf: leaf[0], idle_intents(1)),
-            (jnp.bool_(False), jnp.zeros(3, jnp.float32), jnp.int32(-1)) if self.pickups else None,
-        )
-        one_queue = order_queue(idle, math.ceil(self.latency))
+        one_queue = order_queue(_idle_order(pickups=self.pickups, sights=self.sights), math.ceil(self.latency))
         self._ladders, self._ladder_aims = _ladder_tables(batch)
         # On the device, so it is an input of the tick like the ladder tables.
         self._water = jnp.asarray(water.batch_table(batch.sim_map.water))
@@ -933,6 +940,7 @@ class Level0Hook:
             "seen_times": np.full((rounds, learned, SIGHTINGS), np.nan, np.float32),
             "seen_points": np.zeros((rounds, learned, SIGHTINGS, 3), np.float32),
             **search,
+            **self._drawn_state((rounds, len(players))),
             # The area each learner's last order named (-1: none), and whether the bot stood in it when that began.
             "ordered_to": np.full((rounds, learned), -1, np.int32),
             "stays": np.zeros((rounds, learned), np.bool_),
@@ -1017,6 +1025,7 @@ class Level0Hook:
             tuple(self._names),
             self.pickups,
             self.recoil_tables is not None,
+            self.sights,
         )
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:  # noqa: PLR0915 - one tick of the bots: each step of their motor and world
@@ -1101,6 +1110,7 @@ class Level0Hook:
             intents = _joined(learned, self._taught(intents))
         else:
             intents = self._taught(intents)
+        intents = self._sights_asked(intents)
         core, searched, intents = self._scripted_pickups(core, mine, own, intents, now)
         # The area each bot's route goes to: the learner's order's, the scripted bot's next area.
         scripted_to = intents.move_to[count:]
@@ -1114,10 +1124,11 @@ class Level0Hook:
         wall = self._wall_ahead(motors, core["gun_length"][p])
         intents = standing_on_ladder(self._bipod_in_hand(core, intents), mine["climb_link"] >= 0)
         surface = self._bipod_surface(core, motors, intents)
+        motors, drawn, sights_ready = self._sights_ready(core, mine, motors, now)
         intents = held_by_bipod(intents, motors.bipod_stance, surface)
         has_walk = has_walk & (intents.move_to >= 0)
         step = jax.vmap(
-            lambda m, i, w, h, k, a, c, s, f, b, g, n, d: motor_step(
+            lambda m, i, w, h, k, a, c, s, f, b, g, n, d, t, r: motor_step(
                 m,
                 i,
                 now,
@@ -1135,6 +1146,8 @@ class Level0Hook:
                 grounded=g,
                 lean_blocked=n,
                 water=d,
+                sights_seconds=t,
+                sights_ready=r,
             )
         )
         climbs = mine["climb_link"] >= 0
@@ -1152,6 +1165,8 @@ class Level0Hook:
             climbs | (mine["fall_speed"] <= 0.0),
             self._lean_blocked(motors, intents),
             water.depth(jnp, self._water, positions[p]),
+            core["sights_seconds"][p] if self.sights else None,
+            sights_ready,
         )
         if intents.view_change is None or count == p.shape[0]:
             moved = step(*bots)
@@ -1228,6 +1243,7 @@ class Level0Hook:
             "prone": core["prone"].at[p].set((body == STANCES.index("prone")) & live),
             "eye_offset": self._eye_offset(positions.at[p].set(climbed), head_from, moved),
         }
+        core |= {"sights": core["sights"].at[p].set(jnp.where(live, moved.sights, 0.0))} if self.sights else {}
         if count:
             learned_part = jax.tree.map(lambda leaf: leaf[:count], intents)
             core, rest = self._requests(core, rest, learned_part, live[:count], tick)
@@ -1250,6 +1266,7 @@ class Level0Hook:
             **searched,
             "ordered_to": ordered[0],
             "stays": ordered[1],
+            **drawn,
         }
         if "recoil" in mine:
             tree["recoil"] = mine["recoil"]
@@ -1306,6 +1323,8 @@ class Level0Hook:
             how["lean"] = motor.lean[:count]
         if motor.bipod_stance is not None:
             how["deployed"] = motor.bipod_stance[:count] >= 0
+        if motor.sights is not None:
+            how["aimed"] = motor.sights[:count]
         return how
 
     def _kicks(self, core: State, motor: MotorState, velocity: Any, key: Any) -> tuple[State, Any]:
@@ -1455,9 +1474,11 @@ class Level0Hook:
 
     def _orders(self, state: Any, own: State) -> Order:
         """The learners' orders this tick: level 1's intents, and with `pickups` its pickup orders."""
-        if not self.pickups:
-            return jax.vmap(_order_of)(state.order)
-        return jax.vmap(_order_of)(state.order, (own[PICKUP_HAS], own[PICKUP_POINT], own[PICKUP_KIND]))
+        pickup = (own[PICKUP_HAS], own[PICKUP_POINT], own[PICKUP_KIND]) if self.pickups else None
+        orders: Order = jax.vmap(_order_of)(state.order, pickup)
+        if not self.sights:
+            return orders._replace(sights=None)
+        return orders if orders.sights is not None else orders._replace(sights=sights_wanted(orders))
 
     def _scripted_pickups(
         self, core: State, mine: dict[str, Any], own: State, intents: IntentArrays, now: Any
@@ -1675,6 +1696,45 @@ class Level0Hook:
         field = self.field if self.field.passage is None else self.field.passage
         grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
         return jax.vmap(lambda at: body_fits(grid, at))(motors.position)
+
+    def _sights_asked(self, intents: IntentArrays) -> IntentArrays:
+        """The intents of all bots with who raises its sights: a learner by its order, a scripted bot by the rule."""
+        if not self.sights:
+            return intents._replace(sights=None)
+        rule = sights_wanted(intents)
+        if intents.sights is None:
+            return intents._replace(sights=rule)
+        return intents._replace(sights=jnp.where(jnp.arange(rule.shape[0]) < self._learners, intents.sights, rule))
+
+    def _sights_state(self, shape: tuple[int, ...]) -> dict[str, Any]:
+        """The batch's state of the sights. The engagement writes how long those of the gun in each agent's hands take
+        to go up and to come down (0: it has none), and the motor how far they are up."""
+        if not self.sights:
+            return {}
+        return {"sights_seconds": np.zeros((*shape, 2), np.float32), "sights": np.zeros(shape, np.float32)}
+
+    def _drawn_state(self, shape: tuple[int, int]) -> dict[str, Any]:
+        """The gun in each bot's hands at the last step (-1: none yet) and the time from which it is drawn."""
+        return {"drawn": (np.full(shape, -1, np.int32), np.zeros(shape, np.float32))} if self.sights else {}
+
+    def _sights_ready(
+        self, core: State, mine: dict[str, Any], motors: MotorState, now: Any
+    ) -> tuple[MotorState, dict[str, Any], Any]:
+        """The motors, the new `drawn` leaves (by name) and whether the gun in each bot's hands can have its
+        sights up: it has some, and is not reloaded, racked or drawn, and no hand throws. A bot that takes another gun
+        starts with its sights down. The motors as they are without the switch."""
+        if not self.sights:
+            return motors, {}, None
+        p, (row, ready_at) = self._players, mine["drawn"]
+        held = core["gun_row"][p] if "gun_row" in core else row
+        changes = held != row
+        ready_at = jnp.where(changes & (row >= 0), now + core["draw_seconds"][p], ready_at).astype(jnp.float32)
+        ready = (core["sights_seconds"][p, 0] > 0.0) & ~core["reloading"][p] & ~core["racking"][p]
+        ready = ready & (now >= ready_at - SLACK)
+        if "hands_free_at" in core:
+            ready = ready & (now >= core["hands_free_at"][p] - SLACK)
+        motors = motors._replace(sights=jnp.where(changes, 0.0, motors.sights))
+        return motors, {"drawn": (held.astype(jnp.int32), ready_at)}, ready
 
     def _bipod_seconds(self, core: State) -> Any:
         """P x 2: how long the bipod of the gun in each bot's hands takes to go down and to come up. A learner that

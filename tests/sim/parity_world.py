@@ -65,11 +65,12 @@ class Trace:
 
 class Gait(NamedTuple):
     """How a bot is told to walk: its speed, for how many seconds it is told to lie down, and whether it holds the
-    trigger."""
+    trigger and has its sights up (level 1 only)."""
 
     speed: float
     prone_for: float = 0.0
     fire: bool = False
+    sights: bool = False
 
     def fields(self, now: Any) -> dict[str, Any]:
         """The intent fields of one bot `now` seconds after its walk began."""
@@ -78,6 +79,7 @@ class Gait(NamedTuple):
             "speed": jnp.float32(self.speed),
             "prone": walks & (jnp.asarray(now, jnp.float32) < self.prone_for - TICK / 2),
             "fire": walks & self.fire,
+            **({"sights": jnp.bool_(True)} if self.sights else {}),
         }
 
 
@@ -252,6 +254,7 @@ def level1_env(
     secondary_gun: bool = False,
     drops: bool = False,
     ahead: bool = False,
+    sights: bool = False,
 ) -> Level1Env:
     """A level-1 world of one learner and one opponent on `source`, the learner moved to `start`. The opponent stands
     in the far corner, or with `ahead` where a learner that never turns looks, unless `opponents` says otherwise.
@@ -277,6 +280,7 @@ def level1_env(
         area_rows=6 if drops else 0,
         secondary_gun=secondary_gun,
         heads=secondary_gun,
+        sights=sights,
     )
     if drops:
         config = replace(config, stage=replace(config.stage, features=replace(config.stage.features, drops=True)))
@@ -343,7 +347,7 @@ def run_level1_gait(source: RegionSource, start: Point, goal: Point, steps: int,
         # The clock reads one step at the first intent, and the bot gets its order to walk one step after that.
         return to_intents(order)._replace(**gait.fields(own.now - 2 * TICK)), carry
 
-    env = level1_env(source, start, walk)
+    env = level1_env(source, start, walk, sights=gait.sights)
     goto = move_to_area(env, nearest_area(source, goal))
     positions, lost = [], []
     for _ in range(steps + 1):
@@ -975,11 +979,13 @@ KICK_EPISODES = 8
 
 
 def _in_stance(stance: str) -> Any:
-    """The level 0 policy that holds the trigger and a stance and asks for no turn."""
+    """The level 0 policy that holds the trigger and a stance (`sights`: standing with its sights up) and asks for no
+    turn."""
 
     def policy(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
         intents, carry = _hold_trigger(params, carry, own, order)
-        return intents._replace(crouch=jnp.bool_(stance == "crouch"), prone=jnp.bool_(stance == "prone")), carry
+        intents = intents._replace(crouch=jnp.bool_(stance == "crouch"), prone=jnp.bool_(stance == "prone"))
+        return intents._replace(sights=jnp.bool_(True)) if stance == "sights" else intents, carry
 
     return policy
 
@@ -997,10 +1003,12 @@ def _kicks_level0(stance: str) -> np.ndarray:
         crouch=True,
         orders=True,
         map_seeds=1,
+        sights=stance == "sights",
     )
     state, _ = level0env.reset(jax.random.key(3), config)
     assert state.order is not None
     order = state.order._replace(
+        sights=jnp.ones(KICK_EPISODES, jnp.bool_) if config.sights else None,
         crouch=jnp.full(KICK_EPISODES, stance == "crouch"),
         prone=jnp.full(KICK_EPISODES, stance == "prone"),
         fire=jnp.ones(KICK_EPISODES, jnp.bool_),
@@ -1022,7 +1030,7 @@ def _kicks_level0(stance: str) -> np.ndarray:
 def _kicks_level1(stance: str) -> np.ndarray:
     """`_kicks_level0` of level 1's learner in its default world."""
     source = yard(sees=True)
-    env = level1_env(source, FLOOR_START, _in_stance(stance))
+    env = level1_env(source, FLOOR_START, _in_stance(stance), sights=stance == "sights")
     stay = move_to_area(env, nearest_area(source, FLOOR_START))
     pitches = []
     for _ in range(STANCE_TICKS):

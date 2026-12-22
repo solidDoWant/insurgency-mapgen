@@ -387,6 +387,9 @@ class Level1Config:
     # changes. A secondary whose weapon has no damage curve or no penetration power in the theater values is refused,
     # as a round of it could not hit by hit group.
     secondary_gun: bool = False
+    # The bots raise their sights (`mapgen.sim.sights`): each when it fires or holds an angle
+    # (`mapgen.sim.level0order.sights_wanted`). Off: they fire from the hip.
+    sights: bool = False
     # The mean seconds an order of level 1 takes to reach level 0 (the measured live delay). Each bot waits whole
     # level-0 steps (`mapgen.sim.level0hook.waits_less`): none or one at the default.
     order_latency: float = ORDER_LATENCY
@@ -1596,7 +1599,7 @@ class Level1Env:
                 self._policy_hook,
                 LEARNER_TEAM,
                 frozen_level0(under_order_rules(level0.level0), level0.params),
-                level0_carry(level0.carry, pickups=config.contract),
+                level0_carry(level0.carry, pickups=config.contract, sights=config.sights),
                 scripted_teams=(OPPONENT_TEAM,),
                 latency=latency_steps(config.order_latency, TICK),
                 knobs=self.episode.knobs[: len(agents)],
@@ -1611,6 +1614,7 @@ class Level1Env:
                     *(DrawnGun(w, grips_of(w)) if grips_of(w) else w for w in weapons),
                     *(w for w in seconds or () if w is not None),
                 ],
+                sights=config.sights,
             )
             hooks: list[Any] = [self._level0_hook]
         else:
@@ -1624,6 +1628,7 @@ class Level1Env:
                     latency=0,
                     knobs=self.episode.knobs[: len(agents)],
                     field=hull_field,
+                    sights=config.sights,
                 )
             ]
             hooks = cast("list[Any]", hooks)
