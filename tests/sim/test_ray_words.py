@@ -295,7 +295,7 @@ def _sound(barrier: str) -> bool:
     batch = SimpleNamespace(
         _eyes=lambda _: eye[None], _sight_grid=sightfield.grid_of(field), _blast_grid=sightfield.blast_grid_of(field)
     )
-    batch.no_wall = partial(JaxBatch.no_wall, batch)
+    batch.no_wall = partial(JaxBatch.no_wall, cast(Any, batch))
     return not bool(JaxBatch.muffled(cast(Any, batch), {"area_index": jnp.zeros(1, int)}, shot[None], None)[0, 0])
 
 
