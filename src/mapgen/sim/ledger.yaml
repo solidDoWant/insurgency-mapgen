@@ -413,7 +413,7 @@ rows:
   - id: sight.glare
     rule: A bright light that shines at a viewer hides what is near it in the viewer's view. It is close to blinding at short range. It is weaker with distance and with the angle between the beam and the viewer. A lit flashlight makes its bearer easier to see in the dark. It never hides its bearer.
     source: placeholder
-    value: "Strength 1 at point-blank range and a half at 400 units. The beam cosine is raised to the 4th power. The viewer must look inside a 90 degree cone. A target within 25 degrees of the light in the view is hidden, and the hiding falls to 0 at that edge. A lit flashlight adds 0.5 of the full-light level to its bearer's light. The theater has no blind or flash value for a flashlight, and the recorded rounds have only 43 sightings of a lit flashlight that faces the player, too few. Turning a flashlight on or off is a later order. It is not built. Off by default. A level-1 run turns it on with `position_noise.glare` in its `level1:` mapping."
+    value: "Strength 1 at point-blank range and a half at 400 units. The beam cosine is raised to the 4th power. The viewer must look inside a 90 degree cone. A target within 25 degrees of the light in the view is hidden, and the hiding falls to 0 at that edge. A lit flashlight adds 0.5 of the full-light level to its bearer's light. The theater has no blind or flash value for a flashlight, and the recorded rounds have only 43 sightings of a lit flashlight that faces the player, too few. The weapon lights that an order turns on are row `sight.flashlight`. Off by default. A level-1 run turns it on with `position_noise.glare` in its `level1:` mapping."
     implemented_at: [mapgen.sim.settings.Glare]
     engine_check: none
     parity_case: none
@@ -428,15 +428,42 @@ rows:
     parity_case: none
     used_by: [level1]
     owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
-  - id: sight.lights
-    rule: "A flashlight, a weapon light or a laser shows its bearer and lights a dark place. Night vision helps on a night map."
+  - id: sight.flashlight
+    rule: "A flashlight lights what its beam falls on, for every viewer, and people see its lamp from the front."
+    source: placeholder
+    value: "A target in the beam gets light up to the full-light level: the cosine of its angle off the view to the 4th power, a half at 400 units (the shape of row `sight.glare`, not measured). The lamp shows inside 90 degrees of the beam, a laser inside 15 degrees, and darkness does not hide a user whose lamp shows. The light counts only with `position_noise.darkness`, which is off by default. The switch `siderail_order` is a level-1 choice. No level-1 head gives the order yet, and level 1's memory of enemies does not read the light yet. `mp_flashlight` 0 on the live server does not turn a weapon light off (static read: only `FAllowFlashlight` reads it)."
+    implemented_at: [mapgen.sim.weaponlights.beam_light]
+    engine_check: none
+    parity_case: none
+    used_by: [level2]
+    owner: "#4506"
+  - id: sight.night_vision
+    rule: "Night vision goggles take the darkness away for their wearer alone."
     source: not_modelled
-    value: "no light, laser or night vision. The live server sets `mp_flashlight` 0. A map script key `nightlighting` exists, and no stock co-op map turns it on."
+    value: "no night vision yet. No stock co-op map is a night map, so it matters only in dark rooms."
     implemented_at: []
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#4506: the owner wants it played (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
+    owner: "#4506"
+  - id: gun.laser
+    rule: "A laser sight changes no bullet. It only shows its user."
+    source: engine
+    value: "Static read: `IsLasersightsOn` has no caller in the spread, recoil or aim code of the server. Its callers are the bot notice test (row `bot.notices_light`) and bot behaviours. The TUG 3.9 lasers set no spread, recoil or damage key. In the game a person aims from the hip with the dot. A learner knows its aim exactly, so it gains nothing."
+    implemented_at: [mapgen.sim.weaponlights.siderail_kind]
+    engine_check: tests/sim/test_weaponlights.py::test_a_laser_changes_no_shot_and_an_order_without_an_accessory_lights_nothing
+    parity_case: none
+    used_by: [level2]
+    owner: "#4506"
+  - id: bot.notices_light
+    rule: "A stock bot notices the spot where an enemy's flashlight or laser falls."
+    source: engine
+    value: "Static read of `CINSPlayer::PostThink`. Every 1.5 s, the spot must be in the bot's field of view with a clear line, and the user within 500 units (flashlight) or 300 (laser). Darkness does not matter. The bot looks to the user or walks there. A flashlight user in the bot's view within 200 units sends `OnBlinded`, which no stock behaviour acts on, and ends the test of the later bots. The simulator takes the farthest area ahead that the user's area sees as the spot. It publishes who noticed whom. The stock policy does not act on it yet. Not measured in game."
+    implemented_at: [mapgen.sim.weaponlights.noticed]
+    engine_check: tests/sim/test_weaponlights.py::test_a_stock_bot_notices_the_spot_of_a_light_within_its_range
+    parity_case: none
+    used_by: [level2]
+    owner: "#4506"
   - id: sound.landing
     rule: A grenade landing is heard inside a hearing range that depends on its sound level.
     source: model_choice
