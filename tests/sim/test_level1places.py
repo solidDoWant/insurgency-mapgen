@@ -19,12 +19,14 @@ from mapgen.sim.level1route import route_choice
 from mapgen.sim.level1trainer import default_net, initial_params, policy_factory
 from mapgen.sim.settings import ROUND_SERVER
 from tests.sim.test_final_configs import TRAINER, read_config, settings_of
-from tests.sim.test_level1trainer import _sim, _tables
+from tests.sim.test_level1trainer import LEVEL1, _sim, _tables
 
 pytestmark = pytest.mark.xdist_group("level1trainer")
 
-FULL = settings_of(read_config(TRAINER / "level1.yaml").level1)[0]
-CONFIG = replace(FULL, rounds=2, episode_seconds=2.0)
+CONFIG = replace(LEVEL1, contract=True, rounds=2, episode_seconds=2.0)
+# Every field of the observation that has a row per player is on here. Only its first observation is read: a played
+# round of it costs 4 GB of compiled programs. `test_config_traces.py` runs the whole exam with it, without compiling.
+FINAL = replace(settings_of(read_config(TRAINER / "level1.yaml").level1)[0], rounds=2, episode_seconds=2.0)
 
 
 def _tables_for(_map: Any) -> Any:
@@ -75,7 +77,7 @@ def test_more_places_change_no_result_of_the_route_part() -> None:
 def _env(team: int, enemies: int) -> Level1Env:
     return Level1Env(
         _sim(),
-        replace(CONFIG, learners=team, opponents_count=enemies, opponents="goals"),
+        replace(FINAL, learners=team, opponents_count=enemies, opponents="goals"),
         3,
         explosive_tables=_tables(),
     )
@@ -99,17 +101,12 @@ def test_an_added_row_reads_as_a_player_dead_from_the_start_that_nobody_saw() ->
         np.testing.assert_array_equal(np.asarray(getattr(again, name))[:, 0], np.asarray(value)[:, 0], err_msg=name)
 
 
-@pytest.mark.parametrize("sizes", [(3, 3), (2, 5)])
-def test_a_network_of_the_final_configuration_plays_both_parts(sizes: tuple[int, int]) -> None:
-    team, enemies = sizes
-    config = replace(CONFIG, learners=team, opponents_count=enemies)
+def test_a_network_of_larger_teams_plays_both_parts() -> None:
+    config = replace(CONFIG, learners=2, opponents_count=3)
     net = default_net(config)
     policy = policy_factory(initial_params([_sim()], config, net, 1, None, _tables_for), net)
-    assert _route(policy, team, enemies)["cases"]["safe_drop"]["rounds"] > 0
-    progress = progress_under_fire(
-        policy, [_sim()], config, settings=ROUND_SERVER, games=4, seed=11, tables_for=_tables_for
-    )
-    assert progress["urgency"]["1"]["rounds"] == 4
+    assert _route(policy, team=2, enemies=3)["cases"]["safe_drop"]["rounds"] > 0
+    assert _progress(policy, enemies=3)["urgency"]["1"]["rounds"] == 4
 
 
 def test_every_field_that_is_as_wide_as_a_team_is_filled() -> None:
