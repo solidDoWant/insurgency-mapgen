@@ -22,12 +22,13 @@ FRAG, SMOKE = grenadeenv.GRENADES.index("frag"), grenadeenv.GRENADES.index("smok
 
 
 def _box(low: tuple[float, float, float], high: tuple[float, float, float]) -> tuple[np.ndarray, np.ndarray]:
+    # Every face is wound to look outward, as on a real map: the mesh finds what is inside a solid by that.
     x = np.array([[low[0], high[0]][i & 1] for i in range(8)])
     y = np.array([[low[1], high[1]][(i >> 1) & 1] for i in range(8)])
     z = np.array([[low[2], high[2]][(i >> 2) & 1] for i in range(8)])
     faces = [
-        (0, 1, 3), (0, 3, 2), (4, 5, 7), (4, 7, 6), (0, 1, 5), (0, 5, 4),
-        (2, 3, 7), (2, 7, 6), (0, 2, 6), (0, 6, 4), (1, 3, 7), (1, 7, 5),
+        (0, 3, 1), (0, 2, 3), (4, 5, 7), (4, 7, 6), (0, 1, 5), (0, 5, 4),
+        (2, 7, 3), (2, 6, 7), (0, 6, 2), (0, 4, 6), (1, 3, 7), (1, 7, 5),
     ]  # fmt: skip
     return np.stack([x, y, z], axis=1), np.array(faces)
 
