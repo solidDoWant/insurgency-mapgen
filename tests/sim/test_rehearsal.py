@@ -170,7 +170,8 @@ def test_the_own_lengths_switch_rolls_out_the_parts_on_their_own(
     stage.rehearse_with(0.25, [Source(_config(MOVEMENT_WEIGHTS, seconds=3.0))])
     trainer = _Recorder(TrainConfig(rehearsal_own_lengths=own_lengths))
     ppo_on_mix(stage, trainer, None, None, jax.random.key(0), iteration=4)
-    assert trainer.calls == [{"iteration": 4, "steps": 30, "parts": expected, "own_episodes": 6, "sources": (6, 2)}]
+    batch = {"steps": 30, "parts": expected, "own_episodes": 6, "sources": (6, 2)}
+    assert trainer.calls == [{"iteration": 4, "critic_only": False, **batch}]
 
 
 @dataclass
