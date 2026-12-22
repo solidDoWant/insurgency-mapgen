@@ -128,7 +128,7 @@ CHART_TASKS = '''\
             value: |
               if [ -e .git/superseded ]; then exit 0; fi
               apk add --no-cache bash git helm >/dev/null
-@@RECHECK@@              ./scripts/ci/publish-chart-run.sh "$(params.registry)" .git/registrygate-ca.crt
+              ./scripts/ci/publish-chart-run.sh "$(params.registry)" .git/registrygate-ca.crt
         workspaces:
           - name: source
             workspace: source
@@ -181,10 +181,9 @@ CA_WORKSPACE = '''\
         name: registrygate-ca
 '''
 
-# A newer run of the same PipelineRun makes an older pending or running one useless. This also holds
-# for the builder's push run: it starts on most merges, and only its newest image is deployed.
-# Pipelines-as-Code cancels the older run when the newer one starts, so a merge that does not change
-# the image's inputs cancels nothing. The other images change rarely, so their push runs always end.
+# Pull request runs only: a newer run of the same PipelineRun makes an older pending or running one useless.
+# Never on a push run: when merges come faster than a build ends, each one cancels the build before it and no
+# image is ever finished. A push run looks for a newer commit when it starts (SUPERSEDED), then ends its work.
 CANCEL = '''\
     # A newer run of the same PipelineRun makes an older pending or running one useless: only
     # the newest commit's image matters, and the old build holds a CI slot.
@@ -198,20 +197,13 @@ DRAFT_CHECK = "      (!has(body.pull_request) || !body.pull_request.draft) &&\n"
 
 # First thing in a push run: when master already moved on and the newer commit changes this
 # image's inputs, the newer push builds it, so stop. The marker makes the later tasks stop too.
-# It looks only once, about 40 s after the push, so it stopped one builder run in five; CANCEL stops
-# the ones that a merge overtakes later.
+# Only here: a build that has started always publishes its image and chart, so there is a new one however
+# fast merges come. An older run that ends last does no harm: the image tag names the commit, and the
+# deployment follows the highest chart version, which counts the commits.
 SUPERSEDED = '''\
               apk add --no-cache git >/dev/null
               if sh ./scripts/ci/image-superseded.sh "$(params.revision)" @@INPUTS@@; then
                 touch .git/superseded
-                exit 0
-              fi
-'''
-
-
-# The publish pod can wait minutes for node resources after the build: look again.
-RECHECK = '''\
-              if sh ./scripts/ci/image-superseded.sh "$(params.revision)" @@INPUTS@@; then
                 exit 0
               fi
 '''
@@ -246,8 +238,7 @@ def pipeline_for(tag: str, with_chart: bool, inputs: list[str] | None = None) ->
     text = text.replace("@@SUPERSEDED@@", SUPERSEDED.replace("@@INPUTS@@", " ".join(inputs)) if inputs else "")
     if with_chart:
         text = text.replace("@@CA_WS@@", "\n      - name: registrygate-ca")
-        text = text.replace("@@CHART@@", CHART_TASKS.replace("@@UBUNTU@@", UBUNTU).replace(
-            "@@RECHECK@@", RECHECK.replace("@@INPUTS@@", " ".join(inputs or []))))
+        text = text.replace("@@CHART@@", CHART_TASKS.replace("@@UBUNTU@@", UBUNTU))
     return text.replace("@@CA_WS@@", "").replace("@@CHART@@", "")
 
 
@@ -289,7 +280,7 @@ for image in IMAGES:
         push = values.pop("push")
         ca_workspace = CA_WORKSPACE if chart and push else ""
         draft_check = "" if push else DRAFT_CHECK
-        cancel = CANCEL if not push or image == "builder" else ""
+        cancel = "" if push else CANCEL
         (here / name).write_text(RUN.format(
             image=image, pipeline=pipeline_for(tag, chart and push, inputs if push else None),
             paths=paths if push else pr_paths,
