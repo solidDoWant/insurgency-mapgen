@@ -130,18 +130,19 @@ def test_the_rounds_follow_the_gun_of_the_life_and_an_empty_hand_fires_none() ->
     assert np.asarray(batch.state["health"])[0, 1] < bullet_damage.FULL_HEALTH
 
 
-def _damage(own: str, held: str) -> list[float]:
-    """What the attacker of each round takes in 2 s from a defender that outlives it, with `held` in hand, when its own
-    gun is `own`. Without the kit table: with drops on, the attacker's gun state says that it picked `held` up. The
-    guns have no cone: its draws depend on the most pellets of the two guns."""
+def _damage(own: str, other: str, *, takes: bool) -> list[float]:
+    """What the attacker of each round deals in 2 s to a defender that outlives it. The attacker has `own` and the
+    defender `other`; with `takes` the attacker has picked `other` up. Without the kit table: with drops on, the gun
+    state says which gun of the batch is in hand. The guns have no cone. The hit draws depend on the guns of the batch
+    (the most pellets, the rounds of one tick), so only batches with the same two guns compare."""
     sim = corridor_map()
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((3,),))]
-    names = [own, held]
+    names = [own, other]
     guns = [replace(g, spread=0.0) for g in kit_guns(names)]
     engage = JaxEngagement(["rifle"] * 2, reactions=[0.1, 99.0], guns=guns, bullet_weapons=names, drops=True)
     batch = JaxBatch(sim, agents, seed=3, rounds=8, time_limit=60.0, hooks=(engage,), ends_on_arrival=False)
-    batch.hook_state[0]["gun_kit"][:, 0] = 1
-    batch.hook_state[0]["gun_clip"][:, 0] = guns[1].magazine
+    batch.hook_state[0]["gun_kit"][:, 0] = int(takes)
+    batch.hook_state[0]["gun_clip"][:, 0] = guns[int(takes)].magazine
     # A gun from the ground needs no rack.
     batch.hook_state[0]["gun_racked"][:, 0] = True
     batch.hook_state[0]["gun_wait"][:, 0] = 0.0
@@ -153,13 +154,13 @@ def _damage(own: str, held: str) -> list[float]:
 
 
 def test_a_gun_picked_up_does_its_own_damage_with_all_its_pellets() -> None:
-    shotgun = _damage("weapon_m590", "weapon_m590")
-    rifle = _damage("weapon_m4a1", "weapon_m4a1")
+    shotgun = _damage("weapon_m590", "weapon_m4a1", takes=False)
+    rifle = _damage("weapon_m4a1", "weapon_m590", takes=False)
     assert max(shotgun) > 0
     assert max(rifle) > 0
     assert shotgun != rifle
-    assert _damage("weapon_m4a1", "weapon_m590") == shotgun
-    assert _damage("weapon_m590", "weapon_m4a1") == rifle
+    assert _damage("weapon_m4a1", "weapon_m590", takes=True) == shotgun
+    assert _damage("weapon_m590", "weapon_m4a1", takes=True) == rifle
 
 
 @pytest.mark.parametrize("group", ["head", "chest", "leftleg"])
