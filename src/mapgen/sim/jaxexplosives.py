@@ -291,6 +291,7 @@ class JaxExplosives(ExplosiveSettings):
             "blast": column(np.round((press + joined["flight"]) / TICK), jnp.int32),
             "panes": column(panes, jnp.int32),
             "after": column(np.nan_to_num(joined["after"], nan=np.inf), jnp.float32),
+            "first": column(np.nan_to_num(joined["panes"][:, 0]), jnp.float32),
         }
         upright = breaks & (stance == 0)
         if upright.any():
@@ -1142,10 +1143,17 @@ class JaxExplosives(ExplosiveSettings):
                 flies = flies & ~local
             # A throw is cooked to go off as it lands, so it has no slide: its arc ends at `land_point`.
             arc = jnp.minimum(land_air, (blast_tick - land_release).astype(jnp.float32) * TICK)
-            touched, speed, falls = self._touches(flies, own, (land_from, land_point, land_release, arc), core, tick)
+            arc_end = land_point
+            if self._through is not None:
+                # A throw at a whole pane is followed until the pane.
+                row = jnp.maximum(own["land_row"], 0)
+                at_pane = (own["land_row"] >= 0) & (self._through["after"][row, 0] <= land_air + TICK / 2)
+                arc_end = jnp.where(at_pane[:, None], self._through["first"][row], land_point)
+            touched, speed, falls = self._touches(flies, own, (land_from, arc_end, land_release, arc), core, tick)
             stops, body = touched.any(axis=-1), jnp.argmax(touched, axis=-1)
             land_air = jnp.where(stops, (tick - land_release).astype(jnp.float32) * TICK, land_air)
             land_point = jnp.where(stops[:, None], falls.at[:, 2].add(LAND_HEIGHT), land_point)
+            own = {**own, "land_row": jnp.where(stops, -1, own["land_row"])}
             targets = jnp.where(stops, area[body], targets).astype(targets.dtype)
             # It bounces off a teammate, and off a protected player, and takes no health from them.
             touched = touched & (self._team[own["command_agent"]][:, None] != self._team) & hurtable
