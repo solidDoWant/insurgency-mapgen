@@ -44,7 +44,8 @@
 // Charge-only mode (mapgen_director_charge_only 1), for puppet rounds: the plugin makes no leader,
 // sends no waves and logs no escort, action or timeline lines; only the planted charge runs. Every living Security fake client may plant it,
 // the mapgen_puppet clients included, with the same range, seconds and sight of the cache. The
-// puppets keep FL_FAKECLIENT, and nothing else in the game plants a charge for them.
+// puppets are fake clients to the engine (IsFakeClient is true), though FL_FAKECLIENT is not set in
+// their m_fFlags, and nothing else in the game plants a charge for them.
 // In this mode a planted charge does not go off at once: like a player's explosive it has a fuse of
 // mapgen_director_cache_fuse game seconds, so the puppets can leave the blast first. The plugin logs
 // `cache_planted` and calls the global forward MapgenDirector_OnChargePlanted with the cache's

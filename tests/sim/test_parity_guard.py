@@ -77,6 +77,7 @@ def _recoil_climb(level: str) -> float:
 
 
 def _recoil_punch(level: str) -> float:
+    """The degrees that the aim punch turns a learner's rounds up after a held burst."""
     return world.punch_level0() if level == "level0" else world.punch_level1()
 
 
@@ -362,9 +363,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "aim_error": (functools.partial(_round_hits, AIM_ERROR_CASE), None),
     "shotgun_pellets": (functools.partial(_round_damage, PELLETS_CASE), None),
     "recoil_view_climb": (_recoil_climb, 0.3),
-    # Level 1 plays a round's punch one step after the round, so its punch after a fixed count of steps reads a
-    # little under level 0's.
-    "recoil_aim_punch": (_recoil_punch, 1.0),
+    "recoil_aim_punch": (_recoil_punch, 0.0),
     "lean_shot_start_standing": (_lean_standing, 0.01),
     "lean_shot_start_crouched": (_lean_crouched, 0.01),
     "sight": (_sight, 0.0),
@@ -445,6 +444,11 @@ def test_a_level_gives_the_outcome_level_0_gives_for_the_same_situation(rule: st
     if tolerance is None:
         reference, other, tolerance = _means(reference, other)
     assert other == pytest.approx(reference, abs=tolerance), f"{rule}: level 0 {reference}, {level} {other}"
+
+
+@pytest.mark.parametrize("level", ["level0", "level1"])
+def test_the_aim_punch_turns_no_round_of_a_learner(level: str) -> None:
+    assert _recoil_punch(level) == 0.0
 
 
 # The rules of how a bot moves, which level 1's scripted team and level 2's scripted defenders obey too.

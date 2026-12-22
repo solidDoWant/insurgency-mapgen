@@ -529,7 +529,8 @@ class Level0Hook:
         self.pickups = pickups
         self.own_weapon: Any = None
         # The learners' recoil (`mapgen.sim.level0recoil`): each fires its own weapon's rounds, and the engagement's
-        # count of them kicks its view and punches its next rounds up, as in level 0's own environment.
+        # count of them kicks its view, as in level 0's own environment. A learner stands for a puppet, so its aim
+        # punch turns no bullet and the engagement's `aim_punch` stays 0.
         self.recoil_tables: Any = None
         if level0 is not None and own_weapons:
             self.recoil_tables = jax.tree.map(
@@ -571,7 +572,6 @@ class Level0Hook:
         batch.state["view"] = np.full((*batch.alive.shape, 2), np.nan, np.float32)
         # The stance level 0 carries out, which the bullets read for the learners.
         batch.state["crouched"] = np.zeros(batch.alive.shape, bool)
-        batch.state["aim_punch"] = np.zeros(batch.alive.shape, np.float32)
         knobs = [self.knobs[i] if i < len(self.knobs) else DEFAULT_KNOBS for i in players]
         positions = np.asarray(batch.state["positions"])[:, players]
         switches = self.switches
@@ -768,9 +768,8 @@ class Level0Hook:
         )(motors, intents, walk_to, has_walk, keys, wall, mine["climb_link"] >= 0, surface)
         live = present[p]
         recoil = mine.get("recoil")
-        punch = core["aim_punch"]
         if recoil is not None:
-            moved, recoil, punch = self._recoil(core, mine, moved, recoil, _crouched(moved, intents), live, key)
+            moved, recoil = self._recoil(core, mine, moved, recoil, _crouched(moved, intents), live, key)
         target = jnp.where(live[:, None], moved.position, positions[p])
         crouched = _crouched(moved, intents)
         toward = jnp.where(has_walk, where, -1)
@@ -811,7 +810,6 @@ class Level0Hook:
             "shot_from": positions.at[p].set(shot),
             "fire_hold": hold,
             "view": view,
-            "aim_punch": punch,
             "crouched": core["crouched"].at[p].set(crouched & live),
             "eye_offset": self._eye_offset(positions.at[p].set(climbed), head_from, moved),
         }
@@ -839,10 +837,10 @@ class Level0Hook:
 
     def _recoil(  # noqa: PLR0917 - the pieces of the learners' step
         self, core: State, mine: dict[str, Any], moved: MotorState, recoil: Any, crouched: Any, live: Any, key: Any
-    ) -> tuple[MotorState, Any, Any]:
-        """The learners' motors after the recoil of the rounds the engagement counted last tick, their new recoil
-        state, and the aim punch (A) that their next rounds leave above the view. The kick turns each learner's view
-        as in level 0's own environment; a bot that is not alive fires nothing."""
+    ) -> tuple[MotorState, Any]:
+        """The learners' motors after the recoil of the rounds the engagement counted last tick, and their new recoil
+        state. The kick turns each learner's view as in level 0's own environment; a bot that is not alive fires
+        nothing."""
         count, learners = self._learners, self._players[: self._learners]
         came_back = core["respawns"][learners] != mine["respawns"][:count]
         shots = jnp.where(live[:count] & ~came_back, core["shots_fired"][learners], 0)
@@ -856,8 +854,7 @@ class Level0Hook:
         )(self.recoil_tables, recoil, shots, keys, crouched[:count], speed, deployed)
         yaw, pitch = clamp_view(moved.yaw[:count] + kick[:, 0], moved.pitch[:count] + kick[:, 1])
         moved = moved._replace(yaw=moved.yaw.at[:count].set(yaw), pitch=moved.pitch.at[:count].set(pitch))
-        punch = jnp.zeros_like(core["aim_punch"]).at[learners].set(recoil.pitch)
-        return moved, recoil, punch
+        return moved, recoil
 
     def _unstuck(  # noqa: PLR0917 - the pieces of one bot's step
         self, mine: dict[str, Any], intents: IntentArrays, positions: Any, walk_to: Any, has_walk: Any, tick: Any

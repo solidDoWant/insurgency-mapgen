@@ -727,7 +727,11 @@ class Observation(NamedTuple):
     ammo_estimate: Any = None  # the bot's own count of the rounds in its gun, never the true one
     reloading: Any = None  # a reload is under way
     shot_wait: Any = None  # seconds until the gun can fire its next round (0: ready)
-    # The aim punch has settled to at most the weapon's base spread: the bot feels its own kick and knows its gun.
+    # The gun fires no more until the bot lets go of the trigger: it holds the trigger of a semi-automatic gun, or of a
+    # gun whose burst has started. The scripted shooter reads it; no network input does.
+    trigger_held: Any = None
+    # The aim punch has settled to at most the weapon's base spread: the bot feels its own kick and knows its gun. The
+    # punch does not turn the learner's bullets, so no scripted shooter waits for it.
     recoil_settled: Any = None
     magazines: Any = None  # the carried magazines that hold rounds (the loose rounds of a round-by-round weapon)
     # With `Level0Config.weapon_lowering` (else None): seconds until the weapon can fire again, 0 when it is ready. A
@@ -2036,6 +2040,7 @@ def _gun_observation(state: Level0State) -> dict[str, Any]:
         "reloading": reloading,
         "magazines": magazines,
         "shot_wait": level0guns.shot_wait(state.gun),
+        "trigger_held": state.gun["held"][0],
         "recoil_settled": level0recoil.settled(_recoil_table_of(state), state.recoil),
     }
 
@@ -2649,7 +2654,8 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
     if state.weight_motion is not None:
         held = held._replace(ground_speed=jnp.linalg.norm(state.velocity[:2]), motion=state.weight_motion)
     if state.recoil is not None:
-        # This step's bullets leave off the view by the aim punch of the earlier rounds and the weapon's spread.
+        # This step's bullets leave off the view by the weapon's spread. The learner stands for a puppet, whose
+        # bullets do not follow the aim punch.
         held = held._replace(
             punch=level0recoil.bullets_off(
                 _recoil_table_of(state),
@@ -4243,11 +4249,11 @@ Policy = Callable[[Observation, jax.Array], IntentArrays]
 
 
 def scripted_policy(obs: Observation, key: jax.Array) -> IntentArrays:
-    """The scripted level-0 controller: walk to the route's next waypoint and aim at the target. With a gun it
-    fires only once its aim punch has settled to the weapon's base spread, as a bot that lets the kick die away
-    between rounds does; without one it fires every step."""
+    """The scripted level-0 controller: walk to the route's next waypoint, aim at the target and keep
+    firing: it holds the trigger, and lets go for one step when its gun needs that before the next round. The gun model
+    limits the rounds; the motor turns the view back from each kick."""
     batch = obs.time.shape[0]
-    fire = jnp.ones(batch, jnp.bool_) if obs.recoil_settled is None else obs.recoil_settled
+    fire = jnp.ones(batch, jnp.bool_) if obs.trigger_held is None else ~obs.trigger_held
     return idle_intents(batch)._replace(
         has_move_point=jnp.ones(batch, jnp.bool_),
         move_point=obs.waypoint,

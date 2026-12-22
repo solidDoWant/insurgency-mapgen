@@ -11,8 +11,8 @@ from typing import Final
 MOVEMENT_VERSION: Final = 27
 # The gun's fire rate, magazine, reload and ammunition rules.
 GUN_VERSION: Final = 33
-# Recoil, aim punch and weapon spread.
-RECOIL_VERSION: Final = 7
+# Recoil, aim punch (and whose bullets follow it) and weapon spread.
+RECOIL_VERSION: Final = 8
 # Where a bullet lands and what it hits.
 HIT_MODEL_VERSION: Final = 31
 # Climbing and leaving ladders.

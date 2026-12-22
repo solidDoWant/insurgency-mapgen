@@ -44,6 +44,14 @@ The plugin also writes the view angles to the player, not only to the user comma
 
 The move input is in the frame of the view: `vel` is forward and side (positive to the right) along the yaw of `angles`. When the puppet has no aim target, it turns toward the direction that it wants to walk.
 
+## Bot flag line
+
+`mapgen_puppet bot_flag uid=U bot=B flags=F t=T`
+
+The plugin writes this line for each living puppet once in each round. If the answer changes, it writes the line again. `U` is the user id of the puppet. `B` is the answer of the game to "is this player a bot?" (`CBasePlayer::IsBot`): 1 for yes and 0 for no. If the gamedata has no such function, `B` is -1. `F` is `m_fFlags` of the puppet. `T` is the game seconds since the round start.
+
+The answer must be 0. For a bot, the game turns the bullets by the aim punch. See [the engine check](engine-check.md#the-bot-flag-of-the-puppets).
+
 ## Live target
 
 The brain names the target by its user id, not by a position. In each tick, the plugin reads the live eye position of the target from the game. It adds the velocity of the target times one tick (`GetTickInterval`), because the target moves while the user command runs. This point is the live aim point. The shot traces and the line-of-fire check use it. The chest point of the shot trace gets the same lead.

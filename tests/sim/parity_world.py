@@ -540,9 +540,11 @@ def run_gun_level1(gun: Gun, steps: int, *, reload_when_dry: bool = True) -> Gun
 
 CLIMB_TICKS = 12
 CLIMB_EPISODES = 8
+# Health that no burst takes away, small enough that a 32-bit float still holds the loss of one round.
+UNKILLABLE = 1e5
 
 
-def _hold_level0(ticks: int) -> tuple[Any, Any, Any]:
+def _hold_level0(ticks: int, *, spread: bool = True) -> tuple[Any, Any, Any]:
     """The state of `CLIMB_EPISODES` level 0 episodes after `ticks` steps of holding the trigger and asking for no
     turn, with the view pitch and the clip they started from."""
     weapon = attacker_weapons(1)[0]
@@ -555,6 +557,8 @@ def _hold_level0(ticks: int) -> tuple[Any, Any, Any]:
         map_seeds=1,
     )
     state, obs = level0env.reset(jax.random.key(3), config)
+    if not spread:
+        state = state._replace(recoil_table=state.recoil_table._replace(spread=jnp.float32(0.0)))
     stepper = jax.jit(level0env.step)
     start = np.asarray(state.motors.pitch)[:, 0]
     clip = np.asarray(state.gun["clip"])[:, 0]
@@ -577,9 +581,11 @@ def climb_level0(ticks: int = CLIMB_TICKS) -> float:
 
 
 def punch_level0(ticks: int = CLIMB_TICKS) -> float:
-    """The mean aim punch (degrees) of a level 0 learner after `ticks` steps of holding the trigger."""
-    state, _, _ = _hold_level0(ticks)
-    return float(np.mean(np.asarray(state.recoil.pitch).reshape(CLIMB_EPISODES, -1)[:, 0]))
+    """The mean degrees that the rounds of a level 0 learner leave above its view after `ticks` steps of holding the
+    trigger with a weapon of no spread."""
+    state, _, _ = _hold_level0(ticks, spread=False)
+    assert np.asarray(state.recoil.pitch).min() > 0.0
+    return float(np.mean(np.asarray(state.motors.punch)[:, 0, 1]))
 
 
 @functools.cache
@@ -939,24 +945,76 @@ def obscured_level2(source: RegionSource, kind: str) -> float:
     return _obscured_batch(level2_env(source, (0.0, 0.0, PLATEAU), (0.0, 96.0, PLATEAU)).batch, kind)
 
 
-def punch_level1(ticks: int = CLIMB_TICKS, respawn: bool = False) -> float:
-    """The aim punch (degrees) that the hook publishes for the learner of level 1's world after `ticks` steps of holding
-    the trigger at an enemy it sees (made unkillable). With `respawn`, the learner then comes back to life: the
-    punch is read after that step."""
+class Held(NamedTuple):
+    """What came of a learner of level 1's world that held the trigger."""
+
+    bullet_punch: float  # degrees that the engagement turns its rounds up off its view
+    own_punch: float  # degrees of aim punch in the learner's own recoil state
+    lost: Any  # the health that its rounds took from the enemy in each step after the first
+
+
+def _hook_tree(env: Level1Env, hook: Any, slot: int) -> Any:
+    own = env.batch.hook_state[slot]
+    return jax.tree_util.tree_unflatten(hook._tree, [own[n] for n in hook._names])
+
+
+def _face_the_enemy(env: Level1Env, hook: Any, slot: int) -> None:
+    """Turn the view of `env`'s learner onto its enemy."""
+    state, tree = env.batch.state, _hook_tree(env, hook, slot)
+    line = np.asarray(state["positions"])[0, 1] - np.asarray(state["shot_from"])[0, 0]
+    yaw, pitch = np.asarray(tree["motor"].yaw).copy(), np.asarray(tree["motor"].pitch).copy()
+    yaw[0, 0] = np.degrees(np.arctan2(line[1], line[0]))
+    pitch[0, 0] = np.degrees(np.arctan2(line[2], np.hypot(line[0], line[1])))
+    tree["motor"] = tree["motor"]._replace(yaw=yaw, pitch=pitch)
+    env.batch.hook_state[slot].update(dict(zip(hook._names, jax.tree_util.tree_leaves(tree), strict=True)))
+
+
+def hold_level1(
+    ticks: int = CLIMB_TICKS, respawn: bool = False, punch_share: float | None = None, kick: float = 1.0
+) -> Held:
+    """Level 1's learner after `ticks` steps of holding the trigger at an enemy it sees (made unkillable). After the
+    first step its view is put on the enemy, and it asks for no turn, so only its recoil moves the view. With
+    `respawn`, the learner then comes back to life and plays one more step. `punch_share` sets the share of each kick
+    that becomes aim punch, and `kick` scales the kick."""
     source, field = _open_yard()
-    env = level1_env(source, FLOOR_START, _hold_trigger, field=field)
+    # The recoil table is a constant of the compiled tick, and envs over one level 0 can share that tick. So a run with
+    # a changed table gets a level 0 of its own.
+    changed = punch_share is not None or kick != 1.0
+    level0 = functools.partial(_hold_trigger) if changed else _hold_trigger
+    env = level1_env(source, FLOOR_START, level0, field=field)
+    hook: Any = env._level0_hook
+    table = hook.recoil_tables
+    hook.recoil_tables = table._replace(
+        vertical=table.vertical * kick,
+        lateral=table.lateral * kick,
+        aim_punch=table.aim_punch if punch_share is None else jnp.full_like(table.aim_punch, punch_share),
+    )
     stay = move_to_area(env, nearest_area(source, FLOOR_START))
-    for _ in range(ticks):
+    slot = env.batch.hooks.index(hook)
+    lost = []
+    for k in range(ticks):
         health = np.asarray(env.batch.state["health"]).copy()
-        health[:, 1] = 1e6
+        health[:, 1] = UNKILLABLE
         env.batch.state["health"] = health
         env.step(stay)
+        if k == 0:
+            _face_the_enemy(env, hook, slot)
+        else:
+            lost.append(UNKILLABLE - float(np.asarray(env.batch.state["health"])[0, 1]))
     if respawn:
         respawns = np.asarray(env.batch.state["respawns"]).copy()
         respawns[:, 0] += 1
         env.batch.state["respawns"] = respawns
         env.step(stay)
-    return float(np.asarray(env.batch.state["aim_punch"])[0, 0])
+    recoil = _hook_tree(env, hook, slot)["recoil"]
+    return Held(
+        float(np.asarray(env.batch.state["aim_punch"])[0, 0]), float(np.asarray(recoil.pitch)[0, 0]), np.asarray(lost)
+    )
+
+
+def punch_level1() -> float:
+    """The degrees that the rounds of level 1's learner leave above its view after a held burst, without the spread."""
+    return hold_level1().bullet_punch
 
 
 def health_reading_level0(health: float) -> float:

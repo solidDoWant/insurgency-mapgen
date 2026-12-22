@@ -790,9 +790,8 @@ def _loadout_features(obs: Observation) -> list[Any]:
 
 def _gun_features(obs: Observation) -> list[Any]:
     """The bot's own gun as inputs: its estimate of the rounds, whether it reloads, the magazines it carries, the
-    time to the next shot and whether its aim punch has settled (the scripted shooter fires only then, so a policy
-    that cannot feel it fires every step and kicks its own view off the target). All zero where the stage plays no
-    gun."""
+    time to the next shot and whether its aim punch has settled (which does not turn the bot's bullets). All zero
+    where the stage plays no gun."""
     if obs.ammo_estimate is None:
         return [jnp.zeros((*obs.time.shape, 5), jnp.float32)]
     settled = jnp.ones(obs.time.shape, jnp.float32) if obs.recoil_settled is None else obs.recoil_settled

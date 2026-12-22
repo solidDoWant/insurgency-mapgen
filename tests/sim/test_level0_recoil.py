@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 from dataclasses import replace
 from typing import Any
 
@@ -10,6 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.sim import level0draw, level0weapons
 from mapgen.sim import level0recoil as lr
 from mapgen.sim.guns import Gun
 from mapgen.sim.level0env import Level0Config, reset, scripted_policy, step
@@ -88,17 +90,20 @@ def test_a_limit_on_the_carried_punch_holds_it_back() -> None:
     assert float(st.pitch) == pytest.approx(1.2 + 1.0)
 
 
-def test_a_bullet_leaves_off_the_view_by_the_aim_punch_and_at_most_the_spread() -> None:
+@pytest.mark.parametrize(("follows", "up"), [(True, 3.0), (False, 0.0)], ids=["stock_bot", "puppet"])
+def test_only_a_stock_bots_bullets_leave_off_the_view_by_the_aim_punch(follows: bool, up: float) -> None:
     table = _table(spread=0.22)
     seen = []
     for k in range(200):
-        off = lr.bullets_off(table, _state(3.0), jax.random.key(k), False, 0.0)
-        seen.append(np.asarray(off) - np.asarray([0.0, 3.0]))
+        off = lr.bullets_off(table, _state(3.0), jax.random.key(k), False, 0.0, follows_punch=follows)
+        seen.append(np.asarray(off) - np.asarray([0.0, up]))
     spread = np.asarray(seen)
     assert np.hypot(spread[:, 0], spread[:, 1]).max() <= 0.22 + 1e-6
     assert np.hypot(spread[:, 0], spread[:, 1]).max() > 0.15
-    none = lr.bullets_off(_table(spread=0.0), _state(3.0), KEY, False, 0.0)
-    assert np.asarray(none).tolist() == [0.0, 3.0]
+    none = lr.bullets_off(_table(spread=0.0), _state(3.0), KEY, False, 0.0, follows_punch=follows)
+    assert np.asarray(none).tolist() == [0.0, up]
+    pellets = lr.pellets_off(_table(spread=0.0), _state(3.0), KEY, False, 0.0, 4, follows_punch=follows)
+    assert np.asarray(pellets).tolist() == [[0.0, up]] * 4
 
 
 def test_the_table_of_a_weapon_holds_its_theater_values() -> None:
@@ -138,12 +143,88 @@ def _hits(table: lr.RecoilTable | None) -> tuple[int, Any]:
     return total, np.stack(pitches)
 
 
-def test_recoil_turns_the_bullets_off_the_target() -> None:
+def test_only_the_view_kick_takes_a_learners_rounds_off_the_target() -> None:
     plain, _ = _hits(_table(vertical=[0.0, 0.0], spread=0.0))
-    kicked, pitches = _hits(_table(vertical=[30.0, 30.0], aim_punch=[1.0, 1.0]))
+    punched, pitches = _hits(_table(vertical=[30.0, 30.0], aim_punch=[1.0, 1.0]))
+    kicked, _ = _hits(_table(vertical=[30.0, 30.0], aim_punch=[0.0, 0.0]))
     assert plain > 20
+    assert np.abs(pitches).max() > 30.0  # the punch is there, and turns no bullet
+    assert punched == plain
     assert kicked < plain // 2
-    assert np.abs(pitches).max() > 0
+
+
+def test_the_aim_punch_takes_no_pellet_of_a_learners_shotgun_off_the_target() -> None:
+    config = replace(
+        CONFIG, guns="full", gun=None, episode_seconds=2.0, target_health=True, episode_loadout=True, weapon_draw=True
+    )
+    start, first = reset(jax.random.key(10), config)
+    # Only a drawn weapon fires pellets, so each episode gets the same shotgun, ready to fire.
+    index = level0weapons.pool().weapons.index("weapon_saiga12auto")
+    row = level0weapons.episode_guns(index, jnp.ones(len(level0draw.FACTOR_NAMES), F))
+    guns = jax.tree.map(lambda a: jnp.broadcast_to(a[None], (config.batch, *a.shape)), row)
+    gun = {**start.gun, "wait": jnp.zeros_like(start.gun["wait"])}
+    gun["clip"] = jnp.broadcast_to(guns.magazine, gun["clip"].shape).astype(gun["clip"].dtype)
+    armed = start._replace(loadout_ammo=jnp.full(config.batch, index, jnp.int32), drawn_gun_table=guns, gun=gun)
+
+    def taken(kick: float) -> tuple[Any, float]:
+        """The health each step takes, and the largest punch, with a kick that all goes to a punch that stays."""
+        own = armed.drawn_recoil_table
+        table = own._replace(
+            vertical=jnp.full_like(own.vertical, kick),
+            lateral=jnp.zeros_like(own.lateral),
+            aim_punch=jnp.ones_like(own.aim_punch),
+            rest_delay=jnp.full_like(own.rest_delay, 100.0),
+        )
+        state, obs = armed._replace(drawn_recoil_table=table), first
+        lost, punch = [], 0.0
+        for k in range(12):
+            before = np.asarray(state.target_health)
+            result = step(state, scripted_policy(obs, jax.random.key(k)))
+            state, obs = result.state, result.observation
+            lost.append(before - np.asarray(state.target_health))
+            punch = max(punch, float(np.asarray(state.recoil.pitch).max()))
+        return np.stack(lost), punch
+
+    (plain, none), (punched, most) = taken(0.0), taken(30.0)
+    assert none == 0.0
+    assert most > 30.0
+    assert (plain > 0.0).sum() > 5
+    np.testing.assert_allclose(punched, plain, rtol=1e-6, atol=1e-4)
+
+
+# The root mean square of the angle, in degrees, between a puppet's view and its impacts on a wall in the engine: the
+# mean over walls at 250, 500, 1000, 2000 and 3000 units, 200 rounds a wall for bursts of 10 rounds and 60 for single
+# shots 0.5 s apart. Only the m4a1 fired single shots.
+ENGINE_BURST_RMS = {"weapon_m4a1": 0.132, "weapon_m249": 0.144, "weapon_ump45": 0.241}
+ENGINE_SINGLE_RMS = 0.130
+
+
+@functools.cache
+def _wall_rms(weapon: str, pause: int) -> float:
+    """The same angle for the rounds of 64 learners that fire in 10 steps, with `pause` idle steps after each."""
+    config = replace(CONFIG, batch=64, gun=None, weapon=weapon, episode_seconds=7.0)
+    state, obs = reset(jax.random.key(5), config)
+    angles = []
+    for k in range(10 * (pause + 1)):
+        action = scripted_policy(obs, jax.random.key(k))
+        result = step(state, action._replace(fire=jnp.full(64, k % (pause + 1) == 0)))
+        state, obs = result.state, result.observation
+        fired = np.asarray(result.info.shots) > 0
+        angles.append(np.asarray(state.motors.punch)[:, 0][fired])  # the turn of the step's bullets off the view
+    rounds = np.concatenate(angles)
+    assert len(rounds) > 500
+    return float(np.sqrt(np.mean(np.sum(rounds**2, axis=-1))))
+
+
+@pytest.mark.parametrize("weapon", sorted(ENGINE_BURST_RMS))
+def test_a_held_burst_is_as_wide_as_the_engine_measured(weapon: str) -> None:
+    assert _wall_rms(weapon, pause=0) == pytest.approx(ENGINE_BURST_RMS[weapon], rel=0.1)
+
+
+def test_a_held_burst_is_no_wider_than_single_shots() -> None:
+    single = _wall_rms("weapon_m4a1", pause=5)
+    assert single == pytest.approx(ENGINE_SINGLE_RMS, rel=0.1)
+    assert _wall_rms("weapon_m4a1", pause=0) == pytest.approx(single, rel=0.1)
 
 
 def test_a_run_with_recoil_twice_gives_the_same_bytes() -> None:
@@ -235,20 +316,21 @@ def test_the_table_reads_the_stock_recoil_curves_at_the_carried_weight() -> None
 
 
 def _burst_hits(table: lr.RecoilTable, crouched: bool, speed: float, half_height: float, rounds: int = 10) -> int:
-    """Rounds of bursts held on the centre of a target `half_height` degrees tall either way that hit it."""
+    """Rounds of a stock bot's bursts, held on the centre of a target `half_height` degrees tall either way, that hit
+    it."""
     hits = 0
     for burst in range(20):
         st = lr.initial(1)._replace(pitch=F(0.0), shots=jnp.int32(0), since=F(1e6))
         key = jax.random.key(100 + burst)
         for j in range(rounds):
             k_off, k_shot = jax.random.split(jax.random.fold_in(key, j))
-            off = np.asarray(lr.bullets_off(table, st, k_off, crouched, speed))
+            off = np.asarray(lr.bullets_off(table, st, k_off, crouched, speed, follows_punch=True))
             hits += int(abs(off[1]) <= half_height and abs(off[0]) <= half_height)
             st, _ = lr.after_shots(table, st, jnp.int32(1), k_shot, 0.1, crouched=crouched, speed=speed)
     return hits
 
 
-def test_a_still_crouched_shooter_hits_far_more_than_a_moving_one_with_the_curves() -> None:
+def test_a_still_crouched_stock_bot_hits_far_more_than_a_moving_one_with_the_curves() -> None:
     # A target 36 units across either way at 500 units, held on its centre for bursts of 10 rounds.
     half = float(np.degrees(np.arctan(36.0 / 500.0)))
     table = lr.table_of("weapon_m4a1", weight=387.0)

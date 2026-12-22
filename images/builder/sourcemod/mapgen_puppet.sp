@@ -65,7 +65,11 @@
 // The code is split by topic: mapgen_seating.inc makes the puppets and seats them on a team and in a
 // squad slot, and mapgen_drive.inc drives them every tick. Each is included where its code stood.
 //
-// The puppets keep FL_FAKECLIENT, so mapgen_telemetry logs their positions like any bot's.
+// A puppet is a fake client to the engine (IsFakeClient is true), so mapgen_telemetry logs its
+// position like any bot's. But CreateFakeClient does not set FL_FAKECLIENT in m_fFlags, which is what
+// CBasePlayer::IsBot reads, so the game's rules treat a puppet as a person. The plugin must not set
+// that flag: the bullets of a bot follow its aim punch, those of a puppet do not, and the simulator
+// trains for the second. LogBotFlag logs the answer, and the engine check fails when it is yes.
 //
 // Button bits are Insurgency's, not the Source SDK's: they come from tug2's
 // plugins/sourcemod/scripting/include/insurgencydy.inc (INS_ATTACK1, INS_DUCK, INS_PRONE,
@@ -108,6 +112,9 @@
 // Game seconds a puppet may take to enter the game before the plugin kicks it and makes it again.
 #define PUPPET_JOIN_SECONDS 5.0
 #define DIAGNOSTIC_SECONDS 1.0
+// g_botFlag before the first line, and the answer when the gamedata gives no CBasePlayer::IsBot.
+#define BOT_FLAG_UNLOGGED -2
+#define BOT_FLAG_UNKNOWN -1
 #define FAILURE_LOG_SECONDS 1.0
 // Bounds of the search for a free squad slot. A theater has fewer squads and slots; a slot it does
 // not have is refused, and the next attempt tries the next one.
@@ -313,6 +320,8 @@ int g_chosenSlot[MAXPLAYERS + 1];
 int g_squadTry[MAXPLAYERS + 1];
 // True once the game spawned the client (player_spawn) on Security since it last died or entered.
 bool g_spawned[MAXPLAYERS + 1];
+// What LogBotFlag last logged for each puppet, BOT_FLAG_UNLOGGED before its first line of a round.
+int g_botFlag[MAXPLAYERS + 1];
 
 // The current command of each client, indexed by client.
 int g_move[MAXPLAYERS + 1];  // index into DIRECTION_NAMES, or MOVE_POINT
@@ -754,6 +763,7 @@ int PuppetTeam(int client)
 
 void ResetCommand(int client)
 {
+    g_botFlag[client] = BOT_FLAG_UNLOGGED;
     g_move[client] = 0;
     g_stance[client] = 0;
     g_aimKind[client] = AIM_NONE;
@@ -1604,6 +1614,24 @@ public void OnAnswer(HTTPResponse response, any value, const char[] error)
 }
 
 // One line per living puppet: the command it holds and what OnPlayerRunCmd set since the last line.
+// Logs whether the game takes a living puppet for a bot (CBasePlayer::IsBot, which reads FL_FAKECLIENT
+// in m_fFlags): once in each round, and again whenever the answer changes.
+void LogBotFlag(int client)
+{
+    int answer = BOT_FLAG_UNKNOWN;
+    if (g_isBot != null)
+    {
+        answer = SDKCall(g_isBot, client) ? 1 : 0;
+    }
+    if (answer == g_botFlag[client])
+    {
+        return;
+    }
+    g_botFlag[client] = answer;
+    LogToGame("mapgen_puppet bot_flag uid=%d bot=%d flags=%d t=%.2f", GetClientUserId(client), answer,
+        GetEntProp(client, Prop_Data, "m_fFlags"), RoundTime());
+}
+
 public Action Timer_Diagnostic(Handle timer)
 {
     if (!g_roundLive)
@@ -1617,6 +1645,7 @@ public Action Timer_Diagnostic(Handle timer)
         {
             continue;
         }
+        LogBotFlag(client);
         char move[16];
         if (g_move[client] == MOVE_POINT)
         {

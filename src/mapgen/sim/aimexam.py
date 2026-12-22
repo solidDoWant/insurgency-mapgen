@@ -67,7 +67,7 @@ from mapgen.sim.settings import HUMAN_LIMITS_VERSION_OFFSET
 from mapgen.sim.target_styles import STYLES
 
 SCHEMA_NAME: Final = "aim_exam"
-SCHEMA_VERSION: Final = 9
+SCHEMA_VERSION: Final = 10
 RESULTS_NAME: Final = "aim_exam.json"
 KINDS: Final = AIM_KINDS
 EXAM_SEED: Final = 20262
@@ -101,8 +101,8 @@ _STATIC, _MOVING, _ABOVE, _BELOW = range(4)
 def stop_and_aim_policy(obs: Observation, key: jax.Array) -> IntentArrays:
     """The aim benchmark: walk the route while the target is out of sight; with it in sight, stop and aim while
     the bot is no more than `STOP_SLACK` seconds of walking behind the route's point of the moment, and walk on
-    once it is; fire only once the view is within the angle the hit box covers at that distance and the aim punch
-    has settled.
+    once it is; fire only once the view is within the angle the hit box covers at that distance
+    (with the trigger let go between rounds where the gun needs it, as the scripted controller does).
 
     The slack keeps the benchmark able to reach its goal: the goal is where the route's point is after
     `GOAL_FRACTION` of the episode, so a bot that stops without limit while the target stays in sight never gets
@@ -118,15 +118,13 @@ def stop_and_aim_policy(obs: Observation, key: jax.Array) -> IntentArrays:
     error = jnp.hypot(yaw_error * jnp.cos(jnp.radians(wanted_pitch)), wanted_pitch - obs.pitch)
     cone = jnp.degrees(jnp.arctan2(HIT_BOX_RADIUS, jnp.maximum(jnp.hypot(flat, delta[:, 2]), 1.0)))
     stop = seen & (behind <= RUN_SPEED * STOP_SLACK)
-    # With the gun's recoil, it also waits for its aim punch to settle, as the scripted controller does.
-    settled = jnp.ones_like(seen) if obs.recoil_settled is None else obs.recoil_settled
-    return base._replace(has_move_point=~stop, fire=seen & (error <= cone) & settled)
+    return base._replace(has_move_point=~stop, fire=base.fire & seen & (error <= cone))
 
 
 def hit_rate_benchmark(stopping: dict[str, Any], walking: dict[str, Any]) -> dict[str, Any]:
     """The scores of the stop-and-aim benchmark, with each hit rate in sight (`hit_rate_in_sight*`) raised to the
     walk-and-fire controller's when that is higher. The benchmark stops only within its slack, so the scripted
-    walker (which fires once its punch has settled, without stopping to aim) can hit more; a bar below it would be
+    walker (which holds the trigger and never stops to aim) can hit more; a bar below it would be
     no bar. Reach and the other rules keep the stop-and-aim scores."""
     return {
         k: max(v, walking[k]) if k.startswith("hit_rate_in_sight") and k in walking else v for k, v in stopping.items()

@@ -650,7 +650,7 @@ rows:
   - id: w6.spread_factor
     rule: "The spread factor, which the game scales by stance, speed, spray and sights, is 1."
     source: engine
-    value: "1. The stock and TUG 3.9 theaters set none of the spread or spray keys or curves (static read of the game libraries)."
+    value: "1. The stock and TUG 3.9 theaters set none of the spread or spray keys or curves (static read of the game libraries). Measured on #3585: a held burst of a puppet is as wide as single shots, and no aim punch widens it."
     implemented_at: [mapgen.sim.level0recoil.spread_factor]
     engine_check: none
     parity_case: none
@@ -675,10 +675,10 @@ rows:
     used_by: [level0, level1]
     owner: "#3928"
   - id: w8.recoil_aim_punch
-    rule: "Part of the vertical kick becomes an aim punch that moves the next bullets, not the view. It decays over time."
-    source: theater
-    value: "theater recoil values. Levels 0 and 1: the punch turns the bullets of the engagement through the learner's view error (`aim_punch`)."
-    implemented_at: [mapgen.sim.level0recoil.after_shots]
+    rule: "Part of the vertical kick becomes an aim punch that decays over time. If the engine counts the shooter as a bot (`CBasePlayer::IsBot`), the next bullets follow it. That is so for stock bots, never for puppets or people."
+    source: engine
+    value: "Read: `CINSWeapon::FindMuzzle` adds the punch to the eye angles for a bot. For everyone else it takes the muzzle angles of the user command. Measured on #3585: rounds 1 to 10 of a burst that a puppet holds are no wider than single shots. A learner stands for a puppet: 0 at levels 0 and 1. The code for stock bots (`follows_punch`, the engagement's `aim_punch`) is off, because they have no recoil yet. With recoil, they also need `bot_recoil_multiplier` on the pitch of the view kick."
+    implemented_at: [mapgen.sim.level0recoil.bullets_off]
     engine_check: none
     parity_case: recoil_aim_punch
     used_by: [level0, level1]
@@ -855,9 +855,9 @@ rows:
     used_by: [level0, level1]
     owner: "#3921"
   - id: w27.hit_silhouette
-    rule: "With a hit model, view, aim error, recoil punch and spread must land on a cell of the target's hit-group silhouette for a hit. The same cell sets the damage."
+    rule: "With a hit model, view, aim error and spread must land on a cell of the target's hit-group silhouette for a hit. The same cell sets the damage."
     source: model_choice
-    value: "level 0 and levels 1 and 2 (same disc spread and pellets, no recoil punch yet)."
+    value: "level 0 and levels 1 and 2 (same disc spread and pellets). No shooter that stands for a puppet has an aim punch on its bullets (row `w8.recoil_aim_punch`). No simulated stock bot has recoil yet."
     implemented_at: [mapgen.sim.jaxmotor.landing_damage, mapgen.sim.jaxbullets.BulletHits]
     engine_check: none
     parity_case: shot_damage_off_chest
@@ -893,7 +893,7 @@ rows:
   - id: w31.bullet_damage_model
     rule: "With `combat` on, level 1 plays each round with an aim error and a spread, and takes health by the hit group. Level 2 always does."
     source: model_choice
-    value: "same hit-group map and damage function as level 0. Disc spread and pellets as level 0, no recoil punch, an optional heavy-tailed human aim error."
+    value: "same hit-group map and damage function as level 0. Disc spread and pellets as level 0, an optional heavy-tailed human aim error. A shooter that stands for a puppet has no aim punch on its bullets (row `w8.recoil_aim_punch`)."
     implemented_at: [mapgen.sim.jaxbullets.BulletHits, mapgen.sim.jaxmotor.landing_damage]
     engine_check: none
     parity_case: shot_damage_no_armour

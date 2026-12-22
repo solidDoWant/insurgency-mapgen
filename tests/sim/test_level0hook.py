@@ -496,9 +496,14 @@ def _turned_off_target(params: Any, carry: Any, own: Level0Input, order: Order) 
     return to_intents(order)._replace(view_change=jnp.asarray([17.2, 0.0], jnp.float32)), carry
 
 
-def _dealt(plug: Level0Plug, ticks: int = 30) -> float:
+def _dealt_by_step(plug: Level0Plug, ticks: int = 30) -> list[float]:
+    """The damage the learners deal in each step."""
     env = _env_of(plug)
-    return float(sum(np.asarray(env.step(no_action_batch(env)).dealt).sum() for _ in range(ticks)))
+    return [float(np.asarray(env.step(no_action_batch(env)).dealt).sum()) for _ in range(ticks)]
+
+
+def _dealt(plug: Level0Plug, ticks: int = 30) -> float:
+    return sum(_dealt_by_step(plug, ticks))
 
 
 def test_a_learners_view_off_target_lands_fewer_rounds_than_on_target() -> None:
@@ -793,11 +798,15 @@ def _shot_from(plug: Level0Plug, ticks: int = 10) -> np.ndarray[Any, Any]:
 
 def test_a_level0_lean_moves_the_learners_shot_start_and_the_rounds_that_land() -> None:
     lean = LEAN_AND_CROUCH
-    # The lean puts the shot start off the line to the opponent, and the rounds' recoil lifts them off the leaned
-    # line, so the two learners land different rounds. Compare once the gun has drawn and racked and fired.
-    leaning = _dealt(_plug("leans right", lean), ticks=26)
-    upright = _dealt(_plug("scripted", lean), ticks=26)
+    # The lean puts the shot start off the line to the opponent, so the two learners land different rounds. Both kill
+    # it in the end, so compare step by step, over the time the gun takes to draw, rack and fire.
+    leaning = _dealt_by_step(_plug("leans right", lean), ticks=26)
+    upright = _dealt_by_step(_plug("scripted", lean), ticks=26)
+    assert sum(leaning) > 0.0
+    assert sum(upright) > 0.0
     assert leaning != upright, (leaning, upright)
+    # With the lean switch off, the same order to lean changes no round.
+    assert _dealt_by_step(_plug("leans right"), ticks=26) == upright
     # The shot start moves to the side of a leaning learner only, and only with the lean switch.
     assert (np.linalg.norm(_shot_from(_plug("leans right", lean)), axis=-1) > 5.0).all()
     assert (_shot_from(_plug("leans right")) == 0.0).all()
@@ -954,7 +963,7 @@ def test_the_hook_ray_ring_equals_the_ring_level0_casts_on_the_same_field(step: 
     assert (cast[..., 0] < 1.0).any()
 
 
-def test_the_aim_punch_lifts_a_shooters_rounds_above_its_view() -> None:
+def test_an_aim_punch_in_the_batch_state_lifts_a_stock_bots_rounds_above_its_view() -> None:
     from mapgen.sim.jaxbatch import JaxEngagement  # noqa: PLC0415
 
     core = {
@@ -976,8 +985,25 @@ def test_a_learner_holding_the_trigger_in_level_1_kicks_its_view_up_by_each_roun
     assert 0.5 < climb < 4.0
 
 
-def test_the_hook_publishes_an_aim_punch_while_a_learner_holds_the_trigger_and_clears_it_on_respawn() -> None:
+def test_a_learners_aim_punch_builds_up_and_clears_on_respawn_but_never_reaches_the_engagement() -> None:
     from tests.sim import parity_world  # noqa: PLC0415
 
-    assert parity_world.punch_level1() > 0.0
-    assert parity_world.punch_level1(respawn=True) == 0.0
+    held = parity_world.hold_level1()
+    assert held.own_punch > 0.0
+    assert held.bullet_punch == 0.0
+    assert parity_world.hold_level1(respawn=True).own_punch == 0.0
+
+
+def test_the_rounds_of_a_burst_held_in_level_1_land_as_without_recoil_when_the_view_holds_still() -> None:
+    from tests.sim import parity_world  # noqa: PLC0415
+
+    # The whole kick goes to the aim punch, so the view holds still. A round that left up by the punch of
+    # the third round already would pass over the enemy's head.
+    still = parity_world.hold_level1(ticks=18, punch_share=1.0)
+    none = parity_world.hold_level1(ticks=18, punch_share=1.0, kick=0.0)
+    assert still.own_punch > 5.0
+    assert none.own_punch == 0.0
+    burst = still.lost[int(np.argmax(still.lost > 0.0)) :]
+    assert len(burst) >= 10
+    assert (burst > 0.0).all()
+    assert still.lost.tolist() == none.lost.tolist()

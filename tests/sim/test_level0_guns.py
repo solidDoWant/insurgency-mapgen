@@ -32,8 +32,7 @@ def _config(guns: str, gun: Gun | None = FIVE, **extra: Any) -> Level0Config:
 
 
 def _fire_every_step(obs: Any, key: Any) -> Any:
-    # The scripted reference waits for its aim punch to settle; these tests need a round every step. With no order
-    # nothing reloads by itself, so it asks for a reload once its own count says the gun is empty.
+    # With no order nothing reloads by itself, so it asks for a reload once its own count says the gun is empty.
     action = scripted_policy(obs, key)
     empty = jnp.zeros_like(action.reload)
     if obs.ammo_estimate is not None:

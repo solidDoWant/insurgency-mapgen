@@ -6,13 +6,20 @@ degrees, and pitch is positive up, as everywhere in the simulator (the game's pi
 the game's pitch rules are flipped here).
 
 Each round fired draws a kick from the weapon's vertical, lateral and aim-punch ranges. The aim punch fraction `a`
-of the vertical kick becomes an aim punch: it turns the bullets of the next rounds and not the view
-(`punch_pitch`, carried over by the additive factor and decaying after the delay). The rest, `1 - a`, turns the view
-(`kick`). Every round also adds one to the shot count `n`, which sets how fast the aim punch decays and resets after
-the shot reset time.
+of the vertical kick becomes an aim punch (`RecoilState.pitch`, carried over by the additive factor and decaying after
+the delay). The rest, `1 - a`, turns the view (`kick`). Every round also adds one to the shot count `n`, which sets how
+fast the aim punch decays and resets after the shot reset time.
 
-Each bullet leaves in a cone around the line of the view plus the aim punch: a draw of `spread_offset`, as the game
-draws a pellet, scaled by `spread_factor`.
+Whose bullets follow the aim punch: only those of a shooter that the engine counts as a bot (`CBasePlayer::IsBot`).
+`CINSWeapon::FindMuzzle` takes the eye angles plus the punch for a bot, and the muzzle angles of the user command, with
+nothing added, for everyone else. A learner stands for a puppet, which is not a bot to the engine: its bullets leave
+along its view, and only the view kick moves its next round. In the engine, the rounds of a burst that a puppet holds
+are no wider than its single shots. A stock bot's bullets do follow the punch (`follows_punch`), and the pitch of its
+view kick is also multiplied by the cvar `bot_recoil_multiplier`. No simulated stock bot has recoil yet, so nothing
+sets `follows_punch` and the multiplier is not modelled.
+
+Each bullet leaves in a cone around its line: a draw of `spread_offset`, as the game draws a pellet, scaled by
+`spread_factor`.
 
 What this model does not settle, with the value used (the design lists them as not known for the theaters in use):
 
@@ -255,22 +262,37 @@ def settled(table: RecoilTable, st: RecoilState) -> Any:
     return jnp.abs(st.pitch) <= table.spread
 
 
-def bullets_off(table: RecoilTable, st: RecoilState, key: Any, crouched: Any, speed: Any) -> Any:
-    """The yaw and pitch that this step's bullets leave off the view: the aim punch plus the spread."""
+def _punched(offsets: Any, st: RecoilState, follows_punch: bool) -> Any:
+    """`offsets` (yaw and pitch on the last axis), turned up by the aim punch for a shooter whose bullets follow it."""
+    return offsets + jnp.stack([jnp.float32(0.0), st.pitch]) if follows_punch else offsets
+
+
+def bullets_off(
+    table: RecoilTable, st: RecoilState, key: Any, crouched: Any, speed: Any, *, follows_punch: bool = False
+) -> Any:
+    """The yaw and pitch that this step's bullets leave off the view: the spread, and the aim punch with
+    `follows_punch` (a stock bot; never a learner or another bot that stands for a puppet)."""
     offset = spread_offset(table, key, spread_factor(crouched, speed, st.shots))
-    return offset + jnp.stack([jnp.float32(0.0), st.pitch])
+    return _punched(offset, st, follows_punch)
 
 
 def pellets_off(  # noqa: PLR0917
-    table: RecoilTable, st: RecoilState, key: Any, crouched: Any, speed: Any, count: int
+    table: RecoilTable,
+    st: RecoilState,
+    key: Any,
+    crouched: Any,
+    speed: Any,
+    count: int,
+    *,
+    follows_punch: bool = False,
 ) -> Any:
     """`count` x 2: the yaw and pitch that each pellet of a round leaves off the view. Each pellet has its own spread
-    draw (`spread_offset` on its own key, as the game draws one per pellet); the aim punch is the same for all. The
-    first row is `bullets_off` of `key`."""
+    draw (`spread_offset` on its own key, as the game draws one per pellet); with `follows_punch` (see `bullets_off`)
+    the aim punch is the same for all. The first row is `bullets_off` of `key`."""
     factor = spread_factor(crouched, speed, st.shots)
     keys = jnp.concatenate([key[None], jax.vmap(lambda k: jax.random.fold_in(key, k))(jnp.arange(1, count))])
     offsets = jax.vmap(lambda k: spread_offset(table, k, factor))(keys)
-    return offsets + jnp.stack([jnp.float32(0.0), st.pitch])
+    return _punched(offsets, st, follows_punch)
 
 
 def after_shots(

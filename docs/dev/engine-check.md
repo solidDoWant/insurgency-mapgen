@@ -144,13 +144,24 @@ To measure how a stock bot aims and fires after it sees a player, add `"stock_fi
 
 ## The burst test
 
-The aim-range test fires single shots 0.5 s apart. The burst test holds fire. So the later rounds of a burst show how recoil and spread grow. It uses the walls of the aim-range test (250, 500, 1000, 2000 and 3000 units).
+The aim-range test fires single shots 0.5 s apart. The burst test holds fire. So the later rounds of a burst show whether recoil widens them. For a puppet it does not: its bullets do not follow the aim punch (see [Who follows the aim punch](../design/game-mechanics.md#who-follows-the-aim-punch)). The test uses the walls of the aim-range test (250, 500, 1000, 2000 and 3000 units).
 
 1. For each weapon and wall, the plugin plays 20 tries (`MEASURE_BURST_TRIES`). Each try settles for 2 game seconds. So the recoil of the try before is gone. Then the puppet stands still and aims at the centre of the wall with no offset. It fires 10 rounds (`MEASURE_BURST_SHOTS`). It presses the trigger each time the weapon is ready. So the rounds follow the weapon's own cycle. Each command has its own random seed, as in the aim-range test.
 2. Each impact gives the `aim_range` lines of the aim-range test. Right before them, it gives an `aim_burst` line with the number of the round and the tick (see [`puppet-protocol.md`](puppet-protocol.md), "Burst line").
 3. `mapgen.build.aim_burst` writes `aim_burst.json`. For each weapon and distance it holds the sets `burst_1` (round 1), `burst_1_3` (rounds 1 to 3), `burst_1_10` (rounds 1 to 10) and `single`. Each set has `shots`, `rms` and `radius`. `rms` is the root mean square of the angle from the view, in degrees. `radius` is the largest angle: the radius around the view that holds every impact. The `single` set takes the shots of the aim-range run that stand still and fire from the hip. The offset that the check drew is taken off. The service gives the reader the logs of both runs. So `aim_burst.json` of a check with `"burst": true` has all four sets.
 
 To read logs by hand, give the reader the logs in order: `python -m mapgen.build.aim_burst burst.log aim_range.log --out aim_burst.json`.
+
+## The bot flag of the puppets
+
+The game turns the bullets of its own bots by the aim punch, but not the bullets of a puppet. It decides this with `CBasePlayer::IsBot`, which reads the flag `FL_FAKECLIENT` of the player. The simulator trains the bots for the rule of a puppet. So the flag must stay off.
+
+In each round, the plugin asks the game for each living puppet and writes a `bot_flag` line (see [`puppet-protocol.md`](puppet-protocol.md#bot-flag-line)). The check fails, with the status `runs_failed`, in these cases:
+
+- The game takes a puppet for a bot.
+- The plugin cannot ask the game.
+
+A log without the line does not fail, because an older plugin does not write it.
 
 ## Test the plugin of your branch
 
