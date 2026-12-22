@@ -1699,7 +1699,9 @@ class SchedulerTest(unittest.TestCase):
         call = self.calls_made()[0]
         self.assertEqual(Path(call["tmpdir"]).parent, self.scratch)
         self.assertTrue(Path(call["tmpdir"]).name.startswith("job-"))
-        # A worker gets its time box, and a file for its runs that goes away with the job.
+        # A worker gets its time box, and a file for its runs that goes away with the job. The planner runs at the
+        # same time and can be the first call.
+        call = next(c for c in self.calls_made() if Path(c["cwd"]).name == "issue-1")
         start, minutes = map(int, call["box"].split())
         self.assertLess(abs(time.time() - start), 60)
         self.assertEqual(minutes, 45)
