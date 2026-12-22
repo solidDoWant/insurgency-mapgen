@@ -106,6 +106,8 @@ class Level0Input(NamedTuple):
     armour_seen: Any = None
     # With ladders (else None): the order's next nav link, `NEXT_LINK_FEATURES` numbers from `next_link_input`.
     next_link: Any = None
+    # On a map with a ladder (else None): that link is a ladder. The order rules read it, the network does not.
+    ladder_ahead: Any = None
     # With pickups (else None): the `mapgen.sim.jaxdrops` kind of the item the bot's use took at the last step, -1
     # when it took none. The use search is the game's (`jaxdrops.use_pick`), so it may be an item of another kind.
     picked_kind: Any = None

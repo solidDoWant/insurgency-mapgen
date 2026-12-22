@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+from typing import Any
+
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from mapgen.sim import level0env
 from mapgen.sim.curriculum import LEVEL0_MOVEMENT
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.micromaps import micro_map
+from tests.sim import parity_world
 
 
 def _flat_walker(obs: level0env.Observation, key: jax.Array) -> IntentArrays:
@@ -206,3 +210,20 @@ def test_a_move_point_straight_above_the_foot_mounts_from_the_near_side() -> Non
     assert ladder.mounted(start, above, ladder.far)
     # The same point seen from the far side of the foot is moving away from the ladder.
     assert not ladder.mounted(ladder.foot + 10.0 * ladder.unit, above, ladder.far)
+
+
+def test_a_bot_of_level_1_ordered_to_crouch_stands_up_for_a_ladder() -> None:
+    source = parity_world.yard(ladder=True)
+    top = (96.0, 0.0, parity_world.PLATEAU)
+    env = parity_world.level1_env(source, parity_world.FLOOR_START)
+    hook: Any = env.batch.hooks[0]
+    rules = hook.level0
+
+    def crouched(carry: Any, own: Any, order: Any) -> Any:
+        return rules(carry, own, order._replace(crouch=jnp.bool_(True)))
+
+    hook.level0 = crouched
+    climb = parity_world.move_to_area(env, parity_world.nearest_area(source, top))
+    for _ in range(120):
+        env.step(climb)
+    assert np.asarray(env.batch.positions)[0, 0, 2] == pytest.approx(parity_world.PLATEAU, abs=1.0)

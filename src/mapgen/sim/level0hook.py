@@ -232,7 +232,7 @@ class _Ruled:
             carried_throw_point=carry.throw_point,
             allow_reload_sprint=self.allow_reload_sprint,
             sprint_released=sprint_just_released(now, sprinted_at),
-            ladder_ahead=None if own.next_link is None else jnp.asarray(own.next_link)[0] > 0,
+            ladder_ahead=own.ladder_ahead,
         )
         status, since = pickup_progress(carry, order, own)
         applied, flag, row = resolve(order, ctx)
@@ -1184,10 +1184,14 @@ class Level0Hook:
         return inputs._replace(target_in_sight=seen, target_seen=place), (aim_at.astype(jnp.int32), times, points)
 
     def _route_inputs(self, inputs: Level0Input, batch: JaxBatch, positions: Any, orders: Any) -> Level0Input:
-        """`inputs` with what the learners' routes give: the next link of each order's move area (with ladders on)
-        and the lookahead."""
-        if self.switches.ladders:
-            inputs = inputs._replace(next_link=self._next_links(batch, positions, orders.move_to))
+        """`inputs` with what the learners' routes give: the next link of each order's move area (with ladders on),
+        whether it is a ladder (on every map with one, as `_climb` plays them whatever the network reads) and the
+        lookahead."""
+        if self.switches.ladders or self._ladders is not None:
+            links = self._next_links(batch, positions, orders.move_to)
+            inputs = inputs._replace(ladder_ahead=links[:, 0] > 0)
+            if self.switches.ladders:
+                inputs = inputs._replace(next_link=links)
         return inputs._replace(lookahead=self._lookaheads(batch, positions, orders.move_next))
 
     def _lookaheads(self, batch: JaxBatch, positions: Any, move_next: Any) -> Any:
