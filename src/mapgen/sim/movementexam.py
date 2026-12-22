@@ -180,6 +180,20 @@ def stopping_distances(distances: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return distances[last, np.arange(distances.shape[1])], np.nanmin(distances, axis=0)
 
 
+def _goal_indices(state: level0env.Level0State) -> np.ndarray:
+    """For each episode, the route point its goal lies at or before."""
+    goals = np.asarray(level0env.goal_distance(state))
+    arc = np.asarray(state.route_arc)
+    return np.array([min(int(np.searchsorted(a, g)), len(a) - 1) for a, g in zip(arc, goals, strict=True)])
+
+
+def terrain_kinds(state: level0env.Level0State, config: Level0Config) -> list[str]:
+    """The terrain kind of each episode's route up to its goal (`route_terrain`)."""
+    maps, route = config.maps(), np.asarray(state.route)
+    ends, ids = _goal_indices(state), np.asarray(state.map_id)
+    return [route_terrain(maps[int(m)], _area_walk(maps[int(m)], route[i, : ends[i] + 1])) for i, m in enumerate(ids)]
+
+
 def play(
     policy: Policy,
     config: Level0Config,
@@ -199,20 +213,14 @@ def play(
     # The goal lies where the ordered gait reaches in the episode (`level0env.ideal_seconds` is the time that takes).
     goal_distances = np.asarray(level0env.goal_distance(state))
     route = np.asarray(state.route)
-    arc = np.asarray(state.route_arc)
     batch = route.shape[0]
-    goal_index = np.array(
-        [min(int(np.searchsorted(arc[i], goal_distances[i])), route.shape[1] - 1) for i in range(batch)]
-    )
+    goal_index = _goal_indices(state)
     # An episode with a follow-up order is graded at its last goal, the follow-up's.
     goals = np.asarray(state.goal if state.follow_up is None else state.follow_goal)
     start_distance = np.linalg.norm(goals - np.asarray(state.motors.position)[:, LEARNER], axis=-1)
     maps = config.maps()
     map_ids = np.asarray(state.map_id)
-    kinds = [
-        route_terrain(maps[int(map_ids[i])], _area_walk(maps[int(map_ids[i])], route[i, : goal_index[i] + 1]))
-        for i in range(batch)
-    ]
+    kinds = terrain_kinds(state, config)
     reached = np.zeros(batch, bool)
     distances = []
     time = lengths * config.dt
@@ -567,6 +575,25 @@ def slide_matches_measured(scores: dict[str, float]) -> bool:
 LADDER_EXAM_SHARE = 0.35
 
 
+def paired_errors(learner: list[dict[str, Any]], reference: list[dict[str, Any]]) -> dict[str, float]:
+    """The standard error of the learner's value minus the reference's, for the reach rate and the health lost to falls
+    of each terrain kind (from the difference in each episode, which both played) and for the time to the goal. The
+    times are means over the episodes each bot reached, which are not the same ones, so their error is that of two
+    separate means."""
+    out: dict[str, float] = {}
+    pairs = list(zip(learner, reference, strict=True))
+    for name, chosen in [("", pairs), *[(f"_{k}", [p for p in pairs if p[0]["kind"] == k]) for k in TERRAIN_KINDS]]:
+        if len(chosen) < 2:
+            continue
+        for key, field in (("reach_rate", "reached"), ("fall_health", "fall_lost")):
+            gap = np.array([float(a[field]) - float(b[field]) for a, b in chosen])
+            out[f"{key}{name}"] = float(gap.std(ddof=1) / np.sqrt(gap.size))
+        times = [np.array([e["time"] for e in side if e["reached"]]) for side in zip(*chosen, strict=True)]
+        if min(t.size for t in times) > 1:
+            out[f"time{name}"] = float(np.sqrt(sum(t.var(ddof=1) / t.size for t in times)))
+    return out
+
+
 def exam_config(
     training: Level0Config, maps: tuple[Any, ...] | None = None, batch: int = 128, *, holdout: bool = True
 ) -> Level0Config:
@@ -589,7 +616,19 @@ def sit(
 ) -> dict[str, float]:
     """The scores of `policy` on the hold-out maps (or the training maps), or on `maps`. The batch is the
     training configuration's."""
-    return scores(play(policy, exam_config(training, maps, training.batch, holdout=holdout), seed))
+    return scores(sit_episodes(policy, training, seed, maps, holdout=holdout))
+
+
+def sit_episodes(
+    policy: Policy,
+    training: Level0Config,
+    seed: int,
+    maps: tuple[Any, ...] | None = None,
+    *,
+    holdout: bool = True,
+) -> list[dict[str, Any]]:
+    """The episodes `sit` scores."""
+    return play(policy, exam_config(training, maps, training.batch, holdout=holdout), seed)
 
 
 __all__ = [
@@ -604,10 +643,13 @@ __all__ = [
     "TIME_MARGIN",
     "edge_terrain",
     "exam_config",
+    "paired_errors",
     "play",
     "route_terrain",
     "scores",
     "sit",
+    "sit_episodes",
     "slide_matches_measured",
     "slide_scores",
+    "terrain_kinds",
 ]

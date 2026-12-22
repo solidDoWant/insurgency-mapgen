@@ -16,19 +16,23 @@ from pathlib import Path
 from typing import Any
 
 import jax
+from flax import serialization
 
 from mapgen.sim import fingerprint, level0env, movementexam
 from mapgen.sim.curriculum import LEVEL0_MOVEMENT
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Level0State, Observation
 from mapgen.sim.level0exam import exam_config
-from mapgen.sim.trainer import TrainConfig, Trainer, _State, level0_checkpoint
+from mapgen.sim.rehearsal import Rehearsing, ppo_on_mix, warm_pending_critic
+from mapgen.sim.trainer import TrainConfig, Trainer, _State, add_counts, level0_checkpoint, stage_start
 
 
-class MovementEnvironment:
+class MovementEnvironment(Rehearsing):
     """One movement stage of a curriculum run. A step is a PPO iteration."""
 
     name = LEVEL0_MOVEMENT.name
+    # The state came from another stage's checkpoint, and its critic has not been warmed yet.
+    carried = False
 
     def __init__(self, config: TrainConfig, run_dir: Path) -> None:
         self.trainer = Trainer(
@@ -102,16 +106,35 @@ class MovementEnvironment:
     def start(self, checkpoint: bytes | None) -> Any:
         if checkpoint is None:
             return self.trainer._initial()
-        return self.trainer.state_from_bytes(checkpoint)
+        if "resume" not in serialization.msgpack_restore(checkpoint):  # this stage's own
+            return self.trainer.state_from_bytes(checkpoint)
+        self.carried = True
+        return stage_start(self.trainer, "movement", checkpoint)
 
     def step(self, state: Any, step: int) -> Any:
         return self.steps(state, step, 1)
 
     def steps(self, state: Any, step: int, count: int) -> Any:
-        """The state after `count` steps, in one device call per part (the same as `count` single steps)."""
+        """The state after `count` steps, in one device call per part (the same as `count` single steps). A step on a
+        mix with the finished skills' episodes is a call of its own."""
+        if self.rehearsed or self.carried:
+            return self._mixed_steps(state, step, count)
         new, self.logged, self.episodes = self.trainer.train_steps(state, self.base, count)
         self.samples = self.trainer.samples_played
         return new
+
+    def _mixed_steps(self, state: _State, step: int, count: int) -> _State:
+        self.samples: Any = 0
+        for i in range(count):
+            key = jax.random.fold_in(self.base, step + i)
+            state = warm_pending_critic(self, state, key)
+            params, opt_state, self.logged = ppo_on_mix(
+                self, self.trainer, state.params, state.opt_state, key, iteration=state.step
+            )
+            self.samples = add_counts(self.samples, self.logged["samples"])
+            state = _State(params, opt_state, state.step + 1)
+        self.episodes = count * self.trainer.env.batch
+        return state
 
     def fingerprint(self, state: _State) -> dict[str, Any]:
         """What this stage's checkpoint was trained against, for the sidecar `CurriculumTrainer` writes."""

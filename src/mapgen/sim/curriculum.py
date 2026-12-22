@@ -843,11 +843,11 @@ def _movement_rules(ladder_training: bool) -> tuple[ExamRule, ...]:
 
 
 def movement_stage(ladder_training: bool = False, falling: bool = False) -> StageDeclaration:
-    """The movement stage; with `ladder_training` the ladder rules gate it like the other terrain kinds, and with
-    `falling` the fall-health rules judge the routes with a drop."""
+    """The movement stage, which mixes the walking and ladder skills; with `ladder_training` the ladder rules gate it
+    like the other terrain kinds, and with `falling` the fall-health rules judge the routes with a drop."""
     return _level0(
         "level0-1-movement",
-        None,
+        "level0-ladders",
         (*_MOVEMENT_METRICS, *(_FALL_HEALTH_METRICS if falling else ()), _RETURN),
         (*_movement_rules(ladder_training), *(_FALL_HEALTH_RULES if falling else ()), _RETURN_RULE),
         ("position",),
@@ -855,7 +855,125 @@ def movement_stage(ladder_training: bool = False, falling: bool = False) -> Stag
     )
 
 
+# The skill stages (`mapgen.sim.level0skills`; their exams are `mapgen.sim.skillexam`). Each trains one thing level 0
+# does for an order, before the stage that mixes the skills of its group. Every rule compares the learner with the
+# skill's scripted reference on the same episodes, by group: the terrain kind, the height of the point or the range.
+# The smallest differences that matter, all first values: seconds, health points, and health per second in sight.
+TIME_RESOLUTION: Final = 0.1
+HEALTH_RATE_RESOLUTION: Final = 1.0
+WALK_KINDS: Final = ("flat", "slope", "stairs", "drop")
+TURN_HEIGHTS: Final = ("level", "above", "below")
+FIRE_RANGES: Final = ("close", "mid", "long")
+TRACK_RANGES: Final = ("mid", "long")
+
+
+def _skill_rules(*numbers: tuple[str, float | None], groups: tuple[str, ...]) -> tuple[ExamRule, ...]:
+    """For each number (its key and its resolution) and each group ("": all episodes), the learner is not worse than
+    the reference."""
+    return tuple(
+        ExamRule(
+            f"{name}{ending}",
+            "scripted",
+            0.0,
+            count_key=f"episodes{ending}",
+            min_count=MIN_RATE_EPISODES,
+            required=True,
+            resolution=resolution,
+        )
+        for ending in (f"_{group}" if group else "" for group in groups)
+        for name, resolution in numbers
+    )
+
+
+def _skill_metrics(*metrics: StageMetric, groups: tuple[str, ...]) -> tuple[StageMetric, ...]:
+    """Each number over all episodes, then for each group."""
+    return (
+        *metrics,
+        *(replace(m, key=f"{m.key}_{group}", label=f"{m.label}, {group}") for group in groups for m in metrics),
+    )
+
+
+_WALK_NUMBERS: Final = (("reach_rate", None), ("time", TIME_RESOLUTION), ("fall_health", FALL_HEALTH_RESOLUTION))
+_WALK_METRICS: Final = (
+    StageMetric("reach_rate", "Reach rate", "higher"),
+    StageMetric("time", "Time to goal", "lower", " s"),
+    StageMetric("fall_health", "Health lost to falls", "lower"),
+)
+LEVEL0_WALK: Final = _level0(
+    "level0-walk",
+    None,
+    (*_skill_metrics(*_WALK_METRICS, groups=WALK_KINDS), _RETURN),
+    _skill_rules(*_WALK_NUMBERS, groups=WALK_KINDS),
+    ("position",),
+    main_metric="time",
+)
+LEVEL0_LADDERS: Final = _level0(
+    "level0-ladders",
+    LEVEL0_WALK.name,
+    (*_WALK_METRICS, _RETURN),
+    _skill_rules(*_WALK_NUMBERS, groups=("",)),  # every route has a ladder
+    ("position",),
+    main_metric="time",
+)
 LEVEL0_MOVEMENT: Final = movement_stage()
+LEVEL0_TURN: Final = _level0(
+    "level0-turn",
+    LEVEL0_MOVEMENT.name,
+    (
+        *_skill_metrics(
+            StageMetric("on_point_rate", "Turns that end on the ordered point", "higher"),
+            StageMetric("time_to_point", "Time to the ordered point", "lower", " s"),
+            groups=TURN_HEIGHTS,
+        ),
+        _RETURN,
+    ),
+    _skill_rules(("on_point_rate", None), ("time_to_point", TIME_RESOLUTION), groups=TURN_HEIGHTS),
+    ("aim",),
+    main_metric="on_point_rate",
+)
+_KILL_RATE: Final = StageMetric("kill_rate", "Targets killed", "higher")
+_REMOVED: Final = StageMetric("health_removed", "Health removed", "higher")
+LEVEL0_STATIC_FIRE: Final = _level0(
+    "level0-static-fire",
+    LEVEL0_TURN.name,
+    (
+        *_skill_metrics(
+            _KILL_RATE,
+            StageMetric("time_to_first_hit", "Time to first hit", "lower", " s"),
+            _REMOVED,
+            groups=FIRE_RANGES,
+        ),
+        StageMetric("fired_against_order_rate", "Hold-fire orders broken", "lower"),
+        _RETURN,
+    ),
+    (
+        *_skill_rules(("kill_rate", None), ("time_to_first_hit", TIME_RESOLUTION), groups=FIRE_RANGES),
+        ExamRule("fired_against_order_rate", "value", 0.0),
+    ),
+    ("aim", "target"),
+    main_metric="kill_rate",
+)
+LEVEL0_TRACK: Final = _level0(
+    "level0-track",
+    LEVEL0_STATIC_FIRE.name,
+    (
+        *_skill_metrics(
+            StageMetric("health_per_second_in_sight", "Health removed per second in sight", "higher"),
+            StageMetric("time_to_kill", "Time to kill", "lower", " s"),
+            _KILL_RATE,
+            _REMOVED,
+            groups=TRACK_RANGES,
+        ),
+        _RETURN,
+    ),
+    _skill_rules(
+        ("health_per_second_in_sight", HEALTH_RATE_RESOLUTION),
+        ("time_to_kill", TIME_RESOLUTION),
+        groups=TRACK_RANGES,
+    ),
+    ("aim", "target"),
+    main_metric="health_per_second_in_sight",
+)
 # The aim sub-stage is examined by target kind (`mapgen.sim.aimexam`). Its pass rule: on the hold-out maps the hit
 # rate of each kind (static, moving, above, below) is at least the better of the stop-and-aim benchmark's and the
 # walker's (a shortfall inside the exam's spread is a tie), the moving-target hit rate is better than the warm
@@ -905,7 +1023,7 @@ _AIM_RULES: Final = (
 )
 LEVEL0_AIM: Final = _level0(
     "level0-2-aim",
-    LEVEL0_MOVEMENT.name,
+    LEVEL0_TRACK.name,
     (
         *_AIM_METRICS,
         _AIM_LONG,
@@ -1034,7 +1152,12 @@ OUTCOME_TERMS: Final = (
 # The reward terms each level-0 sub-stage trains with, by stage name: outcomes only (`OUTCOME_TERMS`). The weights
 # are config keys (`mapgen.sim.trainer.TrainConfig`, `reward_<term>`).
 STAGE_REWARD_TERMS: Final = {
+    LEVEL0_WALK.name: ("goal", "time", "fall"),
+    LEVEL0_LADDERS.name: ("goal", "time", "fall"),
     LEVEL0_MOVEMENT.name: ("goal", "time", "fall"),
+    LEVEL0_TURN.name: ("on_point", "time"),
+    LEVEL0_STATIC_FIRE.name: ("hit", "against_order"),
+    LEVEL0_TRACK.name: ("hit",),
     LEVEL0_AIM.name: ("hit", "goal", "time", "taken"),
     LEVEL0_MOVE_AND_SHOOT.name: ("hit", "goal", "time", "taken"),
     LEVEL0_POSITIONAL.name: ("hit", "taken"),
@@ -1109,7 +1232,12 @@ LEVEL0_GRENADES: Final = _level0(
 )
 
 LEVEL0: Final[tuple[StageDeclaration, ...]] = (
+    LEVEL0_WALK,
+    LEVEL0_LADDERS,
     LEVEL0_MOVEMENT,
+    LEVEL0_TURN,
+    LEVEL0_STATIC_FIRE,
+    LEVEL0_TRACK,
     LEVEL0_AIM,
     LEVEL0_MOVE_AND_SHOOT,
     LEVEL0_POSITIONAL,

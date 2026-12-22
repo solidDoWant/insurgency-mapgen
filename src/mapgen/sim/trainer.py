@@ -149,6 +149,8 @@ REPLAY_DIR: Final = "replays"
 CONFIG_NAME: Final = "config.yaml"
 METRICS_NAME: Final = "metrics.jsonl"
 EXAMS_NAME: Final = "exams.json"
+# Where a cached scripted score of the movement stage keeps the episodes behind it.
+EPISODES_KEY: Final = "exam_episodes_played"
 TIMING_NAME: Final = (
     "timing.jsonl"  # wall-clock time of each logged step, kept apart so metrics.jsonl stays reproducible
 )
@@ -605,10 +607,11 @@ class TrainConfig(BaseModel):
     # reach rate, time and fall rate by terrain kind (`mapgen.sim.movementexam`).
     stage: Literal["aim", "movement"] = "aim"
     # `level0` runs the level-0 sub-stages in order (`mapgen.sim.curriculum_trainer`) instead of one stage:
-    # movement takes `ppo_iterations` steps at most, aim takes `aim_iterations` and move-and-shoot
-    # takes `shoot_iterations`, positional `positional_iterations` and grenades `grenade_iterations`.
+    # each skill takes `skill_iterations` steps at most, movement `ppo_iterations`, aim `aim_iterations`, move-and-shoot
+    # `shoot_iterations`, positional `positional_iterations` and grenades `grenade_iterations`.
     # `continue_after_cap` lets a stage that hit its step cap without passing hand its best checkpoint to the next.
     curriculum: Literal["level0", "level1", "level2"] | None = None
+    skill_iterations: int = Field(default=100, ge=1)
     aim_iterations: int = Field(default=100, ge=1)
     grenade_iterations: int = Field(default=100, ge=1)
     shoot_iterations: int = Field(default=100, ge=1)
@@ -2223,9 +2226,10 @@ class Trainer:
             }
             if self.config.stage == "movement":
                 env = replace(self._env(self.config.exam_episodes), holdout=split == "holdout")
-                entry[split]["policy"].update(
-                    movementexam.sit(policy, env, self.config.exam_seed, holdout=split == "holdout")
-                )
+                sat = movementexam.sit_episodes(policy, env, self.config.exam_seed, holdout=split == "holdout")
+                entry[split]["policy"].update(movementexam.scores(sat))
+                # Both bots play the same episodes, so the pass rule can compare them one by one.
+                entry[split]["se"] = movementexam.paired_errors(sat, entry[split]["scripted"].pop(EPISODES_KEY))
         if self.config.stage == "movement":
             # Information only: no pass rule reads it.
             entry["overfit"] = overfit_gaps(entry["training"]["policy"], entry["holdout"]["policy"])
@@ -2249,12 +2253,14 @@ class Trainer:
         obstacle = self.config.stage == "movement" and self.config.bot_collision
         return level0env.walking_policy if obstacle else level0env.scripted_policy
 
-    def _scripted_scores(self, holdout: bool) -> dict[str, float]:
-        """The scripted controller's exam scores; they do not depend on the policy, so an exam computes them once."""
-        scores = self._score(self._play(self._teacher, holdout))
+    def _scripted_scores(self, holdout: bool) -> dict[str, Any]:
+        """The scripted controller's exam scores; they do not depend on the policy, so an exam computes them once. In
+        the movement stage the episodes behind them are under `EPISODES_KEY`."""
+        scores: dict[str, Any] = self._score(self._play(self._teacher, holdout))
         if self.config.stage == "movement":
             env = replace(self._env(self.config.exam_episodes), holdout=holdout)
-            scores.update(movementexam.sit(self._teacher, env, self.config.exam_seed, holdout=holdout))
+            sat = movementexam.sit_episodes(self._teacher, env, self.config.exam_seed, holdout=holdout)
+            scores |= {**movementexam.scores(sat), EPISODES_KEY: sat}
         return scores
 
     def _stage_name(self) -> str:

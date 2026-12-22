@@ -76,7 +76,7 @@ from mapgen.sim import (
 )
 from mapgen.sim import sight as sightrule
 from mapgen.sim.constants import TICK
-from mapgen.sim.curriculum import LEVEL0_MOVEMENT, LEVEL0_STAGE, TACTIC_TERMS, TERRAIN_KINDS
+from mapgen.sim.curriculum import LEVEL0_LADDERS, LEVEL0_MOVEMENT, LEVEL0_STAGE, TACTIC_TERMS, TERRAIN_KINDS
 from mapgen.sim.doors import walk_through
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.guns import Gun, tick_count
@@ -573,8 +573,8 @@ class Level0Config:
         if not 0.0 <= self.follow_up_share <= 1.0:
             raise Level0EnvError(f"follow_up_share must be in [0, 1], not {self.follow_up_share}")
         shares = self.terrain_shares
-        if not set(shares) <= set(TERRAIN_KINDS) - {"flat"} or not all(v >= 0.0 for v in shares.values()):
-            raise Level0EnvError("terrain_shares must name non-flat terrain kinds with shares of 0 or more")
+        if not set(shares) <= set(TERRAIN_KINDS) or not all(v >= 0.0 for v in shares.values()):
+            raise Level0EnvError("terrain_shares must name terrain kinds with shares of 0 or more")
         if sum(shares.values()) > 1.0 + 1e-9:
             raise Level0EnvError("terrain_shares must add up to at most 1")
         ranged = self.range_shares
@@ -590,14 +590,16 @@ class Level0Config:
         if self.batch < 1 or not (self.dt > 0.0) or not (self.episode_seconds >= self.dt):
             raise Level0EnvError("batch must be at least 1 and episode_seconds at least one step of dt > 0")
 
-    def _exam_ladder_maps(self) -> tuple[MicroMap, ...]:
-        """With `ladder_training`, the held-out `ladder` micro-maps join the movement stage's exam on regions, since
-        the held-out stock maps have no ladder. Other stages' exams need long-range and peek setups a 2-area micro-map
-        cannot hold. Training plays only regions (and the ladders those hold)."""
-        if not (self.ladder_training and self.holdout and self.stage.name == LEVEL0_MOVEMENT.name):
+    def _ladder_maps(self) -> tuple[MicroMap, ...]:
+        """With `ladder_training`, the `ladder` micro-maps that join the regions, since the stock maps have no ladder:
+        those of its side of the split in the ladder stage, and the held-out ones in the movement stage's exam, which
+        otherwise trains only on regions (and the ladders those hold). Other stages' exams need long-range and peek
+        setups a 2-area micro-map cannot hold."""
+        joins = self.stage.name == LEVEL0_LADDERS.name or (self.holdout and self.stage.name == LEVEL0_MOVEMENT.name)
+        if not (self.ladder_training and joins):
             return ()
-        held = split(micro_maps({"ladder": LADDER_SIZES}, self.map_seeds))[1]
-        return tuple(held)
+        training, held = split(micro_maps({"ladder": LADDER_SIZES}, self.map_seeds))
+        return tuple(held if self.holdout else training)
 
     def _check_launcher_mix(self) -> None:
         if not 0.0 <= self.launcher_share <= 1.0:
@@ -713,7 +715,7 @@ class Level0Config:
                     split_maps=self.split_region_maps,
                     cover_ladders=self.cover_ladders and self.ladder_training,
                 )
-            return self._regions[self.holdout] + self._exam_ladder_maps()
+            return self._regions[self.holdout] + self._ladder_maps()
         sizes = dict(self.map_sizes)
         if self.ladder_training:
             sizes.setdefault("ladder", LADDER_SIZES)
