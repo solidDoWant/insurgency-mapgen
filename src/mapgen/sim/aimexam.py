@@ -448,7 +448,7 @@ def aim_scores(played: Rollout, config: Level0Config) -> dict[str, float]:
     hits = np.asarray(played.info.hit) & counted
     first = np.where(hits.any(axis=0), hits.argmax(axis=0) * config.dt, config.steps * config.dt)
     return {
-        "path_error": float(np.mean(np.asarray(played.info.path_error))),
+        "path_error": level0env.mean_path_error(played.info),
         "hit_rate": float(hits.sum() / max(int(counted.sum()), 1)),
         **sight_scores(played.info, config.dt),
         "time_to_first_hit": float(first.mean()),

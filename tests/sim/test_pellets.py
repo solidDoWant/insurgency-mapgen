@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import bullet_damage, bullet_hits, level0draw, level0env, level0recoil, level0weapons, weapon_stats
-from mapgen.sim.jaxmotor import MotorState, hit_model, idle_intents, motor_state, motor_step, pellet_sum
+from mapgen.sim.jaxmotor import MotorState, RoundTurns, hit_model, idle_intents, motor_state, motor_step, pellet_sum
 from mapgen.sim.level0env import Level0Config, _episode_hits, map_episodes, reset, scripted_policy, step
 from mapgen.sim.settings import Level0Knobs
 from tests.sim.test_motor_hit_damage import off_the_chest_to_the_leg
@@ -52,9 +52,10 @@ def _step(model: object, punch: list[tuple[float, float]]) -> MotorState:
         False,
         jax.random.key(3),
         hits=model,
-        pellet_punch=jnp.asarray(punch, jnp.float32),
+        turns=RoundTurns(jnp.asarray(punch, jnp.float32), (0,) * len(punch), tuple(range(len(punch)))),
     )
-    return out
+    assert out.landing.shape == (1, 2)
+    return out._replace(fired=out.fired[0], landing=out.landing[0])
 
 
 def test_the_round_does_the_damage_of_every_pellet_that_lands() -> None:

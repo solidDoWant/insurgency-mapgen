@@ -163,11 +163,23 @@ def learner_gun(weapon: str, override: Gun | None, launcher: str | None = None) 
     return gun
 
 
+# The most rounds a gun fires in one 0.1 s step. The shortest fire cycle of the theater is 4 server ticks, and 3 when a
+# weapon draw shortens it.
+ROUNDS_PER_STEP: Final = 3
+
+
+def _checked(gun: Gun) -> Gun:
+    cycle = gun.played_cycle
+    if cycle is not None and cycle * ROUNDS_PER_STEP < TICK - 1e-6:
+        raise ValueError(f"a gun with a fire cycle of {cycle} s fires more than {ROUNDS_PER_STEP} rounds in a step")
+    return gun
+
+
 def initial(gun: Gun, batch: int) -> tuple[GunTables, dict[str, Any]]:
     """The catalogue (one row) and every episode's gun state (a leading batch axis, then one agent)."""
     # Evaluated at once even inside a jitted reset: the catalogue is built from constants on the host.
     with jax.ensure_compile_time_eval():
-        tables = gun_tables([gun])
+        tables = gun_tables([_checked(gun)])
         state = gun_state([gun], tables, batch, bursting=True)
         return tables, {name: jnp.asarray(value) for name, value in state.items()}
 
@@ -382,6 +394,7 @@ def shot_wait(g: dict[str, Any]) -> Any:
 __all__ = [
     "DEFAULT_WEAPON",
     "GUN_MODES",
+    "ROUNDS_PER_STEP",
     "initial",
     "launcher_gun",
     "launcher_recoil",

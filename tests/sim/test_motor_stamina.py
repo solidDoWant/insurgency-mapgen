@@ -10,7 +10,15 @@ import numpy as np
 import pytest
 
 from mapgen.sim import bullet_hits, stamina, theater_values
-from mapgen.sim.jaxmotor import MotorState, hit_model, idle_intents, motor_state, motor_step, with_stamina
+from mapgen.sim.jaxmotor import (
+    MotorState,
+    RoundTurns,
+    hit_model,
+    idle_intents,
+    motor_state,
+    motor_step,
+    with_stamina,
+)
 from mapgen.sim.level1heads import SPRINT, fire_mask, head_masks
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
 from tests.sim.test_level1_heads import _env, _obs
@@ -108,14 +116,15 @@ def test_a_sprinting_bot_lands_no_hit(path: str) -> None:
     paths: dict[str, Any] = {"hits": hit_model(weapon)}
     if path == "pellets":
         paths["hits"] = paths["hits"]._replace(pellet_mask=jnp.ones(2, jnp.bool_))
-        paths["pellet_punch"] = jnp.zeros((2, 2), jnp.float32)
+        paths["turns"] = RoundTurns(jnp.zeros((2, 2), jnp.float32), (0, 0), (0, 1))
     if path == "melee":
         paths = {"melee": jnp.asarray([1000.0, 50.0], jnp.float32)}
     states, _ = _run(_bot(60.0), 5, _intent(SPRINT_SPEED, fire=jnp.bool_(True)), **paths)
-    assert [int(s.landing[0]) for s in states] == [bullet_hits.MISS] * 5
-    assert [float(s.landing[1]) for s in states] == [0.0] * 5
+    assert [int(jnp.ravel(s.landing)[0]) for s in states] == [bullet_hits.MISS] * 5
+    assert [float(jnp.ravel(s.landing)[1]) for s in states] == [0.0] * 5
     states, _ = _run(_bot(60.0), 5, _intent(RUN_SPEED, fire=jnp.bool_(True)), **paths)
-    assert all(int(s.landing[0]) != bullet_hits.MISS and float(s.landing[1]) > 0.0 for s in states)
+    landings = [jnp.ravel(s.landing) for s in states]
+    assert all(int(group) != bullet_hits.MISS and float(lost) > 0.0 for group, lost in landings)
 
 
 def _turned(angle: float, speed: float) -> tuple[float, bool]:

@@ -344,6 +344,8 @@ def _rack_wait(level: str) -> float:
 # narrower error changes the share.
 SPREAD_CASE = world.RoundCase("weapon_m4a1", 8000.0, 0.0, True)
 AIM_ERROR_CASE = world.RoundCase("weapon_m4a1", 400.0, 2.0, False)
+# Two rounds in one step: each lands on its own.
+BURST_CASE = SPREAD_CASE._replace(rounds=2)
 PELLETS_CASE = world.RoundCase("weapon_m590", 600.0, 0.0, True)
 
 
@@ -404,6 +406,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "spawn_rack_wait": (_rack_wait, 1e-5),
     "spread_cone": (functools.partial(_round_hits, SPREAD_CASE), None),
     "aim_error": (functools.partial(_round_hits, AIM_ERROR_CASE), None),
+    "rounds_in_one_step": (functools.partial(_round_damage, BURST_CASE), None),
     "shotgun_pellets": (functools.partial(_round_damage, PELLETS_CASE), None),
     "recoil_view_climb": (recoil_climb, None),
     "recoil_corrected_6_ticks": (functools.partial(_recoil_corrected, 6), 0.05),
@@ -436,7 +439,7 @@ GUN_RULES = (
     "ammo_count_after_reload",
 )
 # Level 2 fires through level 1's engagement (`JaxEngagement`), so its cases would play the same code again.
-ROUND_RULES = ("spread_cone", "aim_error", "shotgun_pellets")
+ROUND_RULES = ("spread_cone", "aim_error", "rounds_in_one_step", "shotgun_pellets")
 # Level 2's bots get no sprint and no prone order from their skills.
 GAIT_RULES = (
     "sprint_distance",
