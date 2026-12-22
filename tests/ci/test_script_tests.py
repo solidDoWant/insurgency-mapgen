@@ -50,10 +50,14 @@ def test_a_pull_request_that_changes_a_script_runs_its_test(changed: str, test: 
     assert test in _planned(tmp_path, [changed])
 
 
-def test_a_change_under_src_selects_no_script_test() -> None:
-    sources = [str(p.relative_to(sc.ROOT)) for p in (sc.ROOT / "src").rglob("*") if p.is_file()]
+def test_a_change_under_src_selects_only_the_script_tests_that_import_it() -> None:
+    # The late check test hashes its plugin with the gate's own code.
+    late, imported = "scripts/agents/late_checks_test.py", "src/mapgen/build/plugin_source.py"
+    assert st.script_tests([imported]) == [late]
+    packages = {imported, "src/mapgen/__init__.py", "src/mapgen/build/__init__.py"}
+    sources = {str(p.relative_to(sc.ROOT)) for p in (sc.ROOT / "src").rglob("*") if p.is_file()}
     # A source file that shares its name with a script is not that script.
-    assert st.script_tests([*sources, "src/mapgen/scheduler.py"]) == []
+    assert st.script_tests([*sorted(sources - packages), "src/mapgen/scheduler.py"]) == []
 
 
 @pytest.mark.parametrize(
