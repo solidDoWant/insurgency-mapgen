@@ -23,7 +23,7 @@ from __future__ import annotations
 import functools
 import json
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -107,10 +107,21 @@ def _level1_config(stored: Mapping[str, Any]) -> Level1Config:
     observation, heads = layout.get("observation", {}), layout.get("action_heads", {})
     played = observation.get("kit_stats", {}) or {}
     named = set(heads.get("heads", {}))
+    # The one switch of a stage that the layout names.
+    stage = Level1Config().stage
+    if observation.get("launcher_rows"):
+        explosives = replace(stage.features.explosives, launcher=True)
+        stage = replace(stage, features=replace(stage.features, explosives=explosives))
     return Level1Config(
+        stage=stage,
         area_rows=observation.get("area_rows", 0),
         **_perception(stored),
         team_counts=observation.get("team_counts", False),
+        live_grenades=observation.get("live_grenades", False),
+        fire_rows=observation.get("fire_rows", False),
+        team_critic=observation.get("team_critic", False),
+        respawn_lives=observation.get("respawn_lives", False),
+        secondary_gun="switch" in named,
         kit_stats=bool(played),
         armour_classes=observation.get("armour_classes", False),
         heads=bool(named - {"urgency"}),
