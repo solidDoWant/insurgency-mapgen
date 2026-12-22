@@ -57,10 +57,9 @@ def corridor_scenario(time_limit: float = 240.0) -> Scenario:
     return objective_scenario(corridor_map(), 4, 3, settings=ROUND_SERVER, time_limit=time_limit)
 
 
-def wide_corridor_map() -> SimMap:
-    """`corridor_map` with the same ids, edges and table shapes but other geometry: areas 160 units long,
+def wide_corridor_map(width: float = 160.0) -> SimMap:
+    """`corridor_map` with the same ids, edges and table shapes but other geometry: areas `width` units long,
     and the objectives one area further east."""
-    width = 160.0
 
     def centre(i: int) -> tuple[float, float, float]:
         return ((i - 0.5) * width, 50.0, 0.0)

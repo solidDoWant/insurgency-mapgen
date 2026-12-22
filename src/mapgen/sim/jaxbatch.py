@@ -2429,7 +2429,8 @@ class JaxEngagement:
     beyond the gun's cutoff is not hit; a round also hits other enemies and teammates near its line of
     fire by the gun's spread, pellets and friendly-fire factor (`mapgen.sim.jaxguns.stray_chances`), and
     the core's `friendly_kills` counts the teammates it killed. Without `guns` a shooter kills at the
-    model's rate with no ammunition and hits only its target.
+    model's rate with no ammunition and hits only its target. `held_weapons`, one weapon name of the theater per agent,
+    then says how far its rounds reach; left out, a weapon class has no range limit.
 
     `kits` adds guns an agent may change to: the gun catalogue is `guns` (agent i's gun is entry i) followed
     by `kits`. Writing a catalogue index to an agent's ``gun_pending`` state holds the change until the agent
@@ -2476,6 +2477,7 @@ class JaxEngagement:
         reactions: Sequence[float] | None = None,
         rate_scales: Sequence[float] | None = None,
         guns: Sequence[Gun] | None = None,
+        held_weapons: Sequence[str] | None = None,
         kits: Sequence[Gun] = (),
         secondaries: Sequence[Gun | None] | None = None,
         ammo_noise: AmmoNoise = DEFAULT_AMMO_NOISE,
@@ -2501,6 +2503,7 @@ class JaxEngagement:
             ("reactions", reactions),
             ("rate_scales", rate_scales),
             ("guns", guns),
+            ("held_weapons", held_weapons),
             ("secondaries", secondaries),
             ("optics", optics),
             ("aimed_zoom", aimed_zoom),
@@ -2521,6 +2524,7 @@ class JaxEngagement:
         # fired and of those that hit), for the exam recordings. Off, the state and the step function are unchanged.
         self.count_rounds = count_rounds
         self.weapons = tuple(weapons)
+        self.held_weapons = self.weapons if held_weapons is None else tuple(held_weapons)
         self.params = params
         self.reactions = None if reactions is None else tuple(float(v) for v in reactions)
         self.rate_scales = None if rate_scales is None else tuple(float(v) for v in rate_scales)
@@ -2588,8 +2592,8 @@ class JaxEngagement:
         scales = self.rate_scales or (1.0,) * count
         self._rate = jnp.asarray([p.lookup("base_rate", w) * k for w, k in zip(self.weapons, scales, strict=True)], f)
         self._half = jnp.asarray([p.lookup("half_distance", w) for w in self.weapons], f)
-        # Without guns the agent's weapon still sets how far its rounds reach.
-        self._max_range = jnp.asarray([max_range(w) or np.inf for w in self.weapons], f)
+        # Without guns the weapon the agent holds still sets how far its rounds reach.
+        self._max_range = jnp.asarray([max_range(w) or np.inf for w in self.held_weapons], f)
         if self.aimed_zoom is not None:
             self._half = self._half * jnp.asarray(self.aimed_zoom, f)
         self._shooter = jnp.asarray([p.lookup("shooter_stance", s) for s in stances], f)
