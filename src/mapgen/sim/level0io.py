@@ -1,11 +1,11 @@
 """Level 0's input and output, the same in its own trainer and under level 1.
 
-`Level0Input` is what one bot knows of itself: all of it the bot's own, nothing of an enemy. `level0_features` is
-the one builder of a level-0 network's input from it and the order: the level-0 trainer with `orders` on
-(`mapgen.sim.trainer.features`) and the level-1 hook (`mapgen.sim.level0hook.learned_level0`) both call it, so the
-network reads under level 1 exactly what it trained on. `action_intents` is the one decode of the network's output
-(the move offset, the view change and the choice bits) into motor intents, which both call too. The network has no
-reload output: the reload is the order's (`mapgen.sim.level0order.Order.reload`).
+`Level0Input` is what one bot knows: its own state, and what it sees itself of the target its order names.
+`level0_features` is the one builder of a level-0 network's input from it and the order: the level-0 trainer with
+`orders` on (`mapgen.sim.trainer.features`) and the level-1 hook (`mapgen.sim.level0hook.learned_level0`) both call
+it, so the network reads under level 1 exactly what it trained on. `action_intents` is the one decode of the network's
+output (the move offset, the view change and the choice bits) into motor intents, which both call too. The network has
+no reload output: the reload is the order's (`mapgen.sim.level0order.Order.reload`).
 
 Every function takes leading axes: one bot's arrays or a batch.
 """
@@ -28,6 +28,7 @@ from mapgen.sim.jaxmotor import (
     PIE_CORNER,
     IntentArrays,
     clamp_view,
+    hit_box_offset,
     idle_intents,
 )
 from mapgen.sim.level0order import DRAW_SECONDS, Order
@@ -55,9 +56,17 @@ VIEW_SCALE: Final = episode_record.VIEW_SCALE
 CHOICE_THRESHOLD: Final = 0.5
 # The rounds of a full magazine of the commonest rifle, the scale of the ammunition estimate.
 AMMO_SCALE: Final = 30.0
-# The bot's own columns of `level0_features` before the ray ring: velocity (3), view (2), crouched, reloading,
-# weapon ready and the ammunition estimate.
-OWN_FEATURES: Final = 3 + 2 + 3 + 1
+# How far a point is from the view, from the bot: the sine and cosine of the yaw error, the pitch error in quarter
+# turns, both errors in units of one full view output (`VIEW_SCALE`, cut off at 1), so the output that turns the view
+# onto a near point is a copy of them, and the distance from the point's hit box in hit box sizes (cut off at
+# `HIT_BOX_CAP` and scaled by it), so the angle that hits is the same number at every range.
+VIEW_ERROR_FEATURES: Final = 6
+HIT_BOX_CAP: Final = 4.0
+# The ordered target as the bot itself sees it: in sight, its offset in units of `MOVE_SCALE` and its view error.
+TARGET_FEATURES: Final = 1 + 3 + VIEW_ERROR_FEATURES
+# The columns of `level0_features` before the ray ring: velocity (3), view (2), crouched, reloading, weapon ready, the
+# ammunition estimate, the ordered target as seen and the view error of the order's aim point.
+OWN_FEATURES: Final = 3 + 2 + 3 + 1 + TARGET_FEATURES + VIEW_ERROR_FEATURES
 # The inputs of a level 0 that reads the next link of the order's route: 1 for a ladder (0 for a walk), then the link's
 # foot and its top as offsets from the bot in units of `MOVE_SCALE`.
 NEXT_LINK_FEATURES: Final = 1 + 3 + 3
@@ -71,7 +80,7 @@ ARMOUR_SEEN_FEATURES: Final = len(weapon_stats.ARMOUR_LAYOUT)
 
 
 class Level0Input(NamedTuple):
-    """What one bot knows of itself for level 0: all of it the bot's own, nothing of an enemy."""
+    """What one bot knows for level 0: its own state, and what it sees itself of the target its order names."""
 
     position: Any  # 3
     view: Any  # 2: yaw and pitch, degrees
@@ -102,6 +111,60 @@ class Level0Input(NamedTuple):
     picked_kind: Any = None
     # The route point after the order's move point, `LOOKAHEAD_FEATURES` numbers from `lookahead_input`.
     lookahead: Any = None
+    # The target the order names (`Order.aim_at`) as the bot itself sees it: whether it is in sight now, and where it
+    # was the bot's tracking lag ago (3; read only while it is in sight). None: never in sight. Level 0's own
+    # environment and the level-1 hook fill both from `see`.
+    target_in_sight: Any = None
+    target_seen: Any = None
+
+
+# The sightings a bot keeps of its target: enough to look back the longest tracking lag in steps of a tick.
+SIGHTINGS: Final = 8
+
+
+def see(times: Any, points: Any, seen: Any, now: Any, point: Any) -> tuple[jax.Array, jax.Array]:
+    """The bot's sightings of its target (`times` and `points`, newest first, NaN times where empty) after a step that
+    ends at `now` with the target at `point`: one more when it is in sight (`seen`), unchanged when it is not."""
+    newer = jnp.roll(times, 1).at[0].set(now)
+    places = jnp.roll(points, 1, axis=0).at[0].set(point)
+    return jnp.where(seen, newer, times), jnp.where(seen, places, points)
+
+
+def view_error(position: Any, view: Any, point: Any) -> jax.Array:
+    """The `VIEW_ERROR_FEATURES` numbers of `point` for a bot at `position` that looks along `view` (yaw and pitch,
+    degrees)."""
+    offset = jnp.asarray(point, jnp.float32) - jnp.asarray(position, jnp.float32)
+    view = jnp.asarray(view, jnp.float32)
+    flat = jnp.hypot(offset[..., 0], offset[..., 1])
+    yaw = jnp.degrees(jnp.arctan2(offset[..., 1], offset[..., 0])) - view[..., 0]
+    yaw = (yaw + 180.0) % 360.0 - 180.0
+    pitch = jnp.degrees(jnp.arctan2(offset[..., 2], flat)) - view[..., 1]
+    boxes = hit_box_offset(yaw, pitch, jnp.maximum(jnp.hypot(flat, offset[..., 2]), 1.0))
+    columns = [
+        jnp.sin(jnp.radians(yaw)),
+        jnp.cos(jnp.radians(yaw)),
+        pitch / 90.0,
+        jnp.clip(yaw / VIEW_SCALE, -1.0, 1.0),
+        jnp.clip(pitch / VIEW_SCALE, -1.0, 1.0),
+        jnp.minimum(boxes, HIT_BOX_CAP) / HIT_BOX_CAP,
+    ]
+    return jnp.stack(columns, axis=-1).astype(jnp.float32)
+
+
+def _target_columns(own: Level0Input, order: Order) -> list[jax.Array]:
+    """The target the order names as the bot sees it (all 0 while it is out of sight or the order names none), and
+    the view error of the order's aim point (all 0 without one)."""
+    batch = jnp.shape(own.position)[:-1]
+    aimed = jnp.asarray(order.has_aim_point)[..., None]
+    aim = jnp.where(aimed, view_error(own.position, own.view, order.aim_point), 0.0)
+    if own.target_in_sight is None:
+        return [jnp.zeros((*batch, TARGET_FEATURES), jnp.float32), aim]
+    seen = (jnp.asarray(own.target_in_sight) & (jnp.asarray(order.aim_at) >= 0))[..., None]
+    offset = (jnp.asarray(own.target_seen, jnp.float32) - jnp.asarray(own.position, jnp.float32)) / MOVE_SCALE
+    numbers = jnp.concatenate(
+        [jnp.ones((*batch, 1), jnp.float32), offset, view_error(own.position, own.view, own.target_seen)], axis=-1
+    )
+    return [jnp.where(seen, numbers, 0.0).astype(jnp.float32), aim.astype(jnp.float32)]
 
 
 def lookahead_input(position: Any, point: Any, has_next: Any) -> jax.Array:
@@ -160,11 +223,12 @@ def _bounded_view(view: Any) -> jax.Array:
 
 
 def level0_features(own: Level0Input, order: Order) -> jax.Array:
-    """The input of a level-0 network that takes orders: the bot's own state scaled to about 1, the ray ring as three
+    """The input of a level-0 network that takes orders: the bot's own state scaled to about 1, the ordered target as
+    the bot sees it and the view error of the order's aim point (`_target_columns`), the ray ring as three
     runs (every ray's distance, then every floor, then every crouch gain), the launcher's inputs when `own` has them,
     then the own weapon's stat vector when it has one, then the armour read off the target when it has one, then the
     next link when it has one, then the lookahead (`lookahead_input`), then the order in level 0's one order encoding
-    (`mapgen.sim.level0orderinput.order_features`), last. Nothing else: no route, no target, no knob."""
+    (`mapgen.sim.level0orderinput.order_features`), last. Nothing else: no route, no target out of sight, no knob."""
     if own.lookahead is None:
         raise ValueError("level 0's input needs the lookahead (level0io.lookahead_input)")
     rays = jnp.asarray(own.rays, jnp.float32)
@@ -177,6 +241,7 @@ def level0_features(own: Level0Input, order: Order) -> jax.Array:
         _bounded_view(own.view) / 180.0,
         flags,
         jnp.asarray(own.ammo_estimate, jnp.float32)[..., None] / AMMO_SCALE,
+        *_target_columns(own, order),
         ring,
     ]
     if own.launcher_out is not None:
@@ -252,12 +317,17 @@ __all__ = [
     "NEXT_LINK_FEATURES",
     "OWN_FEATURES",
     "OWN_WEAPON_FEATURES",
+    "SIGHTINGS",
     "SWITCH_CHOICES",
+    "TARGET_FEATURES",
     "VIEW",
+    "VIEW_ERROR_FEATURES",
     "Level0Input",
     "action_intents",
     "feature_width",
     "level0_features",
     "lookahead_input",
     "next_link_input",
+    "see",
+    "view_error",
 ]

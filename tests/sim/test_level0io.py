@@ -5,7 +5,8 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import jax
 import jax.numpy as jnp
@@ -14,12 +15,19 @@ import pytest
 
 from mapgen.sim import fingerprint, level0env, level0order, rays, weapon_stats
 from mapgen.sim.level0env import Level0Config, Observation, reset, scripted_policy, step
-from mapgen.sim.level0hook import Level0Input, learned_intents, learner_input, level0_features
+from mapgen.sim.level0hook import Level0Hook, Level0Input, learned_intents, learner_input, level0_features
 from mapgen.sim.level0io import (
     ACTION,
     GAUSSIAN,
+    HIT_BOX_CAP,
     LEAN_CHOICES,
     LOOKAHEAD_FEATURES,
+    MOVE_SCALE,
+    SIGHTINGS,
+    TARGET_FEATURES,
+    VIEW_ERROR_FEATURES,
+    VIEW_SCALE,
+    view_error,
 )
 from mapgen.sim.level0orderinput import ORDER_FEATURES
 from mapgen.sim.trainer import (
@@ -63,7 +71,7 @@ def _hook_input(state: level0env.Level0State, obs: Observation) -> Level0Input:
         round_by_round=jnp.zeros(obs.time.shape, jnp.bool_),
         throw_point=learner.position,
         draw_seconds=jnp.zeros(obs.time.shape, jnp.float32),
-    )
+    )._replace(target_in_sight=~obs.target_never_seen & (obs.target_age <= 0.0), target_seen=obs.target_seen)
 
 
 def _bot(tree: Any, bot: int) -> Any:
@@ -82,16 +90,102 @@ def test_with_orders_the_trainer_reads_the_input_the_hook_builds_from_the_same_s
         assert trained[bot].tobytes() == hooked.tobytes(), bot
 
 
-def test_the_order_input_drops_the_route_and_target_columns() -> None:
+def test_the_order_input_drops_the_route_the_knobs_and_the_targets_velocity() -> None:
     _, obs = _moving(ORDERED)
     shifted = obs._replace(
         waypoint=obs.waypoint + 500.0,
         route_point=obs.route_point + 500.0,
-        target_seen=obs.target_seen + 500.0,
         target_velocity=obs.target_velocity + 50.0,
         knobs=obs.knobs + 1.0,
     )
     assert np.asarray(features(obs, False)).tobytes() == np.asarray(features(shifted, False)).tobytes()
+
+
+# The columns of the ordered target: after the velocity, the view, the three flags and the ammunition estimate.
+TARGET_COLUMNS = slice(9, 9 + TARGET_FEATURES)
+AIM_COLUMNS = slice(TARGET_COLUMNS.stop, TARGET_COLUMNS.stop + VIEW_ERROR_FEATURES)
+
+
+def test_the_input_shows_the_ordered_target_only_while_the_bot_sees_it() -> None:
+    _, obs = _moving(ORDERED)
+    seen = obs._replace(target_never_seen=jnp.zeros(4, jnp.bool_), target_age=jnp.zeros(4, jnp.float32))
+    x = np.asarray(features(seen, False))[:, TARGET_COLUMNS]
+    assert (x[:, 0] == 1.0).all()
+    np.testing.assert_allclose(x[:, 1:4], np.asarray(seen.target_seen - seen.position) / MOVE_SCALE, rtol=1e-5)
+    # Out of sight, whether it was seen before or not, and with an order that names no target: nothing of it, wherever
+    # it is.
+    gone = seen._replace(target_age=jnp.full(4, 0.1, jnp.float32))
+    never = seen._replace(target_never_seen=jnp.ones(4, jnp.bool_))
+    unnamed = seen._replace(order=seen.order._replace(aim_at=jnp.full(4, -1, jnp.int32)))
+    for hidden in (gone, never, unnamed):
+        assert not np.asarray(features(hidden, False))[:, TARGET_COLUMNS].any()
+    no_point = seen._replace(order=seen.order._replace(has_aim_point=jnp.zeros(4, jnp.bool_)))
+    assert np.asarray(features(seen, False))[:, AIM_COLUMNS].any(axis=1).all()
+    assert not np.asarray(features(no_point, False))[:, AIM_COLUMNS].any()
+
+
+def test_the_view_error_columns_give_the_turn_onto_a_point_and_the_angle_that_hits() -> None:
+    here = jnp.asarray([10.0, 20.0, 0.0])
+    # On the point: no error, whichever way the bot looks at it from.
+    for yaw in (0.0, 90.0, 179.0, -135.0):
+        ahead = here + 400.0 * jnp.asarray([np.cos(np.radians(yaw)), np.sin(np.radians(yaw)), 0.0])
+        np.testing.assert_allclose(
+            np.asarray(view_error(here, jnp.asarray([yaw, 0.0]), ahead)), [0.0, 1.0, 0.0, 0.0, 0.0, 0.0], atol=1e-3
+        )
+    # The point 5 degrees to the left, seen across the half turn: the short way, half a view output.
+    left = here + 400.0 * jnp.asarray([np.cos(np.radians(-178.0)), np.sin(np.radians(-178.0)), 0.0])
+    x = np.asarray(view_error(here, jnp.asarray([177.0, 0.0]), left))
+    np.testing.assert_allclose(x[3], 5.0 / VIEW_SCALE, atol=1e-3)
+    # The same angle is further off a far point's hit box than off a near one's.
+    near, far = (
+        float(view_error(here, jnp.asarray([2.0, 0.0]), here + jnp.asarray([d, 0.0, 0.0]))[5]) for d in (200.0, 1500.0)
+    )
+    assert near < 1.0 / HIT_BOX_CAP < far
+
+
+def test_the_hook_shows_a_moving_target_as_the_trainer_does() -> None:
+    """The hook's own sightings, fed the places and the sight of the target over the steps of the trainer's episodes,
+    give the target columns the trainer reads, step by step, for targets that move, come into sight and leave it."""
+    config = dataclasses.replace(ORDERED, batch=16)
+    state, obs = reset(jax.random.key(5), config)
+    count = config.batch
+    # The hook's agents: the learners, then their targets.
+    hook = cast("Level0Hook", SimpleNamespace(_players=np.arange(count), _learners=count))
+    named = jnp.arange(count) + count
+    kept: Any = (
+        jnp.full(count, -1, jnp.int32),
+        jnp.full((count, SIGHTINGS), jnp.nan, jnp.float32),
+        jnp.zeros((count, SIGHTINGS, 3), jnp.float32),
+    )
+    flags = []
+    for tick, key in enumerate(jax.random.split(jax.random.key(6), 9)):
+        seen = np.asarray(level0env.map_episodes(level0env._in_sight, state))
+        sight = np.zeros((2 * count, 2 * count), bool)
+        sight[np.arange(count), np.asarray(named)] = seen
+        core = {
+            "alive": jnp.ones(2 * count, jnp.bool_),
+            "positions": jnp.concatenate([state.motors.position[:, 0], state.motors.position[:, 1]]),
+        }
+        lag = state.motors.tracking_lag[:, level0env.LEARNER]
+        own, kept = Level0Hook._sightings(hook, _hook_input(state, obs), kept, core, jnp.asarray(sight), named, lag)
+        trained = np.asarray(features(obs, False))[:, TARGET_COLUMNS]
+        hooked = np.asarray(level0_features(own, obs.order))[:, TARGET_COLUMNS]
+        np.testing.assert_allclose(hooked, trained, rtol=1e-5, atol=1e-5)
+        flags.append(seen)
+        # The small maps hide nothing, so every second target is taken out for three steps.
+        gone = (np.arange(count) % 2 == 1) & (3 <= tick < 6)
+        state = state._replace(has_target=jnp.asarray(~gone))
+        result = step(state, scripted_policy(obs, key))
+        state, obs = result.state, result.observation
+    came = np.stack(flags)
+    assert (came[1:] & ~came[:-1]).any()
+    assert (~came[1:] & came[:-1]).any()
+    # An order that names another agent, or none, starts with nothing seen of it.
+    own, kept = Level0Hook._sightings(
+        hook, _hook_input(state, obs), kept, core, jnp.zeros_like(jnp.asarray(sight)), named - count, lag
+    )
+    assert not np.asarray(own.target_in_sight).any()
+    assert np.isnan(np.asarray(kept[1])).all()
 
 
 def test_with_orders_the_teacher_labels_decode_back_to_the_teacher_move_point_and_view() -> None:

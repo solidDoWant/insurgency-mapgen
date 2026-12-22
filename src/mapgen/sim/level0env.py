@@ -1649,12 +1649,8 @@ def _remember(state: Level0State, seen: jax.Array | None = None, ring: bool | No
     decision's share of the ring, True the whole ring (a reset), None none (the caller casts it later)."""
     if seen is None:
         seen = _in_sight(state)
-    times = jnp.roll(state.seen_times, 1).at[0].set(state.time)
-    points = jnp.roll(state.seen_points, 1, axis=0).at[0].set(state.motors.position[TARGET])
-    state = state._replace(
-        seen_times=jnp.where(seen, times, state.seen_times),
-        seen_points=jnp.where(seen, points, state.seen_points),
-    )
+    times, points = level0io.see(state.seen_times, state.seen_points, seen, state.time, state.motors.position[TARGET])
+    state = state._replace(seen_times=times, seen_points=points)
     if state.armour_read is not None:
         state = state._replace(armour_read=_armour_read(state, seen))
     return state if ring is None else _sweep(state, ring)
