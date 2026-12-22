@@ -3093,6 +3093,26 @@ void MeasureWallAct(int client, int &buttons, float elapsed)
     g_measureLastClip = clip;
 }
 
+// What a round of a wall try depends on, in the tick in which the round is counted: the gun and the one in the hands,
+// the stance, the player flags and the upgrade in each slot (255 is none). A result about a condition counts only if
+// this line shows that the condition was on. The line format is the contract with mapgen.build.measured_state.
+void MeasureStateLog(int client, int weapon)
+{
+    char slots[192] = "-";
+    if (HasEntProp(weapon, Prop_Send, "m_upgradeSlots"))
+    {
+        slots[0] = '\0';
+        for (int i = 0; i < GetEntPropArraySize(weapon, Prop_Send, "m_upgradeSlots"); i++)
+        {
+            Format(slots, sizeof(slots), "%s%s%d", slots, i == 0 ? "" : ",", GetEntProp(weapon, Prop_Send, "m_upgradeSlots", _, i));
+        }
+    }
+    LogToGame("mapgen_puppet measure_state try=%d tick=%d rounds=%d weapon=%s entity=%d held=%d stance=%d flags=%d slots=%s",
+        g_measureTry, GetGameTickCount(), g_measureShots, g_tryWeapon[g_measureTry], weapon,
+        GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon"), GetEntProp(client, Prop_Send, "m_iCurrentStance"),
+        GetEntProp(client, Prop_Send, "m_iPlayerFlags"), slots);
+}
+
 // After a command of a wall try: each drop of the clip is a shot, logged with the view the puppet held
 // and both CINSWeapon::FindMuzzle results. The wall_hit lines of the same command come first.
 void MeasureWallShot(int client)
@@ -3107,6 +3127,7 @@ void MeasureWallShot(int client)
     g_measureShots += g_measureLastClip - clip;
     g_measureLastClip = clip;
     g_rangeLastShot = GetGameTime();
+    MeasureStateLog(client, weapon);
     char eyeText[64];
     char viewText[32];
     char muzzleFalse[96];

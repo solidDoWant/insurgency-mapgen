@@ -324,3 +324,16 @@ def test_the_image_build_gets_the_view_kick_include() -> None:
     assert '#include "mapgen_view_kick.inc"' in (SOURCEMOD / "mapgen_puppet.sp").read_text()
     assert path in (ROOT / "images" / "builder" / "Dockerfile").read_text()
     assert f"!{path}" in (ROOT / ".dockerignore").read_text().splitlines()
+
+
+def test_the_document_shows_the_state_of_the_shots_and_a_lost_upgrade_stops_it() -> None:
+    def state(rounds: int, slot: int) -> str:
+        return (
+            f"mapgen_puppet measure_state try=0 tick={rounds} rounds={rounds} weapon={GUN} entity=9 held=9 stance=1"
+            f" flags=0 slots=255,{slot}"
+        )
+
+    entry: Any = read_view_kick([*_burst(), state(1, 7), state(2, 7)], [GUN])["weapons"]
+    assert entry[0]["states"] == [{"stance": 1, "upgrades": {"1": 7}}]
+    with pytest.raises(ViewKickError, match="changed between its rounds"):
+        read_view_kick([*_burst(), state(1, 7), state(2, 255)], [GUN])
