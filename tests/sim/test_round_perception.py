@@ -212,7 +212,8 @@ def test_a_round_in_flight_over_a_visible_area_is_seen_though_its_stop_area_is_w
 
 
 def _hook_tables(env: Level1Env) -> dict[str, Any]:
-    return env._grenade_tables(env._grenade_hook()[0])
+    hook = env._grenade_hook()[0]
+    return {**env._grenade_tables(hook), "centers": np.asarray(hook._centers)}
 
 
 def test_the_rows_are_the_same_bytes_in_two_runs() -> None:
