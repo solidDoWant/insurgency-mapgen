@@ -316,6 +316,8 @@ RUN_NAMES = (
     BOT_DAMAGE_RUN,
     STOCK_FIRE_RUN,
 )
+# What the game answers when the plugin asks whether a puppet is a bot: 1, 0, or -1 when it cannot ask.
+_BOT_FLAG = re.compile(r"mapgen_puppet bot_flag uid=(?P<uid>\d{1,9}) bot=(?P<bot>-1|0|1) ")
 # The plugin's last line of every run, the fire-control test's included, whether it passed or failed.
 MEASURE_END = "mapgen_puppet measure_done "
 # The line the plugin writes when a step ends, whatever its status.
@@ -1273,6 +1275,28 @@ def missing_step_errors(lanes: Sequence[Sequence[EngineRun]], logs: Mapping[str,
         missing = missing_steps(run, logs[run.name])
         if missing:
             errors.append(f"{run.name}: planned steps wrote no step line: {', '.join(missing)}")
+    return errors
+
+
+def bot_flag_errors(lanes: Sequence[Sequence[EngineRun]], logs: Mapping[str, Sequence[str]]) -> list[str]:
+    """One error for each run in ``logs`` where the game took a puppet for a bot, or could not be asked.
+
+    The plugin's ``bot_flag`` line gives the answer of ``CBasePlayer::IsBot`` for each puppet. For a bot, the
+    game turns the bullets by the aim punch. The simulator trains the puppets for bullets that go along the
+    view, so a puppet that is a bot plays by other rules than it learned. A log without the line says nothing.
+    """
+    errors = []
+    for run in (run for lane in lanes for run in lane if run.name in logs):
+        flagged: dict[str, set[str]] = {}
+        for match in filter(None, map(_BOT_FLAG.search, logs[run.name])):
+            if match["bot"] != "0":
+                flagged.setdefault("bots" if match["bot"] == "1" else "unknown", set()).add(match["uid"])
+        if "bots" in flagged:
+            uids = ", ".join(sorted(flagged["bots"], key=int))
+            errors.append(f"{run.name}: the game takes puppet {uids} for a bot (FL_FAKECLIENT is set)")
+        if "unknown" in flagged:
+            uids = ", ".join(sorted(flagged["unknown"], key=int))
+            errors.append(f"{run.name}: the plugin could not ask whether puppet {uids} is a bot")
     return errors
 
 

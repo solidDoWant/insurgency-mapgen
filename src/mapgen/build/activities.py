@@ -1721,6 +1721,7 @@ class BuildActivities:
         # A finished run whose plugin left out a planned step fails too: no golden value shows the gap.
         failed = [f"{run.name}: {run.status}: {run.error}" for run in result.runs if run.status != "ok"]
         failed += ec.missing_step_errors(lanes, complete)
+        failed += ec.bot_flag_errors(lanes, logs)
         if failed:
             result.status = "runs_failed"
             result.errors += failed

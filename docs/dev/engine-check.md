@@ -144,7 +144,7 @@ To measure how a stock bot aims and fires after it sees a player, add `"stock_fi
 
 ## The burst test
 
-The aim-range test fires single shots 0.5 s apart. The burst test holds fire. So the later rounds of a burst show how recoil and spread grow. It uses the walls of the aim-range test (250, 500, 1000, 2000 and 3000 units).
+The aim-range test fires single shots 0.5 s apart. The burst test holds fire. So the later rounds of a burst show whether recoil widens them. For a puppet it does not: its bullets do not follow the aim punch (see [Who follows the aim punch](../design/game-mechanics.md#who-follows-the-aim-punch)). The test uses the walls of the aim-range test (250, 500, 1000, 2000 and 3000 units).
 
 1. For each weapon and wall, the plugin plays 20 tries (`MEASURE_BURST_TRIES`). Each try settles for 2 game seconds. So the recoil of the try before is gone. Then the puppet stands still and aims at the centre of the wall with no offset. It fires 10 rounds (`MEASURE_BURST_SHOTS`). It presses the trigger each time the weapon is ready. So the rounds follow the weapon's own cycle. Each command has its own random seed, as in the aim-range test.
 2. Each impact gives the `aim_range` lines of the aim-range test. Right before them, it gives an `aim_burst` line with the number of the round and the tick (see [`puppet-protocol.md`](puppet-protocol.md), "Burst line").
@@ -180,6 +180,17 @@ The table gives the ratios for a puppet that keeps the full kick. They come from
 | `weapon_m4a1` | 6 | 1.73 | 0.78 |
 | `weapon_m249` | 5 | 1.44 | 0.36 |
 | `weapon_ump45` | 7 | 1.85 | 0.83 |
+
+## The bot flag of the puppets
+
+The game turns the bullets of its own bots by the aim punch, but not the bullets of a puppet. It decides this with `CBasePlayer::IsBot`, which reads the flag `FL_FAKECLIENT` of the player. The simulator trains the bots for the rule of a puppet. So the flag must stay off.
+
+In each round, the plugin asks the game for each living puppet and writes a `bot_flag` line (see [`puppet-protocol.md`](puppet-protocol.md#bot-flag-line)). The check fails, with the status `runs_failed`, in these cases:
+
+- The game takes a puppet for a bot.
+- The plugin cannot ask the game.
+
+A log without the line does not fail, because an older plugin does not write it.
 
 ## Test the plugin of your branch
 

@@ -2363,7 +2363,7 @@ On the server, `recoil_freeaim_frac`, `recoil_controller_frac` and the five `rec
 
 #### Order of events for one shot
 
-1. `CINSWeaponBallistic::FireBullet` (`0x2f09d0`) fires the bullets first, at `0x2f0b86`. The direction of the bullets is the eye angles plus the view punch plus the aim punch (`CINSPlayer::ActualEyeAngles`, `0x285c60`). So the recoil of a shot moves the next shot, not this one.
+1. `CINSWeaponBallistic::FireBullet` (`0x2f09d0`) fires the bullets first, at `0x2f0b86`. For a bot, the direction of the bullets is the eye angles plus the view punch plus the aim punch (`CINSPlayer::ActualEyeAngles`, `0x285c60`). For everyone else, it is the muzzle angles of the user command. The server adds no punch to them (see [Who follows the aim punch](#who-follows-the-aim-punch)). In both cases, the recoil of a shot moves the next shot, not this one.
 2. `FireBullet` then calls `CINSWeapon::CreateRecoil` (virtual call at `0x2f0bad`).
 3. `CreateRecoil` computes the scale factors, draws the kick and calls `CINSPlayer::IncrementRecoil` at `0x302229`.
 
@@ -2396,12 +2396,22 @@ Then the code makes three factors: the vertical factor fv = f, the lateral facto
 `IncrementRecoil` (`0x2879c0`) then splits the kick (P, Y, R) = (V × fv, L × fl, R × fr):
 
 1. Lean: while the player leans, the code turns (P, Y) and the offset in the plane of the screen by the lean angle (`VectorRotate` calls at `0x287aa8` and `0x287ad9`). The angle is a roll: the lean at player offset `0x1aec` times the maximum lean roll at offset `0x1a98`, which `CINSPlayer::GetMaxLeanRollOffset` (`0x284bd0`) returns (`0x287a56` to `0x287a72`). The server library holds the player key `lean_roll_offset_stance`, which is probably where the maximum comes from. That is not confirmed, and the theater report does not read the player's lean keys. The level-0 simulator leaves this rotation out.
-2. Aim punch pitch, the part that moves the bullets: new = clamp(k × old − P × a, −89, 89), where old is the aim punch pitch now and k is `recoil_punch_additive_factor`. If `recoil_punch_additive_max` is above 0, the carried part k × old is limited to −max at the least. In third person, P × a is also multiplied by `recoil_frac_aim` (`0x287b4e` to `0x287be3`).
+2. Aim punch pitch, the part that moves the bullets of a stock bot: new = clamp(k × old − P × a, −89, 89), where old is the aim punch pitch now and k is `recoil_punch_additive_factor`. If `recoil_punch_additive_max` is above 0, the carried part k × old is limited to −max at the least. In third person, P × a is also multiplied by `recoil_frac_aim` (`0x287b4e` to `0x287be3`).
 3. Aim punch roll: set to clamp(−R, −8, 8). The aim punch yaw does not change. So the lateral kick does not move the bullets directly.
 4. Offset: the code subtracts (o, 0, 0) from a position offset of the eye, clamped to ±5 forward and ±8 on the other axes (`0x287c25` to `0x287c8a`). `CINSPlayer::CalcPlayerPunchOffset` (`0x284fe0`) uses it for the view position, not for the angles.
-5. View kick, the part that turns the view: KP = (1 − a) × P and KY = (1 − a) × Y. In third person, KP = `recoil_frac_cam_pitch` × P and KY = `recoil_frac_cam_yaw` × Y (`0x287cbe` to `0x287ce6`). For a bot, KP is also multiplied by the cvar `bot_recoil_multiplier` (default 0.8). KY is not (`0x2880c0`).
+5. View kick, the part that turns the view: KP = (1 − a) × P and KY = (1 − a) × Y. In third person, KP = `recoil_frac_cam_pitch` × P and KY = `recoil_frac_cam_yaw` × Y (`0x287cbe` to `0x287ce6`). For a bot (`IsBot()` is true, so a stock bot and not a puppet), KP is also multiplied by the cvar `bot_recoil_multiplier` (default 0.8). KY is not (`0x2880c0`).
 6. The kick time is set to 0.1 s (`0x287cff`). A new shot replaces KP, KY and the kick time. It does not add to them.
 7. The shot count goes up by 1, and the time of the last shot is set to the current time (`0x287d09` to `0x287d47`).
+
+#### Who follows the aim punch
+
+Every shooter gets an aim punch, but only the bullets of a stock bot follow it.
+
+- **Read:** if `IsBot()` of the player is true, `CINSWeapon::FindMuzzle` (`0x2f8120`) uses the eye angles plus the punch. If it is false, `FindMuzzle` uses the muzzle angles of the user command and adds nothing.
+- **Read:** the game's own bots (`CINSNextBot`) always answer true. For every other player, `CBasePlayer::IsBot` (`0x5426f0`) tests the flag `FL_FAKECLIENT` in `m_fFlags`. A puppet is a client that SourceMod's `CreateFakeClient` makes, and that call never sets the flag. So a puppet answers false.
+- **Measured:** rounds 1 to 10 of a burst that a puppet holds are no wider than its single shots. The walls were at 250, 500, 1000, 2000 and 3000 units. The root mean square of the angle from the view is 0.13 degrees for `weapon_m4a1`, 0.14 for `weapon_m249` and 0.24 for `weapon_ump45`. From the theater values, the aim punch after 10 such rounds is about 7, 18 and 4 degrees. A burst that followed it is many times wider than the measured one.
+
+The bots that this project trains play as puppets. So in the simulator, the aim punch turns no bullet of a learner. A plugin must never set `FL_FAKECLIENT` on a puppet. Its bullets then follow the aim punch, and the engine check fails (see [the engine check](../dev/engine-check.md#the-bot-flag-of-the-puppets)).
 
 #### The view kick on each tick
 
@@ -2445,7 +2455,7 @@ So the return brings back only the pitch, and only `recoil_return_frac` of the p
 
 #### What the read did not settle
 
-- The puppet plugin sets the view angles of each command. If it sets them from its own aim and not from the current view, it undoes the view kick on each tick. Then only the aim punch moves the puppet's bullets. A puppet run that logs the view angles of each shot would answer this. The check with the game client below does not.
+- The puppet plugin sets the view angles of each command. If it sets them from its own aim and not from the current view, it undoes the view kick on each tick. Then no recoil moves the puppet's bullets, because they do not follow the aim punch. A puppet run that logs the view angles of each shot would answer this. The check with the game client below does not.
 - The client check at `0x2998d5` is very likely the game controller check, but it is not named in the library.
 - The flags at `0xf69` and `0xf6a` that can skip the view kick of a human player are not identified.
 - The swap of the upgrade fractions and the lean factor that reads the base curve are what the code does. They look like mistakes in the game, and an engine check with an upgrade or a lean would show them.
@@ -2453,14 +2463,14 @@ So the return brings back only the pitch, and only `recoil_return_frac` of the p
 
 #### Expected values for the check
 
-The values are for a puppet (a bot) that stands still, in first person, with no iron sights, no lean and no upgrade, and with empty `Recoil*FracByWeight` curves (so every factor is 1). Each shot of a puppet has the same V, L and a. For `weapon_m4a1` (6 ticks between shots, k = 0.85, no additive maximum):
+The values are for a puppet that stands still, in first person, with no iron sights, no lean and no upgrade, and with empty `Recoil*FracByWeight` curves (so every factor is 1). Each shot of a puppet has the same V, L and a. For `weapon_m4a1` (6 ticks between shots, k = 0.85, no additive maximum):
 
-- Aim punch pitch after shot j of the burst: −a × V × (1 − 0.85^j) / 0.15. Shot 1 gives −a × V, which lies between −1.995 and −1.02 degrees. A long burst goes to −6.67 × a × V.
+- Aim punch pitch after shot j of the burst: −a × V × (1 − 0.85^j) / 0.15. The puppet's bullets do not follow it. Shot 1 gives −a × V, which lies between −1.995 and −1.02 degrees. A long burst goes to −6.67 × a × V.
 - The aim punch yaw stays 0. The aim punch roll is +1.5 after each shot (R = −1.5).
-- If the view kick is not undone by the plugin, each shot except the last turns the view up by 0.8 × (1 − a) × V × 1.7285 and sideways by (1 − a) × L × 1.7285. The last shot uses 1.8496 instead of 1.7285. The view does not come back after the burst.
+- If the view kick is not undone by the plugin, each shot except the last turns the view up by (1 − a) × V × 1.7285 and sideways by (1 − a) × L × 1.7285. The last shot uses 1.8496 instead of 1.7285. The view does not come back after the burst.
 - After the burst, the aim punch pitch is constant for 0.12 s. Then it goes to 0 at r(n) × max(1, (t − 0.12) × n) degrees a second.
 
-A human player with a mouse gets the same values without the factor 0.8. The operator's check with the game client uses the debug lines of `sv_recoil_debug`. Its expected values are in the operator issue for this check.
+A human player with a mouse gets the same values. A stock bot gets the turn up times 0.8 (`bot_recoil_multiplier`), and its bullets follow the aim punch. The operator's check with the game client uses the debug lines of `sv_recoil_debug`. Its expected values are in the operator issue for this check.
 
 ### Spread in the game libraries
 
@@ -2531,7 +2541,7 @@ Not read yet: what the engine's curve lookup does when the imported weapon and t
 
 #### Where the bullets of a person start
 
-`CINSWeapon::FindMuzzle` (`0x2f8120`) gives the start and the direction of the bullets. It asks `CINSPlayer::ShouldUseEyeDataForMuzzleData` (`0x288bb0`). That function is true when a virtual function of the player at `0x7b0` is true, or when the player has no active weapon. Then the bullets start at the eye and go along the eye angles, with the lean and the aim punch (`CINSPlayer::CalculateMuzzleEyeData`, `0x290ab0`). Otherwise the bullets use `CINSPlayer::GetMuzzle` (`0x288bf0`). It returns a position and angles that `CPlayerMove::RunCommand` copies from the user command at each command (`0x56440b` to `0x564438`, user command offsets `0x70` to `0x84`). So the client of a person chooses the direction of the bullets. The spread of the server comes on top of that direction. The server uses `CINSPlayer::GetFreeaimAngles` only to throw grenades and to find a blocked weapon. It does not use it for bullets.
+`CINSWeapon::FindMuzzle` (`0x2f8120`) gives the start and the direction of the bullets. It asks `CINSPlayer::ShouldUseEyeDataForMuzzleData` (`0x288bb0`). If a virtual function of the player at `0x7b0` (`IsBot`) is true, or the player has no active weapon, that function is true. Then the bullets start at the eye and go along the eye angles, with the lean and the aim punch (`CINSPlayer::CalculateMuzzleEyeData`, `0x290ab0`). Otherwise the bullets use `CINSPlayer::GetMuzzle` (`0x288bf0`). It returns a position and angles that `CPlayerMove::RunCommand` copies from the user command at each command (`0x56440b` to `0x564438`, user command offsets `0x70` to `0x84`). So the client of a person chooses the direction of the bullets. The spread of the server comes on top of that direction. The server uses `CINSPlayer::GetFreeaimAngles` only to throw grenades and to find a blocked weapon. It does not use it for bullets.
 
 #### What moves a puppet's bullets
 
@@ -2546,7 +2556,7 @@ A puppet has no client, and the plugin fills the muzzle angles with the plain vi
 On the server, these paths change the bullets of every shooter, puppets included:
 
 - The spread factor: 1 in stock play (see above).
-- The recoil scale factors of `CINSWeapon::CreateRecoil` (see [The scale factors](#the-scale-factors)). They scale the kick, and so the aim punch, which moves the next rounds. `recoil_ironsight_frac` is 0.6 for `weapon_m4a1` in stock play (from `base_weapon.theater`, in the kit values). It applies only in iron sights, and a puppet never raises its sights. The ten `Recoil*FracByWeight` curves are in the weapon's `recoil` block (`weaponDefinition_t::InitFromKV`, `0x2d323d` to `0x2d330c`). The theater report reads them from schema 6. The stock theater sets all ten for every weapon (`base_weapon.theater`, with a few weapons changing some in `default_weapon.theater`). For `weapon_m4a1`: base 1.01 at weight 60 and 0.97 at 640, move 1.6 and 1.4, stand 1, crouch 0.75, prone 0.4, max 2. `RecoilMoveFracByWeight` scales the recoil by speed, and the stance curves scale it by stance. So a crouched still shooter kicks about half as much as a standing shooter who moves at 180 units a second or more, and the aim punch of a burst grows half as fast. The level-0 simulator models the base, movement, stance, lean and max parts behind the switch `recoil_by_weight` (off by default; see [the trainer guide](../dev/sim-trainer.md)). **Read:** the speed of the movement part is the length of the 3D absolute velocity at offset `0x1a8` of the player (`sqrtss` of the sum of three squares at `0x301fb9` to `0x301fef`). `CINSPlayer::IsMoving` (`0x284620`) tests the same vector. The weapon fires after the movement of the same command, so the simulator uses the velocity of the step in which the round leaves. That the weapon fires after the movement is the usual order of a Source engine command, and no engine check confirms it.
+- The recoil scale factors of `CINSWeapon::CreateRecoil` (see [The scale factors](#the-scale-factors)). They scale the view kick. They also scale the aim punch, which moves the next rounds of a stock bot only. `recoil_ironsight_frac` is 0.6 for `weapon_m4a1` in stock play (from `base_weapon.theater`, in the kit values). It applies only in iron sights, and a puppet never raises its sights. The ten `Recoil*FracByWeight` curves are in the weapon's `recoil` block (`weaponDefinition_t::InitFromKV`, `0x2d323d` to `0x2d330c`). The theater report reads them from schema 6. The stock theater sets all ten for every weapon (`base_weapon.theater`, with a few weapons changing some in `default_weapon.theater`). For `weapon_m4a1`: base 1.01 at weight 60 and 0.97 at 640, move 1.6 and 1.4, stand 1, crouch 0.75, prone 0.4, max 2. `RecoilMoveFracByWeight` scales the recoil by speed, and the stance curves scale it by stance. So a crouched still shooter kicks about half as much as a standing shooter who moves at 180 units a second or more. The level-0 simulator models the base, movement, stance, lean and max parts behind the switch `recoil_by_weight` (off by default; see [the trainer guide](../dev/sim-trainer.md)). **Read:** the speed of the movement part is the length of the 3D absolute velocity at offset `0x1a8` of the player (`sqrtss` of the sum of three squares at `0x301fb9` to `0x301fef`). `CINSPlayer::IsMoving` (`0x284620`) tests the same vector. The weapon fires after the movement of the same command, so the simulator uses the velocity of the step in which the round leaves. That the weapon fires after the movement is the usual order of a Source engine command, and no engine check confirms it.
 
 The carried weight is the sum of what the player has equipped. **Read:** `CINSWeapon::Equip` adds the weapon's `weapon_weight` (`CINSPlayer::AddWeight`, `0x2ffcbf`; key read at `0x2d29fa`). `CINSPlayer::EquipGear` adds the gear's `gear_weight` (`0x69f7d2`, `0x69f9ba`; key read at `0x2c79e7`). `CINSWeapon::InstallWeaponUpgrade` adds the upgrade's `weight` (`0x306189`; key read at `0x2d73eb`). `CINSWeapon::Drop`, `CINSWeapon::Delete`, `CINSWeapon::RemoveWeaponUpgrade` and `CINSPlayer::RemoveGear` also call `AddWeight` (`RemoveGear` with the negated gear weight), and `CINSPlayer::Spawn` sets the weight to 0 (`0x69c169`). The theater report does not read the upgrade `weight` key, so the simulator counts an upgrade as weightless.
 
