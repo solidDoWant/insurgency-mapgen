@@ -2202,7 +2202,7 @@ rows:
     value: "Static read of `CObjWeaponCache::Killed`: the game's radius damage from the origin of the cache, with no penetration of walls and the destroyer as the attacker. The numbers are the defaults of `ins_cache_explosion_damage` and `ins_cache_explosion_radius`, and the owner's server sets neither. It follows the rules of every other blast: walls and bodies, the factor for teammates, suppression, deafness and the charges of c4 that lie there. It goes off one tick (0.1 s) after the cache is gone, and it takes nothing from another cache. The blast that ends the round is not played. It was not watched in a running game."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: tests/sim/test_explosive_use.py::test_a_cache_that_is_destroyed_goes_off_with_1000_damage_over_256_units
-    parity_case: unguarded
+    parity_case: cache_blast
     used_by: [level1, level2]
     owner: "#4025"
   - id: w57.suppression
