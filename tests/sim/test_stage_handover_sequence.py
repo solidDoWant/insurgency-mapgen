@@ -1,4 +1,4 @@
-"""The hand-overs from the aim stage to the positional stage, and the order of all stages
+"""The hand-over from the aim stage to the move-and-shoot stage, and the order of all stages
 (`tests.sim.handover_sequence`)."""
 
 from __future__ import annotations
@@ -8,8 +8,8 @@ from mapgen.sim.skillsources import source_named
 from tests.sim.handover_sequence import SEQUENCE, HandOver, gate_config
 
 
-class TestLaterStages(HandOver):
-    NAMES = ("move-and-shoot", "positional")
+class TestMoveAndShootStage(HandOver):
+    NAMES = ("move-and-shoot",)
 
 
 def test_the_sequence_is_the_one_of_the_gate_run() -> None:

@@ -36,7 +36,10 @@ def test_a_paused_file_is_never_selected_even_when_it_changed() -> None:
     assert st.is_paused(paused)
     assert paused not in st.affected([paused, "tests/fixtures/synthetic_run/curriculum.json"])
     assert "tests/sim/test_trainer.py" not in st.pull_request_plan(["tests/sim/test_trainer.py"])[0]
-    assert st.master_selection("sim-slow-2", ["src/mapgen/sim/curriculum.py"]) == []
+    # The stage holds paused files and others that import the module: only the others are chosen.
+    chosen = st.master_selection("sim-slow-2", ["src/mapgen/sim/curriculum.py"])
+    assert chosen
+    assert not [path for path in chosen if st.is_paused(path)]
 
 
 def test_a_change_to_a_module_selects_the_tests_that_import_it() -> None:

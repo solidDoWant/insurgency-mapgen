@@ -94,7 +94,9 @@ SIM_TESTS += tests/sim
 # so that a loaded CI machine does not push one stage past its limit.
 SIM_SLOW_TESTS = $(SIM_SLOW_1_TESTS) $(SIM_SLOW_2_TESTS) $(SIM_SLOW_3_TESTS)
 # `sim-slow` runs the first group of slow files, `sim-slow-2` the second and `sim-slow-3` (below) the third.
-# `sim-slow-2` also runs the curriculum command tests, which play their own short runs, so `sim-pipeline`
+# Three hand-over tests of the level-0 stages are too long for the shards: two run in `sim-slow-2` and the one of the
+# movement stages in `sim-slow-3`. `sim-slow-2` also holds the
+# curriculum command tests (paused), which play their own short runs, so `sim-pipeline`
 # (2 workers on push, 12 files) keeps only the whole runs of `test_curriculum_full_runs.py`.
 SIM_SLOW_1_TESTS :=
 SIM_SLOW_1_TESTS += tests/sim/test_calibrate.py
@@ -106,6 +108,8 @@ SIM_SLOW_2_TESTS += tests/sim/test_curriculum_command.py
 SIM_SLOW_2_TESTS += tests/sim/test_rehearsed_hand_over.py
 SIM_SLOW_2_TESTS += tests/sim/test_level1blast.py
 SIM_SLOW_2_TESTS += tests/sim/test_order_fire_scores.py
+SIM_SLOW_2_TESTS += tests/sim/test_stage_handover_aim.py
+SIM_SLOW_2_TESTS += tests/sim/test_stage_handover_sequence.py
 SIM_SLOW_3_TESTS :=
 SIM_SLOW_3_TESTS += tests/sim/test_calibrate_fit.py
 SIM_SLOW_3_TESTS += tests/sim/test_level1_combat.py
@@ -113,6 +117,7 @@ SIM_SLOW_3_TESTS += tests/sim/test_movementstage.py
 SIM_SLOW_3_TESTS += tests/sim/test_network_shape.py
 SIM_SLOW_3_TESTS += tests/sim/test_resim.py
 SIM_SLOW_3_TESTS += tests/sim/test_slide.py
+SIM_SLOW_3_TESTS += tests/sim/test_stage_handover_movement.py
 # The slow solver property tests run in their own stage (`solve`), in parallel with `unit`.
 SOLVE_TESTS := tests/generate/test_solvers.py tests/generate/test_held_territory.py
 # The whole-pipeline tests, the heaviest level-2 and curriculum tests (they only need spare workers: the stage runs alone, last) and the calibration smoke test run in a master-only stage (`sim-pipeline`).
