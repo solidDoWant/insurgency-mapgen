@@ -1620,6 +1620,11 @@ class JaxBatch:
         apart = ~jnp.eye(area.shape[0], dtype=jnp.bool_)
         return lines & apart & s["alive"][:, None] & s["alive"][None, :]
 
+    @property
+    def reads_walls(self) -> bool:
+        """Whether a wall between two agents can take a part of a round: the map has a field with materials."""
+        return self._wall_materials is not None and self._wall_grid is not None
+
     def shot_walls(self, s: State, lines: Any, off: Any) -> Any:
         """A x A: the power the walls between two agents take from a round (`mapgen.sim.wall_penetration`), inf where no
         round gets through. `off` (A x A, degrees) is how far each agent is off the line of a round that leaves this
@@ -1630,7 +1635,7 @@ class JaxBatch:
         and, on a map with such glass, as many open ones: those of the agents nearest to a line of fire. Every other
         shut line stops the round, and every other open one costs it nothing."""
         power = jnp.where(lines, 0.0, jnp.inf)
-        if self._wall_materials is None or self._wall_grid is None:
+        if not self.reads_walls:
             return power
         power = self._solids_read(s, power, off, ~lines, shut=True)
         if self._clear_solids:
@@ -4081,6 +4086,9 @@ class JaxEngagement:
         free = ~core["climbing"] & (core["under_water"] == 0.0) & ~core.get("fire_hold", jnp.asarray(False))
         nearest = jnp.argmin(jnp.where(ready, squared, jnp.inf), axis=1)
         has = ready.any(axis=1) & free
+        if "own_trigger" not in core and not batch.reads_walls:
+            # Nobody asks how far a player is off a line of fire, which costs a root for each pair of players.
+            return has, nearest, jnp.where(lines, 0.0, jnp.inf)
         pulls = core.get("own_trigger", jnp.zeros_like(has))
         has = jnp.where(pulls, core["alive"] & free, has)
         if self._bullets is not None and self._has_mates and "motor_driven" in core:
