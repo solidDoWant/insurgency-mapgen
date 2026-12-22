@@ -222,7 +222,7 @@ def test_the_stage_score_gives_what_came_of_each_kind_of_order() -> None:
     from mapgen.sim.positionalstage import PositionalEnvironment  # noqa: PLC0415
     from mapgen.sim.trainer import TrainConfig  # noqa: PLC0415
 
-    config = TrainConfig(hidden=8, rollout_episodes=4, exam_episodes=4, exam_rewards=True, orders=True)
+    config = TrainConfig(hidden=8, rollout_episodes=4, exam_episodes=4, orders=True)
     scores = PositionalEnvironment(config)._score(scripted_positional, True, 3)
     assert {f"carried_out_rate_{kind}" for kind in positionalexam.KINDS} <= set(scores)
     assert {f"episodes_{kind}" for kind in positionalexam.KINDS} <= set(scores)

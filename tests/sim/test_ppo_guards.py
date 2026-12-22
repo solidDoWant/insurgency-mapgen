@@ -20,9 +20,9 @@ BASE: dict[str, Any] = {
     "checkpoint_every": 10,
     "log_every": 1,
     "exam_episodes": 4,
-    # Goal and time are paid too, so the returns are not all 0: the value starts at 0, and with a return of 0
-    # everywhere every advantage is 0 and no update moves the policy.
-    "exam_rewards": True,
+    # A stage that pays for the goal and the time too, so the returns are not all 0: the value starts at 0, and with a
+    # return of 0 everywhere every advantage is 0 and no update moves the policy.
+    "stage": "movement",
 }
 # The first epoch starts from the rollout's own policy: its KL is zero up to float32 rounding (the rollout and
 # the update compute the log-probabilities in batches of different shapes, about 1e-9 here). One epoch's update

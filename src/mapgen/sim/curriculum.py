@@ -730,26 +730,13 @@ LEVEL0_STAGE: Final = CurriculumStage(
 _LEVEL0_POLICY_FIELDS: Final = ("action", "policy_value", "policy_top_actions", "policy_entropy")
 _PATH_ERROR: Final = StageMetric("path_error", "Path error", "lower", " units")
 _HIT_RATE: Final = StageMetric("hit_rate", "Hit rate", "higher")
-# The hit rate over the steps with the target in sight: what the pass rules compare.
+# The hit rate over the steps with the target in sight.
 _SIGHT_HIT_RATE: Final = StageMetric("hit_rate_in_sight", "Hit rate in sight", "higher")
-_SIGHT_HIT_RULE: Final = ExamRule(
-    "hit_rate_in_sight", "scripted", 0.0, count_key="episodes", min_count=MIN_RATE_EPISODES
-)
 _REJECTED: Final = StageMetric("setups_rejected", "Setups rejected", "lower")
 _RETURN: Final = StageMetric("return", "Return", "higher")
-# Process rules (the path, the shots on target, the reload timing, the time in sight, the hold orders) are shown on
-# the dashboard and never gate a stage or rank an exam: only outcomes do.
-_PATH_RULE: Final = ExamRule("path_error", "scripted", 0.0, gate=False)
-# Reaching the goal at the end of the route: the bot must arrive as the scripted controller does, in every range
-# bucket the exam has episodes for (a bucket with none is left out). A path error alone cannot show a bot that
-# never arrives.
 _REACH_NAMES: Final = ("close", "mid", "long")
 _REACH_METRICS: Final = tuple(
     StageMetric(f"reach_rate_{name}", f"Reach rate, {name} targets", "higher") for name in _REACH_NAMES
-)
-_REACH_RULES: Final = tuple(
-    ExamRule(f"reach_rate_{name}", "scripted", 0.0, count_key=f"episodes_{name}", min_count=MIN_RATE_EPISODES)
-    for name in _REACH_NAMES
 )
 # The training return must beat a degenerate policy, which the scripted controller's return does in every stage.
 _RETURN_RULE: Final = ExamRule("return", "scripted", 0.0, split="training")
@@ -861,15 +848,18 @@ def movement_stage(ladder_training: bool = False, falling: bool = False) -> Stag
 # The smallest differences that matter, all first values: seconds, health points, and health per second in sight.
 TIME_RESOLUTION: Final = 0.1
 HEALTH_RATE_RESOLUTION: Final = 1.0
+HEALTH_RESOLUTION: Final = 2.0
 WALK_KINDS: Final = ("flat", "slope", "stairs", "drop")
 TURN_HEIGHTS: Final = ("level", "above", "below")
 FIRE_RANGES: Final = ("close", "mid", "long")
 TRACK_RANGES: Final = ("mid", "long")
 
 
-def _skill_rules(*numbers: tuple[str, float | None], groups: tuple[str, ...]) -> tuple[ExamRule, ...]:
+def _skill_rules(
+    *numbers: tuple[str, float | None], groups: tuple[str, ...], required: bool = True
+) -> tuple[ExamRule, ...]:
     """For each number (its key and its resolution) and each group ("": all episodes), the learner is not worse than
-    the reference."""
+    the reference. `required`: a group with too few episodes keeps the stage from passing."""
     return tuple(
         ExamRule(
             f"{name}{ending}",
@@ -877,7 +867,7 @@ def _skill_rules(*numbers: tuple[str, float | None], groups: tuple[str, ...]) ->
             0.0,
             count_key=f"episodes{ending}",
             min_count=MIN_RATE_EPISODES,
-            required=True,
+            required=required,
             resolution=resolution,
         )
         for ending in (f"_{group}" if group else "" for group in groups)
@@ -974,16 +964,8 @@ LEVEL0_TRACK: Final = _level0(
     ("aim", "target"),
     main_metric="health_per_second_in_sight",
 )
-# The aim sub-stage is examined by target kind (`mapgen.sim.aimexam`). Its pass rule: on the hold-out maps the hit
-# rate of each kind (static, moving, above, below) is at least the better of the stop-and-aim benchmark's and the
-# walker's (a shortfall inside the exam's spread is a tie), the moving-target hit rate is better than the warm
-# start's, and the training return is at least the stop-and-aim benchmark's (the aim exam's scripted entry takes
-# every value but the hit rates from the stop-and-aim policy, `aimexam.hit_rate_benchmark`).
-# The full exam (`aimexam.run`) adds the skill sweep: low, mid and high skill never fall in hit rate,
-# the hit-rate bar is again the better of the two, and the time to first hit is at most 0.5 s longer than the
-# benchmark's.
-# The seconds the policy's mean time to first hit may exceed the scripted benchmark's.
-AIM_TIME_MARGIN: Final = 0.5
+# The aim sub-stage is examined by target kind (`mapgen.sim.aimexam`) and by range. The full exam (`aimexam.run`) has
+# rules of its own on hit rates and adds the skill sweep.
 AIM_KINDS: Final = ("static", "moving", "above", "below")
 _AIM_METRICS: Final = tuple(
     metric
@@ -1001,24 +983,19 @@ _AIM_LEAD: Final = StageMetric("lead", "Lead on moving targets", "higher", "°")
 # moment of each shot: the share of shots with the view inside the target's hit box, within the exam's measured
 # spread of the scripted controller's (the rule's tie, so the noise is counted once).
 _AIM_ON_TARGET: Final = StageMetric("fire_on_target", "Shots on target at fire time", "higher")
-# The bot walks its route while it aims: the path error is judged against the scripted controller's.
+_RELOAD_SECONDS: Final = StageMetric("reload_seconds", "Seconds an ordered reload takes", "lower", " s")
+# The aggregate of the aim skills judges what the skills add up to: the health removed from every target kind and at
+# every range, and an ordered reload that ends as soon as the reference's (which ends after the weapon's own reload
+# time). Where the bot walks and how it aims are reported and never judged.
 _AIM_RULES: Final = (
-    *(
-        ExamRule(
-            f"hit_rate_in_sight_{kind}", "scripted", 0.0, count_key=f"episodes_{kind}", min_count=MIN_RATE_EPISODES
-        )
-        for kind in AIM_KINDS
-    ),
-    _PATH_RULE,
-    *_REACH_RULES,
-    ExamRule("fire_on_target", "scripted", 0.0, count_key="fire_attempts", min_count=MIN_RATE_EPISODES, gate=False),
-    ExamRule("hit_rate_in_sight_long", "scripted", 0.0, count_key="episodes_long", min_count=MIN_RATE_EPISODES),
+    *_skill_rules(("health_removed", HEALTH_RESOLUTION), groups=(*AIM_KINDS, *FIRE_RANGES), required=False),
     ExamRule(
-        "time_to_first_hit_long",
+        "reload_seconds",
         "scripted",
-        -AIM_TIME_MARGIN,
-        count_key="episodes_long",
+        0.0,
+        count_key="episodes_reload",
         min_count=MIN_RATE_EPISODES,
+        resolution=TIME_RESOLUTION,
     ),
 )
 LEVEL0_AIM: Final = _level0(
@@ -1032,11 +1009,13 @@ LEVEL0_AIM: Final = _level0(
         *_REACH_METRICS,
         _AIM_ON_TARGET,
         _AIM_LEAD,
+        *_skill_metrics(_REMOVED, groups=(*AIM_KINDS, *FIRE_RANGES)),
+        _RELOAD_SECONDS,
         _RETURN,
     ),
     (*_AIM_RULES, _RETURN_RULE),
     ("aim", "target"),
-    main_metric="hit_rate_in_sight_moving",
+    main_metric="health_removed",
 )
 # With the gun model, the seconds per episode the bot spends badly timed with its gun: the enemy is in sight and it
 # begins a reload with rounds still in the clip, or it starts a step with the clip empty. The scripted controller
@@ -1044,6 +1023,20 @@ LEVEL0_AIM: Final = _level0(
 # spread).
 _RELOAD_TIMING: Final = StageMetric("bad_reload_seconds", "Badly timed gun seconds in sight", "lower", " s")
 _RELOAD_RULE: Final = ExamRule("bad_reload_seconds", "scripted", 0.0, gate=False)
+# Its exam judges the three outcomes the stage pays: getting there, how soon, and the health removed.
+_SHOOT_RULES: Final = _skill_rules(
+    ("reach_rate", None),
+    ("time_to_goal", TIME_RESOLUTION),
+    ("health_removed", HEALTH_RESOLUTION),
+    groups=FIRE_RANGES,
+    required=False,
+)
+_SHOOT_METRICS: Final = _skill_metrics(
+    StageMetric("reach_rate", "Reach rate", "higher"),
+    StageMetric("time_to_goal", "Time to goal", "lower", " s"),
+    _REMOVED,
+    groups=FIRE_RANGES,
+)
 
 
 def move_and_shoot_stage(orders: bool = False) -> StageDeclaration:
@@ -1053,10 +1046,10 @@ def move_and_shoot_stage(orders: bool = False) -> StageDeclaration:
     return _level0(
         "level0-3-move-and-shoot",
         LEVEL0_AIM.name,
-        (_PATH_ERROR, *_REACH_METRICS, _HIT_RATE, _SIGHT_HIT_RATE, *timing, _REJECTED, _RETURN),
-        (_PATH_RULE, *_REACH_RULES, _SIGHT_HIT_RULE, *timing_rule, _RETURN_RULE),
+        (*_SHOOT_METRICS, _PATH_ERROR, _HIT_RATE, _SIGHT_HIT_RATE, *timing, _REJECTED, _RETURN),
+        (*_SHOOT_RULES, *timing_rule, _RETURN_RULE),
         ("position", "aim", "target"),
-        main_metric="hit_rate_in_sight",
+        main_metric="health_removed",
     )
 
 
@@ -1165,7 +1158,7 @@ STAGE_REWARD_TERMS: Final = {
     LEVEL0_TURN.name: ("on_point", "time"),
     LEVEL0_STATIC_FIRE.name: ("hit", "against_order"),
     LEVEL0_TRACK.name: ("hit",),
-    LEVEL0_AIM.name: ("hit", "goal", "time", "taken"),
+    LEVEL0_AIM.name: ("hit", "taken"),
     LEVEL0_MOVE_AND_SHOOT.name: ("hit", "goal", "time", "taken"),
     LEVEL0_POSITIONAL.name: ("hit", "taken", "against_order", "carried_out"),
 }

@@ -20,8 +20,7 @@ SHIPPED_CONFIGS = sorted(p for p in TRAINER_DIR.glob("*.yaml") if p.name != "swe
 LEVEL1_SHARING = {"team_share", "share_mode", "share_radius"}
 # Each switch combination a level-0 run can have (`orders` refuses `urgency`).
 SWITCHES = [
-    {"exam_rewards": exam, "orders": orders, "urgency": urgency}
-    for exam in (False, True)
+    {"orders": orders, "urgency": urgency}
     for orders in (False, True)
     for urgency in (False, True)
     if not (orders and urgency)
@@ -81,5 +80,5 @@ def test_every_level2_reward_weight_is_an_outcome() -> None:
 
 def test_the_positional_stage_pays_no_exposure_with_or_without_orders() -> None:
     for orders in (False, True):
-        weights = stage_reward_weights(TrainConfig(orders=orders, exam_rewards=True), LEVEL0_POSITIONAL.name)
+        weights = stage_reward_weights(TrainConfig(orders=orders), LEVEL0_POSITIONAL.name)
         assert _paid(weights) == {"hit"}
