@@ -164,7 +164,8 @@ from mapgen.sim.settings import (
     TrainingWaves,
 )
 from mapgen.sim.sight import Fire, Flash, Fog, Obscurants, Smoke, eye_line_clear, grid_seen, pair_sight, smoke_hides
-from mapgen.sim.sightfield import grid_of
+from mapgen.sim.sightfield import CELL as SIGHT_CELL
+from mapgen.sim.sightfield import RISE, grid_of
 
 jaxcache.configure()
 
@@ -1000,6 +1001,7 @@ class JaxBatch:
                 jnp.asarray(self.padded(np.asarray(bounds, np.float32), 0.0, (0,))),
             )
         self._sight_grid = None if hull_field is None else grid_of(hull_field)
+        self._floor_lines: Callable[[State, Any], Any] | None = None
         # What stops a blast (`mapgen.sim.jaxexplosives`).
         self._hull_grid = None
         if hull_field is not None:
@@ -1295,6 +1297,28 @@ class JaxBatch:
             )(viewers)
             clear = clear | (viewers[:, None] == areas[None, :])  # nothing of an area hides one part from another
         return clear
+
+    def eyes_to_floor(self, points: Any) -> np.ndarray[Any, Any] | None:
+        """R x A x C: no wall is between the eyes of each agent and each small thing that lies at `points` (R x C x 3)
+        in the current state; None without the sight grid. The line ends over the floor and a cell before the thing, so
+        neither what it lies on nor what it leans on hides it."""
+        grid = self._sight_grid
+        if grid is None:
+            return None
+        if self._floor_lines is None:
+
+            def lines(s: State, ends: Any) -> Any:
+                eyes = self._eyes(s)[:, None]
+                ends = ends + jnp.asarray([0.0, 0.0, RISE], jnp.float32)
+                gap = eyes - ends
+                short = jnp.minimum(SIGHT_CELL / jnp.maximum(jnp.linalg.norm(gap, axis=-1, keepdims=True), 1.0), 1.0)
+                clear = jax.vmap(jax.vmap(lambda eye, end: eye_line_clear(grid, eye, end)))
+                return clear(jnp.broadcast_to(eyes, gap.shape), ends + gap * short)
+
+            self._floor_lines = jax.jit(jax.vmap(lines))
+        names = ("positions", "alive", "eye_z", "eye_offset", "crouched", "prone")
+        eyes = {name: self.state[name] for name in names if name in self.state}
+        return np.asarray(self._floor_lines(eyes, jnp.asarray(points, jnp.float32)))
 
     def _sight(self, s: State, tick: Any) -> tuple[State, Any]:
         sight = self._lines_of_sight(s, tick) & self._enemies

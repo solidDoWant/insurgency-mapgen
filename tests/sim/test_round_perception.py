@@ -13,11 +13,14 @@ from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import GONE_OFF, KINDS, PENDING
 from mapgen.sim.fireperception import hearing_range
 from mapgen.sim.grenadeperception import DUD_DB, IMPACT_DB, LAUNCHER_DB, round_events
+from mapgen.sim.hullfield import build_field
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxmotor import STAND_EYE_HEIGHT
 from mapgen.sim.launcher_flight import round_values
 from mapgen.sim.level1env import Level1Env
+from mapgen.sim.sightfield import grid_of
 from tests.sim.support import BACKENDS
+from tests.sim.test_hull_clip import _box_mesh
 from tests.sim.test_launcher_flight import _fired
 from tests.sim.test_level1env import _config, _region_map, _tables
 from tests.sim.test_live_grenades import _facing, _listen, _offset, _stand
@@ -184,35 +187,45 @@ def test_a_dud_is_heard_at_its_own_level_and_never_seen() -> None:
         assert not np.asarray(obs.grenade_known)[:, 0].any() or armed
 
 
-def _wall(env: Level1Env, a: int, b: int) -> None:
-    """Area `a` and area `b` no longer see each other."""
-    tables = _hook_tables(env)
-    sight = np.array(tables["sight"])
-    sight[a, b] = sight[b, a] = False
-    tables["sight"] = sight
+def _wall(env: Level1Env, spot: Any, ahead: float, height: float) -> None:
+    """The world is a flat floor at `spot`, with a wall across the +x line `ahead` units from it."""
+    x, y, z = (float(v) for v in spot)
+    boxes: list[tuple[float, ...]] = [(x - 700.0, y - 300.0, z - 20.0, x + 700.0, y + 300.0, z)]
+    boxes.append((x + ahead, y - 200.0, z, x + ahead + 20.0, y + 200.0, z + height))
+    around = np.array([x - 600.0, y - 200.0, x + 600.0, y + 200.0])
+    env.batch._sight_grid = grid_of(build_field(_box_mesh(boxes), around, (z - 100.0, z + 256.0)))
 
 
-def test_a_round_in_flight_is_seen_from_the_area_it_is_over_not_the_area_it_stops_in() -> None:
-    # The round is over area 0 and will stop in area 2. The bot in area 1 has a wall to area 0 and sight of area 2.
+def test_a_round_in_flight_is_seen_where_it_is_not_where_it_stops() -> None:
+    # A low wall before the round hides it. The eye sees over that wall to the place where the round will stop.
     env = _env()
-    _wall(env, 1, 0)
     spot = np.asarray(_hook_tables(env)["centers"])[0]
-    _round(env, shooter=3, origin=_offset(spot, -200.0), stop=_offset(spot, 500.0), fired_ago=5, flight=10, area=2)
+    stop = _offset(spot, 500.0)
+    _round(env, shooter=3, origin=_offset(spot, -200.0), stop=stop, fired_ago=5, flight=10, area=2)
     _facing(env, 0, _offset(spot, 150.0), area=1, back=662.0)
+    _wall(env, spot, 100.0, 16.0)
+    clear = env.batch.eyes_to_floor(np.broadcast_to(stop, (env.config.rounds, 1, 3)))
+    assert clear is not None
+    assert clear[:, 0].all()
     assert not np.asarray(env.observation().grenade_known)[:, 0].any()
 
 
-def test_a_round_in_flight_over_a_visible_area_is_seen_though_its_stop_area_is_walled_off() -> None:
+def test_a_round_in_flight_before_a_wall_is_seen_though_the_wall_hides_where_it_stops() -> None:
     env = _env()
-    _wall(env, 1, 2)
     spot = np.asarray(_hook_tables(env)["centers"])[0]
-    _round(env, shooter=3, origin=_offset(spot, -200.0), stop=_offset(spot, 500.0), fired_ago=5, flight=10, area=2)
+    stop = _offset(spot, 500.0)
+    _round(env, shooter=3, origin=_offset(spot, -200.0), stop=stop, fired_ago=5, flight=10, area=2)
     _facing(env, 0, _offset(spot, 150.0), area=1, back=662.0)
+    _wall(env, spot, 300.0, 100.0)
+    clear = env.batch.eyes_to_floor(np.broadcast_to(stop, (env.config.rounds, 1, 3)))
+    assert clear is not None
+    assert not clear[:, 0].any()
     assert np.asarray(env.observation().grenade_known)[:, 0, 0].all()
 
 
 def _hook_tables(env: Level1Env) -> dict[str, Any]:
-    return env._grenade_tables(env._grenade_hook()[0])
+    hook = env._grenade_hook()[0]
+    return {**env._grenade_tables(hook), "centers": np.asarray(hook._centers)}
 
 
 def test_the_rows_are_the_same_bytes_in_two_runs() -> None:
