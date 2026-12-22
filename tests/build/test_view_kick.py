@@ -18,6 +18,7 @@ from mapgen.build.gateway import ENGINE_CHECK_ARTIFACT_NAMES
 from mapgen.build.models import EngineCheckInput, EngineCheckResult
 from mapgen.build.theater import Record, Sourced
 from mapgen.build.view_kick import ViewKickError, read_view_kick, to_json
+from tests.build.puppet_source import puppet_source
 from tests.build.test_engine_check_activity import BUILD, DONE, MAP, RUNS, STAMP, WEAPONS, _setup
 from tests.build.test_puppet_protocol import _function
 
@@ -283,6 +284,26 @@ def test_a_free_burst_takes_the_view_of_the_game_after_its_first_round_and_steer
     assert "g_tryBurst[t] && g_measureBurstFree.BoolValue" in _function(source, "ViewKickTry")
     assert re.search(r'CreateConVar\("mapgen_puppet_measure_burst_free", "0"', source)
     assert "(GetEntityFlags(client) & FL_FAKECLIENT) != 0" in _function(source, "ViewKickLog")
+
+
+def test_a_puppet_has_no_weapon_prediction_only_while_its_command_runs() -> None:
+    source = puppet_source()
+    # Only a puppet: a person and a stock bot leave the function before the call.
+    run = _function(source, "OnPlayerRunCmd")
+    order = ["!IsPuppet(client)", "return Plugin_Continue;", "HoldServerKick(client);", "MeasureRunCmd(client"]
+    places = [run.index(call, run.index(order[0])) for call in order]
+    assert places == sorted(places)
+    assert len(re.findall(r"^ +HoldServerKick\(client\);", source, re.M)) == 1
+    # The first statement, before the return for a puppet that died in the command.
+    assert _function(source, "OnPlayerRunCmdPost").strip().startswith("ReleaseServerKick(client);")
+    assert re.search(r"^#define PLAYER_PREDICT_WEAPONS 0xf6a$", source, re.M)
+    hold, release = _function(source, "HoldServerKick"), _function(source, "ReleaseServerKick")
+    assert re.findall(r"SetEntData\([^;]*;", hold) == ["SetEntData(client, PLAYER_PREDICT_WEAPONS, 0, 1);"]
+    assert re.findall(r"SetEntData\([^;]*;", release) == ["SetEntData(client, PLAYER_PREDICT_WEAPONS, 1, 1);"]
+    # A setting that the game had off stays off: only a held one goes back on.
+    assert release.index("if (g_serverKickHeld[client])") < release.index("SetEntData")
+    # A byte that is no flag means another library: the plugin stops before it writes.
+    assert hold.index("predict != 1") < hold.index("return;", hold.index("LogError")) < hold.index("SetEntData")
 
 
 def test_a_free_burst_watches_the_view_for_half_a_second_after_its_last_round() -> None:

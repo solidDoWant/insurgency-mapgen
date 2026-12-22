@@ -143,6 +143,13 @@
 // stores it at this offset; a command of an aim-distance try does the same, so each shot draws its own spread.
 #define USERCMD_RANDOM_SEED 64
 
+// The two settings that CServerGameClients::ClientSettingsChanged (0x470960) reads from a client, one byte each
+// in the player: whether the client predicts its weapons and whether it wants lag compensation. CINSPlayer::
+// UpdateRecoilKick (0x285d10) and IncrementRecoil (0x287d60) leave the view kick of a shot to the client when
+// both are set. A puppet has both set and no client, so its view would never move (HoldServerKick).
+#define PLAYER_LAG_COMPENSATION 0xf69
+#define PLAYER_PREDICT_WEAPONS 0xf6a
+
 #define INS_ATTACK1 (1 << 0)
 #define INS_DUCK (1 << 2)
 #define INS_PRONE (1 << 3)
