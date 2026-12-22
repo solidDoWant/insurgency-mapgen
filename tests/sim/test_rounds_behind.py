@@ -39,7 +39,7 @@ def test_a_round_passes_a_player_by_the_tangent_up_to_a_quarter_turn() -> None:
     assert (near[1:] > 1e5).all()
 
 
-@pytest.mark.parametrize("level", guard.LEVELS)
+@pytest.mark.parametrize("level", ["level0", *guard.LEVELS])
 def test_the_parity_case_fails_at_a_level_where_the_tangent_alone_decides(
     level: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
