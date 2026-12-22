@@ -181,7 +181,18 @@ def test_a_done_utility_order_pays_utility_done_once_at_its_step() -> None:
 CONTRACT = replace(LEVEL1, contract=True, heads=True, rounds=2, episode_seconds=6.0)
 
 
-def _report(config: Any = CONTRACT, policy: Any = scripted_benchmark) -> dict[str, Any]:
+def _outlast(env: Level1Env) -> None:
+    """A thrower holds a cooked item for about five seconds, and the scripted holders shoot it before that. These tests
+    are about the orders, so nobody dies."""
+    env.batch.state["health"] = np.full_like(np.asarray(env.batch.state["health"]), 1e6)
+
+
+def _benchmark(env: Level1Env, task: Task) -> Level1Policy:
+    _outlast(env)
+    return scripted_benchmark(env, task)
+
+
+def _report(config: Any = CONTRACT, policy: Any = _benchmark) -> dict[str, Any]:
     return utility_orders(
         policy, [_sim()], config, settings=ROUND_SERVER, games=4, seed=11, tables_for=lambda _m: _trainer_tables()
     )
@@ -206,20 +217,19 @@ def _forget_kept() -> Iterator[None]:
 
 def test_the_exam_reports_the_share_of_utility_orders_done_and_the_time_to_done() -> None:
     # A thrower who runs gives the item its speed, and its aim leads for that: each item that leaves the hand does its
-    # order. A thrower can be shot while it still holds the item, and then the order is not done (the test below has
-    # throwers who stand, out of sight). The hook that flies the items says in which area each went off.
+    # order. The hook that flies the items says in which area each went off.
     went_off: list[Callable[[], tuple[int, int]]] = []
 
     def watched(env: Level1Env, task: Task) -> Level1Policy:
         went_off.append(functools.partial(_throws, env, task.area))
-        return scripted_benchmark(env, task)
+        return _benchmark(env, task)
 
     report = _report(policy=watched)
     flew, done = np.sum([count() for count in went_off], axis=0).tolist()
     assert report["orders"] == 4
     assert report["done"] == done
     assert report["share_done"] == done / 4
-    assert done == flew >= 1
+    assert done == flew == 4
     assert report["deadline"] == UTILITY_DEADLINE
     seconds = report["seconds_to_done"]
     assert 0.0 < seconds["median"] <= UTILITY_DEADLINE
@@ -229,6 +239,7 @@ def test_the_exam_reports_the_share_of_utility_orders_done_and_the_time_to_done(
 
 def test_every_utility_order_is_done_when_the_throwers_stand_still() -> None:
     def standing(env: Level1Env, task: Task) -> Level1Policy:
+        _outlast(env)
         scripted = ScriptedLevel1Policy(env, task.area)
 
         def policy(obs: Observation) -> Action:
@@ -271,7 +282,7 @@ class _Scripted:
         self.strength = strength
 
     def __call__(self, env: Level1Env, task: Task) -> Level1Policy:
-        return scripted_benchmark(env, task)
+        return _benchmark(env, task)
 
 
 def _stand_in_games(sim_map: Any, config: Any, learner: Any, other: Any, *args: Any, **kw: Any) -> Any:

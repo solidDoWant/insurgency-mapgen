@@ -65,13 +65,13 @@ def _shout(env: Level1Env) -> np.ndarray[Any, Any]:
     return SPOT
 
 
-# Each sound, and the distances inside and outside its hearing range: 4,000 units at 90 dB, 9,000 at 140 dB and 500
+# Each sound, and the distances inside and outside its hearing range: 4,000 units at 90 dB, 9,000 at 140 dB and 1,000
 # for the close voice.
 SOUNDS: dict[str, tuple[Callable[[Level1Env], np.ndarray[Any, Any]], float, float]] = {
     "landing": (_landing, 3900.0, 4500.0),
     "launcher firing": (_firing, 8900.0, 9500.0),
     "launcher impact": (_impact, 8900.0, 9500.0),
-    "shout": (_shout, 450.0, 550.0),
+    "shout": (_shout, 950.0, 1050.0),
 }
 every_sound = pytest.mark.parametrize("sound", SOUNDS)
 
@@ -161,7 +161,7 @@ def test_the_bearing_and_distance_are_from_where_the_listener_stood() -> None:
 
 
 def test_a_second_landing_from_the_same_thrower_leaves_the_first_row_in_place() -> None:
-    env, _ = _made("landing", walker_at=1000.0)
+    env, _ = _made("landing", walker_at=3000.0)  # too far for the voice of the thrower
     first = env.observation()
     _tick(env, 30)
     _throw(env, thrower=MAKER, target=0, fuse_left=200)
@@ -196,17 +196,21 @@ def _order(env: Level1Env, kind: int) -> None:
 @pytest.mark.parametrize("kind", [FRAG, LAUNCHER])
 def test_a_throw_and_a_shot_played_by_the_simulator_are_heard_in_their_tick_and_stay_as_they_were(kind: int) -> None:
     env = _env(voices=False)  # the maker's own shout would hide a landing that nobody heard
+    # A frag is cooked to go off as it lands, so its maker holds it for about five seconds: nobody may die before that.
+    env.batch.state["health"] = np.full_like(np.asarray(env.batch.state["health"]), 1e6)
     _order(env, kind)
     own_slot = _own(env)["command_agent"].shape[1] - env.batch.team.shape[0] + MAKER
     heard: list[tuple[int, Observation]] = []
-    for _ in range(20):
+    for _ in range(60 if kind == FRAG else 20):
         env.step(_goto(env, max(a.id for a in env.sim_map.areas)))
         obs = env.observation()
         if _known(obs, WALKER)[0]:
             heard.append((int(env.batch.tick), obs))
     own = _own(env)
     assert int(np.asarray(own["command_state"])[0, own_slot]) in (PENDING, GONE_OFF)
-    made = np.asarray(own["release"] if kind == FRAG and "release" in own else own["command_tick"])[0, own_slot]
+    made = int(np.asarray(own["release" if kind == FRAG else "command_tick"])[0, own_slot])
+    if kind == FRAG:  # the throw makes no sound of its own: the frag is heard as it lands
+        made += round(float(np.asarray(own["land_air"])[0, own_slot]) / TICK)
     # The premise: the listener was alive and moved while the row was there.
     where, bearings = set(), set()
     for tick, obs in heard:
