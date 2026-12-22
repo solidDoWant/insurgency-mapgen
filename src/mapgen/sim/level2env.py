@@ -50,9 +50,9 @@ from scipy.sparse.csgraph import dijkstra
 from mapgen.sim import kit_values, weapon_stats
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
+from mapgen.sim.doors import DoorFeatures
 from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.explosives import ExplosiveTables
-from mapgen.sim.doors import DoorFeatures
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, JaxTeam
