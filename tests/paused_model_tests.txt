@@ -17,7 +17,6 @@ tests/sim/test_team_critic.py
 tests/sim/test_stage_checkpoint.py
 tests/sim/test_stage_guards.py
 tests/sim/test_stage_handover_widths.py
-tests/sim/test_stage_lr_schedule.py
 tests/sim/test_stage_resume.py
 tests/sim/test_stage_samples.py
 tests/sim/test_rehearsal.py
@@ -49,7 +48,6 @@ tests/sim/test_level0_stage_rewards.py
 tests/sim/test_level0_orders_reward.py
 tests/sim/test_level0envpickup.py
 tests/sim/test_level0_damage_exams.py
-tests/sim/test_level0orderstages.py
 tests/sim/test_level0exam.py
 tests/sim/test_examcache.py
 tests/sim/test_exam_bot_collision.py

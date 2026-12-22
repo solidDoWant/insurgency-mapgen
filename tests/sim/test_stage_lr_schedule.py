@@ -97,9 +97,8 @@ def _rule_exam(stage: curriculum.StageDeclaration, rule: curriculum.ExamRule, sh
     scripted = 0.5
     # A rule with a margin (a time allowed beyond the benchmark's) puts its line that far from the benchmark.
     policy = scripted + sign * (rule.margin - shortfall)
-    return {
-        "holdout": {"policy": {rule.metric: policy}, "scripted": {rule.metric: scripted}, "spread": {rule.metric: band}}
-    }
+    scores = {"policy": policy, "scripted": scripted, "spread": band}
+    return {rule.split: {who: {rule.metric: value} for who, value in scores.items()}}
 
 
 def _scripted_rules() -> list[Any]:
@@ -117,9 +116,10 @@ def test_a_scripted_parity_rule_ties_inside_the_exam_spread_and_fails_outside_it
     stage: curriculum.StageDeclaration, rule: curriculum.ExamRule
 ) -> None:
     by_key = {m.key: m for m in stage.metrics}
-    band = 0.0625
+    # A shortfall under the rule's resolution never counts, so the exam's spread here is wider than that.
+    band = max(0.0625, 2.0 * rule.resolution_of())
     inside = rule.achieved(by_key, _rule_exam(stage, rule, band, band), None)
-    outside = rule.achieved(by_key, _rule_exam(stage, rule, band + 0.015625, band), None)
+    outside = rule.achieved(by_key, _rule_exam(stage, rule, 1.25 * band, band), None)
     assert inside is not None
     assert outside is not None
     assert inside >= 0
