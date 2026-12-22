@@ -71,6 +71,16 @@ CARRIED_BY: Final[dict[str, str]] = {
 IMPORTED_NOT_PLAYED: Final[dict[tuple[str, str], str]] = {
     ("round.cache_destroy", "level1"): "every level 1 map has one stage, and its objective is None",
     ("w56.cache_by_explosive", "level1"): "every level 1 map has one stage, and its objective is None",
+    ("round.counterattack", "level1"): "every level 1 map has one stage, and its objective is None",
+    ("round.capture_progress", "level1"): "every level 1 map has one stage, and its objective is None",
+    ("round.capture_respawn", "level1"): "every level 1 map has one stage, and its objective is None",
+    ("round.capture_heal", "level1"): "every level 1 map has one stage, and its objective is None",
+    ("w18.weapon_switch", "level0"): "a bot of level 0 carries one gun",
+    ("sight.flashlight", "level2"): "darkness hides nobody there: level 2 has no position noise",
+    ("sight.night_vision", "level2"): "darkness hides nobody there: level 2 has no position noise",
+    ("w45.grenade_bounce", "level1"): "a throw is cooked to go off as it lands",
+    ("w45.grenade_bounce", "level2"): "a throw is cooked to go off as it lands",
+    ("w37.penetration", "level0"): "level 0 has one opposing body, so a round meets nobody behind it",
 }
 
 # A rule whose code is written and that no level plays yet, with the reason. Nothing in `src` reads its

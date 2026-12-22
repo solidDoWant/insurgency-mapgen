@@ -497,8 +497,8 @@ rows:
     value: "A target in the beam gets light up to the full-light level: the cosine of its angle off the view to the 4th power, a half at 400 units (the shape of row `sight.glare`, not measured). The lamp shows inside 90 degrees of the beam, a laser inside 15 degrees, and darkness does not hide a user whose lamp shows. The light counts only with `position_noise.darkness`, which is off by default. The switch `siderail_order` is a level-1 choice. No level-1 head gives the order yet. `mp_flashlight` 0 on the live server does not turn a weapon light off (static read: only `FAllowFlashlight` reads it)."
     implemented_at: [mapgen.sim.weaponlights.beam_light]
     engine_check: none
-    parity_case: unguarded
-    used_by: [level1, level2]
+    parity_case: none
+    used_by: [level1]
     owner: "#4506"
   - id: sight.night_vision
     rule: "Night vision goggles take the darkness away for their wearer alone."
@@ -506,8 +506,8 @@ rows:
     value: "The wearer has no share of missing light. On the server the goggles only play a sound and set a networked switch (static read of `CINSGearNVG::OnBeginUse` and `OnEndUse`), so no bot reacts to them. The TUG 3.9 theater sells them to Security on every map for 0 points in the accessory slot. No stock co-op map is a night map, so they matter only in dark rooms. The effect counts only with `position_noise.darkness`, which is off by default. No level-1 head gives the order yet, and no kit writes `night_vision_gear` yet."
     implemented_at: [mapgen.sim.weaponlights.dark_share]
     engine_check: none
-    parity_case: unguarded
-    used_by: [level1, level2]
+    parity_case: none
+    used_by: [level1]
     owner: "#4506"
   - id: gun.laser
     rule: "A laser sight changes no bullet. It only shows its user."
@@ -751,8 +751,8 @@ rows:
     value: "`ShouldStartCounterWave`, `CounterWaveStarted` and `Think` of the checkpoint mode (server library sha256 5d7fa541, static read). It lasts 65 s from the capture, 120 s on the last point. One wave at 12 s, on the last point two at 20 s and 80 s, each of the team times 0.45 + 0.55 x the share of the attackers alive, rounded down, at most the dead. The rounding is not read. It ends early 10 s after the last wave if no defender is alive. Start: a whole number from 1 to 1.25 x attackers (rounded down) is not above the attackers alive, never with one of several alive, 50% with a single attacker. `counterattack_always` and `counterattack_disable` replace the draw. The clock of the round shows 10 s more than the duration. Level 1 runs the same rules, but its stages have nothing to capture. The `round_rules` step of the engine check played a counterattack that is not on the last point: the wave came after 12.0 s, it ended after 65.1 s with a defender alive and after 22.0 s with none (`round_rules.counter_held`, `round_rules.counter_killed` of `tests/fixtures/engine_golden.json`). The last point, the draw of the start and a zone that is taken back are not measured."
     implemented_at: [mapgen.sim.jaxbatch.JaxCheckpointRules]
     engine_check: tests/sim/test_checkpoint.py::test_the_last_counterattack_has_two_waves_and_ends_early_after_both
-    parity_case: unguarded
-    used_by: [level1, level2]
+    parity_case: none
+    used_by: [level2]
     owner: "#4311"
   - id: round.capture_progress
     rule: The team with more living players in a capture zone moves its progress. A capture completes only with no defender in the zone.
@@ -760,8 +760,8 @@ rows:
     value: "`CTrigger_CaptureZone::ZoneThink` and `AdjustCaptureSpeed` of the checkpoint mode (server library sha256 5d7fa541, static read). With d players more: 1 + 0.25 x min(d - 1, 5), where 1 is a capture in 30 s. A capturing team loses 0.25 for each enemy in the zone, down to 0. The defenders push a capture back twice as fast, and faster by their number only with no attacker in the zone. The `round_rules` step of the engine check played it (`round_rules.*` of `tests/fixtures/engine_golden.json`): 30.1 s for one attacker, 15.1 s for five, 13.5 s for six, no progress at two against two, and a full zone waits for its last defender. One defender empties 15 s of progress in 7.5 s, and two against one attacker are not faster. Equal numbers or an empty zone hold the progress (mp_cp_deteriorate_time 0). The cache timer restarts. Level 1 runs the same rules, but its stages have nothing to capture."
     implemented_at: [mapgen.sim.checkpoint.capture_speed]
     engine_check: tests/sim/test_checkpoint.py::test_the_larger_team_moves_the_progress_of_a_zone
-    parity_case: unguarded
-    used_by: [level1, level2]
+    parity_case: none
+    used_by: [level2]
     owner: "#4309"
   - id: round.clock_and_end
     rule: The round clock starts again at each objective. If the clock runs out, the round ends. If no attacker is alive, the attackers lose. Dead defenders do not end the round.
@@ -769,7 +769,7 @@ rows:
     value: "`mp_roundtime` for each objective: the game default is 210 s, and the servers and the simulator use 900 s. A counterattack has its own clock (row `round.counterattack`). `CINSRules_Checkpoint::Advance` sets the whole `mp_roundtime` again (server library sha256 5d7fa541). The capture of the last objective wins the round for the attackers. A round that the clock ends has the outcome `time_limit`. Level 1 plays the same rules in the stages with respawns."
     implemented_at: [mapgen.sim.jaxbatch.JaxCheckpointRules]
     engine_check: tests/sim/test_checkpoint.py::test_a_capture_just_before_the_clock_runs_out_gives_the_next_objective_a_full_clock
-    parity_case: unguarded
+    parity_case: round_end
     used_by: [level1, level2]
     owner: "#50"
   - id: round.no_waves
@@ -787,8 +787,8 @@ rows:
     value: "`CINSRules_Checkpoint::OnPointChangeTeam`, then `Advance` (server library sha256 5d7fa541). The last capture respawns nobody. Level 1 runs the same rules, but its stages have nothing to capture. The `round_rules` step of the engine check saw the dead of both teams come back in the tick of the capture (`round_rules.respawn.spawns_at_capture` of `tests/fixtures/engine_golden.json`)."
     implemented_at: [mapgen.sim.jaxbatch.JaxCheckpointRules]
     engine_check: tests/sim/test_checkpoint.py::test_a_capture_brings_back_the_dead_of_both_teams_at_the_next_spawns
-    parity_case: unguarded
-    used_by: [level1, level2]
+    parity_case: none
+    used_by: [level2]
     owner: "#4313"
   - id: round.capture_heal
     rule: A capture gives each living player of the capturing team half of its missing health.
@@ -796,8 +796,8 @@ rows:
     value: "(100 - health) / 2, rounded down to a whole point, in `CINSRules_Checkpoint::OnPointChangeTeam` (server library sha256 5d7fa541). The game skips stock bots, but not our puppets. Level 1 runs the same rules, but its stages have nothing to capture. The `round_rules` step of the engine check measured 70 health after a capture at 40 (`round_rules.heal.health_after` of `tests/fixtures/engine_golden.json`)."
     implemented_at: [mapgen.sim.jaxbatch.JaxCheckpointRules]
     engine_check: tests/sim/test_checkpoint.py::test_a_capture_gives_living_attackers_half_of_their_missing_health
-    parity_case: unguarded
-    used_by: [level1, level2]
+    parity_case: none
+    used_by: [level2]
     owner: "#4313"
   - id: round.preround
     rule: The game stops movement and blocks damage for a time before the round starts.
@@ -1121,8 +1121,8 @@ rows:
     value: "each gun's own holster and draw time: the length of the two sequences of its view model. The read gives exactly the eight measured holsters (m4a1, akm, mp5, m14 and m590 0.5588 s, rpk 0.6875 s, m9 and makarov 0.4571 s). Five guns (c96carbine, enfield, m1918bar, m1garand, sten) draw about 1.5 times faster in the game than their model, so they take the measured draw. Their holster is the model's and may be too long. Slings and two perks make a switch faster (row `gun.attachment_rates`)."
     implemented_at: [mapgen.sim.jaxguns.switch_guns]
     engine_check: tests/sim/test_second_gun.py::test_a_switch_takes_the_measured_holster_and_draw_of_the_two_guns
-    parity_case: unguarded
-    used_by: [level0, level1]
+    parity_case: none
+    used_by: [level1]
     owner: "#4024, #3703"
   - id: w19.draw_after_throw
     rule: "After a throw the gun can fire again only once it is drawn. That holds for every bot, whatever its orders or its trigger say. No reload starts before that."
@@ -1238,7 +1238,7 @@ rows:
     value: "rate = base x stance factors / (1 + (d / half distance)^2). Base rates rifle 0.9, smg 0.8, shotgun 1.2, sniper 0.6. Half distances 1200, 700, 350 and 3000 units. Reaction 0.3 s. All are for calibration to fit."
     implemented_at: [mapgen.sim.settings.EngagementParams, mapgen.sim.jaxmotor.landing_damage]
     engine_check: none
-    parity_case: unguarded
+    parity_case: none
     used_by: [level1]
     owner: "#3928, #50: signed as a model choice"
   - id: w31.bullet_damage_model
@@ -1301,8 +1301,8 @@ rows:
     value: "bodies, level 1 bullet model: a round along a line hits every opponent on it, nearest first. Each hit takes the ammo penetration power at its distance minus the penetration value P. At 0 or less the round stops. Damage is scaled by the ammo penetration-damage curve read at P, before the cap at full health and the rounding. A body adds its cost 35 (TUG 3.9) times its thickness 16 (an assumed width) to P. Level 0 has one opposing body, so a round has nothing behind it. Walls, level 0: `mapgen.sim.bullet_pierce.solid_on_line` adds up the solid on the line of a round times the cost of its material, and the share of the damage follows from the sum. A wall of unknown material or a too thick one stops the round, and so does every wall for a launcher's round. The rounds of one step share one line. `mapgen.sim.wall_penetration` states the same rule for a list of surfaces. Levels 1 and 2 have no walls in it yet (#4058). The engine confirms the wall rule: 10 bullets each of 5.45 and 7.62x51 behind no wall, 4.06 and 12.08 units of wall took 244/0/0 and 478/48/48, as the rule gives at 50 a unit. In the running game every brush face and displacement has the default surface property (447 traced points, all index 0: walls, wood, glass, grate, sand, displacement), so its cost is 50 and never halved, whatever the texture's file says. The trace read the index, not the name, and no static prop. Rule: the bullet-penetration page of the developer docs."
     implemented_at: [mapgen.sim.bullet_pierce.chain_factors]
     engine_check: "tests/sim/test_wall_penetration.py::test_a_target_behind_a_brush_wall_loses_what_the_engine_measured"
-    parity_case: unguarded
-    used_by: [level0, level1]
+    parity_case: through_a_body
+    used_by: [level1, level2]
     owner: "#4045: bodies #4057, walls #4058. No run measured the thickness of a body"
   - id: w38.damage_falloff
     rule: "Damage falls with distance. The `maxrange` key can stop a bullet."
@@ -1328,7 +1328,7 @@ rows:
     value: "`mp_friendlyfire_damage` 0.25 and `mp_friendlyfire_damage_spawnarea` 0, the defaults of the server library. The server cfg sets neither. The game applies them to every damage type. The simulator has them as `GameSettings` fields and does not apply them to bullets yet."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: tests/sim/test_friendly_damage.py::test_the_teammates_loss_agrees_with_the_loss_measured_in_the_game
-    parity_case: unguarded
+    parity_case: frag_damage_own_side
     used_by: [level1, level2]
     owner: "#4255: bullets"
   - id: w40.target_shoots_back
@@ -1382,7 +1382,7 @@ rows:
     value: "level 2 kit: frag 1, smoke 1, launcher 1."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
-    parity_case: unguarded
+    parity_case: explosives_used
     used_by: [level1, level2]
     owner: "#4354, #4355"
   - id: w44.throw_area_level
@@ -1391,7 +1391,7 @@ rows:
     value: "One table answers both which throws exist and where they land. The mask, the throw feature and the throw read it. Its flight is that of level 0 (`w45.throw_flight`). The low arc is used when it is clear, else the high arc. There is no smallest distance, as in the game: a player can throw at the area it stands in. A player's throw and a scripted throw read the same table. The table is read again when the grenade leaves the hand, from the area where the thrower is then, and the aim leads for the thrower's velocity, so the grenade lands at the target. When no arc goes from there to the target, the landing point of the press moves by the thrower's way and velocity, and stops at a wall. A throw needs an arc at the press. The thrower stands at the centre of its area in the table, which is an approximation."
     implemented_at: [mapgen.sim.grenadetable.build]
     engine_check: tests/sim/test_throw_flight.py::test_the_recorded_molotov_throw_touches_the_floor_at_the_recorded_tick_and_distance
-    parity_case: unguarded
+    parity_case: throw_reaches_area
     used_by: [level1, level2]
     owner: "#4393"
   - id: w45.throw_flight
@@ -1400,7 +1400,7 @@ rows:
     value: "theater throw speed, roll speeds and fuse. The grenade falls at `sv_gravity` 800 times its own `Gravity` factor, which is 0.85 unless the theater sets it, so 680. It leaves from 18 units ahead of the eye, and an underhand throw also 8 units to the right. A wall stops that start point. The grenade adds the whole velocity of the thrower to the throw, on all three axes and in every stance and mode. These come from a static read of `CINSGrenadeBase::ThrowGrenade` and `GetGrenadeOrigin`. The aim of the scripted throws leads for that velocity (this project's own choice, as a player does). A logged molotov fits 680: it touches the floor on tick 28 after 443.85 units. Throws of a thrower that was told to run sideways at 150 units per second touch the floor on the tick and at the distance ahead of a standing throw, and 58 to 61 units to the side. That is about 140 units per second. The speed at the release was not logged. Throw speed 1000 (prone 620) and roll speeds 425 and 250 (prone 350 and 200) are read from the owner's theater. The engine re-run on four stock floor materials shows the same first touch on every pad (m67 tick 27, m18 tick 26). So the flight to the first contact does not depend on the pad. The pad changes only the roll after it (see `w45.grenade_bounce`)."
     implemented_at: [mapgen.sim.grenadeenv.fly]
     engine_check: tests/sim/test_throw_flight.py::test_the_recorded_molotov_throw_touches_the_floor_at_the_recorded_tick_and_distance
-    parity_case: unguarded
+    parity_case: throw_flight
     used_by: [level0, level1, level2]
     owner: "#4362"
   - id: w45.impact_explosives
@@ -1418,8 +1418,8 @@ rows:
     value: "Fitted to the `grenade_bounce.*` rows. A contact takes all of the speed into the surface. Friction takes 0.56 (m67) or 0.45 (m18) of that speed off the speed along the surface. The grenade then slows down by a constant for each shape and floor, 303 to 439 units per second squared. No grenade rises more than 7 units off a floor, so the model has no rebound. A wall drops a grenade at its foot. A fence and glass that does not break stop it as a wall does. A pane takes 0.6 of its speed and breaks, and it flies on (static read of `CGrenadeThrownBase::ResolveFlyCollisionCustom`: 10 damage to a breakable, and a pane has 10 health at most; not measured). In the simulator the pane is whole again for the next grenade, and a molotov goes off at it. The measured share 0.36 to 0.38 of the speed after the wall is the part of one tick before the contact: the same throws end 6 units from it. The product of the friction of the grenade (0.8) and of the floor (0.8) gives 435 at the fall of 680, and the m67 on metal needs 439. So the engine multiplies the two values. The throw distances `grenade.*.overhand.0.0.distance` are not in the fit, and the model gives them within 3%. A single stop is an example: on two maps with the same pads it moved by up to 6%. Not measured: the slide of the f1, flash and incendiary (as the m67), a slope, and a contact at an angle to a wall. A cooked throw goes off as it lands, so the scripted throws do not slide."
     implemented_at: [mapgen.sim.grenadebounce.settle]
     engine_check: tests/sim/test_grenade_bounce.py::test_a_grenade_travels_as_far_as_measured_on_each_floor
-    parity_case: unguarded
-    used_by: [level0, level1, level2]
+    parity_case: none
+    used_by: [level0]
     owner: "#4362"
   - id: w46.release_and_fuse
     rule: "A grenade leaves the hand a measured time after the press, and the fuse starts at a measured time. Cooking shortens the flight."
@@ -1427,7 +1427,7 @@ rows:
     value: "release 1.81 s overhand and 1.48 s underhand. The molotov has one throw, released after 2.14 s. A cooked grenade leaves the hand 0.09 s after the end of the cook. This is a fit to the distances of two throws held for 2.5 s, and two others agree with it. Fuse starts 1.39 s (m84: 1.44 s) after the press, overhand, or at the release, underhand. The landing table holds the cook, the release and the blast of each kind, and levels 1 and 2 play them for players and for scripted throws. The time from the press to the blast does not depend on the release of an uncooked throw. The throw distances do, and they are checked too (`test_the_throw_distances_that_are_not_in_the_fit_agree`)."
     implemented_at: [mapgen.sim.grenadeenv.press_seconds]
     engine_check: tests/sim/test_grenadetable.py::test_each_kind_goes_off_at_its_own_time_from_the_press
-    parity_case: unguarded
+    parity_case: throw_fuse_steps
     used_by: [level0, level1, level2]
     owner: "#4240"
   - id: w47.armed_grenade_at_death
@@ -1436,7 +1436,7 @@ rows:
     value: "measured rules, behind `fuse_timing`. It is on in every stage of level 1, and level 2 plays the features of the last one. A dropped molotov breaks as it reaches the ground, 0.47 s after the death. The switch away from an armed grenade is checked too (`test_a_switch_away_from_an_armed_grenade_does_what_the_game_measured`): the smoke and the flash go off in the hand, and the molotov is kept."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: tests/sim/test_engine_value_checks.py::test_a_holder_killed_with_an_armed_grenade_drops_it_and_it_goes_off_after_the_measured_time
-    parity_case: unguarded
+    parity_case: armed_grenade_at_death
     used_by: [level1, level2]
     owner: "#4240"
   - id: c4.blast
@@ -1625,7 +1625,7 @@ rows:
     value: "13 measured rows for flight and timing. The wobble is a static read of `CBaseRocketMissile::AccelerateThink`: at the launch and then every `rocketwobblefrequency` seconds the nose turns by an even draw of up to `rocketwobble` degrees each way in yaw and in pitch, and the turns add up. Its first turn gives the measured first motion of the RPG-7 (0.5 degrees on each axis), so the launchers have no other spread. The turn later in the flight is not checked against the game. No level turns launchers on."
     implemented_at: [mapgen.sim.launcher_flight.fly, mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: tests/sim/test_launcher_flight.py::test_a_rocket_leaves_as_wide_as_measured
-    parity_case: unguarded
+    parity_case: launcher_flight
     used_by: [level1, level2]
     owner: "#3962, #50: signed as later"
   - id: w55.launcher_level0
@@ -1679,7 +1679,7 @@ rows:
     value: "engine measurements. Items do not move after the drop. The empty clip is a static read of the server library (`CanBeDropped`). `drop_on_death` also knows the weapon slots: only primaries drop. The levels give it no slots yet, so each gun they play counts as a primary."
     implemented_at: [mapgen.sim.jaxdrops.drop_on_death]
     engine_check: tests/sim/test_engine_value_checks.py::test_a_dropped_gun_is_never_removed_or_moved_and_the_measured_twenty_drops_all_stay
-    parity_case: unguarded
+    parity_case: drop_on_death
     used_by: [level1, level2]
     owner: "#3921"
   - id: w60.pickup_search
@@ -1697,7 +1697,7 @@ rows:
     value: "0.0312 s plus the draw time of the picked-up gun. Carried mk18 magazines load into a picked-up m4a1. Carried m249 magazines do not, and sterling magazines do not load into an mp5 (`ammo_pickup.*` in the golden values, checked by `test_pickup_magazines.py`). The last two have one ammunition type, but a sterling magazine holds 34 rounds and an mp5 takes 30: that the size is the reason is our reading. Loose shells of one type are kept too, which is not measured. Ammo boxes and ammo-only pickups are not simulated. A bot takes an item with level 0's use press, which counts only for a pickup order (`level0order.with_use`). Level 1's pickup head may still only choose none (`level1heads.PICKUPS_PLAYED`): level 0 has no training with pickup orders yet."
     implemented_at: [mapgen.sim.jaxdrops.pickup_taking]
     engine_check: tests/sim/test_engine_value_checks.py::test_a_picked_up_gun_fires_the_measured_time_after_it_is_drawn_and_is_not_racked_again
-    parity_case: unguarded
+    parity_case: pickup
     used_by: [level1, level2]
     owner: "#3921"
   - id: w62.item_limit
@@ -1706,7 +1706,7 @@ rows:
     value: "The game removes an item 45 s after the drop if no player is where they could see it. With more than 50 items it removes one at a time, seen or not (static read of the server library). The measured items that stayed over 120 s, and the 20 drops that all stayed, had a player near. The simulator never removes an item, so it keeps one too long only where nobody is near. Its capacity is at least 20 and must not be above 50."
     implemented_at: [mapgen.sim.jaxdrops.MIN_ITEM_LIMIT]
     engine_check: none
-    parity_case: unguarded
+    parity_case: item_limit
     used_by: [level1, level2]
     owner: "#4251: not signed. The old signature on #50 was for \"items never leave\", before the rule was read"
   - id: w63.ordered_pickup

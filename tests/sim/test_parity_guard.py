@@ -11,7 +11,6 @@ The tables of all rules are here. `OTHER_FILES` names the files that play a part
 from __future__ import annotations
 
 import functools
-import math
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, Literal
@@ -19,11 +18,13 @@ from typing import Any, Literal
 import numpy as np
 import pytest
 
+from mapgen.sim import jaxdrops, jaxguns
 from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH
 from mapgen.sim.jaxguns import NONE
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
 from mapgen.sim.regions import RegionSource
 from tests.sim import parity_puppets as puppets
+from tests.sim import parity_squads as squads
 from tests.sim import parity_world as world
 from tests.sim.parity_world import Point, Trace
 
@@ -385,6 +386,110 @@ def _pickup_search(level: str) -> float:
 # A random rule gives many seeded samples instead of one number. The means of two worlds may differ by this many
 # standard errors of their difference.
 STANDARD_ERRORS = 4.0
+
+
+def _from_target(blast: squads.Played) -> float:
+    """How far from the middle of the asked area the blast of a round went off."""
+    off = np.linalg.norm(blast.blast_from[-1][:, :2] - np.asarray(squads.THERE[:2]), axis=1)
+    return float(np.nanmin(off))
+
+
+def _explosives_used(level: str) -> float:
+    """The grenades that a thrower who asks at every step throws in the round: 1 of 1 (tens), then 2 of 2 (units)."""
+    one, two = squads.of(level)["frag"], squads.of(level)["two_frags"]
+    return 10.0 * (one.left[0] - one.left[-1]) + float(two.left[0] - two.left[-1])
+
+
+def _throw_reaches_area(level: str) -> float:
+    """How far from the middle of the asked area the grenade goes off, plus 1000 for a throw at an area that no
+    throw gets into."""
+    shed = squads.of(level)["at_the_shed"]
+    return _from_target(squads.of(level)["frag"]) + 1000.0 * float(shed.left[0] - shed.left[-1])
+
+
+def _throw_flight(level: str) -> float:
+    """How far a grenade goes off from where it was thrown at, when its thrower runs as it leaves the hand: the aim
+    leads for the run."""
+    if level == "level0":
+        return float(np.linalg.norm(squads.level0(squads.RUN).blast[:2] - np.asarray(squads.THERE[:2])))
+    return _from_target(squads.of(level)["running"])
+
+
+def _fuse_time(level: str) -> float:
+    """The steps from the press to the blast of a cooked throw."""
+    return float(squads.level0().steps if level == "level0" else squads.of(level)["frag"].went_off())
+
+
+def _armed_grenade_at_death(level: str) -> float:
+    """The steps from the press to the blast when the thrower dies after the fuse is lit, plus 1000 times the same for
+    a thrower who dies before."""
+    played = squads.of(level)
+    for name in ("dies_with_it", "dies_before"):
+        blast = played[name].blast_from[-1]
+        assert np.nanmax(np.abs(blast[:, :2] - np.asarray(squads.HERE[:2]))) < 1.0, "it went off where the holder died"
+    return played["dies_with_it"].went_off() + 1000.0 * played["dies_before"].went_off()
+
+
+def _own_side_damage(level: str) -> float:
+    """The health that a frag takes from the thrower's teammate, plus 1000 times what it takes from the thrower."""
+    lost = squads.of(level)["frag"].lost()
+    assert 0.0 < lost[squads.MATE] < lost[squads.FOE]
+    return float(lost[squads.MATE] + 1000.0 * round(float(lost[squads.THROWER]), 1))
+
+
+def _launcher_flight(level: str) -> Samples:
+    """For each of many launcher rounds fired along y, how far to the side of the line it goes off, plus 10 times its
+    steps in the air. (Along the line it goes off where a step ends, so the aim error hardly shows there.)"""
+    rounds = [squads.of(level)[name] for name in squads.LAUNCHER_ROUNDS]
+    aside = [float(np.nanmax(np.abs(shot.blast_from[-1][:, 0] - squads.HERE[0]))) for shot in rounds]
+    return np.asarray([off + 10.0 * shot.went_off() for off, shot in zip(aside, rounds, strict=True)])
+
+
+def _drop_on_death(level: str) -> float:
+    """What lies where the thrower died: its rounds in the gun, plus 100 for each gun, 1000 for each grenade item and
+    10000 for each grenade in them."""
+    scene = squads.of(level)["attackers_die"]
+    items = {name: column[1] for name, column in scene.items.items()}
+    here = (items["kind"] != jaxdrops.FREE) & (np.abs(items["pos"] - np.asarray(squads.HERE)).max(axis=-1) < 1.0)
+    guns, grenades = here & (items["kind"] == jaxdrops.FIREARM), here & (items["kind"] == jaxdrops.GRENADE)
+    assert scene.guns["clip"][1][squads.THROWER] == 0, "the dead bot has no rounds left"
+    return float(
+        items["rounds"][guns].sum() + 100 * guns.sum() + 1000 * grenades.sum() + 10000 * items["count"][grenades].sum()
+    )
+
+
+def _item_limit(level: str) -> float:
+    """The items of a full world at the end of a scene in which a bot died, plus 100 for each that is a gun."""
+    items = squads.of(level)["crowded"].items
+    assert np.array_equal(items["pos"][0], items["pos"][-1]), "no item moves"
+    return float((items["kind"][-1] != jaxdrops.FREE).sum() + 100 * (items["kind"][-1] == jaxdrops.FIREARM).sum())
+
+
+def _pickup(level: str) -> float:
+    """The seconds until a gun just picked up can fire, plus 10 for each round in it and 1000 for each round left with
+    its new owner's old gun, for a gun that is racked and not being reloaded."""
+    scene = squads.of(level)["picks_up"]
+    gun = {name: column[squads.USE + 1][squads.MATE] for name, column in scene.guns.items()}
+    assert gun["racked"]
+    assert gun["kind"] == jaxguns.NONE
+    left = scene.items["rounds"][squads.USE + 1][0]
+    return float(gun["wait"] + 10.0 * (gun["clip"] + gun["mags"].sum()) + 1000.0 * left)
+
+
+def _through_a_body(level: str) -> float:
+    """The health a round takes from the enemy behind the one it hits."""
+    first, second = squads.health_behind(level)
+    assert 0.0 < second < first
+    return second
+
+
+def _round_end(level: str) -> float:
+    """The step at which a round ends when nothing happens, plus 1000 times the step at which it ends when all attackers
+    die and 1000000 times the step at which it ends when all defenders die."""
+    ends = [_first_step(squads.of(level)[name].over) for name in ("quiet", "attackers_die", "defenders_die")]
+    return ends[0] + 1000.0 * ends[1] + 1000000.0 * ends[2]
+
+
 # Each rule: what is measured in a world, and how far two worlds may differ (in the unit of the measure). A rule of
 # samples has no tolerance here: its samples give it.
 RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
@@ -442,7 +547,32 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "sight_through_smoke": (functools.partial(obscured, "smoke"), 0.0),
     "sight_through_fire": (functools.partial(obscured, "fire"), 0.0),
     "sight_fog_at_range": (functools.partial(obscured, "fog"), 0.0),
+    "explosives_used": (_explosives_used, 0.0),
+    "throw_reaches_area": (_throw_reaches_area, 0.01),
+    "throw_flight": (_throw_flight, 1.0),
+    "throw_fuse_steps": (_fuse_time, 0.0),
+    "armed_grenade_at_death": (_armed_grenade_at_death, 0.0),
+    "frag_damage_own_side": (_own_side_damage, 0.01),
+    "launcher_flight": (_launcher_flight, None),
+    "drop_on_death": (_drop_on_death, 0.0),
+    "item_limit": (_item_limit, 0.0),
+    "pickup": (_pickup, 1e-4),
+    "round_end": (_round_end, 0.0),
+    "through_a_body": (_through_a_body, 0.01),
 }
+# Rules that level 0 does not play: level 2 is compared with level 1.
+NO_LEVEL_0 = (
+    "explosives_used",
+    "throw_reaches_area",
+    "armed_grenade_at_death",
+    "frag_damage_own_side",
+    "launcher_flight",
+    "drop_on_death",
+    "item_limit",
+    "pickup",
+    "round_end",
+    "through_a_body",
+)
 # Level 2's bots fire and reload by their scripted skills, not on an order to hold the trigger, so the gun rules are
 # played in level 0 and level 1 only.
 GUN_RULES = (
@@ -493,12 +623,15 @@ def test_a_shot_case_names_both_guns_when_a_level_fires_another_one(monkeypatch:
         _shot_far("level1")
 
 
-def _means(reference: float | Samples, other: float | Samples) -> tuple[float, float, float]:
-    """The means of two worlds' samples, and how far they may differ: `STANDARD_ERRORS` of their difference."""
-    first, second = np.asarray(reference, np.float64), np.asarray(other, np.float64)
-    error = math.sqrt(first.var(ddof=1) / len(first) + second.var(ddof=1) / len(second))
-    assert error > 0.0, "every sample is the same, so the samples say nothing about the rule"
-    return float(first.mean()), float(second.mean()), STANDARD_ERRORS * error
+def _apart(reference: float | Samples, other: float | Samples) -> tuple[float, float, float]:
+    """The means of two worlds' samples, and how far they may differ: `STANDARD_ERRORS` of their difference. Of samples
+    with columns it gives the column whose means are the most standard errors apart."""
+    first, second = (np.asarray(s, np.float64).reshape(len(np.asarray(s)), -1) for s in (reference, other))
+    error = np.sqrt(first.var(axis=0, ddof=1) / len(first) + second.var(axis=0, ddof=1) / len(second))
+    assert error.min() > 0.0, "every sample is the same, so the samples say nothing about the rule"
+    means = first.mean(axis=0), second.mean(axis=0)
+    worst = int(np.argmax(np.abs(means[0] - means[1]) / error))
+    return float(means[0][worst]), float(means[1][worst]), STANDARD_ERRORS * float(error[worst])
 
 
 # The rules by the file that plays them. The files run in parallel, and each keeps the worlds of its rules only.
@@ -533,7 +666,22 @@ SIGHT_RULES = (
     "own_health_one_point_hurt",
     "own_health_nearly_dead",
 )
+SQUAD_RULES = (
+    "explosives_used",
+    "throw_reaches_area",
+    "throw_flight",
+    "throw_fuse_steps",
+    "armed_grenade_at_death",
+    "frag_damage_own_side",
+    "launcher_flight",
+    "drop_on_death",
+    "item_limit",
+    "pickup",
+    "round_end",
+    "through_a_body",
+)
 OTHER_FILES: dict[str, tuple[str, ...]] = {
+    "test_parity_squads.py": SQUAD_RULES,
     "test_parity_moves.py": MOVE_RULES,
     "test_parity_puppets.py": PUPPET_RULES,
     "test_parity_sight.py": SIGHT_RULES,
@@ -542,12 +690,17 @@ OTHER_FILES: dict[str, tuple[str, ...]] = {
 RULES_HERE = tuple(rule for rule in RULES if not any(rule in rules for rules in OTHER_FILES.values()))
 
 
+def reference_level(rule: str) -> str:
+    """The level that the others are compared with: the lowest one that plays the rule."""
+    return "level1" if rule in NO_LEVEL_0 else "level0"
+
+
 def cases(rules: Iterable[str]) -> list[object]:
     """A test case for each of `rules` at each level that plays it."""
     found: list[object] = []
     for rule in rules:
         for level in LEVELS:
-            if rule in NO_LEVEL_2 and level == "level2":
+            if (rule in NO_LEVEL_2 and level == "level2") or level == reference_level(rule):
                 continue
             reason = DISAGREE.get((rule, level))
             marks = [pytest.mark.xfail(strict=True, reason=reason)] if reason else []
@@ -557,17 +710,19 @@ def cases(rules: Iterable[str]) -> list[object]:
 
 @functools.cache
 def _reference(rule: str) -> float | Samples:
-    """Level 0's outcome of `rule`, measured once for all the cases that compare with it."""
-    return RULES[rule][0]("level0")
+    """The outcome of `rule` at its lowest level, measured once for all the cases that compare with it."""
+    return RULES[rule][0](reference_level(rule))
 
 
 def check(rule: str, level: str) -> None:
-    """Fail when `level` gives another outcome than level 0 for the situation of `rule`."""
+    """Fail when `level` gives another outcome than the lowest level that plays `rule` for its situation."""
     measure, tolerance = RULES[rule]
     reference, other = _reference(rule), measure(level)
     if tolerance is None:
-        reference, other, tolerance = _means(reference, other)
-    assert other == pytest.approx(reference, abs=tolerance), f"{rule}: level 0 {reference}, {level} {other}"
+        reference, other, tolerance = _apart(reference, other)
+    assert other == pytest.approx(reference, abs=tolerance), (
+        f"{rule}: {reference_level(rule)} {reference}, {level} {other}"
+    )
 
 
 @pytest.mark.parametrize(("rule", "level"), cases(RULES_HERE))
