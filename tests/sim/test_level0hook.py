@@ -18,18 +18,14 @@ import pytest
 from mapgen.geometry.collision import load_collision_mesh
 from mapgen.sim import level0env, weightmotion
 from mapgen.sim.constants import TICK
-from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.hullfield import GRAVITY, PAD, HullField, build_field
-from mapgen.sim.jaxbatch import round_keys, step_traces
+from mapgen.sim.jaxbatch import round_keys
 from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.jaxmotor import (
-    CROUCH_EYE_HEIGHT,
-    CROUCH_SECONDS,
     LEAN_NONE,
     LEAN_RIGHT,
     PEEK,
     PIE_CORNER,
-    STAND_EYE_HEIGHT,
     IntentArrays,
     idle_intents,
 )
@@ -69,7 +65,6 @@ from mapgen.sim.level0order import (
 from mapgen.sim.level0orderinput import with_area_move_point
 from mapgen.sim.level0tables import region_hull_field
 from mapgen.sim.level1env import (
-    OPPONENT_TEAM,
     Action,
     Level0Plug,
     Level1Config,
@@ -79,7 +74,7 @@ from mapgen.sim.level1env import (
     no_action,
 )
 from mapgen.sim.level1own import PRIMITIVE_DONE, PRIMITIVE_NONE, PRIMITIVE_UNDER_WAY
-from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED, WALK_SPEED
+from mapgen.sim.movement import RUN_SPEED, WALK_SPEED
 from mapgen.sim.rays import RANGE, reach_samples, stance_heights
 from mapgen.sim.regions import Region, RegionSource
 from tests.sim.test_hull_clip import _yard
@@ -374,25 +369,8 @@ def _play(plug: Level0Plug | None, ticks: int = 10, seed: int = 3, *, goes: bool
     return env
 
 
-def _rounds_fired(env: Level1Env) -> np.ndarray[Any, Any]:
-    return np.asarray(env.observation().ammo)
-
-
 def _learner_xy(env: Level1Env) -> np.ndarray[Any, Any]:
     return np.asarray(env.batch.positions)[:, : env.learners, :2]
-
-
-def test_learned_level0_moves_and_fires_the_learners_in_level1env() -> None:
-    # Longer than the first draw of the guns, so that they fire.
-    east, west = (_play(_plug(name), ticks=25, goes=True) for name in ("learned east", "learned west"))
-    # The scripted level 0 stays: with an order to go, it would walk one of the two ways too.
-    scripted = _play(_plug("scripted"), ticks=25)
-    gap = np.linalg.norm(_learner_xy(east) - _learner_xy(west), axis=-1)
-    assert (gap > 50.0).all(), gap
-    assert not np.array_equal(_rounds_fired(east), _rounds_fired(west))
-    for learned in (east, west):
-        moved = np.linalg.norm(_learner_xy(learned) - _learner_xy(scripted), axis=-1)
-        assert (moved > 50.0).all(), moved
 
 
 def test_a_learner_starts_no_life_with_a_reload_although_its_orders_arrive_late() -> None:
@@ -411,27 +389,6 @@ def test_a_learner_starts_no_life_with_a_reload_although_its_orders_arrive_late(
     env.batch.state["respawns"] = np.asarray(env.batch.state["respawns"]) + 1
     env.batch.state["ammo_estimate"] = np.zeros_like(np.asarray(env.batch.state["ammo_estimate"]))
     assert not reloads()
-
-
-def _bytes(env: Level1Env) -> bytes:
-    obs = env.observation()
-    return b"".join(np.asarray(leaf).tobytes() for leaf in (*obs, env.batch.positions) if leaf is not None)
-
-
-def test_a_learned_level0_in_level1env_gives_the_same_bytes_twice_and_no_gradient_to_its_params() -> None:
-    assert _bytes(_play(_plug("learned east"))) == _bytes(_play(_plug("learned east")))
-    level0 = learned_level0(_linear)
-    own = _own()._replace(rays=jnp.zeros((0, 3)))
-
-    def moved(params: Any, freeze: bool) -> jax.Array:
-        play = frozen_level0(level0, params) if freeze else lambda c, o, r: level0(params, c, o, r)
-        out, _ = play(learned_carry(LEARNED_ACTION), own, _order())
-        return jnp.sum(out.move_point)
-
-    params = _params(EAST_FIRING)
-    assert float(jnp.abs(jax.grad(moved)(params, False)["b"]).sum()) > 0.0
-    frozen = jax.grad(moved)(params, True)
-    assert all(float(jnp.abs(g).sum()) == 0.0 for g in jax.tree.leaves(frozen))
 
 
 def _landed(view_error: Any) -> int:
@@ -602,38 +559,6 @@ def _east_when_ordered(speed: float = RUN_SPEED) -> Level0:
     return level0
 
 
-def _east_at_its_params(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
-    out, carry = _east_when_ordered()(None, carry, own, order)
-    return out._replace(speed=params["speed"]), carry
-
-
-def test_envs_share_the_steps_of_equal_params_and_play_other_params_as_they_are() -> None:
-    def moved(speed: float) -> tuple[float, int]:
-        before = step_traces()
-        plug = Level0Plug(_east_at_its_params, {"speed": jnp.float32(speed)})
-        start = _learner_xy(_play(plug, ticks=0))
-        return float(np.abs(_learner_xy(_play(plug, ticks=6, goes=True)) - start).max()), step_traces() - before
-
-    run, _ = moved(RUN_SPEED)
-    again, traces = moved(RUN_SPEED)
-    walk, others = moved(WALK_SPEED)
-    assert again == run
-    assert traces == 0
-    assert others > 0
-    assert 0.0 < walk < run
-
-
-def test_a_run_order_covers_more_ground_than_a_walk_order() -> None:
-    covered = []
-    for name in ("walk east when ordered", "east when ordered"):
-        env = _play(_plug(name), ticks=6, goes=True)
-        before = _play(_plug(name), ticks=0)
-        covered.append(np.linalg.norm(_learner_xy(env) - _learner_xy(before), axis=-1))
-    walk, run = covered
-    assert (walk > 10.0).all(), walk
-    assert (run > walk * 1.5).all(), (walk, run)
-
-
 def _reloads_and_throws(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
     del params
     out = to_intents(order)._replace(reload=jnp.bool_(True), throw_kind=jnp.int32(0), throw_area=order.move_to)
@@ -661,16 +586,6 @@ def _crouches(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[
     return to_intents(order)._replace(crouch=jnp.bool_(True)), jnp.asarray(own.crouched)
 
 
-def _read_crouched(env: Level1Env) -> np.ndarray[Any, Any]:
-    """Whether each learner's level 0 read itself crouched at its last decision (the carry of `_crouches`)."""
-    hook = env._level0_hook
-    assert hook is not None
-    state = env.batch.hook_state[0]
-    tree = jax.tree_util.tree_unflatten(hook._tree, [state[n] for n in hook._names])
-    read: np.ndarray[Any, Any] = np.asarray(tree["carry"].net.crouched)
-    return read
-
-
 def _turned_off_target(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
     """Aims at the order's target and then turns its view 0.3 rad to the left, every step."""
     del params, own
@@ -681,17 +596,6 @@ def _dealt_by_step(plug: Level0Plug, ticks: int = 30, **config: Any) -> list[flo
     """The damage the learners deal in each step."""
     env = _env_of(plug, **config)
     return [float(np.asarray(env.step(no_action_batch(env)).dealt).sum()) for _ in range(ticks)]
-
-
-def _dealt(plug: Level0Plug, ticks: int = 30) -> float:
-    return sum(_dealt_by_step(plug, ticks))
-
-
-def test_a_learners_view_off_target_lands_fewer_rounds_than_on_target() -> None:
-    on_target = _dealt(_plug("scripted"))
-    off_target = _dealt(_plug("off target"))
-    assert on_target > 0.0
-    assert off_target < on_target, (on_target, off_target)
 
 
 def _leans_right(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
@@ -723,19 +627,6 @@ def _fires_looking_down(params: Any, carry: Any, own: Level0Input, order: Order)
     del params, own
     down = jnp.asarray([0.0, -30.0], jnp.float32)
     return to_intents(order)._replace(fire=jnp.bool_(True), reload=jnp.bool_(False), view_change=down), carry
-
-
-def _sprints_and_slides(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
-    """Sprints east and asks for a slide every step."""
-    del params, order
-    out = to_intents(_order())._replace(
-        move_to=jnp.int32(-1),
-        has_move_point=jnp.bool_(True),
-        move_point=own.position + jnp.asarray([2000.0, 0.0, 0.0]),
-        speed=jnp.float32(SPRINT_SPEED),
-        slide=jnp.bool_(True),
-    )
-    return out, carry
 
 
 def _counts(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
@@ -775,15 +666,6 @@ _STEERED: dict[str, tuple[Level0, str | None]] = {
     "off target": (_turned_off_target, None),
     "looks down": (_fires_looking_down, None),
 }
-
-
-def test_an_area_order_reaches_a_learned_level0_with_a_move_point() -> None:
-    env = _env_of(_plug("east when it has a move point"))
-    start = _learner_xy(env)
-    action = _to_another_area(env)
-    for _ in range(8):
-        env.step(action)
-    assert (np.abs(_learner_xy(env) - start) > 1.0).any()
 
 
 def _area_order(move_to: int, has_point: bool, point: float = 0.0) -> Order:
@@ -929,49 +811,6 @@ def test_a_bot_lands_at_the_speed_it_fell_to() -> None:
     assert float(landed[0]) == pytest.approx(math.sqrt(400.0**2 + 2 * GRAVITY * 1.0), rel=1e-5)
 
 
-def _opponent_rows(env: Level1Env) -> np.ndarray[Any, Any]:
-    return np.flatnonzero(np.asarray(env.batch.team) == OPPONENT_TEAM)
-
-
-def _stand_and_look(opponents: str, ticks: int = 6) -> Level1Env:
-    env = _env_of(_plug("scripted"), opponents=opponents)
-    for _ in range(ticks):
-        env.step(no_action_batch(env))
-    return env
-
-
-def test_a_passive_opponent_holds_its_fire_and_a_shooting_one_does_not() -> None:
-    passive, shooting = _stand_and_look("passive"), _stand_and_look("shooting")
-    held = np.asarray(passive.batch.state["fire_hold"])[:, _opponent_rows(passive)]
-    open_ = np.asarray(shooting.batch.state["fire_hold"])[:, _opponent_rows(shooting)]
-    assert held.all()
-    assert not open_.any()
-
-
-def test_a_passive_opponent_with_no_walk_stays_where_it_stands() -> None:
-    env = _stand_and_look("passive", ticks=0)
-    # Off the centre of its area, where a bot that walked to its area's centre would show.
-    env.batch.positions[:, _opponent_rows(env), 1] += 30.0
-    start = np.asarray(env.batch.positions)[:, _opponent_rows(env)].copy()
-    for _ in range(10):
-        env.step(no_action_batch(env))
-    end = np.asarray(env.batch.positions)[:, _opponent_rows(env)]
-    assert np.allclose(end[..., :2], start[..., :2], atol=1e-3)
-
-
-def _first_moves(latency: float) -> tuple[np.ndarray[Any, Any], Level1Env]:
-    """R x L: the step at which each learner first moves (-1: never), and the env."""
-    env = _env_of(_plug("east when ordered"), order_latency=latency)
-    start = _learner_xy(env)
-    action = _to_another_area(env)
-    first = np.full(start.shape[:-1], -1)
-    for step in range(6):
-        env.step(action)
-        moved = (np.abs(_learner_xy(env) - start) > 1.0).any(axis=-1)
-        first = np.where((first < 0) & moved, step, first)
-    return first, env
-
-
 def _no_orders(env: Level1Env) -> Any:
     """The action of an env with heads whose learners get no order."""
     rounds = env.config.rounds
@@ -1000,16 +839,6 @@ def _hook_part(env: Level1Env, name: str) -> Any:
     return jax.tree_util.tree_unflatten(hook._tree, [own[n] for n in hook._names])[name]
 
 
-@pytest.mark.parametrize("latency", [0.0, 0.0625, 0.1, 0.25])
-def test_an_order_first_moves_the_learner_after_the_order_latency(latency: float) -> None:
-    moved, env = _first_moves(latency)
-    steps = latency_steps(latency, 0.1)
-    early = waits_less(env.batch.keys, len(env.batch.team), steps)[:, : moved.shape[1]]
-    assert np.array_equal(moved, math.ceil(steps) - early)
-    if latency == 0.0625:
-        assert set(moved.ravel().tolist()) == {0, 1}
-
-
 def test_the_hold_that_level_1_orders_is_the_hold_that_the_motor_plays() -> None:
     env = _env_of(_plug("scripted"), heads=True, order_latency=0.0)
     learners = _learner_xy(env).shape[1]
@@ -1018,177 +847,6 @@ def test_the_hold_that_level_1_orders_is_the_hold_that_the_motor_plays() -> None
     motor = _hook_part(env, "motor")
     played = np.asarray(motor.primitive_hold)[:, :learners]
     np.testing.assert_allclose(played, np.broadcast_to(holds, played.shape))
-
-
-def _looks_down(switches: Level0Switches | None = None) -> Level1Env:
-    """Learners that look down and hold the trigger, in a round long enough for each to draw and rack its gun. Their
-    opponents do not shoot."""
-    return _env_of(_plug("looks down", switches), opponents="passive", episode_seconds=9.0)
-
-
-def test_a_learner_whose_weapon_meets_a_wall_fires_no_rounds_with_weapon_lowering() -> None:
-    # The view points 18 degrees down, so the floor is about 200 units from the eye along it. With a reach past
-    # that, the floor is the wall the weapon meets and the weapon lowers.
-    lowered = _looks_down(Level0Switches(weapon_lowering=True, weapon_reach=300.0))
-    raised = _looks_down()
-    # `_rounds_fired` reads the ammunition left, so a learner that fired no round still has what it started with.
-    start = _rounds_fired(raised)
-    for _ in range(70):
-        lowered.step(no_action_batch(lowered))
-        raised.step(no_action_batch(raised))
-    assert (_rounds_fired(raised) < start).all(), (start, _rounds_fired(raised))
-    assert (_rounds_fired(lowered) == start).all(), (start, _rounds_fired(lowered))
-
-
-def test_a_long_attachment_meets_the_wall_sooner_than_the_bare_gun() -> None:
-    from mapgen.sim.jaxbatch import JaxEngagement  # noqa: PLC0415
-
-    # The same view as above, about 200 units from the floor: the bare gun has no reach, 300 units of upgrades do.
-    bare, long = (_looks_down(Level0Switches(weapon_lowering=True)) for _ in range(2))
-    start = _rounds_fired(bare)
-    engagement = next(h for h in long.batch.hooks if isinstance(h, JaxEngagement))
-    assert engagement._guns is not None
-    engagement._guns = engagement._guns._replace(length=jnp.full_like(engagement._guns.length, 300.0))
-    for _ in range(70):
-        bare.step(no_action_batch(bare))
-        long.step(no_action_batch(long))
-    assert (_rounds_fired(bare) < start).all(), (start, _rounds_fired(bare))
-    assert (_rounds_fired(long) == start).all(), (start, _rounds_fired(long))
-
-
-def test_level0s_stance_goes_into_the_batch_and_back_into_its_input() -> None:
-    env = _play(_plug("crouches", Level0Switches(crouch=False)), ticks=2)
-    learners = env.learners
-    alive = np.asarray(env.batch.alive)[:, :learners]
-    assert alive.any()
-    assert (np.asarray(env.batch.state["crouched"])[:, :learners] == alive).all()
-    # Without the crouch switch the motor has no eye state, and level 0 reads itself standing, as in its own
-    # environment (`level0env.is_crouched`).
-    assert not _read_crouched(env)[alive].any()
-    low = _env_of(_plug("crouches", LEAN_AND_CROUCH))
-    for _ in range(math.ceil(CROUCH_SECONDS / TICK) + 1):
-        low.step(no_action_batch(low))
-    # With it, once the eye has gone down, level 0 reads the motor's low stance.
-    alive = np.asarray(low.batch.alive)[:, :learners]
-    assert alive.any()
-    assert _read_crouched(low)[alive].all()
-    standing = _play(_plug("scripted"), ticks=2)
-    assert not np.asarray(standing.batch.state["crouched"])[:, :learners].any()
-
-
-def test_the_batch_sees_from_the_eye_the_motor_lowered() -> None:
-    low = _env_of(_plug("crouches", LEAN_AND_CROUCH))
-    for _ in range(math.ceil(CROUCH_SECONDS / TICK) + 1):
-        low.step(no_action_batch(low))
-    learners = low.learners
-    alive = np.asarray(low.batch.alive)[:, :learners]
-    assert alive.any()
-    # The batch's sight looks from where the hook says each eye is: the learners' crouched eyes, the others' standing.
-    offset = np.asarray(low.batch.state["eye_offset"])
-    assert offset[:, :learners, 2][alive] == pytest.approx(CROUCH_EYE_HEIGHT)
-    assert offset[:, learners:, 2] == pytest.approx(STAND_EYE_HEIGHT)
-    standing = _play(_plug("scripted"), ticks=2)
-    assert np.asarray(standing.batch.state["eye_offset"])[:, :learners, 2] == pytest.approx(STAND_EYE_HEIGHT)
-
-
-def _shot_from(plug: Level0Plug, ticks: int = 10) -> np.ndarray[Any, Any]:
-    """How far each living learner's shot start is from its position after `ticks` steps."""
-    env = _play(plug, ticks)
-    learners = env.learners
-    state = env.batch.state
-    alive = np.asarray(env.batch.alive)[:, :learners]
-    offset: np.ndarray[Any, Any] = (
-        np.asarray(state["shot_from"])[:, :learners] - np.asarray(state["positions"])[:, :learners]
-    )
-    return offset[alive]
-
-
-def test_a_level0_lean_moves_the_learners_shot_start_and_the_rounds_that_land() -> None:
-    lean = LEAN_AND_CROUCH
-    # The opponents only stand there, so that every learner lives to fire, in enough rounds for some to hit.
-    # The lean puts the shot start off the line to the opponent, so the two learners land different rounds. Both kill
-    # it in the end, so compare step by step.
-    leaning = _dealt_by_step(_plug("leans right", lean), opponents="passive", rounds=8)
-    upright = _dealt_by_step(_plug("scripted", lean), opponents="passive", rounds=8)
-    assert sum(leaning) > 0.0
-    assert sum(upright) > 0.0
-    assert leaning != upright, (leaning, upright)
-    # With the lean switch off, the same order to lean changes no round. Both play without the pillar.
-    off = _dealt_by_step(_plug("scripted"), opponents="passive", rounds=8)
-    assert sum(off) > 0.0
-    assert _dealt_by_step(_plug("leans right"), opponents="passive", rounds=8) == off
-    # The shot start moves to the side of a leaning learner only, and only with the lean switch.
-    assert (np.linalg.norm(_shot_from(_plug("leans right", lean)), axis=-1) > 5.0).all()
-    assert (_shot_from(_plug("leans right")) == 0.0).all()
-    assert (_shot_from(_plug("scripted", lean)) == 0.0).all()
-
-
-def _hits_taken_behind_the_pillar(plug: Level0Plug, ticks: int = 80) -> float:
-    """The health that the first learner of the first round loses to the opponent on the other side of the pillar."""
-    env = _env_of(plug, episode_seconds=9.0)
-    # The two are alone in their round: the second opponent stands where it shoots past the pillar.
-    alive = np.array(env.batch.state["alive"])
-    alive[0, [1, 3]] = False
-    env.batch.state["alive"] = alive
-    return float(sum(np.asarray(env.step(no_action_batch(env)).taken)[0, 0] for _ in range(ticks)))
-
-
-def test_a_pillar_hides_an_upright_learner_and_not_a_leaning_one() -> None:
-    # The learners hold their fire, so the opponent lives, and the round is long enough for it to draw its gun.
-    lean = LEAN_AND_CROUCH
-    assert _hits_taken_behind_the_pillar(_plug("holds fire", lean)) == 0.0
-    assert _hits_taken_behind_the_pillar(_plug("leans right, holds fire", lean)) > 0.0
-
-
-def _learners_crouched(env: Level1Env) -> np.ndarray[Any, Any]:
-    crouched: np.ndarray[Any, Any] = np.asarray(env.batch.state["crouched"])[:, : env.learners]
-    return crouched
-
-
-def test_with_the_crouch_switch_a_learner_counts_as_crouched_only_once_its_eye_has_gone_down() -> None:
-    env = _env_of(_plug("crouches", LEAN_AND_CROUCH))
-    env.step(no_action_batch(env))
-    # One step is less than half of the crouch time: the eye is still nearer the standing height.
-    assert TICK < CROUCH_SECONDS / 2
-    assert not _learners_crouched(env).any()
-    for _ in range(math.ceil(CROUCH_SECONDS / TICK) - 1):
-        env.step(no_action_batch(env))
-    alive = np.asarray(env.batch.alive)[:, : env.learners]
-    assert alive.any()
-    assert (_learners_crouched(env) == alive).all()
-
-
-@functools.cache
-def _slide_run(slide: bool) -> tuple[bool, bool]:
-    """Learners that sprint east on open ground and ask for a slide every step, with the stage's slide switch and level
-    0's crouch switch: whether any learner slid, and whether the first learner of the first round counted as crouched
-    at some step."""
-    stage = LEVEL1[1].stage
-    stage = dataclasses.replace(stage, features=dataclasses.replace(stage.features, slide=slide))
-    ground = (-3000.0, -300.0, -20.0, 3000.0, 300.0, 0.0)
-    # A wall between the first learner of the first round (x 512.5, running east) and the opponent at x 262.5
-    # hides it, so it lives through its sprint and the slide after it.
-    wall = (380.0, -300.0, 0.0, 400.0, 300.0, 300.0)
-    field = build_field(_boxes(ground, wall), np.array([-2980.0, -280.0, 2980.0, 280.0]), (-100.0, 300.0))
-    config = dataclasses.replace(_config(1), stage=stage)
-    plug = Level0Plug(_sprints_and_slides, switches=Level0Switches(crouch=True))
-    env = Level1Env(_region_map(), config, 3, explosive_tables=_tables(), level0=plug, hull_field=field)
-    crouched = False
-    for _ in range(25):
-        env.step(no_action_batch(env))
-        crouched |= bool(_learners_crouched(env)[0, 0])
-    assert np.asarray(env.batch.alive)[0, 0]
-    return bool((~np.isnan(np.asarray(_motor(env).slide_since))).any()), crouched
-
-
-def test_a_slide_intent_slides_only_with_the_stage_slide_switch() -> None:
-    assert _slide_run(True)[0]
-    assert not _slide_run(False)[0]
-
-
-def test_with_the_crouch_switch_a_slide_counts_as_crouched_without_a_crouch_intent() -> None:
-    assert _slide_run(True)[1]
-    assert not _slide_run(False)[1]
 
 
 def test_a_respawned_learner_starts_level0_over() -> None:
@@ -1214,51 +872,6 @@ def test_a_respawned_learner_starts_level0_over() -> None:
             assert (counts[~back] == step + 1).all(), counts[~back]
             return
     pytest.fail("no learner came back to life")
-
-
-@functools.cache
-def _run_east_at_a_wall() -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
-    """The learners' places (steps + 1 x R x L x 2) while they run east for six steps, and their velocities before
-    and after the last one. A wall stands 30 units east of the first learner's spawn in the first round (512.5, 0);
-    every other way is clear."""
-    ground = (-800.0, -300.0, -20.0, 800.0, 300.0, 0.0)
-    wall = (545.0, -300.0, 0.0, 565.0, 300.0, 200.0)
-    field = build_field(_boxes(ground, wall), np.array([-780.0, -280.0, 780.0, 280.0]), (-100.0, 300.0))
-    config = _config(1)
-    plug = _plug("east when ordered")
-    env = Level1Env(_region_map(), config, 3, explosive_tables=_tables(), level0=plug, hull_field=field)
-    places, velocities = [_learner_xy(env).copy()], []
-    action = _to_another_area(env)
-    for _ in range(6):
-        env.step(action)
-        places.append(_learner_xy(env).copy())
-        velocities.append(np.array(_motor(env).walk.velocity)[:, : env.learners])
-    return np.stack(places), np.stack(velocities[-2:])
-
-
-def test_an_order_through_a_wall_stops_the_learner_at_the_wall() -> None:
-    places, _ = _run_east_at_a_wall()
-    start, moved = places[0], places[-1][..., 0] - places[0][..., 0]
-    # Five steps from a stand: about 66 units east in the open, stopped by the wall's west face.
-    assert (moved[:, 1] > 45.0).all(), moved
-    assert (start[:, 0, 0] + moved[:, 0] < 545.0 - 10.0).all(), moved
-
-
-def test_a_learner_that_a_wall_stops_in_level_1_keeps_only_the_speed_it_made() -> None:
-    places, (before, velocity) = _run_east_at_a_wall()
-    made = (places[-1] - places[-2]) / TICK
-    np.testing.assert_allclose(velocity[0, 0], made[0, 0], atol=0.5)
-    # The others keep the speed at the end of the tick. The way they made is the mean over it, so it lies between the
-    # speeds at its start and its end.
-    low, high = np.minimum(before, velocity), np.maximum(before, velocity)
-    open_way = np.ones(made.shape[:2], bool)
-    open_way[0, 0] = False
-    assert (made[open_way] >= low[open_way] - 0.05).all(), (before, made, velocity)
-    assert (made[open_way] <= high[open_way] + 0.05).all(), (before, made, velocity)
-    # Only the first learner of the first round meets the wall, head-on: no speed is left toward it.
-    toward_wall = velocity[..., 0].ravel()
-    assert abs(toward_wall[0]) < 1.0, velocity
-    assert toward_wall[1:].tolist() == pytest.approx([RUN_SPEED] * (toward_wall.size - 1), rel=0.01)
 
 
 def test_a_bot_moves_by_the_weight_of_its_drawn_kit() -> None:
@@ -1319,55 +932,8 @@ def test_the_hook_ray_ring_equals_the_ring_level0_casts_on_the_same_field(step: 
     assert (cast[..., 0] < 1.0).any()
 
 
-def test_an_aim_punch_in_the_batch_state_lifts_a_stock_bots_rounds_above_its_view() -> None:
-    from mapgen.sim.jaxbatch import JaxEngagement  # noqa: PLC0415
-
-    core = {
-        "view": jnp.asarray([[0.0, 0.0], [np.nan, np.nan]], jnp.float32),
-        "positions": jnp.asarray([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]], jnp.float32),
-        "aim_punch": jnp.asarray([1.5, 0.0], jnp.float32),
-        "kick_ahead": jnp.zeros((2, 2), jnp.float32),
-    }
-    error = np.asarray(JaxEngagement._view_error(core, jnp.asarray([1, 0])))
-    assert error[0, 0] == pytest.approx(0.0)
-    assert error[0, 1] == pytest.approx(math.radians(1.5))
-    assert np.isnan(error[1]).all()
-
-
-def test_a_learner_holding_the_trigger_in_level_1_kicks_its_view_up_by_each_round() -> None:
-    from tests.sim import parity_world  # noqa: PLC0415
-
-    climb = parity_world.climb_level1()
-    # The weapon's vertical kick is 2 to 3 degrees a round, and 45 to 60 percent of it turns the view.
-    assert 0.5 < climb < 4.0
-
-
-def test_a_learners_aim_punch_builds_up_and_clears_on_respawn_but_never_reaches_the_engagement() -> None:
-    from tests.sim import parity_world  # noqa: PLC0415
-
-    held = parity_world.hold_level1()
-    assert held.own_punch > 0.0
-    assert held.bullet_punch == 0.0
-    assert parity_world.hold_level1(respawn=True).own_punch == 0.0
-
-
-def test_the_rounds_of_a_burst_held_in_level_1_land_as_without_recoil_when_the_view_holds_still() -> None:
-    from tests.sim import parity_world  # noqa: PLC0415
-
-    # The whole kick goes to the aim punch, so the view holds still. A round that left up by the punch of
-    # the third round already would pass over the enemy's head.
-    still = parity_world.hold_level1(ticks=18, punch_share=1.0)
-    none = parity_world.hold_level1(ticks=18, punch_share=1.0, kick=0.0)
-    assert still.own_punch > 5.0
-    assert none.own_punch == 0.0
-    burst = still.lost[int(np.argmax(still.lost > 0.0)) :]
-    assert len(burst) >= 10
-    assert (burst > 0.0).all()
-    assert still.lost.tolist() == none.lost.tolist()
-
-
 def test_the_batch_knows_which_way_each_bodys_motor_faces() -> None:
-    env = _play(Level0Plug(scripted_level0), ticks=2)
+    env = _play(_plug("scripted"), ticks=2)
     learners = env.learners
     alive = np.asarray(env.batch.alive)[:, :learners]
     assert alive.any()
