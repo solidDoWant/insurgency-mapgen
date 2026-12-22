@@ -423,6 +423,19 @@ class JaxExplosives(ExplosiveSettings):
         falloff = jnp.maximum(1.0 - away / jnp.maximum(radius, 1.0)[:, None], 0.0)
         return (damage[:, None] * falloff * shares).sum(axis=0)
 
+    def _throw_arrays(self, batch: JaxBatch, n: int) -> None:
+        """Which areas a throw of each stance reaches on the device, and the column of each target area."""
+        throw = np.unpackbits(self.tables.throw, axis=1, count=n).astype(bool)
+        lying = np.zeros_like(throw)
+        if self.tables.throw_prone is not None:
+            lying = np.unpackbits(self.tables.throw_prone, axis=1, count=n).astype(bool)
+        self._throw_target = jnp.arange(batch.size(n))
+        if self.policy_throws and self.tables.targets is not None:
+            # Only the columns of the landing table: nobody throws at another area.
+            throw, lying = (np.pad(t[:, self.tables.targets], [(0, 0), (0, 1)]) for t in (throw, lying))
+            self._throw_target = self._land_target
+        self._throw = jnp.asarray(np.stack([batch.padded(t, False, (0, 1)) for t in (throw, lying)]))
+
     def setup(self, batch: JaxBatch) -> State:  # noqa: PLR0915
         rounds, agents = batch.alive.shape
         g = batch.geometry
@@ -477,16 +490,7 @@ class JaxExplosives(ExplosiveSettings):
         self._blast = (
             jnp.asarray(batch.padded(self.blast_matrices(n), False, (1, 2))) if batch._hull_grid is None else None
         )
-        throw = np.unpackbits(self.tables.throw, axis=1, count=n).astype(bool)
-        lying = np.zeros_like(throw)
-        if self.tables.throw_prone is not None:
-            lying = np.unpackbits(self.tables.throw_prone, axis=1, count=n).astype(bool)
-        self._throw_target = jnp.arange(batch.size(n))
-        if self.policy_throws and self.tables.targets is not None:
-            # Only the columns of the landing table: nobody throws at another area.
-            throw, lying = (np.pad(t[:, self.tables.targets], [(0, 0), (0, 1)]) for t in (throw, lying))
-            self._throw_target = self._land_target
-        self._throw = jnp.asarray(np.stack([batch.padded(t, False, (0, 1)) for t in (throw, lying)]))
+        self._throw_arrays(batch, n)
         packed = batch.sim_map.ray_visibility
         assert packed is not None
         sight = np.unpackbits(packed, axis=1, count=n).astype(bool)
