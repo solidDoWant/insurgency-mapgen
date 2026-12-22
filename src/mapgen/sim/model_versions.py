@@ -217,6 +217,7 @@ NO_RULE: Final = {
     "sanity": "flags odd rounds after they are played",
     "setuptiming": "times the setup",
     "simdevice": "picks the device",
+    "somerows": "runs a function for part of a batch, with the same result",
     "startup": "prints progress",
     "workload": "the speed bench",
 }
