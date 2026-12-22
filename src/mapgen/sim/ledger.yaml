@@ -631,7 +631,7 @@ rows:
     rule: People see and shoot through intact glass, and it blocks movement. The first bullet breaks it, and then a player can walk through it.
     source: measured
     value: "One bullet breaks a pane (health 5 in the engine check, 0 to 10 on the 13 stock maps, which have 603 panes). In the simulator bots see through each pane and hit what they see behind it. A pane blocks movement for the whole round, because no pane breaks, and routes avoid it (`glass_blocks` at levels 1 and 2). Our bots do not jump, so they could not climb through a window either. Not played: a broken pane is hard to see through until its pieces fall, and breaking glass is loud. A blast behind a pane does no damage. A static read of the stock bots' sight ray shows that it passes brushes marked window or grate, and the owner says that people see through glass. World brushes of glass (598 on the stock maps) and glass of other entities (89) are see-through too. A round is not traced against walls at any level, so it passes all glass and loses nothing. In the engine the bullet trace has the window bit (static read): a round hits glass and goes on by the penetration rule, which takes 50 of its penetration power per unit of thickness (`w37.penetration`). Not known: whether the round that breaks a pane loses damage."
-    implemented_at: [mapgen.geometry.collision.is_glass, mapgen.sim.doors.apply_doors]
+    implemented_at: [mapgen.geometry.collision.is_glass]
     engine_check: none
     parity_case: unguarded
     used_by: [level0, level1, level2]
