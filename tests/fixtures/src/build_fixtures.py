@@ -246,6 +246,7 @@ AIM_WALL_HEALTH = 1000000
 # AIM_RANGE_STATION + AIM_RANGE_EYE units up that lies exactly `distance` units from the eye on the given
 # bearing (degrees from north, positive to the east). The bearings keep the walls from hiding one another.
 MEASURE_CEILING = 400
+MEASURE_SOUTH_Y0 = -1248
 AIM_RANGE_STATION = (-900, 1400, 136)
 AIM_RANGE_EYE = 64
 AIM_RANGE_PEDESTAL = 128
@@ -641,24 +642,24 @@ def drop_lanes(vmf: VMF) -> None:
         vmf.create_ent("info_target", origin=down, angles="0 180 0", targetname=f"measure_drop_{angle}_down")
 
 
-# The bounce lanes, in the south strip of the hall below the ledges, all along +x. Each floor lane is a pad
-# 8 units high of its own floor material (the surface the grenade lands on); the wall lane has the plain
-# floor and a wall BOUNCE_WALL_DISTANCE units ahead of its station. A station, `measure_bounce_<surface>`,
-# stands at the west end of its lane facing east, on the pad, with room for a grenade to roll to the east end.
+# The bounce lanes, in the free north-west part of the hall beyond the drop lanes, all along +x. A new lane
+# goes inside the hall, never outside it (`measure_room` says why). Each floor lane is a pad 8 units high of
+# its own floor material (the surface the grenade lands on); the wall lane has the plain floor and a wall
+# BOUNCE_WALL_DISTANCE units ahead of its station. A station, `measure_bounce_<surface>`, stands at the west
+# end of its lane facing east, on the pad, with room for a grenade to roll to the east end.
 # The material names are the stock game's; each is the floor of one surface type.
-BOUNCE_Y_MIN = -2400
 BOUNCE_X0 = -1900
-BOUNCE_X1 = 700
+BOUNCE_X1 = 300
 BOUNCE_PAD_HALF_WIDTH = 80
 BOUNCE_PAD_HEIGHT = 8
 BOUNCE_WALL_DISTANCE = 260
 BOUNCE_WALL_HALF_WIDTH = 80
 BOUNCE_LANES = (
-    ("concrete", -1500, "dev/dev_measuregeneric01"),
-    ("dirt", -1700, "dev/dev_sand"),
-    ("wood", -1900, WOOD),
-    ("metal", -2100, "maps/metal/metalgrate01"),
-    ("wall", -2300, ""),
+    ("concrete", 7000, "dev/dev_measuregeneric01"),
+    ("dirt", 7200, "dev/dev_sand"),
+    ("wood", 7400, WOOD),
+    ("metal", 7600, "maps/metal/metalgrate01"),
+    ("wall", 7800, ""),
 )
 
 
@@ -742,9 +743,13 @@ def measure_room() -> tuple[VMF, str]:
     The ladder (`ladder`) and the low gaps (`low_gaps`) stand in the north-west corner of the hall.
     The light rooms (`light_rooms`) and the flashbang lane (`flash_lane`) stand in the east strip of the hall.
     The drop lanes (`drop_lanes`) stand in the north-west part of the hall, beyond the damage line.
-    The bounce lanes (`bounce_lanes`) stand in the south strip of the hall, below the ledges.
+    The bounce lanes (`bounce_lanes`) stand north of the drop lanes.
+
+    Never change the outer size of this map: put a new lane inside the hall. The compiler stores the collision
+    shape of the world relative to the centre of its outer box, so another size rounds every contact differently.
+    A grenade that bounces and rolls then stops up to 50 units away from its golden distance, in any lane.
     """
-    vmf = new_map((-2048, BOUNCE_Y_MIN, 0), (MEASURE_EAST_X1, LIGHT_ROOMS_END, MEASURE_CEILING))
+    vmf = new_map((-2048, MEASURE_SOUTH_Y0, 0), (MEASURE_EAST_X1, LIGHT_ROOMS_END, MEASURE_CEILING))
     vmf.create_ent("info_target", origin="-448 0 8", angles="0 0 0", targetname="measure_jump")
     x, y, z = AIM_STATION
     vmf.create_ent("info_target", origin=f"{x} {y} {z}", angles="0 0 0", targetname="measure_reload")
@@ -770,7 +775,6 @@ def measure_room() -> tuple[VMF, str]:
     light_rooms(vmf)
     flash_lane(vmf)
     drop_lanes(vmf)
-    bounce_lanes(vmf)
     for i, height in enumerate(MEASURE_LEDGES):
         y = -1200 + 96 * i
         box(vmf, (-128, y - 32, 0), (0, y + 32, height))
@@ -790,6 +794,7 @@ def measure_room() -> tuple[VMF, str]:
     )
     # Last, so that the brushes and entities before it keep their ids in the VMF.
     damage_walls(vmf)
+    bounce_lanes(vmf)
     return vmf, script("security", ["cp1"], ["spawnzone_1"])
 
 
