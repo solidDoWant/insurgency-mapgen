@@ -722,6 +722,25 @@ class JaxExplosives(ExplosiveSettings):
         )(start, end, air, self._land_gravity[self._land_kind[own["command_kind"]]], since, others)
         return who & (flies & (since < air))[:, None], speed, falls
 
+    def _busy(self, own: State, hand: Any, burning: Any, live: Any, dead: Any, tick: Any) -> Any:  # noqa: PLR0917
+        """The command slots with something to do in this tick: a command that is due, a grenade that goes off, a fire
+        that hits (`burning`, None: no fires), and an armed grenade or a charge whose holder is `dead` (per agent).
+        `hand` holds which grenades stay in the hand, their release and their drop (None: no timing)."""
+        state, kind, blast = own["command_state"], own["command_kind"], own["blast_tick"]
+        armed = state == PENDING
+        works = live & (((own["command_tick"] == tick) & (state < 0)) | (armed & (blast == tick)))
+        if burning is not None:
+            works = works | burning
+        orphan = armed & dead[own["command_agent"]]
+        if self.features.c4:
+            # After the end of a round too.
+            works = works | (orphan & (kind == C4))
+        if hand is not None:
+            local, release, drop_tick = hand
+            falls = jnp.where(local, (drop_tick < 0) & (blast > tick), tick < release)
+            works = works | (live & orphan & (kind != LAUNCHER) & falls)
+        return works
+
     def _damage_factor(self, thrower: Any, in_spawn: Any) -> Any:
         """Per agent, the factor on the damage `thrower`'s explosive does to it, as the game scales every kind of
         damage: 1 for an enemy and for the thrower itself; for a teammate the friendly factor, or the spawn-area
@@ -1089,7 +1108,24 @@ class JaxExplosives(ExplosiveSettings):
             lay, laid_at = charge["charge_state"] == LYING, charge["charge_at"] + self._rise[C4]
             laid_reach = shares[:slots, -alive.shape[0] :] > 0.0
         shares = shares[:slots, : alive.shape[0]]
-        for i in range(slots):
+        # Most ticks most slots have nothing to do, so a loop takes only those that have (`_busy`), in their order.
+        if not launcher:
+            launch_point = launch_origin = launch_armed = launch_speed = flight = None
+        if not flash:
+            blind = stopped = None
+        burning = None if fire["fire_start"] is None else (fire_due > 0.0).any(axis=-1)
+        victims, damage = (None if x is None else jnp.zeros_like(x) for x in (victims, damage))
+
+        def play(i: Any, loop: Any) -> Any:  # noqa: PLR0912, PLR0915
+            """What the grenade of slot `i` does in this tick."""
+            (
+                (targets, count, state, blast_tick, hands_free_at, local, release, drop_tick, drop_at, drop_area),
+                (land_point, land_release, land_air, press_at),
+                (launch_point, launch_origin, launch_armed, launch_speed, smoke_center, smoke_until, charge, fire),
+                (health, alive, damage, victims, kills, ignited, blast_from, blast_hit_tick, blast_rise),
+                (punch, deaf, blind, stopped),
+            ) = loop
+            charge, fire = dict(charge), dict(fire)
             kind, agent, target = own["command_kind"][i], own["command_agent"][i], targets[i]
             due = live & (command_tick[i] == tick) & (state[i] < 0)
             usable = due
@@ -1177,6 +1213,7 @@ class JaxExplosives(ExplosiveSettings):
                 press_at = press_at.at[i].set(jnp.where(taken, positions[agent, :2], press_at[i]))
             if launcher:
                 fires = lands & ~thrown
+                assert flight is not None
                 stop, point, where, armed, speed = flight
                 fuse_at = jnp.where(fires, tick + stop, fuse_at)
                 target = jnp.where(fires, where, target)
@@ -1188,19 +1225,19 @@ class JaxExplosives(ExplosiveSettings):
                 launch_speed = launch_speed.at[i].set(jnp.where(fires, speed, launch_speed[i]))
             blast_tick = blast_tick.at[i].set(jnp.where(lands, jnp.maximum(fuse_at, tick + 1), blast_tick[i]))
 
-            goes_off = charges and i == self.charge_slot
-            if charges and not goes_off:
+            goes_off = i == self.charge_slot if charges else jnp.zeros((), jnp.bool_)
+            if charges:
                 # The charge of a thrower who died is gone, in the hand or in the air.
-                gone = (state[i] == PENDING) & (kind == C4) & (lost[agent] | ~alive[agent])
+                gone = ~goes_off & (state[i] == PENDING) & (kind == C4) & (lost[agent] | ~alive[agent])
                 state = state.at[i].set(jnp.where(gone, NOTHING, state[i]))
             off = live & (state[i] == PENDING) & (blast_tick[i] == tick)
             state = state.at[i].set(jnp.where(off, GONE_OFF, state[i]))
             centre = spots[i]
             # A grenade that burns does nothing in water.
             drowned = ((kind == FIRE) | (kind == INCENDIARY)) & (water.depth(jnp, self._water, centre) > 0.0)
-            blasts = off if goes_off else off & blasting(jnp, kind, self._radius) & ~drowned
-            if charges and not goes_off:
-                lands_now = off & (kind == C4)
+            blasts = off & (goes_off | (blasting(jnp, kind, self._radius) & ~drowned))
+            if charges:
+                lands_now = ~goes_off & off & (kind == C4)
                 assert land_release is not None
                 laid = {
                     "charge_state": LYING,
@@ -1298,6 +1335,49 @@ class JaxExplosives(ExplosiveSettings):
                 at = jnp.argmin(smoke_until)
                 smoke_center = smoke_center.at[at].set(jnp.where(smokes, centre, smoke_center[at]))
                 smoke_until = smoke_until.at[at].set(jnp.where(smokes, tick + self._smoke_ticks + 1, smoke_until[at]))
+            return (
+                (targets, count, state, blast_tick, hands_free_at, local, release, drop_tick, drop_at, drop_area),
+                (land_point, land_release, land_air, press_at),
+                (launch_point, launch_origin, launch_armed, launch_speed, smoke_center, smoke_until, charge, fire),
+                (health, alive, damage, victims, kills, ignited, blast_from, blast_hit_tick, blast_rise),
+                (punch, deaf, blind, stopped),
+            )
+
+        def following(last: Any, loop: Any) -> Any:
+            """The first slot after `last` with something to do (`slots`: none). A blast can have killed its holder."""
+            (_, _, now, off_at, _, held, let_go, fell, *_), _, _, (_, living, *_), _ = loop
+            works = self._busy(
+                {**own, "command_state": now, "blast_tick": off_at, "command_tick": command_tick},
+                None if held is None or let_go is None or fell is None else (held, let_go, fell),
+                burning,
+                live,
+                lost | ~living,
+                tick,
+            )
+            works = works & (jnp.arange(slots) > last)
+            return jnp.where(works.any(), jnp.argmax(works), slots)
+
+        def turn(at: Any) -> Any:
+            i, loop = at
+            # The types of the start hold in every pass.
+            loop = jax.tree.map(lambda new, old: jax.lax.convert_element_type(new, old.dtype), play(i, loop), loop)
+            return following(i, loop), loop
+
+        begin = (
+            (targets, count, state, blast_tick, hands_free_at, local, release, drop_tick, drop_at, drop_area),
+            (land_point, land_release, land_air, press_at),
+            (launch_point, launch_origin, launch_armed, launch_speed, smoke_center, smoke_until, charge, fire),
+            (health, alive, damage, victims, kills, ignited, blast_from, blast_hit_tick, blast_rise),
+            (punch, deaf, blind, stopped),
+        )
+        begin = jax.tree.map(lambda x: jax.lax.convert_element_type(x, x.dtype), begin)
+        (
+            (targets, count, state, blast_tick, hands_free_at, local, release, drop_tick, drop_at, drop_area),
+            (land_point, land_release, land_air, press_at),
+            (launch_point, launch_origin, launch_armed, launch_speed, smoke_center, smoke_until, charge, fire),
+            (health, alive, damage, victims, kills, ignited, blast_from, blast_hit_tick, blast_rise),
+            (punch, deaf, blind, stopped),
+        ) = jax.lax.while_loop(lambda at: at[0] < slots, turn, (following(-1, begin), begin))[1]
         if self.policy_throws and victims is not None:
             victims = victims | felled
             damage = None if damage is None else damage + bruise
