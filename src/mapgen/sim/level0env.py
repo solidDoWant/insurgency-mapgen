@@ -88,9 +88,11 @@ from mapgen.sim.jaxmotor import (
     IntentArrays,
     MotorState,
     clamp_view,
+    hit_box_offset,
     hit_model,
     idle_intents,
     lagged_point,
+    look_at,
     motor_state,
     motor_step,
     teacher_view_change,
@@ -125,6 +127,8 @@ WEAPON_STREAM = 0x5B
 FOLLOW_STREAM = 0x5C
 # Folded into a reset key to draw which episodes' orders ask for tactical reloads (`TACTICAL_RELOAD_SHARE`).
 RELOAD_STREAM = 0x5D
+# The stream of an episode's key that draws whether it starts easy (`Level0Config.easy_share`).
+EASY_STREAM = 0x5E
 
 jaxcache.configure()
 
@@ -214,6 +218,8 @@ REWARD_TERMS: Final = (
     "miss_extra",
     "pickup_done",
     "taken",
+    "on_point",
+    "against_order",
 )
 # An episode is playable when the target is in sight from the scripted route for at least this share of the steps.
 MIN_SIGHT_SHARE: Final = 0.3
@@ -450,6 +456,9 @@ class Level0Config:
     # sampler of `order_stage`. Off: no episode has an order and the state, the steps and the observation are as before.
     orders: bool = False
     order_stage: str = "aim"
+    # With a skill's order stage (`mapgen.sim.level0skills`): the share of episodes that start easy (near the view, near
+    # the bot), so a new network meets its reward. An exam plays none.
+    easy_share: float = 0.0
     # With `orders`: the seconds from the start of an episode within which picking up the ordered item is paid by the
     # `pickup_done` term; a pickup after them pays nothing.
     pickup_search: float = 10.0
@@ -976,6 +985,12 @@ class Level0State(NamedTuple):
     # With `orders` (else None): the share of the magazine below which the episode's order asks for a tactical reload
     # out of the target's sight (`practice_reload`); 0 for an episode that asks for none.
     tactical_reload_below: Any = None
+    # With `orders` (else None): whether the episode's order is a turn onto its aim point (`with_turn`), which counts
+    # as reached when the view comes within the hit box of the point, not when the bot comes within reach of a goal;
+    # and whether the bot has fired a round against its order (while it said not to fire).
+    easy: Any = None
+    turns: Any = None
+    disobeyed: Any = None
 
 
 # The fields of `Level0State` that hold one table per map, shared by every episode of the batch: an episode reads
@@ -2936,12 +2951,27 @@ def _follow_up(state: Level0State, near: Any, time: Any, position: Any, route_at
     )
 
 
+# The seconds a turn onto an ordered point may take: the exam's limit, and what the `time` term grades a turn against.
+# A half turn at the standing turn limit takes less than a second. A first value.
+TURN_SECONDS: Final = 1.5
+
+
+def view_on_point(motor: MotorState, point: Any) -> Any:
+    """Whether the view of a bot is within the angle that a hit box at `point` covers (`jaxmotor.hit_box_offset`), the
+    angle that would hit a target there."""
+    yaw, pitch = look_at(motor.position, point)
+    distance = jnp.linalg.norm(point - motor.position)
+    return hit_box_offset(_wrap(yaw - motor.yaw), pitch - motor.pitch, distance) <= 1.0
+
+
 def _time_paid(state: Level0State) -> Any:
     """The `time` cost of a step before its weight's sign: with an order, the weight times the step as a share of
-    `ideal_seconds`, so a bot that takes exactly the ideal time pays the weight once (a ratio of 1). Without one,
+    `ideal_seconds` (of `TURN_SECONDS` for a turn order), so a bot that takes exactly the ideal time pays the weight
+    once (a ratio of 1). Without one,
     the weight times the episode's urgency (when it has one) times the step's seconds, in that order."""
     ideal = ideal_seconds(state)
     if ideal is not None:
+        ideal = jnp.where(state.turns, TURN_SECONDS, ideal)
         return state.weights[3] * state.dt / ideal
     if state.urgency is None:
         return state.weights[3] * state.dt
@@ -3126,6 +3156,8 @@ def _play_step(  # noqa: PLR0915
     follow = _follow_up(state, near, time, learner.position, route_at)
     # Reaching a goal with a follow-up still to come issues the follow-up and nothing else.
     near = near & ~follow.pending
+    if state.turns is not None:
+        near = jnp.where(state.turns, view_on_point(learner, state.order.aim_point), near)
     reached_now = near & ~state.reached
     fell = _fallen(state, before.position, learner.position, route_now, state.route[heads_for])
     exposed = state.has_target & seen_from(state, area_of(state, target.position), head)
@@ -3144,10 +3176,20 @@ def _play_step(  # noqa: PLR0915
     target_gun, taken = _target_round(state, target, key, exposed, jnp.linalg.norm(learner.position - target.position))
     # The hit term pays the hit count; with target health it pays the health removed, as a share of a full health.
     paid = hit.astype(jnp.float32) if target_health is None else removed / bullet_damage.FULL_HEALTH
+    rounds = (applied.fire if shots is None else shots).astype(jnp.float32)
+    against, disobeyed = jnp.bool_(False), None
+    if state.order is not None:
+        # A hit against an order not to fire is no outcome of the order. The first round fired against it is.
+        allowed = jnp.asarray(resolved_order(state)[0].fire)
+        paid = jnp.where(allowed, paid, 0.0)
+        against = ~allowed & (rounds > 0)
+        disobeyed = state.disobeyed | against
+        against = against & ~state.disobeyed
+    reached_turn = jnp.bool_(False) if state.turns is None else state.turns
     reward = (
         _path_reward(state, path_error, reached_now)
         + state.weights[1] * paid
-        + state.weights[2] * reached_now.astype(jnp.float32)
+        + jnp.where(reached_turn, state.weights[11], state.weights[2]) * reached_now.astype(jnp.float32)
         - _time_paid(state) * (~state.reached).astype(jnp.float32)
         - state.weights[4] * state.dt * fell.astype(jnp.float32)
         - state.weights[5] * state.dt * exposed.astype(jnp.float32)
@@ -3157,6 +3199,8 @@ def _play_step(  # noqa: PLR0915
         - state.weights[8] * (applied.fire if shots is None else shots).astype(jnp.float32) * (~hit).astype(jnp.float32)
         + state.weights[9] * _picks_up(state, learner, time).astype(jnp.float32)
     )
+    if state.order is not None:
+        reward = reward - state.weights[12] * against.astype(jnp.float32)
     if taken is not None:
         reward = reward - state.weights[10] * taken / hullfield.FALL_FULL_HEALTH
     if shots is not None:
@@ -3195,6 +3239,7 @@ def _play_step(  # noqa: PLR0915
         target_gun=target_gun,
         target_sees=None if taken is None else exposed,
         picked=None if state.picked is None else state.picked | _picks_up(state, learner, time),
+        disobeyed=disobeyed,
     )
     new = _remember(new, seen)
     return (
@@ -3648,7 +3693,7 @@ def reset_counted(
         apart = _apart(drawn)
         walks = walks & apart
         # Every episode carries the placement fields with `orders`, set up or not, so stages stack in one batch.
-        drawn = _with_placed_defaults(drawn, config)
+        drawn = _with_placed_defaults(drawn, config, k)
         drawn = drawn if setup is None else setup(drawn, jax.random.fold_in(k, 1))
         drawn = with_orders(drawn, config, k)
         good = valid(drawn) & walks
@@ -3980,15 +4025,21 @@ def _placed(state: Level0State, config: Level0Config) -> level0orderinput.Placed
         side=side,
         can_load=loadable,
         round_by_round=by_round,
+        yaw=state.motors.yaw[:, LEARNER],
+        easy=state.easy,
     )
 
 
-def _with_placed_defaults(state: Level0State, config: Level0Config) -> Level0State:
+def _with_placed_defaults(state: Level0State, config: Level0Config, key: jax.Array) -> Level0State:
     """With `orders`, `state` marked as a peek on side +1 until a scenario setup draws its own kind and side."""
     if not config.orders:
         return state
     return state._replace(
-        placed_corner=jnp.zeros(config.batch, jnp.bool_), placed_side=jnp.ones(config.batch, jnp.float32)
+        placed_corner=jnp.zeros(config.batch, jnp.bool_),
+        placed_side=jnp.ones(config.batch, jnp.float32),
+        easy=easy_episodes(state, config, key),
+        turns=jnp.zeros(config.batch, jnp.bool_),
+        disobeyed=jnp.zeros(config.batch, jnp.bool_),
     )
 
 
@@ -4046,6 +4097,13 @@ def _ordered_now(state: Level0State) -> Any:
     )(state)
 
 
+def easy_episodes(state: Level0State, config: Level0Config, key: jax.Array) -> jax.Array:
+    """Which episodes start easy (`Level0Config.easy_share`), drawn from `key` alone."""
+    drawn = jax.random.uniform(jax.random.fold_in(key, EASY_STREAM), (state.step.shape[0],))
+    easy: jax.Array = drawn < config.easy_share
+    return easy
+
+
 def with_orders(state: Level0State, config: Level0Config, key: jax.Array) -> Level0State:
     """`state` with each episode's order from the sampler of the config's stage, drawn from the placed bots, target
     and route: after an exam has moved them. Without `config.orders` the state is returned as it is."""
@@ -4065,7 +4123,8 @@ def with_orders(state: Level0State, config: Level0Config, key: jax.Array) -> Lev
     # and walks straight to its move point, so a far goal behind a wall would leave it no way round. Arrival and time
     # are still graded at the goal.
     follows = jnp.full(state.step.shape[0], config.order_stage == "movement")
-    state = state._replace(order=order, route_order=follows)
+    turns = jnp.full(state.step.shape[0], config.order_stage == "turn")
+    state = state._replace(order=order, route_order=follows, turns=turns)
     state = _with_follow_ups(state, config, jax.random.fold_in(key, FOLLOW_STREAM))
     drawn = jax.random.uniform(jax.random.fold_in(key, RELOAD_STREAM), (state.step.shape[0],))
     below = jnp.where(drawn < TACTICAL_RELOAD_SHARE, TACTICAL_RELOAD_BELOW, 0.0).astype(jnp.float32)

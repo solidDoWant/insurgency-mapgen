@@ -192,6 +192,8 @@ The audit of every reward term:
 | 0 | `bad_reload` (avoidable bad gun timing) | `level0env.py`, `REWARD_TERMS` | process | weight 0; `reward_bad_reload` removed |
 | 0 | `miss_extra` (the skill-scaled miss cost) | `level0env.py`, `REWARD_TERMS`; `trainer.py`, `_ppo` | process | no longer charged; `reward_aim_miss_share`, `reward_aim_miss_cap` removed |
 | 0 | `pickup_done` (the ordered item picked up) | `level0env.py`, `REWARD_TERMS` | outcome | kept |
+| 0 | `on_point` (the view first comes within the hit-box angle of the point of a turn order) | `level0env.py`, `REWARD_TERMS` | outcome of the order | kept |
+| 0 | `against_order` (the first round fired while the order says not to fire) | `level0env.py`, `REWARD_TERMS` | outcome of the order | kept |
 | 0 | `taken` (health the target's rounds take, per full health) | `level0env.py`, `REWARD_TERMS` | outcome | new; only with `target_fires`; `reward_taken` |
 | 0 | grenade blast damage at the target | `grenadeenv.py`, `throw` | outcome | kept |
 | 0 | grenade dwell cost (seconds on the ground) | `grenadeenv.py`, `throw` | process | removed; the target runs off a grenade that lies longer than the measured reaction time (`grenade_reaction.py`), so a long dwell misses |
@@ -204,6 +206,18 @@ The audit of every reward term:
 `team_share`, `share_mode` and `share_radius` (level 1) say how teammates share the terms. They are not terms.
 
 `tests/sim/test_degenerate_policies.py` plays each stage's own environment at the lowest skill setting. The scripted policy must earn more per episode than each degenerate policy: never fire, hold reload, fire without pause, stand still (with and without firing), look away, stay hidden, walk off the route (movement), and throw away, into the ground or hold the grenade (grenades). The move-and-shoot and positional cases pin the aim spread so the scripted policy hits 1% to 3% of its rounds, as a learner does at its warm start. Positional also runs with the real gun. `trainer/config.yaml` (the file the gate uses) is checked the same way. A pair where the simulator gives both policies the same outcomes may tie (`PAIRS_THAT_CAN_TIE`, with its reason): the scripted policy must then earn at least the other's return less the margin. The aim stage's fire without pause is one: it gets the same hits, arrival and time, and the reload seconds it spends cost nothing while the target does not fire back. The aim stage's hit share does not follow the aim spread, so that stage plays the lowest skill as it is.
+
+### Can each skill be learned here?
+
+`mapgen.sim.level0skills.SKILLS` lists the level-0 skills. Each one says how its episodes start, which order they give, what they pay and what its exam counts. `mapgen.sim.learnability.probe` trains three new networks on one skill, on CPU, in a few minutes. It uses the trainer's own PPO with 256 episodes a step on the small maps. It measures three things:
+
+- how many episodes a new network is paid for, with its exploration noise. With none, PPO has nothing to learn from.
+- whether the advantage follows the skill's key action under that same network (turn toward the point, or walk toward the move point). The walking skills compare the return of whole episodes instead, because one step of a walk changes the end of it too little to show.
+- the main exam number of each network before and after the training, on the same exam episodes.
+
+`failures` gives the reasons why a skill does not count as learnable. Each seed must gain at least `LEAST_GAINS` and three standard errors. The tests are `tests/sim/test_learnability_*.py`, one file for each skill (the turn so far). A control hides the input from the network, and the probe must then fail. The probe says that a skill can be learned here. It does not say that a policy is good enough: the exams do.
+
+A skill trains with half of its episodes easy (`Level0Config.easy_share`): the bot starts near the point it has to look at. A new network that starts anywhere in the circle is paid for about 1 episode in 200. An exam has no easy episodes.
 
 ### Collapse alert
 

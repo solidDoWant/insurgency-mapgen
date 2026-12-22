@@ -112,6 +112,7 @@ from mapgen.sim.jaxmotor import (
 )
 from mapgen.sim.level0env import TARGET, Level0Config, Observation, Policy, level0_input
 from mapgen.sim.level0exam import exam_config
+from mapgen.sim.level0order import may_walk
 from mapgen.sim.limits import (
     AIM_ERROR_DEG,
     AIM_MAX_ERROR_DEG,
@@ -918,6 +919,7 @@ def to_intent(obs: Observation, action: Any) -> IntentArrays:
         action,
         (lambda: level0env.peek_line_point(obs)) if order is None else (lambda: order.primitive_point),
         lambda batch: jnp.full(batch, TARGET, jnp.int32),
+        walks=None if order is None else may_walk(order),
     )
 
 
@@ -1680,6 +1682,12 @@ class Trainer:
             }
         return params, opt_state, logged
 
+    def _advantages(self, rewards: Any, discounts: Any, values: Any) -> Any:
+        """The advantage of each step (steps x episodes) that PPO updates on, from scaled rewards and values."""
+        bootstrap = jnp.concatenate([values, jnp.zeros_like(values[:1])])
+        gae = jax.vmap(rlax.truncated_generalized_advantage_estimation, in_axes=(1, 1, None, 1), out_axes=1)
+        return gae(rewards, discounts, self.config.gae_lambda, bootstrap)
+
     def _update(
         self,
         params: Any,
@@ -1701,9 +1709,7 @@ class Trainer:
         valid, rewards, discounts = _episode_ends(lengths, rewards, c.gamma, steps)
         stats = jnp.sum(extra[0] * valid[..., None], axis=(0, 1)) if extra else jnp.zeros(2)
         values = values / c.return_scale
-        bootstrap = jnp.concatenate([values, jnp.zeros_like(values[:1])])
-        gae = jax.vmap(rlax.truncated_generalized_advantage_estimation, in_axes=(1, 1, None, 1), out_axes=1)
-        advantages = gae(rewards, discounts, c.gae_lambda, bootstrap)
+        advantages = self._advantages(rewards, discounts, values)
         targets = advantages + values
         weight = valid.reshape(-1).astype(jnp.float32)
         if sources is not None and len(sources) > 1:

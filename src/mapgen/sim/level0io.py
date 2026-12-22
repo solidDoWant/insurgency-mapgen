@@ -267,11 +267,13 @@ def action_intents(
     action: Any,
     peek_point: Callable[[], Any],
     aim_at: Callable[[int], Any] | None = None,
+    walks: Any = None,
 ) -> IntentArrays:
     """The motor intents of a batch of network outputs (`action`, batch x columns) for bots at `position`: move to
     the offset point, turn the view, fire, and a peek (about the point `peek_point()` gives) or a pie corner (around
     the offset point) on the side asked. No reload: the network has no reload output, and the reload is the order's.
-    The aim target is `aim_at(batch)`, or the idle one without it.
+    The aim target is `aim_at(batch)`, or the idle one without it. `walks` says whose order gives them somewhere to go
+    (`level0order.may_walk`; None: every bot's): the others stand still, whatever move the network gives.
     Both are functions so the caller's program computes them where it always did.
 
     An action with one more column than `ACTION` (the slide bit) also asks for a slide. Two more after it
@@ -290,7 +292,7 @@ def action_intents(
     point = position + action[:, :MOVE] * MOVE_SCALE
     peek, pie = action[:, GAUSSIAN + 1] > CHOICE_THRESHOLD, action[:, GAUSSIAN + 2] > CHOICE_THRESHOLD
     return idle_intents(batch)._replace(
-        has_move_point=jnp.ones(batch, jnp.bool_),
+        has_move_point=jnp.ones(batch, jnp.bool_) if walks is None else jnp.asarray(walks, jnp.bool_),
         move_point=point,
         **({} if aim_at is None else {"aim_at": aim_at(batch)}),
         view_change=(action[:, MOVE:GAUSSIAN] * VIEW_SCALE).astype(jnp.float32),

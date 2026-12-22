@@ -1,0 +1,155 @@
+"""The level-0 skill stages: one thing to learn each, played on the level-0 environment.
+
+A `Skill` says how its episodes are placed, which order they give and which outcomes they pay; `draw` places a batch
+of them and `play` runs a policy on it and gives each episode's exam numbers.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
+from typing import Any, Final
+
+import jax
+import jax.numpy as jnp
+
+from mapgen.sim import bullet_damage, level0env
+from mapgen.sim.jaxmotor import look_at
+from mapgen.sim.level0env import LEARNER, TARGET, Level0Config, Level0State, Observation
+from mapgen.sim.micromaps import LADDER_SIZES
+
+# How far to the side of the target the bot of an easy episode looks at the start (degrees).
+EASY_SIDE: Final = 10.0
+
+
+def _facing(state: Level0State, key: jax.Array) -> Level0State:
+    """The bot of each easy episode starts with its view near the target; the others look where they were drawn."""
+    here, there = state.motors.position[:, LEARNER], state.motors.position[:, TARGET]
+    yaw, pitch = jax.vmap(look_at)(here, there)
+    yaw = yaw + EASY_SIDE * jax.random.uniform(key, yaw.shape, minval=-1.0, maxval=1.0)
+    motors = state.motors
+    return state._replace(
+        motors=motors._replace(
+            yaw=motors.yaw.at[:, LEARNER].set(jnp.where(state.easy, yaw, motors.yaw[:, LEARNER])),
+            pitch=motors.pitch.at[:, LEARNER].set(jnp.where(state.easy, pitch, motors.pitch[:, LEARNER])),
+        )
+    )
+
+
+def _still_target(state: Level0State, key: jax.Array) -> Level0State:
+    """The target of each episode stands where it starts."""
+    state = _facing(state, key)
+    start = state.motors.position[:, TARGET]
+    held = jnp.broadcast_to(start[:, None, :], state.target_route.shape)
+    return state._replace(target_route=held)
+
+
+def _seen_at_start(state: Level0State) -> jax.Array:
+    seen: jax.Array = level0env.map_episodes(level0env._in_sight, state)
+    return seen
+
+
+def reached(info: level0env.StepInfo) -> Any:
+    """1 for each episode (the last axis of the steps' `info`) that got where its order sent it, else 0."""
+    return jnp.asarray(info.reached)[-1].astype(jnp.float32)
+
+
+def removed(info: level0env.StepInfo) -> Any:
+    """The health each episode took from its target, as a share of a full health."""
+    return jnp.asarray(info.damage).sum(axis=0) / bullet_damage.FULL_HEALTH
+
+
+@dataclass(frozen=True)
+class Skill:
+    """One skill: the changes to the environment's configuration, how a drawn episode is changed (`setup`) and which
+    drawn episodes are playable (`valid`), the outcomes it pays and the main exam number of each episode (`measure`)."""
+
+    name: str
+    order_stage: str
+    rewards: Mapping[str, float]
+    measure: Callable[[level0env.StepInfo], Any]
+    seconds: float
+    easy_share: float = 0.5
+    config: Mapping[str, Any] = field(default_factory=dict)
+    setup: Callable[[Level0State, jax.Array], Level0State] | None = None
+    valid: Callable[[Level0State], jax.Array] | None = None
+
+    def environment(self, base: Level0Config, *, exam: bool = False) -> Level0Config:
+        """`base` with the skill's switches; an `exam` has no easy episodes."""
+        return replace(
+            base,
+            orders=True,
+            order_stage=self.order_stage,
+            easy_share=0.0 if exam else self.easy_share,
+            reward_weights={"path_error": 0.0, "hit": 0.0, **self.rewards},
+            episode_seconds=self.seconds,
+            **self.config,
+        )
+
+
+SKILLS: Final[dict[str, Skill]] = {
+    s.name: s
+    for s in (
+        Skill(
+            name="walk",
+            order_stage="movement",
+            rewards={"goal": 1.0, "time": 0.2},
+            measure=reached,
+            seconds=4.0,
+            config={"with_target": False, "end_at_goal": True},
+        ),
+        Skill(
+            name="ladders",
+            order_stage="movement",
+            rewards={"goal": 1.0, "time": 0.2},
+            measure=reached,
+            seconds=6.0,
+            config={
+                "with_target": False,
+                "end_at_goal": True,
+                "ladder_training": True,
+                "map_sizes": {"ladder": LADDER_SIZES},
+                "terrain_shares": {"ladder": 1.0},
+            },
+        ),
+        Skill(
+            name="turn",
+            order_stage="turn",
+            rewards={"on_point": 1.0, "time": 0.2},
+            measure=reached,
+            seconds=level0env.TURN_SECONDS,
+            config={"with_target": False, "end_at_goal": True},
+        ),
+        Skill(
+            name="static-fire",
+            order_stage="static-fire",
+            rewards={"hit": 1.0, "against_order": 0.5},
+            measure=removed,
+            seconds=3.0,
+            config={"guns": "full", "target_health": True, "end_at_goal": False},
+            setup=_still_target,
+            valid=_seen_at_start,
+        ),
+        Skill(
+            name="track",
+            order_stage="track",
+            rewards={"hit": 1.0},
+            measure=removed,
+            seconds=3.0,
+            config={"guns": "full", "target_health": True, "end_at_goal": False},
+            setup=_facing,
+            valid=_seen_at_start,
+        ),
+    )
+}
+
+
+def draw(
+    skill: Skill, key: jax.Array, config: Level0Config, tables: level0env.MapTables
+) -> tuple[Level0State, Observation]:
+    """A batch of the skill's episodes."""
+    state, obs, _ = level0env.reset_counted(key, config, skill.setup, skill.valid, tables)
+    return level0env.without_tables(state), obs
+
+
+__all__ = ["SKILLS", "Skill", "draw"]
