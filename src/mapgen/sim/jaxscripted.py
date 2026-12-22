@@ -24,7 +24,7 @@ import numpy as np
 
 from mapgen.sim.commander import DefendCommander
 from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
-from mapgen.sim.jaxmotor import IntentArrays, command
+from mapgen.sim.jaxmotor import IntentArrays, command, scripted_reload
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import (
     DECISION_STEP,
@@ -329,6 +329,7 @@ def _scripted_attack(
         stance=jnp.where(live & stopped, _CROUCH, 0).astype(jnp.int32),
         aim_agent=_nearest_enemy(obs),
         fire=engaged & live,
+        reload=scripted_reload(obs),
     )
     new = AttackState(stage_of, route, depart_at, pointer, first_seen, last_seen, stopped, arrived_at, group_route)
     return orders, new
@@ -390,6 +391,7 @@ def _scripted_defend(
         stance=jnp.where(decided.holding & seen, _CROUCH, 0).astype(jnp.int32),
         aim_agent=_nearest_enemy(obs),
         fire=seen & live,
+        reload=scripted_reload(obs),
     )
     return orders, decided.state
 
@@ -444,7 +446,7 @@ class JaxTeamPolicy:
         out, self.state = self._call(team_observations(step), self.state, self.params, keys)
         if self._intent_form:
             self.intents = jax.tree_util.tree_map(np.asarray, out)
-            out = command(out)
+            out = command(out)._replace(reload=out.reload)
         return team_commands(out)
 
 

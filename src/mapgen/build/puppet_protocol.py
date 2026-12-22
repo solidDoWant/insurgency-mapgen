@@ -120,6 +120,7 @@ class WireCommand:
     # Degrees of yaw and pitch added to the aim: the intent's when there is one, else the command's.
     aim_error: tuple[float, float] = (0.0, 0.0)
     use: bool = False  # press the use key this tick
+    reload: bool = False  # press reload once; with an intent the plugin reads the intent's own `reload`
 
 
 def _load(data: bytes, where: str) -> Mapping[str, object]:
@@ -250,7 +251,7 @@ def write_request(step: PuppetStep) -> bytes:
 def to_wire(player: int, command: Command, waypoint: Callable[[int, PathToArea], Vec3]) -> WireCommand:
     """The wire form of a policy command; `waypoint(player, path)` gives the next point toward the area."""
     move: str | Vec3 = command.move if isinstance(command.move, str) else waypoint(player, command.move)
-    return WireCommand(player=player, move=move, stance=command.stance, aim=command.aim, fire=command.fire)
+    return WireCommand(player, move, command.stance, command.aim, command.fire, reload=command.reload)
 
 
 def write_response(commands: Sequence[WireCommand], door_map: Sequence[DoorMapEntry] = ()) -> bytes:
@@ -272,6 +273,8 @@ def write_response(commands: Sequence[WireCommand], door_map: Sequence[DoorMapEn
             command["aim_error"] = list(c.aim_error)
         if c.use:
             command["use"] = True
+        if c.reload:
+            command["reload"] = True
         out.append(command)
     document: dict[str, object] = {"commands": out, "schema_version": WIRE_SCHEMA_VERSION}
     if door_map:
@@ -334,6 +337,7 @@ def read_response(data: bytes) -> list[WireCommand]:
                 intent=intent,
                 aim_error=aim_error,
                 use=use,
+                reload=_read_flag(raw, "reload", where),
             )
         )
     return commands
