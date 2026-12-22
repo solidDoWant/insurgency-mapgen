@@ -378,7 +378,7 @@ def _level_one(
         )
         return intents, carry
 
-    return parity_world.level1_env(parity_world.yard(sees=True), parity_world.FLOOR_START, hold)
+    return parity_world.level1_env(parity_world.yard(sees=True), parity_world.FLOOR_START, hold, ahead=True)
 
 
 def _ticks(env: Level1Env, ticks: int) -> None:
