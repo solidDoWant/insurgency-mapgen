@@ -37,7 +37,8 @@ SIDECAR_SUFFIX: Final = ".fingerprint.json"
 # 5: the ray ring is no longer zeroed on a map with a hull field. 6: the conflict rows for a reload or a throw in a
 # sprint, a throw during a reload and a reload under a sprint follow the measured engine values. 7: the input holds
 # the lookahead, the route point after the order's move point (`mapgen.sim.level0io.lookahead_input`).
-ORDER_INTERFACE_VERSION: Final = 8
+# 9: the input holds the ordered target as the bot sees it and the view error of it and of the order's aim point.
+ORDER_INTERFACE_VERSION: Final = 9
 # The way level 0's environment casts the ray ring; a checkpoint with a ring of another version reads other values.
 RAY_CAST_VERSION: Final = 2
 

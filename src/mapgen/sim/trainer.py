@@ -880,6 +880,9 @@ def level0_input(obs: Observation) -> level0io.Level0Input:
         weapon_ready=jnp.ones(batch, jnp.bool_) if obs.weapon_wait is None else obs.weapon_wait <= 0.0,
         rays=rays,
         now=obs.time,
+        # In sight now: the last sighting is this step's.
+        target_in_sight=~obs.target_never_seen & (obs.target_age <= 0.0),
+        target_seen=obs.target_seen,
         sprint_time=none,
         round_by_round=jnp.zeros(batch, jnp.bool_),
         throw_point=obs.position,

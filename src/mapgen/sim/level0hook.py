@@ -68,6 +68,7 @@ from mapgen.sim.jaxmotor import (
     clamp_view,
     command,
     idle_intents,
+    lagged_point,
     motor_state,
     motor_step,
 )
@@ -85,11 +86,13 @@ from mapgen.sim.level0env import (
 )
 from mapgen.sim.level0io import (
     ACTION,
+    SIGHTINGS,
     Level0Input,
     action_intents,
     level0_features,
     lookahead_input,
     next_link_input,
+    see,
 )
 from mapgen.sim.level0order import (
     DRAW_SECONDS,
@@ -680,6 +683,10 @@ class Level0Hook:
             # The downward speed of each bot in the air (units a second, 0 on the ground): level 0's fall.
             "fall_speed": np.zeros((rounds, len(players)), np.float32),
             "respawns": np.asarray(batch.state["respawns"])[:, players].copy(),
+            # Each learner's sightings of the target its order names (`level0io.see`), and which agent that is.
+            "sighted": np.full((rounds, learned), -1, np.int32),
+            "seen_times": np.full((rounds, learned, SIGHTINGS), np.nan, np.float32),
+            "seen_points": np.zeros((rounds, learned, SIGHTINGS, 3), np.float32),
         }
         if self.recoil_tables is not None:
             tree["recoil"] = jax.tree.map(np.asarray, _stack(_one_recoil(), rounds, learned))
@@ -751,6 +758,7 @@ class Level0Hook:
             mine["queue"],
             None,
         )
+        sightings = (mine["sighted"], mine["seen_times"], mine["seen_points"])
         script_queue = mine["script_queue"]
         if jax.tree.leaves(script_queue):
             intents, script_queue = jax.vmap(delayed_order)(script_queue, intents)
@@ -789,6 +797,7 @@ class Level0Hook:
                 own_weapon=self.own_weapon,
             )
             inputs = self._route_inputs(inputs, batch, positions[learners], orders)
+            inputs, sightings = self._sightings(inputs, sightings, core, sight, orders.aim_at, mine_motors.tracking_lag)
             assert self.level0 is not None
             learned, carry = jax.vmap(self.level0)(mine["carry"], inputs, orders)
             learned = self._taught(learned)
@@ -876,6 +885,9 @@ class Level0Hook:
             "climb_time": climb_time,
             "fall_speed": fall_speed,
             "respawns": core["respawns"][p],
+            "sighted": sightings[0],
+            "seen_times": sightings[1],
+            "seen_points": sightings[2],
         }
         if recoil is not None:
             tree["recoil"] = recoil
@@ -1047,6 +1059,23 @@ class Level0Hook:
         at = (self.policies._ids[None, :] == orders.move_to[:, None]) & (orders.move_to[:, None] >= 0)
         return with_area_move_point(orders, batch._centers[jnp.argmax(at, axis=-1)], at.any(axis=-1))
 
+    def _sightings(  # noqa: PLR0917 - the pieces of the learners' step
+        self, inputs: Level0Input, kept: tuple[Any, Any, Any], core: State, sight: Any, aim_at: Any, lag: Any
+    ) -> tuple[Level0Input, tuple[Any, Any, Any]]:
+        """`inputs` with the target each learner's order names (`aim_at`, an agent; -1: none) as the learner itself
+        sees it, and its sightings after this tick (`kept`: which agent they are of, their times and places), by level
+        0's own rule (`level0io.see`): in sight now, and where it was the learner's tracking lag ago. A learner sent to
+        another target has no sighting of it yet."""
+        agent, times, points = kept
+        named = jnp.maximum(aim_at, 0)
+        learners = self._players[: self._learners]
+        seen = (aim_at >= 0) & sight[learners, named] & core["alive"][named]
+        times = jnp.where((agent == aim_at)[:, None], times, jnp.nan)
+        times, points = jax.vmap(see)(times, points, seen, inputs.now, core["positions"][named])
+        place = jax.vmap(lagged_point)(times, points, inputs.now - lag)
+        place = jnp.where(seen[:, None], place, inputs.position)
+        return inputs._replace(target_in_sight=seen, target_seen=place), (aim_at.astype(jnp.int32), times, points)
+
     def _route_inputs(self, inputs: Level0Input, batch: JaxBatch, positions: Any, orders: Any) -> Level0Input:
         """`inputs` with what the learners' routes give: the next link of each order's move area (with ladders on)
         and the lookahead."""
@@ -1196,6 +1225,7 @@ class Level0Hook:
             "climb_link": jnp.where(back, -1, mine["climb_link"]),
             "climb_time": jnp.where(back, 0, mine["climb_time"]),
             "fall_speed": jnp.where(back, 0.0, mine["fall_speed"]),
+            "sighted": jnp.where(back[: self._learners], -1, mine["sighted"]),
             "guard": jax.tree.map(
                 lambda fresh, old: jnp.where(back[self._learners :], fresh, old),
                 guard_state(back.shape[0] - self._learners),
