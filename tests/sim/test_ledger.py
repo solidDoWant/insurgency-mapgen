@@ -202,7 +202,7 @@ def test_every_row_that_needs_an_owner_names_the_decision_or_the_issue_that_sett
         # Named in an import of the environment, or read from a module it imports.
         ("mapgen.sim.jaxbatch.JaxCheckpointRules", {"level1", "level2"}),
         ("mapgen.sim.curriculum.LEVEL0_STAGE", {"level0"}),
-        ("mapgen.sim.kit_values.load", {"level0", "level1", "level2"}),
+        ("mapgen.sim.kit_values.load", {"level0", "level2"}),
         # The environment's own code.
         ("mapgen.sim.level1env.smoked_fire_seen_chance", {"level1"}),
         # The hull field of every level holds the collision mesh, and the features of every level hold the doors.
