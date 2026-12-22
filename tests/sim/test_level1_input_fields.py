@@ -26,7 +26,7 @@ from tests.sim.test_live_grenades import _set_state, _stand
 
 RESPAWN = next(s.stage for s in LEVEL1 if s.stage.features.respawns)
 # Fields that only the host reads: clocks and area ids it decodes with, the place that turns the area columns into
-# world points, the scripted skills' labels and the critic's truth.
+# world points, the scripted skills' labels and what only the critic reads.
 HOST_ONLY = {
     "time",
     "area",
@@ -38,6 +38,7 @@ HOST_ONLY = {
     "skill_intent",
     "skill_aim_slot",
     "team_truth",
+    "round_left",
 }
 
 

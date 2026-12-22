@@ -247,7 +247,7 @@ class Step(NamedTuple):
     # With the heads: the choice of each head (R x L x heads) and the masks it was made under (R x L x choices).
     choice: np.ndarray[Any, Any] | None = None
     head_mask: np.ndarray[Any, Any] | None = None
-    # With `Level1Config.team_critic`: the true team state the value head reads (R x L x width).
+    # What only the value head reads (`level1learned.critic_input`, R x L x width).
     critic: np.ndarray[Any, Any] | None = None
 
 
@@ -275,7 +275,7 @@ def _forward(net: AreaNet, params: Any, obs: Observation) -> tuple[Any, Any, Any
 
 
 def _critic(obs: Observation) -> np.ndarray[Any, Any] | None:
-    """The critic's input of `obs` as numpy, or None without the team critic."""
+    """The critic's input of `obs` as numpy, or None when it has none."""
     seen = critic_input(obs)
     return None if seen is None else np.asarray(seen)
 

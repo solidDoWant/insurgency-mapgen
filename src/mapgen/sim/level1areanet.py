@@ -36,9 +36,10 @@ URGENCY_CHOICES: Final = 3  # the length of `ordercontract.URGENCIES`
 
 def critic_width_of(params: Any) -> int:
     """The width of the critic input that the saved `params` were trained with: the rows of the value kernel past the
-    hidden layer (0 for a net without the team critic)."""
+    two copies of the hidden layer (0 for a net without a critic input)."""
     layers = params.get("params", params)
-    return int(layers["value"]["kernel"].shape[0]) - HIDDEN
+    rows = int(layers["value"]["kernel"].shape[0])
+    return 0 if rows == HIDDEN else rows - 2 * HIDDEN
 
 
 def reads_guns(params: Any) -> bool:
@@ -81,14 +82,15 @@ class AreaNet(nn.Module):
     gun_orders: bool = False
     # The end of the flat input holds the rows of the bot's guns (`Level1Config.sees_guns`). The switch head needs them.
     guns: bool = False
-    # The width of the critic's team input (0: none). The value head then reads it next to the hidden layer, so the
-    # value head has more input rows; the policy heads read the hidden layer only.
+    # The width of the critic's own input (0: none). The value head then reads it next to the hidden layer, and a second
+    # copy of the hidden layer times the last column: how much a reward at the end of the round counts now. What that
+    # reward will be depends on the state, so the value needs the product. The policy heads read the hidden layer only.
     critic_width: int = 0
 
     @nn.compact
     def __call__(self, areas: Any, mask: Any, flat: Any, critic: Any = None) -> tuple[Any, ...]:
         """`areas` is R x L x rows x features, `mask` R x L x rows (true for a real row), `flat` R x L x D. `critic`
-        is R x L x `critic_width`, the true team state, used by the value only; None (a policy playing) reads zeros."""
+        is R x L x `critic_width`, used by the value only; None (a policy playing) reads zeros."""
         x = nn.relu(nn.Dense(self.width)(areas))
         keep = (mask[..., None, :] & mask[..., :, None])[..., None, :, :]  # R x L x 1 x rows x rows
         attended = nn.MultiHeadDotProductAttention(num_heads=self.heads)(x, x, mask=keep)
@@ -109,7 +111,7 @@ class AreaNet(nn.Module):
         scores = nn.Dense(1, name="slot")(nn.relu(row))[..., 0]
         if self.critic_width:
             seen = jnp.zeros((*h.shape[:-1], self.critic_width), h.dtype) if critic is None else critic
-            value = nn.Dense(1, name="value")(jnp.concatenate([h, seen], axis=-1))[..., 0]
+            value = nn.Dense(1, name="value")(jnp.concatenate([h, seen, h * seen[..., -1:]], axis=-1))[..., 0]
         else:
             value = nn.Dense(1, name="value")(h)[..., 0]
         scored = jnp.where(mask, scores, MASKED)

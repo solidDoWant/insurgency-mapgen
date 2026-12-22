@@ -507,8 +507,9 @@ class Level1Config:
         return self.combat and (self.secondary_gun or self.drawn_kits)
 
     def critic_width(self) -> int:
-        """The width of the critic's team input (`TEAM_TRUTH_COLUMNS` per player of both teams); 0 with it off."""
-        return TEAM_TRUTH_COLUMNS * sum(self.team_sizes()) if self.team_critic else 0
+        """The width of the critic's own input: the end of the round, after `TEAM_TRUTH_COLUMNS` per player of both
+        teams with `team_critic`."""
+        return CUT_COLUMNS + (TEAM_TRUTH_COLUMNS * sum(self.team_sizes()) if self.team_critic else 0)
 
 
 @dataclass(frozen=True)
@@ -703,6 +704,8 @@ HIT_QUARTER = 45.0  # degrees: half the width of a quarter
 
 # What `TeamTruth` holds for each player: alive, health and the three position coordinates.
 TEAM_TRUTH_COLUMNS: Final = 5
+# What the critic reads of the end of the training round (`level1learned.critic_input`).
+CUT_COLUMNS: Final = 2
 
 
 class TeamTruth(NamedTuple):
@@ -830,6 +833,9 @@ class Observation(NamedTuple):
     # With `Level1Config.team_critic` (else None), for the host only: the true `TeamTruth` of the learners' team and
     # then the other. Only the critic's value head reads it.
     team_truth: Any = None
+    # R, for the host only: the seconds until the training round is cut off. Only the critic's value head reads it: the
+    # goal is paid at that moment, and no player knows when it comes.
+    round_left: Any = None
     # With `Level1Config.level0_state` (else None), R x L, each from `mapgen.sim.level1own.OwnLevel0` and all the
     # bot's own: ground speed over `RUN_SPEED`; crouched, prone and whether the stance is changing; weapon lowered and
     # the seconds until it is raised; reloading and the seconds left; the primitive's kind, state (none, under way,
@@ -1231,6 +1237,7 @@ class Knowledge(NamedTuple):
     skill_intent: Any = None
     skill_aim_slot: Any = None
     team_truth: Any = None
+    round_left: Any = None
 
 
 def observe(knowledge: Knowledge) -> Observation:
@@ -1307,6 +1314,7 @@ def observe(knowledge: Knowledge) -> Observation:
         skill_intent=knowledge.skill_intent,
         skill_aim_slot=knowledge.skill_aim_slot,
         team_truth=knowledge.team_truth,
+        round_left=knowledge.round_left,
         **{n: getattr(own, n) for n in LEVEL0_OWN_FIELDS},
         cache_position=known.cache_position,
         cache_area=known.cache_area,
@@ -2285,6 +2293,7 @@ class Level1Env:
             ),
             area_ids=rows["area_ids"],
             team_truth=self._team_truth(players, opponents) if self.config.team_critic else None,
+            round_left=jnp.full(rounds, max(self.config.episode_seconds - self.time, 0.0), jnp.float32),
             **(self._skill_reading(team, remembered["order"]) if self.config.heads else {}),
         )
 
