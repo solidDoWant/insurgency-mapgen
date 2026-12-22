@@ -9,7 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim.jaxmotor import CROUCH_SECONDS, idle_intents
+from mapgen.sim.jaxmotor import CROUCH_SECONDS, SPRINT_ABOVE, idle_intents
 from mapgen.sim.level0hook import level0_carry, scripted_level0, under_order_rules
 from mapgen.sim.level0order import (
     CHANGED,
@@ -28,6 +28,7 @@ from mapgen.sim.movement import SPRINT_SPEED
 from tests.sim.test_level0hook import _own
 from tests.sim.test_level1_heads import _choices
 from tests.sim.test_level1env import _config, _goto, _region_map, _tables
+from tests.sim.test_slide import LIGHT, _sprint
 
 ROWS = 6
 
@@ -170,6 +171,22 @@ def test_a_throw_after_a_sprint_shows_the_row_level_0_gives_it() -> None:
         assert (np.asarray(seen.conflict_flag) == int(carry.flag)).all(), step
         refused.append(bool(rows[0, 0, 20]))
     assert refused == [True, True, True, True, False]
+
+
+def test_a_sprint_counts_from_its_order_as_in_the_motor() -> None:
+    """The first step of a sprint from a standstill: the bot moves, but not yet faster than a run."""
+    env = _env()
+    obs = env.observation()
+    shape = np.asarray(obs.alive).shape
+    orders = orders_from_choices(obs, _choices(shape), jnp.zeros(shape, jnp.int32))
+    orders = orders._replace(speed=jnp.full(shape, SPRINT_SPEED, jnp.float32))
+    track = OwnTrack(*shape)
+    track.advance(orders, np.full(shape, 6.0, np.float32), 0.1, 0.1)
+    motor, _ = _sprint(0.1, weight=LIGHT)
+    assert 0.0 < float(np.linalg.norm(np.asarray(motor.position)[:2])) < SPRINT_ABOVE * 0.1
+    assert float(motor.sprint_time) > 0.0
+    assert (track.sprint_time > 0.0).all()
+    assert (track.sprinted_at == np.float32(0.1)).all()  # a throw waits after it, as level 0's hook has it
 
 
 def test_a_respawn_ends_the_wait_for_a_throw_after_a_sprint() -> None:

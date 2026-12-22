@@ -3478,7 +3478,7 @@ Values that are still open. They wait for a measurement in the engine.
 Pending engine measurement:
 
 - Base reload seconds for the weapon classes that the measurement did not cover (the five weapons above are measured).
-- A slide on the TUG theater. Its speed and time (360 units per second, 0.6 s) come from the code and the theater, not from a measurement.
+- A slide of a kit with a weight. The TUG theater gives no item a weight, and its slide is measured. For a kit with a weight, the slide's speed and time come from the code and the theater, not from a measurement.
 - Throwables: the fuse, cooking, cancelling, the throw distances and a death while armed, for the six thrown grenades (see [Throwables](#throwables-cooking-cancelling-and-death-while-armed)).
 - Pickup aim: the size and turn of the dropped item's box, and the exact limit of the nearest-point rule (between 66 and 82 units from the eye to the box). The simulator uses fitted values.
 - Drops and pickups: the exact time that a dropped item stays (more than 120 s), and the exact limit on dropped items (more than 20), if the game has one.
