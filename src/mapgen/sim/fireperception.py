@@ -110,7 +110,7 @@ def _empty(array: Any) -> Any:
     return jnp.full_like(array, -1 if jnp.issubdtype(array.dtype, jnp.integer) else jnp.nan)
 
 
-def _in_view(yaw: Any, origin: Any, point: Any) -> Any:
+def in_view(yaw: Any, origin: Any, point: Any) -> Any:
     """P x S: the point is inside the player's horizontal field of view."""
     delta = point[None, :, :2] - origin[:, None, :2]
     bearing = jnp.degrees(jnp.arctan2(delta[..., 1], delta[..., 0]))
@@ -162,8 +162,8 @@ def observe_fire(
     )
 
     # Seen: the impact is inside the view cone and in sight; a tracer is also seen from its origin.
-    cone = _in_view(yaw, eyes, shots.impact)
-    from_origin = _in_view(yaw, eyes, shots.origin) & origin_visible & shots.tracer[None, :]
+    cone = in_view(yaw, eyes, shots.impact)
+    from_origin = in_view(yaw, eyes, shots.origin) & origin_visible & shots.tracer[None, :]
     seen = live & ((cone & impact_visible) | from_origin)
     gap = jnp.linalg.norm(shots.impact[None, :, :] - eyes[:, None, :], axis=-1)
     near = jnp.argmin(jnp.where(seen, gap, jnp.inf), axis=1)

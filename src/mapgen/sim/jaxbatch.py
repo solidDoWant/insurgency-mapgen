@@ -74,7 +74,15 @@ import networkx as nx
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import areagrid, bullet_damage, fireperception, jaxcache, jaxsuppression, turning
+from mapgen.sim import (
+    areagrid,
+    bullet_damage,
+    fireperception,
+    jaxcache,
+    jaxsuppression,
+    turning,
+    weaponlights,
+)
 from mapgen.sim import glare as glare_module
 from mapgen.sim.agentspec import AgentSpec, SimCoreError, _check_settings, _round_seeds, expand_route
 from mapgen.sim.areageometry import _Geometry, distance_travelled
@@ -148,6 +156,7 @@ from mapgen.sim.settings import (
     AmmoNoise,
     EngagementParams,
     GameSettings,
+    Glare,
     HealthNoise,
     PositionNoise,
     TrainingWaves,
@@ -791,6 +800,12 @@ class JaxBatch:
             # at this tick, or -1.
             "fired_at": np.full((rounds, count), -1, dtype=np.int32),
             "shot_silenced": np.zeros((rounds, count), dtype=bool),
+            # The order to have the flashlight or laser of the held gun on. Whoever gives a bot its orders writes it.
+            "siderail_order": np.zeros((rounds, count), dtype=bool),
+            # Published by the engagement model: the accessory of each held gun (`mapgen.sim.weaponlights`), and who
+            # has it on.
+            "siderail_kind": np.zeros((rounds, count), dtype=np.int32),
+            "siderail_on": np.zeros((rounds, count), dtype=bool),
             # Published by the engagement model: the rounds each agent fired this tick, which a level 0 motor turns
             # into recoil on its next step.
             "shots_fired": np.zeros((rounds, count), dtype=np.int32),
@@ -2791,7 +2806,10 @@ class JaxEngagement:
                 "reloading": guns["kind"] != NO_RELOAD,
                 "round_by_round": jnp.asarray(tables.by_round, jnp.bool_),
                 "draw_seconds": tables.draw,
+                "siderail_kind": weaponlights.siderail_kind(tables),
             }
+            on = core["siderail_order"] & (core["siderail_kind"] != weaponlights.NONE)
+            core["siderail_on"] = on & core["alive"] & ~core["round_over"]
             core = {**core, **self._active_flags(guns)}
             after.update({_GUN + k: v for k, v in guns.items()})
             has = has & (guns["shots"] > 0)
@@ -3172,6 +3190,8 @@ class JaxPolicies:
         self.fire_perception = fire_perception
         # The position-reading switch: seen enemies and seen fire are observed with an error.
         self.position_noise = position_noise
+        # Whether any gun has a flashlight or a laser; set when the batch is known.
+        self._lights = False
         self.recent_fire = recent_fire
         self.sim_map = sim_map
         self.teams = dict(sorted(teams.items()))
@@ -3323,6 +3343,7 @@ class JaxPolicies:
         # Where no gun reloads by itself, scripted teams order their reloads and read the size of a magazine for it.
         self._reloads_on_order = any(isinstance(h, JaxEngagement) and h.level0_guns for h in batch.hooks)
         self._publish_requests(batch, rounds)
+        self._setup_lights(batch, rounds)
         return {
             **own,
             **self._fire_state(rounds, batch.alive.shape[1]),
@@ -3425,15 +3446,17 @@ class JaxPolicies:
         if noise.darkness is not None:
             dark = noise.darkness
             light = self._light[core["area_index"]]
+            if self._lights:
+                light = light + dark.full_light * core["beam_light"]
             if noise.glare is not None and noise.glare.lit:
                 # A lit flashlight shows its bearer.
                 lit = jnp.zeros(light.shape, jnp.bool_).at[jnp.asarray(noise.glare.lit)].set(True)
                 light = glare_module.lit_light(noise.glare, light, lit, dark.full_light, jnp)
-            share = jnp.clip(1.0 - light / dark.full_light, 0.0, 1.0)
-            sd = sd + jnp.where(jnp.isfinite(away), dark.per_dark * share, 0.0)
-            missed = missed | (
-                jax.random.uniform(jax.random.fold_in(key, 12), seen_by.shape) < dark.miss_dark * share[None, :]
-            )
+            shows = core["light_shows"][players] if self._lights else jnp.zeros(seen_by.shape, jnp.bool_)
+            share = weaponlights.dark_share(light, dark.full_light, shows)
+            # The team places a target as well as the player that sees it best in the dark.
+            sd = sd + jnp.where(jnp.isfinite(away), dark.per_dark * jnp.where(seen_by, share, 1.0).min(axis=0), 0.0)
+            missed = missed | (jax.random.uniform(jax.random.fold_in(key, 12), seen_by.shape) < dark.miss_dark * share)
         noisy = positions + sd[:, None] * jax.random.normal(key, positions.shape, jnp.float32)
         mine = jnp.zeros(positions.shape[0], jnp.bool_).at[players].set(True)
         shown = jnp.where(mine[:, None], positions, noisy)
@@ -3684,6 +3707,8 @@ class JaxPolicies:
         fire = self._perceive_fire(batch, core, own, sight=sight, key=key, tick=tick) if self.fire_perception else {}
         mates = self._watch_mates(batch, core, own, tick=tick) if self._mates_under_fire else {}
         own = {**own, **fire, **mates}
+        if self._lights:
+            core = {**core, **self._shine(batch, core, own, sight=sight, tick=tick)}
         area_fire = self._summarise_fire(batch, core, own, tick=tick) if self.recent_fire else {}
         new_own = {**own, "lives": core["respawns"]}
         moves: list[Any] = []
@@ -3768,6 +3793,60 @@ class JaxPolicies:
             heard_point, heard_tick = self._heard_points(new_core, {**new_own, **fire})
             new_core = {**new_core, "view_heard_point": heard_point, "view_heard_tick": heard_tick}
         return new_core, {**new_own, **fire, **kept, **area_fire}
+
+    def _shine(self, batch: JaxBatch, core: State, own: State, *, sight: Any, tick: Any) -> State:
+        """What the weapon lights and lasers that are on do in this tick: the light they throw on each agent, who sees
+        whose lamp, and which stock bots notice one (`mapgen.sim.weaponlights`)."""
+        positions, kind, on = core["positions"], core["siderail_kind"], core["siderail_on"]
+        yaw, pitch = jnp.degrees(own[f"{_FIRE}view_yaw"]), jnp.zeros(on.shape, jnp.float32)
+        if "view" in core:
+            known = jnp.isfinite(core["view"]).all(axis=-1)
+            yaw = jnp.where(known, core["view"][:, 0], yaw)
+            pitch = jnp.where(known, core["view"][:, 1], pitch)
+        eyes = jnp.concatenate([positions[:, :2], core["eye_z"][:, None] + EYE_HEIGHT], axis=-1)
+        noise = self.position_noise
+        glare = (noise.glare if noise is not None else None) or Glare()
+        out: State = {
+            "beam_light": weaponlights.beam_light(
+                glare, eyes, yaw, pitch, sight=sight, lit=on & (kind == weaponlights.FLASHLIGHT)
+            ),
+            "light_shows": sight & weaponlights.shows_to(eyes, yaw, pitch, kind, on),
+        }
+        centers, area = batch._centers, core["area_index"]
+        spot = weaponlights.spot_area(positions, yaw, centers, batch._vis[area], area)
+        due = tick % max(1, round(weaponlights.NOTICE_SECONDS / TICK)) == 0
+        user = weaponlights.noticed(
+            kind=kind,
+            on=on,
+            positions=positions,
+            enemy=self._enemies,
+            user_in_view=sight & fireperception.in_view(yaw, positions, positions),
+            spot_in_view=(batch._vis[area][:, spot] | (area[:, None] == spot[None, :]))
+            & fireperception.in_view(yaw, positions, centers[spot]),
+            bots=self._stock_bot & core["alive"],
+        )
+        seen = due & (user >= 0)
+        out["light_noticed_tick"] = jnp.where(seen, jnp.asarray(tick, jnp.int32), core["light_noticed_tick"])
+        out["light_noticed_user"] = jnp.where(seen, user, core["light_noticed_user"])
+        return out
+
+    def _setup_lights(self, batch: JaxBatch, rounds: int) -> None:
+        """Whether any gun of the batch has a flashlight or a laser, and then the fields they publish. With none, no
+        light is computed."""
+        tables = [h._guns for h in batch.hooks if isinstance(h, JaxEngagement) and h._guns is not None]
+        self._lights = self.fire_perception and any(
+            bool(np.any(np.asarray(t.flashlight)) or np.any(np.asarray(t.laser))) for t in tables
+        )
+        if not self._lights:
+            return
+        team = np.asarray(batch.team)
+        self._enemies = jnp.asarray(team[:, None] != team[None, :])
+        self._stock_bot = jnp.asarray(np.isin(team, [t for t, m in self.movements.items() if m == "stock_bot"]))
+        shape = (rounds, len(team))
+        batch.state["beam_light"] = np.zeros(shape, dtype=np.float32)
+        batch.state["light_shows"] = np.zeros((*shape, len(team)), dtype=bool)
+        batch.state["light_noticed_tick"] = np.full(shape, -1, dtype=np.int32)
+        batch.state["light_noticed_user"] = np.full(shape, -1, dtype=np.int32)
 
     def _summarise_fire(self, batch: JaxBatch, core: State, own: State, *, tick: Any) -> State:
         """Each team's recent fire per area after this tick, from the fire its players perceived this tick: the
