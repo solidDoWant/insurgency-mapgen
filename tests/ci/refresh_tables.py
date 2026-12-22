@@ -14,6 +14,10 @@ Only runs that ran at least FULL_RUN_STAGES simulator stages in full count. It w
   the highest such bound of the files it has now, rounded up to 64 MiB. For a stage with more workers that says too
   little, so it plans at least its own highest peak in the runs.
 
+It does not touch tests/ci/file_peaks.json, the peaks that a pull request stage plans with. A master stage runs many
+files, so its peak does not show the peak of one file. When a change makes a test file heavier, set its peak there by
+hand, or record it from the log of a pull request run (`python3 -m tests.ci.file_peaks --record LOG`).
+
 It prints the planned seconds of each stage before and after. This script reads only the standard library.
 """
 
