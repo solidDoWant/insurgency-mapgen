@@ -146,7 +146,7 @@ metadata:
     pipelinesascode.tekton.dev/on-cel-expression: >-
       event == "{event}" &&
       target_branch == "master" &&
-{action_check}      ({paths})
+{draft_check}      ({paths})
     pipelinesascode.tekton.dev/max-keep-runs: "5"
 {cancel}spec:
 {pipeline}  params:
@@ -191,9 +191,9 @@ CANCEL = '''\
     pipelinesascode.tekton.dev/cancel-in-progress: "true"
 '''
 
-# Marking a draft ready sends a pull_request event with the same commit: skip it, as the main
-# pull request run does. A new commit arrives as a different action and still builds.
-ACTION_CHECK = '      body.action != "ready_for_review" &&\n'
+# A draft gets no build, as in the main pull request run; marking it ready starts one. A comment's event
+# (/test, /retest) has no body.pull_request, so it starts a build on a draft too.
+DRAFT_CHECK = "      (!has(body.pull_request) || !body.pull_request.draft) &&\n"
 
 
 # First thing in a push run: when master already moved on and the newer commit changes this
@@ -288,9 +288,9 @@ for image in IMAGES:
     for name, values in runs.items():
         push = values.pop("push")
         ca_workspace = CA_WORKSPACE if chart and push else ""
-        action_check = "" if push else ACTION_CHECK
+        draft_check = "" if push else DRAFT_CHECK
         cancel = CANCEL if not push or image == "builder" else ""
         (here / name).write_text(RUN.format(
             image=image, pipeline=pipeline_for(tag, chart and push, inputs if push else None),
             paths=paths if push else pr_paths,
-            action_check=action_check, cancel=cancel, ca_workspace=ca_workspace, **values))
+            draft_check=draft_check, cancel=cancel, ca_workspace=ca_workspace, **values))

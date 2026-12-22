@@ -6,8 +6,11 @@ metadata:
   # A fixed name collides with the previous run, which Pipelines-as-Code keeps.
   generateName: insurgency-mapgen-pull-request-
   annotations:
+    # A draft gets no run: nobody reads its checks. Marking it ready starts one. A comment's event has no
+    # body.pull_request, so /test and /retest start a run on a draft too.
     pipelinesascode.tekton.dev/on-cel-expression: >-
-      event == "pull_request" && target_branch == "master" && body.action != "ready_for_review"
+      event == "pull_request" && target_branch == "master" &&
+      (!has(body.pull_request) || !body.pull_request.draft)
     pipelinesascode.tekton.dev/max-keep-runs: "10"
     # A new push cancels this PR's older run, which would only compete for memory.
     pipelinesascode.tekton.dev/cancel-in-progress: "true"
