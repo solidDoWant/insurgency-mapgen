@@ -252,8 +252,8 @@ def _params(bias: list[float]) -> dict[str, jax.Array]:
 
 
 # Move along +x and fire, or along -x and hold fire (the level-0 trainer's action: move, view, then the choices).
-EAST_FIRING = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
-WEST_HOLDING = [-1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+EAST_FIRING = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+WEST_HOLDING = [-1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
 
 @functools.cache

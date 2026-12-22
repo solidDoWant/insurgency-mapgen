@@ -120,6 +120,11 @@ from mapgen.sim.level0order import (
     order_context,
     order_from_intents,
     resolve,
+    row_21,
+    row_23,
+    row_24,
+    row_25,
+    row_26,
     row_one_hot,
     same_primitive,
     sprint_just_released,
@@ -277,7 +282,7 @@ class _Ruled:
         )
 
 
-def pickup_progress(carry: Level0Carry, order: Order, own: Level0Input) -> tuple[Any, Any]:
+def pickup_progress(carry: Level0Carry | _Search, order: Order, own: Level0Input | _Hand) -> tuple[Any, Any]:
     """The pickup's state and the start of its search after this step, from the carry's and the order as level 1
     gave it (before the conflict rows, which only put a pickup off while a primitive or a throw runs).
 
@@ -305,6 +310,41 @@ def pickup_progress(carry: Level0Carry, order: Order, own: Level0Input) -> tuple
     status = jnp.where(over, PICKUP_NOT_FOUND, status)
     status = jnp.where(has, status, PICKUP_NONE).astype(jnp.int32)
     return status, jnp.where(has, since, -1.0).astype(jnp.float32)
+
+
+class _Search(NamedTuple):
+    """What `pickup_progress` reads of a carry."""
+
+    pickup_status: Any
+    pickup_point: Any
+    pickup_since: Any
+
+
+class _Hand(NamedTuple):
+    """What `pickup_progress` and the pickup rows of the conflict table read of a bot."""
+
+    now: Any
+    position: Any
+    picked_kind: Any
+
+
+def scripted_pickup(
+    search: _Search, intents: IntentArrays, pickup: tuple[Any, Any, Any], hand: _Hand
+) -> tuple[_Search, IntentArrays]:
+    """One scripted bot's intents with a pickup order (`has`, `point` and `kind`) carried out, and the state of its
+    search: the state, the conflict rows and the press of a bot that a level 0 plays."""
+    order = _order_of(intents, pickup)
+    status, since = pickup_progress(search, order, hand)
+    order = order._replace(has_pickup=order.has_pickup & (status == PICKUP_UNDER_WAY))
+    context: Any = hand  # these rows read only the position
+    for row in (row_23, row_25, row_21, row_24, row_26):
+        order = row(order, context)[0]
+    intents = intents._replace(
+        **{name: getattr(order, name) for name in ("move_to", "has_move_point", "move_point", "fire")},
+        **{name: getattr(order, name) for name in ("aim_at", "has_aim_point", "aim_point")},
+        use=order.has_pickup,
+    )
+    return _Search(status, order.pickup_point, since), with_use(intents, order, hand.position)
 
 
 def scripted_level0(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
@@ -772,6 +812,7 @@ class Level0Hook:
             jnp.asarray, (one_round, _stack(self.carry, 1, learned), _stack(one_queue, 1, learned))
         )
         self._fresh_script = jax.tree.map(jnp.asarray, _stack(self._script_queue(), 1, len(players) - learned))
+        orders, search = self._pickup_state(rounds, learned, len(players))
         tree = {
             "motor": motors,
             "carry": _stack(self.carry, rounds, learned),
@@ -792,6 +833,7 @@ class Level0Hook:
             "sighted": np.full((rounds, learned), -1, np.int32),
             "seen_times": np.full((rounds, learned, SIGHTINGS), np.nan, np.float32),
             "seen_points": np.zeros((rounds, learned, SIGHTINGS, 3), np.float32),
+            **search,
         }
         if self.field is not None and self.field.gates is not None:
             # The time from which each door stands open (`mapgen.sim.doors.walk_through`).
@@ -800,16 +842,7 @@ class Level0Hook:
             tree["recoil"] = jax.tree.map(np.asarray, _stack(_one_recoil(), rounds, learned))
         leaves, self._tree = jax.tree_util.tree_flatten(tree)
         self._names = [f"level0.{k}" for k in range(len(leaves))]
-        own.update({f"level0.{k}": np.asarray(leaf) for k, leaf in enumerate(leaves)})
-        if self.pickups:
-            # Level 1's pickup orders, next to the other order fields: set by the host, only read here.
-            own.update(
-                {
-                    PICKUP_HAS: np.zeros((rounds, learned), bool),
-                    PICKUP_POINT: np.zeros((rounds, learned, 3), np.float32),
-                    PICKUP_KIND: np.full((rounds, learned), -1, np.int32),
-                }
-            )
+        own.update({f"level0.{k}": np.asarray(leaf) for k, leaf in enumerate(leaves)} | orders)
         return own
 
     def _first_view(self, batch: JaxBatch, positions: Any, alive: Any) -> Any:
@@ -820,6 +853,24 @@ class Level0Hook:
         middle = (enemies[..., None] * positions[None]).sum(axis=1) / jnp.maximum(count, 1)[:, None]
         yaw = jnp.degrees(positions_to(jnp, positions[self._players], middle))
         return jnp.where((jnp.arange(count.shape[0]) >= self._learners) & (count > 0), yaw, 0.0).astype(jnp.float32)
+
+    def _pickup_state(self, rounds: int, learned: int, bots: int) -> tuple[State, dict[str, Any]]:
+        """The leaves of level 1's pickup orders (set by the host, only read here), and the state of the scripted bots'
+        search. The learners have the orders, and with none (level 2) the scripted bots."""
+        if not self.pickups:
+            return {}, {}
+        ordered = learned or bots
+        orders = {
+            PICKUP_HAS: np.zeros((rounds, ordered), bool),
+            PICKUP_POINT: np.zeros((rounds, ordered, 3), np.float32),
+            PICKUP_KIND: np.full((rounds, ordered), -1, np.int32),
+        }
+        search = _Search(
+            np.full((rounds, ordered), PICKUP_NONE, np.int32),
+            np.zeros((rounds, ordered, 3), np.float32),
+            np.full((rounds, ordered), -1.0, np.float32),
+        )
+        return orders, {} if learned else {"search": search}
 
     def _script_queue(self) -> Any:
         """One scripted bot's queue of intents on their way before the first step: idle ones."""
@@ -835,9 +886,9 @@ class Level0Hook:
 
     def pickup_status(self, own: State) -> np.ndarray[Any, Any]:
         """R x L `pickup_status` (`mapgen.sim.level0order` PICKUP_*) that level 0 keeps in its carry, in the hook's
-        state `own`; only for a hook with a carry under the order rules."""
-        carry = jax.tree_util.tree_unflatten(self._tree, [own[n] for n in self._names])["carry"]
-        return np.asarray(carry.pickup_status)
+        state `own`; only for a hook with a carry under the order rules. With no learner, of every scripted bot."""
+        tree = jax.tree_util.tree_unflatten(self._tree, [own[n] for n in self._names])
+        return np.asarray(tree["search" if "search" in tree else "carry"].pickup_status)
 
     def inner_owners(self) -> tuple[object, ...]:
         """The policies this hook plays through, whose device arrays are inputs of its tick too."""
@@ -943,6 +994,7 @@ class Level0Hook:
             intents = _joined(learned, self._taught(intents))
         else:
             intents = self._taught(intents)
+        core, searched, intents = self._scripted_pickups(core, mine, own, intents, now)
         # The area each bot's route goes to: the learner's order's, the scripted bot's next area.
         scripted_to = intents.move_to[count:]
         move_to = scripted_to if move_to is None else jnp.concatenate([move_to, scripted_to])
@@ -1079,6 +1131,7 @@ class Level0Hook:
             "sighted": sightings[0],
             "seen_times": sightings[1],
             "seen_points": sightings[2],
+            **searched,
         }
         if "recoil" in mine:
             tree["recoil"] = mine["recoil"]
@@ -1256,6 +1309,22 @@ class Level0Hook:
         if not self.pickups:
             return jax.vmap(_order_of)(state.order)
         return jax.vmap(_order_of)(state.order, (own[PICKUP_HAS], own[PICKUP_POINT], own[PICKUP_KIND]))
+
+    def _scripted_pickups(
+        self, core: State, mine: dict[str, Any], own: State, intents: IntentArrays, now: Any
+    ) -> tuple[State, dict[str, Any], IntentArrays]:
+        """The scripted bots' pickup orders carried out (`scripted_pickup`), when they have any: the core with their
+        presses, the state of their search and their intents."""
+        if "search" not in mine:
+            return core, {}, intents
+        p = self._players
+        taken = core["picked_kind"][p] if "picked_kind" in core else jnp.full(p.shape[0], -1, jnp.int32)
+        hands = _Hand(jnp.broadcast_to(now, p.shape), core["positions"][p], taken)
+        pickup = own[PICKUP_HAS], own[PICKUP_POINT], own[PICKUP_KIND]
+        search, intents = jax.vmap(scripted_pickup)(mine["search"], intents, pickup, hands)
+        live = core["alive"][p] & ~core["round_over"]
+        core = {**core, "use_press": core["use_press"].at[p].set(intents.use & live)}
+        return core, {"search": search}, intents
 
     def _fall(
         self, before: Any, floor: Any, placed: Any, mine: dict[str, Any], *, climb_link: Any, live: Any
@@ -1517,6 +1586,11 @@ class Level0Hook:
             ),
             "queue": jax.tree.map(renew_learner, queue0, mine["queue"]),
             "script_queue": jax.tree.map(renew_of(back[self._learners :]), self._fresh_script, mine["script_queue"]),
+            **(
+                {}
+                if "search" not in mine
+                else {"search": mine["search"]._replace(pickup_status=jnp.where(back, PICKUP_NONE, mine["search"][0]))}
+            ),
         }
 
     def _requests(self, core: State, own: State, intents: IntentArrays, live: Any, tick: Any) -> tuple[State, State]:

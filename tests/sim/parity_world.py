@@ -246,10 +246,12 @@ def level1_env(
     field: HullField | None = None,
     opponents: Opponents = "passive",
     combat: bool = True,
+    drops: bool = False,
 ) -> Level1Env:
     """A level-1 world of one learner and one opponent on `source`, the learner moved to `start`. The opponent stands
     unless `opponents` says otherwise. `carry` is what one bot's `level0` starts with, and `field` the hull field of
-    `source`, built here unless given. Without `combat` no level 0 plays the learner."""
+    `source`, built here unless given. Without `combat` no level 0 plays the learner. With `drops` the items of the
+    level contract are in the world."""
     nav = source.sim
     ids = tuple(a.id for a in nav.areas)
     region = Region(
@@ -265,7 +267,11 @@ def level1_env(
         episode_seconds=60.0,
         opponents=opponents,
         combat=combat,
+        contract=drops,
+        area_rows=6 if drops else 0,
     )
+    if drops:
+        config = replace(config, stage=replace(config.stage, features=replace(config.stage.features, drops=True)))
     env = Level1Env(
         sim_map,
         config,
@@ -1135,6 +1141,82 @@ def pickup_level1(offset: Point) -> float:
         sees_area=jnp.ones((1, 1), bool),
     )
     return float(np.asarray(taken)[0] == jaxdrops.GRENADE)
+
+
+# A bot at `PICKUP_FROM` is ordered to take a gun 70 units from it: along open ground, and through the wall that stands
+# around the yard's far corner.
+_CORNER = (SIDE - 1.5) * SPACING
+PICKUP_FROM: Point = (_CORNER - 40.0, _CORNER + 40.0, 0.0)
+ORDERED_ITEMS: tuple[Point, ...] = ((_CORNER - 110.0, _CORNER + 40.0, 0.0), (_CORNER + 30.0, _CORNER + 40.0, 0.0))
+PICKUP_STEPS = 20
+
+
+def ordered_pickups(level: str) -> float:
+    """Which of `ORDERED_ITEMS` the bot takes in 2 s, one bit for each."""
+    takes = {"level0": _ordered_level0, "level1": _ordered_level1, "level2": _ordered_level2}[level]
+    return _sight_code([takes(item) for item in ORDERED_ITEMS])
+
+
+def _ordered_level0(item: Point) -> bool:
+    from mapgen.sim.level0orderinput import _blank  # noqa: PLC0415
+    from mapgen.sim.pickupexam import following_policy  # noqa: PLC0415
+
+    config = replace(
+        level0env.Level0Config(batch=1, episode_seconds=10.0, orders=True, guns="full"),
+        region_sources={"parity_coop": yard()},
+        region_count=1,
+        held_out=(),
+    )
+    state = level0env.reset(jax.random.key(3), config)[0]
+    blank: Any = _blank(jnp.asarray(PICKUP_FROM, jnp.float32), None)._replace(has_pickup=jnp.bool_(True))
+    order = jax.tree.map(lambda leaf: jnp.asarray(leaf)[None], blank)
+    position = state.motors.position.at[:, level0env.LEARNER].set(jnp.asarray(PICKUP_FROM, jnp.float32))
+    state = state._replace(
+        order=order._replace(pickup_point=jnp.asarray([item], jnp.float32)),
+        motors=state.motors._replace(position=position),
+        pickup_search=jnp.full(1, 10.0, jnp.float32),
+    )
+    obs = level0env.map_episodes(lambda one: level0env._observe(one, False), state)
+    stepper = jax.jit(level0env.step)
+    for k in range(PICKUP_STEPS):
+        result = stepper(state, following_policy(obs, jax.random.key(k)))
+        state, obs = result.state, result.observation
+    return bool(np.asarray(state.picked)[0])
+
+
+def _ordered_in(env: Any, item: Point) -> bool:
+    """Whether the first bot of `env`'s batch takes the gun at `item`, which its pickup order names."""
+    from mapgen.sim.jaxbatch import JaxEngagement  # noqa: PLC0415
+    from mapgen.sim.jaxdrops import FIREARM, ITEM  # noqa: PLC0415
+    from mapgen.sim.level0hook import PICKUP_HAS, PICKUP_KIND, PICKUP_POINT  # noqa: PLC0415
+
+    batch = env.batch
+    slot = next(i for i, hook in enumerate(batch.hooks) if isinstance(hook, JaxEngagement))
+    items, orders = batch.hook_state[slot], batch.hook_state[0]
+    items[ITEM + "kind"][0, 0], items[ITEM + "gun"][0, 0], items[ITEM + "rounds"][0, 0] = FIREARM, 1, 30
+    items[ITEM + "pos"][0, 0] = item
+    if hasattr(env, "order_pickups"):
+        env.order_pickups([[True]], [[item]], [[FIREARM]])
+    else:
+        orders[PICKUP_HAS][0, 0], orders[PICKUP_KIND][0, 0] = True, FIREARM
+        orders[PICKUP_POINT][0, 0] = item
+    for _ in range(PICKUP_STEPS):
+        batch.step()
+        if int(np.asarray(batch.hook_state[slot]["gun_kit"])[0, 0]) == 1:
+            return True
+    return False
+
+
+def _ordered_level1(item: Point) -> bool:
+    return _ordered_in(level1_env(yard(), PICKUP_FROM, drops=True), item)
+
+
+def _ordered_level2(item: Point) -> bool:
+    env = level2_env(yard(), PICKUP_FROM, PICKUP_FROM, walks=False)
+    positions = np.asarray(env.batch.state["positions"]).copy()
+    positions[:, 0] = PICKUP_FROM
+    env.batch.state["positions"] = positions
+    return _ordered_in(env, item)
 
 
 # What hides a pair beyond walls, one case each: a smoke cloud, a fire and fog, all on the open line of the plain

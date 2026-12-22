@@ -3038,6 +3038,7 @@ class JaxEngagement:
             draw=self._guns.draw,
             sees_area=batch._vis,
             rules=self._carry_rules(core),
+            hull=batch._hull_grid,
         )
         tables = agent_tables(self._guns, g["kit"])
         core = {

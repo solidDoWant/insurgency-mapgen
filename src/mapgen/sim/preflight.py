@@ -25,6 +25,7 @@ CHECKS: Final = (
     "tests/sim/test_parity_guard.py",
     "tests/sim/test_parity_moves.py",
     "tests/sim/test_parity_puppets.py",
+    "tests/sim/test_parity_pickup.py",
     "tests/sim/test_parity_sight.py",
     "tests/sim/test_reference_inputs.py",
     "tests/sim/test_declared_metrics.py",

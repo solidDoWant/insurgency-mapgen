@@ -88,7 +88,13 @@ from mapgen.sim.jaxstock import SettingsChoice, stock_defenders, stock_params, s
 from mapgen.sim.kitreport import COMMANDER, KitReports, kit_stats, reported_counts
 from mapgen.sim.kits import SECURITY_VEST, attacker_weapons, defender_weapons, insurgent_vest, kit_guns
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD
-from mapgen.sim.level0hook import Level0Hook, latency_steps
+from mapgen.sim.level0hook import (
+    PICKUP_HAS,
+    PICKUP_KIND,
+    PICKUP_POINT,
+    Level0Hook,
+    latency_steps,
+)
 from mapgen.sim.level0loadout import ARMOUR_CLASSES, ARMOUR_ITEMS
 from mapgen.sim.level0order import ORDER_LATENCY
 from mapgen.sim.level1env import ARMOUR_FACTORS, carry_out_throw
@@ -1255,7 +1261,22 @@ class Level2Env:
             # The bots' intents reach their motor as late as level 1's orders reach level 0.
             latency=latency_steps(ORDER_LATENCY, TICK),
             field=hull_field,
+            pickups=self.config.stage.features.drops,
         )
+
+    def order_pickups(self, has: Any, point: Any, kind: Any, side: Side = "attack") -> None:
+        """Hand pickup orders to the bots of `side`, as level 1 gives them: whether each bot has one (R x P),
+        where the item lies (R x P x 3) and its kind (R x P, `jaxdrops.FIREARM` or `GRENADE`). An order stands until the
+        next call. The commander orders no pickup, and the scripted skills give none, so only a caller that plays a
+        level 1 under this environment has any."""
+        own = self.batch.hook_state[0]
+        if PICKUP_HAS not in own:
+            raise Level2EnvError("this stage has no items to pick up")
+        for name, value in ((PICKUP_HAS, has), (PICKUP_POINT, point), (PICKUP_KIND, kind)):
+            # The hook plays every bot of the round, in the order of the batch.
+            leaf = np.array(own[name])
+            leaf[:, self._sides[side].players] = value
+            own[name] = leaf
 
     def _policies(self, agents: int) -> JaxPolicies:
         sim, config = self.sim_map, self.config

@@ -24,6 +24,7 @@ from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.grenadeenv import RELEASE
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxguns import TACTICAL
+from mapgen.sim.level0hook import PICKUP_HAS, PICKUP_KIND, PICKUP_POINT
 from mapgen.sim.level1env import Level0Plug, Level1Config, Level1Env, Level1Episode
 from mapgen.sim.settings import GameSettings, Level0Knobs
 from tests.sim import parity_world as world
@@ -61,8 +62,8 @@ class Scene(NamedTuple):
     has. `others`: where its teammate and its two enemies stand. `dies_after`: the steps after the throw began at which
     the thrower dies. `runs`: from the step before the grenade leaves its hand, the thrower runs along +x. `dead`: the
     bots that die before the first step. `crowded`: as many items as the world holds lie there from the start. `uses`:
-    the teammate presses use at step `USE`, with a gun of its own kind in its view. `reborn`: the step at which the
-    thrower lives again. `asks_gun`: from the start, the thrower waits for the gun that its enemies carry."""
+    the teammate is ordered to take a gun of its own kind at step `USE`, which lies in its view. `reborn`: the step at
+    which the thrower lives again. `asks_gun`: from the start, the thrower waits for the gun that its enemies carry."""
 
     kind: int = FRAG
     target: Point = THERE
@@ -190,8 +191,9 @@ def _set_up(env: Any) -> None:
     guns |= {"item_pos": places, "item_kind": kind, "item_count": held}
 
 
-def _press_use(env: Any) -> None:
-    """The teammate of each scene that `uses` presses use: a gun of its own kind lies on the line of its view."""
+def _order_pickup(env: Any) -> None:
+    """The teammate of each scene that `uses` is ordered to take a gun of its own kind, which lies on the line of its
+    view. The order stands until the bot has the gun: at level 1 an order may take a step to reach the bot."""
     guns, state = world._held_guns(env), env.batch.state
     scenes: Any = np.asarray([t.uses for t in SCENES.values()])
     yaw, pitch = np.radians(np.asarray(state["view"], np.float64)[scenes, MATE]).T
@@ -213,9 +215,9 @@ def _press_use(env: Any) -> None:
         column = np.asarray(guns[name]).copy()
         column[scenes, MATE] = value
         guns[name] = column
-    press = np.zeros_like(np.asarray(state["use_press"]))
-    press[scenes, MATE] = True
-    state["use_press"] = press
+    orders = env.batch.hook_state[0]
+    for name, value in ((PICKUP_HAS, True), (PICKUP_POINT, found["pos"]), (PICKUP_KIND, jaxdrops.FIREARM)):
+        orders[name][scenes, MATE] = value
 
 
 def _play(env: Any, step: Callable[[], None]) -> dict[str, Played]:
@@ -255,15 +257,13 @@ def _play(env: Any, step: Callable[[], None]) -> dict[str, Played]:
             health[dying, THROWER], alive[dying, THROWER] = 0.0, False
             batch.state["health"], batch.state["alive"] = health, alive
         if k == USE:
-            _press_use(env)
+            _order_pickup(env)
         new = np.asarray([t.reborn == k for t in scenes])
         state = batch.state
         state["health"] = np.where(new[:, None] & (np.arange(4) == THROWER), 100.0, state["health"]).astype(np.float32)
         state["alive"] = np.asarray(state["alive"]) | (new[:, None] & (np.arange(4) == THROWER))
         state["respawns"] = np.asarray(state["respawns"]) + (new[:, None] & (np.arange(4) == THROWER))
         step()
-        if k == USE:
-            batch.state["use_press"] = np.zeros_like(np.asarray(batch.state["use_press"]))
         read()
         began = np.where((began < 0) & (seen[-1]["left"] < seen[-2]["left"]), k, began)
     every = jax.tree.map(lambda *column: np.stack(column), *seen)
@@ -288,6 +288,8 @@ def _throws(params: Any, asked: Asked, own: Any, order: Any) -> tuple[Any, Any]:
         crouch=jnp.bool_(False),
         move_to=jnp.int32(-1),
         has_move_point=jnp.bool_(False),
+        # Its view stays where it is: the item of a pickup order lies on it.
+        aim_at=jnp.int32(-1),
     ), asked
 
 
@@ -414,7 +416,7 @@ def health_behind(level: str) -> tuple[float, float]:
             "armour_groups": jnp.ones((4, len(HIT_GROUPS)), jnp.float32),
         },
         key=jax.random.key(0),
-        guns={"shots": nobody.at[MATE].set(1)},
+        guns={"shots": nobody.at[MATE].set(1), "kit": jnp.arange(4)},
         tables=SimpleNamespace(
             spread_tan=jnp.zeros(4, jnp.float32),
             spread_pitch=jnp.ones(4, jnp.float32),

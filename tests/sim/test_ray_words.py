@@ -24,7 +24,7 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import bipod, hullfield, level0env, rays, sightfield
+from mapgen.sim import bipod, hullfield, jaxdrops, level0env, rays, sightfield
 from mapgen.sim.hullfield import HullField, build_field, mesh_triangles
 from mapgen.sim.jaxmotor import motor_state
 from mapgen.sim.level0hook import Level0Hook
@@ -55,7 +55,7 @@ WATCHED: Final = frozenset({
     "with_ray_visibility", "ray_visibility", "_vis", "sees_area", "items_in_sight", "point_sight", "no_wall", "grid_of",
     "_sight_grid", "_blast_grid", "blast_grid_of", "line_clear", "lines_clear", "eye_line_clear", "sight_clear",
     "sight_solid", "hull_sight", "hull_sights", "blast_lines", "walls_on_line", "link_passable", "rays.cast",
-    "JaxExplosives._sight",
+    "JaxExplosives._sight", "hand_reaches",
 })  # fmt: skip
 # These two files hold the answers, not the questions.
 ANSWERS: Final = frozenset({"geometry/collision.py", "sim/sightfield.py"})
@@ -105,6 +105,7 @@ READERS: Final[dict[str, str]] = {
     "sim/jaxbatch.py JaxPolicies._perceive_fire no_wall": "sound",
     "sim/jaxbatch.py JaxPolicies._perceive_fire point_sight": "view",
     "sim/jaxbatch.py JaxPolicies._shine _vis": "view",
+    "sim/jaxdrops.py play_tick hand_reaches": "thing",
     "sim/jaxdrops.py play_tick items_in_sight": "thing",
     "sim/jaxdrops.py play_tick sees_area": HANDS_ON,
     "sim/jaxexplosives.py JaxExplosives._shares.cast _sight_grid": HANDS_ON,
@@ -119,6 +120,7 @@ READERS: Final[dict[str, str]] = {
     "sim/level0env.py _exposure lines_clear": "view",
     "sim/level0env.py _exposure sight_solid": HANDS_ON,
     "sim/level0env.py _in_sight sight_solid": "view",
+    "sim/level0env.py _picks_up hand_reaches": "thing",
     "sim/level0env.py _play_step sight_clear": "view",
     "sim/level0env.py _play_step sight_solid": HANDS_ON,
     "sim/level0env.py _sees_along sight_clear": "bullet",
@@ -164,7 +166,6 @@ WAITS: Final[dict[str, str]] = {
     "sim/bipod.py can_deploy.clear_ahead line_clear": "gear",
     "sim/bipod.py can_deploy.rests line_clear": "gear",
     "sim/explosives.py blast_exposure ray_visibility": "blast",
-    "sim/jaxdrops.py play_tick items_in_sight": "level2",
     "sim/jaxbatch.py JaxPolicies._perceive_fire no_wall": "engine",
     "sim/jaxexplosives.py JaxExplosives._shares.cast blast_lines": "blast",
     "sim/jaxexplosives.py JaxExplosives._shift JaxExplosives._sight": "blast",
@@ -287,6 +288,14 @@ def _round(barrier: str) -> bool:
     return int(hullfield.walls_on_line(_hull(barrier), None, *_points(60.0)).held) == 0
 
 
+def _pickup(barrier: str) -> bool:
+    """A bot presses use at an item on the floor, 90 units ahead."""
+    eye, item = jnp.array([[LEFT, 50.0, 64.0]]), jnp.array([LEFT + 70.0, 50.0, 0.0])
+    items = jaxdrops.no_items()
+    items = items._replace(kind=items.kind.at[0].set(jaxdrops.FIREARM), pos=items.pos.at[0].set(item))
+    return bool(jaxdrops.hand_reaches(_hull(barrier), eye, items)[0, 0])
+
+
 def _barrel_level0(barrier: str) -> bool:
     solid, origin = sightfield.grid_of(_field(barrier))
     state: Any = SimpleNamespace(
@@ -339,6 +348,9 @@ PLAYS: Final[dict[str, Callable[[str], Any]]] = {
     "walls_on_line": _round,
     "link_passable": _walk,
     "rays.cast": _ring,
+    "hand_reaches": _pickup,
+    # With no hull field the play has only the areas, which is no answer to the question.
+    "sim/jaxdrops.py play_tick items_in_sight": _pickup,
     "sim/level0env.py _wall_ahead sight_clear": _barrel_level0,
     "sim/level0hook.py Level0Hook._wall_ahead.ahead line_clear": _barrel_level1,
     "sim/bipod.py can_deploy.clear_ahead line_clear": _bipod_line,
