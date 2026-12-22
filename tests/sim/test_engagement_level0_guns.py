@@ -11,7 +11,7 @@ import numpy as np
 
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
-from mapgen.sim.guns import Gun
+from mapgen.sim.guns import TICK_RATE, Gun
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env
 from mapgen.sim.screen import load_sim_map
@@ -136,8 +136,13 @@ def _fired_with(gun: Gun, **asks: bool) -> int:
     return sum(int(s["shots"][0]) for s in _steps(batch, 40))
 
 
-def test_the_fire_mode_asks_of_the_batch_state_make_a_burst_gun_fire_a_burst_and_a_semi_gun_one_round() -> None:
+def test_the_fire_mode_asks_of_the_batch_state_make_a_burst_gun_fire_a_burst_and_a_semi_gun_tap() -> None:
     switchable = replace(RIFLE, rack=0.0, magazine=30, burst_rounds=3, burst_delay=2.0, has_semi=True)
     assert _fired_with(switchable) > 3
     assert _fired_with(switchable, fire_burst=True) == 3
-    assert _fired_with(switchable, fire_semi=True) == 1
+    # `fire` means keep firing, so the bot taps a gun in semi: a press and a release take two ticks, which halves the
+    # rate of a gun that fires each tick.
+    each_tick = replace(switchable, cycle=1 / TICK_RATE, magazine=1000)
+    automatic, tapped = _fired_with(each_tick), _fired_with(each_tick, fire_semi=True)
+    assert automatic > 200
+    assert abs(automatic - 2 * tapped) <= 2

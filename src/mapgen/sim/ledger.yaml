@@ -891,9 +891,9 @@ rows:
     used_by: [level0]
     owner: "#4505: the owner wants it played (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   - id: w11.magazines
-    rule: "A gun has a clip and a list of carried magazines with the rounds in each. A closed-bolt gun also holds a round in the chamber: a tactical reload keeps it, so the gun has the magazine plus 1. The pump and semi-automatic tube shotguns spawn with a full tube plus 1."
+    rule: "A gun has a clip and a list of carried magazines with the rounds in each. The spares are the weapon's own plus those of the worn vest for its slot, up to the carry limit of its ammunition. A closed-bolt gun also holds a round in the chamber: a tactical reload keeps it, so the gun has the magazine plus 1. The pump and semi-automatic tube shotguns spawn with a full tube plus 1."
     source: theater
-    value: "theater clip size, defaults and `closed_bolt` (on when unset). For seven weapons the size is the one of their magazine-fed ammunition, which wins over the clip size (static read of `CINSWeapon::GetMagazineCapacity`): car15, m16a1, ppsh41, sten and uzi 30, enfield 10, galil_sar 35. The uzi and the m16a1 fired 30 rounds in the engine check. The magazine choice and the kept round are measured (m4a1 and m9: fire 5, reload, fire 10, reload returns 24 and 20, 9 and 5), and so are the shotguns' rounds at the spawn (m590 8 + 1, toz 6 + 1, m1014 4 + 1; `ammo_dry.*` and `ammo_spares.*` in the golden values)."
+    value: "theater clip size, defaults and `closed_bolt` (on when unset). For seven weapons the size is the one of their magazine-fed ammunition, which wins over the clip size (static read of `CINSWeapon::GetMagazineCapacity`): car15, m16a1, ppsh41, sten and uzi 30, enfield 10, galil_sar 35. The uzi and the m16a1 fired 30 rounds in the engine check. The magazine choice and the kept round are measured (m4a1 and m9: fire 5, reload, fire 10, reload returns 24 and 20, 9 and 5), and so are the shotguns' rounds at the spawn (m590 8 + 1, toz 6 + 1, m1014 4 + 1; `ammo_dry.*` and `ammo_spares.*` in the golden values). The security kits wear the tactical carrier (m4a1 12 magazines, m9 10), the insurgents the chest rig or the chest carrier of their class. With the chest rig the engine gave m590 40, toz 30 and m1014 26 shells, as `kits.with_vest` does. The carry limit of a pistol is that of the m9 (stand-in for the others)."
     implemented_at: [mapgen.sim.jaxguns.gun_state]
     engine_check: tests/sim/test_chambered_round.py::test_fire_5_reload_fire_10_reload_returns_the_measured_magazines
     parity_case: magazines
@@ -1496,7 +1496,7 @@ rows:
   - id: w65.class_kits
     rule: "A player carries a class kit. A new gun asked for is held until the next respawn or resupply, then replaces the old one with a full kit."
     source: model_choice
-    value: "stock class kits (22 classes, 25 weapons). The live bot supply budget and the kit-change timing are interim. Level 0 reads only the weights of the kit table."
+    value: "stock class kits (22 classes, 25 weapons). The live bot supply budget and the kit-change timing are interim. Level 0 reads only the weights of the kit table. The vest is one for each side or class (row `w11.magazines`)."
     implemented_at: [mapgen.sim.kit_values.load]
     engine_check: none
     parity_case: unguarded

@@ -1255,7 +1255,7 @@ def test_a_launcher_in_the_explosive_slot_gets_no_magazines_from_the_vest() -> N
     doc = ws.load()
     assert doc["weapons"]["weapon_m79"]["class"] == "sniper_rifle"
     assert ws.gun(doc, ws.configure(doc, "weapon_m79")).spares == 6
-    assert ws.gun(doc, ws.configure(doc, "weapon_pecheneg")).spares == 4 + 2
+    assert ws.gun(doc, ws.configure(doc, "weapon_pecheneg")).spares == 6  # 4 and the vest's 8, up to the carry limit
 
 
 def test_a_table_and_slots_of_two_theaters_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1329,4 +1329,5 @@ def test_a_drawn_ksg_starts_with_loose_rounds_from_the_gear_and_can_reload() -> 
     doc = ws.load()
     assert doc["weapons"]["weapon_ksg"]["values"]["ammo_clip/clip_default"] == 0.0
     played = ws.gun(doc, ws.configure(doc, "weapon_ksg"))
-    assert (played.round_by_round, played.magazine, played.spares) == (True, 14, 2 * 14)
+    # The vest's tubes hold more shells than the ammunition's carry limit allows.
+    assert (played.round_by_round, played.magazine, played.spares) == (True, 14, 72)

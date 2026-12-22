@@ -794,6 +794,20 @@ def table_row(
     )
 
 
+def _carry_limits(values: Mapping[str, object]) -> dict[str, int]:
+    rows: Any = values["rows"]
+    return {
+        row["definition"]: int(row["tug"]["value"])
+        for row in rows
+        if row["section"] == "weapon_ammo" and row["key"] == "carry" and "value" in row["tug"]
+    }
+
+
+# The most spares a player can carry for a weapon: the ``carry`` of its ammunition in the TUG theater, in magazines or
+# in loose rounds.
+CARRY_LIMITS: Final[Mapping[str, int]] = _carry_limits(_VALUES)
+# The limit of a pistol, which the theater values lack: that of the m9's ammunition.
+PISTOL_CARRY_LIMIT: Final = 10
 _TABLE: Final = json.loads(TABLE_FILE.read_text(encoding="utf-8"))
 GUNS: Final[dict[str, Gun]] = {weapon: table_row(_TABLE, weapon) for weapon in MEASURED}
 
@@ -801,6 +815,18 @@ GUNS: Final[dict[str, Gun]] = {weapon: table_row(_TABLE, weapon) for weapon in M
 def stat_table() -> Mapping[str, Any]:
     """The committed TUG stat table (``weapon_stats.json``)."""
     return _TABLE  # type: ignore[no-any-return]
+
+
+def weapon_class(weapon: str) -> str:
+    """The theater's class of `weapon`."""
+    return str(_TABLE["weapons"][weapon]["class"])
+
+
+def carry_limit(weapon: str) -> int | None:
+    """The most spares a player can carry for `weapon`, in magazines or in loose rounds; ``None`` where the theater
+    values do not say."""
+    pistol = _TABLE["weapons"].get(weapon, {}).get("class") == "pistol"
+    return CARRY_LIMITS.get(weapon, PISTOL_CARRY_LIMIT if pistol else None)
 
 
 def stat_row(weapon: str) -> Gun:

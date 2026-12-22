@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
+from mapgen.sim import guns, kits, weapon_stats
 from mapgen.sim.guns import GUNS, Gun, stock_spreads
 from mapgen.sim.kits import (
     attacker_weapons,
@@ -18,6 +21,7 @@ from mapgen.sim.kits import (
     stand_ins,
 )
 
+GOLDEN = Path(__file__).parents[1] / "fixtures" / "engine_golden.json"
 RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=False, tactical=2.8, empty=3.1)
 SMG = Gun(cycle=0.1, magazine=25, spares=3, chamber=True, tactical=2.5, empty=2.6)
 LMG = Gun(cycle=0.077, magazine=200, spares=1, chamber=False, tactical=7.2, empty=9.3)
@@ -215,3 +219,29 @@ def test_a_primary_takes_the_secondary_its_class_buy_order_names() -> None:
     assert secondary_of("weapon_akm") == "weapon_makarov"
     assert secondary_of("weapon_m249") is None
     assert secondary_of("weapon_not_in_any_class") is None
+
+
+@pytest.mark.parametrize("weapon", ["weapon_m590", "weapon_toz", "weapon_m1014"])
+def test_a_vest_gives_a_shotgun_the_shells_that_the_engine_gave(weapon: str) -> None:
+    # The puppets of the engine check bought the chest rig and the gun.
+    values = {v["name"]: v.get("expected") for v in json.loads(GOLDEN.read_text(encoding="utf-8"))["values"]}
+    assert (
+        kits.with_vest(guns.stat_row(weapon), weapon, "sec_chest_rig").spares == values[f"ammo_spares.{weapon}.reserve"]
+    )
+
+
+def test_each_level_gives_the_security_kit_its_full_spares() -> None:
+    # The live server's default kit: 12 magazines for the m4a1 and 10 for the m9, both at the carry limit.
+    (rifle,) = kits.kit_guns(["weapon_m4a1"], vests=[kits.SECURITY_VEST])
+    pistol = kits.with_vest(guns.stat_row("weapon_m9"), "weapon_m9", kits.SECURITY_VEST)
+    assert (rifle.spares, pistol.spares) == (12, 10)
+    table = weapon_stats.load()
+    assert weapon_stats.gun(table, weapon_stats.configure(table, "weapon_m4a1")).spares == 12
+
+
+def test_the_insurgents_wear_the_vest_of_their_class() -> None:
+    weapons = ["weapon_akm", "weapon_rpk"]
+    worn = [kits.insurgent_vest(w) for w in weapons]
+    assert worn == ["ins_chest_carrier", "ins_chest_rig"]
+    # 4 and 3 of the weapons' own, plus 3 of the carrier and 2 of the rig.
+    assert [g.spares for g in kits.kit_guns(weapons, vests=worn)] == [7, 5]
