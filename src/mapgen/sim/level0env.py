@@ -120,7 +120,7 @@ from mapgen.sim.movement import WALK_SPEED
 from mapgen.sim.ranges import RANGE_BUCKETS, RANGE_NAMES, fire_asked
 from mapgen.sim.regions import MAX_AREAS, RADIUS, SIGHT_GRID, Region, RegionSource, sample_regions
 from mapgen.sim.round_order import rounds_that_count
-from mapgen.sim.settings import DEFAULT_KNOBS
+from mapgen.sim.settings import DEFAULT_KNOBS, HUMAN_AIM, MEASURED_AIM_RANGE
 from mapgen.sim.skillknobs import DEFAULT_SKILLS, SkillOverrides
 from mapgen.sim.somerows import for_some
 
@@ -157,7 +157,7 @@ KNOBS: Final = ("reaction_time", "aim_spread", "tracking_lag", "decision_noise")
 # The knob ranges of the training configuration: name -> (lowest, highest), sampled uniformly per agent and episode.
 DEFAULT_KNOB_RANGES: Final[Mapping[str, tuple[float, float]]] = {
     "reaction_time": (0.15, 0.6),
-    "aim_spread": (0.5, 4.0),
+    "aim_spread": MEASURED_AIM_RANGE if HUMAN_AIM else (0.5, 4.0),
     "tracking_lag": (0.05, 0.3),
     "decision_noise": (0.0, 0.2),
 }

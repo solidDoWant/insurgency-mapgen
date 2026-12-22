@@ -382,6 +382,15 @@ rows:
     parity_case: none
     used_by: [level0]
     owner: "#50: measured from the recorded rounds, as the owner chose (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
+  - id: aim.error.hold
+    rule: A bot that keeps its target draws its aim error again after a while, with the same chance in every second.
+    source: human_trace
+    value: "A mean of 0.33 s at 108 and at 230 units, 0.44 s at 400, 0.63 s at 644, 0.80 s at 989 and 1.39 s at 1,565, with a line between two of them and the end value outside. In 503 rounds with a map mesh, the sideways miss of a later round agrees with the first one by `exp(-time / hold)`. A bot hits sooner than people after the first half second. At 60 units with the default spread and a still target it has not hit after 0.5, 1 and 2 s in 33%, 18% and 5% of the cases (a calculation with a body 20 units wide); people at 30 to 90 units in 37%, 27% and 20%. How sure it is: the 95% range over map runs is within 12% of each hold, and the two halves differ by at most 11%. People also reload, pause and shoot at targets that move. The size of the miss below 100 units is measured too: people miss by 14 degrees in the middle at about 47 units and by 11 at about 83, the bot by 14.5 and 8.5."
+    implemented_at: [mapgen.sim.jaxmotor.aim_corrected]
+    engine_check: tests/sim/test_human_aim_hold.py::test_two_errors_at_one_target_agree_for_as_long_as_those_of_people
+    parity_case: none
+    used_by: [level0, level1, level2]
+    owner: "#50: measured from the recorded rounds, as the owner chose (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   - id: aim.reaction_time
     rule: A bot turns toward a new aim target after a reaction time.
     source: placeholder

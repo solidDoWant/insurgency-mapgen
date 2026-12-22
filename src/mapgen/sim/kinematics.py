@@ -9,11 +9,11 @@ the game allows (`mapgen.sim.limits`), or a primitive:
 
 Aim is smooth and follows the bot's level-0 knobs (`mapgen.sim.settings.Level0Knobs`). A new aim target
 is not looked at until `reaction_time` seconds after it appeared. The view then turns at most the smaller
-of `turn_rate` and the theater's turn limit for the bot's state (`mapgen.sim.turning`) toward where the
-target was `tracking_lag` seconds ago, plus a random error with the standard deviation `aim_spread_at`
-(from `aim_spread` and the distance) that is drawn once for each new target. The lagged point comes from
-the last `TRACK_HISTORY` positions of the target, interpolated in time; before the target has been held
-that long, the oldest position is used. The bot fires only with the view within `FIRE_CONE` degrees of the
+of `turn_rate` and the theater's turn limit for the bot's state (`mapgen.sim.turning`) toward where the target was
+`tracking_lag` seconds ago, plus a random error with the standard deviation `aim_spread_at` (from `aim_spread` and the
+distance) that is drawn for each new target and again after a while (`aim_corrected`). The lagged point comes from the
+last `TRACK_HISTORY` positions of the target, interpolated in time; before the target has been held that long, the
+oldest position is used. The bot fires only with the view within `FIRE_CONE` degrees of the
 target's true position.
 """
 
@@ -28,7 +28,15 @@ import numpy as np
 
 from mapgen.sim import turning
 from mapgen.sim.intent import PEEK, PIE_CORNER, STRAFE_SHOOT, Intent, Primitive
-from mapgen.sim.limits import RUN_SPEED, SPRINT_ABOVE, aim_draw, aim_pitch_at, aim_spread_at, limit_speed
+from mapgen.sim.limits import (
+    RUN_SPEED,
+    SPRINT_ABOVE,
+    aim_corrected,
+    aim_draw,
+    aim_pitch_at,
+    aim_spread_at,
+    limit_speed,
+)
 from mapgen.sim.lookat import look_at
 from mapgen.sim.motorconstants import (
     CORNER_RADIUS,
@@ -121,6 +129,13 @@ class Motor:
             return ("point", p.point), p.point
         return None, None
 
+    def _drawn_error(self, distance: float | None) -> tuple[float, float]:
+        """A new aim error in degrees of yaw and pitch, for a target `distance` units away (None for no target)."""
+        yaw_spread = pitch_spread = self.knobs.aim_spread
+        if distance is not None:
+            yaw_spread, pitch_spread = aim_spread_at(yaw_spread, distance), aim_pitch_at(pitch_spread, distance)
+        return aim_draw(self.rng, yaw_spread), aim_draw(self.rng, pitch_spread)
+
     def _turn(self, intent: Intent, agents: dict[int, Vec3], now: float, dt: float, pos: Vec3) -> bool:
         """Turn the view for the step that moves the bot to `pos`; True if it is on the target."""
         knobs = self.knobs
@@ -129,17 +144,9 @@ class Motor:
             self._aim_key = key
             self._aim_since = now
             self._track.clear()
-            yaw_spread = pitch_spread = knobs.aim_spread
-            if target is not None:
-                distance = math.dist(pos, target)
-                yaw_spread, pitch_spread = (
-                    aim_spread_at(knobs.aim_spread, distance),
-                    aim_pitch_at(knobs.aim_spread, distance),
-                )
-            self._error = (
-                aim_draw(self.rng, yaw_spread),
-                aim_draw(self.rng, pitch_spread),
-            )
+            self._error = self._drawn_error(None if target is None else math.dist(pos, target))
+        elif target is not None and aim_corrected(self.rng, dt, math.dist(pos, target)):
+            self._error = self._drawn_error(math.dist(pos, target))
         if target is not None:
             self._track.appendleft((now, target))
         if target is None or now < self._aim_since + knobs.reaction_time - 1e-9:

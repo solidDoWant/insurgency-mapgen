@@ -418,7 +418,7 @@ An intent is the level-0 order of one bot (`mapgen.sim.intent.Intent`): where to
   - `primitive_hold`: the seconds that a peek stays out. Without it, 0.4.
   - `view_change`: the yaw and the pitch (up) in degrees that the view turns by over one decision step, and 0. It replaces the turn to the aim target.
   - `aim_heights`: the height above the target's feet to aim at when it stands, crouches and lies. The brain takes the heights of the ordered hit group from the hit-group map.
-- `aim_error` is the error of the aim model, in degrees of yaw and of pitch (up is positive). The brain draws it once for each new aim target of a puppet, with a seeded generator, so a recording replays the same errors.
+- `aim_error` is the error of the aim model, in degrees of yaw and of pitch (up is positive). The brain draws it for each new aim target of a puppet, and again after a while at the same target (`mapgen.sim.limits.aim_corrected`), with a seeded generator, so a recording replays the same errors.
 - The command fields hold the same orders (`mapgen.sim.motor.command`). A plugin that does not read intents still moves the puppets.
 
 The plugin keeps the last intent of each puppet. In each tick, in `OnPlayerRunCmd`, it runs level 0 as the simulator does (`mapgen.sim.kinematics`). The brain decides 10 times per game second, and the server runs 64 ticks per game second, so the plugin fills the ticks between two answers:

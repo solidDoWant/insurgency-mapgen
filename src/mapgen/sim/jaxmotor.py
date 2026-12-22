@@ -4,10 +4,10 @@ This is `mapgen.sim.kinematics.Motor` and `mapgen.sim.motor` written as function
 same rules and the same constants: the speed limits of `mapgen.sim.limits`, the three primitives
 (pie corner, peek, strafe and shoot) and a view that follows the bot's level-0 knobs: it turns at most the
 smaller of `turn_rate` and the theater's turn limit toward where the target was `tracking_lag` seconds ago,
-not before `reaction_time` seconds after a new aim target appeared, with an error drawn once for each
-new target: yaw with the scale `aim_spread_at` and pitch with `aim_pitch_at` (`mapgen.sim.limits`, from
-`aim_spread` and the distance). The draw is a Student-t draw whose scale is an angle plus an offset in units (without
-the measured aim, `MAPGEN_HUMAN_LIMITS=off` or `turn`, a normal draw).
+not before `reaction_time` seconds after a new aim target appeared, with an error drawn for each new target and again
+after a while (`aim_corrected`): yaw with the scale `aim_spread_at` and pitch with `aim_pitch_at`
+(`mapgen.sim.limits`, from `aim_spread` and the distance). The draw is a Student-t draw whose scale is an angle plus
+an offset in units (without the measured aim, `MAPGEN_HUMAN_LIMITS=off` or `turn`, a normal draw).
 The knobs live in the bot's `MotorState`, so each bot has its own.
 When the intent carries a `view_change` (yaw and pitch, in degrees, for the tick), the bot turns its own
 view instead (the operator's decision on the level-0 aim command, in `docs/design/phase-4.md`). Both the
@@ -50,6 +50,8 @@ from mapgen.sim.flash import GOLDEN_FILE
 from mapgen.sim.jaxguns import BODY_RADIUS
 from mapgen.sim.limits import (
     AIM_FLOOR_DEG,
+    AIM_HOLD_DISTANCES,
+    AIM_HOLD_SECONDS,
     AIM_MAX_ERROR_DEG,
     AIM_NEAR_RANGE,
     AIM_OFFSET_UNITS,
@@ -992,6 +994,19 @@ def aim_pitch_at(spread: Any, distance: Any) -> Any:
     return aim_spread_at(spread, distance)
 
 
+# The random stream of the time at which a bot corrects its aim.
+CORRECTION_STREAM: Final = 0xA1
+
+
+def aim_corrected(key: jax.Array, dt: Any, distance: Any) -> jax.Array:
+    """`mapgen.sim.limits.aim_corrected` for one step of `dt` seconds: whether the bot draws its next aim error now."""
+    if not settings.HUMAN_AIM:
+        return jnp.bool_(False)
+    hold = jnp.interp(distance, jnp.asarray(AIM_HOLD_DISTANCES), jnp.asarray(AIM_HOLD_SECONDS))
+    drawn: jax.Array = jax.random.uniform(jax.random.fold_in(key, CORRECTION_STREAM)) < -jnp.expm1(-dt / hold)
+    return drawn
+
+
 def aim_noise(key: jax.Array, shape: tuple[int, ...]) -> jax.Array:
     """Standard aim draws: normal, or with the measured aim (`settings.HUMAN_AIM`) Student-t with
     `AIM_TAIL_DF` degrees of freedom, so that scaling them by `aim_spread_at` and `aim_pitch_at` gives the error."""
@@ -1369,7 +1384,9 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     pitch_spread = jnp.where(kind == AIM_NONE, state.aim_spread, aim_pitch_at(state.aim_spread, distance))
     fresh = aim_error(aim_noise(key, (2,)), jnp.stack([yaw_spread, pitch_spread]))
     aim_since = jnp.where(same_aim, state.aim_since, now)
-    error = jnp.where(same_aim, state.error, fresh)
+    # A person corrects a miss: the error at the same target is drawn again after a while.
+    keeps = same_aim & ~aim_corrected(key, dt, distance)
+    error = jnp.where(keeps, state.error, fresh)
     if intent.aim_error is not None:
         error = jnp.where(intent.aim_error[0] > 0, intent.aim_error[1:], error)
     # The target's positions, newest first; a new target starts a new history.

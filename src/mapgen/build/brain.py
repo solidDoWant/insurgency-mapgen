@@ -618,7 +618,7 @@ class PuppetBrain:
                 replace(
                     w,
                     intent=_spaced(_wire_intent(o.player, i, waypoint), o),
-                    aim_error=aim_errors.error(o.player, i, _aim_distance(o, aim_key(i))),
+                    aim_error=aim_errors.error(o.player, i, _aim_distance(o, aim_key(i)), o.time),
                     stance="prone" if i.prone else w.stance,
                     use=i.use,
                 )
@@ -635,7 +635,7 @@ class PuppetBrain:
         else:
             # A command without an intent gets the same aim error as an intent with its target.
             wire = [
-                replace(w, aim_error=aim_errors.error_for(w.player, key, _aim_distance(o, key)))
+                replace(w, aim_error=aim_errors.error_for(w.player, key, _aim_distance(o, key), o.time))
                 for o, w in zip(observations, wire, strict=True)
                 for key in (_command_aim_key(w),)
             ]

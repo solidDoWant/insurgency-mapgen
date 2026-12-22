@@ -23,7 +23,7 @@ same constants. It follows the shared aim model of `mapgen.sim.kinematics`:
   tick moves `OFFSET_GAIN` of the way toward the offset read from the game and never grows past
   `MAX_BARREL_OFFSET` (`TickAim`). The error is never integrated into the view, so a barrel that lags
   the view cannot wind the view up.
-- The aim error is drawn by the brain once per new target (`AimErrors`, standard deviation
+- The aim error is drawn by the brain for each new target and again after a while (`AimErrors`, standard deviation
   `aim_spread_at(aim_spread, distance)` on each axis, the same rule as the simulator's), for a
   command with an intent and for one without, so the plugin needs no random source
   of its own and a recorded stream replays the same errors.
@@ -61,6 +61,7 @@ from mapgen.sim.limits import (
     MIN_REACTION,
     SPRINT_ABOVE,
     TURN_RATE,
+    aim_corrected,
     aim_draw,
     aim_pitch_at,
     aim_spread_at,
@@ -244,7 +245,8 @@ def turn_toward(current: float, wanted: float, step: float) -> float:
 
 
 class AimErrors:
-    """The brain's aim errors: one (yaw, pitch) draw in degrees per player for each new aim target.
+    """The brain's aim errors: a (yaw, pitch) draw in degrees per player for each new aim target, and the next one
+    at the same target after a while, as in the simulator (`mapgen.sim.limits.aim_corrected`).
 
     The yaw error has the scale `aim_spread_at(spread, distance)` and the pitch error `aim_pitch_at(spread,
     distance)`. Without the measured aim both are normal with that standard deviation: `spread` near the target,
@@ -255,28 +257,37 @@ class AimErrors:
     def __init__(self, seed: int, spread: float = AIM_ERROR_DEG) -> None:
         self._rng = np.random.default_rng(seed)
         self._spread = spread
-        self._held: dict[int, tuple[AimKey, tuple[float, float]]] = {}
+        self._held: dict[int, tuple[AimKey, tuple[float, float], float | None]] = {}
 
-    def error(self, player: int, intent: Intent, distance: float | None = None) -> tuple[float, float]:
-        """The error for the aim target of an intent, `distance` units away (None: as if near)."""
-        return self.error_for(player, aim_key(intent), distance)
+    def error(
+        self, player: int, intent: Intent, distance: float | None = None, now: float | None = None
+    ) -> tuple[float, float]:
+        """The error for the aim target of an intent, `distance` units away (None: as if near), at the time `now`."""
+        return self.error_for(player, aim_key(intent), distance, now)
 
-    def error_for(self, player: int, key: AimKey, distance: float | None = None) -> tuple[float, float]:
-        """The error for the aim target `key`; the same as before while the player keeps the target.
+    def error_for(
+        self, player: int, key: AimKey, distance: float | None = None, now: float | None = None
+    ) -> tuple[float, float]:
+        """The error for the aim target `key`; while the player keeps the target, the same as before until the player
+        corrects it. Without `now` or `distance` it is never corrected.
 
         A new target draws with the scales `aim_spread_at(spread, distance)` (yaw) and `aim_pitch_at(spread,
         distance)` (pitch), as the simulator does; with no distance, `spread` on both axes.
         """
         held = self._held.get(player)
         if held is not None and held[0] == key:
-            return held[1]
+            since = held[2]
+            kept = now is None or since is None or key is None or distance is None or now <= since
+            if kept or not aim_corrected(self._rng, now - since, distance):
+                self._held[player] = (key, held[1], now)
+                return held[1]
         error = (0.0, 0.0)
         if key is not None:
             yaw_spread = pitch_spread = self._spread
             if distance is not None:
                 yaw_spread, pitch_spread = aim_spread_at(self._spread, distance), aim_pitch_at(self._spread, distance)
             error = (aim_draw(self._rng, yaw_spread), aim_draw(self._rng, pitch_spread))
-        self._held[player] = (key, error)
+        self._held[player] = (key, error, now)
         return error
 
 

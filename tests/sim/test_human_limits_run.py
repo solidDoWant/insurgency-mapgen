@@ -95,14 +95,14 @@ def _ranges(switch: str | None) -> dict[str, list[float]]:
 
 def test_level_1_ranges_hold_the_measured_values_when_the_switch_is_on() -> None:
     ranges = _ranges("all")
-    assert ranges["aim_spread"][0] <= 4.3 <= ranges["aim_spread"][1]
+    assert ranges["aim_spread"] == [1.0, 2.0]
     assert ranges["turn_rate"][0] <= 580.0 <= ranges["turn_rate"][1]
 
 
-def test_level_1_ranges_widen_only_the_part_that_is_on() -> None:
+def test_level_1_ranges_change_only_the_part_that_is_on() -> None:
     turn, aim = _ranges("turn"), _ranges("aim")
     assert (turn["turn_rate"][1], turn["aim_spread"][1]) == (600.0, 4.0)
-    assert (aim["aim_spread"][1], aim["turn_rate"][1]) == (5.0, 540.0)
+    assert (aim["aim_spread"], aim["turn_rate"][1]) == ([1.0, 2.0], 540.0)
 
 
 def test_level_1_ranges_stay_as_they_were_when_the_switch_is_off() -> None:
