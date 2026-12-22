@@ -12,7 +12,6 @@
 # The PPO trainer: losses, critics, checkpoints, resume, rehearsal and the hand-over between stages.
 tests/sim/test_trainer.py
 tests/sim/test_ppo_guards.py
-tests/sim/test_critic_context.py
 tests/sim/test_team_critic.py
 tests/sim/test_stage_checkpoint.py
 tests/sim/test_stage_guards.py
@@ -21,14 +20,12 @@ tests/sim/test_stage_resume.py
 tests/sim/test_stage_samples.py
 tests/sim/test_rehearsed_hand_over.py
 tests/sim/test_advance_on_fail.py
-tests/sim/test_level0_checkpoint.py
 tests/sim/test_level0_stages_without_cloning.py
 tests/sim/test_level0_training_transfers.py
 tests/sim/test_background_replay_writes.py
 tests/sim/test_trainprofile.py
 tests/sim/test_network_shape.py
 tests/sim/test_ring_encoder.py
-tests/sim/test_netlatency.py
 
 # The level-0 curriculum and its stages: stage rewards, exams, plateau and advance rules, run configs.
 tests/sim/test_curriculum_command.py
@@ -43,16 +40,10 @@ tests/sim/test_level0_damage_exams.py
 tests/sim/test_level0exam.py
 tests/sim/test_examcache.py
 tests/sim/test_exam_compiled_reset.py
-tests/sim/test_exam_episodes_floor.py
-tests/sim/test_exam_replays.py
-tests/sim/test_exam_rule_references.py
 tests/sim/test_exam_weapon_programs.py
 tests/sim/test_first_exam_marks.py
 tests/sim/test_fire_rate.py
-tests/sim/test_metric_help.py
-tests/sim/test_rate_tie_band.py
 tests/sim/test_resim.py
-tests/sim/test_urgency_exams.py
 tests/sim/test_weapon_exams.py
 
 # The movement stage and its exam.
@@ -63,8 +54,6 @@ tests/sim/test_movementexam_orders.py
 tests/sim/test_movementexam_slide.py
 tests/sim/test_movement_extra_regions.py
 tests/sim/test_movement_reward_ranking.py
-tests/sim/test_ladder_exam_share.py
-tests/sim/test_ladder_metrics.py
 tests/sim/test_ladder_stage_widths.py
 
 # The aim, move-and-shoot, positional, pickup and grenade stages and their exams.
@@ -76,42 +65,32 @@ tests/sim/test_order_fire_scores.py
 tests/sim/test_reload_order_exam.py
 tests/sim/test_reload_timing.py
 tests/sim/test_positionalexam.py
-tests/sim/test_positionalexam_standing.py
 tests/sim/test_positionalhold.py
 tests/sim/test_pickupexam.py
 tests/sim/test_repeated_pickups.py
 
 # Degenerate policies, benchmarks against the scripted reference, the league and sweeps.
 tests/sim/test_degenerate_policies.py
-tests/sim/test_league.py
 tests/sim/test_sweep.py
-tests/sim/test_sweep_choice.py
 tests/sim/test_sweep_driver.py
-tests/sim/test_sweep_stats.py
 
 # Level 1 and level 2: learned policies, rewards, trainers, pinned checkpoints, curricula and exams.
 tests/sim/test_level1_heads.py
-tests/sim/test_level1areanet.py
-tests/sim/test_level1learned.py
 tests/sim/test_level1rewards.py
 tests/sim/test_level1_time_price.py
 tests/sim/test_level1setupvalue.py
 tests/sim/test_level1run.py
 tests/sim/test_level1league.py
-tests/sim/test_level1pin.py
 tests/sim/test_level1pinned_pool.py
 tests/sim/test_level1_play_pool.py
 tests/sim/test_level1live.py
-tests/sim/test_level1observations.py
 tests/sim/test_level1blast.py
 tests/sim/test_level1concentration.py
-tests/sim/test_level1fights.py
 tests/sim/test_level1progress.py
 tests/sim/test_level1route.py
 tests/sim/test_level1team.py
 tests/sim/test_level1team_run.py
 tests/sim/test_level2stage.py
-tests/sim/test_level2deaths.py
 
 # Report and dashboard pages of training runs and sweeps, and the trainer's restart script.
 tests/report/test_best_checkpoint_mark.py
