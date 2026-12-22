@@ -13,6 +13,12 @@ set -uo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 [[ ${PYTEST_REMOTE:-1} == 0 ]] || exec "$here/pytest-remote.sh" "$@"
+# A machine that must not run tests has this file. Without it, a lost connection to
+# the test runner would move the run here, and that can take the machine down.
+if [[ -e ${PYTEST_NEVER_LOCAL_FILE:-$HOME/.config/mapgen/no-local-tests} ]]; then
+	echo "pytest-capped: this machine runs no tests (no-local-tests); start the run again when the runner answers." >&2
+	exit 75
+fi
 # Every job has its own TMPDIR, which is deleted with it, so the default of
 # tests/conftest.py would start each job with an empty JAX compile cache. All
 # local runs share this folder instead. It has no size limit (with one, JAX locks
