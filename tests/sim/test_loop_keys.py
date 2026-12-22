@@ -178,6 +178,8 @@ ALLOWED: dict[str, str] = {
     "JaxBatch._blast_grid": "an input, whose name is in the key; read as None without one",
     "JaxBatch._hull_grid": "an input, whose name is in the key; read as None without one",
     "JaxBatch._sight_grid": "an input, whose name is in the key; read as None without one",
+    "JaxBatch._wall_grid": "an input, whose name is in the key; read as None without one",
+    "JaxBatch._wall_materials": "an input, whose name is in the key; read as None without one",
     "JaxBatch.smoke_life_ticks": "the explosives set it from a value of their key",
     "JaxBatch.smoke_radius": "the explosives set it from a value of their key",
     "JaxEngagement.count_rounds": "the counts are entries of the state, whose names are in the key",
