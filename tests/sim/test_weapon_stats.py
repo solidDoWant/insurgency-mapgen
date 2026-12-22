@@ -567,13 +567,14 @@ def test_the_kit_stand_in_comes_before_the_class_one(doc: dict[str, Any]) -> Non
 
 
 def test_a_stand_in_fills_only_the_fields_a_weapon_lacks(doc: dict[str, Any]) -> None:
-    # The testsmg has no measurement, so it takes every reload field and the rack from the ump45.
+    # The testsmg has no measurement, so it takes the reload times and the rack from the ump45. The theater gives
+    # the chamber: a closed bolt when the key is unset.
     played = ws.gun(doc, ws.configure(doc, "weapon_testsmg"))
-    assert (played.empty, played.tactical, played.chamber, played.rack) == (2.546, 2.546, False, 0.6562)
+    assert (played.empty, played.tactical, played.chamber, played.rack) == (2.546, 2.546, True, 0.6562)
     # The m14 has all its own times (the TUG measurement) and takes nothing from the m4a1.
     m14 = _raw(doc, "weapon_m14")
     assert (m14["reload_empty"], m14["reload_tactical"], m14["rack"]) == pytest.approx((3.015, 3.015, 1.5), abs=_TICK)
-    assert _at(ws.vector(doc, "weapon_m14"), "chamber") == -1.0
+    assert _at(ws.vector(doc, "weapon_m14"), "chamber") == 1.0
 
 
 def test_the_theater_gives_cycle_magazine_and_spares_and_the_measured_row_the_reloads(doc: dict[str, Any]) -> None:

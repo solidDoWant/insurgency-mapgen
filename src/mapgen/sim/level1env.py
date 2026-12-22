@@ -86,6 +86,7 @@ from mapgen.sim.jaxbatch import (
 )
 from mapgen.sim.jaxdrops import FREE, ITEM, ItemTables, items_in_sight
 from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.jaxguns import capacity
 from mapgen.sim.jaxmotor import IntentArrays, command, idle_intents
 from mapgen.sim.jaxsightmemory import NEVER, JaxSightMemory
 from mapgen.sim.jaxskills import (
@@ -3128,7 +3129,7 @@ class Level1Env:
         gun = self.batch.hook_state[self.batch.hooks.index(hook)]
         tables = hook._guns
         assert tables is not None
-        size = np.asarray(tables.magazine) + np.asarray(tables.chamber)
+        size = np.asarray(capacity(tables))
         return np.asarray(size[np.asarray(gun["gun_kit"])[:, players]], np.float32)
 
     def _speak(self, tick: int) -> None:

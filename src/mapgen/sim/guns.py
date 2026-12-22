@@ -14,7 +14,9 @@ Sources of the filled values:
   ``rounds_per_minute``, the measured time between two shots (``fire[].cycle_seconds``).
 * ``magazine``: ``ammo_clip/clip_max_rounds``. ``spares``: ``ammo_clip/clip_default``, the magazines
   carried for a magazine weapon and the loose rounds for a round-by-round weapon.
-* ``chamber``: ``magazines[].chambered_round`` (a tactical reload gives magazine + 1 when true).
+* ``chamber``: the theater's ``closed_bolt`` (on when unset, as in the engine). Measured on the m4a1 and the m9: a
+  tactical reload keeps the chambered round, which the engine's clip count leaves out.
+* ``start_chambered``: the shotguns that load round by round, from a static read of the server library.
 * ``tactical``, ``empty``, ``rack`` and ``draw``: derived from the theater's rates and the weapons' model
   sequences (`mapgen.sim.weapon_timings`, the committed ``weapon_timings.json``), except the cells of
   `mapgen.sim.weapon_timings.MEASURED_CELLS`, which the derivation does not settle and which take the measured
@@ -96,6 +98,11 @@ class Gun:
     target beyond `cutoff` units (`None`: no cutoff). `friendly` scales the chance that a round hits a
     teammate near the line of fire.
 
+    `chamber`: the gun fires from a closed bolt, so a round stays in the chamber when it loads: a tactical reload gives
+    `magazine` + 1 rounds, and a round-by-round load of a gun that is not empty goes to `magazine` + 1 (`capacity`).
+    `start_chambered`: a spawn gives the full magazine and a chambered round (`start_rounds`); any other gun chambers a
+    round of its magazine.
+
     `drop_partial`: a magazine reload throws the old magazine away with its rounds instead of keeping it
     (the ``weapon_mod_speed_reload`` upgrade, `with_upgrade`).
 
@@ -114,6 +121,7 @@ class Gun:
     magazine: int | None
     spares: int | None
     chamber: bool | None = None
+    start_chambered: bool = False
     tactical: float | None = None
     empty: float | None = None
     round_by_round: bool = False
@@ -154,6 +162,16 @@ class Gun:
     def played_burst_delay(self) -> float:
         """The seconds from the last round of a burst until the next burst may start."""
         return float(whole_ticks(self.burst_delay))
+
+    @property
+    def capacity(self) -> int:
+        """The most rounds the gun can hold, the chambered one included."""
+        return int(self.magazine or 0) + int(bool(self.chamber))
+
+    @property
+    def start_rounds(self) -> int:
+        """The rounds in the gun after a spawn or a resupply."""
+        return self.capacity if self.start_chambered else int(self.magazine or 0)
 
     def missing(self) -> tuple[str, ...]:
         """The fields the engagement model needs that are not measured yet."""
@@ -210,8 +228,7 @@ def _measured(**fields: Any) -> Gun:
 # (only `with_upgrade` scales it). The SMGs do not rack under TUG (the rack is the redraw), unlike the stock
 # theater, where `weapon_ump45` and `weapon_mp5` racked in 1.1718 s and `weapon_sterling` in 2.6718 s.
 # `weapon_c96carbine` and `weapon_sten` measured the rack ready before the redraw ready (a negative extra): they do
-# not rack, and their rack is the redraw. A
-# `chamber` of False is the tactical reload of a weapon that gives no extra round, as the first measured weapons.
+# not rack, and their rack is the redraw.
 TUG_TIMES: Final[Mapping[str, tuple[float, float, float]]] = {
     "weapon_ak74": (2.281, 2.281, 2.1875),
     "weapon_akm": (2.171, 2.171, 2.0468),
@@ -365,7 +382,7 @@ MEASURED: Final[dict[str, Gun]] = {
     ),
     # The weapons of the TUG theater run: reloads and racks of each, from `TUG_TIMES`.
     **{
-        weapon: _measured(empty=empty, tactical=tactical, rack=rack, chamber=False)
+        weapon: _measured(empty=empty, tactical=tactical, rack=rack)
         for weapon, (empty, tactical, rack) in TUG_TIMES.items()
     },
 }
@@ -458,11 +475,11 @@ _HOLSTERS: Final[Mapping[str, float]] = {
     **dict.fromkeys(("weapon_m9", "weapon_makarov"), 0.4571),
 }
 # The pistols of the class kits, measured with the engine check (``/workspace/ops-logs/3810/measure-pistols.json``):
-# the magazine reloads, the rack on give and the redraw. Neither pistol has an extra chambered-round action. The
+# the magazine reloads, the rack on give and the redraw. The
 # measured values win over the derived timing table's (`mapgen.sim.weapon_timings.MEASURED_CELLS`).
 PISTOLS: Final[Mapping[str, Gun]] = {
-    "weapon_m9": _measured(tactical=1.968, empty=1.968, rack=0.4843, draw=0.4999, chamber=False),
-    "weapon_makarov": _measured(tactical=2.140, empty=2.140, rack=0.4531, draw=0.4687, chamber=False),
+    "weapon_m9": _measured(tactical=1.968, empty=1.968, rack=0.4843, draw=0.4999),
+    "weapon_makarov": _measured(tactical=2.140, empty=2.140, rack=0.4531, draw=0.4687),
 }
 # The measured gap from the end of a magazine reload to the first shot, with fire pressed during the reload (the
 # operator's engine check; the press time does not change it). A weapon not here has none measured and fires as its
@@ -483,6 +500,8 @@ _TIMINGS: Final = weapon_timings.load()
 
 # The theater ``weapon_class`` of the knives.
 MELEE_CLASS: Final = "melee"
+# The ``weapon_class`` of the shotguns.
+SHOTGUN_CLASS: Final = "shotgun"
 
 
 # The engine's defaults of the weapon keys ``bursts`` and ``burst_delay`` (`weaponDefinition_t::InitFromKV`).
@@ -494,7 +513,7 @@ def table_row(
     doc: Mapping[str, Any], weapon: str, timing_table: Mapping[str, Mapping[str, float | None]] | None = None
 ) -> Gun:
     """The row of `weapon` from the stat table `doc`: the fire cycle, magazine, spares and kind of reload
-    (``ballistics/singlereload``) from the table's theater, the timing columns from `timing_table` (default the
+    (``ballistics/singlereload``) and the chamber from the table's theater, the timing columns from `timing_table` (default the
     committed derived table; `mapgen.sim.weapon_timings.apply`), and the engine-measured fields of `MEASURED`. A pump or
     bolt weapon with no ``rounds_per_minute`` and no measured cycle keeps ``None``, and so do the reloads and racks
     it lacks (`mapgen.sim.weapon_stats.gun` fills them from a stand-in). Raises ValueError when the theater and
@@ -514,6 +533,9 @@ def table_row(
             melee_damage=float(values["melee/meleedamage"]),
         )
     rpm = float(values.get("rounds_per_minute", 0.0))
+    entry = doc["weapons"][weapon]
+    # The engine's default of ``closed_bolt`` is on. Only its ballistic weapons have a chamber.
+    chamber = entry.get("type") == "ballistic" and bool(values.get("closed_bolt", 1.0))
     own = MEASURED.get(weapon) or PISTOLS.get(weapon) or Gun(cycle=None, magazine=None, spares=None)
     feed = bool(values.get("ballistics/singlereload", 0.0))
     if own.round_by_round != feed and weapon in MEASURED:
@@ -542,6 +564,8 @@ def table_row(
         magazine=count("ammo_clip/clip_max_rounds"),
         spares=count("ammo_clip/clip_default"),
         round_by_round=feed,
+        chamber=chamber,
+        start_chambered=chamber and feed and entry.get("class") == SHOTGUN_CLASS,
         # The first round of a burst and `bursts` more (engine default 2), then `burst_delay` (engine default 0.1 s).
         burst_rounds=1 + int(values.get("bursts", ENGINE_BURSTS)) if bursts else 0,
         burst_delay=float(values.get("burst_delay", ENGINE_BURST_DELAY)) if bursts else 0.0,

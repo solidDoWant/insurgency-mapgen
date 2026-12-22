@@ -61,7 +61,7 @@ from mapgen.sim.guns import (
     with_upgrade,
 )
 
-SCHEMA_VERSION: Final = 2
+SCHEMA_VERSION: Final = 3
 # The version of `LAYOUT` and `ARMOUR_LAYOUT`: a change of the names or their order raises it.
 LAYOUT_VERSION: Final = 5
 
@@ -126,6 +126,7 @@ _WEAPON_KEYS: Final = (
     "rounds_per_minute",
     "bursts",
     "burst_delay",
+    "closed_bolt",
     "ballistics/singlereload",
     "ammo_clip/clip_max_rounds",
     "ammo_clip/clip_default",

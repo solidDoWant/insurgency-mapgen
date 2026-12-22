@@ -684,9 +684,9 @@ rows:
     used_by: [level0]
     owner: "#4045: bodies #4057, walls #4058"
   - id: w11.magazines
-    rule: "A gun has a clip with a chambered round and a list of carried magazines with the rounds in each."
+    rule: "A gun has a clip and a list of carried magazines with the rounds in each. A closed-bolt gun also holds a round in the chamber: a tactical reload keeps it, so the gun has the magazine plus 1. The pump and semi-automatic tube shotguns spawn with a full tube plus 1."
     source: theater
-    value: "theater clip size and defaults. The magazine choice is measured."
+    value: "theater clip size, defaults and `closed_bolt` (on when unset). The magazine choice and the kept round are measured (m4a1 and m9: fire 5, reload, fire 10, reload returns 24 and 20, 9 and 5). The shotgun spawn is a static read of the server library."
     implemented_at: [mapgen.sim.jaxguns.gun_state]
     engine_check: none
     parity_case: magazines
@@ -711,7 +711,7 @@ rows:
     used_by: [level0, level1, level2]
     owner: "#4024, #3781"
   - id: w14.reload_start
-    rule: "An agent starts a reload by asking for it. In the game, a player with an empty magazine presses reload. Nothing reloads by itself."
+    rule: "An agent starts a reload by asking for it. In the game, a player with an empty magazine presses reload. Nothing reloads by itself. A reload starts while the gun holds less than its magazine plus the chambered round, and a spare holds rounds."
     source: model_choice
     value: "level 0: only the learner's own empty reload. Scripted teams in the batch (so level 2): own empty and own idle tactical reloads. The three settings disagree with each other and with the game."
     implemented_at: [mapgen.sim.level0guns.tick, mapgen.sim.jaxbatch.JaxBatch]
@@ -720,7 +720,7 @@ rows:
     used_by: [level0, level1, level2]
     owner: "#3927"
   - id: w15.round_by_round_reload
-    rule: "A tube or bolt gun loads a first round, then one round per interval, then a chamber time. A fire press ends the load after an interrupt time."
+    rule: "A tube or bolt gun loads a first round, then one round per interval, then a chamber time. A closed-bolt gun that was not empty ends one round above the tube. A fire press ends the load after an interrupt time."
     source: measured
     value: "measured in the game for the shotguns and bolt rifles. Unmeasured ones are left out of the level 0 draw."
     implemented_at: [mapgen.sim.jaxguns.gun_tick]

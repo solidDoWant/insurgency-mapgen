@@ -2598,7 +2598,7 @@
       "lo": 0.0
     }
   },
-  "schema_version": 2,
+  "schema_version": 3,
   "theater": {
     "file": "theater_tug_39_default_checkpoint.theater",
     "merged_sha256": "8efa98ed7b13f625fdaf24c269e76014daf57865d3cf7920fe8d49efbe53fb4b"
@@ -7400,6 +7400,7 @@
           0.3,
           0.3
         ],
+        "closed_bolt": 0.0,
         "fov/fov_plr_ironsight": -25.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -7439,6 +7440,7 @@
           0.9,
           0.9
         ],
+        "closed_bolt": 1.0,
         "fov/fov_plr_ironsight": -15.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -7556,6 +7558,7 @@
           0.5,
           0.5
         ],
+        "closed_bolt": 0.0,
         "fov/fov_plr_ironsight": -10.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -7798,6 +7801,7 @@
           0.04,
           0.04
         ],
+        "closed_bolt": 0.0,
         "fov/fov_plr_ironsight": -20.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -8912,6 +8916,7 @@
           0.15,
           0.15
         ],
+        "closed_bolt": 0.0,
         "fov/fov_plr_ironsight": -20.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -9026,6 +9031,7 @@
           0.1,
           0.1
         ],
+        "closed_bolt": 0.0,
         "fov/fov_plr_ironsight": -20.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -9151,6 +9157,7 @@
           0.18,
           0.18
         ],
+        "closed_bolt": 0.0,
         "fov/fov_plr_ironsight": -25.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -9189,6 +9196,7 @@
           0.24,
           0.24
         ],
+        "closed_bolt": 0.0,
         "fov/fov_plr_ironsight": -25.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -9457,6 +9465,7 @@
           0.2,
           0.2
         ],
+        "closed_bolt": 0.0,
         "fov/fov_plr_ironsight": -25.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -9629,6 +9638,7 @@
           0.5,
           0.5
         ],
+        "closed_bolt": 0.0,
         "fov/fov_plr_ironsight": -25.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -9705,6 +9715,7 @@
           0.25,
           0.25
         ],
+        "closed_bolt": 0.0,
         "fov/fov_plr_ironsight": -15.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -9861,6 +9872,7 @@
           0.3,
           0.3
         ],
+        "closed_bolt": 0.0,
         "fov/fov_plr_ironsight": -25.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -9936,6 +9948,7 @@
           0.4,
           0.4
         ],
+        "closed_bolt": 0.0,
         "fov/fov_plr_ironsight": -25.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -10171,6 +10184,7 @@
           0.4,
           0.4
         ],
+        "closed_bolt": 0.0,
         "fov/fov_plr_ironsight": -25.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -10248,6 +10262,7 @@
           0.24,
           0.24
         ],
+        "closed_bolt": 0.0,
         "fov/fov_plr_ironsight": -25.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -10287,6 +10302,7 @@
           0.6,
           0.6
         ],
+        "closed_bolt": 0.0,
         "fov/fov_plr_ironsight": -25.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -10924,6 +10940,7 @@
           0.6,
           0.6
         ],
+        "closed_bolt": 0.0,
         "fov/fov_plr_ironsight": -15.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -10962,6 +10979,7 @@
           0.4,
           0.4
         ],
+        "closed_bolt": 0.0,
         "fov/fov_plr_ironsight": -25.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -11117,6 +11135,7 @@
           0.2,
           0.2
         ],
+        "closed_bolt": 0.0,
         "fov/fov_plr_ironsight": -15.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -11235,6 +11254,7 @@
           0.3,
           0.8
         ],
+        "closed_bolt": 0.0,
         "fov/fov_plr_ironsight": -14.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [

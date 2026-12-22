@@ -208,7 +208,10 @@ def test_a_held_trigger_empties_the_drawn_magazine_at_the_drawn_fire_cycle() -> 
     config = _config(seconds=9.0)
     state, obs = reset(jax.random.key(11), config)
     drawn = state.drawn_gun_table
-    magazines = np.asarray(drawn.magazine[:, 0])
+    # A pump shotgun starts with a round in the chamber above its full tube.
+    names, doc = level0weapons.catalogue_weapons(), weapon_stats.load()["weapons"]
+    shotgun = [doc[names[int(i)]]["class"] == "shotgun" for i in state.loadout_ammo]
+    magazines = np.asarray(drawn.magazine[:, 0]) + np.asarray(shotgun) * np.asarray(drawn.by_round[:, 0])
     cycles = np.asarray(drawn.cycle[:, 0])
     racks = np.asarray(drawn.rack[:, 0])
     shared = state.gun_table
@@ -260,14 +263,16 @@ def test_the_order_sampler_reads_the_drawn_magazine() -> None:
     config = _config()
     state, _ = reset(jax.random.key(11), config)
     drawn = state.drawn_gun_table
-    magazines = drawn.magazine[:, 0]
+    # The most rounds a gun holds: the magazine, and the chambered round of a closed bolt.
+    magazines = drawn.magazine[:, 0] + drawn.chamber[:, 0]
+    assert 0 < int(drawn.chamber.sum()) < BATCH
     assert len(set(np.asarray(magazines).tolist())) > 1
 
     def with_estimate(rounds: Any) -> Any:
         estimate = jnp.broadcast_to(rounds.astype(jnp.float32)[:, None], state.gun["estimate"].shape)
         return state._replace(gun={**state.gun, "estimate": estimate})
 
-    # One round short of the drawn magazine it can load when the gun carries a spare; a full drawn magazine cannot.
+    # One round short of full it can load when the gun carries a spare; a full gun cannot.
     spare = np.asarray(jax.vmap(lambda t, g: level0guns.observe(t, g)[2])(drawn, state.gun))
     assert (spare > 0).any()
     short = _placed(with_estimate(magazines - 1), config)

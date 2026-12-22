@@ -245,7 +245,7 @@ def run_dry_seconds(gun: Gun) -> float:
     assert cycle is not None
     assert gun.magazine is not None
     empty = gun.empty if gun.empty is not None else 0.0
-    return float(cycle * gun.magazine + empty + 1.0)
+    return float(cycle * gun.start_rounds + empty + 1.0)
 
 
 def tick(
@@ -314,7 +314,7 @@ def tick(
         burst=jnp.asarray(burst)[None],
         semi=jnp.asarray(semi)[None],
     )
-    full = tables.magazine[g["kit"]]
+    full = tables.start_rounds[g["kit"]]
     kept = {
         **new,
         "clip": jnp.where(unlimited, full, new["clip"]),

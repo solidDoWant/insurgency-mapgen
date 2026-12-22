@@ -3909,12 +3909,12 @@ def _placed(state: Level0State, config: Level0Config) -> level0orderinput.Placed
         loadable, by_round = jnp.zeros(batch, jnp.bool_), jnp.zeros(batch, jnp.bool_)
     else:
         if state.drawn_gun_table is None:
-            capacity = state.gun_table.magazine[state.gun["kit"][:, 0]]
+            capacity = jaxguns.capacity(state.gun_table)[state.gun["kit"][:, 0]]
             spare = jax.vmap(lambda g: level0guns.observe(state.gun_table, g)[2])(state.gun)
             by_round = state.gun_table.by_round[state.gun["kit"][:, 0]]
         else:
             drawn = state.drawn_gun_table
-            capacity, by_round = drawn.magazine[:, 0], drawn.by_round[:, 0]
+            capacity, by_round = jaxguns.capacity(drawn)[:, 0], drawn.by_round[:, 0]
             spare = jax.vmap(lambda t, g: level0guns.observe(t, g)[2])(drawn, state.gun)
         loadable = (state.gun["estimate"][:, 0] < capacity) & (spare > 0)
     return level0orderinput.Placed(

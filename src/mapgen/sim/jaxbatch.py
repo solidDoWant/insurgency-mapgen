@@ -2495,9 +2495,9 @@ class JaxEngagement:
         stash = agent_tables(self._guns, np.maximum(row, 0))
         return {
             _GUN + "stash_kit": np.tile(row, (rounds, 1)),
-            _GUN + "stash_clip": np.tile(np.asarray(stash.magazine), (rounds, 1)),
+            _GUN + "stash_clip": np.tile(np.asarray(stash.start_rounds), (rounds, 1)),
             _GUN + "stash_mags": np.tile(np.asarray(stash.start_mags), (rounds, 1, 1)),
-            _GUN + "stash_estimate": np.tile(np.asarray(stash.magazine, np.float32), (rounds, 1)),
+            _GUN + "stash_estimate": np.tile(np.asarray(stash.start_rounds, np.float32), (rounds, 1)),
             _GUN + "stash_racked": np.full((rounds, len(row)), not self.racking, bool),
         }
 

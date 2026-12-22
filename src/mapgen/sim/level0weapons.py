@@ -190,6 +190,7 @@ def episode_guns(index: Any, factors: Any) -> GunTables:
     return row._replace(
         cycle=jnp.where(jnp.asarray(cat.cycle_measured)[index], cycle, whole_ticks(cycle))[None],
         magazine=magazine[None],
+        start_rounds=(row.start_rounds - row.magazine) + magazine,
         empty=empty[None],
         tactical=tactical[None],
         first_round=(row.first_round[0] * scale)[None],
@@ -352,7 +353,7 @@ def gun_start(tables: GunTables) -> dict[str, Any]:
     perturbed ``rack``) after the start; holding fire does not shorten the wait, and the first shot marks it
     racked."""
     return {
-        "clip": tables.magazine,
+        "clip": tables.start_rounds,
         "mags": tables.start_mags,
         "wait": tables.rack.astype(jnp.float32),
         "kind": jnp.zeros(1, jnp.int32),
@@ -360,7 +361,7 @@ def gun_start(tables: GunTables) -> dict[str, Any]:
         "shots": jnp.zeros(1, jnp.int32),
         "shot_at": jnp.full(1, -1.0, jnp.float32),
         "alive": jnp.ones(1, bool),
-        "estimate": tables.magazine.astype(jnp.float32),
+        "estimate": tables.start_rounds.astype(jnp.float32),
         "burst": jnp.zeros(1, jnp.int32),
         "kit": jnp.zeros(1, jnp.int32),
         "pending": jnp.full(1, -1, jnp.int32),

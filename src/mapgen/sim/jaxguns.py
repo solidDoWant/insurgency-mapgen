@@ -8,7 +8,7 @@ agent's ammunition at the start of a round and `gun_tick` advances it by one tic
   weapon keeps its loose rounds in the first slot;
 * ``wait``: seconds from the start of the tick until the gun may fire again (the cycle, the end of a
   reload, or an interrupted round-by-round reload);
-* ``kind`` and ``reload``: the reload under way (`NONE`, `TACTICAL`, `EMPTY`, `ROUNDS`) and the seconds
+* ``kind`` and ``reload``: the reload under way (`NONE`, `TACTICAL`, `EMPTY`, `ROUNDS`, `TOP_UP`) and the seconds
   left until it ends, or until the next round goes in;
 * ``shots`` and ``shot_at``: the rounds fired this tick and the time of the first (-1 with none);
 * ``alive``: who was alive after the last tick, so a respawned agent gets a full kit;
@@ -47,8 +47,11 @@ carried magazine (or a loose round) can add rounds. A magazine reload takes the 
 choice rule picks (the fullest, or the first with rounds) and puts the old one at the end of the list
 with its rounds (a gun with `Gun.drop_partial` loses it); a tactical reload on a closed-bolt
 weapon keeps the chambered round. An
-empty reload takes the empty time and keeps no round. A round-by-round reload loads one round per step
-until the gun is full or no loose round is left; a shooter with a target and a round in the gun stops it
+empty reload takes the empty time and keeps no round: the gun chambers one round of the new magazine. So a gun
+that spawned or reloaded empty holds one round less than its `capacity`, and a request may top it up. A
+round-by-round reload loads one round per step until the gun is full or no loose round is left. Full is the capacity
+when a round was in the chamber at the start (`TOP_UP`), and the magazine size when the gun was empty (`ROUNDS`),
+because the first round loaded goes to the chamber at the end; a shooter with a target and a round in the gun stops it
 and fires `interrupt` seconds later. Reloads start at the end of a tick and end inside one, and the gun
 fires no sooner than that end.
 
@@ -80,6 +83,8 @@ NONE: Final = 0
 TACTICAL: Final = 1
 EMPTY: Final = 2
 ROUNDS: Final = 3
+# A round-by-round load that started with a round in the chamber: it ends one round above the magazine size.
+TOP_UP: Final = 4
 
 # Float32 slack when a time is compared with a tick boundary.
 _SLACK: Final = 1e-5
@@ -91,6 +96,7 @@ class GunTables(NamedTuple):
     cycle: Any
     magazine: Any
     chamber: Any
+    start_rounds: Any  # the rounds in the gun after a spawn or a resupply
     tactical: Any
     empty: Any
     by_round: Any
@@ -142,6 +148,7 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         cycle=floats("played_cycle"),
         magazine=jnp.asarray([int(g.magazine or 0) for g in guns], jnp.int32),
         chamber=jnp.asarray([bool(g.chamber) for g in guns]),
+        start_rounds=jnp.asarray([g.start_rounds for g in guns], jnp.int32),
         tactical=floats("tactical"),
         empty=floats("empty"),
         by_round=jnp.asarray([g.round_by_round for g in guns]),
@@ -175,6 +182,11 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
 def agent_tables(catalogue: GunTables, kit: Any) -> GunTables:
     """The tables of each agent's gun: the rows of `catalogue` its index in `kit` picks."""
     return GunTables(*(None if field is None else field[kit] for field in catalogue))
+
+
+def capacity(t: GunTables) -> Any:
+    """The most rounds each gun of `t` can hold: its magazine, and the round in the chamber of a closed-bolt gun."""
+    return t.magazine + t.chamber
 
 
 def cone_closeness(positions: Any, target: Any, reach: Any, spread_tan: Any) -> Any:
@@ -220,7 +232,7 @@ def gun_state(
     burst = {"queue": np.zeros((rounds, count), np.int32), "held": np.zeros((rounds, count), bool)} if bursting else {}
     return {
         **burst,
-        "clip": np.tile(np.asarray(own.magazine), (rounds, 1)),
+        "clip": np.tile(np.asarray(own.start_rounds), (rounds, 1)),
         "mags": np.tile(mags, (rounds, 1, 1)),
         "wait": np.tile(np.asarray(own.rack if racking else np.zeros(count), np.float32), (rounds, 1)),
         "kind": np.zeros((rounds, count), np.int32),
@@ -228,7 +240,7 @@ def gun_state(
         "shots": np.zeros((rounds, count), np.int32),
         "shot_at": np.full((rounds, count), -1.0, np.float32),
         "alive": np.ones((rounds, count), bool),
-        "estimate": np.tile(np.asarray(own.magazine, np.float32), (rounds, 1)),
+        "estimate": np.tile(np.asarray(own.start_rounds, np.float32), (rounds, 1)),
         "burst": np.zeros((rounds, count), np.int32),
         "kit": np.tile(np.arange(count, dtype=np.int32), (rounds, 1)),
         "pending": np.full((rounds, count), -1, np.int32),
@@ -256,9 +268,9 @@ def restock_secondary(
         **g,
         "kit": jnp.where(refill & in_hand, g["stash_kit"], g["kit"]),
         "stash_kit": jnp.where(refill, secondary, g["stash_kit"]),
-        "stash_clip": jnp.where(refill, stash.magazine, g["stash_clip"]),
+        "stash_clip": jnp.where(refill, stash.start_rounds, g["stash_clip"]),
         "stash_mags": jnp.where(refill[:, None], stash.start_mags, g["stash_mags"]),
-        "stash_estimate": jnp.where(refill, stash.magazine.astype(jnp.float32), g["stash_estimate"]),
+        "stash_estimate": jnp.where(refill, stash.start_rounds.astype(jnp.float32), g["stash_estimate"]),
         "stash_racked": jnp.where(refill, not racking, g["stash_racked"]),
     }
 
@@ -311,6 +323,11 @@ def _take_magazine(t: GunTables, g: dict[str, Any], done: Any) -> dict[str, Any]
         "mags": jnp.where(done[:, None], shifted, mags),
         "kind": jnp.where(done, NONE, g["kind"]),
     }
+
+
+def _by_round_load(g: dict[str, Any]) -> Any:
+    """Who loads round by round now."""
+    return (g["kind"] == ROUNDS) | (g["kind"] == TOP_UP)
 
 
 def _burst_trigger(t: GunTables, g: dict[str, Any], aiming: Any, burst: Any, semi: Any) -> tuple[Any, Any, Any, Any]:
@@ -373,7 +390,7 @@ def _ready_after(t: GunTables, g: dict[str, Any], aiming: Any, reload: Any) -> A
     """The wait of a gun whose reload ends this tick (`reload`: the seconds left, at most 0): it can fire from the
     moment inside the tick that the reload ended, and a magazine reload ended under a held trigger fires
     `reload_fire_gap` later."""
-    gap = jnp.where(aiming & (g["kind"] != ROUNDS), t.reload_fire_gap, 0.0)
+    gap = jnp.where(aiming & ~t.by_round, t.reload_fire_gap, 0.0)
     return jnp.maximum(g["wait"], TICK + reload + gap)
 
 
@@ -412,9 +429,9 @@ def gun_tick(
     gun that is empty when the agent tries to fire clicks, which sets the estimate to 0; the empty reload
     starts when the estimate is 0.
 
-    `reload_request` (per agent) asks for a reload: it starts when the gun is idle, the agent believes the gun is
-    not full and a spare magazine (or a loose round) can add rounds, and it takes the gun's tactical or
-    empty time. `auto_reload` (per agent) lets the agent start a tactical reload on its own when no enemy
+    `reload_request` (per agent) asks for a reload: it starts when the gun is idle, neither the agent's estimate nor
+    the true count is at the gun's `capacity` and a spare magazine (or a loose round) holds rounds, and it takes the
+    gun's tactical or empty time. `auto_reload` (per agent) lets the agent start a tactical reload on its own when no enemy
     is in sight, as the scripted policies do; a learned policy asks with `reload_request` instead. With `dry_reload`
     (per agent, the default) a gun that runs dry reloads either way. Without it a dry gun stays dry until a
     `reload_request`, which then starts the empty reload whenever a spare can load, whatever the estimate says: the
@@ -440,8 +457,8 @@ def gun_tick(
     }
     g = {
         **g,
-        "clip": jnp.where(fresh, t.magazine, g["clip"]),
-        "estimate": jnp.where(fresh, t.magazine.astype(f), g["estimate"]),
+        "clip": jnp.where(fresh, t.start_rounds, g["clip"]),
+        "estimate": jnp.where(fresh, t.start_rounds.astype(f), g["estimate"]),
         "burst": jnp.where(fresh, 0, g["burst"]),
         **({"queue": jnp.where(fresh, 0, g["queue"]), "held": g["held"] & ~fresh} if bursting else {}),
         "mags": jnp.where(fresh[:, None], t.start_mags, g["mags"]),
@@ -452,7 +469,7 @@ def gun_tick(
         "reload": jnp.where(fresh | ~alive | cancel_reload, 0.0, g["reload"]),
     }
     # A target stops a round-by-round reload when a round is in the gun.
-    stop = (g["kind"] == ROUNDS) & aiming & (g["clip"] > 0) & ~t.no_interrupt
+    stop = _by_round_load(g) & aiming & (g["clip"] > 0) & ~t.no_interrupt
     g = {
         **g,
         "kind": jnp.where(stop, NONE, g["kind"]),
@@ -464,11 +481,12 @@ def gun_tick(
     done = busy & (reload <= _SLACK)
     # The gun can fire from the moment inside this tick that the reload (or this round's loading) ended.
     g = {**g, "reload": reload, "wait": jnp.where(done, _ready_after(t, g, aiming, reload), g["wait"])}
-    g = _take_magazine(t, g, done & (g["kind"] != ROUNDS))
-    loaded = done & (g["kind"] == ROUNDS)
+    loaded = done & _by_round_load(g)
+    full = jnp.where(g["kind"] == TOP_UP, capacity(t), t.magazine)
+    g = _take_magazine(t, g, done & ~loaded)
     clip = g["clip"] + loaded.astype(jnp.int32)
     mags = g["mags"].at[:, 0].add(-loaded.astype(jnp.int32))
-    more = loaded & (clip < t.magazine) & (mags[:, 0] > 0)
+    more = loaded & (clip < full) & (mags[:, 0] > 0)
     g = {
         **g,
         "clip": clip,
@@ -520,15 +538,19 @@ def gun_tick(
     adds = jnp.where(t.by_round, loose > 0, best > believed)
     idle = alive & live & (g["kind"] == NONE)
     gives_up = (clip == 0) & has_spare & (believed <= 0)
-    wants = (believed < t.magazine) & adds
+    # An agent reloads on its own when that adds rounds. A request needs only a spare, as in the game: it may top up
+    # a chambered gun, or load a magazine with fewer rounds. Neither works on a gun that holds all it can.
+    wants = (believed < t.magazine) & adds & (clip < capacity(t))
+    asked = (believed < capacity(t)) & has_spare & (clip < capacity(t))
     # Without `dry_reload` a request on a dry gun starts the empty reload whenever a spare can load it.
     start = idle & (
         (jnp.asarray(dry_reload) & gives_up)
         | (auto_reload & ~sees & wants)
-        | (reload_request & (wants | (~jnp.asarray(dry_reload) & (clip == 0) & has_spare)))
+        | (reload_request & (asked | (~jnp.asarray(dry_reload) & (clip == 0) & has_spare)))
     )
     dry = clip == 0
-    kind = jnp.where(t.by_round, ROUNDS, jnp.where(dry, EMPTY, TACTICAL))
+    by_round = jnp.where(t.chamber & ~dry, TOP_UP, ROUNDS)
+    kind = jnp.where(t.by_round, by_round, jnp.where(dry, EMPTY, TACTICAL))
     seconds = jnp.where(
         t.by_round, t.first_round + jnp.where(dry, t.chamber_time, 0.0), jnp.where(dry, t.empty, t.tactical)
     )
@@ -562,8 +584,10 @@ __all__ = [
     "NONE",
     "ROUNDS",
     "TACTICAL",
+    "TOP_UP",
     "GunTables",
     "agent_tables",
+    "capacity",
     "cone_closeness",
     "gun_state",
     "gun_tables",
