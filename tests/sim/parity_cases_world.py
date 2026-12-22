@@ -80,6 +80,10 @@ def _play(
             # A gun that reloads fires nothing.
             "reload_request": jnp.zeros(agents, jnp.bool_),
             "climbing": jnp.zeros(agents, jnp.bool_),
+            # Everybody stands and faces where they look: else each level's own orders decide which part a round hits.
+            "crouched": jnp.zeros(agents, jnp.bool_),
+            "prone": jnp.zeros(agents, jnp.bool_),
+            "body_yaw": yaw,
             "eye_offset": jnp.zeros((agents, 3), jnp.float32).at[:, 2].set(EYE),
             "health": jnp.full(agents, volley.health, jnp.float32),
         }
@@ -143,8 +147,8 @@ def rounds_at(level: str) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
                 [BESIDE, hit, spared, *[AWAY] * others],
                 [True, False, False, *[False] * others],
                 1 if mate else 2,
-                # From the head down to the body: a hit in the head takes the most one round can take.
-                pitch=-10.0,
+                # At the stomach: a hit in the head takes the most one round can take.
+                pitch=-16.0,
             )
 
         got = _play(level, world.yard(sees=True), scene, attackers=2)
