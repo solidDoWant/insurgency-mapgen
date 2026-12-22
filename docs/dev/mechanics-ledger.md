@@ -354,7 +354,6 @@ The rule's switch is off in the final configuration of the level (`SWITCHED_OFF`
 - `w23.launcher_switch`, level0: open: rockets and grenade launchers
 - `w24.aimed_zoom`, level1: decided: it zooms with every sight, and only magnified optics zoom
 - `w47.armed_grenade_at_death`, level2: open: the time of the fuse at level 2
-- `w54.launcher_flight`, level1: open: rockets and grenade launchers
 - `w55.launcher_level0`, level0: open: rockets and grenade launchers
 
 ## Where the guard disagrees
