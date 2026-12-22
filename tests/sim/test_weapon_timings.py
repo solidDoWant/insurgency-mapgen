@@ -40,6 +40,9 @@ def test_columns_come_from_the_activities_with_the_first_sequence_winning() -> N
         "empty": pytest.approx(2.1, abs=T.TICK),
         "rack": 2.0,
         "draw": pytest.approx(0.7, abs=T.TICK),
+        # The rest of the sequence after the event, up to a tick, and one tick more.
+        "reload_fire_gap": pytest.approx(1.5 + T.TICK, abs=1e-3),
+        "empty_fire_gap": pytest.approx(0.90625 + T.TICK, abs=1e-3),
     }
     assert (derived["empty"] or 0) >= 2.1
     assert (derived["draw"] or 0) >= 0.7
@@ -48,7 +51,7 @@ def test_columns_come_from_the_activities_with_the_first_sequence_winning() -> N
 def test_a_value_the_models_do_not_hold_is_none() -> None:
     files = {"v_b.mdl": build_mdl([("ready", "ACT_VM_READY", 30.0, 61, [])])}
     derived = T.derive(M.load(reader(files), "v_b.mdl"))
-    assert derived == {"tactical": None, "empty": None, "rack": 2.0, "draw": None}
+    assert derived == {**dict.fromkeys(T.COLUMNS), "rack": 2.0}
 
 
 @pytest.mark.parametrize(
@@ -102,7 +105,7 @@ def test_the_directory_reader_stays_inside_its_directory(tmp_path: Path) -> None
     assert read("missing.mdl") is None
 
 
-@pytest.mark.parametrize(("column", "count"), [("tactical", 64), ("empty", 36), ("rack", 50), ("draw", 71)])
+@pytest.mark.parametrize(("column", "count"), [("tactical", 64), ("draw", 71)])
 def test_every_derived_cell_is_within_a_tick_of_the_measured_weapon(column: str, count: int) -> None:
     table = T.load()
     checked = 0
@@ -119,6 +122,46 @@ def test_every_derived_cell_is_within_a_tick_of_the_measured_weapon(column: str,
     assert checked == count
 
 
+def _near(value: float | None, measured: float) -> bool:
+    return value is not None and abs(value - measured) <= T.TICK + 1e-3
+
+
+def test_a_measured_empty_reload_is_the_empty_sequence_or_a_tactical_reload_with_the_chamber_loaded() -> None:
+    table, counts = T.load(), {"empty": 0, "tactical": 0}
+    for weapon, gun in MEASURED.items():
+        if gun.empty is not None:
+            # The older runs emptied the clip and left the round in the chamber of some weapons.
+            kind = "empty" if _near(table[weapon]["empty"], gun.empty) else "tactical"
+            assert _near(table[weapon][kind], gun.empty), weapon
+            counts[kind] += 1
+    assert counts == {"empty": 36, "tactical": 28}
+
+
+def test_a_measured_rack_is_the_rack_sequence_or_the_redraw_of_a_gun_given_outside_a_spawn_zone() -> None:
+    table = T.load()
+    redraws = []
+    for weapon, gun in MEASURED.items():
+        if gun.rack is None or "rack" in T.MEASURED_CELLS.get(weapon, frozenset()):
+            continue
+        if not _near(table[weapon]["rack"], gun.rack):
+            assert _near(0.7187 if weapon in ("weapon_m1014", "weapon_doi2ins_m1897") else gun.draw, gun.rack), weapon
+            assert GUNS[weapon].rack_in_zone if weapon in GUNS else stat_row(weapon).rack_in_zone, weapon
+            redraws.append(weapon)
+    assert len(redraws) == 23
+
+
+def test_the_model_gap_is_at_most_a_few_ticks_from_each_measured_one() -> None:
+    table = T.load()
+    for column, count in (("reload_fire_gap", 3), ("empty_fire_gap", 5)):
+        measured = {w: getattr(g, column) for w, g in MEASURED.items() if getattr(g, column) is not None}
+        assert len(measured) == count
+        for weapon, gap in measured.items():
+            derived = table[weapon][column]
+            assert derived is not None
+            # A shot too early is worse than one a tick late, so the derived gap never undercuts by more than a tick.
+            assert -T.TICK - 1e-3 <= derived - gap <= T.TICK, (weapon, derived, gap)
+
+
 def test_a_measured_cell_is_one_the_derivation_does_not_settle() -> None:
     table = T.load()
     for weapon, columns in T.MEASURED_CELLS.items():
@@ -126,15 +169,17 @@ def test_a_measured_cell_is_one_the_derivation_does_not_settle() -> None:
             measured = getattr({**MEASURED, **PISTOLS}[weapon], column)
             derived = table.get(weapon, {}).get(column)
             assert measured is not None, (weapon, column)
-            # The class-kit pistols keep every engine-measured column, agreeing or not.
+            if column.endswith("_fire_gap"):
+                continue  # measured to the tick of the shot, so the gun plays it although the model agrees
+            # The class-kit pistols keep their engine-measured columns, agreeing or not.
             assert weapon in PISTOLS or derived is None or abs(derived - measured) > T.TICK + 1e-3, (weapon, column)
 
 
 def test_the_gun_table_plays_the_derived_value_except_in_a_measured_cell() -> None:
     # The m4a1's tactical reload: measured 2.843 s (cut to 3 decimals), the fill event's tick is 2.84375 s.
     assert GUNS["weapon_m4a1"].tactical == 2.8437
-    # The acr's empty reload is a measured cell: the gun plays the measured 2.312 s, not the later fill event.
-    assert GUNS["weapon_acr"].empty == 2.312
+    # The acr's old empty run (2.312 s) had a round in the chamber: with none the fill event comes later.
+    assert GUNS["weapon_acr"].empty == 2.5468
     # The m1014's draw is a measured cell: two ticks off the model's.
     assert GUNS["weapon_m1014"].draw == 0.7655
 
@@ -143,10 +188,11 @@ def test_apply_takes_the_measured_value_only_where_the_derivation_does_not_settl
     measured = {"tactical": 2.0, "empty": 3.0, "rack": 1.0, "draw": None}
     table = {"weapon_a": {"tactical": 2.01, "empty": 2.5, "rack": None, "draw": 0.7}}
     got = T.apply("weapon_a", measured, table, round_by_round=False, measured_cells={"weapon_a": frozenset({"empty"})})
-    assert got == {"tactical": 2.01, "empty": 3.0, "rack": 1.0, "draw": 0.7}
-    assert T.apply("weapon_b", measured, table, round_by_round=False, measured_cells={}) == measured
+    gaps = {"reload_fire_gap": None, "empty_fire_gap": None}
+    assert got == {"tactical": 2.01, "empty": 3.0, "rack": 1.0, "draw": 0.7, **gaps}
+    assert T.apply("weapon_b", measured, table, round_by_round=False, measured_cells={}) == {**measured, **gaps}
     rounds = T.apply("weapon_a", measured, table, round_by_round=True, measured_cells={})
-    assert rounds == {"tactical": None, "empty": None, "rack": 1.0, "draw": 0.7}
+    assert rounds == {**dict.fromkeys(T.COLUMNS), "rack": 1.0, "draw": 0.7}
 
 
 @pytest.mark.corpus
@@ -160,7 +206,7 @@ def test_the_committed_table_is_what_the_game_models_give(corpus_dir: Path, tmp_
 
 
 # The operator's read of the game's view models: weapon -> (draw, empty, rack, tactical) as the gun plays them. A
-# round-by-round weapon has no magazine reload; the m9 and makarov keep their engine-measured times.
+# round-by-round weapon has no magazine reload; the m9 and makarov keep their engine-measured tactical reload and draw.
 _PLAYED_FROM_VIEW_MODELS = {
     "weapon_9mmsidearm": (0.4687, 1.2343, 1.2812, 1.2343),
     "weapon_asval": (0.7187, 2.1718, 1.8125, 2.1718),
@@ -169,21 +215,21 @@ _PLAYED_FROM_VIEW_MODELS = {
     "weapon_cobra": (0.4687, None, 2.5468, None),
     "weapon_combatcommander": (0.4375, 1.5468, 1.2812, 1.7812),
     "weapon_deagle": (0.4687, 1.9375, 1.2812, 1.9375),
-    "weapon_doi2ins_m1897": (0.7499, None, 0.7187, None),
+    "weapon_doi2ins_m1897": (0.7499, None, 2.1718, None),
     "weapon_fiveseven": (0.5, 1.9687, 1.2812, 1.9375),
     "weapon_glock17": (0.7187, 1.9375, 1.5781, 1.9375),
     "weapon_glock18": (0.7187, 1.9375, 1.5781, 1.9375),
     "weapon_glock33": (0.5, 1.9687, 1.2812, 1.9375),
     "weapon_hkusp": (0.5, 1.7343, 1.875, 1.8437),
     "weapon_law": (1.0468, None, 3.3906, None),
-    "weapon_m1014": (0.7655, None, 0.7187, None),
+    "weapon_m1014": (0.7655, None, 2.2031, None),
     "weapon_m1911seriespistol": (0.4687, 1.2968, 1.2812, 1.2968),
     "weapon_m45seriespistol": (0.4687, 1.2968, 1.2812, 1.2968),
     "weapon_m79": (1.0, None, 1.6093, 3.875),
     "weapon_m79_napalm": (1.0, None, 1.6093, 3.875),
     "weapon_m79_smoke": (1.0, None, 1.6093, 3.875),
-    "weapon_m9": (0.4999, 1.968, 0.4843, 1.968),
-    "weapon_makarov": (0.4687, 2.14, 0.4531, 2.14),
+    "weapon_m9": (0.4999, 1.9687, 1.2812, 1.968),
+    "weapon_makarov": (0.4687, 2.5156, 1.2812, 2.14),
     "weapon_mk18_m0": (0.7187, 2.875, 2.25, 2.7031),
     "weapon_mp443": (0.7031, 1.9375, 1.2031, 1.9375),
     "weapon_rpg7": (1.1562, None, 4.7187, 2.7812),
@@ -275,5 +321,5 @@ def test_a_read_keeps_the_committed_rows_it_has_no_view_model_for(tmp_path: Path
     out = tmp_path / "out.json"
     assert T.main([str(tmp_path), str(tmp_path / "views.json"), str(out)]) == 0
     doc = json.loads(out.read_bytes())
-    assert doc["weapons"] == {**T.load(), "weapon_new": {"draw": 1.0, "empty": None, "rack": None, "tactical": None}}
+    assert doc["weapons"] == {**T.load(), "weapon_new": {**dict.fromkeys(T.COLUMNS), "draw": 1.0}}
     assert doc["underbarrel"] == T.load_underbarrel()

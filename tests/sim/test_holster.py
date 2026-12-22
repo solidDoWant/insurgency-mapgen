@@ -79,7 +79,7 @@ def test_the_pistols_play_with_their_own_measured_timings(
         reload,
         rack,
         draw,
-        False,
+        True,
     )
     assert weapon not in kits.STAND_INS
     assert kits.stand_ins([weapon], {weapon: guns.stat_row(weapon)}) == {}

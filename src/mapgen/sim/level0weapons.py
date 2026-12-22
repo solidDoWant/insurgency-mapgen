@@ -183,19 +183,30 @@ def episode_guns(index: Any, factors: Any) -> GunTables:
     # perturbed tube takes the perturbed tactical reload, and an empty load the perturbed empty reload (the two
     # values of the stat vector); a fire press stops the load after the same scaled time.
     by_round = row.by_round[0]
-    unscaled = row.first_round[0] + row.per_round[0] * (magazine - 1)
+    # Values of the whole load, as `weapon_stats` counts them: a gun whose start phase loads a round takes one step
+    # less with a round in the chamber than from empty.
+    ahead = row.start_loads[0].astype(jnp.float32)
+    unscaled = row.first_round[0] + row.per_round[0] * (magazine - 1 - ahead) + row.finish[0]
     scale = jnp.where(by_round, tactical / jnp.maximum(unscaled, 1e-6), 1.0)
-    chamber = jnp.where(row.chamber_time[0] > 0, jnp.maximum(empty - tactical, 0.0), 0.0)
+    chamber = jnp.maximum(empty - tactical - ahead * row.per_round[0] * scale, 0.0)
+    chamber = jnp.where(row.chamber_time[0] > 0, chamber, 0.0)
+    # The rest of a magazine reload's animation is as much faster as the reload.
+    gap = tactical / jnp.maximum(row.tactical[0], 1e-6)
+    empty_gap = empty / jnp.maximum(row.empty[0], 1e-6)
     cycle = _raw(values, "fire_cycle")
     return row._replace(
         cycle=jnp.where(jnp.asarray(cat.cycle_measured)[index], cycle, whole_ticks(cycle))[None],
         magazine=magazine[None],
+        start_rounds=(row.start_rounds - row.magazine) + magazine,
         empty=empty[None],
         tactical=tactical[None],
         first_round=(row.first_round[0] * scale)[None],
         per_round=(row.per_round[0] * scale)[None],
         chamber_time=jnp.where(by_round, chamber, row.chamber_time[0])[None],
         interrupt=(row.interrupt[0] * scale)[None],
+        finish=(row.finish[0] * scale)[None],
+        reload_fire_gap=jnp.where(by_round, 0.0, row.reload_fire_gap[0] * gap)[None],
+        empty_fire_gap=jnp.where(by_round, 0.0, row.empty_fire_gap[0] * empty_gap)[None],
         rack=_raw(values, "rack")[None],
         burst_rounds=_raw(values, "cycling_burst_count").astype(jnp.int32)[None],
         burst_delay=whole_ticks(_raw(values, "cycling_burst_delay"))[None],
@@ -350,10 +361,10 @@ def rack_seconds(weapon: str) -> float:
 def gun_start(tables: GunTables) -> dict[str, Any]:
     """The gun state (one agent) of an episode at the start: a full gun and its spare magazines, drawn but not
     racked yet. As after a spawn in `jaxguns` (``racking=True``), it fires no sooner than its rack time (`tables`'
-    perturbed ``rack``) after the start; holding fire does not shorten the wait, and the first shot marks it
+    perturbed ``rack``) after the start; holding fire does not shorten the wait, and its end marks the gun
     racked."""
     return {
-        "clip": tables.magazine,
+        "clip": tables.start_rounds,
         "mags": tables.start_mags,
         "wait": tables.rack.astype(jnp.float32),
         "kind": jnp.zeros(1, jnp.int32),
@@ -361,11 +372,13 @@ def gun_start(tables: GunTables) -> dict[str, Any]:
         "shots": jnp.zeros(1, jnp.int32),
         "shot_at": jnp.full(1, -1.0, jnp.float32),
         "alive": jnp.ones(1, bool),
-        "estimate": tables.magazine.astype(jnp.float32),
+        "estimate": tables.start_rounds.astype(jnp.float32),
         "burst": jnp.zeros(1, jnp.int32),
         "kit": jnp.zeros(1, jnp.int32),
         "pending": jnp.full(1, -1, jnp.int32),
         "racked": jnp.zeros(1, bool),
         "queue": jnp.zeros(1, jnp.int32),
         "held": jnp.zeros(1, bool),
+        "trigger": jnp.zeros(1, bool),
+        "load_stop": jnp.zeros(1, bool),
     }

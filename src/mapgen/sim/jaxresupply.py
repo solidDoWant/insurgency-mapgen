@@ -7,7 +7,8 @@ points are those zones too (`mapgen.build.speccheck`). So the zone of a team in 
 that stage (`SimStage.attacker_spawn`, `SimStage.defender_spawn`).
 
 `JaxResupply` is a JAX hook (`mapgen.sim.jaxbatch.JaxHook`). Put it before `JaxEngagement` in the hook list.
-Each tick it marks the live agents that resupply now in the core state (``resupplied``): an agent in its
+Each tick it marks who stands in its spawn zone (``in_spawn_zone``) and the live agents that resupply now in the core
+state (``resupplied``): an agent in its
 zone resupplies when the delay since its last resupply has passed, so it gets one refresh per delay however
 long it stays. The engagement's guns read the mark (`mapgen.sim.jaxguns.gun_tick`). When the core state
 keeps each agent's ``health``, a resupply sets it to the full health of a spawn (`FULL_HEALTH`).
@@ -76,6 +77,7 @@ class JaxResupply:
         self._delay_ticks = jnp.asarray(max(1, round(self.delay / TICK)), jnp.int32)
         rounds, agents = batch.alive.shape
         batch.state["resupplied"] = np.zeros((rounds, agents), dtype=bool)
+        batch.state["in_spawn_zone"] = np.zeros((rounds, agents), dtype=bool)
         return {"next_tick": np.zeros((rounds, agents), dtype=np.int32)}
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
@@ -83,7 +85,7 @@ class JaxResupply:
         live = core["alive"] & ~core["round_over"]
         now = live & inside & (tick >= own["next_tick"])
         next_tick = jnp.where(now, tick + self._delay_ticks, own["next_tick"])
-        core = {**core, "resupplied": now}
+        core = {**core, "resupplied": now, "in_spawn_zone": inside}
         if "health" in core:
             core["health"] = jnp.where(now, jnp.asarray(FULL_HEALTH, core["health"].dtype), core["health"])
         return core, {"next_tick": next_tick}

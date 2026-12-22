@@ -63,7 +63,7 @@ from mapgen.sim.guns import (
     with_upgrade,
 )
 
-SCHEMA_VERSION: Final = 2
+SCHEMA_VERSION: Final = 3
 # The key of the weapon slots (`mapgen.sim.weapon_slots`) in the table in memory; they are written to their own file.
 SLOTS_KEY: Final = "slots"
 # The version of `LAYOUT` and `ARMOUR_LAYOUT`: a change of the names or their order raises it.
@@ -130,6 +130,7 @@ _WEAPON_KEYS: Final = (
     "rounds_per_minute",
     "bursts",
     "burst_delay",
+    "closed_bolt",
     "ballistics/singlereload",
     "ammo_clip/clip_max_rounds",
     "ammo_clip/clip_default",
@@ -552,8 +553,11 @@ def gun(doc: Mapping[str, Any], configured: Configured) -> Gun:
             if source_rpm > 0
             else replace(base, cycle=MEASURED[source].cycle, cycle_measured=True)
         )
-    # The stand-in's holster is a column of its table row, which the measured row does not carry.
-    measured = {name: replace(row_, holster=GUNS[name].holster) for name, row_ in MEASURED.items()}
+    # A stand-in gives the times that it plays itself: its table row's, which come from its models.
+    measured = {
+        name: replace(row_, **{column: getattr(GUNS[name], column) for column in ("holster", *weapon_timings.COLUMNS)})
+        for name, row_ in MEASURED.items()
+    }
     (played,) = kits.kit_guns([weapon], {**measured, weapon: base}, sources=sources)
     if configured.magazine is not None:
         played = replace(played, magazine=configured.magazine)
@@ -579,10 +583,12 @@ def _with_gear_ammo(doc: Mapping[str, Any], configured: Configured, played: Gun)
 
 def _reloads(played: Gun) -> tuple[float, float]:
     """The (empty, tactical) reload seconds: a magazine weapon's two reloads, or the time a round-by-round
-    weapon takes to load its whole tube or clip (and chamber it, when empty)."""
+    weapon takes to load its whole tube or clip, from the press to the end of the reload: from an empty gun, and from
+    an empty tube with a round in the chamber (`mapgen.sim.guns.Gun`)."""
     if played.round_by_round:
-        loads = (played.first_round or 0.0) + (played.per_round or 0.0) * max((played.magazine or 0) - 1, 0)
-        return loads + (played.chamber_time or 0.0), loads
+        first, step = played.first_round or 0.0, played.per_round or 0.0
+        loads = first + step * max((played.magazine or 0) - 1, 0) + (played.finish or 0.0)
+        return loads + (played.chamber_time or 0.0), loads - (step if played.start_loads else 0.0)
     return float(played.empty or 0.0), float(played.tactical or 0.0)
 
 

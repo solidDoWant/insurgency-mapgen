@@ -52,18 +52,20 @@ def _first_shot_seconds(gun: Gun, fire_from: float) -> float:
 
 
 @pytest.mark.parametrize("fire_from", [0.5, 1.5])
-def test_fire_held_through_a_magazine_reload_shoots_the_measured_gap_after_it_ends(fire_from: float) -> None:
+def test_fire_pressed_during_a_magazine_reload_shoots_the_measured_gap_after_it_ends(fire_from: float) -> None:
     measured = _first_shot_seconds(RIFLE, fire_from)
     plain = _first_shot_seconds(replace(RIFLE, reload_fire_gap=None), fire_from)
     assert measured - plain == pytest.approx(GAP, abs=2 * TICK)
     assert plain >= RELOAD - 2 * TICK
-    # The press time does not bring the shot forward.
+    # Neither an earlier press nor one after the reload brings the shot forward.
+    assert measured == pytest.approx(_first_shot_seconds(RIFLE, RELOAD + 0.5), abs=TICK)
     assert measured == pytest.approx(_first_shot_seconds(RIFLE, 1.0), abs=TICK)
 
 
 def test_the_measured_weapons_carry_the_measured_gaps() -> None:
     assert [GUNS[w].reload_fire_gap for w in ("weapon_m4a1", "weapon_ak74", "weapon_mp5")] == [1.03, 0.92, 0.86]
-    assert GUNS["weapon_m249"].reload_fire_gap is None
+    # The m249's comes from its model.
+    assert GUNS["weapon_m249"].reload_fire_gap == 1.8906
 
 
 def _cancelled(cancel_at: float) -> tuple[Any, Any]:

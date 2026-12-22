@@ -23,6 +23,7 @@ BOLT = Gun(
     per_round=0.8,
     chamber_time=0.4,
     interrupt=0.5,
+    finish=0.2,
 )
 # Ticks between two resupplies: the 15 seconds of the checkpoint cfg's delay, read here from the cfg value.
 DELAY_TICKS = round(15.0 / TICK)

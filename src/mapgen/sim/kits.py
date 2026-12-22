@@ -66,7 +66,7 @@ STAND_INS: Final[Mapping[str, str]] = {
     "weapon_mp40": "weapon_ump45",
 }
 _RELOAD_FIELDS: Final = ("chamber", "tactical", "empty")
-_ROUND_FIELDS: Final = ("first_round", "per_round", "chamber_time", "interrupt")
+_ROUND_FIELDS: Final = ("first_round", "per_round", "chamber_time", "interrupt", "finish")
 
 
 def _reload_fields(gun: Gun) -> tuple[str, ...]:

@@ -125,7 +125,7 @@ def test_a_partly_measured_weapon_keeps_its_measured_reload_and_takes_only_the_m
 
 def test_the_measured_empty_reloads_of_the_puppet_kits_are_in_the_gun_table() -> None:
     # Within one tick and the 3 decimals the measurement is cut to: the gun plays the time the models give.
-    expected = {"weapon_m14": 3.015, "weapon_m16a4": 2.843, "weapon_mk18": 2.843, "weapon_mp5": 2.343}
+    expected = {"weapon_m14": 3.015, "weapon_m16a4": 2.843, "weapon_mk18": 2.843, "weapon_mp5": 3.14}
     assert {w: GUNS[w].empty for w in expected} == pytest.approx(expected, abs=1 / 64 + 1e-3)
 
 

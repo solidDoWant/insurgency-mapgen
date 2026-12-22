@@ -85,16 +85,28 @@ def test_a_round_by_round_gun_loads_its_rounds_at_the_measured_times(weapon: str
     assert played.per_round == pytest.approx(per_round, abs=0.016)
     # The gun is built from the measured values, so the loading logic of `gun_tick` is what is compared.
     gun = replace(
-        played, magazine=magazine, spares=magazine * 2, first_round=first, per_round=per_round, chamber_time=0.0
+        played,
+        magazine=magazine,
+        spares=magazine * 2,
+        first_round=first,
+        per_round=per_round,
+        chamber_time=0.0,
+        chamber=guns.GUNS[weapon].chamber,
     )
-    batch, _ = _agent_out_of_sight_with(0, gun)
+    # The shotgun's start loads a round by itself when the tube is empty, so its first round is timed with one round in
+    # the tube and one in the chamber.
+    chambered = 2 * int(gun.start_loads)
+    batch, _ = _agent_out_of_sight_with(chambered, gun)
     states = _steps(batch, int((first + per_round * magazine) / TICK) + 10)
     clips = [int(s["clip"][0]) for s in states]
-    for rounds in range(1, magazine + 1):
+    # Only a gun that starts with a round in the chamber ends one above its tube.
+    full = magazine + int(chambered > 0)
+    loads = full - chambered
+    for rounds in range(1, loads + 1):
         expected = first + per_round * (rounds - 1)
-        arrived = next(i for i, clip in enumerate(clips) if clip >= rounds) + 1
+        arrived = next(i for i, clip in enumerate(clips) if clip >= rounds + chambered) + 1
         assert expected - 1e-6 <= arrived * TICK <= expected + 2 * TICK
-    assert clips[-1] == magazine
+    assert clips[-1] == full
 
 
 def _pickup_at(distance: float) -> tuple[JaxBatch, int, int]:

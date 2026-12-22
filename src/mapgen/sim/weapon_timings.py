@@ -5,8 +5,10 @@ rate the theater sets (``docs/design/game-mechanics.md``, "Weapon timing gaps in
 weapon's view model (and the models it ``$includemodel``s, read by `mapgen.sim.mdl_sequences`) gives:
 
 * ``tactical``: the time of the ammo-fill animation event (`FILL_EVENT`) in the ``ACT_VM_RELOAD`` sequence;
-  ``empty``: the same event in ``ACT_VM_RELOADEMPTY``. The weapon can fire from that event on, not only at the
-  end of the sequence. Both are divided by the weapon's ``reload_speed``.
+  ``empty``: the same event in ``ACT_VM_RELOADEMPTY``, which a gun with no round in the magazine and none in the
+  chamber plays. The magazine is in from that event on. Both are divided by the weapon's ``reload_speed``.
+* ``reload_fire_gap`` and ``empty_fire_gap``: the rest of the same two sequences, over ``reload_speed``. The gun can
+  fire only when the sequence ends (`_gap_time`).
 * ``rack``: the length of the ``ACT_VM_READY`` sequence (the first draw after the game gives the weapon), and
   ``draw``: the length of the ``ACT_VM_DRAW`` sequence; both divided by the weapon's ``draw_speed``.
 
@@ -22,7 +24,7 @@ order). A value the models do not hold is `None`; there is no fallback.
 ``python -m mapgen.sim.weapon_timings <game directory> <view models json> [<out>]`` writes `TABLE_FILE` from the
 game's model files: ``<view models json>`` maps each weapon to its view model's game path (the corpus
 manifest's ``weapon_models_by_weapon``). A weapon or host that the file does not name keeps its row of the
-committed table, and a weapon whose models hold none of the four times gets no row. The table holds weapon
+committed table, and a weapon whose models hold none of the times gets no row. The table holds weapon
 names and numbers only, never model content
 (principle 1), and the same files give byte-identical output.
 """
@@ -39,83 +41,36 @@ from typing import Any, Final
 from mapgen.analyze.output import dumps
 from mapgen.sim import mdl_sequences
 
-SCHEMA_VERSION: Final = 2
+SCHEMA_VERSION: Final = 3
 TICK: Final = 1 / 64
 FILL_EVENT: Final = 46
-COLUMNS: Final = ("tactical", "empty", "rack", "draw")
+COLUMNS: Final = ("tactical", "empty", "rack", "draw", "reload_fire_gap", "empty_fire_gap")
 TABLE_FILE: Final = Path(__file__).with_name("weapon_timings.json")
 
 # The cells the documented formulas do not settle from the theater and the models: these take the engine-measured
 # value (`mapgen.sim.guns.MEASURED`), and every other cell takes the derived one (`apply`).
-# * empty: the measured empty reload equals the tactical one, but the fill event of ``ACT_VM_RELOADEMPTY`` comes
-#   later, and nothing says which event ends an empty reload.
-# * rack of the SMGs and pump shotguns: they do not rack under TUG; the measured rack is the redraw, and nothing
-#   says which sequence gives it.
 # * draw and rack of five weapons whose models play about 1.5 times slower than the game, with no theater rate
-#   that explains it, and of the m1014 and the Day of Infamy m1897.
-# * every column of the two class-kit pistols, which were measured with the engine check.
-_EMPTY: Final = [
-    "weapon_acr",
-    "weapon_car15",
-    "weapon_cm901",
-    "weapon_dragunovsvu",
-    "weapon_famas",
-    "weapon_g36c",
-    "weapon_hk417",
-    "weapon_honeybadger",
-    "weapon_l85a2",
-    "weapon_m16a1",
-    "weapon_m1a1",
-    "weapon_m1asocom16",
-    "weapon_m4a1sopmod",
-    "weapon_rpk",
-    "weapon_sandstorm_m110",
-    "weapon_sandstorm_sig_mcx",
-    "weapon_scar",
-    "weapon_scarl",
-    "weapon_sks",
-    "weapon_stg44",
-]
-_RACK: Final = [
-    "weapon_aks74u",
-    "weapon_ksg",
-    "weapon_m500",
-    "weapon_mac10",
-    "weapon_mp40",
-    "weapon_nova",
-    "weapon_ots33",
-    "weapon_ppsh41",
-    "weapon_spas12",
-    "weapon_sterling",
-    "weapon_thompson",
-    "weapon_toz",
-    "weapon_uzi",
-]
-_EMPTY_AND_RACK: Final = [
-    "weapon_colt9mm",
-    "weapon_krissvector",
-    "weapon_mp5",
-    "weapon_mp5a4",
-    "weapon_mp7",
-    "weapon_p90",
-    "weapon_spectre",
-    "weapon_ump45",
-]
+#   that explains it. The rack of the two of them in the secondary slot (c96carbine, sten) was measured outside a spawn
+#   zone, where it is the redraw: too short in a zone, and interim.
+# * draw of the m1014 and the Day of Infamy m1897, and the reloads and draw of the two class-kit pistols, which were
+#   measured with the engine check.
+# * the reload-to-fire gaps that the engine check measured.
+# The other measured racks of secondary-slot weapons are redraws too: those weapons rack only in a spawn zone, and
+# their derived rack is the time there (the m1014 and the m1897 took 2.2031 s and 2.1718 s after a resupply).
 _RACK_AND_DRAW: Final = [
     "weapon_c96carbine",
     "weapon_enfield",
     "weapon_m1918bar",
     "weapon_m1garand",
     "weapon_sten",
-    "weapon_m1014",
-    "weapon_doi2ins_m1897",
 ]
 MEASURED_CELLS: Final[Mapping[str, frozenset[str]]] = {
-    **dict.fromkeys(_EMPTY, frozenset({"empty"})),
-    **dict.fromkeys(_RACK, frozenset({"rack"})),
-    **dict.fromkeys(_EMPTY_AND_RACK, frozenset({"empty", "rack"})),
     **dict.fromkeys(_RACK_AND_DRAW, frozenset({"rack", "draw"})),
-    **dict.fromkeys(("weapon_m9", "weapon_makarov"), frozenset(COLUMNS)),
+    **dict.fromkeys(("weapon_m1014", "weapon_doi2ins_m1897"), frozenset({"draw"})),
+    **dict.fromkeys(("weapon_m9", "weapon_makarov"), frozenset({"tactical", "draw"})),
+    **dict.fromkeys(("weapon_m4a1", "weapon_ak74"), frozenset({"reload_fire_gap"})),
+    **dict.fromkeys(("weapon_uzi", "weapon_m16a1", "weapon_rpk", "weapon_scar"), frozenset({"empty_fire_gap"})),
+    "weapon_mp5": frozenset({"reload_fire_gap", "empty_fire_gap"}),
 }
 
 
@@ -141,6 +96,16 @@ def _fill_time(seq: mdl_sequences.Sequence | None, rate: float) -> float | None:
     return to_tick(cycles[0] * seq.duration / rate) if cycles else None
 
 
+def _gap_time(seq: mdl_sequences.Sequence | None, rate: float) -> float | None:
+    """The seconds from the fill event to the first tick at which the gun fires. The server sets the next attack to the
+    end of the sequence, which it acts on at the next tick, and the round leaves one tick after the gun is ready: the
+    eight measured gaps are the model's, rounded up, plus that tick (two of them one tick more)."""
+    if seq is None:
+        return None
+    cycles = [c for c, event in seq.events if event == FILL_EVENT and 0.0 <= c <= 1.0]
+    return to_tick(to_tick((1.0 - cycles[0]) * seq.duration / rate) + TICK - 1e-4) if cycles else None
+
+
 def _length(seq: mdl_sequences.Sequence | None, rate: float) -> float | None:
     return None if seq is None else to_tick(seq.duration / rate)
 
@@ -162,6 +127,8 @@ def derive(models: list[mdl_sequences.Model], rates: Mapping[str, Any] | None = 
         "empty": _fill_time(_first(models, "ACT_VM_RELOADEMPTY"), reload),
         "rack": _length(_first(models, "ACT_VM_READY"), draw),
         "draw": _length(_first(models, "ACT_VM_DRAW"), draw),
+        "reload_fire_gap": _gap_time(_first(models, "ACT_VM_RELOAD"), reload),
+        "empty_fire_gap": _gap_time(_first(models, "ACT_VM_RELOADEMPTY"), reload),
     }
 
 
@@ -239,13 +206,13 @@ def apply(
 ) -> dict[str, float | None]:
     """The timing columns of `weapon`: the derived value of `table` for each column, except a cell of
     `measured_cells` or one the table has no value for, which takes the `measured` value (`None` when not
-    measured). A round-by-round weapon has no magazine reload, so its ``tactical`` and ``empty`` are `None`."""
+    measured). A round-by-round weapon has no magazine reload, so its ``tactical``, ``empty`` and gaps are `None`."""
     derived = table.get(weapon, {})
     keep = measured_cells.get(weapon, frozenset())
     out: dict[str, float | None] = {}
     for column in COLUMNS:
         value = derived.get(column)
-        if round_by_round and column in ("tactical", "empty"):
+        if round_by_round and column not in ("rack", "draw"):
             out[column] = None
         elif column in keep or value is None:
             out[column] = measured.get(column)
