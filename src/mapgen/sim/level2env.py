@@ -1270,6 +1270,8 @@ class Level2Env:
             or [(np.nan, np.nan, np.nan)],
             jnp.float32,
         )
+        self._walkable = frozenset(np.unique(named[named >= 0]).tolist())
+        self._leaves: dict[int, bool] = {}  # whether a leave of an area goes to a walkable one, for the areas asked
         width = attack.waypoints.shape[2]
 
         def attack_init(players: int) -> CommandedState:
@@ -1441,6 +1443,15 @@ class Level2Env:
         given = own[f"state.{team}.{len(names) + 1}"]
         own[f"state.{team}.{len(names) + 1}"] = np.where(changed, np.maximum(stage, 0)[:, None], given).astype(np.int32)
 
+    def _walks_there(self, kind: int, area: int) -> bool:
+        """Whether a goal of `kind` at `area` sends a bot to an area that a walk of the environment goes to."""
+        if kind == GOAL_LEAVE:
+            if area not in self._leaves:
+                to = np.asarray(_outside(area_centers(self.sim_map), jnp.asarray([area], jnp.int32)))
+                self._leaves[area] = int(to[0]) in self._walkable
+            return self._leaves[area]
+        return area in self._walkable
+
     def _keep_waiting_throws(
         self,
         side: _SideState,
@@ -1468,12 +1479,15 @@ class Level2Env:
         areas: np.ndarray[Any, Any],
     ) -> None:
         """Mark each bot whose order changed as blocked when its goal has no nav path from its area on the
-        pre-round map, which every bot knows in full; the mark stays until another order."""
+        pre-round map, which every bot knows in full, or lies in an area that no walk of the environment goes to
+        (`_policies`); the mark stays until another order."""
         blocked = side.status["blocked"]
         for r, b in zip(*np.nonzero(changed), strict=True):
             at = self._area_index.get(int(areas[r, b]))
-            no_path = at is not None and not np.isfinite(self._walk_to(int(goal[r, b]))[at])
-            blocked[r, b] = bool(kind[r, b] != GOAL_NONE) and no_path
+            what, to = int(kind[r, b]), int(goal[r, b])
+            no_path = at is not None and not np.isfinite(self._walk_to(to)[at])
+            stays = what != GOAL_LEAVE and to == int(areas[r, b])
+            blocked[r, b] = what != GOAL_NONE and (no_path or not (stays or self._walks_there(what, to)))
 
     def _start_utility(
         self,

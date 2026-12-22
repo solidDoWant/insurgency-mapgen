@@ -12,7 +12,7 @@ import pytest
 from mapgen.sim import screen
 from mapgen.sim.curriculum_run import environments
 from mapgen.sim.level2stage import LEVEL2, Level2Environment
-from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
+from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.reach import stages_without_route
 from mapgen.sim.trainer import TrainConfig, TrainerError
 
@@ -123,3 +123,22 @@ def test_naming_another_stage_does_not_accept_the_one_without_a_route(
     accepted = {HOLDOUT: (index + 1,), TRAIN: (index,)}
     with pytest.raises(TrainerError, match=rf"{HOLDOUT} stage {index}\."):
         _run(tmp_path, level2_routeless_stages=accepted).maps()
+
+
+def test_a_run_refuses_a_map_whose_only_way_to_an_objective_goes_through_a_pane(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = screen.load_sim_map
+    stage = real(FIXTURE / f"{TRAIN}.bsp").stages[-1]
+    assert stage.objective is not None
+    zone = set(stage.objective.nav_areas)
+
+    def load(bsp: Path) -> SimMap:
+        sim = real(bsp)
+        ways = tuple((e.source, e.target) for e in sim.edges if (e.target in zone) != (e.source in zone))
+        pane = SimDoor(1, "breakable", (9000.0, 0.0, 0.0), (9001.0, 1.0, 1.0), "none", False, True, ways)
+        return replace(sim, doors=(pane,))
+
+    monkeypatch.setattr(screen, "load_sim_map", load)
+    with pytest.raises(TrainerError, match=rf"{TRAIN} stage {stage.index}"):
+        _run(tmp_path).maps()
