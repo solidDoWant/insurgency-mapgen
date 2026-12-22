@@ -95,7 +95,7 @@ def test_the_level1_fingerprint_records_the_conflict_row_width() -> None:
     from mapgen.sim.level1env import Level1Config  # noqa: PLC0415
 
     document = fingerprint.level1_fingerprint(Level1Config(heads=True, level0_state=True))
-    assert document["layout"]["observation"]["conflict_rows"] == level0order.ROW_WIDTH == 36
+    assert document["layout"]["observation"]["conflict_rows"] == level0order.ROW_WIDTH == 37
 
 
 def test_a_switch_in_the_step_of_a_fire_or_a_reload_wins() -> None:

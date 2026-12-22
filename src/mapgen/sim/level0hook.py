@@ -231,6 +231,7 @@ class _Ruled:
             carried_throw_point=carry.throw_point,
             allow_reload_sprint=self.allow_reload_sprint,
             sprint_released=sprint_just_released(now, sprinted_at),
+            ladder_ahead=None if own.next_link is None else jnp.asarray(own.next_link)[0] > 0,
         )
         status, since = pickup_progress(carry, order, own)
         applied, flag, row = resolve(order, ctx)

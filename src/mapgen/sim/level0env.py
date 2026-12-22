@@ -167,6 +167,8 @@ VERTICAL_GAP: Final = JUMP_HEIGHT
 MIN_START_SEPARATION: Final = 100.0
 # The goal of an episode is the route's point that the scripted mover reaches after this share of the episode.
 GOAL_FRACTION: Final = 0.8
+# The goal of an easy episode (`Level0Config.easy_share`) lies at this share of the usual distance.
+EASY_GOAL: Final = 0.5
 # The follow-up order an episode still has to come (`Level0Config.follow_up_share`).
 FOLLOW_NONE: Final = 0
 FOLLOW_ON_ARRIVAL: Final = 1
@@ -462,8 +464,8 @@ class Level0Config:
     # sampler of `order_stage`. Off: no episode has an order and the state, the steps and the observation are as before.
     orders: bool = False
     order_stage: str = "aim"
-    # With a skill's order stage (`mapgen.sim.level0skills`): the share of episodes that start easy (near the view, near
-    # the bot), so a new network meets its reward. An exam plays none.
+    # With a skill's order stage (`mapgen.sim.level0skills`): the share of episodes that start easy (near the view, a
+    # near goal), so a new network meets its reward. An exam plays none.
     easy_share: float = 0.0
     # With `orders`: the seconds from the start of an episode within which picking up the ordered item is paid by the
     # `pickup_done` term; a pickup after them pays nothing.
@@ -1884,6 +1886,7 @@ def resolved_order(state: Level0State) -> tuple[Any, Any, Any]:
         carried_throw_point=learner.position,
         allow_reload_sprint=False if state.allow_reload_sprint is None else state.allow_reload_sprint,
         sprint_released=False,  # it only refuses throws
+        ladder_ahead=None if state.climb_link is None else _next_link(state)[0] > 0,
     )
     # A practice reload comes without fire, as level 1 orders it: fire would interrupt a round-by-round reload.
     practice = practice_reload(state)
@@ -2922,8 +2925,10 @@ def ordered_pace(state: Level0State) -> Any:
 
 def goal_distance(state: Level0State) -> Any:
     """The route length from the start to the goal (the goal lies this far along the route): what the episode's
-    seconds cover at the goal's share of the pace, so an obedient bot can reach it."""
-    return ordered_pace(state) * state.steps * state.dt * GOAL_FRACTION
+    seconds cover at the goal's share of the pace, so an obedient bot can reach it. An easy episode's goal lies nearer
+    (`EASY_GOAL`)."""
+    near = 1.0 if state.easy is None else jnp.where(state.easy, EASY_GOAL, 1.0)
+    return ordered_pace(state) * state.steps * state.dt * GOAL_FRACTION * near
 
 
 def ideal_seconds(state: Level0State) -> Any:
@@ -3653,6 +3658,9 @@ def _arrived_at_start(state: Level0State) -> Level0State:
     if state.follow_up is not None:
         # A first goal within reach gives its follow-up on the first step instead.
         arrived = arrived & (state.follow_up == FOLLOW_NONE)
+    if state.turns is not None:
+        # A turn order is done at the view it asks for, wherever the bot stands.
+        arrived = arrived & ~state.turns
     return state._replace(reached=arrived)
 
 

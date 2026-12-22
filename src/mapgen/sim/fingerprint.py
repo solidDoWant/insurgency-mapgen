@@ -38,7 +38,8 @@ SIDECAR_SUFFIX: Final = ".fingerprint.json"
 # sprint, a throw during a reload and a reload under a sprint follow the measured engine values. 7: the input holds
 # the lookahead, the route point after the order's move point (`mapgen.sim.level0io.lookahead_input`).
 # 9: the input holds the ordered target as the bot sees it and the view error of it and of the order's aim point.
-ORDER_INTERFACE_VERSION: Final = 9
+# 10: the conflict rows have one more, a crouch with a ladder ahead.
+ORDER_INTERFACE_VERSION: Final = 10
 # The way level 0's environment casts the ray ring; a checkpoint with a ring of another version reads other values.
 RAY_CAST_VERSION: Final = 2
 

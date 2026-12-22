@@ -8,6 +8,7 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from mapgen.sim import level0env, level0io, level0skills
 from mapgen.sim.jaxmotor import hit_box_offset, look_at
@@ -80,8 +81,8 @@ def test_fire_on_a_static_target_pays_the_health_and_the_first_round_against_the
     hold = ~np.asarray(state.order.fire)
     assert 0.1 < hold.mean() < 0.45
     removed = np.asarray(skill.measure(info))
-    # The aim error of a target is drawn once, so a part of the bots misses it with every round.
-    assert removed[~hold].mean() > 0.4
+    # The aim error of a target is a human's and is drawn once, so many bots miss it with every round.
+    assert removed[~hold].mean() > 0.2
     # An order to reload holds the fire for a moment, so only the orders to fire from start to end are compared.
     fires = np.asarray(info.order_fire).all(axis=0)
     assert fires.sum() > BATCH // 2
@@ -90,3 +91,23 @@ def test_fire_on_a_static_target_pays_the_health_and_the_first_round_against_the
     assert fired[hold].mean() > 0.9
     np.testing.assert_allclose(reward.sum(axis=0)[hold & fired], -skill.rewards["against_order"], atol=1e-6)
     np.testing.assert_allclose(end[:, :2], np.asarray(state.motors.position)[:, LEARNER, :2], atol=1e-3)
+
+
+def test_an_easy_walk_has_half_the_way() -> None:
+    config = SKILLS["walk"].environment(Level0Config(batch=BATCH, map_seeds=1, falling=True))
+    state = level0skills.draw(SKILLS["walk"], jax.random.key(4), config, level0env.map_tables(config))[0]
+    easy = np.asarray(state.easy)
+    seconds = np.asarray(level0env.goal_distance(state) / level0env.ordered_pace(state))
+    assert seconds[easy].max() == pytest.approx(0.5 * seconds[~easy].min())
+
+
+def test_an_order_to_crouch_stands_the_bot_up_for_the_next_ladder() -> None:
+    config = SKILLS["ladders"].environment(Level0Config(batch=BATCH, map_seeds=1, falling=True))
+    tables = level0env.map_tables(config)
+    state = level0skills.draw(SKILLS["ladders"], jax.random.key(4), config, tables)[0]
+    state = level0env.with_tables(state, tables)
+    ladder = np.asarray(level0env.map_episodes(level0env._next_link, state))[:, 0] > 0
+    told = np.asarray(state.order.crouch)
+    now = np.asarray(level0env.map_episodes(lambda episode: level0env.resolved_order(episode)[0].crouch, state))
+    assert (told & ladder).any()
+    np.testing.assert_array_equal(now, told & ~ladder)

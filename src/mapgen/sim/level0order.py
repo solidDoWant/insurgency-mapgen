@@ -8,8 +8,8 @@ reload). The level-0 conflict table the planner logged for the design decides ea
 does not hold it yet: its order-input bullet still says level 0 has no order input). Rows 1 to 27
 and the launcher-switch row (a switch in the step of a fire or a reload: the switch wins) are pure functions of
 the order and the bot's state (`OrderContext`), and rows 28 and 29 keep actions already under way (a pressed
-throw, a reload), which the level-0 carry records. The last five rows are held for the launcher pairs of level 1
-and change nothing yet. Each row gives a flag: `KEPT` (the row
+throw, a reload), which the level-0 carry records. Rows 31 to 35 are held for the launcher pairs of level 1
+and change nothing yet. Row 36 stands the bot up for a ladder. Each row gives a flag: `KEPT` (the row
 did not change the order), `CHANGED` or `DROPPED` (a part of the order was thrown away). A row whose table flag
 is "-" never sets a flag, but it keeps its index, so the row vector keeps its width when a rule changes.
 
@@ -36,10 +36,10 @@ from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, RUN_SPEED, 
 KEPT, CHANGED, DROPPED = 0, 1, 2
 # The conflict table's rows, and "no row" at index 0. The table is sized for the rows the launcher work will
 # need, so a network that reads the row vector keeps its width: the first 29 are the order's heads, the next is a
-# launcher switch with a fire or a reload, and the last five are held (a flag-less "-" row each) for the pairs a
+# launcher switch with a fire or a reload, and the next five are held (a flag-less "-" row each) for the pairs a
 # launcher adds at level 1: a switch with a throw, a sprint, a pickup, a primitive, and a launcher shot with a
-# reload under way.
-ROWS: Final = 35
+# reload under way. Row 36 is a crouch with a ladder ahead.
+ROWS: Final = 36
 ROW_WIDTH: Final = ROWS + 1
 # The pickup's state, as level 0 reports it.
 PICKUP_NONE, PICKUP_UNDER_WAY, PICKUP_DONE, PICKUP_NOT_FOUND = 0, 1, 2, 3
@@ -124,6 +124,8 @@ class OrderContext(NamedTuple):
     sprint_released: Any
     # The launcher is out now (None: out); only read by `row_30`, and only for an order with a `switch`.
     launcher_out: Any = None
+    # The next link of the order's route is a ladder (None: no ladder is known, as in a round without them).
+    ladder_ahead: Any = None
 
 
 def sprint_just_released(now: Any, sprinted_at: Any) -> Any:
@@ -158,6 +160,7 @@ def order_context(
     carried_throw_point: Any,
     allow_reload_sprint: Any,
     sprint_released: Any,
+    ladder_ahead: Any = None,
 ) -> OrderContext:
     """The context the rows read, from what the bot knows (`throw_point`: the point of the area the order throws at,
     the bot's position with no throw) and the carry (`throwing`, its kind and area, where it goes, and when the gun
@@ -176,6 +179,7 @@ def order_context(
         reloading=reloading,
         allow_reload_sprint=allow_reload_sprint,
         sprint_released=sprint_released,
+        ladder_ahead=ladder_ahead,
     )
 
 
@@ -537,17 +541,27 @@ def row_30(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
 # Rows 31 to 35 are held for the launcher pairs of level 1 (see `ROWS`); until they are decided they change nothing.
 row_31 = row_32 = row_33 = row_34 = row_35 = _unchanged
 
+
+def row_36(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
+    """Crouch + a ladder as the route's next link: the bot stands. Only a standing player gets on a ladder
+    (`level0env.climb_ladders`), so a bot that kept the crouch would wait in front of it for ever."""
+    if ctx.ladder_ahead is None:
+        return order, jnp.asarray(KEPT)
+    applies = jnp.asarray(ctx.ladder_ahead) & order.crouch
+    return order._replace(crouch=_pick(applies, False, order.crouch)), _flag(applies, CHANGED)
+
+
 # The rows by number; index 0 ("no row") has none.
 ROW_RULES: Final[tuple[Row, ...]] = (
     row_1, row_2, row_3, row_4, row_5, row_6, row_7, row_8, row_9, row_10,
     row_11, row_12, row_13, row_14, row_15, row_16, row_17, row_18, row_19, row_20,
     row_21, row_22, row_23, row_24, row_25, row_26, row_27, row_28, row_29, row_30,
-    row_31, row_32, row_33, row_34, row_35,
+    row_31, row_32, row_33, row_34, row_35, row_36,
 )  # fmt: skip
 # The order `resolve` applies them in: the actions under way first, as the rows after them read what they keep;
 # a refused throw (`row_20`) goes before the rows that read a throw; the rows that put a pickup off (23, 25) before
 # the rows that act on the pickup; the crouch gait (`row_2`) last, as it reads the speed the sprint rows leave.
-APPLY_ORDER: Final = (30, 28, 20, 29, 3, 4, 5, 6, 11, 15, 16, 17, 18, 19, 23, 25, 21, 22, 24, 26, 2)
+APPLY_ORDER: Final = (30, 28, 20, 29, 3, 4, 5, 6, 11, 15, 16, 17, 18, 19, 23, 25, 21, 22, 24, 26, 36, 2)
 
 
 def row_one_hot(row: Any) -> Any:

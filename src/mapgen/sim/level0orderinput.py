@@ -215,12 +215,14 @@ def _turn(key: Any, p: Placed) -> Order:
     around = jnp.radians(yaw + jnp.asarray(TURN_SIDE, jnp.float32)[easy] * (2.0 * u[1] - 1.0))
     up = away * jnp.tan(jnp.radians(jnp.asarray(TURN_SLOPE, jnp.float32)[easy] * (2.0 * u[2] - 1.0)))
     point = p.position + jnp.stack([away * jnp.cos(around), away * jnp.sin(around), up])
-    return _blank(p.position, key)._replace(has_aim_point=jnp.bool_(True), aim_point=point.astype(jnp.float32))
+    # Level 1 names a gait and a stance with each order, also for a bot that only turns.
+    order = _gait(key, _blank(p.position, key))
+    return order._replace(has_aim_point=jnp.bool_(True), aim_point=point.astype(jnp.float32))
 
 
 def _track(key: Any, p: Placed) -> Order:
     """Stay and fire on the target, wherever it goes."""
-    return _firing(key, _blank(p.position, key))._replace(
+    return _firing(key, _gait(key, _blank(p.position, key)))._replace(
         aim_at=jnp.int32(1), has_aim_point=jnp.bool_(True), aim_point=p.aim_point, fire=jnp.bool_(True)
     )
 
