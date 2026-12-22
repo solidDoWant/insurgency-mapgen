@@ -93,7 +93,7 @@ def test_the_stage_clock_starts_at_the_tick_the_stage_changes() -> None:
     for _ in range(3):
         env.tick()
     # The rules keep the stage: the next tick shows it.
-    own = next(h for h in env.batch.hook_state if isinstance(h, dict) and "stage_done" in h)
+    own = next(h for h in env.batch.hook_state if "stage_done" in h)
     own["stage"] = np.asarray(own["stage"]) + 1
     env.tick()
     assert (np.asarray(env.batch.state["stage"]) == 1).all()
