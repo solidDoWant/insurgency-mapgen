@@ -22,6 +22,7 @@ from mapgen.sim.regions import (
     REGION_HELD_OUT_MAPS,
     STOCK_MAPS,
     WORKSHOP_MAPS,
+    Region,
     RegionError,
     RegionSource,
     held_out_maps,
@@ -134,7 +135,9 @@ def test_a_target_behind_a_prop_is_out_of_sight() -> None:
     assert walled.visible[np.ix_(behind, behind)].all()
 
 
+# Each size of batch, map set and episode compiles a reset (about 8 s) and a step (about 6 s), so the tests share these.
 SMALL = Level0Config(batch=8, episode_seconds=1.0)
+EXAM_BATCH = 16
 
 
 def _config(**changes: object) -> Level0Config:
@@ -150,18 +153,22 @@ def test_a_region_stage_plays_the_same_bytes_twice() -> None:
 
 
 def test_the_learner_hits_only_a_target_in_sight() -> None:
-    config = replace(SMALL, region_sources={"a_coop": RegionSource(_line("a_coop"), _wall(2.5 * STEP))}, region_count=1)
+    config = replace(SMALL, region_sources=_sources("a_coop", mesh=_wall(2.5 * STEP)), region_count=1)
     config = replace(config, batch=32, episode_seconds=3.0)
-    state, _ = reset(jax.random.key(2), replace(config, region_sources=config.region_sources))
+    state, _ = reset(jax.random.key(2), config)
     assert not np.asarray(state.visible).all()
-    open_config = replace(config, region_sources=_sources("a_coop"))
+    # The same wall, behind the end of the row. With no mesh at all the maps would compile a second reset.
+    open_config = replace(config, region_sources=_sources("a_coop", mesh=_wall(9.0 * STEP)))
+    (open_map,) = open_config.maps()
+    assert isinstance(open_map, Region)
+    assert open_map.visible.all()
     walled = scores(rollout(jax.random.key(2), config, scripted_policy))["hit_rate"]
     clear = scores(rollout(jax.random.key(2), open_config, scripted_policy))["hit_rate"]
     assert clear > walled
 
 
 def test_the_exam_targets_stand_on_other_floors_of_held_out_regions() -> None:
-    config = exam_config(_config(), "mixed", 16)
+    config = exam_config(_config(), "mixed", EXAM_BATCH)
     assert config.holdout
     assert {m.name.split("@")[0] for m in config.maps()} <= HELD
     state, _ = reset(jax.random.key(1), config)
@@ -214,17 +221,10 @@ def test_a_restarted_region_stage_loads_its_scenarios_and_plays_the_same_bytes(t
     def play() -> tuple[bytes, int]:
         regions_module.clear_memory()
         before = regions_module.builds
-        config = Level0Config(
-            batch=4,
-            episode_seconds=1.0,
-            region_sources=_sources(*NAMES),
-            region_count=6,
-            region_cache=tmp_path,
-            held_out=tuple(sorted(HELD)),
-        )
+        config = _config(region_cache=tmp_path)
         played = rollout(jax.random.key(5), config, scripted_policy)
         training = np.asarray(played.rewards).tobytes()
-        exam = exam_config(config, "mixed", 4)
+        exam = exam_config(config, "mixed", EXAM_BATCH)
         held_out = np.asarray(rollout(jax.random.key(6), exam, scripted_policy).rewards).tobytes()
         return training + held_out, regions_module.builds - before
 

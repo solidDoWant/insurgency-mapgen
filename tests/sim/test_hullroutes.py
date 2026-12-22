@@ -321,24 +321,27 @@ def test_walks_compile_for_few_shapes_however_many_fields_and_batches_there_are(
     hullroutes._walk_links.clear_cache()  # ty: ignore[missing-attribute]
     rng = np.random.default_rng(3)
     calls = 0
+    counts = (1, 2, 3, 5, 9, 17)
     for nx, ny in [(40, 60), (55, 61), (90, 130), (101, 77), (150, 200), (33, 250)]:
         grid = _flat_grid(nx, ny, wall_column=nx // 2)
-        for count in (1, 2, 3, 5, 9, 17):
-            starts = np.zeros((count, 3), np.float32)
-            starts[:, :2] = rng.uniform(40, 8 * min(nx, ny) - 40, (count, 2))
-            ends = starts + np.array([16.0, 0.0, 0.0], np.float32)
-            walked = hullroutes._walked(grid, starts, ends, 16)
-            expected = np.asarray(
-                hullroutes._walk_links(
-                    *(jnp.asarray(g) for g in grid), jnp.asarray(starts), jnp.asarray(ends), strides=16
-                )
-            )
-            assert (walked == expected).all()
+        starts = np.zeros((sum(counts), 3), np.float32)
+        starts[:, :2] = rng.uniform(40, 8 * min(nx, ny) - 40, (sum(counts), 2))
+        ends = starts + np.array([16.0, 0.0, 0.0], np.float32)
+        # A walk does not depend on the others of its call, so one unpadded call is the reference of every batch.
+        expected = np.asarray(
+            hullroutes._walk_links(*(jnp.asarray(g) for g in grid), jnp.asarray(starts), jnp.asarray(ends), strides=16)
+        )
+        assert expected.any()
+        first = 0
+        for count in counts:
+            batch = slice(first, first + count)
+            assert (hullroutes._walked(grid, starts[batch], ends[batch], 16) == expected[batch]).all()
+            first += count
             calls += 1
     # The unpadded reference calls above compile per shape; count only the padded ones.
     hullroutes._walk_links.clear_cache()  # ty: ignore[missing-attribute]
     for nx, ny in [(40, 60), (55, 61), (90, 130), (101, 77), (150, 200), (33, 250)]:
-        for count in (1, 2, 3, 5, 9, 17):
+        for count in counts:
             starts = np.zeros((count, 3), np.float32)
             starts[:, :2] = 100.0
             hullroutes._walked(_flat_grid(nx, ny, 3), starts, starts + 8.0, 16)
@@ -550,8 +553,11 @@ def test_on_an_accelerator_the_maps_are_built_by_as_many_processes_as_its_memory
     monkeypatch.delenv("XLA_PYTHON_CLIENT_MEM_FRACTION", raising=False)
     _Pool.seen = []
     monkeypatch.setattr(hullroutes, "ProcessPoolExecutor", _Pool)
+    # The links do not matter here, and a real build of each of the maps takes about 2 s.
+    monkeypatch.setattr(hullroutes, "blocked_links", lambda *_, **__: frozenset(THROUGH_CRATE))
     built = hullroutes.with_hull_links_many(sources, tmp_path)
     assert sorted(built) == names
+    assert all(sim.blocked_links == frozenset(THROUGH_CRATE) for sim in built.values())
     assert _Pool.seen == ([] if workers == 1 else [(workers, fraction)])
     assert all(hull_links_path(tmp_path, name).is_file() for name in names)
 
