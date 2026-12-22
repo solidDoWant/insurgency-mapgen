@@ -128,11 +128,13 @@ def test_the_bench_warns_without_a_mesh_only_when_it_plays_the_rounds_of_play(
 def test_a_bot_between_two_nav_areas_that_do_not_touch_is_not_in_an_impossible_place() -> None:
     # Each area ends 20 units short of its square, so a bot on its way crosses gaps that no area covers.
     sim = _ledge_map()
-    inset = ((20.0, 20.0, 0.0), (-20.0, 20.0, 0.0), (-20.0, -20.0, 0.0), (20.0, -20.0, 0.0))
-    areas = tuple(
-        replace(a, corners=tuple(tuple(np.add(c, d).tolist()) for c, d in zip(a.corners, inset, strict=True)))
-        for a in sim.areas
-    )
+
+    def inset(area: SimArea) -> SimArea:
+        (x0, y0, z), _, (x1, y1, _), _ = area.corners
+        west, south, east, north = x0 + 20, y0 + 20, x1 - 20, y1 - 20
+        return replace(area, corners=((west, south, z), (east, south, z), (east, north, z), (west, north, z)))
+
+    areas = tuple(inset(area) for area in sim.areas)
     document, arrays, _ = play.play(
         objective_scenario(replace(sim, areas=areas), 2, 2, time_limit=8.0), seed=1, rounds=2
     )
