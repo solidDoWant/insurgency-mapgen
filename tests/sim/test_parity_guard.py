@@ -295,6 +295,12 @@ def _own_health(health: float, level: str) -> float:
     return (read.get(level) or world.health_reading_level2)(health)
 
 
+def _rack_wait(level: str) -> float:
+    """The steps a spawned gun is ready after its rack time."""
+    wait = {"level0": world.rack_wait_level0, "level1": world.rack_wait_level1, "level2": world.rack_wait_level2}
+    return wait[level]()
+
+
 def _pickup_search(level: str) -> float:
     """Which of the items around a bot that looks along +x its use takes, one bit for each place."""
     found = world.pickup_level0 if level == "level0" else world.pickup_level1
@@ -327,6 +333,7 @@ RULES: dict[str, tuple[Callable[[str], float], float]] = {
     "reload_to_fire_gap": (_reload_to_fire_gap, 0.0),
     "ammo_count_after_reload": (_count_after_reload, 0.0),
     "pickup_search": (_pickup_search, 0.0),
+    "spawn_rack_wait": (_rack_wait, 0.0),
     "recoil_view_climb": (_recoil_climb, 0.3),
     # Level 1 plays a round's punch one step after the round, so its punch after a fixed count of steps reads a
     # little under level 0's.
