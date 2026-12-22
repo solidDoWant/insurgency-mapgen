@@ -164,6 +164,10 @@ def fire_radii(values: Mapping[str, object]) -> tuple[float, ...]:
     return tuple(sorted(found))
 
 
+# The areas whose distances to all others are measured at once.
+_BLOCK: Final = 256
+
+
 def _unpack(matrix: npt.NDArray[np.uint8], count: int) -> npt.NDArray[np.bool_]:
     return np.unpackbits(matrix, axis=1, count=count).astype(np.bool_)
 
@@ -174,9 +178,12 @@ def blast_exposure(sim: SimMap, radius: float) -> npt.NDArray[np.uint8]:
     if count == 0:
         return np.zeros((0, 0), dtype=np.uint8)
     centers = np.array([a.center for a in sim.areas], dtype=np.float64)
-    close = np.linalg.norm(centers[:, None, :] - centers[None, :, :], axis=2) <= radius
     sight = _unpack(sim.visibility if sim.ray_visibility is None else sim.ray_visibility, count)
-    reached = close & (sight | sight.T)
+    reached = sight | sight.T
+    # In blocks of rows: the differences of every pair of a big map at once take gigabytes.
+    for start in range(0, count, _BLOCK):
+        rows = slice(start, start + _BLOCK)
+        reached[rows] &= np.linalg.norm(centers[rows, None, :] - centers[None, :, :], axis=2) <= radius
     reached[np.arange(count), np.arange(count)] = True
     return np.packbits(reached, axis=1)
 
