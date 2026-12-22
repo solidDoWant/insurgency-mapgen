@@ -103,7 +103,10 @@ class Order(NamedTuple):
 
 class OrderContext(NamedTuple):
     """What the rows read of one bot's state. `throwing`, `throw_kind`, `throw_area` and `reloading` are the
-    actions under way that the level-0 carry records."""
+    actions under way that the level-0 carry records.
+
+    A field has no default unless it is None (no leaf): a caller that maps the rows over many bots needs an axis on
+    each leaf, so a scalar default would fail there, far from the caller that did not set it."""
 
     now: Any
     position: Any  # 3
@@ -117,13 +120,18 @@ class OrderContext(NamedTuple):
     throw_kind: Any  # the pressed throw's kind
     throw_area: Any  # the pressed throw's area
     reloading: Any  # a reload under way
-    # The launcher is out now (None: out); only read by `row_30`, and only for an order with a `switch`.
-    launcher_out: Any = None
     # The theater's `allow_reload_sprint`. False (the engine default, no key in any stock theater): a reload pressed in
     # a sprint is dropped. True: it runs, and the speed is capped at `RELOAD_SPRINT_SPEED` until it ends.
-    allow_reload_sprint: Any = False
+    allow_reload_sprint: Any
     # The sprint was released less than `SPRINT_THROW_SECONDS` ago, so the engine refuses a throw.
-    sprint_released: Any = False
+    sprint_released: Any
+    # The launcher is out now (None: out); only read by `row_30`, and only for an order with a `switch`.
+    launcher_out: Any = None
+
+
+def sprint_just_released(now: Any, sprinted_at: Any) -> Any:
+    """Whether the engine still refuses a throw at `now` for a sprint that lasted until `sprinted_at` (-1: none yet)."""
+    return (sprinted_at >= 0) & (now - sprinted_at < SPRINT_THROW_SECONDS - SLACK)
 
 
 def ordered_speed(order: Order) -> Any:
@@ -151,8 +159,8 @@ def order_context(
     throw_kind: Any,
     throw_area: Any,
     carried_throw_point: Any,
-    allow_reload_sprint: Any = False,
-    sprint_released: Any = False,
+    allow_reload_sprint: Any,
+    sprint_released: Any,
 ) -> OrderContext:
     """The context the rows read, from what the bot knows (`throw_point`: the point of the area the order throws at,
     the bot's position with no throw) and the carry (`throwing`, its kind and area, where it goes, and when the gun
@@ -575,5 +583,6 @@ __all__ = [
     "resolve",
     "row_one_hot",
     "same_primitive",
+    "sprint_just_released",
     "to_intents",
 ]

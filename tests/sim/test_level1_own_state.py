@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim.jaxmotor import CROUCH_SECONDS
+from mapgen.sim.jaxmotor import CROUCH_SECONDS, idle_intents
+from mapgen.sim.level0hook import level0_carry, scripted_level0, under_order_rules
 from mapgen.sim.level0order import (
     DROPPED,
     PICKUP_DONE,
@@ -16,12 +18,14 @@ from mapgen.sim.level0order import (
     PICKUP_NOT_FOUND,
     PICKUP_UNDER_WAY,
     ROW_WIDTH,
+    order_from_intents,
 )
 from mapgen.sim.level1env import Level1Env, Level1EnvError, Observation
 from mapgen.sim.level1heads import AIM_MOVE, Choices, orders_from_choices
 from mapgen.sim.level1learned import flat_input
 from mapgen.sim.level1own import PRIMITIVE_DONE, PRIMITIVE_NONE, PRIMITIVE_UNDER_WAY, OwnTrack
 from mapgen.sim.movement import SPRINT_SPEED
+from tests.sim.test_level0hook import _own
 from tests.sim.test_level1_heads import _choices
 from tests.sim.test_level1env import _config, _goto, _region_map, _tables
 
@@ -127,6 +131,62 @@ def test_a_respawn_in_the_step_is_not_movement() -> None:
     assert track.speed[1, 0] > 0.0
     assert track.sprint_time[0, 0] == 0.0
     assert track.lowered_until[0, 0] == 0.0
+
+
+def test_a_throw_after_a_sprint_shows_the_row_level_0_gives_it() -> None:
+    """The bot sprints for three steps of 0.1 s, stops, and asks for a throw all the time: level 0 refuses it in the
+    sprint and 0.1 s after it, and takes it 0.2 s after it."""
+    env = _env()
+    obs = env.observation()
+    shape = np.asarray(obs.alive).shape
+    asked = orders_from_choices(obs, _choices(shape), jnp.zeros(shape, jnp.int32))
+    asked = asked._replace(throw_kind=jnp.zeros(shape, jnp.int32), throw_area=jnp.ones(shape, jnp.int32))
+    track = OwnTrack(*shape)
+    level0, carry = under_order_rules(scripted_level0), level0_carry()
+    refused = []
+    for step, speed in enumerate([SPRINT_SPEED] * 3 + [0.0] * 2, start=1):
+        now = 0.1 * step
+        orders = asked._replace(speed=jnp.full(shape, speed, jnp.float32))
+        track.advance(orders, np.full(shape, 0.1 * speed, np.float32), now, 0.1)
+        seen = track.read(now, np.zeros((*shape, 3)), np.zeros(shape), np.ones(shape, bool))
+        intents = jax.tree.map(lambda leaf: leaf[0], idle_intents(1))._replace(
+            speed=jnp.float32(speed), throw_kind=jnp.int32(0), throw_area=jnp.int32(1)
+        )
+        order = order_from_intents(
+            intents,
+            primitive_hold=jnp.float32(0.0),
+            has_pickup=jnp.bool_(False),
+            pickup_point=jnp.zeros(3, jnp.float32),
+            pickup_status=jnp.int32(PICKUP_NONE),
+        )
+        own = _own()._replace(
+            now=jnp.float32(now),
+            sprint_time=jnp.float32(track.sprint_time[0, 0]),
+            weapon_ready=jnp.asarray(not np.asarray(seen.weapon_lowered)[0, 0]),
+        )
+        _, carry = level0(None, carry, own, order)
+        rows = np.asarray(seen.conflict_rows)
+        assert (rows == np.asarray(carry.row)).all(), step
+        assert (np.asarray(seen.conflict_flag) == int(carry.flag)).all(), step
+        refused.append(bool(rows[0, 0, 20]))
+    assert refused == [True, True, True, True, False]
+
+
+def test_a_respawn_ends_the_wait_for_a_throw_after_a_sprint() -> None:
+    env = _env()
+    obs = env.observation()
+    shape = np.asarray(obs.alive).shape
+    orders = orders_from_choices(obs, _choices(shape), jnp.zeros(shape, jnp.int32))
+    orders = orders._replace(throw_kind=jnp.zeros(shape, jnp.int32), throw_area=jnp.ones(shape, jnp.int32))
+    track = OwnTrack(*shape)
+    track.advance(orders, np.full(shape, 0.1 * SPRINT_SPEED, np.float32), 0.1, 0.1)
+    died = np.zeros(shape, bool)
+    died[0] = True
+    track.advance(orders, np.zeros(shape, np.float32), 0.2, 0.1, died)
+    read = track.read(0.2, np.zeros((*shape, 3)), np.zeros(shape), np.ones(shape, bool))
+    rows = np.asarray(read.conflict_rows)[..., 20]
+    assert not rows[0].any()
+    assert rows[1:].all()
 
 
 def test_a_round_by_round_gun_keeps_the_reload_under_fire_off_the_reload_rule() -> None:

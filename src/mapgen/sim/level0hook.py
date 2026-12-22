@@ -59,7 +59,6 @@ from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies, State
 from mapgen.sim.jaxdrops import PICKUP_RANGE
 from mapgen.sim.jaxmotor import (
     CROUCH_EYE_HEIGHT,
-    SLACK,
     STAND_EYE_HEIGHT,
     IntentArrays,
     MotorState,
@@ -96,7 +95,6 @@ from mapgen.sim.level0order import (
     PICKUP_NONE,
     PICKUP_NOT_FOUND,
     PICKUP_UNDER_WAY,
-    SPRINT_THROW_SECONDS,
     Order,
     fire_flags,
     order_context,
@@ -104,6 +102,7 @@ from mapgen.sim.level0order import (
     resolve,
     row_one_hot,
     same_primitive,
+    sprint_just_released,
     to_intents,
 )
 from mapgen.sim.level0orderinput import with_area_move_point
@@ -209,7 +208,7 @@ def under_order_rules(level0: Level0, *, allow_reload_sprint: bool = False) -> L
             throw_area=carry.throw_area,
             carried_throw_point=carry.throw_point,
             allow_reload_sprint=allow_reload_sprint,
-            sprint_released=(sprinted_at >= 0) & (now - sprinted_at < SPRINT_THROW_SECONDS - SLACK),
+            sprint_released=sprint_just_released(now, sprinted_at),
         )
         status, since = pickup_progress(carry, order, own)
         applied, flag, row = resolve(order, ctx)
