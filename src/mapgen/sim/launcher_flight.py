@@ -43,6 +43,8 @@ from mapgen.sim.launchers import LauncherTableError, load_table
 # Samples of the flight in one tick: a 40 mm round moves 300 units a tick, more than a corridor area is long.
 SUBSTEPS: Final = 8
 MAX_FLIGHT_TICKS: Final = 64
+# In a field of walls each sample step is read at this many places: at 5000 units a second they are a cell apart.
+STEP_PARTS: Final = 8
 # The stances of the `launcher_spread` setting. ``aimed`` is reserved: nothing uses it yet.
 STANCES: Final = ("stand", "move", "aimed")
 # The side of a cell of the area grid, units.
@@ -220,6 +222,18 @@ def area_under(xp: Any, points: Any, rects: Any, heights: Any, grid: tuple[Any, 
     return area, covered, under
 
 
+def _open_share(solid: tuple[Any, ...], starts: Any, ends: Any) -> Any:
+    """How much of each step from `starts` to `ends` (N x 3) comes before its first solid place (1: all of it)."""
+    import jax.numpy as jnp  # noqa: PLC0415
+
+    from mapgen.sim.sightfield import solid_at  # noqa: PLC0415
+
+    parts = (jnp.arange(STEP_PARTS, dtype=jnp.float32) + 1.0) / STEP_PARTS
+    places = starts[:, None] + (ends - starts)[:, None] * parts[None, :, None]
+    clear = jnp.cumprod(~solid_at(solid, places), axis=1).sum(axis=1)
+    return clear / STEP_PARTS
+
+
 def fly(  # noqa: PLR0917
     xp: Any,
     origin: Any,
@@ -232,11 +246,16 @@ def fly(  # noqa: PLR0917
     times: Any,
     grid: tuple[Any, Any, Any],
     turns: Any = None,
+    solid: tuple[Any, ...] | None = None,
 ) -> tuple[Any, Any, Any, Any, Any]:
     """Where one round stops: (the tick of the flight it stops in, from 1; its point; its area index; whether it
     was armed; its speed there). `values` is (start speed, acceleration, top speed, gravity, arm delay, drag,
     appear delay); `grid` is `area_grid` of `rects`, as arrays of `xp`. A round is at the eye until it appears.
-    `turns` (`wobble_turns`) is how far a rocket has turned off `direction` at each time."""
+    `turns` (`wobble_turns`) is how far a rocket has turned off `direction` at each time.
+
+    With the field `solid` (`sightfield.solid_grid_of`, JAX only) the round stops at the first solid place on its way:
+    a wall, a pane, a fence. Without a field it stops where no nav area is under it, or one that the launch area does
+    not see."""
     start, accel, top, gravity, arm, drag, appear = (values[i] for i in range(7))
     times = xp.maximum(times - appear, 0.0)
     to_top = xp.where(accel > 0, (top - start) / xp.where(accel > 0, accel, 1.0), 0.0)
@@ -257,6 +276,11 @@ def fly(  # noqa: PLR0917
     area, covered, under = area_under(xp, points, rects, heights, grid)
     seen = sight[launch_area][area] | (area == launch_area)
     wall = ~covered | ~seen
+    share = None
+    if solid is not None:
+        starts = xp.concatenate([origin[None], points[:-1]])
+        share = _open_share(solid, starts, points)
+        wall, seen = share < 1.0, True
     landed = covered & seen & (points[:, 2] <= under)
     stop = wall | landed
     count = times.shape[0]
@@ -265,7 +289,15 @@ def fly(  # noqa: PLR0917
     # A wall stop goes back to the last clear sample (the launch point for the first one).
     back = xp.maximum(index - 1, 0)
     first = index == 0
-    point = xp.where(hits_wall, xp.where(first, origin, points[back]), points[index])
+    last = xp.where(first, origin, points[back])
+    if share is not None:
+        last = last + (points[index] - last) * share[index]
+        hits_wall = hits_wall & ~landed[index]
+        # The area of the stop is the last one that the round flew over.
+        over = covered & (xp.arange(count) <= back)
+        first = ~over.any()
+        back = count - 1 - xp.argmax(over[::-1])
+    point = xp.where(hits_wall, last, points[index])
     point = xp.where(landed[index] & ~hits_wall, xp.concatenate([points[index, :2], under[index][None]]), point)
     where = xp.where(hits_wall, xp.where(first, launch_area, area[back]), area[index])
     elapsed = times[index]

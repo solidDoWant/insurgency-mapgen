@@ -125,6 +125,8 @@ CACHE_FIRE_HALF_WIDTH = 24.7
 
 # How many points of a moving thrower's shift are tested for a wall: about 16 units apart for a sprint and a long throw.
 SHIFT_STEPS = 32
+# The longest way (units) that a grenade is carried: a run from the press to the release and the flight at that speed.
+SHIFT_REACH = 1500.0
 
 # `hands_free_at` of an agent that has thrown nothing in this life, in seconds: long before the round.
 NEVER_THREW: Final = -1000.0
@@ -236,7 +238,7 @@ class JaxExplosives(ExplosiveSettings):
         rows = np.asarray([column[k] for k in self.kinds])
         self._throw_speeds = jnp.asarray(np.stack([throw_speeds(rows, prone) for prone in (False, True)]), jnp.float32)
 
-    def _shift(self, point: Any, area: Any, shift: Any) -> tuple[Any, Any]:
+    def _shift(self, batch: JaxBatch, point: Any, area: Any, shift: Any) -> tuple[Any, Any]:
         """Where a landing `point` over `area` ends when the grenade is carried `shift` (x, y) further, and the area
         there: it stops at the last of `SHIFT_STEPS` points before a wall. It keeps its height over the floor."""
         rects, heights, grid = self._floor
@@ -244,8 +246,13 @@ class JaxExplosives(ExplosiveSettings):
         flat = point[None, :2] + shares[:, None] * shift[None]
         points = jnp.concatenate([flat, jnp.broadcast_to(point[2], (SHIFT_STEPS + 1, 1))], axis=1)
         where, covered, under = area_under(jnp, points, rects, heights, grid)
-        source = jnp.where(covered[0], where[0], area)
-        clear = covered & (self._sight[source][where] | (where == source))
+        if batch._hull_grid is None:
+            source = jnp.where(covered[0], where[0], area)
+            clear = covered & (self._sight[source][where] | (where == source))
+        else:
+            # What stops a grenade on the way: walls, glass and fences, at the height of the eyes as in the table.
+            up = jnp.asarray([0.0, 0.0, EYE_HEIGHT])
+            clear = covered & blast_lines(batch._hull_grid, batch._solid_grid, point + up, points + up, SHIFT_REACH)
         # The last point of the clear run from the start; a start over no area does not move.
         last = jnp.maximum(jnp.cumprod(clear.astype(jnp.int32)).sum() - 1, 0)
         moved = jnp.concatenate([flat[last], (point[2] + under[last] - under[0])[None]])
@@ -283,14 +290,14 @@ class JaxExplosives(ExplosiveSettings):
         point = jnp.where(again[:, None], hand + (self._land_point[entry] - hand) * share, own["land_point"])
         return again, point.astype(own["land_point"].dtype), air, blast_tick
 
-    def _carry(self, leaves: Any, points: Any, targets: Any, carried: Any) -> tuple[Any, Any]:
+    def _carry(self, batch: JaxBatch, leaves: Any, points: Any, targets: Any, carried: Any) -> tuple[Any, Any]:
         """The landing points and areas of all command slots after the grenades of the slots `leaves` left the hand,
         each `carried` (x, y) by its thrower. It shifts one grenade a pass: most ticks have none, so they cost none."""
 
         def shift(loop: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
             left, points, targets = loop
             i = jnp.argmax(left)
-            point, where = self._shift(points[i], targets[i], carried[i])
+            point, where = self._shift(batch, points[i], targets[i], carried[i])
             return left.at[i].set(False), points.at[i].set(point), targets.at[i].set(where.astype(targets.dtype))
 
         _, points, targets = jax.lax.while_loop(lambda loop: loop[0].any(), shift, (leaves, points, targets))
@@ -907,7 +914,7 @@ class JaxExplosives(ExplosiveSettings):
             walked = jnp.where((there & ~again)[:, None], positions[thrower, :2] - own["press_at"], 0.0)
             drift = jnp.where(again[:, None], 0.0, velocity[thrower] * land_air[:, None])
             carried = drift + walked
-            land_point, targets = self._carry(leaves, land_point, targets, carried)
+            land_point, targets = self._carry(batch, leaves, land_point, targets, carried)
         launcher = self.features.launcher
         command_tick = own["command_tick"]
         if launcher:
@@ -927,17 +934,27 @@ class JaxExplosives(ExplosiveSettings):
                 enemy = alive & (self._team != self._team[shooter])
                 apart = jnp.where(enemy, jnp.linalg.norm(positions - positions[shooter], axis=-1), jnp.inf)
                 aim_at = jnp.where(aim_at < 0, area[jnp.argmin(apart)], aim_at)
-            flight = self.launch(
-                jnp,
-                positions[shooter],
-                moving[shooter],
-                self._centers[aim_at],
-                self._aim_spread[shooter],
-                draws,
-                area[shooter],
-                self._flight,
-                jax.random.uniform(jax.random.fold_in(stream, 2), (self.wobbles(), 2), minval=-1.0, maxval=1.0),
-            )
+
+            def shot() -> Any:
+                return self.launch(
+                    jnp,
+                    positions[shooter],
+                    moving[shooter],
+                    self._centers[aim_at],
+                    self._aim_spread[shooter],
+                    draws,
+                    area[shooter],
+                    self._flight,
+                    jax.random.uniform(jax.random.fold_in(stream, 2), (self.wobbles(), 2), minval=-1.0, maxval=1.0),
+                    batch._solid_grid,
+                )
+
+            # A loop of at most one pass: a tick in which nobody fires a launcher works out no flight.
+            fires = (waiting & (own["command_kind"] == LAUNCHER) & (command_tick == tick)).any()
+            none = jax.tree.map(lambda x: jnp.zeros(x.shape, x.dtype), jax.eval_shape(shot))
+            flight = jax.lax.while_loop(
+                lambda loop: loop[0], lambda _: (jnp.zeros((), jnp.bool_), shot()), (fires, none)
+            )[1]
         # What goes off this tick is known before the loop: nothing goes off in the tick of its own command.
         kinds, throwers = own["command_kind"], own["command_agent"]
         slots = state.shape[0]

@@ -10,8 +10,8 @@ displacement with no hull collision stops a view, whatever the mover does with i
   solid thinner than a box fills the one box it lies in.
 - A displacement is an open sheet. It fills every box that it touches, so no line gets from above it to below it.
 
-Glass, fences and grates fill no box: people see through them. Glass is kept apart (`SightField.glass`), because it
-stops a blast.
+Glass, fences and grates fill no box: people see through them. Both are kept apart (`SightField.glass` and
+`SightField.grate`), because glass stops a blast and both stop a thrown grenade and a rocket.
 
 A line is clear when none of the boxes at its sample points is solid. A sample reads one 32-bit word. Outside the
 grid every place is open."""
@@ -44,11 +44,13 @@ class SightFieldError(ValueError):
 class SightField:
     """`solid` (nx x ny x words, 32-bit): bit b of word w is the box number 32 w + b from the bottom.
     `origin` (4): the x and y of the middle of cell (0, 0), the height of the bottom, and the side of a cell. `glass`
-    holds the boxes of the glass in the same form, which `solid` leaves out: None when there is none."""
+    and `grate` hold the boxes of the glass and of the fences and grates in the same form, which `solid` leaves out:
+    None when there is none."""
 
     solid: npt.NDArray[np.uint32]
     origin: npt.NDArray[np.float32]
     glass: npt.NDArray[np.uint32] | None = None
+    grate: npt.NDArray[np.uint32] | None = None
 
 
 def build_sight_field(
@@ -56,18 +58,28 @@ def build_sight_field(
 ) -> SightField:
     """The field over `box` (min x, min y, max x, max y) and the heights of `z_span`."""
     solid, origin = _solid_boxes(hullfield.sight_triangles(triangles), box, z_span, cell)
-    glass = _glass_triangles(triangles, box, z_span)
-    return SightField(solid, origin, None if glass is None else _solid_boxes(glass, box, z_span, cell)[0])
 
+    def apart(marked: npt.NDArray[np.bool_]) -> npt.NDArray[np.uint32] | None:
+        part = _marked_triangles(triangles, marked, box, z_span)
+        return None if part is None else _solid_boxes(part, box, z_span, cell)[0]
 
-def _glass_triangles(
-    triangles: MeshTriangles, box: npt.NDArray[np.float64], z_span: tuple[float, float]
-) -> MeshTriangles | None:
-    """The glass of the mesh of `triangles` when any of it reaches into the field."""
     mesh = triangles.mesh
-    if mesh is None or not mesh.glass_faces.any():
+    if mesh is None:
+        return SightField(solid, origin)
+    return SightField(solid, origin, apart(mesh.glass_faces), apart(mesh.grate_faces))
+
+
+def _marked_triangles(
+    triangles: MeshTriangles,
+    marked: npt.NDArray[np.bool_],
+    box: npt.NDArray[np.float64],
+    z_span: tuple[float, float],
+) -> MeshTriangles | None:
+    """The faces `marked` of the mesh of `triangles` when any of them reaches into the field."""
+    mesh = triangles.mesh
+    if mesh is None or not marked.any():
         return None
-    tri = np.asarray(mesh.vertices, np.float64)[np.asarray(mesh.faces)[mesh.glass_faces]]
+    tri = np.asarray(mesh.vertices, np.float64)[np.asarray(mesh.faces)[marked]]
     low, high = tri.min(axis=1), tri.max(axis=1)
     if not ((high >= [*box[:2], z_span[0]]) & (low <= [*box[2:], z_span[1]])).all(axis=1).any():
         return None
@@ -159,6 +171,19 @@ def blast_grid_of(field: HullField) -> tuple[jax.Array, jax.Array]:
     return solid if glass is None else solid | jnp.asarray(glass), origin
 
 
+def solid_grid_of(field: HullField) -> tuple[jax.Array, jax.Array]:
+    """`grid_of` with the glass, the fences and the grates as solid: what stops a thing that flies."""
+    solid, origin = blast_grid_of(field)
+    assert field.sight is not None
+    grate = field.sight.grate
+    return solid if grate is None else solid | jnp.asarray(grate), origin
+
+
+def solid_at(grid: tuple[Any, ...], points: Any) -> jax.Array:
+    """Whether the box of the field `grid` (its `solid` and `origin`) at each of `points` (..., 3) is solid."""
+    return hullfield._boxes_solid(grid, points)
+
+
 def line_clear(grid: tuple[Any, ...], eye: Any, other: Any) -> jax.Array:
     """`lines_clear` for one line, between two points (3)."""
     result: jax.Array = lines_clear(grid, eye, other[None])[0]
@@ -175,4 +200,6 @@ __all__ = [
     "grid_of",
     "line_clear",
     "lines_clear",
+    "solid_at",
+    "solid_grid_of",
 ]
