@@ -1,7 +1,7 @@
 """The exam of the grenade sub-stage of level 0: throws of each geometry on the hold-out maps.
 
-A policy throws one grenade at each episode of `mapgen.sim.grenadeenv`, for each thrown kind (frag, smoke, flash) and
-each geometry (open, over cover). The exam reports, for each of the six, the share of throws that succeed
+A policy throws one grenade at each episode of `mapgen.sim.grenadeenv`, for each thrown kind (`grenadeenv.ENTITIES`)
+and each geometry (open, over cover). The exam reports, for each pair of them, the share of throws that succeed
 (`grenadeenv.throw`), the mean distance of the blast to the target (units), the mean seconds the grenade
 lay on the ground before it went off and the mean return. The seconds on the ground gate nothing: a target that has the
 time runs off, which the landing error already counts. The stage passes when all of these hold:
@@ -25,7 +25,7 @@ from mapgen.analyze.output import dumps
 from mapgen.sim import grenadeconflicts, grenadeenv
 from mapgen.sim.curriculum import THROW_ERROR_MARGIN, THROW_KINDS, THROW_SUCCESS_MARGIN
 from mapgen.sim.episodetable import Table, joined
-from mapgen.sim.grenadeenv import GEOMETRIES, GRENADES, SUCCESS_RADIUS, Policy
+from mapgen.sim.grenadeenv import GEOMETRIES, GRENADES, SUCCESS_RADII, Policy
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.level0exam import ExamError
 from mapgen.sim.level0hook import Level0, scripted_level0
@@ -33,7 +33,7 @@ from mapgen.sim.level0order import DRAW_SECONDS
 from mapgen.sim.settings import EXAM_LIGHT
 
 SCHEMA_NAME: Final = "grenade_exam"
-SCHEMA_VERSION: Final = 5
+SCHEMA_VERSION: Final = 6
 RESULTS_NAME: Final = "grenade_exam.json"
 EXAM_SEED: Final = 20263
 DEFAULT_BATCH: Final = 64
@@ -113,7 +113,7 @@ def run(
         "rules": {
             "success_margin": SUCCESS_MARGIN,
             "error_margin_units": ERROR_MARGIN,
-            "success_radius_units": SUCCESS_RADIUS,
+            "success_radius_units": dict(zip(GRENADES, SUCCESS_RADII, strict=True)),
             "draw_seconds_interim": DRAW_SECONDS,
         },
         "results": results,

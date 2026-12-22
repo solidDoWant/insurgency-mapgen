@@ -24,14 +24,14 @@ from mapgen.sim.curriculum import (
     ExamRule,
     StageDeclaration,
 )
-from mapgen.sim.grenadeenv import GRENADES, OVER, Action, Episode, scripted_policy
+from mapgen.sim.grenadeenv import GRENADES, OPEN, OVER, Action, Episode, aimed, cooking, scripted_policy
 from mapgen.sim.jaxmotor import NO_PRIMITIVE
 from mapgen.sim.level0env import Observation
 from mapgen.sim.regions import Region
 from mapgen.sim.skillstage import SkillEnvironment
 from mapgen.sim.trainer import TrainConfig, read_config
 from tests.sim.level0_shared import quick_compiles
-from tests.sim.test_grenadeexam import FLOOR, WALL, _config
+from tests.sim.test_grenadeexam import FLOOR, _box, _config
 from tests.sim.test_movementexam import _line, _maps
 from tests.sim.test_positionalexam import _training
 
@@ -103,24 +103,32 @@ def _careless(obs: Observation) -> Any:
     )
 
 
+# A wall that blocks the low arc between the first and the third area, and that a slightly higher one clears.
+LOWER_WALL = _box((580.0, -400.0, 0.0), (620.0, 400.0, 150.0))
+
+
+def _just_over_the_wall(ep: Episode, seed: int) -> Action:
+    """The reference's throw, but a flash and an incendiary over cover take an arc just above `LOWER_WALL`. They go off
+    near the target, where the reference's high arc leaves them far above it."""
+    short = np.isin(ep.grenade, [GRENADES.index("flash"), GRENADES.index("incendiary")]) & (ep.geometry == OVER)
+    low = aimed(ep._replace(geometry=np.full_like(ep.geometry, OPEN)), seed)
+    higher = cooking(lambda *_: low._replace(pitch=low.pitch + 0.08))(ep, seed)
+    action = scripted_policy(ep, seed)
+    return action._replace(
+        pitch=np.where(short, higher.pitch, action.pitch), cook=np.where(short, higher.cook + 0.15, action.cook)
+    )
+
+
 def _unsteady_thrower() -> grenadeenv.Policy:
-    """The reference's throw with a shaking hand, another shake at each throw: some throws land and some miss. Every
-    other throw leaves the hand at once, so its grenade lies on the ground before it goes off."""
+    """`_just_over_the_wall` with a shaking hand, another shake at each throw: some throws land and some miss. Every
+    other throw leaves the hand at once, so its grenade lies on the ground before it goes off. One in four is steady."""
     rng = np.random.default_rng(0)
 
     def thrower(ep: Episode, seed: int) -> Action:
-        action = scripted_policy(ep, seed)
-        cook = np.where(np.arange(len(action.cook)) % 2, action.cook, 0.0)
-        # The reference throws a flash over cover on the high arc, whose burst is never near the target. A lower arc
-        # over this wall bursts near it, so half of these throws take one.
-        low = (ep.grenade == GRENADES.index("flash")) & (ep.geometry == OVER) & (rng.random(action.yaw.shape) < 0.5)
-        far = np.asarray(ep.distance) > 800.0
-        return Action(
-            np.where(low, 0.0, action.yaw + rng.normal(0.0, 1.0, action.yaw.shape)),
-            np.where(low, np.where(far, 0.61, 0.73), action.pitch),
-            np.where(low, ~far, action.underhand),
-            np.where(low, 0.0, cook),
-        )
+        action = _just_over_the_wall(ep, seed)
+        count = np.arange(len(action.cook))
+        shake = np.where(count % 4 == 1, 0.0, rng.normal(0.0, 1.0, action.yaw.shape))
+        return action._replace(yaw=action.yaw + shake, cook=np.where(count % 2, action.cook, 0.0))
 
     return thrower
 
@@ -203,7 +211,7 @@ def exams_of(name: str, folder: Path, monkeypatch: pytest.MonkeyPatch) -> list[d
     env: Any = curriculum_run.environments(SETTINGS.model_copy(update=seconds), folder)[name]
     if "grenades" in name:
         # The throws need a collision mesh, and no step is compiled. A fresh network's throws all miss.
-        env.train_config = replace(_config(FLOOR, WALL), batch=TINY["rollout_episodes"])
+        env.train_config = replace(_config(FLOOR, LOWER_WALL), batch=TINY["rollout_episodes"])
         network, table = env.exam(env.start(None)), env._table
         thrower = _unsteady_thrower()
         monkeypatch.setattr(env, "_table", lambda _policy, *args: table(thrower, *args))

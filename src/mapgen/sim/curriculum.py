@@ -1184,14 +1184,14 @@ AIM_SKILL_SMOOTHING: Final = 0.1
 # same base weight as the movement stage's time term.
 POSITIONAL_TIME_COST: Final = MOVEMENT_REWARD["time"]
 # The grenade sub-stage is examined by the geometry of the throw (`mapgen.sim.grenadeexam`). Its pass rule: on the
-# hold-out maps, for each thrown kind (frag, smoke, flash) and each geometry (open: the low arc is clear, over: only
-# the high arc is clear; both found with the map's collision mesh) the share of throws that go off within
-# `grenadeenv.SUCCESS_RADIUS` of the target is at least the scripted thrower's and the mean distance of the blast to
-# the target is at most its; and the return on the training maps is at least the scripted thrower's. The seconds the
-# grenade lies on the ground are shown and gate nothing: a target that has the time runs off, which the distance
-# already counts. A bank shot off a wall is left out: a wall drops a
-# grenade at its foot.
-THROW_GRENADES: Final = ("frag", "smoke", "flash")
+# hold-out maps, for each thrown kind (`THROW_GRENADES`) and each geometry (open: the low arc is clear, over: only the
+# high arc is clear; both found with the map's collision mesh) the share of throws that go off (a charge: come to lie)
+# within `grenadeenv.SUCCESS_RADII` of the target is at least the scripted thrower's and the mean distance of the
+# blast to the target is at most its; and the return on the training maps is at least the scripted thrower's. The
+# seconds the grenade lies on the ground are shown and gate nothing: a target that has the time runs off, which the
+# distance already counts. A bank shot off a wall is left out: a wall drops a grenade at its foot.
+# Every kind that a kit can hold and a hand throws, in the order of `grenadeenv.ENTITIES`. C4 and IED are one kind.
+THROW_GRENADES: Final = ("frag", "smoke", "flash", "molotov", "incendiary", "c4")
 THROW_GEOMETRIES: Final = ("open", "over")
 THROW_KINDS: Final = tuple(f"{g}_{c}" for g in THROW_GRENADES for c in THROW_GEOMETRIES)
 THROW_SUCCESS_MARGIN: Final = 0.0
@@ -1199,6 +1199,8 @@ THROW_ERROR_MARGIN: Final = 0.0
 # The smallest difference in the mean distance that matters, in units: the blast's damage falls off over 750 units, so
 # this is a hundredth of the damage (as a rate rule's resolution is a hundredth of the episodes).
 THROW_ERROR_RESOLUTION: Final = 7.5
+# A molotov breaks at its first contact and a charge has no fuse, so neither has seconds on the ground.
+NEVER_WAIT: Final = ("molotov", "c4")
 _THROW_METRICS: Final = tuple(
     metric
     for kind in THROW_KINDS
@@ -1207,12 +1209,13 @@ _THROW_METRICS: Final = tuple(
         StageMetric(f"error_{kind}", f"Landing error, {kind}", "lower", " units"),
         StageMetric(f"dwell_{kind}", f"Seconds on the ground, {kind}", "lower", " s"),
     )
+    if not metric.key.startswith("dwell_") or kind.split("_")[0] not in NEVER_WAIT
 )
-# A flash flies 1.4 s before its fuse ends, and a high arc comes down after 2.8 s. So the scripted thrower's flashes
-# over cover burst 700 to 800 units above the ground: they blind the target for about 0.73 of the longest time, but none
-# is near enough to succeed. A lower arc over the cover can be. A rule against a share of 0 would let everybody pass, so
-# the distance and the return judge these throws.
-SCRIPTED_NEVER_SUCCEEDS: Final = ("flash_over",)
+# A flash and an incendiary fly 1.4 s before their fuse ends, and a high arc comes down after 2.8 s. So the scripted
+# thrower's flashes and incendiaries over cover burst 700 to 800 units above the ground, and none is near enough to
+# succeed (such a flash still blinds the target for about 0.73 of the longest time). A lower arc over the cover can be.
+# A rule against a share of 0 would let everybody pass, so the distance and the return judge these throws.
+SCRIPTED_NEVER_SUCCEEDS: Final = ("flash_over", "incendiary_over")
 _THROW_RULES: Final = tuple(
     ExamRule(
         f"{name}_{kind}",

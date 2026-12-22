@@ -1825,7 +1825,7 @@ rows:
   - id: c4.throw
     rule: "A C4 or an IED is thrown a short way and stays where it lands."
     source: theater
-    value: "throw speed 400 standing and 350 prone. The theater sets no `Gravity`, so it falls as a grenade does. Measured with a level view: the first contact is 186 to 193 units ahead after 0.42 to 0.44 s, and a C4 rests at 238 to 259 units. An IED rolls on to 294 and 371 units. Here both slide by the model of a round grenade: the first contact is at 198 units after 0.45 s, because the charge is a point and not a body, and it rests at 262. It has its own column in the landing table, so its reach is its own. The roll is not used. Planting on a wall is `c4.plant`."
+    value: "throw speed 400 standing and 350 prone. The theater sets no `Gravity`, so it falls as a grenade does. Measured with a level view: the first contact is 186 to 193 units ahead after 0.42 to 0.44 s, and a C4 rests at 238 to 259 units. An IED rolls on to 294 and 371 units. Here both slide by the model of a round grenade: the first contact is at 198 units after 0.45 s, because the charge is a point and not a body, and it rests at 262. It has its own column in the landing table, so its reach is its own. The roll is not used. The grenade stage of level 0 practises the throw. Planting on a wall is `c4.plant`."
     implemented_at: [mapgen.sim.grenadeenv.throw_speeds]
     engine_check: "tests/sim/test_charge_measured.py::test_a_charge_thrown_level_comes_to_lie_where_it_does_in_the_game"
     parity_case: charge_throw

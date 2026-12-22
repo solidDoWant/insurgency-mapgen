@@ -12,17 +12,21 @@ import pytest
 from flax import serialization
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import curriculum, grenadeenv, grenadeexam, grenadestage
+from mapgen.sim import curriculum, grenadeenv, grenadeexam, grenadestage, kit_table
+from mapgen.sim.explosive_use import ALL_KINDS
 from mapgen.sim.flash import FLASH_RADIUS, FLASH_SECONDS, flash_duration
 from mapgen.sim.flashlines import CORNER_SHARE
-from mapgen.sim.grenadeenv import OPEN, OVER, Action, Episode, aimed, cooking, cover_blind
+from mapgen.sim.grenadeenv import CHARGE, OPEN, OVER, THROW_SPEED, Action, Episode, aimed, cooking, cover_blind
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.regions import Region, RegionSource
-from mapgen.sim.trainer import TrainConfig
+from mapgen.sim.trainer import TrainConfig, read_config
 from tests.sim.test_regions import _line
 
-# The scripted thrower's flash over cover goes off high in the air and never succeeds, so only its distance gates.
-THROW_RULES = {f"{n}_{k}" for n in ("success", "error") for k in curriculum.THROW_KINDS} - {"success_flash_over"}
+# The scripted flash or incendiary over cover goes off high in the air and never succeeds, so only its distance gates.
+THROW_RULES = {f"{n}_{k}" for n in ("success", "error") for k in curriculum.THROW_KINDS} - {
+    "success_flash_over",
+    "success_incendiary_over",
+}
 FRAG, SMOKE, FLASH = (grenadeenv.GRENADES.index(kind) for kind in ("frag", "smoke", "flash"))
 
 
@@ -51,9 +55,21 @@ WALL = _box((580.0, -400.0, 0.0), (620.0, 400.0, 260.0))
 CENTERS = np.array([[0.0, 0.0, 0.0], [400.0, 0.0, 0.0], [1000.0, 0.0, 0.0]], np.float32)
 
 
+# A room far from these areas, for the charges, which fly less than 300 units. A wall stands between its first two
+# areas, and a charge clears it under the ceiling. The third area is open to the first. The high
+# arcs of the grenades meet the ceiling, so no grenade is asked to go over this wall.
+ROOM = (
+    _box((-3405.0, -60.0, 0.0), (-3395.0, 60.0, 100.0)),
+    _box((-3800.0, -500.0, 200.0), (-3000.0, 500.0, 220.0)),
+)
+ROOM_CENTERS = np.array([[-3500.0, 0.0, 0.0], [-3300.0, 0.0, 0.0], [-3500.0, -200.0, 0.0]], np.float32)
+
+
 def _config(*boxes: tuple[np.ndarray, np.ndarray], batch: int = 8) -> Level0Config:
-    region = Region("m_coop", 0, (0, 1, 2), CENTERS, ((1,), (0, 2), (1,)), np.ones((3, 3), np.bool_))
-    sources = {"m_coop": RegionSource(_line("m_coop"), _mesh(*boxes))}
+    centers = np.concatenate([CENTERS, ROOM_CENTERS])
+    neighbours = ((1,), (0, 2), (1,), (5,), (5,), (3, 4))
+    region = Region("m_coop", 0, tuple(range(6)), centers, neighbours, np.ones((6, 6), np.bool_))
+    sources = {"m_coop": RegionSource(_line("m_coop"), _mesh(*boxes, *ROOM))}
     return Level0Config(batch=batch, fixed_maps=(region,), region_sources=sources)
 
 
@@ -126,7 +142,7 @@ def test_a_throw_beyond_the_range_of_the_arm_misses() -> None:
 
 def test_a_reset_gives_each_geometry_the_pairs_the_mesh_decides() -> None:
     config = _config(FLOOR, WALL)
-    ep = grenadeenv.reset(1, config, np.array([OPEN] * 4 + [OVER] * 4))
+    ep = grenadeenv.reset(1, config, np.array([OPEN] * 4 + [OVER] * 4), np.arange(8) % CHARGE)
     across = (ep.origin[:, 0] - 600.0) * (ep.target[:, 0] - 600.0) < 0
     assert not across[:4].any()
     assert across[4:].all()
@@ -137,7 +153,8 @@ def _exam(policy: grenadeenv.Policy, benchmark: grenadeenv.Policy, warm: grenade
 
 
 def test_the_exam_passes_a_stronger_thrower() -> None:
-    result = _exam(cooking(aimed), aimed, cover_blind)
+    # A molotov and a charge are not held, so a thrower that only holds no grenade throws these two as well.
+    result = _exam(cooking(aimed), aimed, _off_by(1.5))
     assert result["passed"]
 
 
@@ -170,7 +187,70 @@ def test_the_exam_rules_match_the_declared_pass_rule() -> None:
     assert {f"{n}_{g}" for n in ("success", "error", "dwell") for g in curriculum.THROW_KINDS} <= names
     assert {r.metric for r in curriculum.LEVEL0_GRENADES.rules} >= {f"error_{g}" for g in curriculum.THROW_KINDS}
     assert curriculum.LEVEL0_GRENADES.starts_from == curriculum.LEVEL0_POSITIONAL.name
-    assert set(curriculum.THROW_KINDS) == {f"{g}_{c}" for g in ("frag", "smoke", "flash") for c in ("open", "over")}
+    assert set(curriculum.THROW_KINDS) == {f"{g}_{c}" for g in grenadeenv.ENTITIES for c in ("open", "over")}
+
+
+def test_the_stage_throws_every_kind_that_a_kit_holds_and_a_hand_throws() -> None:
+    thrown = {ALL_KINDS[kind] for kind in grenadestage.ORDER_KINDS}
+    assert thrown == set(kit_table.KIND_OF.values()) - {"launcher"}
+    assert tuple(grenadeenv.ENTITIES) == curriculum.THROW_GRENADES
+
+
+# Where the reference's throw may end. The charge slides farthest: about 80 units past the point it is aimed at.
+LANDS_WITHIN = grenadeenv.CHARGE_RADIUS
+
+
+def _open_throw(kind: int) -> Episode:
+    """An open throw of `kind` over 400 units, or over 200 for a charge."""
+    ep = _episode(_config(FLOOR), OPEN, 0, 1, kind)
+    if kind != CHARGE:
+        return ep
+    return ep._replace(target=np.array([[200.0, 0.0, 8.0]]), distance=np.array([200.0]))
+
+
+def _missing(actions: list[Action]) -> set[str]:
+    """The kinds that end farther than `LANDS_WITHIN` from the target of `_open_throw` with these throws."""
+    config = _config(FLOOR)
+    outcomes = [grenadeenv.throw(_open_throw(kind), action, config) for kind, action in enumerate(actions)]
+    return {grenadeenv.GRENADES[kind] for kind, out in enumerate(outcomes) if float(out.error[0]) > LANDS_WITHIN}
+
+
+def test_every_kind_ends_where_the_reference_aims_and_none_but_the_frag_with_the_frags_flight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kinds = range(len(grenadeenv.GRENADES))
+    actions = [grenadestage.reference_thrower(_open_throw(kind), 0) for kind in kinds]
+    assert _missing(actions) == set()
+    # The planted fault: the reference aims by the true values of each kind, and every kind flies with the frag's.
+    for name in ("GRAVITIES", "ALL_FUSES", "FUSE_STARTS", "RELEASES", "IMPACT", "SHAPES"):
+        values = getattr(grenadeenv, name)
+        monkeypatch.setattr(grenadeenv, name, (values[FRAG],) * len(values))
+    monkeypatch.setattr(grenadeenv, "throw_speeds", lambda grenade, _: np.full(np.shape(grenade), THROW_SPEED))
+    monkeypatch.setattr(grenadeenv, "CHARGE", -1)
+    assert _missing(actions) == set(grenadeenv.GRENADES) - {"frag"}
+
+
+def test_the_network_tells_the_kinds_apart() -> None:
+    config = _config(FLOOR)
+    throws = [_episode(config, OPEN, 0, 1, kind) for kind in range(len(grenadeenv.GRENADES))]
+    for orders in (False, True):
+        inputs = np.concatenate([grenadestage.features(ep, orders) for ep in throws])
+        own = inputs[:, 3 : 3 + len(throws)]
+        np.testing.assert_array_equal(own, np.eye(len(throws)))
+    order = inputs[:, grenadestage.THROW_FEATURES :]
+    assert len(np.unique(order, axis=0)) == len(throws)
+
+
+def test_a_charge_is_thrown_one_way_and_its_targets_are_in_its_reach() -> None:
+    config = _config(FLOOR, WALL)
+    kinds = np.full(16, CHARGE)
+    ep = grenadeenv.reset(2, config, np.arange(16) % 2, kinds)
+    assert float(np.max(ep.distance)) <= grenadeenv.CHARGE_REACH
+    over = np.asarray(ep.geometry) == OVER
+    assert ((np.abs(ep.origin[over, 0] + 3400.0) == 100.0) & (ep.distance[over] == 200.0)).all()
+    action = grenadestage.reference_thrower(ep, 0)
+    other = grenadeenv.throw(ep, action._replace(underhand=np.ones(16, np.bool_)), config)
+    np.testing.assert_array_equal(other.error, grenadeenv.throw(ep, action, config).error)
 
 
 def _environment(hidden: int = 8) -> grenadestage.GrenadeEnvironment:
@@ -193,6 +273,22 @@ def test_the_smoke_run_gives_the_same_checkpoint_and_exam_for_a_seed() -> None:
     exam = first[1]
     assert {f"success_{k}" for k in curriculum.THROW_KINDS} <= set(exam["holdout"]["policy"])
     assert "spread" in exam["training"]
+
+
+def test_a_step_with_the_real_settings_trains_the_throws_of_every_kind() -> None:
+    settings = read_config(Path("trainer/config.yaml")).model_copy(update={"rollout_episodes": 24, "exam_episodes": 4})
+    env = grenadestage.GrenadeEnvironment(settings)
+    env.train_config = replace(_config(FLOOR, WALL), batch=24)
+    ep = env._episodes(env.base, env.train_config)
+    asked = set(zip(np.asarray(ep.grenade).tolist(), np.asarray(ep.geometry).tolist(), strict=True))
+    assert asked == {(kind, way) for kind in range(len(grenadeenv.GRENADES)) for way in (OPEN, OVER)}
+    before = env.start(None)
+    after = env.step(before, 0)
+    assert all(np.isfinite(leaf).all() for leaf in jax.tree.leaves(after.params))
+    kernel = np.asarray(after.params["throw"]["Dense_0"]["kernel"] - before.params["throw"]["Dense_0"]["kernel"])
+    # The last inputs are the throw: its three numbers, the kind and the geometry. Each kind moves its own weights.
+    kinds = kernel[-grenadestage.THROW_FEATURES :][3 : 3 + len(grenadeenv.GRENADES)]
+    assert (np.abs(kinds).max(axis=1) > 0.0).all()
 
 
 def test_a_level0_checkpoint_keeps_every_weight_it_has_and_training_never_changes_them() -> None:
@@ -324,6 +420,7 @@ def test_a_flash_thrown_over_cover_goes_off_in_the_air_and_still_blinds() -> Non
     rules = {r.metric for r in curriculum.LEVEL0_GRENADES.rules}
     assert "error_flash_over" in rules
     assert "success_flash_over" not in rules
+    assert {"success_flash_over", "success_incendiary_over"} <= {m.key for m in curriculum.LEVEL0_GRENADES.metrics}
 
 
 @pytest.mark.parametrize(("here", "pitch", "underhand"), [(0, 0.61, False), (1, 0.73, True)])

@@ -22,7 +22,7 @@ import numpy as np
 
 from mapgen.sim import level0hook, level0launcher, level0orderinput, level1env, level1guns, level1heads
 from mapgen.sim.areafeatures import FEATURES
-from mapgen.sim.explosive_use import KINDS
+from mapgen.sim.explosive_use import FIRE, INCENDIARY, KINDS
 from mapgen.sim.grenadeenv import GRENADES, Episode
 from mapgen.sim.grenadestage import throw_orders
 from mapgen.sim.jaxmotor import (
@@ -44,8 +44,9 @@ SPRINT: Final = 3  # as `level0orderinput.speed_class` counts
 ONE_SIDED: Final[dict[tuple[str, Any, str], str]] = {
     # The network's features do not hold it: level 0 passes the switch on to the gun.
     ("switch_to", True, HEADS): "#3932",
-    # The grenade stage does not throw the charge.
-    ("throw_kind", KINDS.index("c4"), HEADS): "#3916",
+    # The grenade stage throws both fires, and no level-1 head can order one yet.
+    ("throw_kind", FIRE, TRAINING): "#3916",
+    ("throw_kind", INCENDIARY, TRAINING): "#3916",
     # Level 1 orders the weapon's own mode instead, which is this one for each gun that has it.
     ("fire_mode", FIRE_AUTO, TRAINING): "#3937",
 }

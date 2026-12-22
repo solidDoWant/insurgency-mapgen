@@ -3,8 +3,9 @@
 An episode puts a thrower and a target point on two areas of a region of a stock map. The thrower presses the throw
 input, holds the armed grenade for the cook time, lets it go and watches it fly through the map's own collision mesh
 (the mesh that `mapgen.sim.grenadetable` flies its throws through). The episode ends when the grenade goes off.
-A thrown kind is `frag` (the theater's `grenade_m67`), `smoke` (`grenade_m18`) or `flash` (`grenade_m84`); their fuses
-differ. A geometry is a
+A thrown kind is one of `ENTITIES`: every explosive that a kit can hold and a hand throws. Their speeds, throw times and
+fuses differ. A molotov breaks at its first contact. A charge (C4 or IED) has no fuse: its episode ends when it lies
+still. A geometry is a
 fact of the map between the two areas, found by casting the aimed arcs against the mesh:
 
 - `open`: the low arc to the target is clear;
@@ -64,6 +65,7 @@ from mapgen.sim.explosives import (
     launch_pitch,
     throw_speed,
 )
+from mapgen.sim.fire import area_damage_facts, fire_values
 from mapgen.sim.flash import FLASH_FADE_DISTANCE, FLASH_RADIUS
 from mapgen.sim.flashlines import CORNER_SHARE, CORNERS
 from mapgen.sim.grenade_reaction import REACTION_SECONDS
@@ -75,7 +77,7 @@ from mapgen.sim.regions import Region
 GEOMETRIES: Final = THROW_GEOMETRIES
 GRENADES: Final = THROW_GRENADES
 OPEN, OVER = range(2)
-# The thrown kinds the model can fly. The stage samples only `GRENADES`, the first of them.
+# The thrown kinds the model can fly. The stage throws all of them (`GRENADES`, in the same order).
 ENTITIES: Final = {
     "frag": "grenade_m67",
     "smoke": "grenade_m18",
@@ -165,6 +167,26 @@ IMPACT: Final = tuple(fuse <= 0.0 for fuse in ALL_FUSES)
 # flash blinds over so wide a radius that nearly every throw in sight would succeed. A flash that only reaches the
 # player round an edge scores its part and is no success.
 SUCCESS_RADIUS: Final = SCORE_RADIUS * (1.0 - FULL_HEALTH / FRAG_DAMAGE)
+# A fire succeeds when the target stands in it: it bursts no farther away than the fire grows.
+FIRE_RADII: Final = {
+    kind: fire_values(area_damage_facts()[ENTITIES[kind]]).radius for kind in ("molotov", "incendiary")
+}
+# A charge succeeds when it comes to lie this near the target. This project's own choice: a charge aimed well slides
+# about 65 units on from the target, and one thrown as a grenade is thrown misses by more.
+CHARGE_RADIUS: Final = 100.0
+# The success radius of each of `ENTITIES`.
+SUCCESS_RADII: Final = tuple(
+    CHARGE_RADIUS if kind == "c4" else FIRE_RADII.get(kind, SUCCESS_RADIUS) for kind in ENTITIES
+)
+# How far a charge flies at most to a floor at the height of the thrower's (units).
+CHARGE_REACH: Final = (
+    CHARGE_THROW_SPEED
+    / GRAVITIES[CHARGE]
+    * math.sqrt(CHARGE_THROW_SPEED**2 + 2.0 * GRAVITIES[CHARGE] * (EYE_HEIGHT - LAND_HEIGHT))
+)
+# The distance at which the reward of a throw is 0. A charge flies so short a way that the scale of a frag would pay
+# nearly the same for every throw.
+SCORE_RADII: Final = tuple(CHARGE_REACH if kind == "c4" else SCORE_RADIUS for kind in ENTITIES)
 
 
 class Episode(NamedTuple):
@@ -197,7 +219,7 @@ class Outcome(NamedTuple):
     success: Any
     dwell: Any  # seconds on the ground before the blast
     blast_time: Any  # seconds from the release to the blast
-    reward: Any  # the share of a frag's damage or of a flash's blindness at the target; a smoke's nearness
+    reward: Any  # the share of a frag's damage or of a flash's blindness at the target; the nearness of the others
 
 
 Policy = Callable[[Episode, int], Action]
@@ -244,7 +266,7 @@ def _meshes(config: Level0Config) -> dict[int, CollisionMesh]:
 _MEMO: dict[str, Episode] = {}
 # How many batches `_reset` built in this process; tests read it to see that a second start did not build again.
 builds = 0
-EPISODE_CACHE_VERSION: Final = 5
+EPISODE_CACHE_VERSION: Final = 6
 
 
 def _episode_key(seed: int, config: Level0Config, geometries: Any, grenades: Any) -> str:
@@ -262,7 +284,7 @@ def _episode_key(seed: int, config: Level0Config, geometries: Any, grenades: Any
     h.update(b"-" if grenades is None else np.ascontiguousarray(grenades, np.int64).tobytes())
     constants = [
         *(seed, CANDIDATES, ARC_SEGMENTS, MIN_AIM, THROW_SPEED, EPISODE_CACHE_VERSION),
-        *(START_FORWARD, *GRAVITIES),
+        *(START_FORWARD, *GRAVITIES, CHARGE_THROW_SPEED, CHARGE_REACH),
     ]
     h.update(json.dumps(constants).encode())
     return h.hexdigest()
@@ -343,6 +365,17 @@ def find_geometry(  # noqa: PLR0917
     return np.where(low_clear, OPEN, np.where(high_clear, OVER, -1)).astype(np.int64)
 
 
+def _near(centers: Floats, here: npt.NDArray[np.int64], draw: Floats) -> npt.NDArray[np.int64]:
+    """An area within `CHARGE_REACH` of each of `here` (its own too), by `draw` in [0, 1): a charge is thrown a short
+    way, and most areas of a map are out of its reach."""
+    asked, rows = np.unique(here, return_inverse=True)
+    apart = np.linalg.norm(centers[asked, None, :2] - centers[None, :, :2], axis=2)
+    owner, areas = np.nonzero(apart <= CHARGE_REACH)
+    count = np.bincount(owner, minlength=len(asked))
+    first = np.concatenate([[0], np.cumsum(count)[:-1]])
+    return np.asarray(areas[first[rows] + (draw * count[rows]).astype(np.int64)], np.int64)
+
+
 def _reset(seed: int, config: Level0Config, geometries: npt.NDArray[np.integer[Any]], grenades: Any = None) -> Episode:
     """`len(geometries)` throws, each on a pair of areas whose geometry is the one asked for (an index into
     GEOMETRIES), on the maps of the config. `grenades` (indices into GRENADES) default to alternating kinds.
@@ -361,6 +394,13 @@ def _reset(seed: int, config: Level0Config, geometries: npt.NDArray[np.integer[A
         areas = len(maps[index].centers)
         here[picked] = rng.integers(0, areas, len(picked))
         there[picked] = rng.integers(0, areas, len(picked))
+    kinds = np.arange(count) % len(GRENADES) if grenades is None else np.asarray(grenades)
+    charges = np.flatnonzero(kinds[rows] == CHARGE)
+    nearer = rng.random(len(charges))
+    for index in sorted(set(map_id[charges].tolist())):
+        own_map = map_id[charges] == index
+        picked = charges[own_map]
+        there[picked] = _near(np.asarray(maps[index].centers, np.float64), here[picked], nearer[own_map])
     floors = np.stack([maps[m].centers[h] for m, h in zip(map_id, here, strict=True)]).astype(np.float64)
     goals = np.stack([maps[m].centers[t] for m, t in zip(map_id, there, strict=True)]).astype(np.float64)
     origin = floors + np.array([0.0, 0.0, EYE_HEIGHT])
@@ -369,8 +409,7 @@ def _reset(seed: int, config: Level0Config, geometries: npt.NDArray[np.integer[A
     distance = np.linalg.norm(flat, axis=1)
     bearing = np.arctan2(flat[:, 1], flat[:, 0])
     rise = target[:, 2] - origin[:, 2]
-    kinds = np.arange(count) % len(GRENADES) if grenades is None else np.asarray(grenades)
-    gravity = _gravity(kinds)
+    gravity, speed = _gravity(kinds), throw_speeds(kinds, False)
     found = find_geometry(meshes, map_id, origin, target, kinds[rows])
     chosen = np.zeros(count, np.int64)
     for geometry in sorted(set(geometries.tolist())):
@@ -381,8 +420,9 @@ def _reset(seed: int, config: Level0Config, geometries: npt.NDArray[np.integer[A
         # Each episode takes its own candidates first; one with none takes the matches of the batch in turn.
         for slot, row in enumerate(wanted):
             own = matches[rows[matches] == row]
-            # A pair found for a grenade that falls differently says nothing about this one.
-            shared = matches[gravity[rows[matches]] == gravity[row]]
+            # A pair found for a grenade that flies differently says nothing about this one.
+            alike = (gravity[rows[matches]] == gravity[row]) & (speed[rows[matches]] == speed[row])
+            shared = matches[alike]
             if len(shared) == 0:
                 raise GrenadeEnvError(f"no pair of areas on the maps has the geometry {GEOMETRIES[geometry]}")
             chosen[row] = own[0] if len(own) else shared[slot % len(shared)]
@@ -456,9 +496,10 @@ def start_points(ep: Episode, action: Action, meshes: Mapping[Any, CollisionMesh
 
 
 def one_hand(grenade: Any, underhand: Any) -> npt.NDArray[np.bool_]:
-    """The underhand throws of a batch: a molotov has none (measured: both buttons throw it alike)."""
-    molotov = np.asarray(grenade) == list(ENTITIES).index("molotov")
-    return np.asarray(np.asarray(underhand, np.bool_) & ~molotov)
+    """The underhand throws of a batch: a molotov has none (measured: both buttons throw it alike), and a charge has one
+    throw too."""
+    one = np.asarray([kind in _ONE_THROW for kind in ENTITIES])[np.asarray(grenade)]
+    return np.asarray(np.asarray(underhand, np.bool_) & ~one)
 
 
 def fly(  # noqa: PLR0915
@@ -554,9 +595,9 @@ def throw(ep: Episode, action: Action, config: Level0Config) -> Outcome:
     # from it, so the blast reaches the point the target left.
     ran = RUN_SPEED * np.maximum(dwell - REACTION_SECONDS, 0.0)
     error = np.linalg.norm(blast - ep.target, axis=1) + ran
-    # A smoke does no damage: it scores by where the cloud is.
-    share = np.maximum(1.0 - error / SCORE_RADIUS, 0.0)
-    near = error <= SUCCESS_RADIUS
+    # A smoke, a fire and a charge score by where they are: the cloud, the burst and the place where the charge lies.
+    share = np.maximum(1.0 - error / np.asarray(SCORE_RADII)[np.asarray(ep.grenade)], 0.0)
+    near = error <= np.asarray(SUCCESS_RADII)[np.asarray(ep.grenade)]
     frag = np.asarray(ep.grenade) == GRENADES.index("frag")
     if frag.any():
         hurt = blast_share(ep, blast, ran, _meshes(config))
