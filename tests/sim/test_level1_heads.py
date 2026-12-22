@@ -44,6 +44,7 @@ from mapgen.sim.level1heads import (
     MASKED_LOGIT,
     NEARBY,
     PRIMITIVES,
+    PRONE,
     RUN,
     SLOTS,
     SPRINT,
@@ -64,6 +65,7 @@ from mapgen.sim.level1heads import (
     primitive_mask,
     row_points,
     scripted_choices,
+    stance_mask,
 )
 from mapgen.sim.level1learned import LearnedLevel1Policy, flat_input
 from mapgen.sim.level1policy import ScriptedLevel1Policy
@@ -104,7 +106,7 @@ def _choices(shape: tuple[int, int], **kw: int) -> Choices:
 def test_head_sizes_match_the_design_table() -> None:
     assert HEAD_SIZES == {
         "speed": 3,
-        "stance": 2,
+        "stance": 3,
         "aim": 8,
         "fire": 2,
         "primitive": 5,
@@ -613,6 +615,59 @@ def test_the_switch_mask_leaves_only_the_guns_that_are_put_away(monkeypatch: pyt
     assert mask[..., 0].all()
     # The class kit has two guns, and the first one is in hand.
     assert (mask[..., 1:] == (np.asarray(obs.gun_place) == 1)).all()
+
+
+def test_a_bot_lies_down_only_with_a_level_0_and_not_in_a_sprint_or_a_primitive() -> None:
+    obs = _first_observation()
+    shape = np.asarray(obs.alive).shape
+    assert np.asarray(head_masks(obs)["stance"])[0, 0].tolist() == [True, True, False]
+    able = obs._replace(can_prone=jnp.ones(shape, bool))
+    mask = head_masks(able)["stance"]
+    assert np.asarray(mask).all()
+    assert np.asarray(stance_mask(mask, jnp.full(shape, RUN))).all()
+    assert np.asarray(stance_mask(mask, jnp.full(shape, SPRINT)))[0, 0].tolist() == [True, True, False]
+    aim = jnp.full(shape, AIM_MOVE)
+    assert np.asarray(primitive_mask(aim, jnp.full(shape, 1))).all()
+    assert not np.asarray(primitive_mask(aim, jnp.full(shape, PRONE)))[..., 1:].any()
+    # The scores that a sampler and a loss use hold the same rules.
+    logits = {name: jnp.zeros((*shape, size)) for name, size in HEAD_SIZES.items()}
+    logits["stance"] = logits["stance"].at[..., PRONE].set(5.0)
+    logits["primitive"] = logits["primitive"].at[..., 1].set(5.0)
+    lying = choose(able, {**logits, "speed": logits["speed"].at[..., RUN].set(5.0)})
+    assert (np.asarray(lying.stance) == PRONE).all()
+    assert (np.asarray(lying.primitive) == 0).all()
+    fast = choose(able, {**logits, "speed": logits["speed"].at[..., SPRINT].set(5.0)})
+    assert (np.asarray(fast.stance) != PRONE).all()
+    packed = pack_masks(head_masks(able))
+    for wrong in (
+        _choices(shape, stance=PRONE, speed=SPRINT),
+        _choices(shape, stance=PRONE, aim=AIM_MOVE, primitive=1),
+    ):
+        assert (np.asarray(heads_terms(logits, pack_choices(wrong), packed).log_prob) < -1e8).all()
+
+
+@pytest.mark.parametrize("plugged", [False, True])
+def test_a_prone_order_lays_the_bot_down_and_level_1_reads_it(*, plugged: bool) -> None:
+    config = _config(1, heads=True, area_rows=ROWS, level0_state=True, contract=True, order_latency=0.0)
+    env = Level1Env(
+        _region_map(),
+        config,
+        3,
+        explosive_tables=_tables(),
+        level0=_plug("scripted") if plugged else None,
+        hull_field=_fixture_field() if plugged else None,
+    )
+    obs = _obs(env)
+    shape = np.asarray(obs.alive).shape
+    assert (np.asarray(obs.can_prone) == plugged).all()
+    asked = np.zeros(shape, np.int32)
+    asked[:, 0] = PRONE
+    orders = orders_from_choices(obs, _choices(shape)._replace(stance=jnp.asarray(asked)), jnp.zeros(shape, jnp.int32))
+    for _ in range(3):
+        env.step(_goto(env, 0)._replace(orders=orders))
+    seen = env.observation()
+    assert (np.asarray(seen.own_prone) == (plugged & (asked == PRONE))).all()
+    assert not np.asarray(seen.own_crouch).any()
 
 
 def test_the_fire_mode_and_the_bipod_are_ordered_only_with_a_gun_that_has_them() -> None:

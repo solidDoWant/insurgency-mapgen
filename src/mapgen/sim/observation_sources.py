@@ -159,6 +159,7 @@ LEVEL1: Final[dict[str, Source]] = {
     "own_charge": OWN,
     "own_charge_position": OWN,
     "charge_reach": OWN,
+    "can_prone": OWN,
     "skill_intent": H,  # a cloning label: agent ids and world points
     "skill_aim_slot": H,
     "team_truth": H,  # the training critic's true team state: the value head reads it, no policy head does
@@ -167,6 +168,7 @@ LEVEL1: Final[dict[str, Source]] = {
     "own_speed": OWN,
     "stamina": OWN,
     "own_crouch": OWN,
+    "own_prone": OWN,
     "stance_changing": OWN,
     "weapon_lowered": OWN,
     "raise_in": OWN,

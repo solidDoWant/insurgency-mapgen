@@ -583,6 +583,7 @@ class HeadOrders(NamedTuple):
     # batch's `siderail_order` and `night_vision_order`: they never enter the skills' state.
     siderail: Any = None
     night_vision: Any = None
+    prone: Any = None  # true: lie down (it overrides `crouch`)
 
 
 def no_orders(players: int) -> HeadOrders:
@@ -608,6 +609,7 @@ def no_orders(players: int) -> HeadOrders:
         bipod=jnp.zeros(players, jnp.bool_),
         detonate=jnp.zeros(players, jnp.bool_),
         fire_mode=jnp.full(players, FIRE_WEAPON, jnp.int32),
+        prone=jnp.zeros(players, jnp.bool_),
     )
 
 
@@ -741,19 +743,21 @@ class Observation(NamedTuple):
     own_charge: Any = None
     own_charge_position: Any = None
     charge_reach: Any = None
+    can_prone: Any = None
     skill_intent: Any = None
     skill_aim_slot: Any = None
     # With `Level1Config.team_critic` (else None), for the host only: the true `TeamTruth` of the learners' team and
     # then the other. Only the critic's value head reads it.
     team_truth: Any = None
     # With `Level1Config.level0_state` (else None), R x L, each from `mapgen.sim.level1own.OwnLevel0` and all the
-    # bot's own: ground speed over `RUN_SPEED`; crouched and whether the stance is changing; weapon lowered and the
-    # seconds until it is raised; reloading and the seconds left; the primitive's kind, state (none, under way, done)
-    # and the hold left; a throw under way; the pickup's status; the conflict flag (kept, changed, dropped) and the
-    # `level0order.ROW_WIDTH` one-hot of the rows that applied (R x L x ROW_WIDTH); the round is in play; the bot
+    # bot's own: ground speed over `RUN_SPEED`; crouched, prone and whether the stance is changing; weapon lowered and
+    # the seconds until it is raised; reloading and the seconds left; the primitive's kind, state (none, under way,
+    # done) and the hold left; a throw under way; the pickup's status; the conflict flag (kept, changed, dropped) and
+    # the `level0order.ROW_WIDTH` one-hot of the rows that applied (R x L x ROW_WIDTH); the round is in play; the bot
     # stands in a weapon-lower zone (never set: the simulator has none).
     own_speed: Any = None
     own_crouch: Any = None
+    own_prone: Any = None
     stance_changing: Any = None
     weapon_lowered: Any = None
     raise_in: Any = None
@@ -937,7 +941,8 @@ class OwnState(NamedTuple):
     area_offset: Any = None
     # With `Level1Config.heads` and `contract` (else None), of the gun in hand: `gun_modes` R x L x
     # len(`level1heads.ORDERED_FIRE_MODES`), whether an order can ask for that fire mode, `has_bipod` R x L, whether it
-    # has a bipod that an order can put down, and `own_bipod_down` R x L, whether the bipod is down.
+    # has a bipod that an order can put down, and `own_bipod_down` R x L, whether the bipod is down;
+    # and `can_prone` R x L, whether an order to lie down is carried out.
     gun_modes: Any = None
     has_bipod: Any = None
     own_bipod_down: Any = None
@@ -952,6 +957,7 @@ class OwnState(NamedTuple):
     own_charge: Any = None
     own_charge_position: Any = None
     charge_reach: Any = None
+    can_prone: Any = None
     own_armour: Any = None  # with `Level1Config.armour_classes`, else None
     own_protected: Any = None
     own_suppression: Any = None
@@ -959,6 +965,7 @@ class OwnState(NamedTuple):
     # `Observation` (`mapgen.sim.level1own.OwnLevel0`).
     own_speed: Any = None
     own_crouch: Any = None
+    own_prone: Any = None
     stance_changing: Any = None
     weapon_lowered: Any = None
     raise_in: Any = None
@@ -1198,6 +1205,7 @@ def observe(knowledge: Knowledge) -> Observation:
         own_charge=own.own_charge,
         own_charge_position=own.own_charge_position,
         charge_reach=own.charge_reach,
+        can_prone=own.can_prone,
         skill_intent=knowledge.skill_intent,
         skill_aim_slot=knowledge.skill_aim_slot,
         team_truth=knowledge.team_truth,
@@ -1343,6 +1351,7 @@ def _with_orders(intents: IntentArrays, o: HeadOrders) -> IntentArrays:
 
     return intents._replace(
         crouch=pick(o.crouch, intents.crouch),
+        prone=intents.prone if o.prone is None else o.active & o.prone,
         aim_at=pick(o.aim_agent, intents.aim_at),
         fire=pick(o.fire, intents.fire),
         has_aim_point=pick(o.has_aim_point, intents.has_aim_point),
@@ -1890,7 +1899,7 @@ class Level1Env:
             action = no_action(players, self.config.urgency, self.config.heads)
             order = idle_skill_intents(players) if level0 is None else None
             if order is not None and self.config.heads:
-                # The heads' orders carry a weapon switch, a bipod order, a trigger, a fire mode and a hold
+                # The heads' orders carry a weapon switch, a bipod order, a trigger, a prone order, a fire mode and a hold
                 # (`_with_orders`): the held intents do from the start.
                 off = jnp.zeros(players, jnp.bool_)
                 hold = jnp.full(players, PEEK_HOLD, jnp.float32)
@@ -1899,6 +1908,7 @@ class Level1Env:
                     switch_to=jnp.full(players, -1, jnp.int32),
                     bipod=off,
                     detonate=off,
+                    prone=off,
                     primitive_hold=hold,
                     fire_mode=mode,
                 )
@@ -1991,6 +2001,7 @@ class Level1Env:
             return read_level0(
                 self._level0_hook.learners_now(self.batch.hook_state[0]),
                 crouched=np.asarray(self.batch.state["crouched"])[:, players],
+                prone=np.asarray(self.batch.state["prone"])[:, players],
                 # The next tick marks these lives as new (`JaxBatch._mark_new_lives`).
                 fresh=np.asarray(self.batch.state["respawns"] != self.batch.state["lives"])[:, players],
                 now=self.time,
@@ -3426,12 +3437,14 @@ class Level1Env:
 
     def _resolve_slots(self, orders: HeadOrders, team: int) -> HeadOrders:
         """`orders` with `aim_agent` the agent in each `aim_slot`, as the enemy slots of the learners stand now, and
-        a bipod order and a trigger (no bot's where it gives none) and a fire mode (the weapon's own), which the
-        batch's state always holds."""
+        a bipod order, a trigger and a prone order (no bot's where it gives none) and a fire mode (the weapon's own),
+        which the batch's state always holds."""
         if orders.bipod is None:
             orders = orders._replace(bipod=np.zeros(np.shape(orders.fire), bool))
         if orders.detonate is None:
             orders = orders._replace(detonate=np.zeros(np.shape(orders.fire), bool))
+        if orders.prone is None:
+            orders = orders._replace(prone=np.zeros(np.shape(orders.fire), bool))
         if orders.fire_mode is None:
             orders = orders._replace(fire_mode=np.full(np.shape(orders.fire), FIRE_WEAPON, np.int32))
         players = self._team_players(team)
@@ -3781,9 +3794,9 @@ class Level1Env:
         self._voice.speak(GRENADE, thrown, tick=tick, positions=positions, alive=alive)
 
     def gun_choices(self, team: int = LEARNER_TEAM) -> dict[str, Any]:
-        """The `gun_modes`, `has_bipod`, `own_bipod_down` and `own_lights` of `OwnState` for the players of `team`. Only
-        a level 0 carries out a fire mode or a bipod order, so without one plugged in only the weapon's own mode is
-        open."""
+        """The `gun_modes`, `has_bipod`, `own_bipod_down`, `own_lights` and `can_prone` of `OwnState` for the players of
+        `team`. Only a level 0 carries out a fire mode, a bipod order or a prone order, so without one plugged in only
+        the weapon's own mode is open, and the bot stays on its feet."""
         players = self._team_players(team)
         shape = (self.config.rounds, len(players))
         modes = np.zeros((*shape, 3), bool)
@@ -3806,6 +3819,7 @@ class Level1Env:
             "has_bipod": to_device(held),
             "own_bipod_down": to_device(down),
             "own_lights": to_device(self._own_lights()[:, players]),
+            "can_prone": to_device(np.full(shape, hook is not None)),
         }
 
     def _own_lights(self) -> np.ndarray[Any, Any]:
