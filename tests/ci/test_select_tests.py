@@ -428,3 +428,14 @@ def test_the_memory_gate_test_imports_with_the_standard_library_only() -> None:
         timeout=60,
     )
     assert done.returncode == 0, done.stderr
+
+
+def test_a_script_test_is_reached_through_imports_of_imports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    chain = {"a_test": "from chain import b\n", "b": "from chain import c\n", "c": "", "other": ""}
+    (tmp_path / "chain").mkdir()
+    for name, source in chain.items():
+        (tmp_path / "chain" / f"{name}.py").write_text(source)
+    monkeypatch.setattr(sc, "ROOT", tmp_path)
+    monkeypatch.setattr(st, "SCRIPT_TESTS_OF_A_PULL_REQUEST", ("chain/a_test.py",))
+    assert st.script_tests(["chain/c.py"]) == ["chain/a_test.py"]
+    assert st.script_tests(["chain/other.py"]) == []
