@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -38,6 +39,8 @@ def test_two_enemies_walking_at_each_other_stop_at_contact_with_respawns_on() ->
     places[0, mine] = next(a.center for a in env.sim_map.areas if a.id == start)
     places[0, theirs] = next(a.center for a in env.sim_map.areas if a.id == goal)
     batch.state["positions"] = places
+    # They see each other in the open and shoot. Neither may die, or the two never meet.
+    batch.state["health"] = jnp.full_like(batch.state["health"], 1e6)
     assert batch.set_route(0, mine, goal)
     assert batch.set_route(0, theirs, start)
     gaps, sides = [], []
@@ -48,6 +51,7 @@ def test_two_enemies_walking_at_each_other_stop_at_contact_with_respawns_on() ->
         gaps.append(float(np.linalg.norm(p[mine, :2] - p[theirs, :2])))
         sides.append(float(np.dot(p[theirs, :2] - p[mine, :2], axis)))
     # They meet: the walker stops at the other's hull, never inside it, and does not pass him.
+    assert np.asarray(batch.state["alive"])[0, [mine, theirs]].all()
     assert min(gaps) >= 2 * HULL_HALF_WIDTH - 0.01
     assert min(gaps) <= 2 * HULL_HALF_WIDTH + CONTACT_SLACK
     assert min(sides) > 0
