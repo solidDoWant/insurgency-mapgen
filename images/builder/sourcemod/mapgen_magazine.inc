@@ -224,6 +224,25 @@ int MagazineChambered(int weapon)
     return GetEntProp(weapon, Prop_Send, "m_bChamberedRound") != 0 ? 1 : 0;
 }
 
+// The carried magazines of `weapon` that hold a round, without the one in the gun. A gun whose ammunition has no
+// magazine list (one that loads round by round) counts its loose rounds. -1 when neither can be read.
+int SpareMagazines(int client, int weapon)
+{
+    char list[MEASURE_LIST_MAGAZINES * 5 + 1];
+    if (!MeasureReadMagazines(MeasureMagazines(client, weapon), list, sizeof(list)))
+    {
+        return MeasureReserve(client, weapon);
+    }
+    char rounds[MEASURE_LIST_MAGAZINES][5];
+    int count = ExplodeString(list, "_", rounds, sizeof(rounds), sizeof(rounds[]));
+    int full = 0;
+    for (int i = 0; i < count; i++)
+    {
+        full += StringToInt(rounds[i]) > 0 ? 1 : 0;
+    }
+    return full;
+}
+
 // One command of a magazine_sequence try. Steps: 0 waits until the weapon is idle, installs the upgrade and
 // fills the magazines; 1 starts the next pattern entry; 2 fires; 3 waits to press reload; 4 waits for the
 // end of the reload and logs its line.

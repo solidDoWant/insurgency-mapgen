@@ -442,9 +442,13 @@ bool g_brainSeen[MAXPLAYERS + 1][MAXPLAYERS + 1];
 // diagnostic line.
 int g_clipWeapon[MAXPLAYERS + 1];  // entity reference, or INVALID_ENT_REFERENCE
 int g_clipBefore[MAXPLAYERS + 1];
+int g_roundsBefore[MAXPLAYERS + 1];
 int g_clipAfter[MAXPLAYERS + 1];
 bool g_triggerDown[MAXPLAYERS + 1];
 bool g_reloadDown[MAXPLAYERS + 1];
+// Whether the last answer ordered a reload that no command has pressed yet, and mapgen_puppet_auto_reload.
+bool g_reloadOrder[MAXPLAYERS + 1];
+ConVar g_autoReload;
 int g_shots[MAXPLAYERS + 1];
 // Rounds that left the gun since the last trigger press, and the weapon (an entity reference) that
 // fired more than one: a burst goes on after its press, so its weapon gets the fire-mode button.
@@ -805,9 +809,11 @@ void ResetCommand(int client)
     g_roundsSincePress[client] = 0;
     g_fireModeDown[client] = false;
     g_clipBefore[client] = -1;
+    g_roundsBefore[client] = -1;
     g_clipAfter[client] = -1;
     g_triggerDown[client] = false;
     g_reloadDown[client] = false;
+    g_reloadOrder[client] = false;
     g_shots[client] = 0;
     g_sprinting[client] = false;
     g_heldSteps[client] = 0;
@@ -1204,6 +1210,29 @@ void AddEvents(JSONObject observation, int client)
     delete events;
 }
 
+// The state of the firearm in the hands, which a reload order depends on: the rounds in the clip, whether one is in the
+// chamber, the spares that hold a round (loose rounds for a gun without magazines), the size of a magazine and whether
+// it reloads. Nothing without a firearm, and nothing when a value cannot be read.
+void AddGun(JSONObject observation, int client)
+{
+    int clip;
+    int weapon = ActiveWeapon(client, clip);
+    int size = weapon == -1 ? -1 : MeasureMaxClip(weapon);
+    int spares = weapon == -1 ? -1 : SpareMagazines(client, weapon);
+    if (clip < 0 || size <= 0 || spares < 0)
+    {
+        return;
+    }
+    JSONObject gun = new JSONObject();
+    gun.SetInt("rounds", clip);
+    gun.SetBool("chambered", MagazineChambered(weapon) == 1);
+    gun.SetInt("magazines", spares);
+    gun.SetInt("magazine_size", size);
+    gun.SetBool("reloading", InReload(weapon));
+    observation.Set("gun", gun);
+    delete gun;
+}
+
 JSONObject Observe(int client, float t)
 {
     JSONObject observation = new JSONObject();
@@ -1223,6 +1252,7 @@ JSONObject Observe(int client, float t)
     observation.Set("view", view);
     delete view;
     observation.SetInt("health", GetClientHealth(client));
+    AddGun(observation, client);
     AddContacts(observation, client);
     AddObjective(observation);
     AddEvents(observation, client);
@@ -1466,6 +1496,19 @@ bool ReadAimError(JSONObject source, float error[2])
     return ok;
 }
 
+// Whether a command orders a reload: by its intent, or by its own field when it has no intent.
+bool OrdersReload(JSONObject command)
+{
+    if (!command.HasKey("intent") || command.IsNull("intent"))
+    {
+        return command.HasKey("reload") && command.GetBool("reload");
+    }
+    JSONObject intent = view_as<JSONObject>(command.Get("intent"));
+    bool reload = intent.HasKey("reload") && intent.GetBool("reload");
+    delete intent;
+    return reload;
+}
+
 // Applies one command. COMMAND_NOT_PUPPET when its player is not a puppet and COMMAND_BAD when it
 // is malformed, with the field at fault in `field`; nothing of it is applied then.
 int ApplyCommand(JSONObject command, char[] field, int fieldSize)
@@ -1580,6 +1623,10 @@ int ApplyCommand(JSONObject command, char[] field, int fieldSize)
     g_aimPoint[client] = aimPoint;
     g_fire[client] = command.GetBool("fire");
     g_usePress[client] = command.HasKey("use") && command.GetBool("use");
+    if (OrdersReload(command))
+    {
+        g_reloadOrder[client] = true;
+    }
     return COMMAND_APPLIED;
 }
 

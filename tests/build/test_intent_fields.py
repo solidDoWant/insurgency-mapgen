@@ -19,10 +19,10 @@ FIELDS = set(IntentArrays._fields) | {f.name for f in dataclasses.fields(Intent)
 
 
 def plugin_keys() -> set[str]:
-    """The keys `ReadIntent` takes out of the wire's intent and keeps."""
+    """The keys that `ReadIntent` and `OrdersReload` take out of the wire's intent and keep."""
     source = puppet_source()
-    start = source.index("bool ReadIntent(JSONObject intent, int client)")
-    body = source[start : source.index("\n}\n", start)]
+    starts = [source.index(f"bool {name}(JSONObject ") for name in ("ReadIntent", "OrdersReload")]
+    body = "".join(source[start : source.index("\n}\n", start)] for start in starts)
     keys = set(re.findall(r'intent\.Get\w*\("(\w+)"', body))
     return (keys | set(re.findall(r'ReadOptional\w+\(intent, "(\w+)"', body))) - {"schema_version", "aim_error"}
 

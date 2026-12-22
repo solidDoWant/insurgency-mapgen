@@ -25,6 +25,7 @@ READ: Final[dict[str, str]] = {
     "primitive": "primitive",
     "primitive_point": "primitive",
     "primitive_side": "primitive",
+    "reload": "reload",
 }
 
 # Field: why no puppet needs it. These steer level 0 itself or the training, not the body.
@@ -36,7 +37,6 @@ NOT_NEEDED: Final[dict[str, str]] = {
 
 # Field: what a puppet does instead, because the plugin does not carry the order out yet.
 MISSING: Final[dict[str, str]] = {
-    "reload": "reaches the wire; the plugin reloads an empty gun by itself and at no other time",
     "pickup": "the brain never sets it; a puppet picks nothing up",
     "throw_kind": "reaches the wire; a puppet throws nothing and fires no launcher",
     "throw_area": "see throw_kind",

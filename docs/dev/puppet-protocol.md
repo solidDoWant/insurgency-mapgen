@@ -174,11 +174,13 @@ Some weapons start in burst mode, for example the M16A4. One press then fires mo
 mapgen_puppet fire_mode uid=U weapon=W t=S
 ```
 
-When the magazine of the active weapon is empty (`m_iClip1` is 0), the plugin presses the reload button for one user command. It does not press it again in the next command or while the weapon reloads (`m_bInReload`). The plugin clears the sprint button in every user command, because a sprinting player cannot fire.
+The plugin presses the reload button only for an order: `reload` of the intent, or `reload` of the command if it has no intent. Each new order is one press, in the first command in which the button was up. An order that arrives while the weapon reloads (`m_bInReload`) does nothing. The press comes before the trigger, also with rounds left in the gun. A puppet with an empty gun and no order stays dry, as a bot of the simulator does. Two measurements are different: the fire-control test, and a server with `mapgen_puppet_auto_reload 1`. There the plugin presses reload for an empty gun by itself.
+
+A gun is empty when its clip (`m_iClip1`) is 0 and no round is in the chamber (`m_bChamberedRound`). The plugin clears the sprint button in every user command, because a sprinting player cannot fire.
 
 ## Shot line
 
-Before each user command, the plugin reads the active weapon and its magazine. After the command, it reads them again. When the weapon is the same and the magazine has fewer rounds, the puppet fired. The plugin then writes one line:
+Before each user command, the plugin reads the active weapon and its magazine. After the command, it reads them again. When the weapon is the same and the gun has fewer rounds (clip and chamber), the puppet fired. The plugin then writes one line:
 
 ```
 mapgen_puppet shot uid=U weapon=W clip_before=A clip_after=B sprint=R target=G los=L muzzle_hit=M muzzle_offset=O muzzle_err=E range=D find_muzzle_false=F0 find_muzzle_true=F1 t=S
@@ -343,7 +345,8 @@ The plugin sends this document. `schema_version` is the version of the wire form
 ```text
 {"schema_version": 1, "team": 2, "time": 12.3,
  "observations": [{"player": 12, "team": 2, "time": 12.3, "position": [x, y, z], "view": [yaw, pitch],
-   "health": 100, "enemies": [{"id": 4, "position": [x, y, z]}], "allies": [],
+   "health": 100, "gun": {"rounds": 29, "chambered": true, "magazines": 6, "magazine_size": 30, "reloading": false},
+  "enemies": [{"id": 4, "position": [x, y, z]}], "allies": [],
    "objective": {"index": 0, "position": [x, y, z], "captured_fraction": 0.0, "contested": false},
    "events": [{"kind": "damaged", "time": 12.25, "position": [x, y, z]}]}]}
 ```
@@ -401,7 +404,7 @@ An intent is the level-0 order of one bot (`mapgen.sim.intent.Intent`): where to
 ```
 
 - The fields are those of `Intent.to_dict`, with two differences. `move_to` is always `null`, because the plugin cannot read the nav mesh. The brain puts the next waypoint toward the area in `move_point`, as `to_wire` does for a command.
-- An intent may also carry `reload` (true) and `throw_kind` with `throw_area` (an explosive kind and a nav area). `Intent.to_dict` writes these keys only when set, so an intent without them is the same JSON as before. The plugin does not read them yet. `mapgen.build.intent_fields` lists every field of the simulator's intent: the wire key that the plugin reads for it, or why the plugin does not carry it out. A new field needs a line there (`tests/build/test_intent_fields.py`). In the simulator, level 0 starts a reload only when the gun allows it (`mapgen.sim.jaxguns.gun_tick`, `reload_request`) and turns a throw into an `ExplosiveCommand` (`mapgen.sim.motor.explosive_command`); at levels 1 and 2, the scripted bots order their reloads the same way (`mapgen.sim.jaxmotor.scripted_reload`).
+- An intent may also carry `reload` (true) and `throw_kind` with `throw_area` (an explosive kind and a nav area). `Intent.to_dict` writes these keys only when set, so an intent without them is the same JSON as before. The plugin reads `reload` (see [Trigger and reload](#trigger-and-reload)). It does not read the throw yet. `mapgen.build.intent_fields` lists every field of the simulator's intent: the wire key that the plugin reads for it, or why the plugin does not carry it out. A new field needs a line there (`tests/build/test_intent_fields.py`). In the simulator, level 0 starts a reload only when the gun allows it (`mapgen.sim.jaxguns.gun_tick`, `reload_request`) and turns a throw into an `ExplosiveCommand` (`mapgen.sim.motor.explosive_command`); at levels 1 and 2, the scripted bots order their reloads the same way (`mapgen.sim.jaxmotor.scripted_reload`).
 - `aim_error` is the error of the aim model, in degrees of yaw and of pitch (up is positive). The brain draws it once for each new aim target of a puppet, with a seeded generator, so a recording replays the same errors.
 - The command fields hold the same orders (`mapgen.sim.motor.command`). A plugin that does not read intents still moves the puppets.
 
