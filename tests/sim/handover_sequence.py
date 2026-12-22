@@ -19,14 +19,17 @@ import pytest
 
 from mapgen.sim import curriculum_run, skillexam
 from mapgen.sim.rehearsal import ppo_on_mix, warm_pending_critic
-from mapgen.sim.skillsources import rehearsed_sources, source_named
+from mapgen.sim.skillsources import LEVEL0_SOURCES, rehearsed_sources, source_named
 from mapgen.sim.skillstage import SkillEnvironment
 from mapgen.sim.trainer import TrainConfig, features, level0_checkpoint, read_config
 from tests.conftest import trim_heap
 from tests.sim.level0_shared import quick_compiles
 
-# The PPO stages in the order of the gate run, by the names of their skill sources.
-SEQUENCE = ("walk", "ladders", "movement", "turn", "static-fire", "track", "aim", "move-and-shoot", "positional")
+# The PPO stages in the order of the gate run, by the names of their skill sources. A stage added to the
+# table is played by the part of its group.
+SEQUENCE = tuple(s.name for s in LEVEL0_SOURCES if s.name != "grenades")
+# The groups that a test file plays.
+PARTS = ("movement", "aim", "move-and-shoot", "positional")
 # Those that start a group, and so start with the initial noise. Every other stage keeps the noise it loads.
 NEW_NOISE = {"walk", "turn", "move-and-shoot", "positional"}
 # The rounds of the critic on one batch, and the least share of each source's variance it explains after them.
@@ -51,6 +54,12 @@ TINY = {
     "shoot_iterations": 2,
     "positional_iterations": 2,
 }
+
+
+def part(group: str) -> tuple[str, ...]:
+    """The stages of `group`, in order: the hand-overs that one test file plays."""
+    assert group in PARTS
+    return tuple(name for name in SEQUENCE if source_named(name).group == group)
 
 
 def gate_config() -> TrainConfig:

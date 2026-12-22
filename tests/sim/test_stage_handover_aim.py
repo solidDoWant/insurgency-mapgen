@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from tests.sim.handover_sequence import HandOver
+from tests.sim.handover_sequence import HandOver, part
 
 
 class TestAimStages(HandOver):
-    NAMES = ("turn", "static-fire", "track", "aim")
+    NAMES = part("aim")
