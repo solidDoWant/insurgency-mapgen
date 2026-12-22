@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import load_collision_mesh
-from mapgen.sim import level0env, weightmotion
+from mapgen.sim import level0env, rays, weightmotion
 from mapgen.sim.constants import TICK
 from mapgen.sim.hullfield import GRAVITY, PAD, HullField, build_field
 from mapgen.sim.jaxbatch import round_keys
@@ -420,11 +420,11 @@ def _wall_field() -> HullField:
 
 
 def test_the_ray_ring_reads_a_wall_of_the_hull_field_and_open_space_without_one() -> None:
-    position, yaw = jnp.zeros((1, 3), jnp.float32), jnp.zeros(1, jnp.float32)
-    open_ring = np.asarray(own_rays(None, position, yaw, 8))
+    kept, age, position = jnp.zeros((1, 8, 3)), jnp.zeros(1, jnp.int32), jnp.zeros((1, 3), jnp.float32)
+    open_ring = np.asarray(own_rays(None, kept, age, position))
     assert (open_ring[..., 0] == 1.0).all()
-    walled = np.asarray(own_rays(_wall_field(), position, yaw, 8))
-    # The first ray looks along the view (+x) and stops at the wall 100 units away; the one behind runs free.
+    walled = np.asarray(own_rays(_wall_field(), kept, age, position))
+    # The first ray looks along +x and stops at the wall 100 units away; the one behind runs free.
     assert walled[0, 0, 0] < 100.0 / RANGE
     assert walled[0, 4, 0] > 150.0 / RANGE
 
@@ -890,10 +890,16 @@ def test_level1_envs_casts_the_learners_ray_ring_on_the_region_hull_field() -> N
     hook = env._level0_hook
     assert hook is not None
     env.step(no_action_batch(env))
-    positions = jnp.asarray(np.asarray(env.batch.positions)[0, : env.learners])
-    ring = np.asarray(own_rays(hook.field, positions, jnp.zeros(env.learners), 8))
+    rings = _kept_rings(hook, env)
     # The fixture's walls are within the ray range of every spot in it, so the ring is not open space.
-    assert (ring[..., 0] < 1.0).any()
+    assert (rings[..., 0] < 1.0).any(axis=-1).all()
+
+
+def _kept_rings(hook: Level0Hook, env: Level1Env) -> np.ndarray[Any, Any]:
+    """The ray rings the hook keeps for the learners of `env`: R x L x N x 3."""
+    own = env.batch.hook_state[env.batch.hooks.index(hook)]
+    tree = jax.tree_util.tree_unflatten(hook._tree, [own[name] for name in hook._names])
+    return np.asarray(tree["rays"])
 
 
 @functools.cache
@@ -913,23 +919,56 @@ def _learners_in_a_yard() -> tuple[Any, HullField]:
     return level0env.reset(jax.random.key(3), config)[0], field
 
 
-@pytest.mark.parametrize("step", [32.0, 48.0])
-@pytest.mark.parametrize("crouch", [False, True])
-def test_the_hook_ray_ring_equals_the_ring_level0_casts_on_the_same_field(step: float, crouch: bool) -> None:
+@pytest.mark.parametrize(("step", "crouch"), [(32.0, False), (48.0, True)])
+def test_the_ring_of_the_hook_and_of_level_0_is_the_same_over_20_decisions_with_turns(
+    step: float, crouch: bool
+) -> None:
     state, field = _learners_in_a_yard()
     # The ring settings as a reset with `ray_step` and `ray_crouch` puts them in the state; a reset for each compiles
     # for 8 s.
     state = state._replace(ray_reach=reach_samples(step), ray_heights=stance_heights(crouch))
-    # The whole ring cast from where the learners stand.
-    state = jax.vmap(
-        lambda s: level0env._sweep(s, True), in_axes=(level0env.EPISODE_AXES,), out_axes=level0env.EPISODE_AXES
-    )(state)
-    learner = jax.tree.map(lambda a: a[:, level0env.LEARNER], state.motors)
-    ring = np.asarray(own_rays(field, learner.position, learner.yaw, 8, step=step, crouch=crouch))
-    cast = np.stack([np.asarray(v) for v in (state.ray_dist, state.ray_floor, state.ray_low)], axis=-1)
-    # Level 0 reads the field as packed heights (a quarter unit apart); the hook reads it whole.
-    np.testing.assert_allclose(ring, cast, atol=0.01)
-    assert (cast[..., 0] < 1.0).any()
+    axes = level0env.EPISODE_AXES
+    first = jax.jit(jax.vmap(lambda s: level0env._sweep(s, True), in_axes=(axes,), out_axes=axes))
+    later = jax.jit(jax.vmap(level0env._sweep, in_axes=(axes,), out_axes=axes))
+    read = jax.jit(jax.vmap(lambda s: level0env.knowledge(s).perception, in_axes=(axes,)))
+    hook = jax.jit(lambda ring, age, at: own_rays(field, ring, age, at, refresh=2, step=step, crouch=crouch))
+    state = state._replace(ray_stride=rays.stride(8, 2), ray_refresh=jnp.full(3, 2, jnp.int32))
+    learner = level0env.LEARNER
+    start, yaw = state.motors.position[:, learner], state.motors.yaw[:, learner]
+    ring = jnp.zeros((3, 8, 3), jnp.float32)
+    seen = []
+    for decision in range(20):
+        # A walk in a circle, with a turn of 37 degrees at each decision.
+        angle = jnp.float32(0.5 * decision)
+        at = start + 6.0 * decision * jnp.stack([jnp.cos(angle), jnp.sin(angle), jnp.float32(0.0)])
+        view = yaw + 37.0 * decision
+        motors = state.motors._replace(
+            position=state.motors.position.at[:, learner].set(at), yaw=state.motors.yaw.at[:, learner].set(view)
+        )
+        state = state._replace(motors=motors, step=jnp.full(3, decision, jnp.int32))
+        state = (later if decision else first)(state)
+        ring = hook(ring, jnp.full(3, decision, jnp.int32), at)
+        own = jax.vmap(lambda kept, look: rays.turned(kept, look, axis=0))(ring, view)
+        known = read(state)
+        cast = np.stack([np.asarray(v) for v in (known.ray_dist, known.ray_floor, known.ray_low)], axis=-1)
+        # Level 0 reads the field as packed heights (a quarter unit apart); the hook reads it whole.
+        np.testing.assert_allclose(np.asarray(own), cast, atol=0.01, err_msg=f"decision {decision}")
+        seen.append(cast)
+    assert (np.stack(seen)[..., 0] < 1.0).any()
+    # A part of the ring is old at each decision, so the two agree on the old values too.
+    fresh = np.asarray(hook(ring, jnp.zeros(3, jnp.int32), at))
+    assert np.abs(fresh - np.asarray(ring)).max() > 0.05
+
+
+def test_the_hook_casts_the_whole_ring_only_when_a_life_starts() -> None:
+    state, field = _learners_in_a_yard()
+    at = state.motors.position[:, level0env.LEARNER]
+    marked = jnp.full((3, 8, 3), 7.0, jnp.float32)
+    # The second bot starts a life; the others cast slot 3 of the ring's 8 parts.
+    ring = np.asarray(own_rays(field, marked, jnp.asarray([3, 0, 11]), at))
+    kept = (ring == 7.0).all(axis=-1)
+    others = [slot != 3 for slot in range(8)]
+    assert kept.tolist() == [others, [False] * 8, others]
 
 
 def test_the_batch_knows_which_way_each_bodys_motor_faces() -> None:

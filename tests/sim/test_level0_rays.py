@@ -49,6 +49,29 @@ def test_the_ring_turns_with_the_yaw() -> None:
     assert turned[0] > ahead[0]
 
 
+def test_after_a_quarter_turn_on_the_spot_the_kept_wall_is_at_once_in_the_right_slot() -> None:
+    field = _field((100.0, -150.0, 0.0, 120.0, 150.0, 120.0))
+    kept = _cast(field, [0.0, 0.0, 0.0])[0]
+    for yaw in (90.0, -90.0, 450.0):
+        fresh = _cast(field, [0.0, 0.0, 0.0], yaw=yaw)[0]
+        np.testing.assert_allclose(np.asarray(rays.turned(kept, jnp.float32(yaw))), fresh, atol=1e-3)
+    # Between two rays, slot 0 is the nearest: a ring of 8 has one each 45 degrees.
+    assert rays.turned(jnp.arange(N), jnp.float32(20.0))[0] == 0
+    assert rays.turned(jnp.arange(N), jnp.float32(25.0))[0] == 1
+    assert rays.turned(jnp.arange(N), jnp.float32(-25.0))[0] == N - 1
+
+
+def test_level_0s_input_turns_the_kept_ring_and_casts_no_ray_for_it() -> None:
+    state, _ = level0env.reset(jax.random.key(0), RINGED)
+    kept = jnp.broadcast_to(jnp.arange(N, dtype=jnp.float32), state.ray_dist.shape)
+    motors = state.motors._replace(
+        yaw=state.motors.yaw.at[:, level0env.LEARNER].set(jnp.array([0.0, 45.0, 90.0, 270.0]))
+    )
+    state = state._replace(ray_dist=kept, motors=motors)
+    seen = jax.vmap(lambda s: level0env.knowledge(s).perception.ray_dist, in_axes=(level0env.EPISODE_AXES,))(state)
+    assert np.asarray(seen)[:, 0].tolist() == [0.0, 1.0, 2.0, 6.0]
+
+
 def test_a_drop_ahead_reads_as_a_negative_floor_and_a_step_up_is_not_a_drop() -> None:
     ledge = _field((-300.0, -300.0, -20.0, 60.0, 300.0, 0.0), (60.0, -300.0, -80.0, 300.0, 300.0, -60.0), ground=False)
     floor = _cast(ledge, [0.0, 0.0, 0.0])[1]

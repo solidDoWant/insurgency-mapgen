@@ -275,7 +275,7 @@ def test_a_run_that_may_order_a_launcher_shot_refuses_a_level0_without_launcher_
         refuse_untrained_launcher(pinned, level1, cache_share)
 
 
-@pytest.mark.parametrize("update", [{"ray_crouch": True}, {"ray_step": 48.0}])
+@pytest.mark.parametrize("update", [{"ray_crouch": True}, {"ray_step": 48.0}, {"ray_refresh": 4}])
 def test_a_checkpoint_with_a_ray_ring_of_other_settings_than_level1_casts_is_refused(
     tmp_path: Path, update: dict[str, Any]
 ) -> None:
@@ -300,6 +300,14 @@ def test_a_checkpoint_with_a_ray_ring_cast_before_the_hull_fix_is_refused_whatev
         pin_level0(_checkpoint(tmp_path, old), examiner=_no_exams)
     plain = fingerprint.level0_fingerprint(TrainConfig(orders=False))
     assert "cast" not in plain["layout"]["rays"]
+
+
+def test_a_checkpoint_with_a_ray_ring_kept_by_view_is_refused(tmp_path: Path) -> None:
+    def old(document: dict[str, Any]) -> None:
+        document["layout"]["rays"]["cast"] = 2
+
+    with pytest.raises(Level0PinError, match=r"layout field `rays` differs"):
+        pin_level0(_checkpoint(tmp_path, old), examiner=_no_exams)
 
 
 def test_the_pinned_switches_are_those_the_checkpoint_was_trained_with(tmp_path: Path) -> None:

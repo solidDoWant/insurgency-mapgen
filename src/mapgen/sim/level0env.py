@@ -279,6 +279,7 @@ class Level0EnvError(ValueError):
 
 RAY_STEP: Final = rays.STEP
 DEFAULT_RAY_STEP: Final = 32.0
+DEFAULT_RAY_REFRESH: Final = rays.REFRESH
 
 
 # The default terrain shares, and those a ladder-training run draws: it also starts episodes on the ground at the
@@ -366,7 +367,7 @@ class Level0Config:
     # a full sweep of the ring takes (each decision refreshes 1/`ray_refresh` of it; the rest keep their values).
     # The defaults (with rays on) are the in-game setting: 2,560 traces a second for 32 rays.
     rays: int = 0
-    ray_refresh: int = 8
+    ray_refresh: int = DEFAULT_RAY_REFRESH
     # Cheaper rays, which change what the policy sees (the defaults are the full ring): the distance between the
     # samples along a ray (`RANGE` must be a multiple of it), and whether the crouched hull is walked too (off: the
     # `low` run reads 0).
@@ -958,7 +959,8 @@ class Level0State(NamedTuple):
     sight_origin: Any  # 4: the corner, the bottom and the cell size of the episode's map's sight field
     has_hull: Any  # the episode's map has a field: the hull moves against the mesh, else on the nav ground
     has_target: Any  # the episode has a target (else it is parked, unseen and unhittable)
-    ray_dist: Any  # N: the ring's last values (`mapgen.sim.rays`), N = 0 without a ring
+    # N: the ring's last values, by world direction (`mapgen.sim.rays`), N = 0 without a ring
+    ray_dist: Any
     ray_floor: Any  # N
     ray_low: Any  # N
     ray_refresh: Any  # the decisions a full sweep of the ring takes
@@ -1891,16 +1893,19 @@ def _sweep(state: Level0State, whole_ring: bool = False) -> Level0State:
     learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
     grid = (state.hull_heights, None, state.hull_origin, state.map_id)
     slots = jnp.arange(count) if whole_ring else rays.due(state.ray_stride, state.ray_refresh, state.step)
-    dist, floor, low = rays.cast(
-        grid, learner.position, learner.yaw, count, slots=slots, reach=state.ray_reach, heights=state.ray_heights
+    dist, floor, low = rays.recast(
+        (state.ray_dist, state.ray_floor, state.ray_low),
+        grid,
+        learner.position,
+        slots,
+        reach=state.ray_reach,
+        heights=state.ray_heights,
     )
-    open_ground = ~state.has_hull
-    dist, floor, low = (jnp.where(state.has_hull, v, 0.0) for v in (dist, floor, low))
-    dist = jnp.where(open_ground, 1.0, dist)
+    # A map with no hull field reads open space.
     return state._replace(
-        ray_dist=state.ray_dist.at[slots].set(dist),
-        ray_floor=state.ray_floor.at[slots].set(floor),
-        ray_low=state.ray_low.at[slots].set(low),
+        ray_dist=jnp.where(state.has_hull, dist, 1.0),
+        ray_floor=jnp.where(state.has_hull, floor, 0.0),
+        ray_low=jnp.where(state.has_hull, low, 0.0),
     )
 
 
@@ -2132,9 +2137,9 @@ def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
             weight=state.weight_input,
         ),
         perception=Perception(
-            ray_dist=state.ray_dist,
-            ray_floor=state.ray_floor,
-            ray_low=state.ray_low,
+            ray_dist=rays.turned(state.ray_dist, learner.yaw),
+            ray_floor=rays.turned(state.ray_floor, learner.yaw),
+            ray_low=rays.turned(state.ray_low, learner.yaw),
             exposure=_exposure(state) if exposed else jnp.zeros((), jnp.float32),
             armour=None if state.armour_read is None else level0loadout.armour_seen(state.armour_read),
         ),

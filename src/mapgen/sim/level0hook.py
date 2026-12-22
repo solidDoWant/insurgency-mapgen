@@ -482,27 +482,47 @@ def delayed_order[Queued](queue: Any, order: Queued, early: Any = False) -> tupl
 
 def own_rays(
     field: HullField | None,
+    kept: Any,
+    age: Any,
     position: Any,
-    yaw: Any,
-    count: int,
     *,
+    refresh: int = ray_ring.REFRESH,
     step: float = DEFAULT_RAY_STEP,
     crouch: bool = False,
 ) -> jax.Array:
-    """P x `count` x 3: the ray ring (`mapgen.sim.rays`: distance, floor and crouch gain of each ray, the first
-    along the view) of bots at `position` (P x 3) looking along `yaw` (P, degrees) on `field`. Without a field the
-    ring reads open space (full distance, level floor), as level 0 does on a map with no hull field. The ring samples
-    every `step` units and walks the crouched hull too with `crouch`, as level 0's `ray_step` and `ray_crouch`."""
-    bots = jnp.shape(yaw)[0]
+    """The ray rings (`mapgen.sim.rays`: distance, floor and crouch gain of each ray, by world direction) of bots at
+    `position` (P x 3) on `field` after this decision, from the rings `kept` (P x N x 3) of the last one. As in level
+    0's own environment, a decision casts one of the `refresh` parts of the ring, and the first one of a life (`age`,
+    P: the decisions since its start) the whole ring. Without a field the ring reads open space (full distance, level
+    floor), as level 0 does on a map with no hull field. The ring samples every `step` units and walks the crouched
+    hull too with `crouch`, as level 0's `ray_step` and `ray_crouch`. `mapgen.sim.rays.turned` gives the input."""
+    kept = jnp.asarray(kept, jnp.float32)
+    count = kept.shape[-2]
     if field is None or count == 0:
-        open_ring = jnp.zeros((bots, count, 3), jnp.float32)
-        return open_ring.at[..., 0].set(1.0)
+        return jnp.zeros_like(kept).at[..., 0].set(1.0)
     grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
     reach, heights = ray_ring.reach_samples(step), ray_ring.stance_heights(crouch)
-    dist, floor, low = jax.vmap(lambda p, y: ray_ring.cast(grid, p, y, count, reach=reach, heights=heights))(
-        position, yaw
-    )
-    return jnp.stack([dist, floor, low], axis=-1).astype(jnp.float32)
+    offsets = ray_ring.stride(count, refresh)
+
+    def cast(slots_of: Callable[[Any], Any], rings: Any) -> Any:
+        def one(ring: Any, at: Any, decision: Any) -> Any:
+            runs = (ring[:, 0], ring[:, 1], ring[:, 2])
+            new = ray_ring.recast(runs, grid, at, slots_of(decision), reach=reach, heights=heights)
+            return jnp.stack(new, axis=-1)
+
+        return jax.vmap(one)(rings, position, age)
+
+    rings = cast(lambda decision: ray_ring.due(offsets, refresh, decision), kept)
+    # A loop of at most one pass, not a choice: `vmap`ped over the rounds, a choice would cast the whole ring in every
+    # tick, and the loop does it only in a tick in which a life starts.
+    new = age == 0
+
+    def whole(state: tuple[Any, Any]) -> tuple[Any, Any]:
+        full = cast(lambda decision: jnp.arange(count), state[1])
+        return jnp.bool_(False), jnp.where(new[:, None, None], full, state[1])
+
+    _, rings = jax.lax.while_loop(lambda state: state[0], whole, (new.any(), rings))
+    return rings
 
 
 def learned_intents(action: Any, own: Level0Input, order: Order) -> IntentArrays:
@@ -829,10 +849,10 @@ class Level0Hook:
     `field` (the hull field of the map; without one the ring reads open space, see `own_rays`). `switches` are the
     switches of level 0's own environment it was trained with (`Level0Switches`): its motor leans, has an eye that
     follows its stance and lowers its weapon as there; `slides` lets its slide intent through (the stage's `slide`
-    feature); `ray_step` and `ray_crouch` are the ring settings of level 0's environment. `gun_catalogue` names the
-    gun of each row of the engagement's catalogue (`mapgen.sim.jaxbatch.JaxEngagement`), the agents' own guns first:
-    the recoil and the weapon input of a learner are those of the gun in its hand (``gun_row`` of the core state),
-    also after a switch or a pickup."""
+    feature); `ray_refresh`, `ray_step` and `ray_crouch` are the ring settings of level 0's environment.
+    `gun_catalogue` names the gun of each row of the engagement's catalogue (`mapgen.sim.jaxbatch.JaxEngagement`),
+    the agents' own guns first: the recoil and the weapon input of a learner are those of the gun in its hand
+    (``gun_row`` of the core state), also after a switch or a pickup."""
 
     def __init__(
         self,
@@ -852,6 +872,7 @@ class Level0Hook:
         jump_orders: bool = False,
         ray_step: float = DEFAULT_RAY_STEP,
         ray_crouch: bool = False,
+        ray_refresh: int = ray_ring.REFRESH,
         pickups: bool = False,
         gun_catalogue: Sequence[str | DrawnGun] = (),
         sights: bool = False,
@@ -898,7 +919,9 @@ class Level0Hook:
         # Whether every bot can jump, and whether the learners' jumps are ordered as the scripted bots' are: the
         # scripted level 0 presses no key by its own choice, a learned one does.
         self.jumping, self.jump_orders = jumps, jump_orders
-        self.ray_step, self.ray_crouch = ray_step, ray_crouch
+        self.ray_step, self.ray_crouch, self.ray_refresh = ray_step, ray_crouch, ray_refresh
+        if rays % ray_refresh:
+            raise ValueError(f"a ring of {rays} rays does not divide into {ray_refresh} parts")
         self.scripted_teams = tuple(sorted(set(scripted_teams) - ({team} if level0 is not None else set())))
 
     def _motion_curves(self, players: int) -> jax.Array:
@@ -1057,6 +1080,9 @@ class Level0Hook:
             "ordered_to": np.full((rounds, learned), -1, np.int32),
             "stays": np.zeros((rounds, learned), np.bool_),
             **self._launcher_state(batch, rounds, learned),
+            # Each learner's ray ring by world direction, and the decisions since its life began (`own_rays`).
+            "rays": np.zeros((rounds, learned, self.rays, 3), np.float32),
+            "ray_age": np.zeros((rounds, learned), np.int32),
         }
         if self.field is not None and self.field.gates is not None:
             # The time from which each door stands open (`mapgen.sim.doors.walk_through`).
@@ -1144,6 +1170,7 @@ class Level0Hook:
             self.jump_orders,
             self.ray_step,
             self.ray_crouch,
+            self.ray_refresh,
             self._tree,
             tuple(self._names),
             self.pickups,
@@ -1181,6 +1208,7 @@ class Level0Hook:
             mine["queue"],
             None,
         )
+        rings = mine["rays"]
         sightings = (mine["sighted"], mine["seen_times"], mine["seen_points"])
         ordered = (mine["ordered_to"], mine["stays"])
         script_queue, hands, launches = mine["script_queue"], mine.get("hands"), None
@@ -1205,17 +1233,19 @@ class Level0Hook:
             # A hit, a blast or a landing throws the view the bot sees off, not the line of its bullets.
             punch = mine["view_punch"]
             seen_yaw, seen_pitch = clamp_view(mine_motors.yaw + punch[:, 0], mine_motors.pitch + punch[:, 1])
+            rings = own_rays(
+                self.field,
+                rings,
+                mine["ray_age"],
+                positions[learners],
+                refresh=self.ray_refresh,
+                step=self.ray_step,
+                crouch=self.ray_crouch,
+            )
             inputs = learner_input(
                 mine_motors,
                 mine["velocity"][:count],
-                own_rays(
-                    self.field,
-                    positions[learners],
-                    mine_motors.yaw,
-                    self.rays,
-                    step=self.ray_step,
-                    crouch=self.ray_crouch,
-                ),
+                jax.vmap(lambda ring, yaw: ray_ring.turned(ring, yaw, axis=0))(rings, mine_motors.yaw),
                 now,
                 ammo_estimate=ammo,
                 reloading=core["reloading"][learners],
@@ -1419,6 +1449,8 @@ class Level0Hook:
             "ordered_to": ordered[0],
             "stays": ordered[1],
             **drawn,
+            "rays": rings,
+            "ray_age": mine["ray_age"] + 1,
         }
         if "recoil" in mine:
             tree["recoil"] = mine["recoil"]
@@ -2293,6 +2325,7 @@ class Level0Hook:
             "sighted": jnp.where(back[: self._learners], -1, mine["sighted"]),
             "ordered_to": jnp.where(back[: self._learners], -1, mine["ordered_to"]),
             **self._renewed_hands(mine, back[: self._learners]),
+            "ray_age": jnp.where(back[: self._learners], 0, mine["ray_age"]),
             "view_punch": jnp.where(back[: self._learners, None], 0.0, mine["view_punch"]),
             "guard": jax.tree.map(
                 lambda fresh, old: jnp.where(back[self._learners :], fresh, old),
