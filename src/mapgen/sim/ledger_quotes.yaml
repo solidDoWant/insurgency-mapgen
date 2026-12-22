@@ -46,5 +46,7 @@ tests/sim/test_stance_room.py::test_a_prone_bot_gets_up_as_far_as_the_ceiling_le
 tests/sim/test_stuckguard.py::test_the_stuck_start_jump_side_and_end_follow_the_plugins_guard: "the plugin's own guard, played beside the simulator"
 tests/sim/test_viewpunch.py::test_a_bullet_throws_the_view_up_by_its_damage_and_the_place_it_hits: "static read of the view punch in the damage code of the player, stated in the test"
 tests/sim/test_viewpunch.py::test_a_landing_throws_the_view_up_by_its_speed: "static read of `CINSGameMovement::DoFallEffects` with the theater keys `stamina/land_viewpunch_*`"
+tests/sim/test_water.py::test_a_burning_player_who_steps_into_water_is_out_and_the_fire_lights_no_one_in_it: "static read of `CINSPlayer::FlameThink`: out from 1 unit of water"
+tests/sim/test_water.py::test_water_slows_a_player_by_its_depth_and_the_stance: "static read of `CINSGameMovement::CheckWater` and `GetStanceMaxSpeed`: 12 and 42 units, 0.72"
 tests/sim/test_weaponlights.py::test_a_laser_changes_no_shot_and_an_order_without_an_accessory_lights_nothing: "static read: no spread, recoil or aim code of the server calls `IsLasersightsOn`"
 tests/sim/test_weaponlights.py::test_a_stock_bot_notices_the_spot_of_a_light_within_its_range: "static read of `CINSPlayer::PostThink`: 500 units for a flashlight, 300 for a laser"

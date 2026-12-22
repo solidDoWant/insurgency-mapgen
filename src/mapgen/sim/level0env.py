@@ -71,6 +71,7 @@ from mapgen.sim import (
     sightfield,
     target_styles,
     viewpunch,
+    water,
     weapon_stats,
     weightmotion,
 )
@@ -1043,6 +1044,8 @@ class Level0State(NamedTuple):
     # (`_carries_out`), and whether the bot has carried the order out.
     watched: Any = None
     carried_out: Any = None
+    # The water boxes of each map (`mapgen.sim.water.boxes`; shared).
+    water: Any = None
 
 
 # The fields of `Level0State` that hold one table per map, shared by every episode of the batch: an episode reads
@@ -1070,6 +1073,7 @@ SHARED_FIELDS: Final = (
     "ladder_ends",
     "launcher_arming",
     "passage",
+    "water",
 )
 # The `in_axes` / `out_axes` of a `jax.vmap` over the episodes of a `Level0State`.
 EPISODE_AXES: Final[Any] = Level0State._make(None if name in SHARED_FIELDS else 0 for name in Level0State._fields)
@@ -3084,6 +3088,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         melee=_melee_of(state),
         body_fits=_body_fits(state, before),
         grounded=True if state.fall_speed is None else state.fall_speed[LEARNER] <= 0.0,
+        water=water.depth(jnp, state.water[state.map_id], agents[LEARNER]),
         **lowering,
         **_through(state, model),
         foe=target.position,
@@ -3121,6 +3126,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         turns=target_turns,
         body_fits=_body_fits(state, target),
         **_through(state, target_hits),
+        water=water.depth(jnp, state.water[state.map_id], agents[TARGET]),
     )
     return _Motion(key, history, applied, lag, before, learner, target, crouch, style, walk)
 
@@ -3958,6 +3964,7 @@ TABLE_FIELDS: Final = {
     "round_materials": "round_materials",
     "ladder_ends": "ladder_ends",
     "passage": "passage",
+    "water": "water",
 }
 
 
@@ -4669,9 +4676,10 @@ def _climb_fields(config: Level0Config, tables: MapTables) -> dict[str, Any]:
     without ladders too: a movement order's move point is searched from it (`_route_ordered`)."""
     if not config.ladder_training:
         start = {"route_at": jnp.zeros(config.batch, jnp.int32)} if config.orders else {}
-        return {"ladder_ends": tables.ladder_ends, **start}
+        return {"ladder_ends": tables.ladder_ends, "water": tables.water, **start}
     return {
         "ladder_ends": tables.ladder_ends,
+        "water": tables.water,
         "climb_link": jnp.full((config.batch, 2), -1, jnp.int32),
         "climb_time": jnp.zeros((config.batch, 2), jnp.int32),
         "route_at": jnp.zeros(config.batch, jnp.int32),

@@ -14,12 +14,17 @@ the matrix) and the nav hash. Areas keep their ids and their order in the source
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Final
 
 import numpy as np
 import numpy.typing as npt
 
 from mapgen.sim.map import SimDoor, SimEdge, SimMap, SimMapError
 from mapgen.sim.regions import Region
+from mapgen.sim.water import touching
+
+# Units past the edge of its areas that a region keeps the water of.
+WATER_MARGIN: Final = 64.0
 
 
 def _sub_matrix(matrix: npt.NDArray[np.uint8], rows: npt.NDArray[np.intp]) -> npt.NDArray[np.uint8]:
@@ -43,6 +48,9 @@ def region_sim_map(source: SimMap, region: Region) -> SimMap:
         crossings = tuple(c for c in door.crossings if c[0] in wanted and c[1] in wanted)
         return replace(door, crossings=crossings) if crossings else None
 
+    # A player steps a little past the edge of an area.
+    corners = np.array([c[:2] for i in rows for c in source.areas[i].corners]).reshape(-1, 2)
+    corners = np.concatenate([corners - WATER_MARGIN, corners + WATER_MARGIN])
     doors = tuple(d for d in map(cut_door, source.doors) if d is not None)
     return SimMap(
         map_name=region.name,
@@ -58,4 +66,5 @@ def region_sim_map(source: SimMap, region: Region) -> SimMap:
         blocked_links=frozenset(link for link in source.blocked_links if link[0] in wanted and link[1] in wanted),
         fog_controllers=source.fog_controllers,
         fog_volumes=source.fog_volumes,
+        water=touching(source.water, corners.min(axis=0), corners.max(axis=0)),
     )

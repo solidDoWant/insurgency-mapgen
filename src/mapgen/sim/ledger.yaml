@@ -746,13 +746,13 @@ rows:
     owner: "#50: signed as later, with the map features"
   - id: move.water
     rule: "Water slows a player by its depth over the feet, and keeps them from going prone."
-    source: not_modelled
-    value: "the motors play no water yet. A map file holds the water, and the walk times between areas take the slower speed (`mapgen.sim.water`: 0.72 of a run from 12 units over the feet, a walk from 42)."
-    implemented_at: []
-    engine_check: none
-    parity_case: none
-    used_by: [level0]
-    owner: "#4505: the owner wants it played (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
+    source: engine
+    value: "Static read of `CINSGameMovement::CheckWater`, `GetStanceMaxSpeed` and `CanChangeStance`. From 12 units of water over the feet a standing player runs and sprints at 0.72 of the speed (the game's default, no theater in use sets it) and nobody goes prone. From 42 units on nobody goes faster than a walk (80 units a second, 46 crouched). A prone player is not slowed. Three of the 13 checkpoint maps have such water: buhriz (16.4% of the floor is wet, deepest 48 units), heights (5.1%, 80) and market (5.3%, 60). The water is the bounding box of each brush. The walk times of routes and level 2 read the depth at 8 places on each half of a link. A bot notices water by its own speed. No input tells it of water ahead."
+    implemented_at: [mapgen.sim.water.slowed]
+    engine_check: tests/sim/test_water.py::test_water_slows_a_player_by_its_depth_and_the_stance
+    parity_case: wade_distance
+    used_by: [movement, level0, level1, level2]
+    owner: "#4505"
   - id: move.drowning
     rule: "A player with the eyes under water cannot fire, and drowns when the air runs out."
     source: not_modelled
@@ -1782,14 +1782,23 @@ rows:
     used_by: []
     owner: "#4036: later, with the server plugins"
   - id: explosives.fire_out
-    rule: "Water and some grenades put out a fire."
+    rule: "Water puts out a burning player, and a molotov or an incendiary grenade does nothing in it."
+    source: engine
+    value: "Static read of `CINSPlayer::FlameThink`, `CAOEGrenade::DoAreaDamage` and the `DetonateUnderwater` key: a burning player with 1 unit of water or more over the feet is put out. The key is 0 only for the molotov and the anm14, so in water they are removed with no effect. Players burn only with the switch for a server plugin (`ExplosiveFeatures.player_burn`), so without it only the second half plays. The fire on the ground beside the water still hurts a player who stands in it. No grenade puts out the fire of another. A sprinkler does (`explosives.sprinkler`)."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: tests/sim/test_water.py::test_a_burning_player_who_steps_into_water_is_out_and_the_fire_lights_no_one_in_it
+    parity_case: unguarded
+    used_by: [level1, level2]
+    owner: "#4505"
+  - id: explosives.sprinkler
+    rule: "A sprinkler on the ceiling that takes damage runs for a time and puts out the fires under it."
     source: not_modelled
-    value: "a fire burns for its whole time. The rule was not read in the library."
+    value: "no sprinklers. Static read of `CINSSprinkler`: any damage starts it, and it runs for 30 s. Damage other than fire breaks and stops it when it was already hit once by such damage. While it runs it looks once a second for a molotov or incendiary fire within 112 units to each side (a square) and down to the floor. It puts that fire out 2 s later (4 s for a grenade that can be cooked). Two of the 13 checkpoint maps have them: embassy 41, ministry 42. How often a fire burns under one was not counted. The library also has a map trigger that puts out fires. No checkpoint map has one."
     implemented_at: []
     engine_check: none
-    parity_case: none
+    parity_case: not_modelled
     used_by: [level0]
-    owner: "#4505: the owner wants it played (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
+    owner: "#4505: open. Left out by an agent on 2026-12-22, because the map files hold no sprinklers. The owner has not decided it"
   - id: w53.grenade_reaction
     rule: "A target runs straight away from a grenade that has lain for the reaction time."
     source: human_trace

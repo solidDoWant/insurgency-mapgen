@@ -43,6 +43,8 @@ FLOOR: Point = (192.0, 0.0, 0.0)
 def _yard(kind: str) -> RegionSource:
     if kind == "stairs":
         return world.yard(world.STAIR_TOP, stairs=True)
+    if kind.startswith("flooded"):
+        return world.flooded(world.yard(), float(kind.removeprefix("flooded_")))
     return world.yard(ladder=kind == "ladder", wall=kind == "wall")
 
 
@@ -110,6 +112,12 @@ def _wall_walk(level: str) -> float:
     # The field stops a hull to within one of its cells.
     assert reached <= world.WALL - HULL_HALF_WIDTH + CELL, "the bot is in the wall"
     return reached
+
+
+def _wade(depth: int, level: str) -> float:
+    """The flat distance walked in one second on a flat floor under `depth` units of water."""
+    trace = _trace(f"flooded_{depth}", level, FLAT_START, FLAT_GOAL, 12)
+    return float(np.linalg.norm(trace.positions[9, :2] - np.asarray(FLAT_START[:2])))
 
 
 def _side_walk(level: str) -> float:
@@ -511,6 +519,8 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "stair_down_steps": (_stair_down, 0.0),
     "drop_damage": (_drop_damage, 0.01),
     "drop_landing_steps": (_drop_landing, 0.0),
+    "wade_distance": (functools.partial(_wade, 20), 1.0),
+    "deep_wade_distance": (functools.partial(_wade, 50), 1.0),
     "landing_view": (_landing_view, 0.01),
     "drop_drift": (_drop_drift, 1.0),
     "ladder_height": (_ladder_mounts, 1.0),
@@ -654,6 +664,8 @@ MOVE_RULES = (
     "drop_drift",
     "ladder_height",
     "ladder_climb_steps",
+    "wade_distance",
+    "deep_wade_distance",
 )
 PUPPET_RULES = (
     *GUN_RULES,

@@ -30,7 +30,7 @@ from mapgen.sim.level0hook import Level0Switches, scripted_level0
 from mapgen.sim.level0recoil import kick_before_shot
 from mapgen.sim.level0tables import region_world
 from mapgen.sim.level1env import Action, Level0Plug, Level1Config, Level1Env, Opponents, no_action
-from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap, visibility_matrix
+from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap, visibility_matrix, with_water
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource
 from mapgen.sim.settings import Concealment, GameSettings, PositionNoise
@@ -147,6 +147,12 @@ def yard(
             (corner - 8.0, corner - 8.0, 0.0, far, corner, top + 100.0),
         ]
     return RegionSource(replace(nav, ray_visibility=nav.visibility), _box_mesh(boxes))
+
+
+def flooded(source: RegionSource, depth: float) -> RegionSource:
+    """`source` with water `depth` deep over its floor."""
+    side = 2.0 * SIDE * SPACING
+    return RegionSource(with_water(source.sim, [((-side, -side, -20.0), (side, side, depth))]), source.mesh)
 
 
 def nearest_area(source: RegionSource, point: Point) -> int:

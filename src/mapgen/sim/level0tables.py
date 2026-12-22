@@ -14,7 +14,7 @@ import jax
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import hullfield, hullroutes, lowcover
+from mapgen.sim import hullfield, hullroutes, lowcover, water
 from mapgen.sim.curriculum import TERRAIN_KINDS
 from mapgen.sim.doors import DoorGates, all_gates, gates_of
 from mapgen.sim.micromaps import MicroMap
@@ -458,6 +458,7 @@ class MapTables(NamedTuple):
     # M x A x D x 2 x 3: the foot and the far end of each ladder link (`ladder_ends`), NaN off ladders. Without
     # `Level0Config.ladder_training` it is `NO_LADDER_ENDS`, so every table stays an array.
     ladder_ends: Any
+    water: Any  # M x W x 2 x 3: the water boxes of each map (`mapgen.sim.water.boxes`)
     # The way through the doors that a player opens; None when no map of the sources has such a door.
     passage: Any = None
 
@@ -544,6 +545,7 @@ def map_tables(config: Level0Config) -> MapTables:
             edge_counts=count_of,
             ladder_ends=ladder_ends(maps, *shape) if config.ladder_training else NO_LADDER_ENDS,
             passage=passage,
+            water=water.boxes([_water_of(m, config.region_sources) for m in maps]),
         )
         # Only the device copy is kept: the host arrays are dropped when this returns.
         tables = jax.tree.map(lambda a: jax.device_put(np.asarray(a)), host)
@@ -552,6 +554,12 @@ def map_tables(config: Level0Config) -> MapTables:
             tables = tables._replace(round_heights=tables.hull_heights, round_origin=tables.hull_origin)
     _TABLES[cache_key] = tables
     return tables
+
+
+def _water_of(m: MicroMap | Region, sources: Mapping[str, RegionSource] | None) -> tuple[water.Box, ...]:
+    """The water of the map a region is cut from; a micro-map has none."""
+    source = None if sources is None or not isinstance(m, Region) else sources.get(m.map_name)
+    return () if source is None else source.sim.water
 
 
 def _maps_fingerprint(maps: tuple[MicroMap | Region, ...], sources: Mapping[str, RegionSource] | None = None) -> bytes:
@@ -569,4 +577,5 @@ def _maps_fingerprint(maps: tuple[MicroMap | Region, ...], sources: Mapping[str,
         digest.update(repr(getattr(m, "edge_kinds", None)).encode())
         source = None if sources is None or not isinstance(m, Region) else sources.get(m.map_name)
         digest.update(b"-" if source is None else source.digest.encode())
+        digest.update(repr(_water_of(m, sources)).encode())
     return digest.digest()
