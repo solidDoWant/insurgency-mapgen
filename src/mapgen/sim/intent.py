@@ -22,7 +22,9 @@ STRAFE_SHOOT = "strafe_shoot"
 PRIMITIVES = (PIE_CORNER, PEEK, STRAFE_SHOOT)
 # The fire modes in the order of `mapgen.sim.jaxmotor` (FIRE_AUTO, FIRE_SEMI, FIRE_BURST).
 FIRE_MODES = ("auto", "semi", "burst")
-FLAGS = ("prone", "weapon_switch", "switch", "slide", "use", "bipod")
+# The order to go back to the mode that the gun starts in (`jaxmotor.FIRE_WEAPON`).
+OWN_MODE = "own"
+FLAGS = ("prone", "weapon_switch", "switch", "slide", "use", "bipod", "sights")
 
 
 @dataclass(frozen=True)
@@ -58,13 +60,16 @@ class Intent:
     it does nothing when drops are off. `throw_kind` (one of
     `mapgen.sim.explosive_use.KINDS` or `FIRE_KINDS`) and `throw_area` (a nav area) ask for an explosive of that kind
     on that area; they come together, and level 0 refuses a throw the bot cannot make. `prone` overrides `crouch`.
-    `lean` is -1 (left), 0 or 1 (right). `fire_mode` is one of `FIRE_MODES`, None for the gun's own. `weapon_switch`
+    `lean` is -1 (left), 0 or 1 (right). `fire_mode` is one of `FIRE_MODES`, or
+    `OWN_MODE` for the mode that the gun starts in; None orders none. `weapon_switch`
     swaps the primary and the secondary, `switch` takes the launcher out or puts it away.
     `slide` asks for a slide out of a sprint. `bipod` holds the bipod down. `view_change` is the yaw and the pitch (up)
     in degrees that the bot turns its own view by until the next decision, and 0. `aim_heights` are the heights above a
     target's feet to aim at when it stands, crouches and lies. `primitive_hold` is the seconds that a peek stays out,
     None for `PEEK_HOLD`.
-    `use` presses the use key, which takes the item that the bot looks at.
+    `sights` holds the aim button, which raises the sights of a gun.
+    `use` presses the use key, which takes the item that the bot looks at. `jump` holds the jump key; one press is one
+    jump, and the key has to be up before the next. None: a bot that never jumps by order.
     """
 
     move_to: int | None = None
@@ -87,6 +92,8 @@ class Intent:
     slide: bool = False
     use: bool = False
     bipod: bool = False
+    sights: bool = False
+    jump: bool | None = None
     view_change: Vec3 | None = None
     aim_heights: Vec3 | None = None
     primitive_hold: float | None = None
@@ -97,8 +104,8 @@ class Intent:
         kinds = (*KINDS, *FIRE_KINDS)
         if self.throw_kind is not None and self.throw_kind not in kinds:
             raise PolicyFormatError(f"intent.throw_kind: {self.throw_kind!r} is not one of {kinds}")
-        if self.fire_mode is not None and self.fire_mode not in FIRE_MODES:
-            raise PolicyFormatError(f"intent.fire_mode: {self.fire_mode!r} is not one of {FIRE_MODES}")
+        if self.fire_mode is not None and self.fire_mode not in (*FIRE_MODES, OWN_MODE):
+            raise PolicyFormatError(f"intent.fire_mode: {self.fire_mode!r} is not one of {(*FIRE_MODES, OWN_MODE)}")
         if self.lean not in {-1, 0, 1}:
             raise PolicyFormatError("intent.lean: expected -1, 0 or 1")
 
@@ -117,6 +124,8 @@ class Intent:
         for key in FLAGS:
             if getattr(self, key):
                 extra[key] = True
+        if self.jump is not None:
+            extra["jump"] = self.jump
         if self.lean:
             extra["lean"] = self.lean
         if self.fire_mode is not None:
@@ -162,7 +171,7 @@ class Intent:
         throw_kind = d.get("throw_kind")
         if throw_kind is not None and not isinstance(throw_kind, str):
             raise PolicyFormatError(f"{where}.throw_kind: expected a string")
-        for key in FLAGS:
+        for key in (*FLAGS, "jump"):
             if not isinstance(d.get(key, False), bool):
                 raise PolicyFormatError(f"{where}.{key}: expected a boolean")
         fire_mode = d.get("fire_mode")
@@ -196,6 +205,7 @@ class Intent:
             primitive_hold=None
             if d.get("primitive_hold") is None
             else _number(d["primitive_hold"], f"{where}.primitive_hold"),
+            jump=None if "jump" not in d else bool(d["jump"]),
             **{key: bool(d.get(key, False)) for key in FLAGS},
         )
 
@@ -213,6 +223,7 @@ class IntentPolicy(Protocol):
 __all__ = [
     "FIRE_MODES",
     "INTENT_SCHEMA_VERSION",
+    "OWN_MODE",
     "PEEK",
     "PIE_CORNER",
     "PRIMITIVES",

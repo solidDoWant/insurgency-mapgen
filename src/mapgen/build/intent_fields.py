@@ -40,6 +40,8 @@ READ: Final[dict[str, str]] = {
     "switch_to": "weapon_switch",
     "switch": "switch",
     "bipod": "bipod",
+    "jump": "jump",
+    "sights": "sights",
     "primitive_hold": "primitive_hold",
     "slide": "slide",
     "slide_off": "slide",
@@ -60,9 +62,7 @@ NOT_NEEDED: Final[dict[str, str]] = {
 }
 
 # Field: what a puppet does instead, because the plugin does not carry the order out yet.
-MISSING: Final[dict[str, str]] = {
-    "sights": "the plugin does not hold the aim button yet; a puppet shoots from the hip",
-}
+MISSING: Final[dict[str, str]] = {}
 
 # Orders of the simulator that are not in its intent, by the place that holds them, and what a puppet does.
 ELSEWHERE: Final[dict[str, str]] = {

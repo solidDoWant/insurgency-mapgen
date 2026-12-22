@@ -305,6 +305,8 @@ class IntentArrays(NamedTuple):
     # The bot presses use, to take the item its pickup order names (`mapgen.sim.level0order.with_use`); `None` (no
     # leaves): no press, the same compiled code as before.
     use: Any = None
+    # The bot presses the jump key; `None` (no leaves): the jump switch is off.
+    jump: Any = None
     # The bot holds the aim button, which raises the sights (`mapgen.sim.sights`); `None` (no leaves): no sights in
     # play, the same compiled code as before.
     sights: Any = None

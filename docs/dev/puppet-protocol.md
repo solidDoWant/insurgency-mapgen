@@ -24,6 +24,12 @@ For each bad answer, the plugin writes `mapgen_puppet answer_failed reason=R sta
 - `D` gives more about the failure. For `status`, it is the error text of the HTTP client, with `_` in place of spaces, or `none`. For `bad_command`, it is `command_I.FIELD`: the index of the first bad command in `commands` and the field that the plugin could not read (`move`, `stance`, `aim` or `intent`). It is `none` for the other reasons.
 - `F` is the number of bad answers since the line before, this one included. The lines therefore count every bad answer, also when the plugin does not write a line for each one.
 
+## Key lines
+
+`mapgen_puppet key uid=U key=K state=S commands=N t=T`
+
+The plugin writes one line when a key of a puppet goes down (`state=down`) and one when it goes up (`state=up`). `K` is `jump`, `lean_left`, `lean_right`, `crouch`, `slide`, `sprint`, `prone`, `reload`, `fire_mode`, `bipod`, `aim` or `use`. `slide` is the crouch key while the puppet slides by order. `N` is the number of user commands that the key was down, 0 on a `down` line. `T` is the round time in game seconds. The lines show what the puppet pressed, not what the game did with it: the game can refuse a press. The walking keys are only in the diagnostic line, and the trigger has its [shot line](#shot-line).
+
 ## Diagnostic line
 
 Once per game second, during a round, the plugin writes one line for each living puppet:
@@ -168,7 +174,7 @@ A held fire button fires a semi-automatic or pump weapon only once. So the plugi
 
 Every weapon then fires at its own cycle rate. An automatic weapon fires in the same way.
 
-Some weapons start in burst mode, for example the M16A4. One press then fires more rounds in the next ticks, also after the shot trace failed. So the plugin counts the rounds since the last press. If more than one round leaves the gun after one press, the weapon fires on its own. When that weapon can fire again and does not reload, the plugin taps the fire-mode button (`INS_FIREMODE`) once, in place of the trigger. It does this again each time the weapon fires more than one round for a press. So every round leaves the gun in a tick in which the trace reached the target. For each tap, the plugin writes:
+Some weapons start in burst mode, for example the M16A4. One press then fires more rounds in the next ticks, also after the shot trace failed. So the plugin counts the rounds since the last press. If more than one round leaves the gun after one press, the weapon fires on its own. When that weapon can fire again and does not reload, the plugin taps the fire-mode button (`INS_FIREMODE`) once, in place of the trigger. It does this again each time the weapon fires more than one round for a press. So every round leaves the gun in a tick in which the trace reached the target. The plugin does this only for a puppet without a `fire_mode` order: an M16A4 with the order `burst` or `own` fires its bursts. For each tap, the plugin writes:
 
 ```
 mapgen_puppet fire_mode uid=U weapon=W t=S
@@ -409,9 +415,11 @@ An intent is the level-0 order of one bot (`mapgen.sim.intent.Intent`): where to
 - An intent may also carry `reload` (true) and `throw_kind` with `throw_area` (an explosive kind and a nav area). `Intent.to_dict` writes these keys only when set, so an intent without them is the same JSON as before. The plugin reads `reload` (see [Trigger and reload](#trigger-and-reload)). The brain takes `throw_kind` and `throw_area` out of the intent and sends the `throw` of the command for them, because the plugin cannot read the nav mesh. `mapgen.build.intent_fields` lists every field of the simulator's intent: the wire key that the plugin reads for it, or why the plugin does not carry it out. A new field needs a line there (`tests/build/test_intent_fields.py`). In the simulator, level 0 starts a reload only when the gun allows it (`mapgen.sim.jaxguns.gun_tick`, `reload_request`) and turns a throw into an `ExplosiveCommand` (`mapgen.sim.motor.explosive_command`); at levels 1 and 2, the scripted bots order their reloads the same way (`mapgen.sim.jaxmotor.scripted_reload`).
 - An intent may carry orders for the body and the gun (`mapgen_orders.inc`). Each key appears only when set:
   - `lean`: -1 (left) or 1 (right) holds the lean key. Prone has no lean. Prone itself is the `stance` of the command.
-  - `fire_mode`: `auto`, `semi` or `burst`. The plugin taps the fire-mode button until the gun is in that mode. A gun without it keeps its own.
+  - `fire_mode`: `auto`, `semi`, `burst` or `own`. `own` is the mode that the gun starts in: the mode in which a puppet first had it in its hands. The plugin taps the fire-mode button until the gun is in that mode. A gun without it keeps its own.
   - `weapon_switch`: one change between the primary and the secondary. An order that stands for many answers is one change, and the next one needs an answer without it. Open difference: two switch orders in two decisions in a row are two changes in the simulator and one for a puppet, because an answer does not say which decision it belongs to. `switch`: the same between the launcher and the gun before it.
   - `speed` above the run speed: a sprint, when the puppet moves ahead and has no order to fire, no primitive and no other stance.
+  - `sights`: holds the aim button for as long as the answers have it, while a gun or a launcher is in the hands. The plugin lets go of it in a sprint and in a slide by order. In the game, no sprint starts while the button is down: the puppet walks on at 102 units/s. Without the order the puppet shoots from the hip.
+  - `jump`: holds the jump key for as long as the answers have it. The game takes one press as one jump and needs the key up before the next, so an order that stands is one jump, and the next one needs an answer without it. The game refuses a jump that starts crouched, in the air or less than a second after the last one. A prone puppet does not press the key: in the game it would get the puppet up. A puppet that throws a grenade does not jump: the plugin makes it stand still for the throw. `jump` is there, `true` or `false`, in each intent of a policy that can jump. Such a puppet jumps by order only. When it is stuck it steps aside, and only a puppet without the field also jumps then.
   - `slide`: a slide, once the puppet has sprinted for as long as the simulator asks.
   - `use` is not a key of the intent. The policy's press of use goes into the `use` of the command, as the press at a door does. At a door the door decides.
   - `bipod`: the bipod stays down as long as the order comes. The plugin presses the bipod key once and presses again after a second when the game refused.

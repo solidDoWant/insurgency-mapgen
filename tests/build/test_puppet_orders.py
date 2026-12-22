@@ -13,7 +13,7 @@ import pytest
 from mapgen.build.brain import PUPPET_SLOTS, PuppetBrain, aim_heights
 from mapgen.build.puppet_protocol import PuppetStep, WireCommand, read_response, write_request
 from mapgen.sim.bullet_damage import HIT_GROUPS
-from mapgen.sim.intent import FIRE_MODES, PRIMITIVES, Intent
+from mapgen.sim.intent import FIRE_MODES, OWN_MODE, PRIMITIVES, Intent
 from mapgen.sim.jaxmotor import (
     FIRE_AUTO,
     FIRE_BURST,
@@ -67,7 +67,7 @@ def test_the_brain_sends_the_orders_of_the_policy_in_the_intent() -> None:
     other = _command(crouch=True, lean=LEAN_RIGHT, fire_mode=FIRE_WEAPON, prone=False)
     assert other.stance == "crouch"
     assert other.intent is not None
-    assert (other.intent.lean, other.intent.fire_mode) == (1, None)
+    assert (other.intent.lean, other.intent.fire_mode) == (1, OWN_MODE)
     assert not other.intent.weapon_switch
 
 
@@ -106,6 +106,92 @@ def test_the_brain_sends_the_bipod_and_an_order_without_it() -> None:
     assert down.intent is not None
     assert up.intent is not None
     assert (down.intent.bipod, up.intent.bipod) == (True, False)
+
+
+def test_the_brain_holds_the_aim_button_only_while_the_policy_does() -> None:
+    raised, lowered, unasked = _command(sights=True), _command(sights=False), _command()
+    assert raised.intent is not None
+    assert lowered.intent is not None
+    assert unasked.intent is not None
+    assert (raised.intent.sights, lowered.intent.sights, unasked.intent.sights) == (True, False, False)
+
+
+def test_the_aim_button_is_held_with_a_gun_only() -> None:
+    """With a grenade in the hands the same button throws it underhand."""
+    orders = (SOURCEMOD / "mapgen_orders.inc").read_text()
+    key = orders[orders.index("int OrderAimKey(") :]
+    key = key[: key.index("\n}\n")]
+    assert "held == GetPlayerWeaponSlot(client, ORDER_SLOT_PRIMARY)" in key
+    assert "held == GetPlayerWeaponSlot(client, ORDER_SLOT_SECONDARY)" in key
+    assert "return gun || OrderIsLauncher(held) ? INS_AIM : 0;" in key
+    # A sprint by order comes first: in the game a held aim button keeps it from starting.
+    assert "(buttons & INS_SPRINT) != 0 || GetGameTime() < g_orderSlideUntil[client]" in key
+    command = puppet_source().split("public Action OnPlayerRunCmd(")[1]
+    assert command.index("OrderRunButtons(client") < command.index("OrderAimKey(client, buttons)")
+    unarmed = command[: command.index("buttons |= OrderAimKey(client, buttons);")]
+    assert unarmed.rstrip().rsplit("if (", 1)[1].startswith("!throwing)")
+
+
+def test_the_brain_holds_the_jump_key_only_while_the_policy_does() -> None:
+    pressed, released, unasked = _command(jump=True), _command(jump=False), _command()
+    assert pressed.intent is not None
+    assert released.intent is not None
+    assert unasked.intent is not None
+    assert (pressed.intent.jump, released.intent.jump, unasked.intent.jump) == (True, False, None)
+    # The key without a press reaches the plugin too: it says that this policy jumps by itself.
+    assert pressed.intent.to_dict()["jump"] is True
+    assert released.intent.to_dict()["jump"] is False
+
+
+def test_the_jump_key_goes_up_when_the_order_ends_or_the_brain_is_silent() -> None:
+    orders = (SOURCEMOD / "mapgen_orders.inc").read_text()
+    # Each answer sets it anew: an answer without the key lets go, so the game takes the next order as a new press.
+    assert 'g_orderJump[client] = g_orderJumps[client] && intent.GetBool("jump");' in orders
+    assert "return !prone && g_hasIntent[client] && g_orderJump[client] ? INS_JUMP : 0;" in orders
+    source = puppet_source()
+    stale = source[source.index("> STALE_SECONDS)") :]
+    assert "g_orderJump[g_puppets[i]] = false;" in stale[: stale.index("DrawDecisionLag(")]
+    # The command starts without the old buttons, and nobody else keeps the key down.
+    command = source[source.index("public Action OnPlayerRunCmd(") :]
+    assert command.index("buttons &= ~(") < command.index("buttons |= OrderJumpKey(client, prone || wantProne);")
+
+
+def test_the_sprint_before_a_slide_counts_from_the_games_own_sprint() -> None:
+    orders = (SOURCEMOD / "mapgen_orders.inc").read_text()
+    run = orders[orders.index("int OrderRunButtons(") :]
+    begins = run[: run.index("g_orderSprintSince[client] = now;")]
+    assert 'GetEntProp(client, Prop_Send, "m_iPlayerFlags") & ORDER_SPRINT_FLAG) != 0' in begins
+    assert "g_orderSlide[client] && g_orderSprintSince[client] >= 0.0 && now - g_orderSprintSince[client]" in run
+
+
+def test_a_policy_that_can_jump_gets_no_jump_from_the_stuck_recovery() -> None:
+    assert 'g_orderJumps[client] = intent.HasKey("jump");' in (SOURCEMOD / "mapgen_orders.inc").read_text()
+    source = puppet_source()
+    recovery = source[source.index("bool GuardStuck(") :]
+    recovery = recovery[: recovery.index("return jump;")]
+    assert re.findall(r"jump = (.*?);", recovery) == ["false", "!g_hasIntent[client] || !g_orderJumps[client]"]
+
+
+def test_each_press_of_an_ordered_key_is_logged() -> None:
+    orders = (SOURCEMOD / "mapgen_orders.inc").read_text()
+    keys = re.search(r"ORDER_KEYS\[\] = \{(.*?)\}", orders, re.DOTALL)
+    names = re.search(r"ORDER_KEY_NAMES\[\]\[\] = \{(.*?)\}", orders)
+    count = re.search(r"#define ORDER_KEY_COUNT (\d+)", orders)
+    assert keys is not None
+    assert names is not None
+    assert count is not None
+    logged = dict(zip(re.findall(r'"(\w+)"', names[1]), re.findall(r"\w+", keys[1]), strict=True))
+    assert len(logged) == int(count[1])
+    source = puppet_source()
+    command = source[source.index("public Action OnPlayerRunCmd(") :]
+    cleared = re.search(r"buttons &= ~\((.*?)\);", command, re.DOTALL)
+    assert cleared is not None
+    # Walking keys have the input line and the trigger has the shot line.
+    walking = {"INS_FORWARD", "INS_BACKWARD", "INS_LEFT", "INS_RIGHT", "INS_ATTACK1"}
+    assert set(re.findall(r"INS_\w+", cleared[1])) - walking == set(logged.values()) - {"ORDER_SLIDE_KEY"}
+    assert (logged["lean_left"], logged["lean_right"]) == ("INS_LEAN_LEFT", "INS_LEAN_RIGHT")
+    # The log sees the command as the game gets it.
+    assert command.rindex("buttons |=") < command.index("OrderLogKeys(client, buttons);")
 
 
 def test_the_brain_sends_how_long_a_peek_stays_out() -> None:
@@ -167,6 +253,8 @@ def test_a_stage_without_slides_sends_none() -> None:
 def test_an_intent_without_the_orders_has_none_of_their_keys() -> None:
     assert not {
         "bipod",
+        "jump",
+        "sights",
         "primitive_hold",
         "slide",
         "view_change",
@@ -179,7 +267,7 @@ def test_an_intent_without_the_orders_has_none_of_their_keys() -> None:
     } & set(Intent().to_dict())
 
 
-@pytest.mark.parametrize("bad", [{"lean": 2}, {"fire_mode": "slow"}, {"prone": 1}])
+@pytest.mark.parametrize("bad", [{"lean": 2}, {"fire_mode": "slow"}, {"prone": 1}, {"jump": 1}])
 def test_an_intent_with_a_wrong_order_is_refused(bad: dict[str, object]) -> None:
     with pytest.raises(PolicyFormatError):
         Intent.from_dict({**Intent().to_dict(), **bad})
@@ -190,7 +278,21 @@ def test_the_plugin_knows_the_names_of_the_fire_modes() -> None:
     names = re.search(r"ORDER_MODES\[\]\[\] = \{(.*?)\}", (SOURCEMOD / "mapgen_orders.inc").read_text())
     assert names is not None
     # The game numbers its modes 0 semi, 1 burst, 2 full.
-    assert re.findall(r'"(\w+)"', names.group(1)) == ["semi", "burst", "auto"]
+    assert re.findall(r'"(\w+)"', names.group(1)) == ["semi", "burst", "auto", OWN_MODE]
+
+
+def test_a_puppet_goes_back_to_the_mode_its_gun_starts_in() -> None:
+    """After single fire by order, the order for the gun's own mode ends the single fire; no order leaves it."""
+    own, unasked = _command(fire_mode=FIRE_WEAPON), _command()
+    assert own.intent is not None
+    assert unasked.intent is not None
+    assert (own.intent.fire_mode, unasked.intent.fire_mode) == (OWN_MODE, None)
+    orders = (SOURCEMOD / "mapgen_orders.inc").read_text()
+    assert "g_orderMode[client] == ORDER_MODE_OWN ? g_orderOwnMode[weapon] : g_orderMode[client];" in orders
+    trigger = puppet_source().split("int TriggerButtons(")[1]
+    # The mode is noted before the plugin can tap it away, and the guard against bursts has no say in an order.
+    assert trigger.index("OrderNoteMode(weapon);") < trigger.index("OrderModeStep(")
+    assert "g_orderMode[client] == ORDER_MODE_NONE && g_switchMode[client]" in trigger
 
 
 def test_a_gun_without_the_mode_ends_in_its_own() -> None:

@@ -77,7 +77,7 @@ from mapgen.sim.bullet_hits import STANCES, committed_map
 from mapgen.sim.doors import PLAYER_MODES
 from mapgen.sim.evolve import ATTACK, decode, genome_vector
 from mapgen.sim.explosive_use import FIRE_KINDS, KINDS
-from mapgen.sim.intent import FIRE_MODES, PRIMITIVES, Intent, Primitive
+from mapgen.sim.intent import FIRE_MODES, OWN_MODE, PRIMITIVES, Intent, Primitive
 from mapgen.sim.jaxlayered import JaxLayeredAttackerFactory
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.jaxscripted import JaxScriptedAttackerFactory, JaxTeamPolicy
@@ -360,11 +360,13 @@ def _intent(row: IntentArrays, p: int) -> Intent:
         throw_area=None if throw < 0 else integer(row.throw_area),
         prone=row.prone is not None and flag(row.prone),
         lean=0 if row.lean is None else integer(row.lean),
-        fire_mode=None if row.fire_mode is None or integer(row.fire_mode) < 0 else FIRE_MODES[integer(row.fire_mode)],
+        fire_mode=None if row.fire_mode is None else (*FIRE_MODES, OWN_MODE)[integer(row.fire_mode)],
         weapon_switch=row.switch_to is not None and integer(row.switch_to) >= 0,
         switch=row.switch is not None and flag(row.switch),
         use=row.use is not None and flag(row.use),
         bipod=row.bipod is not None and flag(row.bipod),
+        sights=row.sights is not None and flag(row.sights),
+        jump=None if row.jump is None else flag(row.jump),
         slide=flag(row.slide) and not (row.slide_off is not None and flag(row.slide_off)),
         view_change=None if row.view_change is None else _turn(np.asarray(row.view_change)[0, p]),
         aim_heights=None

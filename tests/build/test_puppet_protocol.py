@@ -2290,7 +2290,9 @@ def test_the_plugin_turns_at_the_smaller_of_the_turn_rate_and_the_theater_limit_
     assert "return (limit < rate ? limit : rate) * tick;" in step
     # Every turn of the view, on both aim paths and toward the wished move, takes this step.
     assert "g_turnRate.FloatValue * " not in source.replace(step, "")
-    assert source.count("TurnStep(client, ") == 3
+    # The turn that a policy orders (OrderTurnStep) gets this step from RunIntent.
+    assert len(re.findall(r"\bTurnStep\(client, ", source)) == 3
+    assert "OrderTurnStep(client, step, tick, view);" in source
 
 
 def test_the_plugin_draws_the_decision_noise_hold_back_at_each_decision_step() -> None:
