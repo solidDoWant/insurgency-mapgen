@@ -2593,7 +2593,7 @@ Read from the Linux `client.so` shipped with the server files (offsets in that f
 
 #### What the simulator reads (aimed zoom)
 
-The engagement model's aimed half distance is the class's half distance × `tan(F/2) / tan(aimed/2)`. F is a configuration value (default 90, the `fov_desired` default). The aimed FOV is F + s × `fov_plr_ironsight` of the weapon, as above. A magnified optic (an optic upgrade whose `optics_fov_override` sets `fov_wpn_scope` above 0: `CINSWeapon::HasScope` at `0x2fc590` tests `GetFOVWeaponScope` at `0x2fc4d0` above 0) shows the view through its lens at that scope FOV (10 to 16 in the stock theater), so its aimed FOV is the scope FOV. Iron sights and red dots set no scope FOV and keep the weapon's. The values are in `src/mapgen/sim/aimed_zoom.json`, with the file and key of each. The switch is off by default.
+The engagement model's aimed half distance is the class's half distance × `tan(F/2) / tan(aimed/2)`. F is a configuration value (default 90, the `fov_desired` default). The aimed FOV is F + s × `fov_plr_ironsight` of the weapon, as above. A magnified optic (an optic upgrade whose `optics_fov_override` sets `fov_wpn_scope` above 0: `CINSWeapon::HasScope` at `0x2fc590` tests `GetFOVWeaponScope` at `0x2fc4d0` above 0) shows the view through its lens at that scope FOV (10 to 16 in the stock theater), so its aimed FOV is the scope FOV. Iron sights and red dots set no scope FOV and keep the weapon's. The values are in `src/mapgen/sim/aimed_zoom.json`, with the file and key of each. A magnified optic always applies its factor in scripted rounds. The zoom of the weapon's own sights is behind a switch that is off by default. No optic narrows the field of view, and hold breath is not modelled.
 
 ## Health and damage
 

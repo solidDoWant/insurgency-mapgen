@@ -803,7 +803,7 @@ rows:
   - id: w24.aimed_zoom
     rule: "A player with sights up sees farther, so its kill-rate half distance is larger."
     source: theater
-    value: "theater zoom factor. Only the calibration path passes it. Level 0 does not model it."
+    value: "theater zoom factor. Only the calibration path passes it, behind the `aimed_zoom` switch (a magnified optic needs no switch, row `w25.optics`). Level 0 does not model it."
     implemented_at: [mapgen.sim.aimed_zoom.zoom_factor]
     engine_check: none
     parity_case: none
@@ -811,13 +811,22 @@ rows:
     owner: "#3921"
   - id: w25.optics
     rule: "An optic changes how well a player sees at range."
-    source: placeholder
-    value: "carried as a name per agent and has no effect on any result."
-    implemented_at: [mapgen.sim.jaxbatch.JaxBatch]
-    engine_check: none
+    source: theater
+    value: "a magnified optic (theater scope FOV above 0) lengthens the kill-rate half distance by the zoom of its scope, in scripted rounds that play class kits. Other optics get no zoom. It has no effect on level-0 bullets and gives no narrower field of view."
+    implemented_at: [mapgen.sim.aimed_zoom.magnifies]
+    engine_check: tests/sim/test_aimed_zoom.py::test_a_magnified_optic_changes_the_played_round_and_a_red_dot_does_not
     parity_case: none
     used_by: [level1]
-    owner: "#4033"
+    owner: "#50: signed as zoom for magnified optics only"
+  - id: gun.hold_breath
+    rule: "A player holds breath to lower the sway of the aimed view for a short time."
+    source: not_modelled
+    value: "not an action. Puppets have no sway to lower (row `w6.client_sway`). `theater_reads.json` holds the theater time, cooldown and effectiveness by stamina."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: [level0]
+    owner: "#50: signed as not modelled; full model #4211"
   - id: w26.bullet_origin
     rule: "A round leaves from the eye at the stance height, or from the lean offset for a leaning shooter."
     source: measured
