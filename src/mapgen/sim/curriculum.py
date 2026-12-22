@@ -750,8 +750,10 @@ def _level0(
     fields: tuple[str, ...],
     *,
     main_metric: str,
+    slide: bool = False,
 ) -> StageDeclaration:
-    stage = CurriculumStage(name=name, features=LEVEL0_STAGE.features)
+    """A level-0 stage. `slide` lets its bot slide: on in the stages whose orders ask for a sprint."""
+    stage = CurriculumStage(name=name, features=replace(LEVEL0_STAGE.features, slide=slide))
     return StageDeclaration(
         stage,
         0,
@@ -839,6 +841,7 @@ def movement_stage(ladder_training: bool = False, falling: bool = False) -> Stag
         (*_movement_rules(ladder_training), *(_FALL_HEALTH_RULES if falling else ()), _RETURN_RULE),
         ("position",),
         main_metric="time_flat",
+        slide=True,
     )
 
 
@@ -1050,6 +1053,7 @@ def move_and_shoot_stage(orders: bool = False) -> StageDeclaration:
         (*_SHOOT_RULES, *timing_rule, _RETURN_RULE),
         ("position", "aim", "target"),
         main_metric="health_removed",
+        slide=True,
     )
 
 
@@ -1118,6 +1122,7 @@ LEVEL0_POSITIONAL: Final = _level0(
     (*_POSITIONAL_RULES, _RETURN_RULE),
     ("position", "aim", "target"),
     main_metric="carried_out_rate_peek",
+    slide=True,
 )
 # The reward terms that grade an outcome, at every level. A term outside this list grades how the bot played (the
 # distance from the scripted route, rounds fired, reload timing, time in the target's sight, a grenade's time on the
@@ -1268,6 +1273,7 @@ _LEVEL1_FEATURES: Final = Features(
     flash=True,
     doors=DoorFeatures(doors=True, glass_blocks=True),
     climbs=ClimbFeatures(ladders=True, surfaces=True),
+    slide=True,
 )
 _LEVEL1_FIELDS: Final = (
     "position",

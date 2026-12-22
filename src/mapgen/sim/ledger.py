@@ -114,10 +114,6 @@ WRITTEN_NOT_PLAYED: Final[dict[str, str]] = {
 # A rule whose `switch` is off in the final configuration of a level, with the reason. An "open" reason is work that is
 # not done; "decided" is a decision of the owner. An entry whose switch is on is an error, so this list only shrinks.
 SWITCHED_OFF: Final[dict[tuple[str, str], str]] = {
-    **dict.fromkeys(
-        [(row, level) for row in ("stance.slide", "stance.slide.start") for level in ("level0", "level1")],
-        "open: `stages` turns the slide on with its level-0 stage",
-    ),
     ("w24.aimed_zoom", "level1"): "decided: it zooms with every sight, and only magnified optics zoom",
     **dict.fromkeys(
         [

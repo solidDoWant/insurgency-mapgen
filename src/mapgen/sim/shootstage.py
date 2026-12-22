@@ -76,6 +76,7 @@ class MoveAndShootEnvironment(Rehearsing):
             )
         self.train_config = replace(
             self.trainer.env,
+            stage=LEVEL0_MOVE_AND_SHOOT.stage,
             min_sight_share=level0env.MIN_SIGHT_SHARE,
             order_stage="move-and-shoot",
             reward_weights=stage_reward_weights(config, LEVEL0_MOVE_AND_SHOOT.name),
