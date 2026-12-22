@@ -97,8 +97,13 @@ def _play(env: Any, step: Callable[[], None]) -> dict[str, Outcome]:
     batch = env.batch
     guns = world._held_guns(env)
     guns |= {name: np.zeros_like(np.asarray(guns[name])) for name in ("gun_clip", "gun_mags")}
-    batch.state["health"] = np.full_like(np.asarray(batch.state["health"]), TOUGH)
     scenes, rows = list(SCENES.values()), np.arange(len(SCENES))
+    kinds = [scene.kind for scene in scenes]
+    own = next(s for s, hook in zip(batch.hook_state, batch.hooks, strict=True) if isinstance(hook, JaxExplosives))
+    # Only the first bot has a grenade, and only the one it throws.
+    own["count"] = np.zeros_like(np.asarray(own["count"]))
+    own["count"][rows, THROWER, kinds] = 1
+    batch.state["health"] = np.full_like(np.asarray(batch.state["health"]), TOUGH)
     who = np.asarray([scene.who for scene in scenes])
     places = np.asarray([[HERE, FAR_AWAY, FAR_AWAY, FAR_AWAY]] * len(scenes), np.float32)
     places[rows, who] = [scene.place for scene in scenes]
@@ -107,11 +112,12 @@ def _play(env: Any, step: Callable[[], None]) -> dict[str, Outcome]:
         batch.state["positions"], batch.state["area_index"] = places.copy(), areas.copy()
         step()
     own = next(s for s, hook in zip(batch.hook_state, batch.hooks, strict=True) if isinstance(hook, JaxExplosives))
-    left = np.asarray(own["count"])[rows, THROWER, [scene.kind for scene in scenes]]
+    left = np.asarray(own["count"])[rows, THROWER, kinds]
     assert (left == 0).all(), "every scene throws its grenade"
     lost = TOUGH - np.asarray(batch.state["health"])[rows, who]
-    # Each scene has one throw, in the slot of the commands that has a release tick.
-    slot = np.asarray(own["land_release"]).argmax(axis=1)
+    thrown = np.asarray(own["land_release"]) >= 0
+    assert (thrown.sum(axis=1) == 1).all(), "each scene has one throw"
+    slot = thrown.argmax(axis=1)
     lies = np.asarray(own["land_point"])[rows, slot]
     away = np.linalg.norm((lies - places[rows, who])[:, :2], axis=-1)
     return {name: Outcome(float(a), float(b)) for name, a, b in zip(SCENES, lost, away, strict=True)}
