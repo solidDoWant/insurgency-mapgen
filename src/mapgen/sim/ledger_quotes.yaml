@@ -14,6 +14,7 @@ tests/sim/test_grenade_reaction.py::test_a_target_leaves_a_grenade_after_the_rea
 tests/sim/test_hullfall.py::test_a_250_unit_drop_takes_the_engines_damage_from_the_learners_health: "static read: damage from a landing speed of 560, death at 720"
 tests/sim/test_hullfall.py::test_a_fall_lands_at_the_speed_of_contact_whatever_the_step: "static read of the default of `sv_gravity`: 800"
 tests/sim/test_hullfall.py::test_fall_damage_is_the_engines_share_of_a_full_health_above_the_safe_speed: "static read: damage from a landing speed of 560, death at 720"
+tests/sim/test_boxwalk.py::test_a_ledge_is_walked_up_only_if_it_is_a_step: "static read of the default of `sv_stepsize`: 18"
 tests/sim/test_hullfield.py::test_a_step_of_18_units_is_climbed_and_one_higher_is_a_wall: "static read of the default of `sv_stepsize`: 18"
 tests/sim/test_jax_resupply.py::test_an_agent_in_its_zone_is_refreshed_once_per_delay_however_long_it_stays: "the resupply delay of the checkpoint cfg: 15 s"
 tests/sim/test_ladder_fire.py::test_a_motor_on_a_ladder_fires_no_round_and_off_it_fires: "`ladder.up.fires` of the golden file: false"
