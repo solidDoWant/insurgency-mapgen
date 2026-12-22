@@ -14,7 +14,7 @@ from mapgen.sim import bullet_damage, explosives, kit_draw, weapon_stats, weight
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import ALL_KINDS, ExplosiveFeatures
 from mapgen.sim.guns import GUNS as GUN_STATS
-from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement, peek
+from mapgen.sim.jaxbatch import DeviceState, JaxBatch, JaxEngagement, peek
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxkits import JaxKits
 from mapgen.sim.kit_draw import DrawnGun, DrawnKit, Pool
@@ -113,6 +113,7 @@ def test_the_kits_play_the_same_in_the_call_of_the_next_hook_and_stay_on_the_dev
         batch.step()
     row = peek(joined.state, "kit_row")
     assert row.tolist() == [[0, 3]]
+    assert isinstance(joined.state, DeviceState)
     assert "kit_row" in joined.state.on_device()
     for one, other in zip((joined.state, *joined.hook_state), (alone.state, *alone.hook_state), strict=True):
         assert one.keys() == other.keys()
