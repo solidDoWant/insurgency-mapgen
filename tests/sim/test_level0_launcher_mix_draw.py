@@ -14,6 +14,7 @@ import pytest
 
 from mapgen.sim import level0guns, level0weapons, weapon_stats
 from mapgen.sim.level0env import (
+    SHARED_FIELDS,
     Level0Config,
     Level0EnvError,
     _episode_hits,
@@ -140,6 +141,18 @@ def test_a_stage_that_leaves_launchers_out_plays_with_a_target_that_fires() -> N
     played = rollout(jax.random.key(4), _config(0.0, **fires), scripted_policy)
     assert not (np.asarray(played.info.launcher_kind) > 0).any()
     assert np.isfinite(np.asarray(played.rewards)).all()
+
+
+def test_the_shared_tables_have_one_shape_with_and_without_switch_orders() -> None:
+    """A stage with switch orders to a second gun stacks in one batch with a stage without them."""
+    options: dict[str, Any] = {"orders": True, "sights": True, "order_stage": "move-and-shoot"}
+    one, two = (reset(jax.random.key(9), _config(0.25, switch_share=share, **options))[0] for share in (0.0, 0.5))
+    assert one.guns_ammo is None
+    assert two.guns_ammo is not None
+    for name in SHARED_FIELDS:
+        first, second = getattr(one, name), getattr(two, name)
+        assert jax.tree.structure(first) == jax.tree.structure(second), name
+        assert [jnp.shape(x) for x in jax.tree.leaves(first)] == [jnp.shape(x) for x in jax.tree.leaves(second)], name
 
 
 def test_the_aim_stage_of_a_curriculum_run_trains_on_launcher_and_drawn_gun_episodes(tmp_path: Path) -> None:

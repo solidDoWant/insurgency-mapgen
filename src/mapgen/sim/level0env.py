@@ -2525,7 +2525,8 @@ def _drawn_mixed_gun_fields(
     return {
         **rifle,
         "gun": gun,
-        "gun_table": jax.tree.map(lambda a: a[0], tables),
+        # One row, with a second gun too: a stage with switch orders shares a batch with stages without them.
+        "gun_table": jax.tree.map(lambda a: a[0, :1], tables),
         "recoil_table": jax.tree.map(lambda a: a[0] if second is None else a[0, 0], recoil),
         "drawn_gun_table": tables,
         "drawn_recoil_table": recoil,
