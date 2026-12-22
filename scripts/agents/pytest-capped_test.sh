@@ -10,7 +10,10 @@ FAKE_REAL_ENV=$(command -v env)
 export FAKE_REAL_ENV
 work=$(mktemp -d)
 trap '[[ -s $work/uv.pid ]] && kill -KILL "$(cat "$work/uv.pid")" 2>/dev/null; rm -rf "$work"' EXIT
-mkdir "$work/bin" "$work/tmp"
+mkdir "$work/bin" "$work/tmp" "$work/home"
+# The script keeps a cache in the home folder.
+export HOME=$work/home
+unset JAX_COMPILATION_CACHE_DIR
 cat >"$work/bin/sudo" <<'INNER'
 #!/usr/bin/env bash
 if [[ $* == "-n true" ]]; then
@@ -123,6 +126,16 @@ grep -qx 'lines' "$work/uv.env" || fail "newline value cut short"
 [[ $(cat "$work/sudo.log.mode") == 600 ]] || fail "environment file is not mode 600"
 [[ -z $(ls -A "$work/tmp") ]] || fail "environment file left behind"
 unset LD_LIBRARY_PATH UV_PYTHON JAX_PLATFORMS SECRET_TOKEN SUDO_USER MULTI
+
+# Local runs share one JAX compile cache outside their TMPDIR, without old entries.
+cache=$HOME/.cache/jax-tests
+touch "$cache/new"
+touch -d '4 days ago' "$cache/old"
+run 0 events-clean
+has_line uv.env "JAX_COMPILATION_CACHE_DIR=$cache"
+[[ -e $cache/new && ! -e $cache/old ]] || fail "the JAX cache was not pruned by age"
+JAX_COMPILATION_CACHE_DIR=$work/own run 0 events-clean
+has_line uv.env "JAX_COMPILATION_CACHE_DIR=$work/own"
 
 PYTEST_MEMORY_MAX=2G run 0 events-clean
 has_line sudo.log MemoryMax=2G

@@ -436,6 +436,6 @@ def test_a_script_test_is_reached_through_imports_of_imports(tmp_path: Path, mon
     for name, source in chain.items():
         (tmp_path / "chain" / f"{name}.py").write_text(source)
     monkeypatch.setattr(sc, "ROOT", tmp_path)
-    monkeypatch.setattr(st, "SCRIPT_TESTS_OF_A_PULL_REQUEST", ("chain/a_test.py",))
+    (tmp_path / "Makefile").write_text("SCRIPT_TESTS := chain/a_test.py\n")
     assert st.script_tests(["chain/c.py"]) == ["chain/a_test.py"]
     assert st.script_tests(["chain/other.py"]) == []

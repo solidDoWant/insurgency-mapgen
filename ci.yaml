@@ -587,7 +587,7 @@ stages:
       - "uv.lock"
   scripts:
     # The agent, CI and check scripts' tests; they don't use the mapgen venv.
-    # Hang guard: the stage takes about 2 minutes (at most 3 measured), so 540 s is about 3 times that (timeout exits 124, or 137 when its KILL follows the INT); each test file has its own 300 s guard (SCRIPT_TEST_TIMEOUT in the Makefile).
+    # Hang guard: the stage takes about 2 minutes (at most 3 measured), so 540 s is about 3 times that (timeout exits 124, or 137 when its KILL follows the INT); each test file has its own 300 s guard (SCRIPT_TEST_TIMEOUT in scripts/ci/run-script-tests.sh).
     run: MAPGEN_HULL_LINK_WORKERS=1 timeout -s INT -k 10 540 make test-scripts || { rc=$?; case $rc in 124 | 137) echo "scripts stage stopped after its hang guard of 540 s (exit $rc; 137 means the KILL 10 s after the INT was needed, or an out-of-memory kill)" >&2 ;; esac; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
     run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MAPGEN_HULL_LINK_WORKERS=1 timeout -s INT -k 10 540 ./scripts/ci/fast-lane.sh scripts make test-scripts || { rc=$?; case $rc in 124 | 137) echo "scripts stage stopped after its hang guard of 540 s (exit $rc; 137 means the KILL 10 s after the INT was needed, or an out-of-memory kill)" >&2 ;; esac; exit "$rc"; }

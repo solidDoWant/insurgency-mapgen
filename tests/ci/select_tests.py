@@ -307,9 +307,6 @@ def master_selection(stage: str, changed: list[str]) -> list[str] | None:
     return sorted(f for f in reached_tests(changed) if _in_stage(f, stage))
 
 
-# The `scripts` stage tests that a pull request runs when a change reaches them (see `script_tests`).
-SCRIPT_TESTS_OF_A_PULL_REQUEST = ("scripts/ci/memory-gate_test.py",)
-
 SPLIT_STAGES = (
     "sim",
     "sim-2",
@@ -436,27 +433,52 @@ def pull_request_selection(stage: str, changed: list[str]) -> list[str]:
     return sorted(f for f in pull_request_plan(changed)[0] if _in_stage(f, stage))
 
 
-def script_tests(changed: list[str]) -> list[str]:
-    """The `scripts` stage test files a pull request runs: those that changed, or import a changed file.
+def script_test_files() -> list[str]:
+    """Every script test in the checkout. The `Makefile` lists them all in `SCRIPT_TESTS`."""
+    found = (sc.ROOT / "scripts").rglob("*_test.*")
+    return sorted(str(p.relative_to(sc.ROOT)) for p in found if "__pycache__" not in p.parts)
 
-    Imports are followed through every module, because these tests run under the system Python: a module far
-    down the chain that needs a package fails them at import.
-    """
+
+def script_tests(changed: list[str]) -> list[str]:
+    """The `scripts` stage test files a pull request runs: those that changed, that import a changed file, or
+    whose source names a changed file under `scripts/`."""
+    changed_set = set(changed)
+    # Another script test that a test mentions is an example in it, not a script it runs.
+    scripts = [f for f in changed if f.startswith("scripts/") and "_test." not in Path(f).name]
     selected = []
-    for test in SCRIPT_TESTS_OF_A_PULL_REQUEST:
-        seen: set[Path] = set()
-        todo = [sc.ROOT / test]
-        while todo:
-            path = todo.pop()
-            if path in seen:
-                continue
-            seen.add(path)
-            for module in sc._imports(path):
-                parts = module.split(".")
-                todo.extend(f for end in range(1, len(parts) + 1) if (f := sc._module_file(".".join(parts[:end]))))
-        if {str(f.relative_to(sc.ROOT)) for f in seen} & set(changed):
+    for test in sc.makefile_tests("SCRIPT_TESTS"):
+        path = sc.ROOT / test
+        if not path.is_file():
+            continue
+        text = path.read_text()
+        if changed_set & _script_closure(path) or any(names_data_file(text, f) for f in scripts):
             selected.append(test)
     return selected
+
+
+def _script_closure(test: Path) -> set[str]:
+    """A script test and the files it imports, directly or not.
+
+    Imports are followed through every module, because these tests run under the system Python: a module far
+    down the chain that needs a package fails them at import. A test run as a program also finds the modules
+    in its own folder.
+    """
+    seen: set[Path] = set()
+    todo = [test]
+    while todo:
+        path = todo.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        if path.suffix != ".py":
+            continue
+        for module in sc._imports(path):
+            parts = module.split(".")
+            todo.extend(f for end in range(1, len(parts) + 1) if (f := sc._module_file(".".join(parts[:end]))))
+            beside = test.parent / f"{parts[0]}.py"
+            if beside.is_file():
+                todo.append(beside)
+    return {str(f.relative_to(sc.ROOT)) for f in seen}
 
 
 def write_plan(directory: Path, changed: list[str]) -> list[str]:
