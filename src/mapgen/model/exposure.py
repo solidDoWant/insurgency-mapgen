@@ -116,7 +116,7 @@ def measure_exposure(
     standing = flat + _up(EYE_HEIGHT)
     crouching = flat + _up(CROUCH_EYE_HEIGHT)
     walk = np.stack([np.repeat(steps, per, axis=0) + _up(KNEE_HEIGHT), flat + _up(KNEE_HEIGHT)], axis=1)
-    usable = mesh.visible_many(walk) & ~mesh.inside_solid(standing)
+    usable = mesh.walkable_many(walk) & ~mesh.inside_solid(standing)
     usable[::per] = True  # the step itself
     hidden_standing = _hidden(mesh, standing, defenders) & usable
     hidden_crouching = _hidden(mesh, crouching, defenders) & usable
