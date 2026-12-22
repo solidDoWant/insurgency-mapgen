@@ -72,7 +72,7 @@ WATCHED: Final = frozenset({
     "_sight_grid", "_blast_grid", "blast_grid_of",
     "_solid_grid", "solid_grid_of", "solid_at", "line_clear", "lines_clear", "eye_line_clear", "sight_clear",
     "sight_solid", "hull_sight", "hull_sights", "blast_lines", "walls_on_line", "line_use", "link_passable",
-    "rays.cast", "JaxExplosives._sight", "hand_reaches",
+    "rays.cast", "rays.recast", "JaxExplosives._sight", "hand_reaches",
 })  # fmt: skip
 # These two files hold the answers, not the questions.
 ANSWERS: Final = frozenset({"geometry/collision.py", "sim/sightfield.py"})
@@ -172,14 +172,14 @@ READERS: Final[dict[str, str]] = {
     "sim/level0env.py _play_step sight_solid": HANDS_ON,
     "sim/level0env.py _sees_along sight_clear": "bullet",
     "sim/level0env.py _walls_along line_use": "bullet",
-    "sim/level0env.py _sweep rays.cast": "walk",
+    "sim/level0env.py _sweep rays.recast": "walk",
     "sim/level0env.py _through.passed sight_solid": HANDS_ON,
     "sim/level0env.py _wall_ahead sight_clear": "thing",
     "sim/level0env.py _wall_ahead sight_solid": HANDS_ON,
     "sim/level0hook.py Level0Hook._bipod_surface grid_of": HANDS_ON,
     "sim/level0hook.py Level0Hook._wall_ahead grid_of": HANDS_ON,
     "sim/level0hook.py Level0Hook._wall_ahead.ahead line_clear": "thing",
-    "sim/level0hook.py own_rays rays.cast": "walk",
+    "sim/level0hook.py own_rays.cast.one rays.recast": "walk",
     # The game sweeps the body of the leaning player, so what a player cannot walk through stops the lean.
     "sim/leaning.py blocked hull_sight": "walk",
     "sim/level1cache.py cache_sites ray_visibility": "view",
@@ -264,11 +264,11 @@ BROKEN_BOARD: Final[dict[str, str]] = {
     "sim/level0env.py _picks_up hand_reaches": SMALL,
     "sim/level0env.py _play_step sight_clear": OPEN,
     "sim/level0env.py _sees_along sight_clear": OPEN,
-    "sim/level0env.py _sweep rays.cast": SMALL,
+    "sim/level0env.py _sweep rays.recast": SMALL,
     "sim/level0env.py _wall_ahead sight_clear": OPEN,
     "sim/level0env.py _walls_along line_use": OPEN,
     "sim/level0hook.py Level0Hook._wall_ahead.ahead line_clear": OPEN,
-    "sim/level0hook.py own_rays rays.cast": SMALL,
+    "sim/level0hook.py own_rays.cast.one rays.recast": SMALL,
     "sim/level1env.py Level1Env._sees_points items_in_sight": AREAS,
     "sim/level1env.py Level1Env._grenade_tables JaxExplosives._sight": AREAS,
     "sim/sight.py pair_sight eye_line_clear": OPEN,
@@ -281,8 +281,8 @@ def _name(node: ast.AST, scope: list[str]) -> str | None:
     if not isinstance(node, ast.Attribute | ast.Name) or not isinstance(node.ctx, ast.Load):
         return None
     name = node.attr if isinstance(node, ast.Attribute) else node.id
-    if name == "cast" and isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-        return "rays.cast" if node.value.id in {"rays", "ray_ring"} else None
+    if name in {"cast", "recast"} and isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        return f"rays.{name}" if node.value.id in {"rays", "ray_ring"} else None
     if name == "_sight" and (scope[:1] == ["JaxExplosives"] or ast.unparse(node) == "hook._sight"):
         return "JaxExplosives._sight"
     return name if name in WATCHED else None
@@ -433,6 +433,13 @@ def _ring(barrier: str) -> bool:
     return float(ahead[0]) * rays.RANGE > RIGHT - LEFT
 
 
+def _ring_part(barrier: str) -> bool:
+    kept = (jnp.zeros(4), jnp.zeros(4), jnp.zeros(4))
+    slots = jnp.array([0])
+    ahead, _, _ = rays.recast(kept, _hull(barrier), _points(0.0)[0], slots, reach=None, heights=None)
+    return float(ahead[0]) * rays.RANGE > RIGHT - LEFT
+
+
 def _fixed_glass(play: Callable[[str], Any]) -> Callable[[str], Any]:
     """The play for a round, whose pane is glass that no round breaks: a pane that breaks costs it nothing."""
     return lambda barrier: play("fixed_glass" if barrier == "pane" else barrier)
@@ -536,6 +543,7 @@ PLAYS: Final[dict[str, Callable[[str], Any]]] = {
     "link_passable": _walk,
     "hull_sight": lambda b: hullfield.hull_sight(_hull(b), *_points(60.0)),
     "rays.cast": _ring,
+    "rays.recast": _ring_part,
     "hand_reaches": _pickup,
     # With no hull field the play has only the areas, which is no answer to the question.
     "sim/jaxdrops.py play_tick items_in_sight": _pickup,

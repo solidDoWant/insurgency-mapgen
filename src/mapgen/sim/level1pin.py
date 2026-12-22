@@ -6,8 +6,8 @@ of the current code (`mapgen.sim.fingerprint`):
 
 - a layout field differs: refuse, naming the field (retrain level 0);
 - the network has no order input (it was trained with `orders` off): refuse, because level 1 sends orders to level 0;
-- the network was trained with a ray ring of another step or with the crouched hull: refuse, because level 1's live
-  input does not match them;
+- the network was trained with a ray ring of another step or refresh or with the crouched hull: refuse, because
+  level 1's live input does not match them;
 - only model versions differ: run the level-0 exams on the checkpoint, and continue only when every stage still
   retains its result; otherwise stop with the failing rules and the suggested action (fine-tune from it, and retrain
   only if the fine-tune fails);
@@ -34,6 +34,7 @@ from mapgen.analyze.output import dumps
 from mapgen.sim import fingerprint, level0loadout, level0weapons
 from mapgen.sim.level0env import DEFAULT_RAY_STEP
 from mapgen.sim.level0hook import Level0Switches
+from mapgen.sim.rays import REFRESH
 from mapgen.sim.trainer import (
     RUN_INFO_NAME,
     TrainConfig,
@@ -219,14 +220,16 @@ def _unsupported_inputs(stored: Mapping[str, Any]) -> str | None:
     """Why level 1 cannot fill the input of the network `stored` describes, or None. Its ray ring uses level 0's default
     settings, so a ring of other settings would read other values."""
     ring = stored.get("layout", {}).get("rays", {})
-    # The hook casts the ring with level 0's default step and the standing hull only.
+    # The hook casts the ring with level 0's default step and refresh and the standing hull only.
     if ring.get("rays", 0) > 0 and (
-        ring.get("step", DEFAULT_RAY_STEP) != DEFAULT_RAY_STEP or ring.get("crouch", False)
+        ring.get("step", DEFAULT_RAY_STEP) != DEFAULT_RAY_STEP
+        or ring.get("refresh", REFRESH) != REFRESH
+        or ring.get("crouch", False)
     ):
         return (
-            f"its ray ring samples every {ring.get('step')} units with the crouched hull "
-            f"{'on' if ring.get('crouch') else 'off'}, but level 1 casts the ring every {DEFAULT_RAY_STEP:g} units "
-            "with the standing hull only"
+            f"its ray ring takes {ring.get('refresh')} decisions a sweep and samples every {ring.get('step')} units "
+            f"with the crouched hull {'on' if ring.get('crouch') else 'off'}, but level 1 casts the "
+            f"ring in {REFRESH} decisions, every {DEFAULT_RAY_STEP:g} units with the standing hull only"
         )
     return None
 

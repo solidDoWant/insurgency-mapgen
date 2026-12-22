@@ -9,6 +9,12 @@ are three numbers, each laid out as its own run of `N` values in `ray_features`:
   clipped to -1 .. 1 (a drop reads negative, a step up positive);
 - `low`: how much farther a crouched hull gets than a standing one, over `RANGE` (a low ceiling or vent).
 
+The bot keeps the ring by world direction, and the network reads it by view. Kept slot `i` points `i * 360 / N`
+degrees in the world, whatever the bot looks at (`recast` casts it there). At each read `turned` puts the kept rays
+in the view's order: slot 0 of the input is the kept ray nearest to straight ahead, at most half a slot off. So a
+turn never leaves an old value under a wrong direction, and it casts no ray. A walk does: a kept value holds for the
+place it was cast from. The environment of level 0, level 0 under level 1 and a live controller all do this.
+
 The two hulls are the heights the mover uses (`hullfield.STANCE_HEIGHTS`), not point rays, so the rays agree
 with collision. They come from the bot's own place only: nothing is known through a wall.
 
@@ -17,7 +23,8 @@ second are `rays x TRACES_PER_RAY x refreshes per second x bots`, where a ray co
 plus one for its floor sample. The target is under `TRACE_BUDGET` for `BOTS` bots.
 Rays refresh at 10 Hz (the decision rate), even when the level-0 network runs every tick on the last ring;
 `ray_refresh` = k refreshes 1/k of the ring on each decision (slots `j` with `j % k == step % k`), and the other
-slots keep their last values. Training uses the same pattern.
+slots keep their last values. A life starts with the whole ring cast once. Training, level 0 under level 1 and the
+live controller use the same pattern.
 The default setting (32 rays, k = 8, no crouch hull, so 2 traces a ray) is 32 x 2 x 1.25 x 32 = 2,560. With the
 crouch hull, 16 rays at k = 2 is 16 x 3 x 5 x 32 = 7,680.
 """
@@ -42,6 +49,8 @@ BOTS: Final = 32
 TRACE_BUDGET: Final = 10_000
 # The decision rate of level 0, per second.
 DECISIONS_PER_SECOND: Final = 10
+# The decisions a full sweep of the ring takes, in the game and by default in training.
+REFRESH: Final = 8
 
 
 def traces_per_ray(crouch: bool = True) -> int:
@@ -77,6 +86,27 @@ def due(offsets: Any, refresh: Any, step: Any) -> jax.Array:
     `offsets` of `stride`: a decision casts only these, not the whole ring."""
     first: jax.Array = step % refresh + offsets
     return first
+
+
+def turned(ring: Any, yaw: Any, axis: int = -1) -> jax.Array:
+    """The kept `ring` (its slots, by world direction, on `axis`) in the order of a view along `yaw` degrees: slot 0
+    is the ray nearest to straight ahead."""
+    ring = jnp.asarray(ring)
+    count = ring.shape[axis]
+    if count == 0:
+        return ring
+    ahead = jnp.round(yaw * (count / 360.0)).astype(jnp.int32)
+    return jnp.take(ring, (jnp.arange(count) + ahead) % count, axis=axis)
+
+
+def recast(
+    kept: tuple[Any, Any, Any], grid: tuple[Any, ...], position: Any, slots: Any, *, reach: Any, heights: Any
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """The `kept` runs (`dist`, `floor` and `low`, by world direction) with the rays of `slots` cast anew from
+    `position`."""
+    dist, floor, low = kept
+    new = cast(grid, position, 0.0, dist.shape[-1], slots=slots, reach=reach, heights=heights)
+    return dist.at[slots].set(new[0]), floor.at[slots].set(new[1]), low.at[slots].set(new[2])
 
 
 def reach_samples(step: float = STEP) -> jax.Array:

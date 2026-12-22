@@ -74,7 +74,15 @@ from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED, WALK_SPEED
 from mapgen.sim.policy import TeamOrders
 from mapgen.sim.weaponlights import OWN_FIELDS
 from tests.sim.test_level0hook import _fixture_field, _plug
-from tests.sim.test_level1env import _config, _goto, _gun_state, _region_map, _tables, stand_in_secondary
+from tests.sim.test_level1env import (
+    _config,
+    _goto,
+    _gun_state,
+    _region_map,
+    _tables,
+    no_action_batch,
+    stand_in_secondary,
+)
 
 ROWS = 6
 
@@ -102,6 +110,45 @@ def _choices(shape: tuple[int, int], **kw: int) -> Choices:
     base = dict.fromkeys(HEAD_SIZES, zero)
     base.update({k: zero + v for k, v in kw.items()})
     return Choices(**base)
+
+
+def test_a_dry_gun_of_a_learner_stays_dry_until_its_head_orders_the_reload_and_then_loads_once() -> None:
+    # The round outlasts the wait and the reload: nobody reloads in a round that is over.
+    config = replace(_config(0, heads=True, area_rows=ROWS), episode_seconds=20.0)
+    env = Level1Env(_region_map(), config, 3, explosive_tables=_tables())
+    _obs(env)
+    own = next(s for s in env.batch.hook_state if "gun_kit" in s)
+    for name in ("gun_clip", "gun_estimate"):
+        own[name] = np.zeros_like(np.asarray(own[name]))
+    shape = np.asarray(env.observation().alive).shape
+    # Only the first learner of each round gets the order.
+    first = np.arange(shape[1]) == 0
+
+    def play(seconds: float, reload: int) -> tuple[np.ndarray[Any, Any], int]:
+        """The rounds in each learner's gun after `seconds` of one choice of the reload head, and the reloads begun."""
+        begun, busy = 0, _gun_state(env)["kind"][:, : shape[1]] != 0
+        for _ in range(round(seconds / TICK)):
+            obs = env.observation()
+            # The order stands while the gun is dry. A dry reload leaves the chamber's round to a later one, so an order
+            # that stays would top the gun up with a second magazine, as the reload key does in the game.
+            assert bool(head_masks(obs)["reload"][..., 1].all())
+            asked = jnp.asarray(first * reload) * (jnp.asarray(obs.ammo) == 0)
+            orders = orders_from_choices(obs, _choices(shape)._replace(reload=asked), jnp.zeros(shape, jnp.int32))
+            env.step(no_action_batch(env)._replace(orders=orders))
+            now = _gun_state(env)["kind"][:, : shape[1]] != 0
+            begun, busy = begun + int((now & ~busy).sum()), now
+        return _gun_state(env)["clip"][:, : shape[1]], begun
+
+    clip, begun = play(3.0, 0)
+    assert not clip.any()
+    assert begun == 0
+    spares = np.asarray(env.observation().magazines)
+    assert (spares > 0).all()
+    clip, begun = play(6.0, 1)
+    assert (clip[:, first] > 0).all()
+    assert not clip[:, ~first].any()
+    assert begun == shape[0] * int(first.sum())
+    np.testing.assert_array_equal(np.asarray(env.observation().magazines), spares - first)
 
 
 def test_head_sizes_match_the_design_table() -> None:

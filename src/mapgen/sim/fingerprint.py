@@ -54,7 +54,9 @@ SIDECAR_SUFFIX: Final = ".fingerprint.json"
 # 22: the input holds the fire mode of the gun in hand, and a change of the mode takes time.
 ORDER_INTERFACE_VERSION: Final = 22
 # The way level 0's environment casts the ray ring; a checkpoint with a ring of another version reads other values.
-RAY_CAST_VERSION: Final = 2
+# 2: a map with a hull field is no longer cast as all zeros. 3: the ring is kept by world direction and turned to the
+# view at each read.
+RAY_CAST_VERSION: Final = 3
 
 if TYPE_CHECKING:
     from mapgen.sim.level1env import Level1Config
@@ -166,7 +168,7 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             "ring_encoder": config.ring_encoder,
             "floor_scale": rays.FLOOR_SCALE,
             "range": rays.RANGE,
-            # Only a run with a ring records the key. 2: a map with a hull field is no longer cast as all zeros.
+            # Only a run with a ring records the key.
             **({"cast": RAY_CAST_VERSION} if config.rays > 0 else {}),
         },
         "order_interface": ORDER_INTERFACE_VERSION if config.orders else 0,
