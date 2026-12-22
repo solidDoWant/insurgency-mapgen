@@ -16,9 +16,12 @@ from mapgen.sim.jaxdrops import (
     FIREARM,
     FREE,
     GRENADE,
+    ITEM_LIMIT,
+    ITEM_SECONDS,
     MIN_ITEM_LIMIT,
     PICKUP_RANGE,
     PICKUP_SECONDS,
+    could_see,
     drop_on_death,
     no_items,
     pickup_tick,
@@ -71,7 +74,7 @@ def test_a_death_drops_the_held_gun_with_its_loaded_clip_and_the_grenades() -> N
     assert kinds.count(GRENADE) == 1
     gun_slot = kinds.index(FIREARM)
     assert int(items.rounds[gun_slot]) == 17
-    assert int(items.count[kinds.index(GRENADE)]) == 2
+    assert int(items.count[kinds.index(GRENADE)]) == 1
     assert list(np.asarray(nades)) == [0, 0]
 
 
@@ -157,10 +160,11 @@ def test_a_grenade_pickup_adds_one_grenade_and_keeps_the_gun() -> None:
     assert float(g["wait"][1]) == 0.0
     assert int(g["clip"][1]) == clip
     assert int(g["kit"][1]) == 1
-    assert int(items.count[int(np.argmax(np.asarray(items.kind) == GRENADE))]) == 1
+    # The dead agent held two; one of them dropped, and it is taken.
+    assert not (np.asarray(items.kind) == GRENADE).any()
 
 
-def test_dropped_items_never_expire_and_the_limit_is_at_least_twenty() -> None:
+def test_twenty_dropped_items_all_stay_and_the_world_has_room_for_twenty_to_fifty() -> None:
     items = no_items()
     pos, g = _world([(0, 0, 0)], [RIFLE])
     for _ in range(MIN_ITEM_LIMIT):
@@ -168,6 +172,31 @@ def test_dropped_items_never_expire_and_the_limit_is_at_least_twenty() -> None:
     assert int((np.asarray(items.kind) == FIREARM).sum()) == MIN_ITEM_LIMIT
     with pytest.raises(ValueError, match="at least 20"):
         no_items(MIN_ITEM_LIMIT - 1)
+    with pytest.raises(ValueError, match="at most 50"):
+        no_items(ITEM_LIMIT + 1)
+
+
+def test_in_a_full_world_the_items_that_lie_longest_make_room() -> None:
+    pos, g = _world([(9, 0, 0), (500, 0, 0)], [RIFLE, RIFLE])
+    full = no_items()
+    full = full._replace(kind=jnp.full(ITEM_LIMIT, FIREARM, jnp.int32), gun=jnp.full(ITEM_LIMIT, 7, jnp.int32))
+    age = jnp.arange(ITEM_LIMIT, dtype=jnp.int32).at[4].set(900)
+    # A gun and one grenade: two items go, number 4 and the last one.
+    items, _, _ = drop_on_death(full, g, jnp.asarray([3, 0]), pos, jnp.asarray([True, False]), age=age)
+    new = np.flatnonzero(np.asarray(items.pos)[:, 0] == 9.0)
+    assert new.tolist() == [4, ITEM_LIMIT - 1]
+    assert (np.asarray(items.kind) != FREE).all()
+    # Without the ages the drops are lost.
+    items, _, _ = drop_on_death(full, g, jnp.asarray([3, 0]), pos, jnp.asarray([True, False]))
+    assert not (np.asarray(items.pos)[:, 0] == 9.0).any()
+
+
+def test_who_could_see_an_item_is_the_union_of_the_nav_and_the_rays_both_ways() -> None:
+    nav, rays = np.zeros((2, 3, 3), np.uint8)
+    nav[0, 1] = rays[2, 1] = 1
+    seen = could_see(np.packbits(nav, axis=1), np.packbits(rays, axis=1))
+    assert seen.tolist() == [[True, True, False], [True, True, True], [False, True, True]]
+    assert ITEM_SECONDS == 45.0
 
 
 def test_drops_are_off_by_default_and_the_default_run_keeps_its_bytes() -> None:
@@ -315,8 +344,8 @@ def test_a_dying_agent_drops_one_item_per_grenade_kind_held_with_its_kind() -> N
     assert sorted(
         zip(np.asarray(items.grenade_kind)[nade].tolist(), np.asarray(items.count)[nade].tolist(), strict=True)
     ) == [
-        (0, 2),
-        (2, 3),
+        (0, 1),
+        (2, 1),
     ]
     assert np.asarray(left).tolist() == [[0, 0, 0], [1, 1, 1]]
 

@@ -97,7 +97,7 @@ SCENES: Final[dict[str, Scene]] = {
     "reborn": Scene(dies_after=16, reborn=60),
     "new_gun": Scene(dies_after=16, reborn=60, asks_gun=True),
     "quiet": Scene(kind=NOTHING),
-    "attackers_die": Scene(kind=NOTHING, dead=(THROWER, MATE)),
+    "attackers_die": Scene(kind=NOTHING, carries=3, dead=(THROWER, MATE)),
     "defenders_die": Scene(kind=NOTHING, dead=(FOE, ARMOURED_FOE)),
     "crowded": Scene(kind=NOTHING, dead=(FOE,), crowded=True),
     "picks_up": Scene(kind=NOTHING, uses=True),
