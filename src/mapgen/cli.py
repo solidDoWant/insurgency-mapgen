@@ -1923,6 +1923,7 @@ def _sim_sweep(arguments: argparse.Namespace) -> int:
                 smoke=arguments.smoke,
                 settings=None if not arguments.setting else tuple(arguments.setting),
             )
+        _require_checks(directory, config.base.get("curriculum"))
         finished = sweep_driver.SweepDriver(directory, config).run()
     except (sweep.SweepError, trainer.TrainerError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)

@@ -29,6 +29,10 @@ CHECKS: Final = (
     "tests/sim/test_reference_inputs.py",
     "tests/sim/test_declared_metrics.py",
     "tests/sim/test_order_values.py",
+    "tests/sim/test_learnability_judge.py",
+    "tests/sim/test_learnability_turn.py",
+    "tests/sim/test_learnability_static_fire.py",
+    "tests/sim/test_learnability_track.py",
 )
 # The levels whose rules a run plays, by the `curriculum` of its config (None: the single level-0 stage). A bot of
 # level 1 or 2 is played by the levels below it.
