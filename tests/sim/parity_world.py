@@ -368,6 +368,9 @@ def run_level1_gait(source: RegionSource, start: Point, goal: Point, steps: int,
         return to_intents(order)._replace(**gait.fields(own.now - 2 * TICK)), carry
 
     env = level1_env(source, start, walk, sights=gait.sights)
+    if gait.sights:
+        # The rack of a fresh gun keeps its sights down, and level 0's walk starts after it.
+        _ready_guns(env)
     goto = move_to_area(env, nearest_area(source, goal))
     positions, lost = [], []
     for _ in range(steps + 1):

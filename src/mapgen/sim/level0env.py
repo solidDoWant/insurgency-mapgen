@@ -2692,13 +2692,13 @@ def _with_sights(motors: MotorState, sights_in_play: bool) -> MotorState:
 
 
 def _sights_ready(state: Level0State) -> Any:
-    """Whether the learner's weapon can have its sights up: it has some, and is not reloaded or changed."""
+    """Whether the learner's weapon can have its sights up: it has some, and is not reloaded, racked or changed."""
     ready = _recoil_table_of(state).has_sights.astype(jnp.bool_)
     if state.gun is None:
         return ready
     if "out" in state.gun:
         ready = ready & ~level0guns.observe_launcher(state.gun)[1]
-    return ready & ~level0guns.observe(_gun_table(state), state.gun)[1]
+    return ready & ~level0guns.observe(_gun_table(state), state.gun)[1] & ~level0guns.racks(state.gun)
 
 
 def _bipod_surface(state: Level0State, motor: MotorState, prone: Any) -> jax.Array:
