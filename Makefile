@@ -299,20 +299,36 @@ perf: ## Time each sim path on a small fixed workload and print the rates (CI `p
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	./scripts/ci/timed.sh perf $(UV_RUN) mapgen sim perf $(PERF_ARGS)
 
-# Hang guard of each script test file in `make test-scripts`: the slowest file takes about 100 s in CI (memory-gate_test.py).
-SCRIPT_TEST_TIMEOUT ?= 300
-SCRIPT_TEST = timeout -s INT -k 10 $(SCRIPT_TEST_TIMEOUT)
+# Every script test, in one list: `make test-scripts` runs all of them, and a pull request those that its change reaches
+# (script_tests in tests/ci/select_tests.py). tests/ci fails when a scripts/**/*_test.* file is missing here.
+SCRIPT_TESTS := scripts/acceptance-scoreboard_test.py
+SCRIPT_TESTS += scripts/agents/pytest-capped_test.sh
+SCRIPT_TESTS += scripts/agents/pytest-remote-inner_test.sh
+SCRIPT_TESTS += scripts/agents/pytest-remote_test.sh
+SCRIPT_TESTS += scripts/agents/run-capped_test.sh
+SCRIPT_TESTS += scripts/agents/scheduler_test.py
+SCRIPT_TESTS += scripts/agents/wait-ci_test.sh
+SCRIPT_TESTS += scripts/agents/wait-deploy_test.sh
+SCRIPT_TESTS += scripts/check-game-files_test.py
+SCRIPT_TESTS += scripts/check-images_test.py
+SCRIPT_TESTS += scripts/check-tracking-ids_test.py
+SCRIPT_TESTS += scripts/ci/builder-image-tag_test.py
+SCRIPT_TESTS += scripts/ci/fast-lane_test.py
+SCRIPT_TESTS += scripts/ci/git-fetch-retry_test.py
+SCRIPT_TESTS += scripts/ci/harbor-trust_test.py
+SCRIPT_TESTS += scripts/ci/image-superseded_test.py
+SCRIPT_TESTS += scripts/ci/master-lane_test.py
+SCRIPT_TESTS += scripts/ci/memory-gate_test.py
+SCRIPT_TESTS += scripts/ci/mypy-cache-state_test.py
+SCRIPT_TESTS += scripts/ci/prepare_test.py
+SCRIPT_TESTS += scripts/ci/run-superseded_test.py
+SCRIPT_TESTS += scripts/ci/stage-memory_test.py
+SCRIPT_TESTS += scripts/ci/test-guard_test.py
+SCRIPT_TESTS += scripts/scoreboard_test.py
 
 .PHONY: test-scripts
-test-scripts: ## Run the tests of the agent, CI and check scripts (the three slow ones in parallel). Prints the time of each; a file that runs past SCRIPT_TEST_TIMEOUT seconds fails.
-	@./scripts/ci/timed.sh scheduler_test.py $(SCRIPT_TEST) ./scripts/agents/scheduler_test.py & p1=$$!; \
-	./scripts/ci/timed.sh wait-ci_test.sh $(SCRIPT_TEST) ./scripts/agents/wait-ci_test.sh & p2=$$!; \
-	./scripts/ci/timed.sh memory-gate_test.py $(SCRIPT_TEST) ./scripts/ci/memory-gate_test.py & p3=$$!; \
-	status=0; \
-	for t in ./scripts/agents/wait-deploy_test.sh ./scripts/agents/pytest-capped_test.sh ./scripts/agents/pytest-remote_test.sh ./scripts/agents/pytest-remote-inner_test.sh ./scripts/agents/run-capped_test.sh ./scripts/ci/test-guard_test.py ./scripts/ci/builder-image-tag_test.py ./scripts/ci/image-superseded_test.py ./scripts/ci/run-superseded_test.py ./scripts/ci/harbor-trust_test.py ./scripts/ci/stage-memory_test.py ./scripts/ci/fast-lane_test.py ./scripts/ci/prepare_test.py ./scripts/ci/master-lane_test.py ./scripts/ci/mypy-cache-state_test.py ./scripts/acceptance-scoreboard_test.py ./scripts/scoreboard_test.py ./scripts/check-images_test.py ./scripts/check-tracking-ids_test.py ./scripts/check-game-files_test.py; do \
-	./scripts/ci/timed.sh "$$(basename $$t)" $(SCRIPT_TEST) "$$t" || status=1; done; \
-	wait $$p1 || status=1; wait $$p2 || status=1; wait $$p3 || status=1; \
-	exit $$status
+test-scripts: ## Run the tests of the agent, CI and check scripts (the three slow ones in parallel). Prints the time of each; a file that runs past SCRIPT_TEST_TIMEOUT seconds (default 300) fails.
+	@./scripts/ci/run-script-tests.sh $(SCRIPT_TESTS)
 
 .PHONY: test
 test: test-py test-scripts ## Run the unit and property tests (corpus tests excluded), plus the tests of the agent, CI and check scripts.

@@ -2,7 +2,8 @@
 
 The key of a test file is a hash of the files in its import closure (the graph of
 `tests/ci/stage_closure.py`), the data files whose name that closure's source mentions, and the lock
-file. A test file whose key already passed cannot give a different result, so a run skips it.
+file. The test of the script test list also has every script test in its key. A test file whose key
+already passed cannot give a different result, so a run skips it.
 `master` saves the keys of the files that passed; a pull request run and `master` skip a file whose
 key is saved. The saved keys live in a folder of the golden cache.
 
@@ -35,6 +36,9 @@ from tests.ci import select_tests as st
 from tests.ci import stage_closure as sc
 
 LOCK_FILE = "uv.lock"
+# This test compares the script tests on disk with the Makefile's list and reads their sources. Its imports and the
+# names in it don't show that.
+SCRIPT_TESTS_READER = "tests/ci/test_script_tests.py"
 
 
 @functools.cache
@@ -85,6 +89,8 @@ def inputs(test_file: str) -> set[str]:
     files = set(seen)
     for file in seen:
         files |= _named_data(file)
+    if test_file == SCRIPT_TESTS_READER:
+        files |= set(st.script_test_files())
     files.add(LOCK_FILE)
     return files
 
