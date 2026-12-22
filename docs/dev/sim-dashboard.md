@@ -71,6 +71,7 @@ Every exam metric has a plain label, a one-line description and a better directi
 | `reach_rate` | Reach rate | ↑ | Share of exam episodes where the bot reached its goal (per kind: `KIND regions only`) |
 | `time` | Time to goal | ↓ | Mean seconds the bot took to reach its goal (per kind: `KIND regions only`) |
 | `fall_rate` | Fall rate | ↓ | Share of exam episodes where a fall cost the bot health (per kind: `KIND regions only`) |
+| `fall_health` | Health lost to falls | ↓ | Mean health (of 100) that falls cost the bot in an exam episode (per kind: `KIND regions only`) |
 | `speed_held` | Ordered speed held | ↑ | Share of the steps toward the goal at which the bot's ground speed was within 15% of the speed it was ordered (walk, run or the crouch gait), on flat, slope and stairs episodes (per kind: `KIND orders only`) |
 | `stance_held` | Ordered stance held | ↑ | Share of the steps toward the goal at which the bot stood or crouched as it was ordered (per kind: `KIND orders only`) |
 | `ordered_reach_rate` | Reach rate under orders | ↑ | Share of the episodes with an order where the bot reached its goal, the episodes the time ratio is taken over (per kind: `KIND orders only`) |
@@ -79,12 +80,19 @@ Every exam metric has a plain label, a one-line description and a better directi
 | `final_distance_p90` | Final distance to goal, worst tenth | ↓ | Distance in units from the goal at the end of an exam episode that 90% of episodes stay within (per kind: `KIND regions only`) |
 | `closest_distance` | Closest distance to goal | ↓ | Median of the closest distance in units the bot came to its goal in an exam episode (per kind: `KIND regions only`) |
 | `hit_rate` | Hit rate | ↑ | Share of shots that hit the target (per kind: `KIND targets only`) |
-| `hit_rate_in_sight` | Hit rate in sight | ↑ | Share of the shots fired while the target was in sight that hit it (per kind: `KIND targets only`) |
+| `hit_rate_in_sight` | Hit rate in sight | ↑ | Share of the steps with the target in sight, and fire ordered, in which a shot hit it (per kind: `KIND targets only`) |
 | `carried_out_rate` | Orders carried out | ↑ | Share of the ordered peeks and pie corners that were carried out: the watch point in sight for the ordered hold, and after a peek the bot back in cover (per kind: `KIND orders only`) |
 | `health_removed` | Health removed | ↑ | Mean health (of 100) that the bot's rounds took from its target in an exam episode with an order to fire (per kind: `KIND episodes only`) |
 | `health_lost` | Health lost | ↓ | Mean health (of 100) that the target's rounds took from the bot in an exam episode (per kind: `KIND episodes only`) |
 | `fired_against_order_rate` | Hold-fire orders broken | ↓ | Share of the exam episodes with an order not to fire in which the bot fired against it (per kind: `KIND episodes only`) |
-| `time_to_first_hit` | Time to first hit | ↓ | Mean seconds from the start of an exam episode to the first hit (the whole episode when none) (per kind: `KIND targets only`) |
+| `time_to_first_hit` | Time to first hit | ↓ | Mean seconds from the start of an exam episode to the first hit ordered (the whole episode when none) (per kind: `KIND targets only`) |
+| `on_point_rate` | Turns onto the ordered point | ↑ | Share of exam episodes with an order to turn in which the bot's view came onto the ordered point (per kind: `KIND points only`) |
+| `time_to_point` | Time to the ordered point | ↓ | Mean seconds until the bot's view was on the ordered point (the whole episode when it never was) (per kind: `KIND points only`) |
+| `kill_rate` | Targets killed | ↑ | Share of the exam episodes with an order to fire in which the bot killed its target (per kind: `KIND episodes only`) |
+| `time_to_kill` | Time to kill | ↓ | Mean seconds from the start of an exam episode until the target was dead (the whole episode when it lived) (per kind: `KIND episodes only`) |
+| `health_per_second_in_sight` | Health removed per second in sight | ↑ | Mean health (of 100) that the bot's rounds took from its target for each second the living target was in sight (per kind: `KIND episodes only`) |
+| `time_to_goal` | Time to goal, late or never counted | ↓ | Mean seconds the bot took to reach its goal (the whole episode when it did not) (per kind: `KIND episodes only`) |
+| `reload_seconds` | Seconds an ordered reload takes | ↓ | Mean seconds from an order to reload until the reload was done (per kind: `KIND episodes only`) |
 | `episodes` | Episodes | ↑ | Number of exam episodes behind the other values (per kind: `KIND only`) |
 | `setups_rejected` | Setups rejected | ↓ | Exam setups redrawn because the target was in sight for too little of the route (per kind: `KIND targets only`) |
 | `fire_on_target` | Shots on target at fire time | ↑ | Share of the rounds fired in sight at the moving target that the simulator scored as hits |

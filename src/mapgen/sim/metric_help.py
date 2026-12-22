@@ -162,6 +162,57 @@ FAMILIES: Final[tuple[Family, ...]] = (
         ", {kind} targets only",
     ),
     Family(
+        "on_point_rate",
+        "Turns onto the ordered point",
+        "Share of exam episodes with an order to turn in which the bot's view came onto the ordered point{scope}",
+        "higher",
+        ", {kind} points only",
+    ),
+    Family(
+        "time_to_point",
+        "Time to the ordered point",
+        "Mean seconds until the bot's view was on the ordered point (the whole episode when it never was){scope}",
+        "lower",
+        ", {kind} points only",
+    ),
+    Family(
+        "kill_rate",
+        "Targets killed",
+        "Share of the exam episodes with an order to fire in which the bot killed its target{scope}",
+        "higher",
+        ", {kind} episodes only",
+    ),
+    Family(
+        "time_to_kill",
+        "Time to kill",
+        "Mean seconds from the start of an exam episode until the target was dead (the whole episode when it"
+        " lived){scope}",
+        "lower",
+        ", {kind} episodes only",
+    ),
+    Family(
+        "health_per_second_in_sight",
+        "Health removed per second in sight",
+        "Mean health (of 100) that the bot's rounds took from its target for each second the living target was in"
+        " sight{scope}",
+        "higher",
+        ", {kind} episodes only",
+    ),
+    Family(
+        "time_to_goal",
+        "Time to goal, late or never counted",
+        "Mean seconds the bot took to reach its goal (the whole episode when it did not){scope}",
+        "lower",
+        ", {kind} episodes only",
+    ),
+    Family(
+        "reload_seconds",
+        "Seconds an ordered reload takes",
+        "Mean seconds from an order to reload until the reload was done{scope}",
+        "lower",
+        ", {kind} episodes only",
+    ),
+    Family(
         "episodes",
         "Episodes",
         "Number of exam episodes behind the other values{scope}",

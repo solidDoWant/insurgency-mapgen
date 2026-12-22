@@ -23,6 +23,8 @@ from mapgen.sim.ranges import RANGE_BUCKETS
 Table = tuple[dict[str, np.ndarray], dict[str, np.ndarray]]
 # Where `with_table` keeps the table between the games and the comparison. No exam's JSON has it.
 TABLE: Final = "table"
+# Where `with_better` keeps the tables of the exam keys whose bar another bot sets. No exam's JSON has it either.
+BARS: Final = "bars"
 
 
 def first_time(happened: np.ndarray, dt: float, limit: np.ndarray) -> np.ndarray:
@@ -139,19 +141,30 @@ def with_table(result: dict[str, Any], table: Table) -> dict[str, Any]:
     return {**result, **numbers, TABLE: table}
 
 
+def with_better(reference: dict[str, Any], other: dict[str, Any], number: str) -> dict[str, Any]:
+    """The `with_table` result `reference`, where `other` sets the bar for `number` (higher is better) over all
+    episodes and in each group in which its mean is higher. Groups overlap, so each of these exam keys keeps the
+    table of the bot that sets its bar (`BARS`), and the error of a difference is paired with that bot's episodes."""
+    keys = [key for key, (name, _) in _named(reference[TABLE]).items() if name == number]
+    raised = {k: other[k] for k in keys if k in other and other[k] > reference.get(k, -np.inf)}
+    return {**reference, **raised, BARS: dict.fromkeys(raised, other[TABLE])}
+
+
 def split_entry(learner: dict[str, Any], reference: dict[str, Any], again: dict[str, Any]) -> dict[str, Any]:
     """One split of an exam's JSON from the `with_table` results of the learner, the reference and the learner with
     another seed (the exam's own spread)."""
-    policy, scripted = ({k: v for k, v in side.items() if k != TABLE} for side in (learner, reference))
+    policy, scripted = ({k: v for k, v in side.items() if k not in {TABLE, BARS}} for side in (learner, reference))
+    bars = {key: paired_errors(learner[TABLE], table) for key, table in reference.get(BARS, {}).items()}
     return {
         "policy": policy,
         "scripted": scripted,
-        "se": paired_errors(learner[TABLE], reference[TABLE]),
+        "se": paired_errors(learner[TABLE], reference[TABLE]) | {k: se[k] for k, se in bars.items() if k in se},
         "spread": {k: round(abs(v - again[k]), 4) for k, v in policy.items() if k in again},
     }
 
 
 __all__ = [
+    "BARS",
     "TABLE",
     "Table",
     "by_range",
@@ -162,5 +175,6 @@ __all__ = [
     "paired_errors",
     "scores",
     "split_entry",
+    "with_better",
     "with_table",
 ]

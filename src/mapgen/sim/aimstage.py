@@ -238,7 +238,7 @@ class AimEnvironment(Rehearsing):
         stops, walks = aimexam.stop_and_aim_policy, scripted_policy
         if self.config.orders:  # with orders the references read only what the learner reads
             stops, walks = level0reference.stops_and_shoots, level0reference.walks_and_shoots
-        return aimexam.hit_rate_benchmark(self._score(stops, holdout, seed), self._score(walks, holdout, seed))
+        return aimexam.benchmark(self._score(stops, holdout, seed), self._score(walks, holdout, seed))
 
     def exam(self, state: _State) -> dict[str, Any]:
         policy = aimexam.BoundPolicy(self._act, state.params)
