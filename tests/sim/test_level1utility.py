@@ -411,7 +411,23 @@ def _two_bot_env(seconds: float = 6.0) -> tuple[Level1Env, int, int]:
 
 def test_only_the_bot_with_a_utility_order_is_done() -> None:
     env, start, y = _two_bot_env()
-    env.set_order([GoalOrder("hold", start, utility_kind="smoke", utility_area=y), GoalOrder("hold", start)])
+    _outlast(env)
+    # A thrown grenade falls down at the player it touches. In the first round an enemy stands between the thrower and
+    # Y, so it goes to the other enemy behind Y, and the teammate, who starts there too, stays.
+    first = np.asarray(env.observation().area)[0]
+    index = [a.id for a in env.sim_map.areas]
+    enemies = np.flatnonzero(env.batch.team != env.batch.team[int(env._players[0])])
+    positions, areas = (np.array(env.batch.state[k]) for k in ("positions", "area_index"))
+    x = positions[0, :, 0]
+    thrower, target = x[int(env._players[0])], env.sim_map.areas[index.index(y)].center[0]
+    between = [e for e in enemies if min(thrower, target) < x[e] < max(thrower, target)]
+    beyond = [e for e in enemies if e not in between]
+    assert len(between) == len(beyond) == 1
+    positions[0, between[0]], areas[0, between[0]] = positions[0, beyond[0]], areas[0, beyond[0]]
+    positions[0, between[0], 1] -= 50.0
+    env.batch.state["positions"], env.batch.state["area_index"] = positions, areas
+    smoke = GoalOrder("hold", start, utility_kind="smoke", utility_area=y)
+    env.set_order([[smoke, GoalOrder("hold", int(first[1]))], [smoke, GoalOrder("hold", start)]])
     env.play(ScriptedLevel1Policy(env), seconds=6.0)
     assert env.has_utility_order().tolist() == [[True, False], [True, False]]
     done = env.utility_done_seconds()
