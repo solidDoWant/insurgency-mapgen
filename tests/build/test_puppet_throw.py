@@ -25,6 +25,8 @@ from mapgen.build.puppet_protocol import (
 from mapgen.build.puppet_throw import (
     ARMED,
     DRAWING,
+    FLOOR_MARGIN,
+    LAUNCHER,
     REFUSED_AFTER,
     THROW_STATES,
     THROWN,
@@ -61,11 +63,23 @@ def test_each_arc_passes_over_the_centre_of_the_area(kind: str) -> None:
         assert end == pytest.approx(np.array(THERE) + np.array([0.0, 0.0, LAND_HEIGHT]), abs=0.5)
 
 
-def test_a_target_out_of_reach_and_a_launcher_give_no_throw() -> None:
+def test_a_target_out_of_reach_and_a_kind_the_plugin_does_not_know_give_no_throw() -> None:
     assert wire_throw("frag", HERE, (9000.0, 0.0, 0.0)) is None
-    assert wire_throw("launcher", HERE, THERE) is None
-    # A launcher is fired and a charge is placed: the plugin does neither yet.
-    assert {*KINDS, *FIRE_KINDS} - set(THROWN) <= {"launcher", "c4"}
+    assert wire_throw(LAUNCHER, HERE, (9000.0, 0.0, 0.0)) is None
+    assert wire_throw("c4", HERE, THERE) is None
+    # A charge is placed, which the plugin does not do yet.
+    assert {*KINDS, *FIRE_KINDS} - {*THROWN, LAUNCHER} <= {"c4"}
+
+
+def test_a_rocket_goes_straight_at_the_middle_of_the_area() -> None:
+    throw = wire_throw(LAUNCHER, HERE, THERE)
+    assert throw is not None
+    (line,) = throw.arcs
+    assert throw.gravity == 0
+    yaw, pitch = math.radians(line.yaw), math.radians(line.pitch)
+    way = np.array([math.cos(pitch) * math.cos(yaw), math.cos(pitch) * math.sin(yaw), math.sin(pitch)])
+    reach = START_FORWARD + throw.speed * line.flight + FLOOR_MARGIN
+    assert np.array(HERE) + np.array([0.0, 0.0, EYE_HEIGHT]) + way * reach == pytest.approx(np.array(THERE), abs=0.5)
 
 
 def _step(
@@ -138,7 +152,7 @@ def test_the_brain_turns_an_ordered_throw_into_the_throw_of_the_command(kind: st
     seen = Observation(time=0.1, player=7, position=position, nav_area=here, view=(0.0, 0.0), health=100)
     (command,) = read_response(brain.handle(write_request(PuppetStep(ATTACK, 0.1, (seen,)))))
     assert command.throw == wire_throw(kind, position, nodes[area]["position"])
-    assert (command.throw is None) == (kind == "launcher")
+    assert command.throw is not None
     assert command.intent is not None
     assert command.intent.throw_kind is None  # the plugin has no nav mesh to read the area with
 
@@ -147,7 +161,7 @@ def test_the_plugin_has_the_kinds_the_states_and_the_arc_check_of_the_brain() ->
     source = (SOURCEMOD / "mapgen_throw.inc").read_text()
     kinds = re.search(r"THROW_KINDS\[\]\[\] = \{(.*?)\}", source)
     assert kinds is not None
-    assert re.findall(r'"(\w+)"', kinds.group(1)) == list(THROWN)
+    assert re.findall(r'"(\w+)"', kinds.group(1)) == [*THROWN, LAUNCHER]
     assert f"#define THROW_FORWARD {START_FORWARD}\n" in source
     assert f"#define THROW_SEGMENTS {ARC_SEGMENTS}\n" in source
     for state in THROW_STATES:

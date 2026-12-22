@@ -26,7 +26,8 @@ READ: Final[dict[str, str]] = {
     "primitive_point": "primitive",
     "primitive_side": "primitive",
     "reload": "reload",
-    # `mapgen.build.puppet_throw` turns the kind and the area into view angles. A launcher is not fired yet.
+    # `mapgen.build.puppet_throw` turns the kind and the area into view angles.
+    # An underbarrel launcher is not fired yet: a puppet cannot switch to it.
     "throw_kind": "throw",
     "throw_area": "throw",
 }
