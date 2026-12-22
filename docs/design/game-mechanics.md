@@ -2423,7 +2423,9 @@ The bots that this project trains play as puppets. So in the simulator, the aim 
 
 At 64 ticks a second, w is 0.2881 for a full tick. A single shot gets 7 ticks (6 full ticks and one of 0.00625 s, w = 0.1211). The total turn is 1.8496 × (KP, KY), not 1 × (KP, KY). During a burst with a cycle of 6 ticks (`weapon_m4a1`), the next shot replaces the kick after 6 ticks. Each shot then turns the view by 1.7285 × (KP, KY), and the last shot by 1.8496 × (KP, KY). In general, a shot that the next shot replaces after n ticks turns the view by the sum of w over its first n ticks (n × 0.2881 for n up to 6, 1.4405 for 5 ticks), and the full 1.8496 for n of 7 or more. The next shot comes on the first tick at or after the fire cycle. The client runs the same step on each frame at `0x298070` in `client.so`, with its own frame time, and sets the view angles through the engine.
 
-A human player's flags at offsets `0xf69` and `0xf6a` of the player (not identified) can skip the view kick (`0x287d60`, `0x285e00`). A bot always gets it.
+The server skips the view kick of a player that is not a bot when the bytes at `0xf69` (lag compensation) and `0xf6a` (weapon prediction) are both set (`0x287d60`, `0x285d3c`, `0x285e00`). `CServerGameClients::ClientSettingsChanged` (`0x470960`) writes them from the client's settings. The client of a person then turns the view. A bot always gets the kick from the server.
+
+**Measured:** a puppet has both bytes set and no client, so its view did not turn at all in 60 bursts (build `build-01MAENP8024WQKP7VA1GTYW3S7`). With `0xf6a` at 0 while a command runs, a round turned the view up by 2.09 degrees for `weapon_m4a1`, 1.26 for `weapon_m249` and 1.66 for `weapon_ump45` (20 bursts of 10 rounds each). That is 1.72, 1.48 and 1.89 times the mean kick. The view did not come back in 0.5 s. With `0xf6a` at 0 all the time, the kick is the same, but the shots, the racks and the raised sights shift by up to 2 ticks. So the puppet plugin holds `0xf6a` at 0 while a command of a puppet runs (`HoldServerKick`), and sets it back after the command. `CBasePlayer::AdjustPlayerTimeBase` (`0x55aabe`) also reads it, before a command: with it at 1, the clock of the player (`m_nTickBase`) runs 2 ticks ahead of the server's clock, with it at 0 the two are equal. The next attack time of a gun is on the player's clock.
 
 #### The decay of the aim punch
 
@@ -2457,7 +2459,6 @@ So the return brings back only the pitch, and only `recoil_return_frac` of the p
 
 - The puppet plugin sets the view angles of each command. If it sets them from its own aim and not from the current view, it undoes the view kick on each tick. Then no recoil moves the puppet's bullets, because they do not follow the aim punch. A puppet run that logs the view angles of each shot would answer this. The check with the game client below does not.
 - The client check at `0x2998d5` is very likely the game controller check, but it is not named in the library.
-- The flags at `0xf69` and `0xf6a` that can skip the view kick of a human player are not identified.
 - The swap of the upgrade fractions and the lean factor that reads the base curve are what the code does. They look like mistakes in the game, and an engine check with an upgrade or a lean would show them.
 - The values of the five draws for seed 0 are not computed here. A puppet run gives V and a from its first shot, because every shot of a puppet draws the same values.
 

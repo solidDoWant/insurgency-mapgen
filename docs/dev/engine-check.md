@@ -146,7 +146,7 @@ To measure how the speed of a player follows the keys, add `"movement": true` to
 
 To measure how a stock bot aims and fires after it sees a player, add `"stock_fire": true` to `options.json`. The upload must have the nav mesh of the fixture. The rows go into `stock_fire` of `measure.json`, and the values of the bot settings into `stock_fire_settings`. A document of a check without the option does not have these sections. [The engine check theater page](../admin/engine-check-theater.md) describes the rows.
 To measure how suppression changes the fire of a stock bot, add `"bot_fire": true` to `options.json`. If the theater of the server does not have the gun of the bot, the worker refuses the check. The rows go into `bot_fire` of `measure.json`, and the bot settings that the game had into `bot_fire_settings`. A document of a check without the option does not have these sections. [The engine check theater page](../admin/engine-check-theater.md) describes the rows.
-To measure the capture, respawn and counterattack rules of checkpoint, add `"round_rules": true` to `options.json`. This check plays on another map: put `tests/fixtures/src/fixture_checkpoint.vmf` in the upload under the name `fixture_measure.vmf`, with the map script of the same folder under the name `fixture_measure.txt`. The check does no other run, so the service refuses the other options. The rows go into `round_rules.json`: for each case, one value for each try (see `mapgen.build.round_rules`).
+To measure the capture, respawn and counterattack rules of checkpoint, add `"round_rules": true` to `options.json`. This check plays on another map: put `tests/fixtures/src/fixture_checkpoint.vmf` in the upload under the name `fixture_measure.vmf`, with the map script of the same folder under the name `fixture_measure.txt`. The Insurgents of this check need a nav mesh: add `tests/fixtures/fixture_checkpoint/fixture_checkpoint.nav` as `fixture_measure.nav`, and the output of `sha256sum fixture_measure.vmf` as `fixture_measure.vmf.sha256`. The check does no other run, so the service refuses the other options. The rows go into `round_rules.json`: for each case, one value for each try (see `mapgen.build.round_rules`).
 
 ## The burst test
 
@@ -179,7 +179,7 @@ Each entry of `weapons` in `view_kick.json` is for one weapon:
 
 `missing` lists the weapons without a finished try. If the server has no theater, the two means and the two ratios are `null`.
 
-The table gives the ratios for a puppet that keeps the full kick. They come from a static read of the game libraries and from the recoil values in `kit_values.json`. The stance and the carried weight multiply them, so a measured ratio can differ. If the plugin or the game removes the kick, the ratios are near 0.
+The table gives the ratios for a puppet that keeps the full kick. They come from a static read of the game libraries and from the recoil values in `kit_values.json`. The stance and the carried weight multiply them, so a measured ratio can differ. If the plugin or the game removes the kick, the ratios are near 0. That was so for every puppet until the plugin turned off the weapon prediction of a puppet while its command runs (`HoldServerKick` in `mapgen_drive.inc`): with it on, the server leaves the kick to the player's client, and a puppet has none.
 
 | Weapon | Ticks between rounds | `ratio_to_kick` | `ratio_to_vertical` |
 |---|---|---|---|

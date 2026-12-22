@@ -26,6 +26,40 @@ int CommandSeed(int commandNumber)
     return SDKCall(g_md5PseudoRandom, commandNumber) & 0x7fffffff;
 }
 
+bool g_serverKickFailed = false;
+bool g_serverKickHeld[MAXPLAYERS + 1];
+
+// Turns weapon prediction off for a puppet while a command runs its weapon, so the server turns its view with each
+// shot as a client does for a person. ReleaseServerKick turns it on again after the command: the game also reads it
+// before a command, in CBasePlayer::AdjustPlayerTimeBase, and a puppet without it fires and racks two ticks off
+// the times of a person. Lag compensation stays as it is. Other bytes than 0 and 1 mean that this is not the server
+// library the offsets are from: then nothing is written.
+void HoldServerKick(int client)
+{
+    int predict = GetEntData(client, PLAYER_PREDICT_WEAPONS, 1);
+    if (predict == 0 || g_serverKickFailed)
+    {
+        return;
+    }
+    if (predict != 1 || GetEntData(client, PLAYER_LAG_COMPENSATION, 1) > 1)
+    {
+        g_serverKickFailed = true;
+        LogError("the weapon prediction setting of a player is not at offset %d: puppets get no view kick", PLAYER_PREDICT_WEAPONS);
+        return;
+    }
+    SetEntData(client, PLAYER_PREDICT_WEAPONS, 0, 1);
+    g_serverKickHeld[client] = true;
+}
+
+void ReleaseServerKick(int client)
+{
+    if (g_serverKickHeld[client])
+    {
+        g_serverKickHeld[client] = false;
+        SetEntData(client, PLAYER_PREDICT_WEAPONS, 1, 1);
+    }
+}
+
 // Queues one user command for each living puppet in a live round. The game runs it through
 // PlayerRunCommand, where OnPlayerRunCmd fills it from the puppet's command.
 public void OnGameFrame()
@@ -71,6 +105,7 @@ public void OnGameFrame()
 // The velocity and view the game gave a puppet once a user command ran.
 public void OnPlayerRunCmdPost(int client, int buttons)
 {
+    ReleaseServerKick(client);
     if (!IsPuppet(client) || !IsPlayerAlive(client))
     {
         return;
@@ -1263,6 +1298,7 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     {
         return Plugin_Continue;
     }
+    HoldServerKick(client);
     g_costProfiler[COST_RUN_CMD].Start();
     // The shooter of the fire-control test runs the normal command path, so the real fire gate decides.
     bool fireControl = FireControlShooting(client);
