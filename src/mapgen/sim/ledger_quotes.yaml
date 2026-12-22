@@ -26,4 +26,5 @@ tests/sim/test_motor_prone.py::test_a_prone_bot_cannot_get_up_before_the_game_le
 tests/sim/test_motor_prone.py::test_going_prone_holds_the_bot_and_lowers_the_eye_over_the_measured_ticks: "measured: 30 ticks from standing, 17 from crouched"
 tests/sim/test_motor_prone.py::test_the_prone_eye_is_the_engine_view_height_and_the_eye_goes_down_to_it: "measured: 16 units"
 tests/sim/test_motor_side_back_speed.py::test_straight_forward_side_and_back_walk_at_the_measured_speeds: "the measured speeds, stated in the test"
+tests/sim/test_second_gun.py::test_a_switch_takes_the_measured_holster_and_draw_of_the_two_guns: "operator engine check of the weapon switch: holster and draw of four guns, stated in the test"
 tests/sim/test_stuckguard.py::test_the_stuck_start_jump_side_and_end_follow_the_plugins_guard: "the plugin's own guard, played beside the simulator"

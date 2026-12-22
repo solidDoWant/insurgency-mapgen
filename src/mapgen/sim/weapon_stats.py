@@ -555,7 +555,7 @@ def gun(doc: Mapping[str, Any], configured: Configured) -> Gun:
         )
     # A stand-in gives the times that it plays itself: its table row's, which come from its models.
     measured = {
-        name: replace(row_, **{column: getattr(GUNS[name], column) for column in ("holster", *weapon_timings.COLUMNS)})
+        name: replace(row_, **{column: getattr(GUNS[name], column) for column in weapon_timings.COLUMNS})
         for name, row_ in MEASURED.items()
     }
     (played,) = kits.kit_guns([weapon], {**measured, weapon: base}, sources=sources)

@@ -1,11 +1,13 @@
-"""The measured holster times, the stand-in rules for them, and the pistols' own timings."""
+"""The holster times, the stand-in rules for them, and the pistols' own timings."""
 
 from __future__ import annotations
+
+from dataclasses import replace
 
 import numpy as np
 import pytest
 
-from mapgen.sim import guns, kits
+from mapgen.sim import guns, kits, weapon_timings
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxguns import agent_tables, gun_tables, switch_seconds
 
@@ -37,8 +39,15 @@ def _row(weapon: str) -> Gun:
         ("weapon_makarov", 0.4571),
     ],
 )
-def test_measured_holster_times(weapon: str, seconds: float) -> None:
+def test_the_holster_read_from_the_model_is_the_measured_one(weapon: str, seconds: float) -> None:
+    assert weapon_timings.load()[weapon]["holster"] == seconds
     assert guns.stat_row(weapon).holster == seconds
+
+
+def test_every_gun_has_a_holster_time_from_its_model() -> None:
+    assert [w for w, gun in guns.GUNS.items() if gun.holster is None] == []
+    # Its own sequence, longer than the m4a1's.
+    assert guns.GUNS["weapon_m1garand"].holster == 0.8484
 
 
 def test_a_switch_from_a_rifle_to_a_pistol_takes_the_rifles_holster_plus_the_pistols_draw() -> None:
@@ -58,26 +67,28 @@ def test_a_gun_with_no_measured_holster_holsters_for_its_draw_time() -> None:
 
 
 def test_a_weapon_without_a_holster_takes_its_stand_in_holster() -> None:
-    assert guns.GUNS["weapon_m16a4"].holster is None
-    assert _row("weapon_m16a4").holster == 0.5588
-    assert _row("weapon_aks74u").holster == 0.5588
-    assert kits.holster_stand_ins(["weapon_m16a4", "weapon_m4a1"]) == {"weapon_m16a4": "weapon_m4a1"}
-    assert kits.report_block()["holsters"]["weapon_m16a4"] == {"from": "weapon_m4a1", "status": "stand-in"}  # ty: ignore[not-subscriptable]
+    table = {**guns.GUNS, "weapon_m16a4": replace(guns.GUNS["weapon_m16a4"], holster=None)}
+    assert kits.kit_guns(["weapon_m16a4"], table)[0].holster == 0.5588
+    assert kits.holster_stand_ins(["weapon_m16a4", "weapon_m4a1"], table) == {"weapon_m16a4": "weapon_m4a1"}
+    # No weapon of the class kits needs one.
+    assert kits.report_block()["holsters"] == {}
 
 
 @pytest.mark.parametrize(
-    ("weapon", "magazine", "reload", "rack", "draw"),
-    [("weapon_m9", 15, 1.968, 0.4843, 0.4999), ("weapon_makarov", 8, 2.140, 0.4531, 0.4687)],
+    ("weapon", "magazine", "reload", "dry", "draw"),
+    # `dry`, the reload with an empty chamber, is the model's: the measured runs left a round in the chamber.
+    [("weapon_m9", 15, 1.968, 1.9687, 0.4999), ("weapon_makarov", 8, 2.140, 2.5156, 0.4687)],
 )
-def test_the_pistols_play_with_their_own_measured_timings(
-    weapon: str, magazine: int, reload: float, rack: float, draw: float
+def test_the_pistols_play_with_their_own_timings(
+    weapon: str, magazine: int, reload: float, dry: float, draw: float
 ) -> None:
     row = _row(weapon)
     assert (row.magazine, row.tactical, row.empty, row.rack, row.draw, row.chamber) == (
         magazine,
         reload,
-        reload,
-        rack,
+        dry,
+        # In a spawn zone. The measured 0.48 s and 0.45 s are from outside one, where a pistol only redraws.
+        1.2812,
         draw,
         True,
     )

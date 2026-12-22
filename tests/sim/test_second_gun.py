@@ -7,9 +7,10 @@ from typing import Any
 import numpy as np
 import pytest
 
+from mapgen.sim import kits
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
-from mapgen.sim.guns import Gun
+from mapgen.sim.guns import GUNS, Gun, stat_row
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 
@@ -21,13 +22,13 @@ PISTOL = Gun(
 SWITCH_TICK = 20
 
 
-def _duel(secondaries: list[Gun | None] | None, *, racking: bool = False) -> JaxBatch:
+def _duel(secondaries: list[Gun | None] | None, *, racking: bool = False, primary: Gun = RIFLE) -> JaxBatch:
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))]
     engagement = JaxEngagement(
         ["rifle", "rifle"],
         reactions=[0.1, 0.1],
         rate_scales=[0.0, 0.0],
-        guns=[RIFLE, RIFLE],
+        guns=[primary, primary],
         secondaries=secondaries,
         racking=racking,
     )
@@ -61,6 +62,25 @@ def test_no_shot_fires_until_the_holster_and_draw_times_have_passed() -> None:
     assert states[first]["shot_at"][0] >= SWITCH_TICK * TICK + RIFLE_DRAW + PISTOL_DRAW - 1e-4
     assert states[first]["shot_at"][0] < SWITCH_TICK * TICK + RIFLE_DRAW + PISTOL_DRAW + 2 * TICK
     assert all(states[i]["shots"][0] == 0 for i in range(SWITCH_TICK, first))
+
+
+@pytest.mark.parametrize(
+    ("primary", "pistol", "seconds"),
+    [
+        # Measured in the game: the holster of the first gun plus the draw of the second.
+        ("weapon_m4a1", "weapon_m9", 0.5588 + 0.4999),
+        ("weapon_rpk", "weapon_makarov", 0.6875 + 0.4687),
+    ],
+)
+def test_a_switch_takes_the_measured_holster_and_draw_of_the_two_guns(
+    primary: str, pistol: str, seconds: float
+) -> None:
+    first, second = kits.kit_guns([primary, pistol], {**GUNS, pistol: stat_row(pistol)})
+    states = _run(_duel([second, None], primary=first), 60)
+    assert states[SWITCH_TICK - 1]["kit"][0] != states[SWITCH_TICK]["kit"][0]
+    shot = next(i for i in range(SWITCH_TICK, len(states)) if states[i]["shots"][0] > 0)
+    waited = float(states[shot]["shot_at"][0]) - SWITCH_TICK * TICK
+    assert seconds - 1e-4 <= waited <= seconds + TICK
 
 
 def test_after_the_switch_the_pistol_fires_at_its_own_cycle_from_its_own_magazine() -> None:
