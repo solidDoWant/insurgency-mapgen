@@ -53,13 +53,13 @@ from mapgen.sim.cacheattack import cache_needs, cache_plan, cache_reach, goes_on
 from mapgen.sim.climbs import ClimbFeatures
 from mapgen.sim.constants import TICK
 from mapgen.sim.doors import DoorFeatures
-from mapgen.sim.explosive_use import C4, GONE_OFF, KINDS, LAUNCHER, PENDING, ExplosiveFeatures
+from mapgen.sim.explosive_use import GONE_OFF, KINDS, LAUNCHER, PENDING, ExplosiveFeatures
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.guns import Gun
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import IGNORED_GOALS, JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, JaxTeam, peek
-from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.jaxexplosives import NO_CHARGE, JaxExplosives
 from mapgen.sim.jaxkits import JaxKitChange, JaxKits
 from mapgen.sim.jaxlayered import (
     LayeredParams,
@@ -843,7 +843,8 @@ class CommanderObs(NamedTuple):
     # before the first; None without the level contract.
     kit_report: Any = None
     # R x P: the kinds (bit k: `kitreport.REPORTED_KINDS` k) each bot called out as thrown for an order since it last
-    # had its full kit, delayed and lost like `alive`. The `kit` report does not tell a spent item.
+    # had its full kit, delayed and lost like `alive`. The `kit` report does not tell a spent item. The bit after the
+    # kinds (`CHARGE_LIES`): a charge of the bot lies in the world and has not gone off yet.
     thrown: Any = None
     # R: whether the objective is a cache; the commander knows the map.
     takes_cache: Any = None
@@ -1010,7 +1011,7 @@ def _with_cache_throws(tables: AttackTables, obs: CommanderObs, orders: Orders) 
     reach = tables.cache_reach[obs.stage[:, None], row] & (tables.area_ids[row] == obs.area)[..., None]
     # Before the first report no bot is known to hold nothing.
     told = (obs.kit_report != 0).any(axis=-1).any(axis=-1, keepdims=True)
-    laid = ((obs.thrown >> C4) & 1).astype(bool)
+    laid = ((obs.thrown >> CHARGE_LIES) & 1).astype(bool)
     plan = cache_plan(held, reach, obs.alive, obs.utility_status == UTILITY_STATUS_PENDING, told, laid=laid)
     cache = obs.takes_cache[:, None]
     target = tables.zone[obs.stage, 0][:, None]
@@ -1090,6 +1091,8 @@ STATE_MAGIC: Final = b"L2RS2\n"
 
 # What a commander's bots report (each R x P, position R x P x 3): alive, sees an enemy, nav area, position, and the
 # goal status and the utility status of the level contract, and the kinds it threw for an order (`CommanderObs.thrown`).
+# The bit of `CommanderObs.thrown` that says that a charge of the bot lies in the world, after those of the kinds.
+CHARGE_LIES: Final = len(REPORTED_KINDS)
 REPORT_FIELDS: Final = ("alive", "sees", "area", "position", "goal_status", "utility_status", "thrown")
 # The arrays of `REPORT_FIELDS`.
 Report = tuple[np.ndarray[Any, Any], ...]
@@ -1787,7 +1790,8 @@ class Level2Env:
         return st["utility_status"].copy()
 
     def _thrown(self, side: _SideState) -> np.ndarray[Any, Any]:
-        """R x P: `CommanderObs.thrown` now. A bot calls out the item of its last utility order when it throws it."""
+        """R x P: `CommanderObs.thrown` now. A bot calls out the item of its last utility order when it throws it, and
+        it knows whether its own charge still lies."""
         st = side.status
         if self._throws:
             own = self._explosive_state()
@@ -1798,7 +1802,11 @@ class Level2Env:
             since = np.maximum(st["utility_since"], st["full_since"])
             now = left & (peek(own, "command_tick")[:, slots] >= since) & (kind == st["utility_kind"] - 1)
             st["thrown"] = np.where(now, st["thrown"] | (1 << np.maximum(kind, 0)), st["thrown"]).astype(np.int32)
-        return st["thrown"].copy()
+        thrown = st["thrown"].copy()
+        if self._throws and "charge_state" in self._explosive_state():
+            lies = peek(self._explosive_state(), "charge_state")[:, side.players] != NO_CHARGE
+            thrown |= lies.astype(np.int32) << CHARGE_LIES
+        return thrown
 
     def _reports(self, side: Side = "attack") -> Report:
         """The commander's picture of its bots (R x P each): losses, sightings, nav area and position, as they were

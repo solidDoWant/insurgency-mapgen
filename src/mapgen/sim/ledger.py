@@ -121,7 +121,10 @@ SWITCHED_OFF: Final[dict[tuple[str, str], str]] = {
     **dict.fromkeys(
         [
             (f"c4.{r}", "level1")
-            for r in ("blast", "throw", "trigger", "times", "owner_death", "one_charge", "set_off_by_blast", "hold")
+            for r in (
+                *("blast", "throw", "trigger", "times", "owner_death", "one_charge", "set_off_by_blast", "hold"),
+                *("plant", "take_back"),
+            )
         ],
         "open: no level-1 stage plays the C4 and the IED yet",
     ),
