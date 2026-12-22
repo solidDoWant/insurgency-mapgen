@@ -502,7 +502,7 @@ rows:
     value: "One answer for each pair of nav areas up to 4,096 units apart: they see each other if one of 25 lines between five eye points of each is clear on the collision mesh, static props included. With a sight field nothing that a bot sees reads it. Without one, players, grenades, fires and dropped items do. The spot of a flashlight (`bot.notices_light`) and the place from which a scripted bot shoots at a cache always do. A map with solid props whose models are not found is refused."
     implemented_at: [mapgen.sim.map.SimMap.with_ray_visibility]
     engine_check: none
-    parity_case: unguarded
+    parity_case: areas_seen
     used_by: [level1, level2]
     owner: "#4422"
   - id: sight.walls
@@ -843,7 +843,7 @@ rows:
     value: "The map build walks each link on the 8-unit hull field. It walks a link that fails there again with the player's exact box on the mesh, and the link stays in the routes if that box and the bot's mover both get over. The mover plays on the 8-unit field, so a link that only the exact box walks stays out. Such links exist: the field misses some narrow ways."
     implemented_at: [mapgen.sim.hullroutes.with_hull_links]
     engine_check: tests/sim/test_boxwalk.py::test_a_ledge_is_walked_up_only_if_it_is_a_step
-    parity_case: unguarded
+    parity_case: route_links
     used_by: [level0, level1, level2]
     owner: "#4421"
   - id: collision.glass
@@ -954,7 +954,7 @@ rows:
     value: "`CheckReinforcementWaves` runs in other modes only, so the `mp_wave_*` cvars do nothing (server library sha256 5d7fa541). The waves of `TrainingWaves` are a training switch of level 1. The `round_rules` step of the engine check saw nobody come back in the 75 s before a capture (`round_rules.respawn.spawns_before_capture` of `tests/fixtures/engine_golden.json`)."
     implemented_at: [mapgen.sim.jaxbatch.JaxCheckpointRules]
     engine_check: tests/sim/test_checkpoint.py::test_the_dead_stay_dead_while_no_point_is_taken
-    parity_case: unguarded
+    parity_case: no_waves
     used_by: [level1, level2]
     owner: "#4313"
   - id: round.capture_respawn
@@ -1027,7 +1027,7 @@ rows:
     value: "0.0625 s on average, which is four ticks of the 64 Hz server: the delay of a benchmark with levels 1 and 2 on a second thread. The files give the tick and command rates, not the delay. People get no orders in the recorded rounds. A bot acts in steps of 0.1 s, so each bot waits none or one step for all its orders of a round, drawn so that the mean is the delay. The scripted bots of levels 1 and 2 wait the same way, and so does a changed order in level 0's training. The live level 0 has no decision noise, so levels 1 and 2 play none: 0 is inside the range that level 0 trains with."
     implemented_at: [mapgen.sim.level0hook.waits_less]
     engine_check: none
-    parity_case: unguarded
+    parity_case: order_wait
     used_by: [level0, level1, level2]
     owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
   - id: perception.hit_flash
@@ -1260,10 +1260,10 @@ rows:
   - id: w12.ammo_count_noise
     rule: "A player sees an estimate of its round count, not the true clip. Each round fired adds a random error, and a reload gives the true count. The estimate is never below 0."
     source: placeholder
-    value: "shot 0.1, under fire 0.2, per burst round 0.01. The recorded rounds do not give them: 29 to 44% of the people who stop with the last round pull the trigger again, and the share depends on which pull counts as a mistake. The knobs are `w12.ammo_count_noise.shot`, `.under_fire` and `.per_burst_round`. Every level sets the under-fire part to 0."
+    value: "shot 0.1, under fire 0.2, per burst round 0.01. The recorded rounds do not give them: 29 to 44% of the people who stop with the last round pull the trigger again, and the share depends on which pull counts as a mistake. The knobs are `w12.ammo_count_noise.shot`, `.under_fire` and `.per_burst_round`. Every level sets the under-fire part to 0. Open: no planted fault has shown yet that the case `ammo_count_after_reload` notices a level that breaks the rule."
     implemented_at: [mapgen.sim.jaxguns._estimate_after, mapgen.sim.level0guns._NOISE]
     engine_check: none
-    parity_case: ammo_count_after_reload
+    parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
   - id: w13.reload_time
@@ -1327,7 +1327,7 @@ rows:
     value: "the gun itself waits: from the press until the grenade leaves the hand, and then the gun's draw time. A throw that is refused costs nothing. The order rules of level 0 show the same wait to the learner. Each gun's own draw time: the length of its model's draw sequence, or the measured value where the model does not settle it. `DRAW_SECONDS` 0.7187 s serves for a gun without one."
     implemented_at: [mapgen.sim.jaxguns.gun_tick]
     engine_check: tests/sim/test_gun_waits_after_throw.py::test_a_thrower_with_the_trigger_held_fires_only_once_its_gun_is_drawn
-    parity_case: unguarded
+    parity_case: draw_after_throw
     used_by: [level0, level1, level2]
     owner: "#4024, #3703"
   - id: w20.reload_in_sprint
@@ -1809,7 +1809,7 @@ rows:
     value: "the theater fuse is 0 for the molotov and the two launcher grenades, and 1.8 to 4 s for the others. The throw model reads the fuse and sets off a fuseless explosive where it first touches. The landing table holds that point for the throws of levels 1 and 2. A dropped molotov breaks 0.47 s after the death of its holder (measured)."
     implemented_at: [mapgen.sim.grenadeenv.IMPACT]
     engine_check: tests/sim/test_grenade_impact.py::test_a_molotov_thrown_at_a_wall_goes_off_where_it_hits
-    parity_case: unguarded
+    parity_case: impact_fuse
     used_by: [level0, level1, level2]
     owner: "#4240"
   - id: w45.grenade_bounce
@@ -2000,7 +2000,7 @@ rows:
     value: "The distance goes from 1 unit above the origin of the explosive to the eye of the player's stance (static read of `CINSRules::RadiusDamage`). A grenade on the floor has its origin 2 units up. m67: damage 160, radius 750 units, which five measured distances match within 0.1. RPG-7: 230 and 1000. One line goes to each eye. With a wall on the line, an eye farther from the blast than the penetration radius (m67 and rifle grenades 40, RPG-7 200, flash and fire 0) takes nothing. A nearer eye takes three quarters. This is measured: an RPG-7 leaves 0.75 of its damage at 22 to 172 units behind a wall and nothing at 304. An m67 leaves 0.75 at 27 and 35 units and nothing at 81 and more. A wall 12 units thick counts as one of 4. Another player on the line takes a quarter off. The game takes off the share of the body's mass, or a quarter for a body without a physics object. The simulator takes one quarter at most. A teammate takes the factor of `friendly_fire.damage_factor`. A wall is what the hull field and the sight field both hold as solid, so a player clip is no cover. Glass stops a blast and a grate does not (static read of the mask of the line). A pane that breaks stops a blast as long as it is whole, the one that breaks it too, and the next blast goes through (`collision.breakable`). Glass that never breaks stops every blast. A world without these fields has walls only between areas. Level 0's grenade stage scores a frag by the same rule on the mesh."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: tests/sim/test_friendly_damage.py::test_the_teammates_loss_agrees_with_the_loss_measured_in_the_game
-    parity_case: unguarded
+    parity_case: frag_damage
     used_by: [level0, level1, level2]
     switch: {level1: stage.features.explosives.frag, level2: stage.features.explosives.frag}
     owner: "#4344"
@@ -2068,7 +2068,7 @@ rows:
     value: "The first hit has damage 100 and radius 240 (theater). It is burn damage, so it suppresses nobody. The fire hits one period later for the first time, then each period (molotov 18 health each 0.44 s, AN-M14 76 each 0.38 s). It burns for 15 s, and its radius grows to a full radius (molotov 240 to 260 in 9 s, AN-M14 120 to 160 in 20 s). A watch of both fires to their end agrees with all of these, and the first hit agrees at two eye heights. Distance and cover are those of `w48.blast_damage`, as the game uses one function for both (static read of `CAOEGrenade::DoAreaDamage`), with a penetration radius of 0. At most 4 fires per throw slot. A teammate takes the factor of `friendly_fire.damage_factor`."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: tests/sim/test_blast_cover.py::test_a_fire_burns_as_long_and_grows_as_far_as_measured
-    parity_case: unguarded
+    parity_case: fire_area
     used_by: [level1, level2]
     switch: {level1: stage.features.explosives.fire, level2: stage.features.explosives.fire}
     owner: "#4241"
@@ -2365,7 +2365,7 @@ rows:
     value: "no effect on the server's theater. Measured with an m67 at 218, 221 and 264 units: the same damage with no armour, light and heavy armour (113.875, 113.151 and 103.653), with the worn item read from the game in the ticks around the blast. The reason is a static read. The game does multiply blast damage by the `explosive_damage_frac` of each worn gear. No gear of the server's theater (TUG 3.9) sets that key, so it is 1 there (`gear_blast_factors` of the theater report, tested), and none of its base files is a stock file. The stock checkpoint theater does set it, through `default_gear_test`: light armour 0.75, heavy armour 0.5, both sides. The simulator plays the server's theater. A theater that sets the key needs the rule. The round of a level 0 launcher ignores armour too, in the hit and in the learner's input."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: tests/sim/test_blast_suppression.py::test_an_armoured_and_an_unarmoured_agent_take_the_same_blast_damage
-    parity_case: unguarded
+    parity_case: frag_damage_armoured
     used_by: [level0, level1, level2]
     owner: "#4034"
   - id: gun.melee

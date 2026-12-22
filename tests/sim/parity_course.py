@@ -80,7 +80,9 @@ ROUTES: Final[dict[str, Route]] = {
     "stairs_up": _up(STAIR_ROW),
     # From the tread of the stairs that is at the middle of the raised area.
     "stairs_down": Route((SPACING, STAIR_ROW * SPACING, TREAD), _up(STAIR_ROW).start),
-    # The case `drop_drift` still plays on a map of its own: here the scripted bots land elsewhere than level 0's.
+    # The case `drop_drift` plays on a map of its own, where no walker owns its view. Here the learners of levels 0 and
+    # 1 own theirs and look ahead, so they steer back to the goal in the air by the slower backward speed and land
+    # further past it than a scripted bot, which steers back at full speed.
     "drop": Route((SPACING, CLIFF_ROW * SPACING, PLATEAU), (2 * SPACING, CLIFF_ROW * SPACING, 0.0)),
     "ladder": _up(LADDER_ROW),
     "ladder_aside": _up(LADDER_ROW)._replace(across=True),

@@ -505,13 +505,15 @@ def level2_env(
     drawn_delay: bool = False,
     beside: Sequence[float] = (0.0,),
     skill: float | None = None,
+    objective: str = "capture_zone",
     **config: Any,
 ) -> Any:
     """Level 2's world with one bot of `side` spawned in the area of `start`, ordered aggressively to the area of `goal`
     by its commander. The enemy stands in the far corner.
 
     `stage` (else the one-checkpoint stage), `size` (bots on each side), `rounds`, the explosive `tables`, the `server`
-    settings and `config` (other fields of `Level2Config`) make other worlds. Without `walks` nobody has an order.
+    settings and `config` (other fields of `Level2Config`) make other worlds, and `objective` is the kind of the
+    objective. Without `walks` nobody has an order.
     `zone`: more areas of the objective. A bot can be ordered only to an area that the stage's plans name, and these
     are named. `field` is the hull field, built from `source` unless given. `drawn_delay` is as in
     `level1_env`. Each side has a spawn point in its area for each of `beside`, so far from the middle along y: an area
@@ -543,7 +545,7 @@ def level2_env(
 
     zones = SimStage(
         0,
-        SimObjective("capture_zone", centre(target), tuple({target, *(int(area) for area in zone)})),
+        SimObjective(objective, centre(target), tuple({target, *(int(area) for area in zone)})),
         SimZone("attack", 2, spawns(attack), (attack,)),
         SimZone("defend", 3, spawns(defend), (defend,)),
     )

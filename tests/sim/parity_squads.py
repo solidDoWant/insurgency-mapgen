@@ -19,7 +19,7 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import explosives, jaxdrops
 from mapgen.sim.bullet_damage import HIT_GROUPS
-from mapgen.sim.explosive_use import C4, FRAG, GONE_OFF, LAUNCHER, ExplosiveFeatures
+from mapgen.sim.explosive_use import C4, FIRE, FRAG, GONE_OFF, LAUNCHER, ExplosiveFeatures
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.grenadeenv import RELEASE
 from mapgen.sim.jaxexplosives import NO_CHARGE, JaxExplosives
@@ -27,25 +27,28 @@ from mapgen.sim.jaxguns import TACTICAL
 from mapgen.sim.jaxsuppression import HOLD_SECONDS
 from mapgen.sim.level0hook import PICKUP_HAS, PICKUP_KIND, PICKUP_POINT
 from mapgen.sim.level1env import Level0Plug, Level1Config, Level1Env, Level1Episode
+from mapgen.sim.regions import RegionSource
 from mapgen.sim.settings import GameSettings, Level0Knobs
 from tests.sim import parity_world as world
 from tests.sim.parity_world import SPACING, Point
 
 STEPS = 100
-KIT: Final = (("frag", 2), ("smoke", 1), ("launcher", 1), ("c4", 1))
+KIT: Final = (("frag", 2), ("smoke", 1), ("launcher", 1), ("fire", 1), ("c4", 1))
 # A short round clock.
 SERVER: Final = GameSettings(round_time=8.0, counterattack_disable=True)
-SWITCHES: Final = ExplosiveFeatures(frag=True, smoke=True, launcher=True, fuse_timing=True, c4=True)
+SWITCHES: Final = ExplosiveFeatures(frag=True, smoke=True, launcher=True, fire=True, fuse_timing=True, c4=True)
 THROWER, MATE, FOE, ARMOURED_FOE = range(4)
 HERE: Point = (2 * SPACING, 0.0, 0.0)
 # Nobody throws from a spawn area, where a teammate takes no damage.
 SPAWN: Point = (0.0, 0.0, world.PLATEAU)
 THERE: Point = (2 * SPACING, 3 * SPACING, 0.0)
-# An area with walls and a roof around it, for the throw tables only: no throw gets in.
+# An area with walls and a roof around it, for the throw tables and the sight between areas only: no throw gets in.
 SHED: Point = (4 * SPACING, 4 * SPACING, 0.0)
 
 # Farther from the blast than a frag kills, and equally far for all.
 SAFE = 290.0
+# In the first hit of a molotov and in its fire from the first moment.
+BURNS = 150.0
 NEAR_HERE: Point = (HERE[0] + SAFE, 0.0, 0.0)
 LETS_GO = round(RELEASE[0] / world.TICK) - 1
 FAR_AWAY: Point = (0.0, 3 * SPACING, world.PLATEAU)
@@ -111,6 +114,7 @@ def _charge(**fields: Any) -> Scene:
 SCENES: Final[dict[str, Scene]] = {
     "frag": Scene(others=_around(SAFE)),
     "two_frags": Scene(carries=2),
+    "molotov": Scene(kind=FIRE, others=_around(BURNS)),
     "running": Scene(runs=True, others=_around(SAFE)),
     "at_the_shed": Scene(target=SHED),
     # The fuse is lit 1.39 s after the press and the grenade leaves the hand after 1.81 s.
@@ -163,6 +167,12 @@ class Played(NamedTuple):
         """The health each bot lost in the round."""
         return np.asarray(self.health[0] - self.health[-1])
 
+    def first_loss(self) -> int:
+        """The step after which an enemy has lost health for the first time."""
+        hurt = self.health[:, FOE] < self.health[0, FOE]
+        assert hurt.any(), "no enemy is hurt"
+        return int(np.argmax(hurt))
+
     def went_off(self) -> float:
         """The steps from the start of the throw to the first health lost to a blast."""
         struck = np.isfinite(self.blast_from).all(axis=-1).any(axis=-1)
@@ -170,7 +180,8 @@ class Played(NamedTuple):
 
 
 @functools.cache
-def _yard_tables() -> Any:
+def _walled() -> CollisionMesh:
+    """The mesh of the yard with the walls and the roof of the shed."""
     source = world.yard(sees=True)
     assert source.mesh is not None
     (x, y, _), out, high = SHED, 40.0, 100.0
@@ -182,14 +193,38 @@ def _yard_tables() -> Any:
         (x - out - 8.0, y - out - 8.0, high, x + out + 8.0, y + out + 8.0, high + 8.0),
     ]
     yard, shed = source.mesh, world._box_mesh(boxes)
-    mesh = CollisionMesh(
+    return CollisionMesh(
         np.concatenate([yard.vertices, shed.vertices]), np.concatenate([yard.faces, shed.faces + len(yard.vertices)])
     )
-    return explosives.build_tables(source.sim, mesh)
+
+
+@functools.cache
+def _squad_yard() -> RegionSource:
+    """The yard, with the sight between its areas as a map build computes it with the shed. The bots' own sight and
+    the blasts are without the shed."""
+    source = world.yard(sees=True)
+    sim = source.sim.with_ray_visibility(_walled())
+    assert not sim.ray_visible(_area(HERE), _area(SHED)), "the shed hides what is in it"
+    assert sim.ray_visible(_area(HERE), _area(THERE))
+    return RegionSource(sim, source.mesh)
+
+
+@functools.cache
+def _yard_tables() -> Any:
+    return explosives.build_tables(world.yard(sees=True).sim, _walled())
 
 
 def _area(point: Point) -> int:
     return world.nearest_area(world.yard(sees=True), point)
+
+
+def areas_seen(level: str) -> list[bool]:
+    """Whether each two of four places see each other as whole areas, in the world of `level`. (What a bot sees is the
+    line from its eye; this table says from where the spot of a flashlight and the reload of a player are noticed.)"""
+    batch = (_env_level1() if level == "level1" else _env_level2()).batch
+    places = np.asarray(batch.area_at(jnp.asarray([[HERE, THERE, SHED, SPAWN]], jnp.float32)))[0]
+    table = np.asarray(batch._vis)[np.ix_(places, places)]
+    return [bool(seen) for seen in table.ravel()]
 
 
 def _hook(env: Any) -> dict[str, Any]:
@@ -206,6 +241,8 @@ def _set_up(env: Any) -> None:
     scenes, rows = list(SCENES.values()), np.arange(len(SCENES))
     own, guns = _hook(env), world._held_guns(env)
     count = np.asarray(own["count"]).copy()
+    # A scripted opponent of level 1 throws its molotov when it likes, and the fire would burn the others.
+    count[:, :, FIRE] = 0
     count[rows, THROWER, [max(t.kind, 0) for t in scenes]] = [t.carries for t in scenes]
     own["count"] = count
     clip, health = np.zeros_like(np.asarray(guns["gun_clip"])), np.asarray(env.batch.state["health"]).copy()
@@ -349,7 +386,7 @@ def _asked(step: int = 0) -> Asked:
 
 @functools.cache
 def _env_level1() -> Level1Env:
-    source, asked = world.yard(sees=True), _asked()
+    source, asked = _squad_yard(), _asked()
     features = Features(respawns=True, counterattacks=False, objectives="none", drops=True, explosives=SWITCHES)
     env = Level1Env(
         source.sim,
@@ -390,7 +427,7 @@ def level1() -> dict[str, Played]:
 
 @functools.cache
 def _env_level2() -> Any:
-    source = world.yard(sees=True)
+    source = _squad_yard()
     features = Features(
         respawns=True, counterattacks=False, objectives="capture", stages=1, drops=True, explosives=SWITCHES
     )
@@ -406,6 +443,9 @@ def _env_level2() -> Any:
         armour_classes=True,
         tables=_yard_tables(),
         server=SERVER,
+        # The defenders have a commander who orders nothing, so they stand. Their own scripts crouch near an enemy, and
+        # a blast is measured to the eye.
+        opponent_commanded=True,
         # Only the round clock ends a round.
         time_limit=60.0,
     )
@@ -428,6 +468,7 @@ def level2() -> dict[str, Played]:
         asked = _asked(k)
         utility = np.where(asked.kind >= 0, asked.kind + 1, UTILITY_NONE).astype(np.int32)
         env.set_orders(idle._replace(utility=utility, utility_area=asked.area))
+        env.set_orders(idle, side="defend")
         env.tick()
 
     return _play(env, step)
@@ -521,8 +562,9 @@ class Reference(NamedTuple):
 
 
 @functools.cache
-def level0(velocity: float = 0.0) -> Reference:
-    """Level 0's own thrower, who cooks a frag from `HERE` to `THERE` and leaves it at `velocity` along +x."""
+def level0(velocity: float = 0.0, grenade: str = "frag") -> Reference:
+    """Level 0's own thrower, who throws `grenade` from `HERE` to `THERE` and leaves it at `velocity` along +x. A frag
+    is cooked."""
     from mapgen.sim import grenadeenv  # noqa: PLC0415
     from mapgen.sim.explosives import LAND_HEIGHT  # noqa: PLC0415
 
@@ -532,7 +574,7 @@ def level0(velocity: float = 0.0) -> Reference:
     zero = np.zeros(1, np.int64)
     line = (aim - eye)[0]
     episode = grenadeenv.Episode(
-        zero,
+        zero + list(grenadeenv.ENTITIES).index(grenade),
         zero,
         zero,
         eye,
