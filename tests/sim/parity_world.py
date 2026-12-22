@@ -82,15 +82,24 @@ class Gait(NamedTuple):
 # A ceiling that only a prone body passes, over this stretch of the walk along +y from the ground's first column.
 ROOF = (24.0, 90.0)
 ROOF_HEIGHT = 40.0
+# The wall across the yard (y), between the start and the goal of the flat walk.
+WALL, WALL_HEIGHT = 140.0, 600.0
 
 
 @functools.cache
 def yard(
-    top: float = PLATEAU, *, ladder: bool = False, stairs: bool = False, sees: bool = False, roof: bool = False
+    top: float = PLATEAU,
+    *,
+    ladder: bool = False,
+    stairs: bool = False,
+    sees: bool = False,
+    roof: bool = False,
+    wall: bool = False,
 ) -> RegionSource:
     """A `SIDE` x `SIDE` yard whose first two columns stand on a plateau `top` high. The plateau meets the ground
     with a drop; with `stairs` a flight of steps joins them instead; with `ladder` a ladder link joins them and the
-    plateau ends short of it."""
+    plateau ends short of it. With `wall` a wall taller than any hull field stands across the yard at `WALL`, though
+    the nav links go through it."""
     half = SPACING / 2
     areas, edges = [], []
     for i, (x, y) in enumerate(itertools.product(range(SIDE), range(SIDE))):
@@ -124,6 +133,8 @@ def yard(
     boxes.append((-200.0, -200.0, 0.0, plateau_end, far, top))
     if roof:
         boxes.append((EDGE, ROOF[0], ROOF_HEIGHT, far, ROOF[1], ROOF_HEIGHT + 20.0))
+    if wall:
+        boxes.append((-200.0, WALL, 0.0, far, WALL + 8.0, WALL_HEIGHT))
     if not sees:
         # Walls around the far corner, where the enemy stands: the sight of a world without the area matrix (level
         # 2's eye line alone) does not see the learner through them either.

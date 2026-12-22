@@ -670,6 +670,12 @@ def next_eye(eye: Any, crouched: Any, dt: Any, prone: Any = False, remaining: An
     return result
 
 
+def standing_on_ladder(intent: IntentArrays, climbing: Any) -> IntentArrays:
+    """`intent` as it works on a ladder: a player there who presses crouch keeps the standing eye, stance and speed.
+    The crouch works from the step after the ladder, if the player still holds it."""
+    return intent._replace(crouch=intent.crouch & ~jnp.asarray(climbing, jnp.bool_))
+
+
 def lean_shot_offset(lean: Any, crouched: Any) -> jax.Array:
     """Where the shot starts against an upright player of the same stance, (y to the left, z up) in units, for a
     lean of `lean` (-1 full left to 1 full right)."""
@@ -1546,6 +1552,7 @@ __all__ = [
     "next_eye",
     "next_lean",
     "slide_distance",
+    "standing_on_ladder",
     "teacher_view_change",
     "to_world",
     "view_limit",

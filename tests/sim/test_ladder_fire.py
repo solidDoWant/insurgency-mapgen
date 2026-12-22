@@ -62,6 +62,27 @@ def test_the_learner_fires_no_round_on_a_ladder_in_level_0() -> None:
     assert off_ladder > 0
 
 
+def test_a_crouch_held_on_a_ladder_lowers_the_eye_only_after_the_ladder() -> None:
+    config = replace(_config(True), crouch=True)
+    state, obs = _reset(config)
+    on_ladder = low_after = 0
+    was_climbing = np.zeros(config.batch, bool)
+    for k in jax.random.split(jax.random.key(9), config.steps):
+        action = scripted_policy(obs, k)
+        climbing = np.asarray(state.climb_link)[:, 0] >= 0
+        # The crouch goes down on the ladder and stays down. A crouched player does not get onto one.
+        was_climbing |= climbing
+        result = level0env.step(state, action._replace(crouch=action.crouch | was_climbing))
+        state, obs = result.state, result.observation
+        eye = np.asarray(state.motors.eye)[:, 0]
+        still = climbing & (np.asarray(state.climb_link)[:, 0] >= 0)
+        assert (eye[still] == STAND_EYE_HEIGHT).all()
+        on_ladder += int(still.sum())
+        low_after += int((eye[was_climbing & ~climbing] < STAND_EYE_HEIGHT).sum())
+    assert on_ladder > 0
+    assert low_after > 0
+
+
 def test_a_standing_eye_is_69_above_the_feet_in_every_model() -> None:
     assert EYE_HEIGHT == 69.0
     assert STAND_EYE_HEIGHT == 69.0

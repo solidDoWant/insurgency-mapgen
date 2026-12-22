@@ -293,10 +293,10 @@ rows:
     used_by: [movement, level0]
     owner: "#50"
   - id: ladder.eye_height
-    rule: "The eye of a player on a ladder is 69 units above the feet for the whole climb, if the player holds no crouch."
+    rule: "The eye of a player on a ladder is 69 units above the feet for the whole climb, also when the player presses crouch."
     source: measured
-    value: "69 units, which is also the standing eye height. The measured climbs held no crouch. With crouch held on a ladder the simulator lowers the eye to 44; it is not known what the game does."
-    implemented_at: [mapgen.sim.jaxmotor.next_eye]
+    value: "69 units, which is also the standing eye height. A crouch pressed during the climb changes neither the eye, the stance nor the speed (119.9); the eye goes to 44 only on leaving the ladder. A player who held crouch from the start did not get onto the ladder, in one try."
+    implemented_at: [mapgen.sim.jaxmotor.standing_on_ladder, mapgen.sim.jaxmotor.next_eye]
     engine_check: tests/sim/test_engine_rule_checks.py::test_the_eye_of_a_climbing_bot_is_at_the_measured_height
     parity_case: none
     used_by: [sight, level0]
@@ -633,7 +633,7 @@ rows:
     value: "The hull field marks a cell as solid when the line down through it starts inside a solid (a wall taller than the field), and over the height of each terrain face too steep to stand on that crosses the cell (terrain is an open sheet, so nothing else marks it). In a walk straight at each upright terrain wall of five stock maps, the mover went through 1 of 198."
     implemented_at: [mapgen.sim.hullfield.build_field]
     engine_check: none
-    parity_case: unguarded
+    parity_case: wall_walk_distance
     used_by: [level0, level1, level2]
     owner: "#4420"
   - id: collision.clip

@@ -19,6 +19,7 @@ from typing import Any, Literal
 import numpy as np
 import pytest
 
+from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH
 from mapgen.sim.jaxguns import NONE
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
 from mapgen.sim.regions import RegionSource
@@ -41,7 +42,7 @@ FLOOR: Point = (192.0, 0.0, 0.0)
 def _yard(kind: str) -> RegionSource:
     if kind == "stairs":
         return world.yard(world.STAIR_TOP, stairs=True)
-    return world.yard(ladder=kind == "ladder")
+    return world.yard(ladder=kind == "ladder", wall=kind == "wall")
 
 
 def _across(level: str, source: RegionSource, start: Point, target: Point, steps: int) -> Trace:
@@ -99,6 +100,15 @@ def _flat_walk(level: str) -> float:
     """The flat distance walked in one second on a flat floor."""
     trace = _trace("flat", level, FLAT_START, FLAT_GOAL, 12)
     return float(np.linalg.norm(trace.positions[9, :2] - np.asarray(FLAT_START[:2])))
+
+
+def _wall_walk(level: str) -> float:
+    """How far a bot gets in two seconds towards a goal behind a wall."""
+    trace = _trace("wall", level, FLAT_START, FLAT_GOAL, 20)
+    reached = float(trace.positions[:, 1].max())
+    # The field stops a hull to within one of its cells.
+    assert reached <= world.WALL - HULL_HALF_WIDTH + CELL, "the bot is in the wall"
+    return reached
 
 
 def _side_walk(level: str) -> float:
@@ -379,6 +389,7 @@ STANDARD_ERRORS = 4.0
 # samples has no tolerance here: its samples give it.
 RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "flat_walk_distance": (_flat_walk, 1.0),
+    "wall_walk_distance": (_wall_walk, 1.0),
     "side_walk_distance": (_side_walk, 1.0),
     "sprint_distance": (functools.partial(_gait, "sprint", 10), 1.0),
     "crawl_distance": (functools.partial(_gait, "crawl", 15), 1.0),
@@ -493,6 +504,7 @@ def _means(reference: float | Samples, other: float | Samples) -> tuple[float, f
 # The rules by the file that plays them. The files run in parallel, and each keeps the worlds of its rules only.
 MOVE_RULES = (
     "flat_walk_distance",
+    "wall_walk_distance",
     "side_walk_distance",
     "stair_up_steps",
     "stair_down_steps",
