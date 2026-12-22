@@ -303,28 +303,30 @@ def _map_gates(maps: tuple[MicroMap | Region, ...], sources: Mapping[str, Region
 def _round_arrays(
     maps: tuple[MicroMap | Region, ...], config: Level0Config, shape: tuple[int, ...]
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
-    """The fields that a round meets (`roundfield.solids_of`), padded to `shape` (that of the floors of `_hull_arrays`):
-    the packed heights, the corners (`hullfield.pack_fields`), the entry of each solid (`roundfield.pack`), of unknown
-    material where the mesh has none, and whether a map has a solid that sight passes. None when no map has a field."""
+    """The fields that a round meets (`roundfield.solids_of`), padded to the cells of `shape` (that of the floors of
+    `_hull_arrays`) and to the most solids in a cell: the packed heights, the corners (`hullfield.pack_fields`), the
+    entry of each solid (`roundfield.pack`), of unknown material where the mesh has none, and whether a map has a solid
+    that sight passes. None when no map has a field."""
+    fields: dict[int, hullfield.HullField] = {}
+    for i, m in enumerate(maps):
+        if isinstance(m, Region) and config.region_sources is not None:
+            field = region_hull_field(m, config.region_sources[m.map_name], config.low_cover)
+            if field is not None:
+                fields[i] = roundfield.solids_of(field)
+    if not fields:
+        return None
+    shape = (*shape[:-1], max(field.floors.shape[-1] for field in fields.values()))
     floors, free = np.full(shape, -np.inf, np.float32), np.zeros(shape, np.float32)
     origin, clear = np.zeros((len(maps), 2), np.float32), np.zeros(len(maps), np.bool_)
     materials = np.full(shape, roundfield.pack(hullfield.UNKNOWN_MATERIAL, 1.0), np.uint16)
-    found = False
-    for i, m in enumerate(maps):
-        if not isinstance(m, Region) or config.region_sources is None:
-            continue
-        field = region_hull_field(m, config.region_sources[m.map_name], config.low_cover)
-        if field is None:
-            continue
-        found = True
-        field = roundfield.solids_of(field)
-        x, y = field.floors.shape[:2]
-        floors[i, :x, :y], free[i, :x, :y], origin[i] = field.floors, field.free, field.origin
+    for i, field in fields.items():
+        x, y, z = field.floors.shape
+        floors[i, :x, :y, :z], free[i, :x, :y, :z], origin[i] = field.floors, field.free, field.origin
         if field.materials is not None:
             whole = field.materials.dtype == np.uint8
-            materials[i, :x, :y] = roundfield.pack(field.materials, 1.0) if whole else field.materials
+            materials[i, :x, :y, :z] = roundfield.pack(field.materials, 1.0) if whole else field.materials
             clear[i] = roundfield.has_clear(field)
-    return (*hullfield.pack_fields(floors, free, origin), materials, clear) if found else None
+    return (*hullfield.pack_fields(floors, free, origin), materials, clear)
 
 
 # The nav links a standing hull passes on each region's field, by region name, its areas and a digest of the field

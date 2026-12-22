@@ -90,6 +90,23 @@ def test_a_line_over_a_low_wall_and_under_a_high_one_meets_neither() -> None:
         assert _through(world, 0.0, np.zeros(1), height)[0] == pytest.approx(4.0, abs=0.1)
 
 
+def test_a_wall_over_a_stack_of_boards_has_its_thickness() -> None:
+    # Five solids in each cell, as in a frame or a shelf. The hull field has room for four.
+    boards = [(0.0, 4.0, 4.0 + 6.0 * k, 7.0 + 6.0 * k) for k in range(3)]
+    world = _world(*boards, (0.0, 4.0, 60.0, 128.0))
+    assert _through(world, 0.0, np.zeros(1), 90.0)[0] == pytest.approx(4.0, abs=0.1)
+    assert _through(world, 0.0, np.zeros(1), 17.5)[0] == pytest.approx(4.0, abs=0.1)
+    assert _through(world, 0.0, np.zeros(1), 40.0).tolist() == [0.0]
+
+
+def test_solids_that_lie_on_each_other_leave_room_for_the_wall_above_them() -> None:
+    bricks = [(0.0, 4.0, 5.0 * k, 5.0 * k + 5.0) for k in range(8)]
+    world = _world(*bricks, (0.0, 4.0, 60.0, 128.0))
+    for height in (22.5, 90.0):
+        assert _through(world, 0.0, np.zeros(1), height)[0] == pytest.approx(4.0, abs=0.1)
+    assert _through(world, 0.0, np.zeros(1), 50.0).tolist() == [0.0]
+
+
 def test_a_wall_higher_than_the_field_has_its_thickness_too() -> None:
     assert _through(_world((0.0, 4.0, 0.0, 900.0)), 0.0, np.zeros(1), 50.0)[0] == pytest.approx(4.0, abs=0.1)
 
