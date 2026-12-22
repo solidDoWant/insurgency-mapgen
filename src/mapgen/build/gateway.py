@@ -130,6 +130,7 @@ ENGINE_CHECK_ARTIFACT_NAMES = (
     ec.AIM_RANGE_FILE,
     ec.AIM_BURST_FILE,
     ec.VIEW_KICK_FILE,
+    ec.ROUND_RULES_FILE,
     ec.THEATER_COMPARE_FILE,
     "summary.json",
 )
@@ -359,6 +360,8 @@ class EngineCheckOptions(pydantic.BaseModel):
     movement: bool = False
     # Add the bot-fire run (``ec.bot_fire_run``), whose gun and difficulty are fixed.
     bot_fire: bool = False
+    # Play only the round-rules run (``ec.round_rules_run``); the upload holds the map fixture_checkpoint.
+    round_rules: bool = False
 
     @pydantic.field_validator("damage_armour")
     @classmethod
@@ -391,6 +394,13 @@ class EngineCheckOptions(pydantic.BaseModel):
                 raise ValueError(f"{name} needs damage")
         if self.damage_walls and (self.damage_armour or self.damage_distances):
             raise ValueError("damage_walls takes no damage_armour and no damage_distances")
+        return self
+
+    @pydantic.model_validator(mode="after")
+    def _round_rules_play_alone(self) -> EngineCheckOptions:
+        others = sorted(self.model_fields_set - {"map_name", "weapons", "theater", "round_rules"})
+        if self.round_rules and others:
+            raise ValueError(f"round_rules plays on a map without the other stations: leave out {', '.join(others)}")
         return self
 
     @pydantic.model_validator(mode="after")
@@ -826,7 +836,7 @@ async def _post_engine_check(request: web.Request) -> web.Response:
     if options.light_rounds is not None:
         stored["light_rounds"] = options.light_rounds
     # The options that a request holds only when they ask for something.
-    held = ("cache", "burst", "ammo", "stock_fire", "movement", "bot_fire", "measure_steps")
+    held = ("cache", "burst", "ammo", "stock_fire", "movement", "bot_fire", "round_rules", "measure_steps")
     for name in (*held, "measure_grenades", "measure_weapons", "measure_armour"):
         if getattr(options, name):
             stored[name] = getattr(options, name)
@@ -856,6 +866,7 @@ async def _post_engine_check(request: web.Request) -> web.Response:
         stock_fire=options.stock_fire,
         movement=options.movement,
         bot_fire=options.bot_fire,
+        round_rules=options.round_rules,
         option_keys=sorted(options.model_fields_set),
         gateway_builder_tag=builder_tag(os.environ),
     )

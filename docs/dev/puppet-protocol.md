@@ -545,6 +545,15 @@ The reader returns, for the jump, the highest apex. For each mantle variant, it 
 python -m mapgen.build.measure GAME.log classes.json --out measure.json
 ```
 
+### Round rules lines
+
+The `round-rules` run of the engine check (`mapgen_round_rules.inc`) logs these lines. `mapgen.build.round_rules` reads them.
+
+- `mapgen_puppet round_setting name=N value=V`: one rule cvar, with the value that the tries play with.
+- `mapgen_puppet round_wait case=C puppets=N state=S`: the plugin waits for its puppets before a try. `N` is the number of living puppets, and `S` is the state of the game.
+- `mapgen_puppet round_state case=C round=R t=T since=S active=A captime=D percent=P lazy=L deteriorate=E capping=K owner=O zone_security=Z zone_insurgent=I alive_security=G alive_insurgent=J counter=F waves_security=U waves_insurgent=W health=H game_state=Q`: the state at each 0.1 s of a try. `C` is the case, and `R` counts the rounds of tries from 1. `T` is the game seconds from the start of the try. `S` is the game seconds from the capture, or -1 before it. `L` is the progress of the capture, from 0 to 1. `F` is 1 during a counterattack. `H` is the health of the first attacker. The other fields are the netprops of the objective resource and the living players of each team.
+- `mapgen_puppet round_event case=C round=R t=T since=S name=N slot=I team=M number=V`: something that happened in a try. `N` is `begin`, `spawn`, `death`, `captured` or `round_end`. `I` is the slot of the puppet, or -1.
+
 ### Aim test
 
 The aim test tells if each bullet flies where the puppet looks. Run a wall test (`mapgen_puppet_measure_wall 1`) with these ConVars:

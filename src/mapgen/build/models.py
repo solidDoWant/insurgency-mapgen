@@ -565,6 +565,7 @@ ENGINE_CHECK_OPTION_KEYS: Final = frozenset(
         "stock_fire",
         "movement",
         "bot_fire",
+        "round_rules",
     }
 )
 
@@ -616,6 +617,8 @@ class EngineCheckInput:
     movement: bool = False
     # Add the bot-fire run (``mapgen.build.engine_check.bot_fire_run``).
     bot_fire: bool = False
+    # Play only the round-rules run (``mapgen.build.engine_check.round_rules_run``).
+    round_rules: bool = False
     # The ``options.json`` keys the upload set, and the builder image tag of the gateway that took it. A worker
     # refuses a key it does not know; the workflow fails the build when the worker's tag differs.
     option_keys: list[str] = field(default_factory=list)
