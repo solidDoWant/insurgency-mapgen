@@ -10,16 +10,15 @@ spread and tracking lag, the same speed limit and the same sight.
 The reward is the health each round removes from the target, so more hits and an earlier first hit pay more. Where the
 bot walks costs nothing.
 
-The exam plays every kind at the four skill settings of `level0exam` on the hold-out maps and reports
-the hit rate and the time to first hit (the episode length for an episode with no hit). The stage passes
-when all of these hold:
+The exam plays every kind at the four skill settings of `level0exam` on the hold-out maps, the scripted benchmark on
+the same episodes. The stage passes by what it is paid for (`curriculum.LEVEL0_AIM`): the health removed for each kind
+and range, and the time an ordered reload takes, each compared with the benchmark over the paired episodes, and its
+return.
 
-- for every kind and setting, the hit rate is no more than `HIT_MARGIN` below the scripted benchmark's;
-- for every kind and setting, the time to first hit is at most `TIME_MARGIN` seconds above the benchmark's;
-- for every kind, the mixed-setting hit rate beats the warm start's (not the curriculum's return rule);
-- for every kind, the hit rate never falls from low to mid to high skill;
-- for every kind, setting and range bucket, the reach rate is at least the benchmark's;
-- for every kind and setting, the mean path error is at most `PATH_MARGIN` units above the benchmark's.
+The report also has checks that only inform, and its `passed` says whether all of them hold, not whether the stage
+passes: the hit rate, the time to the first hit (the episode length for an episode with no hit), the reach rate and
+the path error against the benchmark's, the hit rate against the warm start's, and whether it rises from low to mid to
+high skill.
 
 The lead is reported only and never decides the pass: bullets are hitscan, so no lead is needed, and the right
 aim is on the target. What matters is the aim offset at the moment of each shot (`fire_on_target`).

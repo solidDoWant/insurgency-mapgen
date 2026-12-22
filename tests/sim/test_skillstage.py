@@ -74,6 +74,27 @@ def test_a_firing_exam_sorts_its_episodes_by_weapon_class() -> None:
     assert drawn in level0weapons.class_members(next(name for name, episodes in classes.items() if episodes[0]))
 
 
+def test_the_mixed_movement_stage_pools_the_terrain_and_the_walking_stage_judges_each_kind() -> None:
+    kinds = (*WALK_KINDS, "ladder")
+    values = {"reach_rate": 0.9, "time": 3.0, "fall_health": 0.0}
+    good = {f"{name}_{kind}": value for kind in kinds for name, value in values.items()} | values
+    good |= {f"episodes_{kind}": 200.0 for kind in kinds} | {"episodes": 1000.0}
+
+    def exam(**worse: float) -> dict[str, Any]:
+        holdout = {"policy": good | worse, "scripted": good, "spread": {}}
+        return {"holdout": holdout, "training": {"policy": {"return": 1.0}, "scripted": {"return": 0.0}}}
+
+    def failed(stage: str, played: dict[str, Any]) -> list[str]:
+        results = DECLARED[stage].rule_results(played, None)
+        return [r["metric"] for r in results if r["gate"] and r.get("ok") is False]
+
+    # One kind far behind: the skill's exam, which runs again on the mixed stage's checkpoint, names it.
+    one_kind = exam(reach_rate_drop=0.5)
+    assert failed("level0-1-movement", one_kind) == []
+    assert failed("level0-walk", one_kind) == ["reach_rate_drop"]
+    assert failed("level0-1-movement", exam(reach_rate=0.5)) == ["reach_rate"]
+
+
 def _table(**numbers: list[float]) -> episodetable.Table:
     values = {name: np.asarray(value, float) for name, value in numbers.items()}
     return values, {"near": np.array([True, True, True, False]), "far": np.array([False, False, False, True])}

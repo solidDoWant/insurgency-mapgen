@@ -764,10 +764,11 @@ def _level0(
     )
 
 
-# The movement exam sorts its episodes by terrain kind (`mapgen.sim.movementexam`). For each kind the policy must
-# reach its goal at most REACH_MARGIN less often, take at most TIME_MARGIN seconds longer and lose at
-# most FALL_MARGIN more health to falls than the scripted mover (all zero: parity, with the exam's spread as a tie), on
-# regions of the held-out maps.
+# The movement stage mixes the walking and the ladder skills, so its rules pool the terrain kinds: over all episodes the
+# policy must reach its goal at most REACH_MARGIN less often, take at most TIME_MARGIN seconds longer and lose at most
+# FALL_MARGIN more health to falls than the scripted mover (all zero: parity, with the exam's spread as a tie), on
+# regions of the held-out maps. The same rules for each terrain kind (`mapgen.sim.movementexam`) are shown and do not
+# gate: the exams of the two skills judge each kind, and they run again on this stage's checkpoint.
 TERRAIN_KINDS: Final = ("flat", "slope", "stairs", "ladder", "drop")
 REACH_MARGIN: Final = 0.0
 TIME_MARGIN: Final = 0.0
@@ -781,11 +782,11 @@ FALL_HEALTH_RESOLUTION: Final = 1.0
 MOVEMENT_REWARD: Final = {"hit": 0.0, "goal": 5.0, "time": 0.5, "fall": 20.0}
 _MOVEMENT_METRICS: Final = tuple(
     metric
-    for kind in TERRAIN_KINDS
+    for kind, ground in (("", ""), *((f"_{kind}", f" on {kind}") for kind in TERRAIN_KINDS))
     for metric in (
-        StageMetric(f"reach_rate_{kind}", f"Reach rate on {kind}", "higher"),
-        StageMetric(f"time_{kind}", f"Time to goal on {kind}", "lower", " s"),
-        StageMetric(f"fall_health_{kind}", f"Health lost to falls on {kind}", "lower"),
+        StageMetric(f"reach_rate{kind}", f"Reach rate{ground}", "higher"),
+        StageMetric(f"time{kind}", f"Time to goal{ground}", "lower", " s"),
+        StageMetric(f"fall_health{kind}", f"Health lost to falls{ground}", "lower"),
     )
 )
 # With `falling` the exam also reports the health the learner's falls cost on routes with a drop
@@ -800,45 +801,42 @@ _FALL_HEALTH_METRICS: Final = tuple(
 _FALL_HEALTH_RULES: Final = tuple(
     ExamRule(f"fall_health_{case}", "scripted", 0.0, count_key=f"episodes_fall_{case}") for case in FALL_HEALTH_CASES
 )
-# The stock maps have no ladder and the generator places none, so the ladder rules do not gate level 0 unless
-# ladder training is on (`Level0Config.ladder_training`); then they are ordinary rules that need
-# `LADDER_MIN_EPISODES` episodes of the kind: a ladder rate on a handful of episodes is inside the noise band.
+# The stock maps have no ladder and the generator places none, so the ladder rules say nothing unless ladder training is
+# on (`Level0Config.ladder_training`).
 UNUSED_TERRAIN_KINDS: Final = ("ladder",)
 LADDER_MIN_EPISODES: Final = 64  # the same for a ladder kind, which the exam samples on purpose (`movementexam`)
 
 
 def _movement_rules(ladder_training: bool) -> tuple[ExamRule, ...]:
-    def unused(kind: str) -> bool:
-        return kind in UNUSED_TERRAIN_KINDS and not ladder_training
-
-    return tuple(
-        ExamRule(
-            f"{name}_{kind}",
+    def rule(name: str, margin: float, kind: str | None) -> ExamRule:
+        ladder = kind in UNUSED_TERRAIN_KINDS
+        ending = "" if kind is None else f"_{kind}"
+        return ExamRule(
+            f"{name}{ending}",
             "scripted",
             margin,
-            count_key=f"episodes_{kind}",
-            gate=not unused(kind),
-            unused=unused(kind),
-            min_count=LADDER_MIN_EPISODES if kind in UNUSED_TERRAIN_KINDS and ladder_training else MIN_RATE_EPISODES,
-            required=kind in UNUSED_TERRAIN_KINDS and ladder_training,
-            sample_key="ladder_small_sample" if kind in UNUSED_TERRAIN_KINDS else None,
+            count_key=f"episodes{ending}",
+            gate=kind is None,
+            unused=ladder and not ladder_training,
+            min_count=LADDER_MIN_EPISODES if ladder and ladder_training else MIN_RATE_EPISODES,
+            sample_key="ladder_small_sample" if ladder else None,
             resolution=FALL_HEALTH_RESOLUTION if name == "fall_health" else None,
         )
-        for kind in TERRAIN_KINDS
-        for name, margin in (("reach_rate", -REACH_MARGIN), ("time", -TIME_MARGIN), ("fall_health", -FALL_MARGIN))
-    )
+
+    numbers = (("reach_rate", -REACH_MARGIN), ("time", -TIME_MARGIN), ("fall_health", -FALL_MARGIN))
+    return tuple(rule(name, margin, kind) for kind in (None, *TERRAIN_KINDS) for name, margin in numbers)
 
 
 def movement_stage(ladder_training: bool = False, falling: bool = False) -> StageDeclaration:
-    """The movement stage, which mixes the walking and ladder skills; with `ladder_training` the ladder rules gate it
-    like the other terrain kinds, and with `falling` the fall-health rules judge the routes with a drop."""
+    """The movement stage, which mixes the walking and ladder skills; with `ladder_training` it shows the ladder rules
+    like those of the other terrain kinds, and with `falling` the fall-health rules judge the routes with a drop."""
     return _level0(
         "level0-1-movement",
         "level0-ladders",
         (*_MOVEMENT_METRICS, *(_FALL_HEALTH_METRICS if falling else ()), _RETURN),
         (*_movement_rules(ladder_training), *(_FALL_HEALTH_RULES if falling else ()), _RETURN_RULE),
         ("position",),
-        main_metric="time_flat",
+        main_metric="time",
     )
 
 
