@@ -1,12 +1,13 @@
 """The mechanics ledger obeys its rules, and its page is up to date."""
 
+import functools
 import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from mapgen.sim import ledger
+from mapgen.sim import finalconfigs, ledger
 
 ROOT = Path(__file__).parent.parent.parent
 DECISIONS = 50  # the decision log
@@ -263,3 +264,28 @@ def test_the_door_times_are_the_four_measured_doors() -> None:
     ):
         opened, passed = (golden[f"door.{door}.{cause}.{key}"] for key in ("open_seconds", "pass_seconds"))
         assert f"open {opened:.2f} s, pass {passed:.2f} s" in row["value"], door
+
+
+def test_a_rule_whose_switch_is_off_in_a_final_configuration_is_listed_with_the_reason() -> None:
+    on = functools.cache(finalconfigs.switch_is_on)
+    assert ledger.switch_problems(ledger.load(), on) == []
+
+
+def test_a_switch_that_is_turned_off_is_reported_by_the_id_of_its_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ledger, "SWITCHED_OFF", {})
+    row = _row(id="mine", used_by=["level1"], switch={"level1": ["here", "there"]})
+    assert ledger.switch_problems([row], lambda level, name: True) == []
+    found = ledger.switch_problems([row], lambda level, name: name == "here")
+    assert found == ["mine: 'there' is off in the final configuration of level1"]
+    monkeypatch.setattr(ledger, "SWITCHED_OFF", {("mine", "level1"): "open"})
+    assert ledger.switch_problems([row], lambda level, name: name == "here") == []
+    assert "where it is on" in ledger.switch_problems([row], lambda level, name: True)[0]
+
+
+def test_a_switch_that_does_not_exist_is_reported() -> None:
+    row = _row(id="mine", used_by=["level1"], switch={"level1": "no_such_setting"})
+    assert "mine: level1 has no setting 'no_such_setting'" in ledger.switch_problems([row], finalconfigs.switch_is_on)
+
+
+def test_a_switch_of_a_level_that_does_not_play_the_rule_is_reported() -> None:
+    assert "switch names level2" in "".join(ledger.problems([_row(switch={"level2": "drops"})], ROOT))

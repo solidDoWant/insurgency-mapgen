@@ -1,4 +1,5 @@
-# The level-2 run with every rule of the game that is built. It trains the stages of `level2env.LEVEL2_STAGES` in order;
+# The level-2 run with the rules of the game that are built. Those that are still off, with the reason, are listed in
+# `tests/sim/test_off_switches.py`. The run trains the stages of `level2env.LEVEL2_STAGES` in order;
 # the last one plays capture points, caches and counterattacks. Copy this file into an empty run folder as `config.yaml`,
 # and add `region_files`, the folder that `mapgen sim export-regions` wrote (or `corpus`). `level2_train_maps` and
 # `level2_holdout_maps` name other maps than the stock ones.

@@ -1,8 +1,11 @@
-"""The run configurations in `trainer/` play every rule of the game that is built, and a small run of each starts."""
+"""A small run of each configuration for levels 1 and 2 in `trainer/` trains with all of its switches on. What stays off
+is listed in `test_off_switches.py`."""
 
 from __future__ import annotations
 
 import dataclasses
+import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -75,6 +78,26 @@ def test_the_level1_run_trains_with_every_switch_on() -> None:
     update = [m for m in result.metrics if m["phase"] == "ppo"][-1]
     assert update["examples"] > 0
     assert all(np.isfinite(v) for v in update.values() if isinstance(v, float))
+
+
+def test_the_level2_run_trains_its_last_stage(tmp_path: Path) -> None:
+    """One PPO step of two episodes: the policy leads the attackers in one and the defenders in the other."""
+    hold = tmp_path / "holdout_copy" / "holdout_copy.bsp"
+    hold.parent.mkdir()
+    for suffix in (".bsp", ".nav", ".txt"):
+        shutil.copy(BSP.with_suffix(suffix), hold.with_suffix(suffix))
+    small = {
+        **{"level2_train_maps": (str(BSP),), "level2_holdout_maps": (str(hold),)},
+        **{"level2_attackers": 2, "level2_defenders": 2, "level2_rounds": 1, "level2_seconds": 4.0},
+        **{"rollout_episodes": 2, "ppo_epochs": 1, "hidden": 16},
+    }
+    stage = Level2Environment(read_config(TRAINER / "level2.yaml").model_copy(update=small), tmp_path, len(LEVEL2) - 1)
+    state = stage.step(stage.start(None), 0)
+    assert state.step == 1
+    line = json.loads((tmp_path / "metrics.jsonl").read_text(encoding="utf-8"))
+    assert line["epochs"] == 1
+    assert line["defend_share"] == 0.5
+    assert all(np.isfinite(v) for v in line.values() if isinstance(v, float))
 
 
 @pytest.mark.parametrize("index", range(len(LEVEL2)))
