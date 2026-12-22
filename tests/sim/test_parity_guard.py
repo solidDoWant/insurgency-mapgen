@@ -814,21 +814,36 @@ def _charge_hold(level: str) -> float:
     return lost
 
 
-def _jump_onto_ledge(level: str) -> Samples:
-    """The height of a bot at the end of the first three steps of its jump at a ledge that only a jump reaches, and
-    where it stands at the end: the arc is the measured one at every level, and the way over the link is open."""
+def _ledge_jump(level: str) -> tuple[world.Trace, int]:
+    """A bot's way onto a ledge that only a jump reaches, and the step in which it leaves the floor."""
     run = {"level0": world.run_level0, "level1": world.run_level1, "level2": world.run_level2}
     source = world.yard(world.LEDGE) if level == "level0" else world.ledge()
     start = (3 * world.SPACING, world.SPACING, 0.0)
     trace = run[level](source, start, (world.SPACING, world.SPACING, world.LEDGE), 60, jumping=True)
-    z = trace.positions[:, 2]
-    off = int(np.argmax(z > 1.0))
+    off = int(np.argmax(trace.positions[:, 2] > 1.0))
     assert off > 0, f"no bot of {level} leaves the floor"
+    return trace, off
+
+
+def _jump_view_kick(level: str) -> Samples:
+    """How far a take-off throws the view (yaw and pitch, degrees) in its step and the next."""
+    trace, off = _ledge_jump(level)
+    assert trace.punch is not None
+    assert np.abs(trace.punch[off]).min() > 0.5
+    return trace.punch[off : off + 2].ravel()
+
+
+def _jump_onto_ledge(level: str) -> Samples:
+    """The height of a bot at the end of the first three steps of its jump at a ledge that only a jump reaches, and
+    where it stands at the end: the arc is the measured one at every level, and the way over the link is open."""
+    trace, off = _ledge_jump(level)
+    z = trace.positions[:, 2]
     return np.asarray([*z[off : off + 3], z[-1]])
 
 
 RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "jump_onto_ledge": (_jump_onto_ledge, 0.1),
+    "jump_view_kick": (_jump_view_kick, 0.01),
     "flat_walk_distance": (_flat_walk, 1.0),
     "wall_walk_distance": (_wall_walk, 1.0),
     "window_walk": (_window_walk, 1.0),
@@ -1012,7 +1027,19 @@ GAIT_RULES = (
     "prone_fire_distance",
     "low_ceiling_distance",
 )
+<<<<<<< HEAD
 RECOIL_RULES = (
+=======
+# Level 2's bots have no lean: their skills give no lean order.
+NO_LEVEL_2: tuple[str, ...] = (
+    *GAIT_RULES,
+    *GUN_RULES,
+    *ROUND_RULES,
+    # Level 2's bots read no view.
+    "landing_view",
+    # Level 2 plays the whole bot and reads no view that a jump throws.
+    "jump_view_kick",
+>>>>>>> 7e30841b (fix(sim): a bot takes a run-up before it jumps over a hole)
     "recoil_view_climb",
     "recoil_corrected_6_ticks",
     "recoil_corrected_13_ticks",

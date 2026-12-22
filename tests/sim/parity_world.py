@@ -55,11 +55,13 @@ Point = tuple[float, float, float]
 @dataclass(frozen=True)
 class Trace:
     """What one world did over a situation: the learner's position after each step (steps x 3), the health it
-    had lost by then (steps) and, from a plain walk, the yaw it looked at (steps)."""
+    had lost by then (steps) and, from a plain walk, the yaw it looked at (steps) and
+    how far its view is off its aim (steps x 2, yaw and pitch)."""
 
     positions: np.ndarray[Any, Any]
     lost: np.ndarray[Any, Any]
     yaws: np.ndarray[Any, Any] | None = None
+    punch: np.ndarray[Any, Any] | None = None
 
     def walked(self, start: Point) -> float:
         """The flat distance from `start` to the last position."""
@@ -284,7 +286,7 @@ def run_level0(
             decision_noise=jnp.zeros_like(state.decision_noise),
         )
     stepper = jax.jit(level0env.step)
-    positions, lost, yaws = [], [], []
+    positions, lost, yaws, punch = [], [], [], []
     for k in range(steps):
         # No aim target, as at the other levels: with one, the learner would own its view and walk back more slowly.
         action = level0env.walking_policy(obs, jax.random.key(k))
@@ -306,7 +308,8 @@ def run_level0(
         positions.append(np.asarray(state.motors.position)[0, 0])
         lost.append(float(np.asarray(state.fall_lost)[0, 0]))
         yaws.append(float(np.asarray(state.motors.yaw)[0, 0]))
-    return Trace(np.asarray(positions), np.asarray(lost), np.asarray(yaws))
+        punch.append(np.asarray(state.view_punch)[0])
+    return Trace(np.asarray(positions), np.asarray(lost), np.asarray(yaws), np.asarray(punch))
 
 
 def _walk_order(order: Any, goal: Point, gait: Gait) -> Any:
@@ -434,13 +437,17 @@ def run_level1(source: RegionSource, start: Point, goal: Point, steps: int, *, j
     """The learner of level 1's world walking from `start` to the area of `goal` under a `MOVE_TO` goal."""
     env = level1_env(source, start, jumping=jumping)
     goto = move_to_area(env, nearest_area(source, goal))
-    positions, lost, yaws = [], [], []
+    positions, lost, yaws, punch = [], [], [], []
     for _ in range(steps):
         env.step(goto)
         positions.append(np.asarray(env.batch.positions)[0, 0].copy())
         lost.append(100.0 - float(np.asarray(env.batch.state["health"])[0, 0]))
         yaws.append(float(np.asarray(env.batch.state["view"])[0, 0, 0]))
-    return Trace(np.asarray(positions), np.asarray(lost), np.asarray(yaws))
+        hook = next(h for h in env.batch.hooks if isinstance(h, Level0Hook))
+        own = env.batch.hook_state[env.batch.hooks.index(hook)]
+        state = jax.tree.unflatten(hook._tree, [own[name] for name in hook._names])
+        punch.append(np.asarray(state["view_punch"])[0, 0])
+    return Trace(np.asarray(positions), np.asarray(lost), np.asarray(yaws), np.asarray(punch))
 
 
 def run_level1_opponent(source: RegionSource, start: Point, goal: Point, steps: int) -> Trace:

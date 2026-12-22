@@ -16,7 +16,7 @@ from mapgen.sim import jumping
 from mapgen.sim.hullroutes import with_hull_links
 from mapgen.sim.jumplinks import JumpEdge, with_jump_links
 from mapgen.sim.level0tables import map_world
-from mapgen.sim.map import SimDoor
+from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
 from mapgen.sim.regions import RegionSource
 from mapgen.sim.stepperception import step_volume
@@ -126,6 +126,84 @@ def test_a_bot_jumps_through_a_broken_window_and_not_through_a_whole_one(level: 
         assert x.max() > WALL + 24.0
     else:
         assert x.max() < WALL
+
+
+# The edge of a hole that a jump at run speed just clears, and how far below the floor its bottom is.
+EDGE, HOLE, BOTTOM = 200.0, 100.0, -200.0
+
+
+@functools.cache
+def gap_yard(room: float = EDGE) -> RegionSource:
+    """Two floors with a hole between them. The near one is `room` units deep. The enemy stands behind a wall."""
+
+    def area(i: int, x0: float, x1: float, y0: float) -> SimArea:
+        corners = ((x0, y0, 0.0), (x1, y0, 0.0), (x1, y0 + 200.0, 0.0), (x0, y0 + 200.0, 0.0))
+        return SimArea(i, ((x0 + x1) / 2, y0 + 100.0, 0.0), 0, corners, None)
+
+    far = EDGE + HOLE
+    areas = (area(0, EDGE - room, EDGE, 0.0), area(1, far, far + 200.0, 0.0), area(2, far, far + 200.0, 400.0))
+    edges = tuple(SimEdge(a, b, 250.0, 1.5, "walk") for a, b in ((0, 1), (1, 0), (1, 2), (2, 1)))
+    boxes = [
+        (EDGE - room, 0.0, -300.0, EDGE, 200.0, 0.0),
+        (EDGE, 0.0, BOTTOM - 20.0, far, 200.0, BOTTOM),
+        (far, 0.0, -300.0, 700.0, 700.0, 0.0),
+        (0.0, 300.0, -300.0, 700.0, 308.0, 200.0),
+    ]
+    mesh = world._box_mesh(boxes)
+    seen = visibility_matrix([0, 1, 2], {a: [a] for a in range(3)})
+    sim = SimMap("gap_yard", None, areas, edges, seen, ())
+    return RegionSource(with_jump_links(with_hull_links(sim, mesh), mesh), mesh)
+
+
+def _over_the_gap(level: str, source: RegionSource, back: float, aside: float, steps: int = 80) -> world.Trace:
+    """A bot that stands still `back` units before the take-off of the hole and `aside` units beside its line, and is
+    sent to the other side."""
+    edge = next(e for e in source.sim.edges if (e.source, e.target) == (0, 1))
+    assert isinstance(edge, JumpEdge)
+    start = (edge.foot[0] - back, edge.foot[1] + aside, 0.0)
+    goal = (EDGE + HOLE + 100.0, 100.0, 0.0)
+    if level == "level1":
+        env: Any = world.level1_env(source, start, jumping=True)
+        step = functools.partial(env.step, world.move_to_area(env, 1))
+    else:
+        env = world.level2_env(source, start, goal, jumping=True)
+        step = env.tick
+        for name in ("positions", "shot_from"):
+            places = np.asarray(env.batch.state[name]).copy()
+            places[:, 0] = start
+            env.batch.state[name] = places
+    positions, lost = [], []
+    for _ in range(steps):
+        step()
+        positions.append(np.asarray(env.batch.positions)[0, 0].copy())
+        lost.append(100.0 - float(np.asarray(env.batch.state["health"])[0, 0]))
+    return world.Trace(np.asarray(positions), np.asarray(lost))
+
+
+def test_a_jump_over_a_hole_needs_a_run_up_and_one_onto_a_ledge_does_not() -> None:
+    def runs(source: RegionSource) -> set[bool]:
+        return {e.run_up for _, e in source.sim.usable_edges("human") if isinstance(e, JumpEdge)}
+
+    assert runs(gap_yard()) == {True}
+    assert runs(world.ledge()) == {False}
+
+
+def test_a_hole_with_no_room_for_a_run_up_stays_closed() -> None:
+    assert (0, 1) not in gap_yard().sim.blocked_links
+    assert (0, 1) in gap_yard(40.0).sim.blocked_links
+
+
+# Beside the line and close to the edge, at the take-off itself, on the line with half a run-up, and from far.
+STARTS = {"left": (16.0, 70.0), "right": (16.0, -70.0), "edge": (2.0, 0.0), "half": (24.0, 0.0), "far": (150.0, 40.0)}
+
+
+@pytest.mark.parametrize("start", STARTS)
+@pytest.mark.parametrize("level", RUNS)
+def test_a_bot_clears_the_hole_wherever_it_starts(level: str, start: str) -> None:
+    trace = _over_the_gap(level, gap_yard(), *STARTS[start])
+    assert trace.positions[:, 2].min() > -1.0, "it fell in"
+    assert trace.lost[-1] == 0.0
+    assert trace.positions[-1, 0] > EDGE + HOLE + 50.0
 
 
 def test_a_bot_in_the_air_makes_no_step() -> None:

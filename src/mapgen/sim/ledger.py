@@ -135,6 +135,8 @@ SWITCHED_OFF: Final[dict[tuple[str, str], str]] = {
         [
             ("move.jump", "level0"),
             *((rule, level) for rule in ("move.jump", "move.jump.links") for level in ("level1", "level2")),
+            ("move.jump.view_kick", "level0"),
+            ("move.jump.view_kick", "level1"),
         ],
         "open: `stages` turns the jump on with the stage and the exam of the jump",
     ),
