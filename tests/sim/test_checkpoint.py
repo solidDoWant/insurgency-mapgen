@@ -143,6 +143,13 @@ def test_more_attackers_take_an_empty_zone_faster(backend: str, attackers: int, 
     assert result["ended_at"] == pytest.approx(seconds, abs=TICK)
 
 
+@pytest.mark.parametrize(("name", "attackers"), [("solo", 1), ("five", 5), ("six", 6)])
+def test_a_capture_takes_as_long_as_the_game_measured(name: str, attackers: int) -> None:
+    # The measurement logged the progress every 0.1 s, from the first log line after the entry.
+    speed = float(capture_speed(attackers, 0, True, (0.25, 5, 2.0)))
+    assert ROUND_SERVER.capture_time / speed == pytest.approx(GOLDEN[f"{name}.captured"], abs=0.2)
+
+
 def test_a_full_zone_is_taken_when_the_last_defender_in_it_dies() -> None:
     # Three attackers against one defender: full after 30 s, but the defender still stands in it.
     batch, rules = _play(_map(("capture_zone",)), _agents(3, 1, defend_at=3), hooks=(_kill_at(40.0, 3),), limit=60.0)
@@ -532,7 +539,7 @@ def test_a_capture_just_before_the_clock_runs_out_gives_the_next_objective_a_ful
     result = _outcome(batch, rules)
     assert result["stages_done"][0] == pytest.approx(30.0, abs=TICK)  # ty: ignore[not-subscriptable]
     assert result["outcome"] == "time_limit"
-    assert result["ended_at"] == pytest.approx(30.0 + 31.0, abs=TICK)
+    assert result["ended_at"] == pytest.approx(30.0 + 31.0 * READS["round.clock.next_objective"], abs=TICK)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

@@ -4533,6 +4533,13 @@
       "note": "Rows of attackers and defenders in the zone and the speed of the capture, with the stock cvars; speed 1 takes mp_cp_capture_time (30 s). A negative speed takes progress away. Static read of the functions' code. The game played the rows of 1, 5 and 6 attackers alone, 3 against 1, 1 defender alone and 1 against 2 (issue 4317)."
     },
     {
+      "name": "round.clock.next_objective",
+      "expected": 1.0,
+      "source": "server_library",
+      "key": "CINSRules_Checkpoint::Advance",
+      "note": "The share of mp_roundtime on the clock when the next objective begins: Advance calls SetRoundTime with the whole cvar."
+    },
+    {
       "name": "round.counterattack.chance",
       "expected": [
         [
