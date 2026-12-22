@@ -366,6 +366,8 @@ def _intent(row: IntentArrays, p: int) -> Intent:
         use=row.use is not None and flag(row.use),
         bipod=row.bipod is not None and flag(row.bipod),
         detonate=row.detonate is not None and flag(row.detonate),
+        plant=row.plant is not None and flag(row.plant),
+        take_back=row.take_back is not None and flag(row.take_back),
         sights=row.sights is not None and flag(row.sights),
         jump=None if row.jump is None else flag(row.jump),
         slide=flag(row.slide) and not (row.slide_off is not None and flag(row.slide_off)),
