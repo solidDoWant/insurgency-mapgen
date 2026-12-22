@@ -3845,14 +3845,23 @@ class JaxEngagement:
             return core
         old = level0recoil.RecoilState(*(own[f"punch.{name}"] for name in level0recoil.RecoilState._fields))
         keys = jax.random.split(jax.random.fold_in(key, 3), len(self.weapons))
-        crouched = core.get("crouched", jnp.zeros(len(self.weapons), jnp.bool_))
+        nobody = jnp.zeros(len(self.weapons), jnp.bool_)
+        crouched, prone = core.get("crouched", nobody), core.get("prone", nobody)
         # Without the sights in play these bots stand for the game's, which fire with theirs up at every range.
         up = core.get("sights", jnp.ones(len(self.weapons), jnp.float32))
         new, _ = jax.vmap(
-            lambda table, state, shots, k, down, aimed: level0recoil.after_shots(
-                table, state, shots, k, TICK, crouched=down, aimed=aimed
+            lambda table, state, shots, k, down, flat, aimed: level0recoil.after_shots(
+                table, state, shots, k, TICK, crouched=down & ~flat, prone=flat, aimed=aimed
             )
-        )(jax.tree.map(lambda leaf: leaf[core["gun_row"]], self._recoils), old, core["shots_fired"], keys, crouched, up)
+        )(
+            jax.tree.map(lambda leaf: leaf[core["gun_row"]], self._recoils),
+            old,
+            core["shots_fired"],
+            keys,
+            crouched,
+            prone,
+            up,
+        )
         fresh = level0recoil.initial(len(self.weapons))
         for name, value, start in zip(level0recoil.RecoilState._fields, new, fresh, strict=True):
             lives = core["alive"].reshape(-1, *(1,) * (value.ndim - 1))
@@ -4468,7 +4477,11 @@ class JaxPolicies:
             agent_open=batch._vis[core["area_index"][players]][:, core["area_index"]],
             sees_teammate=mates[players][:, players],
             agent_light=self._nav_light[core["area_index"]],
-            agent_stance=(core.get("crouched", False) | self._low[core["area_index"]]).astype(jnp.int32),
+            agent_stance=jnp.where(
+                core.get("prone", False),
+                STANCES.index("prone"),
+                core.get("crouched", False) | self._low[core["area_index"]],
+            ).astype(jnp.int32),
             lit_time=core.get("light_noticed_tick", never)[players] * jnp.float32(TICK),
             lit_user=core.get("light_noticed_user", never)[players],
             flashed=core["flashed_until"][players] > tick if "flashed_until" in core else None,

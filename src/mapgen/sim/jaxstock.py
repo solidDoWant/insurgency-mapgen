@@ -147,10 +147,13 @@ MAX_RANGE: Final = 3600.0
 IDLE_SLOT: Final = 4.0
 
 _CROUCH = STANCES.index("crouch")
-# The share of its fights in which a bot crouches. Measured, not read: 46 of 83 tries of an unsuppressed bot in the open
-# were mostly crouched, 15 of 18 with an AKM and 31 of 65 with an AKS-74U. It also follows range and light in a way that
-# nobody has read. At suppression 50 it was 14 of 18, at 100 none; the level between where a bot stands up is a choice.
-CROUCH_SHARE: Final = 46.0 / 83.0
+# How a bot that attacks in place holds itself: the shares of `STANCES` at two distances to its target, a straight line
+# between them and the nearer one outside. Shares measured, cause unknown: the posture of most rounds in the first
+# attacks of 37 calm bots. The bot draws again `POSTURE_AGAIN` times a second on average. That rate gives as many
+# attacks with more than one posture as the game had (24 of 41), in those under 5 s as in the longer ones. At
+# suppression 50 14 of 18 bots crouched, at 100 none; the level between where a bot stands up is a choice.
+POSTURES: Final = ((300.0, (1.0 / 20.0, 12.0 / 20.0, 7.0 / 20.0)), (1000.0, (1.0 / 17.0, 13.0 / 17.0, 3.0 / 17.0)))
+POSTURE_AGAIN: Final = 0.41
 STANDS_FROM: Final = 75.0
 # The bone the game's bots aim at: how far it is to the target's left of its feet and how far above them, standing,
 # crouched and prone (`bullet_hits.STANCES`), measured on a player with a rifle who faces the shooter. Nobody measured
@@ -333,7 +336,7 @@ class StockState(NamedTuple):
     drift: Any  # ... and how fast that changes, in units a second ...
     renew_at: Any  # ... until this time
     bearing: Any  # P x 2: the yaw and pitch in degrees to its target at the last call
-    crouches: Any  # bool: it crouches while it sees this target
+    posture: Any  # an index into `STANCES`: how it fights this target in place
     look_at: Any  # P x 3: the place on the ground its head turns to while it sees no enemy
     look_until: Any  # when that look ends, -inf for none
     look_first: Any  # bool: only a look of the same rank ends it early, which a sound of footsteps is not
@@ -373,7 +376,7 @@ def stock_state(players: int, agents: int | None = None) -> StockState:
         drift=jnp.zeros(players, jnp.float32),
         renew_at=jnp.full(players, -jnp.inf, jnp.float32),
         bearing=jnp.zeros((players, 2), jnp.float32),
-        crouches=jnp.zeros(players, jnp.bool_),
+        posture=jnp.zeros(players, jnp.int32),
         look_at=jnp.zeros((players, 3), jnp.float32),
         look_until=jnp.full(players, -jnp.inf, jnp.float32),
         look_first=jnp.zeros(players, jnp.bool_),
@@ -638,6 +641,21 @@ def aim_error(distance: Any, stance: Any, off: Any) -> Any:
     return jnp.degrees(jnp.arctan(jnp.stack([x, y], axis=-1) / jnp.maximum(distance, 1.0)[..., None]))
 
 
+def drawn_posture(distance: Any, draw: Any) -> Any:
+    """The posture (an index into `STANCES`) in which a bot attacks a target `distance` away, by an even `draw`."""
+    (near, first), (far, last) = POSTURES
+    share = jnp.clip((distance - near) / (far - near), 0.0, 1.0)[..., None]
+    steps = jnp.cumsum(jnp.asarray(first) + share * (jnp.asarray(last) - jnp.asarray(first)), axis=-1)[..., :-1]
+    return (draw[..., None] >= steps).sum(axis=-1).astype(jnp.int32)
+
+
+def attack_stance(posture: Any, area: Any, here: Any) -> Any:
+    """The stance (an index into `STANCES`) of each bot that sees its enemy. In place it holds its `posture`.
+    A bot whose orders take it to another `area` (-1: none) than the one it is in, as to cover, stands and fires on
+    the way: 343 of 377 such rounds of the game's bots left standing."""
+    return jnp.where((area < 0) | (area == here), posture, 0)
+
+
 class _Aim(NamedTuple):
     """The fields of `StockState` that the bot's gun keeps."""
 
@@ -651,7 +669,7 @@ class _Aim(NamedTuple):
     drift: Any
     renew_at: Any
     bearing: Any
-    crouches: Any
+    posture: Any
 
 
 def bearings(line: Any) -> Any:
@@ -690,8 +708,9 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
     length = settings.burst_min + (settings.burst_max - settings.burst_min) * draws[:, 0]
     burst_end = jnp.where(starts, now + length, state.burst_end)
     fires = has & ~jnp.isnan(burst)
-    crouches = jnp.where(new, draws[:, 1] < CROUCH_SHARE, state.crouches)
     passed = jnp.where(jnp.isnan(state.time), 0.0, now - state.time)
+    again = new | (has & (draws[:, 3] < -jnp.expm1(-POSTURE_AGAIN * passed)))
+    posture = jnp.where(again, drawn_posture(distance, draws[:, 1]), state.posture)
     bearing = bearings(line)
     turned = jnp.abs((bearing - state.bearing + 180.0) % 360.0 - 180.0).max(axis=1)
     fast = has & ~new & (turned > HEAD_STILL * passed + _SLACK)
@@ -703,9 +722,7 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
     renews = new | (now >= state.renew_at - _SLACK)
     drift = jnp.where(renews, (wanted - off) / settings.tracking, state.drift)
     renew_at = jnp.where(renews, now + settings.tracking * _between(HEAD_RENEWS, draws[:, 2]), state.renew_at)
-    aim = _Aim(
-        target.astype(jnp.int32), since, steady, burst, burst_end, still, off, drift, renew_at, bearing, crouches
-    )
+    aim = _Aim(target.astype(jnp.int32), since, steady, burst, burst_end, still, off, drift, renew_at, bearing, posture)
     return fires, aim_error(distance, stance, off), aim
 
 
@@ -994,12 +1011,13 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         facts.agent_light[nearest],
         facts.agent_stance[nearest],
         know.seen_for[who],
-        jnp.concatenate([draws[:, 7:9], jax.random.uniform(jax.random.fold_in(key, 2), (count, 1))], axis=1),
+        jnp.concatenate([draws[:, 7:9], jax.random.uniform(jax.random.fold_in(key, 2), (count, 2))], axis=1),
     )
     calm = jnp.ones(count, jnp.bool_) if obs.suppression is None else obs.suppression < STANDS_FROM
+    fights_in = attack_stance(jnp.where(calm, aim.posture, 0), area, obs.nav_area)
     orders = TeamOrders(
         move_area=jnp.where(live, jnp.where(area >= 0, area, obs.nav_area), -1).astype(jnp.int32),
-        stance=jnp.where(live & jnp.where(sees, aim.crouches & calm, settled), _CROUCH, 0).astype(jnp.int32),
+        stance=jnp.where(live, jnp.where(sees, fights_in, settled * _CROUCH), 0).astype(jnp.int32),
         aim_agent=target.astype(jnp.int32),
         fire=fires,
         reload=scripted_reload(obs, share=0.0),

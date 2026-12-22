@@ -15,7 +15,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import level2env
+from mapgen.sim import jaxstock, level2env
 from mapgen.sim.constants import TICK
 from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.kits import kit_guns
@@ -70,6 +70,14 @@ def _line(distance: float, light: float) -> SimMap:
     return with_rays_like_nav(SimMap("line", 2, (area(1, 0.0), area(2, distance)), edges, sees, (stage,)))
 
 
+def _bots_of_the_game_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The game's bots of these runs had this gun and stood or crouched. As many simulated ones hold each of the two
+    postures from start to end, so both rates come from enough tries."""
+    monkeypatch.setattr(level2env, "defender_weapons", lambda count: ["weapon_aks74u"] * count)
+    monkeypatch.setattr(jaxstock, "POSTURES", tuple((far, (0.5, 0.5, 0.0)) for far, _ in jaxstock.POSTURES))
+    monkeypatch.setattr(jaxstock, "POSTURE_AGAIN", 0.0)
+
+
 @pytest.mark.parametrize("light", ["bright", "dark"])
 @pytest.mark.parametrize("distance", [300, 1000, 2500])
 def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
@@ -77,7 +85,7 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
 ) -> None:
     rows = {v["name"]: v for v in json.loads(GOLDEN.read_text())["values"]}
     golden = rows[f"stock_fire.{light}.{distance}.hits_per_shot"]
-    monkeypatch.setattr(level2env, "defender_weapons", lambda count: ["weapon_aks74u"] * count)
+    _bots_of_the_game_runs(monkeypatch)
     config = Level2Config(
         stage=LEVEL2_STAGES[1], attackers=1, defenders=1, rounds=ROUNDS, stock_defenders=True, time_limit=60.0
     )
@@ -86,14 +94,14 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
     engagement = next(i for i, hook in enumerate(batch.hooks) if isinstance(hook, JaxEngagement))
     # The attacker outlives every hit, has no rounds and stays where it is.
     batch.state["health"] = np.full_like(np.asarray(batch.state["health"]), 1e6)
-    places = np.asarray(batch.state["positions"]).copy()
-    health = np.asarray(batch.state["health"])[:, 0]
+    places, health = np.asarray(batch.state["positions"]).copy(), np.asarray(batch.state["health"])[:, 0]
     env.play(scripted_commander(env.sim_map), seconds=1 / 64)
     # The game's bot had its gun in hand when it saw the attacker.
     guns = batch.hook_state[engagement]
     guns["gun_wait"] = np.zeros_like(np.asarray(guns["gun_wait"]))
     guns["gun_racked"] = np.ones_like(np.asarray(guns["gun_racked"]))
-    fired, shots, hits, low = (np.zeros(ROUNDS, dtype=int) for _ in range(4))
+    fired, shots, hits = (np.zeros(ROUNDS, dtype=int) for _ in range(3))
+    held = np.zeros((len(STANCES), ROUNDS), dtype=int)
     stance = f"stance.{env.defend_team}"
     punch = np.zeros(2)
     for _ in range(round(WATCH / TICK)):
@@ -113,11 +121,12 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
         hits += (health - now > 0.5) & counts
         health = now
         shots += np.where(counts, leave, 0)
-        low += np.where(counts & (np.asarray(batch.hook_state[0][stance])[:, 0] == STANCES.index("crouch")), leave, 0)
+        held[np.asarray(batch.hook_state[0][stance])[:, 0], np.arange(ROUNDS)] += np.where(counts, leave, 0)
         punch = np.maximum(punch, np.asarray(batch.state["aim_punch"]).max(axis=0))
     assert shots.sum() > 25 * ROUNDS
-    game, crouched, share = golden["expected"], 2 * low > shots, CROUCHED[light, distance]
-    parts = [(share, crouched), (1.0 - share, ~crouched)]
+    assert held[STANCES.index("prone")].sum() == 0
+    game, share = golden["expected"], CROUCHED[light, distance]
+    parts = [(share, 2 * held[1] > shots), (1.0 - share, 2 * held[0] > shots)]
     rate = sum(part * hits[who].sum() / shots[who].sum() for part, who in parts)
     error = math.hypot(*(part * _two_errors(hits[who], shots[who]) for part, who in parts))
     agrees = abs(rate - game) <= golden["tolerance"]

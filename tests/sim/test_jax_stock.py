@@ -40,6 +40,8 @@ from mapgen.sim.jaxstock import (
     IDLE_SLOT,
     LEAVE_GUARD,
     LOOK,
+    POSTURE_AGAIN,
+    POSTURES,
     REACH,
     RETAKE,
     STOCK_CVARS,
@@ -49,6 +51,8 @@ from mapgen.sim.jaxstock import (
     StockState,
     aim_error,
     aim_offset,
+    attack_stance,
+    drawn_posture,
     first_shot_delay,
     fit_inputs,
     idle_draw,
@@ -698,15 +702,49 @@ def test_a_bot_goes_to_the_enemy_whose_weapon_light_it_notices() -> None:
     assert int(orders.move_area[1]) == 5
 
 
-def test_a_bot_crouches_in_half_of_its_fights_and_stands_when_it_is_suppressed() -> None:
-    def crouched(suppression: float | None) -> float:
+def test_a_bot_in_place_draws_its_posture_with_the_measured_shares_and_stands_when_it_is_suppressed() -> None:
+    def shares(suppression: float | None) -> list[float]:
         bots = [_Bots(_hold_map(), seed) for seed in range(40)]
         calls = [b.call(QUIET, attacker=3, seen_by=(0, 1, 2), suppression=suppression) for b in bots]
-        return float(np.mean([np.asarray(orders.stance) == STANCES.index("crouch") for orders in calls]))
+        found = np.concatenate([np.asarray(orders.stance) for orders in calls])
+        return [float((found == k).mean()) for k in range(3)]
 
-    assert crouched(None) == pytest.approx(46 / 83, abs=0.1)
-    assert crouched(50.0) > 0.4
-    assert crouched(100.0) == 0.0
+    for found, near, far in zip(shares(None), *(measured for _, measured in POSTURES), strict=True):
+        assert min(near, far) - 0.12 < found < max(near, far) + 0.12
+    assert shares(50.0) == shares(None)
+    assert shares(100.0) == [1.0, 0.0, 0.0]
+
+
+def test_the_shares_of_the_postures_lie_on_a_line_between_the_two_measured_distances() -> None:
+    draws = jnp.linspace(0.0, 0.9999, 4000)
+
+    def shares(distance: float) -> np.ndarray[Any, Any]:
+        found = np.asarray(drawn_posture(jnp.full(4000, distance), draws))
+        return np.array([(found == k).mean() for k in range(3)])
+
+    near, far = (np.asarray(measured) for _, measured in POSTURES)
+    np.testing.assert_allclose([shares(50.0), shares(300.0)], [near, near], atol=0.001)
+    np.testing.assert_allclose([shares(1000.0), shares(3000.0)], [far, far], atol=0.001)
+    np.testing.assert_allclose(shares(650.0), (near + far) / 2.0, atol=0.001)
+
+
+def test_a_bot_draws_its_posture_again_at_the_measured_rate() -> None:
+    changes = seconds = 0.0
+    for seed in range(4):
+        bots = _Bots(_hold_map(), seed)
+        calls = [bots.call(QUIET + i / 10, attacker=3, seen_by=(0, 1, 2)).stance for i in range(200)]
+        changes += float((np.diff(np.stack([np.asarray(c) for c in calls]), axis=0) != 0).sum())
+        seconds += 3 * 19.9
+    # A new draw changes the posture when it is another one: 1 minus the sum of the squared shares.
+    other = [1.0 - sum(share**2 for share in measured) for _, measured in POSTURES]
+    assert POSTURE_AGAIN * min(other) * 0.6 < changes / seconds < POSTURE_AGAIN * max(other) * 1.4
+
+
+def test_a_bot_whose_orders_take_it_to_another_area_stands_while_it_fires() -> None:
+    prone, crouch = STANCES.index("prone"), STANCES.index("crouch")
+    # In place with no area and with its own, then on its way to area 7.
+    found = np.asarray(attack_stance(np.array([crouch, prone, prone]), np.array([-1, 3, 7]), np.array([3, 3, 3])))
+    assert found.tolist() == [crouch, prone, STANCES.index("stand")]
 
 
 def test_training_draws_each_setting_between_the_games_and_our_servers_value_once_a_round() -> None:
