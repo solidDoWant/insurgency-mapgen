@@ -43,6 +43,9 @@ cat >"$work/bin/git" <<'INNER'
 INNER
 chmod +x "$work"/bin/*
 export PATH="$work/bin:$PATH"
+# A CI pod has less free memory than a run on the runner needs.
+export PYTEST_REMOTE_SCOPES=$work/scopes PYTEST_REMOTE_MEMINFO=$work/meminfo
+echo "MemAvailable: 60000000 kB" >"$PYTEST_REMOTE_MEMINFO"
 cd "$tree"
 
 fail() {
@@ -126,8 +129,6 @@ reads RUNNER_WAIT_ENDS "$work/long" || fail "throwaway.py does not see the end o
 
 # Admission by CPUs. Another run holds ticket run-1.1 with the given cost; starts and waits say what a run then does.
 queue=$HOME/.cache/mapgen-test-queue
-export PYTEST_REMOTE_SCOPES=$work/scopes PYTEST_REMOTE_MEMINFO=$work/meminfo
-echo "MemAvailable: 60000000 kB" >"$PYTEST_REMOTE_MEMINFO"
 try() { # try COST CPUS ARGS...: sets $did to started or waited
 	rm -f "$work"/*.log
 	exec 8>"$queue/run-1.1"
