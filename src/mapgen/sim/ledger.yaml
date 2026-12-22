@@ -1517,7 +1517,7 @@ rows:
     value: "the same order at all levels. The game handles the players one after the other. So a player that is handled later can still be at its old place when a round lands."
     implemented_at: [mapgen.sim.jaxbatch.JaxEngagement]
     engine_check: none
-    parity_case: unguarded
+    parity_case: round_after_the_move
     used_by: [level0, level1, level2]
     owner: "#4310"
   - id: kill.credit

@@ -250,11 +250,18 @@ UP = (48.0, 48.0, world.PLATEAU)
 
 
 def _held_fire(
-    level: str, source: Any, field: Any, path: Any, monkeypatch: pytest.MonkeyPatch, *, wait: int = 0
+    level: str,
+    source: Any,
+    field: Any,
+    path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    wait: int = 0,
+    steady: bool = False,
 ) -> tuple[Any, Any]:
     """The level's world in which the first bot stands at `UP` and holds its trigger after `wait` steps, aimed at the
-    enemy, which stands at one place of `path` in each step and has 1e6 health at its start. Gives the world
-    and its step."""
+    enemy, which stands at one place of `path` in each step and has 1e6 health at its start. A `steady` gun
+    neither kicks nor spreads. Gives the world and its step."""
     motor = Level0Hook.tick
 
     def tick(self: Any, batch: Any, core: Any, own: Any, **kw: Any) -> Any:
@@ -278,6 +285,8 @@ def _held_fire(
             "eye_offset": jnp.zeros((2, 3), jnp.float32).at[:, 2].set(64.0),
             "health": jnp.full(2, 1e6, jnp.float32),
         }
+        if steady:
+            core |= {name: jnp.zeros_like(core[name]) for name in ("kick_ahead", "kick_between", "aim_punch")}
         return core, own
 
     monkeypatch.setattr(Level0Hook, "tick", tick)
@@ -286,6 +295,9 @@ def _held_fire(
         stay = world.move_to_area(env, world.nearest_area(source, world.FLOOR_START))
     else:
         env, stay = world.level2_env(source, world.FLOOR_START, world.FLOOR_START, field=field), None
+    if steady:
+        engagement = world.level1_engagement(env)
+        engagement._guns = engagement._guns._replace(spread_tan=jnp.zeros_like(engagement._guns.spread_tan))
     return env, env.tick if stay is None else lambda: env.step(stay)
 
 
@@ -293,11 +305,10 @@ def _held_fire(
 EYE_STATE = ("positions", "eye_offset", "eye_z", "alive", "crouched", "prone")
 
 
-@pytest.mark.parametrize("level", ["level1", "level2"])
-@pytest.mark.parametrize("out", [True, False], ids=["steps_out", "steps_back"])
-def test_a_hit_needs_an_open_line_at_the_places_after_the_move(
-    level: str, out: bool, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def peek(level: str, out: bool, monkeypatch: pytest.MonkeyPatch) -> tuple[np.ndarray[Any, Any], ...]:
+    """The first bot holds its trigger on an enemy that steps out from under the edge, or back under it. For each step:
+    whether a round hits, whether a round leaves, and whether the line at the new places is open. The gun is steady,
+    so only the line decides."""
     source = world.yard(sees=True)
     field = world.field_of(source)
     path = np.asarray([[160.0 + 20.0 * k, 48.0, 0.0] for k in range(16)], np.float32)
@@ -305,22 +316,33 @@ def test_a_hit_needs_an_open_line_at_the_places_after_the_move(
     path = path if out else path[::-1]
     wait = 60
     path = np.concatenate([np.repeat(path[:1], wait, axis=0), path])
-    env, step = _held_fire(level, source, field, path, monkeypatch, wait=wait)
-    hit, free = [], []
+    env, step = _held_fire(level, source, field, path, monkeypatch, wait=wait, steady=True)
+    guns = next(i for i, own in enumerate(env.batch.hook_state) if "gun_shots" in own)
+    hit, shot, free = [], [], []
     grid = grid_of(field)
     for _ in path:
         step()
         hit.append(float(np.asarray(env.batch.state["health"])[0, 1]) < 1e6)
+        shot.append(int(np.asarray(env.batch.hook_state[guns]["gun_shots"])[0, 0]) > 0)
         state = {
             name: jnp.asarray(np.asarray(env.batch.state[name])[0]) for name in EYE_STATE if name in env.batch.state
         }
         eyes = env.batch._eyes(state)
         free.append(bool(line_clear(grid, eyes[0], eyes[1])))
-    assert 0 < sum(free) < len(free)
-    assert not (np.asarray(hit) & ~np.asarray(free)).any()
+    return np.asarray(hit), np.asarray(shot), np.asarray(free)
+
+
+@pytest.mark.parametrize("level", ["level1", "level2"])
+@pytest.mark.parametrize("out", [True, False], ids=["steps_out", "steps_back"])
+def test_a_hit_needs_an_open_line_at_the_places_after_the_move(
+    level: str, out: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hit, _, free = peek(level, out, monkeypatch)
+    assert 0 < free.sum() < len(free)
+    assert not (hit & ~free).any()
     # The first open step already lets a round through, in both directions.
-    assert hit[free.index(True)] or not out
-    assert any(hit)
+    assert hit[free.argmax()] or not out
+    assert hit.any()
 
 
 WOOD, BRICK = ord("W"), ord("R")

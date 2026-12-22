@@ -72,8 +72,10 @@ def _damage_at(state: Level0State) -> float:
     return float(bullet_damage.health_taken(np.float32((40.0 - apart / 16.0) * factor)))
 
 
-@pytest.mark.parametrize("out", [True, False], ids=["steps_out", "steps_back"])
-def test_a_hit_needs_an_open_line_at_the_places_after_the_move(out: bool) -> None:
+def peek(out: bool) -> tuple[np.ndarray[Any, Any], ...]:
+    """The learner holds its trigger on a target that steps out from behind the end of a wall, or back behind it. For
+    each step (12, the first one draws the gun) and episode: whether a round hits, whether a round leaves, and whether
+    the line at the new places is open."""
     # A wall that stops every round ends beside the line of fire. The target walks past its end.
     state, _ = _scene((-40.0, -200.0, 0.0, 40.0, 20.0, 200.0), material=None)
     hidden, shown = (jnp.array([-APART / 2, y, 0.0]) for y in (0.0, 160.0))
@@ -91,8 +93,12 @@ def test_a_hit_needs_an_open_line_at_the_places_after_the_move(out: bool) -> Non
         hits.append(lost > 0.0)
         fired.append(np.asarray(state.gun["clip"][:, 0] < full))
         free.append(np.asarray(open_line(state.motors.position[:, 0], state.motors.position[:, 1])))
-    hit, clear = np.array(hits), np.array(free)
-    shot = np.array(fired)
+    return np.array(hits), np.array(fired), np.array(free)
+
+
+@pytest.mark.parametrize("out", [True, False], ids=["steps_out", "steps_back"])
+def test_a_hit_needs_an_open_line_at_the_places_after_the_move(out: bool) -> None:
+    hit, shot, clear = peek(out)
     # The gun's cycle is a little longer than a step, so a step now and then has no round.
     assert shot[1:].mean() > 0.8
     assert (clear[1:] != clear[:-1]).sum() == BATCH
