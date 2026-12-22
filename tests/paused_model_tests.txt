@@ -119,7 +119,6 @@ tests/sim/test_level1run.py
 tests/sim/test_level1league.py
 tests/sim/test_level1pin.py
 tests/sim/test_level1pinned_pool.py
-tests/sim/test_level1exam.py
 tests/sim/test_level1_play_pool.py
 tests/sim/test_level1live.py
 tests/sim/test_level1observations.py

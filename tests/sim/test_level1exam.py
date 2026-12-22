@@ -282,6 +282,7 @@ def _lopsided_games(  # noqa: PLR0917
     tables: Any = None,
     observed: Any = None,
     swapped: bool = False,
+    concentrated: Any = None,
 ) -> Any:
     """A setup that the first seat always wins, whoever sits in it."""
     won = np.float64(0.0 if swapped else 1.0)
