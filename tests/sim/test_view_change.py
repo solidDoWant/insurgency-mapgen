@@ -158,18 +158,19 @@ def test_bullets_go_where_the_view_plus_the_target_error_points() -> None:
     assert not all(outcomes)
 
 
-@pytest.mark.parametrize(("offset_in_boxes", "hits"), [(0.98, True), (1.02, False)])
-def test_a_shot_hits_only_inside_the_hit_box_at_the_targets_distance(offset_in_boxes: float, hits: bool) -> None:
-    # At about 9 m (472 units) the 16-unit hit box subtends 1.94 degrees: a shot 1.98 degrees off is a miss, though
-    # it lies well inside a fixed 5 degree cone.
-    distance = 472.0
-    box = float(np.degrees(np.arctan2(16.0, distance)))
+@pytest.mark.parametrize(
+    ("aside", "distance", "hits"), [(8.0, 472.0, True), (24.0, 472.0, False), (32.0, 1888.0, False)]
+)
+def test_a_shot_hits_only_the_body_at_the_targets_distance(aside: float, distance: float, hits: bool) -> None:
+    # The last case is off by the angle of the first, 0.97 degrees: at four times the distance that passes the body.
+    # All three lie well inside a fixed 5 degree cone.
+    off = float(np.degrees(np.arctan2(aside, distance)))
     table = np.zeros((5, 3), np.float32)
     table[TARGET] = (distance, 0.0, 0.0)
     present = np.zeros(5, bool)
     present[TARGET] = True
     exact = Level0Knobs(aim_spread=0.0, reaction_time=0.0)
-    state = motor_state((0.0, 0.0, 0.0), knobs=exact)._replace(yaw=jnp.float32(offset_in_boxes * box))
+    state = motor_state((0.0, 0.0, 0.0), knobs=exact)._replace(yaw=jnp.float32(off))
     at = _motor_step(
         state,
         _intent(aim=True, change=(0.0, 0.0)),

@@ -1250,6 +1250,15 @@ rows:
     parity_case: shot_damage_from_the_side
     used_by: [level0, level1]
     owner: "#3928"
+  - id: w28.aim_disc
+    rule: "The view is on target when it is inside a disc of 16 units around the aim point, at the target's distance. No round hits by it."
+    source: model_choice
+    value: "rewards and the scripted player measure the aim with it. What a round hits is up to the silhouette (row `w27.hit_silhouette`)."
+    implemented_at: [mapgen.sim.jaxmotor.hit_box_offset]
+    engine_check: none
+    parity_case: none
+    used_by: [level0]
+    owner: "#3928"
   - id: w29.hit_accounting
     rule: "A hit is a round fired with the target in sight. The target's health falls by the damage of the landing cell, and the reward pays health removed over 100."
     source: model_choice
