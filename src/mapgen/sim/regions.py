@@ -96,7 +96,7 @@ MIN_AREAS: Final = 4
 TRIES: Final = 64
 # The collision mesh file of an exported map, beside its simulator map files.
 MESH_SCHEMA: Final = "sim_region_mesh"
-MESH_VERSION: Final = 2
+MESH_VERSION: Final = 3
 MESH_SUFFIX: Final = ".simmesh.npz"
 MAP_SUFFIX: Final = ".simmap.json"
 # The export check's report of a map (`mapgen.sim.export_check`), beside its simulator map files.
@@ -960,19 +960,19 @@ def _map_file(folder: Path, name: str, suffix: str) -> Path:
     return folder / f"{name}{suffix}"
 
 
-def _corpus_source(corpus: Path, name: str) -> tuple[SimMap, CollisionMesh]:
+def _corpus_source(corpus: Path, name: str, game_dir: Path | None = None) -> tuple[SimMap, CollisionMesh]:
     bsp = _map_file(corpus / name, name, ".bsp")
     sim, _ = cached_sim_map(bsp, sim_cache_dir(), build_sim_map)
     # The corpus folder holds `models/`, and the props' model names start with it. Player clip is ground too.
-    return sim, sim.collision_mesh(corpus, player_clip=True)
+    return sim, sim.collision_mesh(corpus, player_clip=True, game_dir=game_dir)
 
 
-def _outside_source(bsp: Path, corpus: Path) -> tuple[SimMap, CollisionMesh]:
+def _outside_source(bsp: Path, corpus: Path, game_dir: Path | None = None) -> tuple[SimMap, CollisionMesh]:
     """`_corpus_source` of a map whose BSP, nav and map script sit anywhere, with the corpus's static-prop models."""
     sim, _ = cached_sim_map(
         bsp, sim_cache_dir(), lambda path: build_sim_map(path, models_root=corpus), models_root=corpus
     )
-    return sim, sim.collision_mesh(corpus, player_clip=True)
+    return sim, sim.collision_mesh(corpus, player_clip=True, game_dir=game_dir)
 
 
 def load_sources(corpus: Path, names: Collection[str] = STOCK_MAPS) -> dict[str, RegionSource]:
@@ -1016,6 +1016,7 @@ def write_mesh(path: Path, mesh: CollisionMesh) -> None:
             "clip_faces": mesh.clip_faces,
             "sheet_faces": mesh.sheet_faces,
             "no_floor_faces": mesh.no_floor_faces,
+            "face_materials": mesh.face_materials,
         },
     )
 
@@ -1024,7 +1025,7 @@ _EXPORT_LOG = logging.getLogger("mapgen.export")
 
 
 def _export_one(
-    corpus: Path, out: Path, name: str, bsp: Path, *, is_outside: bool, hull_links: bool
+    corpus: Path, out: Path, name: str, bsp: Path, *, is_outside: bool, hull_links: bool, game_dir: Path | None
 ) -> tuple[str, list[Path], list[str], list[tuple[str, float]]]:
     """Export one map: the files written, the export check's failures and the seconds each part took."""
     from mapgen.geometry.collision import unknown_brush_classes  # noqa: PLC0415 - only the export reads the BSP
@@ -1042,7 +1043,7 @@ def _export_one(
 
     mesh_path = _map_file(out, name, MESH_SUFFIX)
     check_path = _map_file(out, name, CHECK_SUFFIX)
-    sim, mesh = _outside_source(bsp, corpus) if is_outside else _corpus_source(corpus, name)
+    sim, mesh = _outside_source(bsp, corpus, game_dir) if is_outside else _corpus_source(corpus, name, game_dir)
     lap("read map")
     if sim.map_name != name:
         raise RegionError(f"the simulator map of {name!r} is named {sim.map_name!r}")
@@ -1064,7 +1065,7 @@ def _export_one(
 
 
 def _run_exports(
-    work: Mapping[str, tuple[Path, Path, str, Path, bool, bool]], processes: int, device: int | None
+    work: Mapping[str, tuple[Path, Path, str, Path, bool, bool, Path | None]], processes: int, device: int | None
 ) -> tuple[dict[str, tuple[list[Path], list[str]]], dict[str, BaseException]]:
     """Export every map in `work`, `processes` at a time: the files and check failures of each map that ended, and
     the error of each map that did not."""
@@ -1080,7 +1081,7 @@ def _run_exports(
     if processes == 1:
         for name, item in work.items():
             try:
-                keep(name, _export_one(*item[:4], is_outside=item[4], hull_links=item[5]))
+                keep(name, _export_one(*item[:4], is_outside=item[4], hull_links=item[5], game_dir=item[6]))
             except Exception as error:
                 raise RegionError(f"the export failed for {name} ({error})") from error
     else:
@@ -1097,7 +1098,7 @@ def _run_exports(
             ) as pool,
         ):
             futures = {
-                pool.submit(_export_one, *item[:4], is_outside=item[4], hull_links=item[5]): name
+                pool.submit(_export_one, *item[:4], is_outside=item[4], hull_links=item[5], game_dir=item[6]): name
                 for name, item in work.items()
             }
             for future in as_completed(futures):
@@ -1114,7 +1115,7 @@ def _run_exports(
             _EXPORT_LOG.warning("the worker for %s ran out of device memory; exporting it in this process", name)
             item = work[name]
             try:
-                keep(name, _export_one(*item[:4], is_outside=item[4], hull_links=item[5]))
+                keep(name, _export_one(*item[:4], is_outside=item[4], hull_links=item[5], game_dir=item[6]))
             except Exception as error:
                 broken[name] = error
     return results, broken
@@ -1128,6 +1129,7 @@ def export_sources(
     maps: Collection[Path] = (),
     hull_links: bool = True,
     jobs: int | None = None,
+    game_dir: Path | None = None,
 ) -> list[Path]:
     """Write, for each corpus map in `names` and each map outside the corpus in `maps`, what
     `load_exported_sources` reads into `out`: the simulator map files
@@ -1138,6 +1140,8 @@ def export_sources(
 
     Each path in `maps` is a BSP with its nav (`<name>.nav`) and map script (`<name>.txt`) next to it, in any
     folder; its name is the BSP's file stem, and its static props take their models from the corpus's `models/`.
+    `game_dir` is the game install: each face of the mesh then holds the code of its material, read from it
+    (`mapgen.geometry.materials`); without it every face is unknown.
     A name given twice is refused before anything is written. With `hull_links` false, no
     `<map>.simhull.json` is written (the CPU build is slow); `load_exported_sources` builds it when it is missing.
     With `jobs` above 1, that many processes export one map each (by default as many as the cores, the free
@@ -1157,7 +1161,7 @@ def export_sources(
     bsps.update(outside)
     names_sorted = sorted(bsps)
     processes, device = export_pool(len(names_sorted), jobs, uses_device=hull_links)
-    work = {name: (corpus, out, name, bsps[name], name in outside, hull_links) for name in names_sorted}
+    work = {name: (corpus, out, name, bsps[name], name in outside, hull_links, game_dir) for name in names_sorted}
     results, broken = _run_exports(work, processes, device)
     written: list[Path] = []
     reasons: list[str] = []
@@ -1212,7 +1216,13 @@ def _read_mesh(path: Path) -> CollisionMesh:
     no_floor = arrays.get("no_floor_faces")  # absent in older exports: every face is floor
     if no_floor is not None and (no_floor.dtype != np.bool_ or no_floor.shape != (len(faces),)):
         raise RegionError(f"{path}: the no-floor face marks have the wrong shape or type")
-    return CollisionMesh(vertices, faces, marks, clips, sheets, no_floor_faces=no_floor)
+    materials = arrays.get("face_materials")  # absent: every face is unknown
+    if materials is not None and (materials.dtype != np.uint8 or materials.shape != (len(faces),)):
+        raise RegionError(f"{path}: the face materials have the wrong shape or type")
+    try:
+        return CollisionMesh(vertices, faces, marks, clips, sheets, no_floor_faces=no_floor, face_materials=materials)
+    except ValueError as error:
+        raise RegionError(f"{path}: {error}") from error
 
 
 def _read_exported(map_path: Path, mesh_path: Path) -> tuple[SimMap, CollisionMesh]:

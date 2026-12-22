@@ -837,6 +837,7 @@ def _without_doors(sim: SimMap, mesh: CollisionMesh) -> CollisionMesh:
         mesh.clip_faces[keep],
         mesh.sheet_faces[keep],
         no_floor_faces=mesh.no_floor_faces[keep],
+        face_materials=mesh.face_materials[keep],
     )
 
 

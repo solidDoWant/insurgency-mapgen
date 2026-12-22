@@ -49,6 +49,9 @@ What goes into the mesh:
   load by a rule not known here.
 - With `player_clip`, the brushes of `FLOOR_BRUSH_ENTITIES` (buttons, lifts, moving and turning platforms, physics
   boxes) where they rest at the start of the round, as clip faces: a player stands on them, sight passes through.
+- Each face holds a material code (``face_materials``, see ``mapgen.geometry.materials``): of the brush side's or
+  displacement face's texture, or of the static prop's model. Clip faces, and every face of a mesh loaded without
+  ``game_dir``, are unknown.
 - Water and slime brushes are not in the mesh: a player wades through them. ``water_volumes`` lists them as boxes.
 - On request (``player_clip``), the player clip brushes that block no sight,
   marked as clip faces: a player stands on them (clip ramps over stairs and
@@ -77,7 +80,8 @@ from srctools.filesys import FileSystem, RawFileSystem, ZipFileSystem
 from srctools.math import Angle, Matrix, Vec
 from srctools.mdl import Model
 
-from mapgen.geometry.displacement import NO_HULL_COLLISION, NO_RAY_COLLISION, read_displacements
+from mapgen.geometry.displacement import NO_HULL_COLLISION, NO_RAY_COLLISION, Displacement, read_displacements
+from mapgen.geometry.materials import NAMES, UNKNOWN, MaterialReader
 from mapgen.geometry.phy import ConvexPiece, PhyError, read_phy
 from mapgen.model.bsp_file import open_bsp
 
@@ -157,11 +161,12 @@ class BrushPlanes:
     """A convex brush: the points x with ``normals @ x <= dists`` for every plane.
 
     ``drawn`` marks the planes whose faces go into the mesh; the others (sky,
-    bevels) still bound the brush."""
+    bevels) still bound the brush. ``textures`` names the material of each plane's side (empty when not known)."""
 
     normals: NDArray[np.float64]
     dists: NDArray[np.float64]
     drawn: NDArray[np.bool_]
+    textures: tuple[str, ...] = ()
 
 
 def brush_planes(
@@ -192,7 +197,7 @@ def brush_planes(
         shift = np.array(tuple(offset) if offset is not None else (0.0, 0.0, 0.0), dtype=np.float64)
         normals = normals @ rotation.T
         dists = dists + normals @ shift
-    return BrushPlanes(normals, dists, drawn)
+    return BrushPlanes(normals, dists, drawn, tuple(side.texinfo.mat for side in brush.sides))
 
 
 def _flag(entity: Entity, key: str) -> bool:
@@ -475,9 +480,9 @@ def labelled_collision_brushes(
             yield sources[id(brush)], planes
 
 
-def _brush_polygons(brush: BrushPlanes) -> list[NDArray[np.float64]]:
-    """The convex polygons bounding a brush, one per drawn plane with area,
-    each wound counter-clockwise seen from outside."""
+def _brush_polygons(brush: BrushPlanes) -> list[tuple[int, NDArray[np.float64]]]:
+    """The convex polygons bounding a brush, one per drawn plane with area, each with its plane's index and
+    wound counter-clockwise seen from outside."""
     count = len(brush.dists)
     if count < 4:
         return []
@@ -505,7 +510,7 @@ def _brush_polygons(brush: BrushPlanes) -> list[NDArray[np.float64]]:
         axis_v = np.cross(normal, axis_u)
         offsets = on_plane - centre
         order = np.lexsort((np.linalg.norm(offsets, axis=1), np.arctan2(offsets @ axis_v, offsets @ axis_u)))
-        polygons.append(on_plane[order])
+        polygons.append((int(index), on_plane[order]))
     return polygons
 
 
@@ -631,26 +636,29 @@ def unknown_brush_classes(bsp: BSP) -> dict[str, int]:
     return dict(sorted(found.items()))
 
 
-def _brush_face_count(brush: BrushPlanes) -> int:
-    """The number of triangles `mesh_from_brushes` makes of one brush."""
-    return sum(len(polygon) - 2 for polygon in _brush_polygons(brush))
-
-
-def mesh_from_brushes(brushes: Iterable[BrushPlanes]) -> CollisionMesh:
-    """A collision mesh made of the faces of the given brushes, in their order."""
+def _brush_mesh(brushes: Iterable[BrushPlanes]) -> tuple[CollisionMesh, list[tuple[int, int]]]:
+    """A mesh of the brushes' faces, in their order, and for each triangle the index of its brush and of that
+    brush's side."""
     vertex_blocks: list[NDArray[np.float64]] = []
     face_blocks: list[NDArray[np.int64]] = []
+    sides: list[tuple[int, int]] = []
     used = 0
-    for brush in brushes:
-        for polygon in _brush_polygons(brush):
+    for index, brush in enumerate(brushes):
+        for side, polygon in _brush_polygons(brush):
             size = len(polygon)
             fan = np.arange(1, size - 1, dtype=np.int64)
             face_blocks.append(np.stack([np.zeros_like(fan), fan, fan + 1], axis=1) + used)
             vertex_blocks.append(polygon)
+            sides += [(index, side)] * len(fan)
             used += size
     vertices = np.concatenate(vertex_blocks) if vertex_blocks else np.zeros((0, 3), dtype=np.float64)
     faces = np.concatenate(face_blocks) if face_blocks else np.zeros((0, 3), dtype=np.int64)
-    return CollisionMesh(vertices, faces)
+    return CollisionMesh(vertices, faces), sides
+
+
+def mesh_from_brushes(brushes: Iterable[BrushPlanes]) -> CollisionMesh:
+    """A collision mesh made of the faces of the given brushes, in their order."""
+    return _brush_mesh(brushes)[0]
 
 
 def _merge(meshes: Iterable[tuple[NDArray[np.float64], NDArray[np.int64]]]) -> CollisionMesh:
@@ -822,11 +830,14 @@ def static_prop_models(bsp: BSP, models_root: Path) -> list[Path]:
     return sorted(found)
 
 
-def static_prop_pieces(bsp: BSP, models_root: Path | None) -> Iterator[tuple[NDArray[np.float64], NDArray[np.int64]]]:
+def static_prop_pieces(
+    bsp: BSP, models_root: Path | None, models: list[str] | None = None
+) -> Iterator[tuple[NDArray[np.float64], NDArray[np.int64]]]:
     """The convex pieces of a map's solid static props, placed in the world, in
     the lump's order; models are read under ``models_root`` (the directory
     holding ``models/``). Bounding-box props collide as the box of their
-    model's hull; other props without a ``.phy`` are left out."""
+    model's hull; other props without a ``.phy`` are left out. ``models``, when
+    given, gets the model name of each piece as it is yielded."""
     shapes: dict[tuple[str, bool], list[ConvexPiece]] = {}
     sky = sky_areas(bsp)
     for prop in [*bsp.props, *dynamic_props(bsp)]:
@@ -838,38 +849,79 @@ def static_prop_pieces(bsp: BSP, models_root: Path | None) -> Iterator[tuple[NDA
                 _hull_box(bsp, models_root, prop.model) if key[1] else _physics_pieces(bsp, models_root, prop.model)
             )
         for piece in shapes[key]:
+            if models is not None:
+                models.append(prop.model)
             yield place_prop(prop, piece.points), piece.triangles
 
 
-def load_collision_mesh(bsp_path: Path, models_root: Path | None = None, *, player_clip: bool = False) -> CollisionMesh:
+def _split_displacements(bsp: BSP, sky: SkyAreas) -> tuple[list[Displacement], list[Displacement]]:
+    """The displacements outside the sky area that stop sight, and those a player only stands on."""
+    sight, ground = [], []
+    for disp in read_displacements(bsp):
+        if sky.holds_box(disp.vertices.min(axis=0), disp.vertices.max(axis=0)):
+            continue
+        if not disp.flags & NO_RAY_COLLISION:
+            sight.append(disp)
+        elif not disp.flags & NO_HULL_COLLISION:
+            ground.append(disp)
+    return sight, ground
+
+
+def _sight_materials(
+    reader: MaterialReader,
+    *,
+    bsp: BSP,
+    models_root: Path | None,
+    brushes: list[tuple[str, BrushPlanes]],
+    brush_sides: list[tuple[int, int]],
+    displacements: list[Displacement],
+    props: list[tuple[str, tuple[NDArray[np.float64], NDArray[np.int64]]]],
+    count: int,
+) -> NDArray[np.uint8]:
+    """The material code of each of `count` faces of a mesh: those that stop sight, in the order they are merged
+    (brushes, displacements, props, each prop with its model's name), then unknown."""
+    codes = [reader.texture_code(brushes[brush][1].textures[side]) for brush, side in brush_sides]
+    for disp in displacements:
+        texinfo = bsp.faces[disp.face].texinfo
+        code = UNKNOWN if texinfo is None else reader.texture_code(texinfo.mat)
+        codes += [code] * len(disp.triangles())
+    for model, (_, triangles) in props:
+        codes += [reader.model_code(model, models_root)] * len(triangles)
+    materials = np.full(count, UNKNOWN, dtype=np.uint8)
+    materials[: len(codes)] = codes
+    return materials
+
+
+def load_collision_mesh(
+    bsp_path: Path, models_root: Path | None = None, *, player_clip: bool = False, game_dir: Path | None = None
+) -> CollisionMesh:
     """The collision mesh of a compiled map (see the module docstring for what it holds).
 
     ``models_root`` is the folder that holds the ``models/`` tree that static
     props name (their names start with ``models/``); without it props are left
     out. With ``player_clip``, the player clip brushes that do not block sight
     are added after everything else and marked in ``clip_faces``: players stand
-    on them (a clip ramp over stairs), but sight passes through them."""
+    on them (a clip ramp over stairs), but sight passes through them. ``game_dir`` is the game install, whose
+    files give the material codes; without it every face is unknown, and a folder with no surface properties
+    raises ``MaterialError``."""
     bsp = open_bsp(bsp_path)
     labelled = list(labelled_collision_brushes(bsp))
-    brushes = mesh_from_brushes(planes for _, planes in labelled)
-    sources = [label for label, planes in labelled for _ in range(_brush_face_count(planes))]
+    brushes, brush_sides = _brush_mesh(planes for _, planes in labelled)
+    sources = [labelled[brush][0] for brush, _ in brush_sides]
     parts = [(brushes.vertices, brushes.faces)]
     sky = sky_areas(bsp)
-    sight_disps = []
-    ground_disps = []
-    for disp in read_displacements(bsp):
-        if sky.holds_box(disp.vertices.min(axis=0), disp.vertices.max(axis=0)):
-            continue
-        if disp.flags & NO_RAY_COLLISION:
-            if not disp.flags & NO_HULL_COLLISION:
-                ground_disps.append((disp.vertices, disp.triangles()))
-        else:
-            sight_disps.append(disp)
+    reader = None if game_dir is None else MaterialReader(bsp, game_dir)
+    sight_disps, ground = _split_displacements(bsp, sky)
+    ground_disps = [(disp.vertices, disp.triangles()) for disp in ground]
     parts += [(disp.vertices, disp.triangles()) for disp in sight_disps]
     sources += ["displacement"] * sum(len(disp.triangles()) for disp in sight_disps)
     sheets = len(brushes.faces), len(_merge(parts).faces)
     world = _merge(parts)
-    props = list(static_prop_pieces(bsp, models_root)) if models_root is not None or _packs_models(bsp) else []
+    prop_models: list[str] = []
+    props = []
+    if models_root is not None or _packs_models(bsp):
+        names = () if reader is None else (prop_models,)
+        props = list(static_prop_pieces(bsp, models_root, *names))
     solid = _merge(parts + props)
     sources += ["static_prop"] * (len(solid.faces) - len(world.faces))
     clips = list(ground_disps)
@@ -899,10 +951,39 @@ def load_collision_mesh(bsp_path: Path, models_root: Path | None = None, *, play
         no_floor_faces[start:end] = bool(disp.flags & NO_HULL_COLLISION)
         start = end
     mesh = CollisionMesh(
-        merged.vertices, merged.faces, prop_faces, clip_faces, sheet_faces, no_floor_faces=no_floor_faces
+        merged.vertices,
+        merged.faces,
+        prop_faces,
+        clip_faces,
+        sheet_faces,
+        no_floor_faces=no_floor_faces,
+        face_materials=None
+        if reader is None
+        else _sight_materials(
+            reader,
+            bsp=bsp,
+            models_root=models_root,
+            brushes=labelled,
+            brush_sides=brush_sides,
+            displacements=sight_disps,
+            props=list(zip(prop_models, props, strict=True)),
+            count=count,
+        ),
     )
     mesh.face_sources = np.array(sources, dtype=np.str_)
     return mesh
+
+
+def _materials(codes: ArrayLike | None, count: int) -> NDArray[np.uint8]:
+    """One material code per face, all unknown when `codes` is None."""
+    if codes is None:
+        return np.full(count, UNKNOWN, dtype=np.uint8)
+    values = np.asarray(codes).reshape(-1)
+    if len(values) != count:
+        raise ValueError("face_materials needs one entry per face")
+    if not np.isin(values, [UNKNOWN, *NAMES]).all():
+        raise ValueError("face_materials holds a code that names no material")
+    return values.astype(np.uint8)
 
 
 def _marks(marks: ArrayLike | None, count: int, name: str) -> NDArray[np.bool_]:
@@ -932,19 +1013,22 @@ class CollisionMesh:
         sheet_faces: ArrayLike | None = None,
         *,
         no_floor_faces: ArrayLike | None = None,
+        face_materials: ArrayLike | None = None,
     ) -> None:
         """`prop_faces` marks, per face, the faces that come from static props (none when left out);
         `clip_faces` the faces of player clip, which a player stands on but which do not block sight (none when
         left out). Sight and `inside_solid` use every face but those; `floor_below` uses every face.
         `sheet_faces` marks the faces of displacements: open surfaces, wound either way, where every other face
         bounds a closed solid and faces out of it. `inside_solid` leaves them out.
-        `no_floor_faces` marks faces that stop sight but that a player falls through: `floor_below` skips them."""
+        `no_floor_faces` marks faces that stop sight but that a player falls through: `floor_below` skips them.
+        `face_materials` holds a material code per face (``mapgen.geometry.materials``), unknown when left out."""
         self.vertices = np.asarray(vertices, dtype=np.float64).reshape(-1, 3)
         self.faces = np.asarray(faces, dtype=np.int64).reshape(-1, 3)
         self.prop_faces = _marks(prop_faces, len(self.faces), "prop_faces")
         self.clip_faces = _marks(clip_faces, len(self.faces), "clip_faces")
         self.sheet_faces = _marks(sheet_faces, len(self.faces), "sheet_faces")
         self.no_floor_faces = _marks(no_floor_faces, len(self.faces), "no_floor_faces")
+        self.face_materials = _materials(face_materials, len(self.faces))
         self._sight_faces = self.faces[~self.clip_faces]
         self._mesh = trimesh.Trimesh(self.vertices, self._sight_faces, process=False, validate=False)
         self._intersector = trimesh.ray.ray_pyembree.RayMeshIntersector(self._mesh) if len(self._sight_faces) else None
