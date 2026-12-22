@@ -15,7 +15,9 @@ import pytest
 
 from mapgen.sim import fingerprint, level1handover, level1run, level1trainer
 from mapgen.sim.curriculum import LEVEL1
+from mapgen.sim.level1cache import cache_round, cache_sites, is_cache_stage
 from mapgen.sim.level1env import Level1Config, Level1Env
+from mapgen.sim.level1exam import Task
 from mapgen.sim.level1handover import STAGE_NAMES, HandoverError
 from mapgen.sim.level1learned import MATE_ROWS, network_input, with_player_slots
 from mapgen.sim.level1trainer import RESUME_FILE, START_FILE, load_params, save_params
@@ -183,7 +185,12 @@ def _switched(index: int) -> Level1Env:
         position_noise=PositionNoise(),
         player_slots=3,
     )
-    return Level1Env(_region_map(), config, 3, explosive_tables=_tables())
+    sim = _region_map()
+    if is_cache_stage(config):
+        # Every round of this stage has a cache, which the round puts on the map.
+        site = cache_sites(sim)[-1]
+        sim, config = cache_round(sim, config, (Task("take", site, cache=True), Task("hold", site, cache=True)))
+    return Level1Env(sim, config, 3, explosive_tables=_tables())
 
 
 def test_every_stage_reads_an_input_of_one_width_with_every_switch_on() -> None:
