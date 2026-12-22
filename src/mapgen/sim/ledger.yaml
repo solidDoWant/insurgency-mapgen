@@ -550,7 +550,7 @@ rows:
   - id: round.capture_progress
     rule: The team with more living players in a capture zone moves its progress. A capture completes only with no defender in the zone.
     source: engine
-    value: "`CTrigger_CaptureZone::ZoneThink` and `AdjustCaptureSpeed` of the checkpoint mode (server library sha256 5d7fa541, static read). With d players more: 1 + 0.25 x min(d - 1, 5), where 1 is a capture in 30 s. A capturing team loses 0.25 for each enemy in the zone, down to 0. The defenders are twice as fast with no attacker in the zone, which is the least certain part. Equal numbers or an empty zone hold the progress (mp_cp_deteriorate_time 0). The cache timer restarts. Level 1 runs the same rules, but its stages have nothing to capture."
+    value: "`CTrigger_CaptureZone::ZoneThink` and `AdjustCaptureSpeed` of the checkpoint mode (server library sha256 5d7fa541, static read). With d players more: 1 + 0.25 x min(d - 1, 5), where 1 is a capture in 30 s. A capturing team loses 0.25 for each enemy in the zone, down to 0. The defenders push a capture back twice as fast, and faster by their number only with no attacker in the zone. The game played the main rows (#4317). Equal numbers or an empty zone hold the progress (mp_cp_deteriorate_time 0). The cache timer restarts. Level 1 runs the same rules, but its stages have nothing to capture."
     implemented_at: [mapgen.sim.checkpoint.capture_speed]
     engine_check: tests/sim/test_checkpoint.py::test_the_larger_team_moves_the_progress_of_a_zone
     parity_case: unguarded

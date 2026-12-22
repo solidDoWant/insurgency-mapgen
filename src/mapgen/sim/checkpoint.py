@@ -118,16 +118,17 @@ def capture_speed(capturing: Any, holding: Any, attackers_capture: bool, cvars: 
 
     `cvars` are `speedup_rate` (`rate`), `speedup_max` (`most`) and `counterattack_capture_speedup` (`clear_speedup`).
     `capturing` and `holding` count the living players in the zone of the team that captures it and of the other one.
-    The larger team moves it, faster by `rate` for each player it has more than one ahead (`most` at most). Each enemy
-    in the zone slows a capturing team by `rate` (`most` enemies count). The defenders are `clear_speedup` times faster
-    when no attacker is in the zone, whether they push a capture back or retake the zone in a counterattack."""
+    The larger team moves it. A capturing team is faster by `rate` for each player it has more than one ahead (`most` at
+    most), and each enemy in the zone slows it by `rate` (`most` enemies count). A team that pushes a capture back gets
+    the bonus only when it is alone in the zone. The defenders are `clear_speedup` times faster when they push a capture
+    back, and when they retake the zone in a counterattack with no attacker in it."""
     rate, most, clear_speedup = cvars
     ahead = jnp.abs(capturing - holding)
     speed = 1 + rate * jnp.clip(ahead - 1, 0, most)
     forward = jnp.maximum(speed - rate * jnp.minimum(holding, most), 0.0)
-    back = speed
+    back = jnp.where(capturing == 0, speed, 1.0)
     if attackers_capture:
-        back = back * jnp.where(capturing == 0, clear_speedup, 1.0)
+        back = back * clear_speedup
     else:
         forward = forward * jnp.where(holding == 0, clear_speedup, 1.0)
     return jnp.where(capturing > holding, forward, jnp.where(holding > capturing, -back, 0.0))

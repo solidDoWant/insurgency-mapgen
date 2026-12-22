@@ -4521,11 +4521,16 @@
           0,
           1,
           -2.0
+        ],
+        [
+          1,
+          2,
+          -2.0
         ]
       ],
       "source": "server_library",
       "key": "CTrigger_CaptureZone::ZoneThink, CINSRules_Checkpoint::AdjustCaptureSpeed",
-      "note": "Rows of attackers and defenders in the zone and the speed of the capture, with the stock cvars; speed 1 takes mp_cp_capture_time (30 s). A negative speed takes progress away. Static read of the functions' code; the doubled push-back of the last row is the least certain part."
+      "note": "Rows of attackers and defenders in the zone and the speed of the capture, with the stock cvars; speed 1 takes mp_cp_capture_time (30 s). A negative speed takes progress away. Static read of the functions' code. The game played the rows of 1, 5 and 6 attackers alone, 3 against 1, 1 defender alone and 1 against 2 (issue 4317)."
     },
     {
       "name": "round.counterattack.chance",

@@ -118,8 +118,8 @@ def _outcome(batch: Any, rules: Any) -> dict[str, object]:
     [
         *[tuple(row) for row in READS["round.capture_speed"]],
         *[(9, 0, 2.25), (1, 1, 0.0), (0, 0, 0.0)],
-        # Defenders push the progress back, twice as fast with no attacker in the zone.
-        *[(0, 3, -3.0), (1, 2, -1.0), (1, 4, -1.5)],
+        # Defenders push the progress back twice as fast, and more of them help only with no attacker in the zone.
+        *[(0, 3, -3.0), (1, 4, -2.0)],
     ],
 )
 def test_the_larger_team_moves_the_progress_of_a_zone(attackers: int, defenders: int, speed: float) -> None:
@@ -128,7 +128,7 @@ def test_the_larger_team_moves_the_progress_of_a_zone(attackers: int, defenders:
 
 @pytest.mark.parametrize(
     ("defenders", "attackers", "speed"),
-    [(1, 0, 2.0), (6, 0, 4.5), (3, 1, 1.0), (5, 4, 0.0), (0, 1, -1.0), (1, 3, -1.25)],
+    [(1, 0, 2.0), (6, 0, 4.5), (3, 1, 1.0), (5, 4, 0.0), (0, 1, -1.0), (0, 3, -1.5), (1, 3, -1.0)],
 )
 def test_in_a_counterattack_the_defenders_are_the_capturing_team(defenders: int, attackers: int, speed: float) -> None:
     assert float(capture_speed(defenders, attackers, False, (0.25, 5, 2.0))) == pytest.approx(speed)
