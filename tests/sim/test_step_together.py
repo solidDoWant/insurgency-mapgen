@@ -1,4 +1,4 @@
-"""Batches stepped together on a game axis tick by tick give the bytes each gives stepped alone."""
+"""Batches stepped together on a game axis tick by tick do not touch each other: each gives what it gives alone."""
 
 from __future__ import annotations
 
@@ -113,12 +113,37 @@ def _batch(ids: tuple[int, ...], target: int, time_limit: float, level0: Any = _
     )
 
 
-def _bytes(batch: JaxBatch) -> list[tuple[str, bytes]]:
-    """Every array of the core state and of each hook state, by name, as bytes, and the tick."""
-    out = [(f"core.{name}", np.asarray(batch.state[name]).tobytes()) for name in sorted(batch.state)]
+# How far a decimal of two programs may be apart, for each unit of its size (and of 1 for a smaller one). A batch alone
+# and two batches together are two compiled programs, and those may round the last digit of a 32-bit number (6e-8 of it)
+# differently. The largest difference seen in 70 ticks is 6e-7.
+ROUNDING = 2e-6
+
+
+def _arrays(batch: JaxBatch) -> dict[str, np.ndarray]:
+    """Every array of the core state and of each hook state, by name, the sight and the tick."""
+    out = {f"core.{name}": np.asarray(value) for name, value in batch.state.items()}
     for i, own in enumerate(batch.hook_state):
-        out += [(f"hook{i}.{name}", np.asarray(own[name]).tobytes()) for name in sorted(own)]
-    return [*out, ("tick", str(batch.tick).encode())]
+        out |= {f"hook{i}.{name}": np.asarray(value) for name, value in own.items()}
+    return {**out, "sight": np.asarray(batch.sight), "tick": np.asarray(batch.tick)}
+
+
+def _bytes(batch: JaxBatch) -> dict[str, bytes]:
+    return {name: value.tobytes() for name, value in _arrays(batch).items()}
+
+
+def _assert_same_but_for_rounding(one: JaxBatch, other: JaxBatch) -> None:
+    """Whole numbers, flags and missing values are the same, and decimals are but for `ROUNDING`."""
+    left, right = _arrays(one), _arrays(other)
+    assert left.keys() == right.keys()
+    for name, a in left.items():
+        b = right[name]
+        if not np.issubdtype(a.dtype, np.floating):
+            assert a.tobytes() == b.tobytes(), name
+            continue
+        assert np.array_equal(np.isfinite(a), np.isfinite(b)), name
+        assert np.array_equal(a[~np.isfinite(a)], b[~np.isfinite(b)], equal_nan=True), name
+        a, b = a[np.isfinite(a)], b[np.isfinite(b)]  # noqa: PLW2901
+        assert (np.abs(a - b) <= ROUNDING * np.maximum(np.abs(a), 1.0)).all(), name
 
 
 # Two regions of the fixture whose areas (5 and 6) and edges (12 and 14) fall in the same buckets, the learners of
@@ -136,6 +161,8 @@ def test_batches_stepped_together_match_each_batch_stepped_alone() -> None:
         _batch(LARGE, LARGE_TARGET, LONG, frozen_level0(scripted_level0, ())),
     ]
     together = [_batch(SMALL, SMALL_TARGET, SHORT), _batch(LARGE, LARGE_TARGET, LONG)]
+    # The same program with a copy of itself as the other batch: what the other batch is changes no bit.
+    paired = [[_batch(SMALL, SMALL_TARGET, SHORT) for _ in "ab"], [_batch(LARGE, LARGE_TARGET, LONG) for _ in "ab"]]
     assert [len(b.sim_map.areas) for b in together] == [len(SMALL), len(LARGE)]
     assert together[0]._vis.shape == together[1]._vis.shape
     ticks = 0
@@ -143,10 +170,12 @@ def test_batches_stepped_together_match_each_batch_stepped_alone() -> None:
         for b in alone:
             b.step()
         step_together(together)
+        for pair in paired:
+            step_together(pair)
         ticks += 1
-        for a, t in zip(alone, together, strict=True):
-            assert _bytes(t) == _bytes(a)
-            assert np.array_equal(np.asarray(t.sight), np.asarray(a.sight))
+        for i, (a, t) in enumerate(zip(alone, together, strict=True)):
+            _assert_same_but_for_rounding(a, t)
+            assert _bytes(t) == _bytes(paired[i][i])
     # The short batch finished first and stayed as it was while the long one played on.
     assert together[0].tick < together[1].tick == ticks
     # The ticks played something: a grenade or a smoke cloud went off.
