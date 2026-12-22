@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from mapgen.analyze.output import dumps
+from mapgen.sim.calibrate import PARAMETERS
 from mapgen.sim.screen import (
     METRICS,
     SIM_VERSION,
@@ -25,7 +26,7 @@ from mapgen.sim.screen import (
 pytestmark = pytest.mark.xdist_group("screen")
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
-VECTOR = [1.0, 0.3, 1.0, 1000.0, 30.0, 0.3]
+VECTOR = [1.0, 0.3, 1.0]
 ROUNDS = 2
 
 
@@ -109,14 +110,15 @@ def test_a_map_inside_its_own_ranges_passes_and_one_outside_fails_with_its_value
 
 
 OLDER_TEN_VALUES = [1.0, 1.0, 0.3, 0.5, 0.5, 0.3, 1.0, 1000.0, 30.0, 0.3]
+TEN_VALUES_REFUSED = rf"has {len(PARAMETERS)} values \(.*\), not 10: run the calibration again"
 
 
-def test_a_screen_with_a_six_value_vector_plays_and_an_older_ten_value_vector_is_refused(tmp_path: Path) -> None:
+def test_a_screen_with_a_fitted_vector_plays_and_an_older_ten_value_vector_is_refused(tmp_path: Path) -> None:
     sim = load_sim_map(BSP)
     assert set(play_metrics(sim, VECTOR, rounds=1, processes=1)) == set(METRICS)
-    with pytest.raises(ScreenError, match="6 values"):
+    with pytest.raises(ScreenError, match=TEN_VALUES_REFUSED):
         play_metrics(sim, OLDER_TEN_VALUES, rounds=1, processes=1)
     path = tmp_path / "t.json"
     path.write_bytes(dumps(thresholds_document(wide_stock(), OLDER_TEN_VALUES, rounds=ROUNDS, seed=1)))
-    with pytest.raises(ScreenError, match="6 values"):
+    with pytest.raises(ScreenError, match=TEN_VALUES_REFUSED):
         read_thresholds(path)
