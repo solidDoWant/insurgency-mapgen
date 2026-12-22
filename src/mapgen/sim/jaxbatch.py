@@ -178,7 +178,6 @@ from mapgen.sim.settings import (
     Darkness,
     EngagementParams,
     GameSettings,
-    Glare,
     HealthNoise,
     PositionNoise,
     TrainingWaves,
@@ -3981,7 +3980,7 @@ class JaxPolicies:
         if dark is not None:
             light = self._light[core["area_index"]]
             if self._lights:
-                light = light + dark.full_light * core["beam_light"]
+                light = light + dark.full_light * core["beam_light"][players]
             if noise.glare is not None and noise.glare.lit:
                 # A lit flashlight shows its bearer.
                 lit = jnp.zeros(light.shape, jnp.bool_).at[jnp.asarray(noise.glare.lit)].set(True)
@@ -4344,8 +4343,8 @@ class JaxPolicies:
         return {"look_yaw": jnp.degrees(fire[f"{_FIRE}view_yaw"]).astype(jnp.float32)} if fire else {}
 
     def _shine(self, batch: JaxBatch, core: State, own: State, *, sight: Any, tick: Any) -> State:
-        """What the weapon lights and lasers that are on do in this tick: the light they throw on each agent, who sees
-        whose lamp, and which stock bots notice one (`mapgen.sim.weaponlights`)."""
+        """What the weapon lights and lasers that are on do in this tick: the light they throw on each agent for each
+        viewer, who sees whose lamp, and which stock bots notice one (`mapgen.sim.weaponlights`)."""
         positions, kind, on = core["positions"], core["siderail_kind"], core["siderail_on"]
         yaw, pitch = jnp.degrees(own[f"{_FIRE}view_yaw"]), jnp.zeros(on.shape, jnp.float32)
         if "view" in core:
@@ -4353,11 +4352,9 @@ class JaxPolicies:
             yaw = jnp.where(known, core["view"][:, 0], yaw)
             pitch = jnp.where(known, core["view"][:, 1], pitch)
         eyes = jnp.concatenate([positions[:, :2], core["eye_z"][:, None] + EYE_HEIGHT], axis=-1)
-        noise = self.position_noise
-        glare = (noise.glare if noise is not None else None) or Glare()
         out: State = {
             "beam_light": weaponlights.beam_light(
-                glare, eyes, yaw, pitch, sight=core["open_line"], lit=on & (kind == weaponlights.FLASHLIGHT)
+                eyes, yaw, pitch, sight=core["open_line"], lit=on & (kind == weaponlights.FLASHLIGHT)
             ),
             "light_shows": core["open_line"] & weaponlights.shows_to(eyes, yaw, pitch, kind, on),
         }
@@ -4392,7 +4389,7 @@ class JaxPolicies:
         self._enemies = jnp.asarray(team[:, None] != team[None, :])
         self._stock_bot = jnp.asarray(np.isin(team, [t for t, m in self.movements.items() if m == "stock_bot"]))
         shape = (rounds, len(team))
-        batch.state["beam_light"] = np.zeros(shape, dtype=np.float32)
+        batch.state["beam_light"] = np.zeros((*shape, len(team)), dtype=np.float32)
         batch.state["light_shows"] = np.zeros((*shape, len(team)), dtype=bool)
         # Lights are seen and fall along open lines: a target that is missed in the dark can still light up.
         batch.state["open_line"] = np.zeros((*shape, len(team)), dtype=bool)

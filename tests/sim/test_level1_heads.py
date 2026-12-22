@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+from dataclasses import replace
 from typing import Any
 
 import jax
@@ -18,6 +19,7 @@ from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.jaxguns import agent_tables, switch_seconds
 from mapgen.sim.jaxmotor import FIRE_BURST, NO_PRIMITIVE, PEEK, IntentArrays, idle_intents
+from mapgen.sim.kits import kit_guns
 from mapgen.sim.level1areanet import AreaNet
 from mapgen.sim.level1env import (
     LEARNER_TEAM,
@@ -632,8 +634,15 @@ def test_the_light_heads_open_only_for_what_the_bot_has() -> None:
         assert {n for n in ("siderail", "night_vision") if np.asarray(masks[n])[..., 1].any()} == open_heads
 
 
-def test_an_order_of_level_1_switches_the_light_and_the_goggles_until_the_next_order() -> None:
-    env = _env(contract=True)
+def test_an_order_of_level_1_switches_the_light_and_the_goggles_until_the_next_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def lit(*args: Any, **kwargs: Any) -> list[Any]:
+        return [replace(gun, flashlight=True) for gun in kit_guns(*args, **kwargs)]
+
+    # The fixed class kits have no light on any gun.
+    monkeypatch.setattr("mapgen.sim.level1env.kit_guns", lit)
+    env = _env(contract=True, combat=True)
     env.batch.state["night_vision_gear"] = np.ones_like(np.asarray(env.batch.state["night_vision_gear"]))
     env.play(None, seconds=0.3)
     obs = env.observation()
@@ -642,16 +651,19 @@ def test_an_order_of_level_1_switches_the_light_and_the_goggles_until_the_next_o
     action = Action(*(jnp.broadcast_to(x, (env.config.rounds, *x.shape)) for x in still if x is not None))
     mine = env.batch.team == LEARNER_TEAM
 
-    def on(**asked: int) -> tuple[bool, bool, float]:
+    def on(**asked: int) -> tuple[bool, bool, float, float]:
         orders = orders_from_choices(obs, _choices(shape, **asked), jnp.zeros(shape, jnp.int32))
         env.step(action._replace(orders=orders))
         env.step()  # no new decision: the switches stay
-        siderail, goggles = (np.asarray(env.batch.state[n]) for n in ("siderail_order", "night_vision_order"))
-        assert not siderail[:, ~mine].any()
+        # What shines, not only what was ordered.
+        light = np.asarray(env.batch.state["siderail_on"])
+        goggles = np.asarray(env.batch.state["night_vision_order"])
+        assert not light[:, ~mine].any()
         assert not goggles[:, ~mine].any()
-        read = np.asarray(env.observation().own_lights)[..., OWN_FIELDS.index("goggles_on")]
-        return bool(siderail[:, mine].all()), bool(goggles[:, mine].all()), float(read.mean())
+        own = np.asarray(env.observation().own_lights)
+        read = (float(own[..., OWN_FIELDS.index(name)].mean()) for name in ("siderail_on", "goggles_on"))
+        return bool(light[:, mine].all()), bool(goggles[:, mine].all()), *read
 
-    assert on(siderail=1, night_vision=1) == (True, True, 1.0)
-    assert on(siderail=1) == (True, False, 0.0)
-    assert on() == (False, False, 0.0)
+    assert on(siderail=1, night_vision=1) == (True, True, 1.0, 1.0)
+    assert on(siderail=1) == (True, False, 1.0, 0.0)
+    assert on() == (False, False, 0.0, 0.0)

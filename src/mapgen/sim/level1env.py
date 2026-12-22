@@ -2958,9 +2958,10 @@ class Level1Env:
         shows = np.zeros(agent.shape, bool)
         if "beam_light" in state:
             rounds = np.arange(agent.shape[0])[:, None, None]
-            beams = np.asarray(state["beam_light"])[rounds, agent]
+            viewers = np.asarray(players)[None, :, None]
+            beams = np.asarray(state["beam_light"])[rounds, viewers, agent]
             level = level + np.where(in_sight, dark.full_light * beams, 0.0)
-            shows = in_sight & np.asarray(state["light_shows"])[rounds, np.asarray(players)[None, :, None], agent]
+            shows = in_sight & np.asarray(state["light_shows"])[rounds, viewers, agent]
         goggles = np.asarray(state["night_vision_order"]) & np.asarray(state["night_vision_gear"])
         return weaponlights.dark_share(level, dark.full_light, shows, goggles[:, players], np)
 

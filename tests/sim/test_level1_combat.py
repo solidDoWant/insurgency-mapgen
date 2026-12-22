@@ -906,7 +906,7 @@ def test_a_learner_reads_the_weapon_lights_that_are_on_and_its_own_night_vision(
 
     def missing(in_sight: bool = True, **state: Any) -> float:
         fields = {
-            "beam_light": np.zeros((rounds, count), np.float32),
+            "beam_light": np.zeros((rounds, count, count), np.float32),
             "light_shows": np.zeros((rounds, count, count), bool),
             "night_vision_order": np.zeros((rounds, count), bool),
             "night_vision_gear": np.zeros((rounds, count), bool),
@@ -921,8 +921,9 @@ def test_a_learner_reads_the_weapon_lights_that_are_on_and_its_own_night_vision(
         return float(share[0, 0, 0])
 
     assert missing() == 1.0
-    assert missing(beam_light=(enemy,)) == 0.25  # a beam on the enemy
-    assert missing(in_sight=False, beam_light=(enemy,)) == 1.0  # not on the place where it was seen before
+    assert missing(beam_light=(0, enemy)) == 0.25  # a beam on the enemy, in the player's own picture
+    assert missing(beam_light=(enemy, enemy)) == 1.0  # in the picture of another player
+    assert missing(in_sight=False, beam_light=(0, enemy)) == 1.0  # not on the place where it was seen before
     assert missing(light_shows=(0, enemy)) == 0.0  # its lamp faces the player
     assert missing(light_shows=(enemy, 0)) == 1.0  # the player's lamp faces it
     assert missing(night_vision_order=(0,), night_vision_gear=(0,)) == 0.0
