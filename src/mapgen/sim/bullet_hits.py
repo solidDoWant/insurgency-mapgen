@@ -16,8 +16,9 @@ with the engagement model's calibrated rate; with it on, every round a gun fires
   ``weapon_mp5``, TUG ``weapon_m4a1``): about 2 % of the prone front cells move between the stomach and
   the arms with another weapon, and the head cells do not move. Per-weapon poses are not modelled.
 * **Damage.** A hit takes `mapgen.sim.bullet_damage.health_lost` of the weapon, group and distance: the
-  ammo's damage curve times the ammo and player hit-group factors, capped at full health, rounded as the
-  engine rounds. Nothing here is fitted.
+  ammo's damage curve times the ammo and player hit-group factors, the armour's factor and the factor of the
+  bodies the round went through, then capped at full health and rounded once, as the engine rounds. Nothing
+  here is fitted.
 * **Range.** A round that travels further than the weapon's ``maxrange`` (`mapgen.sim.guns.max_range`) misses.
 
 `DamageTable` holds each weapon's curve and factors as arrays, and `round_damage` (NumPy) and
@@ -187,9 +188,11 @@ def round_damage(
     aim_height: Floats,
     yaw_error: Floats,
     pitch_error: Floats,
+    damage_factor: Floats | None = None,
+    armour: Floats | None = None,
 ) -> tuple[Ints, Floats]:
     """The hit group (or `MISS`) and the health taken by each round (NumPy). Every argument has one entry
-    per round; the errors are radians, already drawn."""
+    per round; the errors are radians, already drawn. `damage_factor` and `armour` as in `jax_health_taken`."""
     across = _offsets(distance, yaw_error, np)
     up = aim_height + _offsets(distance, pitch_error, np)
     group = hit_map.groups(stance, across, up)
@@ -198,8 +201,64 @@ def round_damage(
         [np.interp(d, table.distances[s], table.damages[s]) for s, d in zip(shooter, distance, strict=True)]
     ).reshape(np.shape(distance))
     factor = table.factors[shooter, np.maximum(group, 0)]
-    lost = np.floor(np.minimum(curve * factor, bullet_damage.FULL_HEALTH) + 0.5)
+    if damage_factor is not None:
+        factor = factor * damage_factor
+    if armour is not None:
+        factor = factor * armour[np.arange(len(group)), np.maximum(group, 0)]
+    lost = bullet_damage.health_taken(curve * factor)
     return group, np.where(group == MISS, 0.0, lost)
+
+
+def jax_hit_group(
+    cells: Any,
+    *,
+    left: float,
+    bottom: float,
+    step: float,
+    shooter: Any,
+    stance: Any,
+    distance: Any,
+    aim_height: Any,
+    yaw_error: Any,
+    pitch_error: Any,
+    max_ranges: Any = None,
+) -> Any:
+    """The hit group (or `MISS`) of each round, on the arrays of a `HitGroupMap`. With `max_ranges` (one per weapon
+    row), a round past its row's value misses."""
+    across = _offsets(distance, yaw_error, jnp)
+    up = aim_height + _offsets(distance, pitch_error, jnp)
+    col = jnp.round((across - left) / step).astype(jnp.int32)
+    row = jnp.round((up - bottom) / step).astype(jnp.int32)
+    _, height, width = cells.shape
+    inside = (col >= 0) & (col < width) & (row >= 0) & (row < height)
+    found = cells[stance, jnp.clip(row, 0, height - 1), jnp.clip(col, 0, width - 1)]
+    group = jnp.where(inside, found, MISS)
+    return group if max_ranges is None else jnp.where(distance > max_ranges[shooter], MISS, group)
+
+
+def jax_health_taken(
+    group: Any,
+    *,
+    distances: Any,
+    damages: Any,
+    factors: Any,
+    shooter: Any,
+    distance: Any,
+    damage_factor: Any = None,
+    armour: Any = None,
+) -> Any:
+    """The health each round takes in hit group `group` (0 for a `MISS`), on the arrays of a `DamageTable` (as float32
+    device arrays). Every factor comes before the cap at full health and the one rounding, as in the engine:
+    `damage_factor` (one per round: a drawn weapon's damage, the bodies the round went through) and `armour` (rounds x
+    hit groups: the armour of the player each round hits)."""
+    curve = _jax_interp(distance, distances[shooter], damages[shooter])
+    at = jnp.maximum(group, 0)[..., None]
+    damage = curve * jnp.take_along_axis(factors[shooter], at, axis=-1)[..., 0]
+    if damage_factor is not None:
+        damage = damage * damage_factor
+    if armour is not None:
+        damage = damage * jnp.take_along_axis(armour, at, axis=-1)[..., 0]
+    return jnp.where(group == MISS, 0.0, bullet_damage.health_taken(damage, jnp))
 
 
 def jax_round_damage(
@@ -218,30 +277,33 @@ def jax_round_damage(
     yaw_error: Any,
     pitch_error: Any,
     damage_factor: Any = None,
+    armour: Any = None,
     max_ranges: Any = None,
 ) -> tuple[Any, Any]:
-    """`round_damage` in JAX, on the arrays of a `HitGroupMap` and a `DamageTable` (as float32 device arrays). With
-    `damage_factor` (one per round), each round's damage is scaled by it before the cap at full health. With
-    `max_ranges` (one per weapon row), a round past its row's value misses."""
-    across = _offsets(distance, yaw_error, jnp)
-    up = aim_height + _offsets(distance, pitch_error, jnp)
-    col = jnp.round((across - left) / step).astype(jnp.int32)
-    row = jnp.round((up - bottom) / step).astype(jnp.int32)
-    _, height, width = cells.shape
-    inside = (col >= 0) & (col < width) & (row >= 0) & (row < height)
-    found = cells[stance, jnp.clip(row, 0, height - 1), jnp.clip(col, 0, width - 1)]
-    group = jnp.where(inside, found, MISS)
-    if max_ranges is not None:
-        group = jnp.where(distance > max_ranges[shooter], MISS, group)
-    curve = _jax_interp(distance, distances[shooter], damages[shooter])
-    factor = jnp.take_along_axis(factors[shooter], jnp.maximum(group, 0)[..., None], axis=-1)[..., 0]
-    if damage_factor is None:
-        lost = jnp.floor(jnp.minimum(curve * factor, bullet_damage.FULL_HEALTH) + 0.5)
-    else:
-        from mapgen.sim.level0draw import scale_damage  # noqa: PLC0415
-
-        lost = jnp.floor(scale_damage(curve * factor, damage_factor) + 0.5)
-    return group, jnp.where(group == MISS, 0.0, lost)
+    """`round_damage` in JAX: `jax_hit_group` and `jax_health_taken` of each round."""
+    group = jax_hit_group(
+        cells,
+        left=left,
+        bottom=bottom,
+        step=step,
+        shooter=shooter,
+        stance=stance,
+        distance=distance,
+        aim_height=aim_height,
+        yaw_error=yaw_error,
+        pitch_error=pitch_error,
+        max_ranges=max_ranges,
+    )
+    return group, jax_health_taken(
+        group,
+        distances=distances,
+        damages=damages,
+        factors=factors,
+        shooter=shooter,
+        distance=distance,
+        damage_factor=damage_factor,
+        armour=armour,
+    )
 
 
 def _jax_interp(x: Any, xs: Any, ys: Any) -> Any:
@@ -257,6 +319,8 @@ __all__ = [
     "HitGroupMapError",
     "committed_map",
     "damage_table",
+    "jax_health_taken",
+    "jax_hit_group",
     "jax_round_damage",
     "read_map",
     "round_damage",

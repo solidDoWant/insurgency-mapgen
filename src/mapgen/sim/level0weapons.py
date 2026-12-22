@@ -11,7 +11,7 @@ gun table (`episode_guns`) and its own recoil table (`episode_recoil`): the cata
 factors applied. These are per-episode leaves of `Level0State` (a leading batch axis), so the step reads them
 exactly as it reads the one shared row without a draw. The hit model stays shared, with a row for each pool weapon;
 the episode picks its row by index and scales the uncapped damage of a hit by its damage factor
-(`level0draw.scale_damage`, before the cap at full health).
+(before the cap at full health).
 
 The stat vector (`own_vector`) is computed from the same catalogue row and the same factors, in the same order and
 with the same rounding (`jnp.round`, halves to even, as Python's `round` in `level0draw.apply_factors`), so the
@@ -242,13 +242,12 @@ def armour_factors(items: tuple[str, ...]) -> np.ndarray:
 
 def hit_lost(index: Any, damage_factor: Any, group: str, distance: Any, armour: Any) -> Any:
     """Health one round of pool weapon `index` takes in hit group `group` at `distance`, as the hit model lands
-    it: the curve times the hit-group factors, scaled by the damage factor before the cap at full health, rounded,
-    then times the armour's factor (`armour`: G factors)."""
+    it (`mapgen.sim.bullet_damage.health_taken`): the curve times the hit-group, damage and armour (`armour`: G)
+    factors, then capped at full health and rounded."""
     cat = catalogue()
     g = bullet_damage.HIT_GROUPS.index(group)
     curve = jnp.interp(distance, jnp.asarray(cat.distances)[index], jnp.asarray(cat.damages)[index])
-    uncapped = curve * jnp.asarray(cat.factors)[index, g]
-    lost = jnp.floor(level0draw.scale_damage(uncapped, damage_factor) + 0.5) * armour[g]
+    lost = bullet_damage.health_taken(curve * jnp.asarray(cat.factors)[index, g] * damage_factor * armour[g], jnp)
     return jnp.where(distance > jnp.asarray(cat.guns.cutoff)[index], 0.0, lost)
 
 
@@ -286,17 +285,13 @@ def _with_damage(vec: Any, lost: Any) -> Any:
     return vec
 
 
-def launcher_vector(blast: Any, played: tuple[str, ...], armours: tuple[str, ...]) -> Any:
+def launcher_vector(blast: Any, played: tuple[str, ...]) -> Any:
     """The stat vector the learner reads of a launcher it plays: every column 0 but the damage ones, which hold the
-    health a round that lands takes (`blast`, times each armour's hit-group factor). The launcher has no class,
+    health a round that lands takes (`blast`, the same in every armour: a blast ignores it). The launcher has no class,
     flags or cycle in the weapon stat vector. Columns not in `played` read 0."""
     layout = list(weapon_stats.LAYOUT)
-    table = jnp.asarray(armour_factors(armours))
-
-    def lost(group: str, _distance: float, a: int) -> Any:
-        return jnp.floor(blast + 0.5) * table[a][bullet_damage.HIT_GROUPS.index(group)]
-
-    vec = _with_damage(jnp.zeros(len(layout), jnp.float32), lost)
+    taken = bullet_damage.health_taken(blast, jnp)
+    vec = _with_damage(jnp.zeros(len(layout), jnp.float32), lambda _group, _distance, _armour: taken)
     mask = jnp.asarray(np.isin(np.asarray(layout), played))
     return jnp.where(mask, vec, 0.0).astype(jnp.float32)
 

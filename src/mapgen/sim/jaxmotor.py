@@ -439,7 +439,7 @@ class HitModel(NamedTuple):
     shooter: Any = None
     armours: Any = None
     # With a drawn weapon (else None): the episode's damage factor, applied to a hit's damage before the cap at full
-    # health (`mapgen.sim.level0draw.scale_damage`).
+    # health (`mapgen.sim.bullet_hits.jax_health_taken`).
     damage_factor: Any = None
     # With pellets (else None, one bullet a round): the pellets of each shooter row (R), and, for an episode, which of
     # the `len(pellet_axis)` pellet slots its round fires (`pellet_mask`, set from the picked row).
@@ -448,6 +448,8 @@ class HitModel(NamedTuple):
     pellet_mask: Any = None
     # W: the distance past which each weapon row's round misses (inf without one); None: no row has a limit.
     max_ranges: Any = None
+    # R (bool): whether armour acts on each weapon row's round (None: on all). A launcher's blast ignores armour.
+    armour_acts: Any = None
 
 
 def hit_model(
@@ -490,10 +492,14 @@ def hit_model(
 
 def landing_damage(model: HitModel, yaw_offset: Any, pitch_offset: Any, distance: Any) -> jax.Array:
     """The hit group and damage (2 floats) of a round that lands `yaw_offset` and `pitch_offset` degrees off the
-    bot's aim point on a target `distance` away: the group of the front-view map cell, and its health lost times
-    the armour factor."""
+    bot's aim point on a target `distance` away: the group of the front-view map cell, and the health lost in
+    the target's armour."""
     from mapgen.sim import bullet_hits  # noqa: PLC0415
 
+    shooter = jnp.int32(0) if model.shooter is None else model.shooter
+    armour = model.armour
+    if model.armour_acts is not None:
+        armour = jnp.where(model.armour_acts[shooter], armour, 1.0)
     group, lost = bullet_hits.jax_round_damage(
         model.cells,
         left=model.left,
@@ -502,16 +508,17 @@ def landing_damage(model: HitModel, yaw_offset: Any, pitch_offset: Any, distance
         distances=model.distances,
         damages=model.damages,
         factors=model.factors,
-        shooter=jnp.zeros(1, jnp.int32) if model.shooter is None else model.shooter[None],
+        shooter=shooter[None],
         stance=model.stance[None],
         distance=jnp.asarray(distance, jnp.float32)[None],
         aim_height=model.aim_height[None],
         yaw_error=jnp.radians(jnp.asarray(yaw_offset, jnp.float32))[None],
         pitch_error=jnp.radians(jnp.asarray(pitch_offset, jnp.float32))[None],
         damage_factor=None if model.damage_factor is None else model.damage_factor[None],
+        armour=armour[None],
         max_ranges=model.max_ranges,
     )
-    return jnp.stack([group[0].astype(jnp.float32), lost[0] * model.armour[jnp.maximum(group[0], 0)]])
+    return jnp.stack([group[0].astype(jnp.float32), lost[0]])
 
 
 def pellet_sum(each: Any, mask: Any) -> jax.Array:

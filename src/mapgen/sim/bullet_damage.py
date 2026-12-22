@@ -19,10 +19,11 @@ is stopped and takes nothing. The engine damage runs on both theaters confirm th
 from __future__ import annotations
 
 import itertools
-import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
+
+import numpy as np
 
 from mapgen.sim import guns, theater_values
 
@@ -58,6 +59,13 @@ def curve_damage(points: Sequence[tuple[float, float]], distance: float) -> floa
         if distance <= d1:
             return v0 + (v1 - v0) * (distance - d0) / (d1 - d0)
     return ordered[-1][1]
+
+
+def health_taken(damage: Any, xp: Any = np) -> Any:
+    """The whole health points one bullet takes, from its damage with every factor already in it (distance, bodies and
+    walls passed, hit group, ammunition, armour): at most a full health, rounded once as the engine rounds (add 0.5,
+    truncate). `xp` is NumPy or `jax.numpy`. Every level's bullets end here."""
+    return xp.floor(xp.minimum(damage, FULL_HEALTH) + 0.5)
 
 
 def _cells(values: Mapping[str, object], section: str, definition: str, theater: str) -> dict[str, float]:
@@ -151,8 +159,7 @@ def health_lost_cells(
             return 0
         scale = _points(ammo, _PENETRATION_DAMAGE)
         damage *= gear.get(f"{_GEAR_GROUPS}{group}", 1.0) * (curve_damage(scale, loss) if scale else 1.0)
-    damage = min(damage, FULL_HEALTH)
-    return math.floor(damage + 0.5)
+    return int(health_taken(damage))
 
 
 def committed_hit(weapon: str, group: str, distance: float, theater: str = "stock") -> Hit:
@@ -169,5 +176,6 @@ __all__ = [
     "curve_damage",
     "health_lost",
     "health_lost_cells",
+    "health_taken",
     "hit",
 ]

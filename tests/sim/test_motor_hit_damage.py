@@ -9,7 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import armour, bullet_damage, bullet_hits, theater_values
+from mapgen.sim import bullet_damage, bullet_hits, theater_values
 from mapgen.sim.jaxmotor import MotorState, hit_model, idle_intents, motor_state, motor_step
 from mapgen.sim.settings import Level0Knobs
 
@@ -39,13 +39,13 @@ def _pitch_to(up: float, aim: float) -> float:
 
 
 def _expected(group: str, armour_name: str) -> float:
-    lost = bullet_damage.health_lost(theater_values.load(), WEAPON, group, DISTANCE, "tug")
-    return lost * armour.group_factor(armour_name, group)
+    worn = None if armour_name == "none" else armour_name
+    return bullet_damage.health_lost(theater_values.load(), WEAPON, group, DISTANCE, "tug", armour=worn)
 
 
 @pytest.mark.parametrize("group", ["head", "chest", "stomach"])
 @pytest.mark.parametrize("armour_name", ["none", HEAVY])
-def test_damage_of_a_landing_point_is_health_lost_times_the_armour_factor(group: str, armour_name: str) -> None:
+def test_damage_of_a_landing_point_is_the_health_lost_in_the_armour(group: str, armour_name: str) -> None:
     hit_map = bullet_hits.committed_map()
     model = hit_model(WEAPON, armour=armour_name)
     punch = (0.0, _pitch_to(hit_map.middle("stand", group), hit_map.middle("stand", "chest")))

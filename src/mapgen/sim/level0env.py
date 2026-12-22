@@ -2394,6 +2394,7 @@ def _drawn_health_fields(config: Level0Config, key: jax.Array, drawn: Any, launc
         factors=factor_rows,
         # A launcher's blast row has no `maxrange`.
         max_ranges=jnp.concatenate([jnp.asarray(cat.guns.cutoff), jnp.full(len(blasts), jnp.inf, jnp.float32)]),
+        armour_acts=jnp.arange(len(cat.pellets) + len(blasts)) < len(cat.pellets),
         pellet_counts=pellets,
         pellet_axis=jnp.arange(int(cat.pellets.max()), dtype=jnp.int32),
     )
@@ -2404,7 +2405,7 @@ def _drawn_health_fields(config: Level0Config, key: jax.Array, drawn: Any, launc
         # A launcher episode fires its own round: the hit model row after the catalogue's, the launcher's own damage
         # (no perturbation) and its own stat vector.
         launched = launcher_kind > 0
-        rows = jnp.stack([level0weapons.launcher_vector(b, played, level0loadout.ARMOUR_ITEMS) for b in blasts])
+        rows = jnp.stack([level0weapons.launcher_vector(b, played) for b in blasts])
         ammo = jnp.where(launched, len(cat.pellets) + launcher_kind - 1, ammo)
         vectors = jnp.where(launched[:, None], rows[jnp.maximum(launcher_kind - 1, 0)], vectors)
     return {
