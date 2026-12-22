@@ -2845,12 +2845,9 @@ def _wall_ahead(state: Level0State, motor: MotorState) -> jax.Array:
     eye = motor.position + jnp.array([0.0, 0.0, 1.0]) * eye_height(motor)
     # The upgrades of the held gun reach further ahead: a silencer by 8 or 12 units.
     longer = 0.0 if state.gun is None else _gun_table(state).length[state.gun["kit"][0]]
-    clear = sight_clear(
-        (state.sight_solid, state.sight_origin, state.map_id),
-        eye,
-        eye + direction * (state.wall_reach + longer + WEAPON_HALF_WIDTH),
-    )
-    result: jax.Array = state.has_hull & ~clear
+    end = eye + direction * (state.wall_reach + longer + WEAPON_HALF_WIDTH)
+    clear = sight_clear((state.sight_solid, state.sight_origin, state.map_id), eye, end)
+    result: jax.Array = state.has_hull & ~clear & ~_past_boards(state, eye, end)
     return result
 
 

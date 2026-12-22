@@ -1814,19 +1814,28 @@ class JaxBatch:
             return clear
         if self._floor_lines is None:
 
-            def lines(eyes: Any, ends: Any) -> Any:
+            def lines(eyes: Any, ends: Any, taken: Any = None) -> Any:
                 gap = eyes - ends
                 short = jnp.minimum(SIGHT_CELL / jnp.maximum(jnp.linalg.norm(gap, axis=-1, keepdims=True), 1.0), 1.0)
-                return jax.vmap(lambda eye, end: eye_line_clear(grid, eye, end))(eyes, ends + gap * short)
+                table = self._breaking
+
+                def clear(eye: Any, end: Any, broken: Any) -> Any:
+                    past = breakage.past_boards(table, 0, broken, eye, end, grid)
+                    return eye_line_clear(grid, eye, end) | past
+
+                return jax.vmap(clear)(eyes, ends + gap * short, taken)
 
             self._floor_lines = jax.jit(lines)
         eyes, ends = self.eyes()[rounds, agents], ends[rounds, things]
+        taken = self.state.get("breaking_taken")
+        parts = [eyes, ends] if taken is None else [eyes, ends, np.asarray(taken)[rounds]]
         found = []
         # Blocks of one size, so the lines are compiled once however many there are.
         for first in range(0, len(eyes), FLOOR_LINES):
-            block = [part[first : first + FLOOR_LINES] for part in (eyes, ends)]
+            block = [part[first : first + FLOOR_LINES] for part in parts]
             count = len(block[0])
-            found.append(np.asarray(self._floor_lines(*(np.resize(part, (FLOOR_LINES, 3)) for part in block)))[:count])
+            full = [np.resize(part, (FLOOR_LINES, part.shape[1])) for part in block]
+            found.append(np.asarray(self._floor_lines(*full))[:count])
         clear[rounds, agents, things] = np.concatenate(found)
         return clear
 

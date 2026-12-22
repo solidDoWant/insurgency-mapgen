@@ -105,8 +105,7 @@ READERS: Final[dict[str, str]] = {
     "sim/explosives.py _shut_by_glass open_many": "blast",
     "sim/explosives.py blast_exposure ray_visibility": "blast",
     # The light of a flash passes what a view passes.
-    "sim/flashlines.py flash_shares blast_lines": "view",
-    "sim/flashlines.py flash_shares.around.sees blast_lines": "view",
+    "sim/flashlines.py flash_shares.open_lines blast_lines": "view",
     "sim/grenadebounce.py settle.cast first_hits": "thing",
     "sim/grenadeenv.py _clear open_many": "thing",
     "sim/grenadeenv.py _flash_reaches first_hits": "view",
@@ -130,7 +129,7 @@ READERS: Final[dict[str, str]] = {
     "sim/jaxbatch.py JaxBatch._tables ray_visibility": HANDS_ON,
     "sim/jaxbatch.py JaxBatch._tables solid_grid_of": HANDS_ON,
     "sim/jaxbatch.py JaxBatch.eyes_to_floor _sight_grid": HANDS_ON,
-    "sim/jaxbatch.py JaxBatch.eyes_to_floor.lines eye_line_clear": "view",
+    "sim/jaxbatch.py JaxBatch.eyes_to_floor.lines.clear eye_line_clear": "view",
     "sim/jaxbatch.py JaxEngagement._drops _vis": HANDS_ON,
     # Whether an item can be in view at all: one that is not vanishes.
     "sim/jaxbatch.py JaxEngagement._item_state ray_visibility": "view",
@@ -152,6 +151,7 @@ READERS: Final[dict[str, str]] = {
     "sim/jaxexplosives.py JaxExplosives.setup ray_visibility": HANDS_ON,
     "sim/jaxplay.py ray_map ray_visibility": HANDS_ON,
     "sim/jaxplay.py ray_map with_ray_visibility": HANDS_ON,
+    "sim/jumplinks.py _try_line link_passable": "walk",
     "sim/launcher_flight.py _open_share solid_at": "thing",
     "sim/breakage.py _blasted blast_lines": "blast",
     # Whether a wall hides a breakable from the shooter. The panes on the way are taken from the table of breakables.
@@ -224,6 +224,55 @@ WAITS: Final[dict[str, str]] = {
     "sim/level0hook.py Level0Hook._wall_ahead.ahead line_clear": "gear",
 }
 
+# The files that play a round, and what each of their readers does where a board broke or an objective took a wall down
+# (`mapgen.sim.breakage`). The fields still hold it, so a reader that doesn't ask takes the opening for a wall.
+IN_PLAY: Final = frozenset({
+    "bipod", "breakage", "flashlines", "jaxbatch", "jaxdrops", "jaxexplosives", "launcher_flight", "leaning",
+    "level0env", "level0hook", "level1env", "sight",
+})  # fmt: skip
+OPEN: Final = "open"
+AREAS: Final = "closed: the table of the areas knows no board"
+SMALL: Final = "closed: named in the ledger row collision.breakable"
+BROKEN_BOARD: Final[dict[str, str]] = {
+    "sim/bipod.py deploy.clear_ahead line_clear": SMALL,
+    "sim/bipod.py deploy.clear_down line_clear": SMALL,
+    "sim/breakage.py _blasted blast_lines": "closed: what a broken board hid from a blast breaks at the next one",
+    "sim/breakage.py _past_boards lines_clear": OPEN,
+    "sim/breakage.py _struck_by line_clear": "closed: a window behind a broken board breaks once somebody is beside it",
+    "sim/flashlines.py flash_shares.open_lines blast_lines": OPEN,
+    "sim/jaxbatch.py JaxBatch._lines_of_sight _sight_grid": OPEN,
+    "sim/jaxbatch.py JaxBatch._solids_read line_use": OPEN,
+    "sim/jaxbatch.py JaxBatch.eyes_to_floor.lines.clear eye_line_clear": OPEN,
+    "sim/jaxbatch.py JaxBatch.shot_lines _sight_grid": OPEN,
+    "sim/jaxbatch.py JaxEngagement._item_state ray_visibility": AREAS,
+    "sim/jaxbatch.py JaxPolicies._perceive_fire muffled": OPEN,
+    "sim/jaxbatch.py JaxPolicies._perceive_fire point_sight": OPEN,
+    "sim/jaxbatch.py JaxPolicies._shine _vis": AREAS,
+    "sim/jaxbatch.py JaxPolicies._stock_facts _vis": AREAS,
+    "sim/jaxdrops.py play_tick hand_reaches": SMALL,
+    "sim/jaxdrops.py play_tick items_in_sight": AREAS,
+    "sim/jaxexplosives.py JaxExplosives._shares.cast blast_lines": OPEN,
+    "sim/jaxexplosives.py JaxExplosives._shift JaxExplosives._sight": AREAS,
+    "sim/jaxexplosives.py JaxExplosives._shift blast_lines": "closed: a grenade bounces off it, see the ledger row",
+    "sim/jaxexplosives.py JaxExplosives.setup JaxExplosives._sight": AREAS,
+    "sim/launcher_flight.py _open_share solid_at": OPEN,
+    "sim/leaning.py blocked hull_sight": SMALL,
+    "sim/level0env.py _exposure lines_clear": OPEN,
+    "sim/level0env.py _in_sight sight_solid": OPEN,
+    "sim/level0env.py _picks_up hand_reaches": SMALL,
+    "sim/level0env.py _play_step sight_clear": OPEN,
+    "sim/level0env.py _sees_along sight_clear": OPEN,
+    "sim/level0env.py _sweep rays.cast": SMALL,
+    "sim/level0env.py _wall_ahead sight_clear": OPEN,
+    "sim/level0env.py _walls_along line_use": OPEN,
+    "sim/level0hook.py Level0Hook._wall_ahead.ahead line_clear": OPEN,
+    "sim/level0hook.py own_rays rays.cast": SMALL,
+    "sim/level1env.py Level1Env._sees_points items_in_sight": AREAS,
+    "sim/level1env.py Level1Env._grenade_tables JaxExplosives._sight": AREAS,
+    "sim/sight.py pair_sight eye_line_clear": OPEN,
+    "sim/sight.py sees eye_line_clear": OPEN,
+}
+
 
 def _name(node: ast.AST, scope: list[str]) -> str | None:
     """The watched name that `node` reads, or None."""
@@ -266,6 +315,12 @@ def test_every_reader_of_the_geometry_says_what_it_asks() -> None:
     assert not new, f"add each to READERS with its word ({', '.join(PASSES)}, or {HANDS_ON!r}): {new}"
     assert not gone, f"take these out of READERS: {gone}"
     assert set(READERS.values()) <= {*PASSES, HANDS_ON}
+
+
+def test_every_reader_in_play_says_what_a_broken_board_is_to_it() -> None:
+    asked = {r for r, word in READERS.items() if word != HANDS_ON and r.split(".py")[0].split("/")[-1] in IN_PLAY}
+    assert sorted(asked - BROKEN_BOARD.keys()) == [], "is the opening closed to it? Ask `breakage.past_boards`"
+    assert sorted(BROKEN_BOARD.keys() - asked) == []
 
 
 # The world of the second test: a floor and, from x 100 to 112, one barrier that is a wall, a pane or a grate.
@@ -419,6 +474,8 @@ def _barrel_level0(barrier: str) -> bool:
         sight_origin=origin[None],
         map_id=0,
         wall_reach=50.0,
+        breaking=None,
+        breaking_taken=None,
     )
     return not bool(level0env._wall_ahead(state, motor_state([LEFT, 50.0, 0.0])))
 
@@ -467,8 +524,7 @@ PLAYS: Final[dict[str, Callable[[str], Any]]] = {
     "sim/explosives.py blast_exposure ray_visibility": _blast_table,
     "sim/jaxexplosives.py JaxExplosives._shift blast_lines": _carried,
     "sim/launcher_flight.py _open_share solid_at": _rocket,
-    "sim/flashlines.py flash_shares blast_lines": _flash,
-    "sim/flashlines.py flash_shares.around.sees blast_lines": _flash,
+    "sim/flashlines.py flash_shares.open_lines blast_lines": _flash,
     "walls_on_line": _fixed_glass(_round),
     "line_use": _fixed_glass(_round_unhurt),
     **dict.fromkeys(

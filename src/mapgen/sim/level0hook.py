@@ -1228,7 +1228,7 @@ class Level0Hook:
             intents = intents._replace(jump=intents.jump & self._no_throw_runs(core, hands, now))
         intents, walk_to = self._kept_apart(intents, positions, walk_to, has_walk, present, mine["climb_link"] >= 0)
         keys = jax.random.split(jax.random.fold_in(key, MOTOR_STREAM), p.shape[0])
-        wall = self._wall_ahead(motors, core["gun_length"][p])
+        wall = self._wall_ahead(motors, core["gun_length"][p], batch.breaking, core)
         intents = standing_on_ladder(self._bipod_in_hand(core, intents, hands, now), mine["climb_link"] >= 0)
         surface, over = self._bipod_surface(core, motors, intents)
         motors, drawn, sights_ready = self._sights_ready(core, mine, motors, now)
@@ -2173,10 +2173,10 @@ class Level0Hook:
             motors, intents.lean, intents.crouch
         )
 
-    def _wall_ahead(self, motors: MotorState, length: Any) -> Any:
+    def _wall_ahead(self, motors: MotorState, length: Any, table: Any = None, core: State | None = None) -> Any:
         """Whether a wall of the sight field is within the weapon's reach of each learner's eye along its view
         (False without the weapon-lowering switch or a hull field). `length` is what the upgrades of each held gun
-        add to that reach."""
+        add to that reach. Where something of `table` (what breaks on the map) broke in `core`, there is no wall."""
         count = motors.yaw.shape[0]
         if motors.weapon_ready_at is None or self.field is None:
             return jnp.zeros(count, jnp.bool_)
@@ -2187,7 +2187,9 @@ class Level0Hook:
             yaw, pitch = jnp.radians(motor.yaw), jnp.radians(motor.pitch)
             direction = jnp.stack([jnp.cos(pitch) * jnp.cos(yaw), jnp.cos(pitch) * jnp.sin(yaw), jnp.sin(pitch)])
             eye = motor.position + jnp.array([0.0, 0.0, 1.0]) * eye_height(motor)
-            return ~line_clear(grid, eye, eye + direction * reach)
+            end = eye + direction * reach
+            past = core is not None and breakage.past_boards(table, 0, core.get("breaking_taken"), eye, end, grid)
+            return ~line_clear(grid, eye, end) & ~jnp.asarray(past)
 
         return jax.vmap(ahead)(motors, reaches)
 
