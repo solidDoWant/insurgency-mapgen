@@ -11,8 +11,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import level0hook
+from mapgen.sim import level0hook, level1env
 from mapgen.sim.jaxbatch import device_tree
+from mapgen.sim.level0hook import DEFAULT_KNOBS
 from tests.sim import parity_world as world
 from tests.sim.parity_world import Point
 from tests.sim.test_hull_clip import SPACING
@@ -77,7 +78,9 @@ def scripted_turn(level: str) -> np.ndarray[Any, Any]:
         return np.zeros((len(keys), players), bool)
 
     source = world.yard(sees=True)
-    with mock.patch.object(level0hook, "waits_less", no_draw):
+    # Level 1 draws the skill of each bot, its turn speed too, and level 2 gives every bot the default.
+    skill = {name: (getattr(DEFAULT_KNOBS, name),) * 2 for name in level1env.KNOB_NAMES}
+    with mock.patch.object(level0hook, "waits_less", no_draw), mock.patch.dict(level1env.KNOB_RANGES, skill):
         # The scripted bot is level 1's opponent, and at level 2 the bot of the commander.
         if level == "level1":
             env: Any = world.level1_env(source, PLACE)
