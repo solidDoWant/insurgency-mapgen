@@ -268,6 +268,17 @@ def test_a_perfect_aim_reaches_a_prone_body_that_lies_beside_its_origin(level: s
     assert np.asarray(landed).tolist() == [True]
 
 
+def test_a_round_at_the_leg_of_a_prone_target_seen_from_its_side_takes_what_the_engine_measured() -> None:
+    # Measured on the game server: a prone player turned by 90 degrees, an AK-74 at 200 units, no armour. All 10
+    # rounds at its lower left leg hit it and took 57 health. From the front that point is beside the body.
+    aimed = hit_model("weapon_ak74", stance="prone", aim_group="leftleg")._replace(facing=jnp.float32(270.0))
+    group, lost = landing_damage(aimed, 0.0, 0.0, 200.0, 0.0)
+    assert bd.HIT_GROUPS[int(group)] == "leftleg"
+    assert float(lost) == 57.0
+    across, up = bh.committed_map("tug").aim_point("prone", "leftleg", "side")
+    assert _group_at("prone", 0.0, across, up) == bh.MISS
+
+
 @pytest.mark.parametrize("level", LEVELS)
 def test_the_aim_height_is_the_one_of_the_view(level: str) -> None:
     # The chest is about 1 unit lower in the side view, so the round that just clears the body tells the two apart.
