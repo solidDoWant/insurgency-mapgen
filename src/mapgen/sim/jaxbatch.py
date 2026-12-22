@@ -762,6 +762,33 @@ def _core_probe(core: State, own: list[State]) -> State:
     return {"positions": core["positions"][:, :2], "alive": core["alive"], "stage": core["stage"]}
 
 
+# What `JaxBatch._place` reads for agents that no motor moves yet: tables of the batch and entries of its state.
+_START_TABLES: Final = (
+    *("_next_edge", "_edge_seconds", "_edge_distance", "_agent_speeds", "_legs", "_points", "_fraction_knots"),
+    *("_distance_knots", "_crossing", "_target", "_source", "_centers", "_rects", "_heights", "_ladder"),
+)
+_START_STATE: Final = (
+    *("step_index", "route_length", "route_edges", "route_seconds", "progress", "walk", "walk_from", "goal"),
+)
+
+
+# One compiled program for every batch of one shape, as for the steps: an exam builds a batch for each cell.
+@jax.jit
+def _starts(tables: State, state: State, points: Any) -> Any:
+    """`JaxBatch.start_positions` from the batch's `tables` and `state` and the start `points` of its agents."""
+    batch = object.__new__(JaxBatch)
+    batch.__dict__.update(tables)
+    placed = jax.vmap(batch._place)(state)
+    xy = jnp.where(jnp.isnan(points), placed["positions"][..., :2], points)
+    return jnp.concatenate([xy, batch._height_at(placed["area_index"], xy)[..., None]], axis=-1)
+
+
+@jax.jit
+def _draw_routes(keys: Any, sizes: Any) -> Any:
+    """R x A: a route index below `sizes` (A) for each agent of each round, from the round's key."""
+    return jax.vmap(lambda key: jax.random.randint(jax.random.fold_in(key, 0), sizes.shape, 0, sizes))(keys)
+
+
 class JaxBatch:
     """R rounds of the same agents on one map, stepped together on JAX."""
 
@@ -1033,12 +1060,7 @@ class JaxBatch:
     def _chosen(self, options: Sequence[Sequence[Sequence[int]]], separation: float) -> Any:
         """Each round's route index per agent: independent draws from the round's key, then `_apart`."""
         sizes = np.array([len(o) for o in options], dtype=np.int32)
-        count = len(options)
-
-        def choose_one(key: Any) -> Any:
-            return jax.random.randint(jax.random.fold_in(key, 0), (count,), 0, sizes)
-
-        chosen = np.asarray(jax.vmap(choose_one)(jnp.asarray(self.keys)))
+        chosen = np.asarray(_draw_routes(jnp.asarray(self.keys), sizes))
         # Players that start at spawn points take one each, as in the game.
         if any(spec.spots for spec in self.agents):
             separation = max(separation, PLAYER_WIDTH)
@@ -1330,10 +1352,8 @@ class JaxBatch:
     def start_positions(self) -> np.ndarray[Any, Any]:
         """Where each agent of each round (R x A x 3) stands before the first tick: at its spawn point or, without
         one, in the middle of its area."""
-        placed = jax.vmap(self._place)(self.state)
-        middle, points = placed["positions"], jnp.asarray(self._start_points)
-        xy = jnp.where(jnp.isnan(points), middle[..., :2], points)
-        return np.asarray(jnp.concatenate([xy, self._height_at(placed["area_index"], xy)[..., None]], axis=-1))
+        tables = {name: getattr(self, name) for name in _START_TABLES}
+        return np.asarray(_starts(tables, {name: self.state[name] for name in _START_STATE}, self._start_points))
 
     def _current(self, s: State) -> tuple[Any, Any]:
         """The edge each agent walks and how long it takes: from its route, or on a walk from the next-hop table."""
