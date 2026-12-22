@@ -63,7 +63,7 @@ def test_a_stock_bot_with_nobody_in_sight_reloads_at_the_games_number_of_rounds(
 
 def _rounds_from_empty(env: Any, seconds: float, commander: Any = None) -> tuple[list[int], list[int]]:
     """Empty every gun and play `seconds`: the most rounds that each gun held at the end of a tick, and how many reloads
-    each bot began. Nobody can die."""
+    each bot began, without those of a gun that it had shot dry again. Nobody can die."""
     batch = env.batch
     engagement = next(i for i, h in enumerate(batch.hooks) if isinstance(h, JaxEngagement))
     own = batch.hook_state[engagement]
@@ -76,8 +76,9 @@ def _rounds_from_empty(env: Any, seconds: float, commander: Any = None) -> tuple
     for _ in range(round(seconds / TICK)):
         batch.step()
         now = np.asarray(batch.hook_state[engagement]["gun_kind"]) != 0
-        began, busy = began + (now & ~busy), now
-        most = np.maximum(most, np.asarray(batch.hook_state[engagement]["gun_clip"]))
+        clip = np.asarray(batch.hook_state[engagement]["gun_clip"])
+        began, busy = began + (now & ~busy & ((most == 0) | (clip > 0))), now
+        most = np.maximum(most, clip)
     return most[0].tolist(), began[0].tolist()
 
 
