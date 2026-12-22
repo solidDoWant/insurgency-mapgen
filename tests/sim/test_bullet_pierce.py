@@ -153,7 +153,7 @@ def test_a_batch_round_hits_two_opponents_in_line() -> None:
         core,
         own,
         key=jax.random.key(0),
-        guns={"shots": jnp.asarray([1, 0, 0], jnp.int32)},
+        guns={"shots": jnp.asarray([1, 0, 0], jnp.int32), "kit": jnp.arange(3)},
         tables=cast(
             Any, SimpleNamespace(spread_tan=jnp.zeros(3, jnp.float32), spread_pitch=1.0, pellets=jnp.ones(3, jnp.int32))
         ),

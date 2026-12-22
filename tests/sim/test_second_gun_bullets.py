@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim.bullet_damage import HIT_GROUPS
+from mapgen.sim.bullet_pierce import pierce_table
 from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.kits import kit_guns, secondary_guns, secondary_of
@@ -64,3 +65,14 @@ def test_secondary_guns_with_bullet_damage_need_the_name_of_each_secondary() -> 
     )
     assert engagement._bullets is not None
     assert set(names) <= set(engagement._bullets.weapons)
+    # A gun without values stays refused, for its damage and for its power.
+    with pytest.raises(ValueError, match="no damage curve for weapon_none_such"):
+        JaxEngagement(
+            ["rifle"] * 2,
+            guns=guns,
+            secondaries=secondaries,
+            bullet_weapons=weapons,
+            secondary_weapons=["weapon_none_such", names[1]],
+        )
+    with pytest.raises(ValueError, match="no penetration power for weapon_m9"):
+        pierce_table(["weapon_m9"], theater="stock")

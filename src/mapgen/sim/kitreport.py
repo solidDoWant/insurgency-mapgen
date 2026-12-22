@@ -6,7 +6,8 @@ event. Each event has one loss draw. Each reader (such as level 2's commander) r
 it, unless it was lost; a bot whose report was lost keeps its older report in that reader's view.
 
 The layout of the stats: the explosive
-counts in `explosive_use.KINDS` order, then the engagement class one-hot, then the armour class one-hot.
+counts in `explosive_use.ALL_KINDS` order, then the engagement class one-hot, a flag for night vision goggles and the
+armour class one-hot.
 """
 
 from __future__ import annotations
@@ -17,17 +18,17 @@ from typing import Any, Final
 
 import numpy as np
 
-from mapgen.sim.explosive_use import FIRE_KINDS
-from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
+from mapgen.sim.explosive_use import ALL_KINDS
 from mapgen.sim.level0loadout import ARMOUR_CLASSES
 from mapgen.sim.policy import ENGAGEMENT_CLASSES
 
 # The kinds a report counts, in the order of the explosives hook's counts with fire on.
-REPORTED_KINDS: Final = (*EXPLOSIVE_KINDS, *FIRE_KINDS)
-KIT_REPORT_WIDTH: Final = len(REPORTED_KINDS) + len(ENGAGEMENT_CLASSES) + len(ARMOUR_CLASSES)
+REPORTED_KINDS: Final = ALL_KINDS
+KIT_REPORT_WIDTH: Final = len(REPORTED_KINDS) + len(ENGAGEMENT_CLASSES) + 1 + len(ARMOUR_CLASSES)
 _COUNTS: Final = len(REPORTED_KINDS)
 _CLASS_AT: Final = _COUNTS
-_ARMOUR_AT: Final = _COUNTS + len(ENGAGEMENT_CLASSES)
+NIGHT_VISION_AT: Final = _COUNTS + len(ENGAGEMENT_CLASSES)
+_ARMOUR_AT: Final = NIGHT_VISION_AT + 1
 # The stream of the loss draws, apart from the other seeded streams of the level-2 environment and its exam.
 _LOSS_STREAM: Final = 6
 # The reader of the events that level 2's commander is.
@@ -36,17 +37,18 @@ COMMANDER: Final = "commander"
 ALLIES: Final = "allies"
 
 
-def kit_stats(counts: Any, engagement: Sequence[int], armour: Any) -> np.ndarray[Any, Any]:
-    """R x P x `KIT_REPORT_WIDTH` float32: the kit stats of each bot. `counts` is R x P x K explosives held
-    (the first K of `REPORTED_KINDS`; the others are 0);
+def kit_stats(counts: Any, engagement: Sequence[int], armour: Any, night_vision: Any = False) -> np.ndarray[Any, Any]:
+    """R x P x `KIT_REPORT_WIDTH` float32: the kit stats of each bot. `counts` is R x P x K explosives held, by
+    the first K of `REPORTED_KINDS` (a batch without fire counts no fire kinds, which then read 0);
     `engagement` is one index per bot into `ENGAGEMENT_CLASSES`; `armour` is one index per bot, or R x P for a class
-    that changes each round, into `ARMOUR_CLASSES`."""
+    that changes each round, into `ARMOUR_CLASSES`; `night_vision` (one flag per bot, or R x P): the bot has goggles."""
     held = np.asarray(counts)
     rounds, players = held.shape[:2]
     stats = np.zeros((rounds, players, KIT_REPORT_WIDTH), np.float32)
     stats[..., : held.shape[-1]] = held
     bots = np.arange(players)
     stats[:, bots, _CLASS_AT + np.asarray(engagement, np.int64)] = 1.0
+    stats[..., NIGHT_VISION_AT] = night_vision
     worn = np.broadcast_to(np.asarray(armour, np.int64), (rounds, players))
     stats[np.arange(rounds)[:, None], bots[None, :], _ARMOUR_AT + worn] = 1.0
     return stats
@@ -59,7 +61,8 @@ def reported_counts(stats: Any) -> np.ndarray[Any, Any]:
 
 def kit_events(before: Any, after: Any, spawned: Any, resupplied: Any) -> np.ndarray[Any, Any]:
     """R x P: the bots that send a `kit` report now. A spawn or a resupply sends one; so does a change of the kit
-    that is not only spent explosives, that is a pickup: a count that grew, or another engagement or armour class."""
+    that is not only spent explosives, that is a pickup: a count that grew, another engagement or armour class, or
+    goggles."""
     old, new = np.asarray(before), np.asarray(after)
     grew = (reported_counts(new) > reported_counts(old)).any(axis=-1)
     swapped = (new[..., _COUNTS:] != old[..., _COUNTS:]).any(axis=-1)
@@ -184,6 +187,7 @@ __all__ = [
     "ALLIES",
     "COMMANDER",
     "KIT_REPORT_WIDTH",
+    "NIGHT_VISION_AT",
     "REPORTED_KINDS",
     "KitReports",
     "kit_events",

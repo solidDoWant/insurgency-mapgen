@@ -75,7 +75,7 @@ Level 1 reports these fields for each bot.
 | `goal_status` | none, in progress, done, blocked | A fixed function of what the bot knows. It is a callout, not a choice. | It joins the `_snapshot` tuple. `report_delay` and `report_drop` apply as they do for `alive`, `area` and `position`. |
 | `utility_status` | none, pending, done, failed | The same. | The same. |
 | Sighting events | time, reporter, enemy position as the bot saw it | Each tick in which the bot first sees an enemy, or sees it again after it lost it. | A queue for each side. |
-| `kit` report event | kit stats: explosives by kind, engagement class, armour | Each spawn, each resupply and each pickup that changes the kit. | One event and one loss draw, with two readers. Level 2 reads its kit view after `report_delay`. The level-1 ally rows of the teammates read it after the share delay of the team channel. |
+| `kit` report event | kit stats: explosives by kind (frag, smoke, launcher, flash, molotov, incendiary), engagement class, night vision goggles, armour | Each spawn, each resupply and each pickup that changes the kit. | One event and one loss draw, with two readers. Level 2 reads its kit view after `report_delay`. The level-1 ally rows of the teammates read it after the share delay of the team channel. |
 
 **Status rules.** `goal_status` is the callout of the bot. It does not decide the reward.
 

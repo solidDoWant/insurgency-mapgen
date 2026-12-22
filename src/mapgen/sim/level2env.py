@@ -1240,7 +1240,8 @@ class Level2Env:
                 continue
             p = side.players
             armour = [self._armour[i] for i in p] if self.armour_class is None else self.armour_class[:, p]
-            stats = kit_stats(counts[:, p], [self._engagement[i] for i in p], armour)
+            goggles = np.asarray(state["night_vision_gear"])[:, p]
+            stats = kit_stats(counts[:, p], [self._engagement[i] for i in p], armour, goggles)
             side.kit_reports.send(self.time, stats, spawned[:, p], resupplied[:, p], self.episode.knobs.report_drop)
 
     def _kit_view(self, side: Side) -> Any:

@@ -246,12 +246,15 @@ def level1_env(
     field: HullField | None = None,
     opponents: Opponents = "passive",
     combat: bool = True,
+    secondary_gun: bool = False,
     drops: bool = False,
+    ahead: bool = False,
 ) -> Level1Env:
     """A level-1 world of one learner and one opponent on `source`, the learner moved to `start`. The opponent stands
-    unless `opponents` says otherwise. `carry` is what one bot's `level0` starts with, and `field` the hull field of
-    `source`, built here unless given. Without `combat` no level 0 plays the learner. With `drops` the items of the
-    level contract are in the world."""
+    in the far corner, or with `ahead` where a learner that never turns looks, unless `opponents` says otherwise.
+    `carry` is what one bot's `level0` starts with, and `field` the hull field of `source`, built here unless given.
+    Without `combat` no level 0 plays the learner. With `drops` the items of the level contract are in the world.
+    With `secondary_gun` every bot carries two guns, and an order can ask for the switch."""
     nav = source.sim
     ids = tuple(a.id for a in nav.areas)
     region = Region(
@@ -269,6 +272,8 @@ def level1_env(
         combat=combat,
         contract=drops,
         area_rows=6 if drops else 0,
+        secondary_gun=secondary_gun,
+        heads=secondary_gun,
     )
     if drops:
         config = replace(config, stage=replace(config.stage, features=replace(config.stage.features, drops=True)))
@@ -284,7 +289,7 @@ def level1_env(
     )
     far = np.asarray(env.batch.state["positions"]).copy()
     far[:, 0] = np.asarray(start, np.float32)
-    far[:, 1] = np.asarray((SIDE * SPACING, SIDE * SPACING, 0.0), np.float32)
+    far[:, 1] = np.asarray((SIDE * SPACING, start[1] if ahead else SIDE * SPACING, 0.0), np.float32)
     env.batch.state["positions"] = far
     env.batch.state["shot_from"] = far.copy()
     return env
@@ -596,7 +601,7 @@ def _shot_in(
         own,
         facing=facing,
         key=jax.random.key(0),
-        guns={"shots": jnp.asarray([1, 0], jnp.int32)},
+        guns={"shots": jnp.asarray([1, 0], jnp.int32), "kit": jnp.arange(2)},
         tables=SimpleNamespace(spread_tan=jnp.zeros(2, jnp.float32), spread_pitch=1.0, pellets=jnp.ones(2, jnp.int32)),
         has=jnp.asarray([True, False]),
         target=jnp.asarray([1, 0], jnp.int32),
@@ -853,7 +858,7 @@ def climb_level1(ticks: int = CLIMB_TICKS) -> float:
     """The degrees that the view of a learner in level 1's world climbs for each round it fires, over `ticks` steps of
     holding the trigger at an enemy it sees (made unkillable, so the trigger stays held) and asking for no turn."""
     source = yard(sees=True)
-    env = level1_env(source, FLOOR_START, _hold_trigger)
+    env = level1_env(source, FLOOR_START, _hold_trigger, ahead=True)
     stay = move_to_area(env, nearest_area(source, FLOOR_START))
     start, fired = 0.0, 0
     for k in range(ticks + 1):
@@ -1598,7 +1603,7 @@ def rounds_level1(case: RoundCase) -> np.ndarray[Any, Any]:
             core,
             {},
             key=key,
-            guns={"shots": jnp.asarray([case.rounds, 0], jnp.int32)},
+            guns={"shots": jnp.asarray([case.rounds, 0], jnp.int32), "kit": jnp.arange(2)},
             tables=tables,
             has=jnp.asarray([True, False]),
             target=jnp.asarray([1, 0], jnp.int32),
