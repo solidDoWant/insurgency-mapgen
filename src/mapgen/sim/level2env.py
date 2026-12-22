@@ -155,8 +155,6 @@ SETTING_NAMES: Final = (
     "cache_destroy_time",
     "counterattack_delay",
     "counterattack_duration",
-    "wave_count_attackers",
-    "wave_count_defenders",
     "bm2_respawn",
 )
 # Seconds of play between two commander calls at the shortest re-plan interval.
@@ -1530,7 +1528,7 @@ class Level2Env:
     ) -> None:
         """Add the reward of what changed since `alive` (R x A), `done` (stages taken, R), `counter` (a
         counterattack was on, R) and `respawns` (each agent's respawn count, R x A) were read. With `respawns`, an
-        agent a respawn wave put back on its feet in the same tick still counts as dead."""
+        agent a respawn put back on its feet in the same tick still counts as dead."""
         state = self.batch.state
         died = alive & ~np.asarray(state["alive"])
         if respawns is not None:

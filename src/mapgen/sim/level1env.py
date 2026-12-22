@@ -30,9 +30,9 @@ module's own. Each episode samples, from the seed, the level-0 skill knobs of ev
 (`mapgen.sim.settings.Level0Knobs`, inside `KNOB_RANGES`) and the server settings (`sample_settings`). Both are in
 the observation (`Observation.knobs`, `Observation.settings`), so a policy can adapt to them. The reaction time
 changes the engagement; the other knobs are inputs for the learned level 0. With the stage's `respawns` switch on,
-the region gets one synthetic stage whose spawn zones are the nav areas the bots spawn in, and the checkpoint
-rules' reinforcement waves (`mapgen.sim.jaxbatch.JaxCheckpointRules`, with the sampled wave counts and ratios)
-bring dead bots back there; with it off nobody respawns.
+the region gets one synthetic stage whose spawn zones are the nav areas the bots spawn in. Nothing is captured there,
+so the game's rules bring nobody back; the stage's `training_waves` switch adds reinforcement waves
+(`mapgen.sim.settings.TrainingWaves`, with sampled counts and ratios) that do. With `respawns` off nobody respawns.
 """
 
 from __future__ import annotations
@@ -144,6 +144,7 @@ from mapgen.sim.policy import DECISION_STEP, ENGAGEMENT_CLASSES, TeamObservation
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource, sample_regions
 from mapgen.sim.settings import (
+    DEFAULT_TRAINING_WAVES,
     HUMAN_AIM,
     HUMAN_TURN,
     ROUND_SERVER,
@@ -154,7 +155,9 @@ from mapgen.sim.settings import (
     HealthNoise,
     Level0Knobs,
     PositionNoise,
+    TrainingWaves,
     sample_settings,
+    sample_training_waves,
 )
 from mapgen.sim.sight import DETECT_SEED, Flash, Smoke, flash_passes, region_table, smoke_hides
 from mapgen.sim.simdevice import on_sim_device
@@ -202,7 +205,7 @@ KNOB_RANGES: Final[dict[str, tuple[float, float]]] = {
     "turn_rate": (180.0, 600.0 if HUMAN_TURN else 540.0),
 }
 KNOB_NAMES: Final = tuple(KNOB_RANGES)
-# The server settings the policies see, by `GameSettings` field: the respawn waves of the region.
+# The settings the policies see, by `TrainingWaves` field: the respawn waves of the region.
 SETTING_NAMES: Final = (
     "wave_count_attackers",
     "wave_count_defenders",
@@ -279,9 +282,9 @@ class Level1Config:
     # health, position), for a training-time critic only. No policy input reads it. Off: it is None.
     team_critic: bool = False
     # The lives switch: the opponents respawn as the `bm2_respawn` plugin of our servers has them (a shared pool of
-    # lives, one bot at a time; `GameSettings.respawn_mode` "lives") instead of in waves. It needs the stage's
+    # lives, one bot at a time; `GameSettings.respawn_mode` "lives"), not in the training waves. It needs the stage's
     # `respawns`. With `team_counts` also on, the enemy count is the plugin's 30 s hint (`mapgen.sim.level1hints`).
-    # Off: waves, and the enemy count is the kill feed's.
+    # Off: the training waves of the stage, and the enemy count is the kill feed's.
     respawn_lives: bool = False
     # The live-grenade switch: the observation gets the grenades the learner sees, the landings it hears and the
     # teammates' "grenade!" callouts (`mapgen.sim.grenadeperception`). Needs a stage with explosives. Off: the
@@ -374,24 +377,27 @@ class Level1Config:
 
 @dataclass(frozen=True)
 class Level1Episode:
-    """What one reset sampled: the knobs of each bot (learners first, then opponents) and the server settings."""
+    """What one reset sampled: the knobs of each bot (learners first, then opponents), the server settings and the
+    training waves, which play only in a stage with the `training_waves` switch on."""
 
     knobs: tuple[Level0Knobs, ...]
     settings: GameSettings
+    waves: TrainingWaves = DEFAULT_TRAINING_WAVES
 
     def knob_matrix(self, bots: int) -> np.ndarray[Any, Any]:
         """The first `bots` bots' knob values, one row each, in the order of `KNOB_NAMES`."""
         return np.array([[getattr(k, n) for n in KNOB_NAMES] for k in self.knobs[:bots]], np.float32)
 
     def settings_vector(self) -> np.ndarray[Any, Any]:
-        return np.array([float(getattr(self.settings, n)) for n in SETTING_NAMES], np.float32)
+        return np.array([float(getattr(self.waves, n)) for n in SETTING_NAMES], np.float32)
 
 
 def sample_episode(config: Level1Config, seed: int, bots: int) -> Level1Episode:
     """The knobs of `bots` bots and the server settings of an episode: the same for the same seed."""
     rng = np.random.default_rng(np.random.SeedSequence([seed, 1]))
     knobs = tuple(Level0Knobs(**{n: float(rng.uniform(*KNOB_RANGES[n])) for n in KNOB_NAMES}) for _ in range(bots))
-    return Level1Episode(knobs, sample_settings(int(rng.integers(2**31 - 1)), config.settings))
+    settings = sample_settings(int(rng.integers(2**31 - 1)), config.settings)
+    return Level1Episode(knobs, settings, sample_training_waves(int(rng.integers(2**31 - 1))))
 
 
 class Action(NamedTuple):
@@ -1396,7 +1402,8 @@ class Level1Env:
             rule_settings = features.game_settings(self.episode.settings)
             if config.respawn_lives:
                 rule_settings = replace(rule_settings, respawn_mode="lives")
-            self.rules: JaxCheckpointRules | None = JaxCheckpointRules(self.sim_map, rule_settings)
+            waves = self.episode.waves if features.training_waves else None
+            self.rules: JaxCheckpointRules | None = JaxCheckpointRules(self.sim_map, rule_settings, waves=waves)
             hooks.append(self.rules)
         else:
             if config.respawn_lives:

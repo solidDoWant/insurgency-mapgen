@@ -12,7 +12,7 @@ from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies
 from mapgen.sim.level0hook import Level0Hook
 from mapgen.sim.map import SimMap
-from mapgen.sim.settings import GameSettings
+from mapgen.sim.settings import GameSettings, TrainingWaves
 
 # A world with nothing in it: no ray is ever blocked.
 OPEN_AIR = CollisionMesh([], [])
@@ -39,9 +39,9 @@ def batch_bytes(backend: str, sim: SimMap, agents: Sequence[AgentSpec], **settin
     return dumps(batch.document())
 
 
-def checkpoint_rules(backend: str, sim: SimMap, settings: GameSettings) -> Any:
+def checkpoint_rules(backend: str, sim: SimMap, settings: GameSettings, waves: TrainingWaves | None = None) -> Any:
     assert backend == "jax"
-    return JaxCheckpointRules(sim, settings)
+    return JaxCheckpointRules(sim, settings, waves=waves)
 
 
 def engagement(backend: str, weapons: Sequence[str]) -> Any:

@@ -10,9 +10,13 @@ from mapgen.sim.settings import (
     ROUND_SERVER,
     SETTING_RANGES,
     SETTING_SWITCHES,
+    TRAINING_WAVE_RANGES,
+    GameSettings,
     SettingRange,
     SettingsError,
+    TrainingWaves,
     sample_settings,
+    sample_training_waves,
     setting_points,
     sweep_settings,
 )
@@ -32,6 +36,18 @@ def test_every_draw_is_inside_its_range(seed: int) -> None:
 def test_same_seed_gives_the_same_draw() -> None:
     assert sample_settings(7) == sample_settings(7)
     assert sample_settings(7) != sample_settings(8)
+
+
+def test_reinforcement_waves_are_a_training_draw_and_no_game_setting() -> None:
+    names = {f.name for f in dataclasses.fields(GameSettings)} | set(SETTING_RANGES)
+    assert not [n for n in names if "wave" in n]
+    assert set(TRAINING_WAVE_RANGES) == {f.name for f in dataclasses.fields(TrainingWaves)}
+    for seed in range(40):
+        drawn = sample_training_waves(seed)
+        assert drawn == sample_training_waves(seed)
+        for name, r in TRAINING_WAVE_RANGES.items():
+            assert r.low <= getattr(drawn, name) <= r.high, name
+            assert type(getattr(drawn, name)) is type(getattr(TrainingWaves(), name)), name
 
 
 def test_draws_cover_both_halves_of_a_range() -> None:
@@ -66,8 +82,6 @@ SOURCED_ENDS = {
     "counterattack_duration_finale": (120.0, 180.0),
     "speedup_rate": (None, 0.33),
     "capture_time": (15.0, None),
-    "wave_dpr_attackers": (0.1, None),
-    "wave_count_attackers": (5, None),
     "round_time": (210.0, None),
 }
 

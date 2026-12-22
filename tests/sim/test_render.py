@@ -27,7 +27,8 @@ SEED = 5
 @functools.cache
 def _recorded() -> tuple[Any, dict[str, Any]]:
     scenario = objective_scenario(corridor_map(), 3, 3, time_limit=60.0)
-    return scenario.sim_map, play.play(scenario, seed=SEED, rounds=2, record=(0, 1))[2][0]
+    # Round 0 is over within 2 s, too short to draw many frames. Round 1 lasts, and bots die in it.
+    return scenario.sim_map, play.play(scenario, seed=SEED, rounds=2, record=(1,))[2][1]
 
 
 def test_each_frame_equals_the_reference_drawing_of_its_tick() -> None:

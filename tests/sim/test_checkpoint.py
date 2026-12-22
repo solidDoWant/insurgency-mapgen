@@ -16,7 +16,7 @@ from mapgen.sim.checkpoint import CheckpointRules, capture_seconds
 from mapgen.sim.constants import TICK
 from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
-from mapgen.sim.settings import OWNER_SERVER, ROUND_SERVER, GameSettings, SettingsError, profile
+from mapgen.sim.settings import OWNER_SERVER, ROUND_SERVER, GameSettings, SettingsError, TrainingWaves, profile
 from tests.sim.support import BACKENDS, checkpoint_rules, new_batch, with_rays_like_nav
 
 ATTACK, DEFEND = 2, 3
@@ -64,8 +64,9 @@ def _play(
     limit: float | None = None,
     seed: int = 1,
     backend: str = "jax",
+    waves: TrainingWaves | None = None,
 ) -> tuple[Any, Any]:
-    rules = checkpoint_rules(backend, sim, settings)
+    rules = checkpoint_rules(backend, sim, settings, waves)
     batch = new_batch(
         backend,
         sim,
@@ -84,6 +85,16 @@ def _kill_at(time: float, agent: int) -> Callable[..., None]:
     def hook(batch: Any, sight: object) -> None:
         if abs(batch.time - time) < TICK / 2:
             batch.alive[:, agent] = False
+
+    return hook
+
+
+def _wound_at(time: float, agent: int, health: float) -> Callable[..., None]:
+    def hook(batch: Any, sight: object) -> None:
+        if abs(batch.time - time) < TICK / 2:
+            left = np.array(batch.state["health"])
+            left[:, agent] = health
+            batch.state["health"] = left
 
     return hook
 
@@ -162,8 +173,8 @@ def test_an_attacker_in_the_stand_in_area_of_a_cache_destroys_it(backend: str) -
 def test_stages_advance_and_waves_respawn_at_the_new_spawn(backend: str) -> None:
     # Two attackers take stage 0 at 24 s. Attacker 0 dies at 40 s, which calls a wave:
     # it must appear in stage 1's spawn (area 2), not stage 0's (area 1).
-    settings = replace(ROUND_SERVER, wave_dpr_attackers=0.5)
-    batch, rules = _play(_map(), _agents(2, 1), settings, hooks=(_kill_at(40.0, 0),), limit=45.0, backend=backend)
+    waves = TrainingWaves(wave_dpr_attackers_finale=0.5)
+    batch, rules = _play(_map(), _agents(2, 1), hooks=(_kill_at(40.0, 0),), limit=45.0, backend=backend, waves=waves)
     result = _outcome(batch, rules)
     assert result["stages_done"][0] == pytest.approx(24.0, abs=TICK)  # ty: ignore[not-subscriptable]
     assert result["stage"] == 1
@@ -172,8 +183,8 @@ def test_stages_advance_and_waves_respawn_at_the_new_spawn(backend: str) -> None
 
 
 def test_the_first_wave_goes_to_the_first_stage_spawn() -> None:
-    settings = replace(ROUND_SERVER, wave_dpr_attackers=0.5)
-    batch, rules = _play(_map(), _agents(2, 1, attack_at=2), settings, hooks=(_kill_at(1.0, 0),), limit=2.0)
+    waves = TrainingWaves(wave_dpr_attackers=0.5)
+    batch, rules = _play(_map(), _agents(2, 1, attack_at=2), hooks=(_kill_at(1.0, 0),), limit=2.0, waves=waves)
     assert batch.area_ids[0, 0] == 1
     assert batch.alive[0, 0]
     assert rules.document(batch)["rounds"][0]["waves"] == [{"time": pytest.approx(1.0), "team": "attackers"}]
@@ -181,17 +192,16 @@ def test_the_first_wave_goes_to_the_first_stage_spawn() -> None:
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_attacker_waves_stop_when_the_configured_count_is_used(backend: str) -> None:
-    settings = replace(ROUND_SERVER, wave_dpr_attackers=0.5, wave_count_attackers=1)
+    waves = TrainingWaves(wave_dpr_attackers=0.5, wave_count_attackers=1)
     hooks = (_kill_at(1.0, 0), _kill_at(2.0, 0))
-    batch, rules = _play(_map(), _agents(2, 1, attack_at=2), settings, hooks=hooks, limit=3.0, backend=backend)
+    batch, rules = _play(_map(), _agents(2, 1, attack_at=2), hooks=hooks, limit=3.0, backend=backend, waves=waves)
     assert len(_outcome(batch, rules)["waves"]) == 1  # ty: ignore[invalid-argument-type]
     assert not batch.alive[0, 0]
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_the_round_ends_when_the_last_attacker_dies_with_no_waves_left(backend: str) -> None:
-    settings = replace(ROUND_SERVER, wave_count_attackers=0)
-    batch, rules = _play(_map(), _agents(1, 1, attack_at=2), settings, hooks=(_kill_at(5.0, 0),), backend=backend)
+def test_the_defenders_win_when_the_last_attacker_dies_before_the_capture(backend: str) -> None:
+    batch, rules = _play(_map(), _agents(1, 1, attack_at=2), hooks=(_kill_at(5.0, 0),), backend=backend)
     result = _outcome(batch, rules)
     assert result["outcome"] == "defenders_win"
     assert result["ended_at"] == pytest.approx(5.0, abs=TICK)
@@ -199,50 +209,123 @@ def test_the_round_ends_when_the_last_attacker_dies_with_no_waves_left(backend: 
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_the_last_attacker_dying_with_a_wave_left_does_not_end_the_round(backend: str) -> None:
-    settings = replace(ROUND_SERVER, wave_count_attackers=1, wave_dpr_attackers=0.5)
+    waves = TrainingWaves(wave_count_attackers=1, wave_dpr_attackers=0.5)
     batch, rules = _play(
-        _map(), _agents(1, 1, attack_at=2), settings, hooks=(_kill_at(5.0, 0),), limit=10.0, backend=backend
+        _map(), _agents(1, 1, attack_at=2), hooks=(_kill_at(5.0, 0),), limit=10.0, backend=backend, waves=waves
     )
     assert _outcome(batch, rules)["outcome"] == "time_limit"
     assert batch.alive[0, 0]
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_dead_defenders_with_no_waves_left_do_not_end_the_round(backend: str) -> None:
-    settings = replace(ROUND_SERVER, wave_count_defenders=0)
-    batch, rules = _play(
-        _map(), _agents(1, 1, attack_at=2), settings, hooks=(_kill_at(5.0, 1),), limit=10.0, backend=backend
-    )
+def test_dead_defenders_do_not_end_the_round(backend: str) -> None:
+    batch, rules = _play(_map(), _agents(1, 1, attack_at=2), hooks=(_kill_at(5.0, 1),), limit=10.0, backend=backend)
     assert _outcome(batch, rules)["outcome"] == "time_limit"
+    assert not batch.alive[0, 1]
 
 
 def test_a_wave_waits_for_the_dead_ratio() -> None:
-    settings = replace(ROUND_SERVER, wave_dpr_attackers=0.6)
-    batch, rules = _play(_map(), _agents(2, 1, attack_at=2), settings, hooks=(_kill_at(1.0, 0),), limit=3.0)
+    waves = TrainingWaves(wave_dpr_attackers=0.6)
+    batch, rules = _play(_map(), _agents(2, 1, attack_at=2), hooks=(_kill_at(1.0, 0),), limit=3.0, waves=waves)
     assert _outcome(batch, rules)["waves"] == []
     assert not batch.alive[0, 0]
 
 
 def test_the_last_stage_uses_the_finale_ratio() -> None:
-    settings = replace(ROUND_SERVER, wave_dpr_attackers=0.9, wave_dpr_attackers_finale=0.4, wave_count_attackers=3)
+    waves = TrainingWaves(wave_dpr_attackers=0.9, wave_dpr_attackers_finale=0.4, wave_count_attackers=3)
     batch, rules = _play(
-        _map(("capture_zone",)), _agents(2, 1, attack_at=2), settings, hooks=(_kill_at(1.0, 0),), limit=3.0
+        _map(("capture_zone",)), _agents(2, 1, attack_at=2), hooks=(_kill_at(1.0, 0),), limit=3.0, waves=waves
     )
     assert len(_outcome(batch, rules)["waves"]) == 1  # ty: ignore[invalid-argument-type]
 
 
 def test_defender_waves_are_limited_for_each_stage() -> None:
-    settings = replace(ROUND_SERVER, wave_dpr_defenders=0.5, wave_count_defenders_per_obj=1)
+    waves = TrainingWaves(wave_dpr_defenders=0.5, wave_count_defenders_per_obj=1)
     hooks = (_kill_at(1.0, 1), _kill_at(2.0, 1))
-    batch, rules = _play(_map(), _agents(1, 2, attack_at=1), settings, hooks=hooks, limit=3.0)
+    batch, rules = _play(_map(), _agents(1, 2, attack_at=1), hooks=hooks, limit=3.0, waves=waves)
     assert [w["team"] for w in _outcome(batch, rules)["waves"]] == ["defenders"]  # ty: ignore[not-iterable]
 
 
-def test_a_capture_adds_the_configured_waves() -> None:
-    settings = replace(ROUND_SERVER, wave_dpr_attackers=0.5, wave_count_attackers=0, wave_capture_increment=1)
-    hooks = (_kill_at(35.0, 0),)
-    batch, rules = _play(_map(), _agents(2, 1), settings, hooks=hooks, limit=36.0)
-    assert len(_outcome(batch, rules)["waves"]) == 1  # ty: ignore[invalid-argument-type]
+def test_the_defenders_get_the_waves_of_the_next_stage_when_a_stage_is_taken() -> None:
+    # The zone falls at 30 s. The defender's death at 1 s uses the first stage's only wave, the one at 32 s the next's.
+    waves = TrainingWaves(wave_dpr_defenders=0.5, wave_count_defenders_per_obj=1)
+    hooks = (_kill_at(1.0, 1), _kill_at(32.0, 1))
+    batch, rules = _play(_map(), _agents(1, 2), hooks=hooks, limit=33.0, waves=waves)
+    called: Any = _outcome(batch, rules)["waves"]
+    assert [w["team"] for w in called] == ["defenders", "defenders"]
+
+
+def test_the_dead_stay_dead_while_no_point_is_taken() -> None:
+    # Six attackers wait outside the zone and two die: a minute later nobody has brought them back.
+    hooks = (_kill_at(1.0, 0), _kill_at(1.0, 1))
+    batch, rules = _play(_map(), _agents(6, 6, attack_at=2), hooks=hooks, limit=61.0)
+    assert batch.alive[0].tolist() == [False] * 2 + [True] * 10
+    assert _outcome(batch, rules)["waves"] == []
+
+
+def _taken_with_two_dead(settings: GameSettings, limit: float, kinds: tuple[str, ...] = ("capture_zone",) * 2) -> Any:
+    """Two attackers and two defenders, one of each dead at 5 s (agents 1 and 3); agent 0 takes the first stage."""
+    hooks = (_kill_at(5.0, 1), _kill_at(5.0, 3))
+    batch, _ = _play(_map(kinds), _agents(2, 2), settings, hooks=hooks, limit=limit)
+    return batch
+
+
+@pytest.mark.parametrize(("kind", "taken"), [("capture_zone", 29.0), ("cache", 5.0)])
+def test_a_capture_brings_back_the_dead_of_both_teams_at_the_next_spawns(kind: str, taken: float) -> None:
+    # Two attackers capture until 5 s (6.25 s of progress), then one does: the zone falls at 28.8 s.
+    kinds = (kind, "capture_zone")
+    before = _taken_with_two_dead(ROUND_SERVER, taken - 0.5 if kind == "capture_zone" else taken, kinds)
+    if kind == "capture_zone":
+        assert before.alive[0].tolist() == [True, False, True, False]
+    after = _taken_with_two_dead(ROUND_SERVER, taken + 0.5, kinds)
+    assert after.alive[0].tolist() == [True] * 4
+    # The next stage's spawns are areas 2 and 7. The living stand where they stood, in areas 3 and 8.
+    assert after.area_ids[0].tolist() == [3, 2, 8, 7]
+    assert after.state["respawns"][0].tolist() == [0, 1, 0, 1]
+    assert after.state["health"][0].tolist() == [100.0] * 4
+
+
+def test_the_dead_wait_for_the_end_of_a_counterattack() -> None:
+    settings = _counter(counterattack_delay=12.0, counterattack_duration=20.0)
+    # Captured at 28.8 s; the counterattack ends 32 s later.
+    during = _taken_with_two_dead(settings, 60.0)
+    assert during.alive[0].tolist() == [True, False, True, False]
+    after = _taken_with_two_dead(settings, 61.5)
+    assert after.alive[0].tolist() == [True] * 4
+    assert after.area_ids[0].tolist() == [3, 2, 8, 7]
+
+
+def test_an_attack_team_that_dies_out_as_a_counterattack_ends_loses() -> None:
+    settings = _counter(counterattack_delay=12.0, counterattack_duration=20.0)
+    batch, rules = _play(_map(), _agents(1, 1), settings, limit=80.0)
+    taken: Any = _outcome(batch, rules)["stages_done"]
+    # The attacker dies in the very tick in which the counterattack ends and the stage moves on.
+    end = taken[0] + 12.0 + 20.0
+    batch, rules = _play(_map(), _agents(1, 1), settings, hooks=(_kill_at(end, 0),), limit=80.0)
+    result = _outcome(batch, rules)
+    assert result["stage"] == 1
+    assert result["ended_at"] == pytest.approx(end)
+    assert result["outcome"] == "defenders_win"
+
+
+def test_the_last_capture_brings_nobody_back() -> None:
+    batch = _taken_with_two_dead(ROUND_SERVER, 40.0, ("capture_zone",))
+    assert bool(batch.round_over[0])
+    assert batch.alive[0].tolist() == [True, False, True, False]
+
+
+@pytest.mark.parametrize(("health", "healed"), [(40.0, 70.0), (41.0, 70.0), (100.0, 100.0)])
+@pytest.mark.parametrize("settings", ["plain", "counterattack"])
+def test_a_capture_gives_living_attackers_half_of_their_missing_health(
+    settings: str, health: float, healed: float
+) -> None:
+    rules = ROUND_SERVER if settings == "plain" else _counter()
+    hooks = (_wound_at(10.0, 0, health), _wound_at(10.0, 1, health))
+    before, _ = _play(_map(), _agents(1, 1), rules, hooks=hooks, limit=29.5)
+    assert before.state["health"][0].tolist() == [health, health]
+    after, _ = _play(_map(), _agents(1, 1), rules, hooks=hooks, limit=30.5)
+    # The defender lost the point: it gets nothing.
+    assert after.state["health"][0].tolist() == [healed, health]
 
 
 def _counter(**changes: object) -> GameSettings:
@@ -258,8 +341,8 @@ def test_counterattacks_are_off_in_the_default_profile(backend: str) -> None:
 
 
 def test_a_held_zone_ends_the_counterattack_after_its_duration_and_the_stage_advances() -> None:
-    settings = _counter(counterattack_delay=12.0, counterattack_duration=20.0, wave_count_defenders=0)
-    batch, rules = _play(_map(), _agents(1, 1, defend_at=3), replace(settings, wave_count_defenders=0), limit=200.0)
+    settings = _counter(counterattack_delay=12.0, counterattack_duration=20.0)
+    batch, rules = _play(_map(), _agents(1, 1, defend_at=3), settings, limit=200.0)
     # A defender stands in the zone: the attacker cannot capture, so stage 0 never ends.
     assert _outcome(batch, rules)["stage"] == 0
     batch, rules = _play(_map(), _agents(1, 1), settings, limit=200.0)
@@ -385,17 +468,19 @@ def test_the_default_round_time_is_the_round_server_value() -> None:
 
 
 def test_bm2_respawn_puts_defenders_at_spawn_points_near_the_objective() -> None:
-    settings = replace(OWNER_SERVER, counterattack_disable=True, wave_dpr_defenders=0.5)
+    settings = replace(OWNER_SERVER, counterattack_disable=True)
+    waves = TrainingWaves(wave_dpr_defenders=0.5)
     # The stage 0 objective is in area 3; spawn points of any team within 400 units: attacker spawn (area 1, 200 away).
-    batch, _ = _play(_map(), _agents(1, 2, attack_at=1), settings, hooks=(_kill_at(1.0, 1),), limit=2.0)
+    batch, _ = _play(_map(), _agents(1, 2, attack_at=1), settings, hooks=(_kill_at(1.0, 1),), limit=2.0, waves=waves)
     assert batch.alive[0, 1]
     assert batch.area_ids[0, 1] in {1, 2, 4, 5, 6, 7}  # never the far defender spawn in area 8
     assert batch.area_ids[0, 1] != 8
 
 
 def test_without_bm2_respawn_defenders_appear_in_the_defender_spawn_zone() -> None:
-    settings = replace(ROUND_SERVER, wave_dpr_defenders=0.5)
-    batch, _ = _play(_map(), _agents(1, 2, attack_at=1), settings, hooks=(_kill_at(1.0, 1),), limit=2.0)
+    waves = TrainingWaves(wave_dpr_defenders=0.5)
+    batch, _ = _play(_map(), _agents(1, 2, attack_at=1), hooks=(_kill_at(1.0, 1),), limit=2.0, waves=waves)
+    assert batch.alive[0, 1]
     assert batch.area_ids[0, 1] == 8
 
 
@@ -405,7 +490,13 @@ def test_rule_results_are_the_same_bytes_on_every_run() -> None:
         agents = _agents(3, 3, attack_at=3, defend_at=4)
         engagement = JaxEngagement(["rifle"] * 6)
         batch, rules = _play(
-            sim, agents, replace(ROUND_SERVER, wave_dpr_attackers=0.3), (engagement,), rounds=6, limit=60.0, seed=5
+            sim,
+            agents,
+            hooks=(engagement,),
+            rounds=6,
+            limit=60.0,
+            seed=5,
+            waves=TrainingWaves(wave_dpr_attackers=0.3),
         )
         data: bytes = rules.document_bytes(batch)
         return data

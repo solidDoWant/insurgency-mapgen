@@ -53,7 +53,7 @@ def _run(sim: SimMap, agents: list[AgentSpec], settings: GameSettings, limit: fl
     )
     batch.run()
     result: dict[str, Any] = rules.document(batch)["rounds"][0]
-    return result
+    return {**result, "alive": batch.alive[0].tolist()}
 
 
 class _KillAt:
@@ -80,14 +80,20 @@ def _kill_at(time: float, agent: int) -> _KillAt:
 
 
 def test_with_respawns_off_no_wave_is_called() -> None:
-    sim = _map(("capture_zone",))
-    # One attacker of two dies: half the team is dead, above the dead ratio, so the default settings call a wave.
-    agents = [AgentSpec(ATTACK, ((2,),)), AgentSpec(ATTACK, ((2,),)), AgentSpec(DEFEND, ((8,),))]
-    on = _run(sim, agents, Features().game_settings(ROUND_SERVER), 3.0, _kill_at(1.0, 0))
-    assert [w["team"] for w in on["waves"]] == ["attackers"]
-    settings = Features(respawns=False).game_settings(ROUND_SERVER)
-    off = _run(sim, agents, settings, 3.0, _kill_at(1.0, 0), _kill_at(1.5, 2))
-    assert off["waves"] == []
+    # One attacker of two and the defender die; the other attacker takes the first zone at 30 s. The default brings
+    # the dead back then, with the switch off nobody comes back.
+    sim = _map(("capture_zone", "capture_zone"))
+    agents = [AgentSpec(ATTACK, ((3,),)), AgentSpec(ATTACK, ((2,),)), AgentSpec(DEFEND, ((8,),))]
+    kills = (_kill_at(1.0, 1), _kill_at(1.5, 2))
+    on = _run(sim, agents, Features().game_settings(ROUND_SERVER), 31.0, *kills)
+    assert (on["stage"], on["waves"], on["alive"]) == (1, [], [True, True, True])
+    off = _run(sim, agents, Features(respawns=False).game_settings(ROUND_SERVER), 31.0, *kills)
+    assert (off["stage"], off["waves"], off["alive"]) == (1, [], [True, False, False])
+
+
+def test_training_waves_need_the_respawns_switch() -> None:
+    with pytest.raises(FeaturesError):
+        Features(respawns=False, training_waves=True)
 
 
 def _counterattacks() -> GameSettings:
@@ -175,7 +181,7 @@ def test_a_stage_exam_runs_with_the_stage_switches() -> None:
     trained, examined = stage.scenario(_scenario()), exam.scenario(_scenario())
     assert examined.teams == trained.teams == (ATTACK, DEFEND)
     assert examined.settings == trained.settings
-    assert examined.settings.wave_count_attackers == 0
+    assert not examined.settings.capture_respawns
     assert [s.objective for s in examined.sim_map.stages] == [s.objective for s in trained.sim_map.stages]
     assert all(s.objective is None for s in examined.sim_map.stages)
     assert np.array_equal(examined.sim_map.ray_visibility, trained.sim_map.ray_visibility)  # type: ignore[arg-type]

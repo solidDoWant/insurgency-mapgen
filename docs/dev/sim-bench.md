@@ -6,7 +6,7 @@ For: developers of the simulator and the operator who runs the GPU half.
 
 ## The scenario
 
-The bench plays rounds of one simulator map. Attackers walk to the objective of the active stage by the quickest path and wait there. Defenders stand where they spawn. By default each side has 6 agents with rifles. Each objective gets 900 game seconds: the round clock resets at each capture. Sight is the ray matrix of the map, with no ray refinement. Counterattacks, `bm2_respawn` and the lives respawn mode are not in this benchmark core, so a scenario refuses settings that turn them on. The core includes movement, sight, the engagement model, captures, caches, stages and waves.
+The bench plays rounds of one simulator map. Attackers walk to the objective of the active stage by the quickest path and wait there. Defenders stand where they spawn. By default each side has 6 agents with rifles. Each objective gets 900 game seconds: the round clock resets at each capture. Sight is the ray matrix of the map, with no ray refinement. Counterattacks, `bm2_respawn` and the lives respawn mode are not in this benchmark core, so a scenario refuses settings that turn them on. The core includes movement, sight, the engagement model, captures, caches, stages, the respawns at a capture and elimination.
 
 The core uses 32-bit floats. The same seed gives the same bytes on the same backend and device. A round depends on the seed and its index only, not on the batch size.
 

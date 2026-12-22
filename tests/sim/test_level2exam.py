@@ -32,6 +32,8 @@ from mapgen.sim.settings import SETTING_RANGES
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 CONFIG = Level2Config(stage=LEVEL2_STAGES[1], attackers=3, defenders=3)
 BUDGET_OK = 0.5
+# Long enough for the slowest capture time of the sweep: 60 s with one attacker in the zone.
+EXAM_SECONDS = 90.0
 
 pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
 
@@ -44,7 +46,7 @@ def _sim() -> SimMap:
 @pytest.fixture(autouse=True)
 def _small_sweeps(monkeypatch: pytest.MonkeyPatch) -> None:
     """One numeric sweep and one switch keep the exam short; the cross cells stay whole."""
-    monkeypatch.setattr(level2exam, "SWEEP_NUMERIC", ("wave_count_attackers",))
+    monkeypatch.setattr(level2exam, "SWEEP_NUMERIC", ("capture_time",))
     monkeypatch.setattr(level2exam, "SETTING_SWITCHES", ("bm2_respawn",))
 
 
@@ -66,7 +68,7 @@ def _exam(benchmark: str) -> bytes:
         maps={"fixture_checkpoint": sim},
         inference_p99_ms=BUDGET_OK,
         rounds=2,
-        seconds=45.0,
+        seconds=EXAM_SECONDS,
         config=CONFIG,
         benchmark=_idle if benchmark == "idle" else scripted_commander,
     )
@@ -143,16 +145,16 @@ def test_the_cells_cross_tiers_with_skills_and_sweep_both_ends_of_every_range() 
     names = list(level2exam.cells(CONFIG))
     assert {"cross/weak/high", "cross/strong/low", "cross/mid/mixed"} <= set(names)
     assert {
-        "sweep/wave_count_attackers/low",
-        "sweep/wave_count_attackers/centre",
-        "sweep/wave_count_attackers/high",
+        "sweep/capture_time/low",
+        "sweep/capture_time/centre",
+        "sweep/capture_time/high",
     } <= set(names)
     assert {"sweep/bm2_respawn/on", "sweep/bm2_respawn/off"} <= set(names)
-    low = level2exam.cells(CONFIG)["sweep/wave_count_attackers/low"][2]
-    high = level2exam.cells(CONFIG)["sweep/wave_count_attackers/high"][2]
-    assert (low.wave_count_attackers, high.wave_count_attackers) == (
-        SETTING_RANGES["wave_count_attackers"].low,
-        SETTING_RANGES["wave_count_attackers"].high,
+    low = level2exam.cells(CONFIG)["sweep/capture_time/low"][2]
+    high = level2exam.cells(CONFIG)["sweep/capture_time/high"][2]
+    assert (low.capture_time, high.capture_time) == (
+        SETTING_RANGES["capture_time"].low,
+        SETTING_RANGES["capture_time"].high,
     )
 
 
@@ -162,7 +164,7 @@ def _results(success: dict[str, float]) -> dict[str, dict[str, float]]:
 
 def _flat(value: float, centre: float = 0.5) -> dict[str, float]:
     out = dict.fromkeys(level2exam.cells(CONFIG), value)
-    out["sweep/wave_count_attackers/centre"] = centre
+    out["sweep/capture_time/centre"] = centre
     return out
 
 
@@ -182,9 +184,9 @@ def test_the_numeric_rules_hold_at_their_limits_and_fail_one_step_over() -> None
 
     # A sweep end at exactly the floor of the centre, then under it.
     flat = _flat(0.8, centre=0.8)
-    flat["sweep/wave_count_attackers/high"] = 0.8 * level2exam.SWEEP_FLOOR
+    flat["sweep/capture_time/high"] = 0.8 * level2exam.SWEEP_FLOOR
     assert level2exam.pass_rules(_results(flat), bench, 0.5, 2.0)["no_collapse_across_settings"]
-    flat["sweep/wave_count_attackers/high"] = 0.8 * level2exam.SWEEP_FLOOR - 0.01
+    flat["sweep/capture_time/high"] = 0.8 * level2exam.SWEEP_FLOOR - 0.01
     assert not level2exam.pass_rules(_results(flat), bench, 0.5, 2.0)["no_collapse_across_settings"]
 
     # The inference budget: under passes, at the budget fails.
@@ -209,7 +211,7 @@ def test_a_cell_with_other_server_settings_compiles_nothing() -> None:
     commander = scripted_commander(sim)
     config = dataclasses.replace(CONFIG, time_limit=20.0)
     centre = level2exam.centre_settings(config.settings)
-    other = dataclasses.replace(centre, capture_time=21.0, speedup_rate=0.1, wave_count_attackers=7)
+    other = dataclasses.replace(centre, capture_time=21.0, speedup_rate=0.1, round_time=700.0)
     level2exam.play_cell(sim, config, commander, ("strong", "mid", centre), 3)
     drain_compiles()
     level2exam.play_cell(sim, config, commander, ("strong", "mid", other), 3)
@@ -260,7 +262,7 @@ def test_the_exam_played_in_worker_processes_has_the_bytes_of_the_serial_exam() 
         maps={"fixture_checkpoint": _sim()},
         inference_p99_ms=BUDGET_OK,
         rounds=2,
-        seconds=45.0,
+        seconds=EXAM_SECONDS,
         config=CONFIG,
         workers=2,
     )
