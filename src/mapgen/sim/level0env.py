@@ -103,6 +103,7 @@ from mapgen.sim.jaxmotor import (
     look_at,
     motor_state,
     motor_step,
+    standing_on_ladder,
     teacher_view_change,
     to_world,
 )
@@ -2967,6 +2968,8 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
     if state.order is not None:
         # The speed, the stance and the fire mode are the resolved order's: the motor applies them, as under level 1.
         applied = applied._replace(**level0order.gait_fields(resolved_order(state)[0]))
+    if state.climb_link is not None:
+        applied = standing_on_ladder(applied, state.climb_link[LEARNER] >= 0)
     now = state.time
     learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
     before = learner

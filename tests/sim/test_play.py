@@ -375,11 +375,13 @@ def test_flagged_rounds_are_not_recorded_when_the_cap_is_zero(tmp_path: Path) ->
 
 
 def test_the_replay_caption_names_the_flags_of_the_round(tmp_path: Path) -> None:
-    # Round 0 is over in 2 s with no flag, and round 1 stalls.
-    _, arrays, records = play.play(_scenario(), seed=SEED, rounds=6, record=(0, 1), sanity=STRICT)
+    # The bots wait for the rack of their guns at the start, so a limit under 2 s flags nearly every round. With 2 s
+    # round 0 has no flag, and in round 2 a bot stalls longer than its rack.
+    sanity = replace(STRICT, stall_seconds=2.0)
+    _, arrays, records = play.play(_scenario(), seed=SEED, rounds=6, record=(0, 2), sanity=sanity)
     assert not records[0]["flags"].any()
-    assert records[1]["flags"][0]
-    assert records[1]["flags"].tolist() == arrays["flags"][1].tolist()
+    assert records[2]["flags"][0]
+    assert records[2]["flags"].tolist() == arrays["flags"][2].tolist()
 
 
 def _play_command(folder: Path, *seed: str) -> tuple[bytes, bytes, str]:

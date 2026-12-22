@@ -78,6 +78,7 @@ from mapgen.sim.jaxmotor import (
     lagged_point,
     motor_state,
     motor_step,
+    standing_on_ladder,
 )
 from mapgen.sim.level0env import (
     DEFAULT_RAY_STEP,
@@ -898,7 +899,7 @@ class Level0Hook:
         guard, intents = self._unstuck(mine, intents, positions[p], walk_to, has_walk, tick)
         keys = jax.random.split(jax.random.fold_in(key, MOTOR_STREAM), p.shape[0])
         wall = self._wall_ahead(motors, core["gun_length"][p])
-        intents = self._bipod_in_hand(core, intents)
+        intents = standing_on_ladder(self._bipod_in_hand(core, intents), mine["climb_link"] >= 0)
         surface = self._bipod_surface(motors, intents)
         intents = held_by_bipod(intents, motors.bipod_stance, surface)
         has_walk = has_walk & (intents.move_to >= 0)
