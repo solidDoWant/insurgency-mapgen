@@ -58,5 +58,5 @@
   "mesh_sha256": "1d63fd032f3badb31b6782a42d6e7cce24a47f7e29552010e8b65a90951e95d4",
   "nav_sha256": null,
   "schema": "mapgen.sim.hull-links",
-  "version": 9
+  "version": 10
 }

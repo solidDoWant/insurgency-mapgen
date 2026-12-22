@@ -469,7 +469,7 @@ rows:
     rule: A door opens and closes in a time. A player opens it by touch, by use or by coming near.
     source: engine
     value: "Sliding door (`func_door`): on touch, open 1.20 s, pass 1.46 s. When near, open 0.64 s, pass 1.47 s. Both close after 3.63 s. Rotating door (`func_door_rotating`): on touch, open 1.48 s, pass 1.21 s. On use, open 0.92 s, pass 1.31 s. Both close after 3.91 s. The simulator has three of the four. The door that opens when near has a trigger that opens it, so the simulator reads it as a door that no player opens. A bot uses a door by walking into it. The times are of the doors of the test map: a door with another speed or size takes another time in the game. Each crossing of a route costs open plus pass, because the door closes again."
-    implemented_at: [mapgen.sim.doors.DOOR_TIMES, mapgen.sim.doors.ROTATING_TOUCH]
+    implemented_at: [mapgen.sim.doors.DOOR_TIMES]
     engine_check: tests/sim/test_door_walk.py::test_a_door_opens_and_closes_in_the_measured_times
     parity_case: unguarded
     used_by: [level0, level1, level2]
