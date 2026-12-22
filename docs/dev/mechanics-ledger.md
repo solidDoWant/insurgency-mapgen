@@ -274,7 +274,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 ## Shared rules with no parity case
 
-45 rules that more than one level plays have no guard case:
+46 rules that more than one level plays have no guard case:
 
 - `move.step_height`
 - `move.players_block`
