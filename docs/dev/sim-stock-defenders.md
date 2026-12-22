@@ -1,6 +1,6 @@
 # Stock-defender policy
 
-In the engine, the defenders of a calibration round are the game's stock Insurgent bots. The stock-defender policy models them in the simulator. Calibration and the ranking test use it for the defenders. The scripted defenders (`sim-scripted.md`) stay for training and the exploit search.
+In the engine, the defenders of a calibration round are the game's stock Insurgent bots. The stock-defender policy models them in the simulator. Calibration and the ranking test use it for the defenders. The scripted defenders (`sim-scripted.md`) stay for training and the exploit search. Level 2 also trains against the stock defenders, in about 15% of the episodes of the attack side.
 
 The policy is in `mapgen.sim.jaxstock`. It is a pure JAX function with the same contract as the JAX scripted policies (`TeamObservations` in, `TeamOrders` out). `stock_policies` builds the policy hook of the JAX core with the scripted attackers and the stock defenders.
 
