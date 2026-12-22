@@ -198,14 +198,17 @@ BIG_ROUND_PLAYERS = 8
 BIG_ROUND_SAMPLES = 2_800_000
 BIG_ROUND_EVENTS = 200_000
 
+# The child reads VmHWM, the peak of its own memory. `ru_maxrss` outlives exec, so in a child it starts at the peak of
+# the pytest process that started it.
 _CHILD = """
-import resource, sys
+import sys
 sys.path[:0] = sys.argv[2:4]
 from pathlib import Path
 from mapgen.build.trace_ingest import DirectoryStore, ingest_pass
 store = DirectoryStore(Path(sys.argv[1]))
 found = ingest_pass(store, "v2/", "reader-1")
-print(found.ingested, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024)
+peak = next(line for line in Path("/proc/self/status").read_text().splitlines() if line.startswith("VmHWM"))
+print(found.ingested, int(peak.split()[1]) // 1024)
 """
 
 
