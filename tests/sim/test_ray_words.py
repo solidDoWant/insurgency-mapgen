@@ -81,6 +81,7 @@ READERS: Final[dict[str, str]] = {
     "scripts/sim/measure-human-limits.py Geometry.open visible_many": "view",
     "sim/bipod.py can_deploy.clear_ahead line_clear": "bipod",
     "sim/bipod.py can_deploy.rests line_clear": "bipod",
+    "sim/cacheattack.py cache_reach ray_visibility": "thing",
     "sim/climbs.py apply_climbs ray_visibility": HANDS_ON,
     "sim/doors.py apply_doors ray_visibility": HANDS_ON,
     "sim/evolve.py with_rays ray_visibility": HANDS_ON,
@@ -180,6 +181,7 @@ UNREAD: Final = {"walls_on_line": "bullet"}
 WAITS: Final[dict[str, str]] = {
     "sim/bipod.py can_deploy.clear_ahead line_clear": "gear",
     "sim/bipod.py can_deploy.rests line_clear": "gear",
+    "sim/cacheattack.py cache_reach ray_visibility": "level2",
     "sim/jaxbatch.py JaxPolicies._perceive_fire no_wall": "engine",
     # The area table, which only a world without a hull field reads.
     "sim/jaxexplosives.py JaxExplosives._shift JaxExplosives._sight": "blast",
