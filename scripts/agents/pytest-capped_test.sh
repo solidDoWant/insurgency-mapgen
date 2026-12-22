@@ -9,6 +9,7 @@ script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pytest-capped.sh"
 FAKE_REAL_ENV=$(command -v env)
 export FAKE_REAL_ENV
 work=$(mktemp -d)
+export RUN_CAPPED_QUEUE=$work/queue
 trap '[[ -s $work/uv.pid ]] && kill -KILL "$(cat "$work/uv.pid")" 2>/dev/null; rm -rf "$work"' EXIT
 mkdir "$work/bin" "$work/tmp" "$work/home"
 # The script keeps a cache in the home folder.

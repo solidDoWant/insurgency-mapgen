@@ -8,6 +8,7 @@
 #    functions) and deletes it.
 #  - It runs the command in its own process group, and on TERM, INT or HUP stops
 #    that whole group, so a killed run never leaves a process behind in the scope.
+#  - RUN_CAPPED_TIMEOUT, when set, limits the command's time.
 #  - It reads the scope's own memory.events before the scope goes away: oom_kill
 #    counts kills of any process in the cgroup, including the command's children.
 #    RUN_CAPPED_EVENTS names the events file in the shell tests. Its `oom`
@@ -32,7 +33,7 @@ pending=
 set -m
 relay() { kill -TERM -- "-$child" 2>/dev/null; }
 trap 'pending=TERM; [[ -n $child ]] && relay' TERM INT HUP
-nice -n 19 "$@" &
+nice -n 19 ${RUN_CAPPED_TIMEOUT:+timeout -k 10 "$RUN_CAPPED_TIMEOUT"} "$@" &
 child=$!
 [[ -n $pending ]] && relay
 wait "$child"
@@ -42,6 +43,9 @@ while kill -0 "$child" 2>/dev/null; do
 	wait "$child"
 	status=$?
 done
+if [[ -n ${RUN_CAPPED_TIMEOUT:-} && $status -eq 124 ]]; then
+	echo "$RUN_CAPPED_NAME: the run was stopped after its time limit of $RUN_CAPPED_TIMEOUT." >&2
+fi
 events=${RUN_CAPPED_EVENTS:-/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.events}
 kills=$(awk '$1 == "oom_kill" {print $2}' "$events" 2>/dev/null)
 if [ "${kills:-0}" -gt 0 ]; then

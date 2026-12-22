@@ -24,6 +24,7 @@ class TimedOutRun(unittest.TestCase):
             env["SCOREBOARD_TIMEOUT"] = "1s"
             env["SCOREBOARD_OUT"] = str(pathlib.Path(tmp) / "out")
             env["PHASE"] = "1"
+            env["RUN_CAPPED_QUEUE"] = str(pathlib.Path(tmp) / "queue")
             result = subprocess.run(
                 [str(ROOT / "scripts" / "scoreboard.sh")],
                 env=env,

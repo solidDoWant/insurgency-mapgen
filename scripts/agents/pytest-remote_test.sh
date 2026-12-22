@@ -62,6 +62,8 @@ grep -q 'git checkout .* && touch \.' "$work/log.checkout" || fail "the checkout
 grep -qE -- '(^| )-O ' "$work/log.rsync" || fail "the copy sets the folder's time to that of the source"
 run -q -p no:cacheprovider tests/sim/test_a.py::test_b
 went remote "a run with a plugin option"
+RUN_CAPPED_TIMEOUT=15m run tests/sim
+grep -qF 'RUN_CAPPED_TIMEOUT=15m' "$work/out" || fail "the runner does not get the time limit"
 FAKE_STATUS=1 run tests/sim
 [[ $got -eq 1 ]] || fail "test failure: exit $got, want 1"
 went remote "a failing run"

@@ -10,10 +10,18 @@
 # run for memory, the script prints one line that says so and exits non-zero.
 # When `sudo -n` does not work (CI, a laptop), it warns and runs the command
 # without a cap. Every run's scope sits in one shared slice (RUN_CAPPED_SLICE,
-# default mapgen-capped.slice) whose MemoryMax (RUN_CAPPED_SLICE_MAX, default 8G,
-# about half the VM) is set at each start, so all capped runs together fit the VM
-# and a full slice kills a process inside the slice, never the sessions or the
-# scheduler. A cap above that budget is refused. Interactive runs (--pdb, input from a terminal) are not
+# default mapgen-capped.slice) whose MemoryMax (RUN_CAPPED_SLICE_MAX, default 10G
+# of the VM's 16G; the agents, lint and the rest of the VM need about 5G) is set
+# at each start, so all capped runs together fit the VM and a full slice kills a process inside the slice, never the sessions or the
+# scheduler. A cap above that budget is refused.
+#
+# At most RUN_CAPPED_SLOTS runs (default 4) go at once, so that they fit the budget:
+# 99 of 100 runs peak below 2.5G. The others wait their turn, first come,
+# first served (run-queue.sh). A capped run inside a capped run uses its parent's
+# slot. RUN_CAPPED_TIMEOUT (for example 15m) stops the command after that time;
+# the wait in the queue does not count, as it would with `timeout` around this script.
+#
+# Interactive runs (--pdb, input from a terminal) are not
 # supported. RUN_CAPPED_NAME (default run-capped) names the scope and prefixes
 # messages.
 set -uo pipefail
@@ -28,10 +36,10 @@ fi
 
 if ! sudo -n true 2>/dev/null; then
 	echo "$name: warning: 'sudo -n' does not work here, so there is NO memory cap on this run." >&2
-	exec nice -n 19 "$@"
+	exec nice -n 19 ${RUN_CAPPED_TIMEOUT:+timeout -k 10 "$RUN_CAPPED_TIMEOUT"} "$@"
 fi
 
-budget=${RUN_CAPPED_SLICE_MAX:-8G}
+budget=${RUN_CAPPED_SLICE_MAX:-10G}
 slice=${RUN_CAPPED_SLICE:-mapgen-capped.slice}
 cap_bytes=$(numfmt --from=iec "$cap" 2>/dev/null)
 budget_bytes=$(numfmt --from=iec "$budget" 2>/dev/null)
@@ -43,6 +51,18 @@ if ((cap_bytes > budget_bytes)); then
 	echo "$name: a cap of $cap is above the shared budget of $budget for all capped runs; use $budget or less." >&2
 	exit 2
 fi
+
+# shellcheck source=scripts/agents/run-queue.sh
+source "$here/run-queue.sh"
+queue=${RUN_CAPPED_QUEUE:-/tmp/mapgen-run-queue}
+exec {run_queue_fd}</dev/null
+if [[ -z ${RUN_CAPPED_SLOT_HELD:-} ]]; then
+	if ! mkdir -p "$queue" || ! run_queue_enter "$queue" "${RUN_CAPPED_SLOTS:-4}" "$name" "$*"; then
+		echo "$name: warning: cannot use the run queue in $queue; starting without it." >&2
+	fi
+	export RUN_CAPPED_SLOT_HELD=1
+fi
+
 if ! sudo -n systemctl start "$slice" || ! sudo -n systemctl set-property --runtime "$slice" "MemoryMax=$budget" MemorySwapMax=0; then
 	echo "$name: could not set up the shared memory slice $slice." >&2
 	exit 1
@@ -73,7 +93,7 @@ sudo -n systemd-run --scope -q --expand-environment=no --slice="$slice" --unit="
 	-p "MemoryMax=$cap" -p MemorySwapMax=0 -p OOMPolicy=continue \
 	--uid="$(id -u)" --gid="$(id -g)" \
 	-E "RUN_CAPPED_CAP=$cap" -E "RUN_CAPPED_BUDGET=$budget" -E "RUN_CAPPED_NAME=$name" -E "RUN_CAPPED_ENVFILE=$envfile" -- \
-	bash "$here/run-capped-inner.sh" "$@" &
+	bash "$here/run-capped-inner.sh" "$@" {run_queue_fd}>&- &
 sudo_pid=$!
 [[ -n $pending ]] && kill -TERM "$sudo_pid" 2>/dev/null
 wait "$sudo_pid"
