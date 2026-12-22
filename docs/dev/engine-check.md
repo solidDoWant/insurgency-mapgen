@@ -97,7 +97,7 @@ Each bullet writes a `damage_shot` line (see [`puppet-protocol.md`](puppet-proto
 
 ### Damage through a wall
 
-To measure the health that a bullet takes after it goes through wood, add `"damage_walls": true`. The damage runs then fire only at the three wall stations of `fixture_measure`: one with no wall, one with a wood wall 4 units thick and one with a wood wall 12 units thick. The target stands behind the wall, 200 units from the shooter, and wears no armour. For this reason, the service refuses `damage_walls` together with `damage_armour` or `damage_distances`. Each weapon fires 10 shots at each station, or the number in `damage_shots`. This example measures the case "Wall use" of [`bullet-penetration.md`](bullet-penetration.md):
+To measure the health that a bullet takes after it goes through a wall, add `"damage_walls": true`. The damage runs then fire only at the three wall stations of `fixture_measure`: one with no wall, one with a wall 4 units thick and one with a wall 12 units thick. The walls have a wood texture, but the game gives them the default material (see [`bullet-penetration.md`](bullet-penetration.md)). The target stands behind the wall, 200 units from the shooter, and wears no armour. For this reason, the service refuses `damage_walls` together with `damage_armour` or `damage_distances`. Each weapon fires 10 shots at each station, or the number in `damage_shots`. This example measures the case "Wall use" of [`bullet-penetration.md`](bullet-penetration.md):
 
 ```json
 {"map_name": "fixture_measure", "weapons": {...}, "theater": "NAME",
