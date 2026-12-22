@@ -817,12 +817,16 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     climbing: Any = False,
     bipod_surface: Any = False,
     melee: Any = None,
+    kick_ahead: Any = None,
 ) -> MotorState:
     """Move and turn one bot for the step that ends at `now + dt`.
 
     With `pellet_punch` (P x 2: the yaw and pitch turn of each pellet slot of a `hits` model with pellets) the round
     is P pellets, each leaving by its own turn; `hits.pellet_mask` says which slots the weapon fires. The round
     is on target when any fired pellet is, and its damage is the sum of the pellets' damage.
+
+    `kick_ahead` (2) is the yaw and pitch by which the kick of the last round still turns the view between the bot's own
+    turn and this step's round (`mapgen.sim.level0recoil.kick_before_shot`).
 
     With `melee` (2: a melee weapon's reach and damage) the shot is a swing: the box test of `melee_hits` replaces
     the bullet and hit-box tests (`hits` and `pellet_punch` are not read), and `landing` holds the chest group and the
@@ -1003,6 +1007,9 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     # Every aimer, scripted or learned, turns within the same human limit for its state.
     limit = view_limit(ordered_stance, step_length > 0.0, sprinting, state.turn_rate, dt)
     bullets = jnp.zeros(2, jnp.float32) if state.punch is None else state.punch
+    if kick_ahead is not None:
+        bullets = bullets + kick_ahead
+        pellet_punch = None if pellet_punch is None else pellet_punch + kick_ahead
     if intent.view_change is None:
         yaw_l, pitch_l = look_at(new, lagged_point(track_times, track_points, now - state.tracking_lag))
         yaw_t, pitch_t = look_at(new, target)

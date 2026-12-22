@@ -783,11 +783,11 @@ rows:
     used_by: [level0]
     owner: "#50: signed as out"
   - id: w7.recoil_view_kick
-    rule: "Each round kicks the view up and sideways by a random draw from the weapon's ranges."
+    rule: "Each round kicks the view up and sideways by a random draw from the weapon's ranges. The kick turns the view over 7 server ticks. A round that leaves earlier than that replaces it."
     source: theater
-    value: "theater recoil ranges. Levels 0 and 1: under the level 0 hook a learner's view takes the kick of the rounds the engagement counted on the step before. Level 2 has no learner."
+    value: "theater recoil ranges, times 1.8496 for a kick that plays to its end and 1.7285 for one that the next round replaces after 6 ticks (static read; a client rose 1.43 on the m249 and 1.74 on the m4a1). A step turns the view by what plays in it, and the rest comes in the next step. Levels 0 and 1 use one order: the rounds leave, the kick turns the view, the bot looks, the bot turns. The part that plays between the bot's turn and its next round turns that round and is not seen before. Level 2 has no learner."
     implemented_at: [mapgen.sim.level0recoil.after_shots]
-    engine_check: none
+    engine_check: tests/sim/test_level0_recoil.py::test_held_fire_climbs_as_far_as_the_client_measured
     parity_case: recoil_view_climb
     used_by: [level0, level1]
     owner: "#3928"

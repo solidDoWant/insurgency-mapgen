@@ -2662,6 +2662,8 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
             )
         )
     lowering: dict[str, Any] = {} if held.weapon_ready_at is None else {"wall_ahead": _wall_ahead(state, before)}
+    if state.recoil is not None:
+        lowering["kick_ahead"] = level0recoil.kick_before_shot(_recoil_table_of(state), state.recoil)
     if before.bipod_stance is not None and applied.bipod is not None:
         # Only a weapon with a bipod takes the order: going prone deploys with no test of the surface.
         applied = applied._replace(bipod=applied.bipod & _recoil_table_of(state).has_bipod)
@@ -3055,6 +3057,8 @@ def _play_step(  # noqa: PLR0915
             speed=jnp.linalg.norm(velocity, axis=-1),
             lean=0.0 if learner.lean is None else learner.lean,
             deployed=None if learner.bipod_stance is None else learner.bipod_stance >= 0,
+            # The gun counts this step's time from its start.
+            first=jnp.maximum(gun["shot_at"][0], 0.0),
         )
         kicked_yaw, kicked_pitch = clamp_view(learner.yaw + kick[0], learner.pitch + kick[1])
         learner = learner._replace(yaw=kicked_yaw, pitch=kicked_pitch, fired=learner.fired & (shots > 0))

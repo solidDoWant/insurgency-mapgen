@@ -40,7 +40,7 @@ def _table(**over: Any) -> lr.RecoilTable:
 
 
 def _state(pitch: float = 0.0, shots: int = 0, since: float = 0.0) -> lr.RecoilState:
-    return lr.RecoilState(F(pitch), jnp.int32(shots), F(since))
+    return lr.RecoilState(F(pitch), jnp.int32(shots), F(since), jnp.zeros(2, F), F(lr.LONG_AGO))
 
 
 def test_the_aim_punch_builds_up_over_a_burst_by_the_additive_factor() -> None:
@@ -57,10 +57,49 @@ def test_the_aim_punch_builds_up_over_a_burst_by_the_additive_factor() -> None:
 def test_the_rest_of_the_kick_turns_the_view_and_a_replaced_kick_turns_it_less() -> None:
     table = _table(lateral=[1.0, 1.0])
     _, one = lr.after_shots(table, _state(), jnp.int32(1), KEY, 0.1)
-    # The view gets (1 - 0.5) of the kick: 1.0 up and 0.5 sideways, 1.8496 times.
-    assert np.asarray(one).tolist() == pytest.approx([-0.5 * lr.KICK_FULL, 1.0 * lr.KICK_FULL])
-    _, two = lr.after_shots(table, _state(), jnp.int32(2), KEY, 0.1)
-    assert float(two[1]) == pytest.approx(1.0 * (lr.KICK_REPLACED + lr.KICK_FULL))
+    # The view gets (1 - 0.5) of the kick: 1.0 up and 0.5 sideways, times what has played of the kick by the end of the
+    # step: 6.4 of its 7 ticks.
+    played = float(lr.turn_after(0.1))
+    assert 1.7285 < played < lr.KICK_FULL
+    assert np.asarray(one).tolist() == pytest.approx([-0.5 * played, 1.0 * played])
+    # The second round leaves 6 ticks after the first one; its own kick has played for 1/160 s when the step ends.
+    after, two = lr.after_shots(table, _state(), jnp.int32(2), KEY, 0.1)
+    assert float(two[1]) == pytest.approx(1.7285 + float(lr.turn_after(0.1 - 6 / 64)), abs=1e-3)
+    # A step later it has played for 6.8 of its 7 ticks, so the end of it comes in the step after.
+    still, rest = lr.after_shots(table, after, jnp.int32(0), KEY, 0.1)
+    _, end = lr.after_shots(table, still, jnp.int32(0), KEY, 0.1)
+    assert float(two[1] + rest[1] + end[1]) == pytest.approx(1.7285 + lr.KICK_FULL, abs=1e-3)
+
+
+@pytest.mark.parametrize("first", [0.0, 0.03, 0.09])
+def test_a_single_shot_turns_the_view_by_the_full_kick_over_two_steps(first: float) -> None:
+    after, kick = lr.after_shots(_table(), _state(), jnp.int32(1), KEY, 0.1, first=first)
+    assert float(kick[1]) == pytest.approx(float(lr.turn_after(0.1 - first)), abs=1e-3)
+    still, rest = lr.after_shots(_table(), after, jnp.int32(0), KEY, 0.1)
+    assert float(kick[1] + rest[1]) == pytest.approx(1.8496, abs=1e-3)
+    _, none = lr.after_shots(_table(), still, jnp.int32(0), KEY, 0.1)
+    assert float(none[1]) == pytest.approx(0.0, abs=1e-5)
+
+
+def test_the_kick_that_plays_before_the_next_round_turns_that_round_off_the_view() -> None:
+    # A round 0.03 s before the end of the step, 6 ticks to the next one: the rest of the 6 ticks is still to come.
+    after, seen = lr.after_shots(_table(), _state(), jnp.int32(1), KEY, 0.1, first=0.07)
+    to_come = lr.kick_before_shot(_table(), after)
+    assert float(seen[1] + to_come[1]) == pytest.approx(1.7285, abs=1e-3)
+    # A round that leaves later than the kick lasts has nothing to come.
+    later, _ = lr.after_shots(_table(), after, jnp.int32(0), KEY, 0.1)
+    assert np.asarray(lr.kick_before_shot(_table(), later)).tolist() == pytest.approx([0.0, 0.0])
+
+
+# The client check: how far the view rose in held fire, as a multiple of the sum of the drawn view kicks.
+@pytest.mark.parametrize(("weapon", "measured"), [("weapon_m249", 1.43), ("weapon_m4a1", 1.74)])
+def test_held_fire_climbs_as_far_as_the_client_measured(weapon: str, measured: float) -> None:
+    from tests.sim import parity_world  # noqa: PLC0415
+
+    held = parity_world.hold_level0(26, weapon)
+    assert held.fired > 20
+    # Every round of the helper draws 2.7 degrees up, and half of it is the aim punch.
+    assert held.climbed / (held.fired * 2.7 * 0.5) == pytest.approx(measured, rel=0.03)
 
 
 def test_the_aim_punch_waits_for_the_delay_then_decays_faster_with_the_shot_count() -> None:
@@ -248,11 +287,11 @@ def test_a_replaced_kick_turns_the_view_by_the_ticks_of_the_fire_cycle() -> None
     assert lr.replaced_turn(6 / 64) < lr.replaced_turn(7 / 64) == pytest.approx(lr.KICK_FULL, abs=1e-3)
 
 
-def test_the_table_of_a_weapon_takes_the_replaced_turn_from_its_cycle() -> None:
-    assert float(lr.table_of("weapon_m249").replaced) == pytest.approx(lr.replaced_turn(0.0774), abs=1e-3)
-    two = _table(replaced=1.0, lateral=[1.0, 1.0])
-    _, kick = lr.after_shots(two, _state(), jnp.int32(2), KEY, 0.1)
-    assert float(kick[1]) == pytest.approx(1.0 + lr.KICK_FULL)
+def test_the_table_of_a_weapon_takes_the_time_between_rounds_from_its_cycle() -> None:
+    assert float(lr.table_of("weapon_m249").cycle) == pytest.approx(5 / 64)
+    after, kick = lr.after_shots(_table(cycle=5 / 64), _state(), jnp.int32(2), KEY, 0.1)
+    assert float(kick[1]) == pytest.approx(1.43 + float(lr.turn_after(0.1 - 5 / 64)), rel=0.01)
+    assert float(after.played) == pytest.approx(0.1 - 5 / 64)
 
 
 def _factors(base: float = 1.0, move: float = 1.5, stand: float = 1.0, crouch: float = 0.75, cap: float = 2.0) -> Any:
@@ -283,8 +322,9 @@ def test_the_scale_multiplies_the_vertical_and_lateral_kick() -> None:
     table = _table(lateral=[1.0, 1.0])._replace(by_weight=_factors())
     st, kick = lr.after_shots(table, _state(), jnp.int32(1), KEY, 0.1, crouched=False, speed=180.0)
     # Vertical 2 x 1.5 = 3, of which 0.5 is the aim punch; the view gets the other half of 3 up and 1.5 sideways.
+    played = float(lr.turn_after(0.1))
     assert float(st.pitch) == pytest.approx(1.5)
-    assert np.asarray(kick).tolist() == pytest.approx([-0.75 * lr.KICK_FULL, 1.5 * lr.KICK_FULL])
+    assert np.asarray(kick).tolist() == pytest.approx([-0.75 * played, 1.5 * played])
 
 
 def test_without_the_curves_the_stance_and_speed_change_nothing() -> None:

@@ -20,9 +20,13 @@ from mapgen.sim import explosives, level0env, level0weapons
 from mapgen.sim import sight as sightrule
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import DEFAULT_SMOKE_LIFE_TICKS
+from mapgen.sim.guns import Gun
 from mapgen.sim.hullfield import PAD, HullField, build_field
+from mapgen.sim.jaxguns import gun_state, gun_tables
 from mapgen.sim.jaxmotor import idle_intents
+from mapgen.sim.kits import attacker_weapons
 from mapgen.sim.level0hook import Level0Switches, scripted_level0
+from mapgen.sim.level0recoil import kick_before_shot
 from mapgen.sim.level1env import Action, Level0Plug, Level1Config, Level1Env, no_action
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.regionmap import region_sim_map
@@ -496,11 +500,150 @@ CLIMB_TICKS = 12
 UNKILLABLE = 1e5
 
 
+def _even(table: Any) -> Any:
+    """The recoil `table` with the same kick for every round and no spread, so that worlds with other random draws
+    compare."""
+    return table._replace(
+        vertical=jnp.full_like(table.vertical, 2.7),
+        lateral=jnp.full_like(table.lateral, 0.5),
+        aim_punch=jnp.full_like(table.aim_punch, 0.5),
+        spread=jnp.zeros_like(table.spread),
+    )
+
+
+def _start_level0(ticks: int, weapon: str) -> tuple[Any, Any]:
+    config = level0env.Level0Config(
+        batch=1,
+        episode_seconds=ticks * TICK + 2.0,
+        knob_ranges=GUN_NO_ERROR,
+        guns="full",
+        weapon=weapon,
+        map_seeds=1,
+    )
+    state, obs = level0env.reset(jax.random.key(3), config)
+    return state._replace(recoil_table=_even(state.recoil_table)), obs
+
+
+class HeldAlone(NamedTuple):
+    """What came of a learner of level 0 that held the trigger and asked for no turn."""
+
+    climbed: float  # degrees that its view went up
+    fired: int
+
+
+def hold_level0(ticks: int, weapon: str | None = None) -> HeldAlone:
+    """Level 0's learner after `ticks` steps of holding the trigger, with an even kick (`_even`)."""
+    state, obs = _start_level0(ticks, weapon or attacker_weapons(1)[0])
+    stepper = jax.jit(level0env.step)
+    start, clip = np.asarray(state.motors.pitch)[0, 0], np.asarray(state.gun["clip"])[0, 0]
+    for k in range(ticks):
+        action = level0env.scripted_policy(obs, jax.random.key(k))
+        action = action._replace(fire=jnp.ones_like(action.fire), view_change=jnp.zeros((1, 2), jnp.float32))
+        result = stepper(state, action)
+        state, obs = result.state, result.observation
+    return HeldAlone(
+        climbed=float(np.asarray(state.motors.pitch)[0, 0] - start),
+        fired=int(clip - np.asarray(state.gun["clip"])[0, 0]),
+    )
+
+
+def _ready_guns(env: Level1Env) -> None:
+    """Every gun of `env` as after its first draw, so that the first round does not wait for the rack of the spawn."""
+    held = _held_guns(env)
+    held["gun_wait"] = np.zeros_like(np.asarray(held["gun_wait"]))
+    held["gun_racked"] = np.ones_like(np.asarray(held["gun_racked"]))
+
+
 def _hold_trigger(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
     from mapgen.sim.level0order import to_intents  # noqa: PLC0415
 
     del params, own
     return to_intents(order)._replace(fire=jnp.bool_(True), view_change=jnp.zeros(2, jnp.float32)), carry
+
+
+def _even_recoil(env: Level1Env) -> Any:
+    """The level 0 hook of `env`, its learner's recoil made even. The recoil table is a constant of the compiled tick,
+    which envs over one level 0 can share, so `env` needs a level 0 of its own."""
+    hook = env._level0_hook
+    assert hook is not None
+    hook.recoil_tables = _even(hook.recoil_tables)
+    return hook
+
+
+# Guns whose rounds leave 6 and 13 server ticks apart.
+CORRECTED_CYCLES = {6: 6 / 64, 13: 13 / 64}
+
+
+def _slow_gun(ticks: int) -> Gun:
+    """A gun with this many server ticks between rounds, and as many magazines as the one it takes the place of."""
+    return Gun(cycle=CORRECTED_CYCLES[ticks], magazine=30, spares=4, chamber=False, tactical=1.0, empty=1.5)
+
+
+def corrected_level0(ticks: int, steps: int = 20) -> np.ndarray[Any, Any]:
+    """How far (degrees, up) each of a level 0 learner's rounds leaves off the level line, while the
+    learner holds the trigger and turns the pitch it reads back to 0. The gun fires every `ticks` server ticks."""
+    state, obs = _start_level0(steps, attacker_weapons(1)[0])
+    cycle = CORRECTED_CYCLES[ticks]
+    state = state._replace(
+        recoil_table=state.recoil_table._replace(cycle=jnp.float32(cycle)), gun_table=gun_tables([_slow_gun(ticks)])
+    )
+    stepper = jax.jit(level0env.step)
+
+    @jax.jit
+    def leaves(state: Any, action: Any) -> Any:
+        def one(s: Any, a: Any) -> Any:
+            learner = level0env._motor_phase(s, a).learner
+            return learner.pitch + learner.punch[1] + kick_before_shot(s.recoil_table, s.recoil)[1]
+
+        return jax.vmap(one, in_axes=(level0env.EPISODE_AXES, 0))(state, action)[0]
+
+    off = []
+    for k in range(steps):
+        action = level0env.scripted_policy(obs, jax.random.key(k))
+        turn = jnp.stack([jnp.zeros_like(obs.pitch), -obs.pitch], axis=-1)
+        action = action._replace(fire=jnp.ones_like(action.fire), view_change=turn)
+        pitch, clip = float(leaves(state, action)), int(state.gun["clip"][0, 0])
+        result = stepper(state, action)
+        state, obs = result.state, result.observation
+        if int(state.gun["clip"][0, 0]) < clip:
+            off.append(pitch)
+    return np.asarray(off)
+
+
+def _hold_and_correct(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
+    from mapgen.sim.level0order import to_intents  # noqa: PLC0415
+
+    del params
+    turn = jnp.stack([jnp.float32(0.0), -own.view[1]])
+    return to_intents(order)._replace(fire=jnp.bool_(True), view_change=turn), carry
+
+
+def corrected_level1(ticks: int, steps: int = 20) -> np.ndarray[Any, Any]:
+    """`corrected_level0` in level 1's world."""
+    source = yard(sees=True)
+    env = level1_env(source, FLOOR_START, functools.partial(_hold_and_correct))
+    hook = _even_recoil(env)
+    hook.recoil_tables = hook.recoil_tables._replace(
+        cycle=jnp.full_like(hook.recoil_tables.cycle, CORRECTED_CYCLES[ticks])
+    )
+    gun = _slow_gun(ticks)
+    tables = gun_tables([gun, gun])
+    level1_engagement(env)._guns = tables
+    held = _held_guns(env)
+    for name, value in gun_state([gun, gun], tables, 1, bursting=True).items():
+        if "gun_" + name in held:
+            held["gun_" + name] = jnp.asarray(value)
+    stay = move_to_area(env, nearest_area(source, FLOOR_START))
+    off = []
+    for _ in range(steps):
+        health = np.asarray(env.batch.state["health"]).copy()
+        health[:, 1] = UNKILLABLE
+        env.batch.state["health"] = health
+        env.step(stay)
+        state = env.batch.state
+        if int(np.asarray(state["shots_fired"])[0, 0]):
+            off.append(float(np.asarray(state["view"])[0, 0, 1] + np.asarray(state["kick_ahead"])[0, 0, 1]))
+    return np.asarray(off)
 
 
 def climb_level1(ticks: int = CLIMB_TICKS) -> float:
@@ -512,7 +655,7 @@ def climb_level1(ticks: int = CLIMB_TICKS) -> float:
     start, fired = 0.0, 0
     for k in range(ticks + 1):
         health = np.asarray(env.batch.state["health"]).copy()
-        health[:, 1] = 1e6
+        health[:, 1] = UNKILLABLE
         env.batch.state["health"] = health
         env.step(stay)
         if k == 0:
@@ -843,6 +986,7 @@ def hold_level1(
         lateral=table.lateral * kick,
         aim_punch=table.aim_punch if punch_share is None else jnp.full_like(table.aim_punch, punch_share),
     )
+    _ready_guns(env)
     stay = move_to_area(env, nearest_area(source, FLOOR_START))
     slot = env.batch.hooks.index(hook)
     lost = []
