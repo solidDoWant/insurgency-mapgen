@@ -308,6 +308,7 @@ SCRIPT_TESTS := scripts/acceptance-scoreboard_test.py
 SCRIPT_TESTS += scripts/agents/master_push_runs_test.py
 SCRIPT_TESTS += scripts/agents/master-sim-run_test.py
 SCRIPT_TESTS += scripts/agents/master-sim_test.py
+SCRIPT_TESTS += scripts/agents/master_sim_guard_test.py
 SCRIPT_TESTS += scripts/agents/pytest-capped_test.sh
 SCRIPT_TESTS += scripts/agents/pytest-remote-inner_test.sh
 SCRIPT_TESTS += scripts/agents/pytest-remote_test.sh
