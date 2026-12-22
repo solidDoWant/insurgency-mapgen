@@ -161,6 +161,12 @@ def _landing_view(level: str) -> float:
     return play(PLATEAU_START, FLOOR, 40)
 
 
+def _drop_drift(level: str) -> float:
+    """How far past its goal, just under the plateau, the learner lands: nothing in the air stops it there."""
+    places = _trace("flat", level, PLATEAU_START, FLOOR, 40).positions
+    return float(places[int(np.argmax(places[:, 2] <= 1.0)), 0]) - FLOOR[0]
+
+
 def _ladder_mounts(level: str) -> float:
     """The height reached up a ladder in eight seconds."""
     return float(_trace("ladder", level, FLOOR, (96.0, 0.0, world.PLATEAU), 80).height())
@@ -506,6 +512,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "drop_damage": (_drop_damage, 0.01),
     "drop_landing_steps": (_drop_landing, 0.0),
     "landing_view": (_landing_view, 0.01),
+    "drop_drift": (_drop_drift, 1.0),
     "ladder_height": (_ladder_mounts, 1.0),
     "ladder_climb_steps": (_ladder_climb, 0.0),
     "shot_damage_no_armour": (_shot_bare, 0.01),
@@ -643,6 +650,7 @@ MOVE_RULES = (
     "stair_down_steps",
     "drop_damage",
     "drop_landing_steps",
+    "drop_drift",
     "ladder_height",
     "ladder_climb_steps",
 )

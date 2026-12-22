@@ -1080,6 +1080,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     body_fits: Any = None,
     through: Callable[[MotorState, Any, Any], Any] | None = None,
     foe: Any = None,
+    grounded: Any = True,
 ) -> MotorState:
     """Move and turn one bot for the step that ends at `now + dt`.
 
@@ -1111,6 +1112,10 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     point, for the walls between; 0 stops the round. It also gets whether the bot holds the trigger: without a round
     the share is not read. Every round of the step reads the walls along the bot's view, at
     the height it aims at. Without it nothing stands in the way.
+
+    A bot that is not `grounded` is in the air at the start of the step. With a `walk` it keeps its velocity and steers
+    only a little (`mapgen.sim.weightmotion.air_step`): a stop order, a peek or a strafe does not hold it, and it starts
+    no slide. The caller plays the height of its fall.
 
     A bot with `climbing` set is on a ladder and fires no round, as in the game.
 
@@ -1272,15 +1277,12 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
             start, rate = jnp.where(stance_held, change_limit, start), jnp.where(stance_held, 0.0, rate)
             ordered = jnp.where(stance_held, asked, ordered)
         top = weightmotion.TopSpeed(start=start, end=gait, rate=rate)
-        velocity, move = weightmotion.step(
-            walk.velocity,
-            way,
-            jnp.where(going, ordered, 0.0),
-            top,
-            state.motion,
-            dt,
-            lambda ahead: jnp.where(owns_view, view_fractions(ahead, view_yaw), ahead),
-        )
+        wished = jnp.where(going, ordered, 0.0)
+
+        def by_view(ahead: Any) -> Any:
+            return jnp.where(owns_view, view_fractions(ahead, view_yaw), ahead)
+
+        velocity, move = weightmotion.step(walk.velocity, way, wished, top, state.motion, dt, by_view)
         on_goal = has_goal & (left < weightmotion.ON_GOAL)
         velocity, move = jnp.where(on_goal, 0.0, velocity), jnp.where(on_goal, way, move)
         # The height follows the part of the way that the step covers.
@@ -1292,9 +1294,14 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         rise = jnp.clip(rise, -cap * steep, cap * steep)
         height = pos[2] + jnp.where(has_goal, rise, 0.0)
         walked = jnp.concatenate([pos[:2] + move, height[None]])
+        # In the air the ground gives no hold: not to a walk, and not to a peek or a strafe.
+        flying, flown = weightmotion.air_step(walk.velocity, way, wished, top, dt, by_view)
+        velocity = jnp.where(grounded, velocity, flying)
+        walked = jnp.where(grounded, walked, jnp.concatenate([pos[:2] + flown, pos[2:]]))
+        on_primitive = on_primitive & grounded
         sprints = going & ~intent.crouch & ~prone & (speed > SPRINT_ABOVE)
         run_limit = jnp.where(sprints, MAX_SPEED, jnp.maximum(walk.run_limit - state.motion[2] * dt, RUN_SPEED))
-    new = jnp.where(intent.primitive != NO_PRIMITIVE, _toward(pos, on_path, primitive_speed * dt), walked)
+    new = jnp.where(on_primitive, _toward(pos, on_path, primitive_speed * dt), walked)
     # The barrier keeps the walk compiled as it is without a slide, so the positions stay byte-identical.
     new = jax.lax.optimization_barrier(new)  # type: ignore[no-untyped-call]
     # Slide: from a sprint, the intent starts one; it runs its measured course and the bot cannot fire in it.
@@ -1305,6 +1312,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         & ~in_slide
         & (state.sprint_time >= SLIDE_MIN_SPRINT - SLACK)
         & (now >= state.slide_ends + SLIDE_MIN_PAUSE - SLACK)
+        & grounded
     )
     if intent.slide_off is not None:
         starts = starts & ~intent.slide_off
