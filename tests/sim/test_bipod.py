@@ -71,6 +71,7 @@ def _motor() -> MotorState:
         stance_until=jnp.float32(NEVER),
         stance_from=jnp.int32(0),
         bipod_stance=jnp.int32(FOLDED),
+        bipod_yaw=jnp.float32(0.0),
     )
 
 
@@ -164,6 +165,38 @@ def test_the_gun_fires_no_round_while_the_bipod_goes_down_or_comes_up() -> None:
     # The first round leaves in the step that the bipod's time ends in.
     first = [start + math.ceil(round(seconds / DT, 3)) - 1 for start, seconds in ((20, down), (200, up))]
     assert silent == [*range(20, first[0]), *range(200, first[1])]
+
+
+@pytest.mark.parametrize("prone", [False, True])
+def test_the_view_stops_at_the_limits_of_a_bipod_and_the_bipod_stays_down(prone: bool) -> None:
+    order = {**ORDERED, "prone": jnp.bool_(prone)}
+
+    def turned(change: tuple[float, float], start: float, **fields: Any) -> tuple[float, float, int]:
+        state = _motor()._replace(yaw=jnp.float32(start), bipod_yaw=jnp.float32(0.0))
+        state = _step(state, 0.0, True, **(order | fields))
+        for i in range(60):
+            view = jnp.asarray(change, jnp.float32)
+            state = _step(state, DT * (i + 1), True, **(order | fields), view_change=view)
+        return float(state.yaw), float(state.pitch), int(state.bipod_stance)
+
+    # The theater's limits, from a deploy that looks along 170 degrees: the range passes the end of the circle.
+    left, down, stance = turned((10.0, 5.0), 170.0)
+    assert (left, down) == pytest.approx((-145.0, 35.0), abs=1e-3)
+    right, up, _ = turned((-10.0, -5.0), 170.0)
+    assert (right, up) == pytest.approx((125.0, -20.0), abs=1e-3)
+    assert stance == (2 if prone else 0)
+    # Folded, the same turns go on.
+    _, down, stance = turned((10.0, 5.0), 170.0, bipod=jnp.bool_(False))
+    assert (down, stance) == (89.0, FOLDED)
+
+
+def test_a_bot_that_the_motor_aims_stops_at_the_limit_of_its_bipod_too() -> None:
+    state = _step(_motor(), 0.0, True, **ORDERED)
+    behind = {"has_aim_point": jnp.bool_(True), "aim_point": jnp.asarray([-1000.0, 1000.0, 0.0])}
+    for i in range(60):
+        state = _step(state, DT * (i + 1), True, **ORDERED, **behind)
+    assert float(state.yaw) == pytest.approx(45.0, abs=1e-3)
+    assert not bool(state.fired)
 
 
 def test_a_move_point_straight_above_the_feet_is_no_move() -> None:

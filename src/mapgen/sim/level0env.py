@@ -2546,7 +2546,9 @@ def _with_bipod(motors: MotorState, bipod_in_play: bool) -> MotorState:
     if not bipod_in_play:
         return motors
     return motors._replace(
-        bipod_stance=jnp.full(motors.yaw.shape, -1, jnp.int32), bipod_ready_at=jnp.zeros(motors.yaw.shape, jnp.float32)
+        bipod_stance=jnp.full(motors.yaw.shape, -1, jnp.int32),
+        bipod_ready_at=jnp.zeros(motors.yaw.shape, jnp.float32),
+        bipod_yaw=jnp.zeros(motors.yaw.shape, jnp.float32),
     )
 
 

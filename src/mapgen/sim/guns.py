@@ -394,8 +394,8 @@ MEASURED: Final[dict[str, Gun]] = {
     # ``reload.<weapon>`` rows). Of the others it is the start and insert sequences less ``first_round``, plus the tick
     # or two that the measured ones have over their models. ``start_loads`` is the theater's ``tacticalreload``.
     # ``chamber_time`` of the m590 is measured (its first round of a dry load is in after 2.578 s, not 0.391 s). The
-    # toz, m500, spas12 and nova have the longer empty start sequence in their models; the m1014 and the m1897 take the
-    # m590's (interim: their models are not read).
+    # toz, m500, spas12 and nova have the longer empty start sequence in their models; the start of the
+    # m1014 and the m1897 is measured from an empty chamber: it ends one round's time before the second round is in.
     "weapon_m590": _rounds(
         0.9201,
         first_round=1.125,
@@ -524,7 +524,7 @@ MEASURED: Final[dict[str, Gun]] = {
         0.2455,
         first_round=1.203,
         per_round=0.875,
-        chamber_time=2.187,
+        chamber_time=2.672,
         interrupt=1.109,
         finish=0.39,
         rack=0.7187,
