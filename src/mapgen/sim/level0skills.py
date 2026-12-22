@@ -14,12 +14,16 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim import bullet_damage, level0env
+from mapgen.sim.curriculum import MOVEMENT_REWARD
 from mapgen.sim.jaxmotor import look_at
 from mapgen.sim.level0env import LEARNER, TARGET, Level0Config, Level0State, Observation
 from mapgen.sim.micromaps import LADDER_SIZES
 
 # How far to the side of the target the bot of an easy episode looks at the start (degrees).
 EASY_SIDE: Final = 10.0
+# A view this near the target (degrees) follows it.
+FOLLOW_ANGLE: Final = 5.0
+_MOVE_REWARDS: Final = {name: weight for name, weight in MOVEMENT_REWARD.items() if name != "hit"}
 
 
 def _facing(state: Level0State, key: jax.Array) -> Level0State:
@@ -49,12 +53,31 @@ def _seen_at_start(state: Level0State) -> jax.Array:
     return seen
 
 
-def reached(info: level0env.StepInfo) -> Any:
+def view_error(state: Level0State) -> Any:
+    """For each episode, the angle (degrees) between the bot's view and the line to its target."""
+
+    def angle(episode: Level0State) -> Any:
+        learner = jax.tree.map(lambda leaf: leaf[LEARNER], episode.motors)
+        yaw, pitch = look_at(learner.position, episode.motors.position[TARGET])
+        across = (yaw - learner.yaw + 180.0) % 360.0 - 180.0
+        return jnp.hypot(across * jnp.cos(jnp.radians(pitch)), pitch - learner.pitch)
+
+    return level0env.map_episodes(angle, state)
+
+
+def followed(info: level0env.StepInfo, off: Any) -> Any:
+    """The share of each episode in which the bot's view was within `FOLLOW_ANGLE` of its target. A bot that
+    spins and shoots hits now and then; it does not follow."""
+    del info
+    return (jnp.asarray(off) <= FOLLOW_ANGLE).mean(axis=0)
+
+
+def reached(info: level0env.StepInfo, off: Any = None) -> Any:
     """1 for each episode (the last axis of the steps' `info`) that got where its order sent it, else 0."""
     return jnp.asarray(info.reached)[-1].astype(jnp.float32)
 
 
-def removed(info: level0env.StepInfo) -> Any:
+def removed(info: level0env.StepInfo, off: Any = None) -> Any:
     """The health each episode took from its target, as a share of a full health."""
     return jnp.asarray(info.damage).sum(axis=0) / bullet_damage.FULL_HEALTH
 
@@ -67,7 +90,7 @@ class Skill:
     name: str
     order_stage: str
     rewards: Mapping[str, float]
-    measure: Callable[[level0env.StepInfo], Any]
+    measure: Callable[..., Any]
     seconds: float
     easy_share: float = 0.5
     config: Mapping[str, Any] = field(default_factory=dict)
@@ -93,7 +116,7 @@ SKILLS: Final[dict[str, Skill]] = {
         Skill(
             name="walk",
             order_stage="movement",
-            rewards={"goal": 1.0, "time": 0.2},
+            rewards=_MOVE_REWARDS,
             measure=reached,
             seconds=4.0,
             config={"with_target": False, "end_at_goal": True},
@@ -101,7 +124,7 @@ SKILLS: Final[dict[str, Skill]] = {
         Skill(
             name="ladders",
             order_stage="movement",
-            rewards={"goal": 1.0, "time": 0.2},
+            rewards=_MOVE_REWARDS,
             measure=reached,
             seconds=6.0,
             config={
@@ -134,7 +157,7 @@ SKILLS: Final[dict[str, Skill]] = {
             name="track",
             order_stage="track",
             rewards={"hit": 1.0},
-            measure=removed,
+            measure=followed,
             seconds=3.0,
             config={"guns": "full", "target_health": True, "end_at_goal": False},
             setup=_facing,

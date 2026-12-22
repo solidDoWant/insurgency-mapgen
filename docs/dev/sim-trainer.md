@@ -209,13 +209,13 @@ The audit of every reward term:
 
 ### Can each skill be learned here?
 
-`mapgen.sim.level0skills.SKILLS` lists the level-0 skills. Each one says how its episodes start, which order they give, what they pay and what its exam counts. `mapgen.sim.learnability.probe` trains three new networks on one skill, on CPU, in a few minutes. It uses the trainer's own PPO with 256 episodes a step on the small maps. It measures three things:
+`mapgen.sim.level0skills.SKILLS` lists the level-0 skills. Each one says how its episodes start, which order they give, what they pay and what its exam counts. `mapgen.sim.learnability.probe` trains five new networks on one skill, on CPU, in a few minutes. It uses the trainer's own PPO with 256 episodes a step on the small maps. Two of them see nothing: their input is all zeros. It measures three things:
 
 - how many episodes a new network is paid for, with its exploration noise. With none, PPO has nothing to learn from.
 - whether the advantage follows the skill's key action under that same network (turn toward the point, or walk toward the move point). The walking skills compare the return of whole episodes instead, because one step of a walk changes the end of it too little to show.
-- the main exam number of each network before and after the training, on the same exam episodes.
+- the main exam number of each network before and after the training, on the same exam episodes, beside that of the two networks that see nothing. A blind bot that spins and shoots hits now and then, and that is not the skill. So the track probe does not count the health removed: it counts the share of the time in which the view is within 5 degrees of the target.
 
-`failures` gives the reasons why a skill does not count as learnable. Each seed must gain at least `LEAST_GAINS` and three standard errors. The tests are `tests/sim/test_learnability_*.py`, one file for each skill (the turn, static fire and track so far). A control hides the input from the network, and the probe must then fail. The probe says that a skill can be learned here. It does not say that a policy is good enough: the exams do.
+`failures` gives the reasons why a skill does not count as learnable. Each seed must gain at least `LEAST_GAINS` and three standard errors, and must end as far above the best blind network. The tests are `tests/sim/test_learnability_*.py`, one file for each skill. A control in the turn test hides the input from all networks, and the probe must then fail. The probe says that a skill can be learned here. It does not say that a policy is good enough: the exams do.
 
 A skill trains with half of its episodes easy (`Level0Config.easy_share`): the bot starts near the point it has to look at, or its goal is half as far. A new network that starts anywhere in the circle is paid for about 1 episode in 200. An exam has no easy episodes.
 
