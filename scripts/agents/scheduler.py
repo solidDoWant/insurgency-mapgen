@@ -510,6 +510,9 @@ def is_infra_queue_failure(report: str) -> bool:
     return INFRA_QUEUED_MARK in report
 
 
+# What `run-capped-inner.sh` prints when the slice shared by all capped runs was full, not the run's own cap.
+SLICE_FULL_MARK = "killed for memory, but not by its own cap"
+
 # pytest's report of a failed test: the `FAILED path::test` / `ERROR path::test`
 # summary lines and the `E   ...` lines of each failure. CI log lines may carry
 # a prefix (stage, step, time), so matches are not anchored at line start.
@@ -2439,20 +2442,43 @@ class Scheduler:
 
     def precheck_failures(self, run: dict) -> list[str]:
         """The FAIL lines of `make precheck` in the run's worktree after a `pr-ready` hand-back; empty when it
-        passes. A precheck that cannot run counts as a pass, so a broken tool never traps a worker."""
+        passes. A precheck that cannot run counts as a pass, so a broken tool never traps a worker. A check that was
+        killed because the memory slice shared by all capped runs was full says nothing about the worker's change:
+        the precheck waits for the other runs and starts again, and after the last attempt it could not run."""
+        attempts = self.cfg.get("precheck_attempts", 3)
+        for attempt in range(1, attempts + 1):
+            result = self.run_precheck(run)
+            if result is None or result[0] == 0:
+                return []
+            code, out, errors = result
+            failed = [block for block in re.split(r"^(?=(?:PASS|FAIL): )", out, flags=re.M) if block.startswith("FAIL")]
+            real = [line[:600] for block in failed if SLICE_FULL_MARK not in block
+                    for line in block.splitlines() if line.startswith("FAIL")]
+            if real or not failed:
+                return real or [f"make precheck exited {code}: " + (out + errors)[-600:]]
+            if attempt < attempts:
+                self.event("precheck_retry", key=run["key"], attempt=attempt, reason="the shared memory slice was full")
+                time.sleep(self.cfg.get("precheck_retry_wait_s", 120))
+        self.event("precheck_error", key=run["key"],
+                   error=f"killed for memory {attempts} times: the shared memory slice was full")
+        return []
+
+    def run_precheck(self, run: dict) -> tuple[int, str, str] | None:
+        """(exit code, stdout, stderr) of one `make precheck` in the run's worktree; None when it could not run to
+        its end."""
         wt = run.get("worktree")
         if self.dry_run or not wt or not Path(wt).is_dir():
-            return []
+            return None
         try:
             with self.precheck_lock:
                 if self.prechecks_stopped:
-                    return []
+                    return None
                 proc = subprocess.Popen(["make", "precheck"], cwd=wt, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                         text=True, errors="replace", start_new_session=True)
                 self.precheck_procs.add(proc)
         except OSError as err:
             self.event("precheck_error", key=run["key"], error=str(err)[:200])
-            return []
+            return None
         try:
             out, errors = proc.communicate(timeout=self.cfg.get("precheck_timeout_s", 1200))
         except subprocess.TimeoutExpired as err:
@@ -2463,13 +2489,10 @@ class Scheduler:
                 proc.stdout.close()
                 proc.stderr.close()
             self.event("precheck_error", key=run["key"], error=str(err)[:200])
-            return []
+            return None
         finally:
             self.precheck_procs.discard(proc)
-        if proc.returncode == 0:
-            return []
-        lines = [ln[:600] for ln in out.splitlines() if ln.startswith("FAIL")]
-        return lines or [f"make precheck exited {proc.returncode}: " + (out + errors)[-600:]]
+        return proc.returncode, out, errors
 
     def keep_draft_after_failed_precheck(self, run: dict) -> None:
         """A PR the worker opened in this run must stay a draft while its precheck fails, so the operator's
