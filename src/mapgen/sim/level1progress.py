@@ -45,6 +45,7 @@ from mapgen.sim.level1exam import (
     scripted_benchmark,
     skill_knobs,
 )
+from mapgen.sim.level1places import at_trained_size
 from mapgen.sim.map import SimMap
 from mapgen.sim.ordercontract import GOAL_MOVE, GOAL_NAMES, GOAL_TAKE, URGENCIES
 from mapgen.sim.settings import GameSettings
@@ -197,6 +198,7 @@ def progress_under_fire(
 ) -> dict[str, Any]:
     """The cell's report: the measures at each urgency and of the benchmark, the paired progress gain with its
     bootstrap lower end, and the two rules."""
+    policy = at_trained_size(policy, config)
     setups = _setups(regions, games, config.rounds, seed)
     low = _rounds(setups, config, policy, LOW, settings, tables_for)
     high = _rounds(setups, config, policy, HIGH, settings, tables_for)

@@ -35,6 +35,7 @@ from mapgen.sim.level1exam import (
     scripted_benchmark,
     skill_knobs,
 )
+from mapgen.sim.level1places import at_trained_size
 from mapgen.sim.lowcover import mesh_with_cover
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.regions import Region
@@ -201,6 +202,7 @@ def route_choice(
     seed: int,
 ) -> dict[str, Any]:
     """The cell's report: the three cases and the three rules."""
+    policy = at_trained_size(policy, config)
     config = _config(config, min(max(games, MIN_ROUNDS), MAX_ROUNDS))
     cases = {
         "safe_drop": (SAFE_HEIGHT, Task("move", GOAL, 0.5)),

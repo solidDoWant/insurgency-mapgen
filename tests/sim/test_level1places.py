@@ -1,0 +1,114 @@
+"""A level-1 network plays the exam parts with smaller teams than it trained with, and the rows added for it change
+nothing else."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import Any
+
+import numpy as np
+import pytest
+
+from mapgen.sim.level1env import LEARNER_TEAM, Level1Env
+from mapgen.sim.level1exam import scripted_benchmark
+from mapgen.sim.level1learned import network_input
+from mapgen.sim.level1places import ENEMY_ROWS, MATE_ROWS, filled_places
+from mapgen.sim.level1policy import Level1Policy
+from mapgen.sim.level1progress import progress_under_fire
+from mapgen.sim.level1route import route_choice
+from mapgen.sim.level1trainer import default_net, initial_params, policy_factory
+from mapgen.sim.settings import ROUND_SERVER
+from tests.sim.test_final_configs import TRAINER, read_config, settings_of
+from tests.sim.test_level1trainer import _sim, _tables
+
+pytestmark = pytest.mark.xdist_group("level1trainer")
+
+FULL = settings_of(read_config(TRAINER / "level1.yaml").level1)[0]
+CONFIG = replace(FULL, rounds=2, episode_seconds=2.0)
+
+
+def _tables_for(_map: Any) -> Any:
+    return _tables()
+
+
+def _progress(policy: Any, enemies: int) -> dict[str, Any]:
+    config = replace(CONFIG, learners=2, opponents_count=enemies)
+    return progress_under_fire(
+        policy, [_sim()], config, settings=ROUND_SERVER, games=4, seed=11, tables_for=_tables_for
+    )
+
+
+def _route(policy: Any, team: int, enemies: int) -> dict[str, Any]:
+    config = replace(CONFIG, learners=team, opponents_count=enemies)
+    return route_choice(policy, config, settings=ROUND_SERVER, games=1, seed=5)
+
+
+def _watching(rows: set[tuple[int, int]]) -> Any:
+    """The scripted player, noting the numbers of teammate and enemy rows it is given."""
+
+    def build(env: Level1Env, task: Any) -> Level1Policy:
+        play = scripted_benchmark(env, task)
+
+        def act(obs: Any) -> Any:
+            rows.add((np.shape(obs.ally_mask)[2], np.shape(obs.enemy_known)[2]))
+            return play(obs)
+
+        return act
+
+    return build
+
+
+def test_more_places_change_no_result_of_the_progress_part() -> None:
+    one: set[tuple[int, int]] = set()
+    three: set[tuple[int, int]] = set()
+    assert _progress(_watching(one), enemies=1) == _progress(_watching(three), enemies=3)
+    assert (one, three) == ({(2, 1)}, {(2, 3)})
+
+
+def test_more_places_change_no_result_of_the_route_part() -> None:
+    one: set[tuple[int, int]] = set()
+    three: set[tuple[int, int]] = set()
+    assert _route(_watching(one), team=1, enemies=1) == _route(_watching(three), team=3, enemies=3)
+    assert (one, three) == ({(1, 1)}, {(3, 3)})
+
+
+def _env(team: int, enemies: int) -> Level1Env:
+    return Level1Env(
+        _sim(), replace(CONFIG, learners=team, opponents_count=enemies, opponents="goals"), 3, explosive_tables=_tables()
+    )
+
+
+def test_an_added_row_reads_as_a_player_dead_from_the_start_that_nobody_saw() -> None:
+    env = _env(2, 2)
+    dead = np.array([False, True, True, True])  # the teammate and both enemies
+    env.batch.state["alive"] = np.asarray(env.batch.state["alive"]) & ~dead
+    obs = env.observation(LEARNER_TEAM)
+    assert not np.asarray(obs.ally_place_known)[:, 0, 1].any()
+    assert not np.asarray(obs.enemy_known)[:, 0].any()
+    # One teammate row (the bot itself) and one enemy row are kept, and the others are added again.
+    kept = obs._replace(
+        **{n: np.asarray(getattr(obs, n))[:, :, :1] for n in (*MATE_ROWS, *ENEMY_ROWS) if getattr(obs, n) is not None}
+    )
+    again = filled_places(kept, 2, 2)
+    for name in (*MATE_ROWS, *ENEMY_ROWS):
+        value = getattr(obs, name)
+        assert value is not None, name
+        np.testing.assert_array_equal(np.asarray(getattr(again, name))[:, 0], np.asarray(value)[:, 0], err_msg=name)
+
+
+@pytest.mark.parametrize("sizes", [(3, 3), (2, 5)])
+def test_a_network_of_the_final_configuration_plays_both_parts(sizes: tuple[int, int]) -> None:
+    team, enemies = sizes
+    config = replace(CONFIG, learners=team, opponents_count=enemies)
+    net = default_net(config)
+    policy = policy_factory(initial_params([_sim()], config, net, 1, None, _tables_for), net)
+    assert _route(policy, team, enemies)["cases"]["safe_drop"]["rounds"] > 0
+    progress = progress_under_fire(
+        policy, [_sim()], config, settings=ROUND_SERVER, games=4, seed=11, tables_for=_tables_for
+    )
+    assert progress["urgency"]["1"]["rounds"] == 4
+
+
+def test_every_field_that_is_as_wide_as_a_team_is_filled() -> None:
+    small, large = _env(2, 2).observation(LEARNER_TEAM), _env(2, 5).observation(LEARNER_TEAM)
+    assert network_input(filled_places(small, 2, 5)).shape == network_input(large).shape
