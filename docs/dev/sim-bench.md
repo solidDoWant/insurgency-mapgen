@@ -17,7 +17,7 @@ Run `mapgen sim bench MAP.simmap.json --backend jax|jax-gpu`. Without `--backend
 - `--rounds N` and `--batch-size B`: time N rounds (rounded up to whole batches) in batches of B.
 - `--sweep-batch [SIZES]`: also time each batch size in a comma list, to find where the device stops getting faster. Without a list, the sizes are 1,4,16,64,256,1024, and for `jax-gpu` 256,1024,4096,16384. A sweep run plays at most 16 batches, so small sizes stay short.
 - Progress goes to stderr: the batch size, rounds done, rounds per minute and the ETA, about every 5 seconds. JAX prints `compiling for batch N...` first. stdout holds only the JSON when `--out` is not set.
-- `--policies scripted`: play the rounds that `mapgen sim play` plays, with the scripted attackers and defenders, engagement and the checkpoint rules. The default `none` plays the objective walk. Compare this run with the default run to find the cost of the policies in each round.
+- `--policies scripted`: play the rounds that `mapgen sim play` plays, with the scripted attackers and defenders, engagement and the checkpoint rules. The collision mesh loads as for `play` ([How the bots move](#how-the-bots-move)). The default `none` plays the objective walk. Compare this run with the default run to find the cost of the policies in each round.
 - `--agents`, `--time-limit`, `--seed`: scenario settings. Without `--time-limit`, the round clock of the checkpoint rules ends each round (a full `round_time` for each objective).
 - `--out FILE`: write the JSON to a file instead of stdout.
 - `--explosives`: also time the JAX core without and with explosives. The command reads the explosive tables `NAME.simexp.npy` beside the map. If the file does not exist, pass `--bsp`, and the command builds the tables and saves them there. In the run with explosives, every explosive kind is on. Each agent has 2 of each kind and uses one every 10 game seconds at the first objective. Both runs play the objective scenario with the checkpoint rules only.
@@ -74,11 +74,27 @@ Large batches do not change how the rounds play. At batch 65,536 a round has 4.4
 
 ## Playing rounds and watching a replay
 
-`mapgen sim play MAP.simmap.json --rounds N --out play.json` plays N rounds of the objective scenario with the scripted attackers and defenders on the JAX core. `jax.default_backend()` picks the GPU when JAX sees one. The code is `mapgen.sim.play`. The map needs the ray matrix, as for the bench (`--bsp` computes it once). `--seed` takes a number from 0 to 2^32 - 1. If you do not give `--seed`, the command draws a seed from the entropy of the operating system. The summary (`seed`) and the `play:` line on stderr give the seed that the run used. Give that seed with `--seed` to play the same bytes again. The limit is 32 bits because JAX keeps only the low 32 bits of a larger seed when 64-bit types are off.
+`mapgen sim play MAP.simmap.json --rounds N --out play.json` plays N rounds of the objective scenario with the scripted attackers and defenders on the JAX core. `jax.default_backend()` picks the GPU when JAX sees one. The code is `mapgen.sim.play`. The map needs the ray matrix, as for the bench (`--bsp` computes it once). [How the bots move](#how-the-bots-move) tells what a collision mesh changes. `--seed` takes a number from 0 to 2^32 - 1. If you do not give `--seed`, the command draws a seed from the entropy of the operating system. The summary (`seed`) and the `play:` line on stderr give the seed that the run used. Give that seed with `--seed` to play the same bytes again. The limit is 32 bits because JAX keeps only the low 32 bits of a larger seed when 64-bit types are off.
 
-It writes:
+### How the bots move
 
-- The summary, JSON with the schema `sim_play`, version 5, to `--out` (or stdout): the map, seed, round count, `level0` (the [level-0 knobs](sim-scripted.md) of each agent, in agent order), the same `summary` block as the bench (`objectives_per_round`, `seconds_per_objective`) plus `attackers_win_rate`, the count of each outcome, the `flags` block of the [sanity flags](#sanity-flags) and `friendly_kills`. `friendly_kills` gives the agents that their own team killed, by cause. The only cause in the simulator is `weapon` (gunfire). It is 0 when the engagement model runs without guns. It has no row for each round. The same seed gives the same bytes. `play` uses the scripted policies, so its numbers match the bench only where the bench's simple attackers play the same way.
+Every bot moves through the motor, the part of level 0 that turns an order into movement. The scripted level 0 carries out the orders of the policies, as in the environments of levels 1 and 2.
+
+`play` loads the collision mesh of the map from one of two places. If you give `--bsp`, the mesh comes from that file. When the parent folder of the map folder holds `models/`, as in the corpus, the static props are part of the mesh. Without `--bsp`, `play` reads the file `NAME.simmesh.npz` beside the map file, which `mapgen sim export-regions` writes.
+
+With a mesh:
+
+- Walls stop the bots, and the routes leave out the links that a player cannot pass. `play` finds those links once and keeps them beside the map file as `NAME.simhull.json`. On a stock map this takes minutes the first time, and a progress line shows the count of finished tiles.
+- A bot that walks off a ledge falls, and the landing costs health by the rule of the game.
+- The line between two eyes in the mesh decides who sees whom, in place of the ray matrix.
+
+Without a mesh, `play` prints a warning, and a fall costs no health. Nothing then stops a bot that cuts the corner between two linked nav areas. On a stock map a bot can walk more than 64 units away from them. So a run without a mesh on a stock map gets the flag `impossible`, and `suspect` is true (see [Sanity flags](#sanity-flags)). If you want results to trust, give a mesh. The same rules apply to `mapgen sim bench --policies scripted`, which plays the same rounds.
+
+### What `play` writes
+
+`play` writes:
+
+- The summary, JSON with the schema `sim_play`, version 6, to `--out` (or stdout): the map, seed, round count, `level0` (the [level-0 knobs](sim-scripted.md) of each agent, in agent order), the same `summary` block as the bench (`objectives_per_round`, `seconds_per_objective`) plus `attackers_win_rate`, the count of each outcome, the `flags` block of the [sanity flags](#sanity-flags) and `friendly_kills`. `friendly_kills` gives the agents that their own team killed, by cause. The only cause in the simulator is `weapon` (gunfire). It is 0 when the engagement model runs without guns. It has no row for each round. The same seed gives the same bytes. `play` uses the scripted policies, so its numbers match the bench only where the bench's simple attackers play the same way.
 - With `--out FILE.json`, the per-round results next to it as `FILE.npz` (an `.npz` that `numpy.load` reads, named by the `--out` file with the suffix changed; the JSON names it in `rounds_file`). The arrays have one row for each round: `outcome` (index into `time_limit`, `attackers_win`, `defenders_win`), `ended_at` (game seconds, NaN if the round did not end), `stage_done` (rounds by stages, game seconds, NaN if not taken), `alive_at_end` (rounds by agents), `positions_at_end` (rounds by agents by x and y), `team` (the team of each agent) and `flags` (rounds by the four sanity flags). The same seed gives equal arrays. Without `--out` no `.npz` is written.
 - With `--record-rounds 0,5,9`, a record file for each named round, next to the `--out` file as `FILE.round-N.npz` (without `--out`, next to the `--replay` file and named after it). The JSON lists the file names in `record_files`. No round is recorded by default. The batch keeps the per-tick state of the named rounds in a buffer on the device, inside its own jitted run. So a recorded round is the same round as in the results, and the results do not change when you record. The batch copies the buffer to the host once, at its end.
 - With `--replay FILE`, an animated top-down view of the recorded rounds, one after the other. If `--record-rounds` is not given, round 0 is recorded. The video is drawn from the record files only, by `mapgen sim render` (see below), which `play` starts in a worker process and waits for. The suffix picks the format: `.gif` (Pillow) or `.mp4` (imageio with its bundled ffmpeg). It draws the nav areas, the agents by team (orange attackers, blue defenders), a cone in front of each living agent, a white line for each agent that fires at a target, a cross for 3 seconds where an agent died, the objectives (yellow active, with a progress pie; green taken), a caption with the round, the game time, the stage and the sanity flags of the round, and a legend under the map (team colours, the death cross, the objective colours).
@@ -87,7 +103,7 @@ The results file and the record files are zip files with a fixed time stamp, so 
 
 | Array | Type | Shape | Meaning |
 | --- | --- | --- | --- |
-| `schema`, `version` | text, int16 | one value | `sim_record` and 4 |
+| `schema`, `version` | text, int16 | one value | `sim_record` and 5 |
 | `map`, `seed`, `round` | text, int64, int32 | one value | the map name, the seed and the round number |
 | `tick_seconds` | float32 | one value | game seconds in a tick (0.1) |
 | `team`, `attacking_team` | int8 | A, one value | the team of each agent and the attacking team |
@@ -96,7 +112,7 @@ The results file and the record files are zip files with a fixed time stamp, so 
 | `stage`, `progress` | int8, float16 | T | the active stage and its capture progress (0 to 1) |
 | `alive` | bool | T x A | who is alive |
 | `positions` | float16 | T x A x 2 | x and y in game units. float16 keeps about 3 significant digits: the error is at most 4 units for a coordinate up to 16384 units from the origin. |
-| `facing` | uint16 | T x A | the drawn facing: 65536 steps for 360 degrees, counterclockwise from +x |
+| `facing` | uint16 | T x A | the yaw of the view of each agent: 65536 steps for 360 degrees, counterclockwise from +x |
 | `aim` | int8 | T x A | the agent that each agent fires at, or -1 |
 | `flags` | bool | 4 | the sanity flags of the round, in the order `stall`, `idle`, `camping`, `impossible` |
 
@@ -110,7 +126,7 @@ Flags: `--size` is the picture width in pixels (default 768). The map keeps its 
 
 The nav areas and the legend are drawn once; each frame copies that picture and draws only the agents, the objectives and the caption. Frames go to the encoder one at a time. On the fixture map, one 9001-tick round (6 against 6) at `--size 1080 --step 10` is 901 frames and takes about 2.8 s, 1.0 s of it drawing. The time of a frame grows with the area of the map in pixels, so measure a real map; the owner's machine is expected to take under a minute for 15 game minutes.
 
-The simulator has no facing for an agent. The recorded facing points at the agent's aim target, else along its last move, else it keeps the last facing.
+The recorded facing is the yaw of the view that the motor turns. Before the first tick a bot has no view, so entry 0 holds the yaw of entry 1.
 
 To run it in WSL on the GPU, set up as in [JAX on a GPU](#jax-on-a-gpu) (`uv sync` and `uv pip install "jax[cuda12]"`), put the three simulator map files in one directory, then run `uv run mapgen sim play DIR/NAME.simmap.json --rounds 1000 --record-rounds 0,1,2 --replay play.mp4 --out play.json`.
 
@@ -121,7 +137,7 @@ The simulator flags rounds that look broken. The code is `mapgen.sim.sanity`. Th
 - `stall`: for more than 60 game seconds there is no objective progress, no kill and no stage taken, while both teams have living agents.
 - `idle`: a living agent stays within 128 units of one place for more than 30 game seconds. Both teams have living agents. It sees no enemy and has no hold order from its policy. `idle_share` is the share of living agent-time that agents spend in this state.
 - `camping`: attackers are in, or one nav edge from, the active objective's zone for more than 20 game seconds. The objective makes no progress, and no agent dies in or next to the zone.
-- `impossible`: a position that is not a number, is outside the map or is outside its nav area, an area index that is not in the nav graph, or a stage that changes by other than 0 or 1 in one tick. The core keeps health only from 0 to 100, and it has no ammo, so these cannot be negative and are not checked.
+- `impossible`: a position that is not a number, is outside the map or is outside its nav area by more than 64 units, an area index that is not in the nav graph, or a stage that changes by other than 0 or 1 in one tick. The core keeps health only from 0 to 100, and it has no ammo, so these cannot be negative and are not checked.
 
 The `flags` block of the `sim play` and `sim bench` summaries has, for each flag, `rounds`, `share` (of all rounds) and `round_ids` (sorted, at most 20). It also has `idle_share`, `suspect_share` (2 %), `suspect` and `friendly_kills`. `friendly_kills` has `rounds` (the rounds with a friendly kill), `round_ids` (sorted, at most 20) and `kills` (the total). Friendly kills are normal play, so they never make a run suspect. `suspect` is true when the share of rounds of any one flag is above `suspect_share`. A suspect run must not be used for calibration, the screen or the exploit search.
 

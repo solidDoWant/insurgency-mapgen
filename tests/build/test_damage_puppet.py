@@ -119,7 +119,8 @@ def test_the_target_s_health_and_armour_are_reset_for_each_bullet_and_each_try()
     )
     # Each try takes all gear off before it puts on its own armour, and checks that it holds.
     target = source[source.index("bool DamageSetTarget(") : source.index("void DamagePlaceTarget(")]
-    order = ["SDKCall(g_removeAllGear, g_damageVictim);", "DamageGiveGear(", "DamageWearsGear(g_damageVictim)"]
+    assert "if (!DamageDress(g_damageVictim, g_tryArmour[t], reason, sizeof(reason)))" in target
+    order = ["SDKCall(g_removeAllGear, victim);", "DamageGiveGear(victim, armour);", "DamageWearsGear(victim)"]
     assert [target.index(step) for step in order] == sorted(target.index(step) for step in order)
     gamedata = (SOURCEMOD / "mapgen_director.games.txt").read_text()
     assert '"linux"\t\t"@_ZN10CINSPlayer13RemoveAllGearEv"' in gamedata
@@ -194,8 +195,8 @@ def test_give_gear_runs_for_the_target_with_the_flag_a_client_command_needs() ->
     ]
     assert [give.index(step) for step in steps] == sorted(give.index(step) for step in steps)
     target = _target()
-    dress = "DamageGiveGear(g_damageVictim, g_tryArmour[t]);"
-    assert target.index(dress) < target.index("DamageWearsGear(g_damageVictim)")
+    assert "if (!DamageDress(g_damageVictim, g_tryArmour[t], reason, sizeof(reason)))" in target
+    assert target.index("DamageGiveGear(victim, armour);") < target.index("DamageWearsGear(victim)")
 
 
 def test_the_loss_is_the_damage_the_game_reports_for_the_hit() -> None:

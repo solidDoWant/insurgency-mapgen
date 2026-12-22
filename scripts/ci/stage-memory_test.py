@@ -50,8 +50,8 @@ class StageMemory(unittest.TestCase):
         (self.cgroup / "cpu.stat").write_text("usage_usec 1000000\n")
         table = self.cgroup / "table.txt"
         result = run(self.cgroup, "true")
-        # The wall seconds depend on how busy the machine is, so any whole number passes.
-        pattern = re.compile(r"^::: stage-table: unit wall \d+ s, cpu 0 s, peak 2 MiB, queued 0 s$", re.MULTILINE)
+        # The wall and queued seconds depend on how busy the machine is, so any whole number passes.
+        pattern = re.compile(r"^::: stage-table: unit wall \d+ s, cpu 0 s, peak 2 MiB, queued \d+ s$", re.MULTILINE)
         self.assertRegex(result.stdout, pattern)
         self.assertRegex(table.read_text(), pattern)
         self.assertEqual(len(table.read_text().splitlines()), 1)

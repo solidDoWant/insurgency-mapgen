@@ -1,17 +1,18 @@
-"""The `play` batch loop keeps its work on the device, its size does not grow with the agents, and the scripted
-policies play the same rounds as before their walks became next-hop lookups."""
+"""The `play` batch loop keeps its work on the device, has no more loops for more agents, and plays the same rounds
+from one version of the code to the next."""
 
 from __future__ import annotations
 
 import functools
 import hashlib
 import re
+from typing import Any
 
 import numpy as np
 import pytest
 
 from mapgen.sim import play
-from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies, clear_loop_cache
+from mapgen.sim.jaxbatch import JaxBatch, clear_loop_cache
 from mapgen.sim.workload import objective_scenario
 from tests.sim.jax_support import corridor_map
 
@@ -21,12 +22,12 @@ HOST_WORK = re.compile(
     r"\b(?:infeed|outfeed|send|send-done|recv|recv-done|custom-call)\(|stablehlo\.(?:infeed|outfeed|send|recv|custom_call)\b"
 )
 
-# The SHA-256 of what the walks decide in `play` on the corridor map (2 against 2, seed 5, 4 rounds of 60 s):
-# the per-round arrays and two rounds' per-tick records named below. The walks were checked against walks written
-# out edge by edge with the same random draws; the pin keeps the bytes from changing unnoticed since.
+# The SHA-256 of what the bots do in `play` on the corridor map (2 against 2, seed 5, 4 rounds of 60 s): the
+# per-round arrays and two rounds' per-tick records named below, with floats rounded to 4 decimals. The pin keeps
+# the rounds from changing unnoticed.
 ROUND_ARRAYS = ("outcome", "ended_at", "stage_done", "alive_at_end", "positions_at_end")
 RECORD_ARRAYS = ("stage", "progress", "alive", "positions", "aim")
-PLAYED_SHA256 = "11c65649bb4df4cef52b6de8e4fa70ff636d4c7647801033799b680b1d4aa005"
+PLAYED_SHA256 = "4cc40271c541419df5c006954e7bce6dbd38adc8198c413f06a9c79a3c0ed03f"
 
 
 @functools.cache
@@ -43,27 +44,41 @@ def test_the_play_loop_has_no_host_transfer_or_callback() -> None:
 
 
 def test_the_play_loop_has_the_same_loops_and_ops_for_more_agents() -> None:
-    small, small_compiled = _loop_text(2)
-    large, large_compiled = _loop_text(4)
-    assert len(re.findall(r"stablehlo\.while", small)) == len(re.findall(r"stablehlo\.while", large))
-    assert len(re.findall(r"\bwhile\(", small_compiled)) == len(re.findall(r"\bwhile\(", large_compiled))
-    assert len(re.findall(r"= stablehlo\.", small)) == len(re.findall(r"= stablehlo\.", large))
+    # The motor moves one bot after another, as the engine does (`hullfield.players_move`), so more bots add the ops
+    # of their own moves. They add no loop, and a bot that joins many adds no more ops than one that joins few. The
+    # GPU's lowering is read, since the CPU's rolls the random draws into loops.
+    texts = [_gpu_loop_text(agents) for agents in (2, 4, 6)]
+    loops = [text.count("stablehlo.while") for text in texts]
+    assert loops[0] > 0
+    assert loops == [loops[0]] * 3
+    ops = [len(re.findall(r"= stablehlo\.", text)) for text in texts]
+    assert ops[2] - ops[1] <= ops[1] - ops[0]
+
+
+def _gpu_loop_text(agents: int) -> str:
+    scenario = objective_scenario(corridor_map(), agents, agents, time_limit=30.0)
+    return play._Play(scenario, seed=5, rounds=2, first_round=0).batch.lowered_loop_text("cuda")
+
+
+def _without_first_hook(batch: JaxBatch) -> None:
+    """Take the first hook, which plays the policies, out of `batch`."""
+    batch.hooks = batch.hooks[1:]
+    batch.hook_state = batch.hook_state[1:]
 
 
 def test_the_scripted_policies_add_no_loop_to_the_gpu_play_loop() -> None:
     # A loop inside the tick costs the GPU a device-to-host copy of its condition at every pass. The CPU
     # lowering rolls the random draws into loops, the GPU's does not, so the check reads the GPU's lowering.
+    # The policies play through the motor, so the check covers the motor too.
     scenario = objective_scenario(corridor_map(), 2, 2, time_limit=30.0)
     batch = play._Play(scenario, seed=5, rounds=2, first_round=0).batch
     with_policies = batch.lowered_loop_text("cuda")
-    policies = next(i for i, hook in enumerate(batch.hooks) if isinstance(hook, JaxPolicies))
-    batch.hooks = batch.hooks[:policies] + batch.hooks[policies + 1 :]
-    batch.hook_state = batch.hook_state[:policies] + batch.hook_state[policies + 1 :]
+    _without_first_hook(batch)
     without = batch.lowered_loop_text("cuda")
     assert with_policies.count("stablehlo.while") == without.count("stablehlo.while")
 
 
-def test_the_scripted_policies_play_the_same_bytes_as_full_walks() -> None:
+def test_the_rounds_of_play_keep_their_pinned_results() -> None:
     assert _played_digest() == PLAYED_SHA256
 
 
@@ -71,15 +86,20 @@ def test_the_scripted_policies_play_the_same_bytes_on_every_run() -> None:
     assert _played_digest() == _played_digest()
 
 
+def _rounded(array: np.ndarray[Any, Any]) -> bytes:
+    """The bytes of `array`, a float one rounded to 4 decimals, so the last bits of a compile do not count."""
+    return np.ascontiguousarray(np.round(array.astype(np.float64), 4) if array.dtype.kind == "f" else array).tobytes()
+
+
 def _played_digest() -> str:
     scenario = objective_scenario(corridor_map(), 2, 2, time_limit=60.0)
     _, arrays, records = play.play(scenario, seed=5, rounds=4, record=[0, 3])
     digest = hashlib.sha256()
     for name in ROUND_ARRAYS:
-        digest.update(np.ascontiguousarray(arrays[name]).tobytes())
+        digest.update(_rounded(arrays[name]))
     for r in sorted(records):
         for name in RECORD_ARRAYS:
-            digest.update(np.ascontiguousarray(records[r][name]).tobytes())
+            digest.update(_rounded(records[r][name]))
     return digest.hexdigest()
 
 
@@ -133,12 +153,14 @@ def test_the_scripted_policies_add_no_distance_computation_to_the_compiled_play_
     # The policies aim at the nearest enemy and the engagement model shoots at it: both read the distance
     # between every two agents, so the compiled loop computes it once a tick and the policies add no square root.
     scenario = objective_scenario(corridor_map(), 2, 2, time_limit=30.0)
-    batch = play._Play(scenario, seed=5, rounds=2, first_round=0).batch
+    run = play._Play(scenario, seed=5, rounds=2, first_round=0)
+    batch = run.batch
+    # The policies alone, without the motor, whose own steps need roots.
+    batch.hooks = (run.policies, *batch.hooks[1:])
+    batch.hook_state = [run.policies.setup(batch), *batch.hook_state[1:]]
     roots = re.compile(r"= \S+ sqrt\(")
     with_policies = len(roots.findall(batch.loop_text()[1]))
-    policies = next(i for i, hook in enumerate(batch.hooks) if isinstance(hook, JaxPolicies))
-    batch.hooks = batch.hooks[:policies] + batch.hooks[policies + 1 :]
-    batch.hook_state = batch.hook_state[:policies] + batch.hook_state[policies + 1 :]
+    _without_first_hook(batch)
     without = len(roots.findall(batch.loop_text()[1]))
     assert without > 0
     assert with_policies == without

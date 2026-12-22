@@ -7,11 +7,13 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from mapgen.sim.constants import TICK
 from mapgen.sim.sanity import (
     FLAGS,
     MAX_LISTED_ROUNDS,
+    MOTOR_SLACK,
     RoundFlags,
     SanitySettings,
     flags_block,
@@ -164,6 +166,19 @@ def test_each_impossible_state_is_flagged() -> None:
         assert found["impossible"] is True
     off_graph = _play(1, lambda tick: {**_moving(tick), "area": jnp.asarray([0, 7, 2, 2], jnp.int32)})
     assert off_graph["impossible"] is True
+
+
+@pytest.mark.parametrize(("off", "impossible"), [(64.0, False), (65.0, True)])
+@pytest.mark.parametrize("side", ["the map", "its area"])
+def test_a_bot_the_motor_moves_is_impossible_only_past_the_edge_of_the_hull_field(
+    off: float, impossible: bool, side: str
+) -> None:
+    tables = _tables()._replace(slack=MOTOR_SLACK)
+    place = [-off, 100, 0] if side == "the map" else [1000 + off, 100, 0]
+    position = jnp.asarray([place, [200, 100, 0], [2800, 100, 0], [2900, 100, 0]], jnp.float32)
+    own = {k: jnp.asarray(v) for k, v in sanity_init(4).items()}
+    flags = sanity_tick(tables, own, tick=1, **_inputs(position=position))["flags"]
+    assert bool(flags[FLAGS.index("impossible")]) is impossible
 
 
 def test_a_stage_that_advances_twice_in_a_tick_is_impossible() -> None:

@@ -11,7 +11,7 @@ The scheduler calls `MasterGuard.step` on every poll. The rules are in docs/dev/
   to` and files or updates one `flaky test: <node id>` bug issue per failing test.
 - One revert at a time. When the revert's own master run fails a test too, the guard stops and files one
   `needs-human` issue with both runs. It stays stopped until the operator creates `.pm/GUARD_RESUME`.
-- An infrastructure failure (SidecarOOM, an evicted or killed pod, an image pull error, a queue timeout, or
+- An infrastructure failure (SidecarOOM, an evicted, deleted or killed pod, an image pull error, a queue timeout, or
   failed stages that name no failing test and show no pytest summary, or were stopped at the time limit) is retried once; a second one on the same commit files or updates one `bug` issue. It never reverts.
 - A push run skipped because a newer commit had already replaced it (`superseded:` in its report) counts as cancelled.
 - A revert whose own run was superseded is judged by the oldest newer master commit whose run passed or failed a test: that commit contains the revert.
@@ -50,6 +50,20 @@ INFRA_MARKERS = (
 
 # Kinds of a commit (see `classify`) whose run has no result to judge.
 NO_RESULT = ("pending", "cancelled")
+
+# The title of a stage check run whose pod was stopped while the stage ran, e.g. "sim-2 did not finish: the ci pod was
+# deleted (...)". Only the start of a report counts: a test that prints this line does not make its stage look stopped.
+# The conclusion of such a stage is `cancelled`, also when nobody cancelled the run: only the run's own conclusion
+# (`failure` or `cancelled`) tells an evicted pod from a run that a newer push replaced.
+POD_DELETED_RE = re.compile(r"\S+ did not finish: the \S+ pod was deleted")
+POD_DELETED_REASON = "the ci pod was deleted while its stages ran"
+# The start of the report of a failed run (not of a stage), as Pipelines-as-Code writes it.
+FAILED_RUN_RE = re.compile(r"Failed\s+Tekton CI/")
+# One failed row of the task table in the report of a run.
+FAILED_TASK_RE = re.compile(r"<td>[^<]*\bFailed\b[^<]*</td>\s*<td>[^<]*</td>\s*<td>\s*\[([\w.-]+)\]\(")
+# Tasks that no change can make fail: `clone` runs no code of the repository, and `run-gate` saves the gate's exit
+# code for the next task instead of failing with it (.tekton/engine-check.yaml). When one fails, its pod was stopped.
+POD_ONLY_TASKS = {"clone", "run-gate"}
 
 FAILED = {"failure", "timed_out", "startup_failure", "action_required"}
 CLOSING_RE = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[ \t]*:?[ \t]+#(\d+)", re.I)
@@ -106,7 +120,7 @@ def run_name(check: dict) -> str:
 
 def report_text(check: dict) -> str:
     out = check.get("output") or {}
-    return "\n".join(str(out.get(k) or "") for k in ("title", "summary", "text"))
+    return "\n".join(str(out[k]) for k in ("title", "summary", "text") if out.get(k))
 
 
 def is_superseded(check: dict) -> bool:
@@ -129,8 +143,14 @@ def all_stages_superseded(latest: dict[str, dict]) -> bool:
 
 def infra_reason(text: str) -> str | None:
     """The infrastructure failure a report shows, or None."""
+    if POD_DELETED_RE.match(text):
+        return POD_DELETED_REASON
     low = text.lower()
-    return next((reason for marker, reason in INFRA_MARKERS if marker in low), None)
+    reason = next((reason for marker, reason in INFRA_MARKERS if marker in low), None)
+    if reason or not FAILED_RUN_RE.match(text):
+        return reason
+    task = next((t for t in FAILED_TASK_RE.findall(text) if t in POD_ONLY_TASKS), None)
+    return f"the pod of the {task} task was stopped" if task else None
 
 
 def failing_tests(text: str) -> list[str]:
@@ -229,7 +249,9 @@ def classify(runs: list[dict]) -> dict:
         # The run is still going: look again on a later poll.
         return {"kind": "pending"}
     if not stages and not cancelled:
-        return {"kind": "infra", "reason": "the run failed before any stage reported", **base}
+        deleted = any(POD_DELETED_RE.match(report_text(r)) for r in latest.values() if run_name(r) == run_name(push))
+        reason = POD_DELETED_REASON if deleted else "the run failed before any stage reported"
+        return {"kind": "infra", "reason": reason, **base}
 
     # A stage counts as a test failure when its report names a failing test, or shows a pytest failure summary
     # and was not stopped at its time limit. It does not matter that other stages failed at the same time: an

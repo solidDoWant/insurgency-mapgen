@@ -8,8 +8,9 @@ facing quantised to 16 bits, small integers for the rest) and `write_npz` writes
 zip timestamps, so the same inputs give the same bytes (`mapgen.sim.record`). `mapgen.sim.render` draws
 the video from a record file alone.
 
-Agents have no facing in the simulator. The recorded facing is the direction to the agent's aim
-target when it has one, else its last movement, else its last facing; the cone is a drawing aid.
+Every bot moves through the motor under the scripted level 0 (`mapgen.sim.level0hook.Level0Hook`), as in the
+environments of levels 1 and 2. With a collision mesh (`with_mesh`) the bots move against its walls and floors,
+see through its open space only and lose health in a fall. The recorded facing is the yaw of the bot's view.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ import secrets
 import sys
 import time
 from collections.abc import Hashable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -27,13 +28,19 @@ import numpy as np
 import numpy.typing as npt
 
 from mapgen.analyze.output import dumps
+from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.bench import summary_block
 from mapgen.sim.checkpoint import OUTCOMES
 from mapgen.sim.constants import TICK
+from mapgen.sim.hullfield import PAD, build_field, honour_no_hull_setting, mesh_triangles
+from mapgen.sim.hullroutes import with_hull_links
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies
 from mapgen.sim.jaxscripted import scripted_policies
+from mapgen.sim.level0hook import ORDER_LATENCY, Level0Hook, latency_steps
+from mapgen.sim.map import SimMap
 from mapgen.sim.record import ANGLE_STEPS, RECORD_SCHEMA, RECORD_VERSION, record_path, write_npz
+from mapgen.sim.regions import MESH_SUFFIX, area_bounds, read_mesh
 from mapgen.sim.sanity import (
     DEFAULT_RECORD_FLAGGED_MAX,
     DEFAULT_SANITY,
@@ -45,7 +52,7 @@ from mapgen.sim.sanity import (
 from mapgen.sim.workload import RoundResults, Scenario, WorkloadError, summarize
 
 SUMMARY_SCHEMA: Final = "sim_play"
-SCHEMA_VERSION: Final = 5
+SCHEMA_VERSION: Final = 6
 PHASES: Final = ("simulate", "compile", "run", "summarise", "record", "render")
 # Seeds `run` takes, and draws when none is given: below 2**32. With 64-bit types off, as this project
 # runs JAX, `jax.random.PRNGKey` keeps only the low 32 bits of a wider seed, so two wider seeds could
@@ -62,6 +69,29 @@ def check_seed(seed: int) -> None:
     """Refuse a seed outside 0 to 2**SEED_BITS - 1."""
     if not 0 <= seed < 2**SEED_BITS:
         raise WorkloadError(f"the seed must be from 0 to {2**SEED_BITS - 1}, not {seed}")
+
+
+def played_mesh(sim: SimMap, map_path: Path, bsp: Path | None) -> CollisionMesh | None:
+    """The collision mesh the bots of the map file `map_path` move against: from the BSP `bsp` when given (with the
+    static props when its folder sits beside a `models/` folder, as in the corpus), else the mesh that
+    `mapgen sim export-regions` saved beside the map file, else None."""
+    if bsp is not None:
+        models = bsp.parent.parent
+        return sim.collision_mesh(models if (models / "models").is_dir() else None, player_clip=True)
+    saved = map_path.with_name(f"{sim.map_name}{MESH_SUFFIX}")
+    return read_mesh(saved) if saved.is_file() else None
+
+
+def with_mesh(scenario: Scenario, mesh: CollisionMesh, cache: Path | None = None) -> Scenario:
+    """`scenario` played on `mesh`: with the hull field of the whole map, and its routes without the links the
+    player's hull cannot pass (kept in the folder `cache`, `mapgen.sim.hullroutes.with_hull_links`)."""
+    sim = scenario.sim_map
+    bounds = np.array([area_bounds(area) for area in sim.areas], np.float64)
+    heights = [corner[2] for area in sim.areas for corner in area.corners]
+    box = np.concatenate([bounds[:, :2].min(axis=0) - PAD, bounds[:, 2:].max(axis=0) + PAD])
+    span = (min(heights) - PAD * 4, max(heights) + PAD * 4)
+    field = build_field(mesh_triangles(mesh, honour_no_hull=honour_no_hull_setting()), box, span)
+    return replace(scenario, sim_map=with_hull_links(sim, mesh, cache), hull_field=field)
 
 
 class _Play:
@@ -81,6 +111,17 @@ class _Play:
         self.policies: JaxPolicies = scripted_policies(sim, attackers=attackers, defenders=defenders)
         self.rules = JaxCheckpointRules(sim, scenario.settings)
         self.sanity = JaxSanity(sanity)
+        field = scenario.hull_field
+        self.motor = Level0Hook(
+            self.policies,
+            attackers,
+            None,
+            (),
+            scripted_teams=(attackers, defenders),
+            latency=latency_steps(ORDER_LATENCY, TICK),
+            knobs=scenario.agent_knobs(),
+            field=field,
+        )
         self.batch = JaxBatch(
             sim,
             agents,
@@ -88,8 +129,11 @@ class _Play:
             rounds=rounds,
             first_round=first_round,
             time_limit=scenario.time_limit,
-            hooks=(self.policies, self._engagement(scenario), self.rules, self.sanity),
+            hooks=(self.motor, self._engagement(scenario), self.rules, self.sanity),
             ends_on_arrival=False,
+            # As in level 2: with a mesh the eye line in it is the wall test, without one the map's ray matrix is.
+            hull_field=field,
+            coarse_sight=field is None,
         )
 
     @staticmethod
@@ -235,7 +279,7 @@ def _probe_key(run: _Play) -> Hashable:
 
 
 def _probe(run: _Play) -> Any:
-    """What a recorded round keeps after each tick: stage, capture progress, alive, positions, fire target."""
+    """What a recorded round keeps after each tick: stage, capture progress, alive, positions, yaw, fire target."""
     stage_hook = run.batch.hooks.index(run.rules)
     count = len(run.batch.agents)
 
@@ -254,26 +298,11 @@ def _probe(run: _Play) -> Any:
             "progress": own[stage_hook]["progress"],
             "alive": alive,
             "positions": core["positions"][:, :2],
+            "yaw": core["view"][:, 0],
             "aim": jnp.where((fire != 0) & alive, aim, -1),
         }
 
     return probe
-
-
-def facings(positions: npt.NDArray[np.floating[Any]], aim: npt.NDArray[np.integer[Any]]) -> npt.NDArray[np.float64]:
-    """The facing in degrees of each agent at each tick (T x A), from the positions (T x A x 2) and aim targets.
-
-    Towards the aim target when there is one, else along the last movement, else the last facing (0 at first).
-    """
-    ticks, count = aim.shape
-    xy = positions.astype(np.float64)
-    target = np.take_along_axis(xy, np.maximum(aim, 0)[:, :, None], axis=1) - xy
-    moved = np.diff(xy, axis=0, prepend=xy[:1])
-    delta = np.where((aim >= 0)[:, :, None], target, moved)
-    turns = (delta[:, :, 0] != 0) | (delta[:, :, 1] != 0)
-    angle = np.degrees(np.arctan2(delta[:, :, 1], delta[:, :, 0]))
-    last = np.maximum.accumulate(np.where(turns, np.arange(ticks)[:, None], -1), axis=0)
-    return np.where(last >= 0, angle[np.maximum(last, 0), np.arange(count)[None, :]], 0.0)
 
 
 def record_arrays(
@@ -291,7 +320,9 @@ def record_arrays(
         raise WorkloadError(f"a record holds at most {np.iinfo(np.int8).max} agents")
     positions = frames["positions"].astype(np.float32)
     aim = frames["aim"].astype(np.int8)
-    angle = np.mod(facings(positions, aim), 360.0)
+    # A bot has no view before its first tick: it starts with that tick's.
+    yaw = frames["yaw"].astype(np.float64)
+    angle = np.mod(np.where(np.isnan(yaw), yaw[min(1, len(yaw) - 1)], yaw), 360.0)
     quantised = np.mod(np.round(angle * (ANGLE_STEPS / 360.0)), ANGLE_STEPS).astype(np.uint16)
     done = run.batch.hook_state[run.batch.hooks.index(run.rules)]["stage_done"][round_index]
     return {

@@ -12,7 +12,7 @@ from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement
 from mapgen.sim.jaxscripted import scripted_policies
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.scripted import ScriptedParams, stage_routes
-from tests.sim.support import with_rays_like_nav
+from tests.sim.support import on_motor, with_rays_like_nav
 
 ATTACK, DEFEND = 2, 3
 
@@ -56,7 +56,10 @@ def play(
         rounds=rounds,
         time_limit=limit,
         hooks=(
-            scripted_policies(sim, attackers=ATTACK, defenders=DEFEND, attack=params, defend=params),
+            on_motor(
+                scripted_policies(sim, attackers=ATTACK, defenders=DEFEND, attack=params, defend=params),
+                (ATTACK, DEFEND),
+            ),
             JaxEngagement(["rifle"] * len(agents)),
             rules,
         ),

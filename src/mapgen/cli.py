@@ -142,7 +142,7 @@ from mapgen.sim.map import SIM_CACHE_ENV, SimMap, SimMapError, build_sim_map, re
 from mapgen.sim.screen import SCREEN_ROUNDS, ScreenError, SimScreen, read_thresholds, thresholds_from_corpus
 from mapgen.sim.trace import HumanTrace, TraceError, convert_trace, load_trace
 from mapgen.sim.tracereport import write_report as write_trace_report
-from mapgen.sim.workload import WorkloadError, objective_scenario
+from mapgen.sim.workload import Scenario, WorkloadError, objective_scenario
 from mapgen.sim.xlaflags import command_buffer_line, set_command_buffers, set_parallel_codegen
 from mapgen.spec import findings_document, lint_file, lint_text, parse_spec, render_findings
 from mapgen.spec.lint import load_yaml
@@ -1150,6 +1150,20 @@ def _bench_tables(map_path: Path, sim: SimMap, bsp: Path | None) -> ExplosiveTab
     return tables
 
 
+def _on_mesh(scenario: Scenario, map_path: Path, bsp: Path | None) -> Scenario:
+    """The scenario on the map's collision mesh, or as it is, with a warning, when there is no mesh."""
+    mesh = sim_play.played_mesh(scenario.sim_map, map_path, bsp)
+    if mesh is None:
+        print(
+            f"mapgen: warning: {scenario.sim_map.map_name} has no collision mesh, so walls do not stop the bots and "
+            "a fall costs no health; pass --bsp to load it",
+            file=sys.stderr,
+        )
+        return scenario
+    print(f"mapgen: {scenario.sim_map.map_name}: preparing the collision mesh", file=sys.stderr, flush=True)
+    return sim_play.with_mesh(scenario, mesh, map_path.parent)
+
+
 def _sim_bench(arguments: argparse.Namespace) -> int:
     try:
         if arguments.sweep_batch is None:
@@ -1163,6 +1177,8 @@ def _sim_bench(arguments: argparse.Namespace) -> int:
             sim = sim.with_ray_visibility(sim.collision_mesh())
             write_sim_map(sim, arguments.sim_map.parent)
         scenario = objective_scenario(sim, arguments.agents, arguments.agents, time_limit=arguments.time_limit)
+        if arguments.policies != "none":
+            scenario = _on_mesh(scenario, arguments.sim_map, arguments.bsp)
         data = benchmark_bytes(
             scenario,
             arguments.backend,
@@ -1197,6 +1213,7 @@ def _sim_play(arguments: argparse.Namespace) -> int:
             sim = sim.with_ray_visibility(sim.collision_mesh())
             write_sim_map(sim, arguments.sim_map.parent)
         scenario = objective_scenario(sim, arguments.agents, arguments.agents, time_limit=arguments.time_limit)
+        scenario = _on_mesh(scenario, arguments.sim_map, arguments.bsp)
         data = sim_play.run(
             scenario,
             seed=sim_play.draw_seed() if arguments.seed is None else arguments.seed,
@@ -2358,7 +2375,12 @@ def _add_play_parser(sim_commands: "argparse._SubParsersAction[argparse.Argument
         ),
     )
     play.add_argument("sim_map", type=Path, help="the DIR/<name>.simmap.json of `mapgen sim map`")
-    play.add_argument("--bsp", type=Path, default=None, help="the compiled .bsp, to compute a missing ray matrix")
+    play.add_argument(
+        "--bsp",
+        type=Path,
+        default=None,
+        help="the compiled .bsp: its walls stop the bots and its falls cost health; it also gives a missing ray matrix",
+    )
     play.add_argument("--rounds", type=int, default=100, help="rounds to play")
     play.add_argument("--replay", type=Path, default=None, help="the replay file, .mp4 or .gif")
     play.add_argument("--record-rounds", default=None, help="comma list of the round numbers to record (default: none)")

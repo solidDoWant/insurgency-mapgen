@@ -1743,14 +1743,17 @@ class BuildActivities:
             magazine.check_theater(
                 [record.name for record in sections["weapons"]], [record.name for record in sections["weapon_upgrades"]]
             )
-        reload_press = None
+        reload_press, combat = None, None
         if request.measure_steps:
-            reload_press = ec.ReloadPressWork(
-                tuple(request.measure_steps), tuple(request.measure_grenades), tuple(request.measure_weapons)
+            reload_press, combat = ec.measure_step_work(
+                request.measure_steps, request.measure_grenades, request.measure_weapons, request.measure_armour
             )
             if found is None:
                 raise ec.EngineCheckError("the measure steps need the server's theater, and the server has none")
-            reload_press.check_theater([record.name for record in th.records(found)["weapons"]])
+            sections = th.records(found)
+            weapons = [record.name for record in sections["weapons"]]
+            reload_press.check_theater(weapons)
+            combat.check_theater(weapons, [record.name for record in sections["player_gear"]])
         if request.ammo:
             if found is None:
                 raise ec.EngineCheckError("the ammunition run needs the server's theater, and the server has none")
@@ -1768,6 +1771,7 @@ class BuildActivities:
             burst=request.burst,
             reload_press=reload_press,
             ammo=request.ammo,
+            combat=combat,
         )
         nav = self._engine_nav(request.map_name, folder) if any(run.bots for lane in lanes for run in lane) else None
         return lanes, found, nav
@@ -1886,7 +1890,7 @@ class BuildActivities:
         self, run: ec.EngineRun, map_name: str, number: int, root: Path, folder: Path, *, theater: str | None = None
     ) -> tuple[EngineRunResult, list[str]]:
         """One run on its own server: the plugin's lines, and how the run ended."""
-        pt.write_puppet_config(root, run.puppets, NO_BRAIN_URL, run.convar_lines())
+        pt.write_puppet_config(root, run.puppets, NO_BRAIN_URL, run.convar_lines(), insurgent_count=run.insurgents)
         write_run_files(root, run)
         command = pt.round_server_command(map_name, pt.MODE, None, pt.round_port(number), theater)
         LOG.info("engine run %s server command: %s", run.name, pt.command_line_text(command))

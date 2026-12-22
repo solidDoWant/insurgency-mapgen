@@ -17,8 +17,9 @@ code, and keeps up to `slots` independent `claude -p` processes running:
      that has merged, an in-progress issue with no PR, a draft PR sent back
      for more work: outside the new-work cap) and planner-queued
      special jobs (bug-hunter, security-auditor, release-manager)
-  5. ready issues: status:todo, not blocked, current phase first, critical
-     path first, most downstream work first
+  5. ready issues: status:todo, not blocked, current phase first, then
+     severity:critical, the critical path, and the rest, most downstream work
+     first in each; the locks of a critical issue that waits are reserved
 
 Each issue keeps a worktree (.claude/worktrees/issue-N) and the worker's last
 session. A later job for the
@@ -150,6 +151,10 @@ DEFAULT_CONFIG = {
     # issues (parented to their phase epic, not follow-up/bughunt).
     "critical_parents": [],
     "critical_labels": ["severity:critical", "severity:high"],
+    # Issues with this label come before the other critical ones. While one waits for a lock, no job after it
+    # in the queue takes any lock that it needs. Else an issue with two locks can wait for ever, because
+    # issues with one of them take turns.
+    "top_label": "severity:critical",
     "non_planned_labels": ["follow-up", "bughunt"],
     "skip_labels": ["needs-human", "epic", "status:decomposed", "question", "pm:status", "pm:decisions"],
     # Mutexes: at most one in-flight issue (running job, open PR or
@@ -187,8 +192,9 @@ DEFAULT_CONFIG = {
     # A stage that reports an infrastructure failure (INFRA_QUEUED_MARK in its report: its build never left the
     # build service's queue) is re-run, not sent to the worker: at most `infra_rerun_max` times for one head, with
     # `infra_rerun_wait_s` between the runs.
-    # Also a run whose report shows another infrastructure failure (master_guard.INFRA_MARKERS: SidecarOOM, an
-    # evicted pod, an image pull error). A second one on the same head files or updates one `bug` issue.
+    # Also a run whose report shows another infrastructure failure (master_guard.infra_reason: SidecarOOM, an
+    # evicted or deleted pod, an image pull error), and a run that failed before any stage reported. A second one
+    # on the same head files or updates one `bug` issue.
     "infra_rerun_max": 1,
     "infra_rerun_wait_s": 300,
     # Master's push runs (master_guard.py, docs/dev/ci-guard.md): revert the merge that failed a test, retry an
@@ -328,8 +334,9 @@ class PR:
     # PipelineRun they belong to; the scheduler adds "assertion" from the stage report (classify_failures).
     failed_runs: list = field(default_factory=list)
     body: str = ""
-    # {check_id, run, url} of the failed required check run (the PipelineRun itself), else None. Its report names
-    # infrastructure failures (SidecarOOM, an evicted pod) that stop a run before any stage reports.
+    # {check_id, run, url, no_stages} of the failed required check run (the PipelineRun itself), else None. Its report
+    # names infrastructure failures (SidecarOOM, an evicted pod) that stop a run before any stage reports. `no_stages`
+    # is True when the run posted no stage check run at all: its pod stopped before the stages started.
     failed_pipeline: dict | None = None
 
     def verdicts(self) -> list:
@@ -405,7 +412,7 @@ query($owner: String!, $name: String!, $cursor: String) {
         reviews(last: 30) { nodes { author { login __typename } submittedAt url body commit { oid } } }
         commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
           __typename
-          ... on CheckRun { name status conclusion detailsUrl databaseId }
+          ... on CheckRun { name status conclusion detailsUrl databaseId startedAt completedAt }
         } } } } } }
       }
     }
@@ -577,6 +584,13 @@ def parse_pr(node: dict, cfg: dict) -> PR:
                              "url": c.get("detailsUrl")}
                             for c in required if c["status"] == "COMPLETED" and c["conclusion"] in ("FAILURE", "TIMED_OUT")),
                            None)
+    if failed_pipeline:
+        # Equal start and end times mean a run that has only started (see master_guard.looks_unfinished).
+        ended = any(c.get("databaseId") == failed_pipeline["check_id"]
+                    and not (c.get("startedAt") and c.get("startedAt") == c.get("completedAt")) for c in required)
+        failed_pipeline["no_stages"] = ended and not any(
+            c["name"].startswith(master_guard.STAGE_PREFIX)
+            and pipelinerun_from_url(c.get("detailsUrl")) == failed_pipeline["run"] for c in contexts)
     reviews = []
     for r in node["reviews"]["nodes"]:
         if actor_login(r.get("author")) not in cfg["pr_authors"]:
@@ -789,9 +803,10 @@ class GitHub:
         self._write(f"draft #{pr}", "pr", "ready", str(pr), "--repo", self.cfg["repo"], "--undo")
 
     def stage_report(self, check_id: int) -> str:
-        """The failure report of a stage: the output text of its check run."""
+        """The failure report of a check run: its title, summary and text. A stage that was stopped with its pod says
+        so only in the title and the summary."""
         out = self._gh("api", f"repos/{self.cfg['repo']}/check-runs/{check_id}", timeout=60)
-        return (json.loads(out).get("output") or {}).get("text") or ""
+        return master_guard.report_text(json.loads(out))
 
     def retest(self, pr: int, run: str) -> None:
         """Starts a new PipelineRun: PaC takes /retest comments from the repository owner's account.
@@ -916,6 +931,8 @@ class Job:
     locks: tuple = ()
     special_id: str | None = None
     continuation: bool = False  # counts against max_continuation_slots
+    top: bool = False  # its issue has `top_label`: its locks are reserved while it waits for one
+    blocks: frozenset = frozenset()  # open issues that wait for this one, directly or not
     lane: bool = False  # belongs to a lane issue: sorts last, counts against lane_max_slots
     hold: str = ""  # why a lane job cannot launch (sched-status), else ""
 
@@ -958,7 +975,7 @@ def is_critical(issue: Issue, snap: Snapshot, cfg: dict) -> bool:
 
 
 def dependents(snap: Snapshot) -> dict:
-    """Number of open issues transitively blocked by each open issue."""
+    """The open issues transitively blocked by each open issue."""
     blocks: dict = {}
     for issue in snap.issues.values():
         for blocker in issue.open_blockers():
@@ -976,7 +993,7 @@ def dependents(snap: Snapshot) -> dict:
         memo[n] = out
         return out
 
-    return {n: len(reach(n, {n})) for n in snap.issues}
+    return {n: frozenset(reach(n, {n})) for n in snap.issues}
 
 
 def issue_locks(issue: Issue, cfg: dict) -> tuple:
@@ -1044,12 +1061,13 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
     def issue_sort(n):
         issue = snap.issues.get(n)
         if not issue:
-            return (1, 1, 0, n or 0)
+            return (1, 2, 0, n or 0)
         if red(issue):
             return (-1, 0, 0, n)
         p = issue_phase(issue, snap)
         phase_tier = 0 if p == phase else (1 if p is None or (phase and p < phase) else 2)
-        return (phase_tier, 0 if is_critical(issue, snap, cfg) else 1, -deps.get(n, 0), n)
+        severity = 0 if cfg["top_label"] in issue.labels else 1 if is_critical(issue, snap, cfg) else 2
+        return (phase_tier, severity, -len(deps.get(n, ())), n)
 
     keys = set()
 
@@ -1437,7 +1455,7 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
             plan.skipped.append((target, "outside the current phase (later_phase_work off)"))
             continue
         tier_note = ["master-red", "current phase", "no/earlier milestone", "later-phase filler"][issue_sort(n)[0] + 1]
-        crit = "critical" if issue_sort(n)[1] == 0 else "other"
+        crit = ("critical", "planned or high", "other")[issue_sort(n)[1]]
         trigger = f"Implement issue #{n}: {issue.title}"
         if todo_draft and handed_back not in ("question", "blocked"):
             trigger = (f"Issue #{n} is status:todo with your draft PR #{issues_with_pr[n][0]}: it was sent back for "
@@ -1454,8 +1472,10 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
         sent_back = bool(todo_draft)
         add(Job(key, "issue-worker", 4 if sent_back or red(issue) else 5, issue_sort(n),
                 f"sent back: rework of PR #{draft}" if sent_back
-                else f"ready ({tier_note}, {crit}, unblocks {deps.get(n, 0)})",
-                trigger, n, draft, claims, issue_locks(issue, cfg)))
+                else f"ready ({tier_note}, {crit}, unblocks {len(deps.get(n, ()))})",
+                trigger, n, draft, claims, issue_locks(issue, cfg),
+                top=cfg["top_label"] in issue.labels and cfg["lane_label"] not in issue.labels,
+                blocks=deps.get(n, frozenset())))
 
     # A running planner may still be changing the issues its trigger names (filing sub-issues, moving the
     # status). A worker launched now would act on a stale snapshot, so it waits for the next tick after the
@@ -1564,6 +1584,7 @@ def select_jobs(plan: Plan, state: dict, cfg: dict, free: int, locks_held: dict,
     spare = 0 if cfg.get("planner", {}).get("reserved_slot", True) else 1
     other_ready = False
     chosen, queue = [], []
+    reserved: dict = {}  # lock -> (key of the waiting top job, holders of the locks it waits for)
     for job in plan.jobs:
         status = "ready"
         backoff = parse_iso((state.get("failures", {}).get(job.key) or {}).get("next_allowed"))
@@ -1576,8 +1597,19 @@ def select_jobs(plan: Plan, state: dict, cfg: dict, free: int, locks_held: dict,
         else:
             # The lock holder itself may proceed (e.g. review its own PR).
             busy = [name for name in job.locks if name in locks and locks[name] not in (f"#{job.issue}", job.key)]
+            # A holder can itself wait for this job's issue. Then the job must run, or the lock never comes free.
+            frees = {f"#{n}" for n in job.blocks}
+            waits = [
+                name for name in job.locks if name in reserved and name not in locks and not frees & reserved[name][1]
+            ]
+            if job.top and (busy or waits):
+                holders = {locks[name] for name in busy}.union(*(reserved[name][1] for name in waits))
+                for name in job.locks:
+                    reserved.setdefault(name, (job.key, holders))
             if busy:
                 status = f"lock {busy[0]} held by {locks[busy[0]]}"
+            elif waits:
+                status = f"lock {waits[0]} reserved for {reserved[waits[0]][0]}"
             elif job.tier == 5 and new_work >= new_cap:
                 status = f"new-work cap ({new_cap} slots)"
             elif job.continuation and conts >= cont_cap:
@@ -2947,19 +2979,25 @@ class Scheduler:
             if pr.check != "failure":
                 continue
             pipe = pr.failed_pipeline
-            if pipe and pipe.get("check_id") is not None and self.infra_report(pr, pipe["check_id"], seen, cache):
+            stopped = bool(pipe and pipe.get("check_id") is not None
+                           and (self.infra_report(pr, pipe["check_id"], seen, cache) or pipe.get("no_stages")))
+            if stopped:
                 # The run itself shows an infrastructure failure: every failed stage of it is one too, and a run
-                # stopped before any stage reported is re-run by its own name.
-                for f in pr.failed_runs:
+                # stopped before any stage reported is re-run by its own name. The checks of other runs (the image
+                # build, the engine check) are judged by their own reports below.
+                stages = [f for f in pr.failed_runs if f["name"].startswith(master_guard.STAGE_PREFIX)]
+                for f in stages:
                     f["infra"] = True
-                if not pr.failed_runs:
+                if not stages:
                     pr.failed_runs.append({"name": self.cfg["required_check"], "url": pipe.get("url"),
                                            "run": pipe.get("run"), "check_id": pipe["check_id"],
                                            "conclusion": "FAILURE", "infra": True})
-                continue
             for f in pr.failed_runs:
                 job = f.get("check_id")
-                if job is None:
+                if job is None or f.get("infra"):
+                    continue
+                if f.get("conclusion") == "CANCELLED" and not (pipe and f.get("run") == pipe.get("run")):
+                    # Somebody cancelled the run on purpose (its own check did not fail): never run it again.
                     continue
                 infra = self.infra_report(pr, job, seen, cache)
                 if infra is not None:
