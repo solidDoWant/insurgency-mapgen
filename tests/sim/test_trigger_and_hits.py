@@ -250,11 +250,11 @@ UP = (48.0, 48.0, world.PLATEAU)
 
 
 def _held_fire(
-    level: str, source: Any, field: Any, path: Any, monkeypatch: pytest.MonkeyPatch, *, wait: int = 0
+    level: str, source: Any, field: Any, path: Any, monkeypatch: pytest.MonkeyPatch, *, wait: int = 0, steady: bool = False
 ) -> tuple[Any, Any]:
     """The level's world in which the first bot stands at `UP` and holds its trigger after `wait` steps, aimed at the
-    enemy, which stands at one place of `path` in each step and has 1e6 health at its start. Gives the world
-    and its step."""
+    enemy, which stands at one place of `path` in each step and has 1e6 health at its start. A `steady` gun
+    neither kicks nor spreads. Gives the world and its step."""
     motor = Level0Hook.tick
 
     def tick(self: Any, batch: Any, core: Any, own: Any, **kw: Any) -> Any:
@@ -278,6 +278,8 @@ def _held_fire(
             "eye_offset": jnp.zeros((2, 3), jnp.float32).at[:, 2].set(64.0),
             "health": jnp.full(2, 1e6, jnp.float32),
         }
+        if steady:
+            core |= {name: jnp.zeros_like(core[name]) for name in ("kick_ahead", "kick_between", "aim_punch")}
         return core, own
 
     monkeypatch.setattr(Level0Hook, "tick", tick)
@@ -286,6 +288,9 @@ def _held_fire(
         stay = world.move_to_area(env, world.nearest_area(source, world.FLOOR_START))
     else:
         env, stay = world.level2_env(source, world.FLOOR_START, world.FLOOR_START, field=field), None
+    if steady:
+        engagement = world.level1_engagement(env)
+        engagement._guns = engagement._guns._replace(spread_tan=jnp.zeros_like(engagement._guns.spread_tan))
     return env, env.tick if stay is None else lambda: env.step(stay)
 
 
@@ -295,7 +300,8 @@ EYE_STATE = ("positions", "eye_offset", "eye_z", "alive", "crouched", "prone")
 
 def peek(level: str, out: bool, monkeypatch: pytest.MonkeyPatch) -> tuple[np.ndarray[Any, Any], ...]:
     """The first bot holds its trigger on an enemy that steps out from under the edge, or back under it. For each step:
-    whether a round hits, whether a round leaves, and whether the line at the new places is open."""
+    whether a round hits, whether a round leaves, and whether the line at the new places is open. The gun is steady,
+    so only the line decides."""
     source = world.yard(sees=True)
     field = world.field_of(source)
     path = np.asarray([[160.0 + 20.0 * k, 48.0, 0.0] for k in range(16)], np.float32)
@@ -303,7 +309,7 @@ def peek(level: str, out: bool, monkeypatch: pytest.MonkeyPatch) -> tuple[np.nda
     path = path if out else path[::-1]
     wait = 60
     path = np.concatenate([np.repeat(path[:1], wait, axis=0), path])
-    env, step = _held_fire(level, source, field, path, monkeypatch, wait=wait)
+    env, step = _held_fire(level, source, field, path, monkeypatch, wait=wait, steady=True)
     guns = next(i for i, own in enumerate(env.batch.hook_state) if "gun_shots" in own)
     hit, shot, free = [], [], []
     grid = grid_of(field)
