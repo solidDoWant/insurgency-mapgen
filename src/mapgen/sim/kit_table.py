@@ -58,8 +58,6 @@ KIND_OF: Final[Mapping[str, str]] = {
     "weapon_c4_clicker": "c4",
     "weapon_c4_ied": "c4",
 }
-# Carried and paid for, but the simulator has no rule for them: the bundled charge and the grenade launcher.
-NOT_PLAYED: Final = frozenset(f"weapon_{n}" for n in ("geballteladung", "m79", "m79_smoke", "m79_napalm"))
 EMPTY_HAND: Final = Gun(cycle=1.0, magazine=0, spares=0, chamber=False, tactical=1.0, empty=1.0, rack=0.0, draw=0.0)
 _ANY_GUN: Final = "weapon_m4a1"
 NIGHT_VISION: Final = frozenset({"sec_nightvision", "ins_nightvision"})
@@ -200,7 +198,7 @@ def table(pool: Pool, kits: Sequence[DrawnKit], lives: np.ndarray[Any, Any], bud
         for name, count in kit.explosives:
             if name in KIND_OF:
                 explosives[k, ALL_KINDS.index(KIND_OF[name])] += count
-            elif name not in NOT_PLAYED:
+            elif name not in kit_draw.NOT_PLAYED:
                 raise kit_draw.KitDrawError(f"no rule for the explosive {name!r}")
     return KitTable(
         guns=tuple(guns),
@@ -287,7 +285,6 @@ __all__ = [
     "CELL_KITS",
     "KIND_OF",
     "LIVES",
-    "NOT_PLAYED",
     "KitTable",
     "armour_factors",
     "kit_weight",

@@ -12,6 +12,7 @@ from mapgen.build.theater import load
 from mapgen.sim import live_classes, weapon_stats
 from mapgen.sim.kit_draw import (
     BUDGET_RANGE,
+    NOT_PLAYED,
     DrawnGun,
     DrawnKit,
     DrawSettings,
@@ -86,6 +87,17 @@ def test_the_even_half_reaches_every_legal_primary() -> None:
     kits = [draw_kit(POOL, "security", SUPPORT, 120, rng, measured=False) for _ in range(800)]
     assert len(legal) == 52
     assert {_primary(k) for k in kits} == legal | {"none"}
+
+
+@pytest.mark.parametrize("measured", [True, False])
+def test_no_drawn_kit_pays_for_a_thing_that_no_bot_can_use(measured: bool) -> None:
+    rng = np.random.default_rng(0)
+    # Each name is one of the theater, so a wrong one cannot hide an item that is still drawn.
+    assert set(POOL.slots["weapons"]) | set(POOL.stats["upgrades"]) >= NOT_PLAYED
+    kits = [draw_kit(POOL, "security", RIFLEMAN, 120, rng, measured=measured) for _ in range(800)]
+    held = {name for k in kits for name in (*k.weapons(), *(u for g in k.guns for u in g.upgrades))}
+    assert not held & NOT_PLAYED
+    assert "weapon_rpg7" in held
 
 
 def test_the_measured_half_has_the_measured_types_and_keeps_out_what_nobody_carried() -> None:
