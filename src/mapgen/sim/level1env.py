@@ -64,7 +64,7 @@ from mapgen.sim import grenadeperception as grenades
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.areafeatures import FEATURES, Situation, area_features
 from mapgen.sim.armour import HIT_GROUPS, group_factor
-from mapgen.sim.breakage import BREAK_DB, BREAK_VOLUME, Breakables
+from mapgen.sim.breakage import BREAK_DB, Breakables, break_range
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.cacheattack import cache_needs
 from mapgen.sim.concealment import cover_volumes, depth_through
@@ -3835,7 +3835,7 @@ class Level1Env:
 
     def _breaking_sounds(self, table: Breakables) -> grenades.Sounds:
         """The windows that broke since the last call (`breakage.BREAK_DB`). Nobody is their maker: who breaks one hears
-        it too. They are heard as far as footsteps are (`stepperception.played_range`), by the volume of their sound."""
+        it too. They are heard as far as footsteps are (`breakage.break_range`)."""
         now = np.asarray(self.batch.state["breaking_taken"]) >= np.asarray(table.health[0])
         before = self._broken if self._broken is not None else np.zeros_like(now)
         self._broken = now
@@ -3845,7 +3845,7 @@ class Level1Env:
             where=np.broadcast_to(np.asarray(table.centre[0]), (*shape, 3)),
             maker=np.full(shape, -1),
             level_db=np.full(shape, BREAK_DB, np.float32),
-            reach=np.full(shape, stepperception.played_range(BREAK_VOLUME, BREAK_DB)),
+            reach=np.full(shape, break_range()),
         )
 
     def landings_heard(self, world: dict[str, Any]) -> np.ndarray[Any, Any]:

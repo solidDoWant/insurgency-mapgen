@@ -51,6 +51,7 @@ from mapgen.sim.map import SimDoor, SimMap, SimStage, Vec3
 from mapgen.sim.roundfield import FieldWithRounds
 from mapgen.sim.sightfield import RISE, line_clear, lines_clear
 from mapgen.sim.somerows import for_some
+from mapgen.sim.stepperception import played_range
 
 if TYPE_CHECKING:
     from srctools.vmf import VMF
@@ -547,6 +548,12 @@ def hurt(table: Breakables, m: Any, taken: Any, damage: Any, cause: str) -> Any:
     return taken + jnp.where(jnp.isfinite(table.health[m]) & (table.falls[m] < 0), lost, 0.0)
 
 
+@functools.cache
+def break_range() -> float:
+    """The distance (units) at which a window that breaks is last heard, about 975: the rule of footsteps."""
+    return played_range(BREAK_VOLUME, BREAK_DB)
+
+
 def fallen_at(
     falls: npt.NDArray[np.int32], places: Sequence[tuple[str, Vec3] | None], played: Sequence[SimStage]
 ) -> npt.NDArray[np.bool_]:
@@ -895,6 +902,7 @@ __all__ = [
     "Fact",
     "attached",
     "blasted",
+    "break_range",
     "breakables_in",
     "breakables_of",
     "broken",
