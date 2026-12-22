@@ -23,7 +23,9 @@ The flight, arming, dud and sight values come from the launcher table (`mapgen.s
 measured value carries its source: the engine's gravity, drag, arming time and the time a rocket takes to appear
 differ from the theater keys.
 
-Not modelled: the rocket's wobble (up to about 1.3 degrees at 2000 units), so a rocket flies straight.
+A rocket wobbles (`wobble_turns`, static read of `CBaseRocketMissile::AccelerateThink`): at the launch and then every
+``rocketwobblefrequency`` seconds its nose turns by an even draw of up to ``rocketwobble`` degrees each way, in yaw and
+in pitch. The turns add up. Each game tick adds the acceleration along the nose, so the flight follows the nose.
 """
 
 from __future__ import annotations
@@ -47,7 +49,7 @@ STANCES: Final = ("stand", "move", "aimed")
 GRID_CELL: Final = 256.0
 # The launcher spread of the stages: the launch angle was measured as 0 degrees for every launcher, standing and
 # strafing (operator measurement of the launchers, 30 shots each), and a round does not take the shooter's sideways
-# speed. The aimed (iron-sight) spread is not measured yet; it keeps 0.
+# speed. The first motion of a rocket is as wide aimed as from the hip, and its wobble gives all of it.
 INTERIM_LAUNCHER_SPREAD: Final = {"stand": 0.0, "move": 0.0, "aimed": 0.0}
 
 
@@ -64,6 +66,8 @@ class RoundValues:
     appear_delay: float
     impact_seen_seconds: float
     dud_seen_seconds: float
+    wobble: float = 0.0
+    wobble_interval: float = 0.0
 
 
 def round_values(entity: str, rows: Mapping[str, Any] | None = None) -> RoundValues:
@@ -115,6 +119,8 @@ def round_values(entity: str, rows: Mapping[str, Any] | None = None) -> RoundVal
             appear_delay=value(projectile, "appear_delay", 0.0),
             impact_seen_seconds=float(sight["clear_seconds"]),
             dud_seen_seconds=value(arming, "dud_seen_seconds", 0.0),
+            wobble=value(projectile, "rocketwobble", 0.0),
+            wobble_interval=value(projectile, "rocketwobblefrequency", 0.0),
         )
     raise LauncherTableError(f"no launcher in the table fires {entity}")
 
@@ -162,6 +168,31 @@ def turned(xp: Any, direction: Any, yaw: Any, pitch: Any) -> Any:
     return xp.stack([xp.cos(rise) * xp.cos(heading), xp.cos(rise) * xp.sin(heading), xp.sin(rise)])
 
 
+def wobble_count(interval: float) -> int:
+    """How many turns of a rocket that wobbles every `interval` seconds the longest flight holds."""
+    return math.ceil(MAX_FLIGHT_TICKS * TICK / interval) if interval > 0 else 0
+
+
+def wobble_turns(  # noqa: PLR0917
+    xp: Any, times: Any, values: Any, wobble: float, interval: float, draws: Any
+) -> Any:
+    """N x 2: how far (radians, yaw and pitch) the flight of a rocket has turned off its first line at each of the N
+    `times` after the trigger. `values` are those of `fly`, and `draws` (`wobble_count` x 2) are even draws in -1..1.
+
+    The rocket has its start speed along the first line, and the acceleration then adds speed along the nose. So the
+    first turn has the share of the speed that was added since the launch. At the top speed the engine cuts the sum
+    back to it each tick, so what is left of an older line fades with the time constant top speed / acceleration."""
+    start, accel, top, appear = values[0], values[1], values[2], values[6]
+    flown = xp.maximum(times - appear, 0.0)
+    fade = top / accel
+    to_top = (top - start) / accel
+    left = start / (start + accel * xp.minimum(flown, to_top)) * xp.exp(-xp.maximum(flown - to_top, 0.0) / fade)
+    since = flown[:, None] - interval * xp.arange(1, draws.shape[0])[None, :]
+    later = 1.0 - xp.exp(-xp.maximum(since, 0.0) / fade)
+    shares = xp.concatenate([(1.0 - left)[:, None], later], axis=1)
+    return xp.radians(wobble) * (shares @ draws)
+
+
 def area_under(xp: Any, points: Any, rects: Any, heights: Any, grid: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
     """The nav area under each of `points` (N x 3): inside its rectangle, the nearest floor by height, among the areas
     of the point's grid cell. Returns each point's area index, whether any area is under it, and that floor's height."""
@@ -200,10 +231,12 @@ def fly(  # noqa: PLR0917
     sight: Any,
     times: Any,
     grid: tuple[Any, Any, Any],
+    turns: Any = None,
 ) -> tuple[Any, Any, Any, Any, Any]:
     """Where one round stops: (the tick of the flight it stops in, from 1; its point; its area index; whether it
     was armed; its speed there). `values` is (start speed, acceleration, top speed, gravity, arm delay, drag,
-    appear delay); `grid` is `area_grid` of `rects`, as arrays of `xp`. A round is at the eye until it appears."""
+    appear delay); `grid` is `area_grid` of `rects`, as arrays of `xp`. A round is at the eye until it appears.
+    `turns` (`wobble_turns`) is how far a rocket has turned off `direction` at each time."""
     start, accel, top, gravity, arm, drag, appear = (values[i] for i in range(7))
     times = xp.maximum(times - appear, 0.0)
     to_top = xp.where(accel > 0, (top - start) / xp.where(accel > 0, accel, 1.0), 0.0)
@@ -217,6 +250,10 @@ def fly(  # noqa: PLR0917
     speed = xp.where(climbing, start + accel * times, top) - drag * times
     points = origin[None, :] + along[:, None] * direction[None, :]
     points = points - xp.stack([0.0 * times, 0.0 * times, 0.5 * gravity * times**2], axis=-1)
+    if turns is not None:
+        lines = turned(xp, direction, turns[:, 0], turns[:, 1]).T
+        steps = along - xp.concatenate([0.0 * along[:1], along[:-1]])
+        points = points + xp.cumsum(steps[:, None] * (lines - direction[None, :]), axis=0)
     area, covered, under = area_under(xp, points, rects, heights, grid)
     seen = sight[launch_area][area] | (area == launch_area)
     wall = ~covered | ~seen
@@ -233,7 +270,9 @@ def fly(  # noqa: PLR0917
     where = xp.where(hits_wall, xp.where(first, launch_area, area[back]), area[index])
     elapsed = times[index]
     # The velocity there: the speed along the line, less the fall since launch.
-    velocity = speed[index] * direction - xp.stack([0.0 * elapsed, 0.0 * elapsed, gravity * elapsed])
+    velocity = speed[index] * (direction if turns is None else lines[index]) - xp.stack(
+        [0.0 * elapsed, 0.0 * elapsed, gravity * elapsed]
+    )
     impact = xp.linalg.norm(velocity)
     tick = (index // SUBSTEPS + 1).astype(xp.int32)
     return tick, point, where, elapsed >= arm, impact
@@ -253,4 +292,6 @@ __all__ = [
     "round_values",
     "spread_degrees",
     "turned",
+    "wobble_count",
+    "wobble_turns",
 ]

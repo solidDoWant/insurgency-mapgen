@@ -66,6 +66,10 @@ def launcher_values(row: str) -> dict[str, float]:
         values["reload_time"] = 0.0
     # A holster-only row (the played weapon's own draw comes on top) is marked in the table.
     values["adds_draw"] = float(bool(entry["timing"].get("switch_out_time", {}).get("excludes_draw")))
+    # A rocket's first turn (`launcher_flight.wobble_turns`) is an even draw on each axis. The cone here is the disc
+    # with the same mean square on each axis. The later turns, after more than about 500 units, are left out.
+    wobble = float(entry["projectile"].get("rocketwobble", {}).get("value", 0.0))
+    values["spread_angle"] = math.hypot(values["spread_angle"], 2.0 / math.sqrt(3.0) * wobble)
     arming = entry["arming"].get("distance", {}).get("value", 0.0)
     return {
         **values,

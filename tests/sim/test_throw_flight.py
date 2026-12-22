@@ -101,6 +101,29 @@ def test_a_thrower_who_moves_sideways_lands_the_grenade_sideways(kind: int) -> N
     np.testing.assert_allclose(moving.touch[0] - still.touch[0], [0.0, 200.0 * seconds, 0.0], atol=0.1)
 
 
+@pytest.mark.parametrize("velocity", [(200.0, 0.0, 0.0), (-150.0, 0.0, 0.0), (100.0, 170.0, 0.0), (0.0, -200.0, -80.0)])
+@pytest.mark.parametrize("distance", [60.0, 900.0])
+def test_a_thrower_on_the_run_leads_so_the_grenade_lands_at_the_target(
+    distance: float, velocity: tuple[float, float, float]
+) -> None:
+    bearing = 0.6
+    target = np.array([[distance * math.cos(bearing), distance * math.sin(bearing), 0.0]])
+    ep = Episode(
+        grenade=np.array([MOLOTOV]),
+        geometry=np.array([grenadeenv.OPEN]),
+        map_id=np.array([0]),
+        origin=np.array([[0.0, 0.0, EYE]]),
+        target=target,
+        bearing=np.array([bearing]),
+        distance=np.array([distance]),
+        rise=np.array([-EYE]),
+        prone=np.array([False]),
+        velocity=np.array([velocity]),
+    )
+    flown = grenadeenv.fly(ep, grenadeenv.aimed(ep, 0), {0: _mesh(_floor(0.0))})
+    np.testing.assert_allclose(flown.blast[0, :2], target[0, :2], atol=1.0)
+
+
 def test_a_thrower_who_falls_throws_the_grenade_down_with_it() -> None:
     falling = _fly(_mesh(_floor(0.0)), velocity=(0.0, 0.0, -300.0))
     seconds = (math.sqrt(300.0**2 + 2 * FALL * EYE) - 300.0) / FALL

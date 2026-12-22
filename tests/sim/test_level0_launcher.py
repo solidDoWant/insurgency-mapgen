@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import math
+from pathlib import Path
 from typing import Any
 
 import jax
@@ -26,6 +28,7 @@ RPG = "weapon_rpg7"
 UNDERBARREL = "weapon_m203_he+underbarrel_m203_he"
 STEPS = 120
 AT4_AFTER_FIRE = 1.29
+GOLDEN = {r["name"]: r for r in json.loads(Path("tests/fixtures/engine_golden.json").read_text())["values"]}
 
 
 def _config(launcher: str | None = RPG, **extra: Any) -> Level0Config:
@@ -215,7 +218,14 @@ def test_a_launcher_does_not_kick_like_a_rifle() -> None:
     assert float(jnp.abs(table.vertical).max()) == 0.0
     assert float(jnp.abs(table.lateral).max()) == 0.0
     assert float(jnp.abs(table.aim_punch).max()) == 0.0
-    assert float(table.spread) == _entry(RPG, "spread_angle")
+
+
+def test_a_rocket_leaves_as_wide_as_measured() -> None:
+    measured = GOLDEN["rocket_spread.weapon_rpg7.axis_degrees"]
+    table = reset(jax.random.key(3), _config(RPG))[0].recoil_table
+    # An even disc has half its radius as the root mean square on each axis.
+    assert float(jnp.ravel(table.spread)[0]) / 2.0 == pytest.approx(measured["expected"], abs=measured["tolerance"])
+    assert level0guns.launcher_values(UNDERBARREL)["spread_angle"] == _entry(UNDERBARREL, "spread_angle")
 
 
 def test_rounds_are_capped_at_the_clips_a_player_may_hold(monkeypatch: pytest.MonkeyPatch) -> None:

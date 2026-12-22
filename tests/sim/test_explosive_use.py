@@ -17,6 +17,7 @@ from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.concealment import cover_volumes, depth_through
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import EYE_HEIGHT, ExplosiveCommand, ExplosiveFeatures
+from mapgen.sim.grenadeenv import BLAST_RISE, REST_HEIGHT
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.map import SimMap, SimObjective
 from mapgen.sim.settings import ROUND_SERVER
@@ -406,7 +407,9 @@ def _frag_damage(damage: float) -> dict[str, dict[str, explosives.Fact]]:
         **facts,
         "grenade_m67": {
             **frag,
-            "damage": replace(frag["damage"], value=damage / (1.0 - (EYE_HEIGHT - 1.0) / frag["radius"].value)),
+            "damage": replace(
+                frag["damage"], value=damage / (1.0 - (EYE_HEIGHT - REST_HEIGHT - BLAST_RISE) / frag["radius"].value)
+            ),
         },
     }
 

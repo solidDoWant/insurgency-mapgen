@@ -77,6 +77,8 @@ from mapgen.sim.launcher_flight import (
     round_values,
     spread_degrees,
     turned,
+    wobble_count,
+    wobble_turns,
 )
 from mapgen.sim.limits import AIM_ERROR_DEG
 from mapgen.sim.map import MAX_RANGE
@@ -489,6 +491,11 @@ class ExplosiveSettings:
         r = self.round
         return (r.start_speed, r.acceleration, r.top_speed, r.gravity, r.arm_delay, r.drag, r.appear_delay)
 
+    def wobbles(self) -> int:
+        """How many turns the wobble of the launcher round has in its longest flight (0 for no rocket)."""
+        assert self.round is not None
+        return wobble_count(self.round.wobble_interval) if self.round.wobble > 0 and self.round.acceleration > 0 else 0
+
     def launch(  # noqa: PLR0917
         self,
         xp: Any,
@@ -499,12 +506,14 @@ class ExplosiveSettings:
         draws: Any,
         launch_area: Any,
         geometry: tuple[Any, Any, Any, Any, Any],
+        wobble: Any = None,
     ) -> tuple[Any, Any, Any, Any, Any]:
         """Fire a launcher round from a player at `position` (feet) at `aim_point`, with the aim error knob
         `aim_spread` (degrees): the stop tick of its flight, point, area, armed flag and speed
-        (`mapgen.sim.launcher_flight.fly`). `draws` holds four standard draws:
-        the shooter's aim error in yaw and pitch (`aim_noise` on the JAX core) and the launcher spread in yaw and
-        pitch (normal). `geometry` is (area rectangles, corner heights, sight matrix, flight times, area grid)."""
+        (`mapgen.sim.launcher_flight.fly`). `draws` holds four standard draws: the shooter's aim error in yaw and
+        pitch (`aim_noise` on the JAX core) and the launcher spread in yaw and pitch (normal). `wobble` (`wobbles` x
+        2) holds the even draws in -1..1 of a rocket's turns. `geometry` is (area rectangles, corner heights, sight
+        matrix, flight times, area grid)."""
         rects, heights, sight, times, grid = geometry
         eye = position + xp.asarray([0.0, 0.0, EYE_HEIGHT], dtype=position.dtype)
         line = aim_point - eye
@@ -520,7 +529,11 @@ class ExplosiveSettings:
         yaw = _aim_error(xp, draws[0], yaw_scale) + draws[2] * spread
         pitch = _aim_error(xp, draws[1], pitch_scale) + draws[3] * spread
         turned_line = turned(xp, direction, xp.radians(yaw), xp.radians(pitch))
-        return fly(xp, eye, turned_line, values, launch_area, rects, heights, sight, times, grid)
+        turns = None
+        if wobble is not None and self.wobbles():
+            assert self.round is not None
+            turns = wobble_turns(xp, times, values, self.round.wobble, self.round.wobble_interval, wobble)
+        return fly(xp, eye, turned_line, values, launch_area, rects, heights, sight, times, grid, turns)
 
     def blast_matrices(self, areas: int) -> np.ndarray[Any, np.dtype[np.bool_]]:
         """K x N x N: whether a blast of each kind's radius in area i reaches area j (none for smoke). A fire kind
