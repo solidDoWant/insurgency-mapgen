@@ -253,6 +253,9 @@ class IntentArrays(NamedTuple):
     # The bot asks to lie prone (it overrides `crouch`); `None` (no leaves): no prone asked, the same compiled code as
     # before. Prone has no lean, no slide and no sprint.
     prone: Any = None
+    # The bot's bipod is ordered down (`mapgen.sim.bipod`); `None` (no leaves): no order, the same compiled code as
+    # before.
+    bipod: Any = None
 
 
 def idle_intents(players: int) -> IntentArrays:
@@ -374,6 +377,9 @@ class MotorState(NamedTuple):
     stance_until: Any = None
     # With `stance`: the time before which a prone bot cannot leave prone (`PRONE_RISE_WAIT_SECONDS`).
     prone_ready_at: Any = None
+    # With a bipod weapon in play (None without it): the stance the bipod was deployed in (an index into `STANCES`),
+    # -1 while it is folded.
+    bipod_stance: Any = None
 
 
 class HitModel(NamedTuple):
@@ -742,6 +748,22 @@ def view_limit(stance: Any, moving: Any, sprinting: Any, turn_rate: Any, dt: flo
     return result
 
 
+def _next_bipod(
+    stance: Any, intent: IntentArrays, ordered: Any, *, moves: Any, changing: Any, surface: Any
+) -> tuple[jax.Array, jax.Array]:
+    """A bot's `MotorState.bipod_stance` after a step, and whether its deployed bipod holds it where it is. `ordered`
+    is the stance its intent asks for, `moves` whether it asks to move and `changing` whether it is on its way into
+    or out of prone."""
+    asked = jnp.bool_(False) if intent.bipod is None else jnp.asarray(intent.bipod, jnp.bool_)
+    prone = ordered == _PRONE
+    still = prone | ~moves
+    kept = (stance == ordered) & still
+    # A change into prone deploys with no trace; a bot that is getting up cannot deploy.
+    fresh = still & (surface | (prone & changing)) & ~(changing & ~prone)
+    down = asked & (kept | fresh)
+    return jnp.where(down, ordered, -1).astype(jnp.int32), down & prone & intent.fire
+
+
 def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     state: MotorState,
     intent: IntentArrays,
@@ -758,6 +780,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     peek_hold: Any = None,
     pellet_punch: Any = None,
     climbing: Any = False,
+    bipod_surface: Any = False,
 ) -> MotorState:
     """Move and turn one bot for the step that ends at `now + dt`.
 
@@ -768,6 +791,13 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     A bot with `climbing` set is on a ladder and fires no round, as in the game.
 
     A peek holds its spot for `peek_hold` seconds (`PEEK_HOLD` when None).
+
+    A caller gives a bipod order only to a bot that holds a weapon with a bipod. A bipod order deploys where
+    `bipod_surface` says the geometry allows it (`mapgen.sim.bipod.can_deploy`), and on a prone bot that is going down.
+    It stays until the order ends or the stance changes. A move folds it, unless the bot is prone: a prone bot keeps
+    it, and cannot move while it fires (`CINSWeapon::ShouldBeInBipod` and `AllowPlayerMove` in the server library; the
+    engine folds on the side, back, jump and use keys, and the simulator, which has no keys, on any move). A standing
+    or crouched bot deploys only when it does not move.
 
     With a `hits` model, the state's `landing` holds the hit group and damage of the round of the step.
 
@@ -825,6 +855,15 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     )
     goal = jnp.where(intent.has_move_point, intent.move_point, walk_to)
     has_goal = intent.has_move_point | ((intent.move_to >= 0) & has_walk_to)
+    bipod_stance, pinned = state.bipod_stance, jnp.bool_(False)
+    if bipod_stance is not None:
+        # A bot walks on the ground, so a move point above or below its feet takes it nowhere.
+        moves = (intent.primitive != NO_PRIMITIVE) | (has_goal & jnp.any(jnp.abs(goal - pos)[:2] > SLACK))
+        bipod_stance, pinned = _next_bipod(
+            bipod_stance, intent, ordered_stance, moves=moves, changing=stance_held, surface=bipod_surface
+        )
+        speed = jnp.where(pinned, 0.0, speed)
+        cap = speed * dt
     ground_speed = state.ground_speed
     if state.motion is not None:
         # The weight's acceleration and stop: the distance of the step follows the ground speed, and a bot with no goal
@@ -838,7 +877,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         ground_speed = jnp.where(on_primitive, primitive_speed, ground_speed)
     else:
         coasted = pos
-    walked = jnp.where(has_goal, _toward(pos, goal, cap), coasted)
+    # A bot that its bipod pins neither walks nor coasts.
+    walked = jnp.where(pinned, pos, jnp.where(has_goal, _toward(pos, goal, cap), coasted))
     # Only a bot that owns its view (an aim target, or a view change it ordered) walks by the view: the motor does
     # not turn the view of any other bot toward its path, so its view says nothing about where it goes.
     owns_view = (intent.aim_at >= 0) & present[jnp.maximum(intent.aim_at, 0)]
@@ -879,6 +919,10 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     slide_ends = jnp.where(starts, now + SLIDE_SECONDS, state.slide_ends)
     slid = slide_origin + jnp.concatenate([state.heading, jnp.zeros(1)]) * slide_distance(now + dt - slide_since)
     new = jnp.where(sliding, slid, new)
+    if state.bipod_stance is not None:
+        # Whatever would carry it (a walk, a primitive, a slide, its weight), a pinned bot stays.
+        new = jnp.where(pinned, pos, new)
+        ground_speed = None if ground_speed is None else jnp.where(pinned, 0.0, ground_speed)
     step_length = jnp.linalg.norm((new - pos)[:2])
     sprinting = ~sliding & ~intent.crouch & ~prone & (step_length > SPRINT_ABOVE * dt)
     sprint_time = jnp.where(sprinting, state.sprint_time + dt, 0.0)
@@ -1017,6 +1061,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         stance=None if state.stance is None else ordered_stance.astype(jnp.int32),
         stance_until=stance_until,
         prone_ready_at=prone_ready_at,
+        bipod_stance=bipod_stance,
     )
 
 

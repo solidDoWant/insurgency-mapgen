@@ -438,6 +438,9 @@ class HeadOrders(NamedTuple):
     pickup_point: Any = None
     # true: swap the primary and the secondary (`Level1Config.secondary_gun`; a bot with no secondary keeps its gun).
     weapon_switch: Any = None
+    # true: deploy the bipod, and keep it down (`mapgen.sim.bipod`); false folds it. Only a bot with a bipod weapon
+    # at a surface of the right height deploys.
+    bipod: Any = None
 
 
 def no_orders(players: int) -> HeadOrders:
@@ -460,6 +463,7 @@ def no_orders(players: int) -> HeadOrders:
         jnp.zeros(players, jnp.bool_),
         jnp.zeros(players, jnp.bool_),
         weapon_switch=jnp.zeros(players, jnp.bool_),
+        bipod=jnp.zeros(players, jnp.bool_),
     )
 
 
@@ -1068,6 +1072,7 @@ def _with_orders(intents: IntentArrays, o: HeadOrders) -> IntentArrays:
         throw_kind=pick_throw(o.throw_kind, intents.throw_kind),
         throw_area=pick_throw(o.throw_area, intents.throw_area),
         weapon_switch=None if o.weapon_switch is None else o.active & o.weapon_switch,
+        bipod=intents.bipod if o.bipod is None else o.active & o.bipod,
     )
 
 
@@ -1076,7 +1081,7 @@ def carry_out_throw(intents: IntentArrays, kind: Any, area: Any, asked: Any) -> 
     into `mapgen.sim.explosive_use.KINDS`) at nav area `area`, and every other bot keeps the throw intent of its
     skills. The throw is level 1's, so level 2's utility orders reach level 0 through here."""
     held = no_orders(asked.shape[0])._replace(
-        throw_kind=kind.astype(jnp.int32), throw_area=area.astype(jnp.int32), throw_only=asked
+        throw_kind=kind.astype(jnp.int32), throw_area=area.astype(jnp.int32), throw_only=asked, bipod=None
     )
     return _with_orders(intents, held)
 
@@ -1475,8 +1480,10 @@ class Level1Env:
             action = no_action(players, self.config.urgency, self.config.heads)
             order = idle_skill_intents(players) if level0 is None else None
             if order is not None and self.config.heads:
-                # The heads' orders carry a weapon switch (`_with_orders`), so the held intents do from the start.
-                order = order._replace(weapon_switch=jnp.zeros(players, jnp.bool_))
+                # The heads' orders carry a weapon switch and a bipod order (`_with_orders`): the held intents do from
+                # the start.
+                off = jnp.zeros(players, jnp.bool_)
+                order = order._replace(weapon_switch=off, bipod=off)
             return LearnerState(GoalState(*action), skill_state(players, agents, ROUTE_WIDTH), order)
 
         def goal_init(players: int) -> LearnerState:
@@ -2832,7 +2839,10 @@ class Level1Env:
         self._write_pickups(team)
 
     def _resolve_slots(self, orders: HeadOrders, team: int) -> HeadOrders:
-        """`orders` with `aim_agent` the agent in each `aim_slot`, as the enemy slots of the learners stand now."""
+        """`orders` with `aim_agent` the agent in each `aim_slot`, as the enemy slots of the learners stand now, and
+        a bipod order (no bot's where it gives none), which the batch's state always holds."""
+        if orders.bipod is None:
+            orders = orders._replace(bipod=np.zeros(np.shape(orders.fire), bool))
         players = self._team_players(team)
         opponents = self.batch.team == (OPPONENT_TEAM if team == LEARNER_TEAM else LEARNER_TEAM)
         remembered = self._remembered(players, opponents)

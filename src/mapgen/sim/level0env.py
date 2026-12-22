@@ -49,6 +49,7 @@ import numpy as np
 from mapgen.model.navgraph import JUMP_HEIGHT, LADDER_SPEED
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import (
+    bipod,
     bullet_damage,
     bullet_hits,
     hullfield,
@@ -2356,6 +2357,24 @@ def _with_weapon_lowering(motors: MotorState, lowering: bool) -> MotorState:
     )
 
 
+def _bipod_in_play(config: Level0Config) -> bool:
+    """Whether the learner can be ordered to deploy a bipod: it has orders, a gun and a weapon with one."""
+    return config.orders and config.guns != "off" and level0recoil.has_bipod(config.weapon)
+
+
+def _with_bipod(motors: MotorState, bipod_in_play: bool) -> MotorState:
+    """The bots' motor states with a folded bipod when one is in play, else unchanged."""
+    return motors._replace(bipod_stance=jnp.full(motors.yaw.shape, -1, jnp.int32)) if bipod_in_play else motors
+
+
+def _bipod_surface(state: Level0State, motor: MotorState, prone: Any) -> jax.Array:
+    """Whether the learner can deploy its bipod where it stands (`mapgen.sim.bipod.can_deploy`)."""
+    grid = (state.hull_heights, None, state.hull_origin, state.map_id)
+    can = bipod.can_deploy(grid, motor.position, motor.yaw, False if prone is None else prone)
+    result: jax.Array = state.has_hull & _recoil_table_of(state).has_bipod.astype(jnp.bool_) & can
+    return result
+
+
 def _wall_ahead(state: Level0State, motor: MotorState) -> jax.Array:
     """Whether a wall of the hull field is within the weapon's reach of the bot's eye along its view."""
     yaw, pitch = jnp.radians(motor.yaw), jnp.radians(motor.pitch)
@@ -2594,6 +2613,11 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
             )
         )
     lowering: dict[str, Any] = {} if held.weapon_ready_at is None else {"wall_ahead": _wall_ahead(state, before)}
+    if before.bipod_stance is not None and applied.bipod is not None:
+        # Only a weapon with a bipod takes the order: going prone deploys with no test of the surface.
+        applied = applied._replace(bipod=applied.bipod & _recoil_table_of(state).has_bipod)
+    if before.bipod_stance is not None:
+        lowering["bipod_surface"] = _bipod_surface(state, before, applied.prone)
     model = _episode_hits(state)
     if model is not None and model.pellet_counts is not None and state.recoil is not None:
         # Each pellet slot has its own spread draw from the step's key; the first is the one the single bullet had.
@@ -2977,6 +3001,7 @@ def _play_step(  # noqa: PLR0915
             # The engine reads the length of the 3D velocity the player has when the round leaves.
             speed=jnp.linalg.norm(velocity, axis=-1),
             lean=0.0 if learner.lean is None else learner.lean,
+            deployed=None if learner.bipod_stance is None else learner.bipod_stance >= 0,
         )
         kicked_yaw, kicked_pitch = clamp_view(learner.yaw + kick[0], learner.pitch + kick[1])
         learner = learner._replace(yaw=kicked_yaw, pitch=kicked_pitch, fired=learner.fired & (shots > 0))
@@ -3721,15 +3746,20 @@ def _draw(
         slides=jnp.full(batch, config.stage.features.slide, jnp.bool_),
         wall_reach=jnp.full(batch, config.weapon_reach, jnp.float32) if config.weapon_lowering else None,
         map_id=map_id,
-        motors=_with_crouch(
-            _with_lean(
-                _with_weapon_lowering(
-                    motors if config.guns == "off" else motors._replace(punch=jnp.zeros((batch, 2, 2), jnp.float32)),
-                    config.weapon_lowering,
+        motors=_with_bipod(
+            _with_crouch(
+                _with_lean(
+                    _with_weapon_lowering(
+                        motors
+                        if config.guns == "off"
+                        else motors._replace(punch=jnp.zeros((batch, 2, 2), jnp.float32)),
+                        config.weapon_lowering,
+                    ),
+                    config.lean,
                 ),
-                config.lean,
+                config.crouch or config.orders,
             ),
-            config.crouch or config.orders,
+            _bipod_in_play(config),
         ),
         route=route,
         route_arc=arc,
@@ -3935,6 +3965,9 @@ def with_orders(state: Level0State, config: Level0Config, key: jax.Array) -> Lev
     state = state._replace(order=order, allow_reload_sprint=jnp.full(state.step.shape[0], config.allow_reload_sprint))
     state = state._replace(goal=jax.vmap(_route_point)(state.route, state.route_arc, goal_distance(state)))
     order = level0orderinput.sample_orders(config.order_stage, keys, _placed(state, config))
+    if _bipod_in_play(config):
+        # No stage orders a bipod: the leaf is there for an order from above.
+        order = order._replace(bipod=jnp.zeros(state.step.shape[0], jnp.bool_))
     # A movement order points at the route's next area, not at the far goal: the bot sees the order and no route,
     # and walks straight to its move point, so a far goal behind a wall would leave it no way round. Arrival and time
     # are still graded at the goal.

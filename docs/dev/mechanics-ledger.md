@@ -81,7 +81,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 | `w6.client_sway` | Client-side sway and free aim widen a person's shots. Puppets have neither. | not_modelled | no sway or free-aim term in any bullet. Engine check: the burst-versus-single-shot measurement on #3585 (the checker takes only a test id, so the column says none). Client measurement: hip fire shows no measurable client sway or free-aim spread. Aiming down sights is about 2.5 to 3.5 times the hip spread. The extra is about 0.3 to 0.5 degrees, an upper bound. It was measured at one distance only (about 10.4 m), standing still. The sway settings are the same for every weapon. The simulator has no ADS term. | none | none | none | `level0` | #50: signed as out |
 | `w7.recoil_view_kick` | Each round kicks the view up and sideways by a random draw from the weapon's ranges. | theater | theater recoil ranges. Levels 0 and 1: under the level 0 hook a learner's view takes the kick of the rounds the engagement counted on the step before. Level 2 has no learner. | `mapgen.sim.level0recoil.after_shots` | none | recoil_view_climb | `level0`, `level1` | #3928 |
 | `w8.recoil_aim_punch` | Part of the vertical kick becomes an aim punch that moves the next bullets, not the view. It decays over time. | theater | theater recoil values. Levels 0 and 1: the punch turns the bullets of the engagement through the learner's view error (`aim_punch`). | `mapgen.sim.level0recoil.after_shots` | none | recoil_aim_punch | `level0`, `level1` | #3928 |
-| `w9.recoil_scale` | Carried weight, stance, movement and lean scale each round's kick. | theater | theater `Recoil*FracByWeight` curves, played only behind `recoil_by_weight`. The learner has no bipod, sights, prone stance or stamina, so those parts are 1. | `mapgen.sim.level0recoil.recoil_scale` | none | none | `level0` | #3928 |
+| `w9.recoil_scale` | Carried weight, stance, movement and lean scale each round's kick. | theater | theater `Recoil*FracByWeight` curves, played only behind `recoil_by_weight`. The learner has no sights, prone curve or stamina, so those parts are 1 (the bipod is row `gun.bipod`). | `mapgen.sim.level0recoil.recoil_scale` | none | none | `level0` | #3928 |
 | `w10.view_return` | The view returns toward its start after the kick. | not_modelled | the view does not return. Level 0 only. | none | none | none | `level0` | #4045: bodies #4057, walls #4058 |
 | `w11.magazines` | A gun has a clip with a chambered round and a list of carried magazines with the rounds in each. | theater | theater clip size and defaults. The magazine choice is measured. | `mapgen.sim.jaxguns.gun_state` | none | magazines | `level0`, `level1`, `level2` | #3921 |
 | `w12.ammo_count_noise` | A player sees an estimate of its round count, not the true clip. Each round fired adds a random error, and a reload gives the true count. | placeholder | shot 0.1, under fire 0.2, per burst round 0.01, all interim until calibration fits them. No measured source exists. The knobs are `w12.ammo_count_noise.shot`, `.under_fire` and `.per_burst_round`. Level 0 sets the under-fire part to 0 and the batch uses 0.2. | `mapgen.sim.jaxguns._estimate_after`, `mapgen.sim.level0guns._NOISE` | none | ammo_count_after_reload | `level0`, `level1`, `level2` | #4029, #3927 |
@@ -150,7 +150,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 | `armour.blasts` | Armour can change damage from a blast. | measured | no effect. The game reads the gear hit-group factor only on the bullet trace path (static read, `armour.applies_to_blasts`). Armour applies to bullets only. The simulator's blast damage ignores it, as in the game. | `mapgen.sim.jaxexplosives.JaxExplosives` | tests/sim/test_blast_suppression.py::test_an_armoured_and_an_unarmoured_agent_take_the_same_blast_damage | none | `level0` | #4034 |
 | `gun.melee` | A player can attack with a knife or a bayonet. | not_modelled | no melee. | none | none | none | `level0` | #4028 |
 | `gun.jams` | A gun can jam. | not_modelled | no jam. | none | none | none | `level0` | #50: signed as out |
-| `gun.bipod` | A bipod changes recoil and spread. | not_modelled | the learner has no bipod. | none | none | none | `level0` | #4027 |
+| `gun.bipod` | An order deploys a built-in bipod. The bot needs a ledge of the right height, or it lies prone. A deployed bipod changes recoil and sway. | engine | static read of `CINSWeapon::CanBipod` with the theater `bipod_height` 10, `bipod_length` 26, sway fractions 0.25 (radius) and 0.5 (speed) and the weapon's `RecoilBipodFracByWeight`. A move, a stance change or a switch to the second gun folds it. A prone bot cannot move while it fires. Not modelled: the view limits (`bipod_yaw_limit`, `bipod_pitch_*`), view pitch and surface normal in the test, the lowered eye, the deploy time, bipod upgrades. The sway fraction is a function only: no round reads sway. `level1` plays it through a level 0. No level-1 head gives the order. | `mapgen.sim.bipod.can_deploy` | tests/sim/test_bipod.py::test_a_bot_ordered_at_a_ledge_deploys_and_sways_less_only_at_the_right_height | unguarded | `level0`, `level1` | #4027 |
 | `resupply.ammo_caches` | An ammo cache and a supply gain give ammunition near the cache. An ammo pickup also gives it. | not_modelled | no ammo cache, supply gain or ammo-only pickup. | none | none | none | `level0` | #50: signed as out |
 
 ## Measured, not checked
@@ -185,7 +185,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 ## Shared rules with no parity case
 
-20 rules that more than one level plays have no guard case:
+21 rules that more than one level plays have no guard case:
 
 - `collision.glass`
 - `settings.ranges`
@@ -207,6 +207,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 - `w61.pickup_rule`
 - `w62.item_limit`
 - `w65.class_kits`
+- `gun.bipod`
 
 ## Where the guard disagrees
 
