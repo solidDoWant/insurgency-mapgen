@@ -6,9 +6,11 @@
 #    run of one test file 2 and any other run 3 (measured: 1.2, 1.9 and 2.2 to 3.2).
 #    When some of its workers have ended, a run takes only as many as are left: many
 #    long runs end with one worker in one long test.
-#  - A run of one test file or test goes first: most take under a minute. Any other
-#    run queues as if it had come 10 minutes later, so short runs pass it only for
-#    that long.
+#  - A run expected to take at most 2 minutes has places of its own (4), beside the
+#    14 CPUs: it never waits behind a long run. The expected time is that of the last
+#    run of the same tests, else the sum of tests/ci/file_seconds.json.
+#  - Of the others, a run of one test file or test goes first. Any other run queues as
+#    if it had come 10 minutes later, so shorter runs pass it only for that long.
 #  - It appends a line per run to ~/.cache/mapgen-test-runs.tsv: end time, seconds in
 #    the queue, seconds of the run, exit status, worktree, hash of the files, arguments.
 #  - It runs pytest in a memory-capped scope of the user's systemd, and stops
@@ -19,7 +21,8 @@ set -uo pipefail
 
 cpus=${PYTEST_REMOTE_CPUS:-14}
 workers=${PYTEST_REMOTE_WORKERS:-3}
-spare=${PYTEST_REMOTE_SPARE:-2}
+short_seconds=${PYTEST_REMOTE_SHORT:-120}
+short_places=4
 cap=${PYTEST_REMOTE_MEMORY_MAX:-16G}
 queue=$HOME/.cache/mapgen-test-queue
 mkdir -p "$queue"
@@ -43,15 +46,15 @@ run_queue_cost() {
 } 2>/dev/null
 
 # Worktrees from before the queue lock one of 4 slot files instead; each such run counts as 3 CPUs. No run starts
-# when the memory for its workers (up to 2.5 GB each) and a reserve of 8 GB are not free. A run with 3 workers leaves
-# 2 CPUs free, so that long runs never fill the machine and a short one can start beside them.
+# when the memory for its workers (up to 2.5 GB each) and a reserve of 8 GB are not free.
 run_queue_outside() {
 	local slot key available
 	while read -r key available _; do
 		[[ $key != MemAvailable: ]] || break
 	done <"${PYTEST_REMOTE_MEMINFO:-/proc/meminfo}"
 	((available >= (8 + 3 * $1) * 1024 * 1024)) || return 1
-	REPLY=$(($1 < 3 ? 0 : spare))
+	REPLY=0
+	[[ -z ${short:-} ]] || return 0
 	for slot in "$old_slots"/*; do
 		[[ ! -e $slot ]] || flock -n "$slot" true || REPLY=$((REPLY + 3))
 	done
@@ -111,6 +114,34 @@ done
 ((targets > 1)) && delay=600
 cost=1
 [[ ${parallel[*]} != "-n "* ]] || cost=$((delay == 0 ? 2 : workers))
+log=$HOME/.cache/mapgen-test-runs.tsv
+# Prints the seconds this run is expected to take, or nothing when it names a folder or an unknown file.
+expected() {
+	python3 - "$log" "$@" <<-'PYTHON'
+		import json, sys
+		tests = lambda args: sorted(a.removeprefix("./") for a in args if a.removeprefix("./").startswith("tests/"))
+		mine = tests(sys.argv[2:])
+		try:
+		    runs = [line.rstrip("\n").split("\t") for line in open(sys.argv[1], errors="replace").readlines()[-2000:]]
+		except OSError:
+		    runs = []
+		past = [int(r[2]) for r in runs if len(r) > 6 and r[3] in "01" and tests(r[6].split()) == mine]
+		try:
+		    table = json.load(open("tests/ci/file_seconds.json"))
+		except OSError:
+		    table = {}
+		if past:
+		    print(past[-1])
+		elif mine and all(t.split("::")[0] in table for t in mine):
+		    print(int(30 + sum(table[t.split("::")[0]] for t in mine) / min(3, len(mine))))
+	PYTHON
+}
+short=
+seconds=$(expected "$@" 2>/dev/null)
+if [[ -n $seconds ]] && ((seconds <= short_seconds)); then
+	short=1 queue=$queue-short cpus=$short_places cost=1
+	mkdir -p "$queue"
+fi
 came=$SECONDS
 run_queue_enter "$queue" "$cpus" pytest-remote "$*" "$delay" "$cost" || exit 1
 started=$SECONDS
@@ -124,5 +155,5 @@ RUN_CAPPED_NAME=pytest-remote RUN_CAPPED_CAP=$cap RUN_CAPPED_BUDGET="the runner'
 wait $!
 status=$?
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" $((started - came)) $((SECONDS - started)) "$status" \
-	"${PWD##*/}" "$tree" "$*" >>"$HOME/.cache/mapgen-test-runs.tsv"
+	"${PWD##*/}" "$tree" "$*" >>"$log"
 exit "$status"
