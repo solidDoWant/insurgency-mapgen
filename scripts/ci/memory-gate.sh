@@ -44,7 +44,8 @@ shift
 # was split off another, or gave files to one, starts its window again; a stage no run has measured yet
 # plans the highest peak of the stages its files came from. Lower values let stages start together whose
 # real peaks add up past the dind limit; the sidecar then stalls and every stage runs into its hang guard.
-# The runs: the last five master runs of each stage up to push-r4hg6 (2026-12-22 07:15Z), from 2026-12-21 on. `sim-slow-2`, whose
+# The runs: the last five master runs of each stage up to push-r4hg6 (2026-12-22 07:15Z), from 2026-12-21 on; for `sim` to
+# `sim-15` the last three full ones that ended by 08:09Z (push-8sbcd, push-tw5gh, push-r4hg6). `sim-slow-2`, whose
 # files are paused, keeps the only peak it has. `perf` plans the 1.6 GiB its stage showed in the run
 # tables of 2026-12-16. `lint` plans the 710 MiB of one local `make lint` (nearly all of it ty with two threads);
 # the next master runs replace it.
@@ -53,21 +54,21 @@ shift
 # `sim` shard's plan fits the pull request pod. docs/dev/ci-fast-lane.md says how to refresh this table.
 expected_mib() {
 	case $1 in
-	sim) echo 1728 ;;
-	sim-2) echo 1792 ;;
-	sim-3) echo 2304 ;;
+	sim) echo 1920 ;;
+	sim-2) echo 1920 ;;
+	sim-3) echo 1856 ;;
 	sim-4) echo 2880 ;;
-	sim-5) echo 1984 ;;
-	sim-6) echo 2432 ;;
-	sim-7) echo 2432 ;;
-	sim-8) echo 2368 ;;
-	sim-9) echo 1856 ;;
+	sim-5) echo 1920 ;;
+	sim-6) echo 2368 ;;
+	sim-7) echo 1984 ;;
+	sim-8) echo 1792 ;;
+	sim-9) echo 2304 ;;
 	sim-10) echo 2432 ;;
-	sim-11) echo 2304 ;;
-	sim-12) echo 1728 ;;
+	sim-11) echo 1984 ;;
+	sim-12) echo 1856 ;;
 	sim-13) echo 1984 ;;
-	sim-14) echo 1792 ;;
-	sim-15) echo 2432 ;;
+	sim-14) echo 1920 ;;
+	sim-15) echo 1792 ;;
 	sim-pipeline) echo 3968 ;;
 	sim-slow) echo 1600 ;;
 	sim-slow-2) echo 2944 ;;
