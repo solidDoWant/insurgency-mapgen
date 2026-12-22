@@ -34,7 +34,7 @@ from mapgen.sim.ordercontract import (
 from tests.sim.test_level1env import _config as _level1_config
 from tests.sim.test_level1env import _goto, _region_map
 from tests.sim.test_level1env import _tables as _level1_tables
-from tests.sim.test_level1order import ONE_HOT, _bot, _center, _goal_two_links_away
+from tests.sim.test_level1order import ONE_HOT, _bot, _center, _goal_two_links_away, _route_start
 from tests.sim.test_level2_sightings import _env as _sighting_env
 from tests.sim.test_level2_sightings import _first_sighting, _play_until, _tokens
 from tests.sim.test_level2_status import (
@@ -69,7 +69,7 @@ def test_level_one_observes_exactly_the_order_it_was_given(
     area, here = _bot(env)
     goal, middle = _goal_two_links_away(env, area)
     watch = (here[0] + 100.0, here[1] - 50.0, here[2] + 10.0) if with_watch else None
-    route = (middle, goal) if with_route else ()
+    route = (_route_start(env, area, goal), goal) if with_route else ()
     env.set_order(GoalOrder(kind, goal, urgency, route=route, watch=watch))
     obs = env.observation()
     expected = (goal, goal, goal) if with_route else (middle, goal, goal)
