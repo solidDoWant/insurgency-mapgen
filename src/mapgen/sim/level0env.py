@@ -2969,15 +2969,20 @@ def _kick_key(key: Any) -> Any:
     return jax.random.fold_in(jax.random.split(key)[1], 7)
 
 
+def _under_order(state: Level0State, applied: IntentArrays) -> IntentArrays:
+    """The intents with what the resolved order decides, as under level 1: the speed, the stance and the fire mode,
+    which the motor applies, and whether a use press counts."""
+    order = resolved_order(state)[0]
+    return level0order.with_use(
+        applied._replace(**level0order.gait_fields(order)), order, state.motors.position[LEARNER]
+    )
+
+
 def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
     key, k_lag, k_learner, k_target = jax.random.split(state.key, 4)
     history, applied, lag = _applied(state, action, k_lag)
     if state.order is not None:
-        # The speed, the stance and the fire mode are the resolved order's: the motor applies them, as under level 1.
-        # So is whether a use press counts.
-        order = resolved_order(state)[0]
-        applied = applied._replace(**level0order.gait_fields(order))
-        applied = level0order.with_use(applied, order, state.motors.position[LEARNER])
+        applied = _under_order(state, applied)
     if state.climb_link is not None:
         applied = standing_on_ladder(applied, state.climb_link[LEARNER] >= 0)
     now = state.time
