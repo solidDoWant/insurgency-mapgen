@@ -281,30 +281,62 @@ def test_the_stage_exam_reports_the_lead_on_the_moving_target_for_both_players_a
 SPLITS = ("training", "holdout")
 
 
-def test_the_lead_is_an_observation_and_the_shots_on_target_are_a_rule_within_noise_of_the_scripted_share() -> None:
-    document = LEVEL0_AIM.as_json()
-    assert "lead" in [m["key"] for m in document["metrics"]]  # ty: ignore[not-iterable]
-    assert [r for r in document["rules"] if r["metric"] == "lead"] == []  # ty: ignore[not-iterable]
-    rule = next(r for r in document["rules"] if r["metric"] == "fire_on_target")  # ty: ignore[not-iterable]
-    assert rule["gate"] is False  # a diagnostic: it is shown with a verdict and never gates the stage
-    assert rule["count_key"] == "fire_attempts"
-    # The stage also judges the path error against the scripted controller's: it ties here.
-    rates = {**{f"hit_rate_in_sight_{kind}": 0.5 for kind in aimexam.KINDS}, "path_error": 10.0}
+SHOWN_ONLY = ("lead", "fire_on_target", "path_error", "reach_rate_close", "reach_rate_mid", "reach_rate_long")
 
-    def exam(share: float) -> dict[str, Any]:
-        policy = {**rates, "return": 1.0, "fire_on_target": share, "fire_attempts": 100.0}
-        scripted = {**rates, "return": 0.0, "fire_on_target": 0.70, "fire_attempts": 100.0}
-        return {s: {"policy": policy, "scripted": scripted, "spread": {"fire_on_target": 0.05}} for s in SPLITS}
 
-    warm = {s: {"policy": {"return": 0.0}} for s in SPLITS}
+def test_how_the_bot_aims_and_where_it_walks_is_shown_and_never_judged_in_the_aim_stage() -> None:
+    assert {m.key for m in LEVEL0_AIM.metrics} >= set(SHOWN_ONLY)
+    assert {r.metric for r in LEVEL0_AIM.rules}.isdisjoint(SHOWN_ONLY)
 
-    # Exactly the exam's spread below the scripted share passes, and a hair more fails.
-    def verdict(share: float) -> bool:
-        results = LEVEL0_AIM.rule_results(exam(share), warm)
-        return bool(next(r for r in results if r["metric"] == "fire_on_target")["ok"])
 
-    assert verdict(0.65)
-    assert not verdict(0.64)
+# What decides whether the aim stage passes: the health removed from each kind of target and at each range, the time an
+# ordered reload takes, and the return in training. Each is compared with the scripted bot.
+AIM_GATES = (
+    *(f"health_removed_{group}" for group in (*aimexam.KINDS, "close", "mid", "long")),
+    "reload_seconds",
+    "return",
+)
+
+
+def _aim_stage_passes(**learner: float) -> bool:
+    """Whether the aim stage passes a bot that does as well as the scripted one, but for the numbers in `learner`."""
+    scripted = {**dict.fromkeys(AIM_GATES, 70.0), "health_removed": 70.0}
+    counts = {f"episodes_{group}": 100.0 for group in (*aimexam.KINDS, "close", "mid", "long", "reload")}
+    exam = {
+        split: {
+            "policy": {**scripted, **counts, **learner},
+            "scripted": scripted,
+            "spread": {"health_removed_moving": 5.0},
+        }
+        for split in SPLITS
+    }
+    # It started from a bot that removed less health, so it has learned something.
+    return LEVEL0_AIM.passes(exam, {split: {"policy": {**scripted, "health_removed": 30.0}} for split in SPLITS})
+
+
+def test_the_rules_that_gate_the_aim_stage() -> None:
+    assert sorted(r.metric for r in LEVEL0_AIM.rules if r.gate) == sorted(AIM_GATES)
+    assert all(r.reference == "scripted" for r in LEVEL0_AIM.rules)
+    assert _aim_stage_passes()
+
+
+@pytest.mark.parametrize("metric", AIM_GATES)
+def test_a_bot_that_fails_one_rule_of_the_aim_stage_fails_its_exam(metric: str) -> None:
+    worse = 80.0 if metric == "reload_seconds" else 60.0
+    assert not _aim_stage_passes(**{metric: worse})
+
+
+def test_a_bot_that_aims_well_and_never_hits_fails_the_aim_stage() -> None:
+    aims_well = {"fire_on_target": 1.0, "path_error": 0.0, **{f"reach_rate_{r}": 1.0 for r in ("close", "mid", "long")}}
+    removes_nothing = {m: 0.0 for m in ("health_removed", *AIM_GATES) if m.startswith("health_removed")}
+    assert _aim_stage_passes(**aims_well)
+    assert not _aim_stage_passes(**aims_well, **removes_nothing)
+
+
+def test_a_shortfall_inside_the_noise_of_the_exam_passes_the_aim_stage() -> None:
+    # Exactly the exam's spread below the scripted bot passes, and one point more fails.
+    assert _aim_stage_passes(health_removed_moving=65.0)
+    assert not _aim_stage_passes(health_removed_moving=64.0)
 
 
 def _shots_trace(
@@ -454,20 +486,13 @@ def test_the_exam_reports_the_path_error_and_fails_a_policy_that_leaves_the_rout
     assert all(aimexam._rules(results)["keeps_route"].values())
 
 
-def test_the_aim_stage_judges_the_path_error_against_the_scripted_controller() -> None:
-    document = LEVEL0_AIM.as_json()
-    assert "path_error" in [m["key"] for m in document["metrics"]]  # ty: ignore[not-iterable]
-    rule = next(r for r in document["rules"] if r["metric"] == "path_error")  # ty: ignore[not-iterable]
-    assert rule["gate"] is False  # a process diagnostic: shown, never gating
-
-
-@pytest.mark.parametrize("stage", [LEVEL0_AIM, LEVEL0_MOVE_AND_SHOOT])
-def test_reaching_the_goal_is_a_gated_rule_judged_against_the_scripted_controller(stage: Any) -> None:
-    rules = {r["metric"]: r for r in stage.as_json()["rules"]}
+def test_reaching_the_goal_is_a_gated_rule_of_the_move_and_shoot_stage() -> None:
+    rules = {r.metric: r for r in LEVEL0_MOVE_AND_SHOOT.rules}
     for name in ("close", "mid", "long"):
         rule = rules[f"reach_rate_{name}"]
-        assert rule["gate"] is True
-        assert rule["count_key"] == f"episodes_{name}"
+        assert rule.reference == "scripted"
+        assert rule.gate is True
+        assert rule.count_key == f"episodes_{name}"
 
 
 def test_the_aim_exam_fails_a_policy_that_never_arrives_where_the_benchmark_does() -> None:
