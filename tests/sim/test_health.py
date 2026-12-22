@@ -14,7 +14,7 @@ from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.explosive_use import ExplosiveCommand, ExplosiveFeatures, Explosives
+from mapgen.sim.explosive_use import ExplosiveCommand, ExplosiveFeatures
 from mapgen.sim.healthbit import HURT
 from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
 from mapgen.sim.jaxexplosives import JaxExplosives
@@ -41,8 +41,7 @@ def _blasted(backend: str, damage: float, ticks: int, extra: tuple[Any, ...] = (
     sim = corridor_map()
     tables = explosives.build_tables(sim, NO_WALL)
     commands = [ExplosiveCommand(r, 1 + 5 * i, 0, "frag", 6) for r in range(2) for i in range(3)]
-    kind = JaxExplosives if backend == "jax" else Explosives
-    hook = kind(tables, [{"frag": 3}, {}], commands, features=FRAGS, facts=_facts(damage))
+    hook = JaxExplosives(tables, [{"frag": 3}, {}], commands, features=FRAGS, facts=_facts(damage))
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((6,),))]
     batch = new_batch(
         backend, sim, agents, seed=3, rounds=2, time_limit=30.0, hooks=(hook, *extra), ends_on_arrival=False
@@ -54,11 +53,9 @@ def _blasted(backend: str, damage: float, ticks: int, extra: tuple[Any, ...] = (
     return batch, trace
 
 
-def test_the_numpy_and_jax_cores_agree_on_health() -> None:
-    _, numpy_trace = _blasted("numpy", 30.0, FRAG_FUSE + 15)
-    _, jax_trace = _blasted("jax", 30.0, FRAG_FUSE + 15)
-    assert np.allclose(numpy_trace, jax_trace, atol=1e-3)
-    assert jax_trace[-1][0][1] == pytest.approx(10.0), "three blasts of 30 leave the defender 10"
+def test_three_blasts_of_30_leave_the_defender_10_health() -> None:
+    _, trace = _blasted("jax", 30.0, FRAG_FUSE + 15)
+    assert trace[-1][0][1] == pytest.approx(10.0)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

@@ -5,16 +5,17 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
-from mapgen.sim.core import Batch, TickHook
 from mapgen.sim.features import CurriculumStage, Exam, Features, FeaturesError
+from mapgen.sim.jaxcore import JaxSimulator
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.settings import ROUND_SERVER, GameSettings
-from mapgen.sim.workload import Scenario, objective_scenario, play_numpy
+from mapgen.sim.workload import Scenario, objective_scenario
 from tests.sim.jax_support import corridor_map
 from tests.sim.support import checkpoint_rules, new_batch, with_rays_like_nav
 
@@ -45,24 +46,37 @@ def _map(kinds: tuple[str, ...]) -> SimMap:
     return with_rays_like_nav(SimMap("code_map", ATTACK, areas, edges, visibility_matrix(ids, {}), stages))
 
 
-def _run(
-    sim: SimMap, agents: list[AgentSpec], settings: GameSettings, limit: float, *hooks: TickHook
-) -> dict[str, Any]:
-    rules = checkpoint_rules("numpy", sim, settings)
+def _run(sim: SimMap, agents: list[AgentSpec], settings: GameSettings, limit: float, *hooks: Any) -> dict[str, Any]:
+    rules = checkpoint_rules("jax", sim, settings)
     batch = new_batch(
-        "numpy", sim, agents, seed=1, rounds=1, time_limit=limit, hooks=(*hooks, rules), ends_on_arrival=False
+        "jax", sim, agents, seed=1, rounds=1, time_limit=limit, hooks=(*hooks, rules), ends_on_arrival=False
     )
     batch.run()
     result: dict[str, Any] = rules.document(batch)["rounds"][0]
     return result
 
 
-def _kill_at(time: float, agent: int) -> TickHook:
-    def hook(batch: Batch, sight: object) -> None:
-        if abs(batch.time - time) < TICK / 2:
-            batch.alive[:, agent] = False
+class _KillAt:
+    """A hook that kills one agent at one game time."""
 
-    return hook
+    def __init__(self, time: float, agent: int) -> None:
+        self.at, self.agent = round(time / TICK), agent
+
+    def trace_key(self) -> tuple[int, int]:
+        return (self.at, self.agent)
+
+    def setup(self, batch: Any) -> dict[str, Any]:
+        return {}
+
+    def tick(self, batch: Any, core: Any, own: Any, *, sight: Any, key: Any, tick: Any) -> tuple[Any, Any]:
+        now = tick == self.at
+        alive = core["alive"].at[self.agent].set(core["alive"][self.agent] & ~now)
+        health = core["health"].at[self.agent].set(jnp.where(now, 0.0, core["health"][self.agent]))
+        return {**core, "alive": alive, "health": health}, own
+
+
+def _kill_at(time: float, agent: int) -> _KillAt:
+    return _KillAt(time, agent)
 
 
 def test_with_respawns_off_no_wave_is_called() -> None:
@@ -139,13 +153,13 @@ def _scenario() -> Scenario:
 def test_with_teammates_off_each_team_has_one_agent_in_the_run() -> None:
     scenario = Features(teammates=False).apply(_scenario())
     assert sorted(scenario.teams) == [ATTACK, DEFEND]
-    results = play_numpy(scenario, seed=5, rounds=2)
+    results = JaxSimulator(scenario).play(seed=5, rounds=2)
     assert results.stage_done.shape == (2, 3)
     assert len(scenario.spawns) == len(scenario.weapons) == 2
 
 
 def _bytes(scenario: Scenario) -> bytes:
-    results = play_numpy(scenario, seed=5, rounds=2)
+    results = JaxSimulator(scenario).play(seed=5, rounds=2)
     return results.outcome.tobytes() + results.ended_at.tobytes() + results.stage_done.tobytes()
 
 

@@ -134,12 +134,6 @@ def test_a_round_with_fire_is_the_same_bytes_twice() -> None:
     assert run() == run()
 
 
-def test_the_numpy_core_refuses_fire() -> None:
-    batch, _ = _batch("numpy", corridor_map(), (1, 6), [{"fire": 1}, {}], [], features=FIRE_ON)
-    with pytest.raises(SimCoreError):
-        batch.step()
-
-
 # The operator's read of the server theater: lifetime, damage a tick, seconds between ticks, radius at the start,
 # radius at full size, seconds to full size.
 EXPECTED = {

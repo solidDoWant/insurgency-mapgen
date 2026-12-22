@@ -9,10 +9,8 @@ import math
 import pytest
 
 from mapgen.analyze.output import dumps
-from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.objectives import VERTICAL_TOLERANCE
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.core import Batch, run_batch
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from tests.sim.support import BACKENDS, batch_bytes, new_batch, with_rays_like_nav
 
@@ -176,42 +174,3 @@ def test_a_climbers_sight_height_rises_along_the_ladder(backend: str) -> None:
     # The climber still counts as inside the area it leaves, at that area's surface.
     assert max(f for f, area in zip(feet, areas, strict=True) if area == 5) <= 40.0 + 1e-3
     assert eyes[-1] == pytest.approx(200.0)
-
-
-def test_both_backends_put_a_climbers_sight_at_the_same_height() -> None:
-    numpy_eyes, _, numpy_areas = _climb("numpy")
-    jax_eyes, _, jax_areas = _climb("jax")
-    assert numpy_areas == jax_areas
-    assert numpy_eyes == pytest.approx(jax_eyes, abs=1e-2)
-
-
-def _wall_below_the_roof() -> CollisionMesh:
-    """A wall across the ladder's top at y 280, up to z 230: it hides the roof from an eye low on the ladder."""
-    vertices = [(-1000.0, 280.0, -1000.0), (1000.0, 280.0, -1000.0), (1000.0, 280.0, 230.0), (-1000.0, 280.0, 230.0)]
-    return CollisionMesh(vertices, [(0, 1, 2), (0, 2, 3)])
-
-
-def _climber_and_roof_guard() -> list[AgentSpec]:
-    return [AgentSpec(team=2, routes=((5, 7),)), AgentSpec(team=3, routes=((7,),))]
-
-
-def test_a_climber_sees_over_a_wall_once_its_eye_rises_above_it() -> None:
-    batch = Batch(_map(), _climber_and_roof_guard(), seed=0, rounds=1, time_limit=30.0, mesh=_wall_below_the_roof())
-    batch.run()
-    rounds = batch.document()["rounds"]
-    assert isinstance(rounds, list)
-    climber, guard = rounds[0]["agents"]
-    assert climber["first_seen"] is not None
-    assert guard["first_seen"] is not None
-    # Seen while still on the ladder: from the foot, both rays hit the wall.
-    assert 0.0 < climber["first_seen"]["time"] < climber["arrived_at"]
-    assert guard["first_seen"]["time"] == climber["first_seen"]["time"]
-
-
-def test_a_climb_past_a_wall_gives_identical_bytes_for_the_same_seed() -> None:
-    def play() -> bytes:
-        return run_batch(
-            _map(), _climber_and_roof_guard(), seed=5, rounds=3, time_limit=30.0, mesh=_wall_below_the_roof()
-        )
-
-    assert play() == play()

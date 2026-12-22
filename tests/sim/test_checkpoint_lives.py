@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
 import numpy as np
 import pytest
 
-from mapgen.sim.core import TickHook
 from mapgen.sim.features import Features
 from mapgen.sim.jaxbatch import JaxCheckpointRules
 from mapgen.sim.settings import ROUND_SERVER, GameSettings, SettingsError
@@ -27,7 +27,7 @@ def _run(
     settings: GameSettings,
     kills: tuple[float, ...],
     limit: float,
-    backend: str = "numpy",
+    backend: str = "jax",
     *,
     attackers: int = 1,
     attack_at: int = 2,
@@ -35,7 +35,7 @@ def _run(
 ) -> tuple[Any, dict[str, np.ndarray]]:
     """Play with `attackers` attackers and two defenders; `kills` are times the second defender dies."""
     victim = attackers + 1
-    hooks: tuple[TickHook, ...] = tuple(_kill_at(t, victim) for t in kills) + tuple(
+    hooks: tuple[Callable[..., None], ...] = tuple(_kill_at(t, victim) for t in kills) + tuple(
         _kill_at(t, a) for t, a in agent_kills
     )
     agents = _agents(attackers, 2, attack_at=attack_at)
@@ -173,19 +173,6 @@ def test_a_pool_on_the_low_line_holds_the_reinforcement_until_the_next_loss(back
     assert reinforced["defenders_countdown"][0] == pytest.approx(50.0 - 0.4, abs=0.15)
 
 
-def test_the_cpu_and_batched_rules_agree_in_lives_mode() -> None:
-    settings = _lives(lives_per_player=4, reinforce_time=30.0, reinforce_time_subsequent=50.0)
-    kills = (2.0, 4.0, 6.0, 8.0, 12.0, 33.0)
-    for limit in (5.9, 12.5, 31.1, 35.0):
-        cpu, cpu_state = _run(settings, kills, limit, "numpy")
-        jax, jax_state = _run(settings, kills, limit, "jax")
-        np.testing.assert_array_equal(np.asarray(cpu.alive), np.asarray(jax.alive))
-        np.testing.assert_array_equal(np.asarray(cpu.area_ids), np.asarray(jax.area_ids))
-        assert sorted(cpu_state) == sorted(jax_state)
-        for name, value in cpu_state.items():
-            np.testing.assert_allclose(value, jax_state[name], rtol=1e-6, atol=1e-4)
-
-
 def test_waves_stay_the_default_and_the_batched_state_has_no_lives_keys() -> None:
     assert ROUND_SERVER.respawn_mode == "waves"
     rules = JaxCheckpointRules(_map(), ROUND_SERVER)
@@ -245,18 +232,6 @@ def test_the_infinite_pool_ends_with_the_counterattack(backend: str) -> None:
     batch, state = _run(settings, (2.0, 4.0, 6.0), 8.0, backend)
     assert not batch.alive[0, VICTIM]
     assert state["defenders_pool"][0] == 0
-
-
-def test_the_cpu_and_batched_rules_agree_with_an_infinite_counterattack_pool() -> None:
-    settings = _counter(counterattack_infinite_pool=True)
-    kills = (50.0, 52.0, 54.0, 60.0)
-    for limit in (45.0, 55.5, 61.5, 110.0):
-        cpu, cpu_state = _run(settings, kills, limit, "numpy", attack_at=3)
-        jax, jax_state = _run(settings, kills, limit, "jax", attack_at=3)
-        np.testing.assert_array_equal(np.asarray(cpu.alive), np.asarray(jax.alive))
-        assert sorted(cpu_state) == sorted(jax_state)
-        for name, value in cpu_state.items():
-            np.testing.assert_allclose(value, jax_state[name], rtol=1e-6, atol=1e-4)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

@@ -214,17 +214,15 @@ def test_the_flags_are_the_same_bytes_on_two_runs() -> None:
     assert first == _play(40, _moving)
 
 
-def test_the_bench_reports_flags_for_jax_and_none_for_numpy() -> None:
+def test_the_bench_reports_flags() -> None:
     from mapgen.sim.bench import measure  # noqa: PLC0415
     from mapgen.sim.workload import objective_scenario  # noqa: PLC0415
     from tests.sim.jax_support import corridor_map  # noqa: PLC0415
 
     scenario = objective_scenario(corridor_map(), 2, 2, time_limit=30.0)
     jax_record, _ = measure(scenario, "jax", seed=3, rounds=4, batch_size=2)
-    numpy_record, _ = measure(scenario, "numpy", seed=3, rounds=2, batch_size=2)
     assert set(jax_record["flags"]) >= {*FLAGS, "idle_share", "suspect"}
     assert jax_record["flags"]["stall"]["rounds"] == 0
-    assert numpy_record["flags"] is None
 
 
 # A corridor of 200 areas of 100 x 100 units; the first stage's objective is the last one. One attacker, one defender.

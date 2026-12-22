@@ -1,6 +1,6 @@
-"""Speed benchmark of the NumPy simulator and its JAX port on the same scenario.
+"""Speed benchmark of the JAX simulator on one scenario.
 
-Both backends play the `mapgen.sim.workload` scenario with the same settings, in
+The backends play the `mapgen.sim.workload` scenario with the same settings, in
 batches of one size. The report is JSON through the shared writer. It holds timings,
 so unlike the analyzers it differs from run to run; the `summary` block (objectives
 per round, seconds per objective) is the part to compare across backends. For JAX,
@@ -32,11 +32,11 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import KINDS, ExplosiveCommand, ExplosiveFeatures
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.sanity import RoundFlags, flags_block
-from mapgen.sim.workload import RoundResults, Scenario, Summary, WorkloadError, play_numpy, summarize
+from mapgen.sim.workload import RoundResults, Scenario, Summary, WorkloadError, summarize
 
 SCHEMA_NAME: Final = "sim_bench"
 SCHEMA_VERSION: Final = 6
-BACKENDS: Final = ("numpy", "jax", "gpu", "jax-gpu")
+BACKENDS: Final = ("jax", "gpu", "jax-gpu")
 GPU_BACKENDS: Final = ("gpu", "jax-gpu")
 POLICIES: Final = ("none", "scripted")
 DEFAULT_SWEEP: Final = (1, 4, 16, 64, 256, 1024)
@@ -60,8 +60,6 @@ def _progress(message: str) -> None:
 
 
 def _device(backend: str) -> str:
-    if backend == "numpy":
-        return "cpu"
     import jax  # noqa: PLC0415
 
     device = jax.devices()[0]
@@ -116,8 +114,6 @@ def measure(
         raise WorkloadError(f"backend {backend!r} is not one of {list(BACKENDS)}")
     if policies not in POLICIES:
         raise WorkloadError(f"policies {policies!r} is not one of {list(POLICIES)}")
-    if policies != "none" and backend == "numpy":
-        raise WorkloadError("the policies run on the JAX backends only")
     if rounds < 1 or batch_size < 1:
         raise WorkloadError("rounds and batch size must be at least 1")
     batches = math.ceil(rounds / batch_size)
@@ -130,7 +126,7 @@ def measure(
 
         def play(first: int) -> RoundResults:
             return play_rounds(scenario, seed=seed, rounds=batch_size, first_round=first)
-    elif backend != "numpy":
+    else:
         _device(backend)  # the gpu backend fails here, before any timing, when JAX has no CUDA device
         from mapgen.sim.jaxcore import JaxSimulator  # noqa: PLC0415
 
@@ -140,10 +136,6 @@ def measure(
 
         def play(first: int) -> RoundResults:
             return simulator.play(seed=seed, rounds=batch_size, first_round=first)
-    else:
-
-        def play(first: int) -> RoundResults:
-            return play_numpy(scenario, seed=seed, rounds=batch_size, first_round=first)
 
     start = time.perf_counter()
     parts = []

@@ -1607,7 +1607,7 @@ def _sim_perf(arguments: argparse.Namespace) -> int:
 def _add_bench_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     bench = sim_commands.add_parser(
         "bench",
-        help="time the simulator on the JAX core (the default) or the NumPy reference core",
+        help="time the simulator on the JAX core",
         description=(
             "Play ROUNDS rounds of the objective scenario (attackers walk to the active objective, defenders hold) "
             "of a simulator map in batches of --batch-size, and write the rounds per minute with the batch size, "
@@ -1625,9 +1625,9 @@ def _add_bench_parser(sim_commands: "argparse._SubParsersAction[argparse.Argumen
     )
     bench.add_argument(
         "--backend",
-        choices=("numpy", "jax", "gpu", "jax-gpu"),
+        choices=("jax", "gpu", "jax-gpu"),
         default="jax",
-        help="the simulator core: jax (default; jax.default_backend() picks the device), numpy, or gpu to require CUDA",
+        help="the simulator core: jax (default; jax.default_backend() picks the device), or gpu to require CUDA",
     )
     bench.add_argument("--rounds", type=int, default=1000, help="rounds to time (rounded up to whole batches)")
     bench.add_argument("--batch-size", type=int, default=250, help="rounds stepped together")

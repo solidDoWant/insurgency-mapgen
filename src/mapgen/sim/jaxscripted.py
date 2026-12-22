@@ -447,7 +447,7 @@ class JaxTeamPolicy:
 
 
 class JaxScriptedAttackerFactory:
-    """The JAX scripted attackers for `PolicyDriver`, batch form only; routes are found once per map."""
+    """The JAX scripted attackers, batch form only; routes are found once per map."""
 
     def __init__(self, params: ScriptedParams = DEFAULT_PARAMS) -> None:
         self.book = RouteBook(params)
@@ -463,7 +463,7 @@ class JaxScriptedAttackerFactory:
 
 
 class JaxScriptedDefenderFactory:
-    """The JAX scripted defenders for `PolicyDriver`, batch form only."""
+    """The JAX scripted defenders, batch form only."""
 
     def __init__(self, params: ScriptedParams = DEFAULT_PARAMS) -> None:
         self.params = params
