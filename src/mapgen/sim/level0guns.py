@@ -220,7 +220,9 @@ def mixed(
     and the table rows' arming distances (index 0: the rifle's, 0)."""
     guns = [rifle, *(launcher_gun(row) for row in rows)]
     with jax.ensure_compile_time_eval():
-        catalogue = gun_tables(guns)
+        # Nobody takes magazines off the floor in level 0, so an episode's table has no `fits`: one entry for each
+        # gun of a catalogue, and this catalogue is not the drawn guns' one.
+        catalogue = gun_tables(guns)._replace(fits=None)
         start = _ready_state(guns, catalogue, 1)
         switch = jnp.asarray([0.0, *(launcher_values(row)["switch_time"] for row in rows)], jnp.float32)
         switch_out = jnp.asarray([0.0, *(put_away_seconds(row, rifle) for row in rows)], jnp.float32)

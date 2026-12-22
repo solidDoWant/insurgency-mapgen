@@ -110,7 +110,8 @@ def _catalogue() -> Catalogue:
     weapons = catalogue_weapons()
     configs = [weapon_stats.configure(doc, w, u) for w, u in zip(weapons, catalogue_upgrades(), strict=True)]
     guns = [weapon_stats.gun(doc, c) for c in configs]
-    tables = gun_tables(guns)
+    # No `fits`, as in `level0guns.mixed`.
+    tables = gun_tables(guns)._replace(fits=None)
     # Room for the most spare magazines a factor can give.
     high = level0draw.DrawConfig().perturbation[1]
     slots = max(int(np.ceil(int(g.spares or 0) * high)) for g in guns if not g.round_by_round) + 1
