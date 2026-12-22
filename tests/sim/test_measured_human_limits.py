@@ -24,10 +24,11 @@ def _values(part: str) -> dict[str, dict[str, Any]]:
     return values
 
 
-def test_the_fixture_holds_totals_over_many_players_only() -> None:
+def test_the_fixture_holds_totals_over_many_connections_only() -> None:
     assert MEASURED["rounds"] >= 100
-    assert MEASURED["player_entries"] >= 100
-    allowed = {"schema", "schema_version", "rounds", "map_runs", "player_entries"}
+    # A person has a new id for each connection, so connections are counted and not people.
+    assert MEASURED["connections"] >= 100
+    allowed = {"schema", "schema_version", "rounds", "map_runs", "player_entries", "connections"}
     for part in set(MEASURED) - allowed:
         assert set(MEASURED[part]) == {"n", "values"}
         for value in _values(part).values():
@@ -92,3 +93,12 @@ def test_a_bot_misses_an_enemy_in_smoke_on_as_many_looks_as_people_do(band: str)
 def test_a_bot_misplaces_an_enemy_in_smoke_as_people_do(band: str) -> None:
     low, high = _values("hidden_aim")[f"error_per_depth_{band}"]["range"]
     assert low <= Concealment().per_depth * _hiding_depth(1.0) <= high
+
+
+@pytest.mark.parametrize(
+    ("part", "name"),
+    [("turn_rate", "p99"), *(("aim_model", n) for n in ("side_degrees", "side_units", "up_degrees", "up_units"))],
+)
+def test_a_few_long_connections_do_not_set_the_turn_rate_and_the_aim(part: str, name: str) -> None:
+    low, high = _values(f"{part}_by_connection")[name]["range"]
+    assert low <= _values(part)[name]["value"] <= high

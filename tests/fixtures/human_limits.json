@@ -4,6 +4,7 @@
   "rounds": 724,
   "map_runs": 176,
   "player_entries": 1804,
+  "connections": 751,
   "turn_rate": {
     "n": 24129867,
     "values": {
@@ -350,6 +351,115 @@
         "halves": [
           0.1323,
           0.1345
+        ]
+      }
+    }
+  },
+  "turn_rate_by_connection": {
+    "n": 24129867,
+    "values": {
+      "p50": {
+        "value": 3.0,
+        "range": [
+          3.0,
+          3.0
+        ],
+        "halves": [
+          3.0,
+          3.0
+        ]
+      },
+      "p90": {
+        "value": 102.0,
+        "range": [
+          99.0,
+          105.0
+        ],
+        "halves": [
+          99.0,
+          108.0
+        ]
+      },
+      "p99": {
+        "value": 579.0,
+        "range": [
+          566.0,
+          588.0
+        ],
+        "halves": [
+          560.0,
+          598.0
+        ]
+      }
+    }
+  },
+  "aim_model_by_connection": {
+    "n": 10270,
+    "values": {
+      "side_degrees": {
+        "value": 1.4684,
+        "range": [
+          1.3542,
+          1.5774
+        ],
+        "halves": [
+          1.4613,
+          1.4677
+        ]
+      },
+      "side_units": {
+        "value": 16.9152,
+        "range": [
+          14.2059,
+          17.8331
+        ],
+        "halves": [
+          17.1141,
+          15.6659
+        ]
+      },
+      "up_degrees": {
+        "value": 0.7049,
+        "range": [
+          0.6953,
+          0.9179
+        ],
+        "halves": [
+          0.8147,
+          0.8504
+        ]
+      },
+      "up_units": {
+        "value": 12.1116,
+        "range": [
+          9.8559,
+          12.7074
+        ],
+        "halves": [
+          11.4242,
+          11.4887
+        ]
+      },
+      "freedom": {
+        "value": 3.5257,
+        "range": [
+          2.5895,
+          4.0381
+        ],
+        "halves": [
+          3.7615,
+          3.2657
+        ]
+      },
+      "largest_error": {
+        "value": 0.1264,
+        "range": [
+          0.1152,
+          0.1587
+        ],
+        "halves": [
+          0.131,
+          0.1381
         ]
       }
     }
