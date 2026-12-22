@@ -40,6 +40,7 @@ MODEL_SOURCES: Final = {
         "jaxmotor.py",
         "movement.py",
         "stamina.py",
+        "water.py",
         "kinematics.py",
         "../../../tests/fixtures/engine_golden.json",
     ),

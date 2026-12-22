@@ -65,6 +65,7 @@ from mapgen.geometry.collision import (
     hurt_volumes,
     load_collision_mesh,
     solid_prop_count,
+    water_volumes,
 )
 from mapgen.hashing import file_sha256
 from mapgen.model.bsp_entities import merge_script_entities, read_bsp_entities
@@ -88,13 +89,14 @@ from mapgen.sim.builderhash import running_builder
 from mapgen.sim.fog import FogController, FogVolume, area_fog_volume, read_fog
 from mapgen.sim.lighting import LightSource, area_lighting
 from mapgen.sim.movement import RUN_SPEED, area_speed
+from mapgen.sim.water import Box, running_fraction
 
 if TYPE_CHECKING:
     from mapgen.sim.hullfield import HullField
     from mapgen.sim.regions import Region
 
 SCHEMA_NAME: Final = "sim_map"
-SCHEMA_VERSION: Final = 14
+SCHEMA_VERSION: Final = 15
 # Older map files are refused: their edge times are at the old speeds, so they need a
 # rebuild with `mapgen sim map`.
 _READABLE_VERSIONS: Final = (SCHEMA_VERSION,)
@@ -360,6 +362,8 @@ class SimMap:
     # and `map_world` add them).
     hull_field: HullField | None = None
     region: Region | None = None
+    # The low and high corner of each water brush (`mapgen.sim.water`), in the order of the BSP reader.
+    water: tuple[Box, ...] = ()
 
     @property
     def inferred_link_count(self) -> int:
@@ -673,7 +677,8 @@ def build_sim_map(
     linked = with_inferred_walk_links(lit, clip_mesh)
     world = BSP(bsp_path)
     surfaces = reachable_surfaces(clip_mesh, nav, hurt_volumes(world), OutsideWorld(world.vis_tree()))
-    return with_climbs(with_reachable_objectives(linked, clip_mesh), ladders, surfaces)
+    built = with_climbs(with_reachable_objectives(linked, clip_mesh), ladders, surfaces)
+    return with_water(built, [(w.low, w.high) for w in water_volumes(BSP(bsp_path))])
 
 
 def _finite(values: object, size: int) -> tuple[float, ...] | None:
@@ -785,6 +790,21 @@ def with_lighting(sim: SimMap, bsp: BSP, mesh: CollisionMesh) -> SimMap:
     levels, glare = area_lighting(bsp, mesh, eyes)
     areas = tuple(replace(a, light=level, glare=g) for a, level, g in zip(sim.areas, levels, glare, strict=True))
     return replace(sim, areas=areas)
+
+
+def with_water(sim: SimMap, water: Sequence[Box]) -> SimMap:
+    """A copy that holds the water of the map. The walks, jumps and drops through it take longer: each edge keeps its
+    distance and runs at the mean of the speeds at the centres of its two areas."""
+    keeps = {a.id: running_fraction(water, a.center, RUN_SPEED) for a in sim.areas}
+
+    def wet(edge: SimEdge) -> SimEdge:
+        if edge.kind == "ladder":
+            return edge
+        share = (keeps.get(edge.source, 1.0) + keeps.get(edge.target, 1.0)) / 2.0
+        return edge if share == 1.0 else replace(edge, seconds=edge.seconds / share)
+
+    edges = tuple(wet(e) for e in sim.edges)
+    return replace(sim, water=tuple(water), edges=edges)
 
 
 def with_fog(sim: SimMap, bsp_path: Path) -> SimMap:
@@ -1038,6 +1058,7 @@ def sim_map_document(sim: SimMap) -> dict[str, object]:
             ],
             "volumes": [{"fog_name": v.fog_name, "mins": list(v.mins), "maxs": list(v.maxs)} for v in sim.fog_volumes],
         },
+        "water": [{"mins": list(low), "maxs": list(high)} for low, high in sim.water],
     }
 
 
@@ -1221,6 +1242,7 @@ def read_sim_map(path: Path, bsp_path: Path | None = None) -> SimMap:
                 for c in doc["fog"]["controllers"]
             ),
             fog_volumes=tuple(FogVolume(v["fog_name"], vec(v["mins"]), vec(v["maxs"])) for v in doc["fog"]["volumes"]),
+            water=tuple((vec(w["mins"]), vec(w["maxs"])) for w in doc["water"]),
         )
     except (KeyError, IndexError, TypeError, json.JSONDecodeError) as error:
         raise SimMapError(f"{path}: not a simulator map file ({error!r})") from error
