@@ -880,6 +880,8 @@ class Level0Hook:
         batch.state["view"] = np.full((*batch.alive.shape, 2), np.nan, np.float32)
         # Where a bot turns that sees no enemy (`JaxBatch._turns`).
         batch.state["turn_point"] = np.zeros((*batch.alive.shape, 3), np.float32)
+        batch.state["turn_from"] = np.zeros((*batch.alive.shape, 3), np.float32)
+        batch.state["turn_steps"] = np.zeros(batch.alive.shape, bool)
         batch.state.update({name: np.full(batch.alive.shape, -1, np.int32) for name in ("turn_until", "turn_enemy")})
         # The pitch this tick's bullets and blasts set each agent's view punch to (`mapgen.sim.viewpunch`; NaN: none),
         # which the engagement and the explosives write and the learners' next step takes.

@@ -75,6 +75,7 @@ from mapgen.sim.map import SimArea, SimMap, SimZone
 from mapgen.sim.policy import STANCES, Policy, StageState, StockFacts, TeamObservations, TeamOrders, new_lives
 from mapgen.sim.routes import DEFAULT_PARAMS, RouteBook, ScriptedParams
 from mapgen.sim.settings import EngagementParams
+from mapgen.sim.stepperception import LOOK_STEPS, STEP_EVERY, told_steps
 
 # A stock bot sprints while the end of its path is farther than this in a straight line
 # (`CINSBotActionCheckpoint::ShouldHurry`, a static read of the server library). A bot that investigates also sprints
@@ -106,7 +107,6 @@ KEEPS_AIM: Final = 0.5
 # Seconds of a look at who hit it, at an enemy's shot and at an enemy's footsteps, the last from this distance on.
 LOOK_HIT: Final = 1.0
 LOOK_SHOT: Final = 0.75
-LOOK_STEPS: Final = 1.0
 # A bot is in combat for this long after its own last shot (`CINSNextBot::IsInCombat`): sounds do not turn it then.
 COMBAT_FOR: Final = 5.0
 # A shot that a bot hears and does not see makes it go and look with this chance, from at most this far, and then not
@@ -118,11 +118,7 @@ SHOT_WAIT: Final = 10.0
 # cone while it has no other place to look at. They count at any distance the shot is heard from.
 SHOT_SEEN: Final = (0.9, 5.0)
 SHOT_OPEN: Final = (0.75, 5.0)
-# Footsteps: tested this often, heard within this many units at `STEP_SPEED` and less at a lower speed, and followed at
-# most once in a whole number of seconds drawn from `STEP_WAIT`.
-STEP_EVERY: Final = 0.5
-STEP_RADIUS: Final = 800.0
-STEP_SPEED: Final = 320.0
+# Footsteps (heard by `stepperception.told_steps`) are followed at most once in a whole number of seconds drawn from this.
 STEP_WAIT: Final = (4, 7)
 # The chance that a bot goes to where it noticed a teammate die.
 DEATH_CHANCE: Final = 0.5
@@ -521,11 +517,8 @@ def _sounds(
     shots = (foes & (facts.shot_time > before))[None, :] & (away <= reach[None, :])
     step = jnp.floor(now / STEP_EVERY + _SLACK) != jnp.floor(before / STEP_EVERY + _SLACK)
     speed = jnp.linalg.norm(obs.positions - state.positions, axis=1) / jnp.maximum(now - before, _SLACK)
-    # An agent that a respawn moved did not run there.
-    loud = STEP_RADIUS * jnp.where(speed > 2 * STEP_SPEED, 0.0, jnp.minimum(speed / STEP_SPEED, 1.0))
-    steps = foes[None, :] & step & obs.alive[:, None] & (away < loud[None, :])
-    # The game tells one bot of each walker: the first in range, in the order of the players (`CINSPlayer::PostThink`).
-    return shots, steps & (jnp.cumsum(steps, axis=0) == 1)
+    told = told_steps(obs.squared_distance, speed, due=step, listens=obs.alive, foes=foes[None, :])
+    return shots, told
 
 
 def _alerted(  # noqa: PLR0917 - the pieces of one call

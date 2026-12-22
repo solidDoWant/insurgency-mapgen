@@ -14,7 +14,7 @@ import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.build.bot_settings import BOT_SETTINGS
-from mapgen.sim import bullet_hits, jaxstock, ledger, level0recoil
+from mapgen.sim import bullet_hits, jaxstock, ledger, level0recoil, stepperception
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.jaxbatch import (
     TICK,
@@ -230,9 +230,9 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
             "shot_wait": j.SHOT_WAIT,
             "shot_seen": list(j.SHOT_SEEN),
             "shot_open": list(j.SHOT_OPEN),
-            "step_every": j.STEP_EVERY,
-            "step_radius": j.STEP_RADIUS,
-            "step_speed": j.STEP_SPEED,
+            "step_every": stepperception.STEP_EVERY,
+            "step_radius": stepperception.STEP_RADIUS,
+            "step_speed": stepperception.STEP_SPEED,
             "step_wait": list(j.STEP_WAIT),
             "death_chance": j.DEATH_CHANCE,
             "hit_range": j.HIT_RANGE,
@@ -243,7 +243,7 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
             "keeps_aim": j.KEEPS_AIM,
             "look_hit": j.LOOK_HIT,
             "look_shot": j.LOOK_SHOT,
-            "look_steps": j.LOOK_STEPS,
+            "look_steps": stepperception.LOOK_STEPS,
             "combat_for": j.COMBAT_FOR,
         },
         "sharing": {
