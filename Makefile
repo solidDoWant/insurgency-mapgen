@@ -307,6 +307,7 @@ SCRIPT_TESTS += scripts/agents/pytest-remote-inner_test.sh
 SCRIPT_TESTS += scripts/agents/pytest-remote_test.sh
 SCRIPT_TESTS += scripts/agents/run-capped_test.sh
 SCRIPT_TESTS += scripts/agents/scheduler_test.py
+SCRIPT_TESTS += scripts/agents/speed-report_test.py
 SCRIPT_TESTS += scripts/agents/wait-ci_test.sh
 SCRIPT_TESTS += scripts/agents/wait-deploy_test.sh
 SCRIPT_TESTS += scripts/check-game-files_test.py
