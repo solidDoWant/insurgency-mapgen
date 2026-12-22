@@ -337,7 +337,13 @@ class ExplosiveSettings:
         fire_values: FireValues | Mapping[str, FireValues] | None = None,
         launcher_spread: Mapping[str, float] | None = None,
         aim_spread: float | Sequence[float] = AIM_ERROR_DEG,
+        game_settings: settings.GameSettings = settings.ROUND_SERVER,
     ) -> None:
+        # The factors on the damage to a teammate of the thrower, outside and inside a spawn area.
+        self.friendly_factors = (
+            game_settings.friendly_fire_damage,
+            game_settings.friendly_fire_damage_spawn_area,
+        )
         self.features = ExplosiveFeatures() if features is None else features
         self.kinds = self.features.kinds()
         for command in commands:

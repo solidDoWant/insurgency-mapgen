@@ -1308,6 +1308,9 @@ class Level1Env:
                 view_turns=config.position_noise is not None,
                 launcher_spread=INTERIM_LAUNCHER_SPREAD if self.explosives.launcher else None,
                 aim_spread=[k.aim_spread for k in self.episode.knobs[: len(agents)]],
+                game_settings=self.episode.settings,
+                # The respawn stage makes every area a spawn zone, only to say where the bots may appear.
+                spawn_areas=not features.respawns,
             )
             hooks.append(self._explosives)
         weapons = attacker_weapons(len(agents))

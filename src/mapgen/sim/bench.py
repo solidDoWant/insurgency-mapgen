@@ -206,7 +206,15 @@ def explosive_cost(
         hooks: list[Any] = [JaxCheckpointRules(sim, scenario.settings)]
         if explosives:
             hooks.insert(
-                0, JaxExplosives(tables, counts, commands, features=on, launcher_spread=INTERIM_LAUNCHER_SPREAD)
+                0,
+                JaxExplosives(
+                    tables,
+                    counts,
+                    commands,
+                    features=on,
+                    launcher_spread=INTERIM_LAUNCHER_SPREAD,
+                    game_settings=scenario.settings,
+                ),
             )
         batch = JaxBatch(
             sim, agents, seed=seed, rounds=batch_size, time_limit=scenario.time_limit, hooks=hooks,

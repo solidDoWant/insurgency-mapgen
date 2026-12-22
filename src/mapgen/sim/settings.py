@@ -93,6 +93,11 @@ class GameSettings:
     # sm_respawn_counterattack_type 2 (and the final counterattack's type): while the counterattack runs the
     # defenders' pool is unbounded. Only in lives mode.
     counterattack_infinite_pool: bool = False
+    # mp_friendlyfire_damage: the factor on the damage a player does to another player of its team. The library
+    # registers 0.25 and our server cfgs do not set it. Damage to an enemy or to oneself is not scaled.
+    friendly_fire_damage: float = 0.25
+    # mp_friendlyfire_damage_spawnarea: the factor used instead when either player is in a spawn zone of its team.
+    friendly_fire_damage_spawn_area: float = 0.0
 
     def __post_init__(self) -> None:
         if self.respawn_mode not in RESPAWN_MODES:

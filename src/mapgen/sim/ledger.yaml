@@ -965,12 +965,21 @@ rows:
   - id: w39.bullet_friendly_fire
     rule: "A round that hits a teammate hurts it."
     source: not_modelled
-    value: "the factor is 0 for every gun. Explosives and fire do hurt teammates. What the game does for bullets is unverified."
+    value: "the factor is 0 for every gun. In the game a bullet does the damage factor of `friendly_fire.damage_factor`: 0.25, and 0 in a spawn area."
     implemented_at: [mapgen.sim.jaxguns.stray_chances]
     engine_check: none
     parity_case: none
     used_by: [level1]
     owner: "#4255"
+  - id: friendly_fire.damage_factor
+    rule: "A teammate takes a quarter of the damage of a blast or a fire. If it or the attacker is in a spawn zone of their team, it takes none. The attacker itself takes all of it."
+    source: engine
+    value: "`mp_friendlyfire_damage` 0.25 and `mp_friendlyfire_damage_spawnarea` 0, the defaults of the server library. The server cfg sets neither. The game applies them to every damage type. The simulator has them as `GameSettings` fields and does not apply them to bullets yet."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: tests/sim/test_friendly_damage.py::test_the_teammates_loss_agrees_with_the_loss_measured_in_the_game
+    parity_case: unguarded
+    used_by: [level1, level2]
+    owner: "#4255: bullets"
   - id: w40.target_shoots_back
     rule: "In the level 0 aim stage the target has an unlimited gun that never reloads. Its round lands on an exposed learner."
     source: model_choice
@@ -1064,7 +1073,7 @@ rows:
   - id: w48.blast_damage
     rule: "A blast does its damage times one minus distance over radius, to living agents in areas the blast table reaches."
     source: model_choice
-    value: "m67: damage 160, radius 750 units. The linear falloff shape is the simulator's model. Two code comments disagree whether it is the engine's. A blast is decided per area, not per line."
+    value: "m67: damage 160, radius 750 units. The linear falloff shape is the simulator's model. Two code comments disagree whether it is the engine's. A blast is decided per area, not per line. A teammate takes the factor of `friendly_fire.damage_factor`."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
     parity_case: unguarded
@@ -1109,7 +1118,7 @@ rows:
   - id: w51.fire_area
     rule: "A molotov or incendiary fire burns for its lifetime. Its radius grows to a full radius, and each tick takes damage times one minus distance over radius."
     source: placeholder
-    value: "theater values and a measured linear rule. The height band of 64 units is an interim estimate. At most 4 fires per throw slot."
+    value: "theater values and a measured linear rule. The height band of 64 units is an interim estimate. At most 4 fires per throw slot. A teammate takes the factor of `friendly_fire.damage_factor`."
     implemented_at: [mapgen.sim.fire.fire_values]
     engine_check: none
     parity_case: none
@@ -1118,7 +1127,7 @@ rows:
   - id: w52.burning_players
     rule: "A fire hit adds a flame of 7 s to a player. Each flame takes 0.5 health per flame tick, also after leaving the fire. Going prone puts it out."
     source: placeholder
-    value: "read from the plugin source. The flame tick of 0.5 s is not measured."
+    value: "read from the plugin source. The flame tick of 0.5 s is not measured. A flame does full damage to a teammate: whether the game scales it is not measured."
     implemented_at: [mapgen.sim.fire.FLAME_TICK_SECONDS]
     engine_check: none
     parity_case: none
