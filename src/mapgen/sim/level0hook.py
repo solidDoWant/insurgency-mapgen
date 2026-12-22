@@ -1275,8 +1275,6 @@ class Level0Hook:
             lowered = moved.weapon_ready_at > now + jnp.float32(TICK)
         if moved.bipod_ready_at is not None:
             lowered = lowered | (moved.bipod_ready_at > now + jnp.float32(TICK))
-        # Nor does anyone with the eyes under water.
-        lowered = lowered | (core["under_water"][p] > 0.0)
         hold = jnp.zeros(core["alive"].shape, jnp.bool_).at[p].set(~intents.fire | lowered | (climb_link >= 0))
         shot, head = jax.vmap(leaned_points)(moved)
         head_from = positions.at[p].set(head)

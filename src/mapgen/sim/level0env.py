@@ -2892,6 +2892,11 @@ def _can_fire(state: Level0State) -> jax.Array:
     return jnp.ones(2, jnp.bool_) if state.under_water is None else state.under_water == 0.0
 
 
+def _target_fires(state: Level0State) -> jax.Array:
+    """Whether the target holds its trigger in this step: it sees the learner, and its eyes are out of the water."""
+    return state.target_sees & state.has_target & _can_fire(state)[TARGET]
+
+
 def _applied(state: Level0State, action: IntentArrays, key: jax.Array) -> tuple[IntentArrays, IntentArrays, Any]:
     """The new intent history, the intent applied this step (held back by the decision noise) and its lag.
 
@@ -3337,7 +3342,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         # new aim target, so the motor holds its aim for the reaction time and draws one aim error.
         sees = state.target_sees & state.has_target
         target_intent = target_intent._replace(
-            aim_at=jnp.where(sees, LEARNER, -1).astype(jnp.int32), fire=sees & _can_fire(state)[TARGET]
+            aim_at=jnp.where(sees, LEARNER, -1).astype(jnp.int32), fire=_target_fires(state)
         )
         target_hits = _target_hits(state, body_stance(learner, applied.crouch), before.yaw)
         # The target's rounds leave by the spread of its weapon. It has no recoil.
@@ -3746,7 +3751,7 @@ def _target_round(state: Level0State, target: MotorState, key: jax.Array, expose
         state.target_gun_table,
         state.target_gun,
         unlimited=jnp.bool_(True),
-        firing=state.target_sees & state.has_target,
+        firing=_target_fires(state),
         reload=jnp.bool_(False),
         key=jax.random.fold_in(key, 11),
     )

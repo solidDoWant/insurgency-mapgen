@@ -22,6 +22,7 @@ from mapgen.sim.guns import Gun
 from mapgen.sim.jaxguns import GunTables, gun_tables
 from mapgen.sim.kits import attacker_weapons
 from mapgen.sim.level0hook import Level0Switches
+from mapgen.sim.regions import RegionSource
 from tests.sim import parity_world as world
 
 STEPS = 90
@@ -169,7 +170,13 @@ def _only_draw(weapon: str) -> level0draw.Pool:
     return replace(drawn, chances=chances, perturbation=(1.0, 1.0), upgrade_share=0.0)
 
 
-def _level0_start() -> tuple[Any, Any]:
+def _yard(water: float) -> RegionSource:
+    """The yard of the puppets, where everyone sees everyone, under `water` units of water."""
+    source = world.yard(sees=True)
+    return world.flooded(source, water) if water else source
+
+
+def _level0_start(water: float) -> tuple[Any, Any]:
     """An episode of level 0's environment for each puppet, with its gun in hand and its enemy unkillable, and its
     first observation."""
     config = level0env.Level0Config(
@@ -182,7 +189,8 @@ def _level0_start() -> tuple[Any, Any]:
         weapon_draw=True,
         lean=True,
         crouch=True,
-        region_sources={"parity_coop": world.yard(sees=True)},
+        region_sources={"parity_coop": _yard(water)},
+        falling=water > 0.0,
         region_count=1,
         held_out=(),
     )
@@ -215,9 +223,9 @@ def _level0_start() -> tuple[Any, Any]:
 
 
 @functools.cache
-def level0() -> Puppets:
-    """What the puppets do in level 0's environment."""
-    told, (start, first) = _told(), _level0_start()
+def level0(water: float = 0.0) -> Puppets:
+    """What the puppets do in level 0's environment, under `water` units of water."""
+    told, (start, first) = _told(), _level0_start(water)
 
     def read(state: Any) -> tuple[Any, ...]:
         gun = {k: state.gun[k][:, 0] for k in ("clip", "kind", "estimate", "mags", "wait")}
@@ -270,9 +278,9 @@ def _puppet(params: Any, told: Told, own: Any, order: Any) -> tuple[Any, Any]:
     return intents, told
 
 
-def level1_puppets(told: Told, *, rounds: int) -> Any:
+def level1_puppets(told: Told, *, rounds: int, water: float = 0.0) -> Any:
     """Level 1's world with one learner in each round doing what its row of `told` says, looking at an enemy it sees."""
-    source = world.yard(sees=True)
+    source = _yard(water)
     env = world.level1_env(
         source,
         world.FLOOR_START,
@@ -294,10 +302,10 @@ def step_level1(env: Any, stay: Any) -> None:
 
 
 @functools.cache
-def level1() -> Puppets:
-    """What the puppets do in level 1's world."""
+def level1(water: float = 0.0) -> Puppets:
+    """What the puppets do in level 1's world, under `water` units of water."""
     count = len(NAMES)
-    env = level1_puppets(_told(), rounds=count)
+    env = level1_puppets(_told(), rounds=count, water=water)
     engagement = world.level1_engagement(env)
     rows, custom = _custom()
     # The guns of the learner and the enemy keep their rows; the puppets' own guns follow.
