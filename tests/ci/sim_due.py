@@ -40,12 +40,21 @@ def stages() -> list[str]:
     return [s for s in st.SPLIT_STAGES if (s == "sim" or s.startswith("sim-")) and s not in empty]
 
 
-def check_runs(sha: str) -> list[dict[str, Any]]:
-    request = urllib.request.Request(f"{API}/commits/{sha}/check-runs?per_page=100")
+def ask(path: str) -> Any:
+    request = urllib.request.Request(f"{API}/{path}")
     if os.environ.get("GITHUB_TOKEN"):
         request.add_header("Authorization", "Bearer " + os.environ["GITHUB_TOKEN"])
     with urllib.request.urlopen(request, timeout=20) as answer:
-        return json.load(answer)["check_runs"]
+        return json.load(answer)
+
+
+def newest_commits(head: str) -> list[str]:
+    """`head` and the commits before it, newest first. From GitHub, because CI clones only one commit."""
+    return [commit["sha"] for commit in ask(f"commits?sha={head}&per_page={LOOKBACK}")]
+
+
+def check_runs(sha: str) -> list[dict[str, Any]]:
+    return ask(f"commits/{sha}/check-runs?per_page=100")["check_runs"]
 
 
 def ended(runs: list[dict[str, Any]], names: list[str]) -> float | None:
@@ -76,9 +85,8 @@ def main() -> None:
         return
     names = stages()
     try:
-        log = ["git", "rev-list", "--first-parent", f"--max-count={LOOKBACK}", "HEAD"]
-        commits = subprocess.run(log, check=True, capture_output=True, text=True).stdout.split()
-        run, why = decide(commits, names, time.time())
+        head = subprocess.run(["git", "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        run, why = decide(newest_commits(head), names, time.time())
     except Exception as e:
         run, why = True, f"cannot tell when they last ended: {type(e).__name__}: {e}"
     print(f"prepare: the simulator stages {'run' if run else 'are skipped'} ({why})", file=sys.stderr)
