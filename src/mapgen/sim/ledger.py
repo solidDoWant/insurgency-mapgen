@@ -53,8 +53,6 @@ UNGUARDED: Final = "unguarded"
 OPEN_CASES: Final = frozenset(
     {
         "door.bullets",
-        "explosives.direct_hit",
-        "explosives.fire_out",
         "kill.credit",
         "w12.ammo_count_noise",
         "w39.bullet_friendly_fire",
