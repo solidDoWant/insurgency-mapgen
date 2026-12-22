@@ -8,7 +8,7 @@ import jax
 import pytest
 
 from mapgen.cli import USAGE_ERROR, main
-from mapgen.sim import curriculum_run, ledger, preflight, trainer
+from mapgen.sim import curriculum_run, ledger, preflight, sweep_driver, trainer
 
 CHECK = "test_check.py"
 GATE_CONFIG = Path(__file__).parents[2] / "trainer" / "config.yaml"
@@ -94,3 +94,21 @@ def test_the_train_command_refuses_and_names_the_guesses_when_it_starts(
 def test_every_check_is_a_test_file_that_runs() -> None:
     paused = (preflight.ROOT / "tests" / "paused_model_tests.txt").read_text(encoding="utf-8")
     assert [c for c in preflight.CHECKS if not (preflight.ROOT / c).is_file() or c in paused] == []
+
+
+@pytest.mark.parametrize("action", ["start", "resume"])
+def test_a_sweep_refuses_as_the_train_command_does(
+    action: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    started: list[Path] = []
+    monkeypatch.setattr(jax, "default_backend", lambda: "cpu")
+    monkeypatch.setattr(sweep_driver.SweepDriver, "run", lambda self: started.append(self.directory) or [])
+    new = ["--config", str(GATE_CONFIG), "--stage", "level0-2-aim"]
+    main(["sim", "sweep", "start", str(tmp_path), *new])
+    assert len(started) == 1
+
+    monkeypatch.setattr(jax, "default_backend", lambda: "gpu")
+    monkeypatch.setattr(preflight, "code_state", lambda root=None: ("abc", True))
+    assert main(["sim", "sweep", action, str(tmp_path), *(new if action == "start" else [])]) != 0
+    assert len(started) == 1
+    assert "preflight" in capsys.readouterr().err
