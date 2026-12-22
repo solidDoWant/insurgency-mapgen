@@ -174,12 +174,14 @@ def skills(  # noqa: PLR0915
     candidates = obs.enemies | shared[None, :]
     own = obs.positions[obs.players]
     distance = jnp.sqrt(((known_position[None, :, :] - own[:, None, :]) ** 2).sum(axis=2))
-    nearest = jnp.argmin(jnp.where(candidates, distance, jnp.inf), axis=1).astype(jnp.int32)
+    # An enemy in sight comes before a nearer one that is only remembered: that one may be behind a wall, or dead.
+    first = jnp.where(obs.enemies.any(axis=1)[:, None], obs.enemies, candidates)
+    nearest = jnp.argmin(jnp.where(first, distance, jnp.inf), axis=1).astype(jnp.int32)
     has_target = candidates.any(axis=1)
     near_distance = jnp.take_along_axis(distance, nearest[:, None], axis=1)[:, 0]
     sees_nearest = jnp.take_along_axis(obs.enemies, nearest[:, None], axis=1)[:, 0]
     nearest_point = known_position[nearest]
-    # Engaging: fire after the reaction time, at the nearest target seen, else look at where it was.
+    # Engaging: fire after the reaction time at the nearest enemy in sight; with none, look at where one was.
     engage_first = jnp.where(has_target, jnp.where(jnp.isnan(st.first_seen), now, st.first_seen), jnp.nan)
     ready = has_target & sees_nearest & (now - engage_first >= jnp.maximum(params.reaction, MIN_REACTION) - SLACK)
     near_crouch = has_target & (near_distance <= params.angle_crouch_range)
