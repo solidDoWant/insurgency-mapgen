@@ -135,6 +135,8 @@ class _Bots:
         fires_at: int | None = None,
         gun: float = 2400.0,
         silenced: bool = False,
+        ahead: bool = False,
+        open_line: bool = False,
         mates: bool = False,
         stage: int = 0,
         counterattack: bool = False,
@@ -162,6 +164,8 @@ class _Bots:
             shot_target=jnp.asarray([self.shot[1], -1, -1, -1], jnp.int32),
             gun_range=jnp.full(4, gun, jnp.float32),
             gun_silenced=jnp.full(4, silenced),
+            agent_ahead=jnp.full((3, 4), ahead),
+            agent_open=jnp.full((3, 4), open_line),
             sees_teammate=jnp.full((3, 3), mates) & ~jnp.eye(3, dtype=bool),
             agent_light=jnp.full(4, light),
             agent_stance=jnp.zeros(4, jnp.int32),
@@ -224,12 +228,23 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
             "shot_chance": j.SHOT_CHANCE,
             "shot_range": j.SHOT_RANGE,
             "shot_wait": j.SHOT_WAIT,
+            "shot_seen": list(j.SHOT_SEEN),
+            "shot_open": list(j.SHOT_OPEN),
             "step_every": j.STEP_EVERY,
             "step_radius": j.STEP_RADIUS,
             "step_speed": j.STEP_SPEED,
             "step_wait": list(j.STEP_WAIT),
             "death_chance": j.DEATH_CHANCE,
             "hit_range": j.HIT_RANGE,
+            "turn_for": j.TURN_FOR,
+            "turn_range": j.TURN_RANGE,
+            "turn_error": j.TURN_ERROR,
+            "turn_seconds": j.TURN_SECONDS,
+            "keeps_aim": j.KEEPS_AIM,
+            "look_hit": j.LOOK_HIT,
+            "look_shot": j.LOOK_SHOT,
+            "look_steps": j.LOOK_STEPS,
+            "combat_for": j.COMBAT_FOR,
         },
         "sharing": {
             "unseen_share": STOCK_SETTINGS["share_unseen"][0] / STOCK_SETTINGS["share_seen"][0],
@@ -393,6 +408,88 @@ def _lured(**shot: Any) -> float:
 
 def test_two_thirds_of_the_bots_near_a_shot_go_and_look() -> None:
     assert 0.5 < _lured() < 0.85
+
+
+def _going(shots: int, attacker: int, **shot: Any) -> float:
+    """The share of 60 seeds in which bot 1, in area 2, goes to look within `shots` decisions with a shot from area
+    `attacker`."""
+    found = 0
+    for seed in range(60):
+        bots = _Bots(_hold_map(zone=(5,)), seed)
+        bots.call(QUIET, attacker=attacker)
+        areas = [
+            int(bots.call(QUIET + 0.1 * n, attacker=attacker, fires_at=3, **shot).move_area[0])
+            for n in range(1, shots + 1)
+        ]
+        found += attacker in areas
+    return found / 60
+
+
+def test_every_shot_of_a_burst_draws_again() -> None:
+    # 1 - 0.33 ** 4 = 0.99
+    assert _going(4, 1) > 0.9
+
+
+def test_a_shooter_in_view_or_with_a_clear_line_draws_more_bots_and_from_farther_away() -> None:
+    # Area 4 is 2,000 units away.
+    assert _going(1, 4) == 0.0
+    assert 0.6 < _going(1, 4, open_line=True) < 0.9
+    # 1 - 0.1 * 0.25 = 0.975
+    assert _going(1, 4, open_line=True, ahead=True) > 0.9
+
+
+def test_only_the_first_bot_in_range_hears_a_walker() -> None:
+    # Bots 1 and 2 stand in the area through which an attacker runs.
+    bots = _Bots(_hold_map(zone=(5,)), nav=(2, 2, 4))
+    bots.call(QUIET, attacker=2, moved=100.0)
+    first = bots.call(QUIET + 1.0, attacker=2, moved=420.0, open_line=True)
+    assert [bool(on) for on in first.look[:, 0] > 0.0] == [True, False, False]
+    # A dead bot does not take the sound from the next one.
+    bots = _Bots(_hold_map(zone=(5,)), nav=(2, 2, 4))
+    down = (False, True, True)
+    bots.call(QUIET, attacker=2, moved=100.0, alive=down)
+    second = bots.call(QUIET + 1.0, attacker=2, moved=420.0, open_line=True, alive=down)
+    assert [bool(on) for on in second.look[:, 0] > 0.0] == [False, True, False]
+
+
+def _looks(orders: Any) -> float | None:
+    """Where on the line of areas bot 1 turns its head, or None."""
+    return float(orders.look[0, 1]) if orders.look[0, 0] > 0.0 else None
+
+
+def test_a_bot_turns_to_a_near_enemy_it_lost_for_three_seconds() -> None:
+    # Bot 1 stands at 1,000 units and the attacker at 800, then at 850.
+    bots = _Bots(_hold_map(zone=(5,)))
+    assert _looks(bots.call(QUIET, attacker=7, moved=300.0, seen_by=(0,))) is None
+    lost = [bots.call(QUIET + 0.1 * n, attacker=7, moved=350.0, open_line=True) for n in range(1, 41)]
+    looks = [_looks(o) for o in lost]
+    # Its attack keeps the true place, then each half second draws an error of up to half the distance.
+    assert looks[:4] == [850.0] * 4
+    later = [x for x in looks[10:29] if x is not None]
+    assert len(later) == 19
+    assert len(set(later)) >= 3
+    assert all(abs(x - 850.0) <= 75.0 for x in later)
+    assert looks[-1] is None
+
+
+def test_a_bot_does_not_turn_to_a_lost_enemy_that_is_far_or_behind_a_wall() -> None:
+    for place, open_line in ((0.0, True), (300.0, False)):
+        bots = _Bots(_hold_map(zone=(5,)))
+        bots.call(QUIET, attacker=7, moved=place, seen_by=(0,))
+        looks = [_looks(bots.call(QUIET + 0.1 * n, attacker=7, moved=place, open_line=open_line)) for n in range(1, 21)]
+        assert looks[12:] == [None] * 8
+
+
+def test_a_bot_turns_to_who_hit_it_and_to_a_shot_with_a_clear_line() -> None:
+    # The attacker at 500 units hits bot 1, or fires at another bot.
+    for victim, line, seconds in ((1, False, 1.0), (3, True, 0.75), (3, False, 0.0)):
+        bots = _Bots(_hold_map(zone=(5,)))
+        bots.call(QUIET, attacker=7)
+        health = (60.0 if victim == 1 else 100.0, 100.0, 100.0)
+        first = bots.call(QUIET + 0.1, attacker=7, fires_at=victim, open_line=line, health=health)
+        rest = [bots.call(QUIET + 0.1 * n, attacker=7, health=health) for n in range(2, 16)]
+        looked = [_looks(o) == 500.0 for o in (first, *rest)]
+        assert abs(0.1 * sum(looked) - seconds) < 0.11, (victim, line)
 
 
 def test_a_silencer_leaves_a_third_of_the_range() -> None:

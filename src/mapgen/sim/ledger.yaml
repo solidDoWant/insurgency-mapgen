@@ -616,20 +616,11 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#4376: the stock bots"
-  - id: sound.stock_bots_hear
-    rule: A stock bot out of combat hears an enemy shot inside a range of the weapon class, and may go to look.
-    source: not_modelled
-    value: "Static read. A silencer cuts the range to 0.35 of it (0.65 on our server). It goes to look with a chance of 90% when the shooter is in its view cone, 75% with a clear line outside the cone, and 67% without a line within 1,000 units. It also hears a grenade within 3,000 units and the death of a teammate within 100 (200 on our server). The simulated stock bots hear nothing."
-    implemented_at: []
-    engine_check: none
-    parity_case: none
-    used_by: [level2]
-    owner: "#4376"
+    owner: "#4377: the stock bots"
   - id: sound.silencer
     rule: "Each gun has the sound level of its own shot. A gun with a silencer is heard less far than a loud one. The silencer changes no number of the bullet."
     source: engine
-    value: "Other players get the `.Single` sound at 94 dB (measured in the engine for five guns), and `.SingleSilenced` at 90 dB with a silencer (sound scripts). The server sends a shot to every player, so the range is where the gain of the client (static read of its engine library, default settings) falls to 0.01: 8090 and 7195 units. The 0.01 is a choice: it is the level at which the client itself fades a sound out. A wall between the ear and the shooter takes 2.7 dB (7485 and 6610 units). It is played where the exact eye line (without the sight grid: the area table) is blocked. In the client glass also counts as a wall for sound, and in the simulator only what blocks sight does. Two guns have a level of their own, silenced or not (`guns.QUIET_SHOT_DB`): the asval at 60 dB (measured, 1800 units) and the `weapon_mp5a4` with `weapon_mod_mp5sd6`, which names the same sound (theater). No TUG 3.9 silencer sets a spread, recoil or damage key. Stock bots hear a silenced shot inside `bot_hearing_silenced_weapon_sound_reduction` (default 0.35) of the class radius (static read of `CINSNextBotManager::OnWeaponFired`), which is not played yet. The level 0 weapon draw holds no silencers, because level 0 has no hearing."
+    value: "Other players get the `.Single` sound at 94 dB (measured in the engine for five guns), and `.SingleSilenced` at 90 dB with a silencer (sound scripts). The server sends a shot to every player, so the range is where the gain of the client (static read of its engine library, default settings) falls to 0.01: 8090 and 7195 units. The 0.01 is a choice: it is the level at which the client itself fades a sound out. A wall between the ear and the shooter takes 2.7 dB (7485 and 6610 units). It is played where the exact eye line (without the sight grid: the area table) is blocked. In the client glass also counts as a wall for sound, and in the simulator only what blocks sight does. Two guns have a level of their own, silenced or not (`guns.QUIET_SHOT_DB`): the asval at 60 dB (measured, 1800 units) and the `weapon_mp5a4` with `weapon_mod_mp5sd6`, which names the same sound (theater). No TUG 3.9 silencer sets a spread, recoil or damage key. Stock bots hear a silenced shot inside `bot_hearing_silenced_weapon_sound_reduction` (default 0.35) of the class radius (static read of `CINSNextBotManager::OnWeaponFired`), played in `mapgen.sim.jaxstock` (row `stock_bot.hearing`). The level 0 weapon draw holds no silencers, because level 0 has no hearing."
     implemented_at: [mapgen.sim.fireperception.shot_level]
     engine_check: tests/sim/test_batch_fire_perception.py::test_a_silenced_shot_is_not_heard_where_a_loud_one_is
     parity_case: unguarded
@@ -1469,12 +1460,21 @@ rows:
   - id: stock_bot.hearing
     rule: "A stock bot out of combat goes to look at a shot, at an enemy's weapon light or laser, at footsteps and at the place where a teammate died. A silencer cuts the range of a shot. A bot that is hit knows the shooter."
     source: engine
-    value: "The pairs are the game's default and our servers' value: training draws between them for each round, the exam plays our servers'. `ins_bot_silenced_weapon_sound_reduction` 0.35, 0.65, `ins_bot_friendly_death_hearing_distance` 100, 200. A shot without a line to the shooter: 67% within 1,000 units, then none for 10 s. Footsteps: 800 units at a full run. A death: 50%. A hit within 1,500 units."
+    value: "The pairs are the game's default and our servers' value: training draws between them for each round, the exam plays our servers'. `ins_bot_silenced_weapon_sound_reduction` 0.35, 0.65, `ins_bot_friendly_death_hearing_distance` 100, 200. A shot draws the bot with 90% when the shooter is in its view cone with a clear line. If not, with 75% when the line is clear and the bot has no other place to look at. If not, with 67% within 1,000 units. After the first two it reacts to no shot for 5 s, after the third for 10 s. A draw that fails starts no wait, so each further shot of a burst draws again (static read of `CINSBotInvestigationMonitor::OnWeaponFired`). The 75% case has one more condition that was not read. The clear line is that of the nav areas. Of several shots in one step only the nearest one draws. Not played: a bullet that passes within 100 units (`sound.bullet_passes`), and the sound of a grenade within 3,000 units. Footsteps: 800 units at a full run, and only the first bot in range, in the order of the players, hears each walker (static read of `CINSPlayer::PostThink`). A death: 50%. A hit within 1,500 units."
     implemented_at: [mapgen.sim.jaxstock._alerted]
     engine_check: tests/sim/test_jax_stock.py::test_the_policy_plays_the_numbers_read_from_the_game
     parity_case: none
     used_by: [level2]
     owner: "#50: values read from the game library are accepted where the engine runs do not finish (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4376"
+  - id: stock_bot.look
+    rule: "A stock bot that sees no enemy turns its head to one it just lost, to who hit it, and to a shot or footsteps with a clear line."
+    source: engine
+    value: "Static read of `CINSNextBot::UpdateLookingAroundForEnemies`, `CINSBotAttack::Update` and the handlers of `CINSBotTacticalMonitor`. An enemy lost less than 3 s ago, within 256 units and with a clear line: their true place, off by up to half the distance in x and in y, drawn again every 0.5 s; exact for the first 0.5 s. Who hit it: 1 s, for a bot that knows an enemy or is in combat only within 1,500 units or with a clear line. An enemy's shot, out of combat: 0.75 s. An enemy's footsteps, for a bot that knows no enemy and is out of combat: 1 s. A bot is in combat for 5 s after its own shot; a second timer of `IsInCombat` is unread. That the 3 s count from the last sighting follows from the order of the class's functions. Not played: where it looks without an enemy (along its way, and along the longest view when something stands close in front of it), the look round while it guards or sweeps, and the look at what a teammate shoots at."
+    implemented_at: [mapgen.sim.jaxstock._look]
+    engine_check: tests/sim/test_jax_stock.py::test_the_policy_plays_the_numbers_read_from_the_game
+    parity_case: none
+    used_by: [level2]
+    owner: none
   - id: stock_bot.sharing
     rule: "A stock bot that sees the first enemy of a fight says so. When the line ends, the teammates in range know the enemy. A bot forgets an enemy after 30 s without news."
     source: engine
@@ -1546,7 +1546,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level2]
-    owner: "#4380"
+    owner: "#4377"
   - id: stock_bot.difficulty
     rule: "The difficulty of the game's bots scales their aim error, attack delay and time to recognise."
     source: engine

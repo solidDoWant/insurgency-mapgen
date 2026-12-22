@@ -1399,6 +1399,7 @@ class Level0Hook:
         stance, aimed = jnp.zeros(agents, jnp.int32), jnp.full(agents, -1, jnp.int32)
         fires = jnp.zeros(agents, jnp.bool_)
         errors = jnp.zeros((agents, 3), jnp.float32)
+        looks = jnp.zeros((agents, 4), jnp.float32)
         for team in self.scripted_teams:
             players = jnp.asarray(self.policies._players[team])
             stance = stance.at[players].set(own[f"stance.{team}"].astype(jnp.int32))
@@ -1407,6 +1408,8 @@ class Level0Hook:
             if f"aim_error.{team}" in own:
                 given = jnp.concatenate([jnp.ones((players.shape[0], 1)), own[f"aim_error.{team}"]], axis=1)
                 errors = errors.at[players].set(given)
+            if f"look.{team}" in own:
+                looks = looks.at[players].set(own[f"look.{team}"])
         first_seen = jnp.where(seen.any(axis=-1), jnp.argmax(seen, axis=-1), -1)
         fast = batch.hurries(core)[s] if "hurry_over" in core else jnp.bool_(False)
         idles = idle_intents(s.shape[0])
@@ -1431,6 +1434,15 @@ class Level0Hook:
             foot = self._ladder_aims[jnp.argmax(rows, axis=-1)]
             takes = rows.any(axis=-1)
             idles = idles._replace(has_move_point=takes, move_point=jnp.where(takes[:, None], foot, 0.0))
+        # A stock bot's own rule says where it looks; the view memory is for the others.
+        turns = looks[s, 0] > 0.0
+        errors = jnp.where((looks[:, 0] > 0.0)[:, None], errors.at[:, 1:].set(0.0), errors)
+        idles = idles._replace(
+            has_aim_point=turns | idles.has_aim_point,
+            aim_point=jnp.where(
+                turns[:, None], looks[s, 1:] + jnp.asarray([0.0, 0.0, STAND_EYE_HEIGHT], jnp.float32), idles.aim_point
+            ),
+        )
         return idles._replace(
             speed=jnp.where(fast, SPRINT_SPEED, idles.speed),
             # No area is -1, which as an index would read the last row.

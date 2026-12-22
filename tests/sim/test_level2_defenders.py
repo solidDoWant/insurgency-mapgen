@@ -109,3 +109,23 @@ def test_the_attack_exam_plays_the_stock_bots_with_our_servers_and_the_games_set
     assert report["rules"]["beats_benchmark"]
     assert not report["rules"]["beats_benchmark_against_stock_bots"]
     assert sum("stock" in line for line in level2exam.card_lines(report)) == 2
+
+
+def test_stock_defenders_turn_to_an_enemy_that_is_suddenly_behind_them() -> None:
+    config = replace(CONFIG, attackers=4, defenders=4, rounds=8, stock_defenders=True)
+    env = Level2Env(_sim(), config, SEED)
+    attacks = np.arange(8) < 4
+    env.batch.state["health"] = np.full((8, 8), 1e6, np.float32)
+    off: list[float] = []
+    for tick in range(20):
+        if tick == 10:
+            env.batch.place(np.tile(attacks, (8, 1)), np.full((8, 8), 3))
+        env.tick()
+        yaw = np.asarray(env.batch.state["view"])[:, ~attacks, 0]
+        places = np.asarray(env.batch.state["positions"])
+        to = places[:, None, attacks, :2] - places[:, ~attacks, None, :2]
+        angle = np.degrees(np.arctan2(to[..., 1], to[..., 0])) - yaw[..., None]
+        off.append(float(np.median(np.abs((angle + 180.0) % 360.0 - 180.0).min(axis=-1))))
+    assert off[9] < 20.0, off
+    assert off[10] > 60.0, off
+    assert off[-1] < 20.0, off

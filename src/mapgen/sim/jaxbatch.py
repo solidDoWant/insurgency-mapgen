@@ -1392,6 +1392,12 @@ class JaxBatch:
             seen = seen & in_cone(s["view"][:, 0], s["view_cone"], eyes)
         return line, seen
 
+    def ahead(self, s: State) -> Any:
+        """A x A: whether the row's view cone holds the column. A bot without a view looks to all sides."""
+        if "view" not in s:
+            return jnp.ones((s["alive"].shape[0],) * 2, jnp.bool_)
+        return in_cone(s["view"][:, 0], s["view_cone"], self._eyes(s))
+
     def _obscurants(self, s: State, tick: Any) -> Obscurants:
         """The smoke clouds, fires, fog and flash blindness of this round at `tick`, for `mapgen.sim.sight`."""
         smoke = None
@@ -4051,6 +4057,7 @@ class JaxPolicies:
             own[f"aim_group.{team}"] = np.full((rounds, p), -1, dtype=np.int32)
             if team in stock_teams:
                 own[f"aim_error.{team}"] = np.zeros((rounds, p, 2), dtype=np.float32)
+                own[f"look.{team}"] = np.zeros((rounds, p, 4), dtype=np.float32)
             own.update({f"{name}.{team}": np.full((rounds, p), -1, dtype=np.int32) for name in _THROW_FIELDS})
             own[f"event_kind.{team}"] = np.full((rounds, p, EVENT_HISTORY), -1, dtype=np.int32)
             own[f"event_time.{team}"] = np.zeros((rounds, p, EVENT_HISTORY), dtype=np.float32)
@@ -4099,7 +4106,7 @@ class JaxPolicies:
             f"{_STOCK}shot_target": jnp.where(fired, core["fired_at"], own[f"{_STOCK}shot_target"]),
         }
 
-    def _stock_facts(self, core: State, own: State, mates: Any, team: int, tick: Any) -> StockFacts | None:
+    def _stock_facts(self, batch: JaxBatch, core: State, own: State, mates: Any, team: int, tick: Any) -> StockFacts | None:
         """What the engine tells the bots of `team`; None for a team of ours."""
         if team not in self._stock_teams:
             return None
@@ -4113,6 +4120,8 @@ class JaxPolicies:
             shot_target=own[f"{_STOCK}shot_target"],
             gun_range=self._gun_range[core["gun_row"]] if "gun_row" in core else self._gun_range,
             gun_silenced=core.get("shot_silenced", jnp.zeros(core["alive"].shape[0], jnp.bool_)),
+            agent_ahead=batch.ahead(core)[players],
+            agent_open=batch._vis[core["area_index"][players]][:, core["area_index"]],
             sees_teammate=mates[players][:, players],
             agent_light=self._nav_light[core["area_index"]],
             agent_stance=(core.get("crouched", False) | self._low[core["area_index"]]).astype(jnp.int32),
@@ -4556,7 +4565,7 @@ class JaxPolicies:
                 smoke_life=batch.smoke_life_ticks,
                 lives=own["lives"],
             )
-            observed = observed._replace(stock=self._stock_facts(core, own, seen_mates, team, tick))
+            observed = observed._replace(stock=self._stock_facts(batch, core, own, seen_mates, team, tick))
             for name, value in events.items():
                 new_own[f"{name}.{team}"] = value
             bound, params = self._team_inputs[team]
