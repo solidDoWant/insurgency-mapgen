@@ -74,7 +74,7 @@ import networkx as nx
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import bullet_damage, fireperception, jaxcache, jaxsuppression, turning
+from mapgen.sim import areagrid, bullet_damage, fireperception, jaxcache, jaxsuppression, turning
 from mapgen.sim import glare as glare_module
 from mapgen.sim.agentspec import AgentSpec, SimCoreError, _check_settings, _round_seeds, expand_route
 from mapgen.sim.areageometry import _Geometry, distance_travelled
@@ -107,7 +107,7 @@ from mapgen.sim.firesight import fire_extent
 from mapgen.sim.fogsight import master_fog
 from mapgen.sim.guns import Gun, max_range
 from mapgen.sim.healthbit import health_bit
-from mapgen.sim.hullfield import STEP_HEIGHT, HullField, drop_damage
+from mapgen.sim.hullfield import HullField, drop_damage
 from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.jaxdrops import ITEM, initial_items, play_tick
 from mapgen.sim.jaxguns import (
@@ -886,6 +886,9 @@ class JaxBatch:
         )
         # An input, not a constant of the trace, so maps of other sizes in the same bucket share a program.
         self._real_areas = jnp.asarray(len(g.centers), jnp.int32)
+        self._area_grid = shared_table(
+            sim_map, ("area_grid", self.bucket), lambda: areagrid.area_grid(g.rects, g.heights, self.size)
+        )
         self._edge_seconds = edges(g.seconds)
         self._edge_distance = edges(g.distance)
         self._agent_speeds = jnp.asarray(self.speeds, f)
@@ -980,13 +983,7 @@ class JaxBatch:
     # -- one round, in JAX -------------------------------------------------
 
     def _height_at(self, area: Any, xy: Any) -> Any:
-        rect = self._rects[area]
-        width, depth = rect[..., 2] - rect[..., 0], rect[..., 3] - rect[..., 1]
-        u = jnp.where(width > 0, (xy[..., 0] - rect[..., 0]) / jnp.where(width > 0, width, 1.0), 0.0)
-        v = jnp.where(depth > 0, (xy[..., 1] - rect[..., 1]) / jnp.where(depth > 0, depth, 1.0), 0.0)
-        u, v = jnp.clip(u, 0.0, 1.0), jnp.clip(v, 0.0, 1.0)
-        h = self._heights[area]
-        return h[..., 0] * (1 - u) * (1 - v) + h[..., 1] * u * (1 - v) + h[..., 2] * u * v + h[..., 3] * (1 - u) * v
+        return areagrid.height_at(self._rects[area], self._heights[area], xy)
 
     def _current(self, s: State) -> tuple[Any, Any]:
         """The edge each agent walks and how long it takes: from its route, or on a walk from the next-hop table."""
@@ -1051,19 +1048,8 @@ class JaxBatch:
         }
 
     def area_at(self, position: Any) -> Any:
-        """The index of the area each point (... x 3) stands in: of the areas whose rectangle holds it in x and y,
-        the one with the highest floor at most a step above it, so a bot in the air is over the area it falls to;
-        with none, the area whose rectangle is nearest in x and y and whose floor is nearest in height."""
-        xy = position[..., None, :2]
-        rects = self._rects
-        nearest = jnp.clip(xy, rects[:, :2], rects[:, 2:])
-        flat = jnp.sum((xy - nearest) ** 2, axis=-1)
-        floor = self._height_at(jnp.arange(rects.shape[0]), xy)
-        real = jnp.arange(rects.shape[0]) < self._real_areas
-        score = jnp.where(real, flat + (floor - position[..., None, 2]) ** 2, jnp.inf)
-        under = real & (flat == 0.0) & (floor <= position[..., None, 2] + STEP_HEIGHT)
-        below = jnp.argmax(jnp.where(under, floor, -jnp.inf), axis=-1)
-        return jnp.where(under.any(axis=-1), below, jnp.argmin(score, axis=-1)).astype(jnp.int32)
+        """The index of the area each point (... x 3) stands in (`mapgen.sim.areagrid.area_at`)."""
+        return areagrid.area_at(self._area_grid, self._rects, self._heights, self._real_areas, position)
 
     def _move(self, s: State, tick: Any, passes: int | None = None) -> tuple[State, Any]:
         """Advance every agent by one tick along its edges; also whether an agent still has an edge to finish.
