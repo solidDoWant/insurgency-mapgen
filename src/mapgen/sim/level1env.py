@@ -144,6 +144,7 @@ from mapgen.sim.policy import DECISION_STEP, ENGAGEMENT_CLASSES, TeamObservation
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource, sample_regions
 from mapgen.sim.settings import (
+    DEFAULT_TRAINING_WAVES,
     HUMAN_AIM,
     HUMAN_TURN,
     ROUND_SERVER,
@@ -381,7 +382,7 @@ class Level1Episode:
 
     knobs: tuple[Level0Knobs, ...]
     settings: GameSettings
-    waves: TrainingWaves = TrainingWaves()
+    waves: TrainingWaves = DEFAULT_TRAINING_WAVES
 
     def knob_matrix(self, bots: int) -> np.ndarray[Any, Any]:
         """The first `bots` bots' knob values, one row each, in the order of `KNOB_NAMES`."""

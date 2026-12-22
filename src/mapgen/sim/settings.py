@@ -123,6 +123,9 @@ class TrainingWaves:
     wave_dpr_defenders_finale: float = 0.1
 
 
+DEFAULT_TRAINING_WAVES: Final = TrainingWaves()
+
+
 ROUND_SERVER: Final = GameSettings()
 OWNER_SERVER: Final = replace(GameSettings(), counterattack_disable=False, bm2_respawn=True, preround_time=7.0)
 PROFILES: Final[dict[str, GameSettings]] = {"round-server": ROUND_SERVER, "owner-server": OWNER_SERVER}
@@ -558,4 +561,4 @@ def sample_settings(seed: int, base: GameSettings = ROUND_SERVER) -> GameSetting
 
 def sample_training_waves(seed: int) -> TrainingWaves:
     """Draw the training waves of one episode, each field uniform in its range. The same seed gives the same draw."""
-    return TrainingWaves(**_draw(random.Random(seed), TRAINING_WAVE_RANGES, _field_types(TrainingWaves())))  # type: ignore[arg-type]
+    return TrainingWaves(**_draw(random.Random(seed), TRAINING_WAVE_RANGES, _field_types(DEFAULT_TRAINING_WAVES)))  # type: ignore[arg-type]
