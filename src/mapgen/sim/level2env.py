@@ -131,6 +131,7 @@ from mapgen.sim.settings import EXAM_LOW_LIGHT, LOW_LIGHT, ROUND_SERVER, Darknes
 from mapgen.sim.sightings import KnownEnemies, SightingQueue
 from mapgen.sim.simdevice import on_sim_device
 from mapgen.sim.skill_params import SkillParams
+from mapgen.sim.spawnplaces import spawning
 from mapgen.sim.throwcache import saved_tables
 from mapgen.sim.utilityorder import ordered_item_went_off
 from mapgen.sim.walks import WalkGraph, walk_graph
@@ -1074,10 +1075,8 @@ class Level2Env:
         self.attack_team = sim_map.attacking_team
         self.defend_team = next(t for t in (2, 3) if t != self.attack_team)
         self._defenders_commanded = config.learner == "defend" or config.opponent_commanded
-        a_areas, d_areas = stage0.attacker_spawn.nav_areas, stage0.defender_spawn.nav_areas
-        agents = [AgentSpec(self.attack_team, ((a_areas[i % len(a_areas)],),)) for i in range(config.attackers)] + [
-            AgentSpec(self.defend_team, ((d_areas[i % len(d_areas)],),)) for i in range(config.defenders)
-        ]
+        agents = spawning(self.sim_map, stage0.attacker_spawn, self.attack_team, config.attackers)
+        agents += spawning(self.sim_map, stage0.defender_spawn, self.defend_team, config.defenders)
         self.rules = JaxCheckpointRules(self.sim_map, self.settings)
         self.explosives = replace(features.explosives, flash=features.flash)
         self._throws = any(self.explosives.enabled())

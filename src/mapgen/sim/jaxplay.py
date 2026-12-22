@@ -42,6 +42,7 @@ from mapgen.sim.loadout import Loadout, fixed, played_classes, sample
 from mapgen.sim.map import SimMap
 from mapgen.sim.sanity import DEFAULT_SANITY, JaxSanity, RoundFlags, SanitySettings
 from mapgen.sim.settings import DEFAULT_KNOBS, EngagementParams
+from mapgen.sim.spawnplaces import spawning
 
 State = dict[str, Any]
 
@@ -72,14 +73,12 @@ def ray_map(sim: SimMap, mesh: CollisionMesh | None) -> SimMap:
 
 
 def spawn_agents(sim: SimMap, attackers: int, defenders: int) -> list[AgentSpec]:
-    """Attackers and defenders in the first stage's spawn zones, one nav area each in turn."""
+    """Attackers and defenders at the spawn points of the first stage's zones."""
     stage = sim.stages[0]
     if stage.attacker_spawn is None or stage.defender_spawn is None:
         raise JaxPlayError("the first stage has no spawn zones")
-    a_areas, d_areas = stage.attacker_spawn.nav_areas, stage.defender_spawn.nav_areas
-    return [AgentSpec(ATTACK, ((a_areas[i % len(a_areas)],),)) for i in range(attackers)] + [
-        AgentSpec(DEFEND, ((d_areas[i % len(d_areas)],),)) for i in range(defenders)
-    ]
+    attack = spawning(sim, stage.attacker_spawn, ATTACK, attackers)
+    return attack + spawning(sim, stage.defender_spawn, DEFEND, defenders)
 
 
 @dataclass

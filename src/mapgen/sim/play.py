@@ -51,6 +51,7 @@ from mapgen.sim.sanity import (
     SanitySettings,
     flags_block,
 )
+from mapgen.sim.spawnplaces import spawning
 from mapgen.sim.workload import RoundResults, Scenario, WorkloadError, summarize
 
 SUMMARY_SCHEMA: Final = "sim_play"
@@ -112,7 +113,7 @@ class _Play:
         if not others:
             raise WorkloadError("the scenario needs defenders")
         defenders = others[0]
-        agents = [AgentSpec(t, ((s,),)) for t, s in zip(scenario.teams, scenario.spawns, strict=True)]
+        agents = self._agents(scenario)
         self.attackers = attackers
         self.policies: JaxPolicies = scripted_policies(sim, attackers=attackers, defenders=defenders)
         self.rules = JaxCheckpointRules(sim, scenario.settings)
@@ -141,6 +142,17 @@ class _Play:
             hull_field=field,
             coarse_sight=field is None,
         )
+
+    @staticmethod
+    def _agents(scenario: Scenario) -> list[AgentSpec]:
+        """The agents at the spawn points of the first stage; one whose spawn is outside its zone starts there."""
+        first = scenario.sim_map.stages[0]
+        zones = {z.team: z for z in (first.attacker_spawn, first.defender_spawn) if z is not None}
+        inside = {t: iter(spawning(scenario.sim_map, z, t, scenario.teams.count(t))) for t, z in zones.items()}
+        return [
+            next(inside[t]) if t in zones and s in zones[t].nav_areas else AgentSpec(t, ((s,),))
+            for t, s in zip(scenario.teams, scenario.spawns, strict=True)
+        ]
 
     @staticmethod
     def _engagement(scenario: Scenario) -> JaxEngagement:

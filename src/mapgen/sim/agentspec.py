@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import networkx as nx
 import numpy as np
 
+from mapgen.sim.map import Vec3
 from mapgen.sim.movement import GAIT_SPEEDS
 from mapgen.sim.policy import LoadoutView
 
@@ -22,7 +23,9 @@ class AgentSpec:
 
     `routes` are the routes the agent may take; each round picks one with its
     own generator. A route is a sequence of area ids, joined by the quickest
-    walkable path; it starts where the agent spawns. `loadout` is the kit the
+    walkable path; it starts where the agent spawns. `spots` are the points of
+    the starts, one for each route; without them an agent starts at the middle
+    of the first area. `loadout` is the kit the
     agent observes it carries, None when the round gives it no known kit.
     """
 
@@ -30,6 +33,7 @@ class AgentSpec:
     routes: tuple[tuple[int, ...], ...]
     gait: str = "run"
     loadout: LoadoutView | None = None
+    spots: tuple[Vec3, ...] = ()
 
 
 def expand_route(
