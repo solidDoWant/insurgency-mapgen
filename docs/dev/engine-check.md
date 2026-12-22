@@ -204,6 +204,8 @@ cd check && tar -czf ../check.tar.gz fixture_measure.vmf fixture_measure.txt fix
 
 The tar must hold only files, not the `plugin/` folder entry, so name the files with `plugin/*.*`. The service compiles `plugin/mapgen_puppet.sp` with the `spcomp` of the builder image. Then every run of the check loads that plugin. The gamedata files go into the gamedata folder of SourceMod for this check only. The service does not take a compiled plugin (`.smx`) or an extension (`.so`).
 
+`engine_failed_steps` in `summary.json` has one line for each step with a failed try: its name, how many of its tries failed, and the first reason. The check can still be `succeeded`, so read this list before you use the values.
+
 In `summary.json`, `plugin` is `tar` and `plugin_sha256` is the hash of the source. Without plugin source, `plugin` is `baked`. If the source does not compile, the check fails with `engine_check_failed`. Its `errors` give the first error lines of spcomp, and `plugin-compile.log` holds the full output.
 
 The check does not test a change to the builder image itself, for example a new SourceMod version or a new extension. The service always runs the deployed builder image. A change to the image shows in the check only after its merge and deploy.

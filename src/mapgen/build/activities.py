@@ -1732,6 +1732,7 @@ class BuildActivities:
             result.status = "unreadable"
             result.errors.append(f"the run logs do not read: {exc}")
             return result
+        result.failed_steps = ec.failed_steps(measure)
         result.files += _write_engine_results(folder, measure, aim, aim_range)
         _write_burst_results(folder, complete, found, result)
         if request.damage and found is not None:

@@ -515,6 +515,8 @@ class BuildSummary:
     pod_peak_rss_mib: float | None = None
     # Engine checks only: each round-server run, and whether the compiled fixture came from the cache.
     engine_runs: list[EngineRunResult] = field(default_factory=list)
+    # One line for each measurement step with a failed try. The check can still be ``succeeded``.
+    engine_failed_steps: list[str] = field(default_factory=list)
     bsp_cached: bool | None = None
     # Engine checks only: which puppet plugin ran (the image's, or one compiled from the upload's
     # source) and, for the upload's, the hash of its source.
@@ -656,6 +658,8 @@ class EngineCheckResult:
     setup_seconds: float = 0.0
     finish_seconds: float = 0.0
     runs: list[EngineRunResult] = field(default_factory=list)
+    # One line for each measurement step with a failed try (``mapgen.build.engine_check.failed_steps``).
+    failed_steps: list[str] = field(default_factory=list)
     files: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     started_epoch: float | None = None

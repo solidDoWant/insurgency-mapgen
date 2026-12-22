@@ -184,3 +184,18 @@ def test_the_shooter_of_each_step_is_on_the_team_that_the_step_needs() -> None:
     seating = (SOURCEMOD / "mapgen_seating.inc").read_text()
     chosen = seating[seating.index("int MeasurePuppet()") :]
     assert chosen.index("int team = CombatMeasureTeam();") < chosen.index("g_puppetTeam[i] != team")
+
+
+def test_every_end_of_a_combat_try_puts_bot_damage_back() -> None:
+    def body(source: str, name: str) -> str:
+        found = re.search(rf"\nvoid {name}\([^)]*\)\n\{{\n(.*?)\n\}}\n", source, re.S)
+        assert found is not None, name
+        return found.group(1)
+
+    act = body(COMBAT, "BotDamageAct")
+    kept, changed = act.find("g_botDamageWas = factor.FloatValue;"), act.find("factor.FloatValue = value;")
+    assert -1 < kept < changed
+    back = re.compile(r"if \(g_botDamageSet\)\s*\{.*factor\.FloatValue = g_botDamageWas;", re.S)
+    assert back.search(body(COMBAT, "CombatCleanup"))
+    for source, name in ((COMBAT, "CombatEnd"), (MEASURE, "MeasureFail"), (MEASURE, "MeasureReset")):
+        assert "CombatCleanup();" in body(source, name), name

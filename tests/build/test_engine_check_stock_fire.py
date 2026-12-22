@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -68,6 +69,16 @@ def test_the_rows_of_the_stock_fire_run_are_written_to_measure_json(tmp_path: Pa
     (row,) = document["stock_fire"]
     assert [one["value"] for one in document["stock_fire_settings"]] == [1.0]
     assert (row["light"], row["range"], row["first_shot"], row["hits_per_second"]) == ("dark", 1000, 1.25, 0.1)
+
+
+def test_a_step_with_failed_tries_is_named_in_the_result_of_a_check_that_succeeds(tmp_path: Path) -> None:
+    step = _step("stock_fire", "none").replace("status=ok reason=none", "status=failed reason=died")
+    step = re.sub(r"tries=\d+ failed=\d+", "tries=60 failed=2", step)
+    acts, _ = _setup(tmp_path, {**RUNS, "stock-fire": [step, DONE]})
+    request = EngineCheckInput(build_id=BUILD, map_name=MAP, weapons=WEAPONS, stock_fire=True)
+    result: EngineCheckResult = asyncio.run(ActivityEnvironment().run(acts.engine_check, request))
+    assert result.status == "ok", result.errors
+    assert result.failed_steps == ["stock_fire none: 2 of 60 tries failed, first reason died"]
 
 
 @pytest.mark.parametrize("asked", [True, False])

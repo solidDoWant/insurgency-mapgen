@@ -8,17 +8,21 @@
 // station; the room has the space for 2500 units. The run asks the engine check for one stock Insurgent bot, and
 // the server loads the fixture's nav mesh, whose corner light the bot reads. In each try:
 //
-// - The puppet stands still with STOCK_FIRE_HEALTH health and no weapon. Two tries in a row are in different
-//   rooms, so the bot does not see the puppet before its try starts.
+// - The puppet stands still with no weapon. The plugin sets its health and its maximum health to STOCK_FIRE_HEALTH
+//   at each command: the game takes a health above the maximum back, and then a few hits kill the puppet. Two
+//   tries in a row are in different rooms, so the bot does not see the puppet before its try starts. If the puppet
+//   dies all the same, its try fails, the game spawns it again and the step goes on (MeasureGoesOnAfterDeath).
 // - The plugin fills the bot's magazine, moves the bot to its place with its view on the puppet's eye, and makes
 //   it forget every player it knows. Then it reads the bot's own vision at each command (IVision::GetKnown,
-//   CKnownEntity::IsVisibleInFOVNow). The first command at which the bot has the puppet in view is the first
+//   CKnownEntity::IsVisibleInFOVNow). Until the bot sees the puppet, the plugin keeps the bot's view on it: a bot
+//   that knows no enemy turns to its path, and can look away for the whole wait. The first command at which the bot has the puppet in view is the first
 //   sight. The game counts the bot's aim penalty from the same change (CKnownEntity::GetTimeSinceBecameVisible).
 // - For STOCK_FIRE_WATCH game seconds from the first sight, each weapon_fire event of the bot gives one
 //   stock_fire_shot line, and each bullet damage it does to the puppet one stock_fire_hit line. The stock_fire
 //   line ends the try. A bot that does not see the puppet in STOCK_FIRE_SIGHT_WAIT seconds gives a sight of -1.
 // - The bot aims, fires, reloads and changes its stance as the game decides. The plugin takes only its move
-//   input, jump and sprint out of its commands, so the range stays that of the try.
+//   input, jump and sprint out of its commands, so the range stays that of the try. The game then writes "stuck"
+//   lines for the bot, because it wants to walk and does not move. They do not show an obstacle.
 //
 // The direction of a bullet comes from the game's "FireBullets" temp entity, which CINSPlayer::FireBullet sends
 // with the start and the direction it fires along, before the weapon's own spread (source=bullet). When no such
@@ -321,6 +325,24 @@ bool StockFireSees(int bot, int client)
     return known != Address_Null && SDKCall(g_visibleNow, known);
 }
 
+// Raises the health and the maximum health of the puppet, so that no hit of a try kills it.
+void StockFireKeepAlive(int client)
+{
+    CombatHealth(client, STOCK_FIRE_HEALTH);
+}
+
+// Turns the bot's view to the eye of the puppet.
+void StockFireFace(int bot, int client)
+{
+    float eye[3], botEye[3], dir[3], angles[3];
+    GetClientEyePosition(client, eye);
+    GetClientEyePosition(bot, botEye);
+    SubtractVectors(eye, botEye, dir);
+    GetVectorAngles(dir, angles);
+    angles[2] = 0.0;
+    TeleportEntity(bot, NULL_VECTOR, angles, NULL_VECTOR);
+}
+
 // Starts the try: fills the bot's magazine, moves the bot to its place, facing the puppet, and makes it forget
 // the players it knows.
 void StockFireStart(int client, int bot, float now)
@@ -328,7 +350,6 @@ void StockFireStart(int client, int bot, float now)
     int t = g_tryVariant[g_measureTry];
     float at[3], eye[3], botEye[3], origin[3], dir[3], angles[3], still[3] = {0.0, 0.0, 0.0};
     at = g_stockFireBotAt[t / sizeof(STOCK_FIRE_RANGES)][t % sizeof(STOCK_FIRE_RANGES)];
-    SetEntityHealth(client, STOCK_FIRE_HEALTH);
     int weapon = GetEntPropEnt(bot, Prop_Send, "m_hActiveWeapon");
     if (weapon > MaxClients && IsValidEntity(weapon))
     {
@@ -370,6 +391,7 @@ void StockFireStart(int client, int bot, float now)
 void StockFireAct(int client, float now, const char[] map, int uid)
 {
     int t = g_tryVariant[g_measureTry];
+    StockFireKeepAlive(client);
     if (g_measureStep == 0)
     {
         g_stockFireBot = 0;
@@ -410,6 +432,7 @@ void StockFireAct(int client, float now, const char[] map, int uid)
         }
         else if (now - g_stockFireMoved < STOCK_FIRE_SIGHT_WAIT)
         {
+            StockFireFace(g_stockFireBot, client);
             return;
         }
     }

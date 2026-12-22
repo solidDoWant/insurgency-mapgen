@@ -1300,6 +1300,17 @@ def bot_flag_errors(lanes: Sequence[Sequence[EngineRun]], logs: Mapping[str, Seq
     return errors
 
 
+def failed_steps(measure: Mapping[str, object]) -> list[str]:
+    """One line for each step of the ``measure.json`` document ``measure`` with a failed try, with its numbers of
+    tries: such a step has fewer values than planned, or none, and the check can still succeed."""
+    steps = measure.get("steps")
+    return [
+        f"{step['name']} {step['weapon'] or 'none'}: {step['failed']} of {step['tries']} tries failed, first reason {step['reason']}"
+        for step in (steps if isinstance(steps, list) else [])
+        if step["status"] == "failed"
+    ]
+
+
 def nav_source_error(vmf: bytes, recorded: bytes) -> str | None:
     """Why the fixture's nav mesh does not fit ``vmf``, naming both hashes; ``None`` when it fits.
 

@@ -182,6 +182,7 @@ async def _engine_check(check: EngineCheckInput, summary: BuildSummary) -> None:
     summary.engine_setup_seconds = result.setup_seconds
     summary.engine_finish_seconds = result.finish_seconds
     summary.engine_runs = result.runs
+    summary.engine_failed_steps = result.failed_steps
     summary.builder_tag = result.builder_tag
     summary.files += result.files
     if check.gateway_builder_tag is not None and result.builder_tag != check.gateway_builder_tag:
