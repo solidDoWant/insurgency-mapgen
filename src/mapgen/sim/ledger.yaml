@@ -9,7 +9,7 @@ rows:
     source: theater
     value: "170 units/s (player `speed/speed_run`)"
     implemented_at: [mapgen.sim.movement.RUN_SPEED]
-    engine_check: none
+    engine_check: tests/sim/test_engine_rule_checks.py::test_a_bot_goes_at_the_theater_speed_of_its_gait_and_stance
     parity_case: flat_walk_distance
     used_by: [movement, level0, level1, level2]
     owner: "#50"
@@ -18,7 +18,7 @@ rows:
     source: theater
     value: "288 units/s (player `speed/speed_sprint`)"
     implemented_at: [mapgen.sim.limits.MAX_SPEED]
-    engine_check: none
+    engine_check: tests/sim/test_engine_rule_checks.py::test_a_bot_goes_at_the_theater_speed_of_its_gait_and_stance
     parity_case: none
     used_by: [movement, level0]
     owner: "#50"
@@ -27,7 +27,7 @@ rows:
     source: theater
     value: "80 units/s (player `speed/speed_walk`)"
     implemented_at: [mapgen.sim.movement.WALK_SPEED]
-    engine_check: none
+    engine_check: tests/sim/test_engine_rule_checks.py::test_a_bot_goes_at_the_theater_speed_of_its_gait_and_stance
     parity_case: none
     used_by: [movement, level0]
     owner: "#50"
@@ -36,10 +36,19 @@ rows:
     source: theater
     value: "108 units/s (player `speed/speed_crouch_run`)"
     implemented_at: [mapgen.sim.jaxmotor.limit_speed]
-    engine_check: none
+    engine_check: tests/sim/test_engine_rule_checks.py::test_a_bot_goes_at_the_theater_speed_of_its_gait_and_stance
     parity_case: none
     used_by: [movement, level0]
     owner: "#50"
+  - id: move.speed.crouch_walk
+    rule: "A crouched player at the walk gait goes at the theater crouch walk speed."
+    source: theater
+    value: "46 units/s (player `speed/speed_crouch_walk`)"
+    implemented_at: [mapgen.sim.level0order.ordered_speed]
+    engine_check: tests/sim/test_engine_rule_checks.py::test_a_bot_goes_at_the_theater_speed_of_its_gait_and_stance
+    parity_case: none
+    used_by: [movement, level0]
+    owner: "#3916"
   - id: move.speed.side_back
     rule: A step to the side or backward is slower than a step forward, by a fraction of the speed.
     source: measured
@@ -58,6 +67,24 @@ rows:
     parity_case: none
     used_by: [level0]
     owner: "#3993"
+  - id: move.step_height
+    rule: "A player walks up a step of at most 18 units without a jump. A higher one is a wall."
+    source: engine
+    value: "18 units, the default of `sv_stepsize` (static read of the server library, 0x12c1f4). No test compares the simulator with it yet."
+    implemented_at: [mapgen.sim.hullfield.hull_move]
+    engine_check: none
+    parity_case: unguarded
+    used_by: [level0, level1, level2]
+    owner: "#3916"
+  - id: move.players_block
+    rule: "Enemies block each other. Teammates walk through each other."
+    source: engine
+    value: "two boxes 32 units wide. The switch `bot_collision` of level 0 is off by default. No measurement is named in the code."
+    implemented_at: [mapgen.sim.hullfield.players_move]
+    engine_check: none
+    parity_case: unguarded
+    used_by: [level0, level1, level2]
+    owner: "#3916"
   - id: move.weight
     rule: Kit weight changes acceleration and friction a little.
     source: placeholder
@@ -126,7 +153,7 @@ rows:
     source: measured
     value: "shot start 14 left and 27 right standing"
     implemented_at: [mapgen.sim.jaxmotor.lean_shot_offset]
-    engine_check: none
+    engine_check: tests/sim/test_lean.py::test_a_full_lean_moves_the_shot_start_and_head_by_the_measured_offsets
     parity_case: none
     used_by: [level0]
     owner: "#50"
@@ -175,6 +202,15 @@ rows:
     parity_case: none
     used_by: [movement, level0]
     owner: "#50"
+  - id: fall.view_kick
+    rule: "A landing after a fall or a jump kicks the view up."
+    source: not_modelled
+    value: "the view does not move on a landing. In the game (static read of `CINSGameMovement::DoFallEffects()`, 0x2277a0) the kick is 0.75 degrees from a landing speed v of 150 on, plus 0.05 x (v - 150) after a jump, or plus 0.01 x (v - 150) after a fall with v at least 350, at most 50 degrees. It also turns to the side by a random angle up to a quarter of that. So a drop of 14 units gives 0.75 degrees, 77 units 2.75 and 196 units 4.85. The values are the `stamina/land_viewpunch_*` keys of the theater."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: [level0]
+    owner: "#4505: to be built. This is the operator's decision of 2026-12-22, not the owner's"
   - id: ladder.climb_speed
     rule: A player climbs a ladder at the engine climb speed, up and down.
     source: measured
@@ -205,9 +241,9 @@ rows:
   - id: ladder.eye_height
     rule: The eye of a player on a ladder is 69 units above the feet for the whole climb.
     source: measured
-    value: "69 units, but the simulator reads the stance eye height instead"
+    value: "69 units, which is also the standing eye height, so a climbing bot keeps it"
     implemented_at: [mapgen.sim.jaxmotor.next_eye]
-    engine_check: none
+    engine_check: tests/sim/test_engine_rule_checks.py::test_the_eye_of_a_climbing_bot_is_at_the_measured_height
     parity_case: none
     used_by: [sight, level0]
     owner: "#3922"
@@ -223,7 +259,7 @@ rows:
   - id: view.pitch_clamp
     rule: The game keeps the view pitch within 89 degrees up or down and wraps the yaw.
     source: engine
-    value: "+-89 degrees"
+    value: "+-89 degrees. No read of the server library or measurement is named for it yet."
     implemented_at: [mapgen.sim.jaxmotor.clamp_view]
     engine_check: none
     parity_case: none
@@ -247,6 +283,15 @@ rows:
     parity_case: none
     used_by: []
     owner: "#50: signed as out"
+  - id: move.jump
+    rule: "A player can jump. A jump clears a ledge of at most 48 units."
+    source: not_modelled
+    value: "no bot jumps. The level contract keeps a place for the jump. No objective of the 13 stock maps is known to need one: on the map export of 2026-12-18, 99 of 106 can be reached by walking. The other 7 have no route in the simulator, and it is not known yet if a jump would open one."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: [level0]
+    owner: "#3916: waits for the owner"
   - id: view.turn_rate.human
     rule: People turn the view no faster than a cap on each axis. The cap is the 99th percentile of the faster view axis.
     source: human_trace
@@ -261,7 +306,7 @@ rows:
     source: human_trace
     value: "Sideways: angle 2.63 degrees, offset 17.5 units. Vertical: angle 0.57 times that, offset 10.75 units. The draw is Student-t with 3.25 degrees of freedom. It is fitted to the miss of all shots of 752 rounds. Rifle sideways p50 is 17.3, 28.7 and 50.1 units at 250, 750 and 1,500 units. The p90 is 44.0, 87.1 and 177 units. Only `MAPGEN_HUMAN_LIMITS=aim` plays it. The default angle is 1.5."
     implemented_at: [mapgen.sim.limits.aim_spread_at]
-    engine_check: none
+    engine_check: tests/sim/test_aim_range.py::test_the_measured_aim_model_matches_the_sideways_miss_of_people
     parity_case: none
     used_by: [level0]
     owner: "#2995"
@@ -365,6 +410,15 @@ rows:
     parity_case: none
     used_by: [level1]
     owner: "#4060"
+  - id: sight.lights
+    rule: "A flashlight, a weapon light or a laser shows its bearer and lights a dark place. Night vision helps on a night map."
+    source: not_modelled
+    value: "no light, laser or night vision. The live server sets `mp_flashlight` 0. A map script key `nightlighting` exists, and no stock co-op map turns it on."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: [level0]
+    owner: "#4506: the owner wants it played (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   - id: sound.landing
     rule: A grenade landing is heard inside a hearing range that depends on its sound level.
     source: model_choice
@@ -465,6 +519,15 @@ rows:
     parity_case: none
     used_by: [level0]
     owner: "#50: signed as later, with the map features"
+  - id: move.water
+    rule: "Deep water slows a player, and a player under water runs out of air."
+    source: not_modelled
+    value: "no water. The server library was not read for it. Weather and water are planned on #3964."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: [level0]
+    owner: "#4505: the owner wants it played (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   # Death, objectives and round flow.
   - id: round.cache_destroy
     rule: An attacker must stay at a cache for a fixed time to destroy it. With no attacker there, the time restarts.
@@ -701,6 +764,15 @@ rows:
     parity_case: none
     used_by: [level0]
     owner: "#4264, #50: signed as later"
+  - id: view.hit_kick
+    rule: "A hit turns the view of the victim up. It fades fast: a quarter is left after 1/8 s."
+    source: not_modelled
+    value: "the view does not move on a hit. In the game: 0.1 degrees per damage point for chest and stomach (at most 4), 0.5 for the head (at most 12, with a random roll), 0.2 for a blast (at most 4). It moves the bullets of a stock bot. It does not move the bullets of a puppet, as far as the measurement on #3585 shows. Static read of the server library."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: [level0]
+    owner: "#4505: the owner wants it played (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   - id: w11.magazines
     rule: "A gun has a clip with a chambered round and a list of carried magazines with the rounds in each."
     source: theater
@@ -754,7 +826,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#50: signed as a model choice"
+    owner: "#3916: a game rule that needs a source for each case"
   - id: w17.racking
     rule: "A gun waits its rack time before its first shot after a spawn, a respawn or a resupply. A switch to an unracked gun waits it too."
     source: measured
@@ -796,7 +868,7 @@ rows:
     source: placeholder
     value: "the order conflict table. A throw is refused for 0.2 s after the sprint is released (measured: refused after 0.109 s, taken after 0.203 s)."
     implemented_at: [mapgen.sim.level0order.ROW_RULES]
-    engine_check: none
+    engine_check: tests/sim/test_weapon_range_and_throw_wait.py::test_a_throw_ordered_right_after_a_sprint_leaves_only_after_the_wait
     parity_case: none
     used_by: [level0]
     owner: "#4024"
@@ -850,7 +922,7 @@ rows:
     source: measured
     value: "measured in the engine."
     implemented_at: [mapgen.sim.jaxmotor.lean_shot_offset]
-    engine_check: none
+    engine_check: tests/sim/test_lean.py::test_a_full_lean_moves_the_shot_start_and_head_by_the_measured_offsets
     parity_case: lean_shot_start_standing
     used_by: [level0, level1]
     owner: "#3921"
@@ -880,7 +952,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#50: signed as a model choice"
+    owner: "#50: signed as a practice rule (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   - id: w30.kill_rate
     rule: "Level 1 without a level 0 hook kills by a chance per round. The chance depends on distance, stance and weapon class. There is no hitbox and no health taken by a shot. Level 2 always fires bullets."
     source: model_choice
@@ -929,9 +1001,9 @@ rows:
   - id: w35.health
     rule: "A player has 100 health at spawn. Damage lowers it. At 0 it dies. It never regenerates, and a resupply restores it."
     source: engine
-    value: "100. Three constants of the same value."
+    value: "100. Three constants of the same value. `CINSPlayer::SharedSpawn()` sets health and full health to 100 at each spawn (static read of the server library)."
     implemented_at: [mapgen.sim.bullet_damage.FULL_HEALTH]
-    engine_check: none
+    engine_check: tests/sim/test_engine_rule_checks.py::test_a_bot_spawns_with_the_engines_100_health_and_does_not_heal_by_itself
     parity_case: shot_kills_from_full_health
     used_by: [level0, level1, level2]
     owner: "#3921"
@@ -955,7 +1027,7 @@ rows:
     owner: "#4045: bodies #4057, walls #4058, the live run of the wall rule #4332. No run measured the thickness of a body"
   - id: w38.damage_falloff
     rule: "Damage falls with distance. The `maxrange` key can stop a bullet."
-    source: placeholder
+    source: theater
     value: "level 0 and the bullet model read the damage curve. The kill-rate model uses 1 / (1 + (d / half)^2). Past the weapon's `maxrange` a bullet does no damage at every level. The engine check of the cutoff used one shotgun (`weapon_toz`)."
     implemented_at: [mapgen.sim.bullet_damage.curve_damage, mapgen.sim.guns.max_range, mapgen.sim.jaxbatch.JaxBatch]
     engine_check: tests/sim/test_weapon_range_and_throw_wait.py::test_the_toz_range_cutoff_matches_the_engine
@@ -988,7 +1060,16 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#50: signed as a model choice"
+    owner: "#50: signed as a practice rule (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
+  - id: stock_bot.fire_control
+    rule: "The game's own bots fire in bursts, and aim badly just after they see a target. The error is larger and lasts longer at long range."
+    source: not_modelled
+    value: "the stock-defender policy (`docs/dev/sim-stock-defenders.md`) plays one reaction time and one kill-rate factor instead. Level 2 also trains against that policy, in about 15% of the episodes of the attack side. The run on #4250 measures how much is lost."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: [level2]
+    owner: "#4379, #4250. #50: values read from the game library are accepted where the engine runs do not finish (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   - id: w41.weapon_draw_noise
     rule: "Each drawn weapon's damage curve and continuous values scale by a factor between 0.9 and 1.1. This is training noise, not a game rule."
     source: model_choice
@@ -997,7 +1078,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#50: signed as a model choice"
+    owner: "#50: signed as a practice rule (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   - id: w42.armour_misread
     rule: "A player reads an enemy's armour class wrongly with a chance that grows with range."
     source: placeholder
@@ -1015,7 +1096,7 @@ rows:
     engine_check: none
     parity_case: unguarded
     used_by: [level1, level2]
-    owner: "#50: signed as a model choice"
+    owner: "#4354, #4355"
   - id: w44.throw_area_level
     rule: "A throw needs the throw table to reach the target area. The grenade goes off at the centre of that area after the fuse."
     source: model_choice
@@ -1070,6 +1151,33 @@ rows:
     parity_case: unguarded
     used_by: [level1, level2]
     owner: "#3921"
+  - id: explosives.set_off
+    rule: "Damage from a bullet or a blast can set off a grenade or a charge that lies in the world."
+    source: not_modelled
+    value: "nothing sets an explosive off early. A teammate can do it in the game only with `mp_friendlyfire_explosives` 1, which our servers set. Static read."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: [level0]
+    owner: "#50: left out by the owner (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
+  - id: explosives.direct_hit
+    rule: "A thrown molotov or napalm round that hits a player directly does damage by its speed and does not go off."
+    source: not_modelled
+    value: "a throw never hits a player directly. Not known: if a frag does this too. Static read."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: [level0]
+    owner: "#4505: the owner wants it played (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
+  - id: explosives.deafness
+    rule: "A blast or a flash deafens a player for a time."
+    source: not_modelled
+    value: "no deafness. The rule was not read in the library."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: [level0]
+    owner: "#4505: the owner wants it played (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   - id: w48.blast_damage
     rule: "A blast does its damage times one minus distance over radius, to living agents in areas the blast table reaches."
     source: model_choice
@@ -1078,7 +1186,7 @@ rows:
     engine_check: none
     parity_case: unguarded
     used_by: [level0, level1, level2]
-    owner: "#50: signed as a model choice"
+    owner: "#4344"
   - id: w49.smoke_grenade
     rule: "A smoke grenade makes a cloud around the point where it goes off, for a fixed time."
     source: engine
@@ -1102,7 +1210,7 @@ rows:
     source: engine
     value: "No extra delay beyond the tick of the death plus the network, about 15 to 30 ms plus the network. Show time 6 s (`CHANNELS.kill_feed_delay` is 0, `CHANNELS.kill_feed_show` is 6)."
     implemented_at: [mapgen.sim.teamchannels.CHANNELS]
-    engine_check: none
+    engine_check: tests/sim/test_alive_counts.py::test_the_enemy_count_drops_in_the_step_of_the_death_with_no_kill_feed_delay
     parity_case: none
     used_by: [level1]
     owner: "#4054"
@@ -1133,6 +1241,15 @@ rows:
     parity_case: none
     used_by: [level1]
     owner: "#4045: bodies #4057, walls #4058"
+  - id: explosives.fire_out
+    rule: "Water and some grenades put out a fire."
+    source: not_modelled
+    value: "a fire burns for its whole time. The rule was not read in the library."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: [level0]
+    owner: "#4505: the owner wants it played (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   - id: w53.grenade_reaction
     rule: "A target runs straight away from a grenade that has lain for the reaction time."
     source: measured
@@ -1224,9 +1341,9 @@ rows:
     used_by: [level1, level2]
     owner: "#3921"
   - id: w62.item_limit
-    rule: "Items never leave the world. A drop with no free slot is lost."
+    rule: "A dropped item stays until it is picked up. A drop with no free slot is lost."
     source: model_choice
-    value: "capacity at least 20. The measurement gives only lower bounds: an item stayed over 120 s and 20 drops all stayed."
+    value: "The game removes an item 45 s after the drop if no player is where they could see it. With more than 50 items it removes one at a time, seen or not (static read of the server library). The measured items that stayed over 120 s, and the 20 drops that all stayed, had a player near. The simulator never removes an item, so it keeps one too long only where nobody is near. Its capacity is at least 20 and must not be above 50."
     implemented_at: [mapgen.sim.jaxdrops.MIN_ITEM_LIMIT]
     engine_check: none
     parity_case: unguarded
@@ -1240,13 +1357,13 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#50: signed as a model choice"
+    owner: "#50: signed as a practice rule (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   - id: w64.resupply
     rule: "An agent in its team's spawn zone gets health and ammunition back once per 15 s. Its grenade counts reset and a pending kit change applies."
     source: engine
     value: "server cfg: delay base 15 s, max 15 s, penalty 0. Only the calibration path adds it. Levels 1 and 2 play no resupply."
     implemented_at: [mapgen.sim.jaxresupply.JaxResupply]
-    engine_check: none
+    engine_check: tests/sim/test_jax_resupply.py::test_an_agent_in_its_zone_is_refreshed_once_per_delay_however_long_it_stays
     parity_case: none
     used_by: [level1]
     owner: "#3921"
