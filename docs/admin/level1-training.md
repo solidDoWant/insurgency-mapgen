@@ -29,6 +29,7 @@ These keys have these meanings:
 
 - `curriculum: level1` selects the level-1 trainer. Without it, the `level1:` mapping is an error.
 - `region_files` is the folder that `mapgen sim export-regions` wrote. See [the corpus page](README.md#region-files-for-a-gpu-host-without-the-game). Use `corpus` instead of `region_files` on a host that has the corpus. Do not set both.
+- `level1: {jumping: true}` lets the bots jump. Each map then needs the links that only a jump passes. They lie beside the map (`<map>.jumplinks.json`), and levels 1 and 2 read the same file. Build them before the run with `mapgen sim jump-links <region_files folder>`. This takes minutes for each map. You can stop the command and start it again: it skips the maps that are done. If a file is missing or does not fit the map, the run names the command and builds the links itself.
 - `region_maps` names the maps to load, for an export that does not hold all stock maps. Name at least one held-out map and one training map. Without the key, the run loads all stock maps and stops with a list of the missing ones.
 - `region_count` is the number of regions that the run samples. The run uses the training maps only, never the held-out maps.
 - `region_cache` is an optional folder that keeps the sampled regions between runs.

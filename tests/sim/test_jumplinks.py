@@ -14,12 +14,13 @@ import pytest
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.nav import AreaAttribute, Vec3
 from mapgen.model.navgraph import JUMP_PENALTY
-from mapgen.sim import jumping, jumplinks
+from mapgen.sim import jumping, jumplinks, regions
 from mapgen.sim.hullroutes import with_hull_links
 from mapgen.sim.jumplinks import JumpEdge, with_jump_links, without_jumps
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.movement import RUN_SPEED
 from tests.sim.test_hull_clip import _box_mesh
+from tests.sim.test_jump_routes import gap_yard
 
 GOLDEN = {
     v["name"]: v["expected"]
@@ -185,3 +186,46 @@ def test_the_jump_links_are_kept_beside_the_map(tmp_path: Path, monkeypatch: pyt
     # Other hull links do not match the stamp.
     fewer = replace(sim, blocked_links=sim.blocked_links - {UP["ledge_48"]})
     assert _edge(with_jump_links(fewer, mesh, tmp_path), UP["ledge_48"]).kind == "walk"
+
+
+def test_a_map_with_its_climbs_and_one_with_them_aside_share_the_kept_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Level 1 loads a map with the climbs in it and level 2 with them aside."""
+    whole, mesh = walked(), lanes()[1]
+    aside = replace(
+        whole,
+        areas=whole.areas[:-2],
+        climb_areas=whole.areas[-2:],
+        edges=whole.edges[:-2],
+        climb_edges=whole.edges[-2:],
+    )
+    built = with_jump_links(whole, mesh, tmp_path)
+    monkeypatch.setattr(jumplinks, "find_jumps", lambda *_: pytest.fail("the kept links were built again"))
+    assert with_jump_links(aside, mesh, tmp_path).blocked_links == built.blocked_links
+
+
+def test_the_command_keeps_the_links_that_a_run_reads_and_builds_them_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    sim, mesh = walked(), lanes()[1]
+    source = regions.RegionSource(sim, mesh)
+    monkeypatch.setattr(regions, "load_exported_sources", lambda _, names: dict.fromkeys(names, source))
+    (tmp_path / f"{sim.map_name}.simmesh.npz").touch()
+    first = jumplinks.build_jump_links(tmp_path, sim.map_name)
+    assert f"now in {tmp_path}" in first
+    assert not caplog.records
+    with monkeypatch.context() as patch:
+        patch.setattr(jumplinks, "find_jumps", lambda *_: pytest.fail("the kept links were built again"))
+        assert jumplinks.build_jump_links(tmp_path, sim.map_name) == first.replace("now in", "already in")
+        assert _links(with_jump_links(sim, mesh, tmp_path)) == _links(jumped())
+    # Without the file a run names the command, and builds the links itself.
+    jumplinks.jump_links_path(tmp_path, sim.map_name).unlink()
+    assert _links(with_jump_links(sim, mesh, tmp_path)) == _links(jumped())
+    assert f"mapgen sim jump-links {tmp_path} --maps {sim.map_name}" in caplog.text
+
+
+def test_a_hole_closed_for_lack_of_a_run_up_is_counted() -> None:
+    yard = gap_yard(40.0)
+    assert yard.mesh is not None
+    assert jumplinks.find_jumps(yard.sim, yard.mesh, [(0, 1)]) == ({}, [(0, 1)])
