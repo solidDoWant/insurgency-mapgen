@@ -49,7 +49,7 @@ from srctools.vpk import VPK
 
 from mapgen.analyze.output import dumps
 
-SCHEMA_VERSION: Final = 6
+SCHEMA_VERSION: Final = 7
 VPK_NAME: Final = "insurgency_misc_dir.vpk"
 THEATER_DIR: Final = "scripts/theaters/"
 MAX_BASE_DEPTH: Final = 8
@@ -253,12 +253,18 @@ class Record:
     missing: list[str] = field(default_factory=list)
 
 
+# The weapon slots of the engine in its own order (the token table that ``StringToWeaponSlot`` reads, at 0xb10180 in
+# the library named in the module docstring). A gear item can change the capacity of each and add ammunition to it.
+WEAPON_SLOTS: Final = ("primary", "secondary", "melee", "explosive")
 # Fields per section: a field is a key path inside the definition. A field ending in "/*" takes every value
 # in that block (a curve such as damage by distance, or the recoil block), keyed by the value's own name.
 # Lists are repeated keys whose values are names of other definitions.
 WEAPON_FIELDS: Final = (
     "rounds_per_minute",
     "weapon_slot",
+    "weapon_min_subslot",
+    "weapon_max_subslot",
+    "weapon_type",
     "weapon_weight",
     "weapon_cost",
     "class_restricted",
@@ -341,7 +347,13 @@ UPGRADE_FIELDS: Final = (
 TEMPLATE_FIELDS: Final = ("team", "buy_order/*", "allowed_items/*")
 # Gear items (``theater/player_gear``): the armour's hit group factors scale the damage the wearer takes, and
 # its penetration loss adds to a bullet's penetration value, which the ammo's penetration damage curve reads.
+# ``weapon_slots`` adds to the capacity of a weapon slot; ``extra_ammo`` is one count for a slot, or a block with a
+# count for a position in the slot.
 GEAR_FIELDS: Final = (
+    "gear_slot",
+    "weapon_slots/*",
+    "extra_ammo/*",
+    *(f"extra_ammo/{slot}/*" for slot in WEAPON_SLOTS),
     "gear_weight",
     "gear_cost",
     "penetration_power_loss",
@@ -385,7 +397,17 @@ SECTIONS: Final = (
     ("player_gear", GEAR_FIELDS),
 )
 NAME_FIELDS: Final = frozenset(
-    {"ammo_clip/ammo_type", "ammo_type_override", "entity_class", "team", "explosives/*", "ballistics/firemodes/*"}
+    {
+        "ammo_clip/ammo_type",
+        "ammo_type_override",
+        "entity_class",
+        "team",
+        "explosives/*",
+        "ballistics/firemodes/*",
+        "weapon_slot",
+        "weapon_type",
+        "gear_slot",
+    }
 )
 NAME_LISTS: Final = frozenset({"allowed_weapons/*", "buy_order/*", "allowed_items/*"})
 

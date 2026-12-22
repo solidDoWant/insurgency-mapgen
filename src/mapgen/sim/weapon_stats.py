@@ -3,8 +3,9 @@
 `table` reads a theater (``mapgen.build.theater``: the weapons, ammo, weapon upgrades and gear, with the
 ``#base`` files and the ``import`` chains merged as the engine does) into a document of numbers and names only.
 It holds no other theater text, so it may be committed (principle 1). ``python -m mapgen.sim.weapon_stats
-<theater path> [<out>]`` rewrites `TABLE_FILE` from a theater path (the server's TUG theater; see
-``docs/design/game-mechanics.md``, "Weapon stat vector"). The same theater gives byte-identical output.
+<theater path> [<out>]`` rewrites `TABLE_FILE` and the weapon slots (`mapgen.sim.weapon_slots.SLOTS_FILE`) from a
+theater path (the server's TUG theater; see ``docs/design/game-mechanics.md``, "Weapon stat vector"). With ``<out>`` the
+slots go next to it, as ``<out>_slots.json``. The same theater gives byte-identical output.
 
 `vector` is the one path from a table to a network input. It describes the gun the simulator plays, built by
 the simulator's own code: the `mapgen.sim.guns.Gun` row of `mapgen.sim.kits.kit_guns` (a stand-in's reload and
@@ -45,7 +46,7 @@ import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.build import theater as theater_files
-from mapgen.sim import bullet_damage, kit_values, kits, level0recoil, theater_values, weapon_timings
+from mapgen.sim import bullet_damage, kit_values, kits, level0recoil, theater_values, weapon_slots, weapon_timings
 from mapgen.sim.aimed_zoom import DEFAULT_FOV, aimed_fov
 from mapgen.sim.bullet_damage import FULL_HEALTH, health_lost, health_lost_cells
 from mapgen.sim.guns import (
@@ -63,6 +64,8 @@ from mapgen.sim.guns import (
 )
 
 SCHEMA_VERSION: Final = 2
+# The key of the weapon slots (`mapgen.sim.weapon_slots`) in the table in memory; they are written to their own file.
+SLOTS_KEY: Final = "slots"
 # The version of `LAYOUT` and `ARMOUR_LAYOUT`: a change of the names or their order raises it.
 LAYOUT_VERSION: Final = 5
 
@@ -149,6 +152,7 @@ _AMMO_KEYS: Final = (
 )
 _GEAR_KEYS: Final = (
     "penetration_power_loss",
+    # The played counts come from `mapgen.sim.weapon_slots`, by the slot of the weapon.
     "extra_ammo/primary",
     "extra_ammo/secondary",
     *(f"damagehitgroups/hitgroup_{g}" for g in HIT_GROUPS),
@@ -157,8 +161,6 @@ _GEAR_KEYS: Final = (
 # least spare ammo a kit can wear. The engine gives each weapon of a kit the counts of the gear it wears, so the
 # level-0 episode, which equips no gear on its shooter, plays the default kit's.
 KIT_GEAR: Final = "sec_chest_rig"
-# The classes that sit in the secondary slot; every other firearm takes the gear's ``primary`` count.
-SECONDARY_CLASSES: Final = frozenset({"pistol"})
 _PLAYER_KEYS: Final = tuple(f"damage/damagehitgroups/hitgroup_{g}" for g in BULLET_HIT_GROUPS)
 _UPGRADE_KEYS: Final = ("magsize_override", "reload_speed", "optics_fov_override/fov_wpn_scope")
 _UPGRADE_NAMES: Final = ("ammo_type_override", "attach_weapon", "upgrade_slot", "lock_slot")
@@ -382,24 +384,42 @@ def table(theater: theater_files.Theater) -> dict[str, Any]:
         "gear": {k: v for k, v in gear.items() if v},
         "upgrades": upgrades,
         "player": player,
+        SLOTS_KEY: weapon_slots.of_theater(theater),
     }
     doc["scales"] = scales(doc)
     return doc
 
 
 def table_json(theater: theater_files.Theater) -> bytes:
-    return dumps(table(theater))
+    return _stats_json(table(theater))
+
+
+def _stats_json(doc: Mapping[str, Any]) -> bytes:
+    """The bytes of `TABLE_FILE`: `doc` without the slots, which have their own file."""
+    return dumps({k: v for k, v in doc.items() if k != SLOTS_KEY})
+
+
+def _slots_file(table_file: Path) -> Path:
+    """Where the weapon slots of the table at `table_file` are written and read."""
+    return (
+        weapon_slots.SLOTS_FILE if table_file == TABLE_FILE else table_file.with_name(f"{table_file.stem}_slots.json")
+    )
 
 
 def load(path: Path = TABLE_FILE) -> dict[str, Any]:
-    """The table at `path`. Raises `WeaponStatsError` when its schema or its layout is not this module's."""
+    """The table at `path`, with the weapon slots of the same theater under `SLOTS_KEY`. Raises `WeaponStatsError`
+    when its schema or its layout is not this module's, or when the slots were read from another theater."""
     doc = json.loads(path.read_text(encoding="utf-8"))
     if doc.get("schema_version") != SCHEMA_VERSION:
         raise WeaponStatsError(f"{path} has schema {doc.get('schema_version')}, not {SCHEMA_VERSION}")
     layout = {"version": LAYOUT_VERSION, "weapon": list(LAYOUT), "armour": list(ARMOUR_LAYOUT)}
     if doc.get("layout") != layout:
         raise WeaponStatsError(f"{path} was written for another vector layout; regenerate it")
-    return dict(doc)
+    slots_file = _slots_file(path)
+    slots = weapon_slots.load(slots_file)
+    if slots["theater"] != doc["theater"]:
+        raise WeaponStatsError(f"{path} and {slots_file} hold different theaters; regenerate them")
+    return {**doc, SLOTS_KEY: slots}
 
 
 def fingerprint(doc: Mapping[str, Any]) -> str:
@@ -546,12 +566,11 @@ def _with_gear_ammo(doc: Mapping[str, Any], configured: Configured, played: Gun)
     """`played` with the ``extra_ammo`` of `KIT_GEAR` for the weapon's slot added to its spares, as the engine's
     kit hand-out does (found by static analysis of the server library): a magazine weapon gets that many more
     magazines; a weapon whose ammo is loose rounds (round by round) gets that many tubes of rounds, a tube being
-    its magazine capacity. A table without the gear, or without a count for the slot, changes nothing."""
-    extra = (
-        doc["gear"]
-        .get(KIT_GEAR, {})
-        .get("extra_ammo/" + ("secondary" if configured.weapon_class in SECONDARY_CLASSES else "primary"))
-    )
+    its magazine capacity. A theater without the gear, or without a count for the slot, changes nothing."""
+    slots = doc[SLOTS_KEY]
+    if KIT_GEAR not in slots["gear"]:
+        return played
+    extra = weapon_slots.extra_ammo(slots, [KIT_GEAR], configured.weapon)
     if not extra or played.spares is None:
         return played
     count = int(extra) * (max(played.magazine or 1, 1) if played.round_by_round else 1)
@@ -1031,7 +1050,8 @@ def main(argv: list[str] | None = None) -> int:
     if constant:
         print(f"these values are the same for every weapon, so their slot always reads 0: {constant}", file=sys.stderr)
         return 1
-    out.write_bytes(dumps(doc))
+    out.write_bytes(_stats_json(doc))
+    _slots_file(out).write_bytes(dumps(doc[SLOTS_KEY]))
     return 0
 
 
@@ -1063,6 +1083,7 @@ __all__ = [
     "PLAYED_SPREAD",
     "RECOIL_WEIGHTS",
     "SCHEMA_VERSION",
+    "SLOTS_KEY",
     "TABLE_FILE",
     "Configured",
     "WeaponStatsError",

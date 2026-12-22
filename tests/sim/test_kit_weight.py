@@ -15,7 +15,7 @@ def _report() -> dict[str, object]:
         return row(f"{kind}:{name}")
 
     return {
-        "schema_version": 6,
+        "schema_version": 7,
         "theater": {"sha256": "0" * 64},
         "records": {
             "player_templates": [
@@ -39,8 +39,8 @@ def _report() -> dict[str, object]:
                 },
             ],
             "weapons": [
-                {"name": "weapon_rifle", "values": {"weapon_weight": row(130)}},
-                {"name": "weapon_m9", "values": {"weapon_weight": row(64)}},
+                {"name": "weapon_rifle", "values": {"weapon_slot": row("primary"), "weapon_weight": row(130)}},
+                {"name": "weapon_m9", "values": {"weapon_slot": row("secondary"), "weapon_weight": row(64)}},
             ],
             "player_gear": [
                 {"name": "vest", "values": {"gear_weight": row(128)}},
@@ -67,3 +67,24 @@ def test_a_weapon_takes_the_kit_weight_of_the_first_class_that_carries_it() -> N
 def test_the_stock_m4a1_kit_weighs_its_buy_order() -> None:
     # Demolitions: light armour 64, chest carrier 128, knife 1, M9 64, m4a1 130.
     assert kit_values.weapon_kit_weight(kit_values.load(), "weapon_m4a1") == 387
+
+
+def test_the_primary_and_secondary_of_a_kit_follow_the_slots_of_the_theater() -> None:
+    report = _report()
+    assert kit_values.document(report)["classes"]["template_a"]["primary"] == "weapon_rifle"  # ty: ignore[not-subscriptable]
+    weapons = {w["name"]: w["values"] for w in report["records"]["weapons"]}  # ty: ignore[not-subscriptable]
+    weapons["weapon_rifle"]["weapon_slot"]["value"] = "secondary"
+    weapons["weapon_m9"]["weapon_slot"]["value"] = "primary"
+    templates = report["records"]["player_templates"]  # ty: ignore[not-subscriptable]
+    del templates[1]
+    kit = kit_values.document(report)["classes"]["template_a"]  # ty: ignore[not-subscriptable]
+    assert (kit["primary"], kit["secondary"], kit["explosives"]) == ("weapon_m9", "weapon_rifle", [])
+
+
+def test_a_report_without_weapon_slots_is_refused() -> None:
+    report = _report()
+    with pytest.raises(kit_values.KitValuesError, match="schema 7"):
+        kit_values.document({**report, "schema_version": 6})
+    del report["records"]["weapons"][1]["values"]["weapon_slot"]  # ty: ignore[not-subscriptable]
+    with pytest.raises(kit_values.KitValuesError, match="weapon_m9 no weapon_slot"):
+        kit_values.document(report)

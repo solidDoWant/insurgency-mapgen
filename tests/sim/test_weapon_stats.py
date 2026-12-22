@@ -757,7 +757,9 @@ def test_a_reordered_theater_gives_the_same_bytes() -> None:
 
     # Only the hash of the merged theater, which names the source text, may differ.
     def stats(theater: theater_files.Theater) -> bytes:
-        return dumps({k: v for k, v in ws.table(theater).items() if k != "theater"})
+        table = ws.table(theater)
+        table["slots"].pop("theater")
+        return dumps({k: v for k, v in table.items() if k != "theater"})
 
     assert stats(_theater(reordered)) == stats(_theater())
 
@@ -1084,11 +1086,21 @@ def test_the_fingerprint_changes_when_a_measured_time_changes(monkeypatch: pytes
     assert ws.kit_fingerprint(doc) != kit_before
 
 
-def _geared_doc(rig: str) -> dict[str, Any]:
+def _geared_doc(rig: str, *, pistols_first: bool = False) -> dict[str, Any]:
     """The test table with a vest that carries extra ammo, a tube pump with no default spares and a pistol."""
     text = THEATER.replace('"clip_default" "24"', '"clip_default" "0"')
     text = text.replace('"weapon_class" "smg"', '"weapon_class" "pistol"')
-    vest = f'"player_gear"\n    {{\n        "{rig}"\n        {{\n            "extra_ammo"\n            {{\n'
+    # The pistol sits in the secondary slot and the other guns in the primary slot, unless a test swaps them.
+    text = text.replace('"import" "weapon_base"', '"import" "weapon_base"\n            "weapon_slot" "primary"')
+    first, second = text.split('"weapon_testsmg"\n        {', 1)
+    second = second.replace('"weapon_slot" "primary"', '"weapon_slot" "secondary"', 1)
+    text = f'{first}"weapon_testsmg"\n        {{{second}'
+    if pistols_first:
+        text = text.replace('"weapon_slot" "primary"', '"weapon_slot" "x"')
+        text = text.replace('"weapon_slot" "secondary"', '"weapon_slot" "primary"')
+        text = text.replace('"weapon_slot" "x"', '"weapon_slot" "secondary"')
+    vest = f'"player_gear"\n    {{\n        "{rig}"\n        {{\n            "gear_slot" "vest"\n'
+    vest += '            "extra_ammo"\n            {\n'
     vest += '                "primary" "2"\n                "secondary" "3"\n'
     vest += '                "explosive"\n                {\n                    "6" "3"\n                }\n'
     vest += "            }\n        }\n"
@@ -1104,6 +1116,45 @@ def test_a_gear_with_extra_ammo_adds_magazines_for_a_magazine_weapon_and_a_pisto
     doc = _geared_doc(ws.KIT_GEAR)
     assert ws.gun(doc, ws.configure(doc, "weapon_testauto")).spares == 5 + 2
     assert ws.gun(doc, ws.configure(doc, "weapon_testsmg")).spares == 3 + 3
+
+
+def test_the_extra_magazines_follow_the_slot_and_not_the_class_of_the_weapon() -> None:
+    # Pistols in the primary slot and rifles in the secondary slot swap the two counts of the vest.
+    doc = _geared_doc(ws.KIT_GEAR, pistols_first=True)
+    assert doc["weapons"]["weapon_testsmg"]["class"] == "pistol"
+    assert ws.gun(doc, ws.configure(doc, "weapon_testauto")).spares == 5 + 3
+    assert ws.gun(doc, ws.configure(doc, "weapon_testsmg")).spares == 3 + 2
+
+
+def test_a_launcher_in_the_explosive_slot_gets_no_magazines_from_the_vest() -> None:
+    # The theater gives the M79 the class of a sniper rifle, puts it in the explosive slot, and gives it 6 rounds.
+    doc = ws.load()
+    assert doc["weapons"]["weapon_m79"]["class"] == "sniper_rifle"
+    assert ws.gun(doc, ws.configure(doc, "weapon_m79")).spares == 6
+    assert ws.gun(doc, ws.configure(doc, "weapon_pecheneg")).spares == 4 + 2
+
+
+def test_a_table_and_slots_of_two_theaters_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    from mapgen.sim import weapon_slots  # noqa: PLC0415
+
+    other = {**weapon_slots.load(), "theater": {"file": "other.theater", "merged_sha256": "0" * 64}}
+    monkeypatch.setattr(weapon_slots, "load", lambda _path: other)
+    with pytest.raises(ws.WeaponStatsError, match="different theaters"):
+        ws.load()
+
+
+def test_a_table_written_to_another_path_loads_with_its_own_slots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "default.theater").write_text(THEATER, encoding="latin-1")
+    (tmp_path / "base.theater").write_text(BASE, encoding="latin-1")
+    # The small theater has values that are the same for every weapon, which the command would refuse.
+    monkeypatch.setattr(ws, "constant_scales", lambda _doc: [])
+    out = tmp_path / "out.json"
+    assert ws.main([str(tmp_path / "default.theater"), str(out)]) == 0
+    slots = ws.load(out)[ws.SLOTS_KEY]
+    assert slots["theater"]["file"] == "default.theater"
+    assert slots["theater"] != ws.load()[ws.SLOTS_KEY]["theater"]
 
 
 def test_a_gear_with_extra_ammo_gives_a_round_by_round_weapon_loose_rounds_by_the_tube() -> None:
