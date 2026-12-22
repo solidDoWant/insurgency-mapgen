@@ -363,14 +363,16 @@ void AmmoAct(int client, int &buttons, float now, const char[] map, int uid)
 }
 
 // The reload of a hold try: notes each round that goes in, holds fire from the try's press on and ends at the
-// first shot (MeasureWeaponFire notes it once g_measureFireAt is set), or when the load is over, the gun is
-// empty and the held trigger gave no shot.
+// first shot (MeasureWeaponFire notes it once g_measureFireAt is set), or when an early press ended the load, the
+// gun is empty and the held trigger gave no shot.
 void AmmoHoldAct(int client, int &buttons, int weapon, int clip, int chambered, float elapsed, const char[] map, int uid)
 {
     int t = g_measureTry;
     int magazine = MeasureMaxClip(weapon);
     int rounds = AmmoRounds(clip, chambered);
-    bool stopped = g_ammoEnd >= 0.0 && !InReload(weapon) && rounds == 0 && elapsed - g_ammoEnd >= AMMO_QUIET_SECONDS;
+    // Only an early press can stop a load before its first round: a full load that leaves the gun empty is a failure.
+    bool stopped = g_tryHeight[t] == AMMO_PRESS_START && g_ammoEnd >= 0.0 && !InReload(weapon) && rounds == 0
+        && elapsed - g_ammoEnd >= AMMO_QUIET_SECONDS;
     if (g_measureFiredAt >= 0.0 || stopped)
     {
         LogToGame("mapgen_puppet measure ammo_hold map=%s uid=%d weapon=%s press=%s magazine=%d loaded=%d last=%.3f hold=%.3f end=%.3f shot=%.3f clip_shot=%d chambered_shot=%d",

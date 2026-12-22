@@ -236,7 +236,7 @@ def test_a_held_load_counts_the_round_in_the_chamber_as_a_round_that_went_in() -
     assert "g_ammoLoaded += rounds - g_ammoLastRounds;" in hold
 
 
-def test_a_held_load_that_ends_with_an_empty_gun_writes_its_line_and_does_not_fail() -> None:
+def test_an_early_press_that_leaves_an_empty_gun_writes_its_line_and_does_not_fail() -> None:
     act = _function(_source(), "AmmoAct")
     # A held load ends with the reload, also when no round is in the clip.
     assert "g_ammoEnd < 0.0 && (clip > 0 || g_tryVariant[t] == AMMO_HOLD)" in act
@@ -244,6 +244,7 @@ def test_a_held_load_that_ends_with_an_empty_gun_writes_its_line_and_does_not_fa
     stopped = re.search(r"bool stopped = ([^;]*);", hold)
     assert stopped is not None
     assert set(re.split(r"\s*&&\s*", stopped[1])) == {
+        "g_tryHeight[t] == AMMO_PRESS_START",
         "g_ammoEnd >= 0.0",
         "!InReload(weapon)",
         "rounds == 0",
