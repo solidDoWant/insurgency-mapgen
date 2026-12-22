@@ -52,6 +52,7 @@ What this model does not settle, with the value used (the design lists them as n
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from functools import cache
 from typing import Any, Final, NamedTuple
 
@@ -160,7 +161,7 @@ class RecoilTable(NamedTuple):
     cycle: Any = DEFAULT_CYCLE  # seconds from a round to the next one with the trigger held, in whole ticks
     by_weight: WeightFactors | None = None  # the recoil curves at the carried weight (`table_of` sets them); None: 1
     bipod: Any = 1.0  # what a deployed bipod multiplies the kick by
-    has_bipod: Any = False  # the weapon has a built-in bipod
+    has_bipod: Any = False  # the weapon has a bipod
     bipod_seconds: Any = (0.0, 0.0)  # how long it takes to go down and to come up, in which the gun does not fire
     spread_pitch: Any = 1.0  # how far it leaves up or down, as a share of `spread` (`mapgen.sim.guns.spread_angles`)
     sights: Any = 1.0  # what the raised sights multiply the kick by (`mapgen.sim.sights`)
@@ -233,23 +234,30 @@ def carried_weight(weapon: str) -> float:
         return kit_values.weapon_kit_weight(doc, _KIT_WEAPON)
 
 
-def has_bipod(weapon: str) -> bool:
-    """Whether the theater gives the weapon a built-in bipod."""
-    return bool(theater_reads.load()["weapons"].get(weapon, {}).get("built_in_bipod"))
+def has_bipod(weapon: str, upgrades: Sequence[str] = ()) -> bool:
+    """Whether the weapon has a bipod: a built-in one, or one of the `upgrades` it carries."""
+    reads = theater_reads.load()
+    fitted = (reads["bipod"]["upgrades"].get(u, {}).get("allowed", ()) for u in upgrades)
+    return bool(reads["weapons"].get(weapon, {}).get("built_in_bipod")) or any(weapon in allowed for allowed in fitted)
 
 
-def bipod_seconds(weapon: str) -> tuple[float, float]:
-    """How long the built-in bipod of the weapon takes to go down and to come up (0 without one)."""
-    change = weapon_timings.load_bipod().get(weapon) if has_bipod(weapon) else None
+def bipod_seconds(weapon: str, upgrades: Sequence[str] = ()) -> tuple[float, float]:
+    """How long the bipod of the weapon takes to go down and to come up (0 without one)."""
+    change = weapon_timings.load_bipod().get(weapon) if has_bipod(weapon, upgrades) else None
     return (0.0, 0.0) if change is None else (change["down"], change["up"])
 
 
 def table_of(
-    weapon: str, doc: dict[str, Any] | None = None, cycle: float | None = None, weight: float | None = None
+    weapon: str,
+    doc: dict[str, Any] | None = None,
+    cycle: float | None = None,
+    weight: float | None = None,
+    upgrades: Sequence[str] = (),
 ) -> RecoilTable:
     """The recoil table of a weapon of the kit values; `cycle` is its fire cycle in seconds (default: the gun
     model's, else the 6-tick cycle). The kick scales by the weapon's recoil curves at the carried `weight` (default:
-    `carried_weight`). Raises ValueError for a weapon it does not hold."""
+    `carried_weight`). Of the `upgrades` it carries, this adds only a bipod. Raises ValueError for a
+    weapon it does not hold."""
     doc = dict(kit_values.load()) if doc is None else doc
     weapons: dict[str, Any] = doc["weapons"]
     if weapon not in weapons:
@@ -274,9 +282,9 @@ def table_of(
         spread=f(cone),
         cycle=f(whole_ticks(cycle if cycle is not None else _gun_cycle(weapon))),
         by_weight=weight_factors(values, weight),
-        bipod=f(curve_at(values, "recoil/recoilbipodfracbyweight", weight) if has_bipod(weapon) else 1.0),
-        has_bipod=jnp.asarray(has_bipod(weapon)),
-        bipod_seconds=jnp.asarray(bipod_seconds(weapon), f),
+        bipod=f(curve_at(values, "recoil/recoilbipodfracbyweight", weight) if has_bipod(weapon, upgrades) else 1.0),
+        has_bipod=jnp.asarray(has_bipod(weapon, upgrades)),
+        bipod_seconds=jnp.asarray(bipod_seconds(weapon, upgrades), f),
         spread_pitch=f(tall),
         sights=f(aimed.kick),
         has_sights=jnp.asarray(aimed.has),

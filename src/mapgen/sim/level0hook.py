@@ -68,7 +68,6 @@ from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies, State
 from mapgen.sim.jaxdrops import PICKUP_RANGE
 from mapgen.sim.jaxmotor import (
     AIM_NONE,
-    CROUCH_EYE_HEIGHT,
     FIRE_WEAPON,
     NO_PRIMITIVE,
     PEEK_HOLD,
@@ -84,6 +83,7 @@ from mapgen.sim.jaxmotor import (
     command,
     idle_intents,
     lagged_point,
+    low_stance,
     motor_state,
     motor_step,
     standing_on_ladder,
@@ -730,7 +730,7 @@ def _recoil_of(gun: str | DrawnGun) -> level0recoil.RecoilTable:
     configured = weapon_stats.configure(doc, name, upgrades)
     values = {k: {"value": v} for k, v in weapon_stats.fitted_values(doc, configured).items()}
     cycle = weapon_stats.gun(doc, configured).cycle
-    return jax.device_get(level0recoil.table_of(name, {"weapons": {name: values}}, cycle=cycle))
+    return jax.device_get(level0recoil.table_of(name, {"weapons": {name: values}}, cycle=cycle, upgrades=upgrades))
 
 
 def gun_recoils(catalogue: Sequence[str | DrawnGun]) -> level0recoil.RecoilTable:
@@ -1152,12 +1152,12 @@ class Level0Hook:
         keys = jax.random.split(jax.random.fold_in(key, MOTOR_STREAM), p.shape[0])
         wall = self._wall_ahead(motors, core["gun_length"][p])
         intents = standing_on_ladder(self._bipod_in_hand(core, intents), mine["climb_link"] >= 0)
-        surface = self._bipod_surface(core, motors, intents)
+        surface, over = self._bipod_surface(core, motors, intents)
         motors, drawn, sights_ready = self._sights_ready(core, mine, motors, now)
         intents = held_by_bipod(intents, motors.bipod_stance, surface)
         has_walk = has_walk & (intents.move_to >= 0)
         step = jax.vmap(
-            lambda m, i, w, h, k, a, c, s, f, b, g, n, d, t, r: motor_step(
+            lambda m, i, w, h, k, a, c, s, e, f, b, g, n, d, t, r: motor_step(
                 m,
                 i,
                 now,
@@ -1170,6 +1170,7 @@ class Level0Hook:
                 a,
                 climbing=c,
                 bipod_surface=s,
+                bipod_eye=e,
                 body_fits=f,
                 bipod_seconds=b,
                 grounded=g,
@@ -1189,6 +1190,7 @@ class Level0Hook:
             wall,
             climbs,
             surface,
+            over,
             self._body_fits(batch, motors, gone),
             self._bipod_seconds(core),
             climbs | (mine["fall_speed"] == 0.0),
@@ -1973,16 +1975,16 @@ class Level0Hook:
         return seconds.at[: self._learners].set(self._recoil_in_hand(core).bipod_seconds)
 
     def _bipod_surface(self, core: State, motors: MotorState, intents: IntentArrays) -> Any:
-        """Whether each bot can deploy a bipod where it stands (`mapgen.sim.bipod.can_deploy`): only a learner with a
-        bipod weapon, on a hull field."""
+        """Whether each bot can deploy a bipod where it stands, and its eye height then (`mapgen.sim.bipod.deploy`):
+        only a learner with a bipod weapon, on a hull field."""
         players = motors.yaw.shape[0]
         if motors.bipod_stance is None or self.field is None:
-            return jnp.zeros(players, jnp.bool_)
+            return jnp.zeros(players, jnp.bool_), jnp.full(players, STAND_EYE_HEIGHT, jnp.float32)
         grid = grid_of(self.field)
         prone = jnp.zeros(players, jnp.bool_) if intents.prone is None else intents.prone
-        can = jax.vmap(lambda at, yaw, down: bipod.can_deploy(grid, at, yaw, down))(motors.position, motors.yaw, prone)
+        can, eye = jax.vmap(lambda at, yaw, down: bipod.deploy(grid, at, yaw, down))(motors.position, motors.yaw, prone)
         has = jnp.zeros(players, jnp.bool_).at[: self._learners].set(self._recoil_in_hand(core).has_bipod)
-        return can & has
+        return can & has, eye
 
     def _lean_blocked(self, motors: MotorState, intents: IntentArrays) -> Any:
         """Whether a wall beside each bot stops the lean it asks for (False without a lean switch or a hull field)."""
@@ -2211,7 +2213,7 @@ def _crouched(moved: MotorState, intents: IntentArrays) -> Any:
     is low); without an eye state (the crouch switch off) the intent's."""
     if moved.eye is None:
         return intents.crouch
-    return moved.eye < jnp.float32((STAND_EYE_HEIGHT + CROUCH_EYE_HEIGHT) / 2)
+    return low_stance(moved)
 
 
 def _one_recoil() -> Any:

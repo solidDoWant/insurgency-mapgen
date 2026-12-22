@@ -88,7 +88,6 @@ from mapgen.sim.features import CurriculumStage
 from mapgen.sim.guns import Gun, tick_count
 from mapgen.sim.healthbit import UNHURT, health_bit
 from mapgen.sim.jaxmotor import (
-    CROUCH_EYE_HEIGHT,
     NEVER,
     NO_PRIMITIVE,
     PEEK,
@@ -110,6 +109,7 @@ from mapgen.sim.jaxmotor import (
     land_rounds,
     limit_speed,
     look_at,
+    low_stance,
     motor_state,
     motor_step,
     standing_on_ladder,
@@ -1742,8 +1742,7 @@ def is_crouched(motor: MotorState) -> jax.Array:
     crouch takes its time and a slide counts), and never without an eye state (the crouch switch off)."""
     if motor.eye is None:
         return jnp.bool_(False)
-    low: jax.Array = motor.eye < jnp.float32((STAND_EYE_HEIGHT + CROUCH_EYE_HEIGHT) / 2)
-    return low
+    return low_stance(motor)
 
 
 def is_prone(motor: MotorState) -> jax.Array:
@@ -2690,6 +2689,7 @@ def _with_bipod(motors: MotorState, bipod_in_play: bool) -> MotorState:
         bipod_stance=jnp.full(motors.yaw.shape, -1, jnp.int32),
         bipod_ready_at=jnp.zeros(motors.yaw.shape, jnp.float32),
         bipod_yaw=jnp.zeros(motors.yaw.shape, jnp.float32),
+        bipod_eye=jnp.full(motors.yaw.shape, STAND_EYE_HEIGHT, jnp.float32),
     )
 
 
@@ -2713,12 +2713,14 @@ def _sights_ready(state: Level0State) -> Any:
     return ready & ~level0guns.observe(_gun_table(state), state.gun)[1] & ~level0guns.racks(state.gun)
 
 
-def _bipod_surface(state: Level0State, motor: MotorState, prone: Any) -> jax.Array:
-    """Whether the learner can deploy its bipod where it stands (`mapgen.sim.bipod.can_deploy`)."""
+def _bipod_surface(state: Level0State, motor: MotorState, prone: Any) -> dict[str, Any]:
+    """What the motor needs of the learner's bipod: whether it can deploy where the learner stands and the eye height
+    then (`mapgen.sim.bipod.deploy`), and the seconds it takes."""
     grid = (state.sight_solid, state.sight_origin, state.map_id)
-    can = bipod.can_deploy(grid, motor.position, motor.yaw, False if prone is None else prone)
-    result: jax.Array = state.has_hull & _recoil_table_of(state).has_bipod.astype(jnp.bool_) & can
-    return result
+    can, eye = bipod.deploy(grid, motor.position, motor.yaw, False if prone is None else prone)
+    table = _recoil_table_of(state)
+    surface = state.has_hull & table.has_bipod.astype(jnp.bool_) & can
+    return {"bipod_surface": surface, "bipod_eye": eye, "bipod_seconds": table.bipod_seconds}
 
 
 def _body_fits(state: Level0State, motor: MotorState) -> Any:
@@ -3189,10 +3191,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         # Only a weapon with a bipod takes the order: going prone deploys with no test of the surface.
         applied = applied._replace(bipod=applied.bipod & _recoil_table_of(state).has_bipod.astype(jnp.bool_))
     if before.bipod_stance is not None:
-        lowering |= {
-            "bipod_surface": _bipod_surface(state, before, applied.prone),
-            "bipod_seconds": _recoil_table_of(state).bipod_seconds,
-        }
+        lowering |= _bipod_surface(state, before, applied.prone)
         applied = level0order.held_by_bipod(applied, before.bipod_stance, lowering["bipod_surface"])
     lowering |= _sights_fields(state)
     model = _episode_hits(state)

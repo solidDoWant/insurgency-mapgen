@@ -14,6 +14,7 @@ import pytest
 from mapgen.sim import bipod, level0order, level0recoil
 from mapgen.sim.hullfield import HullField, build_field
 from mapgen.sim.jaxmotor import (
+    BIPOD_EYE_SPEED,
     NEVER,
     PEEK,
     PIE_CORNER,
@@ -21,11 +22,13 @@ from mapgen.sim.jaxmotor import (
     STRAFE_SHOOT,
     MotorState,
     idle_intents,
+    low_stance,
     motor_state,
     motor_step,
 )
+from mapgen.sim.kit_draw import DrawnGun
 from mapgen.sim.level0env import Level0Config, reset, step, with_order
-from mapgen.sim.level0hook import Level0Hook, _order_of
+from mapgen.sim.level0hook import Level0Hook, _order_of, gun_recoils
 from mapgen.sim.level1env import Level1Env, _with_orders, carry_out_throw, no_orders
 from mapgen.sim.settings import DEFAULT_KNOBS
 from mapgen.sim.sightfield import grid_of
@@ -49,9 +52,28 @@ def _can(grid: tuple[Any, ...], prone: bool = False, yaw: float = 0.0) -> bool:
     return bool(bipod.can_deploy(grid, jnp.zeros(3), jnp.float32(yaw), jnp.bool_(prone)))
 
 
-@pytest.mark.parametrize(("top", "deploys"), [(20.0, False), (32.0, True), (40.0, True), (52.0, True), (60.0, False)])
+@pytest.mark.parametrize(("top", "deploys"), [(20.0, False), (28.0, True), (40.0, True), (52.0, True), (56.0, False)])
 def test_a_standing_bot_deploys_only_on_a_ledge_in_the_height_band(top: float, deploys: bool) -> None:
     assert _can(_ledge(top)) is deploys
+
+
+@pytest.mark.parametrize("top", [28.0, 40.0, 52.0])
+def test_the_eye_goes_to_fourteen_units_above_the_ledge_and_the_body_keeps_its_stance(top: float) -> None:
+    can, eye = bipod.deploy(_ledge(top), jnp.zeros(3), jnp.float32(0.0), jnp.bool_(False))
+    assert bool(can)
+    # The field knows a height to 4 units, the search for the ledge to one.
+    assert float(eye) == pytest.approx(top + 14.0, abs=1.0)
+    state = _step(_motor(), 0.0, True, bipod_eye=eye, **ORDERED)
+    assert abs(float(state.eye) - STAND_EYE_HEIGHT) <= BIPOD_EYE_SPEED * DT + 1e-3
+    for i in range(3):
+        # The height is not read again while the bipod is down.
+        state = _step(state, DT * (i + 1), False, bipod_eye=jnp.float32(0.0), **ORDERED)
+    assert float(state.eye) == pytest.approx(float(eye))
+    assert not bool(low_stance(state))
+    folded = state
+    for i in range(20):
+        folded = _step(folded, 1.0 + DT * i, False)
+    assert float(folded.eye) == STAND_EYE_HEIGHT
 
 
 def test_a_bot_that_looks_away_from_the_ledge_does_not_deploy() -> None:
@@ -72,15 +94,24 @@ def _motor() -> MotorState:
         stance_from=jnp.int32(0),
         bipod_stance=jnp.int32(FOLDED),
         bipod_yaw=jnp.float32(0.0),
+        bipod_eye=jnp.float32(STAND_EYE_HEIGHT),
     )
 
 
-def _step(state: MotorState, now: float, surface: bool, *, seconds: Any = (0.0, 0.0), **fields: Any) -> MotorState:
+def _step(
+    state: MotorState,
+    now: float,
+    surface: bool,
+    *,
+    seconds: Any = (0.0, 0.0),
+    bipod_eye: Any = STAND_EYE_HEIGHT,
+    **fields: Any,
+) -> MotorState:
     intent = jax.tree.map(lambda a: a[0], idle_intents(1))._replace(**fields)
     nowhere = jnp.zeros((1, 3), jnp.float32)
     return motor_step(
         state, intent, jnp.float32(now), DT, nowhere, jnp.zeros(1, jnp.bool_), nowhere[0], jnp.bool_(False),
-        jax.random.key(0), bipod_surface=jnp.bool_(surface), bipod_seconds=seconds,
+        jax.random.key(0), bipod_surface=jnp.bool_(surface), bipod_seconds=seconds, bipod_eye=bipod_eye,
     )  # fmt: skip
 
 
@@ -234,6 +265,24 @@ def test_a_weapon_without_a_built_in_bipod_has_none() -> None:
     assert float(table.bipod) == 1.0
 
 
+@pytest.mark.parametrize(
+    ("weapon", "upgrade", "seconds"),
+    [
+        ("weapon_m14", "underbarrel_bipod", (1.1718, 1.1718)),
+        ("weapon_m1918bar", "underbarrel_bipodbar", (0.8437, 1.3125)),
+    ],
+)
+def test_an_attached_bipod_works_as_a_built_in_one(weapon: str, upgrade: str, seconds: tuple[float, float]) -> None:
+    bare, fitted = gun_recoils([DrawnGun(weapon), DrawnGun(weapon, (upgrade,))]).has_bipod
+    assert not bool(bare)
+    assert bool(fitted)
+    table = gun_recoils([DrawnGun(weapon, (upgrade,))])
+    assert float(table.bipod[0]) < 1.0
+    np.testing.assert_allclose(np.asarray(table.bipod_seconds)[0], seconds, atol=1e-4)
+    # An upgrade of another gun gives nothing.
+    assert not level0recoil.has_bipod("weapon_m4a1", (upgrade,))
+
+
 def test_the_level_one_order_reaches_the_level_zero_order_and_the_motor() -> None:
     intents = idle_intents(2)
     orders = no_orders(2)._replace(active=jnp.array([True, False]), bipod=jnp.array([True, True]))
@@ -333,7 +382,7 @@ def test_a_bot_at_a_ledge_in_the_hook_takes_the_order_from_level_one() -> None:
     hook._players = jnp.arange(2)
     motors = jax.tree.map(lambda a: jnp.stack([a, a]), _motor())
     intents = idle_intents(2)._replace(bipod=jnp.ones(2, jnp.bool_))
-    np.testing.assert_array_equal(np.asarray(hook._bipod_surface({}, motors, intents)), [True, False])
+    np.testing.assert_array_equal(np.asarray(hook._bipod_surface({}, motors, intents)[0]), [True, False])
     order = _order_of(jax.tree.map(lambda a: a[0], intents))
     assert bool(order.bipod)
     assert not bool(_order_of(jax.tree.map(lambda a: a[0], idle_intents(1))).bipod)

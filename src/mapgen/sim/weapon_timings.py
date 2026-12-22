@@ -18,7 +18,7 @@ A gun that loads round by round (``by_round`` in the table) plays a start sequen
 round and an end sequence (`derive_rounds`). The rule gives the measured ``first_round`` and ``per_round`` of 13 of the
 14 measured guns. The ksg has no fill event.
 
-A built-in bipod plays ``ACT_VM_DEPLOYED_IN`` as it goes down and ``ACT_VM_DEPLOYED_OUT`` as it comes up (``bipod`` in
+A bipod plays ``ACT_VM_DEPLOYED_IN`` as it goes down and ``ACT_VM_DEPLOYED_OUT`` as it comes up (``bipod`` in
 the table), and the gun fires no round before the sequence ends (`CINSWeapon::ToggleBipod`).
 
 An underbarrel launcher is drawn and loaded with its host rifle's view model, so its times are per host rifle

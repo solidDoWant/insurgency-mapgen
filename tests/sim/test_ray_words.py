@@ -95,8 +95,8 @@ READERS: Final[dict[str, str]] = {
     "report/map3d.py map_document ray_visibility": HANDS_ON,
     "scripts/sim/measure-human-first-aim.py read_round visible_many": "view",
     "scripts/sim/measure-human-limits.py Geometry.open visible_many": "view",
-    "sim/bipod.py can_deploy.clear_ahead line_clear": "bipod",
-    "sim/bipod.py can_deploy.rests line_clear": "bipod",
+    "sim/bipod.py deploy.clear_ahead line_clear": "bipod",
+    "sim/bipod.py deploy.clear_down line_clear": "bipod",
     "sim/cacheattack.py cache_reach ray_visibility": "thing",
     "sim/climbs.py apply_climbs ray_visibility": HANDS_ON,
     "sim/doors.py apply_doors ray_visibility": HANDS_ON,
@@ -213,8 +213,8 @@ READERS: Final[dict[str, str]] = {
 UNREAD: Final = {"walls_on_line": "bullet"}
 # The readers with a wrong answer, and the lane that owes the fix.
 WAITS: Final[dict[str, str]] = {
-    "sim/bipod.py can_deploy.clear_ahead line_clear": "gear",
-    "sim/bipod.py can_deploy.rests line_clear": "gear",
+    "sim/bipod.py deploy.clear_ahead line_clear": "gear",
+    "sim/bipod.py deploy.clear_down line_clear": "gear",
     "sim/cacheattack.py cache_reach ray_visibility": "level2",
     # The area table, which only a world without a hull field reads.
     "sim/jaxexplosives.py JaxExplosives._shift JaxExplosives._sight": "blast",
@@ -436,7 +436,7 @@ def _bipod_line(barrier: str) -> bool:
 
 def _bipod_rest(barrier: str) -> bool:
     """A standing bot looks over a low barrier: whether the gun finds nothing to rest on."""
-    top = bipod.STAND_EYE_HEIGHT - bipod.HEIGHT - bipod.TRACE_DOWN / 2
+    top = bipod.STAND_EYE_HEIGHT - bipod.HEIGHT - bipod.BOX_HALF - bipod.TRACE_DOWN / 2
     feet = jnp.array([106.0 - bipod.LENGTH, 50.0, 0.0])
     return not bool(bipod.can_deploy(sightfield.grid_of(_field(barrier, top)), feet, 0.0, False))
 
@@ -481,8 +481,8 @@ PLAYS: Final[dict[str, Callable[[str], Any]]] = {
     "sim/jaxdrops.py play_tick items_in_sight": _pickup,
     "sim/level0env.py _wall_ahead sight_clear": _barrel_level0,
     "sim/level0hook.py Level0Hook._wall_ahead.ahead line_clear": _barrel_level1,
-    "sim/bipod.py can_deploy.clear_ahead line_clear": _bipod_line,
-    "sim/bipod.py can_deploy.rests line_clear": _bipod_rest,
+    "sim/bipod.py deploy.clear_ahead line_clear": _bipod_line,
+    "sim/bipod.py deploy.clear_down line_clear": _bipod_rest,
 }
 
 
