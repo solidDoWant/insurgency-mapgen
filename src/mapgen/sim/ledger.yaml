@@ -972,7 +972,7 @@ rows:
     used_by: [level1]
     owner: "#4255"
   - id: friendly_fire.damage_factor
-    rule: "A teammate takes a quarter of the damage of a blast or a fire, and none when it or the attacker is in a spawn zone of their team. The attacker itself takes all of it."
+    rule: "A teammate takes a quarter of the damage of a blast or a fire. If it or the attacker is in a spawn zone of their team, it takes none. The attacker itself takes all of it."
     source: engine
     value: "`mp_friendlyfire_damage` 0.25 and `mp_friendlyfire_damage_spawnarea` 0, the defaults of the server library. The server cfg sets neither. The game applies them to every damage type. The simulator has them as `GameSettings` fields and does not apply them to bullets yet."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
