@@ -68,7 +68,7 @@ def test_metal_pays_half_its_cost_as_wood_does() -> None:
 
 
 # Health lost by a target with no armour, hit in the chest, 200 units away, 10 bullets a row, all alike. Measured in the
-# engine by the operator's wall run on the TUG theater (docs/dev/bullet-penetration.md): the weapon, the measured
+# engine by the operator's wall run on the TUG theater (the page on bullet penetration): the weapon, the measured
 # thickness of the brush wall, 26 units from the eye (0: no wall), and the health lost. Its texture is a wood floor.
 MEASURED_LOSS = [
     ("weapon_ak74", 0.0, 244),
