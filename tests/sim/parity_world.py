@@ -331,7 +331,8 @@ def level1_env(
     sim_map = region_sim_map(nav, region)
     tables = explosives.build_tables(sim_map, CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int)))
     config = Level1Config(
-        stage=LEVEL1[0].stage,
+        # The first stage has no teammates.
+        stage=LEVEL1[min(learners, 2) - 1].stage,
         learners=learners,
         opponents_count=1,
         rounds=rounds,

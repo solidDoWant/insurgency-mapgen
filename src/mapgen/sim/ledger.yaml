@@ -1514,7 +1514,7 @@ rows:
   - id: friendly_fire.bots_hold
     rule: "One of our bots does not fire while a teammate is near the line to its target or the way its rounds leave."
     source: model_choice
-    value: "the check of the plugin that drives our bots in the game (`docs/dev/puppet-protocol.md`, Line of fire), for scripted and learned bots: 32 units, or 64 with a shotgun, from the feet, the eyes and the point between to the line, as far as the target. A bot that aims at no enemy is not checked, as in the plugin. Unlike there, a teammate behind a wall does not count, nor does one that overlaps the shooter, which no round hits here. Throws are not checked, in the plugin neither. A launcher is checked there and not here. The check runs in every world of `Level1Env` and `Level2Env`, whose bots all move by a level 0, the scripted one when none is named. It does not run in the rounds of `mapgen sim play` and of the calibration, where a shot hits only its target at a fitted rate, nor in a bare `JaxBatch` without a level 0."
+    value: "the check of the plugin that drives our bots in the game (`docs/dev/puppet-protocol.md`, Line of fire), for scripted and learned bots: 32 units, or 64 with a shotgun, from the feet, the eyes and the point between to the line, as far as the target. A bot that aims at no enemy is not checked, as in the plugin. Unlike there, a teammate behind a wall does not count, nor does one that overlaps the shooter, which no round hits here. Throws and launchers, which fire by a throw order, are not checked, and the plugin does not check them either. The check runs in every world of `Level1Env` and `Level2Env`, whose bots all move by a level 0, the scripted one when none is named. It does not run in the rounds of `mapgen sim play` and of the calibration, where a shot hits only its target at a fitted rate, nor in a bare `JaxBatch` without a level 0."
     implemented_at: [mapgen.sim.jaxbatch.JaxEngagement]
     engine_check: none
     parity_case: teammate_in_line
@@ -1526,7 +1526,7 @@ rows:
     value: "neither is played: a blocked bot goes on with its order, and fires as soon as the teammate is outside the radius."
     implemented_at: []
     engine_check: none
-    parity_case: none
+    parity_case: not_modelled
     used_by: [level1, level2]
     owner: "#4255"
   - id: w40.target_shoots_back
