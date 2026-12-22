@@ -165,8 +165,8 @@ def hear_steps(
 
 
 def told_steps(away_squared: Any, speed: Any, *, due: Any, listens: Any, foes: Any) -> Any:
-    """P x A: the enemies (`foes`, P x A or A) whose steps the game tells each bot of when a test is `due`. `away_squared`
-    is P x A, `speed` A, `listens` P. Our scripted bots and the stock bots share this rule. The game tells one bot of
+    """P x A: the enemies (`foes`, P x A or A) whose steps the game tells each bot of when a test is `due`.
+    `away_squared` is P x A, `speed` A, `listens` P. Our scripted bots and the stock bots share this rule. The game tells one bot of
     each walker: the first in range, in the order of the players (`CINSPlayer::PostThink`)."""
     # An agent that a respawn moved did not run there.
     loud = STEP_RADIUS * jnp.where(speed > 2 * STEP_SPEED, 0.0, jnp.minimum(speed / STEP_SPEED, 1.0))

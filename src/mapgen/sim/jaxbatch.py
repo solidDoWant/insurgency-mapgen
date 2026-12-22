@@ -1800,10 +1800,16 @@ class JaxBatch:
 
     def _turns(self, s: State, line: Any, sight: Any, tick: Any) -> State:
         """Where the head of each bot turns when its order gives it no aim (``turn_point``, A x 3 on the floor), and
-        the last tick of that (``turn_until``). The reasons, a later one before an earlier one: an enemy's steps with no
-        wall between (`stepperception.told_steps`), unless it fights or looks at something else (``turn_steps``: it looks
-        at steps); an enemy's shot it hears with no wall between, unless it fights; the enemy it lost, whom it follows while they are near and in the open;
-        the enemy whose round hit it; the nearest enemy it sees. `line` and `sight` are those of `_lines_of_sight`."""
+        the last tick of that (``turn_until``). The reasons, a later one before an earlier one:
+
+        * an enemy's steps with no wall between (`stepperception.told_steps`), unless it fights or looks at something
+          else than steps (``turn_steps``);
+        * an enemy's shot it hears with no wall between, unless it fights;
+        * the enemy it lost, whom it follows while they are near and in the open;
+        * the enemy whose round hit it;
+        * the nearest enemy it sees.
+
+        `line` and `sight` are those of `_lines_of_sight`."""
         rows, positions, foes = jnp.arange(sight.shape[0]), s["positions"], self._enemies
         # Squares, because the play loop takes no root of every pair.
         away = ((positions[:, None] - positions[None]) ** 2).sum(axis=-1)

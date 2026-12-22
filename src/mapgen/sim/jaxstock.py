@@ -118,7 +118,7 @@ SHOT_WAIT: Final = 10.0
 # cone while it has no other place to look at. They count at any distance the shot is heard from.
 SHOT_SEEN: Final = (0.9, 5.0)
 SHOT_OPEN: Final = (0.75, 5.0)
-# Footsteps (heard by `stepperception.told_steps`) are followed at most once in a whole number of seconds drawn from this.
+# Footsteps (`stepperception.told_steps`) are followed at most once in a whole number of seconds drawn from this.
 STEP_WAIT: Final = (4, 7)
 # The chance that a bot goes to where it noticed a teammate die.
 DEATH_CHANCE: Final = 0.5
