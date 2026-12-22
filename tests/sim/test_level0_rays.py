@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import functools
+from dataclasses import replace
 from typing import Any
 
 import jax
@@ -11,9 +13,12 @@ from mapgen.sim import level0env, rays
 from mapgen.sim.hullfield import STEP_HEIGHT, HullField, build_field
 from mapgen.sim.jaxmotor import idle_intents
 from mapgen.sim.trainer import FEATURES, TrainConfig, features
+from tests.sim.level0_shared import reset_shapes
 from tests.sim.test_hullfield import BOX, GROUND, _boxes
 
 N = 8
+# The one environment with a ring whose reset and step the tests compile.
+RINGED = level0env.Level0Config(batch=4, rays=N, ray_refresh=2)
 
 
 def _cast(field: HullField, position: list[float], yaw: float = 0.0, count: int = N) -> tuple[np.ndarray, ...]:
@@ -85,20 +90,19 @@ def test_the_default_ray_setting_is_32_rays_refresh_8_step_32_without_crouch() -
 
 
 def test_a_ring_adds_its_runs_to_the_features_and_none_leaves_them_as_before() -> None:
-    plain_state, plain = level0env.reset(jax.random.key(0), level0env.Level0Config(batch=2))
-    ringed_state, ringed = level0env.reset(jax.random.key(0), level0env.Level0Config(batch=2, rays=N, ray_refresh=2))
-    assert features(plain).shape == (2, FEATURES)
-    assert features(ringed).shape == (2, FEATURES + rays.ray_features(N))
-    assert ringed.ray_dist.shape == (2, N)
-    assert plain_state.ray_dist.shape == (2, 0)
-    assert ringed_state.ray_refresh.tolist() == [2, 2]
+    plain_state, plain = reset_shapes(replace(RINGED, rays=0))
+    ringed_state, ringed = level0env.reset(jax.random.key(0), RINGED)
+    assert jax.eval_shape(features, plain).shape == (4, FEATURES)
+    assert features(ringed).shape == (4, FEATURES + rays.ray_features(N))
+    assert ringed.ray_dist.shape == (4, N)
+    assert plain_state.ray_dist.shape == (4, 0)
+    assert ringed_state.ray_refresh.tolist() == [2] * 4
 
 
 def test_the_ring_is_the_same_on_every_run() -> None:
-    config = level0env.Level0Config(batch=2, rays=N, ray_refresh=2)
-    state, _ = level0env.reset(jax.random.key(3), config)
-    first = level0env.step(state, idle_intents(2)).observation
-    again = level0env.step(state, idle_intents(2)).observation
+    state, _ = level0env.reset(jax.random.key(3), RINGED)
+    first = level0env.step(state, idle_intents(4)).observation
+    again = level0env.step(state, idle_intents(4)).observation
     assert np.asarray(features(first)).tobytes() == np.asarray(features(again)).tobytes()
 
 
@@ -117,11 +121,12 @@ def test_a_decision_casts_only_the_rays_it_refreshes(refresh: int, monkeypatch: 
         casts.append(int(slots.shape[-1]))
         return real(*args, **kwargs)
 
-    config = level0env.Level0Config(batch=2, rays=N, ray_refresh=refresh)
-    state, _ = level0env.reset(jax.random.key(3), config)
+    state, _ = reset_shapes(replace(RINGED, ray_refresh=refresh))
     monkeypatch.setattr(rays, "cast", counting)
-    with jax.disable_jit():
-        level0env.step(state, idle_intents(2))
+    # Traced, not played: the number of rays of a cast is the shape of its slots. A new function each time, as JAX
+    # keeps the trace of one it has seen.
+    step: Any = level0env._step_batch
+    jax.eval_shape(functools.partial(step.__wrapped__), state, idle_intents(4))
     assert casts
     assert set(casts) == {N // refresh}
 
@@ -156,12 +161,8 @@ def test_a_ring_without_the_crouched_hull_reads_the_same_distance_and_no_low_run
 
 
 def test_the_ray_cost_settings_reach_the_state() -> None:
-    full, _ = level0env.reset(
-        jax.random.key(0), level0env.Level0Config(batch=2, rays=N, ray_step=rays.STEP, ray_crouch=True)
-    )
-    cheap, _ = level0env.reset(
-        jax.random.key(0), level0env.Level0Config(batch=2, rays=N, ray_step=48.0, ray_crouch=False)
-    )
+    full, _ = reset_shapes(replace(RINGED, ray_step=rays.STEP, ray_crouch=True))
+    cheap, _ = reset_shapes(replace(RINGED, ray_step=48.0, ray_crouch=False))
     assert full.ray_reach.shape == (rays.SAMPLES,)
     assert full.ray_heights.shape == (2,)
     assert cheap.ray_reach.shape == (rays.SAMPLES // 3,)
@@ -171,7 +172,6 @@ def test_the_ray_cost_settings_reach_the_state() -> None:
 
 
 def test_a_reset_casts_the_ring_once_not_once_per_setup_draw(monkeypatch: pytest.MonkeyPatch) -> None:
-    config = level0env.Level0Config(batch=2, rays=N, ray_refresh=2)
     calls: list[int] = []
     real = rays.cast
 
@@ -180,18 +180,17 @@ def test_a_reset_casts_the_ring_once_not_once_per_setup_draw(monkeypatch: pytest
         return real(*args, **kwargs)
 
     monkeypatch.setattr(rays, "cast", counting)
-    jax.jit(lambda k: level0env.reset_counted(k, config)[0]).lower(jax.random.key(1))
+    jax.eval_shape(lambda k: level0env.reset_counted(k, RINGED)[0], jax.random.key(1))
     assert len(calls) == 1
     calls.clear()
-    jax.jit(lambda k: level0env.reset_counted(k, config, lambda s, _: s)[0]).lower(jax.random.key(1))
+    jax.eval_shape(lambda k: level0env.reset_counted(k, RINGED, lambda s, _: s)[0], jax.random.key(1))
     # With a setup the ring is cast on every draw: the first draw and the one loop body that serves the rest.
     assert len(calls) == 2
 
 
 def test_a_reset_ring_is_the_same_as_one_cast_on_every_draw() -> None:
-    config = level0env.Level0Config(batch=4, rays=N, ray_refresh=2)
     key = jax.random.key(5)
-    deferred = level0env.reset_counted(key, config)[0]
-    every = level0env.reset_counted(key, config, lambda s, _: s)[0]
+    deferred = level0env.reset(key, RINGED)[0]
+    every = jax.jit(lambda k: level0env.reset_counted(k, RINGED, lambda s, _: s)[0])(key)
     for name in ("ray_dist", "ray_floor", "ray_low"):
         assert np.asarray(getattr(deferred, name)).tobytes() == np.asarray(getattr(every, name)).tobytes()

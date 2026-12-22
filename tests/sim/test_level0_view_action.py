@@ -18,24 +18,17 @@ from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.positionalstage import PositionalEnvironment
 from mapgen.sim.shootstage import MoveAndShootEnvironment
+from tests.sim.level0_shared import SMALL, play, quick_compiles
 from tests.sim.test_grenadeexam import FLOOR, WALL, _config
 
 LAG = 0.25
 DT = 0.1
 
 
-def _played(lag: float) -> list[level0env.Observation]:
+def _played(lag: float) -> level0env.Observation:
     ranges = {"reaction_time": (0.2, 0.2), "aim_spread": (0.0, 0.0), "tracking_lag": (lag, lag)}
-    env = level0env.Level0Config(
-        batch=3, episode_seconds=2.0, knob_ranges={**ranges, "decision_noise": (0.0, 0.0)}, dt=DT
-    )
-    state, obs = level0env.reset(jax.random.key(5), env)
-    seen = [obs]
-    for k in jax.random.split(jax.random.key(6), env.steps):
-        result = level0env.step(state, level0env.scripted_policy(obs, k))
-        state, obs = result.state, result.observation
-        seen.append(obs)
-    return seen
+    env = replace(SMALL, knob_ranges={**ranges, "decision_noise": (0.0, 0.0)}, dt=DT)
+    return play(5, env, level0env.scripted_policy).observations
 
 
 def _at(times: np.ndarray, points: np.ndarray, when: float) -> np.ndarray:
@@ -44,14 +37,13 @@ def _at(times: np.ndarray, points: np.ndarray, when: float) -> np.ndarray:
 
 def test_the_features_hold_the_targets_velocity_relative_to_the_bot_as_seen_tracking_lag_ago() -> None:
     seen = _played(LAG)
-    target = np.stack([np.asarray(o.target_position) for o in seen])  # steps x batch x 3, where it really is
-    bot = np.stack([np.asarray(o.position) for o in seen])
-    yaw = np.stack([np.asarray(o.yaw) for o in seen])
-    pitch = np.stack([np.asarray(o.pitch) for o in seen])
-    times = np.arange(len(seen)) * DT
+    target = seen.target_position  # steps x batch x 3, where it really is
+    bot, yaw, pitch = seen.position, seen.yaw, seen.pitch
+    played = np.asarray(jax.jit(jax.vmap(trainer.features))(seen))
+    times = np.arange(len(played)) * DT
     lagged_any = False
-    for k in range(1, len(seen)):
-        x = np.asarray(trainer.features(seen[k]))
+    for k in range(1, len(played)):
+        x = played[k]
         for b in range(target.shape[1]):
             when = times[k] - LAG
             now = _at(times[: k + 1], target[: k + 1, b], when)
@@ -91,7 +83,7 @@ CONFIG = trainer.TrainConfig(
 
 
 def _old_params() -> Any:
-    return _OldLevel0Net(hidden=CONFIG.hidden).init(jax.random.key(0), jnp.zeros((1, 18)))
+    return jax.jit(_OldLevel0Net(hidden=CONFIG.hidden).init)(jax.random.key(0), jnp.zeros((1, 18)))
 
 
 def test_a_stage_refuses_a_checkpoint_of_the_older_network_layout() -> None:
@@ -130,7 +122,8 @@ def _movement_checkpoint(run_dir: Path) -> bytes:
 @pytest.fixture(scope="module")
 def movement_checkpoint(tmp_path_factory: pytest.TempPathFactory) -> bytes:
     """One trained movement checkpoint shared by the stages that start from it: training it is most of their time."""
-    return _movement_checkpoint(tmp_path_factory.mktemp("movement"))
+    with quick_compiles():
+        return _movement_checkpoint(tmp_path_factory.mktemp("movement"))
 
 
 @pytest.mark.xdist_group("movement-checkpoint")
@@ -145,9 +138,10 @@ def test_every_stage_trains_a_few_steps_from_the_movement_checkpoint(
         env.rehearse_with(0.5, [MovementEnvironment(CONFIG, tmp_path)])
     if stage is GrenadeEnvironment:  # throws need a region with a collision mesh: the one-wall test region
         env.train_config = replace(_config(FLOOR, WALL), batch=CONFIG.rollout_episodes)
-    state = env.start(movement_checkpoint)
-    started = state.params
-    for step in range(2):
-        state = env.step(state, step)
+    with quick_compiles():
+        state = env.start(movement_checkpoint)
+        started = state.params
+        for step in range(2):
+            state = env.step(state, step)
     assert _changed(started, state.params)
     assert all(np.all(np.isfinite(np.asarray(leaf))) for leaf in jax.tree.leaves(state.params))

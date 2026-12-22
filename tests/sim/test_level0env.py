@@ -10,7 +10,6 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 import numpy as np
-import pytest
 
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, STRAFE_SHOOT
 from mapgen.sim.level0env import (
@@ -20,7 +19,6 @@ from mapgen.sim.level0env import (
     Level0Config,
     reset,
     reset_counted,
-    rollout,
     scores,
     scripted_policy,
     step,
@@ -29,24 +27,22 @@ from mapgen.sim.level0env import (
 )
 from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.micromaps import is_holdout, micro_map, micro_maps, split
+from tests.sim.level0_shared import SMALL, episode, play
+from tests.sim.level0_shared import tree_bytes as _bytes
 
-# Each test compiles its own loops; kept until the module ends they pile up.
-pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
-
-SMALL = Level0Config(batch=8, episode_seconds=1.0, map_seeds=2)
-
-
-def _bytes(tree: object) -> bytes:
-    return b"".join(np.asarray(leaf).tobytes() for leaf in jax.tree.leaves(tree))
+# `SMALL` with the goal paid, and the same with more and longer episodes. The tests share these programs, so a test
+# that needs episodes takes one of these before it makes a configuration of its own.
+GOAL_CONFIG = replace(SMALL, reward_weights={"path_error": 0.01, "hit": 1.0, "goal": 1.0})
+MANY = replace(GOAL_CONFIG, batch=32, episode_seconds=4.0)
 
 
 def test_the_same_seed_and_configuration_give_the_same_episode_bytes() -> None:
-    first = rollout(jax.random.key(7), SMALL, scripted_policy)
-    second = rollout(jax.random.key(7), SMALL, scripted_policy)
+    first = play(7, SMALL, scripted_policy)
+    second = play(7, SMALL, scripted_policy)
     assert _bytes(first.observations) == _bytes(second.observations)
     assert _bytes(first.actions) == _bytes(second.actions)
     assert _bytes(first.rewards) == _bytes(second.rewards)
-    other = rollout(jax.random.key(8), SMALL, scripted_policy)
+    other = play(8, SMALL, scripted_policy)
     assert _bytes(first.observations) != _bytes(other.observations)
 
 
@@ -86,14 +82,13 @@ def _at(config: Level0Config, end: int) -> Level0Config:
 
 
 def test_the_scripted_controller_does_better_with_its_knobs_at_their_best() -> None:
-    config = Level0Config(batch=32, episode_seconds=2.0, map_seeds=2)
-    best = scores(rollout(jax.random.key(3), _at(config, 0), scripted_policy))
-    worst = scores(rollout(jax.random.key(3), _at(config, 1), scripted_policy))
+    best = scores(play(3, _at(MANY, 0), scripted_policy))
+    worst = scores(play(3, _at(MANY, 1), scripted_policy))
     assert best["path_error"] < worst["path_error"]
     assert best["hit_rate"] > worst["hit_rate"]
     # The aim knobs alone, with the decisions on time in both, still separate the hit rates.
-    on_time = replace(_at(config, 1), knob_ranges={**_at(config, 1).knob_ranges, "decision_noise": (0.0, 0.0)})
-    assert best["hit_rate"] > scores(rollout(jax.random.key(3), on_time, scripted_policy))["hit_rate"]
+    on_time = replace(_at(MANY, 1), knob_ranges={**_at(MANY, 1).knob_ranges, "decision_noise": (0.0, 0.0)})
+    assert best["hit_rate"] > scores(play(3, on_time, scripted_policy))["hit_rate"]
 
 
 def test_the_knobs_are_sampled_per_episode_within_their_ranges_and_observed() -> None:
@@ -129,7 +124,7 @@ def test_features_the_stage_does_not_teach_are_absent() -> None:
         assert _bytes(with_primitive.motors.position) == _bytes(without.motors.position)
         assert _bytes(with_primitive.motors.yaw) == _bytes(without.motors.yaw)
         assert np.all(np.asarray(with_primitive.motors.primitive) == NO_PRIMITIVE)
-    played = rollout(jax.random.key(2), SMALL, scripted_policy)
+    played = episode(3, SMALL, scripted_policy)
     assert int(played.actions.aim_at[0, 0]) == TARGET
 
 
@@ -173,26 +168,23 @@ def test_a_reset_with_the_sight_rule_grows_with_map_size_no_faster_than_the_maps
     assert _seconds(lambda k: reset(k, large)) < 20 * _seconds(lambda k: reset(k, small))
 
 
-GOAL_CONFIG = replace(SMALL, episode_seconds=4.0, reward_weights={"path_error": 0.01, "hit": 1.0, "goal": 1.0})
-
-
 def test_an_episode_whose_goal_is_within_reach_of_its_start_pays_no_goal() -> None:
-    config = replace(GOAL_CONFIG, batch=8)
     # No draw can make such an episode valid, so the last draw stays.
-    state, obs, _ = reset_counted(jax.random.key(5), config, setup=lambda s, _k: s._replace(goal=s.route[:, 0]))
+    at_goal = jax.jit(lambda k: reset_counted(k, GOAL_CONFIG, setup=lambda s, _k: s._replace(goal=s.route[:, 0])))
+    state, obs, _ = at_goal(jax.random.key(5))
     assert np.asarray(state.reached).all()
     idle = scripted_policy(obs, jax.random.key(0))._replace(has_move_point=jnp.zeros(8, jnp.bool_))
     assert (np.asarray(step(state, idle).reward) <= 0.0).all()
 
 
 def test_no_drawn_episode_has_its_goal_within_reach_of_its_start() -> None:
-    state, _ = reset(jax.random.key(6), replace(GOAL_CONFIG, batch=64))
-    assert not np.asarray(within_reach(state.route[:, 0], state.goal)).any()
+    for seed in (6, 7):
+        state, _ = reset(jax.random.key(seed), MANY)
+        assert not np.asarray(within_reach(state.route[:, 0], state.goal)).any()
 
 
 def test_without_a_target_it_stays_parked_unseen_and_unhittable() -> None:
-    config = replace(SMALL, episode_seconds=3.0, with_target=False)
-    played = rollout(jax.random.key(3), config, scripted_policy)
+    played = episode(3, replace(SMALL, with_target=False), scripted_policy)
     obs, info = played.observations, played.info
     target = np.asarray(obs.target_position)
     assert np.all(target == target[0])  # never moves
@@ -206,7 +198,7 @@ def test_without_a_target_it_stays_parked_unseen_and_unhittable() -> None:
 
 
 def test_with_a_target_the_default_episode_is_unchanged_and_the_target_is_seen() -> None:
-    played = rollout(jax.random.key(3), replace(SMALL, episode_seconds=3.0), scripted_policy)
+    played = episode(3, SMALL, scripted_policy)
     assert np.asarray(played.info.in_sight).any()
     assert not np.all(
         np.asarray(played.observations.target_position) == np.asarray(played.observations.target_position)[0]
@@ -221,7 +213,7 @@ def test_the_learners_route_is_the_same_with_or_without_a_target() -> None:
 
 
 def test_the_observation_reports_speed_ground_exposure_and_the_last_choices() -> None:
-    played = rollout(jax.random.key(3), replace(SMALL, episode_seconds=3.0), scripted_policy)
+    played = episode(3, SMALL, scripted_policy)
     obs = played.observations
     speed = np.asarray(obs.speed)
     assert speed.max() > 0.0
@@ -248,10 +240,9 @@ def _route_tracker(obs: Any, key: jax.Array) -> Any:
 
 
 def test_a_learner_that_follows_the_route_by_its_pace_point_has_reached_the_goal() -> None:
-    config = replace(GOAL_CONFIG, batch=32, episode_seconds=4.0, map_seeds=2)
-    played = rollout(jax.random.key(3), config, _route_tracker)
+    played = play(3, MANY, _route_tracker)
     reached = np.asarray(played.info.reached).any(axis=0)
-    scripted = np.asarray(rollout(jax.random.key(3), config, walking_policy).info.reached).any(axis=0)
+    scripted = np.asarray(play(3, MANY, walking_policy).info.reached).any(axis=0)
     assert scripted.mean() > 0.3
     assert reached.mean() >= 0.5 * scripted.mean()
 
@@ -272,7 +263,7 @@ def test_the_two_splits_share_one_compiled_draw_that_draws_each_splits_own_maps(
         ]
 
     level0env._RESETS.clear()
-    drawn(train)
+    trained = drawn(train)
     shared = drawn(exam)
     assert len(level0env._RESETS) == 1
     (program,) = level0env._RESETS.values()
@@ -284,11 +275,10 @@ def test_the_two_splits_share_one_compiled_draw_that_draws_each_splits_own_maps(
     for got, want in zip(shared, alone, strict=True):
         np.testing.assert_array_equal(got, want)
     # The two splits' maps differ, so the draw is not the training split's.
+    assert any(not np.array_equal(a, b) for a, b in zip(trained, alone, strict=True))
+    # A split with another number of maps, or another value the program computes with, gets its own program. A
+    # program is compiled on its first call, and which one a split gets is decided before that.
     level0env._RESETS.clear()
-    assert any(not np.array_equal(a, b) for a, b in zip(drawn(train), alone, strict=True))
-    # A split with another number of maps, or another value the program computes with, gets its own program.
-    level0env._RESETS.clear()
-    drawn(train)
-    drawn(replace(exam, fixed_maps=exam.fixed_maps[:2]))  # ty: ignore[not-subscriptable]
-    drawn(replace(train, turn_rate=1.0))
+    for config in (train, replace(exam, fixed_maps=exam.fixed_maps[:2]), replace(train, turn_rate=1.0)):  # ty: ignore[not-subscriptable]
+        level0env._compiled_reset(config)
     assert len(level0env._RESETS) == 3
