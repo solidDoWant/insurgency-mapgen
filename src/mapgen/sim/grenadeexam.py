@@ -3,11 +3,11 @@
 A policy throws one grenade at each episode of `mapgen.sim.grenadeenv`, for each thrown kind (frag, smoke) and each
 geometry (open, over cover). The exam reports, for each of the four, the share of throws that go off within
 `SUCCESS_RADIUS` of the target, the mean distance of the blast to the target (units), the mean seconds the grenade
-lay on the ground before it went off and the mean return. The stage passes when all of these hold:
+lay on the ground before it went off and the mean return. The seconds on the ground gate nothing: a target that has the
+time runs off, which the landing error already counts. The stage passes when all of these hold:
 
 - for every kind and geometry, the success rate is no more than `SUCCESS_MARGIN` below the scripted benchmark's;
 - for every kind and geometry, the landing error is at most `ERROR_MARGIN` units above the benchmark's;
-- for every kind and geometry, the seconds on the ground are at most `DWELL_MARGIN` above the benchmark's;
 - for every kind and geometry, the return beats the warm start's (not the curriculum's return rule);
 - the level 0 behind the order rules passes every throw, reload and draw-time check of `mapgen.sim.grenadeconflicts`
   (the draw time is an interim stand-in until the weapon's is measured).
@@ -23,7 +23,8 @@ import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.sim import grenadeconflicts, grenadeenv
-from mapgen.sim.curriculum import THROW_DWELL_MARGIN, THROW_ERROR_MARGIN, THROW_KINDS, THROW_SUCCESS_MARGIN
+from mapgen.sim.curriculum import THROW_ERROR_MARGIN, THROW_KINDS, THROW_SUCCESS_MARGIN
+from mapgen.sim.episodetable import Table, joined
 from mapgen.sim.grenadeenv import GEOMETRIES, GRENADES, SUCCESS_RADIUS, Policy
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.level0exam import ExamError
@@ -31,28 +32,34 @@ from mapgen.sim.level0hook import Level0, scripted_level0
 from mapgen.sim.level0order import DRAW_SECONDS
 
 SCHEMA_NAME: Final = "grenade_exam"
-SCHEMA_VERSION: Final = 4
+SCHEMA_VERSION: Final = 5
 RESULTS_NAME: Final = "grenade_exam.json"
 EXAM_SEED: Final = 20263
 DEFAULT_BATCH: Final = 64
 SUCCESS_MARGIN: Final = THROW_SUCCESS_MARGIN
 ERROR_MARGIN: Final = THROW_ERROR_MARGIN
-DWELL_MARGIN: Final = THROW_DWELL_MARGIN
 
 
-def kind_scores(policy: Policy, config: Level0Config, seed: int, kind: str) -> dict[str, float]:
-    """The scores of `config.batch` throws of one thrown kind and geometry (`mapgen.sim.curriculum.THROW_KINDS`)."""
+def kind_table(policy: Policy, config: Level0Config, seed: int, kind: str) -> Table:
+    """The numbers of each of `config.batch` throws of one thrown kind and geometry
+    (`mapgen.sim.curriculum.THROW_KINDS`). The same `seed` gives every policy the same throws."""
     grenade, geometry = kind.split("_")
     geometries = np.full(config.batch, GEOMETRIES.index(geometry), np.int64)
     grenades = np.full(config.batch, GRENADES.index(grenade), np.int64)
     episode = grenadeenv.reset(seed, config, geometries, grenades)
     outcome = grenadeenv.throw(episode, policy(episode, seed), config)
-    return {
-        "success": float(np.mean(outcome.success)),
-        "error": float(np.mean(outcome.error)),
-        "dwell": float(np.mean(outcome.dwell)),
-        "return": float(np.mean(outcome.reward)),
-    }
+    numbers = {"success": outcome.success, "error": outcome.error, "dwell": outcome.dwell, "return": outcome.reward}
+    return {name: np.asarray(value, np.float64) for name, value in numbers.items()}, {}
+
+
+def exam_table(policy: Policy, config: Level0Config, seed: int) -> Table:
+    """The throws of every kind in one table, each kind a group of it."""
+    return joined({kind: kind_table(policy, config, seed, kind) for kind in THROW_KINDS})
+
+
+def kind_scores(policy: Policy, config: Level0Config, seed: int, kind: str) -> dict[str, float]:
+    """The means of `kind_table`."""
+    return {name: float(np.mean(value)) for name, value in kind_table(policy, config, seed, kind)[0].items()}
 
 
 def _scores(policy: Policy, config: Level0Config, seed: int) -> dict[str, dict[str, float]]:
@@ -65,7 +72,6 @@ def _rules(results: dict[str, Any]) -> dict[str, Any]:
         g: bool(
             policy[g]["success"] >= bench[g]["success"] - SUCCESS_MARGIN
             and policy[g]["error"] <= bench[g]["error"] + ERROR_MARGIN
-            and policy[g]["dwell"] <= bench[g]["dwell"] + DWELL_MARGIN
         )
         for g in THROW_KINDS
     }
@@ -106,7 +112,6 @@ def run(
         "rules": {
             "success_margin": SUCCESS_MARGIN,
             "error_margin_units": ERROR_MARGIN,
-            "dwell_margin_seconds": DWELL_MARGIN,
             "success_radius_units": SUCCESS_RADIUS,
             "draw_seconds_interim": DRAW_SECONDS,
         },
@@ -123,4 +128,4 @@ def write(report: dict[str, Any], run_dir: Path) -> Path:
     return path
 
 
-__all__ = ["RESULTS_NAME", "SCHEMA_NAME", "SCHEMA_VERSION", "kind_scores", "run", "write"]
+__all__ = ["RESULTS_NAME", "SCHEMA_NAME", "SCHEMA_VERSION", "exam_table", "kind_scores", "kind_table", "run", "write"]

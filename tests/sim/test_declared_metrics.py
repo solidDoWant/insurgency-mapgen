@@ -137,9 +137,9 @@ def _exams(name: str, folder: Path, monkeypatch: pytest.MonkeyPatch) -> list[dic
     if "grenades" in name:
         # The throws need a collision mesh, and no step is compiled. A fresh network's throws all miss.
         env.train_config = replace(_config(FLOOR, WALL), batch=TINY["rollout_episodes"])
-        network, scores = env.exam(env.start(None)), env._scores
+        network, table = env.exam(env.start(None)), env._table
         thrower = _unsteady_thrower()
-        monkeypatch.setattr(env, "_scores", lambda _policy, *args: scores(thrower, *args))
+        monkeypatch.setattr(env, "_table", lambda _policy, *args: table(thrower, *args))
         return [env.exam(env.start(None)), network]
     monkeypatch.setattr(level0env, "_SCANNABLE_POLICIES", frozenset())
     monkeypatch.setattr(aimexam, "_scan_views", _step_by_step)
