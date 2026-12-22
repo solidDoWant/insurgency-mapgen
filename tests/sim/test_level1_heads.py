@@ -98,7 +98,7 @@ def test_head_sizes_match_the_design_table() -> None:
         "stance": 2,
         "aim": 7,
         "fire": 2,
-        "primitive": 7,
+        "primitive": 5,
         "primitive_hold": 4,
         "reload": 2,
         "throw": 1 + 4 * 12,

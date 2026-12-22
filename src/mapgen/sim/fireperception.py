@@ -11,9 +11,10 @@ it. The fields are optional on `mapgen.sim.policy.TeamObservations`, so the leve
   `SILENCED_DB`; a silenced shot is quieter only through its lower level. The bot gets a noisy bearing and
   a noisy distance; the nearer the shot, the smaller the noise. It never gets the shooter's id.
 * **Seen fire.** An impact, near miss or hit is seen when it is inside the view cone and the caller's line of
-  sight reaches the impact point; a tracer is also seen when the line of sight reaches its origin. The
-  position is the true impact point and its time is the true time, unless a `PositionNoise` is given: then
-  the position is off by `near + per_range * distance` and the time by `fire_time` seconds.
+  sight reaches the impact point, but not when it lies in the bot's own body; a tracer is also seen when the line
+  of sight reaches its origin. The position is the true impact point and its time is the true time, unless a
+  `PositionNoise` is given: then the position is off by `near + per_range * distance` and the time by `fire_time`
+  seconds.
 
 Each tick a player takes in at most the nearest heard shot and the nearest seen one. An entry older than
 `RECENT_SECONDS` is dropped. Times are game seconds; an empty slot holds NaN (and kind -1).
@@ -26,6 +27,7 @@ from typing import Any, Final, NamedTuple
 import jax
 import jax.numpy as jnp
 
+from mapgen.sim.hullfield import HULL_HALF_WIDTH
 from mapgen.sim.settings import PositionNoise
 
 # The engine's clip distance of a sound with attenuation 1; a networked sound reaches twice this over the
@@ -161,8 +163,10 @@ def observe_fire(
         distance[rows, nearest] * (1.0 + distance_sd * jax.random.normal(k_distance, true_yaw.shape)), 0.0
     )
 
-    # Seen: the impact is inside the view cone and in sight; a tracer is also seen from its origin.
-    cone = in_view(yaw, eyes, shots.impact)
+    # Seen: the impact is inside the view cone and in sight; a tracer is also seen from its origin. A round that ends
+    # in the player's own body is felt (the hit mark), not seen.
+    outside = jnp.linalg.norm((shots.impact[None] - eyes[:, None])[..., :2], axis=-1) > HULL_HALF_WIDTH
+    cone = in_view(yaw, eyes, shots.impact) & outside
     from_origin = in_view(yaw, eyes, shots.origin) & origin_visible & shots.tracer[None, :]
     seen = live & ((cone & impact_visible) | from_origin)
     gap = jnp.linalg.norm(shots.impact[None, :, :] - eyes[:, None, :], axis=-1)

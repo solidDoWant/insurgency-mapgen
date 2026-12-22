@@ -17,8 +17,6 @@ from mapgen.cli import main
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import fingerprint, level1run, level2pin
 from mapgen.sim.level1env import (
-    HIT_BEHIND,
-    HIT_NONE,
     LEARNER_TEAM,
     OPPONENT_TEAM,
     Level1Config,
@@ -85,14 +83,15 @@ def _env(config: Level1Config) -> Level1Env:
     return Level1Env(_region_map(), config, 5, explosive_tables=_tables())
 
 
-def _shot_from_behind(config: Level1Config) -> set[int]:
-    """The directions that learner 0 reads after an enemy's rounds hit it in the back."""
+def _shot_from_behind(config: Level1Config) -> tuple[Level1Env, np.ndarray[Any, Any]]:
+    """The env after an enemy's rounds hit learner 0 in the back, and the rounds where they did."""
     env = _env(replace(config, opponents="shooting", rounds=24))
     shooter, bystander = (int(a) for a in np.flatnonzero(env.batch.team == OPPONENT_TEAM))
     # Two areas that see each other: the learner in the first looks along +x, away from the second.
     learner_at, shooter_at = (np.asarray(env.sim_map.areas[k].center) for k in (0, 4))
     assert shooter_at[0] < learner_at[0] - 10 * abs(shooter_at[1] - learner_at[1])
     _set_state(env, "alive", {1: False, bystander: False})
+    _set_state(env, "health", {0: 1e6})  # it outlives the hit: a dead bot reads no mark
     health = np.asarray(env.batch.state["health"])[:, 0].copy()
     for _ in range(100):
         _stand(env, 0, learner_at, 0.0, 0)
@@ -102,8 +101,29 @@ def _shot_from_behind(config: Level1Config) -> set[int]:
         hit = np.asarray(env.batch.state["health"])[:, 0] < health
         if hit.any():
             _stand(env, 0, learner_at, 0.0, 0)
-            return {int(v) for v in np.asarray(env.observation().hit_direction)[hit, 0]}
+            env.observation()
+            env.batch.step()
+            return env, hit
     raise AssertionError("no round hit the learner")
+
+
+def _feels_the_flash(config: Level1Config) -> bool:
+    """Whether learner 0 reads how long ago it was hit."""
+    env, hit = _shot_from_behind(config)
+    return bool((np.asarray(env.observation().health_age)[hit, 0] > 0.0).any())
+
+
+def test_a_gunfire_hit_shows_its_mark_with_the_default_settings() -> None:
+    env, hit = _shot_from_behind(level1run.settings_of(BASE)[0])
+    # The mark is the middle of the quarter of the view that the shooter is in, so it points at most half a quarter
+    # past the shooter, however the learner has turned since the first hit.
+    mark = np.asarray(env.observation().hit_direction)[hit, 0]
+    state = np.asarray(env.batch.state["positions"])
+    shooter = int(np.flatnonzero(env.batch.team == OPPONENT_TEAM)[0])
+    way = (state[:, shooter] - state[:, 0])[hit, :2]
+    way = way / np.linalg.norm(way, axis=-1, keepdims=True)
+    assert np.allclose(np.linalg.norm(mark, axis=-1), 1.0)
+    assert ((mark * way).sum(axis=-1) >= np.cos(np.radians(45.0)) - 1e-6).all()
 
 
 def _enemy_error(config: Level1Config) -> float:
@@ -172,7 +192,7 @@ DAZZLED = {"position_noise": {**EXACT, "glare": {"range": 1e9, "lit": [3]}}}
 
 # The settings of the file, what to read in play, the reading without them and the reading with them.
 EFFECTS: dict[str, tuple[dict[str, Any], Callable[[Level1Config], Any], Any, Any]] = {
-    "health_noise": ({"health_noise": {}}, _shot_from_behind, {HIT_NONE}, {HIT_BEHIND}),
+    "health_noise": ({"health_noise": {}}, _feels_the_flash, False, True),
     "position_noise": ({"position_noise": {"near": 50.0}}, lambda c: _enemy_error(c) > 5.0, False, True),
     "concealment": (SMOKED, functools.partial(_sees_beside, smoke=True), True, False),
     "darkness": (DARK, _sees_beside, True, False),

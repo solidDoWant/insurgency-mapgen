@@ -16,14 +16,16 @@ from typing import Any, Final
 import jax
 import jax.numpy as jnp
 
-from mapgen.sim import level1contract, level1order
+from mapgen.sim import level1contract, level1items, level1order
+from mapgen.sim.enemyevents import SHOT_COUNT_CAP
 from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
 from mapgen.sim.fire import MAX_FLAMES
 from mapgen.sim.jaxskills import MOVE_TO, NO_GOAL
 from mapgen.sim.level1areanet import AreaNet, critic_width_of
 from mapgen.sim.level1env import KNOB_NAMES, KNOB_RANGES, ROUTE_WIDTH, URGENCIES, Action, Observation
-from mapgen.sim.level1heads import choose, orders_from_choices, urgency_values
+from mapgen.sim.level1heads import ORDERED_PRIMITIVES, choose, orders_from_choices, urgency_values
 from mapgen.sim.level1hints import HINT_PERIOD
+from mapgen.sim.movement import RUN_SPEED
 
 UNITS: Final = 4096.0  # game units that scale a position or a distance to about 1
 # The flame count of the learner's own state is scaled by the flame places of the stock fires.
@@ -35,21 +37,26 @@ HINT_COUNT_SCALE: Final = 100.0  # lives and players that scale the server's "en
 REINFORCE_SCALE: Final = 140.0  # the longest announced countdown, in seconds
 HINT_AGE_CAP: Final = 120.0  # seconds after which an announcement ages no more in the input
 COUNT_SCALE: Final = 8.0  # players that scale a team's alive count to about 1
-HIT_VALUES: Final = 5  # none, front, left, right, behind
+HIT_SECONDS: Final = 1.0  # seconds that scale the age of a hit mark to about 1
 STATE_SECONDS: Final = 4.0  # seconds that scale a timer of the bot's level-0 state (the longest hold) to about 1
-PRIMITIVE_KINDS: Final = 4  # none, pie corner, peek, strafe and shoot
+PRIMITIVE_KINDS: Final = 1 + len(ORDERED_PRIMITIVES)  # none, pie corner, peek
 PRIMITIVE_STATES: Final = 3  # none, under way, done
 PICKUP_STATUSES: Final = 4  # none, under way, done, not found
 CONFLICT_FLAGS: Final = 3  # kept, changed, dropped
 GRENADE_KINDS: Final = len(EXPLOSIVE_KINDS)  # width of the one-hot of a seen grenade's kind
 ORDER_AGE_CAP: Final = 120.0  # seconds after which an order ages no more in the input
+REPORT_AGE_CAP: Final = 120.0  # seconds after which a teammate's kit report ages no more in the input
+ITEM_AGE_CAP: Final = 120.0  # seconds after which the last sight of an item ages no more in the input
+RESUPPLY_SCALE: Final = 120.0  # seconds that scale the time to the next resupply to about 1
+BUDGET_SCALE: Final = 20.0  # supply points that scale the budget left to about 1
+CARRIED_SCALE: Final = 4.0  # explosives of one kind that scale a carried or dropped count to about 1
 
 
 def _kind(kind: Any) -> Any:
     return jax.nn.one_hot(kind, KINDS, dtype=jnp.float32)
 
 
-def flat_input(obs: Observation) -> Any:
+def flat_input(obs: Observation) -> Any:  # noqa: PLR0915
     """R x L x D: the self, teammate, enemy, health, sound, hit and objective parts of `obs`, side by side."""
     f = jnp.float32
     rounds, learners = obs.alive.shape
@@ -71,6 +78,7 @@ def flat_input(obs: Observation) -> Any:
         per_round(obs.objective_status),
         per_round(obs.capture_progress),
         own(obs.alive),
+        own(obs.own_protected),
         own(jnp.asarray(obs.position, f) / UNITS),
         own(obs.sees_enemy),
         _kind(obs.goal_kind),
@@ -79,6 +87,10 @@ def flat_input(obs: Observation) -> Any:
         jnp.broadcast_to(knobs[None], (rounds, learners, knobs.shape[-1])),
         jnp.broadcast_to(settings[None, None], (rounds, learners, settings.shape[-1])),
         own(jnp.asarray(obs.ally_position, f) / UNITS * mate[..., None]),
+        own(obs.ally_in_sight),
+        own(obs.ally_place_known),
+        own(jnp.minimum(jnp.asarray(obs.ally_place_ago, f), 30.0) / 30.0),
+        own(jnp.asarray(obs.ally_place_error, f) / UNCERTAINTY_UNITS),
         own(obs.ally_alive),
         own(obs.ally_sees_enemy),
         own(mate),
@@ -86,15 +98,29 @@ def flat_input(obs: Observation) -> Any:
         own(jnp.minimum(jnp.asarray(obs.enemy_seen_ago, f), 30.0) / 30.0),
         own(obs.enemy_known),
         own(obs.enemy_in_sight),
+        # What the bot noticed of each enemy (`enemyevents`): its hits on it, its shots, a reload, its death.
+        own(jnp.minimum(jnp.asarray(obs.enemy_event_ago, f), 30.0) / 30.0),
+        own(obs.enemy_event_known),
+        own(jnp.asarray(obs.enemy_shot_count, f) / SHOT_COUNT_CAP),
         own(jnp.asarray(obs.health, f) / 100.0),
         own(jnp.minimum(jnp.asarray(obs.health_age, f), 30.0) / 30.0),
         own(jnp.minimum(jnp.asarray(obs.heard_ago, f), 5.0) / 5.0),
         own(jnp.asarray(obs.heard_bearing, f) / 180.0),
         own(jnp.asarray(obs.heard_distance, f) / UNITS),
         own(obs.heard_known),
-        jax.nn.one_hot(jnp.asarray(obs.hit_direction) + 1, HIT_VALUES, dtype=f),
-        own(jnp.minimum(jnp.asarray(obs.hit_ago, f), 30.0) / 30.0),
+        own(jnp.minimum(jnp.asarray(obs.seen_fire_ago, f), 5.0) / 5.0),
+        own(jnp.asarray(obs.seen_fire_position, f) / UNITS),
+        own(obs.seen_fire_kind),
+        own(obs.seen_fire_known),
+        own(obs.hit_direction),
+        own(jnp.asarray(obs.hit_ago, f) / HIT_SECONDS),
     ]
+    if obs.own_suppression is not None:
+        # Only where a hook plays suppression, so the input keeps its width without it.
+        parts.append(own(jnp.asarray(obs.own_suppression, f) / 100.0))
+    if obs.explosives_held is not None:
+        # Only with the heads on, so the input keeps its width with them off.
+        parts.append(own(jnp.asarray(obs.explosives_held, f) / CARRIED_SCALE))
     if obs.enemy_uncertainty is not None:
         # Only with the position-noise switch on, so the input keeps its width with it off.
         parts.append(own(jnp.minimum(jnp.asarray(obs.enemy_uncertainty, f), UNCERTAINTY_UNITS) / UNCERTAINTY_UNITS))
@@ -144,8 +170,38 @@ def flat_input(obs: Observation) -> Any:
         parts.append(own(obs.own_armour))
         parts.append(own(obs.enemy_armour))
     if obs.allowed_items is not None:
-        # Only with the contract switch on, so the input keeps its width with it off. All 0 until they are filled.
-        parts += [own(getattr(obs, name)) for name in level1contract.FIELDS]
+        # Only with the contract switch on, so the input keeps its width with it off. One scale for each field of the
+        # two layouts, in their order: a field added to a layout without a scale here stops the input.
+        def distance(x: Any) -> Any:
+            return own(jnp.asarray(x, f) / UNITS)
+
+        def capped(cap: float) -> Any:
+            return lambda x: own(jnp.minimum(jnp.asarray(x, f), cap) / cap)
+
+        scale = {
+            "ally_velocity": lambda x: own(jnp.asarray(x, f) / RUN_SPEED),
+            "ally_known": own,
+            "ally_report_age": capped(REPORT_AGE_CAP),
+            "ally_next_waypoint": distance,
+            "resupply_in": capped(RESUPPLY_SCALE),
+            "supply_budget": lambda x: own(jnp.asarray(x, f) / BUDGET_SCALE),
+            "kit_change_pending": own,
+            "allowed_items": own,
+            "item_known": own,
+            "item_position": lambda x: distance(jnp.asarray(x, f) * level1items.POSITION_SCALE),
+            "item_seen_ago": capped(ITEM_AGE_CAP),
+            "item_in_sight": own,
+            "item_kind": own,
+            "item_class": own,
+            "item_fill": own,
+            "item_grenade_kind": own,
+            "item_count": lambda x: own(jnp.asarray(x, f) / CARRIED_SCALE),
+            "item_not_found": own,
+        }
+        fields = (*level1contract.FIELDS, *level1items.FIELDS)
+        if tuple(scale) != fields:
+            raise ValueError(f"flat_input scales {tuple(scale)} do not match the contract fields {fields}")
+        parts += [scale[name](getattr(obs, name)) for name in fields]
     if obs.own_speed is not None:
         # Only with the level-0 state switch on, so the input keeps its width with it off.
         parts += [

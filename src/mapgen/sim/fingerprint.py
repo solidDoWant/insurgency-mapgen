@@ -259,6 +259,8 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
         "observation": {
             "area_features": list(areafeatures.FEATURES),
             "area_rows": config.area_rows,
+            # Where the `mate_here` marks come from: the places the bot knows, once the true areas.
+            "mate_here": "known_places",
             "enemy_uncertainty": config.position_noise is not None,
             "team_counts": config.team_counts,
             # Only with the switch on, so the layout of a checkpoint without a team critic is unchanged.
@@ -270,6 +272,8 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
             "respawn_lives": config.respawn_lives,
             # The armour one-hots join the input with the switch on.
             **({"armour_classes": True} if config.armour_classes else {}),
+            # What the bot reads off an enemy it saw can be wrong; a checkpoint trained on the truth is retrained.
+            **({"enemy_model": "misread"} if config.armour_classes or config.kit_stats else {}),
             # Which kit-block columns the simulator plays: per-weapon work that plays more of them changes this.
             "kit_stats": {
                 "kit": weapon_stats.kit_fingerprint(weapon_stats.load()),
@@ -287,7 +291,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
             "cover_links": areafeatures.COVER_LINKS,
             "flat_input": {
                 "kinds": level1learned.KINDS,
-                "hit_values": level1learned.HIT_VALUES,
+                "hit_seconds": level1learned.HIT_SECONDS,
                 "count_scale": level1learned.COUNT_SCALE,
                 "hint_scales": [
                     level1learned.HINT_COUNT_SCALE,

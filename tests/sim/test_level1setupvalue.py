@@ -20,7 +20,7 @@ from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.level1areanet import AreaNet
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env, Level1Episode
-from mapgen.sim.level1exam import ExamError, scripted_benchmark, skill_knobs
+from mapgen.sim.level1exam import ExamError, give_orders, scripted_benchmark, skill_knobs
 from mapgen.sim.level1learned import network_input
 from mapgen.sim.level1trainer import policy_factory
 from mapgen.sim.map import SimMap
@@ -266,7 +266,7 @@ def test_a_bad_kit_is_refused() -> None:
 
 def test_each_games_value_is_the_critic_on_the_learners_own_first_observation() -> None:
     config = replace(CONFIG, opponents="goals")
-    sim_map, _, seed = sv.setup_inputs(_regions(), config, 0, 5)
+    sim_map, tasks, seed = sv.setup_inputs(_regions(), config, 0, 5)
     learners, opponents = config.team_sizes()
     net = AreaNet()
     expected = []
@@ -277,6 +277,7 @@ def test_each_games_value_is_the_critic_on_the_learners_own_first_observation() 
         env = Level1Env(
             sim_map, config, seed, episode=Level1Episode(knobs, config.settings), explosive_tables=_tables()
         )
+        give_orders(env, tasks, seed)  # the critic reads the order, and a game starts with one
         expected.append(sv.step_zero_value(net, _params(), env.observation(OPPONENT_TEAM if swapped else LEARNER_TEAM)))
     pair = _cached(3, 5)["pairs"][0]
     assert pair["values_first_seat"][0] == pytest.approx(expected[0], abs=1e-5)

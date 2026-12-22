@@ -691,6 +691,15 @@ rows:
     parity_case: none
     used_by: [level2]
     owner: "#50: signed as later, with level 2"
+  - id: round.spawn_protection
+    rule: "A Security player in its spawn zone cannot be hurt by other players for a time after each spawn. A bullet that it fires more than 5 s after the spawn ends this. A grenade does not. Its own damage and falls still hurt."
+    source: engine
+    value: "30 s (`GameSettings.spawn_protect_time`, `mp_spawnprotectontime`), and a recorded round prints the same 30 s. The freeze before the round counts, so a round starts with `preround_time` of it gone. Only the spawn zone of the stage played now counts. No learning region has a real spawn zone, so level 1 never plays it. A player that walks out can be hurt one tick late. Flames already on a player still hurt it, because the simulator does not keep who lit them."
+    implemented_at: [mapgen.sim.jaxprotection.JaxSpawnProtection]
+    engine_check: none
+    parity_case: none
+    used_by: [level2]
+    owner: "#4256: the engine check"
   - id: round.owner_respawn
     rule: The owner plugin respawns defenders from a shared pool of lives, with its own placement retries.
     source: not_modelled
@@ -722,21 +731,21 @@ rows:
   - id: perception.hit_flash
     rule: A player that is hit sees a full-screen colour flash. It starts within 40 ms, fades in about 0.5 s and is the same size for 5 to 50 damage.
     source: measured
-    value: "40 ms start, 0.5 s fade. The level-1 curriculum page still says this line is pending. Off by default. A level-1 run turns it on with `health_noise` in its `level1:` mapping. The same setting gives a gunfire hit its direction mark. Without it, only a blast has one. The side is off the view that the bot's motor turns."
+    value: "40 ms start, 0.5 s fade. The level-1 curriculum page still says this line is pending. Off by default. A level-1 run turns it on with `health_noise` in its `level1:` mapping. The direction mark of a hit is the row `perception.hit_marks` and does not need the setting."
     implemented_at: [mapgen.sim.settings.HealthNoise]
     engine_check: none
     parity_case: none
     used_by: [level1]
     owner: "#3953"
   - id: perception.hit_marks
-    rule: Radial damage markers last a time, and the attack waypoint lasts longer.
-    source: measured
-    value: "markers 15 s, attack waypoint 10 s"
-    implemented_at: []
+    rule: "A hit (gunfire, blast or fire) shows a mark on the side of the view that it came from. The mark lasts 1 s and ends with the life. It gives the direction only, never the distance or the shooter."
+    source: engine
+    value: "1 s, the client default of `cl_hud_damageindicator_time`. Level 1 reads the quarter of the view (front, left, right, behind) as a direction in the map frame, fixed at the hit. An older version of this row said 15 s for radial damage markers and 10 s for the attack waypoint, with no source; neither is played."
+    implemented_at: [mapgen.sim.level1env.MARK_SECONDS]
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#3921"
+    owner: "#4399"
   - id: perception.own_health_bit
     rule: "A bot's own health is one bit, at every level: unhurt (100) or hurt (below 100). Exact health is never an input."
     source: model_choice
@@ -774,14 +783,50 @@ rows:
     used_by: [level1]
     owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
   - id: perception.team_channels
-    rule: A player learns of teammates only through channels, each with its own refresh, delay and noise.
+    rule: "A player learns of teammates only through channels: it sees them, hears them, or looks at the tactical map. Each channel has its own refresh, delay and noise. The newest place counts, and it stays with its age until the next."
     source: placeholder
-    value: "values in `CHANNELS`. The row `perception.callout_habits` holds the knobs for marked places and sighting calls. The server files give no refresh or delay for the HUD channels. All are interim. Unmeasured: the shooter's hit cue, the kill feed, the wave counter, a seen reload and teammate markers. A recorded round has no HUD or marker events. On by default, with these values. A level-1 run changes the knobs with `team_skills` in its `level1:` mapping."
+    value: "A teammate in sight (the test for enemies in sight) gives its place and velocity now, with the error of a seen enemy. Out of sight, its last callout counts, or the row `perception.tactical_map`. The area rows mark the same places. The other values are in `CHANNELS`. The row `perception.callout_habits` holds the knobs for marked places and sighting calls. The server files give no refresh or delay for the HUD channels. All are interim. Unmeasured: the shooter's hit cue, the kill feed, the wave counter, a seen reload and teammate markers. A recorded round has no HUD or marker events. On by default, with these values. A level-1 run changes the knobs with `team_skills` in its `level1:` mapping."
     implemented_at: [mapgen.sim.teamchannels.CHANNELS]
     engine_check: none
     parity_case: none
     used_by: [level1]
     owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
+  - id: perception.seen_impacts
+    rule: "A player sees a bullet hit something in front of it, also right beside it."
+    source: model_choice
+    value: "The last 4 impacts of the last 5 s, each with its age, kind and place, never the shooter. An impact is seen inside a view of 90 degrees, when walls, the eye line and smoke leave the line to it open. `position_noise` gives the error of the place and the time. At levels 1 and 2 a round still lands on its target, also when it misses."
+    implemented_at: [mapgen.sim.fireperception.observe_fire, mapgen.sim.jaxbatch.JaxBatch.point_sight]
+    engine_check: none
+    parity_case: none
+    used_by: [level1, level2]
+    owner: "#4272: where a missed round ends"
+  - id: perception.tracers
+    rule: "Some rounds are tracers: they show others the line of the shot."
+    source: not_modelled
+    value: "Known from names only: `tracer_type`, `tracer_frequency` and `tracer_lowammo` of the ammunition in the theater, and tracer ammunition as a loadout choice. Nobody has read what the game draws. A bot hears the shot and sees its impact, so it lacks the line and the hint that a gun is nearly empty."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: [level1, level2]
+    owner: "#3916"
+  - id: perception.radial_markers
+    rule: "A player can mark an enemy or an objective for its team with the order menu. The mark stays for a time."
+    source: not_modelled
+    value: "Known from the names of the `sv_radial_*` settings only (duration, cooldown, view cone). Nobody has read the code. Callouts stand in for it: a teammate tells of an enemy it sees (`perception.callout_habits`)."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: [level1, level2]
+    owner: "#3916"
+  - id: perception.tactical_map
+    rule: "The tactical map shows where the living teammates are now, also out of sight. A player must look at it, which takes time."
+    source: placeholder
+    value: "The owner confirmed on 2026-12-22 that the map shows live teammates, maybe only the squad. No client library was at hand to read the squad test, so `map_shows` is `squad`, the smaller claim. The next session with the game client must check it. Security has one squad of 8 in the theater, so for Security both values are the same. A look every 10 s (`map_period`) that takes 1 s (`map_look`): placeholders, not measured. A bot looks only while it sees no enemy, and an enemy in sight ends the look. A look does not blind or slow the bot. The map gives exact places and no velocity."
+    implemented_at: [mapgen.sim.level1mates.MatePlaces]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    owner: "#4404"
   - id: w1.fire_cycle
     rule: "A living agent with a round in its clip and no reload under way fires while it holds the trigger. Rounds follow one fire cycle apart, rounded up to a whole game tick of 1/64 s, and several can leave in one 0.1 s tick."
     source: engine
@@ -1200,11 +1245,20 @@ rows:
     rule: "A player reads an enemy's armour class wrongly with a chance that grows with range."
     source: placeholder
     value: "skill knob `w42.armour_misread` (the chance at 2,000 units, default 0.5). 0 up to 300 units, then a straight line to 2,000. A recorded round has no sign of what a player thinks an enemy wears."
-    implemented_at: [mapgen.sim.level0loadout.misread_chance]
+    implemented_at: [mapgen.sim.level0loadout.misread_shift]
     engine_check: none
     parity_case: none
-    used_by: [level0]
+    used_by: [level0, level1]
     owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
+  - id: w42.weapon_misread
+    rule: "A player reads an enemy's weapon wrongly with a chance that grows with range."
+    source: model_choice
+    value: "skill knob `w42.weapon_misread`: the curve of `w42.armour_misread`, because no measurement exists. A wrong read is a primary of the stock class kits of another weapon class, each with the same chance. The read is drawn once for each sighting and stays while the enemy stays in sight. Level 0 reads no enemy weapon."
+    implemented_at: [mapgen.sim.level1glances.EnemyGlances]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    owner: "#4029"
   - id: w43.explosive_counts
     rule: "Each agent carries a count per kind of explosive. A use takes one. With none it cannot use one."
     source: model_choice
@@ -1325,7 +1379,7 @@ rows:
   - id: perception.kill_feed
     rule: "A kill shows on the kill feed in the tick of the death."
     source: engine
-    value: "No extra delay beyond the tick of the death plus the network, about 15 to 30 ms (`CHANNELS.kill_feed_delay` is 0)."
+    value: "No extra delay beyond the tick of the death plus the network, about 15 to 30 ms (`CHANNELS.kill_feed_delay` is 0). A bot reads which teammates live and how many enemies live. It does not read who killed whom, or with what."
     implemented_at: [mapgen.sim.teamchannels.CHANNELS]
     engine_check: tests/sim/test_alive_counts.py::test_the_enemy_count_drops_in_the_step_of_the_death_with_no_kill_feed_delay
     parity_case: none

@@ -39,9 +39,11 @@ These rows are fixed now so that the shape of the input does not change later.
 
 | Field | Source | Delivery |
 |---|---|---|
-| Ally velocity (3 values, divided by run speed) | The own motion of the ally. | In sight: now. Otherwise through the team channel, with its share delay. |
+| Ally velocity (3 values, divided by run speed; 0 when the ally died or came back to life between the two places it is taken from) | The own motion of the ally. | In sight: now. Otherwise from its last callout. 0 when its last place came from the tactical map, which shows no motion. |
 | Ally goal area (a row pointer into the area set) or, with no goal, its next waypoint (relative) | The order of the ally, from this contract. | The team channel, with the share delay. |
 | Ally class (stats) and the reported kit summary | The `kit` report event (section 2). | The team channel, with the share delay. |
+
+Level 1's network reads places divided by 4,096 units. It reads the age of a kit report up to 120 s, divided by 120.
 
 ### 1.2 Routes
 

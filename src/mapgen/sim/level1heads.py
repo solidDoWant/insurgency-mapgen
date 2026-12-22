@@ -23,7 +23,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.areafeatures import FEATURES
-from mapgen.sim.jaxmotor import NO_PRIMITIVE
+from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, PIE_CORNER
 from mapgen.sim.level1env import SCRIPTED_URGENCY, URGENCIES, HeadOrders, Observation
 from mapgen.sim.level1items import POSITION_SCALE
 from mapgen.sim.level1items import SLOTS as ITEM_SLOTS
@@ -38,7 +38,10 @@ NEARBY: Final = 8  # the nearby areas a throw can name: the first rows of the ar
 THROW_KINDS: Final = (0, 1, 3, 2)
 LAUNCHER_KIND_INDEX: Final = THROW_KINDS.index(2)
 THROW_TARGETS: Final = SLOTS + NEARBY
-PRIMITIVES: Final = 1 + 3 * 2  # none, then pie / peek / strafe each to the left or the right
+# None, then each of these to the left or the right. Level 1 orders no strafe-and-shoot: a learned level 0 has no output
+# for it, and it sidesteps by itself, because it chooses its path at every step.
+ORDERED_PRIMITIVES: Final = (PIE_CORNER, PEEK)
+PRIMITIVES: Final = 1 + len(ORDERED_PRIMITIVES) * 2
 
 HOLD_SECONDS: Final = (0.4, 1.0, 2.0, 4.0)  # how long a primitive holds its spot
 # The order the heads are chosen in: a mask may read the heads before it, and none reads one after it.
@@ -291,11 +294,12 @@ def scripted_choices(obs: Observation) -> Choices:
     )
     pointed = jnp.asarray(intent.has_aim_point, jnp.bool_)
     aim = jnp.where(slot >= 0, 1 + slot, jnp.where(pointed, jnp.where(at_slot, 1 + near, AIM_MOVE), AIM_NONE))
-    primitive = jnp.asarray(intent.primitive, jnp.int32)
-    on = primitive > NO_PRIMITIVE
+    # A primitive that level 1 cannot order is no choice of the head, so it reads as none.
+    is_kind = jnp.asarray(intent.primitive, jnp.int32)[..., None] == jnp.asarray(ORDERED_PRIMITIVES)
+    on, kind_row = is_kind.any(axis=-1), jnp.argmax(is_kind, axis=-1)
     aim = jnp.where(on & (aim == AIM_NONE), AIM_MOVE, aim)
     side = jnp.asarray(intent.primitive_side, jnp.int32)
-    primitive_choice = jnp.where(on, 1 + 2 * (primitive - 1) + (side > 0), 0)
+    primitive_choice = jnp.where(on, 1 + 2 * kind_row + (side > 0), 0)
     kinds = jnp.asarray(THROW_KINDS, jnp.int32)
     throw_kind = jnp.asarray(intent.throw_kind, jnp.int32)
     kind_index = jnp.argmax(kinds == throw_kind[..., None], axis=-1)
@@ -345,7 +349,7 @@ def orders_from_choices(obs: Observation, choices: Choices, move_row: Any) -> He
     has_point = (aim != AIM_NONE) & ~((aim == AIM_GOAL) & ~goal_has)
     primitive = jnp.asarray(choices.primitive)
     on = primitive > 0
-    kind = jnp.where(on, 1 + (primitive - 1) // 2, NO_PRIMITIVE)
+    kind = jnp.where(on, jnp.asarray(ORDERED_PRIMITIVES)[jnp.maximum(primitive - 1, 0) // 2], NO_PRIMITIVE)
     side = jnp.where((primitive - 1) % 2 == 0, -1, 1)
     throw = jnp.asarray(choices.throw)
     code = jnp.maximum(throw - 1, 0)
@@ -532,6 +536,7 @@ __all__ = [
     "HOLD_SECONDS",
     "MASKED_LOGIT",
     "NEARBY",
+    "ORDERED_PRIMITIVES",
     "PICKUP_NONE",
     "PRIMITIVES",
     "RUN",

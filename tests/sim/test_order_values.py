@@ -27,7 +27,6 @@ from mapgen.sim.jaxmotor import (
     FIRE_SEMI,
     FIRE_WEAPON,
     NO_PRIMITIVE,
-    STRAFE_SHOOT,
     idle_intents,
 )
 from mapgen.sim.level0order import Order
@@ -41,7 +40,6 @@ ONE_SIDED: Final[dict[tuple[str, Any, str], str]] = {
     # The network's features do not hold it: level 0 passes the swap on to the gun.
     ("weapon_switch", True, HEADS): "#3932",
     ("speed", SPRINT, HEADS): "#3934",
-    ("primitive", STRAFE_SHOOT, HEADS): "#4409",
     # The grenade stage throws frag and smoke only. The launcher is off in every level-1 stage.
     ("throw_kind", KINDS.index("flash"), HEADS): "#3949",
     ("throw_kind", KINDS.index("launcher"), HEADS): "#3949",

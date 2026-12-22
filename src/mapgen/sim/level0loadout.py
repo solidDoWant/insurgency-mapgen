@@ -170,12 +170,17 @@ def misread_chance(distance: Any, most: Any = MISREAD_CURVE[2]) -> Any:
     return most * jnp.clip((distance - near) / (far - near), 0.0, 1.0)
 
 
+def misread_shift(draw: Any, shift: Any, distance: Any, most: Any = MISREAD_CURVE[2]) -> Any:
+    """How far a read at `distance` units is off: `shift` when the uniform `draw` falls under the misread chance, else
+    0. Levels 0 and 1 both read an enemy's model through this."""
+    return jnp.where(draw < misread_chance(distance, most), shift, 0)
+
+
 def glance(key: jax.Array, armour: Any, distance: Any, in_sight: Any, most: Any = MISREAD_CURVE[2]) -> Any:
     """The class index the learner reads off a target of class `armour` at `distance` units, or `NOT_SEEN` when
     the target is not in sight. `key` is the glance's own key (one per episode and step)."""
     k_wrong, k_which = jax.random.split(jax.random.fold_in(key, _GLANCE_STREAM))
-    wrong = jax.random.uniform(k_wrong) < misread_chance(distance, most)
     # One of the two other classes: shift the true class by 1 or 2 places round the ring.
     shift = jax.random.randint(k_which, (), 1, len(ARMOUR_CLASSES), jnp.int32)
-    read = jnp.where(wrong, (armour + shift) % len(ARMOUR_CLASSES), armour)
+    read = (armour + misread_shift(jax.random.uniform(k_wrong), shift, distance, most)) % len(ARMOUR_CLASSES)
     return jnp.where(in_sight, read, NOT_SEEN).astype(jnp.int32)

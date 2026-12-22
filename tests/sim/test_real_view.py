@@ -11,7 +11,7 @@ import pytest
 
 from mapgen.sim.explosive_use import FLASH, FRAG, driven_yaw
 from mapgen.sim.level0order import to_intents
-from mapgen.sim.level1env import HIT_BEHIND, HIT_FRONT, HIT_LEFT, HIT_RIGHT, Level0Plug, Level1Env
+from mapgen.sim.level1env import Level0Plug, Level1Env
 from mapgen.sim.level1exam import LiveLevel0, live_arguments
 from tests.sim.test_level1env import _config, _goto
 from tests.sim.test_live_grenades import _own, _throw
@@ -59,16 +59,19 @@ def test_a_grenade_behind_the_bots_real_back_is_seen_only_after_it_turns(yaw: fl
     assert bool(np.asarray(env.observation().grenade_known)[0, LEARNER].any()) is seen
 
 
-@pytest.mark.parametrize(("yaw", "side"), [(0.0, HIT_FRONT), (180.0, HIT_BEHIND), (-90.0, HIT_LEFT), (90.0, HIT_RIGHT)])
-def test_the_side_of_a_hit_goes_by_the_bots_real_view(yaw: float, side: int) -> None:
+@pytest.mark.parametrize(("yaw", "side"), [(30.0, 0.0), (-150.0, 180.0), (-60.0, 90.0), (120.0, -90.0)])
+def test_the_side_of_a_hit_goes_by_the_bots_real_view(yaw: float, side: float) -> None:
+    """The hit comes from straight along x. The mark is on the side of the view nearest that: front, behind, left or
+    right of where the bot looks."""
     env = _env(yaw)
     state = env.batch.state
     source = np.array(state["positions"])
     source[:, LEARNER, 0] += 100.0
     state["blast_from"] = source
     state["blast_hit_tick"] = np.full_like(np.asarray(state["blast_hit_tick"]), int(env.batch.tick))
-    reading = env._hit_reading(np.array([LEARNER]))
-    assert int(np.asarray(reading["hit_direction"]).ravel()[0]) == side
+    reading = env._hit_reading(np.array([LEARNER]), np.ones((1, 1), bool))
+    x, y = np.asarray(reading["hit_direction"])[0, 0]
+    assert np.degrees(np.arctan2(y, x)) == pytest.approx((yaw + side + 180.0) % 360.0 - 180.0, abs=1.5)
 
 
 def test_a_flash_behind_the_bots_real_back_is_weaker_than_one_in_front() -> None:

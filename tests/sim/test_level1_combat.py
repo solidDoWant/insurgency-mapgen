@@ -22,11 +22,6 @@ from mapgen.sim.jaxbatch import DeviceState
 from mapgen.sim.jaxsightmemory import JaxSightMemory
 from mapgen.sim.kits import attacker_weapons, kit_guns, secondary_of
 from mapgen.sim.level1env import (
-    HIT_BEHIND,
-    HIT_FRONT,
-    HIT_LEFT,
-    HIT_NONE,
-    HIT_RIGHT,
     KNOB_NAMES,
     KNOB_RANGES,
     LEARNER_TEAM,
@@ -38,8 +33,10 @@ from mapgen.sim.level1env import (
     sample_episode,
 )
 from mapgen.sim.level1exam import Outcome, Task
+from mapgen.sim.level1learned import network_input
 from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.settings import ROUND_SERVER, Concealment, Darkness, Glare, HealthNoise, PositionNoise, TrainingWaves
+from mapgen.sim.skillknobs import TeamSkills
 from mapgen.sim.teamchannels import CHANNELS
 from tests.sim.test_level1env import _region_map, _tables
 
@@ -273,8 +270,22 @@ def test_the_ammo_a_learner_sees_is_its_own_estimate_not_the_true_count() -> Non
     assert (seen != np.asarray(state["gun_clip"])[:, : seen.shape[1]]).any()
 
 
+def only_callouts(env: Level1Env) -> Level1Env:
+    """`env`, whose bots see no teammate, so that a place comes from a callout or the tactical map alone."""
+
+    def nobody(state: Any, _tick: Any) -> np.ndarray[Any, Any]:
+        rounds, count = np.shape(state["alive"])
+        return np.zeros((rounds, count, count), bool)
+
+    env.mate_sight = nobody  # ty: ignore[invalid-assignment]
+    return env
+
+
+NO_MAP = TeamSkills(map_period=0.0)
+
+
 def test_a_learner_hears_where_its_teammates_were_called_out_with_noise() -> None:
-    env = _env(MANY)
+    env = only_callouts(_env(MANY, team_skills=NO_MAP))
     while env.time < 2.6:  # the callout of second 2 has arrived by 2.5
         env.step(None)
     obs = env.observation()
@@ -292,7 +303,7 @@ def test_a_learner_hears_where_its_teammates_were_called_out_with_noise() -> Non
 
 
 def test_a_callout_has_not_arrived_in_the_first_moments() -> None:
-    env = _env(MANY)
+    env = only_callouts(_env(MANY, team_skills=NO_MAP))
     env.step(None)
     assert not np.asarray(env.observation().ally_position).any()
 
@@ -484,6 +495,43 @@ def test_a_learner_gets_the_shots_it_heard_with_their_age_and_noisy_place() -> N
     assert (np.asarray(obs.heard_bearing)[~known] == 0.0).all()
 
 
+def test_a_learner_gets_the_impacts_it_saw_relative_to_itself() -> None:
+    env = _env(MANY)
+    env.play(None, seconds=1.0)
+    obs = env.observation()
+    assert not np.asarray(obs.seen_fire_known).any()
+    before = np.asarray(network_input(obs))
+    own = env.batch.hook_state[0]
+    spot = np.asarray(obs.position)[:, 1] + np.array([64.0, -32.0, 8.0])
+    for name, value in (("time", env.time - 0.5), ("kind", 0), ("position", spot)):
+        key = f"perceived.seen_fire_{name}.{LEARNER_TEAM}"
+        buffer = np.array(own[key])
+        buffer[:, 1, 0] = value
+        own[key] = buffer
+    obs = env.observation()
+    known = np.asarray(obs.seen_fire_known)
+    assert known[:, 1, 0].all()
+    assert known.sum() == known.shape[0]
+    assert np.allclose(np.asarray(obs.seen_fire_ago)[:, 1, 0], 0.5, atol=0.01)
+    assert np.allclose(np.asarray(obs.seen_fire_position)[:, 1, 0], (64.0, -32.0, 8.0), atol=0.01)
+    assert np.asarray(obs.seen_fire_kind)[:, 1, 0].tolist() == [[True, False, False]] * known.shape[0]
+    after = np.asarray(network_input(obs))
+    assert (before[:, 1] != after[:, 1]).any(axis=-1).all()
+    assert np.array_equal(before[:, 0], after[:, 0])
+
+
+def test_a_learner_feels_its_own_suppression_where_a_hook_plays_it() -> None:
+    env = _env(MANY)
+    assert env.observation().own_suppression is None
+    level = np.zeros(np.shape(env.batch.state["alive"]), np.float32)
+    level[:, 0] = 60.0
+    env.batch.state["suppression"] = level
+    calm = env.observation()._replace(own_suppression=jnp.zeros_like(env.observation().own_suppression))
+    changed = np.asarray(network_input(env.observation())) != np.asarray(network_input(calm))
+    assert changed[:, 0].any(axis=-1).all()
+    assert not changed[:, 1:].any()
+
+
 def test_nobody_has_heard_a_shot_before_any_is_fired() -> None:
     env = _env(MANY)
     assert not np.asarray(env.observation().heard_known).any()
@@ -541,9 +589,9 @@ def test_each_learner_reads_the_areas_nearest_it_with_its_own_area_first() -> No
 
 
 def test_the_area_set_marks_where_an_enemy_was_last_seen_and_where_a_teammate_stands() -> None:
-    env = _env(MANY, area_rows=40)
+    env = _env(MANY, area_rows=40, team_skills=NO_MAP)
     enemy = int(np.flatnonzero(env.batch.team != LEARNER_TEAM)[0])
-    env.play(None, seconds=1.0)
+    env.play(None, seconds=CHANNELS.position_delay - TICK)  # one step before the first callout
     _forget(env)
     areas = list(env.sim_map.areas)
     far = max(
@@ -555,9 +603,15 @@ def test_the_area_set_marks_where_an_enemy_was_last_seen_and_where_a_teammate_st
     here = _area_column(obs, "enemy_here")[0, 0]
     assert here[ids == far.id].tolist() == [1.0]
     assert here.sum() == 1.0
-    mate_area = int(np.asarray(obs.area)[0, 1])
-    mates = _area_column(obs, "mate_here")[0, 0]
-    assert mates[ids == mate_area].sum() == (1.0 if mate_area != int(np.asarray(obs.area)[0, 0]) else 0.0)
+    # Before the first callout a bot knows only the teammates it sees.
+    learners = env.learners
+    sees = np.asarray(env.mate_sight(env.batch.state, env.batch.tick))[:, :learners, :learners]
+    area = np.asarray(obs.area)
+    marked = _area_column(obs, "mate_here") == 1.0
+    for r in range(sees.shape[0]):
+        for i in range(learners):
+            known = set(np.asarray(obs.area_ids)[r, i][marked[r, i]].tolist())
+            assert known == set(area[r][sees[r, i]].tolist())
 
 
 def test_the_area_set_repeats_for_the_same_seed() -> None:
@@ -582,28 +636,67 @@ def _struck(env: Level1Env, victim: int, *, offset: tuple[float, float], view_de
     env.batch.hook_state[0]["perceived.view_yaw"] = yaw
 
 
-def test_a_blast_is_heard_as_front_left_right_or_behind_the_view() -> None:
-    env = _env(MANY)
-    env.play(None, seconds=1.0)
-    assert (np.asarray(env.observation().hit_direction) == HIT_NONE).all()
-    # The view points along +y (90 degrees); the source lies along each of the four axes.
-    cases = {(0.0, 100.0): HIT_FRONT, (-100.0, 0.0): HIT_LEFT, (100.0, 0.0): HIT_RIGHT, (0.0, -100.0): HIT_BEHIND}
-    for offset, expected in cases.items():
-        _struck(env, 1, offset=offset, view_degrees=90.0, tick_back=5)
-        obs = env.observation()
-        assert (np.asarray(obs.hit_direction)[:, 1] == expected).all(), offset
-        assert np.allclose(np.asarray(obs.hit_ago)[:, 1], 5 * TICK)
-        assert (np.asarray(obs.hit_direction)[:, [0, 2, 3]] == HIT_NONE).all()
-        assert (np.asarray(obs.hit_ago)[:, [0, 2, 3]] == 0.0).all()
+def _mark(env: Level1Env) -> np.ndarray[Any, Any]:
+    return np.asarray(env.observation().hit_direction)
 
 
-def test_a_blast_at_the_edge_of_the_front_quarter_is_still_in_front() -> None:
+def test_a_hit_mark_gives_the_quarter_of_the_view_in_the_map_frame() -> None:
     env = _env(MANY)
     env.play(None, seconds=1.0)
-    _struck(env, 1, offset=(-100.0, 100.0), view_degrees=90.0, tick_back=0)
-    assert (np.asarray(env.observation().hit_direction)[:, 1] == HIT_FRONT).all()
-    _struck(env, 1, offset=(-100.0, 99.0), view_degrees=90.0, tick_back=0)
-    assert (np.asarray(env.observation().hit_direction)[:, 1] == HIT_LEFT).all()
+    assert (_mark(env) == 0.0).all()
+    # The view points along +y (90 degrees). Each source reads as the middle of its quarter of the view.
+    cases = {
+        (0.0, 100.0): (0.0, 1.0),
+        (-30.0, 100.0): (0.0, 1.0),
+        (-100.0, 100.0): (0.0, 1.0),  # the edge of the front quarter is still in front
+        (-100.0, 99.0): (-1.0, 0.0),
+        (100.0, 0.0): (1.0, 0.0),
+        (20.0, -100.0): (0.0, -1.0),
+    }
+    for k, (offset, expected) in enumerate(cases.items()):
+        _struck(env, 1, offset=offset, view_degrees=90.0, tick_back=k)
+        assert np.allclose(_mark(env)[:, 1], expected, atol=1e-6), offset
+        assert np.allclose(np.asarray(env.observation().hit_ago)[:, 1], k * TICK)
+        assert (_mark(env)[:, [0, 2, 3]] == 0.0).all()
+
+
+def test_a_hit_mark_keeps_its_direction_when_the_player_turns_and_moves() -> None:
+    env = _env(MANY)
+    env.play(None, seconds=1.0)
+    _struck(env, 1, offset=(-100.0, 0.0), view_degrees=90.0, tick_back=2)
+    before = _mark(env)
+    yaw = np.full_like(np.asarray(env.batch.hook_state[0]["perceived.view_yaw"]), np.radians(-45.0))
+    env.batch.hook_state[0]["perceived.view_yaw"] = yaw
+    env.batch.state["positions"] = np.asarray(env.batch.state["positions"]) + np.float32([-400.0, 300.0, 0.0])
+    assert np.array_equal(_mark(env), before)
+    assert np.allclose(before[:, 1], (-1.0, 0.0), atol=1e-6)
+
+
+def test_a_hit_mark_ends_after_its_time_with_the_default_settings() -> None:
+    env = _env(MANY)
+    env.play(None, seconds=3.0)
+    last = round(HealthNoise().mark / TICK)
+    _struck(env, 1, offset=(-100.0, 0.0), view_degrees=90.0, tick_back=last)
+    assert np.allclose(_mark(env)[:, 1], (-1.0, 0.0), atol=1e-6)
+    _struck(env, 1, offset=(-100.0, 0.0), view_degrees=90.0, tick_back=last + 1)
+    assert (_mark(env) == 0.0).all()
+    assert (np.asarray(env.observation().hit_ago) == 0.0).all()
+
+
+def test_a_player_that_comes_back_to_life_has_no_mark_of_its_last_life() -> None:
+    env = _env(MANY)
+    env.play(None, seconds=1.0)
+    _struck(env, 1, offset=(-100.0, 0.0), view_degrees=90.0, tick_back=1)
+    assert _mark(env)[:, 1].any()
+    alive = np.asarray(env.batch.state["alive"]).copy()
+    alive[:, 1] = False
+    env.batch.state["alive"] = alive
+    assert (_mark(env) == 0.0).all()  # a dead player sees none
+    mask = np.zeros(alive.shape, bool)
+    mask[:, 1] = True
+    env.batch.place(mask, np.full(alive.shape, env.sim_map.areas[0].id))
+    assert np.asarray(env.batch.state["alive"])[:, 1].all()
+    assert (_mark(env) == 0.0).all()
 
 
 def test_an_enemy_kit_is_known_only_to_the_learner_that_saw_that_enemy() -> None:
@@ -708,19 +801,6 @@ def test_with_the_health_noise_on_a_bot_reads_the_hurt_bit_and_the_flash_of_a_hi
     obs = env.observation()
     assert (np.asarray(obs.health)[:, 0] == HURT).all()
     assert (np.asarray(obs.health_age) == 0.0).all()
-
-
-def test_with_the_health_noise_on_the_direction_mark_lasts_one_second() -> None:
-    env = _env(MANY, **NOISY)
-    env.play(None, seconds=3.0)
-    # The view points along +y; the source lies to the left of it.
-    _struck(env, 1, offset=(-100.0, 0.0), view_degrees=90.0, tick_back=int(HealthNoise().mark / TICK))
-    obs = env.observation()
-    assert (np.asarray(obs.hit_direction)[:, 1] == HIT_LEFT).all()
-    _struck(env, 1, offset=(-100.0, 0.0), view_degrees=90.0, tick_back=int(HealthNoise().mark / TICK) + 1)
-    obs = env.observation()
-    assert (np.asarray(obs.hit_direction)[:, 1] == HIT_NONE).all()
-    assert (np.asarray(obs.hit_ago)[:, 1] == 0.0).all()
 
 
 def _view_turns() -> float:

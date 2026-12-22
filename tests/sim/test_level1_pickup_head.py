@@ -189,7 +189,9 @@ def _net_inputs() -> tuple[Any, Any, Any]:
 # pickup head does not. Re-pinned again when the training waves got a random draw of their own: the net reads other wave
 # values, so one bot uses another explosive. With the old wave values the run still gives the digest it had before.
 # Re-pinned again when a bot began to speed up by the weight it carries.
-DIGEST_BEFORE_THE_PICKUP_HEAD = "79bb0c2068dd6fbc5ac912bc2973c19a0057952f6518be754f6e8fabba8f2eeb"
+# Re-pinned again when the input gained columns and the primitive head lost its strafe choices: the random network has
+# other weights and chooses other goals.
+DIGEST_BEFORE_THE_PICKUP_HEAD = "bad13325389a8b1fbf99ba3025bc6c28317aeef59b1e9105196e4d4dc420a6b5"
 
 
 def _hooked_env(contract: bool) -> Level1Env:
