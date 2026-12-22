@@ -92,7 +92,6 @@ tests/sim/test_reload_timing.py
 tests/sim/test_positionalexam.py
 tests/sim/test_positionalexam_standing.py
 tests/sim/test_positionalhold.py
-tests/sim/test_positional_routes.py
 tests/sim/test_pickupexam.py
 tests/sim/test_repeated_pickups.py
 tests/sim/test_grenadeconflicts.py
