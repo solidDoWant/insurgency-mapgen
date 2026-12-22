@@ -1,0 +1,149 @@
+"""The view punch: a hit, a blast and a landing throw the view a learner sees off for a moment, and not its bullets."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import replace
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mapgen.sim import bullet_damage, level0env, viewpunch
+from mapgen.sim.explosive_use import ExplosiveCommand
+from mapgen.sim.hullfield import GRAVITY
+from mapgen.sim.jaxbullets import BulletHits
+from mapgen.sim.jaxmotor import idle_intents
+from tests.sim import parity_world as world
+from tests.sim.jax_support import corridor_map
+from tests.sim.test_explosive_use import ALL_ON, FRAG_FUSE, _batch
+from tests.sim.test_fire_burn import _room
+from tests.sim.test_level0env_target_fire import CONFIG
+
+
+@pytest.mark.parametrize(
+    ("group", "damage", "degrees"),
+    [("head", 10.0, 5.0), ("head", 60.0, 12.0), ("chest", 10.0, 1.0), ("stomach", 35.0, 3.5), ("chest", 90.0, 4.0)],
+)
+def test_a_bullet_throws_the_view_up_by_its_damage_and_the_place_it_hits(
+    group: str, damage: float, degrees: float
+) -> None:
+    pitch = viewpunch.hit_pitch(bullet_damage.HIT_GROUPS.index(group), damage)
+    assert float(pitch) == pytest.approx(degrees)
+
+
+@pytest.mark.parametrize("group", ["leftarm", "rightarm", "leftleg", "rightleg"])
+def test_a_bullet_in_an_arm_or_a_leg_does_not_move_the_view(group: str) -> None:
+    assert math.isnan(float(viewpunch.hit_pitch(bullet_damage.HIT_GROUPS.index(group), 50.0)))
+
+
+def test_a_blast_throws_the_view_up_by_its_damage_to_four_degrees() -> None:
+    assert np.asarray(viewpunch.blast_pitch(np.array([10.0, 90.0]))) == pytest.approx([2.0, 4.0])
+    assert math.isnan(float(viewpunch.blast_pitch(0.0)))
+
+
+@pytest.mark.parametrize(("drop", "degrees"), [(13.0, 0.0), (15.0, 0.75), (77.0, 2.76), (196.0, 4.85)])
+def test_a_landing_throws_the_view_up_by_its_speed(drop: float, degrees: float) -> None:
+    speed = math.sqrt(2.0 * GRAVITY * drop)
+    assert float(viewpunch.landing_pitch(speed)) == pytest.approx(degrees, abs=0.01)
+
+
+def test_the_punch_is_a_quarter_after_an_eighth_of_a_second_and_a_hit_sets_where_a_landing_adds() -> None:
+    start = jnp.asarray([1.0, 4.0], jnp.float32)
+    still = viewpunch.step(start, 0.125, landed=0.0, side=1.0, struck=jnp.nan)
+    assert np.asarray(still) == pytest.approx([0.2528, 1.0113], abs=1e-3)
+    landed = viewpunch.step(start, 0.125, landed=200.0, side=-1.0, struck=jnp.nan)
+    assert np.asarray(landed - still) == pytest.approx([-0.1875, 0.75], abs=1e-3)
+    struck = viewpunch.step(start, 0.125, landed=0.0, side=0.0, struck=0.5)
+    assert np.asarray(struck) == pytest.approx([0.2528, 0.5], abs=1e-3)
+
+
+def test_a_learner_that_is_shot_sees_its_view_thrown_up_while_its_aim_stays() -> None:
+    state, _ = level0env.reset(jax.random.key(3), CONFIG)
+    # A hit takes a tenth of its damage, so the learner lives to see it. The view moves by the whole damage.
+    state = state._replace(bot_scale=jnp.full_like(state.bot_scale, 0.1))
+    seen, aim, taken = [], [], []
+    for _ in range(40):
+        result = level0env.step(state, idle_intents(CONFIG.batch))
+        state = result.state
+        seen.append(np.asarray(result.observation.pitch))
+        aim.append(np.asarray(state.motors.pitch)[:, 0])
+        taken.append(np.asarray(result.info.taken))
+    off, hurt = np.array(seen) - np.array(aim), np.array(taken)
+    first = hurt.cumsum(axis=0) == hurt
+    alive = first & (hurt > 0.0) & (hurt < 100.0)
+    assert alive.any()
+    pitches = [np.asarray(viewpunch.hit_pitch(np.full(alive.sum(), group), 10.0 * hurt[alive])) for group in range(7)]
+    allowed = np.nan_to_num(np.array(pitches), nan=0.0)
+    assert np.abs(allowed - off[alive]).min(axis=0) == pytest.approx(0.0, abs=1e-3)
+    assert off[alive].max() > 1.0
+    # Before the first round the view is where the aim is.
+    assert np.abs(off[hurt.cumsum(axis=0) == 0.0]).max() == 0.0
+
+
+def test_the_bullets_of_the_engagement_give_the_punch_of_the_damage_they_take() -> None:
+    bullets = BulletHits(["weapon_m4a1"] * 2, [0.1] * 2, aim_spread=[0.0] * 2)
+    args: dict[str, Any] = {
+        "key": jax.random.key(3),
+        "shots": jnp.array([1, 0]),
+        "target": jnp.array([1, 0]),
+        "distance": jnp.full(2, 300.0, jnp.float32),
+        "stance": jnp.zeros(2, jnp.int32),
+        "aim_group": jnp.full(2, bullet_damage.HIT_GROUPS.index("chest"), jnp.int32),
+        "spread_tan": jnp.zeros(2, jnp.float32),
+    }
+    through = {
+        "positions": jnp.asarray([[0.0, 0.0, 0.0], [300.0, 0.0, 0.0]], jnp.float32),
+        "bodies": jnp.array([[False, True], [False, False]]),
+    }
+    for extra in ({}, through):
+        lost, _, _, punch = bullets.tick_with_punch(**args, **extra)
+        assert float(lost[1]) > 0.0
+        assert float(punch[1]) == pytest.approx(min(0.1 * float(lost[1]), 4.0))
+        assert math.isnan(float(punch[0]))
+
+
+def test_a_blast_writes_the_punch_of_the_damage_it_takes() -> None:
+    batch, _ = _batch(
+        "jax", corridor_map(), (1, 6), [{"frag": 1}, {}], [ExplosiveCommand(0, 1, 0, "frag", 6)], features=ALL_ON
+    )
+    batch.state["blast_punch"] = np.full(batch.alive.shape, np.nan, np.float32)
+    punches = []
+    for _ in range(FRAG_FUSE + 2):
+        batch.step()
+        punches.append(np.asarray(batch.state["blast_punch"])[0].copy())
+    # The frag goes off on the victim, and its reach takes in the thrower: both take the most a blast gives, and only
+    # on that tick.
+    seen = np.array(punches)
+    assert np.nanmax(seen, axis=0) == pytest.approx([4.0, 4.0])
+    assert np.isfinite(seen).any(axis=1).sum() == 1
+
+
+def test_a_fire_grenade_hurts_and_does_not_throw_the_view() -> None:
+    batch = _room(set(), {1: 6})
+    batch.state["blast_punch"] = np.full(batch.alive.shape, np.nan, np.float32)
+    for _ in range(3):
+        batch.step()
+        assert np.isnan(np.asarray(batch.state["blast_punch"])).all()
+    assert float(np.asarray(batch.state["health"])[0, 1]) < 100.0
+
+
+@pytest.mark.parametrize("cause", ["bullet_punch", "blast_punch"])
+def test_a_hit_in_level_1_reaches_what_the_level_0_of_the_learner_sees(cause: str) -> None:
+    env = world.level1_env(world.yard(), world.FLOOR_START, world.watch_view, carry=world.NO_VIEW_SEEN)
+    stay = world.move_to_area(env, world.nearest_area(world.yard(), world.FLOOR_START))
+    env.step(stay)
+    assert world.highest_view(env) == 0.0
+    env.batch.state[cause] = np.asarray([[4.0, np.nan]], np.float32)
+    env.step(stay)
+    env.step(stay)
+    assert world.highest_view(env) == pytest.approx(4.0)
+    # The view that aims stays where it was.
+    assert float(np.asarray(env.batch.state["view"])[0, 0, 1]) == 0.0
+
+
+def test_without_falls_or_rounds_a_level_0_episode_has_no_punch() -> None:
+    state, _ = level0env.reset(jax.random.key(3), replace(CONFIG, falling=False, target_fires=False))
+    assert state.view_punch is None

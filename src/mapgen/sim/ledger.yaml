@@ -248,14 +248,14 @@ rows:
     used_by: [movement, level0]
     owner: "#50"
   - id: fall.view_kick
-    rule: "A landing after a fall or a jump kicks the view up."
-    source: not_modelled
-    value: "the view does not move on a landing. In the game (static read of `CINSGameMovement::DoFallEffects()`, 0x2277a0) the kick is 0.75 degrees from a landing speed v of 150 on, plus 0.05 x (v - 150) after a jump, or plus 0.01 x (v - 150) after a fall with v at least 350, at most 50 degrees. It also turns to the side by a random angle up to a quarter of that. So a drop of 14 units gives 0.75 degrees, 77 units 2.75 and 196 units 4.85. The values are the `stamina/land_viewpunch_*` keys of the theater."
-    implemented_at: []
-    engine_check: none
-    parity_case: none
-    used_by: [level0]
-    owner: "#4505: to be built. This is the operator's decision of 2026-12-22, not the owner's"
+    rule: "A landing after a fall kicks the view that the player sees up and to a random side. The kick fades like that of a hit."
+    source: engine
+    value: "Static read of `CINSGameMovement::DoFallEffects()`, with the `stamina/land_viewpunch_*` keys of the theater: 0.75 degrees from a landing speed v of 150 on, plus 0.01 x (v - 150) with v at least 350, at most 50 degrees. To the side: a random angle up to a quarter of that. So a drop of 14 units gives 0.75 degrees, 77 units 2.75 and 196 units 4.85. Only the view that a level 0 reads moves, not its aim. The simulator has no jump, so the steeper kick after a jump is not played."
+    implemented_at: [mapgen.sim.viewpunch.landing_pitch]
+    engine_check: tests/sim/test_viewpunch.py::test_a_landing_throws_the_view_up_by_its_speed
+    parity_case: landing_view
+    used_by: [level0, level1]
+    owner: "#4505"
   - id: ladder.climb_speed
     rule: A player climbs a ladder at the engine climb speed, up and down.
     source: measured
@@ -972,14 +972,14 @@ rows:
     used_by: [level0]
     owner: "#4264, #50: signed as later"
   - id: view.hit_kick
-    rule: "A hit turns the view of the victim up. It fades fast: a quarter is left after 1/8 s."
-    source: not_modelled
-    value: "the view does not move on a hit. In the game: 0.1 degrees per damage point for chest and stomach (at most 4), 0.5 for the head (at most 12, with a random roll), 0.2 for a blast (at most 4). It moves the bullets of a stock bot. It does not move the bullets of a puppet, as far as the measurement on #3585 shows. Static read of the server library."
-    implemented_at: []
-    engine_check: none
-    parity_case: none
-    used_by: [level0]
-    owner: "#4505: the owner wants it played (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
+    rule: "A hit turns the view that the victim sees up. It fades fast: a quarter is left after 1/8 s."
+    source: engine
+    value: "Static read of `CINSPlayer::TraceAttack` and `OnDamagedByExplosion`: 0.1 degrees per damage point for chest and stomach (at most 4), 0.5 for the head (at most 12), 0.2 for a blast (at most 4), nothing for arms and legs. A hit sets the angle, it does not add. The decay is exp(-11 t) (`view_punch_decay`). Only the view that a level 0 reads moves. Its bullets keep its aim, as measured for a puppet on #3585. With several hits in one step the strongest counts (the game keeps the last one). Not played: the roll of a head hit (no input has a roll), and the bullets of a stock bot, which do follow the angle. The first hit of a fire grenade is burn damage, so it does not throw the view."
+    implemented_at: [mapgen.sim.viewpunch.hit_pitch]
+    engine_check: tests/sim/test_viewpunch.py::test_a_bullet_throws_the_view_up_by_its_damage_and_the_place_it_hits
+    parity_case: unguarded
+    used_by: [level0, level1]
+    owner: "#4505"
   - id: w11.magazines
     rule: "A gun has a clip and a list of carried magazines with the rounds in each. The spares are the weapon's own plus those of the worn vest for its slot, up to the carry limit of its ammunition. A closed-bolt gun also holds a round in the chamber: a tactical reload keeps it, so the gun has the magazine plus 1. The pump and semi-automatic tube shotguns spawn with a full tube plus 1."
     source: theater

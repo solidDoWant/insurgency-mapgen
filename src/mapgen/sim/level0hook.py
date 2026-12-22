@@ -44,7 +44,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax.core import Tracer
 
-from mapgen.sim import bipod, kit_values, level0recoil, weightmotion
+from mapgen.sim import bipod, kit_values, level0recoil, viewpunch, weightmotion
 from mapgen.sim import rays as ray_ring
 from mapgen.sim.constants import TICK
 from mapgen.sim.doors import walk_through
@@ -342,6 +342,8 @@ ORDER_LATENCY: Final = 0.0625
 RECOIL_STREAM: Final = 0x5EC0
 # The stream of the motors. The policies split the key of the tick itself.
 MOTOR_STREAM: Final = 0x5EC8
+# The random stream of the sideways part of a landing's view punch.
+PUNCH_STREAM: Final = 0x5EC1
 
 
 def latency_steps(latency: float, step: float) -> int:
@@ -647,6 +649,10 @@ class Level0Hook:
         batch.state["fire_burst"] = np.zeros(batch.alive.shape, bool)
         batch.state["fire_semi"] = np.zeros(batch.alive.shape, bool)
         batch.state["view"] = np.full((*batch.alive.shape, 2), np.nan, np.float32)
+        # The pitch this tick's bullets and blasts set each agent's view punch to (`mapgen.sim.viewpunch`; NaN: none),
+        # which the engagement and the explosives write and the learners' next step takes.
+        batch.state["bullet_punch"] = np.full(batch.alive.shape, np.nan, np.float32)
+        batch.state["blast_punch"] = np.full(batch.alive.shape, np.nan, np.float32)
         # The stance level 0 carries out, which the bullets read for the learners.
         batch.state.update({name: np.zeros(batch.alive.shape, bool) for name in ("crouched", "prone")})
         knobs = [self.knobs[i] if i < len(self.knobs) else DEFAULT_KNOBS for i in players]
@@ -711,6 +717,7 @@ class Level0Hook:
             "climb_time": np.zeros((rounds, len(players)), np.int32),
             # The downward speed of each bot in the air (units a second, 0 on the ground): level 0's fall.
             "fall_speed": np.zeros((rounds, len(players)), np.float32),
+            "view_punch": np.zeros((rounds, learned, 2), np.float32),
             # Each learner's sightings of the target its order names (`level0io.see`), and which agent that is.
             "sighted": np.full((rounds, learned), -1, np.int32),
             "seen_times": np.full((rounds, learned, SIGHTINGS), np.nan, np.float32),
@@ -811,6 +818,9 @@ class Level0Hook:
             throw_point = jnp.where(
                 thrown.any(axis=-1)[:, None], centers[jnp.argmax(thrown, axis=-1)], positions[learners]
             )
+            # A hit, a blast or a landing throws the view the bot sees off, not the line of its bullets.
+            punch = mine["view_punch"]
+            seen_yaw, seen_pitch = clamp_view(mine_motors.yaw + punch[:, 0], mine_motors.pitch + punch[:, 1])
             inputs = learner_input(
                 mine_motors,
                 mine["velocity"][:count],
@@ -831,6 +841,7 @@ class Level0Hook:
                 picked_kind=core["picked_kind"][learners] if "picked_kind" in core else None,
                 own_weapon=self.own_weapon,
             )
+            inputs = inputs._replace(view=jnp.stack([seen_yaw, seen_pitch], axis=-1))
             inputs = self._route_inputs(inputs, batch, positions[learners], orders)
             inputs, sightings = self._sightings(inputs, sightings, core, sight, orders.aim_at, mine_motors.tracking_lag)
             assert self.level0 is not None
@@ -945,6 +956,7 @@ class Level0Hook:
             "climb_link": climb_link,
             "climb_time": climb_time,
             "fall_speed": fall_speed,
+            "view_punch": self._punched(core, mine, landed[:count], live[:count], key),
             "sighted": sightings[0],
             "seen_times": sightings[1],
             "seen_points": sightings[2],
@@ -1118,6 +1130,17 @@ class Level0Hook:
         any other damage (`hullfield.fall_damage`), and a death when none is left."""
         health = jnp.maximum(core["health"].at[self._players].add(-jnp.where(live, fall_damage(landed), 0.0)), 0.0)
         return {**core, "health": health, "alive": core["alive"] & (health > 0.0)}
+
+    def _punched(self, core: State, mine: dict[str, Any], landed: Any, live: Any, key: Any) -> Any:
+        """The learners' view punch after this step (`mapgen.sim.viewpunch`): the landing of this step and the hits
+        that the engagement and the explosives wrote since the last one. A bot that is not alive has none."""
+        count, learners = self._learners, self._players[: self._learners]
+        struck = viewpunch.strongest(core["bullet_punch"][learners], core["blast_punch"][learners])
+        side = jax.random.uniform(jax.random.fold_in(key, PUNCH_STREAM), (count,), minval=-1.0, maxval=1.0)
+        punch = jax.vmap(lambda p, fall, s, hit: viewpunch.step(p, TICK, landed=fall, side=s, struck=hit))(
+            mine["view_punch"], landed, side, jnp.where(core["respawned"][learners], jnp.nan, struck)
+        )
+        return jnp.where(live[:, None], punch, 0.0)
 
     def _next_links(self, batch: JaxBatch, positions: Any, move_to: Any) -> Any:
         """P x `NEXT_LINK_FEATURES`: the next link of each learner's route, from the area it stands in to the area
@@ -1318,6 +1341,7 @@ class Level0Hook:
             "climb_time": jnp.where(back, 0, mine["climb_time"]),
             "fall_speed": jnp.where(back, 0.0, mine["fall_speed"]),
             "sighted": jnp.where(back[: self._learners], -1, mine["sighted"]),
+            "view_punch": jnp.where(back[: self._learners, None], 0.0, mine["view_punch"]),
             "guard": jax.tree.map(
                 lambda fresh, old: jnp.where(back[self._learners :], fresh, old),
                 guard_state(back.shape[0] - self._learners),

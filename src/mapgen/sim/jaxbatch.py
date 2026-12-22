@@ -2983,7 +2983,7 @@ class JaxEngagement:
         if "prone" in core:
             stance = jnp.where(core["prone"], STANCES.index("prone"), stance)
         aim_group = self._aim_group(core, own)
-        lost, landed, gained = self._bullets.tick(
+        lost, landed, gained, punch = self._bullets.tick_with_punch(
             key=key,
             shots=jnp.where(fired, guns["shots"], 0),
             target=target,
@@ -3003,6 +3003,8 @@ class JaxEngagement:
         )
         hurtable = unshielded(core)
         lost, landed = jnp.where(hurtable, lost, 0.0), jnp.where(hurtable[target], landed, 0)
+        if "bullet_punch" in core:
+            core = {**core, "bullet_punch": jnp.where(hurtable, punch, jnp.nan)}
         health = jnp.maximum(core["health"] - lost, 0.0)
         if self.suppression:
             core = {**core, "wounded": health < core["health"]}

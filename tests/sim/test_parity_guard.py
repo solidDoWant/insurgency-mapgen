@@ -144,6 +144,12 @@ def _drop_landing(level: str) -> float:
     return _first_step(_trace("flat", level, PLATEAU_START, FLOOR, 40).positions[:, 2] <= 1.0)
 
 
+def _landing_view(level: str) -> float:
+    """The degrees that the landing below the plateau throws the view of the learner up."""
+    play = world.landing_view_level0 if level == "level0" else world.landing_view_level1
+    return play(PLATEAU_START, FLOOR, 40)
+
+
 def _ladder_mounts(level: str) -> float:
     """The height reached up a ladder in eight seconds."""
     return float(_trace("ladder", level, FLOOR, (96.0, 0.0, world.PLATEAU), 80).height())
@@ -368,6 +374,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "stair_down_steps": (_stair_down, 0.0),
     "drop_damage": (_drop_damage, 0.01),
     "drop_landing_steps": (_drop_landing, 0.0),
+    "landing_view": (_landing_view, 0.01),
     "ladder_height": (_ladder_mounts, 1.0),
     "ladder_climb_steps": (_ladder_climb, 0.0),
     "shot_damage_no_armour": (_shot_bare, 0.01),
@@ -435,6 +442,8 @@ NO_LEVEL_2 = (
     *GAIT_RULES,
     *GUN_RULES,
     *ROUND_RULES,
+    # Level 2's bots read no view.
+    "landing_view",
     "recoil_view_climb",
     "recoil_corrected_6_ticks",
     "recoil_corrected_13_ticks",

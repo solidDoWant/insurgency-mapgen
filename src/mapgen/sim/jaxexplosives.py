@@ -32,7 +32,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import turning
+from mapgen.sim import turning, viewpunch
 from mapgen.sim.agentspec import SimCoreError
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import (
@@ -578,6 +578,7 @@ class JaxExplosives(ExplosiveSettings):
         hands_free_at = jnp.where(alive, core["hands_free_at"], NEVER_THREW)
         blast_rise = jnp.zeros(alive.shape, jnp.float32)
         eyes = batch._eyes(core)
+        punch = jnp.full(alive.shape, jnp.nan, jnp.float32)
         flash = self.features.flash
         if flash:
             if self.view_turns and "view_memory_tick" in core:
@@ -800,6 +801,7 @@ class JaxExplosives(ExplosiveSettings):
             blast_from = jnp.where(struck[:, None], centre, blast_from)
             blast_hit_tick = jnp.where(struck, tick, blast_hit_tick)
             burns = (kind == FIRE) | (kind == INCENDIARY)
+            punch = viewpunch.strongest(punch, viewpunch.blast_pitch(jnp.where(struck & ~burns, strength, 0.0)))
             blast_rise = blast_rise + jnp.where(struck & ~burns, SUPPRESSION_RISE, 0.0)
             killed = struck & (health <= 0.0)
             kills = kills + killed.sum().astype(jnp.int32)
@@ -863,6 +865,8 @@ class JaxExplosives(ExplosiveSettings):
         core["hands_free_at"] = hands_free_at
         core["blast_strike_tick"] = jnp.where(blast_rise > 0.0, tick, core["blast_strike_tick"])
         core["blast_rise"] = jnp.where(blast_rise > 0.0, blast_rise, core["blast_rise"])
+        if "blast_punch" in core:
+            core["blast_punch"] = punch
         if flash:
             core["view_yaw"], core["view_from"] = yaw, positions
             core["blind_peak"], core["blind_from"], core["blind_ticks"] = blind
