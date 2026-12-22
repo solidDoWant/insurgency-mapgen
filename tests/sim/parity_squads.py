@@ -241,6 +241,8 @@ def _set_up(env: Any) -> None:
     scenes, rows = list(SCENES.values()), np.arange(len(SCENES))
     own, guns = _hook(env), world._held_guns(env)
     count = np.asarray(own["count"]).copy()
+    # A scripted opponent of level 1 throws its molotov when it likes, and the fire would burn the others.
+    count[:, :, FIRE] = 0
     count[rows, THROWER, [max(t.kind, 0) for t in scenes]] = [t.carries for t in scenes]
     own["count"] = count
     clip, health = np.zeros_like(np.asarray(guns["gun_clip"])), np.asarray(env.batch.state["health"]).copy()
