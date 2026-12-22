@@ -1557,9 +1557,9 @@ rows:
     used_by: [level1]
     owner: "#3921"
   - id: w59.drop_on_death
-    rule: "A dead player's held gun, with its loaded clip, and its grenades become items at its death position."
+    rule: "A dead player's held gun, with its loaded clip, and its grenades become items at its death position. A gun with an empty clip leaves no item."
     source: measured
-    value: "engine measurements. Items do not move after the drop."
+    value: "engine measurements. Items do not move after the drop. The empty clip is a static read of the server library (`CanBeDropped`). `drop_on_death` also knows the weapon slots: only primaries drop. The levels give it no slots yet, so each gun they play counts as a primary."
     implemented_at: [mapgen.sim.jaxdrops.drop_on_death]
     engine_check: tests/sim/test_engine_value_checks.py::test_a_dropped_gun_is_never_removed_or_moved_and_the_measured_twenty_drops_all_stay
     parity_case: unguarded

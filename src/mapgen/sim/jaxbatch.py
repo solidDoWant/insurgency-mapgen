@@ -118,7 +118,7 @@ from mapgen.sim.guns import Gun, max_range
 from mapgen.sim.healthbit import health_bit
 from mapgen.sim.hullfield import HullField, drop_damage
 from mapgen.sim.jaxbullets import BulletHits
-from mapgen.sim.jaxdrops import ITEM, initial_items, play_tick
+from mapgen.sim.jaxdrops import ITEM, initial_items, plain_rules, play_tick
 from mapgen.sim.jaxguns import (
     BODY_RADIUS,
     GunTables,
@@ -2758,7 +2758,7 @@ class JaxEngagement:
             area=core["area_index"],
             want=core["use_press"],
             draw=self._guns.draw,
-            fits=self._guns.fits,
+            rules=plain_rules(self._guns.draw.shape[0], count, self._guns.fits),
             sees_area=batch._vis,
         )
         tables = agent_tables(self._guns, g["kit"])

@@ -164,7 +164,7 @@ def test_dropped_items_never_expire_and_the_limit_is_at_least_twenty() -> None:
     items = no_items()
     pos, g = _world([(0, 0, 0)], [RIFLE])
     for _ in range(MIN_ITEM_LIMIT):
-        items, g, _ = drop_on_death(items, g, jnp.asarray([0]), pos, jnp.asarray([True]))
+        items, _, _ = drop_on_death(items, g, jnp.asarray([0]), pos, jnp.asarray([True]))
     assert int((np.asarray(items.kind) == FIREARM).sum()) == MIN_ITEM_LIMIT
     with pytest.raises(ValueError, match="at least 20"):
         no_items(MIN_ITEM_LIMIT - 1)
