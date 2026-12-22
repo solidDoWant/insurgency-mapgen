@@ -24,10 +24,10 @@ Rules, for each command at its tick (ticks count from 1, as `JaxBatch` ticks do)
   at the centre of the target area after its fuse (the theater's ``fusetime``, in whole ticks).
 * A launcher shot costs one round. It fires at a target whose centre is within `launcher_range` of the
   agent; beyond it, the round is spent and hits nothing. The round flies (`mapgen.sim.launcher_flight`): it
-  stops at a wall or where it lands, and an armed round blasts there; a dud hurts no one. An
-  attacker's round that stops on an area of the active cache destroys the cache: the checkpoint rules of each
-  core read the area (``cache_hit``) in the tick the round stops, so the hook goes before them in the hook
-  list. `launcher_spread` (degrees by stance) has no default and is needed with launchers on. One round flies
+  stops at a wall or where it lands, and an armed round blasts there; a dud hurts no one. An attacker's
+  explosive or fire takes health of the active cache by its distance, and the cache is destroyed when it has none
+  left. The checkpoint rules read the loss (``cache_lost``) in the same tick, so the hook goes before them in the
+  hook list. `launcher_spread` (degrees by stance) has no default and is needed with launchers on. One round flies
   per round per tick (`defer_launches`): a second launcher command due in the same tick moves to the next. The cache
   belongs to the defending side (the teams other than `SimMap.attacking_team`), so a defender's hit leaves it
   standing, and so does every hit on a map with no attacking team.
@@ -400,7 +400,7 @@ class ExplosiveSettings:
             if launcher_spread is None:
                 raise SimCoreError("launchers need a launcher_spread (degrees: stand, move, aimed)")
             self.launcher_spread = spread_degrees(launcher_spread)
-        self.fuse_from_pin = (*(bool(v) for v in fuse_from_pin), *([True, True] if self.features.fire else []))
+        self.fuse_from_pin = (*(bool(v) for v in fuse_from_pin), *([False, True] if self.features.fire else []))
         # The values of each fire kind: one `FireValues` given applies to both kinds, none is read from the theater.
         self.fire_values: dict[str, FireValues] = {}
         if self.features.fire:

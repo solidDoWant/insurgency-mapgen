@@ -197,14 +197,20 @@ def test_a_picked_up_gun_fires_the_measured_time_after_it_is_drawn_and_is_not_ra
 def _timed_run(
     commands: list[ExplosiveCommand], counts: list[dict[str, int]], **kw: Any
 ) -> tuple[list[int], list[list[bool]], Any, Any]:
-    return _run(commands, counts, features=ExplosiveFeatures(frag=True, smoke=True, fuse_timing=True), **kw)
+    return _run(commands, counts, features=ALL_THROWN, **kw)
 
 
-# The simulator throws the two kinds of the stock kits that it models: the frag and the smoke grenade.
-THROWN = {"frag": "weapon_m67", "smoke": "weapon_m18"}
+ALL_THROWN = ExplosiveFeatures(frag=True, smoke=True, flash=True, fire=True, fuse_timing=True)
+THROWN = {
+    "frag": "weapon_m67",
+    "smoke": "weapon_m18",
+    "flash": "weapon_m84",
+    "incendiary": "weapon_anm14",
+    "fire": "weapon_molotov",
+}
 
 
-@pytest.mark.parametrize("kind", ["frag", "smoke"])
+@pytest.mark.parametrize("kind", ["frag", "smoke", "flash", "incendiary"])
 def test_a_thrown_grenade_goes_off_the_measured_fuse_after_the_press_whether_cooked_or_not(kind: str) -> None:
     weapon = THROWN[kind]
     fuse = float(VALUES[f"grenade_fuse.{weapon}.overhand.fuse_seconds"])
@@ -214,7 +220,7 @@ def test_a_thrown_grenade_goes_off_the_measured_fuse_after_the_press_whether_coo
         assert (gone[0] - 1) * TICK == pytest.approx(fuse, abs=TICK / 2 + 0.016)
 
 
-@pytest.mark.parametrize("kind", ["frag", "smoke"])
+@pytest.mark.parametrize("kind", list(THROWN))
 def test_a_holder_killed_with_an_armed_grenade_drops_it_and_it_goes_off_after_the_measured_time(kind: str) -> None:
     weapon = THROWN[kind]
     detonate = float(VALUES[f"grenade_death.{weapon}.detonate"])
@@ -230,6 +236,20 @@ def test_a_holder_killed_with_an_armed_grenade_drops_it_and_it_goes_off_after_th
     assert dropped >= 0, "the grenade fell"
     assert (gone[1] - dropped) * TICK == pytest.approx(detonate, abs=TICK / 2 + 0.016)
     assert (gone[1] - pressed) * TICK == pytest.approx(from_pin, abs=TICK + 0.016)
+
+
+@pytest.mark.parametrize("kind", ["smoke", "flash", "fire"])
+def test_a_switch_away_from_an_armed_grenade_does_what_the_game_measured(kind: str) -> None:
+    weapon = THROWN[kind]
+    goes_off = VALUES[f"grenade_cancel.{weapon}.switch.detonated"] == "yes"
+    kept = VALUES[f"grenade_cancel.{weapon}.switch.kept"] == "yes"
+    cancel = ExplosiveCommand(0, 1, 0, kind, 6, cook=1.0, cancel=True)
+    gone, _, state, _ = _timed_run([cancel], [{kind: 1}, {}], defender=10)
+    assert (gone[0] > 0) == goes_off
+    assert bool(np.asarray(state["count"])[0, 0].sum() == 1) == kept
+    if goes_off:
+        # It never left the hand.
+        assert bool(np.asarray(state["local"])[0, 0])
 
 
 def _dead_agents_drop(count: int) -> jaxdrops.ItemTables:

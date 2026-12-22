@@ -98,7 +98,7 @@ def test_a_thrower_who_moves_sideways_lands_the_grenade_sideways(kind: int) -> N
     moving = _fly(_mesh(_floor(0.0)), kind=kind, velocity=(0.0, 200.0, 0.0))
     seconds = math.sqrt(2 * EYE / FALL)
     assert float(still.blast[0, 1]) == pytest.approx(0.0, abs=1e-9)
-    np.testing.assert_allclose(moving.blast[0] - still.blast[0], [0.0, 200.0 * seconds, 0.0], atol=0.1)
+    np.testing.assert_allclose(moving.touch[0] - still.touch[0], [0.0, 200.0 * seconds, 0.0], atol=0.1)
 
 
 def test_a_thrower_who_falls_throws_the_grenade_down_with_it() -> None:
@@ -118,7 +118,7 @@ def test_a_throw_leaves_at_the_theaters_speed_for_the_stance_and_the_mode(
     flown = _fly(_mesh(_floor(0.0)), eye=eye, prone=prone, underhand=underhand)
     seconds = (up + math.sqrt(up**2 + 2 * FALL * eye)) / FALL
     side = -8.0 if underhand else 0.0  # +y is the thrower's left
-    np.testing.assert_allclose(flown.blast[0], [18.0 + along * seconds, side, 0.0], atol=0.2)
+    np.testing.assert_allclose(flown.touch[0], [18.0 + along * seconds, side, 0.0], atol=0.2)
 
 
 def test_a_wall_in_front_of_the_eye_stops_the_start_of_the_throw() -> None:

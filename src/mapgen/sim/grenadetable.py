@@ -8,9 +8,12 @@ throw with the same inputs end at the same point.
 
 A second table, `build(..., prone=True)`, holds the throws of a prone thrower: a lower eye and a slower throw.
 
+The table is also the one answer to which throws exist: `mapgen.sim.explosives.build_tables` makes the throw matrix of
+the masks from `valid`. A near target has an entry too, with the arc that lands there, down to a throw at the thrower's
+own feet. A pair with no clear arc, or farther than a throw carries, has none.
+
 Approximation: the thrower stands still at its area's eye point (the area centre plus the eye height), not at its exact
-position inside the area, and the target point is the area centre just above the floor. A pair with no clear arc, or
-outside the throwing range, has no entry (`valid` is false).
+position inside the area, and the target point is the area centre just above the floor.
 
 The table is a function of the region, its mesh and the constants of `grenadeenv` only, and `to_bytes` gives the same
 bytes for the same inputs. Its size is `areas x areas x kinds` entries; the rows that are in range are flown in chunks.
@@ -29,17 +32,16 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim.explosives import LAND_HEIGHT, PRONE_EYE_HEIGHT
 from mapgen.sim.grenadeenv import (
-    FUSES,
+    ALL_FUSES,
+    ENTITIES,
     GRAVITIES,
-    GRENADES,
     Episode,
     find_geometry,
-    flight_seconds,
     fly,
     scripted_policy,
 )
 
-TABLE_VERSION: Final = 2
+TABLE_VERSION: Final = 5
 # Throws flown at once: bounds the memory of the flight (one row is about 6 KB of points).
 CHUNK: Final = 2048
 
@@ -47,7 +49,7 @@ Floats = npt.NDArray[np.float64]
 
 
 class LandingTable(NamedTuple):
-    """Arrays indexed `[thrower area, target area, kind]` (kinds as `grenadeenv.GRENADES`). Entries with `valid`
+    """Arrays indexed `[thrower area, target area, kind]` (kinds as `grenadeenv.ENTITIES`). Entries with `valid`
     false hold zeros and `geometry` -1."""
 
     valid: npt.NDArray[np.bool_]
@@ -75,12 +77,16 @@ class LandingTable(NamedTuple):
         return hashlib.sha256(self.to_bytes()).hexdigest()
 
 
-def build(centers: npt.ArrayLike, mesh: CollisionMesh, prone: bool = False) -> LandingTable:
-    """The landing table of the areas with these centres (N x 3) on `mesh`, for a standing or a prone thrower."""
+def build(
+    centers: npt.ArrayLike, mesh: CollisionMesh, prone: bool = False, eye_heights: npt.ArrayLike | None = None
+) -> LandingTable:
+    """The landing table of the areas with these centres (N x 3) on `mesh`, for a standing or a prone thrower.
+    `eye_heights` (N) is how high a standing thrower's eye is in each area (`EYE_HEIGHT` by default)."""
     floors = np.asarray(centers, np.float64).reshape(-1, 3)
     count = len(floors)
-    kinds = len(GRENADES)
-    eyes = floors + np.array([0.0, 0.0, PRONE_EYE_HEIGHT if prone else EYE_HEIGHT])
+    kinds = len(ENTITIES)
+    eyes = floors.copy()
+    eyes[:, 2] += PRONE_EYE_HEIGHT if prone else EYE_HEIGHT if eye_heights is None else np.asarray(eye_heights)
     goals = floors + np.array([0.0, 0.0, LAND_HEIGHT])
     here, there = (a.ravel() for a in np.meshgrid(np.arange(count), np.arange(count), indexing="ij"))
     meshes = {0: mesh}
@@ -91,7 +97,7 @@ def build(centers: npt.ArrayLike, mesh: CollisionMesh, prone: bool = False) -> L
     flight = np.zeros((count, count, kinds))
     cook = np.zeros((count, count, kinds))
     air = np.zeros((count, count, kinds))
-    fuse = np.broadcast_to(np.asarray(FUSES, np.float64), (count, count, kinds)).copy()
+    fuse = np.broadcast_to(np.asarray(ALL_FUSES, np.float64), (count, count, kinds)).copy()
 
     # The geometry depends on the kind only through its gravity: find it once per pair and gravity.
     by_gravity: dict[float, npt.NDArray[np.int64]] = {}
@@ -114,7 +120,7 @@ def build(centers: npt.ArrayLike, mesh: CollisionMesh, prone: bool = False) -> L
             valid[h, t, kind] = True
             geometry[h, t, kind] = found[rows]
             landing[h, t, kind] = flown.blast
-            flight[h, t, kind] = flight_seconds(ep.grenade, action.underhand, action.cook)
+            flight[h, t, kind] = flown.flight
             cook[h, t, kind] = action.cook
             air[h, t, kind] = flown.air
     return LandingTable(valid, geometry, landing, flight, cook, fuse, air)

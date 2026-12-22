@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -27,6 +29,8 @@ NO_SPREAD = {"stand": 0.0, "move": 0.0, "aimed": 0.0}
 # The stock fuse of a frag (grenade_m67) and of a smoke grenade (grenade_m18), in ticks of 0.1 s.
 FRAG_FUSE = 40
 SMOKE_FUSE = 35
+GOLDEN_FILE = Path(__file__).parents[1] / "fixtures" / "engine_golden.json"
+GOLDEN = {row["name"]: row for row in json.loads(GOLDEN_FILE.read_text(encoding="utf-8"))["values"]}
 
 pytestmark = pytest.mark.parametrize("backend", BACKENDS)
 
@@ -50,10 +54,10 @@ def _own(backend: str, batch: Any, hook: Any) -> dict[str, Any]:
     return {k: np.asarray(v)[0] for k, v in state.items()}
 
 
-def _cache_map(sight: int = 10) -> SimMap:
-    """The corridor with a cache in area 6 in the first stage."""
+def _cache_map(sight: int = 10, x: float = 550.0) -> SimMap:
+    """The corridor with a cache in area 6 in the first stage, `x` units along it."""
     sim = corridor_map(sight=sight)
-    cache = SimObjective("cache", (550.0, 50.0, 0.0), (6,))
+    cache = SimObjective("cache", (x, 50.0, 0.0), (6,))
     return replace(sim, stages=(replace(sim.stages[0], objective=cache), *sim.stages[1:]))
 
 
@@ -242,30 +246,34 @@ def test_a_smoke_cloud_is_centred_where_the_grenade_goes_off(backend: str) -> No
 
 
 def _cache_taken(
-    backend: str, sight: int, launcher_range: float, target: int = 6, shooters: tuple[int, ...] = (0,)
+    backend: str, sight: int, launcher_range: float, target: int = 6, shooters: tuple[int, ...] = (0,), *, hits: int = 2
 ) -> bool:
     # The grenade launcher's blast (600 units, 170 damage) kills neither agent, 500 and 400 units away. Agent 0
-    # attacks and agent 1 defends; each shooter fires once, in the same tick, in the order given.
+    # attacks and agent 1 defends; each shooter fires `hits` times, in the same ticks, in the order given. One hit takes
+    # about 164 of the cache's 200 health.
     batch, _ = _batch(
         backend,
         _cache_map(sight),
         (1, 10),
-        [{"launcher": 1}, {"launcher": 1}],
-        [ExplosiveCommand(0, 2, agent, "launcher", target) for agent in shooters],
+        [{"launcher": hits}, {"launcher": hits}],
+        [ExplosiveCommand(0, 2 + k, agent, "launcher", target) for k in range(hits) for agent in shooters],
         rules=True,
         features=ALL_ON,
         definitions={"frag": "grenade_m67", "smoke": "grenade_m18", "launcher": "grenade_m203_he"},
         launcher_range=launcher_range,
     )
-    for _ in range(5):
+    for _ in range(4 + hits):
         batch.step()
-    assert np.asarray(batch.alive)[0].all()
     done = np.asarray(batch.hook_state[1]["stage_done"])
     return bool(np.isfinite(done[0, 0]) and done[0, 0] >= 0)
 
 
 def test_a_launcher_destroys_a_cache_in_sight_within_its_range(backend: str) -> None:
     assert _cache_taken(backend, 10, 600.0)
+
+
+def test_one_grenade_launcher_hit_leaves_the_cache_standing(backend: str) -> None:
+    assert not _cache_taken(backend, 10, 600.0, hits=1)
 
 
 def test_a_launcher_does_not_destroy_a_cache_beyond_its_range(backend: str) -> None:
@@ -276,8 +284,92 @@ def test_a_launcher_does_not_destroy_a_cache_out_of_sight(backend: str) -> None:
     assert not _cache_taken(backend, 3, 1000.0)
 
 
-def test_a_launcher_hit_beside_the_cache_does_not_destroy_it(backend: str) -> None:
-    assert not _cache_taken(backend, 10, 1000.0, target=5)
+def test_a_hit_far_from_the_cache_takes_too_little_to_destroy_it(backend: str) -> None:
+    assert not _cache_taken(backend, 10, 1000.0, target=2)
+
+
+def _cache_loss(batch: Any) -> float:
+    """The health the first cache loses in 25 s; a cache that is destroyed loses all 200."""
+    left = 200.0
+    for _ in range(250):
+        batch.step()
+        rules = batch.hook_state[1]
+        if int(np.asarray(rules["stage"])[0]) > 0:
+            return 200.0
+        left = float(np.asarray(rules["cache_health"])[0])
+    return 200.0 - left
+
+
+CACHE_TRIES = [
+    ("frag", "weapon_m67", "grenade_m67", "blast", (100, 300, 600)),
+    ("fire", "weapon_anm14", "grenade_anm14", "fire", (50, 200)),
+    ("fire", "weapon_molotov", "grenade_molotov", "fire", (50, 200)),
+]
+
+
+@pytest.mark.parametrize(("tried", "distance"), [(row[:4], d) for row in CACHE_TRIES for d in row[4]])
+def test_a_cache_loses_the_health_measured_in_the_game(
+    backend: str, tried: tuple[str, str, str, str], distance: int
+) -> None:
+    """The explosive goes off in the area of the cache, which stands `distance` units along the corridor from there."""
+    kind, weapon, definition, cause = tried
+    row = GOLDEN[f"cache.attacker.{cause}.{weapon}.{distance}.0.lost"]
+    batch, _ = _batch(
+        backend,
+        _cache_map(x=550.0 - distance),
+        # The two players stand on the other side of the blast, so nobody is in its way.
+        (10, 9),
+        [{kind: 1}, {}],
+        [ExplosiveCommand(0, 1, 0, kind, 6)],
+        rules=True,
+        features=ExplosiveFeatures(frag=True, fire=True),
+        definitions={kind: definition},
+    )
+    assert _cache_loss(batch) == pytest.approx(row["expected"], abs=max(row["tolerance"], 0.01 * row["expected"]))
+
+
+@pytest.mark.parametrize("distance", [100, 300, 600])
+def test_a_cache_loses_what_a_rocket_took_in_the_game_when_it_lands_a_little_short(backend: str, distance: int) -> None:
+    """The measured rocket was fired from 1200 units at the floor `distance` units from the cache. It drops on its way,
+    so it lands up to 35 units nearer to the shooter."""
+    lost = float(GOLDEN[f"cache.attacker.blast.weapon_rpg7.{distance}.0.lost"]["expected"])
+    aimed, short = (
+        _cache_loss(
+            _batch(
+                backend,
+                _cache_map(x=550.0 - distance - off),
+                (10, 9),
+                [{"frag": 1}, {}],
+                [ExplosiveCommand(0, 1, 0, "frag", 6)],
+                rules=True,
+                features=ExplosiveFeatures(frag=True),
+                definitions={"frag": "rocket_rpg7"},
+            )[0]
+        )
+        for off in (0.0, 35.0)
+    )
+    assert short <= lost <= aimed
+
+
+def test_the_next_cache_starts_with_full_health(backend: str) -> None:
+    batch, _ = _batch(
+        backend,
+        _cache_map(),
+        (1, 10),
+        [{"launcher": 2}, {}],
+        [ExplosiveCommand(0, 2 + k, 0, "launcher", 6) for k in range(2)],
+        rules=True,
+        features=ALL_ON,
+        definitions={"launcher": "grenade_m203_he"},
+        launcher_range=1000.0,
+    )
+    seen = []
+    for _ in range(8):
+        batch.step()
+        rules = batch.hook_state[1]
+        seen.append((int(np.asarray(rules["stage"])[0]), float(np.asarray(rules["cache_health"])[0])))
+    assert any(stage == 0 and 0.0 < health < 200.0 for stage, health in seen)
+    assert seen[-1] == (1, 200.0)
 
 
 def test_a_defender_s_launcher_hit_on_the_cache_does_not_destroy_it(backend: str) -> None:

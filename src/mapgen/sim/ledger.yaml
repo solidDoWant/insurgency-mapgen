@@ -1314,59 +1314,59 @@ rows:
     used_by: [level1, level2]
     owner: "#4354, #4355"
   - id: w44.throw_area_level
-    rule: "A throw needs the throw table to reach the target area. The grenade goes off at the centre of that area after the fuse."
-    source: model_choice
-    value: "throw reach comes from arcs cast against the map at the theater throw speed, the explosive's own gravity and the stance. The landing point of a policy's throw moves by the thrower's velocity times the time in the air, and stops at a wall. The throw must still reach the ordered area from a standstill. Level 0's grenade stage flies the grenade through the mesh instead."
-    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives, mapgen.sim.grenadeenv.throw]
-    engine_check: none
+    rule: "A throw at an area leaves the hand when an arc without a wall in it reaches that area. The grenade goes off where its flight ends."
+    source: engine
+    value: "One table answers both which throws exist and where they land. The mask, the throw feature and the throw read it. Its flight is that of level 0 (`w45.throw_flight`). The low arc is used when it is clear, else the high arc. There is no smallest distance, as in the game: a player can throw at the area it stands in. A player's throw and a scripted throw read the same table. The landing point moves by the thrower's velocity times the time in the air, and stops at a wall. The throw must still reach the ordered area from a standstill. The thrower stands at the centre of its area in the table, which is an approximation."
+    implemented_at: [mapgen.sim.grenadetable.build]
+    engine_check: tests/sim/test_throw_flight.py::test_the_recorded_molotov_throw_touches_the_floor_at_the_recorded_tick_and_distance
     parity_case: unguarded
     used_by: [level1, level2]
-    owner: "#3929"
+    owner: "#4393"
   - id: w45.throw_flight
-    rule: "A thrown grenade flies a ballistic arc and stops at its first contact."
+    rule: "A thrown grenade flies a ballistic arc to its first contact."
     source: engine
-    value: "theater throw speed, roll speeds and fuse. The grenade falls at `sv_gravity` 800 times its own `Gravity` factor, which is 0.85 unless the theater sets it, so 680. It leaves from 18 units ahead of the eye, and an underhand throw also 8 units to the right. A wall stops that start point. The grenade adds the thrower's velocity to the throw. These come from a static read of `CINSGrenadeBase::ThrowGrenade` and `GetGrenadeOrigin`. A logged molotov fits 680: it touches the floor on tick 28 after 443.85 units. No throw on the move is recorded yet: the `moving` tries of the `grenade_bounce` step measure it. Throw speed 1000 (prone 620) and roll speeds 425 and 250 (prone 350 and 200) are read from the owner's theater. Bounce and roll after a touch are not in the files: they come from the grenade models' physics. The engine re-run on four stock floor materials shows the same first touch on every pad (m67 tick 27, m18 tick 26). So the flight to the first contact does not depend on the pad. The pad changes only the roll after it (see `w45.grenade_bounce`)."
-    implemented_at: [mapgen.sim.grenadeenv.throw, mapgen.sim.jaxexplosives.JaxExplosives]
+    value: "theater throw speed, roll speeds and fuse. The grenade falls at `sv_gravity` 800 times its own `Gravity` factor, which is 0.85 unless the theater sets it, so 680. It leaves from 18 units ahead of the eye, and an underhand throw also 8 units to the right. A wall stops that start point. The grenade adds the thrower's velocity to the throw. These come from a static read of `CINSGrenadeBase::ThrowGrenade` and `GetGrenadeOrigin`. A logged molotov fits 680: it touches the floor on tick 28 after 443.85 units. No throw on the move is recorded yet: the `moving` tries of the `grenade_bounce` step measure it. Throw speed 1000 (prone 620) and roll speeds 425 and 250 (prone 350 and 200) are read from the owner's theater. The engine re-run on four stock floor materials shows the same first touch on every pad (m67 tick 27, m18 tick 26). So the flight to the first contact does not depend on the pad. The pad changes only the roll after it (see `w45.grenade_bounce`)."
+    implemented_at: [mapgen.sim.grenadeenv.fly]
     engine_check: tests/sim/test_throw_flight.py::test_the_recorded_molotov_throw_touches_the_floor_at_the_recorded_tick_and_distance
     parity_case: unguarded
     used_by: [level0, level1, level2]
-    owner: "#4025, #4030, #3929"
+    owner: "#4362"
   - id: w45.impact_explosives
     rule: "If the theater gives an explosive a fuse, the fuse sets it off. If the theater gives it no fuse, it goes off at its first contact."
     source: engine
-    value: "the theater fuse is 0 for the molotov and the two launcher grenades, and 1.8 to 4 s for the others. The level-0 throw model reads the fuse and sets off a fuseless explosive where it first touches."
+    value: "the theater fuse is 0 for the molotov and the two launcher grenades, and 1.8 to 4 s for the others. The throw model reads the fuse and sets off a fuseless explosive where it first touches. The landing table holds that point for the throws of levels 1 and 2. A dropped molotov breaks 0.47 s after the death of its holder (measured)."
     implemented_at: [mapgen.sim.grenadeenv.IMPACT]
     engine_check: tests/sim/test_grenade_impact.py::test_a_molotov_thrown_at_a_wall_goes_off_where_it_hits
-    parity_case: none
-    used_by: [level0]
-    owner: "#4030"
+    parity_case: unguarded
+    used_by: [level0, level1, level2]
+    owner: "#4240"
   - id: w45.grenade_bounce
-    rule: "A grenade bounces and rolls after it touches something, and a bank throw uses it."
-    source: not_modelled
-    value: "the grenade stops at first contact. Measured, not modelled: after the first touch the pad changes how far a grenade rolls. In 244 ticks an m67 travels this far along x: 1295 (concrete), 1455 (dirt), 1364 (wood) and 1226 (metal). An m18 comes to rest after 1480, 1677 and 1490 units on concrete, dirt and wood. It has not stopped on metal after 641 ticks. A molotov goes off on its first touch on every pad. A wall leaves 0.36 to 0.38 of the sideways speed. The travel numbers are examples with a spread, not constants. The rest position depends on the map. The reason is that the engine rounds contacts relative to the center of the map. We compared two maps with the same pads and different outer sizes. The travel on the pads moved by up to 6%, and that of the m67 wall throw by 8.5%. The m67 wall throw settled on one map and not on the other. A model of the bounce must thus compare distributions, not single throws. The first contacts and the speed after the wall were the same on both maps. The numbers are `grenade_bounce.*` in `tests/fixtures/engine_golden.json`. The engine combines the grenade and pad values by product or by mean. We do not know which. The pad elasticity is 0.2 (concrete), 0.01 (dirt), 0.1 (wood) and 0.25 (metal). The friction is 0.8 on every floor pad."
-    implemented_at: []
-    engine_check: none
-    parity_case: not_modelled
-    used_by: [level0, level1]
+    rule: "After its first contact a grenade loses speed, slides along the floor and stops."
+    source: measured
+    value: "Fitted to the `grenade_bounce.*` rows. A contact takes all of the speed into the surface. Friction takes 0.56 (m67) or 0.45 (m18) of that speed off the speed along the surface. The grenade then slows down by a constant for each shape and floor, 303 to 439 units per second squared. No grenade rises more than 7 units off a floor, so the model has no rebound. A wall drops a grenade at its foot. The measured share 0.36 to 0.38 of the speed after the wall is the part of one tick before the contact: the same throws end 6 units from it. The product of the friction of the grenade (0.8) and of the floor (0.8) gives 435 at the fall of 680, and the m67 on metal needs 439. So the engine multiplies the two values. The throw distances `grenade.*.overhand.0.0.distance` are not in the fit, and the model gives them within 3%. A single stop is an example: on two maps with the same pads it moved by up to 6%. Not measured: the slide of the f1, flash and incendiary (as the m67), a slope, and a contact at an angle to a wall. A cooked throw goes off as it lands, so the scripted throws do not slide."
+    implemented_at: [mapgen.sim.grenadebounce.settle]
+    engine_check: tests/sim/test_grenade_bounce.py::test_a_grenade_travels_as_far_as_measured_on_each_floor
+    parity_case: unguarded
+    used_by: [level0, level1, level2]
     owner: "#4362"
   - id: w46.release_and_fuse
     rule: "A grenade leaves the hand a measured time after the press, and the fuse starts at a measured time. Cooking shortens the flight."
     source: measured
-    value: "release 1.81 s overhand and 1.48 s underhand. Fuse starts 1.39 s after the press, overhand, or at the release, underhand. Levels 1 and 2 set it off a fuse after the command, with no release or cook time. The molotov release time (2.14 s) is not in the table."
-    implemented_at: [mapgen.sim.grenadeenv.RELEASE, mapgen.sim.jaxexplosives.JaxExplosives]
-    engine_check: tests/sim/test_engine_value_checks.py::test_a_thrown_grenade_goes_off_the_measured_fuse_after_the_press_whether_cooked_or_not
+    value: "release 1.81 s overhand and 1.48 s underhand. The molotov has one throw, released after 2.14 s. A cooked grenade leaves the hand 0.09 s after the end of the cook. This is a fit to the distances of two throws held for 2.5 s, and two others agree with it. Fuse starts 1.39 s (m84: 1.44 s) after the press, overhand, or at the release, underhand. The landing table holds the cook, the release and the blast of each kind, and levels 1 and 2 play them for players and for scripted throws. The time from the press to the blast does not depend on the release of an uncooked throw. The throw distances do, and they are checked too (`test_the_throw_distances_that_are_not_in_the_fit_agree`)."
+    implemented_at: [mapgen.sim.grenadeenv.press_seconds]
+    engine_check: tests/sim/test_grenadetable.py::test_each_kind_goes_off_at_its_own_time_from_the_press
     parity_case: unguarded
     used_by: [level0, level1, level2]
-    owner: "#3929"
+    owner: "#4240"
   - id: w47.armed_grenade_at_death
     rule: "A player who dies with an armed grenade drops it, and it goes off on the rest of its fuse. A cancelled cookable grenade stays in the hand."
     source: measured
-    value: "measured rules, behind `fuse_timing`."
+    value: "measured rules, behind `fuse_timing`. It is on in every stage of level 1, and level 2 plays the features of the last one. A dropped molotov breaks as it reaches the ground, 0.47 s after the death. The switch away from an armed grenade is checked too (`test_a_switch_away_from_an_armed_grenade_does_what_the_game_measured`): the smoke and the flash go off in the hand, and the molotov is kept."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: tests/sim/test_engine_value_checks.py::test_a_holder_killed_with_an_armed_grenade_drops_it_and_it_goes_off_after_the_measured_time
     parity_case: unguarded
     used_by: [level1, level2]
-    owner: "#3921"
+    owner: "#4240"
   - id: explosives.set_off
     rule: "Damage from a bullet or a blast can set off a grenade or a charge that lies in the world."
     source: not_modelled
@@ -1503,11 +1503,11 @@ rows:
     used_by: [level0]
     owner: "#3962, #50: signed as later"
   - id: w56.cache_by_explosive
-    rule: "An attacker's launcher round that stops on the active cache destroys it at once."
-    source: placeholder
-    value: "no cache health. Frags, fire and C4 do nothing. The game's `ins_cache_health` is 200. This is the library default and the measured `cache_health`. The measured `cache.attacker.*` values give the damage of each explosive. The simulator does not play health."
+    rule: "The explosives and fires of the attackers take health from the active cache, which is destroyed when it has none left."
+    source: measured
+    value: "200 health for each new cache (`ins_cache_health`). A blast takes its damage times one minus distance over radius, with the distance to a point 59.5 units on the near side of the center and 22 units up. These two numbers come from the three m67 losses. A fire counts to a point 24.7 units on the near side, and the first hit of a fire grenade takes nothing. This is a fit to the four fire losses, and the engine code of it is not read. Cover counts as for a player. Bullets and the defenders do nothing to it, and no damage counts in a counterattack. The blast of the cache itself is not modelled."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
-    engine_check: none
+    engine_check: tests/sim/test_explosive_use.py::test_a_cache_loses_the_health_measured_in_the_game
     parity_case: none
     used_by: [level2]
     owner: "#4025"

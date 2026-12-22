@@ -2048,13 +2048,13 @@ class Level1Env:
         """The thrown grenades of every round (C commands), as numpy arrays: where each lies, whether it is live
         (landed, not yet gone off), whether it has landed at all, when, its kind and its thrower. A grenade in the
         hand (a cooked one) is neither: nobody sees or hears it."""
-        hook, own = self._grenade_hook()
-        static = self._grenade_tables(hook)
+        _, own = self._grenade_hook()
         tick = int(self.batch.tick)
         batch = self.batch.state
         kind, state = np.asarray(own["command_kind"]), np.asarray(own["command_state"])
-        agent, command_tick = np.asarray(own["command_agent"]), np.asarray(own["command_tick"])
-        landed_tick = np.asarray(own["release"]) if "release" in own else command_tick
+        agent = np.asarray(own["command_agent"])
+        # A grenade lands where and when its flight ends (the landing table).
+        landed_tick = np.asarray(own["land_release"]) + np.round(np.asarray(own["land_air"]) / TICK).astype(np.int64)
         local = np.asarray(own["local"]) if "local" in own else np.zeros(kind.shape, bool)
         rows = np.arange(kind.shape[0])[:, None]
         # A grenade armed in a live hand is in the hand. One whose holder died while it was armed lies where the
@@ -2065,7 +2065,7 @@ class Level1Env:
         thrown = (kind != EXPLOSIVE_KINDS.index("launcher")) & (~local | dropped)
         landed = thrown & ((state == PENDING) | (state == GONE_OFF)) & (landed_tick <= tick)
         target = np.where(dropped, np.asarray(batch["area_index"])[rows, agent], np.asarray(own["command_target"]))
-        where = np.where(dropped[..., None], np.asarray(batch["positions"])[rows, agent], static["centers"][target])
+        where = np.where(dropped[..., None], np.asarray(batch["positions"])[rows, agent], np.asarray(own["land_point"]))
         return {
             "where": where,
             "target": target,
@@ -2081,7 +2081,6 @@ class Level1Env:
         if self._grenade_static is None:
             self._grenade_static = {
                 "sight": np.asarray(hook._sight),
-                "centers": np.asarray(hook._centers),
                 "fuse": np.asarray(hook._fuse),
             }
         return self._grenade_static

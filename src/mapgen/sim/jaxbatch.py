@@ -175,6 +175,8 @@ TIME_DIGITS: Final = 3
 
 # A capture counts as done at this progress; float32 sums of a few hundred steps miss 1 by about 1e-5.
 _DONE: Final = 1 - 1e-4
+# The health of a new weapon cache, measured in the game (`cache.attacker.*.health`).
+CACHE_HEALTH: Final = 200.0
 _CAPTURING, _COUNTER = 0, 1
 
 State = dict[str, Any]
@@ -2124,6 +2126,7 @@ class JaxCheckpointRules:
             "since": np.zeros(rounds, dtype=np.int32),
             "deadline": np.full(rounds, clock[0], dtype=np.int32),
             "progress": np.zeros(rounds, dtype=np.float32),
+            **({"cache_health": np.full(rounds, CACHE_HEALTH, np.float32)} if "cache_lost" in batch.state else {}),
             "outcome": np.zeros(rounds, dtype=np.int32),
             "stage_done": np.full((rounds, count), -1, dtype=np.int32),
         }
@@ -2169,10 +2172,12 @@ class JaxCheckpointRules:
         cache = self._is_cache[stage]
         cache_step = jnp.where(attackers > 0, self._cache_rate, -progress)
         progress = jnp.where(taking, jnp.clip(progress + jnp.where(cache, cache_step, zone_step), 0.0, 1.0), progress)
-        if "cache_hit" in core:
-            # An attacker's launcher hit on an area of the active cache destroys it (`mapgen.sim.jaxexplosives`).
-            blown = cache & (core["cache_hit"] >= 0) & self._zone[stage][jnp.maximum(core["cache_hit"], 0)]
-            progress = jnp.where(taking & blown, _DONE, progress)
+        if "cache_lost" in core:
+            # The attackers' explosives and fires take the health of the active cache (`mapgen.sim.jaxexplosives`), and
+            # it is destroyed at 0. No damage counts in a counterattack. The next stage has its own new cache.
+            left = own["cache_health"] - jnp.where(taking & cache, core["cache_lost"][stage], 0.0)
+            progress = jnp.where(taking & cache & (left <= 0.0), _DONE, progress)
+            own = {**own, "cache_health": jnp.where(left <= 0.0, CACHE_HEALTH, left)}
         countering = live & (phase == _COUNTER)
         progress = jnp.where(countering, jnp.clip(progress + retake_step, 0.0, 1.0), progress)
 
