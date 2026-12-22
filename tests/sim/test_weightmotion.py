@@ -195,6 +195,14 @@ def test_an_order_along_the_flight_adds_nothing_above_the_gain_speed() -> None:
     assert velocity == pytest.approx([wm.AIR_GAIN_SPEED, 0.0], abs=1e-3)
 
 
+def test_a_player_that_holds_forward_in_a_jump_has_the_measured_speed() -> None:
+    """From a standstill it gets no faster than the gain allows, and at the run speed it keeps its speed. The simulator
+    has no jump, but the same rule moves a player in any flight."""
+    for start, name in ((0.0, "standing_jump"), (RUN, "running_jump")):
+        velocity, _ = _fly((start, 0.0), (1.0, 0.0), 0.7)
+        assert velocity == pytest.approx([GOLDEN[f"air_speed.{name}"], 0.0], abs=0.5)
+
+
 def test_an_order_to_go_back_brakes_a_flight_and_takes_it_back_slowly() -> None:
     velocity, place = _fly((RUN, 0.0), (-1.0, 0.0), 0.1)
     assert velocity == pytest.approx([RUN - wm.AIR_ACCELERATION * RUN * 0.1, 0.0], abs=0.5)
