@@ -24,7 +24,7 @@ PRIMITIVES = (PIE_CORNER, PEEK, STRAFE_SHOOT)
 FIRE_MODES = ("auto", "semi", "burst")
 # The order to go back to the mode that the gun starts in (`jaxmotor.FIRE_WEAPON`).
 OWN_MODE = "own"
-FLAGS = ("prone", "weapon_switch", "switch", "slide", "use", "bipod", "sights", "detonate")
+FLAGS = ("prone", "switch", "slide", "use", "bipod", "sights", "detonate")
 
 
 @dataclass(frozen=True)
@@ -61,8 +61,9 @@ class Intent:
     `mapgen.sim.explosive_use.KINDS` or `FIRE_KINDS`) and `throw_area` (a nav area) ask for an explosive of that kind
     on that area; they come together, and level 0 refuses a throw the bot cannot make. `prone` overrides `crouch`.
     `lean` is -1 (left), 0 or 1 (right). `fire_mode` is one of `FIRE_MODES`, or
-    `OWN_MODE` for the mode that the gun starts in; None orders none. `weapon_switch`
-    swaps the primary and the secondary, `switch` takes the launcher out or puts it away.
+    `OWN_MODE` for the mode that the gun starts in; None orders none. `weapon_place` takes
+    out the gun at that place of the gun list (0 the primary, 1 the secondary), `switch` takes the launcher out or puts
+    it away.
     `slide` asks for a slide out of a sprint. `bipod` holds the bipod down. `view_change` is the yaw and the pitch (up)
     in degrees that the bot turns its own view by until the next decision, and 0. `aim_heights` are the heights above a
     target's feet to aim at when it stands, crouches and lies. `primitive_hold` is the seconds that a peek stays out,
@@ -88,7 +89,7 @@ class Intent:
     prone: bool = False
     lean: int = 0
     fire_mode: str | None = None
-    weapon_switch: bool = False
+    weapon_place: int | None = None
     switch: bool = False
     slide: bool = False
     use: bool = False
@@ -108,6 +109,8 @@ class Intent:
             raise PolicyFormatError(f"intent.throw_kind: {self.throw_kind!r} is not one of {kinds}")
         if self.fire_mode is not None and self.fire_mode not in (*FIRE_MODES, OWN_MODE):
             raise PolicyFormatError(f"intent.fire_mode: {self.fire_mode!r} is not one of {(*FIRE_MODES, OWN_MODE)}")
+        if self.weapon_place is not None and self.weapon_place < 0:
+            raise PolicyFormatError("intent.weapon_place: expected 0 or more")
         if self.lean not in {-1, 0, 1}:
             raise PolicyFormatError("intent.lean: expected -1, 0 or 1")
 
@@ -132,6 +135,8 @@ class Intent:
             extra["lean"] = self.lean
         if self.fire_mode is not None:
             extra["fire_mode"] = self.fire_mode
+        if self.weapon_place is not None:
+            extra["weapon_place"] = self.weapon_place
         if self.view_change is not None:
             extra["view_change"] = list(self.view_change)
         if self.aim_heights is not None:
@@ -202,6 +207,7 @@ class Intent:
             throw_area=opt_int("throw_area"),
             lean=opt_int("lean") or 0,
             fire_mode=fire_mode,
+            weapon_place=opt_int("weapon_place"),
             view_change=opt_vec("view_change"),
             aim_heights=opt_vec("aim_heights"),
             primitive_hold=None

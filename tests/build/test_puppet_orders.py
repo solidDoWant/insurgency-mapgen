@@ -12,6 +12,7 @@ import pytest
 
 from mapgen.build.brain import PUPPET_SLOTS, PuppetBrain, aim_heights
 from mapgen.build.puppet_protocol import PuppetStep, WireCommand, read_response, write_request
+from mapgen.build.theater import WEAPON_SLOTS
 from mapgen.sim.bullet_damage import HIT_GROUPS
 from mapgen.sim.intent import FIRE_MODES, OWN_MODE, PRIMITIVES, Intent
 from mapgen.sim.jaxmotor import (
@@ -62,13 +63,27 @@ def test_the_brain_sends_the_orders_of_the_policy_in_the_intent() -> None:
     assert command.stance == "prone"
     assert command.intent is not None
     assert (command.intent.lean, command.intent.fire_mode) == (-1, "burst")
-    assert command.intent.weapon_switch
+    assert command.intent.weapon_place == 1
     assert command.intent.switch
     other = _command(crouch=True, lean=LEAN_RIGHT, fire_mode=FIRE_WEAPON, prone=False)
     assert other.stance == "crouch"
     assert other.intent is not None
     assert (other.intent.lean, other.intent.fire_mode) == (1, OWN_MODE)
-    assert not other.intent.weapon_switch
+    assert other.intent.weapon_place is None
+
+
+@pytest.mark.parametrize("place", [0, 1])
+def test_the_brain_names_the_gun_and_not_only_a_change(place: int) -> None:
+    """Two orders in two decisions in a row are two changes only when each says which gun it means."""
+    command = _command(switch_to=place)
+    assert command.intent is not None
+    assert command.intent.to_dict()["weapon_place"] == place
+
+
+def test_the_places_of_the_wire_are_the_places_of_the_gun_list() -> None:
+    source = (SOURCEMOD / "mapgen_orders.inc").read_text()
+    slots = {name: int(n) for name, n in re.findall(r"#define ORDER_SLOT_(\w+) (\d)", source)}
+    assert [slots[slot.upper()] for slot in WEAPON_SLOTS[:2]] == [0, 1]
 
 
 def test_the_brain_sends_a_slide_a_turn_of_the_view_and_the_heights_of_the_hit_group() -> None:
@@ -219,9 +234,10 @@ def test_a_launcher_that_has_fired_is_put_away_without_a_wait() -> None:
     source = (SOURCEMOD / "mapgen_orders.inc").read_text()
     swap = source[source.index("bool OrderSwap") :]
     swap = swap[: swap.index("\n}\n")]
-    # The only wait for the weapon is that of a weapon which is not an empty launcher.
+    # The only wait for the weapon is that of a launcher which is not empty. In the game a change from gun to gun
+    # stops a reload at once, as `mapgen.sim.jaxguns.switch_guns` does.
     assert swap.count("WeaponReady(") == 1
-    assert "if (!spent && !WeaponReady(held))" in swap
+    assert "if ((launcher || OrderIsLauncher(held)) && !spent && !WeaponReady(held))" in swap
     assert "bool spent = OrderIsLauncher(held) && MeasureClip(held) == 0 && !InReload(held);" in swap
 
 
@@ -262,12 +278,12 @@ def test_an_intent_without_the_orders_has_none_of_their_keys() -> None:
         "prone",
         "lean",
         "fire_mode",
-        "weapon_switch",
+        "weapon_place",
         "switch",
     } & set(Intent().to_dict())
 
 
-@pytest.mark.parametrize("bad", [{"lean": 2}, {"fire_mode": "slow"}, {"prone": 1}, {"jump": 1}])
+@pytest.mark.parametrize("bad", [{"lean": 2}, {"weapon_place": -1}, {"fire_mode": "slow"}, {"prone": 1}, {"jump": 1}])
 def test_an_intent_with_a_wrong_order_is_refused(bad: dict[str, object]) -> None:
     with pytest.raises(PolicyFormatError):
         Intent.from_dict({**Intent().to_dict(), **bad})
@@ -310,12 +326,14 @@ def test_the_plugin_slides_after_the_same_sprint_and_for_the_same_time() -> None
     assert values == {"ORDER_SLIDE_AFTER": SLIDE_MIN_SPRINT, "ORDER_SLIDE_SECONDS": SLIDE_SECONDS}
 
 
-@pytest.mark.parametrize(("key", "done"), [("weapon_switch", "g_orderSwapped"), ("switch", "g_orderTubed")])
-def test_a_switch_that_stands_for_many_answers_is_one_change(key: str, done: str) -> None:
+def test_a_switch_that_stands_for_many_answers_is_one_change() -> None:
     source = (SOURCEMOD / "mapgen_orders.inc").read_text()
-    flag = re.search(rf'bool (\w+) = intent\.HasKey\("{key}"\)', source)
-    assert flag is not None
     # Done stays set while the order stands, so nothing swaps again; an answer without the order clears it.
-    call = rf"\({done}\[client\] \|\| OrderSwap\(client, \w+\)\);"
-    assert re.search(rf"{done}\[client\] = {flag[1]} && {call}", source)
+    assert 'bool tube = intent.HasKey("switch") && intent.GetBool("switch");' in source
+    assert "g_orderTubed[client] = tube && (g_orderTubed[client] || OrderSwap(client, ORDER_PLACE_LAUNCHER));" in source
+    # The same for a place of the gun list, but another place is an order of its own without an answer in between.
+    assert 'int place = intent.HasKey("weapon_place") ? intent.GetInt("weapon_place") : -1;' in source
+    assert "if (place >= 0 && place != g_orderPlaced[client])" in source
+    # An order waits for busy hands, also when the next answers do not repeat it.
+    assert "g_orderPlaceWaits[client] >= 0 && OrderSwap(client, g_orderPlaceWaits[client])" in source
     assert source.count("OrderSwap(client,") == 2
