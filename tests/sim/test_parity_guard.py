@@ -351,7 +351,7 @@ def _sight_same_area(level: str) -> float:
 @functools.cache
 def obscured(kind: str, level: str) -> float:
     """Sight past the obscurant `kind`: one bit for a pair it lets through, one for a pair it hides."""
-    source = _yard("plain")
+    source = world.lit(_yard("plain")) if kind == "darkness" else _yard("plain")
     look = {"level0": world.obscured_level0, "level1": world.obscured_level1, "level2": world.obscured_level2}
     return look[level](source, kind)
 
@@ -567,6 +567,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "sight_through_smoke_of_a_stock_bot": (functools.partial(obscured, "stock_smoke"), 0.0),
     "sight_through_fire": (functools.partial(obscured, "fire"), 0.0),
     "sight_fog_at_range": (functools.partial(obscured, "fog"), 0.0),
+    "sight_in_darkness": (functools.partial(obscured, "darkness"), 0.0),
     "explosives_used": (_explosives_used, 0.0),
     "throw_reaches_area": (_throw_reaches_area, 0.01),
     "throw_flight": (_throw_flight, 1.0),
@@ -686,6 +687,7 @@ SIGHT_RULES = (
     "sight_through_smoke_of_a_stock_bot",
     "sight_through_fire",
     "sight_fog_at_range",
+    "sight_in_darkness",
     "own_health_unhurt",
     "own_health_one_point_hurt",
     "own_health_nearly_dead",

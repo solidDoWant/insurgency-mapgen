@@ -30,6 +30,7 @@ from mapgen.sim.level0env import Level0Config
 from mapgen.sim.level0exam import ExamError
 from mapgen.sim.level0hook import Level0, scripted_level0
 from mapgen.sim.level0order import DRAW_SECONDS
+from mapgen.sim.settings import EXAM_LIGHT
 
 SCHEMA_NAME: Final = "grenade_exam"
 SCHEMA_VERSION: Final = 5
@@ -94,7 +95,7 @@ def run(
     play `level0` (the scripted one by default) through the throw, reload and draw-time checks."""
     if batch < 1:
         raise ExamError("batch must be at least 1")
-    config = replace(training or Level0Config(), batch=batch, holdout=True)
+    config = replace(training or Level0Config(), batch=batch, holdout=True, low_light_strength=EXAM_LIGHT)
     results = {
         "policy": _scores(policy, config, seed),
         "benchmark": _scores(benchmark, config, seed),

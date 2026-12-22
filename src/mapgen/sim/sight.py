@@ -54,6 +54,8 @@ DETECT_SEED: Final = 0x10_0007
 LOOK_SEED: Final = 0x10_000B
 # The draws of the looks at points (a bullet impact) through smoke.
 POINT_SEED: Final = 0x10_000E
+# The draw of each round's strength of low light (`mapgen.sim.settings.Darkness`).
+LOW_LIGHT_SEED: Final = 0x10_0012
 # The seconds for which one draw of a viewer holds. A choice of this project: no measurement gives it.
 LOOK_SECONDS: Final = 2.0
 LOOK_TICKS: Final = round(LOOK_SECONDS / TICK)
@@ -335,6 +337,7 @@ __all__ = [
     "IDLE_CONE",
     "LOOK_SECONDS",
     "LOOK_SEED",
+    "LOW_LIGHT_SEED",
     "POINT_SEED",
     "Fire",
     "Flash",

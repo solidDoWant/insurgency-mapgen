@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 import jax
 import numpy as np
+import numpy.typing as npt
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import hullfield, hullroutes, lowcover, water
@@ -461,6 +462,9 @@ class MapTables(NamedTuple):
     water: Any  # M x W x 2 x 3: the water boxes of each map (`mapgen.sim.water.boxes`)
     # The way through the doors that a player opens; None when no map of the sources has such a door.
     passage: Any = None
+    # M x A: the share of missing light of each area (`mapgen.sim.settings.Darkness`), 0 on a map without light data.
+    # None without `Level0Config.low_light` and when no area of the maps misses light.
+    dark: Any = None
 
 
 class Passage(NamedTuple):
@@ -485,8 +489,10 @@ def map_tables(config: Level0Config) -> MapTables:
     are new objects, and even when the caller is being traced."""
     maps = tuple(config.maps())
     shape = table_shape(config)
+    dark = _dark_shares(maps, config)
     cache_key = (
         _maps_fingerprint(maps, config.region_sources),
+        None if dark is None else dark.tobytes(),
         shape,
         config.region_sources is None,
         config.min_hull_cells,
@@ -546,6 +552,7 @@ def map_tables(config: Level0Config) -> MapTables:
             ladder_ends=ladder_ends(maps, *shape) if config.ladder_training else NO_LADDER_ENDS,
             passage=passage,
             water=water.boxes([_water_of(m, config.region_sources) for m in maps]),
+            dark=dark,
         )
         # Only the device copy is kept: the host arrays are dropped when this returns.
         tables = jax.tree.map(lambda a: jax.device_put(np.asarray(a)), host)
@@ -560,6 +567,24 @@ def _water_of(m: MicroMap | Region, sources: Mapping[str, RegionSource] | None) 
     """The water of the map a region is cut from; a micro-map has none."""
     source = None if sources is None or not isinstance(m, Region) else sources.get(m.map_name)
     return () if source is None else source.sim.water
+
+
+def _dark_shares(maps: tuple[MicroMap | Region, ...], config: Level0Config) -> npt.NDArray[np.float32] | None:
+    """`MapTables.dark` of `maps`. A map where no area has light has no light data, and its areas miss none."""
+    low, sources = config.low_light, config.region_sources
+    if low is None or sources is None:
+        return None
+    shares = np.zeros((len(maps), table_shape(config)[0]), np.float32)
+    for i, m in enumerate(maps):
+        if not isinstance(m, Region):
+            continue
+        source = sources.get(m.map_name)
+        if source is None or not any(a.light > 0.0 for a in source.sim.areas):
+            continue
+        light = {a.id: a.light for a in source.sim.areas}
+        level = np.array([light[a] for a in m.area_ids], np.float32)
+        shares[i, : len(level)] = np.clip(1.0 - level / low.full_light, 0.0, 1.0)
+    return shares if shares.any() else None
 
 
 def _maps_fingerprint(maps: tuple[MicroMap | Region, ...], sources: Mapping[str, RegionSource] | None = None) -> bytes:

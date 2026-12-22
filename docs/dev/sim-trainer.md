@@ -622,9 +622,10 @@ The run folder holds `metrics.jsonl` (one line per PPO update, `phase` `ppo`) an
 
 `mapgen sim train --config CONFIG` runs it when the config has `curriculum: level1` (`mapgen.sim.level1run`). The `level1:` mapping sets the fields of `Level1Config` (`learners`, `opponents_count`, `rounds`, `episode_seconds`, `opponents`, `combat`, `area_rows`, `urgency`, `heads`, `level0_state`, the perception settings) and of `Level1TrainConfig` (`rewards` and `league` are nested mappings). An unknown key is an error, and `area_rows` must be at least 1. The regions are sampled as the level-1 environment samples them, from `corpus` or `region_files`: `region_count` regions of the training maps only, never the held-out ones, kept in `region_cache` when it is set. A stage with explosives on gets each region's explosive tables, built from the collision mesh of its map; with explosives off none are built. `memory_every` writes a `memory` line to `timing.jsonl` every that many iterations (0: none).
 
-Four keys of the `level1:` mapping set what a bot perceives (`mapgen.sim.perceptionsettings`):
+Five keys of the `level1:` mapping set what a bot perceives (`mapgen.sim.perceptionsettings`):
 
-- `position_noise` (off by default) is a mapping with the fields of `PositionNoise`. Its keys `concealment`, `darkness` and `glare` are mappings with the fields of the class of that name. Each of the three is off until it is set.
+- `position_noise` (off by default) is a mapping with the fields of `PositionNoise`. Its keys `concealment` and `glare` are mappings with the fields of the class of that name. Both are off until they are set.
+- `low_light` (on by default) is a mapping with the fields of `Darkness`; null turns it off. A target in a dark area is missed more often. Training draws the strength of each round from 0 to 1, and an exam plays 0.5. A map without light data plays without it. `darkness` inside `position_noise`, its old place, is still read.
 - `health_noise` (on by default) is a mapping with the fields of `HealthNoise`. With it on, a bot reads the hit flash. `null` turns the flash off. The direction of a hit shows either way.
 - `voice_lines` (`false` by default) is `true` or `false`. It needs `live_grenades: true`.
 - `team_skills` is a mapping with the fields of `TeamSkills`. It is always in play. A field that you do not set keeps its default.

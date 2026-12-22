@@ -184,6 +184,7 @@ from mapgen.sim.settings import (
 from mapgen.sim.sight import (
     ATTACK_CONE,
     IDLE_CONE,
+    LOW_LIGHT_SEED,
     POINT_SEED,
     Fire,
     Flash,
@@ -722,6 +723,8 @@ class JaxBatch:
         sight_table: tuple[Any, Any] | None = None,
         hull_field: HullField | None = None,
         coarse_sight: bool = True,
+        low_light: Darkness | None = None,
+        low_light_strength: float | None = None,
     ) -> None:
         """`start_separation`: when above 0, agents that choose among several routes start at least this far
         (units, centre to centre) from each earlier agent's start where some route allows it, so no two bots
@@ -776,7 +779,7 @@ class JaxBatch:
         self.paths = [[options[a][int(c)] for a, c in enumerate(row)] for row in chosen]
 
         self._tables(sim_map, sight_table if coarse_sight else False, hull_field)
-        self._set_viewers()
+        self._set_viewers(low_light, low_light_strength)
 
         longest = self.size(max([len(p) - 1 for row in self.paths for p in row] + [1]))
         route_edges = np.zeros((rounds, count, longest), dtype=np.int32)
@@ -824,6 +827,8 @@ class JaxBatch:
             "eye_z": np.zeros((rounds, count), dtype=np.float32),
             # The key of the round's sight draws (`mapgen.sim.sight.held_draws`).
             "sight_key": np.asarray(self.keys, np.uint32).copy(),
+            # The round's strength of low light (`Darkness`).
+            "low_light_strength": self._low_light_strengths(),
             # Published by the policies' fire perception: each agent's view yaw in degrees, which glare reads.
             "look_yaw": np.zeros((rounds, count), dtype=np.float32),
             "area_index": np.zeros((rounds, count), dtype=np.int32),
@@ -1071,8 +1076,11 @@ class JaxBatch:
 
     # -- host helpers ----------------------------------------------------
 
-    def _set_viewers(self) -> None:
+    def _set_viewers(self, low_light: Darkness | None, strength: float | None) -> None:
         """Who sees how (`mapgen.sim.sight.Viewers`), from the batch's hooks, and who is whose enemy."""
+        # What low light hides. A map without light data has light 0 everywhere: it plays without.
+        self.low_light = low_light if any(a.light > 0.0 for a in self.sim_map.areas) else None
+        self._low_light_strength = strength
         self._enemies = jnp.asarray(self.team[:, None] != self.team[None, :])
         # The game's own bots see otherwise than ours: the teams whose policy is a model of one.
         stock = {t for h in self._owners()[1:] for t, m in getattr(h, "movements", {}).items() if m == "stock_bot"}
@@ -1085,6 +1093,14 @@ class JaxBatch:
         """Play the rounds with other keys, before the first tick."""
         self.keys = keys
         self.state["sight_key"] = np.asarray(keys, np.uint32).copy()
+        self.state["low_light_strength"] = self._low_light_strengths()
+
+    def _low_light_strengths(self) -> np.ndarray[Any, np.dtype[np.float32]]:
+        """R: the strength of low light in each round, drawn from 0 to 1 by the round's key when none is given."""
+        if self._low_light_strength is not None:
+            return np.full(len(self.keys), self._low_light_strength, np.float32)
+        draws = [np.random.default_rng([LOW_LIGHT_SEED, *(int(w) for w in key)]).random() for key in self.keys]
+        return np.array(draws, np.float32)
 
     def _seconds(self, route_edges: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
         g = self.geometry
@@ -1341,29 +1357,28 @@ class JaxBatch:
     def _viewers(self, s: State) -> Viewers:
         """How the agents of this round see: their draws' key, who is a stock bot, and what darkness, glare and cover
         hide from the others."""
-        noise = self._noise
+        noise, dark = self._noise, self.low_light
         viewers = Viewers(key=s["sight_key"], stock=self._stock_viewers)
-        if noise is None:
-            return viewers
-        if noise.concealment is not None:
+        glare = None if noise is None else noise.glare
+        if noise is not None and noise.concealment is not None:
             still = jnp.where(s["holding"], 1.0, noise.concealment.moving_scale)
             viewers = viewers._replace(cover=noise.concealment, hidden=still)
-        if noise.darkness is None and noise.glare is None:
+        if dark is None and glare is None:
             return viewers
         seen: Any = jnp.ones((), jnp.float32)
-        if noise.darkness is not None:
-            seen = seen * (1.0 - noise.darkness.miss_dark * self._dark_share(s, noise, noise.darkness))
-        if noise.glare is not None:
-            seen = seen * (1.0 - self._dazzled(s, noise.glare))
+        if dark is not None:
+            seen = seen * (1.0 - s["low_light_strength"] * dark.miss_dark * self._dark_share(s, glare, dark))
+        if glare is not None:
+            seen = seen * (1.0 - self._dazzled(s, glare))
         return viewers._replace(miss=1.0 - seen)
 
-    def _dark_share(self, s: State, noise: PositionNoise, dark: Darkness) -> Any:
+    def _dark_share(self, s: State, glare: Glare | None, dark: Darkness) -> Any:
         """A x A: the share (0 to 1) of missing light of each agent for each viewer (`Darkness`). A lit flashlight adds
         light to its bearer and to those in its beam, and a lamp that faces the viewer is as easy to see as in full
         light (`mapgen.sim.weaponlights`, as of the tick before). A viewer with night vision goggles on misses none."""
         light = self._light[s["area_index"]]
-        if noise.glare is not None:
-            light = glare_module.lit_light(noise.glare, light, self._lit(noise.glare), dark.full_light, jnp)
+        if glare is not None:
+            light = glare_module.lit_light(glare, light, self._lit(glare), dark.full_light, jnp)
         shows: Any = jnp.zeros((light.shape[0], light.shape[0]), jnp.bool_)
         if "beam_light" in s:
             light, shows = light + dark.full_light * s["beam_light"], s["light_shows"]
@@ -1669,6 +1684,7 @@ class JaxBatch:
             self.ends_on_arrival,
             self._fog,
             self._noise,
+            self.low_light,
             tuple(np.asarray(self._stock_viewers).tolist()),
             tuple(statics),
             recorded,
@@ -3636,6 +3652,8 @@ class JaxPolicies:
         self.fire_perception = fire_perception
         # The position-reading switch: seen enemies and seen fire are observed with an error.
         self.position_noise = position_noise
+        # The batch's low light (`Darkness`), which adds to the error; set when the batch is known.
+        self._low_light: Darkness | None = None
         # Whether any gun has a flashlight or a laser; set when the batch is known.
         self._lights = False
         self.recent_fire = recent_fire
@@ -3661,7 +3679,7 @@ class JaxPolicies:
             self._mates_under_fire,
             self._reloads_on_order,
             self.recent_fire,
-            *(() if self.position_noise is None else (self.position_noise,)),
+            *(() if self.position_noise is None else (self.position_noise, self._low_light)),
         )
 
     def _movement_classes(self) -> list[Movement]:
@@ -3758,6 +3776,7 @@ class JaxPolicies:
         index = np.array([g.index[t] for t in self.targets] or [0], dtype=np.int32)
         self._target_index = jnp.asarray(batch.padded(index, 0, (0,)))
         self._ids = jnp.asarray(batch.padded(g.ids.astype(np.int32), -1, (0,)))
+        self._low_light = batch.low_light
         self._light = jnp.asarray(batch.padded(np.array([a.light for a in self.sim_map.areas], np.float32), 0.0, (0,)))
         if batch.bucket is not None:
             self._team_inputs = {
@@ -3946,8 +3965,8 @@ class JaxPolicies:
             depth = self._concealment_depth(core, players, smoke_radius, tick, smoke_life)
             nearest = jnp.argmin(jnp.where(seen_by, squared[players], jnp.inf), axis=0)
             sd = sd + noise.concealment.per_depth * depth[nearest, jnp.arange(depth.shape[1])]
-        if noise.darkness is not None:
-            dark = noise.darkness
+        dark = self._low_light
+        if dark is not None:
             light = self._light[core["area_index"]]
             if self._lights:
                 light = light + dark.full_light * core["beam_light"]
@@ -3959,7 +3978,8 @@ class JaxPolicies:
             goggles = core["night_vision_order"] & core["night_vision_gear"]
             share = weaponlights.dark_share(light, dark.full_light, shows, goggles[players])
             # The team places a target as well as the player that sees it best in the dark.
-            sd = sd + jnp.where(jnp.isfinite(away), dark.per_dark * jnp.where(seen_by, share, 1.0).min(axis=0), 0.0)
+            strength = core["low_light_strength"] * dark.per_dark
+            sd = sd + jnp.where(jnp.isfinite(away), strength * jnp.where(seen_by, share, 1.0).min(axis=0), 0.0)
         noisy = positions + sd[:, None] * jax.random.normal(key, positions.shape, jnp.float32)
         mine = jnp.zeros(positions.shape[0], jnp.bool_).at[players].set(True)
         shown = jnp.where(mine[:, None], positions, noisy)

@@ -30,7 +30,7 @@ def test_the_level1_run_trains_with_every_switch_on() -> None:
     level1, _ = settings_of(read_config(TRAINER / "level1.yaml").level1)
     noise = level1.position_noise
     assert noise is not None
-    assert None not in (noise.concealment, noise.darkness, noise.glare, level1.health_noise)
+    assert None not in (noise.concealment, level1.low_light, noise.glare, level1.health_noise)
     small = dataclasses.replace(level1, learners=2, opponents_count=2, rounds=1, episode_seconds=1.0)
     sim = load_world(BSP)
     tables = explosives.build_tables(sim, MESH)

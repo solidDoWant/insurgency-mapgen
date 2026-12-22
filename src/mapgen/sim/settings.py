@@ -255,6 +255,8 @@ class Darkness:
     the target stands in (`mapgen.sim.lighting`; a map fact, not a knob). At `full_light` or above the share is 0
     and nothing changes. A seen enemy's position gets an extra standard deviation of `per_dark * share`, and the
     enemy is missed with probability `miss_dark * share`. A miss holds for a time (`mapgen.sim.sight.LOOK_SECONDS`).
+    Both are multiplied by the round's strength: training draws it from 0 to 1, so a bot learns to play with and
+    without the effect, and an exam plays `EXAM_LOW_LIGHT`. On a map without light data nothing changes.
     Both sizes are placeholders: people in human
     traces show no effect of this light level, but it says little about how dark a place looks to them (they turn a
     flashlight on almost as often in full light). Stock bots show no effect of light.
@@ -274,6 +276,16 @@ class Darkness:
                 raise SettingsError(f"{name} must be a finite number of at least 0, not {value!r}")
         if self.full_light <= 0.0 or self.miss_dark > 1.0:
             raise SettingsError("full_light must be above 0 and miss_dark at most 1")
+
+
+# What low light hides by default.
+LOW_LIGHT: Final = Darkness()
+# The strength of low light in an exam, as a share of the sizes in `Darkness`.
+EXAM_LOW_LIGHT: Final = 0.5
+# The same as the range that an exam draws from.
+EXAM_LIGHT: Final = (EXAM_LOW_LIGHT, EXAM_LOW_LIGHT)
+# The range that training draws the strength from.
+TRAINING_LOW_LIGHT: Final = (0.0, 1.0)
 
 
 @dataclass(frozen=True)
@@ -334,8 +346,6 @@ class PositionNoise:
     per_second_unseen: float = 20.0
     # Smoke and foliage that hide a target without blocking; None gives none.
     concealment: Concealment | None = None
-    # Low light in the target's area; None gives none.
-    darkness: Darkness | None = None
     # Lights that shine at a viewer and hide what is near them; None gives none.
     glare: Glare | None = None
 

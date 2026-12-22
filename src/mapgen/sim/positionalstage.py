@@ -35,6 +35,7 @@ from mapgen.sim.level0env import Level0Config, Level0State, Observation
 from mapgen.sim.level0exam import exam_config
 from mapgen.sim.positionalexam import scripted_positional
 from mapgen.sim.rehearsal import Rehearsing, ppo_on_mix, warm_pending_critic
+from mapgen.sim.settings import EXAM_LIGHT
 from mapgen.sim.shootstage import shooting_gun
 from mapgen.sim.trainer import (
     TrainConfig,
@@ -170,14 +171,14 @@ class PositionalEnvironment(Rehearsing):
         def policy(obs: Observation, _key: Any) -> IntentArrays:
             return trainer._intent(state.params, obs)
 
-        env = replace(self.train_config, batch=self.config.exam_episodes, holdout=False)
+        env = replace(self.train_config, batch=self.config.exam_episodes, holdout=False, low_light_strength=EXAM_LIGHT)
         kinds = jnp.arange(env.batch) % len(positionalexam.kinds_for(self.train_config))
         seed = self.config.exam_seed
         trainer.write_records(run_dir, step, lambda: positionalexam.rollout(jax.random.key(seed), env, policy, kinds))
 
     def _score(self, policy: Any, holdout: bool, seed: int) -> dict[str, Any]:
         c = self.config
-        env = replace(self.train_config, batch=c.exam_episodes, holdout=holdout)
+        env = replace(self.train_config, batch=c.exam_episodes, holdout=holdout, low_light_strength=EXAM_LIGHT)
         if holdout:
             env = positionalexam.positional_config(exam_config(env, "mixed", c.exam_episodes))
         result: dict[str, float] = {}

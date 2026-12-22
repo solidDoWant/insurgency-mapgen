@@ -29,6 +29,7 @@ from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Level0State, Observation, scripted_policy
 from mapgen.sim.level0exam import exam_config
 from mapgen.sim.rehearsal import Rehearsing, ppo_on_mix, warm_pending_critic
+from mapgen.sim.settings import EXAM_LIGHT
 from mapgen.sim.trainer import (
     TrainConfig,
     Trainer,
@@ -166,13 +167,13 @@ class MoveAndShootEnvironment(Rehearsing):
 
     def record(self, state: _State, step: int, run_dir: Path) -> None:
         """The replay and light records of the training-map exam: the greedy policy."""
-        env = replace(self.train_config, batch=self.config.exam_episodes, holdout=False)
+        env = replace(self.train_config, batch=self.config.exam_episodes, holdout=False, low_light_strength=EXAM_LIGHT)
         seed, policy = self.config.exam_seed, self._policy(state)
         self.trainer.write_records(run_dir, step, lambda: level0env.rollout(jax.random.key(seed), env, policy))
 
     def _score(self, policy: Any, holdout: bool, seed: int) -> dict[str, float]:
         c = self.config
-        env = replace(self.train_config, batch=c.exam_episodes, holdout=holdout)
+        env = replace(self.train_config, batch=c.exam_episodes, holdout=holdout, low_light_strength=EXAM_LIGHT)
         if holdout:
             env = exam_config(env, "mixed", c.exam_episodes)
         scores = shootexam.play_scores(policy, env, seed)

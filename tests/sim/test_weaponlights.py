@@ -22,14 +22,16 @@ EAST, WEST = 0.0, 180.0
 
 def _batch(*, lit_areas: tuple[int, ...] = (), **accessory: bool) -> JaxBatch:
     """64 rounds of one attacker (agent 0) and one defender (agent 1) that see each other, in total darkness but for
-    `lit_areas`, which are in full light. A dark target is missed nine times in ten."""
+    `lit_areas` and the first area, where nobody is: full light there. A dark target is missed nine times in ten."""
     base = corridor_map(sight=4)
-    sim_map = replace(base, areas=tuple(replace(a, light=100.0 if a.id in lit_areas else 0.0) for a in base.areas))
+    sim_map = replace(
+        base, areas=tuple(replace(a, light=100.0 if a.id in (1, *lit_areas) else 0.0) for a in base.areas)
+    )
     agents = [AgentSpec(ATTACK, ((TARGET,),)), AgentSpec(DEFEND, ((SHOOTER,),))]
     init = lambda players: jnp.zeros((2, 3), jnp.float32)  # noqa: E731
     teams = {t: JaxTeam(_record, init, jnp.float32(0)) for t in (ATTACK, DEFEND)}
     dark = Darkness(full_light=100.0, per_dark=0.0, miss_dark=0.9)
-    noise = PositionNoise(near=0.0, per_range=0.0, fire_time=0.0, darkness=dark)
+    noise = PositionNoise(near=0.0, per_range=0.0, fire_time=0.0)
     gun = replace(GUNS["weapon_m4a1"], **accessory)
     return JaxBatch(
         sim_map,
@@ -42,6 +44,8 @@ def _batch(*, lit_areas: tuple[int, ...] = (), **accessory: bool) -> JaxBatch:
             JaxPolicies(sim_map, teams, [TARGET], fire_perception=True, position_noise=noise),
         ),
         ends_on_arrival=False,
+        low_light=dark,
+        low_light_strength=1.0,
     )
 
 

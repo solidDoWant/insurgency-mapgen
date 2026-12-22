@@ -139,7 +139,7 @@ from mapgen.sim.regions import (
     training_ladder_total,
 )
 from mapgen.sim.removedkeys import reject_removed_keys
-from mapgen.sim.settings import DEFAULT_KNOBS, HUMAN_AIM, HUMAN_LIMITS_VERSION_OFFSET, HUMAN_TURN
+from mapgen.sim.settings import DEFAULT_KNOBS, HUMAN_AIM, HUMAN_LIMITS_VERSION_OFFSET, HUMAN_TURN, TRAINING_LOW_LIGHT
 from mapgen.sim.skillsources import starts_group
 from mapgen.sim.walls import outside_areas, wall_slices
 from mapgen.workerpool import trim_heap
@@ -1526,7 +1526,8 @@ class Trainer:
                     **self.sources,
                     **shared_sources(Path(c.extra_region_files), c.extra_region_maps, exported=True),
                 }
-        self.env = self._env(c.rollout_episodes)
+        # Training draws how strong low light is in each episode; the exams keep the default, one strength.
+        self.env = replace(self._env(c.rollout_episodes), low_light_strength=TRAINING_LOW_LIGHT)
         self.stop = threading.Event()
         # `critic_only` is traced, so the critic's warm-up and the training after it share one program.
         self._ppo_step = jax.jit(self._ppo, static_argnames=("steps", "parts", "own_episodes", "sources"))

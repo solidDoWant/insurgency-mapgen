@@ -26,6 +26,7 @@ from mapgen.sim.level1env import (
     Level1Env,
 )
 from mapgen.sim.level1pin import Level0Spec
+from mapgen.sim.perceptionsettings import read_perception
 from mapgen.sim.regions import RegionSource
 from mapgen.sim.settings import Concealment, Darkness, Glare, HealthNoise, PositionNoise
 from mapgen.sim.skillknobs import TeamSkills
@@ -83,7 +84,10 @@ def _in_play(config: Level1Config, **switches: Any) -> Level1Config:
 
 
 def _env(config: Level1Config) -> Level1Env:
-    return Level1Env(_region_map(), config, 5, explosive_tables=_tables())
+    """The env on a map in full light, by the default of `Darkness`."""
+    base = _region_map()
+    lit = replace(base, areas=tuple(replace(a, light=1000.0) for a in base.areas))
+    return Level1Env(lit, config, 5, explosive_tables=_tables())
 
 
 def _shot_from_behind(config: Level1Config) -> tuple[Level1Env, np.ndarray[Any, Any]]:
@@ -152,6 +156,7 @@ def _sees_beside(config: Level1Config, *, smoke: bool = False) -> bool:
         _stand(env, enemy, _offset(SPOT, 60.0), 180.0, 0)
     _set_state(env, "alive", {bearer: True, seen: True, 0: True})
     _set_state(env, "look_yaw", {0: 0.0, seen: 180.0, bearer: 180.0})
+    env.batch.state["low_light_strength"] = np.ones(len(env.batch.keys), np.float32)
     if smoke:
         center, until = np.asarray(env.batch.state["smoke_center"]).copy(), env.batch.state["smoke_until"]
         center[:, 0] = _offset(SPOT, 60.0)
@@ -192,7 +197,7 @@ def _hears_of_a_sighting(config: Level1Config) -> bool:
 
 
 # No area of the map is as bright as this full light, so everything is in the dark.
-DARK = {"position_noise": {**EXACT, "darkness": {"per_dark": 0.0, "miss_dark": 1.0, "full_light": 1e9}}}
+DARK = {"position_noise": EXACT, "low_light": {"per_dark": 0.0, "miss_dark": 1.0, "full_light": 1e9}}
 SMOKED = {"position_noise": {**EXACT, "concealment": {"per_depth": 0.0, "miss_per_depth": 1.0}}}
 DAZZLED = {"position_noise": {**EXACT, "glare": {"range": 1e9, "lit": [3]}}}
 
@@ -223,9 +228,9 @@ FULL: dict[str, Any] = {
     "position_noise": {
         "near": 7.0,
         "concealment": {"per_depth": 0.75, "foliage": [[1.0, 2.0, 3.0, 40.0, 0.5]]},
-        "darkness": {"full_light": 150.0},
         "glare": {"range": 250.0, "lit": [0, 1]},
     },
+    "low_light": {"full_light": 150.0},
     "team_skills": {"mark_noise": 33.0, "callout_chance": 0.25, "callout_delay": 2.0, "callout_jitter": 1.0},
     "voice_lines": True,
 }
@@ -250,11 +255,20 @@ def test_a_training_run_saves_the_settings_and_its_checkpoint_is_pinned_with_the
     assert restored.position_noise == PositionNoise(
         near=7.0,
         concealment=Concealment(per_depth=0.75, foliage=((1.0, 2.0, 3.0, 40.0, 0.5),)),
-        darkness=Darkness(full_light=150.0),
         glare=Glare(range=250.0, lit=(0, 1)),
     )
+    assert restored.low_light == Darkness(full_light=150.0)
     assert restored.team_skills == TeamSkills(33.0, 0.25, 2.0, 1.0)
     assert restored.voice_lines is True
+
+
+def test_darkness_in_its_old_place_is_read_as_low_light() -> None:
+    dark = Darkness(full_light=150.0)
+    old = read_perception({"position_noise": {"near": 7.0, "darkness": {"full_light": 150.0}}})
+    assert old == {"position_noise": PositionNoise(near=7.0), "low_light": dark}
+    # Null there was the default: it does not turn low light off. Null in the new place does.
+    assert "low_light" not in read_perception({"position_noise": {"darkness": None}})
+    assert read_perception({"low_light": None}) == {"low_light": None}
 
 
 def test_two_runs_that_differ_in_one_value_have_different_fingerprints() -> None:
@@ -271,7 +285,7 @@ def test_two_runs_that_differ_in_one_value_have_different_fingerprints() -> None
         {"health_noise__mark": 3.0},
         {"position_noise__near": 8.0},
         {"position_noise__concealment__per_depth": 0.5},
-        {"position_noise__darkness__full_light": 200.0},
+        {"low_light__full_light": 200.0},
         {"position_noise__glare__lit": [2]},
         {"team_skills__mark_noise": 34.0},
         {"voice_lines": False},
@@ -295,7 +309,7 @@ def test_a_checkpoint_without_the_recorded_settings_runs_its_exams_before_a_leve
     [
         ({"position_noise": {"nera": 1.0}}, r"unknown keys for position_noise: nera"),
         ({"position_noise": {"glare": {"cone": 1.0}}}, r"unknown keys for position_noise\.glare: cone"),
-        ({"position_noise": {"darkness": True}}, r"position_noise\.darkness must be a mapping"),
+        ({"low_light": True}, r"low_light must be a mapping"),
         ({"position_noise": {"glare": {"lit": [4]}}}, r"glare\.lit must hold bot numbers from 0 to 3, not \[4\]"),
         ({"position_noise": {"glare": {"lit": 5}}}, r"position_noise\.glare\.lit must be a list, not 5"),
         ({"position_noise": {"glare": {"lit": None}}}, r"position_noise\.glare\.lit must be a list, not None"),

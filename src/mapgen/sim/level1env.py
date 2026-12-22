@@ -157,13 +157,16 @@ from mapgen.sim.policy import DECISION_STEP, ENGAGEMENT_CLASSES, TeamObservation
 from mapgen.sim.regions import Region, RegionSource, sample_regions
 from mapgen.sim.settings import (
     DEFAULT_TRAINING_WAVES,
+    EXAM_LOW_LIGHT,
     HUMAN_AIM,
     HUMAN_TURN,
+    LOW_LIGHT,
     MEASURED_AIM_RANGE,
     ROUND_SERVER,
     Concealment,
     Darkness,
     GameSettings,
+    Glare,
     HealthNoise,
     Level0Knobs,
     PositionNoise,
@@ -280,6 +283,8 @@ class Level1Config:
     # When set, the enemy positions the bots observe carry an error (`mapgen.sim.settings.PositionNoise`) that
     # also grows with the seconds since the enemy was last seen; off, the last seen position is exact.
     position_noise: PositionNoise | None = None
+    # Low light hides a target in a dark area (`mapgen.sim.settings.Darkness`); None gives none.
+    low_light: Darkness | None = LOW_LIGHT
     # The rows of the area set in the observation (`Observation.area_features`); 0 gives none. The static columns
     # come from a cache built once per map, the dynamic ones are computed at each observation.
     area_rows: int = 0
@@ -411,6 +416,8 @@ class Level1Episode:
     knobs: tuple[Level0Knobs, ...]
     settings: GameSettings
     waves: TrainingWaves = DEFAULT_TRAINING_WAVES
+    # The strength of low light in every round (`Darkness`). None, which training gives: each round draws its own.
+    low_light: float | None = EXAM_LOW_LIGHT
 
     def knob_matrix(self, bots: int) -> np.ndarray[Any, Any]:
         """The first `bots` bots' knob values, one row each, in the order of `KNOB_NAMES`."""
@@ -456,7 +463,7 @@ def sample_episode(config: Level1Config, seed: int, bots: int) -> Level1Episode:
     rng = np.random.default_rng(np.random.SeedSequence([seed, 1]))
     knobs = tuple(Level0Knobs(**{n: float(rng.uniform(*KNOB_RANGES[n])) for n in KNOB_NAMES}) for _ in range(bots))
     settings = sample_settings(int(rng.integers(2**31 - 1)), config.settings)
-    return Level1Episode(knobs, settings, sample_training_waves(int(rng.integers(2**31 - 1))))
+    return Level1Episode(knobs, settings, sample_training_waves(int(rng.integers(2**31 - 1))), low_light=None)
 
 
 class Action(NamedTuple):
@@ -1603,6 +1610,8 @@ class Level1Env:
             hull_field=hull_field,
             # With a hull field the eye line decides alone, never a table.
             coarse_sight=hull_field is None,
+            low_light=config.low_light,
+            low_light_strength=self.episode.low_light,
         )
         if "blast_hit_tick" not in self.batch.state:
             # A stage without explosives has the hit marks of gunfire all the same.
@@ -2852,11 +2861,14 @@ class Level1Env:
                 # Cover between the eye and the remembered place adds error. What it hides altogether is not in the
                 # memory: the batch's sight decides that (`mapgen.sim.sight`), as it does for darkness and glare.
                 sd = sd + cover.per_depth * self._remembered_cover(players, where, cover, now)
-            dark = noise.darkness
+            dark = self.batch.low_light
             if dark is not None:
                 # A remembered place in a dark area is as hard to place as a seen one.
-                share = self._dark_share(players, where, np.asarray(enemies)[order], in_sight, noise)
-                sd = sd + dark.per_dark * share
+                share = self._dark_share(
+                    players, where, np.asarray(enemies)[order], in_sight, glare=noise.glare, dark=dark
+                )
+                strength = np.asarray(self.batch.state["low_light_strength"])[:, None, None]
+                sd = sd + strength * dark.per_dark * share
             error = sd[..., None] * np.take_along_axis(
                 _slow_errors(self.seed, now, team, relative.shape), order[..., None], axis=2
             )
@@ -2878,11 +2890,12 @@ class Level1Env:
             "enemy_in_sight": to_device(in_sight & known),
         }
 
-    def _dark_share(self, players: Any, where: Any, agent: Any, in_sight: Any, noise: PositionNoise) -> Any:
+    def _dark_share(
+        self, players: Any, where: Any, agent: Any, in_sight: Any, *, glare: Glare | None, dark: Darkness
+    ) -> Any:
         """R x P x E: the share (0..1) of missing light at each enemy slot's place, whose agent is `agent`; a lit
         flashlight on that agent adds its light. For an agent in sight, the beams that fall on it add theirs, and none
         is missing when its lamp faces the player (`mapgen.sim.weaponlights`). Night vision takes it all away."""
-        glare, dark = noise.glare, noise.darkness or Darkness()
         light = np.array([a.light for a in self.batch.sim_map.areas], np.float32)
         level = light[np.asarray(self.batch.area_at(jnp.asarray(where, jnp.float32)))]
         if glare is not None and glare.lit:
@@ -3541,8 +3554,7 @@ class Level1Env:
     def _own_lights(self) -> np.ndarray[Any, Any]:
         """R x A x `weaponlights.OWN_FIELDS`."""
         light = np.array([a.light for a in self.batch.sim_map.areas], np.float32)
-        noise = self.config.position_noise
-        dark = (noise.darkness if noise is not None else None) or Darkness()
+        dark = self.config.low_light or Darkness()
         return weaponlights.own_fields(self.batch.state, light, dark.full_light)
 
     def step(

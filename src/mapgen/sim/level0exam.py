@@ -29,6 +29,7 @@ import jax
 from mapgen.analyze.output import dumps
 from mapgen.sim.inferbench import DEFAULT_BUDGET_MS
 from mapgen.sim.level0env import MIN_SIGHT_SHARE, Level0Config, Policy, rollout, scores
+from mapgen.sim.settings import EXAM_LIGHT
 
 SCHEMA_NAME: Final = "level0_exam"
 SCHEMA_VERSION: Final = 2
@@ -65,7 +66,14 @@ def exam_config(training: Level0Config, setting: str, batch: int = DEFAULT_BATCH
     ranges = dict(training.knob_ranges)
     if setting != "mixed":
         ranges = {name: (_pinned(setting, lo, hi),) * 2 for name, (lo, hi) in ranges.items()}
-    config = replace(training, holdout=True, batch=batch, knob_ranges=ranges, min_sight_share=MIN_SIGHT_SHARE)
+    config = replace(
+        training,
+        holdout=True,
+        batch=batch,
+        knob_ranges=ranges,
+        min_sight_share=MIN_SIGHT_SHARE,
+        low_light_strength=EXAM_LIGHT,
+    )
     if config.region_sources is not None:
         config = replace(config, vertical_targets=True, min_height_span=max(config.min_height_span, EXAM_HEIGHT_SPAN))
     return config
