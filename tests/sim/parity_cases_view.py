@@ -19,8 +19,8 @@ GOAL: Point = (4 * SPACING, 2 * SPACING, 0.0)
 
 
 def view_cone(level: str) -> float:
-    """How far off the middle of its view a bot sees an enemy, in degrees: at rest, plus 1000 times the same while it
-    remembers an enemy, plus 1e6 times the steps for which it remembers one."""
+    """How far off the middle of its view a bot sees an enemy, in degrees: at rest, plus 1000 times the same in the
+    tick after its gun fired."""
     source = world.yard(sees=True)
     env: Any = world.level1_env(source, START) if level == "level1" else world.level2_env(source, START, GOAL)
     batch, now = env.batch, 1000
@@ -34,30 +34,27 @@ def view_cone(level: str) -> float:
         "round_over": jnp.bool_(False),
     }
 
-    def sees(yaw: Any, last: Any) -> Any:
+    def sees(yaw: Any, target: Any) -> Any:
         mine = {
             **core,
             "view": core["view"].at[0].set(jnp.stack([yaw, 0.0])),
-            "enemy_tick": core["enemy_tick"].at[0].set(last),
+            "fired_at": core["fired_at"].at[0].set(target),
         }
         return batch._sight(mine, jnp.int32(now))[1][0, 1]
 
     look = jax.jit(jax.vmap(sees))
     angles = np.arange(0.5, 180.0)
 
-    def widest(last: int) -> float:
-        seen = np.asarray(look(jnp.asarray(angles, jnp.float32), jnp.full(len(angles), last, jnp.int32)))
+    def widest(target: int) -> float:
+        seen = np.asarray(look(jnp.asarray(angles, jnp.float32), jnp.full(len(angles), target, jnp.int32)))
         assert seen[0]
         assert not seen[-1]
         return float(np.floor(angles[seen].max()) + 1.0)
 
-    rest, attack = widest(-1), widest(now - 1)
+    # The bot shoots at nobody, and then at the enemy, which is player 1.
+    rest, attack = widest(-1), widest(1)
     assert attack < rest
-    ages = np.arange(1, 400)
-    beside = jnp.full(len(ages), (rest + attack) / 2, jnp.float32)
-    wide = np.asarray(look(beside, jnp.asarray(now - ages, jnp.int32)))
-    assert wide[-1]
-    return rest + 1e3 * attack + 1e6 * float(np.argmax(wide))
+    return rest + 1e3 * attack
 
 
 RULES: dict[str, tuple[Callable[[str], float | np.ndarray[Any, Any]], float | None]] = {
