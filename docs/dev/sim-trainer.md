@@ -215,7 +215,7 @@ The audit of every reward term:
 - whether the advantage follows the skill's key action under that same network (turn toward the point, or walk toward the move point). The walking skills compare the return of whole episodes instead, because one step of a walk changes the end of it too little to show.
 - the main exam number of each network before and after the training, on the same exam episodes.
 
-`failures` gives the reasons why a skill does not count as learnable. Each seed must gain at least `LEAST_GAINS` and three standard errors. The tests are `tests/sim/test_learnability_*.py`, one file for each skill (the turn so far). A control hides the input from the network, and the probe must then fail. The probe says that a skill can be learned here. It does not say that a policy is good enough: the exams do.
+`failures` gives the reasons why a skill does not count as learnable. Each seed must gain at least `LEAST_GAINS` and three standard errors. The tests are `tests/sim/test_learnability_*.py`, one file for each skill (the turn, static fire and track so far). A control hides the input from the network, and the probe must then fail. The probe says that a skill can be learned here. It does not say that a policy is good enough: the exams do.
 
 A skill trains with half of its episodes easy (`Level0Config.easy_share`): the bot starts near the point it has to look at. A new network that starts anywhere in the circle is paid for about 1 episode in 200. An exam has no easy episodes.
 
