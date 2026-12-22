@@ -508,7 +508,7 @@ def test_a_learner_gets_the_impacts_it_saw_relative_to_itself() -> None:
 
 def test_a_learner_feels_its_own_suppression_where_a_hook_plays_it() -> None:
     env = _env(MANY)
-    assert env.observation().own_suppression is None
+    assert not np.asarray(env.observation().own_suppression).any()
     level = np.zeros(np.shape(env.batch.state["alive"]), np.float32)
     level[:, 0] = 60.0
     env.batch.state["suppression"] = level
@@ -772,7 +772,8 @@ def test_a_bot_reads_the_hurt_bit_and_the_flash_of_a_hit_with_the_default_settin
     env.play(None, seconds=0.2)
     obs = env.observation()
     assert (np.asarray(obs.health)[:, 0] == HURT).all()
-    assert (np.asarray(obs.health_age) == 0.0).all()
+    # Only of the bot that was hurt here: the fight goes on, and a round may hit another one meanwhile.
+    assert (np.asarray(obs.health_age)[:, 0] == 0.0).all()
 
 
 def test_with_the_switch_on_the_view_turns_no_faster_than_the_motor_limit_a_tick() -> None:
