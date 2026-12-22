@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from mapgen.sim import ledger
+from mapgen.sim import ledger, level1env
 from mapgen.sim.healthbit import HURT, UNHURT
 from mapgen.sim.jaxsightmemory import NEVER
 from mapgen.sim.level1env import LEARNER_TEAM, Level1Env, _call_draws
@@ -315,7 +315,9 @@ def test_a_mark_reaches_only_teammates_within_950_units() -> None:
     assert _marking(env, range(300, 330), away=MARK_RANGE + 1.0)[0].size == 0
 
 
-def test_a_mark_fills_the_enemy_slot_of_a_teammate_and_none_does_without_the_chance() -> None:
+def test_a_mark_fills_the_enemy_slot_of_a_teammate(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The learners of this map stand up to its whole length apart, and the range has a test of its own.
+    monkeypatch.setattr(level1env, "MARK_RANGE", 1e6)
     skills = TeamSkills(callout_chance=0.0, callout_delay=0.0, callout_jitter=0.0, mark_chance=1.0)
     filled, _, ages = _slot_filled_after(skills)
     assert (filled == 0).all()
