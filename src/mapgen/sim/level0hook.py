@@ -1577,7 +1577,7 @@ class Level0Hook:
             prone=None if intents.prone is None else intents.prone & ~near,
         )
 
-    def _route_intents(self, batch: JaxBatch, core: State, own: State, sight: Any, tick: Any) -> IntentArrays:
+    def _route_intents(self, batch: JaxBatch, core: State, own: State, sight: Any, tick: Any) -> IntentArrays:  # noqa: PLR0915
         """The scripted bots' intents this tick (the scripted level 0's order): go to the next area of the walk
         their policy chose (or of the route the host set, `JaxBatch.set_route`), read from the area they stand in,
         and to the goal once there. The stance and the aimed agent are the policy's orders (`TeamOrders`, in the

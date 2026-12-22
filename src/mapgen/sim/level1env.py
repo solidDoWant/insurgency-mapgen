@@ -2055,7 +2055,7 @@ class Level1Env:
                 off = jnp.zeros(players, jnp.bool_)
                 hold = jnp.full(players, PEEK_HOLD, jnp.float32)
                 mode = jnp.full(players, FIRE_WEAPON, jnp.int32)
-                flags = {n: off for n in ("bipod", "prone", "sights", *_CHARGE_ASKS)}
+                flags = dict.fromkeys(("bipod", "prone", "sights", *_CHARGE_ASKS), off)
                 keep = jnp.full(players, -1, jnp.int32)
                 order = order._replace(switch_to=keep, primitive_hold=hold, fire_mode=mode, **flags)
             return LearnerState(GoalState(*action), skill_state(players, agents, ROUTE_WIDTH), order)
