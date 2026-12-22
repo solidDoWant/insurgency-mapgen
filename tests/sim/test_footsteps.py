@@ -14,7 +14,8 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.fireperception import WALL_DB, gunshot_gain
 from mapgen.sim.level1env import Level1Env
 from mapgen.sim.level1learned import flat_input
-from mapgen.sim.movement import CROUCH_WALK_SPEED, MAX_CROUCH_SPEED, RUN_SPEED, SPRINT_SPEED, WALK_SPEED
+from mapgen.sim.limits import MAX_CROUCH_SPEED
+from mapgen.sim.movement import CROUCH_WALK_SPEED, RUN_SPEED, SPRINT_SPEED, WALK_SPEED
 from tests.sim.test_level1env import _config, _goto, _region_map, _tables
 
 
@@ -128,7 +129,9 @@ def test_the_rows_hold_the_newest_steps_and_put_enemies_before_teammates() -> No
 
 
 def test_a_learner_hears_a_bot_that_runs_in_the_batch_and_the_input_grows_only_with_the_switch() -> None:
-    env, off = (Level1Env(_region_map(), _config(1, footsteps=on), 3, explosive_tables=_tables()) for on in (True, False))
+    env, off = (
+        Level1Env(_region_map(), _config(1, footsteps=on), 3, explosive_tables=_tables()) for on in (True, False)
+    )
     assert off.observation().step_heard_known is None
     assert flat_input(env.observation()).shape[-1] - flat_input(off.observation()).shape[-1] == 4 * 4
     assert not np.asarray(env.observation().step_heard_known).any()
