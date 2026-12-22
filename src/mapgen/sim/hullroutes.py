@@ -49,7 +49,7 @@ from mapgen.workerpool import worker_pool
 logger = logging.getLogger(__name__)
 
 SCHEMA_NAME: Final = "mapgen.sim.hull-links"
-SCHEMA_VERSION: Final = 9
+SCHEMA_VERSION: Final = 10
 _SUFFIX: Final = ".simhull.json"
 # How far outside a door's box a face may reach and still count as the door's own (units).
 _DOOR_BOX_SLACK: Final = 0.5
@@ -824,15 +824,21 @@ def _door_links(sim: SimMap) -> frozenset[tuple[int, int]]:
     )
 
 
-def _without_doors(sim: SimMap, mesh: CollisionMesh) -> CollisionMesh:
-    """`mesh` without the faces that lie wholly inside the box of a door a player opens or of a breakable."""
-    boxes = [(d.mins, d.maxs) for d in sim.doors if d.kind != "door" or player_can_open(d)]
+def without_doors(sim: SimMap, mesh: CollisionMesh, *, breakables: bool = False) -> CollisionMesh:
+    """`mesh` without the faces that lie wholly inside the box of a door a player opens or, with `breakables`, of a
+    breakable."""
+    boxes = [(d.mins, d.maxs) for d in sim.doors if (breakables and d.kind != "door") or player_can_open(d)]
     corners = mesh.vertices[mesh.faces]
     inside = np.zeros(len(mesh.faces), np.bool_)
+    normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
     for low, high in boxes:
-        inside |= ((corners >= np.array(low) - _DOOR_BOX_SLACK) & (corners <= np.array(high) + _DOOR_BOX_SLACK)).all(
-            axis=(1, 2)
-        )
+        a, b = np.array(low), np.array(high)
+        within = ((corners >= a - _DOOR_BOX_SLACK) & (corners <= b + _DOOR_BOX_SLACK)).all(axis=(1, 2))
+        # A face of the frame can lie on the box too. It faces the door, and the door's own faces look out of the box.
+        on_low = (np.abs(corners - a) <= _DOOR_BOX_SLACK).all(axis=1) & (normals > 0)
+        on_high = (np.abs(corners - b) <= _DOOR_BOX_SLACK).all(axis=1) & (normals < 0)
+        flat = np.abs(normals) > 0.99 * np.linalg.norm(normals, axis=1, keepdims=True)
+        inside |= within & ~((on_low | on_high) & flat).any(axis=1)
     keep = ~inside
     return CollisionMesh(
         mesh.vertices,
@@ -854,7 +860,8 @@ def _passable_through_doors(
     if not doored:
         return blocked
     edges = tuple(e for e in sim.edges if (e.source, e.target) in doored)
-    still = blocked_links(replace(sim, edges=edges, doors=()), _without_doors(sim, mesh), honour_no_hull=honour_no_hull)
+    open_mesh = without_doors(sim, mesh, breakables=True)
+    still = blocked_links(replace(sim, edges=edges, doors=()), open_mesh, honour_no_hull=honour_no_hull)
     return (blocked - doored) | still
 
 

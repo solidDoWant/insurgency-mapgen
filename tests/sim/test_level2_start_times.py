@@ -14,7 +14,14 @@ from mapgen.sim.level2env import KNOB_RANGES, LEVEL2_STAGES, Level2Config, Level
 from mapgen.sim.level2policy import SLOTS
 from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.map import SimObjective, SimStage, SimZone
-from mapgen.sim.ordercontract import GOAL_HOLD, GOAL_LEAVE, GOAL_MOVE, GOAL_TAKE
+from mapgen.sim.ordercontract import (
+    GOAL_HOLD,
+    GOAL_LEAVE,
+    GOAL_MOVE,
+    GOAL_STATUS_BLOCKED,
+    GOAL_STATUS_IN_PROGRESS,
+    GOAL_TAKE,
+)
 from tests.sim import parity_world as world
 from tests.sim.test_hull_clip import SIDE
 
@@ -141,3 +148,13 @@ def test_every_area_the_commander_can_name_is_one_a_bot_walks_to() -> None:
     env.set_orders(_order(goal_kind=(GOAL_MOVE,) * 2, area=(zone[1],) * 2))
     _path(env, 60)
     assert int(env.batch.area_ids[0, 0]) == zone[1]
+
+
+def test_an_order_to_an_area_that_no_walk_goes_to_reports_blocked(monkeypatch: pytest.MonkeyPatch) -> None:
+    env, lost = _fresh(), ENEMY - 1
+    # The routes and hold places of the small yard name every area, so one is taken out.
+    monkeypatch.setattr(env, "_walkable", env._walkable - {lost})
+    env.set_orders(_order(goal_kind=(GOAL_MOVE,) * 2, area=(GOAL, lost)))
+    env.tick()
+    status = np.asarray(env.observation().goal_status)[0]
+    assert status.tolist() == [GOAL_STATUS_IN_PROGRESS, GOAL_STATUS_BLOCKED]

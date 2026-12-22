@@ -222,6 +222,8 @@ class SimDoor:
     crossings: tuple[tuple[int, int], ...]
     # The entity's `hammerid` key, which the puppet plugin also reads; None when the entity has none.
     hammerid: int | None = None
+    # A door that swings instead of sliding: it opens on touch in another time.
+    rotating: bool = False
 
 
 @dataclass(frozen=True)
@@ -801,6 +803,7 @@ def read_doors(bsp_path: Path, nav: NavMesh) -> tuple[SimDoor, ...]:
                 closed=not item["starts_open"] if is_door else True,
                 crossings=tuple((a, b) for a, b in crossing_connections(nav, (low, high))),
                 hammerid=item["_hammerid"],
+                rotating=is_door and item["open_angle"] is not None,
             )
         )
     return tuple(sorted(found, key=lambda d: d.entity))
@@ -1008,6 +1011,7 @@ def sim_map_document(sim: SimMap) -> dict[str, object]:
                 "closed": d.closed,
                 "crossings": [list(c) for c in d.crossings],
                 **({} if d.hammerid is None else {"hammerid": d.hammerid}),
+                **({"rotating": True} if d.rotating else {}),
             }
             for d in sim.doors
         ],
@@ -1180,6 +1184,7 @@ def read_sim_map(path: Path, bsp_path: Path | None = None) -> SimMap:
                 d["closed"],
                 tuple((c[0], c[1]) for c in d["crossings"]),
                 d.get("hammerid"),
+                bool(d.get("rotating", False)),
             )
             for d in doc.get("doors", [])
         )

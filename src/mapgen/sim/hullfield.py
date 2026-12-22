@@ -101,12 +101,18 @@ def honour_no_hull_setting() -> bool:
 class HullField:
     """`floors` (nx x ny x LAYERS, -inf where no floor) and `free` (the same shape) over the grid whose cell
     (0, 0) is at `origin` (x, y). `materials` (the same shape) holds, for each floor, the material code of the
-    solid under it (`UNKNOWN_MATERIAL` where there is no floor), and is None for a field built without codes."""
+    solid under it (`UNKNOWN_MATERIAL` where there is no floor), and is None for a field built without codes.
+
+    With doors that a player opens, `gates` holds them (`mapgen.sim.doors.DoorGates`) and `passage` is the field without
+    them, which a hull moves against. The field itself keeps them closed, for sight. Without such doors both
+    are None."""
 
     origin: npt.NDArray[np.float32]
     floors: npt.NDArray[np.float32]
     free: npt.NDArray[np.float32]
     materials: npt.NDArray[np.uint8] | None = None
+    passage: HullField | None = None
+    gates: Any = None
 
 
 @dataclass(frozen=True)

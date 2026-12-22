@@ -442,7 +442,11 @@ class Level2Environment:
     def maps(self) -> tuple[dict[str, SimMap], dict[str, SimMap]]:
         if self._maps is None:
             train, hold = _load(self._paths[0]), _load(self._paths[1])
-            refuse_routeless_stages({**train, **hold}, self.config.level2_routeless_stages)
+            # The links as the stage plays them, without those through glass or a door that no player opens. Every
+            # objective stays in, so the message numbers the stages of the map.
+            whole = replace(self.stage.features, objectives="all", stages=None)
+            played = {name: whole.play_map(sim) for name, sim in {**train, **hold}.items()}
+            refuse_routeless_stages(played, self.config.level2_routeless_stages)
             self._maps = (train, hold)
         return self._maps
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 import jax
@@ -14,6 +15,7 @@ import numpy as np
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import hullfield, hullroutes, lowcover
 from mapgen.sim.curriculum import TERRAIN_KINDS
+from mapgen.sim.doors import gates_of
 from mapgen.sim.micromaps import MicroMap
 from mapgen.sim.regions import LINK_SAMPLES, SIGHT_GRID, Region, RegionSource, floor_at
 from mapgen.sim.terrain import edge_terrain
@@ -166,7 +168,7 @@ def region_hull_field(
     if mesh is None or bounds is None:
         return None
     assert source is not None
-    key: tuple[Any, ...] = (m.name, m.area_ids, honour_no_hull, source.digest)
+    key: tuple[Any, ...] = (m.name, m.area_ids, honour_no_hull, source.digest, source.sim.doors)
     if low_cover:
         key += ("cover",)
     if key not in _FIELDS:
@@ -179,7 +181,16 @@ def region_hull_field(
             triangles = _triangles(m.map_name, mesh, honour_no_hull)
             if low_cover:
                 triangles = lowcover.with_cover(triangles, lowcover.cover_boxes(m))
-            _FIELDS[key] = hullfield.build_field(triangles, box, span)
+            built = hullfield.build_field(triangles, box, span)
+            gates = gates_of(source.sim, (*box[:2], span[0]), (*box[2:], span[1]))
+            if gates is not None:
+                open_mesh = hullfield.mesh_triangles(
+                    hullroutes.without_doors(source.sim, mesh), honour_no_hull=honour_no_hull
+                )
+                if low_cover:
+                    open_mesh = lowcover.with_cover(open_mesh, lowcover.cover_boxes(m))
+                built = replace(built, passage=hullfield.build_field(open_mesh, box, span), gates=gates)
+            _FIELDS[key] = built
     return _FIELDS[key]
 
 

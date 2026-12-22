@@ -47,6 +47,7 @@ from jax.core import Tracer
 from mapgen.sim import bipod, level0recoil
 from mapgen.sim import rays as ray_ring
 from mapgen.sim.constants import TICK
+from mapgen.sim.doors import walk_through
 from mapgen.sim.guns import GUNS
 from mapgen.sim.hullfield import (
     STANCE_HEIGHTS,
@@ -690,6 +691,9 @@ class Level0Hook:
             "seen_times": np.full((rounds, learned, SIGHTINGS), np.nan, np.float32),
             "seen_points": np.zeros((rounds, learned, SIGHTINGS, 3), np.float32),
         }
+        if self.field is not None and self.field.gates is not None:
+            # The time from which each door stands open (`mapgen.sim.doors.walk_through`).
+            tree["doors"] = np.full((rounds, len(self.field.gates.opens)), -np.inf, np.float32)
         if self.recoil_tables is not None:
             tree["recoil"] = jax.tree.map(np.asarray, _stack(_one_recoil(), rounds, learned))
         leaves, self._tree = jax.tree_util.tree_flatten(tree)
@@ -833,6 +837,11 @@ class Level0Hook:
         crouched = _crouched(moved, intents)
         toward = jnp.where(has_walk, where, -1)
         falls = live & (mine["climb_link"] < 0)
+        doors = mine.get("doors")
+        if doors is not None:
+            assert self.field is not None
+            gates = jax.tree.map(jnp.asarray, self.field.gates)
+            target, doors = walk_through(gates, doors, positions[p], target, live, now)
         new_position, floors = self._players_move(
             batch, positions[p], target, crouched, live, toward, mine["fall_speed"], falls
         )
@@ -894,6 +903,8 @@ class Level0Hook:
         }
         if "recoil" in mine:
             tree["recoil"] = mine["recoil"]
+        if doors is not None:
+            tree["doors"] = doors
         leaves = jax.tree_util.tree_leaves(tree)
         out = {**rest, **dict(zip(names, leaves, strict=True))}
         return core, {**out, **{k: own[k] for k in PICKUP_LEAVES if k in own}}
@@ -1152,7 +1163,8 @@ class Level0Hook:
             return jnp.concatenate([xy, batch._height_at(area, xy)[:, None]], axis=-1)
         # The hull moves against the collision mesh, as in level 0's own environment: it stops at a wall, climbs at
         # most a stair step and falls down a drop.
-        grid = (jnp.asarray(self.field.floors), jnp.asarray(self.field.free), jnp.asarray(self.field.origin))
+        field = self.field if self.field.passage is None else self.field.passage
+        grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
         height = jnp.where(crouched, STANCE_HEIGHTS[1], STANCE_HEIGHTS[0])
         return jax.vmap(lambda a, b, h: hull_move_substeps(grid, a, b, h))(start, target, height)
 
