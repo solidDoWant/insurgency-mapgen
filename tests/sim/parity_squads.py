@@ -361,6 +361,7 @@ def _env_level1() -> Level1Env:
         hull_field=world.field_of(source),
     )
     world.set_carry(env, asked)
+    world.wait_whole_step(env)
     _dress(env)
     return env
 
@@ -470,6 +471,7 @@ def health_behind(level: str) -> tuple[float, float]:
         has=jnp.arange(4) == MATE,
         target=nobody + FOE,
         distance=jnp.full(4, 150.0, jnp.float32),
+        walls=jnp.where(jnp.eye(4, dtype=jnp.bool_), jnp.inf, 0.0),
     )
     lost = 1000.0 - np.asarray(after["health"])
     return float(lost[FOE]), float(lost[ARMOURED_FOE])

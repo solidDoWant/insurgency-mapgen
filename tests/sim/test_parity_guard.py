@@ -26,9 +26,9 @@ import pytest
 
 from mapgen.sim import jaxdrops, jaxguns
 from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH
-from mapgen.sim.jaxguns import NONE
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
 from mapgen.sim.regions import RegionSource
+from tests.sim import parity_course as course
 from tests.sim import parity_puppets as puppets
 from tests.sim import parity_squads as squads
 from tests.sim import parity_world as world
@@ -38,51 +38,17 @@ Level = Literal["level1", "level2"]
 Samples = np.ndarray[Any, Any]
 LEVELS: tuple[Level, ...] = ("level1", "level2")
 ARRIVED = 2.0  # units from the goal that count as there
-FLAT_START: Point = (192.0, 0.0, 0.0)
-FLAT_GOAL: Point = (192.0, 192.0, 0.0)
-PLATEAU_START: Point = (96.0, 0.0, world.PLATEAU)
-TOP: Point = (96.0, 0.0, world.STAIR_TOP)
-FLOOR: Point = (192.0, 0.0, 0.0)
 
 
 @functools.cache
-def _yard(kind: str) -> RegionSource:
-    if kind == "stairs":
-        return world.yard(world.STAIR_TOP, stairs=True)
-    if kind.startswith("flooded"):
-        return world.flooded(world.yard(), float(kind.removeprefix("flooded_")))
-    return world.yard(ladder=kind == "ladder", wall=kind == "wall")
+def _yard() -> RegionSource:
+    return world.yard()
 
 
-def _across(level: str, source: RegionSource, start: Point, target: Point, steps: int) -> Trace:
-    if level == "level0_across":
-        return world.run_level0(source, start, target, steps, across=True)
-    if level == "level2_across":
-        return world.run_level2_across(world.yard(sees=True), start, target, steps)
-    return world.run_level1_across(source, start, target, steps)
-
-
-@functools.cache
-def _trace(kind: str, level: str, start: Point, goal: Point, steps: int) -> Trace:
-    source = _yard(kind)
-    target = world.center_of(source, goal)
-    if level == "level0":
-        return world.run_level0(source, start, target, steps)
-    if level == "level1":
-        return world.run_level1(source, start, target, steps)
-    if level.endswith("_across"):
-        return _across(level, source, start, target, steps)
-    if level == "level1_opponent":
-        return world.run_level1_opponent(source, start, target, steps)
-    if level == "level2_defender":
-        return world.run_level2(source, start, target, steps, side="defend")
-    return world.run_level2(source, start, target, steps)
-
-
-def _steps_to_arrive(trace: Trace, goal: Point) -> float:
-    """The first step at which the learner is within `ARRIVED` of `goal` in the plane; one past the last when never."""
-    gap = np.linalg.norm(trace.positions[:, :2] - np.asarray(goal[:2]), axis=-1)
-    return float(np.argmax(gap <= ARRIVED)) if (gap <= ARRIVED).any() else float(len(gap))
+def _steps_to_arrive(level: str, route: str) -> float:
+    """The first step at which the walker is within `ARRIVED` of its goal in the plane; one past the last when never."""
+    gap = np.linalg.norm(course.of(level)[route].positions[:, :2] - np.asarray(course.ROUTES[route].goal[:2]), axis=-1)
+    return _first_step(gap <= ARRIVED)
 
 
 def _recoil_corrected(ticks: int, level: str) -> float:
@@ -110,18 +76,22 @@ def _first_step(mask: np.ndarray) -> float:
     return float(np.argmax(mask)) if mask.any() else float(len(mask))
 
 
+def _walked(level: str, route: str, steps: int = 10) -> float:
+    """The flat distance from the start of `route` after `steps` steps (a second)."""
+    start = np.asarray(course.ROUTES[route].start[:2])
+    return float(np.linalg.norm(course.of(level)[route].positions[steps - 1, :2] - start))
+
+
 def _flat_walk(level: str) -> float:
-    """The flat distance walked in one second on a flat floor."""
-    trace = _trace("flat", level, FLAT_START, FLAT_GOAL, 12)
-    return float(np.linalg.norm(trace.positions[9, :2] - np.asarray(FLAT_START[:2])))
+    """The flat distance walked in the first second on a flat floor."""
+    return _walked(level, "flat")
 
 
 def _wall_walk(level: str) -> float:
     """How far a bot gets in two seconds towards a goal behind a wall."""
-    trace = _trace("wall", level, FLAT_START, FLAT_GOAL, 20)
-    reached = float(trace.positions[:, 1].max())
+    reached = course.farthest(level, "tall_wall", 20)
     # The field stops a hull to within one of its cells.
-    assert reached <= world.WALL - HULL_HALF_WIDTH + CELL, "the bot is in the wall"
+    assert reached <= course.TO_TALL_WALL - HULL_HALF_WIDTH + CELL, "the bot is in the wall"
     return reached
 
 
@@ -146,23 +116,44 @@ def _sight_board(level: str) -> float:
     return world.board_sight(level, broken=False) + 100.0 * world.board_sight(level, broken=True)
 
 
-def _wade(depth: int, level: str) -> float:
-    """The flat distance walked in one second on a flat floor under `depth` units of water."""
-    trace = _trace(f"flooded_{depth}", level, FLAT_START, FLAT_GOAL, 12)
-    return float(np.linalg.norm(trace.positions[9, :2] - np.asarray(FLAT_START[:2])))
+def _wade(route: str, level: str) -> float:
+    """The flat distance walked in the first second on a flat floor under water, along `route`."""
+    return _walked(level, route)
+
+
+def _run(level: str) -> Callable[[RegionSource, Point, Point, int], Trace]:
+    """How the bot of `level` walks on a map of its own."""
+    return {
+        "level0": world.run_level0,
+        "level1": world.run_level1,
+        "level1_opponent": world.run_level1_opponent,
+        "level2": world.run_level2,
+        "level2_defender": functools.partial(world.run_level2, side="defend"),
+    }[level]
 
 
 def _drowning(level: str) -> float:
     """The health lost in 13.5 seconds under water far over the head of a bot."""
-    return float(_trace("flooded_300", level, FLAT_START, FLAT_GOAL, 135).lost[-1])
+    source = world.flooded(world.yard(), 300.0)
+    goal = world.center_of(source, (FLAT_START[0], 2 * world.SPACING, 0.0))
+    # A map of its own: a walk this long on the map of the other walks would end a round of level 2 by capture.
+    return float(_run(level)(source, FLAT_START, goal, 135).lost[-1])
 
 
 def _side_walk(level: str) -> float:
     """The flat distance walked in one second by a bot that owns its view and keeps it at a right angle to its walk."""
-    trace = _trace("flat", "level0_across" if level == "level0" else level + "_across", FLAT_START, FLAT_GOAL, 12)
-    return float(np.linalg.norm(trace.positions[9, :2] - np.asarray(FLAT_START[:2])))
+    if level == "level2":
+        # A bot of level 2 looks at the enemy it sees, so its walk leads past one.
+        start, goal = (2 * world.SPACING, 0.0, 0.0), (2 * world.SPACING, 2 * world.SPACING, 0.0)
+        walk = world.run_level2_across(world.yard(sees=True), start, goal, 12)
+        walk = course.from_first_move("across", start, walk)
+        return float(np.linalg.norm(walk.positions[9, :2] - np.asarray(start[:2])))
+    return _walked(level, "across")
 
 
+FLAT_START: Point = (192.0, 0.0, 0.0)
+FLOOR: Point = (192.0, 0.0, 0.0)
+PLATEAU_START: Point = (96.0, 0.0, world.PLATEAU)
 # Told to stand up again after 0.4 s, a bot still has to wait until the game lets it leave prone.
 GAITS = {
     "sprint": world.Gait(SPRINT_SPEED),
@@ -183,21 +174,21 @@ def _gait(name: str, steps: int, level: str, *, roof: bool = False) -> float:
 
 def _stair_up(level: str) -> float:
     """The steps to walk up a flight of steps to the plateau."""
-    return _steps_to_arrive(_trace("stairs", level, FLOOR, TOP, 40), TOP)
+    return _steps_to_arrive(level, "stairs_up")
 
 
 def _stair_down(level: str) -> float:
-    return _steps_to_arrive(_trace("stairs", level, TOP, FLOOR, 40), FLOOR)
+    return _steps_to_arrive(level, "stairs_down")
 
 
 def _drop_damage(level: str) -> float:
     """The health lost walking off the plateau."""
-    return float(_trace("flat", level, PLATEAU_START, FLOOR, 40).lost[-1])
+    return float(course.of(level)["drop"].lost[-1])
 
 
 def _drop_landing(level: str) -> float:
     """The steps from the start to standing on the floor below the plateau."""
-    return _first_step(_trace("flat", level, PLATEAU_START, FLOOR, 40).positions[:, 2] <= 1.0)
+    return _first_step(course.of(level)["drop"].positions[:, 2] <= 1.0)
 
 
 def _landing_view(level: str) -> float:
@@ -208,19 +199,26 @@ def _landing_view(level: str) -> float:
 
 def _drop_drift(level: str) -> float:
     """How far past its goal, just under the plateau, the learner lands: nothing in the air stops it there."""
-    places = _trace("flat", level, PLATEAU_START, FLOOR, 40).positions
+    source = world.yard()
+    places = _run(level)(source, PLATEAU_START, world.center_of(source, FLOOR), 40).positions
     return float(places[int(np.argmax(places[:, 2] <= 1.0)), 0]) - FLOOR[0]
 
 
 def _ladder_mounts(level: str) -> float:
-    """The height reached up a ladder in eight seconds."""
-    return float(_trace("ladder", level, FLOOR, (96.0, 0.0, world.PLATEAU), 80).height())
+    """The height up a ladder 7.5 s after the first move: the walker falls off its top and climbs it again."""
+    return float(course.of(level)["ladder"].positions[74, 2])
 
 
 def _ladder_climb(level: str) -> float:
     """The steps until the learner stands at the top of the ladder."""
-    trace = _trace("ladder", level, FLOOR, (96.0, 0.0, world.PLATEAU), 80)
-    return _first_step(trace.positions[:, 2] >= world.PLATEAU - 1.0)
+    return _first_step(course.of(level)["ladder"].positions[:, 2] >= world.PLATEAU - 1.0)
+
+
+def _step_height(level: str) -> float:
+    """The height reached where a step of 18 units is in the way, plus 100 times that for a step of 19 units."""
+    low, high = course.of(level)["low_step"], course.of(level)["high_step"]
+    assert np.abs(high.positions[-1, 0] - course.ROUTES["high_step"].start[0]) > 10.0, "it walked to the step"
+    return low.height() + 100.0 * high.height()
 
 
 def _shot(level: str, armour: str, yaw: float) -> float:
@@ -329,8 +327,8 @@ def _fired_under_water(level: str) -> float:
 
 def _first_reload(trace: puppets.Puppets) -> tuple[int, int]:
     """The step the first reload starts and the step after it ends."""
-    start = int(_first_step(trace.kind != NONE))
-    return start, start + int(_first_step(trace.kind[start:] == NONE))
+    start = int(_first_step(trace.kind != jaxguns.NONE))
+    return start, start + int(_first_step(trace.kind[start:] == jaxguns.NONE))
 
 
 def _reload_steps(trace: puppets.Puppets) -> float:
@@ -370,7 +368,7 @@ def _reload_time(level: str) -> float:
 def _reload_start(level: str) -> float:
     """The steps a gun reloads when nothing asks, and the rounds it holds at the end."""
     trace = _gun(level, "never_reloads")
-    return float((trace.kind != NONE).sum() * 100 + trace.clip[-1])
+    return float((trace.kind != jaxguns.NONE).sum() * 100 + trace.clip[-1])
 
 
 def _round_by_round_reload(level: str) -> float:
@@ -428,7 +426,7 @@ def _lean_waits(level: str) -> float:
 
 
 def _sight(level: str) -> float:
-    source = _yard("plain")
+    source = _yard()
     return {"level0": world.sight_level0, "level1": world.sight_level1, "level2": world.sight_level2}[level](source)
 
 
@@ -440,7 +438,7 @@ def _sight_door(level: str) -> float:
 
 def _sight_same_area(level: str) -> float:
     look = {"level0": world.sight_level0, "level1": world.sight_level1, "level2": world.sight_level2}
-    seen = look[level](_yard("plain"), world.SAME_AREA_PAIRS)
+    seen = look[level](_yard(), world.SAME_AREA_PAIRS)
     assert seen == 1.0, f"{level}: two bots in the open in one area do not see each other"
     return seen
 
@@ -448,7 +446,7 @@ def _sight_same_area(level: str) -> float:
 @functools.cache
 def obscured(kind: str, level: str) -> float:
     """Sight past the obscurant `kind`: one bit for a pair it lets through, one for a pair it hides."""
-    source = world.lit(_yard("plain")) if kind == "darkness" else _yard("plain")
+    source = world.lit(_yard()) if kind == "darkness" else _yard()
     look = {"level0": world.obscured_level0, "level1": world.obscured_level1, "level2": world.obscured_level2}
     return look[level](source, kind)
 
@@ -466,6 +464,29 @@ def _rack_wait(level: str) -> float:
     trace = _gun(level, "spawned")
     waits = iter(trace.wait[1:])
     return world.rack_measure(float(trace.wait[0]), lambda: float(next(waits)))
+
+
+def _lanes(level: str, *names: str) -> float:
+    """The units that the walkers of these lanes get along them, plus 1000, 2000, 4000... for each lane whose two ends
+    see each other."""
+    walked = sum(course.progress(level, name) for name in names)
+    return walked + sum(1000.0 * 2**k for k, name in enumerate(names) if course.seen(level, name))
+
+
+def _sight_through(level: str) -> float:
+    """The lanes whose two ends see each other, one bit each."""
+    return float(sum(2**k for k, name in enumerate(course.LANES) if course.seen(level, name)))
+
+
+def _walls(*names: str) -> tuple[Callable[[str], float], float]:
+    """The case of the rule that these lanes play. A walker that a wall stops ends its lane at least 64 units short."""
+    return lambda level: _lanes(level, *names), 30.0
+
+
+def _players_block(level: str) -> float:
+    """How far a bot has walked after 0.6 s toward an enemy who stands in its way. (A scripted bot that is stuck for
+    longer steps aside, as a rule of its own.)"""
+    return _walked(level, "blocked", 6)
 
 
 # Rounds at the chest of a standing target. At the rifle's distances a bit under half of the rounds hit, so a wider or a
@@ -728,14 +749,27 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "stair_down_steps": (_stair_down, 0.0),
     "drop_damage": (_drop_damage, 0.01),
     "drop_landing_steps": (_drop_landing, 0.0),
-    "wade_distance": (functools.partial(_wade, 20), 1.0),
-    "deep_wade_distance": (functools.partial(_wade, 50), 1.0),
+    "wade_distance": (functools.partial(_wade, "wade"), 1.0),
+    "deep_wade_distance": (functools.partial(_wade, "deep_wade"), 1.0),
     "drowning_health": (_drowning, 0.0),
     "fired_under_water": (_fired_under_water, 0.0),
     "landing_view": (_landing_view, 0.01),
     "drop_drift": (_drop_drift, 1.0),
     "ladder_height": (_ladder_mounts, 1.0),
     "ladder_climb_steps": (_ladder_climb, 0.0),
+    "step_height": (_step_height, 0.5),
+    "players_block": (_players_block, 3.0),
+    "wall_toggle": _walls("wall_toggle", "wall_toggle_unseen"),
+    "clip": _walls("clip_vphysics", "player_clip"),
+    "breakable": _walls("breakable"),
+    "door": _walls("door_closed", "door_starts_open"),
+    "door_opens": (course.door_steps, 1.0),
+    "tall_wall": _walls("tall_wall", "terrain_wall"),
+    "glass": _walls("glass"),
+    "fence": _walls("fence"),
+    "floor_with_gaps": _walls("planks"),
+    "inferred_link": _walls("seam"),
+    "sight_through_walls": (_sight_through, 0.0),
     "shot_damage_no_armour": (_shot_bare, 0.01),
     "shot_damage_with_armour": (_shot_armoured, 0.01),
     "shot_damage_far": (_shot_far, 0.01),
@@ -824,6 +858,7 @@ NO_LEVEL_0: tuple[str, ...] = (
     "pickup",
     "round_end",
     "through_a_body",
+    "sight_through_walls",
     "charge_blast",
     "charge_throw",
     "charge_times",
@@ -833,8 +868,6 @@ NO_LEVEL_0: tuple[str, ...] = (
     "charge_set_off_by_blast",
     "charge_hold",
 )
-# Level 2's bots fire and reload by their scripted skills, not on an order to hold the trigger, so the gun rules are
-# played in level 0 and level 1 only.
 GUN_RULES = (
     "fired_under_water",
     "fire_cycle",
@@ -858,13 +891,7 @@ GAIT_RULES = (
     "prone_fire_distance",
     "low_ceiling_distance",
 )
-# Level 2's bots have no lean: their skills give no lean order.
-NO_LEVEL_2: tuple[str, ...] = (
-    *GAIT_RULES,
-    *GUN_RULES,
-    *ROUND_RULES,
-    # Level 2's bots read no view.
-    "landing_view",
+RECOIL_RULES = (
     "recoil_view_climb",
     "recoil_corrected_6_ticks",
     "recoil_corrected_13_ticks",
@@ -872,13 +899,31 @@ NO_LEVEL_2: tuple[str, ...] = (
     "recoil_prone",
     "recoil_sights",
     "recoil_aim_punch",
-    "lean_shot_start_standing",
-    "lean_shot_start_crouched",
-    "lean_shot_start_moving",
-    "lean_waits_for_crouch",
-    # Level 2 moves its learners' motors with level 1's code (`Level0Hook`).
-    "aim_error_hold",
 )
+# The rules with no case at level 2, and why.
+NO_LEVEL_2: dict[str, str] = {
+    **dict.fromkeys(GAIT_RULES, "no skill of level 2 gives a sprint or prone order"),
+    **dict.fromkeys(("landing_view",), "a bot of level 2 reads no view"),
+    **dict.fromkeys(GUN_RULES, "a bot of level 2 fires and reloads by its scripted skills, not on an order"),
+    **dict.fromkeys(
+        ROUND_RULES, "level 2 fires through level 1's engagement, so a case would play the same code again"
+    ),
+    **dict.fromkeys(
+        RECOIL_RULES, "a bot of level 2 fires by its scripted skills, and nothing holds its trigger or view"
+    ),
+    **dict.fromkeys(
+        ("lean_shot_start_standing", "lean_shot_start_crouched", "lean_shot_start_moving", "lean_waits_for_crouch"),
+        "no skill of level 2 gives a lean order",
+    ),
+    "aim_error_hold": "level 2 moves its bots' motors with level 1's code (`Level0Hook`)",
+}
+
+
+@pytest.mark.parametrize("rule", NO_LEVEL_2)
+def test_level_2_has_no_case_of_the_rule(rule: str) -> None:
+    """Only a report: the skips name the rules that nothing compares at level 2."""
+    pytest.skip(NO_LEVEL_2[rule])
+
 
 # The cases where a level disagrees with level 0 today, and why. A fix removes its entry.
 DISAGREE: dict[tuple[str, Level], str] = {}
@@ -916,6 +961,22 @@ MOVE_RULES = (
     "wade_distance",
     "deep_wade_distance",
     "drowning_health",
+    "step_height",
+    "players_block",
+)
+# The rules of what a map's brushes and nav areas do to a walk and to sight (`parity_course.lanes`).
+MAP_RULES = (
+    "fence",
+    "wall_toggle",
+    "clip",
+    "breakable",
+    "glass",
+    "door",
+    "door_opens",
+    "tall_wall",
+    "floor_with_gaps",
+    "inferred_link",
+    "sight_through_walls",
 )
 PUPPET_RULES = (
     *GUN_RULES,
@@ -969,7 +1030,7 @@ OTHER_FILES: dict[str, tuple[str, ...]] = {
     "test_breakage.py": ("window_walk", "sight_board", "shot_damage_through_pane"),
     "test_window_throw.py": ("window_throw",),
     "test_parity_squads.py": SQUAD_RULES,
-    "test_parity_moves.py": MOVE_RULES,
+    "test_parity_moves.py": (*MOVE_RULES, *MAP_RULES),
     "test_parity_pickup.py": PICKUP_RULES,
     "test_parity_puppets.py": PUPPET_RULES,
     "test_parity_sight.py": SIGHT_RULES,
@@ -980,7 +1041,7 @@ for _module in CASE_MODULES:
     assert not RULES.keys() & _module.RULES.keys(), f"{_module.__name__} has a rule that another table has"
     RULES |= _module.RULES
     NO_LEVEL_0 += tuple(_module.NO_LEVEL_0)
-    NO_LEVEL_2 += tuple(_module.NO_LEVEL_2)
+    NO_LEVEL_2 |= _module.NO_LEVEL_2
     OTHER_FILES[f"test_{_module.__name__.rpartition('.')[2]}.py"] = tuple(_module.RULES)
 # The rest is played here.
 RULES_HERE = tuple(rule for rule in RULES if not any(rule in rules for rules in OTHER_FILES.values()))
@@ -1024,6 +1085,15 @@ def check(rule: str, level: str) -> None:
 @pytest.mark.parametrize(("rule", "level"), cases(RULES_HERE))
 def test_a_level_gives_the_outcome_level_0_gives_for_the_same_situation(rule: str, level: str) -> None:
     check(rule, level)
+
+
+def test_a_rule_is_compared_with_the_lowest_level_that_plays_it() -> None:
+    assert [case.values for case in cases(("sight", "launcher_flight", "aim_error"))] == [  # ty: ignore[missing-attribute]
+        ("sight", "level1"),
+        ("sight", "level2"),
+        ("launcher_flight", "level2"),
+        ("aim_error", "level1"),
+    ]
 
 
 def test_each_rule_is_played_by_exactly_one_file_that_exists() -> None:
