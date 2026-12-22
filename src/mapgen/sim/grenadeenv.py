@@ -161,8 +161,9 @@ IMPACT: Final = tuple(fuse <= 0.0 for fuse in ALL_FUSES)
 # at its theater radius (`grenade_m67` `detonatedamage` 160, `detonatedamageradius` 750), the engine's own rule
 # (`CINSRules::RadiusDamage`), so an eye at `radius * (1 - FULL_HEALTH / damage)` = 281.25 units takes exactly 100. A
 # frag throw succeeds when it kills a player who stands at the target (`blast_share`), a smoke throw when it goes off
-# this near the target point, a flash throw when it goes off as near and blinds that player (`flash_share`): a flash
-# blinds over so wide a radius that nearly every throw in sight would succeed.
+# this near the target point, a flash throw when it goes off as near and that player's eye sees it (`flash_share`): a
+# flash blinds over so wide a radius that nearly every throw in sight would succeed. A flash that only reaches the
+# player round an edge scores its part and is no success.
 SUCCESS_RADIUS: Final = SCORE_RADIUS * (1.0 - FULL_HEALTH / FRAG_DAMAGE)
 
 
@@ -546,7 +547,9 @@ def throw(ep: Episode, action: Action, config: Level0Config) -> Outcome:
     flash = np.asarray(ep.grenade) == GRENADES.index("flash")
     if flash.any():
         blinds = flash_share(ep, blast, ran, _meshes(config))
-        share, near = np.where(flash, blinds, share), near & (~flash | (blinds > 0.0))
+        # So near, a flash in sight gives over 0.9, more than all the points round an edge together.
+        seen = blinds > CORNER_SHARE * len(CORNERS)
+        share, near = np.where(flash, blinds, share), near & (~flash | seen)
     return Outcome(error, near, dwell, blast_time, share)
 
 

@@ -299,6 +299,21 @@ def test_a_flash_reaches_over_a_low_wall_in_part_and_through_glass_and_a_fence_i
         assert float(grenadeenv.flash_share(ep, blast, ran, {0: mesh})[0]) == clear
 
 
+def test_a_flash_that_reaches_the_target_only_round_an_edge_scores_and_is_no_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    low = _box((440.0, -400.0, 0.0), (460.0, 400.0, 55.0))
+    outcomes = []
+    for config in (_config(FLOOR), _config(FLOOR, low)):
+        ep = _episode(config, OPEN, 0, 1, FLASH)
+        blast, still = ep.target + np.array([[150.0, 0.0, -8.0]]), np.ones(1)
+        flight = grenadeenv.Flight(blast, blast, np.ones(1, bool), still, still, 1)
+        monkeypatch.setattr(grenadeenv, "fly", lambda *_, flight=flight: flight)
+        outcomes.append(grenadeenv.throw(ep, grenadestage.reference_thrower(ep, 0), config))
+    assert [bool(out.success[0]) for out in outcomes] == [True, False]
+    assert float(outcomes[1].reward[0]) == pytest.approx(CORNER_SHARE * float(outcomes[0].reward[0]))
+
+
 def test_a_flash_thrown_over_cover_goes_off_in_the_air_and_still_blinds() -> None:
     config = _config(FLOOR, WALL)
     ep = _episode(config, OVER, 0, 2, FLASH)
