@@ -11,7 +11,7 @@ from mapgen.sim import fireperception as fp
 from mapgen.sim.policy import TeamObservations
 
 # Agents: 0 is the hidden shooter, 1 faces the doorway, 2 is out of range, 3 stands near 1.
-POSITIONS = np.array([[0, 0, 0], [600, 100, 0], [7000, 0, 0], [700, -100, 0]], np.float32)
+POSITIONS = np.array([[0, 0, 0], [600, 100, 0], [9000, 0, 0], [700, -100, 0]], np.float32)
 DOORWAY = np.array([1000.0, 0.0, 0.0], np.float32)
 
 
@@ -69,6 +69,16 @@ def test_hearing_range_follows_the_sound_level() -> None:
     assert np.isinf(float(fp.hearing_range(0.0)))
 
 
+def test_a_gunshot_is_heard_as_far_as_the_client_plays_it() -> None:
+    """The gain of the client at its default settings, worked out by hand from its formula, and the range where it
+    falls to 0.01."""
+    distances = jnp.array([3000.0, 6000.0])
+    assert np.asarray(fp.gunshot_gain(94.0, distances)) == pytest.approx([0.1902, 0.0301], abs=1e-4)
+    assert float(fp.gunshot_gain(60.0, 1000.0)) == pytest.approx(0.0245, abs=1e-4)
+    assert float(fp.gunshot_range(fp.UNSILENCED_DB)) == pytest.approx(8090.0, abs=2.0)
+    assert float(fp.gunshot_range(fp.SILENCED_DB)) == pytest.approx(7195.0, abs=2.0)
+
+
 def test_a_bot_facing_the_doorway_hears_and_sees_the_hidden_shooter_fire_there() -> None:
     b = _observe(_shots())
     assert float(b.heard_time[0, 0]) == 1.0
@@ -99,9 +109,9 @@ def test_an_impact_behind_cover_is_not_seen() -> None:
 
 
 def test_a_silenced_shot_is_heard_over_a_shorter_range() -> None:
-    # 5000 units away: inside the unsilenced range (6000), outside the silenced one (4400).
+    # 7700 units away: inside the unsilenced range (8090), outside the silenced one (7195).
     moved = POSITIONS.copy()
-    moved[0] = [-4400, 100, 0]
+    moved[0] = [-7100, 100, 0]
 
     def heard(db: float) -> bool:
         shots = _shots(db=db)._replace(origin=jnp.array([moved[0], moved[0]]))
