@@ -365,6 +365,51 @@ def _shapes(tree: Any) -> tuple[Any, ...]:
     )
 
 
+class _Key:
+    """A key of the kept steps, hashed once."""
+
+    __slots__ = ("hash", "parts")
+
+    def __init__(self, parts: tuple[Any, ...]) -> None:
+        self.parts, self.hash = parts, hash(parts)
+
+    def __hash__(self) -> int:
+        return self.hash
+
+    def __eq__(self, other: object) -> bool:
+        return self is other or (isinstance(other, _Key) and self.hash == other.hash and self.parts == other.parts)
+
+
+class _StepKey:
+    """The key of one step's calls (`parts` and the `_shapes` of its inputs and arguments), kept while they stay the
+    same. The outputs of a compiled step share their type records (`aval`), so a check of a call that follows
+    another costs one identity test for most arrays, where the names and shapes of all of them cost more than the
+    rest of the call."""
+
+    def __init__(self, *parts: Any) -> None:
+        self.parts = parts
+        self._inputs: Any = None
+        self._seen: tuple[Any, ...] | None = None
+        self._key: _Key | None = None
+
+    def __call__(self, inputs: Any, args: Any) -> _Key:
+        """The key of a call with `args`; `inputs` is the `_shapes` of the device inputs, one object while they stay."""
+        leaves, treedef = jax.tree_util.tree_flatten(args)
+        seen = (treedef, [_record(x) for x in leaves])
+        last = self._seen
+        if self._key is None or last is None or self._inputs is not inputs or seen != last:
+            self._key = _Key((*self.parts, inputs, _shapes(args)))
+            self._seen, self._inputs = seen, inputs
+        return self._key
+
+
+def _record(value: Any) -> Any:
+    """What `_shapes` reads of an array, cheap to get and to compare."""
+    if isinstance(value, jax.Array):
+        return value.aval
+    return (np.shape(value), value.dtype if hasattr(value, "dtype") else np.result_type(value))
+
+
 # The respawn tick of a defender with no respawn coming.
 _NEVER_TICK: Final = np.iinfo(np.int32).max // 2
 
@@ -827,11 +872,11 @@ class JaxBatch:
                 return jax.vmap(build(), in_axes=in_axes)(*args)
 
         jitted = jax.jit(bound)
-        memo = _InputsMemo(owners)
+        memo, keys = _InputsMemo(owners), _StepKey("step", name, statics)
 
         def call(*args: Any) -> Any:
             memo.refresh()
-            key = ("step", name, statics, memo.shapes, _shapes(args))
+            key = keys(memo.shapes, args)
             fn = _kept_step(key)
             if fn is None:
                 fn = _keep_step(key, jitted)

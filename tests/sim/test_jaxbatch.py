@@ -19,6 +19,7 @@ from mapgen.sim.jaxbatch import (
     JaxCheckpointRules,
     JaxEngagement,
     _InputsMemo,
+    _StepKey,
     clear_loop_cache,
     loop_traces,
 )
@@ -185,3 +186,28 @@ def test_input_scan_is_redone_when_an_input_is_replaced_or_appears() -> None:
     memo.refresh()
     assert memo.inputs is not scanned
     assert sorted(memo.inputs[0]) == ["note", "weights"]
+
+
+def test_the_key_of_a_step_stays_one_object_until_a_shape_a_type_or_the_inputs_change() -> None:
+    keys, inputs = _StepKey("step", "sense"), ("inputs",)
+    zeros = jnp.zeros((2, 3), jnp.float32)
+    first = keys(inputs, ({"a": zeros, "b": np.zeros(2, np.int32)}, 1.0))
+    assert keys(inputs, ({"a": zeros + 1, "b": np.ones(2, np.int32)}, 2.0)) is first
+    others = [
+        ({"a": jnp.zeros((3, 2), jnp.float32), "b": np.zeros(2, np.int32)}, 1.0),
+        ({"a": jnp.zeros((2, 3), jnp.int32), "b": np.zeros(2, np.int32)}, 1.0),
+        ({"a": zeros, "b": np.zeros(3, np.int32)}, 1.0),
+        ({"a": zeros, "b": np.zeros(2, np.int64)}, 1.0),
+        ({"a": zeros, "c": np.zeros(2, np.int32)}, 1.0),
+        ({"a": zeros, "b": np.zeros(2, np.int32)}, jnp.asarray(1.0)),
+    ]
+    for args in others:
+        assert keys(inputs, args) != first
+    # Another batch with equal inputs gets an equal key, so it finds the step the first one kept.
+    again = _StepKey("step", "sense")(
+        ("inputs",), ({"a": np.zeros((2, 3), np.float32), "b": np.zeros(2, np.int32)}, 1.0)
+    )
+    assert again == first
+    assert hash(again) == hash(first)
+    assert keys(("other",), ({"a": zeros, "b": np.zeros(2, np.int32)}, 1.0)) != first
+    assert _StepKey("step", "finish")(inputs, ({"a": zeros, "b": np.zeros(2, np.int32)}, 1.0)) != first
