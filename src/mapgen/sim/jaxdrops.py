@@ -223,12 +223,14 @@ def pickup_taking(
     want: Any,
     draw: Any,
     blocked: Any = None,
+    fits: Any = None,
 ) -> tuple[ItemTables, dict[str, Any], Any, Any]:
     """One tick of pickups for the agents in `want` (the pickup intent) that are alive. `eyes` are the eye
     positions and `views` the unit view directions of this tick, after the turn limits, one row per agent; the
     eye includes the stance height (standing: the 69 units of the measurement). `draw` is the draw time of each gun of
     the catalogue in seconds (`GunTables.draw`). `blocked` (agents x items, optional) marks the items a wall hides
-    from the eye. Returns the items, the gun state, the grenade counts and
+    from the eye. `fits` (`GunTables.fits`; None: no two guns do) says which guns take the spares of which: an agent
+    keeps the ones that load into the gun it picks up. Returns the items, the gun state, the grenade counts and
     the kind of the item each agent took (`FIREARM` or `GRENADE`; -1 for none)."""
     flat = grenades.ndim == 1
     if flat:
@@ -260,12 +262,12 @@ def pickup_taking(
         )
         row = jnp.arange(g["kit"].shape[0]) == a
         mine = row & is_gun
-        keep = mine[:, None] & ~same
+        loses = mine[:, None] & ~(same if fits is None else same | fits[new_gun, held_gun])
         g = {
             **g,
             "kit": jnp.where(mine, new_gun, g["kit"]),
             "clip": jnp.where(mine, new_clip, g["clip"]),
-            "mags": jnp.where(keep, 0, g["mags"]),
+            "mags": jnp.where(loses, 0, g["mags"]),
             "estimate": jnp.where(mine, new_clip.astype(jnp.float32), g["estimate"]),
             "burst": jnp.where(mine, 0, g["burst"]),
             "kind": jnp.where(mine, NONE, g["kind"]),
@@ -333,11 +335,13 @@ def play_tick(
     want: Any,
     draw: Any,
     sees_area: Any,
+    fits: Any = None,
 ) -> tuple[dict[str, Any], dict[str, Any], Any, Any, Any]:
     """One tick of drops and pickups for one round, on the item state of `initial_items` (`own`, without the round
     axis). The agents alive last tick and dead now (`alive`) drop at their positions; then the agents in `want` that
     are alive and `live` (the round is played) use, from `eyes` along `view` (A x 2 degrees, after the turn
-    limits). `draw` is the draw time of each gun of the catalogue in seconds. An item is hidden from an eye when the
+    limits). `draw` is the draw time of each gun of the catalogue in seconds, and `fits` which guns take the spares
+    of which (`GunTables.fits`). An item is hidden from an eye when the
     area of the eye does not see the area of the item in `sees_area`, the engine's sight test between areas. Returns
     the item state, the gun state, the grenade counts after the drops, the grenades each agent picked up (same shape
     as `grenades`) and the kind of the item each agent took (-1 for none)."""
@@ -360,6 +364,7 @@ def play_tick(
         want=want & has_view,
         draw=draw,
         blocked=blocked,
+        fits=fits,
     )
     item_area = _areas_of(items, before, item_area, positions, area)
     new = {ITEM + name: value for name, value in items._asdict().items()}

@@ -3,7 +3,9 @@ reload, a throw refused in a sprint and a reload pressed in a sprint under each 
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import jax
@@ -132,3 +134,22 @@ def test_a_throw_pressed_in_a_sprint_is_refused_under_both_theaters() -> None:
         out, carry = _step(allow, throw_kind=0, throw_area=5, speed=sprint)
         assert (int(out.throw_kind), bool(carry.throwing)) == (-1, False)
         assert float(out.speed) == pytest.approx(sprint)
+
+
+def test_a_gun_fired_empty_with_the_trigger_held_does_not_reload_by_itself() -> None:
+    golden = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text(encoding="utf-8"))
+    left = next(
+        row["expected"] for row in golden["values"] if row["name"] == "held_attack.weapon_m4a1.clip_after_empty"
+    )
+    tables, g = _episode(GUNS["weapon_m4a1"])
+    fired = 0
+    for step in range(100):
+        # The trigger is down until three seconds after the last round, then nothing is pressed for three seconds.
+        g, shots = level0guns.tick(
+            tables, g, unlimited=False, firing=jnp.bool_(step < 70), reload=jnp.bool_(False), sees=jnp.bool_(True),
+            key=jax.random.PRNGKey(0),
+        )  # fmt: skip
+        fired += int(shots)
+    assert fired == 20
+    assert int(g["clip"][0]) == left
+    assert int(g["kind"][0]) == NONE

@@ -294,6 +294,8 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
                 "kinds": level1learned.KINDS,
                 "hit_seconds": level1learned.HIT_SECONDS,
                 "count_scale": level1learned.COUNT_SCALE,
+                # The spares are full loads of the gun; the scale's name says so.
+                "spare_load_scale": level1learned.SPARE_LOAD_SCALE,
                 "hint_scales": [
                     level1learned.HINT_COUNT_SCALE,
                     level1learned.REINFORCE_SCALE,

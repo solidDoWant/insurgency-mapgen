@@ -38,6 +38,7 @@ REINFORCE_SCALE: Final = 140.0  # the longest announced countdown, in seconds
 HINT_AGE_CAP: Final = 120.0  # seconds after which an announcement ages no more in the input
 COUNT_SCALE: Final = 8.0  # players that scale a team's alive count to about 1
 HIT_SECONDS: Final = 1.0  # seconds that scale the age of a hit mark to about 1
+SPARE_LOAD_SCALE: Final = 10.0  # full loads of spares that scale to 1
 STATE_SECONDS: Final = 4.0  # seconds that scale a timer of the bot's level-0 state (the longest hold) to about 1
 PRIMITIVE_KINDS: Final = 1 + len(ORDERED_PRIMITIVES)  # none, pie corner, peek
 PRIMITIVE_STATES: Final = 3  # none, under way, done
@@ -83,7 +84,7 @@ def flat_input(obs: Observation) -> Any:  # noqa: PLR0915
         own(obs.sees_enemy),
         _kind(obs.goal_kind),
         own(jnp.asarray(obs.ammo, f) / 30.0),
-        own(jnp.asarray(obs.magazines, f) / 10.0),
+        own(jnp.asarray(obs.magazines, f) / SPARE_LOAD_SCALE),
         jnp.broadcast_to(knobs[None], (rounds, learners, knobs.shape[-1])),
         jnp.broadcast_to(settings[None, None], (rounds, learners, settings.shape[-1])),
         own(jnp.asarray(obs.ally_position, f) / UNITS * mate[..., None]),
