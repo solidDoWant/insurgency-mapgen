@@ -27,7 +27,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim.cacheattack import CachePlan, cache_plan, cache_reach, resupply_areas
+from mapgen.sim.cacheattack import CachePlan, cache_plan, cache_reach, goes_on, resupply_areas, shelter_areas
+from mapgen.sim.explosive_use import C4
 from mapgen.sim.jaxskills import FALL_BACK, FOLLOW_ROUTE, HOLD_ANGLE, MOVE_TO
 from mapgen.sim.kitreport import REPORTED_KINDS
 from mapgen.sim.level1env import (
@@ -89,6 +90,7 @@ class CacheAttack:
             raise Level1EnvError("an attack on a cache needs a stage with a cache and the explosive tables of the map")
         self._cache = stage.objective.nav_areas[0]
         self._home = int(resupply_areas(env.sim_map)[0, 0])
+        self._shelter = int(shelter_areas(env.sim_map)[0])
         self._reach = cache_reach(env.sim_map, tables, env.explosives.enabled())[0]
         self._ids = np.asarray(sorted(a.id for a in env.sim_map.areas), np.int64)
         self._free_at: np.ndarray[Any, Any] | None = None
@@ -106,15 +108,24 @@ class CacheAttack:
         row = np.minimum(np.searchsorted(self._ids, own), len(self._ids) - 1)
         stands = np.asarray(obs.cache_stands)[:, None]
         # Every bot knows what the others of its team have left: they start with the same kits and see each other throw.
-        plan = CachePlan(*map(np.asarray, cache_plan(held, self._reach[row], alive & stands, self._free_at > time)))
+        laid = np.zeros_like(alive) if obs.own_charge is None else np.asarray(obs.own_charge)
+        waits = self._free_at > time
+        plan = CachePlan(*map(np.asarray, cache_plan(held, self._reach[row], alive & stands, waits, laid=laid)))
         throws = plan.throws & stands
+        stops = plan.stops & ~goes_on(held, own, self._cache)
+        plants = held[..., C4] & (own == self._cache) & alive & stands
         self._free_at = np.where(throws, time + THROW_WAIT, self._free_at)
-        area[:] = np.where(plan.stops & stands, own, np.where(plan.goes_back & stands, self._home, area))
-        kind[:] = np.where((plan.stops | plan.goes_back) & stands, MOVE_TO, kind)
+        goes = np.where(plan.leaves, self._shelter, np.where(plan.goes_back, self._home, area))
+        area[:] = np.where(stands, np.where(stops, own, goes), area)
+        kind[:] = np.where((stops | plan.goes_back | plan.leaves) & stands, MOVE_TO, kind)
         return orders._replace(
             throw_kind=jnp.where(throws, plan.kind, orders.throw_kind),
             throw_area=jnp.where(throws, self._cache, orders.throw_area),
-            throw_only=jnp.where(throws, True, False if orders.throw_only is None else orders.throw_only),
+            detonate=orders.detonate if obs.own_charge is None else jnp.asarray(laid),
+            plant=orders.plant if obs.own_charge is None else jnp.asarray(plants),
+            throw_only=jnp.where(
+                throws | laid | plants, True, False if orders.throw_only is None else orders.throw_only
+            ),
         )
 
 

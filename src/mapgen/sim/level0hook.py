@@ -139,6 +139,7 @@ from mapgen.sim.level0order import (
     PICKUP_NOT_FOUND,
     PICKUP_UNDER_WAY,
     RELOAD_IN_SPRINT,
+    ChargePlaces,
     Order,
     fire_flags,
     held_by_bipod,
@@ -156,6 +157,7 @@ from mapgen.sim.level0order import (
     sights_wanted,
     sprint_just_released,
     to_intents,
+    with_charge,
     with_use,
 )
 from mapgen.sim.level0orderinput import with_area_move_point
@@ -612,8 +614,8 @@ def _order_of(intents: IntentArrays, pickup: tuple[Any, Any, Any] | None = None)
     `pickup` (the bot's `has_pickup`, `pickup_point` and `pickup_kind` leaves) gives one. With `pickup` given the
     order carries a `pickup_kind` leaf (-1 with no pickup); without, it has none. The order always carries a
     `move_next` leaf (-1 when level 1 names no area after `move_to`), a `switch_to` leaf (-1 when level 1 asks
-    for no other gun), a `bipod`, a `detonate` and a `prone` leaf (false when level 1 asks none), and a `fire_mode`
-    leaf (the weapon's own when level 1 names none)."""
+    for no other gun), a `bipod`, a `detonate`, a `plant`, a `take_back` and a `prone` leaf (false when level 1
+    asks none), and a `fire_mode` leaf (the weapon's own when level 1 names none)."""
     has, point, kind = pickup if pickup is not None else (jnp.bool_(False), jnp.zeros(3, jnp.float32), None)
     after = jnp.int32(-1) if intents.move_next is None else jnp.asarray(intents.move_next, jnp.int32)
     switch = (
@@ -626,11 +628,11 @@ def _order_of(intents: IntentArrays, pickup: tuple[Any, Any, Any] | None = None)
         if intents.bipod is None
         else jnp.asarray(intents.bipod, jnp.bool_)
     )
-    detonate = (
-        jnp.zeros(jnp.shape(intents.fire), jnp.bool_)
-        if intents.detonate is None
-        else jnp.asarray(intents.detonate, jnp.bool_)
-    )
+    none = jnp.zeros(jnp.shape(intents.fire), jnp.bool_)
+    charge = {
+        name: none if getattr(intents, name) is None else jnp.asarray(getattr(intents, name), jnp.bool_)
+        for name in ("detonate", "plant", "take_back")
+    }
     lies = (
         jnp.zeros(jnp.shape(intents.fire), jnp.bool_)
         if intents.prone is None
@@ -644,8 +646,8 @@ def _order_of(intents: IntentArrays, pickup: tuple[Any, Any, Any] | None = None)
             switch_to=switch,
             bipod=bipod_down,
             fire_mode=mode,
-            detonate=detonate,
             prone=lies,
+            **charge,
         ),
         primitive_hold=jnp.where(
             intents.primitive == NO_PRIMITIVE,
@@ -1176,6 +1178,7 @@ class Level0Hook:
             orders, ordered = self._with_move_points(batch, self._orders(state, own), positions[learners], ordered)
             orders, queue = jax.vmap(delayed_order)(mine["queue"], orders, mine["early"][:count])
             hands, orders, launches = self._hands(core, hands, orders, present[learners], now)
+            orders = self._with_charges(batch, core, orders)
             mine_motors = jax.tree.map(lambda leaf: leaf[:count], motors)
             ammo = core["ammo_estimate"][learners] if "ammo_estimate" in core else jnp.zeros(count, jnp.float32)
             measured = core["draw_seconds"][learners] if "draw_seconds" in core else jnp.zeros(count, jnp.float32)
@@ -1574,7 +1577,7 @@ class Level0Hook:
             prone=None if intents.prone is None else intents.prone & ~near,
         )
 
-    def _route_intents(self, batch: JaxBatch, core: State, own: State, sight: Any, tick: Any) -> IntentArrays:
+    def _route_intents(self, batch: JaxBatch, core: State, own: State, sight: Any, tick: Any) -> IntentArrays:  # noqa: PLR0915
         """The scripted bots' intents this tick (the scripted level 0's order): go to the next area of the walk
         their policy chose (or of the route the host set, `JaxBatch.set_route`), read from the area they stand in,
         and to the goal once there. The stance and the aimed agent are the policy's orders (`TeamOrders`, in the
@@ -1657,7 +1660,7 @@ class Level0Hook:
                 turns[:, None], looks[s, 1:] + jnp.asarray([0.0, 0.0, STAND_EYE_HEIGHT], jnp.float32), idles.aim_point
             ),
         )
-        return idles._replace(
+        intents = idles._replace(
             speed=jnp.where(fast, SPRINT_SPEED, idles.speed),
             # No area is -1, which as an index would read the last row.
             move_to=jnp.where(area >= 0, self.policies._ids[jnp.maximum(area, 0)], -1).astype(jnp.int32),
@@ -1667,6 +1670,20 @@ class Level0Hook:
             fire=fires[s],
             aim_error=errors[s],
         )
+        if "plant_request" not in core:
+            return intents
+        # The policies have put what these bots ask of their charge into the core already.
+        asks = {"plant": core["plant_request"][s], "take_back": core["take_back_request"][s]}
+        intents = jax.vmap(with_charge)(intents._replace(**asks), self._charge_places(batch, core, s))
+        return intents._replace(plant=None, take_back=None)
+
+    @staticmethod
+    def _charge_places(batch: JaxBatch, core: State, players: Any) -> ChargePlaces:
+        """Where each of `players` can plant a charge and where its own lies (`mapgen.sim.jaxexplosives`)."""
+        names = ("can_plant", "plant_point", "charge_lies", "charge_point")
+        return ChargePlaces(
+            batch._eyes(core)[players], core["positions"][players], *(core[name][players] for name in names)
+        )
 
     def _orders(self, state: Any, own: State) -> Order:
         """The learners' orders this tick: level 1's intents, and with `pickups` its pickup orders."""
@@ -1675,6 +1692,13 @@ class Level0Hook:
         if not self.sights:
             return orders._replace(sights=None)
         return orders if orders.sights is not None else orders._replace(sights=sights_wanted(orders))
+
+    def _with_charges(self, batch: JaxBatch, core: State, orders: Order) -> Order:
+        """`orders` with the aim and the move of an order to plant a charge or to take one back (`with_charge`). Where
+        that is comes from the explosives (`mapgen.sim.jaxexplosives`), as each bot itself sees it."""
+        if "plant_point" not in core:
+            return orders
+        return jax.vmap(with_charge)(orders, self._charge_places(batch, core, self._players[: self._learners]))
 
     def _scripted_pickups(
         self, core: State, mine: dict[str, Any], own: State, intents: IntentArrays, now: Any
@@ -2274,12 +2298,13 @@ class Level0Hook:
         kind = jnp.where(live, orders.throw_kind, -1).astype(jnp.int32)
         area = jnp.where(live, orders.throw_area, -1).astype(jnp.int32)
         burst, semi = fire_flags(intents.fire_mode)
+        plants = jnp.zeros_like(live) if orders.plant is None else orders.plant & live
         core = {
             **core,
             "fire_burst": core["fire_burst"].at[p].set(burst & live),
             "fire_semi": core["fire_semi"].at[p].set(semi & live),
             "reload_request": core["reload_request"].at[p].set(decide & reload),
-            "reload_cancel": core["reload_cancel"].at[p].set(decide & (kind >= 0)),
+            "reload_cancel": core["reload_cancel"].at[p].set(decide & ((kind >= 0) | plants)),
             "throw_request_kind": core["throw_request_kind"].at[p].set(jnp.where(decide, kind, -1)),
             "throw_request_area": core["throw_request_area"].at[p].set(jnp.where(decide, area, -1)),
         }
@@ -2288,6 +2313,10 @@ class Level0Hook:
             core["use_press"] = core["use_press"].at[p].set(intents.use & live)
         if "detonate_request" in core and orders.detonate is not None:
             core["detonate_request"] = core["detonate_request"].at[p].set(decide & orders.detonate & live)
+        if "plant_request" in core and orders.plant is not None and orders.take_back is not None:
+            # Both are buttons that stay down while the order stands, so they are not bound to a decision.
+            core["plant_request"] = core["plant_request"].at[p].set(plants)
+            core["take_back_request"] = core["take_back_request"].at[p].set(orders.take_back & live)
         if orders.switch_to is not None:
             core["switch_to"] = core["switch_to"].at[p].set(jnp.where(decide & live, orders.switch_to, -1))
         if "aim_request" in core and orders.aim_group is not None:

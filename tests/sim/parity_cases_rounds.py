@@ -81,11 +81,11 @@ def _env_of(level: str, source: RegionSource) -> Any:
         3,
         episode=Level1Episode((Level0Knobs(),) * 4, SERVER),
         explosive_tables=squads._yard_tables(),
-        level0=Level0Plug(squads._throws, carry=squads.Asked(jnp.int32(-1), jnp.int32(-1))),
+        level0=Level0Plug(squads._throws, carry=squads.Asked(jnp.int32(-1), jnp.int32(-1), jnp.bool_(False))),
         hull_field=world.field_of(source),
     )
     nothing = np.full((2, 2), squads.NOTHING, np.int32)
-    world.set_carry(env, squads.Asked(nothing, nothing))
+    world.set_carry(env, squads.Asked(nothing, nothing, np.zeros((2, 2), np.bool_)))
     return env
 
 

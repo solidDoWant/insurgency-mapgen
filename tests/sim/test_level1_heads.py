@@ -121,7 +121,7 @@ def test_head_sizes_match_the_design_table() -> None:
         "bipod": 2,
         "siderail": 2,
         "night_vision": 2,
-        "detonate": 2,
+        "charge": 4,
         "sights": 2,
     }
 
@@ -339,7 +339,7 @@ def test_the_net_has_a_head_for_each_choice_and_none_with_the_switch_off() -> No
     assert "pickup" not in plain_out[2]
     assert "switch" not in plain_out[2]
     assert "fire_mode" not in plain_out[2]
-    assert not {"bipod", "siderail", "night_vision", "detonate", "sights"} & set(plain_out[2])
+    assert not {"bipod", "siderail", "night_vision", "charge", "sights"} & set(plain_out[2])
 
 
 def test_the_learned_policy_sends_orders_that_the_environment_takes() -> None:
@@ -772,16 +772,19 @@ def test_a_charge_is_thrown_where_its_own_reach_goes_and_set_off_only_while_it_l
             charge_reach=jnp.asarray(reach),
             cache_stands=jnp.ones(shape[0], jnp.bool_),
             own_charge=jnp.asarray([[True, False]] * shape[0]),
+            own_plant=jnp.asarray([[False, True]] * shape[0]),
         )
     )
     assert np.flatnonzero(np.asarray(masks["throw"])[0, 0, nearby]).tolist() == [1]
     assert np.asarray(masks["throw"])[..., first + THROW_CACHE].all()
-    assert np.asarray(masks["detonate"])[0].tolist() == [[True, True], [True, False]]
+    # Nothing, set it off, plant one, take it back: the first bot's charge lies, the second stands at a surface.
+    assert np.asarray(masks["charge"])[0].tolist() == [[True, True, False, True], [True, False, True, False]]
     without = head_masks(obs)
     assert not np.asarray(without["throw"])[..., first:].any()
-    assert not np.asarray(without["detonate"])[..., 1].any()
-    orders = orders_from_choices(obs, _choices(shape, detonate=1, throw=nearby.start + 1), jnp.zeros(shape, jnp.int32))
+    assert not np.asarray(without["charge"])[..., 1:].any()
+    orders = orders_from_choices(obs, _choices(shape, charge=1, throw=nearby.start + 1), jnp.zeros(shape, jnp.int32))
     assert np.asarray(orders.detonate).all()
+    assert not np.asarray(orders.plant | orders.take_back).any()
     assert (np.asarray(orders.throw_kind) == KINDS.index("c4")).all()
 
 
@@ -805,7 +808,7 @@ def test_an_order_of_level_1_sets_its_charge_off_and_the_training_holds_it_near_
     obs = env.observation()
     assert np.asarray(obs.own_charge)[:, 0].all()
     np.testing.assert_allclose(np.asarray(obs.own_charge_position)[:, 0], [[300.0, 0.0, 0.0]] * 2, atol=1e-3)
-    choices = scripted_choices(obs)._replace(detonate=jnp.ones(np.asarray(obs.alive).shape, jnp.int32))
+    choices = scripted_choices(obs)._replace(charge=jnp.ones(np.asarray(obs.alive).shape, jnp.int32))
     action = ScriptedLevel1Policy(env)(obs)
     env.step(action._replace(orders=orders_from_choices(obs, choices, jnp.asarray(action.area))))
     after = np.asarray(env.batch.hook_state[env.batch.hooks.index(env._explosives)]["charge_state"])[:, learner]

@@ -13,8 +13,11 @@ import pytest
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives, grenadetable
-from mapgen.sim.explosive_use import FIRE, FLASH, FRAG, LAUNCHER, SMOKE
+from mapgen.sim.cacheattack import cache_plan, cache_reach, shelter_areas
+from mapgen.sim.explosive_use import C4, FIRE, FLASH, FRAG, KINDS, LAUNCHER, SMOKE
 from mapgen.sim.jaxbatch import CACHE_HEALTH
+from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.kitreport import REPORTED_KINDS
 from mapgen.sim.level2env import (
     KNOB_RANGES,
     LEVEL2_STAGES,
@@ -28,6 +31,7 @@ from mapgen.sim.level2policy import RESUPPLY_SLOT, decode_orders, encode_orders,
 from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
 from tests.sim.jax_support import without_resupply
+from tests.sim.test_hull_clip import _box_mesh
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 CACHE_STAGE = LEVEL2_STAGES[3]
@@ -50,13 +54,28 @@ def _tables() -> explosives.ExplosiveTables:
     return explosives.build_tables(_sim(), NO_MESH)
 
 
-def _env(*, guarded: bool = False, seconds: float | None = None, rounds: int = 1) -> Level2Env:
+@functools.cache
+def _tables_with_a_floor() -> explosives.ExplosiveTables:
+    """A charge lies where it lands, so its world needs a ground: a flat one, at the height of the lowest area."""
+    low = min(area.center[2] for area in _sim().areas)
+    return explosives.build_tables(_sim(), _box_mesh([(-9000.0, -9000.0, low - 20.0, 9000.0, 9000.0, low)]))
+
+
+def _env(
+    *, guarded: bool = False, seconds: float | None = None, rounds: int = 1, floor: bool = False, **settings: Any
+) -> Level2Env:
     knobs = {**KNOB_RANGES, "report_delay": (0.0, 0.0), "report_drop": (0.0, 0.0), "latency": (0.0, 0.0)}
     knobs["replan_interval"] = (1.0, 1.0)
     config = Level2Config(
-        stage=CACHE_STAGE, attackers=PLAYERS, defenders=1, rounds=rounds, knob_ranges=knobs, time_limit=seconds
+        stage=CACHE_STAGE,
+        attackers=PLAYERS,
+        defenders=1,
+        rounds=rounds,
+        knob_ranges=knobs,
+        time_limit=seconds,
+        **settings,
     )
-    env = Level2Env(_sim(), config, 4, explosive_tables=_tables())
+    env = Level2Env(_sim(), config, 4, explosive_tables=_tables_with_a_floor() if floor else _tables())
     if not guarded:
         alive = np.array(env.batch.state["alive"])
         alive[:, PLAYERS:] = False
@@ -157,6 +176,55 @@ def test_the_scripted_commander_destroys_the_cache_also_after_its_team_used_up_i
         assert (np.asarray(first.area) == SPAWN).all()
     env.play(commander, seconds=100.0)
     assert _won(env)
+
+
+def test_the_scripted_commander_destroys_the_cache_with_charges_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Every area of the fixture is in the blast, so the bots do not wait here until they are out of it. The switch is
+    # off before the environment is built: a compiled step is kept under the settings that its hooks have then.
+    monkeypatch.setattr(JaxExplosives, "charge_hold", property(lambda _: False, lambda *_: None), raising=False)
+    env = _env(seconds=60.0, floor=True, kit=(("c4", 1),))
+    env.play(scripted_commander(env.sim_map, tables=env.tables), seconds=60.0)
+    rules = env.batch.hook_state[env.batch.hooks.index(env.rules)]
+    assert _won(env), (int(rules["outcome"][0]), _health(env), np.asarray(env.batch.alive)[0].tolist(), env.time)
+
+
+def test_a_bot_that_laid_a_charge_goes_away_and_throws_nothing_more() -> None:
+    held = np.zeros((1, 3, len(REPORTED_KINDS)), bool)
+    held[0, :, [FRAG, C4]] = True
+    reach = held.copy()
+    reach[0, 1, FRAG] = False  # the second bot reaches the cache with its charge alone
+    laid = np.asarray([[False, False, True]])
+    plan = cache_plan(held, reach, np.ones((1, 3), bool), np.asarray([[False, False, True]]), laid=laid)
+    assert np.asarray(plan.throws).tolist() == [[True, True, False]]
+    assert np.asarray(plan.kind)[0, :2].tolist() == [FRAG, C4]
+    assert np.asarray(plan.stops).tolist() == [[True, True, False]]
+    assert not np.asarray(plan.goes_back).any()
+    assert np.asarray(plan.leaves).tolist() == [[False, False, True]]
+
+
+def test_a_bot_goes_from_its_charge_to_the_nearest_area_that_the_blast_does_not_reach() -> None:
+    sim = _sim()
+    sight = np.full_like(np.asarray(sim.ray_visibility), 0xFF)
+    # Every area sees the cache and is in the blast: there is only the spawn zone to go to.
+    assert shelter_areas(replace(sim, ray_visibility=sight)).tolist() == [SPAWN]
+    ids = [a.id for a in sim.areas]
+    cache = ids.index(CACHE)
+    sight[ids.index(9), cache >> 3] &= 0xFF ^ (0x80 >> (cache & 7))
+    assert shelter_areas(replace(sim, ray_visibility=sight)).tolist() == [9]
+    sight[ids.index(SPAWN), cache >> 3] &= 0xFF ^ (0x80 >> (cache & 7))
+    assert shelter_areas(replace(sim, ray_visibility=sight)).tolist() == [SPAWN]
+
+
+def test_a_charge_takes_the_cache_from_nearer_than_a_frag_and_from_its_own_area() -> None:
+    ids = sorted(a.id for a in _sim().areas)
+    on = [True] * len(KINDS)
+    reach = dict(zip(ids, cache_reach(_sim(), _tables(), on)[0], strict=True))
+    near = 5  # 262 units from the cache
+    assert reach[near][C4]
+    assert not reach[near][FRAG]
+    assert reach[CACHE][C4]
+    assert not reach[CACHE][FRAG]
+    assert not cache_reach(_sim(), _tables(), [k != "c4" for k in KINDS])[..., C4].any()
 
 
 def test_the_network_can_order_the_way_back_for_a_new_kit_and_a_fire_grenade() -> None:

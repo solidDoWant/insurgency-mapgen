@@ -275,7 +275,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
         "bipod": config.heads and config.contract,
         "siderail": config.heads and config.contract,
         "night_vision": config.heads and config.contract,
-        "detonate": config.heads and config.contract,
+        "charge": config.heads and config.contract,
         "sights": config.heads and config.contract,
     }
     heads = {name: size for name, size in level1heads.HEAD_SIZES.items() if on.get(name, config.heads)}

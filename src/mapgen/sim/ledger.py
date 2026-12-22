@@ -94,6 +94,7 @@ IMPORTED_NOT_PLAYED: Final[dict[tuple[str, str], str]] = {
     ("round.capture_progress", "level1"): "every level 1 map has one stage, and its objective is None",
     ("round.capture_respawn", "level1"): "every level 1 map has one stage, and its objective is None",
     ("round.capture_heal", "level1"): "every level 1 map has one stage, and its objective is None",
+    ("c4.take_back", "level2"): "level 2 has no order for it",
     ("sight.flashlight", "level2"): "darkness hides nobody there: level 2 has no position noise",
     ("sight.night_vision", "level2"): "darkness hides nobody there: level 2 has no position noise",
     (
@@ -124,14 +125,13 @@ SWITCHED_OFF: Final[dict[tuple[str, str], str]] = {
     ("w24.aimed_zoom", "level1"): "decided: it zooms with every sight, and only magnified optics zoom",
     **dict.fromkeys(
         [
-            (f"c4.{r}", level)
+            (f"c4.{r}", "level1")
             for r in ("blast", "throw", "trigger", "times", "owner_death", "one_charge", "set_off_by_blast", "hold")
-            for level in ("level1", "level2")
         ],
-        "open: no stage plays the C4 and the IED yet",
+        "open: no level-1 stage plays the C4 and the IED yet",
     ),
-    ("c4.seen", "level1"): "open: no stage plays the C4 and the IED yet",
-    ("c4.orders", "level1"): "open: no stage plays the C4 and the IED yet",
+    ("c4.seen", "level1"): "open: no level-1 stage plays the C4 and the IED yet",
+    ("c4.orders", "level1"): "open: no level-1 stage plays the C4 and the IED yet",
     **dict.fromkeys(
         [
             ("move.jump", "level0"),

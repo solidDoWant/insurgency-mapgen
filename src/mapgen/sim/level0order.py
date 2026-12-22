@@ -62,6 +62,11 @@ SPRINT_THROW_SECONDS: Final = 0.2
 RELOAD_IN_SPRINT: Final = True
 
 
+# How near its eye a bot goes to its lying charge before it presses use: within the reach of the use key (96 units),
+# with room for the way it stops. A charge on the floor is 69 units under a standing eye.
+TAKE_BACK_REACH: Final = 88.0
+
+
 class Order(NamedTuple):
     """One bot's order (no leading axis; use `jax.vmap` for several). The fields named as in `IntentArrays`
     mean what they mean there."""
@@ -113,6 +118,21 @@ class Order(NamedTuple):
     sights: Any = None
     # The bot sets off its lying charge; None (no leaf): no. Level 0 passes it on: it has no output for it.
     detonate: Any = None
+    # The bot plants its charge, or takes its lying charge back; None (no leaf): no. `with_charge` turns both into an
+    # aim and a move point, so level 0's network reads them there and has no input or output of its own for them.
+    plant: Any = None
+    take_back: Any = None
+
+
+class ChargePlaces(NamedTuple):
+    """One bot's charge as `with_charge` reads it."""
+
+    eye: Any  # 3
+    feet: Any  # 3
+    can_plant: Any  # it can plant a charge where it stands, on the surface at `plant_point`
+    plant_point: Any  # 3
+    lies: Any  # its charge lies and is not set off, at `charge_point`
+    charge_point: Any  # 3
 
 
 class OrderContext(NamedTuple):
@@ -248,6 +268,8 @@ def order_from_intents(
         bipod=intents.bipod,
         sights=intents.sights,
         detonate=intents.detonate,
+        plant=intents.plant,
+        take_back=intents.take_back,
     )
 
 
@@ -338,6 +360,8 @@ def to_intents(order: Order) -> IntentArrays:
         sights=order.sights,
         use=jnp.asarray(order.has_pickup, jnp.bool_),
         detonate=order.detonate,
+        plant=order.plant,
+        take_back=order.take_back,
     )
 
 
@@ -550,6 +574,39 @@ def with_use(intents: IntentArrays, order: Order, position: Any) -> IntentArrays
     return intents._replace(use=use, fire=intents.fire & ~(use & near))
 
 
+def with_charge(order: Any, at: ChargePlaces) -> Any:
+    """One bot's `order` (or the intents of a scripted bot) with what its `plant` and its `take_back` mean for the
+    body. To plant, the bot stands still and looks at the surface. To take its charge back it goes to the charge, and
+    stands still and looks at it once the hand reaches it. Both win over the fire, the sights, the reload, the throw,
+    the primitive and the pickup of the order: they need the hands. An order that cannot be carried out here (no
+    charge in the kit, no surface near, no charge lying) is dropped, and the rest of the order stands."""
+    if order.plant is None or order.take_back is None:
+        return order
+    plant = jnp.asarray(order.plant, jnp.bool_) & at.can_plant
+    take = jnp.asarray(order.take_back, jnp.bool_) & at.lies & ~plant
+    near = plant | (take & (jnp.linalg.norm(at.charge_point - at.eye) <= TAKE_BACK_REACH))
+    either = plant | take
+    point = jnp.where(plant, at.plant_point, at.charge_point)
+    return order._replace(
+        plant=plant,
+        take_back=take,
+        aim_at=_pick(near, -1, order.aim_at),
+        has_aim_point=_pick(near, True, order.has_aim_point),
+        # The motor turns the view as seen from the feet (`item_aim_point`).
+        aim_point=_pick(near, point - (at.eye - at.feet), order.aim_point),
+        move_to=_pick(either, -1, order.move_to),
+        has_move_point=_pick(either, ~near, order.has_move_point),
+        move_point=_pick(either, point, order.move_point),
+        fire=_pick(either, False, order.fire),
+        reload=_pick(either, False, order.reload),
+        primitive=_pick(either, NO_PRIMITIVE, order.primitive),
+        throw_kind=_pick(either, -1, order.throw_kind),
+        throw_area=_pick(either, -1, order.throw_area),
+        **({"has_pickup": _pick(either, False, order.has_pickup)} if isinstance(order, Order) else {}),
+        **({} if order.sights is None else {"sights": _pick(either, False, order.sights)}),
+    )
+
+
 def row_22(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
     """Pickup + reload: the pickup stops the reload, as the game does."""
     applies = _in_pickup_range(order, ctx) & order.reload
@@ -692,6 +749,8 @@ __all__ = [
     "ROWS",
     "ROW_RULES",
     "ROW_WIDTH",
+    "TAKE_BACK_REACH",
+    "ChargePlaces",
     "Order",
     "OrderContext",
     "fire_flags",
@@ -704,5 +763,6 @@ __all__ = [
     "same_primitive",
     "sprint_just_released",
     "to_intents",
+    "with_charge",
     "with_use",
 ]

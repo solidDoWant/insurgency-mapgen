@@ -16,6 +16,7 @@ from mapgen.sim.explosive_use import C4, DUST, DUST_ROWS, NOTHING, ExplosiveFeat
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import DeviceState, JaxBatch, device_tree
 from mapgen.sim.jaxexplosives import BODY_SHARE, HIT, LYING, NO_CHARGE, SET_OFF, JaxExplosives
+from mapgen.sim.jaxmotor import STAND_EYE_HEIGHT
 from mapgen.sim.map import SimMap
 from mapgen.sim.settings import ROUND_SERVER
 from tests.sim.jax_support import ATTACK, DEFEND
@@ -55,6 +56,7 @@ def _started(
     batch.state["detonate_request"] = jnp.zeros((1, 3), jnp.bool_)
     batch.state["motor_driven"] = jnp.ones((1, 3), jnp.bool_)
     batch.state["crouched"] = jnp.zeros((1, 3), jnp.bool_)
+    batch.state["view"] = jnp.zeros((1, 3, 2), jnp.float32)
     batch.step()
     return batch, device_tree(batch.state), device_tree(batch.hook_state[0])
 
@@ -127,6 +129,15 @@ class World:
             column = np.array(self.batch.state[name])
             column[0, who] = value
             self.batch.state[name] = jnp.asarray(column)
+
+    def set(self, name: str, value: Any, who: int = OWNER) -> None:
+        """One player's value in the core state."""
+        column = np.array(self.batch.state[name])
+        column[0, who] = value
+        self.batch.state[name] = jnp.asarray(column)
+
+    def held(self, who: int = OWNER) -> int:
+        return int(np.asarray(self.own["count"])[0, who, C4])
 
 
 def _open(distance: float) -> float:
@@ -346,6 +357,155 @@ def test_a_thrower_who_dies_before_the_landing_leaves_no_charge() -> None:
     world.step(ticks(grenadeenv.CHARGE_RELEASE + 2.0))
     assert (world.lost(FOE), world.charge()) == (0.0, NO_CHARGE)
     assert int(np.asarray(world.own["command_state"])[0, -3]) == NOTHING
+
+
+PLANT_TICKS = ticks(grenadeenv.PLANT_SECONDS)
+
+
+def _at_the_wall(**places: float) -> World:
+    """The owner stands 30 units before the wall, looks at it and holds the plant button down."""
+    world = World({OWNER: WALL[0] - 30.0, **{{"foe": FOE, "mate": MATE}[k]: x for k, x in places.items()}}, (WALL,))
+    world.set("plant_request", True)
+    return world
+
+
+def test_a_planted_charge_sticks_to_the_wall_and_its_blast_starts_there() -> None:
+    world = _at_the_wall(foe=-300.0, mate=600.0)
+    world.step(PLANT_TICKS)
+    assert (world.charge(), world.held()) == (NO_CHARGE, 1), "still in the hand"
+    world.step()
+    assert (world.charge(), world.held()) == (LYING, 0)
+    x, y, z = np.asarray(world.batch.state["charge_point"])[0, OWNER]
+    assert (x, y, z) == (pytest.approx(WALL[0], abs=6.0), pytest.approx(0.0, abs=0.1), pytest.approx(STAND_EYE_HEIGHT))
+    planted = world.batch.tick
+    world.trigger()
+    world.step(ticks(3.0))
+    # The trigger is taken in hand after the plant.
+    assert world.last_blast() == pytest.approx(planted + ticks(grenadeenv.PLANT_READY) + FUSE_TICKS, abs=1)
+    away = float(np.hypot(x + 300.0, 1.0))
+    # The owner stands on the line to the enemy, and a body takes its share of a blast.
+    assert world.lost(FOE) == pytest.approx(DAMAGE * (1.0 - away / RADIUS) * (1.0 - BODY_SHARE), abs=0.1)
+    assert world.lost(MATE) == 0.0, "the wall covers who stands behind it"
+
+
+def test_a_player_keeps_the_charge_when_the_button_or_the_view_leaves_the_wall() -> None:
+    world = _at_the_wall()
+    for name, off, on in (("plant_request", False, True), ("view", (90.0, 0.0), (0.0, 0.0))):
+        world.step(PLANT_TICKS)
+        world.set(name, off)
+        world.step(2)
+        world.set(name, on)
+        world.step(PLANT_TICKS)
+        assert (world.charge(), world.held()) == (NO_CHARGE, 1), name
+        world.set(name, off)
+        world.step()
+        world.set(name, on)
+    world.step(PLANT_TICKS + 1)
+    assert world.charge() == LYING
+
+
+def test_a_charge_sticks_only_to_what_is_close_and_an_ied_to_nothing() -> None:
+    far = _at_the_wall()
+    far.at[0, OWNER, 0] = WALL[0] - 60.0
+    far.step(PLANT_TICKS + 2)
+    assert far.charge() == NO_CHARGE
+    # The floor is too far from a standing eye and close enough for a crouched one.
+    down = World({OWNER: 60.0})
+    down.set("plant_request", True)
+    down.set("view", (0.0, -89.0))
+    down.step(PLANT_TICKS + 2)
+    assert down.charge() == NO_CHARGE
+    down.set("crouched", True)
+    down.step(PLANT_TICKS + 2)
+    assert down.charge() == LYING
+    assert np.asarray(down.batch.state["charge_point"])[0, OWNER, 2] == pytest.approx(0.0, abs=5.0)
+    # An insurgent's charge is an IED.
+    ied = World({FOE: WALL[0] - 30.0}, (WALL,))
+    counts = np.array(ied.own["count"])
+    counts[0, FOE, C4] = 1
+    ied.own["count"] = jnp.asarray(counts)
+    ied.set("plant_request", True, FOE)
+    ied.step(PLANT_TICKS + 2)
+    assert (int(np.asarray(ied.own["charge_state"])[0, FOE]), ied.held(FOE)) == (NO_CHARGE, 1)
+
+
+def test_a_bot_is_told_where_it_can_plant() -> None:
+    world = _at_the_wall()
+    world.set("plant_request", False)
+    world.set("view", (180.0, 0.0))
+    world.step()
+    can = np.asarray(world.batch.state["can_plant"])[0]
+    assert can.tolist() == [True, False, False]
+    assert np.asarray(world.batch.state["plant_point"])[0, OWNER, 0] == pytest.approx(WALL[0], abs=6.0)
+    world.at[0, OWNER, 0] = 5000.0
+    world.step()
+    assert not np.asarray(world.batch.state["can_plant"])[0].any()
+
+
+def _next_to_a_charge(gap: float = 50.0, boxes: tuple[tuple[float, ...], ...] = (), x: float = 60.0) -> World:
+    """The owner looks at their charge, which lies `gap` ahead of them, and presses use."""
+    world = World({OWNER: x}, boxes)
+    count = np.array(world.own["count"])
+    count[0, OWNER, C4] = 0
+    world.own["count"] = jnp.asarray(count)
+    world.lay(x + gap)
+    world.set("view", (0.0, -float(np.degrees(np.arctan2(EYES[STAND], gap)))))
+    world.set("take_back_request", True)
+    return world
+
+
+def test_the_owner_takes_a_lying_charge_back_with_the_use_key() -> None:
+    world = _next_to_a_charge()
+    world.step()
+    assert (world.charge(), world.held()) == (NO_CHARGE, 1)
+    for name, value in (
+        ("take_back_request", False),
+        ("plant_request", True),
+        ("view", (0.0, -89.0)),
+        ("crouched", True),
+    ):
+        world.set(name, value)
+    world.step(PLANT_TICKS + 1)
+    assert (world.charge(), world.held()) == (LYING, 0), "it can be used again at once"
+
+
+def test_nobody_takes_back_a_charge_that_is_set_off_or_out_of_reach_or_not_theirs() -> None:
+    set_off = _next_to_a_charge()
+    set_off.set("take_back_request", False)
+    set_off.trigger()
+    set_off.step()
+    set_off.set("take_back_request", True)
+    set_off.step()
+    assert set_off.charge() == SET_OFF
+    for world in (_next_to_a_charge(90.0), _next_to_a_charge(boxes=((78.0, -90.0, 0.0, 94.0, 90.0, 200.0),), x=50.0)):
+        world.step(2)
+        assert (world.charge(), world.held()) == (LYING, 0)
+    away = _next_to_a_charge()
+    away.set("view", (180.0, 0.0))
+    away.step(2)
+    assert away.charge() == LYING
+    other = _next_to_a_charge()
+    other.set("take_back_request", False)
+    other.at[0, MATE] = other.at[0, OWNER]
+    other.set("take_back_request", True, MATE)
+    other.set("view", np.asarray(other.batch.state["view"])[0, OWNER], MATE)
+    other.step(2)
+    assert (other.charge(), other.held(MATE)) == (LYING, 0)
+
+
+def test_a_charge_taken_back_with_the_trigger_in_hand_waits_for_the_hands() -> None:
+    world = _at_the_wall()
+    world.step(PLANT_TICKS + 1)
+    world.set("plant_request", False)
+    world.set("take_back_request", True)
+    world.step()
+    assert (world.charge(), world.held()) == (NO_CHARGE, 1)
+    world.set("take_back_request", False)
+    world.set("plant_request", True)
+    world.step(ticks(grenadeenv.TAKE_BACK_SECONDS))
+    assert world.charge() == NO_CHARGE
+    world.step(PLANT_TICKS + 1)
+    assert world.charge() == LYING
 
 
 def test_the_ticks_are_those_of_the_simulator() -> None:

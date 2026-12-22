@@ -779,6 +779,15 @@ def _charge_set_off_by_blast(level: str) -> float:
     return float(blasts[1] - blasts[0])
 
 
+def _charge_plant(level: str) -> float:
+    """The steps from the moment a charge sticks to the side of the plateau, at the height of the eye, to its blast."""
+    scene = squads.of(level)["planted"]
+    blast = scene.blast_from[-1][squads.FOE]
+    assert abs(blast[0] - world.EDGE) < 10.0
+    assert blast[2] > 40.0, "it was thrown, not planted"
+    return scene.went_off()
+
+
 def _charge_hold(level: str) -> float:
     """The health lost to a charge whose owner stands in its reach and asks for the blast at every step: none, and the
     charge still lies."""
@@ -931,6 +940,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "one_charge": (_one_charge, 0.0),
     "charge_set_off_by_blast": (_charge_set_off_by_blast, 0.0),
     "charge_hold": (_charge_hold, 0.0),
+    "charge_plant": (_charge_plant, 0.0),
 }
 # Rules that level 0 does not play: level 2 is compared with level 1.
 NO_LEVEL_0: tuple[str, ...] = (
@@ -957,6 +967,7 @@ NO_LEVEL_0: tuple[str, ...] = (
     "no_waves",
     "draw_after_throw",
     "fire_area",
+    "charge_plant",
 )
 GUN_RULES = (
     "fired_under_water",
@@ -1127,6 +1138,7 @@ SQUAD_RULES = (
     "draw_after_throw",
     "impact_fuse",
     "fire_area",
+    "charge_plant",
 )
 PICKUP_RULES = ("pickup_search", "ordered_pickup")
 OTHER_FILES: dict[str, tuple[str, ...]] = {

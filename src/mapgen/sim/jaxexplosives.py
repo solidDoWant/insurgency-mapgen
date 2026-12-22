@@ -19,6 +19,8 @@ rules are static reads of `CINSRemoteBase` and `CGrenadeRemoteBase`: a press set
 distance. When the player dies the weapon goes and takes its charges along, but not one whose trigger was pressed
 already. So a charge whose thrower dies before it lands is gone too. The blast of an enemy or of the owner that reaches
 a lying charge sets it off as well, `grenadeenv.HIT_FUSE` seconds later; such a charge still goes with its owner.
+Instead of a throw an attacker can plant the charge on a surface close to the eye (``plant_request``), and an owner can
+take a lying charge back (``take_back_request``): `JaxExplosives._plant_and_take_back`.
 
 Blasts and fire ticks hurt a player by one rule, the engine's (`CINSRules::RadiusDamage`, static read). The distance
 goes from 1 unit above the origin of the explosive (`REST_HEIGHT` over the floor for a grenade that lies on it) to
@@ -96,15 +98,20 @@ from mapgen.sim.grenadeenv import (
     HIT_FUSE,
     LEAD_PASSES,
     MOLOTOV_RELEASE,
+    PLANT_REACH,
+    PLANT_READY,
+    PLANT_SECONDS,
     RELEASE,
     REST_HEIGHT,
+    TAKE_BACK_SECONDS,
     TRIGGER_DRAW,
     TRIGGER_READY,
     press_seconds,
     throw_speeds,
 )
 from mapgen.sim.grenadetable import no_panes
-from mapgen.sim.hullfield import STANCE_HEIGHTS, blast_lines, players_on_line
+from mapgen.sim.hullfield import STANCE_HEIGHTS, _boxes_solid, blast_lines, players_on_line
+from mapgen.sim.jaxdrops import UseBox, finds_own, ray_box
 from mapgen.sim.jaxmotor import (
     CROUCH_EYE_HEIGHT,
     PRONE_EYE_HEIGHT,
@@ -151,6 +158,23 @@ DROP_SECONDS = 0.4687
 
 # What a player's charge does (`charge_state`): there is none, it lies, its owner sets it off, or a blast did.
 NO_CHARGE, LYING, SET_OFF, HIT = range(4)
+
+# The team whose charge is a C4; that of the other one is an IED, which cannot be planted.
+SECURITY_TEAM: Final = 2
+# The box of a lying charge (its collision bounds).
+CHARGE_BOX: Final = UseBox((2.0, 2.0, 3.5), 0.0)
+# The ways a bot looks for a surface to plant its charge on: every 22.5 degrees around, level, down and steeply down.
+_TURNS, _PITCHES = np.radians(np.arange(16) * 22.5), np.radians([0.0, 40.0, 75.0])
+PLANT_WAYS: Final = np.asarray(
+    [(np.cos(p) * np.cos(y), np.cos(p) * np.sin(y), -np.sin(p)) for p in _PITCHES for y in _TURNS], np.float32
+)
+# How far apart the points are at which the ray to a surface is read, and how near the eye the surface that a bot picks
+# is: an aim that is a few degrees off still meets it.
+PLANT_STEP: Final = 2.0
+PLANT_PICK: Final = 42.0
+# The box of a weapon cache around its origin: the hull of its model `wcache_sec_01`, whose middle is the one that the
+# game reported for a placed cache. The map export holds no angles of a cache: 4 of the 5 on the stock maps have none.
+CACHE_BOX: Final = ((-57.4, -35.2, -0.7), (47.4, 33.8, 35.4))
 
 # A simulation tick in whole milliseconds.
 TICK_MS = round(TICK * 1000)
@@ -204,8 +228,11 @@ class JaxExplosives(ExplosiveSettings):
 
     @property
     def charge_reach(self) -> Any:
-        """2 x areas x areas: whether a standing, then a prone player in an area can throw a charge at an area."""
-        return self._land_valid[..., self._land_kind[C4]]
+        """2 x areas x areas, on the host: whether a standing, then a prone player in an area can throw a charge at an
+        area. It is copied from the device once: level 1 reads a few rows of it at every decision."""
+        if self._charge_reach is None:
+            self._charge_reach = np.asarray(self._land_valid[..., self._land_kind[C4]])
+        return self._charge_reach
 
     @property
     def area_index(self) -> Any:
@@ -252,6 +279,7 @@ class JaxExplosives(ExplosiveSettings):
             return press_seconds(np.arange(len(ENTITIES)), np.zeros(len(ENTITIES), np.int64), t.cook)
 
         self._land_valid = both(lambda t: t.valid, bool)
+        self._charge_reach: np.ndarray[Any, Any] | None = None
         self._land_point = both(lambda t: t.landing, jnp.float32)
         self._land_gravity = jnp.asarray(GRAVITIES, jnp.float32)
         self._land_air = both(lambda t: t.air, jnp.float32)
@@ -453,7 +481,9 @@ class JaxExplosives(ExplosiveSettings):
         fuse = self._fuse[C4]
         # The fuse runs from the press on, and from then on the owner's death does not matter.
         pressed = (state == SET_OFF) & (tick > when - fuse)
-        state = jnp.where((lost | ~core["alive"]) & ~pressed, NO_CHARGE, state)
+        gone = (lost | ~core["alive"]) & ~pressed
+        # With no charge out, the tick says from when on the next one can be used (`_plant_and_take_back`).
+        state, when = jnp.where(gone, NO_CHARGE, state), jnp.where(gone, tick, when)
         asked = core.get("detonate_request")
         live = ~core["round_over"]
         pulls = jnp.zeros_like(lost) if asked is None else live & asked & core["alive"] & (state == LYING)
@@ -486,6 +516,122 @@ class JaxExplosives(ExplosiveSettings):
         for name, value in fill.items():
             out[name] = own[name].at[slot].set(jnp.where(goes, value, own[name][slot]))
         return out, pulls
+
+    def _surfaces(self, batch: JaxBatch, eyes: Any, ways: Any) -> tuple[Any, Any, Any]:
+        """Where the ray from each eye (A x 3) along each of its `ways` (A x W x 3, unit) meets a surface that a charge
+        sticks to, within `PLANT_REACH`: whether it does and how far away the last open place before it is (A x W), and
+        whether the surface is a weapon cache.
+
+        A surface is a solid box of the sight field (walls, floors, ceilings, solid props), at any slope."""
+        steps = jnp.arange(1, round(PLANT_REACH / PLANT_STEP) + 1, dtype=jnp.float32) * PLANT_STEP
+        far = jnp.full(ways.shape[:-1], jnp.inf, jnp.float32)
+        if batch._sight_grid is not None:
+            points = eyes[:, None, None] + ways[:, :, None] * steps[:, None]
+            solid = _boxes_solid(batch._sight_grid, points)
+            far = jnp.where(solid.any(axis=-1), steps[jnp.argmax(solid, axis=-1)] - PLANT_STEP, jnp.inf)
+        box = jnp.zeros(far.shape, jnp.bool_)
+        if self.has_cache:
+            low, high = (self._cache_at + jnp.asarray(corner) for corner in CACHE_BOX)
+            met, enter = jax.vmap(lambda eye, own: jax.vmap(lambda way: ray_box(low, high, eye, way))(own))(eyes, ways)
+            cache = jnp.where(met & self._is_cache & (enter <= PLANT_REACH), enter, jnp.inf).min(axis=-1)
+            box = cache < far
+            far = jnp.minimum(far, cache)
+        return jnp.isfinite(far), far, box
+
+    def _plant_and_take_back(
+        self, batch: JaxBatch, core: State, own: State, charge: State, *, count: Any, tick: Any
+    ) -> tuple[State, State, State, Any, Any]:
+        """The players who hold the plant button down, and those who press use on their lying charge. Returns the hook
+        state, the core, the charges, the counts and until when (seconds) planting keeps the hands (NaN: not).
+
+        Static read of `CINSRemoteBase`: a C4 (not an IED, so only the attackers) sticks where the view meets a surface
+        within `PLANT_REACH`, `PLANT_SECONDS` after the press; the button has to stay down and the surface in view, else
+        the player keeps the charge. Static read of `CGrenadeRemoteBase::Use`: the owner takes a charge that is not set
+        off back into the kit at once."""
+        eyes, area, agents = batch._eyes(core), core["area_index"], jnp.arange(count.shape[0])
+        live = core["alive"] & ~core["round_over"]
+        slot = self._static_slots + agents
+        idle = (own["command_state"][slot] != PENDING) & (own["command_state"][slot] != WAITING)
+        idle = idle | (own["command_tick"][slot] < 0)
+        ready = (charge["charge_state"] == NO_CHARGE) & (charge["charge_tick"] <= tick)
+        # With the eyes under water nobody plants (`_take_requests`).
+        able = live & (core["under_water"] == 0.0) & self._plants & (count[:, C4] > 0) & ready & idle
+
+        view = core.get("view")
+        angles = jnp.radians(jnp.full((agents.shape[0], 2), jnp.nan) if view is None else view)
+        seen = jnp.isfinite(angles).all(axis=-1)
+        yaw, pitch = jnp.nan_to_num(angles).T
+        looks = jnp.stack([jnp.cos(pitch) * jnp.cos(yaw), jnp.cos(pitch) * jnp.sin(yaw), jnp.sin(pitch)], axis=-1)
+        ways = jnp.broadcast_to(jnp.asarray(PLANT_WAYS), (agents.shape[0], *PLANT_WAYS.shape))
+        if self.has_cache:
+            # Straight at the box of the nearest cache too.
+            low, high = (self._cache_at + jnp.asarray(corner) for corner in CACHE_BOX)
+            near = jnp.clip(eyes[:, None], low + 2.0, high - 2.0) - eyes[:, None]
+            gaps = jnp.where(self._is_cache, jnp.linalg.norm(near, axis=-1), jnp.inf)
+            nearest = near[agents, jnp.argmin(gaps, axis=-1)]
+            straight = nearest / jnp.maximum(jnp.linalg.norm(nearest, axis=-1, keepdims=True), 1e-6)
+            ways = jnp.concatenate([ways, straight[:, None]], axis=1)
+        meets, far, box = self._surfaces(batch, eyes, jnp.concatenate([looks[:, None], ways], axis=1))
+        # The surface that the player picks: the cache before all others, else the one nearest to its view.
+        turn = (ways * looks[:, None]).sum(axis=-1) + 4.0 * box[:, 1:]
+        turn = jnp.where(meets[:, 1:] & (far[:, 1:] <= PLANT_PICK), turn, -jnp.inf)
+        best = 1 + jnp.argmax(turn, axis=-1)
+        picks = jnp.isfinite(turn).any(axis=-1)
+        # Where no motor turns a view (a bot with no level 0), the player looks at what it picked.
+        way = jnp.where(seen, 0, best)
+        lines = jnp.concatenate([looks[:, None], ways], axis=1)
+        points = eyes[:, None] + lines * jnp.where(meets, far, 0.0)[..., None]
+        holds = able & core["plant_request"] & meets[agents, way] & (seen | picks)
+        started = jnp.where(holds, jnp.where(own["plant_start"] < 0, tick, own["plant_start"]), -1)
+        sticks = holds & (tick - started >= self._plant_ticks)
+        # A blast starts over the point where a grenade lies; this one's origin is on the surface.
+        stuck = points[agents, way] - jnp.asarray([0.0, 0.0, REST_HEIGHT])
+
+        lies = charge["charge_state"] == LYING
+        origin = charge["charge_at"] + jnp.asarray([0.0, 0.0, REST_HEIGHT])
+        toward = origin - eyes
+        toward = toward / jnp.maximum(jnp.linalg.norm(toward, axis=-1, keepdims=True), 1e-6)
+        looks = jnp.where(seen[:, None], looks, toward)
+        found = jax.vmap(lambda eye, look, at: finds_own(batch._hull_grid, eye, look, at, CHARGE_BOX))(
+            eyes, looks, origin
+        )
+        takes = live & core["take_back_request"] & lies & found
+        # With the trigger still in hand it is put away and the charge drawn; with a gun in hand nothing waits.
+        next_use = jnp.where(charge["charge_tick"] > tick, tick + self._take_back_ticks, tick)
+        count = count.at[:, C4].add(takes.astype(count.dtype) - sticks.astype(count.dtype))
+        charge = {
+            "charge_state": jnp.where(sticks, LYING, jnp.where(takes, NO_CHARGE, charge["charge_state"])),
+            "charge_tick": jnp.where(
+                sticks, tick + self._plant_ready, jnp.where(takes, next_use, charge["charge_tick"])
+            ),
+            "charge_at": jnp.where(sticks[:, None], stuck, charge["charge_at"]),
+            "charge_area": jnp.where(sticks, area, charge["charge_area"]),
+        }
+        # The player's own command slot says what it laid last, where and when, as after a throw (`utilityorder`).
+        own, fill = (
+            dict(own),
+            {
+                "command_kind": C4,
+                "command_target": area,
+                "command_tick": started,
+                "command_state": GONE_OFF,
+                "blast_tick": tick,
+            },
+        )
+        for name, value in fill.items():
+            own[name] = own[name].at[slot].set(jnp.where(sticks, value, own[name][slot]))
+        busy = jnp.where(holds, (started + self._plant_ticks).astype(jnp.float32) * TICK, jnp.nan)
+        busy = jnp.where((own["plant_start"] >= 0) & ~holds, jnp.asarray(tick, jnp.float32) * TICK, busy)
+        own["plant_start"] = jnp.where(sticks, -1, started)
+        lies = charge["charge_state"] == LYING
+        core = {
+            **core,
+            "can_plant": able & ~sticks & picks,
+            "plant_point": jnp.where(picks[:, None], points[agents, best], 0.0),
+            "charge_lies": lies,
+            "charge_point": charge["charge_at"] + jnp.asarray([0.0, 0.0, REST_HEIGHT]),
+        }
+        return own, core, charge, count, busy
 
     def _shares(  # noqa: PLR0915, PLR0917
         self, batch: JaxBatch, needed: Any, points: Any, kinds: Any, sources: Any, core: State, charge: State
@@ -651,7 +797,7 @@ class JaxExplosives(ExplosiveSettings):
             self._throw_target = self._land_target
         self._throw = jnp.asarray(np.stack([batch.padded(t, False, (0, 1)) for t in (throw, lying)]))
 
-    def setup(self, batch: JaxBatch) -> State:  # noqa: PLR0915
+    def setup(self, batch: JaxBatch) -> State:  # noqa: PLR0912, PLR0915
         rounds, agents = batch.alive.shape
         g = batch.geometry
         n = len(g.ids)
@@ -689,7 +835,14 @@ class JaxExplosives(ExplosiveSettings):
             table["charge_tick"] = np.zeros((rounds, agents), dtype=np.int32)
             table["charge_at"] = np.zeros((rounds, agents, 3), dtype=np.float32)
             table["charge_area"] = np.zeros((rounds, agents), dtype=np.int32)
-            batch.state["detonate_request"] = np.zeros((rounds, agents), dtype=bool)
+            # The tick at which the player pressed the plant button (-1: it is up).
+            table["plant_start"] = np.full((rounds, agents), -1, dtype=np.int32)
+            for name in ("detonate_request", "plant_request", "take_back_request", "can_plant", "charge_lies"):
+                batch.state[name] = np.zeros((rounds, agents), dtype=bool)
+            for name in ("plant_point", "charge_point"):
+                batch.state[name] = np.zeros((rounds, agents, 3), dtype=np.float32)
+            self._plant_ticks, self._plant_ready = ticks(PLANT_SECONDS), ticks(PLANT_READY)
+            self._take_back_ticks = ticks(TAKE_BACK_SECONDS)
             self._trigger_draw, self._trigger_ready = ticks(TRIGGER_DRAW), ticks(TRIGGER_READY)
             self._hit_fuse = ticks(HIT_FUSE)
         f = jnp.float32
@@ -724,6 +877,9 @@ class JaxExplosives(ExplosiveSettings):
         self._range = jnp.asarray(self.launcher_range, f)
         # Only an attacker's launcher hit counts on the cache, which belongs to the defending side.
         self._attacks = jnp.asarray(batch.team == batch.sim_map.attacking_team)
+        # Who can plant. A training region names no attacking side: there it is the team that attacks on stock maps.
+        attackers = SECURITY_TEAM if batch.sim_map.attacking_team is None else batch.sim_map.attacking_team
+        self._plants = jnp.asarray(batch.team == attackers)
         self._team = jnp.asarray(batch.team)
         self._friendly = jnp.asarray(self.friendly_factors, f)
         zone, self._spawn_side = spawn_zone_table(batch)
@@ -1064,7 +1220,10 @@ class JaxExplosives(ExplosiveSettings):
         free = own["command_state"][slot] != PENDING
         if self.features.c4:
             # A player has one charge out at a time (this project's own limit: the kits carry one).
-            free = free & ((allowed.throw_kind != C4) | (own["charge_state"] == NO_CHARGE))
+            ready = (own["charge_state"] == NO_CHARGE) & (own["charge_tick"] <= tick)
+            # Nobody throws with the plant button down, and who asks for both plants the charge where they can.
+            ready = ready & ~(core["plant_request"] & core["can_plant"])
+            free = free & ((allowed.throw_kind != C4) | ready) & (own["plant_start"] < 0)
         # With the eyes under water no attack begins: no throw, no plant and no launcher shot. The trigger of a charge
         # that lies already works there (`_trigger`).
         dry = core["under_water"] == 0.0
@@ -1118,6 +1277,8 @@ class JaxExplosives(ExplosiveSettings):
             own, pulls = self._trigger(batch, core, own, lost, tick)
             state, blast_tick = own["command_state"], own["blast_tick"]
             charge = {k: own[k] for k in ("charge_state", "charge_tick", "charge_at", "charge_area")}
+            own, core, charge, count, busy = self._plant_and_take_back(batch, core, own, charge, count=count, tick=tick)
+            state, blast_tick = own["command_state"], own["blast_tick"]
         live = ~core["round_over"]
         in_spawn = in_own_spawn_zone(self._spawn_zone, self._spawn_side, core)
         hurtable = unshielded(core)
@@ -1138,6 +1299,7 @@ class JaxExplosives(ExplosiveSettings):
         if charges:
             press = (charge["charge_tick"] - self._fuse[C4]).astype(jnp.float32) * TICK
             hands_free_at = jnp.where(pulls, press, hands_free_at)
+            hands_free_at = jnp.where(jnp.isfinite(busy), busy, hands_free_at)
         blast_rise = jnp.zeros(alive.shape, jnp.float32)
         eyes = batch._eyes(core)
         punch = jnp.full(alive.shape, jnp.nan, jnp.float32)
