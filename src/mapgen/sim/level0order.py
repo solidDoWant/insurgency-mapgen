@@ -29,7 +29,7 @@ import jax.numpy as jnp
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim.guns import DRAW_SECONDS
 from mapgen.sim.jaxdrops import ITEM_CENTRE_HEIGHT, PICKUP_RANGE
-from mapgen.sim.jaxmotor import FIRE_BURST, FIRE_SEMI, NO_PRIMITIVE, SLACK, SLIDE_MIN_SPRINT, IntentArrays
+from mapgen.sim.jaxmotor import FIRE_BURST, FIRE_SEMI, NO_PRIMITIVE, PIE_CORNER, SLACK, SLIDE_MIN_SPRINT, IntentArrays
 from mapgen.sim.limits import SPRINT_ABOVE
 from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, PRONE_SPEED, RUN_SPEED, WALK_SPEED
 
@@ -402,8 +402,10 @@ def row_5(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
 
 
 def row_6(order: Order, _ctx: OrderContext) -> tuple[Order, Any]:
-    """Primitive + move point: the primitive replaces the move."""
-    applies = _primitive(order) & _moves(order)
+    """Primitive + move point: the primitive replaces the move. A pie corner keeps its move point: that is the point it
+    goes round, and nothing else in the order says which corner is meant."""
+    around = (order.primitive == PIE_CORNER) & order.has_move_point
+    applies = _primitive(order) & _moves(order) & ~around
     return order._replace(
         has_move_point=_pick(applies, False, order.has_move_point), move_to=_pick(applies, -1, order.move_to)
     ), _flag(applies, CHANGED)

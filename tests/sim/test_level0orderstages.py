@@ -47,6 +47,8 @@ def test_a_positional_reset_orders_the_scenario_it_placed(kind: str) -> None:
     order = obs.order
     assert order is not None
     # The move point is the opening the scenario put in the route; the aim point is the placed target's area.
+    # Level 0 reads the opening only for a corner, which goes round it: a peek replaces the move.
+    np.testing.assert_array_equal(order.has_move_point, np.full(16, kind == "corner"))
     np.testing.assert_allclose(order.move_point, obs.waypoint, atol=1e-3)
     np.testing.assert_allclose(order.aim_point, _centres_of_targets(state), atol=1e-3)
     # The order's side is the side the exam drew for the placed start, not a guess from the start's position.
@@ -108,6 +110,23 @@ def test_the_grenade_stage_input_carries_each_throws_order() -> None:
     np.testing.assert_array_equal(ordered[:, : plain.shape[1]], plain)
     kinds = np.asarray(grenadestage.throw_orders(ep).throw_kind)
     assert kinds.tolist() == [KINDS.index(grenadeenv.GRENADES[g]) for g in np.asarray(ep.grenade)]
+
+
+def test_a_throw_goes_to_its_area_while_the_order_aims_elsewhere_or_nowhere() -> None:
+    ep = grenadeenv.reset(0, replace(_config(FLOOR, WALL), batch=32), np.zeros(32, np.int64))
+    # The map has one open throw. Each one lands a unit further than the one before.
+    further = np.asarray(ep.target) + np.arange(32.0)[:, None] * np.array([1.0, 0.0, 0.0])
+    ep = ep._replace(target=further, distance=np.linalg.norm((further - np.asarray(ep.origin))[:, :2], axis=1))
+    order = grenadestage.throw_orders(ep)
+    aims = np.asarray(order.has_aim_point)
+    assert 0 < aims.sum() < 32
+    apart = np.linalg.norm(np.asarray(order.aim_point) - np.asarray(ep.target), axis=-1)[aims]
+    assert np.median(apart) > 200.0
+    # The input still holds the target, as the throw's own point and nowhere else.
+    block = grenadestage.features(ep, True)[:, -ORDER_FEATURES:]
+    offset = (np.asarray(ep.target) - np.asarray(ep.origin)) / oi.POINT_SCALE
+    gaps = np.abs(np.lib.stride_tricks.sliding_window_view(block, 3, axis=1) - offset[:, None]).max(axis=-1)
+    assert (gaps.max(axis=0) < 1e-4).sum() == 1
 
 
 def test_a_run_with_orders_refuses_a_starting_checkpoint_without_them(tmp_path: Path) -> None:

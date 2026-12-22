@@ -5,8 +5,9 @@ nobody gives is lost. So one table holds, for each field of the order, the value
 gives and the values that the level-0 stages draw. A value on one side only fails, unless `ONE_SIDED` names it with the
 issue that settles it; an entry that is settled fails too, so the list stays true.
 
-A point can lie in the same range at both levels and still stand for something else, so what a primitive's point is, is
-compared too. That a move point is the next area of the route in each stage is in `test_movement_route_orders`."""
+A point can lie in the same range at both levels and still stand for something else, so what a primitive's point and a
+throw's target are is compared too. That a move point is the next area of the route in each stage is in
+`test_movement_route_orders`."""
 
 from __future__ import annotations
 
@@ -28,10 +29,12 @@ from mapgen.sim.jaxmotor import (
     FIRE_AUTO,
     FIRE_WEAPON,
     NO_PRIMITIVE,
+    PEEK,
+    PIE_CORNER,
     idle_intents,
 )
 from mapgen.sim.level0order import Order
-from mapgen.sim.level0orderinput import Placed, sample_orders, speed_class
+from mapgen.sim.level0orderinput import Placed, sample_orders, speed_class, with_area_move_point
 from mapgen.sim.weaponlights import OWN_FIELDS
 
 Values = dict[str, set[Any]]
@@ -55,7 +58,8 @@ SLOTS, ROWS = level1heads.SLOTS, 16
 
 def _values(orders: Order) -> Values:
     """The values of each order field that a head could choose, over a batch of orders. A field that is None is at its
-    default. The side and the hold count only while a primitive is asked."""
+    default. The side and the hold count only while a primitive is asked, and its point only without a throw: that turns
+    the aim to its own target."""
     size = np.asarray(orders.fire).shape[0]
 
     def column(name: str, default: Any) -> np.ndarray[Any, Any]:
@@ -64,16 +68,22 @@ def _values(orders: Order) -> Values:
 
     primitive = column("primitive", NO_PRIMITIVE)
     on = primitive != NO_PRIMITIVE
+    moves = column("has_move_point", False)
+    thrown = column("throw_kind", -1) >= 0
     at_aim = np.all(np.asarray(orders.primitive_point) == np.asarray(orders.aim_point), axis=-1)
     target, point = column("aim_at", -1) >= 0, column("has_aim_point", False)
     aim = np.where(target & point, "target and point", np.where(target, "target", np.where(point, "point", "none")))
     return {
         "speed": set(np.asarray(speed_class(orders.speed)).tolist()),
         "aim": set(aim.tolist()),
+        "has_move_point": set(moves.tolist()),
+        "has_move_point_in_a_peek": set(moves[primitive == PEEK].tolist()),
+        "has_move_point_in_a_corner": set(moves[primitive == PIE_CORNER].tolist()),
         "primitive": set(primitive.tolist()),
-        "primitive_at": set(np.where(at_aim, "aim point", "another point")[on].tolist()),
+        "primitive_at": set(np.where(at_aim, "aim point", "another point")[on & ~thrown].tolist()),
         "primitive_side": set(column("primitive_side", 1)[on].tolist()),
         "primitive_hold": {round(float(h), 3) for h in column("primitive_hold", 0.0)[on]},
+        "throw_at": set(np.where(column("throw_area", -1) >= 0, "area", "aim point")[thrown].tolist()),
         "throw_kind": set(column("throw_kind", -1).tolist()),
         "fire_mode": set(column("fire_mode", FIRE_WEAPON).tolist()),
         **{
@@ -135,6 +145,8 @@ def _given() -> Values:
     masks = {**level1heads.head_masks(obs), "primitive": np.ones((1, 1, level1heads.PRIMITIVES), np.bool_)}
     compiled: Any = level1heads.orders_from_choices
     found: Values = defaultdict(set)
+    one, no = jnp.ones((1, 3), jnp.float32), jnp.zeros(1, jnp.bool_)
+    placed = Placed(one, one, one, one, jnp.zeros(1, jnp.int32), no, jnp.ones(1), ~no, no)
     for primitive in range(level1heads.PRIMITIVES):
         base = dict.fromkeys(level1heads.HEAD_NAMES, 0) | {"aim": 2, "primitive": primitive}
         for head in level1heads.HEAD_NAMES if primitive in {0, level1heads.PRIMITIVES - 1} else ("primitive_hold",):
@@ -145,8 +157,15 @@ def _given() -> Values:
                 # The environment turns the slot aimed at into the agent that stands there.
                 intents = level1env._with_orders(idle_intents(1), row._replace(aim_agent=row.aim_slot))
                 order = level0hook._order_of(intents, (row.has_pickup, row.pickup_point, jnp.zeros(1, jnp.int32)))
-                for field, values in _values(order).items():
-                    found[field] |= values
+                # The order names the area that the bot stands in, or another one.
+                there = order._replace(move_to=jnp.ones(1, jnp.int32), move_next=jnp.full(1, -1))
+                there = jax.tree.map(jnp.atleast_1d, there)  # some fields hold one value for all bots
+                for stays in (True, False):
+                    read = with_area_move_point(there, jnp.ones((1, 3)), jnp.ones(1, jnp.bool_), jnp.array([stays]))
+                    # Level 0 reads the order after the conflict rows, in play as in training.
+                    applied = jax.vmap(level0orderinput._resolved)(read, placed)
+                    for field, values in _values(applied).items():
+                        found[field] |= values
     return dict(found)
 
 
@@ -192,7 +211,8 @@ def test_what_neither_side_has_is_named() -> None:
     for field, value in NEITHER:
         assert value not in given[field] | practised[field], f"{field} has {value} now: take it off the list"
     switches = {field for field, values in given.items() if values <= {False} and practised[field] <= {False}}
-    assert switches - {"slide"} == {field for field, _ in NEITHER}  # the network slides by itself
+    # The network slides by itself, and a peek replaces the move that is asked with it.
+    assert switches - {"slide", "has_move_point_in_a_peek"} == {field for field, _ in NEITHER}
 
 
 def test_a_value_on_one_side_only_is_found() -> None:

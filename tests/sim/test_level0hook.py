@@ -28,6 +28,7 @@ from mapgen.sim.jaxmotor import (
     LEAN_NONE,
     LEAN_RIGHT,
     PEEK,
+    PIE_CORNER,
     STAND_EYE_HEIGHT,
     IntentArrays,
     idle_intents,
@@ -54,11 +55,22 @@ from mapgen.sim.level0hook import (
     waits_less,
 )
 from mapgen.sim.level0io import GAUSSIAN, lookahead_input
-from mapgen.sim.level0order import CHANGED, DRAW_SECONDS, PICKUP_NONE, ROW_WIDTH, Order, order_from_intents, to_intents
+from mapgen.sim.level0order import (
+    CHANGED,
+    DRAW_SECONDS,
+    KEPT,
+    PICKUP_NONE,
+    ROW_WIDTH,
+    Order,
+    may_walk,
+    order_from_intents,
+    to_intents,
+)
 from mapgen.sim.level0orderinput import with_area_move_point
 from mapgen.sim.level0tables import region_hull_field
 from mapgen.sim.level1env import (
     OPPONENT_TEAM,
+    Action,
     Level0Plug,
     Level1Config,
     Level1Env,
@@ -72,7 +84,7 @@ from mapgen.sim.rays import RANGE, reach_samples, stance_heights
 from mapgen.sim.regions import Region, RegionSource
 from tests.sim.test_hull_clip import _yard
 from tests.sim.test_hullfield import _boxes
-from tests.sim.test_level1env import BSP, _config, _region_map, _source, _tables, no_action_batch
+from tests.sim.test_level1env import BSP, _config, _goto, _region_map, _source, _tables, no_action_batch
 
 
 def _order(move_x: float = 0.0, fire: bool = False) -> Order:
@@ -339,10 +351,19 @@ def _env_of(plug: Level0Plug | None, seed: int = 3, stage: int = 1, **config: An
     )
 
 
-def _play(plug: Level0Plug | None, ticks: int = 10, seed: int = 3) -> Level1Env:
+def _to_another_area(env: Level1Env) -> Action:
+    """An order for each learner to go to an area that it does not stand in. `no_action_batch` orders it to stay."""
+    ids = np.array([area.id for area in env.sim_map.areas])
+    here = np.asarray(env.batch.area_ids)[:, : env.learners]
+    return _goto(env, 0)._replace(area=jnp.asarray(np.where(here == ids[0], ids[1], ids[0]), jnp.int32))
+
+
+def _play(plug: Level0Plug | None, ticks: int = 10, seed: int = 3, goes: bool = False) -> Level1Env:
+    """The environment after `ticks` steps with an order to stay, or with one for another area (`goes`)."""
     env = _env_of(plug, seed)
+    action = _to_another_area(env) if goes else no_action_batch(env)
     for _ in range(ticks):
-        env.step(no_action_batch(env))
+        env.step(action)
     return env
 
 
@@ -356,7 +377,9 @@ def _learner_xy(env: Level1Env) -> np.ndarray[Any, Any]:
 
 def test_learned_level0_moves_and_fires_the_learners_in_level1env() -> None:
     # Longer than the first draw of the guns, so that they fire.
-    east, west, scripted = (_play(_plug(name), ticks=25) for name in ("learned east", "learned west", "scripted"))
+    east, west = (_play(_plug(name), ticks=25, goes=True) for name in ("learned east", "learned west"))
+    # The scripted level 0 stays: with an order to go, it would walk one of the two ways too.
+    scripted = _play(_plug("scripted"), ticks=25)
     gap = np.linalg.norm(_learner_xy(east) - _learner_xy(west), axis=-1)
     assert (gap > 50.0).all(), gap
     assert not np.array_equal(_rounds_fired(east), _rounds_fired(west))
@@ -582,7 +605,7 @@ def test_envs_share_the_steps_of_equal_params_and_play_other_params_as_they_are(
         before = step_traces()
         plug = Level0Plug(_east_at_its_params, {"speed": jnp.float32(speed)})
         start = _learner_xy(_play(plug, ticks=0))
-        return float(np.abs(_learner_xy(_play(plug, ticks=6)) - start).max()), step_traces() - before
+        return float(np.abs(_learner_xy(_play(plug, ticks=6, goes=True)) - start).max()), step_traces() - before
 
     run, _ = moved(RUN_SPEED)
     again, traces = moved(RUN_SPEED)
@@ -596,7 +619,7 @@ def test_envs_share_the_steps_of_equal_params_and_play_other_params_as_they_are(
 def test_a_run_order_covers_more_ground_than_a_walk_order() -> None:
     covered = []
     for name in ("walk east when ordered", "east when ordered"):
-        env = _play(_plug(name), ticks=6)
+        env = _play(_plug(name), ticks=6, goes=True)
         before = _play(_plug(name), ticks=0)
         covered.append(np.linalg.norm(_learner_xy(env) - _learner_xy(before), axis=-1))
     walk, run = covered
@@ -738,8 +761,9 @@ _STEERED: dict[str, tuple[Level0, str | None]] = {
 def test_an_area_order_reaches_a_learned_level0_with_a_move_point() -> None:
     env = _env_of(_plug("east when it has a move point"))
     start = _learner_xy(env)
+    action = _to_another_area(env)
     for _ in range(8):
-        env.step(no_action_batch(env))
+        env.step(action)
     assert (np.abs(_learner_xy(env) - start) > 1.0).any()
 
 
@@ -764,9 +788,53 @@ def test_the_move_point_of_an_area_order_is_the_area_centre(
     move_to: int, has_point: bool, found: bool, expect_has: bool, expect_x: float
 ) -> None:
     center = jnp.asarray([70.0, 0.0, 0.0], jnp.float32)
-    out = with_area_move_point(_area_order(move_to, has_point, 5.0 if has_point else 0.0), center, jnp.asarray(found))
+    order = _area_order(move_to, has_point, 5.0 if has_point else 0.0)
+    out = with_area_move_point(order, center, jnp.asarray(found), stays=jnp.bool_(False))
     assert bool(out.has_move_point) is expect_has
     assert float(out.move_point[0]) == expect_x
+
+
+@pytest.mark.parametrize(
+    ("change", "stays"),
+    [({}, True), ({"move_next": jnp.int32(5)}, False), ({"primitive": jnp.int32(PIE_CORNER)}, False)],
+    ids=["its own area", "passing through it", "a corner to go round"],
+)
+def test_an_order_for_the_area_the_bot_stood_in_is_an_order_to_stay(change: dict[str, Any], stays: bool) -> None:
+    order = _area_order(4, has_point=False)._replace(**change)
+    out = with_area_move_point(order, jnp.asarray([70.0, 0.0, 0.0]), jnp.asarray(True), stays=jnp.bool_(True))
+    assert bool(out.has_move_point) is not stays
+    assert int(out.move_to) == (-1 if stays else 4)
+
+
+def test_a_corner_goes_round_the_named_areas_point_while_the_bot_watches_its_aim_point() -> None:
+    corner = _area_order(4, has_point=False)._replace(
+        primitive=jnp.int32(PIE_CORNER),
+        has_aim_point=jnp.bool_(True),
+        aim_point=jnp.asarray([900.0, 0.0, 0.0]),
+        primitive_point=jnp.asarray([900.0, 0.0, 0.0]),
+    )
+    order = with_area_move_point(corner, jnp.asarray([70.0, 0.0, 0.0]), jnp.asarray(True), stays=jnp.bool_(True))
+    out, carry = under_order_rules(scripted_level0)(None, level0_carry(), _own(), order)
+    np.testing.assert_array_equal(out.primitive_point, [70.0, 0.0, 0.0])
+    np.testing.assert_array_equal(out.aim_point, [900.0, 0.0, 0.0])
+    assert int(carry.flag) == KEPT
+
+
+def test_a_learner_stays_only_in_the_area_it_stood_in_when_the_order_began() -> None:
+    hook, _ = _hook_and_bots()
+    batch = _play(_plug("scripted"), ticks=1).batch
+    area = 0
+    aside = batch._centers[area] + jnp.asarray([5.0, 0.0, 0.0])
+    assert int(batch.area_at(aside[None])[0]) == area
+    named = int(hook.policies._ids[area])
+    order = jax.tree.map(lambda leaf: jnp.asarray(leaf)[None], _area_order(named, False))
+    out, kept = hook._with_move_points(batch, order, aside[None], (jnp.array([-1]), jnp.array([False])))
+    assert not bool(may_walk(out)[0])
+    # The order goes on, and the bot still stays.
+    assert not bool(hook._with_move_points(batch, order, aside[None], kept)[0].has_move_point[0])
+    # A bot that came from elsewhere under the same order walks on to the point, out of the way of the next.
+    arrives, _ = hook._with_move_points(batch, order, aside[None], (jnp.array([named]), jnp.array([False])))
+    np.testing.assert_array_equal(arrives.move_point[0], batch._centers[area])
 
 
 def _hook_and_bots() -> tuple[Level0Hook, dict[str, Any]]:
@@ -876,9 +944,10 @@ def _first_moves(latency: float) -> tuple[np.ndarray[Any, Any], Level1Env]:
     """R x L: the step at which each learner first moves (-1: never), and the env."""
     env = _env_of(_plug("east when ordered"), order_latency=latency)
     start = _learner_xy(env)
+    action = _to_another_area(env)
     first = np.full(start.shape[:-1], -1)
     for step in range(6):
-        env.step(no_action_batch(env))
+        env.step(action)
         moved = (np.abs(_learner_xy(env) - start) > 1.0).any(axis=-1)
         first = np.where((first < 0) & moved, step, first)
     return first, env
@@ -1122,8 +1191,9 @@ def _run_east_at_a_wall() -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
     plug = _plug("east when ordered")
     env = Level1Env(_region_map(), config, 3, explosive_tables=_tables(), level0=plug, hull_field=field)
     places, velocities = [_learner_xy(env).copy()], []
+    action = _to_another_area(env)
     for _ in range(6):
-        env.step(no_action_batch(env))
+        env.step(action)
         places.append(_learner_xy(env).copy())
         velocities.append(np.array(_motor(env).walk.velocity)[:, : env.learners])
     return np.stack(places), np.stack(velocities[-2:])

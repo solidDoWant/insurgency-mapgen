@@ -838,6 +838,9 @@ class Level0Hook:
             "seen_times": np.full((rounds, learned, SIGHTINGS), np.nan, np.float32),
             "seen_points": np.zeros((rounds, learned, SIGHTINGS, 3), np.float32),
             **search,
+            # The area each learner's last order named (-1: none), and whether the bot stood in it when that began.
+            "ordered_to": np.full((rounds, learned), -1, np.int32),
+            "stays": np.zeros((rounds, learned), np.bool_),
         }
         if self.field is not None and self.field.gates is not None:
             # The time from which each door stands open (`mapgen.sim.doors.walk_through`).
@@ -948,6 +951,7 @@ class Level0Hook:
             None,
         )
         sightings = (mine["sighted"], mine["seen_times"], mine["seen_points"])
+        ordered = (mine["ordered_to"], mine["stays"])
         script_queue = mine["script_queue"]
         if jax.tree.leaves(script_queue):
             intents, script_queue = jax.vmap(delayed_order)(script_queue, intents, mine["early"][count:])
@@ -956,7 +960,7 @@ class Level0Hook:
             state = jax.tree_util.tree_unflatten(
                 team_tree, [rest[f"state.{self.team}.{k}"] for k in range(team_tree.num_leaves)]
             )
-            orders = self._with_move_points(batch, self._orders(state, own))
+            orders, ordered = self._with_move_points(batch, self._orders(state, own), positions[learners], ordered)
             orders, queue = jax.vmap(delayed_order)(mine["queue"], orders, mine["early"][:count])
             mine_motors = jax.tree.map(lambda leaf: leaf[:count], motors)
             ammo = core["ammo_estimate"][learners] if "ammo_estimate" in core else jnp.zeros(count, jnp.float32)
@@ -1140,6 +1144,8 @@ class Level0Hook:
             "seen_times": sightings[1],
             "seen_points": sightings[2],
             **searched,
+            "ordered_to": ordered[0],
+            "stays": ordered[1],
         }
         if "recoil" in mine:
             tree["recoil"] = mine["recoil"]
@@ -1385,11 +1391,18 @@ class Level0Hook:
         has_next = there_hit.any(axis=-1) & (here != there)
         return jax.vmap(next_link_input)(positions, centers[here], centers[there], ends, has_next)
 
-    def _with_move_points(self, batch: JaxBatch, orders: Order) -> Order:
+    def _with_move_points(
+        self, batch: JaxBatch, orders: Order, positions: Any, kept: tuple[Any, Any]
+    ) -> tuple[Order, tuple[Any, Any]]:
         """`orders` as level 0 reads them: level 0 trained on orders with a move point, so an area order gets the
-        point of that area's centre."""
+        point of that area's centre. An order for the area that the bot stood in when the order began is one to stay.
+        `kept`: the area of each bot's last order and whether it stayed; returned as it is after this tick."""
+        last, stayed = kept
+        here = self.policies._ids[batch.area_at(positions)]
+        stays = jnp.where(orders.move_to == last, stayed, orders.move_to == here)
         at = (self.policies._ids[None, :] == orders.move_to[:, None]) & (orders.move_to[:, None] >= 0)
-        return with_area_move_point(orders, batch._centers[jnp.argmax(at, axis=-1)], at.any(axis=-1))
+        read = with_area_move_point(orders, batch._centers[jnp.argmax(at, axis=-1)], at.any(axis=-1), stays)
+        return read, (orders.move_to.astype(jnp.int32), stays)
 
     def _sightings(  # noqa: PLR0917 - the pieces of the learners' step
         self, inputs: Level0Input, kept: tuple[Any, Any, Any], core: State, sight: Any, aim_at: Any, lag: Any
@@ -1588,6 +1601,7 @@ class Level0Hook:
             "climb_time": jnp.where(back, 0, mine["climb_time"]),
             "fall_speed": jnp.where(back, 0.0, mine["fall_speed"]),
             "sighted": jnp.where(back[: self._learners], -1, mine["sighted"]),
+            "ordered_to": jnp.where(back[: self._learners], -1, mine["ordered_to"]),
             "view_punch": jnp.where(back[: self._learners, None], 0.0, mine["view_punch"]),
             "guard": jax.tree.map(
                 lambda fresh, old: jnp.where(back[self._learners :], fresh, old),

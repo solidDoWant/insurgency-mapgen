@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import level0order as lo
-from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, idle_intents
+from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, PIE_CORNER, idle_intents
 from mapgen.sim.movement import SPRINT_SPEED
 
 ITEM = (40.0, 0.0, 0.0)
@@ -145,6 +145,13 @@ def test_a_reload_does_not_put_off_a_throw_already_pressed() -> None:
 def test_a_primitive_replaces_the_move() -> None:
     out, flag = _run(6, _order(primitive=PEEK, has_move_point=True, move_point=(100.0, 0.0, 0.0), move_to=4))
     assert (bool(out.has_move_point), int(out.move_to), int(out.primitive), flag) == (False, -1, PEEK, lo.CHANGED)
+    # A pie corner goes round its move point, so it keeps it.
+    corner = _order(primitive=PIE_CORNER, has_move_point=True, move_point=(100.0, 0.0, 0.0), move_to=4)
+    out, flag = _run(6, corner)
+    assert _same(out, corner)
+    assert flag == lo.KEPT
+    out, flag = _run(6, _order(primitive=PIE_CORNER, move_to=4))
+    assert (bool(out.has_move_point), int(out.move_to), flag) == (False, -1, lo.CHANGED)
     walk, flag = _run(6, _order(has_move_point=True, move_point=(100.0, 0.0, 0.0), move_to=4))
     assert (bool(walk.has_move_point), int(walk.move_to), flag) == (True, 4, lo.KEPT)
 
