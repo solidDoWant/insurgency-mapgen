@@ -97,8 +97,8 @@ def settle(  # noqa: PLR0917
         for key in sorted(set(keys[rows].tolist())):
             own = np.flatnonzero(keys[rows] == key)
             hit[own], place[own], normal[own], code[own] = meshes[key].first_hits(
-                np.stack([start[own], end[own]], axis=1)
-            )
+                np.stack([start[own], end[own]], axis=1), "view"
+            )[:4]
         return hit, place, normal, code
 
     # Each pass moves a grenade one step or to its next contact. The second half of the passes is for contacts.

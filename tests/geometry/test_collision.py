@@ -10,7 +10,7 @@ from srctools.const import BSPContents, SurfFlags
 from srctools.math import Vec
 
 from mapgen.geometry import BrushPlanes, brush_planes, mesh_from_brushes
-from mapgen.geometry.collision import CollisionMesh
+from mapgen.geometry.collision import CollisionMesh, Stops
 
 
 def box_planes(mins: tuple[float, float, float], maxs: tuple[float, float, float]) -> BrushPlanes:
@@ -266,3 +266,49 @@ def test_a_player_cannot_walk_through_a_solid_wall() -> None:
 
 def test_a_surface_a_player_falls_through_does_not_stop_walking() -> None:
     assert _clip_box_mesh(no_floor=True).walkable((-10, 32, 32), (100, 32, 32))
+
+
+def _screens() -> CollisionMesh:
+    """Five upright squares across x: glass at 10, a pane at 20, a fence at 30, player clip at 40, metal at 50."""
+    square = np.array([[0.0, -10.0, -10.0], [0.0, 10.0, -10.0], [0.0, 10.0, 10.0], [0.0, -10.0, 10.0]])
+    vertices = np.concatenate([[*square, x, 0.0, 0.0] for x in (10.0, 20.0, 30.0, 40.0, 50.0)])
+    faces = np.concatenate([np.array([[0, 1, 2], [0, 2, 3]]) + 4 * k for k in range(5)])
+    of = np.repeat(np.arange(5), 2)
+    return CollisionMesh(
+        vertices,
+        faces,
+        clip_faces=of == 3,
+        glass_faces=of <= 1,
+        pane_faces=of == 1,
+        grate_faces=of == 2,
+        face_materials=np.where(of == 4, 7, 3).astype(np.uint8),
+    )
+
+
+@pytest.mark.parametrize(
+    ("what", "stops"), [("view", [50.0]), ("blast", [10.0, 20.0, 50.0]), ("grenade", [10.0, 20.0, 30.0, 50.0])]
+)
+def test_glass_stops_a_blast_and_a_grenade_and_a_fence_only_a_grenade(what: Stops, stops: list[float]) -> None:
+    mesh = _screens()
+    starts = np.array([5.0, 15.0, 25.0, 35.0, 45.0])
+    segments = np.zeros((5, 2, 3))
+    segments[:, 0, 0], segments[:, 1, 0] = starts, starts + 10.0
+    met = np.array([x in stops for x in (10.0, 20.0, 30.0, 40.0, 50.0)])
+    assert mesh.open_many(segments, what).tolist() == (~met).tolist()
+    # From the start of the row to its end: the first that stops it, with that face's own marks and material.
+    found = mesh.first_hits(np.array([[[0.0, 0.0, 0.0], [60.0, 0.0, 0.0]]]), what)
+    assert found.hit.tolist() == [True]
+    assert found.points[0].tolist() == pytest.approx([stops[0], 0.0, 0.0])
+    assert found.normals[0].tolist() == pytest.approx([-1.0, 0.0, 0.0])
+    assert int(found.materials[0]) == (7 if stops[0] == 50.0 else 3)
+
+
+def test_a_hit_tells_a_pane_from_other_glass_and_the_inside_of_a_face_from_its_outside() -> None:
+    mesh = _screens()
+    row = [[[x, 0.0, 0.0], [x + 10.0, 0.0, 0.0]] for x in (5.0, 15.0, 35.0)]
+    found = mesh.first_hits(np.array(row))
+    assert found.hit.tolist() == [True, True, False]
+    assert found.pane.tolist() == [False, True, False]
+    back = mesh.first_hits(np.array(row)[:, ::-1])
+    assert (found.inside[:2] != back.inside[:2]).all()
+    assert back.normals[:2, 0].tolist() == pytest.approx([1.0, 1.0])
