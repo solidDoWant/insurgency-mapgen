@@ -21,6 +21,7 @@ import numpy as np
 
 from mapgen.sim.cacheattack import NEAREST_CACHE_THROW
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1EnvError
+from mapgen.sim.level1supply import supply_round
 from mapgen.sim.map import SimMap, SimObjective, SimStage, SimZone
 
 if TYPE_CHECKING:
@@ -63,7 +64,10 @@ def cache_stage(sim: SimMap, site: int, attackers: int, defenders: int) -> SimSt
 
 def cache_round(sim: SimMap, config: Level1Config, tasks: Sequence[Task]) -> tuple[SimMap, Level1Config]:
     """The map and the config that a game with `tasks` plays (the first task is the learners' team's): unchanged unless
-    the goal is a cache. The side whose task is to take it attacks."""
+    the goal is a cache or a supply place (`mapgen.sim.level1supply`). The side whose task is to take a cache
+    attacks."""
+    if any(task.supply for task in tasks):
+        return supply_round(sim, config, tasks)
     if not any(task.cache for task in tasks):
         return sim, config
     if not config.heads:

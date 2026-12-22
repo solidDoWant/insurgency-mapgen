@@ -8,14 +8,22 @@ that stage (`SimStage.attacker_spawn`, `SimStage.defender_spawn`).
 
 `JaxResupply` is a JAX hook (`mapgen.sim.jaxbatch.JaxHook`). Put it before `JaxEngagement` in the hook list.
 Each tick it marks who stands in its spawn zone (``in_spawn_zone``) and the live agents that resupply now in the core
-state (``resupplied``): an agent in its
-zone resupplies when the delay since its last resupply has passed, so it gets one refresh per delay however
-long it stays. The engagement's guns read the mark (`mapgen.sim.jaxguns.gun_tick`). When the core state
-keeps each agent's ``health``, a resupply sets it to the full health of a spawn (`FULL_HEALTH`).
+state (``resupplied``). The engagement's guns read the mark (`mapgen.sim.jaxguns.gun_tick`), and so do the explosives:
+a resupply gives the whole kit again, with what was thrown.
 
-The delay. The engine computes it from a base, a maximum, a penalty per resupply and grace periods. The
-checkpoint cfg sets `mp_player_resupply_coop_delay_base` 15, `mp_player_resupply_coop_delay_max` 15 and
-`mp_player_resupply_coop_delay_penalty` 0, so the delay is a flat 15 seconds (`RESUPPLY_DELAY`).
+When it works (static read of `CINSPlayer::GetResupplyDelay` and `CINSPlayer::Resupply`, 0x68de40 and 0x69beb0): the
+seconds since the player's last resupply must be at least the delay. The last resupply outlives a death, so the first
+one of the round works at once. The delay is `RESUPPLY_DELAY`: the checkpoint cfg of the server sets
+`mp_player_resupply_coop_delay_base` 15, `mp_player_resupply_coop_delay_max` 15 and
+`mp_player_resupply_coop_delay_penalty` 0. But it is only `QUICK_DELAY` for the first `QUICK_COUNT` resupplies of a
+life while that life (or the round) is younger than `GRACE`, or `GRACE_INITIAL` when the player has not left the spawn
+zone yet. Those two are defaults that the server does not set.
+
+What it gives: the guns with all their magazines and the explosives of the kit, and a kit change that waits. When the
+core state keeps each agent's ``health``, a resupply sets it to the full health of a spawn (`FULL_HEALTH`), but only in
+a life older than `HEALTH_AFTER`. It costs no supply points, and the player may move.
+
+When a player asks for it is a model choice: while a resupply would give the player something and no enemy is in sight.
 """
 
 from __future__ import annotations
@@ -34,6 +42,15 @@ if TYPE_CHECKING:
 # Seconds between two resupplies of one player: the checkpoint cfg's co-op delay base and maximum (both 15)
 # with a penalty of 0.
 RESUPPLY_DELAY: Final = 15.0
+# The short delay (s) at the start of a life, for how many resupplies, and up to which age (s) of the life.
+QUICK_DELAY: Final = 0.5
+QUICK_COUNT: Final = 4
+GRACE: Final = 15.0
+GRACE_INITIAL: Final = 30.0
+# A resupply heals only in a life that is older than this (s).
+HEALTH_AFTER: Final = 60.0
+# The tick of the last resupply of a player that had none: long before the round.
+_NEVER: Final = -(10**6)
 
 
 def spawn_zone_table(batch: JaxBatch) -> tuple[Any, Any]:
@@ -69,23 +86,22 @@ def friendly_factor(team: Any, in_spawn: Any, factors: Any, attacker: Any) -> An
 
 
 class JaxResupply:
-    """The resupply hook: `delay` seconds between two refreshes of one agent. With `when_missing` an agent asks for
-    one only while it misses health or an explosive of its kit, as a player presses the resupply key: a refresh makes
-    its gun rack again, so an agent that waits in its zone with a full kit is left alone. It then goes after the
-    explosives hook. `who` says for each agent whether it can resupply (default: all)."""
+    """The resupply hook: `delay` seconds between two refreshes of one agent, after the quick ones of a new life. An
+    agent asks for one while it misses health (when a resupply heals it), an explosive of its kit or as many rounds as a
+    magazine holds, or while a kit change waits, and only while it sees no enemy: a refresh makes its gun rack again, so
+    an agent that waits in its zone with a full kit is left alone. It goes after the explosives hook. `who` says for
+    each agent whether it can resupply (default: all): the game's own bots never do, because only a client command
+    calls it."""
 
-    def __init__(
-        self, delay: float = RESUPPLY_DELAY, *, when_missing: bool = False, who: Sequence[bool] | None = None
-    ) -> None:
+    def __init__(self, delay: float = RESUPPLY_DELAY, *, who: Sequence[bool] | None = None) -> None:
         if not delay > 0:
             raise ValueError(f"the resupply delay must be positive, not {delay}")
         self.delay = delay
-        self.when_missing = when_missing
         self.who = who
 
     def trace_key(self) -> Hashable:
         # The zones, the delay and who resupplies are loop inputs.
-        return (self.when_missing,)
+        return ()
 
     def setup(self, batch: JaxBatch) -> State:
         self._zone, self._side = spawn_zone_table(batch)
@@ -95,27 +111,66 @@ class JaxResupply:
         batch.state["resupplied"] = np.zeros((rounds, agents), dtype=bool)
         batch.state["in_spawn_zone"] = np.zeros((rounds, agents), dtype=bool)
         # Each round reads its own row of the full kits.
-        full = {"full": np.array(batch.state["explosive_count"])} if self.when_missing else {}
-        return {"next_tick": np.zeros((rounds, agents), dtype=np.int32), **full}
+        full = {"full": np.array(batch.state["explosive_count"])} if "explosive_count" in batch.state else {}
+        return {
+            # When the next resupply works, for the bots that read it; `last_tick` and the rest are the player's timers.
+            "next_tick": np.zeros((rounds, agents), dtype=np.int32),
+            "last_tick": np.full((rounds, agents), _NEVER, dtype=np.int32),
+            "born_tick": np.zeros((rounds, agents), dtype=np.int32),
+            "count": np.zeros((rounds, agents), dtype=np.int32),
+            "left_spawn": np.zeros((rounds, agents), dtype=bool),
+            **full,
+        }
 
-    def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
-        inside = in_own_spawn_zone(self._zone, self._side, core)
-        live = core["alive"] & ~core["round_over"]
-        now = live & self._who & inside & (tick >= own["next_tick"])
-        if self.when_missing:
+    def _missing(self, core: State, own: State, old: Any) -> Any:
+        """Which agents a resupply would give something; `old`: their life is old enough for the health."""
+        missing = jnp.zeros(core["alive"].shape, bool)
+        if "full" in own:
             held, full = core["explosive_count"], own["full"]
             if "kit_explosives" in core:
                 # A drawn kit: every life has its own.
                 full = core["kit_explosives"][:, : held.shape[-1]]
-            missing = (held < full).any(axis=-1)
-            if "health" in core:
-                missing = missing | (core["health"] < FULL_HEALTH)
-            now = now & missing
-        next_tick = jnp.where(now, tick + self._delay_ticks, own["next_tick"])
+            missing = missing | (held < full).any(axis=-1)
+        if "kit_used" in core:
+            missing = missing | core["kit_used"]
+        if "health" in core:
+            missing = missing | (old & (core["health"] < FULL_HEALTH))
+        return missing
+
+    def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
+        inside = in_own_spawn_zone(self._zone, self._side, core)
+        born = jnp.asarray(core.get("respawned", jnp.zeros(inside.shape, bool)))
+        born_tick, count = jnp.where(born, tick, own["born_tick"]), jnp.where(born, 0, own["count"])
+        left = jnp.where(born, False, own["left_spawn"]) | (core["alive"] & ~inside)
+        age = (tick - born_tick) * TICK
+        quick = (count < QUICK_COUNT) & ((age < GRACE) | (~left & (age <= GRACE_INITIAL)))
+        delay = jnp.where(quick, round(QUICK_DELAY / TICK), self._delay_ticks)
+        next_tick = own["last_tick"] + delay
+        live = core["alive"] & ~core["round_over"]
+        old = age > HEALTH_AFTER
+        now = live & self._who & inside & (tick >= next_tick) & self._missing(core, own, old) & ~sight.any(axis=-1)
         core = {**core, "resupplied": now, "in_spawn_zone": inside}
         if "health" in core:
-            core["health"] = jnp.where(now, jnp.asarray(FULL_HEALTH, core["health"].dtype), core["health"])
-        return core, {**own, "next_tick": next_tick}
+            core["health"] = jnp.where(now & old, jnp.asarray(FULL_HEALTH, core["health"].dtype), core["health"])
+        return core, {
+            **own,
+            "next_tick": jnp.where(now, tick + delay, next_tick).astype(jnp.int32),
+            "last_tick": jnp.where(now, tick, own["last_tick"]).astype(jnp.int32),
+            "born_tick": born_tick.astype(jnp.int32),
+            "count": (count + now).astype(jnp.int32),
+            "left_spawn": left,
+        }
 
 
-__all__ = ["RESUPPLY_DELAY", "JaxResupply", "friendly_factor", "in_own_spawn_zone", "spawn_zone_table"]
+__all__ = [
+    "GRACE",
+    "GRACE_INITIAL",
+    "HEALTH_AFTER",
+    "QUICK_COUNT",
+    "QUICK_DELAY",
+    "RESUPPLY_DELAY",
+    "JaxResupply",
+    "friendly_factor",
+    "in_own_spawn_zone",
+    "spawn_zone_table",
+]

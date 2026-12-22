@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -17,7 +18,6 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.guns import GUNS, Gun
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from mapgen.sim.jaxplay import JaxPlayError, prepare
-from mapgen.sim.jaxresupply import JaxResupply
 from mapgen.sim.jaxscripted import (
     attack_state,
     attack_tables,
@@ -47,15 +47,29 @@ GOLDEN = Path(__file__).parents[1] / "fixtures" / "engine_golden.json"
 RACK = 1.5
 RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty=3.0, rack=RACK)
 REACTION = 0.1
-# Ticks between two resupplies: the 15 seconds of the checkpoint cfg's delay, read here from the cfg value.
-DELAY_TICKS = round(15.0 / TICK)
+# The tick of the one resupply.
+RESUPPLY_TICK = 151
+
+
+class _ResupplyAt:
+    """Marks agent 0 as resupplied in one tick, as `mapgen.sim.jaxresupply.JaxResupply` does."""
+
+    def trace_key(self) -> Any:
+        return "resupply-at"
+
+    def setup(self, batch: JaxBatch) -> dict[str, Any]:
+        batch.state["resupplied"] = np.zeros(batch.alive.shape, dtype=bool)
+        return {}
+
+    def tick(self, batch: JaxBatch, core: Any, own: Any, *, sight: Any, key: Any, tick: Any) -> Any:
+        return {**core, "resupplied": (jnp.arange(core["alive"].shape[0]) == 0) & (tick == RESUPPLY_TICK)}, own
 
 
 def _duel(*, resupply: bool = False, gun: Gun = RIFLE) -> JaxBatch:
     """An attacker in its spawn zone (area 1) and a defender in sight at area 10; nobody dies."""
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))]
     engagement = JaxEngagement(["rifle", "rifle"], reactions=[REACTION] * 2, rate_scales=[0.0] * 2, guns=[gun, gun])
-    hooks: tuple[Any, ...] = (JaxResupply(), engagement) if resupply else (engagement,)
+    hooks: tuple[Any, ...] = (_ResupplyAt(), engagement) if resupply else (engagement,)
     return JaxBatch(corridor_map(), agents, seed=3, rounds=1, time_limit=40.0, hooks=hooks, ends_on_arrival=False)
 
 
@@ -98,9 +112,9 @@ def test_the_end_of_the_first_draw_marks_the_gun_racked_and_the_agent_stops_wait
 
 
 def test_a_resupply_unracks_the_gun_and_the_next_shot_waits_for_the_rack_again() -> None:
-    states = _steps(_duel(resupply=True), DELAY_TICKS + 200)
-    # The first resupply comes in the first tick, the next one DELAY_TICKS later.
-    again = DELAY_TICKS
+    states = _steps(_duel(resupply=True), RESUPPLY_TICK + 200)
+    # The first of the states is after tick 1.
+    again = RESUPPLY_TICK - 1
     assert states[again - 1]["racked"][0]
     assert not states[again]["racked"][0]
     assert states[again]["racking"][0]

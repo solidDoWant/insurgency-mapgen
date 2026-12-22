@@ -2031,12 +2031,21 @@ rows:
   - id: w56.cache_by_explosive
     rule: "The explosives and fires of the attackers take health from the active cache, which is destroyed when it has none left."
     source: measured
-    value: "200 health for each new cache (`ins_cache_health`). A blast takes its damage times one minus distance over radius, with the distance to the middle of the cache's box, 17.3 units above its origin: six losses to an m67 and an RPG-7, logged with the place of the explosion, fit without a remainder (run `ar`, build-01MAF7NHMBREZ19J32R76N2BEY). A fire counts to a point 24.7 units on the near side, and the first hit of a fire grenade takes nothing. This is a fit to the four fire losses, and the engine code of it is not read. Cover counts as for a player. Bullets and the defenders do nothing to it, and no damage counts in a counterattack. The blast of the cache itself is not modelled."
+    value: "200 health for each new cache (`ins_cache_health`). A blast takes its damage times one minus distance over radius, with the distance to the middle of the cache's box, 17.3 units above its origin: six losses to an m67 and an RPG-7, logged with the place of the explosion, fit without a remainder (run `ar`, build-01MAF7NHMBREZ19J32R76N2BEY). A fire counts to a point 24.7 units on the near side, and the first hit of a fire grenade takes nothing. This is a fit to the four fire losses, and the engine code of it is not read. Cover counts as for a player. Bullets and the defenders do nothing to it, and no damage counts in a counterattack."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: tests/sim/test_explosive_use.py::test_a_blast_is_measured_to_the_middle_of_the_cache
     parity_case: unguarded
     used_by: [level1, level2]
     switch: {level1: stage.features.explosives.frag, level2: stage.features.explosives.frag}
+    owner: "#4025"
+  - id: w56.cache_blast
+    rule: "A weapon cache that is destroyed goes off: 1000 damage that falls to 0 over 256 units, by whoever destroyed it."
+    source: engine
+    value: "Static read of `CObjWeaponCache::Killed`: the game's radius damage from the origin of the cache, with no penetration of walls and the destroyer as the attacker. The numbers are the defaults of `ins_cache_explosion_damage` and `ins_cache_explosion_radius`, and the owner's server sets neither. It follows the rules of every other blast: walls and bodies, the factor for teammates, suppression, deafness and the charges of c4 that lie there. It goes off one tick (0.1 s) after the cache is gone, and it takes nothing from another cache. The blast that ends the round is not played. It was not watched in a running game."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: tests/sim/test_explosive_use.py::test_a_cache_that_is_destroyed_goes_off_with_1000_damage_over_256_units
+    parity_case: unguarded
+    used_by: [level1, level2]
     owner: "#4025"
   - id: w57.suppression
     rule: "A round that passes close to a head raises its suppression, which holds and then decays."
@@ -2112,11 +2121,11 @@ rows:
     used_by: [level0]
     owner: "#50: signed as a practice rule (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   - id: w64.resupply
-    rule: "An agent in its team's spawn zone gets health and ammunition back once per 15 s. Its grenade counts reset and a pending kit change applies."
+    rule: "A player in the spawn zone of its team gets its whole kit again, with what it threw, 15 s after its last resupply. The first four resupplies of a life need only 0.5 s between them while the life or the round is younger than 15 s, or 30 s when the player has not left the zone. The health comes back only in a life older than 60 s."
     source: engine
-    value: "server cfg: delay base 15 s, max 15 s, penalty 0. The calibration path plays it, and so do the stages of level 2 with explosives and the rounds of level 1 with a weapon cache. There only the bots of a commander ask for it: a static read finds only the client commands `inventory_resupply` and `inventory_confirm` as callers, so the game's own bots get none. When a player presses is a model choice: while health or an explosive of the kit is missing, because each refresh makes the gun rack again. Missing magazines alone do not count yet. Not measured: whether the game gives thrown grenades back, whether it costs supply points (none here), whether the player must stand still, and whether the first press after a spawn works at once."
+    value: "Static read of `CINSPlayer::GetResupplyDelay`, `CINSPlayer::CanResupplyNow` and `CINSPlayer::Resupply`. The owner's server config sets the delay base and maximum to 15 s and the penalty to 0. The grace times of 15 s and 30 s are defaults that it does not set. The last resupply counts across a death, so the first one of the round works at once. A kit change that waits comes with it, it costs no supply points and the player may move. Only the client commands `inventory_resupply` and `inventory_confirm` call it, so the game's own bots get none: in the calibration path only the attackers have it, at level 2 only the bots of a commander, at level 1 every bot of a round with a weapon cache or a supply place (`mapgen.sim.level1supply`; the other rounds have no spawn zone). When a player asks is a model choice: with no enemy in sight, while it misses health that a resupply gives, an explosive of its kit or as many rounds as a magazine holds. The rule was not watched in a running game. Not modelled: the ammo cache (`resupply.ammo_caches`)."
     implemented_at: [mapgen.sim.jaxresupply.JaxResupply]
-    engine_check: tests/sim/test_jax_resupply.py::test_an_agent_in_its_zone_is_refreshed_once_per_delay_however_long_it_stays
+    engine_check: tests/sim/test_jax_resupply.py::test_the_times_of_a_resupply_are_the_games
     parity_case: unguarded
     used_by: [level1, level2]
     owner: "#3921"

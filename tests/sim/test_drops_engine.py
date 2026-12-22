@@ -205,7 +205,12 @@ def test_a_gun_against_a_wall_or_up_a_slope_is_in_reach() -> None:
         items = no_items()
         items = items._replace(kind=items.kind.at[0].set(FIREARM), pos=items.pos.at[0].set(jnp.asarray(at)))
         grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
-        assert bool(hand_reaches(grid, jnp.array([[4.0, 50.0, EYE_HEIGHT]]), items)[0, 0])
+        eye = jnp.array([[4.0, 50.0, EYE_HEIGHT]])
+        assert bool(hand_reaches(grid, eye, items)[0, 0])
+        # Also when it is the last of a full world, and only that one: the others lie out of reach.
+        full = items._replace(kind=jnp.full_like(items.kind, FIREARM), pos=jnp.full_like(items.pos, 5000.0))
+        full = full._replace(pos=full.pos.at[-1].set(jnp.asarray(at)))
+        assert np.flatnonzero(np.asarray(hand_reaches(grid, eye, full))[0]).tolist() == [len(full.kind) - 1]
 
 
 def _level1_env(*, drops: bool) -> Level1Env:

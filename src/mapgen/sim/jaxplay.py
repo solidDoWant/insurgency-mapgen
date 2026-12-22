@@ -298,7 +298,7 @@ def prepare(
         rounds=rounds,
         first_round=first_round,
         time_limit=rules.time_limit if time_limit is None else time_limit,
-        hooks=(motor, JaxResupply(), engage, rules, *probes, watch),
+        hooks=(motor, JaxResupply(who=[t == ATTACK for t in teams]), engage, rules, *probes, watch),
         ends_on_arrival=False,
         bucket=bucket,
     )

@@ -6621,6 +6621,60 @@
         "0x2e3fc0"
       ],
       "note": "CINSPlayer::DropAllItems drops each weapon once, and CINSGrenadeBase::Drop makes an item with one grenade."
+    },
+    {
+      "name": "cache.blast.damage",
+      "expected": 1000.0,
+      "source": "server_library",
+      "offsets": [
+        "0x7653e0"
+      ],
+      "note": "CObjWeaponCache::Killed: CINSRules::RadiusDamage from the origin of the cache with ins_cache_explosion_damage (default 1000), no penetration radius, and whoever destroyed it as the attacker. The owner's server sets no other value."
+    },
+    {
+      "name": "cache.blast.radius",
+      "expected": 256.0,
+      "source": "server_library",
+      "offsets": [
+        "0x7653e0"
+      ],
+      "note": "The same call: ins_cache_explosion_radius (default 256). The owner's server sets no other value."
+    },
+    {
+      "name": "resupply.seconds_between_two",
+      "expected": {
+        "later": 15.0,
+        "quick": 0.5
+      },
+      "source": "server_library",
+      "offsets": [
+        "0x68de40",
+        "0x68e3e0"
+      ],
+      "note": "CINSPlayer::GetResupplyDelay: the co-op delay base and maximum (15 s both, and a penalty of 0, in the server config), or 0.5 s in the grace time of a life."
+    },
+    {
+      "name": "resupply.quick",
+      "expected": {
+        "resupplies": 4,
+        "seconds": 15.0,
+        "seconds_in_the_spawn_zone": 30.0
+      },
+      "source": "server_library",
+      "offsets": [
+        "0x68dee9"
+      ],
+      "note": "The same function: the grace holds while the player had at most 3 resupplies in this life, for mp_player_resupply_coop_grace (default 15 s), or mp_player_resupply_coop_grace_initial (default 30 s) while it has not left the spawn zone. The owner's server sets neither."
+    },
+    {
+      "name": "resupply.heals_a_life_older_than",
+      "expected": 60.0,
+      "source": "server_library",
+      "offsets": [
+        "0x69bfa8",
+        "0x69cfef"
+      ],
+      "note": "CINSPlayer::Resupply gives the full health only when more than 60 s have passed since the time that CINSPlayer::Spawn wrote."
     }
   ],
   "static_sources": {

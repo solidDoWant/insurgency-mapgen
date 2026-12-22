@@ -37,6 +37,10 @@ level1:
   sights: true
   # The scoreboard and the kill feed.
   team_counts: true
+  # A quarter of the games are about a weapon cache. In a tenth of the others the bots have a place for a new kit, some
+  # start with little ammunition, and one side is sent there, as level 2 does it. Both shares are choices.
+  cache_share: 0.25
+  supply_share: 0.1
   episodes_per_iteration: 16
   checkpoint_every: 50
   # The iterations of each stage and the team sizes of the two middle stages are chosen, not measured.
