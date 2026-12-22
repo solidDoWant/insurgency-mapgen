@@ -220,6 +220,18 @@ def test_a_teammate_s_hit_counts_in_full_for_the_step_and_the_factor_is_put_back
     assert "scale.FloatValue = g_damageFriendlyScale;" in restore
 
 
+def test_a_bullet_can_hurt_the_teammate_behind_a_wall_for_the_step_and_the_game_s_value_is_put_back() -> None:
+    # With this cvar at 0, the game's default, a bullet that went through a wall does nothing to a teammate.
+    on = _source()[_source().index("void DamageFriendlyFireOn(") : _source().index("void DamageReset(")]
+    setup = on[: on.index("LogToGame(")]
+    assert 'ConVar walls = FindConVar("bullet_ff_through_walls");' in setup
+    saved = setup.find("g_damageFriendlyWalls = walls == null ? 0 : walls.IntValue;")
+    assert 0 <= saved < setup.find("walls.IntValue = 1;")
+    restore = _source()[_source().index("void DamageRestore(") : _source().index("void DamageAct(")]
+    assert 'ConVar walls = FindConVar("bullet_ff_through_walls");' in restore
+    assert "walls.IntValue = g_damageFriendlyWalls;" in restore
+
+
 def test_the_plugin_s_wall_lines_read_as_one_row_for_each_wall() -> None:
     formats = re.findall(r'LogToGame\("(mapgen_puppet measure damage_wall [^"]*)"', _source())
     assert len(formats) == 1

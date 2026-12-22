@@ -109,7 +109,7 @@ Replace `NAME` with the name of the theater, and `WEAPON` with a weapon of that 
 - `lost` is the median health lost, without a cap. A bullet that the wall stopped counts as 0.
 - `hits`, `misses` and `mismatches` count the bullets. A mismatch hit another part of the body than the chest, and `lost` leaves it out.
 
-To get the share of the damage that comes through a wall, divide its `lost` by the `lost` of the row with `wall` 0. If that row has misses, the aim was bad and the other two rows do not show what the wall does. The theater comparison does not use these rows, and the golden file has no value for them.
+To get the share of the damage that comes through a wall, divide its `lost` by the `lost` of the row with `wall` 0. If that row has misses, the aim was bad and the other two rows do not show what the wall does. The target is a teammate of the shooter. If the `measure_damage_setup` line in the server log does not have `ff_through_walls=1`, the rows are not valid. The theater comparison does not use these rows, and the golden file has no value for them.
 
 To make the hit-group map that the sim loads, run the reader on the `measure.json` of a check with the `hitgroup` step:
 

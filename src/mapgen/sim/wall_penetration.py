@@ -5,32 +5,34 @@ The rule keeps a penetration value ``P`` that starts at 0 and only grows. At eac
 1. The power left is the ammo's ``PenetrationPower`` curve at the distance from the shooter to the hit, minus ``P``.
    A power left of 0 or less stops the round.
 2. The cost per unit is the player block's ``damage/bulletpenetrationpower/<material>`` (the block's
-   ``damage/default_penetration_power`` for a material not in the table). Wood pays half.
+   ``damage/default_penetration_power`` for a material not in the table). Wood and metal pay half.
 3. The use is the cost times the thickness (entry to exit). A use above the power left stops the round. Else the
    use is added to ``P`` and the round goes on from the exit.
 
 The damage of a round that came through is scaled by the ammo's ``PenetrationDamage`` curve read at ``P`` (1 for an
-ammo without that curve).
+ammo without that curve). A player of the shooter's own team takes nothing from a round that has already hit
+something: the round stops at that player, unless the server sets ``bullet_ff_through_walls``, which is 0 by default.
 
-The thickness and the material of a surface are inputs: the collision mesh holds neither. A surface thicker than
-``damage/max_penetration_distance`` stops the round here; the engine's rule for a round that finds no exit in that
-distance is not read.
+The thickness and the material of a surface are inputs. A round that finds no exit within
+``damage/max_penetration_distance`` stops. The engine halves the cost only when the entry and the exit have the same
+material; a `Surface` has one material, so it always does here.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
-from mapgen.sim.bullet_damage import _cells, _points, curve_damage
+from mapgen.sim.bullet_damage import _cells, _points, curve_damage, hit
 
 _MATERIAL: Final = "damage/bulletpenetrationpower/"
 _DEFAULT_COST: Final = "damage/default_penetration_power"
 _MAX_DISTANCE: Final = "damage/max_penetration_distance"
-WOOD: Final = "char_tex_wood"
-# The engine halves the cost of a wood surface.
-WOOD_FACTOR: Final = 0.5
+# The engine halves the cost of these two materials.
+HALVED: Final = frozenset({"char_tex_wood", "char_tex_metal"})
+HALF: Final = 0.5
 
 
 @dataclass(frozen=True)
@@ -60,7 +62,7 @@ def cost_per_unit(player: Mapping[str, float], material: str) -> float:
     cost = player.get(f"{_MATERIAL}{name}", player.get(_DEFAULT_COST))
     if cost is None:
         raise ValueError(f"the player block sets no cost for {material} and no default")
-    return cost * WOOD_FACTOR if name == WOOD else cost
+    return cost * HALF if name in HALVED else cost
 
 
 def pass_through(ammo: Mapping[str, float], player: Mapping[str, float], surfaces: Sequence[Surface]) -> Passage:
@@ -89,3 +91,27 @@ def passage(values: Mapping[str, object], weapon: str, surfaces: Sequence[Surfac
     ammo = _cells(values, "weapon_ammo", weapon, theater)
     player = _cells(values, "player", "player_settings", theater)
     return pass_through(ammo, player, surfaces)
+
+
+def health_lost_behind(
+    values: Mapping[str, object],
+    weapon: str,
+    group: str,
+    distance: float,
+    surfaces: Sequence[Surface],
+    *,
+    theater: str = "tug",
+    teammate: bool = False,
+) -> int:
+    """The health that one bullet of ``weapon`` takes from an unarmoured target hit in ``group`` at ``distance``
+    behind ``surfaces``, as the engine reports it: rounded, without the cap at a full health. ``teammate`` says that
+    the target is on the shooter's team, on a server with friendly fire at full damage and
+    ``bullet_ff_through_walls`` at its default, 0."""
+    way = passage(values, weapon, surfaces, theater)
+    if way.stopped_at is not None or (teammate and surfaces):
+        return 0
+    found = hit(values, weapon, group, distance, theater)
+    if found.ammo_factor is None or found.player_factor is None:
+        raise ValueError(f"the {theater} theater sets no hit-group factor for {weapon} {group}")
+    damage = found.curve_damage * found.ammo_factor * found.player_factor * way.damage_factor
+    return math.floor(damage + 0.5)
