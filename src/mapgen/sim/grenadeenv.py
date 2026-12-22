@@ -271,6 +271,8 @@ def _meshes(config: Level0Config) -> dict[int, CollisionMesh]:
 
 
 _MEMO: dict[str, Episode] = {}
+# How many batches the process keeps: those of the exams, which come again and again, and the newest of the training.
+KEPT_BATCHES: Final = 128
 # How many batches `_reset` built in this process; tests read it to see that a second start did not build again.
 builds = 0
 EPISODE_CACHE_VERSION: Final = 6
@@ -309,6 +311,7 @@ def reset(seed: int, config: Level0Config, geometries: npt.NDArray[np.integer[An
     global builds  # noqa: PLW0603 - a counter the tests read
     key = _episode_key(seed, config, geometries, grenades)
     if key in _MEMO:
+        _MEMO[key] = _MEMO.pop(key)  # the last used at the end
         return _MEMO[key]
     folder: Path | None = config.region_cache
     path = None if folder is None else folder / f"throws-{key[:32]}.npz"
@@ -330,6 +333,8 @@ def reset(seed: int, config: Level0Config, geometries: npt.NDArray[np.integer[An
             np.savez(buffer, key=np.array(key), **arrays)
             write_bytes_atomic(path, buffer.getvalue())
     _MEMO[key] = episode
+    while len(_MEMO) > KEPT_BATCHES:
+        del _MEMO[next(iter(_MEMO))]
     return episode
 
 
