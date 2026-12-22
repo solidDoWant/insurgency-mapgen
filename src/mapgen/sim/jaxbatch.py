@@ -3079,7 +3079,9 @@ class JaxEngagement:
         if self.armour_rounds is not None:
             if self.armour_rounds.shape != (*batch.alive.shape, len(bullet_damage.HIT_GROUPS)):
                 raise ValueError("the engagement model needs one armour factor for each round, agent and hit group")
-            return {"armour_groups": np.asarray(self.armour_rounds, dtype=np.float32)}
+            # Level 0's hook reads the same factors: a bot knows what it wears.
+            worn = batch.state["worn_armour"] = np.asarray(self.armour_rounds, dtype=np.float32)
+            return {"armour_groups": worn}
         return {}
 
     def _bullet_state(self, batch: JaxBatch, bullets: BulletHits) -> State:

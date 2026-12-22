@@ -241,11 +241,10 @@ def test_the_hook_carries_the_orders_gait_stance_and_fire_mode_to_the_motor() ->
             assert np.asarray(getattr(hooked, name)).tobytes() == np.asarray(fields).tobytes(), (bot, name)
 
 
-def test_orders_refuse_a_switch_whose_input_level1_cannot_give() -> None:
+def test_orders_take_every_switch_whose_input_level1_can_give() -> None:
     TrainConfig.model_validate({"episode_loadout": True, "target_fires": True, "own_armour": True})
     for switch in ("own_armour", "own_weight"):
-        with pytest.raises(ValueError, match=rf"orders is on and \['{switch}'\]"):
-            TrainConfig.model_validate({"orders": True, "episode_loadout": True, "target_fires": True, switch: True})
+        TrainConfig.model_validate({"orders": True, "episode_loadout": True, "target_fires": True, switch: True})
     # Level 0 reads the target's armour class itself with orders, so this switch is allowed.
     TrainConfig.model_validate({"orders": True, "episode_loadout": True, "armour_seen": True})
 

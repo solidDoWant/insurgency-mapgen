@@ -302,8 +302,8 @@ def test_the_trainer_input_grows_by_the_weight() -> None:
     _, obs = reset(jax.random.key(3), CONFIG)
     assert trainer.features(obs).shape[-1] == trainer.feature_count(own_weight=True)
     assert not TrainConfig().own_weight
-    with pytest.raises(ValueError, match="own_weight"):
-        TrainConfig(orders=True, own_weight=True)
+    assert trainer.feature_count(orders=True, own_weight=True) == trainer.feature_count(orders=True) + 1
+    assert TrainConfig(orders=True, own_weight=True).own_weight
 
 
 def test_a_trainer_environment_and_network_follow_the_switch(tmp_path: Any) -> None:

@@ -115,6 +115,7 @@ def test_each_life_has_the_weight_and_the_goggles_of_its_kit() -> None:
     for weight, goggles in ((322.0, True), (0.0, False)):
         batch.step()
         np.testing.assert_allclose(np.asarray(batch.state["kit_motion"])[0, 1], weightmotion.curves_at(weight))
+        assert np.asarray(batch.state["kit_weight"])[0].tolist() == [0.0, weight]
         assert np.asarray(batch.state["night_vision_gear"])[0].tolist() == [False, goggles]
         batch.state["respawns"][0, 1] += 1
 

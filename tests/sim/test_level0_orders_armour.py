@@ -7,7 +7,6 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 import numpy as np
-import pytest
 
 from mapgen.sim import level0io, level0loadout, trainer, weapon_stats
 from mapgen.sim.level0env import _observe, map_episodes, reset
@@ -15,11 +14,10 @@ from mapgen.sim.trainer import TrainConfig
 from tests.sim.test_level0_episode_loadout import _open_corridor_config, _remembered, _with_wall
 
 
-def test_a_run_with_orders_loads_the_armour_switch_and_still_refuses_the_bots_own_armour() -> None:
+def test_a_run_with_orders_loads_the_armour_switch_and_the_bots_own_armour() -> None:
     config = TrainConfig(orders=True, episode_loadout=True, armour_seen=True)
     assert config.armour_seen
-    with pytest.raises(ValueError, match=r"orders is on and \['own_armour'\]"):
-        TrainConfig(orders=True, own_armour=True)
+    assert TrainConfig(orders=True, target_fires=True, own_armour=True).own_armour
 
 
 def test_the_orders_input_is_wider_by_the_armour_vector_only_with_the_switch() -> None:

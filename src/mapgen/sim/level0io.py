@@ -86,6 +86,10 @@ LOOKAHEAD_FEATURES: Final = 3 + 1
 OWN_WEAPON_FEATURES: Final = len(weapon_stats.LAYOUT)
 # The inputs of a level 0 that reads the target's armour itself (`weapon_stats.ARMOUR_LAYOUT`).
 ARMOUR_SEEN_FEATURES: Final = len(weapon_stats.ARMOUR_LAYOUT)
+# The inputs of a level 0 that reads the armour class it wears itself, as a one-hot (`level0loadout.ARMOUR_CLASSES`).
+OWN_ARMOUR_FEATURES: Final = 3
+# The input of a level 0 that reads the weight it carries (`weightmotion.weight_input`).
+OWN_WEIGHT_FEATURES: Final = 1
 
 
 class Level0Input(NamedTuple):
@@ -113,6 +117,10 @@ class Level0Input(NamedTuple):
     # With the armour glance (else None): the armour vector (`weapon_stats.ARMOUR_LAYOUT`) of the class the bot reads
     # off the target's model, all 0 while the target is not in sight. Level 0 reads it itself, level 1 does not give it.
     armour_seen: Any = None
+    # With these inputs (else None): the one-hot of the armour class the bot wears itself, and the weight it carries
+    # over the heaviest (1 number). The bot knows its own kit, so level 1 can give both.
+    own_armour: Any = None
+    own_weight: Any = None
     # With ladders (else None): the order's next nav link, `NEXT_LINK_FEATURES` numbers from `next_link_input`.
     next_link: Any = None
     # On a map with a ladder (else None): that link is a ladder. The order rules read it, the network does not.
@@ -227,15 +235,20 @@ def feature_width(
     ladders: bool = False,
     own_weapon: bool = False,
     armour_seen: bool = False,
+    own_armour: bool = False,
+    own_weight: bool = False,
 ) -> int:
     """The width of `level0_features` with a ring of `rays` rays, the launcher's inputs when `launcher`, the own
-    weapon's stat vector when `own_weapon`, the armour read when `armour_seen` and the next link's when `ladders`."""
+    weapon's stat vector when `own_weapon`, the armour read when `armour_seen`, the own armour class
+    when `own_armour`, the own weight when `own_weight` and the next link's when `ladders`."""
     return (
         OWN_FEATURES
         + 3 * rays
         + (LAUNCHER_FEATURES if launcher else 0)
         + (OWN_WEAPON_FEATURES if own_weapon else 0)
         + (ARMOUR_SEEN_FEATURES if armour_seen else 0)
+        + (OWN_ARMOUR_FEATURES if own_armour else 0)
+        + (OWN_WEIGHT_FEATURES if own_weight else 0)
         + (NEXT_LINK_FEATURES if ladders else 0)
         + LOOKAHEAD_FEATURES
         + ORDER_FEATURES
@@ -251,10 +264,11 @@ def _bounded_view(view: Any) -> jax.Array:
 
 def level0_features(own: Level0Input, order: Order) -> jax.Array:
     """The input of a level-0 network that takes orders: the bot's own state scaled to about 1, the ordered target as
-    the bot sees it and the view error of the order's aim point (`_target_columns`), the ray ring as three
-    runs (every ray's distance, then every floor, then every crouch gain), the launcher's inputs when `own` has them,
-    then the own weapon's stat vector when it has one, then the armour read off the target when it has one, then the
-    next link when it has one, then the lookahead (`lookahead_input`), then the order in level 0's one order encoding
+    the bot sees it and the view error of the order's aim point (`_target_columns`), the ray ring as three runs (every
+    ray's distance, then every floor, then every crouch gain), the launcher's inputs when `own` has them, then the own
+    weapon's stat vector when it has one, then the armour read off the target when it has one, then the own armour
+    class and the own weight when it has them, then the next link when it has one, then the lookahead
+    (`lookahead_input`), then the order in level 0's one order encoding
     (`mapgen.sim.level0orderinput.order_features`), last. Nothing else: no route, no target out of sight, no knob."""
     if own.lookahead is None:
         raise ValueError("level 0's input needs the lookahead (level0io.lookahead_input)")
@@ -283,6 +297,10 @@ def level0_features(own: Level0Input, order: Order) -> jax.Array:
         parts.append(jnp.asarray(own.own_weapon, jnp.float32))
     if own.armour_seen is not None:
         parts.append(jnp.asarray(own.armour_seen, jnp.float32))
+    if own.own_armour is not None:
+        parts.append(jnp.asarray(own.own_armour, jnp.float32))
+    if own.own_weight is not None:
+        parts.append(jnp.asarray(own.own_weight, jnp.float32))
     if own.next_link is not None:
         parts.append(jnp.asarray(own.next_link, jnp.float32))
     parts += [
@@ -354,8 +372,10 @@ __all__ = [
     "MOVE",
     "NEVER_CHOSEN",
     "NEXT_LINK_FEATURES",
+    "OWN_ARMOUR_FEATURES",
     "OWN_FEATURES",
     "OWN_WEAPON_FEATURES",
+    "OWN_WEIGHT_FEATURES",
     "SIGHTINGS",
     "SWITCH_CHOICES",
     "TARGET_FEATURES",
