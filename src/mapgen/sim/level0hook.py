@@ -424,12 +424,14 @@ def latency_steps(latency: float, step: float) -> float:
     return float(round(steps)) if abs(steps - round(steps)) <= 1e-6 * max(steps, 1.0) else steps
 
 
-def waits_less(seed: int, shape: tuple[int, ...], steps: float) -> np.ndarray[Any, Any]:
-    """Which bots of `shape` wait one step less than `steps` rounded up, so that the mean over the bots is `steps`.
-    Drawn once for each bot and round: with one delay for all its orders, no order overtakes or skips another."""
+def waits_less(keys: np.ndarray[Any, np.dtype[np.uint32]], players: int, steps: float) -> np.ndarray[Any, Any]:
+    """Which bots wait one step less than `steps` rounded up (R x `players`), so that the mean over the bots is `steps`.
+    Drawn once for each bot and round: with one delay for all its orders, no order overtakes or skips another. The draw
+    of a round reads only its own key (`keys`, R x 2, `mapgen.sim.jaxbatch.round_keys`), so a round plays the same in
+    every batch."""
     share = math.ceil(steps) - steps
-    draws = np.random.default_rng(np.random.SeedSequence([seed, LATENCY_STREAM])).random(shape)
-    return np.asarray(draws < share)
+    streams = [np.random.SeedSequence([*(int(k) for k in key), LATENCY_STREAM]) for key in keys]
+    return np.stack([np.random.default_rng(stream).random(players) < share for stream in streams])
 
 
 def order_queue(order: Order, steps: int) -> Any:
@@ -866,7 +868,7 @@ class Level0Hook:
             "queue": _stack(one_queue, rounds, learned),
             # The scripted bots' intents on their way: they wait the learners' order latency too.
             "script_queue": _stack(self._script_queue(), rounds, len(players) - learned),
-            "early": waits_less(batch.seed, (rounds, len(players)), self.latency),
+            "early": waits_less(batch.keys, len(players), self.latency),
             "velocity": np.zeros((rounds, len(players), 3), np.float32),
             # The scripted bots' stuck guards (`mapgen.sim.stuckguard`).
             "guard": jax.tree.map(np.asarray, guard_state(rounds, len(players) - learned)),
