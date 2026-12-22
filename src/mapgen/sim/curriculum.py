@@ -926,14 +926,23 @@ LEVEL0_AIM: Final = _level0(
 # spread).
 _RELOAD_TIMING: Final = StageMetric("bad_reload_seconds", "Badly timed gun seconds in sight", "lower", " s")
 _RELOAD_RULE: Final = ExamRule("bad_reload_seconds", "scripted", 0.0, gate=False)
-LEVEL0_MOVE_AND_SHOOT: Final = _level0(
-    "level0-3-move-and-shoot",
-    LEVEL0_AIM.name,
-    (_PATH_ERROR, *_REACH_METRICS, _HIT_RATE, _SIGHT_HIT_RATE, _RELOAD_TIMING, _REJECTED, _RETURN),
-    (_PATH_RULE, *_REACH_RULES, _SIGHT_HIT_RULE, _RELOAD_RULE, _RETURN_RULE),
-    ("position", "aim", "target"),
-    main_metric="hit_rate_in_sight",
-)
+
+
+def move_and_shoot_stage(orders: bool = False) -> StageDeclaration:
+    """The move-and-shoot stage. With `orders` it has no rule on the timing of reloads: the order starts each of them,
+    so no player can time one badly."""
+    timing, timing_rule = ((), ()) if orders else ((_RELOAD_TIMING,), (_RELOAD_RULE,))
+    return _level0(
+        "level0-3-move-and-shoot",
+        LEVEL0_AIM.name,
+        (_PATH_ERROR, *_REACH_METRICS, _HIT_RATE, _SIGHT_HIT_RATE, *timing, _REJECTED, _RETURN),
+        (_PATH_RULE, *_REACH_RULES, _SIGHT_HIT_RULE, *timing_rule, _RETURN_RULE),
+        ("position", "aim", "target"),
+        main_metric="hit_rate_in_sight",
+    )
+
+
+LEVEL0_MOVE_AND_SHOOT: Final = move_and_shoot_stage()
 # The positional sub-stage is examined by scenario (`mapgen.sim.positionalexam`): the bot starts in cover, the
 # target cannot see it, and the bot may peek, slice the corner or do neither. Its pass rule: on the hold-out maps the
 # hit rate of each kind is at least the scripted controller's and the seconds the bot spends in the target's

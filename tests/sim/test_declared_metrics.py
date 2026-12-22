@@ -12,7 +12,6 @@ import itertools
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import jax
@@ -67,21 +66,35 @@ def _ordered(obs: Observation) -> Any:
     intents = level0env.scripted_policy(obs, KEY)
     assert obs.order is not None
     return intents._replace(
+        reload=jnp.zeros_like(intents.fire),  # as the learner: only its order starts a reload
         primitive=obs.order.primitive,
         primitive_point=obs.order.primitive_point,
         primitive_side=obs.order.primitive_side,
     )
 
 
+def _obeys_by_gait(obs: Observation) -> jax.Array:
+    """The first part of the episodes: none of them for the first gait of the hold exam, more for each later one. So
+    each gait has its own share of orders carried out, and no two agree by chance."""
+    gaits = positionalexam.GAITS
+    speeds, crouches = jnp.array([speed for _, speed, _ in gaits]), jnp.array([crouch for *_, crouch in gaits])
+    assert obs.order is not None
+    apart = jnp.abs(obs.order.speed[:, None] - speeds) + 1e3 * (obs.order.crouch[:, None] != crouches)
+    batch = obs.time.shape[0]
+    return jnp.arange(batch) * len(gaits) < jnp.argmin(apart, axis=-1) * batch
+
+
 def _careless(obs: Observation) -> Any:
-    """Holds the trigger, takes no cover, and two steps in three it walks off along x, whatever the order says."""
+    """Holds the trigger and, two steps in three, walks off along x, whatever the order says. It carries out a peek or a
+    corner only in the episodes of `_obeys_by_gait`."""
     follows = jnp.round(obs.time * 10.0) % 3 == 0
-    point = jnp.where(follows[:, None], obs.waypoint, obs.position + jnp.array([400.0, 0.0, 0.0]))
     intents = _ordered(obs)
+    obeys = (intents.primitive != NO_PRIMITIVE) & _obeys_by_gait(obs)
+    stray = obs.position + jnp.array([400.0, 0.0, 0.0])
     return intents._replace(
-        move_point=point,
+        move_point=jnp.where((follows | obeys)[:, None], obs.waypoint, stray),
         fire=jnp.ones_like(intents.fire),
-        primitive=jnp.full_like(intents.primitive, NO_PRIMITIVE),
+        primitive=jnp.where(obeys, intents.primitive, NO_PRIMITIVE),
     )
 
 
@@ -251,7 +264,9 @@ def test_a_run_whose_bots_can_fall_is_judged_on_the_health_its_falls_cost() -> N
 def test_the_aim_exam_counts_only_targets_that_are_really_above_or_below() -> None:
     heights = np.array([0.0, 0.0, aimexam.VERTICAL_GAP, -aimexam.VERTICAL_GAP, -500.0])
     bot = np.zeros((1, len(heights), 3))
-    seen: Any = SimpleNamespace(position=bot, target_position=bot + heights[None, :, None] * np.array([0.0, 0.0, 1.0]))
+    nowhere = level0env.Observation(**dict.fromkeys(level0env.Observation._fields))
+    target = bot + heights[None, :, None] * np.array([0.0, 0.0, 1.0])
+    seen = nowhere._replace(position=bot, target_position=target)
     nothing: Any = None
     played = level0env.Rollout(seen, nothing, nothing, nothing)
     counts = {kind: int(aimexam.of_kind(played, kind).sum()) for kind in aimexam.KINDS}
@@ -260,6 +275,13 @@ def test_the_aim_exam_counts_only_targets_that_are_really_above_or_below() -> No
     below = np.asarray(aimexam.kind_only(played, "below").observations.target_position)
     assert (below[0, :, 2] <= -aimexam.VERTICAL_GAP).all()
     assert below.shape == (1, 2, 3)
+
+
+def test_a_run_with_orders_has_no_rule_on_the_reloads_that_its_orders_start() -> None:
+    name = "level0-3-move-and-shoot"
+    without = {s.name: s for s in curriculum_run.stages_for(SETTINGS.model_copy(update={"orders": False}))}
+    assert "bad_reload_seconds" in {r.metric for r in without[name].rules}
+    assert "bad_reload_seconds" not in {m.key for m in STAGES[name].metrics} | {r.metric for r in STAGES[name].rules}
 
 
 @pytest.fixture(scope="module")
