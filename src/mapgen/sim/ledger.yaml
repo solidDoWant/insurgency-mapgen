@@ -2181,7 +2181,7 @@ rows:
     engine_check: tests/sim/test_level0_sights.py::test_the_sights_slow_every_gait_as_the_game_measured_it
     parity_case: unguarded
     used_by: [level0, level1, level2]
-    switch: {level0: sights}
+    switch: {level0: sights, level1: sights, level2: sights}
     owner: "#4211. #50: the owner signed the row as later on 2026-12-18 (https://github.com/solidDoWant/insurgency-mapgen/issues/3921#issuecomment-7832008583) and on 2026-12-21 parked the action that raises the sights with the full optics model (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7930351500)"
   - id: damage.bot_scale
     rule: "`bot_damage` scales the damage that bots do to people (engine default 1). It acts only in single-player modes, so in checkpoint bots do full damage. The simulator plays a skill knob instead, with the default 1."
