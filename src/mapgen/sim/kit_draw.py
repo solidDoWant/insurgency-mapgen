@@ -63,6 +63,17 @@ _TYPES: Final = {
     "pistol": "pistol",
 }
 LAUNCHERS: Final = ("weapon_rpg7", "weapon_at4", "weapon_law", "weapon_m79", "weapon_m79_smoke", "weapon_m79_napalm")
+# What no bot can use yet, because levels 1 and 2 have no rule for it: the bundled charge, the M79 and the launchers
+# under a gun. The draw leaves them out, so no bot pays supply points for a thing that it cannot use. A name goes when
+# its rule is built. The measured kits of the server's bots keep them: they pay nothing.
+NOT_PLAYED: Final = frozenset(
+    (
+        *(f"weapon_{n}" for n in ("geballteladung", "m79", "m79_smoke", "m79_napalm")),
+        *(f"underbarrel_{gun}_{shell}" for gun in ("gp25", "m203", "ugl") for shell in ("he", "smoke")),
+        "underbarrel_m203_incid",
+        "underbarrel_rifle_grenade",
+    )
+)
 _TOOLS: Final = ("weapon_healthkit", "weapon_defib")
 _ACCESSORY: Final = "accessory"
 _ARMOUR: Final = "armor"
@@ -162,7 +173,7 @@ class Pool:
         return {}
 
     def legal(self, team: str, template: str) -> _Legal:
-        """What the class may buy, by place."""
+        """What a drawn kit of the class may hold, by place: what the class may buy, without `NOT_PLAYED`."""
         key = (team, template)
         if key not in self._legal:
             self._legal[key] = _legal_items(self, team, template)
@@ -192,7 +203,7 @@ def _legal_items(pool: Pool, team: str, template: str) -> _Legal:
     doc = pool.classes
 
     def may(kind: str, name: str) -> bool:
-        return live_classes.may_buy(doc, team, template, kind, name)
+        return name not in NOT_PLAYED and live_classes.may_buy(doc, team, template, kind, name)
 
     guns: dict[str, list[str]] = {"primary": [], "secondary": []}
     explosives = []
@@ -595,6 +606,7 @@ def stock_classes(pool: Pool) -> list[str]:
 __all__ = [
     "BUDGET_RANGE",
     "EXAM_BUDGETS",
+    "NOT_PLAYED",
     "DrawSettings",
     "DrawnGun",
     "DrawnKit",

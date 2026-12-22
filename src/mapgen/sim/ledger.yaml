@@ -1919,7 +1919,7 @@ rows:
   - id: kit.placed_charges
     rule: "A player can carry a Geballte Ladung or an M79 grenade launcher in an explosive place."
     source: not_modelled
-    value: "A drawn kit pays for them and gives them a place, but the bot has nothing to use there. A C4 or an IED of a kit counts as the kind `c4` (rows `c4.*`)."
+    value: "The bot has nothing to use there, so no kit draw offers or pays for them (`mapgen.sim.kit_draw.NOT_PLAYED`), until their rules are built. The same holds for the launchers under a gun (M203, GP-25 and others). So the drawn kits lack items that players do carry. A C4 or an IED of a kit counts as the kind `c4` (rows `c4.*`)."
     implemented_at: []
     engine_check: none
     parity_case: not_modelled
