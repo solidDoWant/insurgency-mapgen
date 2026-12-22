@@ -55,7 +55,7 @@ from typing import Any, Final, cast
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import startup
+from mapgen.sim import sprinklers, startup
 from mapgen.sim.cacheattack import CACHE_KINDS
 from mapgen.sim.examcache import ScriptedReference, context_digest
 from mapgen.sim.explosive_use import ALL_KINDS
@@ -342,7 +342,7 @@ class _Jobs:
                 ProcessPoolExecutor,
                 max_workers=self._workers,
                 mp_context=multiprocessing.get_context("spawn"),
-                initializer=_start_worker,
+                initializer=sprinklers.shared(_start_worker),
                 initargs=(self._context,),
             )
         )

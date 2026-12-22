@@ -57,7 +57,7 @@ from typing import Any, Final, Literal, NamedTuple
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import startup
+from mapgen.sim import sprinklers, startup
 from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.elo import BENCHMARK_NAME, EloPool, MatchResult
 from mapgen.sim.explosives import ExplosiveTables
@@ -749,7 +749,7 @@ def _pooled_groups(  # noqa: PLR0917
         ProcessPoolExecutor,
         max_workers=min(pool.workers, groups),
         mp_context=context,
-        initializer=_start_play_worker,
+        initializer=sprinklers.shared(_start_play_worker),
         initargs=(regions, config, pool, skill, settings, seed, checkpoint),
     ) as executor:
         futures = [executor.submit(_play_group_in_worker, *job) for job in jobs]
@@ -921,7 +921,7 @@ def _elo_executor(  # noqa: PLR0917
         ProcessPoolExecutor,
         max_workers=min(workers, tasks),
         mp_context=multiprocessing.get_context("spawn"),
-        initializer=_start_elo_worker,
+        initializer=sprinklers.shared(_start_elo_worker),
         initargs=(regions, config, settings, makers, tables, seed),
     )
 
