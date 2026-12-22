@@ -44,7 +44,7 @@ INNER
 chmod +x "$work"/bin/*
 export PATH="$work/bin:$PATH"
 # A CI pod has less free memory than a run on the runner needs.
-export PYTEST_REMOTE_SCOPES=$work/scopes PYTEST_REMOTE_MEMINFO=$work/meminfo PYTEST_REMOTE_SPARE=0
+export PYTEST_REMOTE_SCOPES=$work/scopes PYTEST_REMOTE_MEMINFO=$work/meminfo PYTEST_REMOTE_SHORT=-1
 echo "MemAvailable: 60000000 kB" >"$PYTEST_REMOTE_MEMINFO"
 cd "$tree"
 
@@ -151,9 +151,6 @@ expect() { # expect DID COST CPUS ARGS...
 	try "${@:2}"
 	[[ $did == "$1" ]] || fail "cost $2 of $3 taken, ${*:4}: $did, want $1"
 }
-PYTEST_REMOTE_SPARE=2 expect started 9 14 tests/sim
-PYTEST_REMOTE_SPARE=2 expect waited 10 14 tests/sim
-PYTEST_REMOTE_SPARE=2 expect started 12 14 tests/sim/test_a.py
 expect started 11 14 tests/sim
 expect waited 12 14 tests/sim
 expect started 12 14 tests/sim/test_a.py
@@ -199,6 +196,29 @@ echo "MemAvailable: 17000000 kB" >"$PYTEST_REMOTE_MEMINFO"
 expect waited 1 14 tests/sim
 expect started 1 14 tests/sim/test_a.py
 echo "MemAvailable: 60000000 kB" >"$PYTEST_REMOTE_MEMINFO"
+
+# A run expected to be short has 4 places of its own, so it does not wait behind the others.
+unset PYTEST_REMOTE_SHORT
+log=$HOME/.cache/mapgen-test-runs.tsv
+: >"$log"
+mkdir -p tests/ci
+echo '{"tests/sim/test_quick.py": 20, "tests/sim/test_slow.py": 500}' >tests/ci/file_seconds.json
+expect started 14 14 tests/sim/test_quick.py
+expect waited 14 14 tests/sim/test_slow.py
+expect waited 14 14 tests/sim/test_quick.py tests/sim/test_slow.py
+expect waited 14 14 tests/sim/test_quick.py tests/sim/test_unknown.py
+expect waited 14 14 tests/sim
+# The last run of the same tests counts more than the table.
+printf 't\t0\t%s\t0\tw\th\t%s\n' 900 "-q tests/sim/test_quick.py" 30 "-q tests/sim/test_slow.py" >>"$log"
+expect waited 14 14 tests/sim/test_quick.py
+expect started 14 14 tests/sim/test_slow.py
+for n in 1 2 3 4; do
+	exec {fd}>"$queue-short/run-$n.$n"
+	flock -n "$fd"
+	echo "1 /elsewhere: x" >&"$fd"
+done
+expect waited 0 14 tests/sim/test_slow.py
+rm "$queue-short"/run-*
 
 # The end of the input stops the run.
 rm -f "$work"/*.log
