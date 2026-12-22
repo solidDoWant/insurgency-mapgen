@@ -88,7 +88,7 @@ def _values(orders: Order) -> Values:
         "fire_mode": set(column("fire_mode", FIRE_WEAPON).tolist()),
         **{
             name: {bool(v) for v in column(name, False)}
-            for name in ("crouch", "fire", "reload", "slide", "has_pickup", "prone", "bipod", "detonate")
+            for name in ("crouch", "fire", "reload", "slide", "has_pickup", "prone", "bipod", "detonate", "sights")
         },
         "switch_to": {bool(place >= 0) for place in column("switch_to", -1)},
     }
@@ -137,6 +137,7 @@ def _open_observation() -> Any:
         gun_modes=np.ones((*one, 3), np.bool_),
         has_bipod=np.ones(one, np.bool_),
         own_bipod_down=np.zeros(one, np.bool_),
+        has_sights=np.ones(one, np.bool_),
         own_lights=np.ones((*one, len(OWN_FIELDS)), np.float32),
         own_charge=np.ones(one, np.bool_),
         charge_reach=np.ones((*one, ROWS + 1), np.bool_),
@@ -179,8 +180,8 @@ def _given() -> Values:
 @cache
 def _practised() -> Values:
     """The values that the level-0 stages draw: the orders of each stage's sampler, what the environment adds (a reload
-    step by step, `level0env.practice_reload`, and a bipod, `level0env.BIPOD_SHARE`), and the throws of the grenade
-    stage."""
+    step by step, `level0env.practice_reload`, a bipod, `level0env.BIPOD_SHARE`, and the sights,
+    `level0env.SIGHTS_SHARE`), and the throws of the grenade stage."""
     n = 512
     point = jnp.ones((n, 3), jnp.float32)
     corner = jnp.arange(n) % 2 == 0
@@ -188,7 +189,7 @@ def _practised() -> Values:
     no = jnp.zeros(n, jnp.bool_)
     placed = Placed(point, 2 * point, point, 3 * point, jnp.ones(n, jnp.int32), corner, side, ~no, no)
     keys = jax.random.split(jax.random.key(0), n)
-    found: Values = {"reload": {True}, "bipod": {True}}
+    found: Values = {"reload": {True}, "bipod": {True}, "sights": {True}}
     batches = [sample_orders(stage, keys, placed) for stage in level0orderinput.STAGES]
     count = 4 * len(GRENADES)
     spot = np.ones((count, 3), np.float32)

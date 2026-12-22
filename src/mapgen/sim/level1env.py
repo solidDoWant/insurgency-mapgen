@@ -137,7 +137,7 @@ from mapgen.sim.level0hook import (
     under_order_rules,
 )
 from mapgen.sim.level0loadout import ARMOUR_CLASSES, ARMOUR_ITEMS, MISREAD_CURVE
-from mapgen.sim.level0order import ORDER_LATENCY, PICKUP_DONE, PICKUP_NOT_FOUND
+from mapgen.sim.level0order import ORDER_LATENCY, PICKUP_DONE, PICKUP_NOT_FOUND, sights_wanted
 from mapgen.sim.level0tables import region_world
 from mapgen.sim.level1contract import AREA_COLUMNS, OWN_RESERVED, TEAM_RESERVED, reserved_columns
 from mapgen.sim.level1glances import EnemyGlances
@@ -388,8 +388,9 @@ class Level1Config:
     # changes. A secondary whose weapon has no damage curve or no penetration power in the theater values is refused,
     # as a round of it could not hit by hit group.
     secondary_gun: bool = False
-    # The bots raise their sights (`mapgen.sim.sights`): each when it fires or holds an angle
-    # (`mapgen.sim.level0order.sights_wanted`). Off: they fire from the hip.
+    # The bots raise their sights (`mapgen.sim.sights`): a learner whose `heads` play over a level 0 by its own choice
+    # (with `contract`), every other bot when it fires or holds an angle (`mapgen.sim.level0order.sights_wanted`).
+    # Off: they fire from the hip.
     sights: bool = False
     # The mean seconds an order of level 1 takes to reach level 0 (the measured live delay). Each bot waits whole
     # level-0 steps (`mapgen.sim.level0hook.waits_less`): none or one at the default.
@@ -597,6 +598,11 @@ class HeadOrders(NamedTuple):
     siderail: Any = None
     night_vision: Any = None
     prone: Any = None  # true: lie down (it overrides `crouch`)
+    # 1: raise the sights, and keep them up; 0: keep them down; `SIGHTS_BY_RULE`: as `level0order.sights_wanted` says.
+    sights: Any = None
+
+
+SIGHTS_BY_RULE = -1  # `HeadOrders.sights` of a bot that does not choose
 
 
 def no_orders(players: int) -> HeadOrders:
@@ -623,6 +629,7 @@ def no_orders(players: int) -> HeadOrders:
         detonate=jnp.zeros(players, jnp.bool_),
         fire_mode=jnp.full(players, FIRE_WEAPON, jnp.int32),
         prone=jnp.zeros(players, jnp.bool_),
+        sights=jnp.full(players, SIGHTS_BY_RULE, jnp.int32),
     )
 
 
@@ -754,6 +761,8 @@ class Observation(NamedTuple):
     gun_modes: Any = None
     has_bipod: Any = None
     own_bipod_down: Any = None
+    has_sights: Any = None
+    own_sights: Any = None
     own_lights: Any = None
     own_charge: Any = None
     own_charge_position: Any = None
@@ -959,9 +968,13 @@ class OwnState(NamedTuple):
     # len(`level1heads.ORDERED_FIRE_MODES`), whether an order can ask for that fire mode, `has_bipod` R x L, whether it
     # has a bipod that an order can put down, and `own_bipod_down` R x L, whether the bipod is down;
     # and `can_prone` R x L, whether an order to lie down is carried out.
+    # `has_sights` R x L, whether it has sights that an order can raise (none without `Level1Config.sights`), and
+    # `own_sights` R x L, how far they are up (0 to 1).
     gun_modes: Any = None
     has_bipod: Any = None
     own_bipod_down: Any = None
+    has_sights: Any = None
+    own_sights: Any = None
     own_lights: Any = None  # R x L x `weaponlights.OWN_FIELDS`: the bot's light, laser and goggles, and the light here
     gun_rows: Any = None  # with `Level1Config.sees_guns`, else None
     gun_mask: Any = None
@@ -1218,6 +1231,8 @@ def observe(knowledge: Knowledge) -> Observation:
         gun_modes=own.gun_modes,
         has_bipod=own.has_bipod,
         own_bipod_down=own.own_bipod_down,
+        has_sights=own.has_sights,
+        own_sights=own.own_sights,
         own_lights=own.own_lights,
         own_charge=own.own_charge,
         own_charge_position=own.own_charge_position,
@@ -1366,7 +1381,7 @@ def _with_orders(intents: IntentArrays, o: HeadOrders) -> IntentArrays:
     def pick_throw(order: Any, own: Any) -> Any:
         return jnp.where(o.active | o.throw_only, order, own)
 
-    return intents._replace(
+    ordered = intents._replace(
         crouch=pick(o.crouch, intents.crouch),
         prone=intents.prone if o.prone is None else o.active & o.prone,
         aim_at=pick(o.aim_agent, intents.aim_at),
@@ -1390,6 +1405,10 @@ def _with_orders(intents: IntentArrays, o: HeadOrders) -> IntentArrays:
         if o.fire_mode is None
         else pick(o.fire_mode, FIRE_WEAPON if intents.fire_mode is None else intents.fire_mode),
     )
+    if o.sights is None:
+        return ordered
+    chosen = o.active & (o.sights != SIGHTS_BY_RULE)
+    return ordered._replace(sights=jnp.where(chosen, o.sights == 1, sights_wanted(ordered)))
 
 
 def carry_out_throw(intents: IntentArrays, kind: Any, area: Any, asked: Any) -> IntentArrays:
@@ -1404,6 +1423,7 @@ def carry_out_throw(intents: IntentArrays, kind: Any, area: Any, asked: Any) -> 
         detonate=None,
         fire_mode=None,
         primitive_hold=None,
+        sights=None,
     )
     return _with_orders(intents, held)
 
@@ -1923,8 +1943,8 @@ class Level1Env:
             action = no_action(players, self.config.urgency, self.config.heads)
             order = idle_skill_intents(players) if level0 is None else None
             if order is not None and self.config.heads:
-                # The heads' orders carry a weapon switch, a bipod order, a trigger, a prone order, a fire mode and a
-                # hold (`_with_orders`): the held intents do from the start.
+                # The heads' orders carry a weapon switch, a bipod order, a trigger, a prone order, a fire mode, a
+                # hold and a sights order (`_with_orders`): the held intents do from the start.
                 off = jnp.zeros(players, jnp.bool_)
                 hold = jnp.full(players, PEEK_HOLD, jnp.float32)
                 mode = jnp.full(players, FIRE_WEAPON, jnp.int32)
@@ -1935,6 +1955,7 @@ class Level1Env:
                     prone=off,
                     primitive_hold=hold,
                     fire_mode=mode,
+                    sights=off,
                 )
             return LearnerState(GoalState(*action), skill_state(players, agents, ROUTE_WIDTH), order)
 
@@ -3462,8 +3483,8 @@ class Level1Env:
 
     def _resolve_slots(self, orders: HeadOrders, team: int) -> HeadOrders:
         """`orders` with `aim_agent` the agent in each `aim_slot`, as the enemy slots of the learners stand now, and
-        a bipod order, a trigger and a prone order (no bot's where it gives none) and a fire mode (the weapon's own),
-        which the batch's state always holds."""
+        a bipod order, a trigger and a prone order (no bot's where it gives none), a fire mode (the weapon's own)
+        and a sights order (the rule's), which the batch's state always holds."""
         if orders.bipod is None:
             orders = orders._replace(bipod=np.zeros(np.shape(orders.fire), bool))
         if orders.detonate is None:
@@ -3472,6 +3493,8 @@ class Level1Env:
             orders = orders._replace(prone=np.zeros(np.shape(orders.fire), bool))
         if orders.fire_mode is None:
             orders = orders._replace(fire_mode=np.full(np.shape(orders.fire), FIRE_WEAPON, np.int32))
+        if orders.sights is None:
+            orders = orders._replace(sights=np.full(np.shape(orders.fire), SIGHTS_BY_RULE, np.int32))
         players = self._team_players(team)
         opponents = self.batch.team == (OPPONENT_TEAM if team == LEARNER_TEAM else LEARNER_TEAM)
         remembered = self._remembered(players, opponents)
@@ -3825,14 +3848,15 @@ class Level1Env:
         self._voice.speak(GRENADE, thrown, tick=tick, positions=positions, alive=alive)
 
     def gun_choices(self, team: int = LEARNER_TEAM) -> dict[str, Any]:
-        """The `gun_modes`, `has_bipod`, `own_bipod_down`, `own_lights` and `can_prone` of `OwnState` for the players of
-        `team`. Only a level 0 carries out a fire mode, a bipod order or a prone order, so without one plugged in only
-        the weapon's own mode is open, and the bot stays on its feet."""
+        """The `gun_modes`, `has_bipod`, `own_bipod_down`, `has_sights`, `own_sights`, `own_lights` and `can_prone` of
+        `OwnState` for the players of `team`. Only a level 0 carries out a fire mode, a bipod, a prone or a sights
+        order, so without one plugged in only the weapon's own mode is open, and the bot stays on its feet."""
         players = self._team_players(team)
         shape = (self.config.rounds, len(players))
         modes = np.zeros((*shape, 3), bool)
         modes[..., 0] = True
-        held = down = np.zeros(shape, bool)
+        held = down = aims = np.zeros(shape, bool)
+        up = np.zeros(shape, np.float32)
         hook = self._level0_hook if team == LEARNER_TEAM else None
         if hook is not None and self.config.combat:
             tables = self._engagement._guns
@@ -3845,10 +3869,15 @@ class Level1Env:
             if stance is not None and hook.recoil_tables is not None:
                 held = np.asarray(hook.recoil_tables.has_bipod)[kit]
                 down = np.asarray(stance) >= 0
+            if hook.sights:
+                aims = np.asarray(self._engagement._sights_seconds)[kit, 0] > 0.0
+                up = np.asarray(self.batch.state["sights"])[:, players]
         return {
             "gun_modes": to_device(modes),
             "has_bipod": to_device(held),
             "own_bipod_down": to_device(down),
+            "has_sights": to_device(aims),
+            "own_sights": to_device(up),
             "own_lights": to_device(self._own_lights()[:, players]),
             "can_prone": to_device(np.full(shape, hook is not None)),
         }

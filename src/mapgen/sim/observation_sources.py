@@ -158,6 +158,8 @@ LEVEL1: Final[dict[str, Source]] = {
     "gun_modes": OWN,
     "has_bipod": OWN,
     "own_bipod_down": OWN,
+    "has_sights": OWN,
+    "own_sights": OWN,
     "own_lights": OWN,
     "own_charge": OWN,
     "own_charge_position": OWN,

@@ -29,6 +29,7 @@ from mapgen.sim.level1env import (
     Level1Env,
     Level1EnvError,
     Observation,
+    _with_orders,
     no_action,
     scripted_commands,
 )
@@ -121,6 +122,7 @@ def test_head_sizes_match_the_design_table() -> None:
         "siderail": 2,
         "night_vision": 2,
         "detonate": 2,
+        "sights": 2,
     }
 
 
@@ -338,7 +340,7 @@ def test_the_net_has_a_head_for_each_choice_and_none_with_the_switch_off() -> No
     assert "pickup" not in plain_out[2]
     assert "switch" not in plain_out[2]
     assert "fire_mode" not in plain_out[2]
-    assert not {"bipod", "siderail", "night_vision", "detonate"} & set(plain_out[2])
+    assert not {"bipod", "siderail", "night_vision", "detonate", "sights"} & set(plain_out[2])
 
 
 def test_the_learned_policy_sends_orders_that_the_environment_takes() -> None:
@@ -690,6 +692,23 @@ def test_the_fire_mode_and_the_bipod_are_ordered_only_with_a_gun_that_has_them()
     orders = orders_from_choices(obs, asked, jnp.zeros(shape, jnp.int32))
     assert (np.asarray(orders.fire_mode) == FIRE_BURST).all()
     assert np.asarray(orders.bipod).all()
+
+
+def test_a_bot_with_sights_raises_them_by_its_own_choice_and_any_other_by_the_rule() -> None:
+    obs = _first_observation()
+    shape = np.asarray(obs.alive).shape
+    assert not np.asarray(head_masks(obs)["sights"])[..., 1].any()
+    has = obs._replace(has_sights=jnp.ones(shape, bool))
+    assert np.asarray(head_masks(has)["sights"]).all()
+    row = jnp.zeros(shape, jnp.int32)
+    held = idle_intents(shape[-1])
+    # Each order fires, which raises the sights by the rule.
+    for seen, choice, up in ((has, 0, False), (has, 1, True), (obs, 0, True)):
+        asked = _choices(shape)._replace(fire=jnp.ones(shape, jnp.int32), sights=jnp.full(shape, choice))
+        orders = orders_from_choices(seen, asked, row)._replace(aim_agent=jnp.full(shape, -1))
+        assert (
+            np.asarray(jax.vmap(_with_orders, (None, 0))(held, orders).sights).tolist() == np.full(shape, up).tolist()
+        )
 
 
 def test_the_light_heads_open_only_for_what_the_bot_has() -> None:

@@ -4,8 +4,8 @@ The rules are static reads of the server library (`CINSPlayer::UpdateStepSound`,
 `AdjustFootstepVolume`), the values those of the server.
 
 * **Which steps sound.** A step's volume is the walker's speed over its sprint speed. Below `QUIET_VOLUME` it makes no
-  sound. The walk gait makes none, standing or crouched, and neither does a player who lies. On a ladder the volume is
-  the climbing speed over `LADDER_SPEED`.
+  sound. The walk gait makes none, standing or crouched, and neither does a player who lies, or one who
+  crouches with the sights up. On a ladder the volume is the climbing speed over `LADDER_SPEED`.
 * **When.** The pause to the next step falls with the speed (`step_pause`), from 0.74 s to 0.34 s in a sprint.
 * **How far.** The client plays a step by the same rule as a shot (`mapgen.sim.fireperception.gunshot_gain`), times
   the volume, less `WALL_DB` behind a wall. Deafness lowers it too. It is heard down to `STEP_GAIN`.
@@ -79,12 +79,13 @@ def step_pause(volume: Any) -> Any:
     )
 
 
-def step_volume(velocity: Any, *, crouched: Any, prone: Any, climbing: Any) -> Any:
-    """How loud the steps of each walker are (A, 0 to 1; 0 is silent), from its `velocity` (A x 3)."""
+def step_volume(velocity: Any, *, crouched: Any, prone: Any, climbing: Any, aims: Any = False) -> Any:
+    """How loud the steps of each walker are (A, 0 to 1; 0 is silent), from its `velocity` (A x 3). `aims`: whose
+    sights are up."""
     speed = jnp.hypot(velocity[:, 0], velocity[:, 1])
     # A small slack, because the speed is a difference of single-precision places.
     walks = speed <= jnp.where(crouched, CROUCH_WALK_SPEED, WALK_SPEED) + 1.0
-    ground = jnp.where(walks | prone | (speed > _MOVED * SPRINT_SPEED), 0.0, speed / SPRINT_SPEED)
+    ground = jnp.where(walks | prone | (crouched & aims) | (speed > _MOVED * SPRINT_SPEED), 0.0, speed / SPRINT_SPEED)
     ladder = jnp.abs(velocity[:, 2]) / LADDER_SPEED
     volume = jnp.minimum(jnp.where(climbing, ladder, ground), 1.0)
     return jnp.where(volume < QUIET_VOLUME, 0.0, volume)

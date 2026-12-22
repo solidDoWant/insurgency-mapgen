@@ -4674,7 +4674,11 @@ class JaxPolicies:
         still = jnp.zeros(positions.shape[0], jnp.bool_)
         climbing = core["climbing"]
         volume = stepperception.step_volume(
-            velocity, crouched=core.get("crouched", still), prone=core.get("prone", still), climbing=climbing
+            velocity,
+            crouched=core.get("crouched", still),
+            prone=core.get("prone", still),
+            climbing=climbing,
+            aims=core["sights"] > 0.0 if "sights" in core else still,
         )
         walks = core["alive"] & ~core["round_over"]
         made, left = stepperception.steps_made(own[f"{_STEPS}left"], volume, walks)

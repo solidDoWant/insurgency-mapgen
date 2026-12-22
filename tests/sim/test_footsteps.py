@@ -19,8 +19,8 @@ from mapgen.sim.movement import CROUCH_WALK_SPEED, RUN_SPEED, SPRINT_SPEED, WALK
 from tests.sim.test_level1env import _config, _goto, _region_map, _tables
 
 
-def _volume(speed: float, *, up: float = 0.0, crouched: bool = False, prone: bool = False, climbs: bool = False) -> Any:
-    flags = {"crouched": crouched, "prone": prone, "climbing": climbs}
+def _volume(speed: float, *, up: float = 0.0, climbs: bool = False, **stance: bool) -> Any:
+    flags = {"crouched": False, "prone": False, "aims": False, "climbing": climbs, **stance}
     velocity = jnp.asarray([[speed, 0.0, up]])
     return float(steps.step_volume(velocity, **{k: jnp.asarray([v]) for k, v in flags.items()})[0])
 
@@ -35,6 +35,10 @@ def test_walking_lying_standing_and_a_respawn_make_no_step() -> None:
     assert _volume(WALK_SPEED) == 0.0
     assert _volume(CROUCH_WALK_SPEED, crouched=True) == 0.0
     assert _volume(RUN_SPEED, prone=True) == 0.0
+    # The raised sights make a crouched walker silent, and no other.
+    assert _volume(0.6 * MAX_CROUCH_SPEED, crouched=True) > 0.0
+    assert _volume(0.6 * MAX_CROUCH_SPEED, crouched=True, aims=True) == 0.0
+    assert _volume(0.6 * RUN_SPEED, aims=True) == pytest.approx(0.6 * RUN_SPEED / SPRINT_SPEED)
     assert _volume(0.0) == 0.0
     assert _volume(5000.0) == 0.0
 
