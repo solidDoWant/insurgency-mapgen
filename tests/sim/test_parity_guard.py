@@ -73,6 +73,11 @@ def _recoil_sights(level: str) -> float:
     return world.kick_share(level, "sights")
 
 
+def _recoil_tired(level: str) -> float:
+    """The kick of a round fired with an empty stamina bar, as a share of the same round's with a full one."""
+    return world.kick_share(level, world.TIRED)
+
+
 def _first_step(mask: np.ndarray) -> float:
     return float(np.argmax(mask)) if mask.any() else float(len(mask))
 
@@ -924,6 +929,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "recoil_crouched": (_recoil_crouched, 0.001),
     "recoil_prone": (_recoil_prone, 0.001),
     "recoil_sights": (_recoil_sights, 0.001),
+    "recoil_low_stamina": (_recoil_tired, 0.001),
     "duel_first_gun_earlier": (functools.partial(_duel_decided, 0.0, 0.05), 0.0),
     "duel_second_gun_earlier": (functools.partial(_duel_decided, 0.05, 0.0), 0.0),
     "duel_same_moment": (functools.partial(_duel, 0.0, 0.0), None),
@@ -1034,6 +1040,7 @@ RECOIL_RULES = (
     "recoil_crouched",
     "recoil_prone",
     "recoil_sights",
+    "recoil_low_stamina",
     "recoil_aim_punch",
 )
 # The rules with no case at level 2, and why.
@@ -1124,6 +1131,7 @@ PUPPET_RULES = (
     "recoil_crouched",
     "recoil_prone",
     "recoil_sights",
+    "recoil_low_stamina",
     "recoil_aim_punch",
     "lean_shot_start_standing",
     "lean_shot_start_crouched",

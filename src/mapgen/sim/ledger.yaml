@@ -224,11 +224,11 @@ rows:
   - id: move.stamina
     rule: A sprint takes stamina and everything else gives it back, up to the maximum of the carried weight.
     source: theater
-    value: "2.5 a second both ways, maximum 120 (weight 60) to 40 (weight 640). An empty bar neither ends nor slows a sprint: a static read of the server library (`CINSPlayer::CanSprint` does not read the stamina), and the theater sets no curve that slows a sprint by it. In the game low stamina adds recoil and sway, which the simulator does not play. So the bar changes nothing in the simulator, and no environment carries it. Jump and damage costs are not modelled."
+    value: "2.5 a second both ways, maximum 120 (weight 60) to 40 (weight 640). An empty bar neither ends nor slows a sprint: a static read of the server library (`CINSPlayer::CanSprint` does not read the stamina), and the theater sets no curve that slows a sprint by it. Low stamina adds recoil (row `w9.recoil_scale`), at every level that has recoil. A bot starts a life with a full bar. The game also gives the view more sway then, which the simulator does not play. Jump and damage costs are not modelled. No network input holds the bar yet."
     implemented_at: [mapgen.sim.stamina.step]
     engine_check: tests/sim/test_motor_stamina.py::test_a_long_sprint_empties_the_bar_and_goes_on
-    parity_case: none
-    used_by: []
+    parity_case: recoil_low_stamina
+    used_by: [level0, level1]
     owner: "#3934"
   - id: stance.lean.offset
     rule: A lean moves the shot start and the head box by the measured offsets, by stance.
@@ -406,9 +406,9 @@ rows:
   - id: view.prone_yaw_limit
     rule: "The view of a prone player that does not crawl turns at most a fixed angle from the body each way, and slows down over the last part of it. The body points where the player looked when it pressed prone, and the range holds from that press on. A crawl turns the body with the view. To look further round, a player turns before it goes prone, crawls or gets up."
     source: theater
-    value: "80 degrees each way, the turn slows to nothing over the last 20 (player `turning/prone_yaw_limit_amount`, `prone_yaw_limit_approach`, `frac_turn_prone_limit`). A crawl above 1 unit/s turns the body. The rule is from a static read of the client library. The server does not have it, so a bot of the engine is not held by it, and an engine row cannot check it; `tests/sim/test_motor_prone.py::test_a_prone_bot_that_lies_still_turns_its_view_only_near_its_body` compares the motor with the theater values."
+    value: "80 degrees each way, the turn slows to nothing over the last 20 (player `turning/prone_yaw_limit_amount`, `prone_yaw_limit_approach`, `frac_turn_prone_limit`). A crawl above 1 unit/s turns the body. The rule is from a static read of the client library. The server does not have it, so a bot of the engine is not held by it, and an engine row cannot check it: the check compares the motor with the theater values."
     implemented_at: [mapgen.sim.jaxmotor.prone_yaw_change]
-    engine_check: none
+    engine_check: tests/sim/test_motor_prone.py::test_a_prone_bot_that_lies_still_turns_its_view_only_near_its_body
     parity_case: none
     used_by: [level0]
     owner: none
@@ -1250,9 +1250,9 @@ rows:
     used_by: [level0, level1]
     owner: "#3928"
   - id: w9.recoil_scale
-    rule: "Carried weight, stance, movement and lean scale each round's kick."
+    rule: "Carried weight, stance, movement, lean and low stamina scale each round's kick."
     source: theater
-    value: "theater `Recoil*FracByWeight` curves: base, move, stand, crouch, prone and max, always played at the weight of the weapon's class kit. The engine reads the lean part from the base curve. The new stance counts at once (the engine blends the two curves during the change). The stamina is not read, so its part is 1 (the bipod is row `gun.bipod`, the sights row `gun.sights_up`)."
+    value: "theater `Recoil*FracByWeight` curves: base, move, stand, crouch, prone, low stamina and max, always played at the weight of the weapon's class kit. The engine reads the lean part from the base curve. The new stance counts at once (the engine blends the two curves during the change). Low stamina multiplies the kick by 1 + (c - 1) x the missing share of the bar, with c from `RecoilLowStaminaFracByWeight`: 1.4 at weight 60 and 1.2 at 640 (a static read of `CINSWeapon::CreateRecoil`). (The bipod is row `gun.bipod`, the sights row `gun.sights_up`.)"
     implemented_at: [mapgen.sim.level0recoil.recoil_scale]
     engine_check: tests/sim/test_level0_recoil.py::test_a_round_of_the_m4a1_kicks_by_the_curves_of_the_theater
     parity_case: recoil_prone

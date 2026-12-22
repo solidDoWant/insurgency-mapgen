@@ -26,8 +26,7 @@ What this model does not settle, with the value used (the design lists them as n
 * The `Recoil*FracByWeight` curves scale each round's kick: the base curve times the movement part (by speed) times
   the curve of the stance (standing, crouched or prone) times the lean part, capped by the max curve, all at the
   carried weight (`recoil_scale`). The engine reads the lean part from the base curve, not from the lean curve. The
-  engine blends the curves of two stances during the change between them; here the new stance counts at once. The
-  stamina is not read, so its part is 1.
+  engine blends the curves of two stances during the change between them; here the new stance counts at once.
 * The raised sights (`mapgen.sim.sights`) multiply the kick by the weapon's own factor, in step with how far they are
   up. They multiply with a deployed bipod.
 * A deployed bipod (`mapgen.sim.bipod`) multiplies the kick by `RecoilBipodFracByWeight` at the carried weight. Only
@@ -142,6 +141,7 @@ class WeightFactors(NamedTuple):
     crouch: Any
     prone: Any
     cap: Any  # `RecoilMaxFracByWeight`: the most the scale may reach
+    tired: Any = 1.0  # `RecoilLowStaminaFracByWeight`: the factor of an empty stamina bar
 
 
 class RecoilTable(NamedTuple):
@@ -220,6 +220,7 @@ def weight_factors(values: dict[str, Any], weight: float) -> WeightFactors:
         crouch=at("crouch"),
         prone=at("prone"),
         cap=at("max"),
+        tired=at("lowstamina"),
     )
 
 
@@ -293,19 +294,28 @@ def table_of(
 
 
 def recoil_scale(
-    factors: WeightFactors, crouched: Any, speed: Any, lean: Any = 0.0, bipod: Any = 1.0, *, prone: Any = False
+    factors: WeightFactors,
+    crouched: Any,
+    speed: Any,
+    lean: Any = 0.0,
+    bipod: Any = 1.0,
+    *,
+    prone: Any = False,
+    spent: Any = 0.0,
 ) -> Any:
     """What a round's vertical and lateral kick are multiplied by: the base curve, times 1 + (move - 1) times the
     speed share of `MOVE_FULL_SPEED` (at most 1), times the stance curve, times the lean part 1 + (base - 1) times
-    the lean amount, times `bipod` (the deployed bipod's factor), kept between
-    0 and the max curve. `speed` is the length of the 3D velocity, as the engine reads
-    it; `lean` runs from -1 (full left) to 1 (full right). The engine takes the lean part's curve value from the base
-    curve, not from `RecoilLeanFracByWeight`. A `prone` shooter has the prone curve, whatever `crouched` says."""
+    the lean amount, times `bipod` (the deployed bipod's factor), times 1 + (low stamina curve - 1) times `spent`,
+    the share of the stamina bar that is missing, kept between 0 and the max curve. `speed` is the length of the 3D
+    velocity, as the engine reads it; `lean` runs from -1 (full left) to 1 (full right). The engine takes the lean
+    part's curve value from the base curve, not from `RecoilLeanFracByWeight`. A `prone` shooter has the prone
+    curve, whatever `crouched` says."""
     moving = jnp.clip(jnp.asarray(speed, jnp.float32) / MOVE_FULL_SPEED, 0.0, 1.0)
     leaning = jnp.clip((jnp.abs(jnp.asarray(lean, jnp.float32)) - LEAN_DEAD) * LEAN_GAIN, 0.0, 1.0)
     stance = jnp.where(prone, factors.prone, jnp.where(crouched, factors.crouch, factors.stand))
     scale = factors.base * (1.0 + (factors.move - 1.0) * moving) * stance
     scale = scale * (1.0 + (factors.base - 1.0) * leaning) * bipod
+    scale = scale * (1.0 + (factors.tired - 1.0) * spent)
     return jnp.clip(scale, 0.0, factors.cap)
 
 
@@ -406,15 +416,16 @@ def rounds_off(  # noqa: PLR0917
 
 
 def _kick_scale(
-    table: RecoilTable, *, crouched: Any, prone: Any, speed: Any, lean: Any, deployed: Any, aimed: Any
+    table: RecoilTable, *, crouched: Any, prone: Any, speed: Any, lean: Any, deployed: Any, aimed: Any, spent: Any
 ) -> Any:
-    """What the shooter's stance, movement, bipod and sights multiply a kick by (None: nothing does)."""
+    """What the shooter's stance, movement, stamina, bipod and sights multiply a kick by (None: nothing does)."""
     factor = None if deployed is None else jnp.where(deployed, table.bipod, 1.0)
     if aimed is not None:
         factor = (1.0 if factor is None else factor) * (1.0 + (table.sights - 1.0) * aimed)
     if table.by_weight is None:
         return factor
-    return recoil_scale(table.by_weight, crouched, speed, lean, 1.0 if factor is None else factor, prone=prone)
+    bipod = 1.0 if factor is None else factor
+    return recoil_scale(table.by_weight, crouched, speed, lean, bipod, prone=prone, spent=spent)
 
 
 def _round_kick(table: RecoilTable, key: Any, number: int, scale: Any) -> tuple[Any, Any, Any]:
@@ -440,10 +451,12 @@ def kick_between(
     lean: Any = 0.0,
     deployed: Any = None,
     aimed: Any = None,
+    spent: Any = 0.0,
 ) -> Any:
     """`rounds` x 2: how far the kicks of the rounds before it in the same step have turned the view when each round
     leaves (nothing for the first). `key` is that of `after_shots`, so these are the kicks that it applies."""
-    scale = _kick_scale(table, crouched=crouched, prone=prone, speed=speed, lean=lean, deployed=deployed, aimed=aimed)
+    how = {"crouched": crouched, "prone": prone, "speed": speed, "lean": lean, "deployed": deployed, "aimed": aimed}
+    scale = _kick_scale(table, **how, spent=spent)
     kicks = [_round_kick(table, key, j, scale)[0] for j in range(rounds - 1)]
     return jnp.cumsum(jnp.stack([jnp.zeros(2, jnp.float32), *kicks]), axis=0) * replaced_turn(table.cycle)
 
@@ -461,17 +474,19 @@ def after_shots(
     lean: Any = 0.0,
     deployed: Any = None,
     aimed: Any = None,
+    spent: Any = 0.0,
     first: Any = 0.0,
 ) -> tuple[RecoilState, Any]:
     """The recoil after a step in which the gun fired `shots` rounds, and the yaw and pitch change of the view in it:
     the kick of an earlier round up to this step's first one, and each round's own kick up to the next round or the
     end of the step. `first` is the seconds from the start of the step to its first round; the others follow at the
     table's fire cycle.
-    `crouched`, `prone`, `speed` (units a second) and `lean` are the shooter's in that step; they count only with
-    `table.by_weight`. `deployed` is whether the shooter's bipod is down (None: it has none) and
-    `aimed` how far its sights are up, from 0 to 1 (None: no sights in play)."""
+    `crouched`, `prone`, `speed` (units a second), `lean` and `spent` (the missing share of the stamina bar) are the
+    shooter's in that step; they count only with `table.by_weight`. `deployed` is whether the shooter's bipod is
+    down (None: it has none) and `aimed` how far its sights are up, from 0 to 1 (None: no sights in play)."""
     pitch, count = st.pitch, st.shots
-    scale = _kick_scale(table, crouched=crouched, prone=prone, speed=speed, lean=lean, deployed=deployed, aimed=aimed)
+    how = {"crouched": crouched, "prone": prone, "speed": speed, "lean": lean, "deployed": deployed, "aimed": aimed}
+    scale = _kick_scale(table, **how, spent=spent)
     shots = jnp.minimum(shots, MAX_SHOTS)
     fresh = shots > 0
     # What is left of the earlier round's kick plays until the first round of this step replaces it.

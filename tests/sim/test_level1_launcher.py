@@ -212,3 +212,12 @@ def test_a_launcher_in_the_hands_blocks_no_jump_and_deploys_no_bipod_of_the_gun(
     assert Level0Hook._no_throw_runs(hook, core, None, now).tolist() == [False, False, False]
     assert Level0Hook._bipod_in_hand(hook, core, asked, hands, now).bipod.tolist() == [False, True, False]
     assert Level0Hook._bipod_in_hand(hook, core, asked, None, now).bipod.tolist() == [True, True, False]
+
+
+def test_a_learner_that_reloads_its_launcher_counts_as_reloading() -> None:
+    # Two learners and a scripted bot: the first reloads its launcher, the bot its gun.
+    hands = level0launcher.fresh((2,))._replace(reloading=jnp.array([True, False]))
+    hook: Any = SimpleNamespace(_players=jnp.arange(3), _learners=2)
+    core = {"reloading": jnp.array([False, False, True])}
+    assert Level0Hook._reloads(hook, core, hands).tolist() == [True, False, True]
+    assert Level0Hook._reloads(hook, core, None).tolist() == [False, False, True]

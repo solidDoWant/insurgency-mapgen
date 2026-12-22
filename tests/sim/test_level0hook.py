@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import load_collision_mesh
-from mapgen.sim import level0env, rays, weightmotion
+from mapgen.sim import level0env, rays, stamina, weightmotion
 from mapgen.sim.constants import TICK
 from mapgen.sim.hullfield import GRAVITY, PAD, HullField, build_field
 from mapgen.sim.jaxbatch import round_keys
@@ -878,9 +878,16 @@ def test_a_bot_moves_by_the_weight_of_its_drawn_kit() -> None:
     env = _env_of(_plug("east when ordered"))
     heavy = np.asarray(weightmotion.curves_at(320.0), np.float32)
     assert not np.allclose(np.asarray(_motor(env).motion), heavy)
-    env.batch.state["kit_motion"] = np.tile(heavy, (*np.asarray(env.batch.state["alive"]).shape, 1))
+    alive = np.asarray(env.batch.state["alive"])
+    env.batch.state["kit_motion"] = np.tile(heavy, (*alive.shape, 1))
+    bar = float(stamina.stamina_max(320.0))
+    assert not np.isclose(np.asarray(_motor(env).stamina_max), bar).any()
+    env.batch.state["kit_weight"] = np.full(alive.shape, 320.0, np.float32)
     env.step(no_action_batch(env))
     np.testing.assert_allclose(np.asarray(_motor(env).motion), np.broadcast_to(heavy, _motor(env).motion.shape))
+    # A life starts with the full stamina bar of the kit's weight.
+    np.testing.assert_allclose(np.asarray(_motor(env).stamina_max), bar)
+    np.testing.assert_allclose(np.asarray(_motor(env).stamina), bar)
 
 
 def test_level1_envs_casts_the_learners_ray_ring_on_the_region_hull_field() -> None:
