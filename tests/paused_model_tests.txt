@@ -19,7 +19,6 @@ tests/sim/test_stage_guards.py
 tests/sim/test_stage_handover_widths.py
 tests/sim/test_stage_resume.py
 tests/sim/test_stage_samples.py
-tests/sim/test_rehearsal.py
 tests/sim/test_rehearsed_hand_over.py
 tests/sim/test_advance_on_fail.py
 tests/sim/test_level0_checkpoint.py
@@ -35,7 +34,6 @@ tests/sim/test_netlatency.py
 tests/sim/test_curriculum_command.py
 tests/sim/test_curriculum_launcher_mix.py
 tests/sim/test_curriculum_run.py
-tests/sim/test_curriculum_trainer.py
 tests/sim/test_draw_shares.py
 tests/sim/test_weapon_draw_guard.py
 tests/sim/test_outcome_only_rewards.py
@@ -44,7 +42,6 @@ tests/sim/test_level0_orders_reward.py
 tests/sim/test_level0_damage_exams.py
 tests/sim/test_level0exam.py
 tests/sim/test_examcache.py
-tests/sim/test_exam_bot_collision.py
 tests/sim/test_exam_compiled_reset.py
 tests/sim/test_exam_episodes_floor.py
 tests/sim/test_exam_replays.py
@@ -57,7 +54,6 @@ tests/sim/test_rate_tie_band.py
 tests/sim/test_resim.py
 tests/sim/test_urgency_exams.py
 tests/sim/test_weapon_exams.py
-tests/sim/test_overfit.py
 
 # The movement stage and its exam.
 tests/sim/test_movementstage.py
@@ -95,7 +91,6 @@ tests/sim/test_sweep_stats.py
 
 # Level 1 and level 2: learned policies, rewards, trainers, pinned checkpoints, curricula and exams.
 tests/sim/test_level1_heads.py
-tests/sim/test_level1_heads_training.py
 tests/sim/test_level1areanet.py
 tests/sim/test_level1learned.py
 tests/sim/test_level1rewards.py

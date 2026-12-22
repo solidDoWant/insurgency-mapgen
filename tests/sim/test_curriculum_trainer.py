@@ -89,10 +89,15 @@ def _status(run: Path) -> dict[str, Any]:
     return dict(json.loads((run / "stages.json").read_text())["stages"])
 
 
-def test_level0_is_five_ordered_substages_each_starting_from_the_previous() -> None:
+def test_level0_is_ten_ordered_substages_each_starting_from_the_previous() -> None:
     names = [s.name for s in CURRICULUM if s.level == 0]
     assert names == [
+        "level0-walk",
+        "level0-ladders",
         "level0-1-movement",
+        "level0-turn",
+        "level0-static-fire",
+        "level0-track",
         "level0-2-aim",
         "level0-3-move-and-shoot",
         "level0-4-positional-primitives",
@@ -1104,7 +1109,7 @@ _LADDER_WARM = {"training": {"policy": {"return": -9.0}}, "holdout": {"policy": 
 def test_ladder_training_fails_a_policy_below_the_scripted_mover_on_ladders() -> None:
     stage = movement_stage(ladder_training=True)
     assert stage.not_used() == []
-    for worse in ({"reach_rate_ladder": 0.5}, {"time_ladder": 3.5}, {"fall_health_ladder": 0.2}):
+    for worse in ({"reach_rate_ladder": 0.5}, {"time_ladder": 3.5}, {"fall_health_ladder": 5.0}):
         assert not stage.passes(_ladder_exam(worse), _LADDER_WARM)
 
 
@@ -1243,14 +1248,14 @@ def _movement_retention(now: dict[str, Any]) -> dict[str, Any]:
 def test_a_retention_entry_carries_the_benchmark_flaws_of_its_exam() -> None:
     now = _movement_exam(20, reach=0.95, time=5.0, fall=0.02, ret=-2.0)
     for kind in ("flat", "slope", "stairs", "drop"):
-        now["holdout"]["scripted"][f"fall_health_{kind}"] = 0.99
+        now["holdout"]["scripted"][f"reach_rate_{kind}"] = 0.01
     flaws = LEVEL0_MOVEMENT.benchmark_flaws(now)
     assert flaws
     assert _movement_retention(now)["benchmark_flaws"] == flaws
 
 
 def test_a_policy_with_zeroed_movement_weights_fails_movement_retention() -> None:
-    zeroed = _movement_exam(20, reach=0.0, time=0.0, fall=1.0, ret=-9.0)
+    zeroed = _movement_exam(20, reach=0.0, time=0.0, fall=30.0, ret=-9.0)
     entry = _movement_retention(zeroed)
     assert entry["retained"] is False
     failed = {r["metric"] for r in entry["rules"] if not r["retained"]}
