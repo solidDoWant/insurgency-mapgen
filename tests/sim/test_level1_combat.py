@@ -330,6 +330,7 @@ def _forget(env: Level1Env) -> None:
     state["last_tick"][:] = -1
     env.batch.hook_state[env.batch.hooks.index(env._memory)] = state
     env._told_tick[:] = -1
+    env._marked_tick[:] = -1
 
 
 def _look(

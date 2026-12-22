@@ -196,7 +196,7 @@ from mapgen.sim.sight import (
 )
 from mapgen.sim.simdevice import on_sim_device, to_device
 from mapgen.sim.skill_params import SkillParams
-from mapgen.sim.skillknobs import DEFAULT_TEAM_SKILLS, TeamSkills
+from mapgen.sim.skillknobs import DEFAULT_TEAM_SKILLS, MARK_AGAIN, MARK_RANGE, MARK_WAIT, TeamSkills
 from mapgen.sim.stepperception import StepBuffers
 from mapgen.sim.teamchannels import CHANNELS
 from mapgen.sim.utilityorder import ordered_item_went_off
@@ -532,10 +532,12 @@ def _slow_errors(seed: int, tick: int, team: int, shape: tuple[int, ...]) -> np.
 
 
 def _call_draws(seed: int, tick: int, shape: tuple[int, ...]) -> np.ndarray[Any, Any]:
-    """5 x `shape` (rounds first): the draws of the callouts of the sightings that begin at `tick`: two uniform ones,
-    for the chance and the delay, and three normal ones, for the error of the called places on each axis."""
+    """6 x `shape` (rounds first): the draws of the callouts of the sightings that begin at `tick`: two uniform ones,
+    for the chance and the delay, three normal ones, for the error of the called places on each axis, and a uniform one
+    for the chance of a mark."""
     chances = [_draws(seed, 5, tick, part).random(shape) for part in range(2)]
-    return np.stack(chances + [_draws(seed, 5, tick, part).standard_normal(shape) for part in range(2, 5)])
+    errors = [_draws(seed, 5, tick, part).standard_normal(shape) for part in range(2, 5)]
+    return np.stack([*chances, *errors, _draws(seed, 5, tick, 5).random(shape)])
 
 
 def sample_episode(config: Level1Config, seed: int, bots: int) -> Level1Episode:
@@ -1895,6 +1897,13 @@ class Level1Env:
         # R x P x P and R x P x P x 3: the newest look at each agent that each agent's callouts have told its team.
         self._told_tick = np.full((*shape, shape[1]), NEVER, np.int32)
         self._told_position = np.zeros((*shape, shape[1], 3), np.float32)
+        # The marks of the order menu, the same for each player that got one of each agent. When each player marks an
+        # enemy of its sighting (-1: not), and when each player last marked and each enemy last was marked (R x P).
+        self._marked_tick = np.full((*shape, shape[1]), NEVER, np.int32)
+        self._marked_position = np.zeros((*shape, shape[1], 3), np.float32)
+        self._mark_due = np.full(shape, -1, np.int64)
+        self._last_mark = np.full(shape, -(10**6), np.int64)
+        self._last_marked = np.full(shape, -(10**6), np.int64)
         # R x P: how often each player has died since the env began, also when a respawn followed.
         self.death_counts = np.zeros(np.asarray(self.batch.state["alive"]).shape, np.int32)
         # R x P: who killed each player that died in the last step, -1 for none (set by `step`).
@@ -2339,13 +2348,17 @@ class Level1Env:
         self._glances.watch(tick, enemy_now, np.asarray(state["positions"]), self._guns_in_hand())
         # A sighting keeps the draws of the tick it began on for as long as it lasts.
         call = _call_draws(self.seed, tick, sees.shape)
+        goes_on = np.zeros(sees.shape, bool)
         if self._history:
             last = self._history[-1]
-            call = np.where(last.sees & last.alive, last.call, call)
+            goes_on = last.sees & last.alive
+            call = np.where(goes_on, last.call, call)
         slot = tick % len(self._callouts)
         self._looks[slot] = np.asarray(memory["last_tick"]) == tick
         self._places[slot] = np.asarray(state["positions"])
         self._call_out(tick, sees & np.asarray(state["alive"]), call)
+        if self.config.team_skills.mark_chance > 0.0:
+            self._mark_enemies(tick, enemy_now, call, goes_on)
         self._watch_mates(tick, sees, sees_mate)
         self._hear_callouts(tick)
         grenade = None
@@ -2477,7 +2490,7 @@ class Level1Env:
     def _call_out(self, tick: int, sees: np.ndarray[Any, Any], call: np.ndarray[Any, Any]) -> None:
         """Note when each sighting of this tick (R x P) reaches the team. A sighting, from when an enemy comes into
         sight until none is in sight, is told with the chance `callout_chance`, and each of its moments arrives
-        `callout_delay` plus or minus `callout_jitter` later. `call` (5 x R x P) holds the sighting's
+        `callout_delay` plus or minus `callout_jitter` later. `call` (6 x R x P) holds the sighting's
         draws (`_call_draws`). All places that one sighting tells are off by the same error."""
         skills = self.config.team_skills
         rounds, players = np.nonzero(sees & (call[0] < skills.callout_chance))
@@ -2485,7 +2498,32 @@ class Level1Env:
         due = tick + np.rint(delays / TICK).astype(np.int64)
         self._callouts[due % len(self._callouts), rounds, players] = due
         self._called_look[due % len(self._callouts), rounds, players] = tick
-        self._called_error[due % len(self._callouts), rounds, players] = skills.mark_noise * call[2:, rounds, players].T
+        self._called_error[due % len(self._callouts), rounds, players] = skills.mark_noise * call[2:5, rounds, players].T
+
+    def _mark_enemies(self, tick: int, sees: np.ndarray[Any, Any], call: Any, goes_on: np.ndarray[Any, Any]) -> None:
+        """The marks of the order menu at this tick. Once in a sighting, with the chance `mark_chance`, a player marks the
+        nearest enemy it sees (`sees`, R x P x P), as long after the sighting began as a callout takes. The living
+        teammates within `MARK_RANGE` get the exact place at once. A sighting that ended before gives no mark."""
+        skills, state = self.config.team_skills, self.batch.state
+        alive, places = np.asarray(state["alive"]), np.asarray(state["positions"])
+        looks = sees.any(axis=-1) & alive
+        delay = np.rint((skills.callout_delay + skills.callout_jitter * (2.0 * call[1] - 1.0)) / TICK)
+        begins = looks & ~goes_on & (call[5] < skills.mark_chance)
+        self._mark_due = np.where(begins, tick + delay.astype(np.int64), np.where(looks, self._mark_due, -1))
+        rounds, players = np.nonzero(self._mark_due == tick)
+        self._mark_due[rounds, players] = -1
+        team = np.asarray(self.batch.team)
+        for r, p in zip(rounds, players, strict=True):
+            away = np.linalg.norm(places[r] - places[r, p], axis=-1)
+            enemy = int(np.argmin(np.where(sees[r, p], away, np.inf)))
+            waits = tick - self._last_mark[r, p] < round(MARK_WAIT / TICK)
+            if waits or tick - self._last_marked[r, enemy] < round(MARK_AGAIN / TICK):
+                continue
+            self._last_mark[r, p] = self._last_marked[r, enemy] = tick
+            told = alive[r] & (team == team[p]) & (away <= MARK_RANGE)
+            told[p] = False
+            self._marked_tick[r, told, enemy] = tick
+            self._marked_position[r, told, enemy] = places[r, enemy]
 
     def _hear_callouts(self, tick: int) -> None:
         """Give each team what the callouts that arrive at `tick` tell: who the caller saw at its look, and about
@@ -3122,7 +3160,8 @@ class Level1Env:
     def _remembered(self, players: np.ndarray[Any, Any], opponents: np.ndarray[Any, Any]) -> dict[str, Any]:
         """The enemy slots of each of `players`, newest sighting first (ties by agent number).
 
-        A sighting is the player's own, or the newest one that a teammate's callout told (`_hear_callouts`).
+        A sighting is the player's own, or the newest one that a teammate's callout told (`_hear_callouts`) or marked
+        (`_mark_enemies`).
         `enemy_in_sight` is true for an enemy the player itself sees now."""
         memory = self.batch.hook_state[self.batch.hooks.index(self._memory)]
         enemies = np.flatnonzero(opponents)
@@ -3141,6 +3180,11 @@ class Level1Env:
         where = np.take_along_axis(heard_where, teller[:, :, None, :, None], axis=2)[:, :, 0]
         in_sight = (tick == now) & (last == tick)
         by_callout = teller != np.arange(count)[None, :, None]
+        marked = self._marked_tick[:, players][:, :, enemies]
+        by_mark = marked > last
+        last = np.where(by_mark, marked, last)
+        where = np.where(by_mark[..., None], self._marked_position[:, players][:, :, enemies], where)
+        by_callout &= ~by_mark
         order = np.argsort(-last, axis=-1, kind="stable")
         where = np.take_along_axis(where, order[..., None], axis=2)
         last, in_sight, by_callout = (np.take_along_axis(x, order, axis=-1) for x in (last, in_sight, by_callout))
