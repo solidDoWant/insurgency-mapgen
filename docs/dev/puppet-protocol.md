@@ -410,7 +410,13 @@ An intent is the level-0 order of one bot (`mapgen.sim.intent.Intent`): where to
 - An intent may carry orders for the body and the gun (`mapgen_orders.inc`). Each key appears only when set:
   - `lean`: -1 (left) or 1 (right) holds the lean key. Prone has no lean. Prone itself is the `stance` of the command.
   - `fire_mode`: `auto`, `semi` or `burst`. The plugin taps the fire-mode button until the gun is in that mode. A gun without it keeps its own.
-  - `weapon_switch`: one change between the primary and the secondary for each answer with it. `switch`: the same between the launcher and the gun before it.
+  - `weapon_switch`: one change between the primary and the secondary. An order that stands for many answers is one change, and the next one needs an answer without it. `switch`: the same between the launcher and the gun before it.
+  - `speed` above the run speed: a sprint, when the puppet moves ahead and has no order to fire, no primitive and no other stance.
+  - `slide`: a slide, once the puppet has sprinted for as long as the simulator asks.
+  - `use` is not a key of the intent. The policy's press of use goes into the `use` of the command, as the press at a door does. At a door the door decides.
+  - `primitive_hold`: the seconds that a peek stays out. Without it, 0.4.
+  - `view_change`: the yaw and the pitch (up) in degrees that the view turns by over one decision step, and 0. It replaces the turn to the aim target.
+  - `aim_heights`: the height above the target's feet to aim at when it stands, crouches and lies. The brain takes the heights of the ordered hit group from the hit-group map.
 - `aim_error` is the error of the aim model, in degrees of yaw and of pitch (up is positive). The brain draws it once for each new aim target of a puppet, with a seeded generator, so a recording replays the same errors.
 - The command fields hold the same orders (`mapgen.sim.motor.command`). A plugin that does not read intents still moves the puppets.
 

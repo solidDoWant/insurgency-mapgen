@@ -452,13 +452,13 @@ void PrimitivePosition(int client, float speed, float t, float out[3])
         {
             offset = speed * t;
         }
-        else if (t < outTime + PEEK_HOLD)
+        else if (t < outTime + g_heldPeek[client])
         {
             offset = PEEK_OFFSET;
         }
         else
         {
-            offset = PEEK_OFFSET - speed * (t - outTime - PEEK_HOLD);
+            offset = PEEK_OFFSET - speed * (t - outTime - g_heldPeek[client]);
             if (offset < 0.0)
             {
                 offset = 0.0;
@@ -485,15 +485,17 @@ bool RunIntent(int client, const float origin[3], const float eye[3], float view
     float tick = GetTickInterval();
     int primitive = g_intentPrimitive[client];
     if (primitive != g_heldPrimitive[client] || g_intentPrimitiveSide[client] != g_heldPrimitiveSide[client]
-        || GetVectorDistance(g_intentPrimitivePoint[client], g_heldPrimitivePoint[client]) > 0.0)
+        || GetVectorDistance(g_intentPrimitivePoint[client], g_heldPrimitivePoint[client]) > 0.0
+        || (primitive == PRIMITIVE_PEEK && g_orderPeek[client] != g_heldPeek[client]))
     {
+        g_heldPeek[client] = g_orderPeek[client];
         g_heldPrimitive[client] = primitive;
         g_heldPrimitivePoint[client] = g_intentPrimitivePoint[client];
         g_heldPrimitiveSide[client] = g_intentPrimitiveSide[client];
         g_primitiveSince[client] = now;
         g_primitiveOrigin[client] = origin;
     }
-    float cap = g_intentCrouch[client] ? MAX_CROUCH_SPEED : MAX_SPEED;
+    float cap = g_intentCrouch[client] ? MAX_CROUCH_SPEED : OrderSprints(client) ? SPRINT_INPUT : MAX_SPEED;
     float speed = g_intentSpeed[client] < 0.0 ? cap : Clamp(g_intentSpeed[client], 0.0, cap);
 
     dx = 0.0;
@@ -551,10 +553,20 @@ bool RunIntent(int client, const float origin[3], const float eye[3], float view
         if (other != 0 && IsClientInGame(other) && IsPlayerAlive(other))
         {
             LaggedTarget(client, other, target);
+            OrderAimHeight(client, other, target);
             aiming = !AimWaits(client, other, now, g_aimSince[client]);
         }
     }
     float step = TurnStep(client, tick);
+    if (g_orderTurns[client])
+    {
+        // The policy turns the view itself; it holds still while it reacts to a new target.
+        if (kind == AIM_NONE || aiming)
+        {
+            OrderTurnStep(client, step, tick, view);
+        }
+        return aiming && g_intentFire[client] && kind == AIM_AGENT && EnemyInSight(client, g_intentAimAgent[client]);
+    }
     if (aiming)
     {
         SteerBarrel(client, eye, target, g_intentAimError[client][0], g_intentAimError[client][1], step, view);
@@ -1432,7 +1444,6 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
         ahead = 0.0;
         side = 0.0;
     }
-    // A puppet never sprints: a sprinting player cannot fire.
     buttons &= ~(INS_FORWARD | INS_BACKWARD | INS_LEFT | INS_RIGHT | INS_DUCK | INS_PRONE | INS_ATTACK1 | INS_JUMP
         | INS_RELOAD | INS_SPRINT | INS_FIREMODE | INS_USE | INS_LEAN_LEFT | INS_LEAN_RIGHT);
     if (jump)
@@ -1454,6 +1465,12 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     else if (side < -0.1)
     {
         buttons |= INS_LEFT;
+    }
+
+    if (!throwing)
+    {
+        // A sprinting player cannot fire, so a puppet sprints only by order (`OrderSprints`).
+        buttons |= OrderRunButtons(client, (buttons & INS_FORWARD) != 0);
     }
 
     // Prone is a toggle: press it for one tick, then release, while the stance is wrong.

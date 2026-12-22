@@ -35,6 +35,7 @@ import json
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock, Thread
@@ -43,6 +44,7 @@ from typing import Protocol, cast
 import jax
 import networkx as nx
 import numpy as np
+import numpy.typing as npt
 
 from mapgen.analyze.output import dumps
 from mapgen.build.puppet_level0 import (
@@ -70,6 +72,8 @@ from mapgen.build.puppet_protocol import (
     write_response,
 )
 from mapgen.build.puppet_throw import ThrowOrders
+from mapgen.sim.bullet_damage import HIT_GROUPS
+from mapgen.sim.bullet_hits import STANCES, committed_map
 from mapgen.sim.doors import PLAYER_MODES
 from mapgen.sim.evolve import ATTACK, decode, genome_vector
 from mapgen.sim.explosive_use import FIRE_KINDS, KINDS
@@ -205,8 +209,8 @@ def _aim_distance(observation: Observation, key: AimKey) -> float | None:
 
 def _wire_intent(player: int, intent: Intent, waypoint: Callable[[int, PathToArea], Vec3]) -> Intent:
     """The intent as the plugin reads it: a walk to a nav area becomes a walk to its next waypoint, and a throw goes
-    into the command (`mapgen.build.puppet_throw`)."""
-    intent = replace(intent, throw_kind=None, throw_area=None)
+    and a press of use go into the command (`mapgen.build.puppet_throw`)."""
+    intent = replace(intent, throw_kind=None, throw_area=None, use=False)
     if intent.move_to is None:
         return intent
     point = intent.move_point if intent.move_point is not None else waypoint(player, PathToArea(intent.move_to))
@@ -359,7 +363,28 @@ def _intent(row: IntentArrays, p: int) -> Intent:
         fire_mode=None if row.fire_mode is None or integer(row.fire_mode) < 0 else FIRE_MODES[integer(row.fire_mode)],
         weapon_switch=row.weapon_switch is not None and flag(row.weapon_switch),
         switch=row.switch is not None and flag(row.switch),
+        use=row.use is not None and flag(row.use),
+        slide=flag(row.slide) and not (row.slide_off is not None and flag(row.slide_off)),
+        view_change=None if row.view_change is None else _turn(np.asarray(row.view_change)[0, p]),
+        aim_heights=None if row.aim_group is None else aim_heights(integer(row.aim_group)),
+        primitive_hold=None
+        if row.primitive_hold is None or kind == 0 or PRIMITIVES[kind - 1] != "peek"
+        else float(np.asarray(row.primitive_hold).reshape(-1)[p]),
     )
+
+
+def _turn(change: npt.NDArray[np.float32]) -> Vec3:
+    """The view change of an intent on the wire: yaw, pitch and no roll."""
+    return (float(change[0]), float(change[1]), 0.0)
+
+
+@cache
+def aim_heights(group: int) -> Vec3:
+    """The heights above a target's feet of the middle of the hit group `group` (an index of `HIT_GROUPS`), standing,
+    crouched and prone, from the hit-group map that the simulator's rounds meet."""
+    hit_map = committed_map()
+    stand, crouch, prone = (float(hit_map.middle(stance, HIT_GROUPS[group])) for stance in STANCES)
+    return (stand, crouch, prone)
 
 
 def brain_step(policy: JaxTeamPolicy, observations: Sequence[Observation]) -> tuple[list[Command], list[Intent] | None]:
@@ -594,6 +619,7 @@ class PuppetBrain:
                     intent=_spaced(_wire_intent(o.player, i, waypoint), o),
                     aim_error=aim_errors.error(o.player, i, _aim_distance(o, aim_key(i))),
                     stance="prone" if i.prone else w.stance,
+                    use=i.use,
                 )
                 for o, i, w in zip(observations, intents, wire, strict=True)
             ]
