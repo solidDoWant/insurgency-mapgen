@@ -211,8 +211,8 @@ def _theater_weights() -> dict[str, float]:
 
 
 def weapon_weight(weapon: str) -> float:
-    """The `weapon_weight` that the server's theater gives `weapon`, and 0 for `NO_WEAPON`. Raises KitValuesError when it
-    gives none: a weapon that weighs nothing because its weight is missing would make its bearer too fast."""
+    """The `weapon_weight` that the server's theater gives `weapon`, and 0 for `NO_WEAPON`. Raises KitValuesError when
+    it gives none: a weapon that weighs nothing because its weight is missing would make its bearer too fast."""
     if weapon == NO_WEAPON:
         return 0.0
     weights = _theater_weights()
