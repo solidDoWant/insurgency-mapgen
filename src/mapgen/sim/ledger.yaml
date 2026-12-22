@@ -445,7 +445,7 @@ rows:
     value: "0.3 s, in the 0.15 to 0.6 s range that training samples. The recorded rounds hold it only to about 0.2 to 0.6 s: people turn toward an enemy before it is in sight, and their first shot (median 0.59 s) has the choice to shoot in it."
     implemented_at: [mapgen.sim.limits.MIN_REACTION]
     engine_check: none
-    parity_case: unguarded
+    parity_case: reaction_time
     used_by: [level0, level1, level2]
     owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
   - id: aim.tracking_lag
@@ -2125,7 +2125,7 @@ rows:
     value: "`weapon_cost`, `upgrade_cost` and `gear_cost` of the live theater. The points of a round are a named setting, 2 to 200, equal for both sides. A captured objective gives a player 1 more point in the game; the simulator keeps the points of a round fixed, because the most expensive drawn kit costs about 54 and checkpoint gives 120. The exam plays 2, 35 and 120 points apart. In a round about a cache one bot of the attackers holds an explosive or a fire that destroys one, in all its lives (model choice); fewer points than that costs are raised for both sides. The server's bots keep their kits."
     implemented_at: [mapgen.sim.kit_draw.problems]
     engine_check: none
-    parity_case: unguarded
+    parity_case: kit_supply_points
     used_by: [level1, level2]
     owner: "#4346"
   - id: kit.class_access
@@ -2134,7 +2134,7 @@ rows:
     value: "The live theater. Security classes can buy 44 primaries, the support class 52. The server's bots take their measured kits and pass no class rule."
     implemented_at: [mapgen.sim.live_classes.may_buy]
     engine_check: none
-    parity_case: unguarded
+    parity_case: kit_class_access
     used_by: [level1, level2]
     owner: "#4346"
   - id: kit.placed_charges

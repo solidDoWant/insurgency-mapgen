@@ -27,7 +27,7 @@ A bot that sees no enemy still turns its head: to an enemy it lost within 256 un
 - The retreat to cover, throws, and the bots' lines other than the sighting.
 - Arousal. In the library it changes only how fast a bot turns its head, how it tracks and how fast it notices. The parts for the aim penalty, the tolerance and the attack delay are computed and never read.
 
-The length of the sighting line is not read. The simulator uses 1.5 seconds, and that is a choice. "A few seconds" before a bot goes after a lost enemy is 3 seconds here, also a choice.
+The length of the sighting line is not read. The simulator uses 1.5 seconds, and that is a choice.
 
 ## Reaction and aim
 
