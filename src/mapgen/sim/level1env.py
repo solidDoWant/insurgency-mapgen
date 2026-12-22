@@ -65,6 +65,7 @@ from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.areafeatures import FEATURES, Situation, area_features
 from mapgen.sim.armour import HIT_GROUPS, group_factor
 from mapgen.sim.bullet_damage import FULL_HEALTH
+from mapgen.sim.cacheattack import cache_needs
 from mapgen.sim.concealment import cover_volumes, depth_through
 from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1_1V1
@@ -1529,6 +1530,9 @@ class Level1Env:
         # The kits of every life, dealt by the seed alone, so two exams of one seed play the same ones.
         self.kits: KitTable | None = None
         if config.drawn_kits:
+            # The server's bots keep their kits, also when they attack a cache.
+            attackers = self.sim_map.attacking_team
+            needs = cache_needs(self.sim_map, features.explosives.enabled()) if attackers != config.stock_team else ()
             self.kits = kit_table.plan(
                 Pool.live(),
                 seed,
@@ -1536,6 +1540,7 @@ class Level1Env:
                 [int(a.team == OPPONENT_TEAM) for a in agents],
                 budget=config.kit_budget,
                 stock_sides=[i for i, team in enumerate((LEARNER_TEAM, OPPONENT_TEAM)) if team == config.stock_team],
+                needs={int(attackers == OPPONENT_TEAM): needs} if needs else {},
             )
             self._kit_armour = kit_table.armour_classes(self.kits)
         seconds = [secondary_of(w) for w in weapons] if config.secondary_gun and self.kits is None else None

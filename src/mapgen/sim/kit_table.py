@@ -17,7 +17,7 @@ not draw millions of kits. A round takes any kit of its cell, and no kit costs m
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, fields, replace
 from functools import cache
 from typing import Any, Final
@@ -337,6 +337,79 @@ def table(pool: Pool, kits: Sequence[DrawnKit], lives: np.ndarray[Any, Any], bud
     )
 
 
+class _Needs:
+    """The explosives that a side must have in every round: by side, their names and the points for which each class
+    holds one. `floor` is the fewest points for which every such side can have one."""
+
+    def __init__(self, pool: Pool, needs: Mapping[int, Collection[str]]) -> None:
+        self.names = {side: [n for n, kind in KIND_OF.items() if kind in kinds] for side, kinds in needs.items()}
+        self.prices = {
+            side: {
+                (team, template): price
+                for team in kit_draw.TEAMS
+                for template in dict.fromkeys(live_classes.slots(pool.classes, team))
+                if (price := kit_draw.holding_cost(pool, team, template, names)) is not None
+            }
+            for side, names in self.names.items()
+        }
+        if not all(self.prices.values()):
+            raise kit_draw.KitDrawError(f"no class may carry an explosive of {needs}")
+        self.floor = max((min(p.values()) for p in self.prices.values()), default=0)
+
+    def able(self, side: int, classes: Sequence[tuple[str, str]], points: int) -> list[int]:
+        """The players of a side whose class holds such an explosive for `points`."""
+        prices = self.prices[side]
+        return [b for b, who in enumerate(classes) if who in prices and prices[who] <= points]
+
+
+class _DrawnKits:
+    """The kits of a plan, `CELL_KITS` for each budget and class, drawn when they are first asked for."""
+
+    def __init__(self, pool: Pool, seed: int, settings: DrawSettings) -> None:
+        self.pool, self.seed, self.settings = pool, seed, settings
+        self.kits: list[DrawnKit] = []
+        self._cells: dict[tuple[int, str, str], range] = {}
+        self._holding: dict[tuple[int, str, str, tuple[str, ...]], int] = {}
+        self._most = kit_draw.most_expensive(pool)
+        self._classes = sorted(pool.classes["classes"])
+
+    def _rng(self, use: int, points: int, team: str, template: str) -> np.random.Generator:
+        entropy = [self.seed, use, points, kit_draw.TEAMS.index(team), self._classes.index(template)]
+        return np.random.default_rng(np.random.SeedSequence(entropy))
+
+    def _draw(
+        self, points: int, team: str, template: str, rng: np.random.Generator, needs: Collection[str] = ()
+    ) -> None:
+        measured = bool(rng.random() < self.settings.measured_share)
+        self.kits.append(kit_draw.draw_kit(self.pool, team, template, points, rng, measured=measured, needs=needs))
+
+    def cell(self, points: int, team: str, template: str) -> range:
+        # No kit costs more than `_most`, so all larger budgets draw the same kits.
+        key = (min(points, self._most), team, template)
+        if key not in self._cells:
+            rng = self._rng(1, *key)
+            start = len(self.kits)
+            for _ in range(CELL_KITS):
+                self._draw(*key, rng)
+            self._cells[key] = range(start, start + CELL_KITS)
+        return self._cells[key]
+
+    def holds(self, row: int, names: Collection[str]) -> bool:
+        return any(name in names for name, _ in self.kits[row].explosives)
+
+    def holding(self, points: int, team: str, template: str, names: Sequence[str]) -> list[int]:
+        """The kits of a cell that hold an explosive of `names`; with none, one more kit that does."""
+        found = [k for k in self.cell(points, team, template) if self.holds(k, names)]
+        if found:
+            return found
+        at = (min(points, self._most), team, template)
+        key = (*at, tuple(names))
+        if key not in self._holding:
+            self._holding[key] = len(self.kits)
+            self._draw(*at, self._rng(2, *at), names)
+        return [self._holding[key]]
+
+
 def plan(
     pool: Pool,
     seed: int,
@@ -346,41 +419,35 @@ def plan(
     settings: DrawSettings | None = None,
     budget: int | None = None,
     stock_sides: Sequence[int] = (),
+    needs: Mapping[int, Collection[str]] | None = None,
     lives: int = LIVES,
 ) -> KitTable:
     """The kits of every life in `rounds` rounds. `sides` is the side (0 or 1) of each bot. `budget` fixes the supply
     points of both sides, as an exam does. The bots of `stock_sides` are the server's: each has the measured kit of a
-    class drawn from the free Insurgent slots, the same one in each life."""
+    class drawn from the free Insurgent slots, the same one in each life. `needs` gives a side the kinds of explosives
+    (`KIND_OF`) of which it always has one: in each round one of its bots holds one in all its lives. A round with
+    fewer points than such a kit costs gives both sides that many. The other kits stay as they are drawn."""
     settings = settings or DrawSettings()
-    kits: list[DrawnKit] = []
-    cells: dict[tuple[int, str, str], tuple[int, int]] = {}
+    must = _Needs(pool, needs or {})
+    if set(must.names) & set(stock_sides):
+        raise kit_draw.KitDrawError("the kits of the server's bots are not drawn, so they cannot be made to hold one")
+    if budget is not None and budget < must.floor:
+        raise kit_draw.KitDrawError(
+            f"{budget} points pay for no explosive that a side needs; the lowest is {must.floor}"
+        )
+    drawn = _DrawnKits(pool, seed, settings)
     out = np.zeros((rounds, len(sides), lives), np.int32)
     budgets = np.zeros((rounds, len(sides)), np.int32)
     at = {side: [i for i, s in enumerate(sides) if s == side] for side in (0, 1)}
-    most = kit_draw.most_expensive(pool)
-
-    def cell(points: int, team: str, template: str) -> tuple[int, int]:
-        # No kit costs more than `most`, so all larger budgets draw the same kits.
-        key = (min(points, most), team, template)
-        if key not in cells:
-            classes = sorted(pool.classes["classes"])
-            entropy = [seed, 1, key[0], kit_draw.TEAMS.index(team), classes.index(template)]
-            rng = np.random.default_rng(np.random.SeedSequence(entropy))
-            start = len(kits)
-            for _ in range(CELL_KITS):
-                measured = bool(rng.random() < settings.measured_share)
-                kits.append(kit_draw.draw_kit(pool, team, template, key[0], rng, measured=measured))
-            cells[key] = (start, CELL_KITS)
-        return cells[key]
-
     stock = {}
     if stock_sides:
         for name in kit_draw.stock_classes(pool):
-            stock[name] = len(kits)
-            kits.append(kit_draw.stock_kit(pool, name))
+            stock[name] = len(drawn.kits)
+            drawn.kits.append(kit_draw.stock_kit(pool, name))
     for r in range(rounds):
         round_rng, *side_rngs = (np.random.default_rng(s) for s in np.random.SeedSequence([seed, 0, r]).spawn(3))
         points = kit_draw.draw_budgets(round_rng, settings) if budget is None else (budget, budget)
+        points = (max(points[0], must.floor), max(points[1], must.floor))
         for side, rng in enumerate(side_rngs):
             if side in stock_sides:
                 free = [c for c in live_classes.slots(pool.classes, kit_draw.TEAMS[1]) if c in stock]
@@ -388,12 +455,25 @@ def plan(
                     out[r, i] = stock[free[int(slot)]]
                 continue
             classes = kit_draw.draw_classes(pool, len(at[side]), rng, settings)
-            for i, (team, template) in zip(at[side], classes, strict=True):
-                start, size = cell(points[side], team, template)
-                out[r, i] = start + rng.integers(size, size=lives)
+            # A generator of its own, so the kits of the other bots do not depend on what the side needs.
+            pick = np.random.default_rng(np.random.SeedSequence([seed, 3, r, side]))
+            bound = side in must.names and bool(at[side])
+            while bound and not must.able(side, classes, points[side]):  # a team of medics with few points
+                classes = kit_draw.draw_classes(pool, len(at[side]), pick, settings)
+            for i, who in zip(at[side], classes, strict=True):
+                cell = drawn.cell(points[side], *who)
+                out[r, i] = cell.start + rng.integers(len(cell), size=lives)
                 budgets[r, i] = points[side]
+            if bound:
+                names = must.names[side]
+                holds = np.array([[drawn.holds(k, names) for k in out[r, i]] for i in at[side]])
+                if not holds.all(axis=1).any():
+                    b = int(pick.choice(must.able(side, classes, points[side])))
+                    rows = np.asarray(drawn.holding(points[side], *classes[b], names))
+                    i = at[side][b]
+                    out[r, i] = np.where(holds[b], out[r, i], rows[pick.integers(len(rows), size=lives)])
     most_pellets = max(weapon_stats.pellets_of(pool.stats, name) for name in pool.stats["ammo"])
-    return padded(table(pool, kits, out, budgets), most_pellets)
+    return padded(table(pool, drawn.kits, out, budgets), most_pellets)
 
 
 __all__ = [

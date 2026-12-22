@@ -14,6 +14,7 @@ from mapgen.sim.kit_draw import EXAM_BUDGETS
 from mapgen.sim.level0loadout import ARMOUR_CLASSES
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env, Level2EnvError
 from mapgen.sim.policy import ENGAGEMENT_CLASSES
+from tests.sim import test_level2_cache
 from tests.sim.test_level2env import _sim
 
 CONFIG = Level2Config(
@@ -89,3 +90,15 @@ def test_the_drawn_kits_refuse_what_they_cannot_play() -> None:
     for wrong in ({"armour_classes": True}, {"drawn_kits": False, "kit_budget": 35}, {"kit_budget": -1}):
         with pytest.raises(Level2EnvError):
             replace(CONFIG, **wrong)
+
+
+def test_a_team_that_must_destroy_a_cache_always_has_an_explosive_for_it() -> None:
+    caches = next(s for s in LEVEL2_STAGES if s.name == "level2-caches")
+    config = replace(CONFIG, stage=caches, rounds=16, kit_budget=2)
+    env = Level2Env(test_level2_cache._sim(), config, 5, explosive_tables=test_level2_cache._tables())
+    assert env.kits is not None
+    kinds = [ALL_KINDS.index(k) for k in ("frag", "launcher", "fire", "incendiary")]
+    held = env.kits.explosives[env.kits.lives][..., kinds].any(axis=-1).all(axis=2)
+    attack = env._players("attack")
+    assert held[:, attack].any(axis=1).all()
+    assert not np.delete(held, attack, axis=1).any(axis=1).all()

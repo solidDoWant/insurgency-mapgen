@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
@@ -252,6 +252,26 @@ def _one_per_place(pool: Pool, tools: Sequence[str]) -> tuple[str, ...]:
 # --- the rules ----------------------------------------------------------------------------------------------
 
 
+def _ways_to_hold(pool: Pool, legal: _Legal, names: Collection[str]) -> list[tuple[int, tuple[str, ...], str]]:
+    """The ways a class holds one explosive of `names`: the points, the gear it needs for that, and the explosive. It
+    needs a gear item only when its tools fill the place."""
+    tools = [t for t in legal.tools if pool.slots["weapons"][t]["slot"] == "explosive"]
+    worn = [(), *((g,) for items in legal.gear.values() for g in items)]
+    ways = []
+    for name in (*legal.launchers, *legal.grenades):
+        if name not in names:
+            continue
+        fits = [g for g in worn if not weapon_slots.kit_problems(pool.slots, [*tools, name], g)]
+        for gear in fits[:1] if () in fits else fits:
+            ways.append((pool.cost("weapon", name) + sum(pool.cost("gear", g) for g in gear), gear, name))
+    return ways
+
+
+def holding_cost(pool: Pool, team: str, template: str, names: Collection[str]) -> int | None:
+    """The fewest points for which a class holds an explosive of `names`; None when it never does."""
+    return min((cost for cost, _, _ in _ways_to_hold(pool, pool.legal(team, template), names)), default=None)
+
+
 def kit_cost(pool: Pool, kit: DrawnKit) -> int:
     """The supply points of a whole kit: each weapon, each upgrade of each gun and each gear item."""
     return (
@@ -372,7 +392,7 @@ class _Cart:
         """One gear item, or none. The measured half wears what almost every player does: the vest and the sling of the
         class's buy order, and the heavy armour of the class."""
         options = self.affordable("gear", self.legal.gear.get(slot, ()))
-        if not options:
+        if not options or set(self.gear) & set(self.legal.gear[slot]):
             return
         if self.measured:
             if slot == _ARMOUR:
@@ -443,6 +463,16 @@ class _Cart:
         self.left -= self.pool.cost("weapon", name)
         return True
 
+    def explosive_of(self, names: Collection[str]) -> None:
+        """One launcher or grenade of `names`, bought before anything else, with the gear that gives it a place."""
+        ways = [w for w in _ways_to_hold(self.pool, self.legal, names) if w[0] <= self.left]
+        if not ways:
+            raise KitDrawError(f"{self.template} can hold none of {sorted(names)} for {self.left} points")
+        cost, gear, name = ways[int(self.rng.integers(len(ways)))]
+        self.gear += gear
+        self.explosives.append(name)
+        self.left -= cost
+
     def throwables(self) -> None:
         """The launcher and the grenades."""
         grenades, launchers = self.legal.grenades, self.legal.launchers
@@ -494,10 +524,19 @@ class _Cart:
 
 
 def draw_kit(
-    pool: Pool, team: str, template: str, budget: int, rng: np.random.Generator, *, measured: bool
+    pool: Pool,
+    team: str,
+    template: str,
+    budget: int,
+    rng: np.random.Generator,
+    *,
+    measured: bool,
+    needs: Collection[str] = (),
 ) -> DrawnKit:
-    """One legal kit of a class for `budget` supply points."""
+    """One legal kit of a class for `budget` supply points. With `needs` it holds at least one explosive of those."""
     cart = _Cart(pool, (team, template), budget, rng, measured=measured)
+    if needs:
+        cart.explosive_of(needs)
     cart.wear(_ACCESSORY)
     cart.wear(_ARMOUR)
     cart.arm("primary")
@@ -617,6 +656,7 @@ __all__ = [
     "draw_kit",
     "draw_round",
     "draw_team",
+    "holding_cost",
     "kit_cost",
     "load_shares",
     "most_expensive",

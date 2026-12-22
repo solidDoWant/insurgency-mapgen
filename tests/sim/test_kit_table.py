@@ -12,7 +12,7 @@ import pytest
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import bullet_damage, explosives, kit_draw, weapon_stats, weightmotion
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.explosive_use import ExplosiveFeatures
+from mapgen.sim.explosive_use import ALL_KINDS, ExplosiveFeatures
 from mapgen.sim.guns import GUNS as GUN_STATS
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from mapgen.sim.jaxexplosives import JaxExplosives
@@ -220,6 +220,50 @@ def test_a_plan_is_the_same_again_and_no_kit_costs_more_than_its_round_gives() -
     assert (fixed.budgets == [35, 0]).all()
     assert all(k in {kit_draw.stock_kit(POOL, c) for c in kit_draw.stock_classes(POOL)} for k in fixed.kits[:8])
     assert (fixed.lives[:, 1] < 8).all()
+
+
+def _holds(kits: KitTable, kinds: set[str]) -> np.ndarray[Any, Any]:
+    """R x A x L: whether each kit holds an explosive of `kinds`."""
+    held = kits.explosives[:, [ALL_KINDS.index(k) for k in sorted(kinds)]].any(axis=1)
+    out: np.ndarray[Any, Any] = held[kits.lives]
+    return out
+
+
+@pytest.mark.parametrize("budget", [2, None])
+def test_one_bot_of_a_side_that_needs_an_explosive_holds_one_in_all_its_lives(budget: int | None) -> None:
+    kinds, sides = {"frag", "launcher"}, [0, 0, 1, 1]
+    free = plan(POOL, 7, 40, sides, budget=budget)
+    bound = plan(POOL, 7, 40, sides, budget=budget, needs={0: kinds})
+    lacking = ~_holds(free, kinds)[:, :2].all(axis=2).any(axis=1)
+    assert lacking.any()
+    assert _holds(bound, kinds)[:, :2].all(axis=2).any(axis=1).all()
+    for r in range(40):
+        kits = [[[t.kits[k] for k in t.lives[r, i]] for i in range(4)] for t in (free, bound)]
+        changed = [i for i in range(4) if kits[0][i] != kits[1][i]]
+        assert len(changed) == lacking[r]
+        assert all(i < 2 for i in changed)
+        for i in range(4):
+            for kit in kits[1][i]:
+                assert kit_draw.problems(POOL, kit, int(bound.budgets[r, i])) == []
+
+
+def test_a_round_with_too_few_points_for_the_explosive_gives_both_sides_enough() -> None:
+    settings = kit_draw.DrawSettings(budgets=((0, 0), (0, 0)))
+    kits = plan(POOL, 7, 2, [0, 1], settings=settings, needs={0: {"frag"}})
+    assert (kits.budgets == 2).all()
+    assert (plan(POOL, 7, 2, [0, 1], settings=settings, needs={0: {"frag"}}, stock_sides=[1]).budgets == [2, 0]).all()
+    with pytest.raises(kit_draw.KitDrawError, match="the lowest is 2"):
+        plan(POOL, 7, 2, [0, 1], budget=1, needs={0: {"frag"}})
+
+
+def test_a_medic_holds_a_grenade_only_with_the_carrier_that_gives_it_a_place() -> None:
+    who = ("security", "template_combat_medic")
+    assert kit_draw.holding_cost(POOL, *who, ["weapon_m67"]) == 5
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        kit = kit_draw.draw_kit(POOL, *who, 5 + seed, rng, measured=bool(seed % 2), needs=["weapon_m67"])
+        assert "weapon_m67" in dict(kit.explosives)
+        assert kit_draw.problems(POOL, kit, 5 + seed) == []
 
 
 def test_every_gun_the_draw_can_give_has_its_values() -> None:

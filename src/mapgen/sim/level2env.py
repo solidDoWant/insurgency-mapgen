@@ -49,7 +49,7 @@ from scipy.sparse.csgraph import dijkstra
 
 from mapgen.sim import kit_table, kit_values, level1guns, weapon_stats
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.cacheattack import cache_plan, cache_reach, resupply_areas
+from mapgen.sim.cacheattack import cache_needs, cache_plan, cache_reach, resupply_areas
 from mapgen.sim.constants import TICK
 from mapgen.sim.doors import DoorFeatures
 from mapgen.sim.explosive_use import GONE_OFF, KINDS, LAUNCHER, PENDING, ExplosiveFeatures
@@ -1261,6 +1261,7 @@ class Level2Env:
         # The kits of every life, dealt by the seed alone, so two exams of one seed play the same ones.
         self.kits: KitTable | None = None
         if config.drawn_kits:
+            needs = cache_needs(self.sim_map, self.explosives.enabled())
             self.kits = kit_table.plan(
                 Pool.live(),
                 seed,
@@ -1268,6 +1269,7 @@ class Level2Env:
                 [int(a.team == self.defend_team) for a in agents],
                 budget=config.kit_budget,
                 stock_sides=(1,) if config.stock_defenders else (),
+                needs={0: needs} if needs else {},
             )
         vests = _vests(self.weapons, config.attackers)
         guns = kit_guns(self.weapons, vests=vests) if self.kits is None else None
