@@ -326,21 +326,26 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 The rule's switch is off in the final configuration of the level (`SWITCHED_OFF`).
 
-- `c4.blast`, level1: open: the orders and the kits for C4 and IED
-- `c4.blast`, level2: open: the orders and the kits for C4 and IED
-- `c4.one_charge`, level1: open: the orders and the kits for C4 and IED
-- `c4.one_charge`, level2: open: the orders and the kits for C4 and IED
-- `c4.owner_death`, level1: open: the orders and the kits for C4 and IED
-- `c4.owner_death`, level2: open: the orders and the kits for C4 and IED
-- `c4.set_off_by_blast`, level1: open: the orders and the kits for C4 and IED
-- `c4.set_off_by_blast`, level2: open: the orders and the kits for C4 and IED
-- `c4.throw`, level1: open: the orders and the kits for C4 and IED
-- `c4.throw`, level2: open: the orders and the kits for C4 and IED
-- `c4.times`, level1: open: the orders and the kits for C4 and IED
-- `c4.times`, level2: open: the orders and the kits for C4 and IED
-- `c4.trigger`, level1: open: the orders and the kits for C4 and IED
-- `c4.trigger`, level2: open: the orders and the kits for C4 and IED
+- `c4.blast`, level1: open: no stage plays the C4 and the IED yet
+- `c4.blast`, level2: open: no stage plays the C4 and the IED yet
+- `c4.hold`, level1: open: no stage plays the C4 and the IED yet
+- `c4.hold`, level2: open: no stage plays the C4 and the IED yet
+- `c4.one_charge`, level1: open: no stage plays the C4 and the IED yet
+- `c4.one_charge`, level2: open: no stage plays the C4 and the IED yet
+- `c4.orders`, level1: open: no stage plays the C4 and the IED yet
+- `c4.owner_death`, level1: open: no stage plays the C4 and the IED yet
+- `c4.owner_death`, level2: open: no stage plays the C4 and the IED yet
+- `c4.seen`, level1: open: no stage plays the C4 and the IED yet
+- `c4.set_off_by_blast`, level1: open: no stage plays the C4 and the IED yet
+- `c4.set_off_by_blast`, level2: open: no stage plays the C4 and the IED yet
+- `c4.throw`, level1: open: no stage plays the C4 and the IED yet
+- `c4.throw`, level2: open: no stage plays the C4 and the IED yet
+- `c4.times`, level1: open: no stage plays the C4 and the IED yet
+- `c4.times`, level2: open: no stage plays the C4 and the IED yet
+- `c4.trigger`, level1: open: no stage plays the C4 and the IED yet
+- `c4.trigger`, level2: open: no stage plays the C4 and the IED yet
 - `ladder.mount_dismount`, level2: open: the level-2 maps are loaded without their ladders
+- `move.jump`, level0: open: the exam of the jump and the jumps of levels 1 and 2
 - `stance.lean.moving`, level0: open: a level-0 stage turns it on
 - `stance.lean.offset`, level0: open: a level-0 stage turns it on
 - `stance.lean.refused`, level0: open: a level-0 stage turns it on
