@@ -89,6 +89,9 @@
             # GitHub through its own gh, and a dev-shell gh would shadow it
             # on PATH.
             pkgs.jq
+            # flock(1) for scripts/agents/pytest-remote*.sh. The CI image has only
+            # the tools of this list.
+            pkgs.flock
             pkgs.shellcheck
             # Link and anchor check for the Markdown docs (make docs-check).
             pkgs.lychee
