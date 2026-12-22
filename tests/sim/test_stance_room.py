@@ -14,7 +14,6 @@ from mapgen.sim import hullfield
 from mapgen.sim.hullfield import HullField, build_field
 from mapgen.sim.jaxmotor import NEVER, STAND_EYE_HEIGHT, idle_intents, motor_state, motor_step
 from mapgen.sim.level0env import Level0Config, reset, step
-from mapgen.sim.level0hook import Level0Switches
 from mapgen.sim.level0order import to_intents
 from mapgen.sim.level1env import Level0Plug, Level1Env
 from tests.sim.test_hullfield import _boxes
@@ -77,7 +76,7 @@ def _walk(gap: float, x: float, stance: int, orders: list[int]) -> tuple[np.ndar
 
 # The engine check: the lowest gap each stance passes, and the highest one that stops it.
 @pytest.mark.parametrize(
-    ("stance", "passes", "stops"), [(STAND, 76.0, 72.0), (CROUCH, 52.0, 48.0), (PRONE, 28.0, 24.0 - 1.0)]
+    ("stance", "passes", "stops"), [(STAND, 76.0, 72.0), (CROUCH, 52.0, 48.0), (PRONE, 28.0, 24.0)]
 )
 def test_a_body_passes_the_measured_gap_of_its_stance_and_not_a_lower_one(
     stance: int, passes: float, stops: float
@@ -144,7 +143,7 @@ def test_level1_crawls_under_a_ceiling_and_stays_down_until_it_is_out() -> None:
     # The first learner of the first round starts at x 512.5 and crawls under a ceiling that only a prone body passes.
     roof = (532.0, -300.0, 30.0, 700.0, 300.0, 200.0)
     field = build_field(_boxes(ground, roof), np.array([-780.0, -280.0, 780.0, 280.0]), (-100.0, 300.0))
-    plug = Level0Plug(_crawls_then_stands, switches=Level0Switches(crouch=True))
+    plug = Level0Plug(_crawls_then_stands)
     env = Level1Env(_region_map(), _config(1), 3, explosive_tables=_tables(), level0=plug, hull_field=field)
     for _ in range(26):
         env.step(no_action_batch(env))

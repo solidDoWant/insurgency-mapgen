@@ -304,7 +304,7 @@ def run_level1_gait(source: RegionSource, start: Point, goal: Point, steps: int,
         # The clock reads one step at the first intent, and the bot gets its order to walk one step after that.
         return to_intents(order)._replace(**gait.fields(own.now - 2 * TICK)), carry
 
-    env = level1_env(source, start, walk, switches=Level0Switches(crouch=True))
+    env = level1_env(source, start, walk)
     goto = move_to_area(env, nearest_area(source, goal))
     positions, lost = [], []
     for _ in range(steps + 1):
