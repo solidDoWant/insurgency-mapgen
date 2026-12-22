@@ -6438,6 +6438,19 @@
       "note": "Seconds a stock bot guards a spawn point, and seconds until a guard answers a capture."
     },
     {
+      "name": "stock_bot.hold",
+      "expected": {
+        "class": "template_coop_sharpshooter",
+        "reach": 620,
+        "drop": 100,
+        "slot": 8,
+        "leaves": 0.3
+      },
+      "source": "server_library",
+      "key": "CINSBotGuardDefensive",
+      "note": "The class whose bots hold a hiding spot, the units of path around the areas of the point where the spots lie, the deepest drop on the way, and the seconds of a slot in which a bot thinks of leaving a contested point when its number is under the last value."
+    },
+    {
       "name": "stock_bot.hearing",
       "expected": {
         "shot_chance": 0.67,

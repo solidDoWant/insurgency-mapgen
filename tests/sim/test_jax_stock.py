@@ -14,7 +14,8 @@ import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.build.bot_settings import BOT_SETTINGS
-from mapgen.sim import bullet_hits, jaxstock, ledger, level0recoil, stepperception
+from mapgen.model.nav import HidingSpotFlag
+from mapgen.sim import bullet_hits, jaxstock, ledger, level0recoil, live_classes, stepperception
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.jaxbatch import (
     TICK,
@@ -32,6 +33,9 @@ from mapgen.sim.jaxstock import (
     FORGET,
     GUARD,
     GUARD_SECONDS,
+    HOLD,
+    HOLD_LEAVES,
+    HOLD_SLOT,
     HUNT_FROM,
     HURRY_CHASE,
     HURRY_OVER,
@@ -84,6 +88,8 @@ READS: dict[str, Any] = {
     if r["name"].startswith("stock_bot.")
 }
 ATTACKER = 0
+SHARPSHOOTER = live_classes.names(live_classes.load()).index(jaxstock.HOLDER)
+HIDDEN, EXPOSED = 0, int(HidingSpotFlag.EXPOSED)
 
 
 def _area(i: int, spots: tuple[int, ...] = ()) -> SimArea:
@@ -150,6 +156,7 @@ class _Bots:
         lit_by: tuple[int, ...] = (),
         flashed: tuple[int, ...] = (),
         empty: bool = False,
+        holders: tuple[int, ...] = (),
     ) -> Any:
         positions = np.zeros((4, 3), np.float32)
         positions[ATTACKER, 0] = CENTRES[attacker] + moved
@@ -176,6 +183,7 @@ class _Bots:
             lit_time=jnp.asarray([time if p in lit_by else -1.0 for p in range(3)], jnp.float32),
             lit_user=jnp.asarray([ATTACKER if p in lit_by else -1 for p in range(3)], jnp.int32),
             flashed=jnp.asarray([p in flashed for p in range(3)]),
+            kit_class=jnp.asarray([SHARPSHOOTER if p in holders else -1 for p in range(3)], jnp.int32),
         )
         obs = TeamObservations(
             time=jnp.float32(time),
@@ -256,6 +264,13 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
         },
         "retake": {"hunt_from": list(HUNT_FROM), "spot_wait": list(j.SPOT_WAIT)},
         "guard": {"seconds": list(GUARD_SECONDS), "leave": list(LEAVE_GUARD)},
+        "hold": {
+            "class": j.HOLDER,
+            "reach": j.SPOT_REACH,
+            "drop": j.SPOT_DROP,
+            "slot": HOLD_SLOT,
+            "leaves": HOLD_LEAVES,
+        },
     }
     assert played == {group: READS[group] for group in played}
 
@@ -314,6 +329,63 @@ def test_a_guard_leaves_for_the_contested_zone_within_8_seconds() -> None:
         waits.append(t - start)
     assert max(waits) <= LEAVE_GUARD[1] + 1.0
     assert min(waits) < GUARD_SECONDS[0]
+
+
+def test_a_sharpshooter_holds_the_hidden_spots_around_the_point_and_never_one_inside_it() -> None:
+    def held(spots: dict[int, tuple[int, ...]]) -> dict[int, float]:
+        holds = stock_tables(_hold_map(spots=spots)).holds
+        count = int((np.asarray(holds.areas[0]) >= 0).sum())
+        running = np.asarray(holds.running[0])[:count]
+        return dict(
+            zip(np.asarray(holds.areas[0])[:count].tolist(), np.diff(running, prepend=0.0).tolist(), strict=True)
+        )
+
+    # The point is area 1. Area 2 lies next to it, and area 3 is 1000 units farther.
+    assert held({1: (HIDDEN,), 2: (HIDDEN, EXPOSED, HIDDEN), 3: (HIDDEN,)}) == {2: 2.0}
+    assert held({2: (EXPOSED,)}) == {2: 1.0}, "an exposed spot counts only when there is no other"
+    assert held({3: (HIDDEN,)}) == {}
+
+
+def test_a_sharpshooter_crouches_at_its_spot_and_leaves_it_only_for_an_enemy_in_sight() -> None:
+    bots = _Bots(_hold_map(spots={2: (HIDDEN,)}), nav=(3, 3, 3))
+    orders = bots.call(QUIET, holders=(0, 1))
+    assert bots.mode == [HOLD, HOLD, IDLE]
+    assert np.asarray(orders.move_area).tolist() == [2, 2, 3]
+    bots.nav[:2] = [2, 2]
+    # A shot close by, for which most other bots go and look, and an enemy that a teammate calls out.
+    for k in range(1, 120):
+        orders = bots.call(
+            QUIET + k, attacker=3, fires_at=1, seen_by=(2,) if k > 60 else (), mates=True, holders=(0, 1)
+        )
+        assert bots.mode[:2] == [HOLD, HOLD]
+        assert np.asarray(orders.move_area)[:2].tolist() == [2, 2]
+        assert np.asarray(orders.stance)[:2].tolist() == [STANCES.index("crouch")] * 2
+    assert bots.mode[2] == COMBAT
+    bots.call(QUIET + 120.0, attacker=3, seen_by=(0,), holders=(0, 1))
+    assert bots.mode[:2] == [COMBAT, HOLD]
+
+
+def test_a_sharpshooter_leaves_a_contested_point_at_one_in_8_seconds_in_a_fifth_of_the_slots() -> None:
+    slots = np.arange(1.0, 400.0) * HOLD_SLOT
+    thinks = np.asarray(idle_draw(jnp.int32(DEFENDERS[0]), jnp.asarray(slots), HOLD_SLOT)) < HOLD_LEAVES
+    assert 0.17 < thinks.mean() < 0.22
+
+    def left(start: float, seed: int) -> bool:
+        bots = _Bots(_hold_map(spots={2: (HIDDEN,)}), seed, nav=(2, 3, 3))
+        bots.call(start, holders=(0,))
+        assert bots.mode[0] == HOLD
+        for k in range(1, 16):
+            orders = bots.call(start + k * 0.5, attacker=1, holders=(0,))
+            if bots.mode[0] != HOLD:
+                assert bots.mode[0] == LOOK
+                assert int(orders.move_area[0]) == 1, "it goes to the zone"
+                return True
+        return False
+
+    assert not any(left(float(slots[~thinks][0]), seed) for seed in range(5))
+    share = np.mean([left(float(slots[thinks][0]), seed) for seed in range(40)])
+    # 7.5 seconds at one in 8 seconds.
+    assert share == pytest.approx(1.0 - np.exp(-7.5 / 8.0), abs=0.2)
 
 
 def test_a_bot_fights_who_it_sees_and_goes_after_them_3_seconds_after_it_lost_them() -> None:

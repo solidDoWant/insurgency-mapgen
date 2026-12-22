@@ -1620,9 +1620,9 @@ rows:
     used_by: [level2]
     owner: "#50: values read from the game library are accepted where the engine runs do not finish (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4375"
   - id: stock_bot.hold_places
-    rule: "With attackers in the zone every free stock bot goes to a random area of the zone. With nothing to do it guards a spawn point of its team or stands still."
+    rule: "With attackers in the zone every free stock bot goes to a random area of the zone. With nothing to do it guards a spawn point of its team or stands still. A sharpshooter holds a hiding spot around the point instead."
     source: engine
-    value: "A guard stays 5 to 15 s and leaves within 8 s when the zone is contested. A third of the idle slots of 4 s send a bot to guard. The bots of the defensive class, which go round the hiding spots near the point, are not modelled: no defender of the simulator carries their weapon."
+    value: "A guard stays 5 to 15 s and leaves within 8 s when the zone is contested. A third of the idle slots of 4 s send a bot to guard. The sharpshooters (static read of `CINSBotGuardDefensive`): with none of that to do the bot goes to a hiding spot that is not exposed, within 620 units of path around the point's own areas, crouches there and stays. It leaves for an enemy in its own sight or a new point, not for a sound or a callout. With attackers in the zone it leaves at a rate of 1 in 8 s, in the slots of 8 s where the bot's number is under 0.3 (19% of them). On our server 13.0% of the bots have this class (214,745 spawns), and 11.3% of 96,990 lives carried its SKS. The simulator draws the classes with the measured shares, where kits are drawn. Two bots may take the same spot: in the game they take turns. The random points that a waiting bot looks at are not played. Only level 2 plays the policy of the stock bots, so there is no comparison between levels."
     implemented_at: [mapgen.sim.jaxstock.stock_tables]
     engine_check: tests/sim/test_jax_stock.py::test_the_policy_plays_the_numbers_read_from_the_game
     parity_case: none

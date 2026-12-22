@@ -96,6 +96,7 @@ class KitTable:
     armour: np.ndarray[Any, Any]  # K x G damage factors
     weights: np.ndarray[Any, Any]  # K: what the kit weighs, for how its bearer speeds up and stops
     night_vision: np.ndarray[Any, Any]  # K: whether the kit has night vision goggles
+    kit_class: np.ndarray[Any, Any]  # K: the class of the kit, an index into `live_classes.names`; -1 for a filler row
     slots: np.ndarray[Any, Any]  # C: the slot of each catalogue row (`jaxdrops.GUN_SLOTS`), -1 for the empty hand
     capacity: np.ndarray[Any, Any]  # K x (`jaxdrops.GUN_SLOTS` and the explosive slot): what the worn gear lets it hold
     lives: np.ndarray[Any, Any]  # R x A x L kit rows
@@ -150,6 +151,7 @@ def padded(t: KitTable, pellets: int) -> KitTable:
         explosives=rows(t.explosives, kits),
         armour=rows(t.armour, kits),
         capacity=rows(t.capacity, kits),
+        kit_class=np.concatenate([t.kit_class, np.full(kits, -1, np.int32)]),
         padded=True,
     )
 
@@ -333,6 +335,7 @@ def table(pool: Pool, kits: Sequence[DrawnKit], lives: np.ndarray[Any, Any], bud
         armour=np.asarray([armour_factors(pool, k.gear) for k in kits], np.float32),
         weights=np.asarray([kit_weight(k) for k in kits], np.float32),
         night_vision=np.asarray([not NIGHT_VISION.isdisjoint(k.gear) for k in kits], bool),
+        kit_class=np.asarray([live_classes.names(pool.classes).index(k.template) for k in kits], np.int32),
         lives=np.asarray(lives, np.int32),
         budgets=np.asarray(budgets, np.int32),
     )
@@ -425,9 +428,10 @@ def plan(
 ) -> KitTable:
     """The kits of every life in `rounds` rounds. `sides` is the side (0 or 1) of each bot. `budget` fixes the supply
     points of both sides, as an exam does. The bots of `stock_sides` are the server's: each has the measured kit of a
-    class drawn from the free Insurgent slots, the same one in each life. `needs` gives a side the kinds of explosives
-    (`KIND_OF`) of which it always has one: in each round one of its bots holds one in all its lives. A round with
-    fewer points than such a kit costs gives both sides that many. The other kits stay as they are drawn."""
+    class, drawn with the share of our server's bots that have it, and the same one in each life. `needs` gives a side
+    the kinds of explosives (`KIND_OF`) of which it always has one: in each round one of its bots holds one in all its
+    lives. A round with fewer points than such a kit costs gives both sides that many. The other kits stay as they are
+    drawn."""
     settings = settings or DrawSettings()
     must = _Needs(pool, needs or {})
     if set(must.names) & set(stock_sides):
@@ -451,9 +455,9 @@ def plan(
         points = (max(points[0], must.floor), max(points[1], must.floor))
         for side, rng in enumerate(side_rngs):
             if side in stock_sides:
-                free = [c for c in live_classes.slots(pool.classes, kit_draw.TEAMS[1]) if c in stock]
-                for i, slot in zip(at[side], rng.permutation(len(free)), strict=False):
-                    out[r, i] = stock[free[int(slot)]]
+                share = np.asarray([pool.shares["stock_bots"][name]["share"] for name in stock], float)
+                rows = rng.choice(list(stock.values()), size=len(at[side]), p=share / share.sum())
+                out[r, at[side]] = rows[:, None]
                 continue
             classes = kit_draw.draw_classes(pool, len(at[side]), rng, settings)
             # A generator of its own, so the kits of the other bots do not depend on what the side needs.

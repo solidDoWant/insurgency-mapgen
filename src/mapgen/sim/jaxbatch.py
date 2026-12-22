@@ -4597,6 +4597,7 @@ class JaxPolicies:
             lit_user=core.get("light_noticed_user", never)[players],
             flashed=core["flashed_until"][players] > tick if "flashed_until" in core else None,
             halt=jnp.where(core.get("motor_driven", False), -1, here)[players],
+            kit_class=core.get("kit_class", never)[players],
         )
 
     def _area_fire_state(self, batch: JaxBatch, rounds: int) -> State:
