@@ -34,6 +34,7 @@ run_queue_cost() {
 	read -r REPLY _ <"$1"
 	[[ $REPLY =~ ^[0-9]+$ ]] || REPLY=3
 	while read -r pid; do
+		part=() # mapfile keeps the old value when the process has ended
 		mapfile -d '' -t part <"/proc/$pid/cmdline"
 		[[ ${part[*]} != *"exec(eval(sys.stdin.readline"* ]] || count=$((count + 1))
 	done <"$scopes/mapgen-pytest-${1##*.}.scope/cgroup.procs"
