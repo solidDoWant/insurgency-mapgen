@@ -40,6 +40,8 @@ from mapgen.sim.trainer import (
     stage_start,
 )
 
+# The share of the training episodes whose bot carries a second gun and is ordered to switch to it. The exams play none.
+SWITCH_SHARE: Final = 0.25
 # The share of episodes that start with a part clip, when the config sets none.
 START_ROUNDS: Final = 0.5
 
@@ -53,6 +55,11 @@ def shooting_gun(config: TrainConfig) -> dict[str, Any]:
         "start_rounds": config.start_rounds or START_ROUNDS,
         "episode_seconds": max(config.seconds, level0guns.run_dry_seconds(gun)),
     }
+
+
+def switch_share(env: Level0Config) -> float:
+    """`SWITCH_SHARE` for a stage that can order a switch: with orders, drawn guns and the full gun."""
+    return SWITCH_SHARE if env.orders and env.weapon_draw and env.guns == "full" else 0.0
 
 
 class MoveAndShootEnvironment(Rehearsing):
@@ -72,6 +79,7 @@ class MoveAndShootEnvironment(Rehearsing):
             min_sight_share=level0env.MIN_SIGHT_SHARE,
             order_stage="move-and-shoot",
             reward_weights=stage_reward_weights(config, LEVEL0_MOVE_AND_SHOOT.name),
+            switch_share=switch_share(self.trainer.env),
         )
         # One compiled reset per iteration: run eagerly, the setup's draws dispatch op by op on the host.
         self._reset = jax.jit(self._draw, static_argnums=(2, 3, 4, 5), static_argnames=("guns", "cells"))
@@ -167,16 +175,26 @@ class MoveAndShootEnvironment(Rehearsing):
 
     def record(self, state: _State, step: int, run_dir: Path) -> None:
         """The replay and light records of the training-map exam: the greedy policy."""
-        env = replace(self.train_config, batch=self.config.exam_episodes, holdout=False, low_light_strength=EXAM_LIGHT)
+        env = replace(
+            self.train_config,
+            batch=self.config.exam_episodes,
+            holdout=False,
+            low_light_strength=EXAM_LIGHT,
+            switch_share=0.0,
+        )
         seed, policy = self.config.exam_seed, self._policy(state)
         self.trainer.write_records(run_dir, step, lambda: level0env.rollout(jax.random.key(seed), env, policy))
 
     def _score(self, policy: Any, holdout: bool, seed: int) -> dict[str, float]:
         c = self.config
-        env = replace(self.train_config, batch=c.exam_episodes, holdout=holdout, low_light_strength=EXAM_LIGHT)
+        env = replace(
+            self.train_config, batch=c.exam_episodes, holdout=holdout, low_light_strength=EXAM_LIGHT, switch_share=0.0
+        )
         if holdout:
             env = exam_config(env, "mixed", c.exam_episodes)
         scores = shootexam.play_scores(policy, env, seed)
+        if holdout and switch_share(env):
+            scores.update(shootexam.switch_scores(policy, env, seed))
         return {
             **{k: round(v, 4) for k, v in scores.items() if v is not None},
             "episodes": float(env.batch),

@@ -73,6 +73,8 @@ def exam_config(training: Level0Config, setting: str, batch: int = DEFAULT_BATCH
         knob_ranges=ranges,
         min_sight_share=MIN_SIGHT_SHARE,
         low_light_strength=EXAM_LIGHT,
+        # A graded exam plays one gun in each episode.
+        switch_share=0.0,
     )
     if config.region_sources is not None:
         config = replace(config, vertical_targets=True, min_height_span=max(config.min_height_span, EXAM_HEIGHT_SPAN))

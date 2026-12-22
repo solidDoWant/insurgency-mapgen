@@ -1244,8 +1244,8 @@ rows:
     value: "each gun's own holster and draw time: the length of the two sequences of its view model. The read gives exactly the eight measured holsters (m4a1, akm, mp5, m14 and m590 0.5588 s, rpk 0.6875 s, m9 and makarov 0.4571 s). Five guns (c96carbine, enfield, m1918bar, m1garand, sten) draw about 1.5 times faster in the game than their model, so they take the measured draw. Their holster is the model's and may be too long. Slings and two perks make a switch faster (row `gun.attachment_rates`)."
     implemented_at: [mapgen.sim.jaxguns.switch_guns]
     engine_check: tests/sim/test_second_gun.py::test_a_switch_takes_the_measured_holster_and_draw_of_the_two_guns
-    parity_case: none
-    used_by: [level1]
+    parity_case: weapon_switch
+    used_by: [level0, level1]
     switch: {level1: drawn_kits}
     owner: "#4024, #3703"
   - id: w19.draw_after_throw

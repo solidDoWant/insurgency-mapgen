@@ -31,11 +31,12 @@ from mapgen.sim import armour as armour_values
 from mapgen.sim import bullet_damage, kit_values, level0draw, level0recoil, weapon_stats
 from mapgen.sim.bullet_hits import interp
 from mapgen.sim.guns import whole_ticks
-from mapgen.sim.jaxguns import GunTables, gun_tables
+from mapgen.sim.jaxguns import GunTables, gun_list, gun_tables
 
 # What the stat vector of an episode's weapon describes with the draw on: the drawn, perturbed gun, which starts
 # unracked and waits its rack time (`gun_start`).
 WEAPON_DRAW: Final = "drawn_gun_racked"
+PISTOL_CLASS: Final = "pistol"
 # The continuous columns the episode's gun plays: each is scaled by its factor in the simulator.
 _COUNT_NAMES: Final = tuple(sorted(level0draw.COUNTS))
 _CONTINUOUS_NAMES: Final = tuple(name for name, _ in weapon_stats.CONTINUOUS)
@@ -69,16 +70,24 @@ def held_out() -> tuple[str, ...]:
     return tuple(level0draw.DrawConfig().held_out)
 
 
+@cache
+def second_guns() -> tuple[str, ...]:
+    """The guns an episode may carry besides its drawn one (`Level0Config.switch_share`): the pistols of the stat
+    table, sorted by name."""
+    return tuple(sorted(w for w, row in weapon_stats.load()["weapons"].items() if row["class"] == PISTOL_CLASS))
+
+
 def catalogue_weapons() -> tuple[str, ...]:
     """The catalogue's rows: the pool's weapons, then the held-out ones (never drawn; only an exam plays them), then
-    the upgraded forms of pool weapons (`catalogue_upgrades` gives each one's upgrade; here, its bare weapon)."""
-    return (*pool().weapons, *held_out(), *(w for w, _ in pool().variants))
+    the upgraded forms of pool weapons (`catalogue_upgrades` gives each one's upgrade; here, its bare weapon), then the
+    second guns (`second_guns`), which no episode starts with in hand."""
+    return (*pool().weapons, *held_out(), *(w for w, _ in pool().variants), *second_guns())
 
 
 def catalogue_upgrades() -> tuple[tuple[str, ...], ...]:
     """The upgrades each row of `catalogue_weapons` plays: none for a bare weapon, one for an upgraded form."""
     bare = len(pool().weapons) + len(held_out())
-    return ((),) * bare + tuple((u,) for _, u in pool().variants)
+    return ((),) * bare + tuple((u,) for _, u in pool().variants) + ((),) * len(second_guns())
 
 
 def catalogue_index(weapon: str) -> int:
@@ -321,6 +330,23 @@ def launcher_hit_rows(blasts: Any, distances: Any, damages: Any, factors: Any, p
 
 def _scaled_damage(lost: Any) -> Any:
     return jnp.minimum(lost, bullet_damage.FULL_HEALTH) / bullet_damage.FULL_HEALTH * 2 - 1
+
+
+def draw_second(key: jax.Array, batch: int, share: float) -> tuple[Any, Any]:
+    """Which episodes carry a second gun (a `share` of them) and the catalogue row of each episode's, drawn evenly."""
+    k_carry, k_row = jax.random.split(key)
+    first = len(catalogue_weapons()) - len(second_guns())
+    rows = first + jax.random.randint(k_row, (batch,), 0, len(second_guns()))
+    return jax.random.uniform(k_carry, (batch,)) < share, rows
+
+
+def with_second(tables: GunTables, second: GunTables, g: dict[str, Any], carried: Any) -> tuple[GunTables, Any]:
+    """One episode's gun table and state with its second gun: a table of two rows, and the list of the guns the bot
+    carries (`mapgen.sim.jaxguns.gun_list`), the drawn gun in hand. A bot without a second gun (`carried` false) has an
+    empty place there."""
+    both: GunTables = jax.tree.map(lambda a, b: jnp.concatenate([a, b]), tables, second)
+    rows = jnp.stack([jnp.int32(0), jnp.where(carried, 1, -1).astype(jnp.int32)])[None]
+    return both, {**g, **gun_list(both, rows)}
 
 
 def draws(key: jax.Array, batch: int, shares: jax.Array | None = None) -> tuple[tuple[Any, Any], tuple[Any, Any]]:

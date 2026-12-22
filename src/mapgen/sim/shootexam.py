@@ -25,6 +25,7 @@ these hold:
 from __future__ import annotations
 
 import itertools
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -93,6 +94,41 @@ def reload_order_scores(played: Any, dt: float) -> dict[str, float]:
     if seconds:
         out["reload_order_seconds"] = round(float(np.mean(seconds)), 4)
     return out
+
+
+def switch_damage(played: Any, dt: float) -> dict[str, float]:
+    """`switch_damage_per_second`: the health removed per second with the target in sight, once a switch order has put
+    another gun in hand and that gun is ready. The switch itself takes the same time for every policy, so its steps do
+    not count. A policy that keeps the first gun's recoil, range or magazine in mind removes less. Empty when no
+    episode of the rollout switches."""
+    info = played.info
+    if info.hand is None or info.damage is None or info.rounds is None:
+        return {}
+    after = np.asarray(info.hand)
+    before = np.concatenate([np.zeros_like(after[:1]), after[:-1]])
+    waits = np.asarray(played.observations.shot_wait) > 0.0
+    steps = np.arange(after.shape[0])[:, None]
+    live = np.ones(after.shape, bool) if played.lengths is None else steps < np.asarray(played.lengths)
+    switched = np.logical_or.accumulate(before != 0, axis=0)
+    fired = np.asarray(info.rounds) > 0
+    busy = np.zeros(after.shape, bool)
+    for t in range(1, after.shape[0]):
+        # The switch of the step before shows in this step's input; it is over when the gun's wait is, or in the
+        # step it fires in: a gun that fires without a pause always waits for its next round.
+        busy[t] = ((after[t - 1] != before[t - 1]) | busy[t - 1]) & waits[t] & ~fired[t]
+    killed = np.asarray(info.killed)
+    alive = ~np.concatenate([np.zeros_like(killed[:1]), killed[:-1]])
+    counted = switched & ~busy & live & alive & np.asarray(info.hit_sight)
+    seconds = float(counted.sum()) * dt
+    if not seconds:
+        return {}
+    return {"switch_damage_per_second": float((np.asarray(info.damage) * counted).sum()) / seconds}
+
+
+def switch_scores(policy: Policy, config: Level0Config, seed: int) -> dict[str, float]:
+    """`switch_damage` over episodes in which every bot without a launcher is ordered to switch: a measure beside the
+    exam, which no rule grades."""
+    return switch_damage(rollout(jax.random.key(seed), replace(config, switch_share=1.0), policy), config.dt)
 
 
 def play_scores(policy: Policy, config: Level0Config, seed: int) -> dict[str, Any]:
@@ -215,4 +251,13 @@ def write(report: dict[str, Any], run_dir: Path) -> Path:
     return path
 
 
-__all__ = ["RESULTS_NAME", "SCHEMA_NAME", "SCHEMA_VERSION", "play_scores", "run", "write"]
+__all__ = [
+    "RESULTS_NAME",
+    "SCHEMA_NAME",
+    "SCHEMA_VERSION",
+    "play_scores",
+    "run",
+    "switch_damage",
+    "switch_scores",
+    "write",
+]

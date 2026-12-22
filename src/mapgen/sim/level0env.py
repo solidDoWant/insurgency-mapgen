@@ -160,6 +160,8 @@ BIPOD_SHARE: Final = 0.25
 # The same for the sights, for every weapon that has any.
 SIGHTS_STREAM = 0x62
 SIGHTS_SHARE: Final = 0.5
+# Folded into a reset key to draw each episode's second gun and the times of its switch orders.
+SWITCH_STREAM = 0x61
 
 jaxcache.configure()
 
@@ -237,6 +239,8 @@ NEEDLESS_RELOAD_WEIGHT: Final = 4.0
 # clip down, and below `NEEDLESS_RELOAD_SHARE`, so an ordered tactical reload is never a needless one.
 TACTICAL_RELOAD_SHARE: Final = 0.25
 TACTICAL_RELOAD_BELOW: Final = NEEDLESS_RELOAD_SHARE
+# The share of the episodes with a switch order (`Level0Config.switch_share`) that order the first gun again later.
+SWITCH_BACK_SHARE: Final = 0.5
 # Reward terms in the order of `Level0State.weights`. A term that lasts (path_error, time, fall, exposed, bad_reload)
 # is a weight per second, scaled by the step length once where the reward is summed (with `orders` `time` is instead
 # the step's share of `ideal_seconds`); goal, hit and shot pay events.
@@ -513,6 +517,11 @@ class Level0Config:
     # (half on arrival at a nearer first goal, half at a drawn time before it). Each leg's `time` term is graded
     # against its own `ideal_seconds`, and only the last goal ends the episode. 0: every episode has one order.
     follow_up_share: float = 0.0
+    # The share of the episodes whose learner carries a second gun, a pistol drawn evenly (`level0weapons.second_guns`;
+    # never a bot with a launcher), and whose order asks to switch to it once in the first half of the episode; in half
+    # of them the order asks for the first gun again later. Level 1 decides on a switch: level 0 takes the order as it
+    # takes a reload, and learns what a switch does to its gun. Needs `weapon_draw`, `orders` and the full gun.
+    switch_share: float = 0.0
     # Let the learner and the target block each other as enemy players do (`hullfield.players_move`): neither ends a
     # step inside the other's hull. Off: they move as before, through each other, and the step is the same program.
     bot_collision: bool = False
@@ -551,6 +560,12 @@ class Level0Config:
     def mixes_launcher(self) -> bool:
         """The stage has a gun and a launcher mix: a `launcher_share` of its episodes (maybe none) play a launcher."""
         return bool(self.launcher_mix) and self.guns != "off"
+
+    def _check_switch_share(self) -> None:
+        if not 0.0 <= self.switch_share <= 1.0:
+            raise Level0EnvError(f"switch_share must be in [0, 1], not {self.switch_share}")
+        if self.switch_share and not (self.draws_weapon and self.orders and self.guns == "full"):
+            raise Level0EnvError("switch_share needs weapon_draw, orders and the full gun")
 
     @property
     def draws_weapon(self) -> bool:
@@ -597,6 +612,7 @@ class Level0Config:
             if not (math.isfinite(low) and math.isfinite(high) and 0.0 <= low <= high):
                 raise Level0EnvError(f"knob range {name} must be finite with 0 <= low <= high, not {(low, high)}")
         self._check_reward_weights()
+        self._check_switch_share()
         if not 0.0 <= self.follow_up_share <= 1.0:
             raise Level0EnvError(f"follow_up_share must be in [0, 1], not {self.follow_up_share}")
         shares = self.terrain_shares
@@ -1077,6 +1093,12 @@ class Level0State(NamedTuple):
     # With `orders` (else None): the share of the magazine below which the episode's order asks for a tactical reload
     # out of the target's sight (`practice_reload`); 0 for an episode that asks for none.
     tactical_reload_below: Any = None
+    # With `switch_share` (else None): the times (2) at which the order asks for the other gun, infinite for none, and
+    # the hit model row and the stat vector of each gun the learner carries (2, 2 x L). `loadout_ammo` and
+    # `loadout_weapon` are those of the gun in its hand.
+    switch_times: Any = None
+    guns_ammo: Any = None
+    guns_vectors: Any = None
     # With `orders` (else None): whether the episode's order is a turn onto its aim point (`with_turn`), which counts
     # as reached when the view comes within the hit box of the point, not when the bot comes within reach of a goal;
     # and whether the bot has fired a round against its order (while it said not to fire).
@@ -1198,6 +1220,8 @@ class StepInfo(NamedTuple):
     # With the jump on (None without it): the learner took off in this step, and it is in the air at its end.
     jumped: Any = None
     airborne: Any = None
+    # With `switch_share` (else None): the gun in hand at the end of the step (0: the first gun, 1: the second).
+    hand: Any = None
 
 
 # What a step of an ended episode records as nothing: the frozen bot does not see, shoot, hit or fall.
@@ -2024,6 +2048,9 @@ def resolved_order(state: Level0State) -> tuple[Any, Any, Any]:
     practice = practice_reload(state)
     order = order_in_force(state)
     order = order._replace(reload=order.reload | practice, fire=order.fire & ~practice)
+    if state.guns_ammo is not None and order.bipod is not None:
+        # Level 1 asks for no bipod with a gun in hand that has none (`level1heads.head_masks`).
+        order = order._replace(bipod=order.bipod & _recoil_table_of(state).has_bipod.astype(jnp.bool_))
     if state.picked is not None:
         # What level 0 reports of the pickup, as the hook under level 1 keeps it (`level0hook.pickup_progress`).
         over = jnp.where(
@@ -2277,7 +2304,20 @@ def _melee_of(state: Level0State) -> Any:
 
 def _recoil_table_of(state: Level0State) -> Any:
     """The recoil table one episode plays: its drawn table with `weapon_draw`, else the shared one."""
-    return state.recoil_table if state.drawn_recoil_table is None else state.drawn_recoil_table
+    if state.drawn_recoil_table is None:
+        return state.recoil_table
+    if state.guns_ammo is None:
+        return state.drawn_recoil_table
+    # One row for each gun the bot carries.
+    return jax.tree.map(lambda rows: rows[state.gun["kit"][0]], state.drawn_recoil_table)
+
+
+def ordered_switch(state: Level0State) -> Any:
+    """Whether one episode's order asks for the other gun in this step (`Level0Config.switch_share`); None for a batch
+    in which no bot carries a second gun."""
+    if state.switch_times is None:
+        return None
+    return jnp.any(jnp.abs(state.switch_times - state.time) < state.dt / 2)
 
 
 def _weapon_draws(
@@ -2325,17 +2365,23 @@ def weapon_tables(config: Level0Config) -> dict[str, Any]:
 
 
 def _gun_fields(
-    config: Level0Config, key: jax.Array, drawn: Any = None, weapon: dict[str, Any] | None = None
+    config: Level0Config,
+    key: jax.Array,
+    drawn: Any = None,
+    *,
+    weapon: dict[str, Any] | None = None,
+    second: tuple[Any, Any] | None = None,
 ) -> dict[str, Any]:
     """The gun's fields of a new batch: none with `guns` off. With `drawn` (the learner's and the target's
-    weapon draws), each episode gets its own drawn, perturbed gun and recoil tables. `weapon` as in `_draw`."""
+    weapon draws), each episode gets its own drawn, perturbed gun and recoil tables, with a row for
+    the `second` gun of `_second_draw` too. `weapon` as in `_draw`."""
     if config.guns == "off":
         # A bot with the launcher inputs reads zeros where the stage has no gun.
         return {"launcher_zero": jnp.zeros(config.batch, jnp.bool_)} if config.launcher_mix else {}
     if drawn is not None and config.mixes_launcher:
-        return _drawn_mixed_gun_fields(config, key, drawn)
+        return _drawn_mixed_gun_fields(config, key, drawn, second)
     if drawn is not None:
-        return _drawn_gun_fields(config, key, drawn)
+        return _drawn_gun_fields(config, key, drawn, second)
     if config.mixes_launcher:
         return _mixed_gun_fields(config, key)
     held = weapon_tables(config) if weapon is None else weapon
@@ -2379,7 +2425,14 @@ def _mixed_gun_fields(config: Level0Config, key: jax.Array) -> dict[str, Any]:
     }
 
 
-def _drawn_gun_fields(config: Level0Config, key: jax.Array, drawn: Any) -> dict[str, Any]:
+def _second_draw(config: Level0Config, key: jax.Array) -> tuple[Any, Any] | None:
+    """Which episodes carry a second gun, and its catalogue row; None without `switch_share`."""
+    if not config.switch_share:
+        return None
+    return level0weapons.draw_second(jax.random.fold_in(key, SWITCH_STREAM), config.batch, config.switch_share)
+
+
+def _drawn_gun_fields(config: Level0Config, key: jax.Array, drawn: Any, second: Any = None) -> dict[str, Any]:
     (index, factors), _ = drawn
     tables = jax.vmap(level0weapons.episode_guns)(index, factors)
     gun = jax.vmap(level0weapons.gun_start)(tables)
@@ -2389,12 +2442,20 @@ def _drawn_gun_fields(config: Level0Config, key: jax.Array, drawn: Any) -> dict[
     # takes the drawn tables.
     first = jax.tree.map(lambda a: a[0], tables)
     recoil = jax.vmap(level0weapons.episode_recoil)(index, factors)
+    first_recoil = jax.tree.map(lambda a: a[0], recoil)
+    if second is not None:
+        # The second gun takes the factors of the episode too.
+        carried, row = second
+        spare = jax.vmap(level0weapons.episode_guns)(row, factors)
+        tables, gun = jax.vmap(level0weapons.with_second)(tables, spare, gun, carried)
+        other = jax.vmap(level0weapons.episode_recoil)(row, factors)
+        recoil = jax.tree.map(lambda a, b: jnp.stack([a, b], axis=1), recoil, other)
     return {
         "gun": gun,
         "gun_table": first,
         "gun_unlimited": jnp.full(config.batch, config.guns == "aim", jnp.bool_),
         "recoil": level0recoil.initial(config.batch),
-        "recoil_table": jax.tree.map(lambda a: a[0], recoil),
+        "recoil_table": first_recoil,
         "drawn_gun_table": tables,
         "drawn_recoil_table": recoil,
         "weapon_factors": factors,
@@ -2417,13 +2478,24 @@ def _per_episode(mask: Any, launcher: Any, rifle: Any) -> Any:
     return jax.tree.map(pick, launcher, rifle)
 
 
-def _drawn_mixed_gun_fields(config: Level0Config, key: jax.Array, drawn: Any) -> dict[str, Any]:
+def _drawn_mixed_gun_fields(config: Level0Config, key: jax.Array, drawn: Any, second: Any = None) -> dict[str, Any]:
     """The gun fields of a batch with a launcher mix and a weapon draw: an episode that plays a launcher has the
     launcher's tables and gun state (`_mixed_gun_fields`), and every other episode its drawn weapon's
-    (`_drawn_gun_fields`)."""
-    rifle = _drawn_gun_fields(config, key, drawn)
+    (`_drawn_gun_fields`). A bot with a launcher carries no `second` gun."""
     launchers = _mixed_gun_fields(config, key)
     mask = launchers["launcher_kind"] > 0
+    rifle = _drawn_gun_fields(config, key, drawn, None if second is None else (second[0] & ~mask, second[1]))
+    if second is not None:
+        # The place of the second gun stays empty; its rows only give the tables their shape.
+        none = jnp.zeros(config.batch, jnp.bool_)
+        own, kicks = launchers["drawn_gun_table"], launchers["drawn_recoil_table"]
+        both, held = jax.vmap(level0weapons.with_second)(own, own, launchers["gun"], none)
+        launchers = {
+            **launchers,
+            "gun": held,
+            "drawn_gun_table": both,
+            "drawn_recoil_table": jax.tree.map(lambda a: jnp.stack([a, a], axis=1), kicks),
+        }
     slots = max(rifle["drawn_gun_table"].start_mags.shape[-1], launchers["drawn_gun_table"].start_mags.shape[-1])
     tables = _per_episode(
         mask, _pad_slots(launchers["drawn_gun_table"], slots), _pad_slots(rifle["drawn_gun_table"], slots)
@@ -2431,18 +2503,19 @@ def _drawn_mixed_gun_fields(config: Level0Config, key: jax.Array, drawn: Any) ->
     drawn_gun = {
         k: v.astype(launchers["gun"][k].dtype) if k in launchers["gun"] else v for k, v in rifle["gun"].items()
     }
-    drawn_gun["mags"] = jnp.pad(drawn_gun["mags"], [(0, 0), (0, 0), (0, slots - drawn_gun["mags"].shape[-1])])
-    padded = {
-        **launchers["gun"],
-        "mags": jnp.pad(launchers["gun"]["mags"], [(0, 0), (0, 0), (0, slots - launchers["gun"]["mags"].shape[-1])]),
-    }
+    padded = dict(launchers["gun"])
+    for guns in (drawn_gun, padded):
+        for name in ("mags", "list_mags"):
+            if name in guns:
+                room = slots - guns[name].shape[-1]
+                guns[name] = jnp.pad(guns[name], [(0, 0)] * (guns[name].ndim - 1) + [(0, room)])
     gun = {k: _per_episode(mask, padded[k], drawn_gun[k]) if k in drawn_gun else padded[k] for k in padded}
     recoil = _per_episode(mask, launchers["drawn_recoil_table"], rifle["drawn_recoil_table"])
     return {
         **rifle,
         "gun": gun,
         "gun_table": jax.tree.map(lambda a: a[0], tables),
-        "recoil_table": jax.tree.map(lambda a: a[0], recoil),
+        "recoil_table": jax.tree.map(lambda a: a[0] if second is None else a[0, 0], recoil),
         "drawn_gun_table": tables,
         "drawn_recoil_table": recoil,
         # A launcher's round has no weapon perturbation: its damage factor is 1.
@@ -2493,7 +2566,9 @@ def _health_fields(
     key: jax.Array,
     drawn: Any = None,
     launcher_kind: Any = None,
+    *,
     weapon: dict[str, Any] | None = None,
+    second: tuple[Any, Any] | None = None,
 ) -> dict[str, Any]:
     """The target's health fields of a new batch: none with `target_health` off. With `episode_loadout` the model
     holds every ammo and armour an episode may draw, and each episode gets its draw from `key`. With `drawn` (the
@@ -2502,7 +2577,7 @@ def _health_fields(
         return {}
     fields: dict[str, Any] = {"target_health": jnp.full(config.batch, bullet_damage.FULL_HEALTH, jnp.float32)}
     if drawn is not None:
-        return {**fields, **_drawn_health_fields(config, key, drawn, launcher_kind)}
+        return {**fields, **_drawn_health_fields(config, key, drawn, launcher_kind, second)}
     if config.plays_melee:
         # The motor takes a swing's damage from the gun table, not from a bullet hit model.
         return fields
@@ -2576,7 +2651,9 @@ def _target_fire_fields(config: Level0Config, drawn: Any = None) -> dict[str, An
     }
 
 
-def _drawn_health_fields(config: Level0Config, key: jax.Array, drawn: Any, launcher_kind: Any = None) -> dict[str, Any]:
+def _drawn_health_fields(
+    config: Level0Config, key: jax.Array, drawn: Any, launcher_kind: Any = None, second: Any = None
+) -> dict[str, Any]:
     (index, factors), (target, target_factors) = drawn
     _, armour = level0loadout.draw(key, config.batch, 1)
     base = hit_model(config.weapon, aim_group=config.aim_group, armours=level0loadout.ARMOUR_ITEMS)
@@ -2606,7 +2683,16 @@ def _drawn_health_fields(config: Level0Config, key: jax.Array, drawn: Any, launc
         rows = jnp.stack([level0weapons.launcher_vector(b, played) for b in blasts])
         ammo = jnp.where(launched, len(cat.pellets) + launcher_kind - 1, ammo)
         vectors = jnp.where(launched[:, None], rows[jnp.maximum(launcher_kind - 1, 0)], vectors)
+    carried: dict[str, Any] = {}
+    if second is not None:
+        row = second[1].astype(jnp.int32)
+        other = jax.vmap(lambda i, f: level0weapons.own_vector(i, f, played, level0loadout.ARMOUR_ITEMS))(row, factors)
+        carried = {
+            "guns_ammo": jnp.stack([ammo, row], axis=1),
+            "guns_vectors": jnp.stack([vectors, other], axis=1),
+        }
     return {
+        **carried,
         "hit_model": model,
         "loadout_ammo": ammo,
         "loadout_armour": armour,
@@ -3612,6 +3698,26 @@ def _unfired(gun: dict[str, Any], rounds: Any, unlimited: Any) -> dict[str, Any]
     }
 
 
+def with_empty_second_place(state: Level0State) -> Level0State:
+    """`state`, whose bots carry one gun, with an empty place for a second one and no switch order, so that it stacks in
+    one batch with a stage that orders switches (`mapgen.sim.rehearsal`)."""
+    count = state.step.shape[0]
+    own = state.drawn_gun_table
+    both, gun = jax.vmap(level0weapons.with_second)(own, own, state.gun, jnp.zeros(count, jnp.bool_))
+
+    def twice(field: Any) -> Any:
+        return jax.tree.map(lambda a: jnp.stack([a, a], axis=1), field)
+
+    return state._replace(
+        gun=gun,
+        drawn_gun_table=both,
+        drawn_recoil_table=twice(state.drawn_recoil_table),
+        guns_ammo=twice(state.loadout_ammo),
+        guns_vectors=twice(state.loadout_weapon),
+        switch_times=jnp.full((count, 2), jnp.inf, jnp.float32),
+    )
+
+
 def passive_target(state: Level0State, armed: Level0State) -> Level0State:
     """`state`, whose target never fires, with the target gun fields of `armed`, so that the two stack in one batch
     (`mapgen.sim.rehearsal`). The gun it gets reaches no distance, and a target with such a gun neither turns to the bot
@@ -3723,6 +3829,10 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
     if gun is not None:
         before_clip, before_kind = gun["clip"][0], gun["kind"][0]
         reload = applied.reload if state.order is None else applied.reload | resolved_order(state)[0].reload
+        switching = ordered_switch(state)
+        if switching is not None:
+            # A reload asked for with the switch was for the gun that goes away.
+            reload = reload & ~switching
         kick_key = _kick_key(key)
         key, k_gun = jax.random.split(key)
         burst, semi = level0order.fire_flags(applied.fire_mode)
@@ -3737,9 +3847,10 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
             switch=applied.switch,
             burst=burst,
             semi=semi,
+            next_gun=switching,
         )
         recoil, kick = level0recoil.after_shots(
-            _recoil_table_of(state),
+            _recoil_table_of(state._replace(gun=gun)),
             state.recoil,
             shots,
             kick_key,
@@ -3756,6 +3867,9 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
         )
         kicked_yaw, kicked_pitch = clamp_view(learner.yaw + kick[0], learner.pitch + kick[1])
         learner = learner._replace(yaw=kicked_yaw, pitch=kicked_pitch)
+        if switching is not None:
+            # The step of a switch counts the rounds of the gun in hand after it.
+            before_clip = jnp.where(switching, gun["clip"][0], before_clip)
         wasted = _bad_gun_seconds(state, gun, reload, before_clip, before_kind)
         # The reward charges a needless reload's seconds `NEEDLESS_RELOAD_WEIGHT` times over; they are in `wasted` once.
         charged = wasted + (NEEDLESS_RELOAD_WEIGHT - 1.0) * jnp.where(
@@ -3885,6 +3999,8 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
         view_rate=view_rate.astype(jnp.float32),
         gun=gun,
         recoil=recoil if gun is not None else None,
+        loadout_ammo=state.loadout_ammo if state.guns_ammo is None else state.guns_ammo[gun["kit"][0]],
+        loadout_weapon=state.loadout_weapon if state.guns_ammo is None else state.guns_vectors[gun["kit"][0]],
         target_health=target_health,
         has_target=has_target,
         target_body=body_yaw(target, jax.tree.map(lambda a: a[TARGET], state.motors), state.target_body),
@@ -3945,6 +4061,7 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
             launcher_range=None if state.launcher_kind is None else jnp.linalg.norm(shot - target.position),
             fall_health=fall_health,
             jumped=None if before.airborne_jump is None else motion.learner.airborne_jump & ~before.airborne_jump,
+            hand=None if gun is None or state.switch_times is None else gun["hand"][0],
         ),
     )
 
@@ -4707,11 +4824,13 @@ def _draw(
         parked = motors.position[:, LEARNER]
         motors = motors._replace(position=motors.position.at[:, TARGET].set(parked))
         target_route = jnp.broadcast_to(parked[:, None], target_route.shape)
+    second = _second_draw(config, key)
     guns = _gun_fields(
         config,
         jax.random.fold_in(key, 9),
         drawn := _weapon_draws(config, key, exam_row, draw_shares, exam_group),
-        weapon,
+        weapon=weapon,
+        second=second,
     )
     state = Level0State(
         key=k_next,
@@ -4804,7 +4923,9 @@ def _draw(
         ray_reach=rays.reach_samples(config.ray_step),
         ray_heights=rays.stance_heights(config.ray_crouch),
         **guns,
-        **_health_fields(config, jax.random.fold_in(key, 10), drawn, guns.get("launcher_kind"), weapon),
+        **_health_fields(
+            config, jax.random.fold_in(key, 10), drawn, guns.get("launcher_kind"), weapon=weapon, second=second
+        ),
         **_target_fire_fields(config, drawn),
         **(
             {"own_armour_class": level0loadout.draw(jax.random.fold_in(key, 12), batch, 1)[1]}
@@ -4981,7 +5102,8 @@ def with_orders(state: Level0State, config: Level0Config, key: jax.Array) -> Lev
     aims = jnp.zeros(state.step.shape[0], jnp.bool_)
     if _sights_in_play(config) and config.order_stage != "movement":
         aims = jax.random.uniform(jax.random.fold_in(key, SIGHTS_STREAM), aims.shape) < SIGHTS_SHARE
-        aims = aims & jnp.asarray(_recoil_table_of(state).has_sights, jnp.bool_)
+        first = jax.vmap(_recoil_table_of, in_axes=(EPISODE_AXES,))(state)
+        aims = aims & jnp.asarray(first.has_sights, jnp.bool_)
 
     def ordered(state: Level0State) -> Any:
         order = level0orderinput.sample_orders(config.order_stage, keys, _placed(state, config))
@@ -4998,7 +5120,8 @@ def with_orders(state: Level0State, config: Level0Config, key: jax.Array) -> Lev
     if _bipod_in_play(config):
         asked = jax.random.uniform(jax.random.fold_in(key, BIPOD_STREAM), (state.step.shape[0],)) < BIPOD_SHARE
         fires = config.order_stage != "movement"
-        order = order._replace(bipod=asked & fires & jnp.asarray(_recoil_table_of(state).has_bipod, jnp.bool_))
+        own = jax.vmap(_recoil_table_of, in_axes=(EPISODE_AXES,))(state)
+        order = order._replace(bipod=asked & fires & jnp.asarray(own.has_bipod, jnp.bool_))
     # An order to walk a route points at its next area, as level 1's do, not at the far goal: the bot sees the order and
     # no route, and walks straight to its move point, so a far goal behind a wall would leave it no way round. Arrival
     # and time are still graded at the goal.
@@ -5009,10 +5132,28 @@ def with_orders(state: Level0State, config: Level0Config, key: jax.Array) -> Lev
     drawn = jax.random.uniform(jax.random.fold_in(key, RELOAD_STREAM), (state.step.shape[0],))
     below = jnp.where(drawn < TACTICAL_RELOAD_SHARE, TACTICAL_RELOAD_BELOW, 0.0).astype(jnp.float32)
     state = state._replace(tactical_reload_below=below)
+    if state.guns_ammo is not None:
+        state = state._replace(switch_times=_switch_times(state, jax.random.fold_in(key, SWITCH_STREAM)))
     order = _ordered_now(state)
     # The bot has its first order when the episode starts; only the changes after it are on their way.
     waits = jax.random.uniform(jax.random.fold_in(key, LATENCY_STREAM), (state.step.shape[0],))
     return state._replace(order=order, order_before=order, order_late=waits * state.dt < config.order_latency)
+
+
+def _switch_times(state: Level0State, key: jax.Array) -> Any:
+    """When each episode's order asks for the other gun (batch x 2): once at a uniform time of the first half, and in
+    half of the episodes once more in the second half. Infinite for a bot with one gun and for a second switch that does
+    not come."""
+    batch = state.step.shape[0]
+    k_first, k_second, k_back = jax.random.split(key, 3)
+    # Whole steps, so that each time is the start of a step.
+    half = state.steps // 2
+    first = jnp.floor(jax.random.uniform(k_first, (batch,)) * half)
+    second = half + jnp.floor(jax.random.uniform(k_second, (batch,)) * half)
+    back = jax.random.uniform(k_back, (batch,)) < SWITCH_BACK_SHARE
+    steps = jnp.stack([first, jnp.where(back, second, jnp.inf)], axis=1)
+    carried = state.gun["list_kit"][:, 0, 1] >= 0
+    return jnp.where(carried[:, None], steps * state.dt[:, None], jnp.inf).astype(jnp.float32)
 
 
 def _with_follow_ups(state: Level0State, config: Level0Config, key: jax.Array) -> Level0State:
