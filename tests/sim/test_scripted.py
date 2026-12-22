@@ -12,6 +12,7 @@ from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement
 from mapgen.sim.jaxscripted import scripted_policies
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.scripted import ScriptedParams, stage_routes
+from mapgen.sim.settings import EngagementParams
 from tests.sim.support import on_motor, with_rays_like_nav
 
 ATTACK, DEFEND = 2, 3
@@ -43,7 +44,14 @@ def two_route_map() -> SimMap:
 
 
 def play(
-    sim: SimMap, params: ScriptedParams, rounds: int, *, seed: int = 7, limit: float = 120.0, defend_at: int = 8
+    sim: SimMap,
+    params: ScriptedParams,
+    rounds: int,
+    *,
+    seed: int = 7,
+    limit: float = 120.0,
+    defend_at: int = 8,
+    engagement: EngagementParams | None = None,
 ) -> tuple[JaxBatch, JaxCheckpointRules, np.ndarray[Any, Any]]:
     """Six attackers and two defenders on the JAX core. The third result is the area of each agent after
     every tick: ticks x rounds x agents."""
@@ -60,7 +68,7 @@ def play(
                 scripted_policies(sim, attackers=ATTACK, defenders=DEFEND, attack=params, defend=params),
                 (ATTACK, DEFEND),
             ),
-            JaxEngagement(["rifle"] * len(agents)),
+            JaxEngagement(["rifle"] * len(agents), engagement or EngagementParams()),
             rules,
         ),
         ends_on_arrival=False,
@@ -114,7 +122,11 @@ def test_attackers_reach_and_capture_the_objective() -> None:
 
 
 def test_defenders_walk_to_positions_within_the_hold_radius_of_the_objective() -> None:
-    batch, _, _ = play(two_route_map(), ScriptedParams(hold_radius=150.0), rounds=6, limit=60.0, defend_at=1)
+    # They start beside the attackers, so nobody hits: this is about where the defenders walk, not who wins the fight.
+    harmless = EngagementParams(base_rate=(("rifle", 0.0),))
+    hold = ScriptedParams(hold_radius=150.0)
+    batch, _, _ = play(two_route_map(), hold, rounds=6, limit=60.0, defend_at=1, engagement=harmless)
+    assert np.asarray(batch.alive).all()
     positions = np.asarray(batch.positions)
     for r in range(6):
         for a in (6, 7):
