@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import gc
 from collections.abc import Iterator
-from functools import partial
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -22,7 +22,7 @@ from mapgen.sim import curriculum_run, skillexam
 from mapgen.sim.rehearsal import ppo_on_mix, warm_pending_critic
 from mapgen.sim.skillsources import LEVEL0_SOURCES, rehearsed_sources, source_named
 from mapgen.sim.skillstage import SkillEnvironment
-from mapgen.sim.trainer import TrainConfig, _critic_part, features, level0_checkpoint, read_config
+from mapgen.sim.trainer import TrainConfig, _is_critic_leaf, features, level0_checkpoint, read_config
 from tests.conftest import trim_heap
 from tests.sim.level0_shared import quick_compiles
 
@@ -34,14 +34,16 @@ PARTS = ("movement", "aim", "move-and-shoot", "positional")
 # Those that start a group, and so start with the initial noise. Every other stage keeps the noise it loads.
 NEW_NOISE = {"walk", "turn", "move-and-shoot", "positional"}
 # The rounds of the critic on one batch, and the least share of each source's variance it explains after them.
-ROUNDS = 20
+ROUNDS = 40
 EXPLAINED = 0.1
+# What a stage that pays for hits alone also pays for the time here. An untrained bot hits nothing, so without this all
+# its episodes would pay 0 and leave the critic nothing to explain.
+TIME_PAY = 0.5
 GATE_CONFIG = Path(__file__).parents[2] / "trainer" / "config.yaml"
 TINY = {
     "hidden": 8,
-    # Enough that each earlier stage of a mix has 32 episodes: some skills pay for hits alone, and with 8 episodes an
-    # untrained bot may hit nothing in all of them. Then they all pay the same, and there is nothing to explain.
-    "rollout_episodes": 256,
+    # Enough that each earlier stage of a mix has five episodes at the gate's rehearsal share.
+    "rollout_episodes": 64,
     "exam_episodes": 4,
     "episode_seconds": 3.0,
     "critic_warmup_iterations": 2,
@@ -120,11 +122,20 @@ def _explained_by_source(env: Any, params: Any, key: Any) -> list[list[float]]:
     return history
 
 
-def _actor(env: Any, params: Any) -> Any:
-    """`params` with the critic's own set to 0, and without the noise, which starts anew at some hand-overs."""
-    empty = jax.tree.map(np.zeros_like, params)
-    alone = jax.device_get(_critic_part(params, empty, env.trainer.net.depth))
-    return {"params": {name: leaf for name, leaf in alone["params"].items() if name != "log_std"}}
+def _actor(env: Any, params: Any) -> dict[str, np.ndarray]:
+    """The parameters of `params` by name without the critic's own, whose input has another width in some stages, and
+    without the noise, which starts anew at some hand-overs."""
+    depth = env.trainer.net.depth
+    leaves = jax.tree_util.tree_leaves_with_path(jax.device_get(params))
+    named = {jax.tree_util.keystr(path): leaf for path, leaf in leaves if not _is_critic_leaf(path, depth)}
+    return {name: np.asarray(leaf) for name, leaf in named.items() if "log_std" not in name}
+
+
+def _pay_for_time(env: Any) -> None:
+    """Let the training episodes of `env` pay for time too, when they pay for hits alone (`TIME_PAY`)."""
+    weights = env.episode_config().reward_weights
+    if not any(weight for term, weight in weights.items() if term != "hit"):
+        env.train_config = replace(env.train_config, reward_weights={**weights, "time": TIME_PAY})
 
 
 def _critic_moved(before: Any, after: Any) -> bool:
@@ -142,6 +153,8 @@ def _hand_over(folder: Path, names: tuple[str, ...]) -> list[dict[str, Any]]:
     config = gate_config()
     by_stage = curriculum_run.environments(config, folder)
     envs: dict[str, Any] = {name: by_stage[str(source_named(name).stage)] for name in SEQUENCE}
+    for env in envs.values():
+        _pay_for_time(env)
     first = SEQUENCE.index(names[0])
     saved = None
     records = []
@@ -219,11 +232,11 @@ class HandOver:
             for name in ("at_load", "after_warm_up"):
                 where = f"{record['name']} {name}"
                 # The network itself stays the same to the bit.
-                jax.tree.map(
-                    partial(np.testing.assert_array_equal, err_msg=where),
-                    record[f"actor_{name}"],
-                    record["actor_before"],
-                )
+                given, taken = record["actor_before"], record[f"actor_{name}"]
+                assert given
+                assert set(taken) == set(given), where
+                for leaf in given:
+                    np.testing.assert_array_equal(taken[leaf], given[leaf], err_msg=f"{where} {leaf}")
                 # And it plays the same. Two computations of the same numbers can differ in the last digits.
                 for want, got in zip(record["before"], record[name], strict=True):
                     np.testing.assert_allclose(got, want, rtol=0.0, atol=1e-5, err_msg=where)
