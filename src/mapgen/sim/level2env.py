@@ -1051,11 +1051,10 @@ class Level2Env:
                 else None,
             )
         self._start_kit_reports()
-        agents_total = len(agents)
         # What each agent's own actions did, over the last step; the kill counts the engagement hook has seen.
-        self._credit = np.zeros((3, config.rounds, agents_total), np.float64)
+        self._credit = np.zeros((3, config.rounds, len(agents)), np.float64)
         self._engage = self.batch.hooks.index(next(h for h in self.batch.hooks if isinstance(h, JaxEngagement)))
-        self._kills_seen = np.zeros((config.rounds, agents_total), np.int64)
+        self._kills_seen = np.zeros((config.rounds, len(agents)), np.int64)
         self._zones = self.rules.zones()
         self._before = self._where_now()
         self._note_stage()
