@@ -116,7 +116,7 @@ def test_one_ordered_launcher_round_at_the_cache_destroys_it() -> None:
     assert won
 
 
-def test_a_bot_of_the_cache_stage_throws_its_flash_and_its_fuses_start_at_the_press() -> None:
+def test_a_bot_of_the_cache_stage_throws_its_flash_with_fuse_timing_on() -> None:
     env = _env()
     without_resupply(env)
     _throw(env, FLASH, 1)
