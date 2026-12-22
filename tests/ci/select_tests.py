@@ -307,6 +307,9 @@ def master_selection(stage: str, changed: list[str]) -> list[str] | None:
     return sorted(f for f in reached_tests(changed) if _in_stage(f, stage))
 
 
+# The `scripts` stage tests that a pull request runs when a change reaches them (see `script_tests`).
+SCRIPT_TESTS_OF_A_PULL_REQUEST = ("scripts/ci/memory-gate_test.py",)
+
 SPLIT_STAGES = (
     "sim",
     "sim-2",
@@ -433,15 +436,38 @@ def pull_request_selection(stage: str, changed: list[str]) -> list[str]:
     return sorted(f for f in pull_request_plan(changed)[0] if _in_stage(f, stage))
 
 
+def script_tests(changed: list[str]) -> list[str]:
+    """The `scripts` stage test files a pull request runs: those that changed, or import a changed file.
+
+    Imports are followed through every module, because these tests run under the system Python: a module far
+    down the chain that needs a package fails them at import.
+    """
+    selected = []
+    for test in SCRIPT_TESTS_OF_A_PULL_REQUEST:
+        seen: set[Path] = set()
+        todo = [sc.ROOT / test]
+        while todo:
+            path = todo.pop()
+            if path in seen:
+                continue
+            seen.add(path)
+            for module in sc._imports(path):
+                parts = module.split(".")
+                todo.extend(f for end in range(1, len(parts) + 1) if (f := sc._module_file(".".join(parts[:end]))))
+        if {str(f.relative_to(sc.ROOT)) for f in seen} & set(changed):
+            selected.append(test)
+    return selected
+
+
 def write_plan(directory: Path, changed: list[str]) -> list[str]:
-    """Write the whole pull request plan at once: `DIR/unit` and `DIR/<split stage>`, one test file per line.
+    """Write the whole pull request plan at once: `DIR/unit`, `DIR/scripts` and `DIR/<split stage>`, one file per line.
 
     A split stage with nothing to run gets an empty file. Returns the files left to master. The stages then
     read their file (scripts/ci/fast-lane.sh) instead of each working out the same import graph again.
     """
     directory.mkdir(parents=True, exist_ok=True)
     run, left = pull_request_plan(changed)
-    plan = {"unit": affected(changed)}
+    plan = {"unit": affected(changed), "scripts": script_tests(changed)}
     for stage in SPLIT_STAGES:
         plan[stage] = sorted(f for f in run if _in_stage(f, stage))
     for stage, files in plan.items():
@@ -528,6 +554,9 @@ if __name__ == "__main__":
         # --stage STAGE [BASE]: the test files of a split stage that a pull request reaches, one per line.
         base = args[2] if len(args) > 2 else "origin/master"
         changes = changed_files(base)
+        if args[1] == "scripts":
+            print("\n".join(script_tests(changes)))
+            raise SystemExit(0)
         print("\n".join(pull_request_selection(args[1], changes)))
         left = sorted(f for f in pull_request_plan(changes)[1] if _in_stage(f, args[1]))
         for f in left:

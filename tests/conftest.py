@@ -245,6 +245,8 @@ def build_service() -> tuple[str, str]:
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    # The hook belongs to xdist, which may be off. Marked here so that compile_budget needs no pytest to import.
+    pytest.hookimpl(optionalhook=True)(compile_budget.pytest_testnodedown)
     config.pluginmanager.register(compile_budget, "mapgen-compile-budget")
 
 

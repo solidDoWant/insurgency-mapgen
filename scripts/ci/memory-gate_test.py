@@ -17,6 +17,7 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
 from tests import compile_budget  # noqa: E402
+from tests.ci import sim_groups  # noqa: E402
 
 SCRIPT = pathlib.Path(__file__).resolve().parent / "memory-gate.sh"
 
@@ -395,9 +396,6 @@ class MemoryGate(unittest.TestCase):
 
     def test_a_stage_plans_no_less_than_half_the_recorded_times_of_its_files(self) -> None:
         root = SCRIPT.parents[2]
-        sys.path.insert(0, str(SCRIPT.parents[2] / "tests" / "ci"))
-        import sim_groups
-
         recorded = json.loads((root / "tests/ci/file_seconds.json").read_text())
         makefile = (root / "Makefile").read_text()
         stages = {"sim-slow": "SIM_SLOW_1_TESTS", "sim-slow-2": "SIM_SLOW_2_TESTS", "sim-slow-3": "SIM_SLOW_3_TESTS"}

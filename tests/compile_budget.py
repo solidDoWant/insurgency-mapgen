@@ -8,6 +8,9 @@ count does not depend on the CPU load. The baseline is a JSON file in the JAX ca
 cache of the last good master run carries it to pull request runs. Next to it is the commit the counts came
 from. A pull request compares only with counts from its own base: when master has moved on and the changes
 since then can compile other programs, the counts are stale and the check is skipped with a note.
+
+The module needs only the standard library at run time: scripts/ci/memory-gate_test.py imports it under the
+system Python, which has no pytest.
 """
 
 from __future__ import annotations
@@ -16,8 +19,10 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import pytest
+if TYPE_CHECKING:
+    import pytest
 
 TOP_COUNT = 10
 
@@ -173,7 +178,6 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
     _current_test = item.nodeid
 
 
-@pytest.hookimpl(optionalhook=True)
 def pytest_testnodedown(node: object, error: object) -> None:
     output = getattr(node, "workeroutput", {})
     merge_seconds(_seconds, output.get("test_compile_seconds", {}))

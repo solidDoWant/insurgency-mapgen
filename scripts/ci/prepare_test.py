@@ -58,7 +58,7 @@ def run(
         "CI_SHARED_DIR": str(shared),
         "CI_EVENT": event,
         "FAKE_CACHE": str(root / "cache"),
-        "FAKE_PLAN": "unit=tests/ci sim=tests/sim/test_a.py sim-2= solve=",
+        "FAKE_PLAN": "unit=tests/ci scripts= sim=tests/sim/test_a.py sim-2= solve=",
         "FAKE_UV_FAIL": "",
         "FAKE_PLAN_FAIL": "",
         "FAKE_EMPTY": "",
@@ -78,6 +78,13 @@ class Prepare(unittest.TestCase):
             skipped = [line.split(" ", 1) for line in (shared / "skip").read_text().splitlines()]
             self.assertEqual(sorted(stage for stage, _ in skipped), ["perf", "scripts", "sim-2", "solve"])
             self.assertIn("sim-2 skipped: no test of it reaches the changed files", dict(skipped)["sim-2"])
+
+    def test_a_pull_request_that_reaches_a_script_test_starts_the_scripts_stage(self) -> None:
+        result, shared, tmp = run("pull_request", FAKE_PLAN="scripts=scripts/ci/memory-gate_test.py")
+        with tmp:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            skipped = [line.split(" ", 1)[0] for line in (shared / "skip").read_text().splitlines()]
+            self.assertEqual(skipped, ["perf"])
 
     def test_a_push_builds_the_environment_and_plans_nothing(self) -> None:
         result, shared, tmp = run("push")
