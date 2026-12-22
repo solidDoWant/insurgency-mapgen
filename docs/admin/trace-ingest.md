@@ -20,7 +20,9 @@ When a worker starts with `MAPGEN_TRACE_BUCKET` set, it creates the Temporal sch
 
 A pass converts one round at a time, smallest first. The worker sends a heartbeat every 15 seconds, also while a round converts. If a worker pod dies, the pass fails after 2 minutes without a heartbeat and the next run starts. A pass whose activity ended stops before its next round.
 
-Before a round converts, the worker writes `inprogress/<round>.json` with the number of starts. A round that was started twice and never finished killed its worker twice (for example the kernel killed it for memory). The next pass writes it to `rejected/` with the reason `worker died converting it` and goes on. The ingest has no delete rights, so the markers stay in the bucket (a few bytes each); a finished or rejected round's marker holds a count of zero. A round that runs out of memory or fails in an unexpected way is also written to `rejected/` with the error.
+The worker reads the JSON of a round as a stream, so a large round does not need more memory than a small one. A round of 500 MB of JSON needs less than 512 MB of memory and some minutes.
+
+Before a round converts, the worker writes `inprogress/<round>.json` with the number of starts. A round that was started twice and never finished killed its worker twice (for example the kernel killed it for memory). The next pass writes it to `rejected/` with the reason `worker died converting it` and goes on. The next builder release tries such a round again, because the cause can be the reader and not the round. The markers in `inprogress/` and `rejected/` name the `reader` (the builder image tag) that wrote them, and starts by an older reader do not count. The ingest has no delete rights, so the markers stay in the bucket (a few bytes each); a finished or rejected round's marker holds a count of zero. A round that runs out of memory or fails in an unexpected way is also written to `rejected/` with the error.
 
 ## Metrics and status
 
@@ -28,4 +30,4 @@ Each pass sets the gauges `mapgen_trace_ingested`, `mapgen_trace_pending` and `m
 
 A rejected round is a real error: read `rejected/<round>.json` in the bucket. A pending round waits for the next builder release. The service never deletes anything.
 
-To try a rejected round again after a reader fix ships, delete its `rejected/<round>.json` object with your own S3 rights (the ingest has none). The next pass reads the round again. Do this once, after the new builder is deployed.
+A round with the reason `worker died converting it` counts as pending after a new builder release, until the next pass tries it again. You do not have to do anything for it. To try a round with another reason again after a reader fix ships, delete its `rejected/<round>.json` object with your own S3 rights (the ingest has none). The next pass reads the round again. Do this once, after the new builder is deployed.
