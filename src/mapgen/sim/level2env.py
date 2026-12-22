@@ -745,8 +745,8 @@ class CommanderObs(NamedTuple):
     key: Any  # R: one random key per round and decision
     # The loudest areas (`mapgen.sim.soundreport`), R x `SOUND_SLOTS` x 3 and x `SOUND_KINDS`: where the bots of the
     # commander perceived fire (heard, seen, or taken by a teammate in sight) `report_delay` seconds ago and how much
-    # of it, less the lost reports, fading over `fireperception.RECENT_SECONDS`; None when the config's `recent_fire` is off. Fire that none of the bots
-    # perceived is not in it.
+    # of it, less the lost reports. It fades over `fireperception.RECENT_SECONDS`. None when the config's `recent_fire`
+    # is off. Fire that none of the bots perceived is not in it.
     sound_place: Any = None
     sound_amount: Any = None
     # R x P x `weapon_stats.KIT_WIDTH`: the kit block of each of the commander's bots, the played columns only;
