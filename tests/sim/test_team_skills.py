@@ -172,4 +172,4 @@ def test_a_held_sighting_is_not_drawn_again_while_it_lasts() -> None:
         env.step(None)
         seen.append(np.asarray(env.observation().ally_sees_enemy)[:, 1, 0])
     assert all(np.array_equal(row, seen[0]) for row in seen)
-    assert 0 < int(np.stack([np.asarray(env.observation().ally_sees_enemy)[:, (j + 1) % 4, j] for j in range(4)]).sum())
+    assert int(np.stack([np.asarray(env.observation().ally_sees_enemy)[:, (j + 1) % 4, j] for j in range(4)]).sum()) > 0
