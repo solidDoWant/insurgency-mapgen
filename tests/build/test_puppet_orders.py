@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Sequence
 
@@ -25,9 +26,10 @@ from mapgen.sim.jaxmotor import (
     idle_intents,
 )
 from mapgen.sim.jaxscripted import JaxTeamPolicy
+from mapgen.sim.launchers import TABLE_FILE
 from mapgen.sim.map import SimMap
-from mapgen.sim.policy import Observation, PolicyFormatError, StageState
-from tests.build.puppet_source import SOURCEMOD
+from mapgen.sim.policy import DECISION_STEP, Observation, PolicyFormatError, StageState
+from tests.build.puppet_source import SOURCEMOD, puppet_source
 from tests.sim.test_scripted import ATTACK, two_route_map
 
 
@@ -81,6 +83,24 @@ def test_the_brain_sends_a_slide_a_turn_of_the_view_and_the_heights_of_the_hit_g
     assert head[0] > head[1] > head[2]
 
 
+def test_a_hit_group_below_zero_leaves_the_aim_to_the_puppet() -> None:
+    command = _command(aim_group=-1)
+    assert command.intent is not None
+    assert command.intent.aim_heights is None
+
+
+def test_a_puppet_that_turns_its_own_view_keeps_its_aim_error() -> None:
+    source = puppet_source()
+    branch = source[source.index("if (g_orderTurns[client])") :]
+    turning = branch[: branch.index("return aiming")]
+    # The turn acts on the view without the error, and the error then lies on top of it.
+    assert "OrderErrorOut(client, view);" in source[: source.index("if (g_orderTurns[client])")][-200:]
+    assert turning.index("OrderTurnStep(") < turning.index("OrderErrorIn(client, g_intentAimError[client][0]")
+    # The policy is told of the view that it ordered.
+    observe = source[source.index("JSONObject Observe(") :]
+    assert observe.index("OrderErrorOut(client, angles);") < observe.index('observation.Set("view"')
+
+
 def test_the_brain_sends_the_bipod_and_an_order_without_it() -> None:
     down, up = _command(prone=True, bipod=True), _command(prone=True)
     assert down.intent is not None
@@ -98,10 +118,33 @@ def test_the_brain_sends_how_long_a_peek_stays_out() -> None:
     assert other.intent.primitive_hold is None
 
 
+def test_an_empty_launcher_is_put_away_and_every_launcher_is_known() -> None:
+    names = {row.split("+")[0] for row in json.loads(TABLE_FILE.read_text(encoding="utf-8"))["launchers"]}
+    source = (SOURCEMOD / "mapgen_orders.inc").read_text()
+    known = re.search(r'ORDER_LAUNCHERS\[\] = "([^"]*)"', source)
+    assert known is not None
+    assert set(known[1].split()) == names
+    swap = source[source.index("bool OrderSwap") :]
+    assert "THROW_LAUNCHER" not in swap  # it finds loaded launchers only
+    assert "OrderIsLauncher(held)" in swap
+
+
 def test_the_brain_presses_use_only_while_the_policy_does() -> None:
     assert _command(use=True).use
     assert not _command(use=False).use
     assert not _command().use
+
+
+def test_a_press_of_use_lasts_long_enough_and_takes_one_item() -> None:
+    source = (SOURCEMOD / "mapgen_door_state.inc").read_text()
+    commands = re.search(r"#define USE_PRESS_COMMANDS (\d+)", source)
+    assert commands is not None
+    # The game takes an item in the second command (0.0312 s), and a door needs the key up before the next answer.
+    assert 2 < int(commands[1]) < DECISION_STEP * 64
+    assert "UseOrder(client, command.HasKey" in puppet_source()
+    buttons = source[source.index("int UseButtons(") :]
+    assert buttons.index("g_useTaken[client] = true;") < buttons.index("return INS_USE;")
+    assert "g_usePress[client] = press && !g_useTaken[client];" in source
 
 
 def test_a_stage_without_slides_sends_none() -> None:

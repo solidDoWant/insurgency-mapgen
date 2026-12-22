@@ -67,6 +67,6 @@ ELSEWHERE: Final[dict[str, str]] = {
     "night vision goggles": "`night_vision_order` of `mapgen.sim.jaxbatch`: off from the start and no policy sets it",
     "shouts": "`mapgen.sim.voiceperception`: come with a reload or a throw, without an order",
     "C4 and its detonator": "no order in the intent yet; a puppet places no charge",
-    "underbarrel launchers": "a puppet switches only to a launcher that is a weapon of its own",
+    "a throw order for a grenade launcher": "a puppet fires only rockets so; `switch` and `fire` work for all",
     "sights": "no order in the simulator; a puppet shoots from the hip",
 }

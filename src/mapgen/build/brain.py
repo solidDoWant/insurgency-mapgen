@@ -367,7 +367,9 @@ def _intent(row: IntentArrays, p: int) -> Intent:
         bipod=row.bipod is not None and flag(row.bipod),
         slide=flag(row.slide) and not (row.slide_off is not None and flag(row.slide_off)),
         view_change=None if row.view_change is None else _turn(np.asarray(row.view_change)[0, p]),
-        aim_heights=None if row.aim_group is None else aim_heights(integer(row.aim_group)),
+        aim_heights=None
+        if row.aim_group is None or integer(row.aim_group) < 0
+        else aim_heights(integer(row.aim_group)),
         primitive_hold=None
         if row.primitive_hold is None or kind == 0 or PRIMITIVES[kind - 1] != "peek"
         else float(np.asarray(row.primitive_hold).reshape(-1)[p]),

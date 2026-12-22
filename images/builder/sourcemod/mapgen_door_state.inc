@@ -61,6 +61,14 @@ bool g_watchMapPending = false;
 bool g_watchStatesDue = false;
 int g_watchRequests = 0;
 bool g_usePress[MAXPLAYERS + 1];
+// How long one press of use lasts in user commands. The game takes an item in the second command of a press, and one
+// command alone often takes nothing. It is shorter than a decision step, so a door gets one press for each answer.
+#define USE_PRESS_COMMANDS 5
+int g_useLeft[MAXPLAYERS + 1];
+// The weapons at the start of the press, and whether the order that stands has taken an item: a further press would
+// give the old gun back.
+int g_useWeapons[MAXPLAYERS + 1];
+bool g_useTaken[MAXPLAYERS + 1];
 
 // The kind of state an entity of class `classIndex` (into WATCH_CLASSES) reports.
 int WatchKindOf(int classIndex)
@@ -132,7 +140,8 @@ void WatchCollect()
     }
     for (int client = 1; client <= MaxClients; client++)
     {
-        g_usePress[client] = false;
+        UseOrder(client, false);
+        g_useLeft[client] = 0;
     }
 }
 
@@ -326,14 +335,51 @@ public void WatchTouch(int entity, int other)
     }
 }
 
-// The buttons of a `use` the brain asked for: INS_USE in this one user command. The press starts the
+// A number that changes with the weapons that `client` holds.
+int UseWeapons(int client)
+{
+    int sum = 0;
+    int slots = GetEntPropArraySize(client, Prop_Send, "m_hMyWeapons");
+    for (int i = 0; i < slots; i++)
+    {
+        int weapon = GetEntPropEnt(client, Prop_Send, "m_hMyWeapons", i);
+        if (weapon > 0)
+        {
+            sum += weapon * weapon;
+        }
+    }
+    return sum;
+}
+
+// Reads the `use` of an answer. An order that stands takes one item; the next one needs an answer without it.
+void UseOrder(int client, bool press)
+{
+    g_useTaken[client] = press && g_useTaken[client];
+    g_usePress[client] = press && !g_useTaken[client];
+}
+
+// The buttons of a `use` the brain asked for: INS_USE for USE_PRESS_COMMANDS user commands, or until the puppet
+// has an item. The press starts the
 // open time of the nearest closed door within WATCH_USE_REACH on the floor plan.
 int UseButtons(int client, const float origin[3])
 {
     if (!g_usePress[client])
     {
-        return 0;
+        if (g_useLeft[client] <= 0)
+        {
+            return 0;
+        }
+        g_useLeft[client]--;
+        if (UseWeapons(client) != g_useWeapons[client])
+        {
+            g_useTaken[client] = true;
+            g_useLeft[client] = 0;
+            return 0;
+        }
+        return INS_USE;
     }
+    g_useLeft[client] = USE_PRESS_COMMANDS - 1;
+    g_useWeapons[client] = UseWeapons(client);
     g_usePress[client] = false;
     int best = -1;
     float bestDistance = WATCH_USE_REACH;
