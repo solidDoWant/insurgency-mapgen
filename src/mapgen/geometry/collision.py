@@ -91,6 +91,9 @@ SKIPPED_SIDE_FLAGS = SurfFlags.SKYBOX_2D | SurfFlags.SKYBOX_3D
 SOLID_BRUSH_ENTITIES = frozenset(
     {"func_breakable", "func_breakable_surf", "func_brush", "func_lod", "func_wall", "func_wall_toggle"}
 )
+# The game sets the angles of these to zero when they spawn, so they stand as compiled whatever their ``angles`` say.
+# Measured for ``func_wall_toggle``; ``func_wall`` has the same spawn code in the Source SDK 2013 (``CFuncWall``).
+UNTURNED_BRUSH_ENTITIES = frozenset({"func_wall", "func_wall_toggle"})
 # Doors are solid where they stand when the round starts (closed). Only a ``func_door`` can start open.
 DOOR_BRUSH_ENTITIES = frozenset({"func_door", "func_door_rotating"})
 _DOOR_STARTS_OPEN = 1
@@ -434,6 +437,8 @@ def _placement(entity: Entity, model: Any, is_world: bool, floor_only: bool) -> 
         wanted = classname in FLOOR_BRUSH_ENTITIES
     else:
         wanted = classname in SOLID_BRUSH_ENTITIES and starts_solid(entity)
+    if wanted and classname in UNTURNED_BRUSH_ENTITIES:
+        return None, Vec.from_str(entity["origin", "0 0 0"])
     if wanted:
         return Matrix.from_angstr(entity["angles", "0 0 0"]), Vec.from_str(entity["origin", "0 0 0"])
     if classname in DOOR_BRUSH_ENTITIES and not floor_only:

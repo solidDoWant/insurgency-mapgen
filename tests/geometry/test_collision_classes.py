@@ -271,3 +271,23 @@ def test_a_moving_platform_is_floor_for_a_player_but_sight_passes_through_it(tmp
     assert without.visible(*across)
     assert not with_clip.walkable(*across)
     assert without.walkable(*across)
+
+
+def test_a_wall_toggle_stands_as_compiled_whatever_its_angles_say() -> None:
+    """The fixture's bar is compiled along x with angles that would turn it along y; the game left it along x."""
+    bsp = BSP(Path(__file__).parent.parent / "fixtures" / "collision_rules" / "collision_rules.bsp")
+    model = next(m for e, m in bsp.bmodels.items() if e["targetname"] == "brush_angles")
+    bars = [planes for source, planes in labelled_collision_brushes(bsp) if source == "func_wall_toggle"]
+    points = mesh_from_brushes(bars).vertices
+    assert points.min(axis=0) == pytest.approx(tuple(model.mins))
+    assert points.max(axis=0) == pytest.approx(tuple(model.maxes))
+
+
+@pytest.mark.parametrize(("classname", "turned"), [("func_wall", False), ("func_brush", True)])
+def test_only_a_func_wall_loses_its_angles(classname: str, turned: bool) -> None:
+    def low(**keys: str) -> Any:
+        return (
+            mesh_from_brushes(collision_brushes(_as_entity(classname, **keys))).vertices.min(axis=0).round(3).tolist()
+        )
+
+    assert (low() != low(angles="0 45 0")) == turned

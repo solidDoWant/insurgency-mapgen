@@ -31,6 +31,7 @@ import json
 import logging
 import multiprocessing
 import re
+import resource
 import sys
 import time
 from collections.abc import Collection, Mapping, Sequence
@@ -1030,8 +1031,9 @@ _EXPORT_LOG = logging.getLogger("mapgen.export")
 
 def _export_one(
     corpus: Path, out: Path, name: str, bsp: Path, *, is_outside: bool, hull_links: bool, game_dir: Path | None
-) -> tuple[str, list[Path], list[str], list[tuple[str, float]]]:
-    """Export one map: the files written, the export check's failures and the seconds each part took."""
+) -> tuple[str, list[Path], list[str], list[tuple[str, float]], int]:
+    """Export one map: the files written, the export check's failures, the seconds each part took and the most memory
+    (bytes) this process has held."""
     from mapgen.geometry.collision import unknown_brush_classes  # noqa: PLC0415 - only the export reads the BSP
     from mapgen.model.bsp_file import open_bsp  # noqa: PLC0415
     from mapgen.sim.export_check import check_export, failures  # noqa: PLC0415 - it imports this module
@@ -1067,7 +1069,8 @@ def _export_one(
         lap("hull links")
     if sim.ray_visibility is not None:
         written.append(ray_visibility_path(map_path))
-    return name, written, failures(report), seconds
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024  # Linux counts it in KiB
+    return name, written, failures(report), seconds, peak
 
 
 def _run_exports(
@@ -1078,11 +1081,12 @@ def _run_exports(
     results: dict[str, tuple[list[Path], list[str]]] = {}
     broken: dict[str, BaseException] = {}
 
-    def keep(name: str, result: tuple[str, list[Path], list[str], list[tuple[str, float]]]) -> None:
+    def keep(name: str, result: tuple[str, list[Path], list[str], list[tuple[str, float]], int]) -> None:
         # Each map's times are logged as it finishes, so a long run shows its progress.
         results[name] = (result[1], result[2])
         for part, taken in result[3]:
             _EXPORT_LOG.info("export %s: %s %.1f s", name, part, taken)
+        _EXPORT_LOG.info("export %s: process peak %.2f GiB", name, result[4] / 1024**3)
 
     if processes == 1:
         for name, item in work.items():

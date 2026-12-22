@@ -160,6 +160,7 @@ def test_a_failed_worker_names_its_map_and_the_finished_maps_still_log(
     with pytest.raises(RegionError, match="no_such_map"):
         export_sources(corpus, tmp_path / "out", [NAME], maps=[missing], jobs=2)
     assert any(f"export {NAME}: hull links" in message for message in caplog.messages)
+    assert any(f"export {NAME}: process peak" in message for message in caplog.messages)
 
 
 @pytest.mark.parametrize(("jobs", "device", "expected"), [(8, 24 * 1024**3, 3), (2, 24 * 1024**3, 2), (8, None, 1)])

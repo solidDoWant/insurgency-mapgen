@@ -9,7 +9,7 @@ import networkx as nx
 import pytest
 
 from mapgen.corpus.roles import STOCK_MAPS
-from mapgen.sim.map import MAX_RANGE, PAIR_SAMPLE, SimMap, SimStage, build_sim_map
+from mapgen.sim.map import MAX_RANGE, PAIR_SAMPLE, Movement, SimMap, SimStage, build_sim_map
 from mapgen.sim.reach import stages_without_route
 from mapgen.sim.regions import load_sources
 from tests.corpus.passes import run_per_map
@@ -27,9 +27,10 @@ EXCEPTIONS = {
 }
 
 
-def unresolved(sim: SimMap, stage: SimStage) -> list[str]:
-    """What in the stage does not resolve to nav areas joined by a directed walk from the attackers' spawn."""
-    graph = sim.graph()
+def unresolved(sim: SimMap, stage: SimStage, movement: Movement) -> list[str]:
+    """What in the stage does not resolve to nav areas joined by a directed walk of `movement` from the attackers'
+    spawn."""
+    graph = sim.graph(movement)
     problems = list(stage.problems)
     if stage.objective is None or not stage.objective.nav_areas:
         problems.append("objective has no nav area")
@@ -55,7 +56,10 @@ def test_every_stock_map_builds_and_its_stages_resolve(corpus_dir: Path, corpus_
         sim = build_sim_map(corpus_dir / name / f"{name}.bsp")
         assert sim.stages, name
         for stage in sim.stages:
-            problems = unresolved(sim, stage)
+            # A player walks between areas that touch, so every stage has a walk. The game's own bots know the nav only.
+            if problems := unresolved(sim, stage, "human"):
+                failures[f"{name} stage {stage.index} (player)"] = problems
+            problems = unresolved(sim, stage, "stock_bot")
             if (name, stage.index) in EXCEPTIONS:
                 assert problems == ["no directed walk from the attackers' spawn to the objective"], (name, stage.index)
             elif problems:
@@ -63,19 +67,12 @@ def test_every_stock_map_builds_and_its_stages_resolve(corpus_dir: Path, corpus_
     assert not failures, failures
 
 
-# The stages no attacker can finish on the map as a run plays it: no walk that a standing hull passes, and no area
-# that can stand in for the objective.
-NO_ROUTE = {("verticality_coop", 4)}
-
-
-def test_every_objective_can_be_reached_on_the_map_as_played_except_the_named_ones(
-    corpus_dir: Path, corpus_maps: list[str]
-) -> None:
+def test_every_objective_can_be_reached_on_the_map_as_played(corpus_dir: Path, corpus_maps: list[str]) -> None:
     names = [name for name in corpus_maps if name in STOCK_MAPS]
     if not names:
         pytest.skip("no stock map among the corpus maps")
     found = {(name, k) for name in names for k in stages_without_route(load_sources(corpus_dir, [name])[name].sim)}
-    assert found == {(name, k) for name, k in NO_ROUTE if name in names}
+    assert not found
 
 
 def ray_checks(corpus_dir: Path, name: str) -> tuple[str, int | None]:

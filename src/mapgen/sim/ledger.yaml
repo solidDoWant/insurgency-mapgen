@@ -486,8 +486,8 @@ rows:
   - id: collision.wall_toggle
     rule: A `func_wall_toggle` stays where it was compiled.
     source: measured
-    value: "found in the game"
-    implemented_at: [mapgen.geometry.collision.SOLID_BRUSH_ENTITIES]
+    value: "found in the game. The mesh leaves out the angles of a `func_wall_toggle` and a `func_wall`. The 13 stock maps have neither with angles, and no `func_wall_toggle` at all."
+    implemented_at: [mapgen.geometry.collision.UNTURNED_BRUSH_ENTITIES]
     engine_check: none
     parity_case: unguarded
     used_by: [level0, level1, level2]
