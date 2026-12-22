@@ -393,7 +393,7 @@ def test_the_stop_and_aim_benchmark_does_not_wait_for_its_aim_punch() -> None:
 
 
 def _scripted_lead(decision_noise: float) -> float:
-    config = aimexam.aim_config(exam_config(Level0Config(batch=16), "high", 16))
+    config = aimexam.aim_config(exam_config(Level0Config(batch=512), "high", 512))
     # No range rule: the lag from the decision noise is measured on targets from any distance.
     noise = {**config.knob_ranges, "decision_noise": (decision_noise, decision_noise)}
     config = replace(config, knob_ranges=noise, range_shares={})
@@ -404,8 +404,10 @@ def _scripted_lead(decision_noise: float) -> float:
 
 
 def test_decision_noise_holds_back_the_scripted_aim_on_a_moving_target() -> None:
-    # The scripted aim turns toward the target as of the decision the noise picked, so it lags more.
-    assert _scripted_lead(0.2) < _scripted_lead(0.0) - 0.1
+    # The scripted aim turns toward the target as of the decision the noise picked, so it lags more. The lead of one
+    # episode scatters by more than the noise adds: over 16 episodes the difference changes its sign with the seed.
+    # Over 512 episodes with this noise it is -0.13 to -0.19 degrees for seeds 4 to 7.
+    assert _scripted_lead(0.6) < _scripted_lead(0.0) - 0.1
 
 
 def test_aim_reset_runs_inside_jit_on_regions_with_a_hull_field() -> None:
