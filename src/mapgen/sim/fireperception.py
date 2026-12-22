@@ -16,6 +16,9 @@ it. The fields are optional on `mapgen.sim.policy.TeamObservations`, so the leve
   of sight reaches its origin. The position is the true impact point and its time is the true time, unless a
   `PositionNoise` is given: then the position is off by `near + per_range * distance` and the time by `fire_time`
   seconds.
+* **The line of a tracer.** A player who sees either end of it knows where it came from. The shot then counts as a
+  heard one, also out of earshot: its bearing has the error of the nearest shot, and its distance too when the line of
+  sight reaches the gun.
 
 Each tick a player takes in at most the nearest heard shot and the nearest seen one. An entry older than
 `RECENT_SECONDS` is dropped. Times are game seconds; an empty slot holds NaN (and kind -1).
@@ -210,13 +213,21 @@ def observe_fire(
     heard = live & (distance <= reach) & (reach > 0.0)
     if walled is not None:
         heard = heard & (~walled | (distance <= gunshot_range(shots.level_db[None, :] - WALL_DB, share)))
-    nearest = jnp.argmin(jnp.where(heard, distance, jnp.inf), axis=1)
+    # A round that ends in the player's own body is felt (the hit mark), not seen.
+    outside = jnp.linalg.norm((shots.impact[None] - eyes[:, None])[..., :2], axis=-1) > HULL_HALF_WIDTH
+    at_impact = in_view(yaw, eyes, shots.impact) & outside & impact_visible
+    from_origin = in_view(yaw, eyes, shots.origin) & origin_visible & shots.tracer[None, :]
+    # The line of a tracer leads back to the gun.
+    line = live & shots.tracer[None, :] & (at_impact | from_origin)
+    located = heard | line
+    nearest = jnp.argmin(jnp.where(located, distance, jnp.inf), axis=1)
     rows = jnp.arange(players.shape[0])
-    take_heard = heard[rows, nearest]
+    take_heard = located[rows, nearest]
     far = jnp.clip(distance[rows, nearest] / jnp.clip(reach[rows, nearest], 1.0, 1e9), 0.0, 1.0)
     k_bearing, k_distance = jax.random.split(key)
-    bearing_sd = BEARING_NOISE[0] + (BEARING_NOISE[1] - BEARING_NOISE[0]) * far
-    distance_sd = DISTANCE_NOISE[0] + (DISTANCE_NOISE[1] - DISTANCE_NOISE[0]) * far
+    bearing_sd = BEARING_NOISE[0] + (BEARING_NOISE[1] - BEARING_NOISE[0]) * jnp.where(line[rows, nearest], 0.0, far)
+    to_gun = (line & from_origin)[rows, nearest]
+    distance_sd = DISTANCE_NOISE[0] + (DISTANCE_NOISE[1] - DISTANCE_NOISE[0]) * jnp.where(to_gun, 0.0, far)
     delta = to_shooter[rows, nearest]
     true_yaw = jnp.degrees(jnp.arctan2(delta[:, 1], delta[:, 0]))
     noisy_yaw = true_yaw + bearing_sd * jax.random.normal(k_bearing, true_yaw.shape)
@@ -225,12 +236,9 @@ def observe_fire(
         distance[rows, nearest] * (1.0 + distance_sd * jax.random.normal(k_distance, true_yaw.shape)), 0.0
     )
 
-    # Seen: the impact is inside the view cone and in sight; a tracer is also seen from its origin. A round that ends
-    # in the player's own body is felt (the hit mark), not seen.
-    outside = jnp.linalg.norm((shots.impact[None] - eyes[:, None])[..., :2], axis=-1) > HULL_HALF_WIDTH
-    cone = in_view(yaw, eyes, shots.impact) & outside
-    from_origin = in_view(yaw, eyes, shots.origin) & origin_visible & shots.tracer[None, :]
-    seen = live & ((cone & impact_visible) | from_origin)
+    # Seen: the impact is inside the view cone and in sight; a tracer is also seen from its origin.
+    # A round that hit nothing has no impact.
+    seen = live & (at_impact | (from_origin & ~jnp.isnan(shots.impact).any(axis=-1)[None, :]))
     gap = jnp.linalg.norm(shots.impact[None, :, :] - eyes[:, None, :], axis=-1)
     near = jnp.argmin(jnp.where(seen, gap, jnp.inf), axis=1)
     take_seen = seen[rows, near]
@@ -267,9 +275,9 @@ def observation_fields(buffers: FireBuffers) -> dict[str, Any]:
     return buffers._asdict()
 
 
-def shots_of(live: Any, positions: Any, ends: Any, level_db: Any) -> Shots:
+def shots_of(live: Any, positions: Any, ends: Any, level_db: Any, tracer: Any = False) -> Shots:
     """The shots of one tick from the engagement model, one slot per agent: which agents fired (`live`, A) and where
-    the round of each ended (`ends`, A x 3; NaN: it hit nothing). The model draws no tracers."""
+    the round of each ended (`ends`, A x 3; NaN: it hit nothing). `tracer` (A): a round of the tick draws a line."""
     count = live.shape[0]
     return Shots(
         live=live,
@@ -278,7 +286,7 @@ def shots_of(live: Any, positions: Any, ends: Any, level_db: Any) -> Shots:
         impact=ends,
         level_db=jnp.broadcast_to(jnp.asarray(level_db, jnp.float32), (count,)),
         kind=jnp.full(count, IMPACT, jnp.int32),
-        tracer=jnp.zeros(count, jnp.bool_),
+        tracer=jnp.broadcast_to(jnp.asarray(tracer, jnp.bool_), (count,)),
     )
 
 

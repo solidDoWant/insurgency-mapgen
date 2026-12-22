@@ -981,12 +981,12 @@ rows:
     used_by: [level1, level2]
     owner: "#4272: where a missed round ends"
   - id: perception.tracers
-    rule: "Some rounds of tracer ammunition draw a line that others see. All other ammunition draws none."
-    source: not_modelled
-    value: "Not played. A player with tracer ammunition (an upgrade of the gun, type `whiz_with_line` in the theater) draws the line for each round at which the count in the clip is a multiple of `tracer_frequency` (3 or 4 for most), and for each of the last `tracer_lowammo` (5 for most). Static read of `CINSPlayer::FireBullet` and of the client library, which has no function names: only this type starts the effect with a line, and the type `whiz` starts only a sound. Not tried in a running client. A drawn kit can hold it: 9% of the primaries in 800 drawn teams of 8 (`mapgen.sim.kit_draw`) have a tracer upgrade. The measured kits of the server's bots record none. The perception code has a flag for it (`fireperception.Shots.tracer`), always off. A bot hears the shot and sees its impact. It lacks the line back to the shooter, and the hint that a gun is nearly empty."
-    implemented_at: []
-    engine_check: none
-    parity_case: not_modelled
+    rule: "Some rounds of some ammunition draw a line that others see. All other rounds draw none."
+    source: engine
+    value: "A round draws the line when the count of the rounds in the gun, itself and the chambered one included, is a multiple of `tracer_frequency`, or is at most `tracer_lowammo` (theater, by ammunition: 4 and 5 for the tracers of the M4, 3 and 5 for those of the M16). 39 kinds of ammunition do so: all tracer upgrades, and also every belt and drum of the M249, Mk 46, Pecheneg, RPK and MG 42, whatever the round. Static read of `CINSPlayer::FireBullet`, its caller and the client library, which has no function names; not tried in a running client. A player who sees either end of the line knows where it came from: the shot joins those it heard, also out of earshot, with the bearing error of the nearest shot, and with its distance error when it sees the gun too. These errors are a model choice. Left out: a player who sees only the middle of the line, and the hint that a gun is nearly empty. Clients draw the line, so the game's own bots have none to react to (our reading)."
+    implemented_at: [mapgen.sim.jaxguns.draws_line]
+    engine_check: tests/sim/test_fire_perception.py::test_the_line_goes_with_every_few_rounds_and_with_the_last_ones
+    parity_case: unguarded
     used_by: [level1, level2]
     owner: "#3916"
   - id: perception.radial_markers
@@ -1255,7 +1255,7 @@ rows:
     source: theater
     value: "Played: a magnified optic (theater scope FOV above 0) zooms the kill-rate half distance by its scope, for the five of the stock theater and the five more of the server's. Only scripted rounds with class kits play it. Not played at levels 0, 1 and 2 with real bullets, for two reasons. The first: a scope changes no shot. In the server library only bots read it, not the spread, recoil or damage code (static read), and the server's theater gives these ten optics no other value. The second: what it gives a person hangs on having the sights up, which is no action here (`gun.sights_up`). With the sights up a person sees the target in the lens at a field of view of 10 to 16 degrees instead of 90, so larger, and not farther away: a simulated bot already sees and tells an enemy at any distance. The factor of the played zoom takes the lens as wide as the screen, so it is an upper bound. The same hand movement turns the view less: by the scope FOV over 90 times 3, which is 0.33 to 0.53, against 0.72 with most iron sights (static read of the client library, default settings of the player). A stock bot with a scope below 20 degrees attacks up to 1.25 times farther and picks its aim point as for a near target up to 4500 units instead of 2700 (static read). No level plays an attack range of stock bots (`stock_bot.fire_control`). How much smaller a person's aim error is with a scope is not measured, so no number stands for it."
     implemented_at: [mapgen.sim.aimed_zoom.magnifies]
-    engine_check: none
+    engine_check: tests/sim/test_aimed_zoom.py::test_every_optic_zooms_by_its_scope_in_the_servers_theater_and_no_other_does
     parity_case: none
     used_by: [level1]
     owner: "#4211. #50: the owner decided on 2026-12-21 for the zoom of magnified optics only and parked the full model (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7930351500)"

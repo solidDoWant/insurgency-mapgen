@@ -172,6 +172,9 @@ class Gun:
     previous_holster_rate: float = 1.0
     silenced: bool = False  # a silencer is on: its shots are heard less far
     shot_db: float | None = None  # the level of its shot sound when that is neither the loud nor the silenced one
+    # The rounds that others see as a line: each at which the count of the rounds in the gun, itself included, is a
+    # multiple of the first number, and the last ones, as many as the second. (0, 0): its ammunition draws none.
+    tracer: tuple[int, int] = (0, 0)
     flashlight: bool = False  # a weapon light is fitted
     laser: bool = False  # a laser sight is fitted
     length: float = 0.0  # what its upgrades add to the reach that a near wall blocks (a silencer: 8 or 12 units)
@@ -267,7 +270,15 @@ def theater_cycle(weapon: str, values: Mapping[str, object] = _VALUES) -> float 
     return 60 / rpm if isinstance(rpm, int | float) and rpm > 0 else None
 
 
-_READS: Final = json.loads(Path(__file__).with_name("theater_reads.json").read_text(encoding="utf-8"))["weapons"]
+_THEATER: Final = json.loads(Path(__file__).with_name("theater_reads.json").read_text(encoding="utf-8"))
+_READS: Final = _THEATER["weapons"]
+
+
+def tracer_rounds(ammo: str | None) -> tuple[int, int]:
+    """`Gun.tracer` of a gun that is loaded with `ammo` (`theater_reads.json`)."""
+    cells = _THEATER["tracers"].get((ammo or "").lower(), {})
+    every, last = (int(cells.get(key, {}).get("value", 0)) for key in ("tracer_frequency", "tracer_lowammo"))
+    return every, last
 
 
 def max_range(weapon: str) -> float | None:
@@ -810,6 +821,7 @@ def table_row(
         burst_delay=float(values.get("burst_delay", ENGINE_BURST_DELAY)) if bursts else 0.0,
         burst_only=modes == ["burst"],
         shot_db=QUIET_SHOT_DB.get(weapon),
+        tracer=tracer_rounds(ammo_type),
         has_semi="semi" in modes,
         semi_only=modes == ["semi"],
         drop_partial=bool(values.get("ammo_clip/lose_rounds_reload", 0.0)),

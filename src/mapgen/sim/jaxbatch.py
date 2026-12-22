@@ -145,6 +145,7 @@ from mapgen.sim.jaxguns import (
     agent_tables,
     cone_closeness,
     deal_guns,
+    draws_line,
     gun_list,
     gun_state,
     gun_tables,
@@ -874,6 +875,7 @@ class JaxBatch:
             "fired_at": np.full((rounds, count), -1, dtype=np.int32),
             "shot_silenced": np.zeros((rounds, count), dtype=bool),
             "shot_db": np.full((rounds, count), fireperception.UNSILENCED_DB, dtype=np.float32),
+            "shot_tracer": np.zeros((rounds, count), dtype=bool),
             # The order to have the flashlight or laser of the held gun on, and to have night vision on, and who carries
             # night vision goggles. Whoever gives a bot its orders and its gear writes them.
             "siderail_order": np.zeros((rounds, count), dtype=bool),
@@ -3404,6 +3406,7 @@ class JaxEngagement:
                 "shot_offset": jnp.where(has, offset, 0.0),
                 "shot_silenced": jnp.asarray(tables.silenced, jnp.bool_),
                 "shot_db": tables.shot_db,
+                "shot_tracer": draws_line(tables.tracer, guns["clip"], guns["shots"]),
             }
         landed = shot.astype(jnp.int32)
         if self._bullets is not None:
@@ -4498,11 +4501,14 @@ class JaxPolicies:
         else:
             yaw = stand_in_yaw(jnp, own[f"{_FIRE}view_yaw"], own[f"{_FIRE}view_from"], positions, sight)
         yaw = driven_yaw(jnp, core.get("view"), yaw)
-        shots = fireperception.shots_of(core["fired_at"] >= 0, positions, core["shot_end"], core["shot_db"])
+        fired, line = core["fired_at"] >= 0, core["shot_tracer"]
+        shots = fireperception.shots_of(fired, positions, core["shot_end"], core["shot_db"], line)
         ends = core["shot_end"]
         end = fireperception.nearest_area(ends, batch._centers)
         seen_from = batch.point_sight(core, shots.impact, end, tick)
         walled = batch.muffled(core, batch._eyes(core), core["area_index"])
+        # Who sees each gun, for the line of a tracer.
+        guns_seen = batch.point_sight(core, batch._eyes(core), core["area_index"], tick)
         now = jnp.asarray(tick, jnp.float32) * jnp.float32(TICK)
         hearing = deafness.hearing(jnp, core, tick)
         out: State = {f"{_FIRE}view_yaw": yaw, f"{_FIRE}view_from": positions}
@@ -4520,7 +4526,7 @@ class JaxPolicies:
                 yaw=jnp.degrees(yaw[p]),
                 alive=core["alive"][p] & ~core["round_over"],
                 impact_visible=visible,
-                origin_visible=jnp.zeros_like(visible),
+                origin_visible=guns_seen[p],
                 walled=walled[p],
                 key=jax.random.fold_in(key, _FIRE_STREAM + team),
                 noise=self.position_noise,

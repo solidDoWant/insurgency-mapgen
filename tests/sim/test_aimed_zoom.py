@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,7 @@ import numpy as np
 import pytest
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import loadout, weapon_stats
+from mapgen.sim import loadout, theater_reads, weapon_stats
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.aimed_zoom import ZOOM_FILE, AimedZoomError, aimed_fov, document, load, magnifies, zoom_factor
 from mapgen.sim.features import Features
@@ -76,6 +77,16 @@ def test_a_magnified_optic_of_the_servers_theater_magnifies() -> None:
     assert "optic_acog" in scoped - set(stock)
     assert {name for name in upgrades if magnifies(name)} == scoped
     assert zoom_factor("weapon_m4a1", optic="optic_acog") == zoom_factor("weapon_m4a1", optic="optic_elcan")
+
+
+def test_every_optic_zooms_by_its_scope_in_the_servers_theater_and_no_other_does() -> None:
+    scopes = {name: row["fov"].get("fov_wpn_scope") for name, row in theater_reads.load()["optics"].items()}
+    magnified = {name: cell["value"] for name, cell in scopes.items() if cell is not None}
+    assert len(magnified) == 10
+    for name in scopes:
+        assert magnifies(name) is (name in magnified)
+    for name, fov in magnified.items():
+        assert zoom_factor("weapon_m4a1", optic=name) == pytest.approx(1 / math.tan(math.radians(fov / 2)))
 
 
 def test_a_weapon_without_the_key_has_no_zoom() -> None:
