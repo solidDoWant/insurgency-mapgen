@@ -11,7 +11,6 @@ import pytest
 
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import (
-    EYE_HEIGHT,
     FIRE,
     FIRE_KINDS,
     INCENDIARY,
@@ -178,12 +177,12 @@ def test_two_fires_with_the_same_first_sight_read_the_same_whatever_their_start(
         assert np.asarray(getattr(a, field)).tobytes() == np.asarray(getattr(b, field)).tobytes(), field
 
 
-def _cloud(env: Level1Env, offset: float, *, side: float = 0.0, ticks_up: int = 100000) -> None:
+def _cloud(env: Level1Env, offset: float, *, side: float = 0.0, ticks_up: int = 190) -> None:
     """A cloud, up for `ticks_up` more ticks, `offset` units in front of and `side` units beside the first learner of
-    every round, at the height a thrown smoke grenade makes it."""
+    every round, on the floor where a smoke grenade lands. At the default it is at full size for the next 100 ticks."""
     state = env.batch.state
     centre = np.asarray(state["smoke_center"]).copy()
-    centre[:, 0] = np.asarray(state["positions"])[:, 0] + np.array([offset, side, EYE_HEIGHT], np.float32)
+    centre[:, 0] = np.asarray(state["positions"])[:, 0] + np.array([offset, side, 0.0], np.float32)
     until = np.asarray(state["smoke_until"]).copy()
     until[:, 0] = int(env.batch.tick) + ticks_up
     state["smoke_center"], state["smoke_until"] = jnp.asarray(centre), jnp.asarray(until)

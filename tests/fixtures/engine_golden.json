@@ -3743,13 +3743,14 @@
     },
     {
       "name": "smoke.life",
-      "expected": 60.0,
+      "expected": 25.0,
       "source": "server_library",
       "offsets": [
-        "0x2a8b50",
-        "0x2a8b58"
+        "0x659e19",
+        "0x659b01",
+        "0x2a8982"
       ],
-      "note": "The smoke keys DetonateSmokeDuration, DetonateSmokeFadeDuration, DetonateSmokeRadiusInner and DetonateSmokeRadiusOuter are unset in every explosive of the theater (default 0, read by explosiveDefinition_t::Clear at 0x2c1de9..0x2c1e07). CVisibilityBlockers::FireGameEvent then adds the smoke blocker with the built-in life.",
+      "note": "Seconds from the detonation to the end of the blocker: 20 s until the grenade expires, then a 5 s shrink. CSmokeGrenade::Detonate sets the expiry to DetonateSmokeDuration, or to 20 s when it is unset (0x659e19). CSmokeGrenade::Expire sends event 0x71 (0x659b01), and CVisibilityBlockers::FireGameEvent answers it with RemoveBlocker and 5 s (0x2a8982). The smoke keys DetonateSmokeDuration, DetonateSmokeFadeDuration, DetonateSmokeRadiusInner and DetonateSmokeRadiusOuter are unset in every explosive of the theater (default 0, read by explosiveDefinition_t::Clear at 0x2c1de9..0x2c1e07). The blocker is added with a built-in life of 60 s (0x2a8b58), which counts only when the expiry event never comes.",
       "unit": "seconds"
     },
     {

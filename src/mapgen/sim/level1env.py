@@ -178,7 +178,8 @@ FIRE_SLOTS: Final = 2
 # The chance a fire is seen through a smoke cloud on the sight line: 0.9 at `SMOKED_FIRE_NEAR` units or less, 0.5 at
 # `SMOKED_FIRE_FAR` or more, a straight line between. From one capture at 720p (night map): the fire was mostly
 # visible through a cloud at 400 units and a faint glow showed in about half the frames at 1,000. Refine them if a
-# later capture disagrees. A cloud that lands on the fire never hides it, and a fire without smoke has no range fade.
+# later capture disagrees. The fire landed about 8 s after the smoke and burned 15 s, inside the 25 s of the cloud.
+# A cloud that lands on the fire never hides it, and a fire without smoke has no range fade.
 SMOKED_FIRE_NEAR: Final = 400.0
 SMOKED_FIRE_FAR: Final = 1000.0
 SMOKED_FIRE_SEEN: Final = (0.9, 0.5)
@@ -2030,7 +2031,7 @@ class Level1Env:
         """R x A x C: the observer's eye can see the grenade through the smoke clouds up and its flash blindness, by
         the rules of the core's lines of sight (a blinded agent detects with the chance `1 - strength`).
         With `fire`, a cloud that holds the point itself (its centre is within the smoke radius of the point) does not
-        hide it: a fire is seen under the cloud that lands on it, because the cloud sits above the ground. A
+        hide it: a fire is seen under the cloud that lands on it, because the visible smoke rises off the ground. A
         cloud between the eye and the fire hides it with the chance `1 - smoked_fire_seen_chance(range)`, scaled
         by the cloud's density (1 while it is up, as in `cover_volumes`), drawn from the seeded key of the tick."""
         state, tick = self.batch.state, int(self.batch.tick)

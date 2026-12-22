@@ -120,6 +120,8 @@ class JaxExplosives(ExplosiveSettings):
             self.features,
             tuple(sorted(self.fire_values.items())),
             self.smoke_radius,
+            # The sight compiles the life in (`JaxBatch.smoke_life_ticks`), so two lives never share a loop.
+            self.smoke_seconds,
             self.policy_throws,
             self.view_turns,
             self.record_victims,
@@ -600,8 +602,7 @@ class JaxExplosives(ExplosiveSettings):
                 )
             if smoke_center is not None and smoke_until is not None:
                 smokes = off & (kind == SMOKE)
-                cloud = centre + jnp.asarray([0.0, 0.0, EYE_HEIGHT], jnp.float32)
-                smoke_center = smoke_center.at[i].set(jnp.where(smokes, cloud, smoke_center[i]))
+                smoke_center = smoke_center.at[i].set(jnp.where(smokes, centre, smoke_center[i]))
                 smoke_until = smoke_until.at[i].set(jnp.where(smokes, tick + self._smoke_ticks + 1, smoke_until[i]))
         flames = core.get("flame_until")
         if flames is not None:

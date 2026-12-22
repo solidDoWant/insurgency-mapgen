@@ -235,6 +235,10 @@ def test_a_smoke_cloud_between_the_bot_and_a_grenade_hides_it() -> None:
     assert not np.asarray(smoked.observation().grenade_known)[:, 0].any()
 
 
+def test_a_level_1_round_plays_a_smoke_that_is_gone_after_25_seconds() -> None:
+    assert _env().batch.smoke_life_ticks * TICK == pytest.approx(25.0)
+
+
 def test_nobody_calls_out_a_grenade_that_smoke_hides_from_every_teammate() -> None:
     env = _env()
     spot = _throw(env, thrower=2, target=0)  # midway between the learners

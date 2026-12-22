@@ -8,7 +8,7 @@ each model's source files and fails when a file changes without its number.
 from typing import Final
 
 # Walking, running, jumping, crouching, stairs and slopes.
-MOVEMENT_VERSION: Final = 24
+MOVEMENT_VERSION: Final = 25
 # The gun's fire rate, magazine, reload and ammunition rules.
 GUN_VERSION: Final = 30
 # Recoil, aim punch and weapon spread.

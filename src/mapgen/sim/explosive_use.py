@@ -35,8 +35,8 @@ Rules, for each command at its tick (ticks count from 1, as `Batch.tick` does):
   reaches from the blast's area. The damage at the agent falls off linearly from the full ``detonatedamage``
   at the centre to 0 at ``detonatedamageradius`` (the Source engine's radius damage). It is taken from the
   agent's health (the cores' ``health``, 100 at a spawn); an agent whose health falls to 0 dies.
-* A smoke grenade makes a cloud of `smoke_radius`, `EYE_HEIGHT` above the centre of the target area. From the
-  tick after it goes off, for `smoke_seconds`, two agents do not see each other when the line between their
+* A smoke grenade makes a cloud of `smoke_radius`, centred on the point where it goes off. From the tick after
+  it goes off, for `smoke_seconds`, two agents do not see each other when the line between their
   eyes passes through the cloud.
 * A flashbang is thrown like a frag, and its blast damages like one. It also blinds each living agent that the
   blast's area sees (the ray matrix): `flash_blinds` gives the strength and duration from the measured curve
@@ -46,8 +46,9 @@ Rules, for each command at its tick (ticks count from 1, as `Batch.tick` does):
 
 Parameters the theater does not hold, each with its default and where it comes from:
 
-* `smoke_seconds` (60 s) and `smoke_radius` (270 units): the built-in life and radius of the smoke that the server
-  adds to its sight blockers when the theater leaves the smoke keys unset, as the owner's theater does
+* `smoke_seconds` (25 s) and `smoke_radius` (270 units): the life and radius of the sight blocker of a smoke grenade
+  when the theater leaves the smoke keys unset, as the owner's theater does. The grenade expires 20 s after it goes
+  off, and its blocker then shrinks for 5 s and is gone
   (`static_reads` of `tests/fixtures/engine_golden.json` names the library offsets).
 * `launcher_range` (4096 units): the simulator's sight range (`mapgen.sim.map.MAX_RANGE`). The simulator
   sees no cache further away, so a longer range would change nothing.
@@ -92,11 +93,14 @@ DEFAULT_DEFINITIONS: Final = {
     "fire": "grenade_molotov",
     "incendiary": "grenade_anm14",
 }
-DEFAULT_SMOKE_SECONDS: Final = 60.0
 DEFAULT_SMOKE_RADIUS: Final = 270.0
 # The engine's blocker is a sphere that grows from this radius to the peak, and shrinks back, over this long.
 SMOKE_START_RADIUS: Final = 67.5
 SMOKE_GROW_SECONDS: Final = 5.0
+# A smoke grenade expires this long after it goes off. The server then ends its blocker with the shrink. The 60 s in
+# the library is only the life of a blocker whose grenade never expires.
+SMOKE_EXPIRE_SECONDS: Final = 20.0
+DEFAULT_SMOKE_SECONDS: Final = SMOKE_EXPIRE_SECONDS + SMOKE_GROW_SECONDS
 DEFAULT_SMOKE_LIFE_TICKS: Final = round(DEFAULT_SMOKE_SECONDS / TICK)
 DEFAULT_LAUNCHER_RANGE: Final = float(MAX_RANGE)
 # Height of a standing player's eye over the surface its sight starts from.
