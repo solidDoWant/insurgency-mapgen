@@ -92,8 +92,11 @@ def _friendly_rounds(rounds: int = 1, *, start: int = 2) -> JaxBatch:
 
 def test_a_teammate_in_the_line_of_fire_is_not_hurt_while_the_shooter_is_in_its_spawn_zone() -> None:
     batch = _friendly_rounds(start=1)
-    assert float(np.asarray(batch.state["health"])[0, 1]) == 100.0
-    assert not bool(batch.alive[0, 2])
+    health = np.asarray(batch.state["health"])[0]
+    assert health[1] == 100.0
+    # The rounds go on behind the teammate, with the share of their damage that a body leaves. The one magazine that the
+    # shooter fires is not enough to kill with it.
+    assert health[2] < 100.0
 
 
 def test_the_round_summary_counts_friendly_kills() -> None:

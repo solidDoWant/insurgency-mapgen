@@ -86,6 +86,32 @@ def test_a_teammate_loses_the_share_of_a_bullet_that_the_game_measured(weapon: s
     assert mate / enemy == pytest.approx(float(SHARE["expected"]), abs=float(SHARE["tolerance"]))
 
 
+@pytest.mark.parametrize("mates", [[], [1]], ids=["enemy", "teammate"])
+@pytest.mark.parametrize("behind", [(-262.0, 0.0, 0.0), (-526.0, 20.0, 0.0)])
+def test_a_round_hits_nobody_behind_the_shooter(behind: tuple[float, float, float], mates: list[int]) -> None:
+    hits = _hits("weapon_m14", [(0.0, 0.0, 0.0), behind, (250.0, 0.0, 0.0)], mates=mates)
+    assert float(hits.lost[1]) == 0.0
+    assert float(hits.lost[2]) > 0.0
+
+
+def test_a_round_misses_a_target_that_the_shooter_looks_away_from() -> None:
+    # The last player is the target. The rounds of a shooter that looks the other way leave half a turn off it.
+    for turned in (180.0, 179.0, 91.0):
+        group = bullet_hits.jax_hit_group(
+            jnp.ones((3, 200, 200), jnp.int32),
+            left=-100.0,
+            bottom=-100.0,
+            step=1.0,
+            shooter=jnp.zeros(1, jnp.int32),
+            stance=jnp.zeros(1, jnp.int32),
+            distance=jnp.asarray([300.0]),
+            aim_height=jnp.zeros(1),
+            yaw_error=jnp.radians(jnp.asarray([turned])),
+            pitch_error=jnp.zeros(1),
+        )
+        assert int(group[0]) == bullet_hits.MISS
+
+
 def test_a_teammate_takes_power_from_the_round_that_goes_on() -> None:
     line = [(0.0, 0.0, 0.0), (100.0, 0.0, 0.0), (200.0, 0.0, 0.0)]
     clear = _hits("weapon_m14", [line[0], line[2]], mates=[])

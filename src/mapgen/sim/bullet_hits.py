@@ -56,6 +56,8 @@ VIEWS: Final = ("front", "side")
 FRONT_DEGREES: Final = 45.0
 # A cell that no hitbox covers.
 MISS: Final = -1
+# The units beside every target at which a round passes that leaves a quarter turn or more off its aim point.
+BEHIND: Final = 1e6
 # The measured map's group numbers (the Source SDK's hit groups) of `bullet_damage.HIT_GROUPS`, in order.
 _GROUP_NUMBERS: Final = {"head": 1, "chest": 2, "stomach": 3, "leftarm": 4, "rightarm": 5, "leftleg": 6, "rightleg": 7}
 
@@ -211,7 +213,10 @@ def seen_view(seen_from: Any, xp: Any) -> tuple[Any, Any]:
 
 
 def _offsets(distance: Any, error: Any, xp: Any) -> Any:
-    return distance * xp.tan(error)
+    """How far beside its aim point a round passes, `error` radians off. The tangent repeats every half turn, so alone
+    it would let a round hit who stands behind the shooter: a quarter turn off, a round passes `BEHIND`, outside every
+    map."""
+    return xp.where(xp.cos(error) > 0.0, distance * xp.tan(error), BEHIND)
 
 
 def round_damage(
