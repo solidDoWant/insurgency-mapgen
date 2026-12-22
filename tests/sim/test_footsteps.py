@@ -147,3 +147,35 @@ def test_a_learner_hears_a_bot_that_runs_in_the_batch_and_the_input_grows_only_w
         assert (np.asarray(obs.step_heard_ago)[known] <= 5.0).all()
         seen = seen or bool(known.any())
     assert seen
+
+
+def test_a_jump_and_a_landing_sound_and_the_start_of_a_drop_does_not() -> None:
+    # Takes off, walks off a ledge, flies on, lands, stands.
+    before = jnp.asarray([False, False, True, True, False])
+    airborne = jnp.asarray([True, True, True, False, False])
+    rises = jnp.asarray([True, False, True, False, False])
+    volume = np.asarray(steps.jump_volume(before, airborne, rises))
+    np.testing.assert_allclose(volume, [0.07, 0.0, 0.0, 0.08, 0.0], atol=1e-6)
+    assert steps.played_range(steps.TAKE_OFF_VOLUME, steps.LADDER_DB) == pytest.approx(135.0, abs=2.0)
+    assert steps.played_range(steps.LANDING_VOLUME, steps.LADDER_DB) == pytest.approx(154.0, abs=2.0)
+
+
+def test_in_the_batch_only_a_player_close_by_hears_a_landing() -> None:
+    env = Level1Env(_region_map(), _config(1, footsteps=True), 3, explosive_tables=_tables())
+    state = env.batch.hook_state[0]
+    team = int(env.batch.team[0])
+    count = env.batch.team.shape[0]
+    for away, heard in ((120.0, True), (200.0, False)):
+        places = np.zeros((count, 3), np.float32)
+        places[:, 0] = 5000.0 + 1000.0 * np.arange(count)
+        places[0], places[-1] = 0.0, (away, 0.0, 0.0)
+        flying = np.arange(count) == count - 1
+        core = {k: jnp.asarray(v)[0] for k, v in env.batch.state.items()}
+        core |= {"positions": jnp.asarray(places), "airborne": jnp.zeros(count, bool)}
+        own = {k: jnp.asarray(v)[0] for k, v in state.items()}
+        own |= {"perceived.view_from": jnp.asarray(places), "steps.airborne": jnp.asarray(flying)}
+        policies = env._policy_hook
+        out = policies._hear_steps(
+            core, own, walled=jnp.zeros((count, count), bool), hearing=None, key=jax.random.PRNGKey(0), now=3.0
+        )
+        assert bool(np.isfinite(np.asarray(out[f"steps.time.{team}"])[0, -1])) is heard

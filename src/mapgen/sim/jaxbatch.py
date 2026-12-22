@@ -4778,6 +4778,7 @@ class JaxPolicies:
                 own[f"{_FIRE}{name}.{team}"] = np.broadcast_to(np.asarray(value), (rounds, *value.shape)).copy()
         if self.footsteps:
             own[f"{_STEPS}left"] = np.zeros((rounds, agents), dtype=np.float32)
+            own[f"{_STEPS}airborne"] = np.zeros((rounds, agents), dtype=bool)
             for team, players in self._players.items():
                 for name, value in stepperception.empty_buffers(len(players), agents)._asdict().items():
                     own[f"{_STEPS}{name}.{team}"] = np.broadcast_to(np.asarray(value), (rounds, *value.shape)).copy()
@@ -4800,7 +4801,12 @@ class JaxPolicies:
         )
         walks = core["alive"] & ~core["round_over"]
         made, left = stepperception.steps_made(own[f"{_STEPS}left"], volume, walks)
-        out: State = {f"{_STEPS}left": left}
+        airborne = core.get("airborne", still) & walks
+        jump = stepperception.jump_volume(own[f"{_STEPS}airborne"], airborne, velocity[:, 2] > 0.0)
+        # A step in the same tick drowns the landing. The sounds of a jump have the level of a ladder step.
+        jumps = walks & ~made & (jump > 0.0)
+        made, volume, quiet = made | jumps, jnp.where(jumps, jump, volume), climbing | jumps
+        out: State = {f"{_STEPS}left": left, f"{_STEPS}airborne": airborne}
         for team, players in self._players.items():
             p = jnp.asarray(players)
             heard = stepperception.hear_steps(
@@ -4809,7 +4815,7 @@ class JaxPolicies:
                 ),
                 made=made,
                 volume=volume,
-                climbing=climbing,
+                climbing=quiet,
                 now=now,
                 players=p,
                 positions=positions,
