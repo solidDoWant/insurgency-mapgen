@@ -1,8 +1,10 @@
-"""The engine's game material (``char_tex_*``) of a map's textures and prop models, read from the game files.
+"""The engine's game material (``char_tex_*``) of a map's brush faces, displacements and props.
 
-A face's material file names a surface property (``$surfaceprop``), a static prop's model names one too, and the
-game's ``surfaceproperties`` files give each surface property a game material. Only the derived one-byte codes leave
-this module. A code is the engine's own value for the material; anything that cannot be read is ``UNKNOWN``.
+The game's ``surfaceproperties`` files give each surface property a game material. A static prop's model names its
+surface property. Every brush face and displacement has the one called ``default``: the game server gives them that one
+whatever the ``$surfaceprop`` of their material file says (measured at 447 points, see
+``docs/dev/bullet-penetration.md``). Only the derived one-byte codes leave this module. A code is the engine's own value
+for the material; anything that cannot be read is ``UNKNOWN``.
 """
 
 from __future__ import annotations
@@ -16,7 +18,6 @@ from srctools.bsp import BSP
 from srctools.filesys import FileSystem, FileSystemChain, RawFileSystem, VirtualFileSystem, VPKFileSystem
 from srctools.mdl import Model
 from srctools.tokenizer import TokenSyntaxError
-from srctools.vmt import Material
 
 UNKNOWN: Final = 0
 
@@ -39,7 +40,7 @@ NAMES: Final[dict[int, str]] = {
 }
 
 # Files packed into a map are untrusted: larger ones are not read.
-_MAX_PACKED: Final = {"materials/": 1024 * 1024, "models/": 64 * 1024 * 1024}
+_MAX_PACKED: Final = 64 * 1024 * 1024
 _MANIFEST: Final = "scripts/surfaceproperties_manifest.txt"
 _UNREADABLE: Final = (
     OSError,
@@ -123,13 +124,12 @@ class _LooseFiles(RawFileSystem):
 
 
 def _packed_files(bsp: BSP) -> dict[str, str | bytes]:
-    """The materials and models packed in the map, by lower-case path."""
+    """The models packed in the map, by lower-case path."""
     found: dict[str, str | bytes] = {}
     try:
         for info in bsp.pakfile.infolist():
             name = info.filename.replace("\\", "/").lower()
-            limit = next((size for prefix, size in _MAX_PACKED.items() if name.startswith(prefix)), None)
-            if limit is not None and name.endswith((".vmt", ".mdl")) and info.file_size <= limit:
+            if name.startswith("models/") and name.endswith(".mdl") and info.file_size <= _MAX_PACKED:
                 found[name] = bsp.pakfile.read(info)
     except _UNREADABLE:
         return {}
@@ -145,8 +145,8 @@ def _confined(name: str) -> str | None:
 
 
 class MaterialReader:
-    """The codes of one map's textures and prop models. Files packed in the map win over the game's; in the game
-    folder a loose file wins over one in a VPK."""
+    """The codes of one map's brushes, displacements and prop models. Models packed in the map win over the game's;
+    in the game folder a loose file wins over one in a VPK."""
 
     def __init__(self, bsp: BSP, game_dir: Path) -> None:
         """`game_dir` is the game install, or its ``insurgency`` content folder."""
@@ -160,28 +160,12 @@ class MaterialReader:
             raise MaterialError(f"{game_dir}: cannot read the game files ({error})") from error
         self._surfaces = surface_materials(FileSystemChain(*game))
         self._files = FileSystemChain(VirtualFileSystem(_packed_files(bsp)), *game)
-        self._textures: dict[str, int] = {}
         self._models: dict[str, int] = {}
 
-    def texture_code(self, texture: str) -> int:
-        """The code of the material a face names (without ``materials/`` or ``.vmt``)."""
-        if texture not in self._textures:
-            self._textures[texture] = self._read_texture(texture)
-        return self._textures[texture]
-
-    def _read_texture(self, texture: str) -> int:
-        name = _confined(texture)
-        if name is None:
-            return UNKNOWN
-        try:
-            path = f"materials/{name}.vmt"
-            with self._files[path].open_str() as stream:
-                material = Material.parse(stream, path)
-            surface = material.apply_patches(self._files).get("$surfaceprop", "")
-        except _UNREADABLE:
-            return UNKNOWN
-        # The game gives a material that names no surface property the one called "default".
-        return self._surfaces.get(surface.casefold() or "default", UNKNOWN)
+    @property
+    def default_code(self) -> int:
+        """The code of the surface property ``default``, which the game gives every brush face and displacement."""
+        return self._surfaces.get("default", UNKNOWN)
 
     def model_code(self, model: str, models_root: Path | None) -> int:
         """The code of a model's surface property. `models_root` (the folder that holds ``models/``) wins over the

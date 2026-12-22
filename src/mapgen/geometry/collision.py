@@ -49,8 +49,8 @@ What goes into the mesh:
   load by a rule not known here.
 - With `player_clip`, the brushes of `FLOOR_BRUSH_ENTITIES` (buttons, lifts, moving and turning platforms, physics
   boxes) where they rest at the start of the round, as clip faces: a player stands on them, sight passes through.
-- Each face holds a material code (``face_materials``, see ``mapgen.geometry.materials``): of the brush side's or
-  displacement face's texture, or of the static prop's model. Clip faces, and every face of a mesh loaded without
+- Each face holds a material code (``face_materials``, see ``mapgen.geometry.materials``): of the default surface for
+  a brush side or a displacement, or of the static prop's model. Clip faces, and every face of a mesh loaded without
   ``game_dir``, are unknown.
 - Water and slime brushes are not in the mesh: a player wades through them. ``water_volumes`` lists them as boxes.
 - On request (``player_clip``), the player clip brushes that block no sight,
@@ -68,7 +68,7 @@ import zipfile
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Any
 
 import numpy as np
 import trimesh
@@ -161,12 +161,11 @@ class BrushPlanes:
     """A convex brush: the points x with ``normals @ x <= dists`` for every plane.
 
     ``drawn`` marks the planes whose faces go into the mesh; the others (sky,
-    bevels) still bound the brush. ``textures`` names the material of each plane's side (empty when not known)."""
+    bevels) still bound the brush."""
 
     normals: NDArray[np.float64]
     dists: NDArray[np.float64]
     drawn: NDArray[np.bool_]
-    textures: tuple[str, ...] = ()
 
 
 def brush_planes(
@@ -197,7 +196,7 @@ def brush_planes(
         shift = np.array(tuple(offset) if offset is not None else (0.0, 0.0, 0.0), dtype=np.float64)
         normals = normals @ rotation.T
         dists = dists + normals @ shift
-    return BrushPlanes(normals, dists, drawn, tuple(side.texinfo.mat for side in brush.sides))
+    return BrushPlanes(normals, dists, drawn)
 
 
 def _flag(entity: Entity, key: str) -> bool:
@@ -656,14 +655,6 @@ def _brush_mesh(brushes: Iterable[BrushPlanes]) -> tuple[CollisionMesh, list[tup
     return CollisionMesh(vertices, faces), sides
 
 
-def _triangle_areas(mesh: CollisionMesh) -> NDArray[np.float64]:
-    """The area of each triangle of `mesh`."""
-    corners = mesh.vertices[mesh.faces]
-    crossed = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
-    areas: NDArray[np.float64] = np.linalg.norm(crossed, axis=1) / 2
-    return areas
-
-
 def mesh_from_brushes(brushes: Iterable[BrushPlanes]) -> CollisionMesh:
     """A collision mesh made of the faces of the given brushes, in their order."""
     return _brush_mesh(brushes)[0]
@@ -883,53 +874,18 @@ def _split_displacements(bsp: BSP, sky: SkyAreas) -> tuple[list[Displacement], l
     return sight, ground
 
 
-# The texture of the sides nobody sees: the map compiler draws nothing there.
-HIDDEN_SIDE: Final = "tools/toolsnodraw"
-
-
-def _brush_codes(
-    reader: MaterialReader,
-    brushes: list[tuple[str, BrushPlanes]],
-    brush_sides: list[tuple[int, int]],
-    areas: NDArray[np.float64],
-) -> list[int]:
-    """The material code of each brush triangle (`brush_sides`), of the area `areas`. A mapper puts the real texture
-    on the sides that players see only, so a hidden side takes the code of the texture that covers most of its brush."""
-    textures = [brushes[brush][1].textures[side] for brush, side in brush_sides]
-    covered: dict[int, dict[int, float]] = {}
-    for (brush, _), texture, area in zip(brush_sides, textures, areas, strict=True):
-        if texture.replace("\\", "/").casefold() != HIDDEN_SIDE:
-            codes = covered.setdefault(brush, {})
-            code = reader.texture_code(texture)
-            codes[code] = codes.get(code, 0.0) + float(area)
-    most = {brush: max(sorted(codes), key=codes.__getitem__) for brush, codes in covered.items()}
-    return [
-        most[brush]
-        if brush in most and texture.replace("\\", "/").casefold() == HIDDEN_SIDE
-        else reader.texture_code(texture)
-        for (brush, _), texture in zip(brush_sides, textures, strict=True)
-    ]
-
-
 def _sight_materials(
     reader: MaterialReader,
     *,
-    bsp: BSP,
     models_root: Path | None,
-    brushes: list[tuple[str, BrushPlanes]],
-    brush_sides: list[tuple[int, int]],
-    displacements: list[Displacement],
+    world_faces: int,
     props: list[tuple[str, tuple[NDArray[np.float64], NDArray[np.int64]]]],
-    areas: NDArray[np.float64],
     count: int,
 ) -> NDArray[np.uint8]:
-    """The material code of each of `count` faces of a mesh: those that stop sight, in the order they are merged
-    (brushes, displacements, props, each prop with its model's name), then unknown."""
-    codes = _brush_codes(reader, brushes, brush_sides, areas)
-    for disp in displacements:
-        texinfo = bsp.faces[disp.face].texinfo
-        code = UNKNOWN if texinfo is None else reader.texture_code(texinfo.mat)
-        codes += [code] * len(disp.triangles())
+    """The material code of each of `count` faces of a mesh: the `world_faces` of brushes and displacements, then
+    the props (each with its model's name), then unknown. The game gives every brush face and displacement the default
+    surface property, whatever its material file says."""
+    codes = [reader.default_code] * world_faces
     for model, (_, triangles) in props:
         codes += [reader.model_code(model, models_root)] * len(triangles)
     materials = np.full(count, UNKNOWN, dtype=np.uint8)
@@ -1006,12 +962,8 @@ def load_collision_mesh(
         if reader is None
         else _sight_materials(
             reader,
-            bsp=bsp,
             models_root=models_root,
-            brushes=labelled,
-            brush_sides=brush_sides,
-            areas=_triangle_areas(brushes),
-            displacements=sight_disps,
+            world_faces=len(world.faces),
             props=list(zip(prop_models, props, strict=True)),
             count=count,
         ),
