@@ -98,7 +98,7 @@ class Outcome(NamedTuple):
     unheard: float
 
 
-def _play(env: Any, step: Callable[[], None]) -> dict[str, Outcome]:
+def _play(env: Any, step: Callable[[], object]) -> dict[str, Outcome]:
     """What each scene comes to. The bots are held where they stand, and their guns are empty."""
     batch = env.batch
     guns = world._held_guns(env)
@@ -110,7 +110,7 @@ def _play(env: Any, step: Callable[[], None]) -> dict[str, Outcome]:
     own["count"] = np.zeros_like(np.asarray(own["count"]))
     own["count"][rows, THROWER, kinds] = 1
     batch.state["health"] = np.full_like(np.asarray(batch.state["health"]), TOUGH)
-    who = np.asarray([scene.who for scene in scenes])
+    who = np.asarray([scene.who for scene in scenes], np.int64)
     places = np.asarray([[HERE, FAR_AWAY, FAR_AWAY, FAR_AWAY]] * len(scenes), np.float32)
     places[rows, who] = [scene.place for scene in scenes]
     areas = np.asarray(batch.area_at(jnp.asarray(places)))
@@ -198,11 +198,6 @@ def _fire_in_water(level: str) -> float:
     return _lost("in_water", level)
 
 
-def _fire_on_land(level: str) -> float:
-    """The health that the whole fire of a molotov takes from an enemy that stands beside its middle."""
-    return _lost("on_land", level)
-
-
 def _direct_hit(level: str) -> float:
     """The health that a smoke grenade takes from the enemy that it hits."""
     lost = _lost("at_an_enemy", level)
@@ -231,7 +226,6 @@ def _deafened(level: str) -> float:
 
 RULES: dict[str, tuple[Callable[[str], float | np.ndarray[Any, Any]], float | None]] = {
     "fire_in_water": (_fire_in_water, 0.0),
-    "fire_on_land": (_fire_on_land, 0.01),
     "direct_hit": (_direct_hit, 0.01),
     "direct_hit_place": (_direct_hit_place, 0.01),
     "direct_hit_teammate": (_direct_hit_teammate, 0.01),
@@ -240,7 +234,6 @@ RULES: dict[str, tuple[Callable[[str], float | np.ndarray[Any, Any]], float | No
 # Its throws have a target and no player near it.
 NO_LEVEL_0: tuple[str, ...] = (
     "fire_in_water",
-    "fire_on_land",
     "direct_hit",
     "direct_hit_place",
     "direct_hit_teammate",

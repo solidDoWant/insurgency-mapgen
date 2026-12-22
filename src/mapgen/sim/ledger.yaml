@@ -2084,7 +2084,7 @@ rows:
   - id: explosives.fire_out
     rule: "Water puts out a burning player, and a molotov or an incendiary grenade does nothing in it."
     source: engine
-    value: "Static read of `CINSPlayer::FlameThink`, `CAOEGrenade::DoAreaDamage` and the `DetonateUnderwater` key: a burning player with 1 unit of water or more over the feet is put out. The key is 0 only for the molotov and the anm14, so in water they are removed with no effect. Players burn only with the switch for a server plugin (`ExplosiveFeatures.player_burn`), so without it only the second half plays. The fire on the ground beside the water still hurts a player who stands in it. No grenade puts out the fire of another. A sprinkler does (`explosives.sprinkler`)."
+    value: "Static read of `CINSPlayer::FlameThink`, `CAOEGrenade::DoAreaDamage` and the `DetonateUnderwater` key: a burning player with 1 unit of water or more over the feet is put out. The key is 0 only for the molotov and the anm14, so in water they are removed with no effect. Players burn only with the switch for a server plugin (`ExplosiveFeatures.player_burn`), so without it only the second half plays. The fire on the ground beside the water still hurts a player who stands in it. No grenade puts out the fire of another. A sprinkler does (`explosives.sprinkler`). Open: on dry ground, the whole fire of a molotov takes 485 health from an enemy 60 units beside it at level 1 and 538 at level 2, and the cause is not known yet."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: tests/sim/test_water.py::test_a_burning_player_who_steps_into_water_is_out_and_the_fire_lights_no_one_in_it
     parity_case: fire_in_water
