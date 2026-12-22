@@ -257,7 +257,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 ## Measured, not checked
 
-8 rows come from the engine or a measurement and have no engine check:
+9 rows come from the engine or a measurement and have no engine check:
 
 - `move.jump.links`
 - `sight.enemy_fov`
@@ -341,6 +341,10 @@ The rule's switch is off in the final configuration of the level (`SWITCHED_OFF`
 - `c4.trigger`, level1: open: no stage plays the C4 and the IED yet
 - `c4.trigger`, level2: open: no stage plays the C4 and the IED yet
 - `move.jump`, level0: open: `stages` turns the jump on with the stage and the exam of the jump
+- `move.jump`, level1: open: `stages` turns the jump on with the stage and the exam of the jump
+- `move.jump`, level2: open: `stages` turns the jump on with the stage and the exam of the jump
+- `move.jump.links`, level1: open: `stages` turns the jump on with the stage and the exam of the jump
+- `move.jump.links`, level2: open: `stages` turns the jump on with the stage and the exam of the jump
 - `stance.slide`, level0: open: a level-0 stage turns it on
 - `w23.launcher_switch`, level0: open: rockets and grenade launchers
 - `w24.aimed_zoom`, level1: decided: it zooms with every sight, and only magnified optics zoom
