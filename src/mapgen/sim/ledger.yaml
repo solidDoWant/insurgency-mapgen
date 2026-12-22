@@ -85,6 +85,15 @@ rows:
     parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#3916"
+  - id: move.stock_hurry
+    rule: A stock bot sprints while its goal is far, and runs the rest. It does not fire while it sprints.
+    source: engine
+    value: "It hurries while the end of its path is more than 1400 units away in a straight line (`CINSBotActionCheckpoint::ShouldHurry`). A bot that investigates also hurries with more than 1440 units of path left; the simulator plays 1400 in a straight line for both. A retake (1500), a chase (2600 units of path) and a retreat (always) have their own rules, which the stock policy has no part for. All of this is a static read of the server library. A bot that sees an enemy does not sprint. The attackers of a calibration play puppets, not stock bots."
+    implemented_at: [mapgen.sim.jaxstock.HURRY_OVER]
+    engine_check: none
+    parity_case: none
+    used_by: [level2]
+    owner: "#4381"
   - id: move.weight
     rule: Kit weight changes acceleration and friction a little. A heavy kit reaches its speed later, stops sooner and sprints slower.
     source: measured

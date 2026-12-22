@@ -18,6 +18,7 @@ Rules, per defender:
   chance `hunt_chance`: it walks to the last known attacker (the candidate area nearest to it) or to the
   objective. The hunt ends when it got there and saw no attacker for `calm_seconds`, or after
   `HUNT_LIMIT` seconds; then it picks a hold area.
+- hurry: a bot that sees no attacker sprints while its goal is more than `HURRY_OVER` units away, and runs the rest.
 - next stage: when the active stage changes, every defender picks a hold area of the new stage.
 
 The stock bots follow the nav only: the policy is marked as a stock-bot policy
@@ -64,6 +65,11 @@ from mapgen.sim.settings import EngagementParams
 HOLD_MAX: Final = 4000.0
 # Game seconds after which a hunt ends.
 HUNT_LIMIT: Final = 30.0
+# A stock bot sprints while the end of its path is farther than this in a straight line
+# (`CINSBotActionCheckpoint::ShouldHurry`, a static read of the server library). A bot that investigates also sprints
+# while more than 1440 units of path are left, which is nearly the same rule. The rules for a retake (1500), a chase
+# (2600) and a retreat (always) have no part here, as this policy plays none of the three.
+HURRY_OVER: Final = 1400.0
 # Seconds a team still counts an attacker as known after its last sighting.
 SIGHT_MEMORY: Final = 10.0
 
@@ -395,6 +401,7 @@ def _stock_defend(
         aim_agent=target,
         fire=seen,
         reload=scripted_reload(obs, share=0.0),
+        hurry_over=jnp.where(seen, jnp.inf, HURRY_OVER),
     )
     new = StockState(
         mode.astype(jnp.int32),
