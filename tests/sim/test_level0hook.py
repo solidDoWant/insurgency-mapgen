@@ -350,7 +350,7 @@ def _env_of(plug: Level0Plug | None, seed: int = 3, stage: int = 1, **config: An
     lean_and_crouch = plug is not None and plug.switches == LEAN_AND_CROUCH
     return Level1Env(
         _region_map(),
-        _config(stage, **{"opponents": "shooting", **config}),
+        dataclasses.replace(_config(stage), **{"opponents": "shooting", **config}),
         seed,
         explosive_tables=_tables(),
         level0=plug,
@@ -365,9 +365,9 @@ def _to_another_area(env: Level1Env) -> Action:
     return _goto(env, 0)._replace(area=jnp.asarray(np.where(here == ids[0], ids[1], ids[0]), jnp.int32))
 
 
-def _play(plug: Level0Plug | None, ticks: int = 10, seed: int = 3, goes: bool = False) -> Level1Env:
+def _play(plug: Level0Plug | None, ticks: int = 10, seed: int = 3, *, goes: bool = False, **config: Any) -> Level1Env:
     """The environment after `ticks` steps with an order to stay, or with one for another area (`goes`)."""
-    env = _env_of(plug, seed)
+    env = _env_of(plug, seed, **config)
     action = _to_another_area(env) if goes else no_action_batch(env)
     for _ in range(ticks):
         env.step(action)
@@ -677,9 +677,9 @@ def _turned_off_target(params: Any, carry: Any, own: Level0Input, order: Order) 
     return to_intents(order)._replace(view_change=jnp.asarray([17.2, 0.0], jnp.float32)), carry
 
 
-def _dealt_by_step(plug: Level0Plug, ticks: int = 30) -> list[float]:
+def _dealt_by_step(plug: Level0Plug, ticks: int = 30, **config: Any) -> list[float]:
     """The damage the learners deal in each step."""
-    env = _env_of(plug)
+    env = _env_of(plug, **config)
     return [float(np.asarray(env.step(no_action_batch(env)).dealt).sum()) for _ in range(ticks)]
 
 
@@ -698,6 +698,16 @@ def _leans_right(params: Any, carry: Any, own: Level0Input, order: Order) -> tup
     """Carries out the order leaning right, every step."""
     del params, own
     return to_intents(order)._replace(lean=jnp.int32(LEAN_RIGHT)), carry
+
+
+def _holds_fire(lean: int) -> Level0:
+    """Carries out the order with this lean, but never fires."""
+
+    def level0(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
+        del params, own
+        return to_intents(order)._replace(lean=jnp.int32(lean), fire=jnp.asarray(False)), carry
+
+    return level0
 
 
 def _motor(env: Level1Env) -> Any:
@@ -755,6 +765,8 @@ _ORDERED: dict[str, tuple[Level0, str | None]] = {
     "reloads and throws": (_reloads_and_throws, None),
     "crouches": (_crouches, "crouched"),
     "leans right": (_leans_right, None),
+    "holds fire": (_holds_fire(LEAN_NONE), None),
+    "leans right, holds fire": (_holds_fire(LEAN_RIGHT), None),
     "counts": (_counts, "steps"),
 }
 _STEERED: dict[str, tuple[Level0, str | None]] = {
@@ -1008,34 +1020,40 @@ def test_the_hold_that_level_1_orders_is_the_hold_that_the_motor_plays() -> None
     np.testing.assert_allclose(played, np.broadcast_to(holds, played.shape))
 
 
+def _looks_down(switches: Level0Switches | None = None) -> Level1Env:
+    """Learners that look down and hold the trigger, in a round long enough for each to draw and rack its gun. Their
+    opponents do not shoot."""
+    return _env_of(_plug("looks down", switches), opponents="passive", episode_seconds=9.0)
+
+
 def test_a_learner_whose_weapon_meets_a_wall_fires_no_rounds_with_weapon_lowering() -> None:
     # The view points 18 degrees down, so the floor is about 200 units from the eye along it. With a reach past
     # that, the floor is the wall the weapon meets and the weapon lowers.
-    reach = Level0Switches(weapon_lowering=True, weapon_reach=300.0)
+    lowered = _looks_down(Level0Switches(weapon_lowering=True, weapon_reach=300.0))
+    raised = _looks_down()
     # `_rounds_fired` reads the ammunition left, so a learner that fired no round still has what it started with.
-    start = _rounds_fired(_play(_plug("looks down", reach), ticks=0))
-    # Long enough for every learner's gun to draw, rack and fire its first rounds.
-    lowered = _rounds_fired(_play(_plug("looks down", reach), ticks=30))
-    raised = _rounds_fired(_play(_plug("looks down"), ticks=30))
-    assert (raised < start).all(), (start, raised)
-    assert (lowered == start).all(), (start, lowered)
+    start = _rounds_fired(raised)
+    for _ in range(70):
+        lowered.step(no_action_batch(lowered))
+        raised.step(no_action_batch(raised))
+    assert (_rounds_fired(raised) < start).all(), (start, _rounds_fired(raised))
+    assert (_rounds_fired(lowered) == start).all(), (start, _rounds_fired(lowered))
 
 
 def test_a_long_attachment_meets_the_wall_sooner_than_the_bare_gun() -> None:
     from mapgen.sim.jaxbatch import JaxEngagement  # noqa: PLC0415
 
     # The same view as above, about 200 units from the floor: the bare gun has no reach, 300 units of upgrades do.
-    switches = Level0Switches(weapon_lowering=True)
-    bare, long = _env_of(_plug("looks down", switches)), _env_of(_plug("looks down", switches))
+    bare, long = (_looks_down(Level0Switches(weapon_lowering=True)) for _ in range(2))
     start = _rounds_fired(bare)
     engagement = next(h for h in long.batch.hooks if isinstance(h, JaxEngagement))
     assert engagement._guns is not None
     engagement._guns = engagement._guns._replace(length=jnp.full_like(engagement._guns.length, 300.0))
-    for _ in range(30):
+    for _ in range(70):
         bare.step(no_action_batch(bare))
         long.step(no_action_batch(long))
-    assert (_rounds_fired(bare) < start).all()
-    assert (_rounds_fired(long) == start).all()
+    assert (_rounds_fired(bare) < start).all(), (start, _rounds_fired(bare))
+    assert (_rounds_fired(long) == start).all(), (start, _rounds_fired(long))
 
 
 def test_level0s_stance_goes_into_the_batch_and_back_into_its_input() -> None:
@@ -1087,32 +1105,39 @@ def _shot_from(plug: Level0Plug, ticks: int = 10) -> np.ndarray[Any, Any]:
 
 def test_a_level0_lean_moves_the_learners_shot_start_and_the_rounds_that_land() -> None:
     lean = LEAN_AND_CROUCH
+    # The opponents only stand there, so that every learner lives to fire, in enough rounds for some to hit.
     # The lean puts the shot start off the line to the opponent, so the two learners land different rounds. Both kill
-    # it in the end, so compare step by step, over the time the gun takes to draw, rack and fire.
-    leaning = _dealt_by_step(_plug("leans right", lean), ticks=26)
-    upright = _dealt_by_step(_plug("scripted", lean), ticks=26)
+    # it in the end, so compare step by step.
+    leaning = _dealt_by_step(_plug("leans right", lean), opponents="passive", rounds=8)
+    upright = _dealt_by_step(_plug("scripted", lean), opponents="passive", rounds=8)
     assert sum(leaning) > 0.0
     assert sum(upright) > 0.0
     assert leaning != upright, (leaning, upright)
-    # With the lean switch off, the same order to lean changes no round.
-    assert _dealt_by_step(_plug("leans right"), ticks=26) == upright
+    # With the lean switch off, the same order to lean changes no round. Both play without the pillar.
+    off = _dealt_by_step(_plug("scripted"), opponents="passive", rounds=8)
+    assert sum(off) > 0.0
+    assert _dealt_by_step(_plug("leans right"), opponents="passive", rounds=8) == off
     # The shot start moves to the side of a leaning learner only, and only with the lean switch.
     assert (np.linalg.norm(_shot_from(_plug("leans right", lean)), axis=-1) > 5.0).all()
     assert (_shot_from(_plug("leans right")) == 0.0).all()
     assert (_shot_from(_plug("scripted", lean)) == 0.0).all()
 
 
-def _hits_taken(plug: Level0Plug, ticks: int = 40) -> float:
-    env = _env_of(plug)
-    # The first learner of the first round, which spawns behind the pillar.
+def _hits_taken_behind_the_pillar(plug: Level0Plug, ticks: int = 80) -> float:
+    """The health that the first learner of the first round loses to the opponent on the other side of the pillar."""
+    env = _env_of(plug, episode_seconds=9.0)
+    # The two are alone in their round: the second opponent stands where it shoots past the pillar.
+    alive = np.array(env.batch.state["alive"])
+    alive[0, [1, 3]] = False
+    env.batch.state["alive"] = alive
     return float(sum(np.asarray(env.step(no_action_batch(env)).taken)[0, 0] for _ in range(ticks)))
 
 
-def test_a_leaning_learner_behind_a_pillar_takes_a_different_number_of_hits() -> None:
+def test_a_pillar_hides_an_upright_learner_and_not_a_leaning_one() -> None:
+    # The learners hold their fire, so the opponent lives, and the round is long enough for it to draw its gun.
     lean = LEAN_AND_CROUCH
-    upright = _hits_taken(_plug("scripted", lean))
-    leaning = _hits_taken(_plug("leans right", lean))
-    assert leaning != upright, (leaning, upright)
+    assert _hits_taken_behind_the_pillar(_plug("holds fire", lean)) == 0.0
+    assert _hits_taken_behind_the_pillar(_plug("leans right, holds fire", lean)) > 0.0
 
 
 def _learners_crouched(env: Level1Env) -> np.ndarray[Any, Any]:
@@ -1172,6 +1197,11 @@ def test_a_respawned_learner_starts_level0_over() -> None:
     assert hook is not None
     learners = env.learners
     for step in range(1, 30):
+        if step == 5:
+            # The first learner of the first round dies, whoever wins the fights of the others.
+            alive = np.array(env.batch.state["alive"])
+            alive[0, 0] = False
+            env.batch.state["alive"] = alive
         env.step(no_action_batch(env))
         back = np.asarray(env.batch.state["respawns"])[:, :learners] > 0
         if back.any():
