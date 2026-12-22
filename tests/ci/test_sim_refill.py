@@ -1,4 +1,4 @@
-"""When a push run runs the simulator stages itself, and when it leaves them to the test runner."""
+"""When a push run runs the simulator stages itself, and when it leaves them to a later run."""
 
 import os
 from pathlib import Path
@@ -75,6 +75,6 @@ def test_nothing_is_skipped_unless_the_switch_is_on(
     monkeypatch.setenv(sr.SWITCH, "1")
     sr.main(str(tmp_path))
     lines = capsys.readouterr().out.splitlines()
-    assert lines == [f"{name} master-sim on the test runner checks these" for name in sr.stages()]
+    assert lines == [f"{name} {sr.REASON}" for name in sr.stages()]
     # The red-master guard takes a skipped stage with this word for a cancelled run.
     assert "superseded:" not in sr.REASON

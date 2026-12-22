@@ -73,11 +73,11 @@ A push to `master` does not run every stage every time. `scripts/ci/master-lane.
 
 A docs or dashboard merge therefore runs no JAX stage, unless it changes a page a test names: the push trigger in `.tekton/push.yaml` and the `paths` of the stage that runs the test list those pages, and `tests/ci` checks both lists. `lint`, `docs`, `scripts` and the other stages keep their `paths` rules.
 
-## Simulator stages on the test runner
+## Simulator stages of master runs
 
-The test runner tests the simulator files of `master` and reports them as the commit status `master-sim`. A push run therefore skips `sim` to `sim-15`, `sim-slow` to `sim-slow-3` and `sim-pipeline`. Each skipped stage is reported as `skipped`, never as passed, with the text `master-sim on the test runner checks these`. `MASTER_SIM_ON_RUNNER` in `ci.yaml` turns this on. If the test runner is down for long, set it to `"0"`: nothing does that by itself.
+The simulator stages (`sim` to `sim-15`, `sim-slow` to `sim-slow-3` and `sim-pipeline`) take over an hour, and `master` has one push slot. So most push runs skip them, and about every 6.5 hours one push run runs them. Each skipped stage is reported as `skipped`, never as passed, so it is no base for a later run and the next run of the stages covers every merge since the last one. A failure that a pull request did not find can therefore stay on `master` for some hours. `SIM_STAGES_PERIODIC` in `ci.yaml` turns this on; set it to `"0"` to run them on every push.
 
-Pull requests still run simulator tests in the cluster, and their saved JAX compiles come from the golden cache. So about every 6.5 hours one push run still runs all these stages, to refill that cache. `tests/ci/sim_refill.py` decides it, before any stage starts:
+That run also refills the saved JAX compiles in the golden cache, which pull requests start from. `tests/ci/sim_refill.py` decides it, before any stage starts:
 
 - Each stage of a push run stamps its end on the cache volume (`sim-refill/` in uv's cache folder).
 - If the oldest stamp of the simulator stages is over 4.5 hours old and the golden cache is 2 to 3 hours old, they run. The cluster replaces the golden cache at most every 3 hours, so it never keeps a refill that ends sooner. The run after a refill still starts from the old golden cache, which is then over 3 hours old, so it does not refill again. After quiet hours, a golden cache over 6 hours old also allows a refill.

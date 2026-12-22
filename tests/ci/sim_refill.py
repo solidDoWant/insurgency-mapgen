@@ -1,10 +1,11 @@
-"""Whether a push run runs the simulator stages, or leaves them to the test runner.
+"""Whether a push run runs the simulator stages, or leaves them to a later push run.
 
     python3 -m tests.ci.sim_refill CACHE_DIR      (a `skip` line of ci.yaml's prepare command for each stage left out)
 
-The test runner tests the simulator files of master and reports them as the commit status `master-sim`. The cluster
-then runs its simulator stages only to refill their part of the golden cache (the saved JAX compiles), which the pull
-request runs start from. `MASTER_SIM_ON_RUNNER: "1"` in ci.yaml turns this on; without it every stage runs.
+The simulator stages take over an hour and master has one push slot, so running them on each merge kept every result of
+master waiting. Now a push run runs them about every 6.5 hours. That run tests every merge since the last one, and
+refills their part of the golden cache (the saved JAX compiles), which the pull request runs start from.
+`SIM_STAGES_PERIODIC: "1"` in ci.yaml turns this on; without it every push run runs every stage.
 
 scripts/ci/stage-memory.sh stamps files in CACHE_DIR/sim-refill when a stage of a push run ends: `<stage>` for a
 simulator stage and `any` for every stage. A run starts from a copy of the golden cache, so it sees the stamps of the
@@ -26,8 +27,8 @@ from pathlib import Path
 
 from tests.ci import select_tests as st
 
-SWITCH = "MASTER_SIM_ON_RUNNER"
-REASON = "master-sim on the test runner checks these"
+SWITCH = "SIM_STAGES_PERIODIC"
+REASON = "not tested in this run: a later push run tests these, about every 6.5 hours"
 PROMOTE_INTERVAL_S = 3 * 3600
 WINDOW_S = (PROMOTE_INTERVAL_S - 3600, PROMOTE_INTERVAL_S)
 # Longer than the window's end plus any refill: by then no refill is waiting to become the golden cache.
@@ -65,7 +66,7 @@ def main(cache: str) -> None:
     names = stages()
     run, why = decide(Path(cache) / "sim-refill", names, time.time())
     print(
-        f"prepare: the simulator stages {'run to refill their cache' if run else 'are skipped'} ({why})",
+        f"prepare: the simulator stages {'run' if run else 'are skipped'} ({why})",
         file=sys.stderr,
     )
     if not run:
