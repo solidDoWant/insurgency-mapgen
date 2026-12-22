@@ -730,9 +730,9 @@ class TrainConfig(BaseModel):
         if self.curriculum == "level1" or self.level1:
             if self.curriculum != "level1":
                 raise ValueError("the level1 settings need curriculum: level1")
-            from mapgen.sim.level1run import settings_of  # noqa: PLC0415 - imports the level-1 trainer
+            from mapgen.sim.level1run import check_level1  # noqa: PLC0415 - imports the level-1 trainer
 
-            settings_of(self.level1)
+            check_level1(self.level1)
         if self.rollout_episodes % self.ppo_minibatches:
             raise ValueError(f"ppo_minibatches ({self.ppo_minibatches}) must divide rollout_episodes")
         return self

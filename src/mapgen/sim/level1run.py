@@ -11,7 +11,15 @@ hull field; `scripted` keeps the batch's own walk. The run folder gets what `lev
 `config.yaml`,
 `train.pid`, the heartbeat files, `timing.jsonl` memory lines and `peak_memory.json`: the device's and the process's
 memory counters, read after each iteration's PPO update, so the peak covers the rollouts, the pool
-and the update. A run folder with `resume.msgpack` continues from it; SIGTERM stops after the running iteration,
+and the update.
+
+`level1.stages` trains a chain of stages in one run (`stage_mappings`): a list with the `stage` of each entry, in the
+order of `curriculum.LEVEL1`, and any other key of `level1:` that this stage has otherwise. Each stage gets its own run
+folder, named after it, inside the run's, and starts from the last checkpoint of the one before it
+(`mapgen.sim.level1handover`). `level1.start_from` names the checkpoint (or the finished run folder) that one stage
+starts from; a stage that is not the first of the curriculum needs it, or the word `untrained`.
+
+A run folder with `resume.msgpack` continues from it; SIGTERM stops after the running iteration,
 with the state saved.
 """
 
@@ -30,12 +38,13 @@ from pathlib import Path
 from typing import Any, Final
 
 import numpy as np
+from ruamel.yaml import YAML
 
 from mapgen.analyze.output import dumps
 from mapgen.atomic import write_bytes_atomic
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.memory import device_memory_stats, process_memory_bytes
-from mapgen.sim import setuptiming, startup
+from mapgen.sim import level1handover, setuptiming, startup
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosives import ExplosiveTables, build_tables
 from mapgen.sim.features import CurriculumStage
@@ -69,7 +78,7 @@ from mapgen.sim.perceptionsettings import PERCEPTION_KEYS, read_perception
 from mapgen.sim.regions import STOCK_MAPS, Region, RegionSource, sample_regions, shared_sources
 from mapgen.sim.removedkeys import reject_removed_keys
 from mapgen.sim.settings import SettingsError
-from mapgen.sim.trainer import TIMING_NAME, TrainConfig, TrainerError, prepare_run, read_config
+from mapgen.sim.trainer import TIMING_NAME, TrainConfig, TrainerError, prepare_run, read_config, read_yaml_mapping
 
 PID_NAME: Final = "train.pid"
 PEAK_MEMORY_FILE: Final = "peak_memory.json"
@@ -81,6 +90,12 @@ STAGES_SCHEMA: Final = 1
 LEVEL0_KEY: Final = "level0"
 WORKERS_KEY: Final = "workers"
 STAGE_KEY: Final = "stage"
+STAGES_KEY: Final = "stages"
+START_KEY: Final = "start_from"
+# The value of `start_from` for a stage that starts from a new network, though it is not the first of the curriculum.
+UNTRAINED: Final = "untrained"
+# The keys that every stage of a chain shares.
+_CHAIN_WIDE: Final = frozenset({LEVEL0_KEY, WORKERS_KEY, STAGES_KEY, START_KEY})
 # The keys of the behaviour-cloning warm start, which no longer exists: a run starts from the initialized policy.
 REMOVED_KEYS: Final = frozenset(
     {
@@ -153,6 +168,7 @@ ENVIRONMENT_KEYS: Final = frozenset(
         "respawn_lives",
         "contract",
         "task_urgency",
+        "player_slots",
         *PERCEPTION_KEYS,
     }
 )
@@ -189,6 +205,58 @@ def _check_lit(config: Level1Config) -> None:
         )
 
 
+def stage_mappings(level1: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The `level1:` mapping of each stage of the run: the mapping itself, or, with `stages`, one for each entry with
+    the entry's keys over the shared ones (`rewards` and `league` key by key)."""
+    entries = level1.get(STAGES_KEY)
+    if entries is None:
+        return [dict(level1)]
+    if STAGE_KEY in level1:
+        raise TrainerError("level1: name the stages either with stage or with stages, not both")
+    if not isinstance(entries, list) or not entries or not all(isinstance(e, Mapping) for e in entries):
+        raise TrainerError("level1: stages must be a list of mappings, one for each stage")
+    shared = {k: v for k, v in level1.items() if k != STAGES_KEY}
+    out = []
+    for entry in entries:
+        if STAGE_KEY not in entry:
+            raise TrainerError("level1: each entry of stages must name its stage")
+        if wide := sorted(set(entry) & _CHAIN_WIDE):
+            raise TrainerError(f"level1: {', '.join(wide)} is for the whole chain, not for one of its stages")
+        nested = {
+            k: {**shared[k], **entry[k]}
+            for k in _NESTED
+            if isinstance(shared.get(k), Mapping) and isinstance(entry.get(k), Mapping)
+        }
+        out.append({**shared, **entry, **nested})
+    return out
+
+
+def check_level1(level1: Mapping[str, Any]) -> None:
+    """Refuse a `level1:` mapping that no run can train: an unknown key or value, or a chain whose stages cannot follow
+    each other."""
+    configs = [settings_of(m)[0] for m in stage_mappings(level1)]
+    if STAGES_KEY in level1:
+        try:
+            level1handover.check_chain(configs)
+        except level1handover.HandoverError as error:
+            raise TrainerError(f"level1: {error}") from error
+
+
+def _start_from(level1: Mapping[str, Any], stage: str) -> Path | None:
+    """The checkpoint or run folder that `stage` starts from (None: a new network)."""
+    named = level1.get(START_KEY)
+    if named is None:
+        if stage in level1handover.STAGE_NAMES[1:]:
+            raise TrainerError(
+                f"level1: the stage {stage} continues an earlier one: name its checkpoint in {START_KEY}, or write "
+                f"{START_KEY}: {UNTRAINED} for a new network"
+            )
+        return None
+    if not isinstance(named, str) or not named:
+        raise TrainerError(f"level1: {START_KEY} must be the path of a checkpoint or of a run folder, not {named!r}")
+    return None if named == UNTRAINED else Path(named)
+
+
 def settings_of(level1: Mapping[str, Any]) -> tuple[Level1Config, Level1TrainConfig]:
     """The environment and the trainer settings that the `level1:` mapping of a config names. Its `level0` key is the
     pinned level-0 checkpoint (`mapgen.sim.level1pin`), checked by `train_level1`."""
@@ -203,7 +271,9 @@ def settings_of(level1: Mapping[str, Any]) -> tuple[Level1Config, Level1TrainCon
     if STAGE_KEY in level1:
         environment["stage"] = _stage_named(level1[STAGE_KEY])
     rest = {
-        k: v for k, v in level1.items() if k not in ENVIRONMENT_KEYS and k not in (LEVEL0_KEY, STAGE_KEY, WORKERS_KEY)
+        k: v
+        for k, v in level1.items()
+        if k not in ENVIRONMENT_KEYS and k not in (LEVEL0_KEY, STAGE_KEY, WORKERS_KEY, START_KEY)
     }
     for name, cls in _NESTED.items():
         if name in rest:
@@ -361,8 +431,59 @@ def train_level1(run_dir: Path, *, config: Path | None = None, stop: threading.E
     """Run the level-1 trainer of `run_dir/config.yaml` (a given file is copied there); SIGTERM stops it. Each startup
     step prints its seconds on stderr (`mapgen.sim.startup`) and goes to `timing.jsonl`."""
     prepare_run(run_dir, config)
+    if STAGES_KEY in read_config(run_dir / "config.yaml").level1:
+        return _train_chain(run_dir, stop)
     with setuptiming.written_to(run_dir / TIMING_NAME, phase="setup", stage="level1", step=0):
         return _train_level1(run_dir, stop)
+
+
+def _announce(run_dir: Path) -> None:
+    (run_dir / PID_NAME).write_text(f"{os.getpid()}\n", encoding="utf-8")
+    print(f"mapgen: level-1 run, process {os.getpid()} (stop it with kill {os.getpid()})", file=sys.stderr)
+
+
+def _train_chain(run_dir: Path, stop: threading.Event | None) -> TrainResult:
+    """Train the stages of `run_dir/config.yaml` one after the other, each in its own run folder. A stage that has
+    finished is not played again, so a stopped run goes on where it stopped."""
+    document = read_yaml_mapping(run_dir / "config.yaml")
+    mappings = stage_mappings(document["level1"])
+    names = [str(m[STAGE_KEY]) for m in mappings]
+    stop = stop if stop is not None else threading.Event()
+    states = dict.fromkeys(names, "not_started")
+
+    def mark(name: str, state: str, step: int) -> None:
+        states[name] = state
+        stages = {n: {"state": s} for n, s in states.items()}
+        written = {"schema": STAGES_SCHEMA, "current": name, "step": step, "stages": stages}
+        write_bytes_atomic(run_dir / STAGES_FILE, dumps(written))
+
+    _announce(run_dir)
+    result: TrainResult | None = None
+    with Heartbeat(run_dir) as beat:
+        for i, (name, mapping) in enumerate(zip(names, mappings, strict=True)):
+            folder = run_dir / name
+            if i > 0:
+                mapping[START_KEY] = str(run_dir / names[i - 1])
+            if (folder / level1handover.SUMMARY_FILE).is_file() and i < len(names) - 1:
+                mark(name, "passed", i)
+                continue
+            mark(name, "training", i)
+            beat.set_phase(name, "training", i)
+            folder.mkdir(parents=True, exist_ok=True)
+            with (folder / "config.yaml").open("w", encoding="utf-8") as out:
+                YAML(typ="safe").dump({**document, "level1": mapping}, out)
+            try:
+                result = train_level1(folder, stop=stop)
+            except TrainerError:
+                mark(name, "failed", i)
+                raise
+            if result.stopped:
+                beat.stop_reason(STOPPED)
+                return result
+            mark(name, "passed", i + 1)
+        beat.stop_reason(FINISHED)
+    assert result is not None
+    return result
 
 
 def _train_level1(run_dir: Path, stop: threading.Event | None) -> TrainResult:
@@ -371,6 +492,7 @@ def _train_level1(run_dir: Path, stop: threading.Event | None) -> TrainResult:
         raise TrainerError("the config does not name curriculum: level1")
     try:
         level1, trainer_config = settings_of(settings.level1)
+        start_from = _start_from(settings.level1, level1.stage.name)
         with startup.step("pin_level0"):
             plugged = _check_level0(run_dir, settings.level1)
         with startup.step("regions", f"{settings.region_count} regions"):
@@ -380,8 +502,7 @@ def _train_level1(run_dir: Path, stop: threading.Event | None) -> TrainResult:
         workers, shipped = _pool_of(settings.level1, level1, regions)
 
         stop = stop if stop is not None else threading.Event()
-        (run_dir / PID_NAME).write_text(f"{os.getpid()}\n", encoding="utf-8")
-        print(f"mapgen: level-1 run, process {os.getpid()} (stop it with kill {os.getpid()})", file=sys.stderr)
+        _announce(run_dir)
         beat = Heartbeat(run_dir)
         stage = level1.stage.name
 
@@ -416,6 +537,7 @@ def _train_level1(run_dir: Path, stop: threading.Event | None) -> TrainResult:
                         level0=live_level0(plugged, sampled),
                         workers=workers,
                         shipped=shipped,
+                        start_from=start_from,
                         resume=resuming,
                         stop=stop,
                         after_update=updated,
@@ -439,9 +561,11 @@ def _train_level1(run_dir: Path, stop: threading.Event | None) -> TrainResult:
 __all__ = [
     "PEAK_MEMORY_FILE",
     "PID_NAME",
+    "check_level1",
     "explosive_tables_for",
     "live_level0",
     "settings_of",
+    "stage_mappings",
     "train_level1",
     "training_regions",
     "training_sources",

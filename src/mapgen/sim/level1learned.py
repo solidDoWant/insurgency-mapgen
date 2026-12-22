@@ -57,8 +57,55 @@ def _kind(kind: Any) -> Any:
     return jax.nn.one_hot(kind, KINDS, dtype=jnp.float32)
 
 
+# The fields of an observation with one row per teammate and with one row per enemy, on their third axis.
+TEAM_ROWS: Final = (
+    "ally_position",
+    "ally_in_sight",
+    "ally_place_known",
+    "ally_place_ago",
+    "ally_place_error",
+    "ally_alive",
+    "ally_sees_enemy",
+    "ally_mask",
+    "ally_saw_grenade",
+    "ally_velocity",
+    "ally_known",
+    "ally_report_age",
+    "ally_next_waypoint",
+    "enemy_position",
+    "enemy_seen_ago",
+    "enemy_known",
+    "enemy_in_sight",
+    "enemy_uncertainty",
+    "enemy_event_ago",
+    "enemy_event_known",
+    "enemy_shot_count",
+    "enemy_kit",
+    "enemy_armour",
+)
+
+
+def with_player_slots(obs: Observation) -> Observation:
+    """`obs` with as many rows of teammates and of enemies as `Observation.player_slots` is wide (none: as it is). An
+    added row is all 0, as the row of a player nothing is known of."""
+    if obs.player_slots is None:
+        return obs
+    slots = obs.player_slots.shape[-1]
+
+    def widened(name: str) -> Any:
+        value = jnp.asarray(getattr(obs, name))
+        missing = slots - value.shape[2]
+        if missing < 0:
+            raise ValueError(f"{name} has rows for {value.shape[2]} players and the network input for {slots}")
+        room = [(0, 0), (0, 0), (0, missing)] + [(0, 0)] * (value.ndim - 3)
+        return jnp.pad(value, room)
+
+    return obs._replace(**{name: widened(name) for name in TEAM_ROWS if getattr(obs, name) is not None})
+
+
 def flat_input(obs: Observation) -> Any:  # noqa: PLR0912, PLR0915
     """R x L x D: the self, teammate, enemy, health, sound, hit and objective parts of `obs`, side by side."""
+    obs = with_player_slots(obs)
     f = jnp.float32
     rounds, learners = obs.alive.shape
 
@@ -361,4 +408,5 @@ __all__ = [
     "flat_input",
     "network_input",
     "order_input",
+    "with_player_slots",
 ]

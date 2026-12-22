@@ -23,6 +23,6 @@ def level1_rows(rows: list[dict[str, Any]], stage: str = LEVEL1_1V1.name) -> lis
     """`rows` (of one level-1 `metrics.jsonl`) on one step axis, each with a `stage`."""
     mapped: list[dict[str, Any]] = []
     for row in rows:
-        step = row["step"] + 1 if row.get("phase") == "ppo" else row["step"]
+        step = row["step"] + 1 if row.get("phase") in {"ppo", "critic"} else row["step"]
         mapped.append({**row, "step": step, "phase_step": row["step"], "stage": row.get("stage", stage)})
     return sorted(mapped, key=lambda r: r["step"])

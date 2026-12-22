@@ -30,6 +30,7 @@ def _config(folder: Path, mode: str) -> Path:
         **LEVEL1,
         **TRAINER,
         "stage": "level1-2-many-v-many",
+        "start_from": "untrained",
         "learners": 2,
         "opponents_count": 2,
         "rewards": {"share_mode": mode},

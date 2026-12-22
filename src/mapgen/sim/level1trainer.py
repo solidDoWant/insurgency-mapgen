@@ -40,7 +40,7 @@ import optax
 
 from mapgen.analyze.output import dumps
 from mapgen.atomic import write_bytes_atomic
-from mapgen.sim import fingerprint, level0order
+from mapgen.sim import fingerprint, level0order, level1handover
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.elo import BENCHMARK_NAME
 from mapgen.sim.explosives import ExplosiveTables
@@ -89,6 +89,7 @@ from mapgen.sim.level1learned import action_for_rows, critic_input, network_inpu
 from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import DECISION_STEP
+from mapgen.sim.rehearsal import stopped_rising
 from mapgen.sim.settings import ROUND_SERVER, GameSettings
 
 SCHEMA_NAME: Final = "level1_train"
@@ -99,7 +100,14 @@ LEVEL0_CHECKPOINT_KEY: Final = "level0_checkpoint"
 CHECKPOINT_SUFFIX: Final = ".msgpack"
 METRICS_FILE: Final = "metrics.jsonl"
 RESUME_FILE: Final = "resume.msgpack"
-SUMMARY_FILE: Final = "level1_train.json"
+SUMMARY_FILE: Final = level1handover.SUMMARY_FILE
+# The run folder's own copy of the checkpoint the stage started from, so a resumed run needs no other folder.
+START_FILE: Final = f"start{CHECKPOINT_SUFFIX}"
+# The phase of a `metrics.jsonl` line: an update of the whole network, or one of the value layer alone.
+PPO: Final = "ppo"
+CRITIC: Final = "critic"
+# A return with less variance than this has nothing for a critic to explain.
+NO_VARIANCE: Final = 1e-7
 
 
 if TYPE_CHECKING:
@@ -191,6 +199,12 @@ class Level1TrainConfig:
     # The share of the setups whose goal is a weapon cache instead of an area (`mapgen.sim.level1cache`), in a run with
     # the heads and frags on. A model choice.
     cache_share: float = 0.25
+    # A stage that starts from the checkpoint of an earlier one trains its new value layer alone first, for at most
+    # `critic_warmup_iterations` of its `iterations`: until the best explained variance of the last
+    # `critic_warmup_patience` ones is less than `critic_warmup_min_gain` above the best one before them.
+    critic_warmup_iterations: int = 30
+    critic_warmup_min_gain: float = 0.01
+    critic_warmup_patience: int = 5
     rewards: Rewards = field(default_factory=Rewards)
     league: LeagueConfig = field(default_factory=LeagueConfig)
 
@@ -205,6 +219,8 @@ class Level1TrainConfig:
             raise Level1InputError("gamma and gae_lambda must be in [0, 1]")
         if not 0.0 <= self.cache_share <= 1.0:
             raise Level1InputError("cache_share must be in [0, 1]")
+        if self.critic_warmup_iterations < 1 or self.critic_warmup_patience < 1 or self.critic_warmup_min_gain <= 0.0:
+            raise Level1InputError("critic_warmup_iterations, _patience and _min_gain must be above 0")
 
 
 class Step(NamedTuple):
@@ -670,6 +686,25 @@ def _ppo_loss(net: AreaNet, params: Any, b: Batch, cfg: Level1TrainConfig) -> tu
     return loss, terms
 
 
+def _critic_loss(net: AreaNet, params: Any, b: Batch, cfg: Level1TrainConfig) -> tuple[Any, dict[str, Any]]:
+    """The value loss with a gradient for the value layer alone: the policy reads every other layer, so it stays."""
+    layers = {
+        name: layer if name == level1handover.VALUE_LAYER else jax.lax.stop_gradient(layer)
+        for name, layer in params["params"].items()
+    }
+    _, value, *_ = net.apply({**params, "params": layers}, b.areas, b.mask, b.flat, b.critic)
+    weight = b.valid.astype(jnp.float32)
+    n = jnp.maximum(weight.sum(), 1.0)
+
+    def variance(x: Any) -> Any:
+        return (((x - (x * weight).sum() / n) ** 2) * weight).sum() / n
+
+    paid = variance(b.target)
+    explained = jnp.where(paid > NO_VARIANCE, 1.0 - variance(b.target - value) / jnp.maximum(paid, NO_VARIANCE), 0.0)
+    loss = (((value - b.target) ** 2) * weight).sum() / n
+    return cfg.value_coefficient * loss, {"value_loss": loss, "value_explained": explained}
+
+
 def _optimizer(cfg: Level1TrainConfig, rate: float) -> optax.GradientTransformation:
     return optax.chain(optax.clip_by_global_norm(cfg.max_grad_norm), optax.adam(rate))
 
@@ -771,6 +806,8 @@ class _Trainer:
             fingerprint.read_sidecar(Path(self.level0["path"])) if self.level0["source"] == "checkpoint" else None
         )
         self.params: Any = None
+        # The stage started from the checkpoint of an earlier one.
+        self.carried = False
         self.optimizer = _optimizer(config, config.ppo_learning_rate)
         self.state: Any = None
         self.pending: list[Batch] = []
@@ -800,7 +837,39 @@ class _Trainer:
         """A fresh run starts an empty `metrics.jsonl`."""
         if self.run_dir is not None:
             (self.run_dir / METRICS_FILE).write_text("", encoding="utf-8")
-            (self.run_dir / RESUME_FILE).unlink(missing_ok=True)
+            for name in (RESUME_FILE, START_FILE, fingerprint.sidecar_path(Path(START_FILE)).name):
+                (self.run_dir / name).unlink(missing_ok=True)
+
+    def take_over(self, start: Path, fresh: Any) -> Any:
+        """The network of the checkpoint `start` with the value layer of `fresh` (`level1handover.take_over`)."""
+        try:
+            saved = load_params(start)
+            difference = level0_difference(checkpoint_level0(start), self.level0)
+            if difference is not None:
+                raise level1handover.HandoverError(f"the stage cannot start from {start}: {difference}")
+            taken = level1handover.take_over(start, saved, fresh, self.level1, self.level0_fingerprint)
+        except (level1handover.HandoverError, KeyError, TypeError, ValueError, OSError) as error:
+            raise Level1InputError(str(error) or f"{start} is not a level-1 checkpoint") from error
+        self.carried = True
+        return taken
+
+    def keep_start(self, start: Path) -> None:
+        """Keep a copy of the checkpoint `start` and of its fingerprint file in the run folder."""
+        if self.run_dir is None:
+            return
+        kept = self.run_dir / START_FILE
+        write_bytes_atomic(kept, start.read_bytes())
+        write_bytes_atomic(fingerprint.sidecar_path(kept), fingerprint.sidecar_path(start).read_bytes())
+
+    def warms_critic(self) -> bool:
+        """Whether the next update trains the value layer alone. The lines of `metrics.jsonl` say how far the warm-up
+        is, so a resumed run goes on with it."""
+        if not self.carried or any(line["phase"] == PPO for line in self.log):
+            return False
+        history = [line["value_explained"] for line in self.log]
+        return len(history) < self.cfg.critic_warmup_iterations and not stopped_rising(
+            history, self.cfg.critic_warmup_min_gain, self.cfg.critic_warmup_patience
+        )
 
     # --- restarting ---
     def save_resume(self, league: League) -> None:
@@ -816,6 +885,7 @@ class _Trainer:
             "armour_classes": self.level1.armour_classes,
             "drawn_kits": self.level1.drawn_kits,
             "level0_state": self.level1.level0_state,
+            "player_slots": self.level1.player_slots,
             "conflict_rows": level0order.ROW_WIDTH,
             "team_counts": self.level1.team_counts,
             "team_critic": self.level1.team_critic,
@@ -840,6 +910,12 @@ class _Trainer:
         if difference is not None:
             raise Level1InputError(
                 f"the run folder cannot resume: {difference}; pin the level 0 it was trained over, or start a new run"
+            )
+        saved_slots = int(state.get("player_slots", 0))
+        if saved_slots != self.level1.player_slots:
+            raise Level1InputError(
+                f"the run folder was saved with player_slots {saved_slots} and the config has "
+                f"{self.level1.player_slots}: the network input has another width; start a new run"
             )
         for switch in (
             "fire_rows",
@@ -963,13 +1039,19 @@ class _Trainer:
         concentration, self.damage = self.damage.flat(), Concentration()
         jb = Batch(*(None if x is None else jnp.asarray(x) for x in data))
         logged: dict[str, Any] = {}
+        warms = self.warms_critic()
+        unseen: dict[str, Any] = {}
         for _ in range(self.cfg.ppo_epochs):
             self.params, self.state, logged = _update(
-                self.net, _ppo_loss, self.optimizer, self.cfg, self.params, self.state, jb
+                self.net, _critic_loss if warms else _ppo_loss, self.optimizer, self.cfg, self.params, self.state, jb
             )
+            if warms:
+                # What it explains of games it has not trained on yet: the first epoch reads it before its step.
+                unseen = unseen or {"value_explained": logged["value_explained"]}
+        logged = {**logged, **unseen}
         self.record(
             {
-                "phase": "ppo",
+                "phase": CRITIC if warms else PPO,
                 "step": self.updates,
                 "examples": int(data.valid.sum()),
                 "setups": setups,
@@ -978,6 +1060,8 @@ class _Trainer:
             }
         )
         self.updates += 1
+        if warms and not self.warms_critic():
+            self.state = self.optimizer.init(self.params)
         if self.run_dir is not None:
             path = self.run_dir / CHECKPOINT_DIR / f"level1-{self.updates:05d}{CHECKPOINT_SUFFIX}"
             save_params(path, self.params)
@@ -987,7 +1071,9 @@ class _Trainer:
         """The fingerprint file of the level-1 checkpoint at `path`, with the level 0 it was trained over. Over a
         pinned level-0 checkpoint, the fingerprint's level-0 model is that checkpoint's own fingerprint."""
         stored = fingerprint.level1_fingerprint(self.level1, self.level0_fingerprint, params)
-        fingerprint.write_sidecar(path, {**stored, LEVEL0_CHECKPOINT_KEY: self.level0})
+        fingerprint.write_sidecar(
+            path, {**stored, LEVEL0_CHECKPOINT_KEY: self.level0, level1handover.STAGE_NAME_KEY: self.level1.stage.name}
+        )
 
 
 @dataclass(frozen=True)
@@ -1089,6 +1175,30 @@ def _check_inputs(regions: Sequence[SimMap], level1: Level1Config, run_dir: Path
         raise Level1InputError("a run can resume only from a run folder")
 
 
+def _start_checkpoint(
+    config: Level1TrainConfig, run_dir: Path | None, start_from: Path | None, resume: bool
+) -> Path | None:
+    """The checkpoint the run starts from: the one `start_from` names, or a resumed run's own copy of it."""
+    if resume and run_dir is not None:
+        kept = run_dir / START_FILE
+        if kept.is_file():
+            return kept
+        if start_from is not None:
+            raise Level1InputError(f"the run folder cannot resume: it did not start from {start_from}")
+        return None
+    if start_from is None:
+        return None
+    if config.critic_warmup_iterations >= config.iterations:
+        raise Level1InputError(
+            f"critic_warmup_iterations ({config.critic_warmup_iterations}) must be below iterations "
+            f"({config.iterations}), or the policy of the stage may never train"
+        )
+    try:
+        return level1handover.checkpoint_at(start_from)
+    except level1handover.HandoverError as error:
+        raise Level1InputError(str(error)) from error
+
+
 def _finish(
     trainer: _Trainer,
     league: League,
@@ -1117,8 +1227,15 @@ def train(
     level0: LiveLevel0 | None = None,
     workers: int = 1,
     shipped: Shipped | None = None,
+    start_from: Path | None = None,
 ) -> TrainResult:
     """Train with PPO against the league, from the initialized policy, on `regions`.
+
+    `start_from` is the checkpoint of an earlier level-1 stage, or the folder of its finished run. The run then starts
+    from that network with a new value layer and trains this layer alone first (`level1handover`; the lines of phase
+    `critic` in `metrics.jsonl`). The network it starts from is then the league's reference member. A missing
+    checkpoint, or one that does not fit the stage, raises `Level1InputError` before anything trains. The run folder
+    keeps a copy (`start.msgpack`), which a resumed run reads.
 
     With a `run_dir` the run writes `metrics.jsonl` (one line per PPO update), the weights of each update
     (`checkpoints/level1-<n>.msgpack`), `exams/league.json` and `level1_train.json`. A checkpoint is the network
@@ -1144,17 +1261,23 @@ def train(
     _check_workers(workers, shipped, level0)
     net = net or default_net(level1)
     _check_net(level1, net)
+    start_at = _start_checkpoint(config, run_dir, start_from, resume)
     if run_dir is not None:
         (run_dir / CHECKPOINT_DIR).mkdir(parents=True, exist_ok=True)
     trainer = _Trainer(config, level1, run_dir, net, level0)
     league = League(config.league, seed=config.seed)
     start = 0
+    # The policy the run starts from is the league's reference member. It is rebuilt from the seed and the kept start
+    # checkpoint, so a resume has it too.
+    initial = initial_params(regions, level1, trainer.net, config.seed, level0, tables_for)
+    if start_at is not None:
+        initial = trainer.take_over(start_at, initial)
     if resume:
         start = trainer.load_resume(league)
     else:
         trainer.start_metrics()
-    # The initialized policy is the league's reference member. It is rebuilt from the seed, so a resume has it too.
-    initial = initial_params(regions, level1, trainer.net, config.seed, level0, tables_for)
+        if start_at is not None:
+            trainer.keep_start(start_at)
     if not resume:
         trainer.params = jax.tree.map(jnp.copy, initial)
         trainer.state = trainer.optimizer.init(trainer.params)

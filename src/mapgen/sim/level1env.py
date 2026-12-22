@@ -321,10 +321,11 @@ class Level1Config:
     # health, position), for a training-time critic only. No policy input reads it. Off: it is None.
     team_critic: bool = False
     # The lives switch: the opponents respawn as the `bm2_respawn` plugin of our servers has them (a shared pool of
-    # lives, one bot at a time; `GameSettings.respawn_mode` "lives"), not in the training waves. It needs the stage's
+    # lives, one bot at a time; `GameSettings.respawn_mode` "lives"), not in the training waves, in a stage with
     # `respawns`. With `team_counts` also on, the enemy count is the plugin's 30 s hint (`mapgen.sim.level1hints`).
     # Off: the training waves of the stage, and the enemy count is the kill feed's.
     respawn_lives: bool = False
+    # A stage without respawns plays no lives, and its hint inputs are those of a hint that never came.
     # The live-grenade switch: the observation gets the grenades the learner sees, the landings it hears and the
     # teammates' "grenade!" callouts (`mapgen.sim.grenadeperception`). Needs a stage with explosives. Off: the
     # fields are None and nothing changes.
@@ -334,8 +335,12 @@ class Level1Config:
     # `live_grenades`. Off: nothing changes.
     voice_lines: bool = False
     # The fire-rows switch: the observation gets the fires the learner sees and the ones it hears
-    # (`Observation.flame_seen_*`, `flame_heard_*`). It needs `Features.explosives.fire` on. Off: they are None.
+    # (`Observation.flame_seen_*`, `flame_heard_*`), all 0 in a stage without fire. Off: they are None.
     fire_rows: bool = False
+    # How many players of each team the network input has rows for, so that stages with teams of other sizes read an
+    # input of one width: a row without a player reads as a teammate or an enemy nothing is known of
+    # (`level1learned.flat_input`). 0: as many rows as the stage has players.
+    player_slots: int = 0
     # With fire on in the stage: the first opponent throws a molotov and later an incendiary at the nearest enemy,
     # because the heads of a learner do not throw fire. The kit gets both kinds. With drawn kits nobody gets one: the
     # first opponent whose own kit holds the kind throws it, and in a round where none does there is no such fire.
@@ -391,6 +396,7 @@ class Level1Config:
     def __post_init__(self) -> None:
         if self.learners < 1 or self.opponents_count < 1 or self.rounds < 1:
             raise Level1EnvError("learners, opponents_count and rounds must each be at least 1")
+        self._check_player_slots()
         self._check_second_gun()
         if not (0.0 <= self.armour_misread <= 1.0 and 0.0 <= self.weapon_misread <= 1.0):
             raise Level1EnvError("the misread chances must be from 0 to 1")
@@ -414,6 +420,10 @@ class Level1Config:
             raise Level1EnvError(f"report_drop {self.report_drop} is outside [0, 1]")
         if self.opponents not in ("passive", "shooting", "goals"):
             raise Level1EnvError(f"opponents must be 'passive', 'shooting' or 'goals', not {self.opponents!r}")
+
+    def _check_player_slots(self) -> None:
+        if self.player_slots < 0 or 0 < self.player_slots < max(self.team_sizes()):
+            raise Level1EnvError(f"player_slots {self.player_slots} is fewer than the players of a team")
 
     def _check_second_gun(self) -> None:
         if self.secondary_gun and not self.combat:
@@ -863,6 +873,9 @@ class Observation(NamedTuple):
     item_grenade_kind: Any = None
     item_count: Any = None
     item_not_found: Any = None
+    # With `Level1Config.player_slots` (else None): R x L x that many zeros. Only its width is read: how many rows of
+    # teammates and of enemies the network input has.
+    player_slots: Any = None
 
 
 class _Snapshot(NamedTuple):
@@ -1550,8 +1563,6 @@ class Level1Env:
         # Only a round with a weapon cache has it.
         self._resupply: JaxResupply | None = None
         self._flame_memory: dict[int, tuple[Any, Any]] = {}
-        if config.fire_rows and not features.explosives.fire:
-            raise Level1EnvError("the fire rows need the fire switch of the explosives")
         if throws and explosive_tables is not None:
             kit = dict(config.kit)
             fire_commands: list[ExplosiveCommand] = []
@@ -1689,7 +1700,9 @@ class Level1Env:
             hooks.append(self.rules)
         else:
             self.rules = None
-        self._hints = EnemyHints(config.rounds, self.learners) if config.respawn_lives and config.team_counts else None
+        self._shows_hints = config.respawn_lives and config.team_counts
+        plays_lives = self._shows_hints and self.rules is not None
+        self._hints = EnemyHints(config.rounds, self.learners) if plays_lives else None
         objective = self.sim_map.stages[0].objective if self.sim_map.stages else None
         self._cache = objective if objective is not None and objective.kind == "cache" else None
         # Only explosives damage it. The hook reads the loss of the tick, so it comes after the explosives.
@@ -1867,7 +1880,11 @@ class Level1Env:
 
     def observation(self, team: int = LEARNER_TEAM) -> Observation:
         """What the learner sees now (with `team` the opponents' team, what the opponents see)."""
-        return observe(self.knowledge(team))
+        seen = observe(self.knowledge(team))
+        slots = self.config.player_slots
+        if not slots:
+            return seen
+        return seen._replace(player_slots=jnp.zeros((*seen.alive.shape, slots), jnp.bool_))
 
     def _area_offset(self, rows: dict[str, Any], position: np.ndarray[Any, Any]) -> Any:
         """R x L x 3: the bot's position minus the centre of its own area, 0 where it has none."""
@@ -1942,7 +1959,7 @@ class Level1Env:
         heads = {}
         if self.config.heads:
             heads = {
-                "explosives_held": to_device(self.held_explosives(team)),
+                "explosives_held": to_device(self._held_input(team)),
                 "magazine_capacity": to_device(self.magazine_capacity(team)),
                 "area_offset": self._area_offset(rows, position),
             }
@@ -2611,9 +2628,9 @@ class Level1Env:
         own = np.broadcast_to(alive.sum(axis=-1, keepdims=True), shape)
         enemy = np.broadcast_to(told.alive[:, opponents].sum(axis=-1, keepdims=True), shape)
         reading = {"own_alive_count": own, "enemy_alive_count": enemy}
-        if self._hints is not None:
+        if self._shows_hints:
             tick = int(self.batch.tick)
-            if team == LEARNER_TEAM:
+            if team == LEARNER_TEAM and self._hints is not None:
                 reading = {"own_alive_count": own, **self._hints.reading(tick, self._feed_deaths(tick))}
             else:
                 reading.update(EnemyHints.silent(shape))
@@ -2638,10 +2655,19 @@ class Level1Env:
         never the time since it started, which would give the time it has left. What is heard gets a bearing and
         distance error that grows toward the edge of the hearing range, drawn once for each fire and listener."""
         hook, state = self._explosives, self.batch.state
-        assert hook is not None
-        assert hook.fire_values
-        values, tick = hook.fire_values, int(self.batch.tick)
         rounds, count = alive.shape
+        if hook is None or not hook.fire_values:
+            none = jnp.zeros((rounds, count, FIRE_SLOTS), jnp.float32)
+            return {
+                "flame_seen_position": jnp.zeros((rounds, count, FIRE_SLOTS, 3), jnp.float32),
+                "flame_seen_ago": none,
+                "flame_seen_known": none.astype(jnp.bool_),
+                "flame_heard_bearing": none,
+                "flame_heard_distance": none,
+                "flame_heard_known": none.astype(jnp.bool_),
+                "own_flames": jnp.zeros((rounds, count), jnp.float32),
+            }
+        values, tick = hook.fire_values, int(self.batch.tick)
         start, fire_area = (np.asarray(state[k]).reshape(rounds, -1) for k in ("fire_start", "fire_area"))
         centre = np.asarray(state["fire_center"]).reshape(rounds, -1, 3)
         # The fire kinds (`FIRE_KINDS`) have their own lifetime and sound level: pick each fire's by its kind.
@@ -3601,6 +3627,15 @@ class Level1Env:
         if "explosive_count" not in state:
             return np.zeros((self.config.rounds, len(players), len(self.explosives.kinds())), np.int32)
         return np.asarray(state["explosive_count"])[:, players].astype(np.int32)
+
+    def _held_input(self, team: int) -> np.ndarray[Any, Any]:
+        """`held_explosives` as the network reads it: with the fire rows on, also a stage without fire has the columns
+        of the fire kinds, all 0."""
+        held = self.held_explosives(team)
+        missing = len(EXPLOSIVE_KINDS) + len(FIRE_KINDS) - held.shape[-1]
+        if not self.config.fire_rows or missing <= 0:
+            return held
+        return np.pad(held, [(0, 0), (0, 0), (0, missing)])
 
     def spare_loads(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
         """R x L: the spares of the gun each player of `team` holds, in full loads (`jaxguns.spare_loads`)."""

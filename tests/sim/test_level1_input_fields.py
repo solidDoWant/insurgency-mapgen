@@ -94,6 +94,7 @@ def test_every_field_that_the_bot_knows_reaches_the_network_or_a_mask() -> None:
     # Only what no stage of this set-up has is left out, so a new field cannot slip past this test.
     assert {n for n in Observation._fields if getattr(obs, n) is None} == {
         "own_suppression",
+        "player_slots",
         "stamina",
     }
 

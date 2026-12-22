@@ -129,6 +129,7 @@ def _level1_config(stored: Mapping[str, Any]) -> Level1Config:
         urgency="urgency" in named,
         level0_state=observation.get("level0_state", False),
         contract="contract" in observation,
+        player_slots=observation.get("player_slots", 0),
     )
 
 
