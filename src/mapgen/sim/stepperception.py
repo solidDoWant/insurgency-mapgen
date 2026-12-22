@@ -102,10 +102,10 @@ def step_range(share: Any) -> Any:
 
 def steps_made(left: Any, volume: Any, alive: Any) -> tuple[Any, Any]:
     """Who makes a step in this tick (A) and the seconds until each may make the next, from the seconds `left`."""
-    left = jnp.maximum(left - TICK, 0.0)
-    # Half a tick of slack, so that a pause of whole ticks does not take one more.
+    # A step falls on the nearest tick, and the next pause counts from the time it was due: so the mean pause is right.
+    left = jnp.maximum(left - TICK, -TICK / 2)
     made = alive & (volume > 0.0) & (left < TICK / 2)
-    return made, jnp.where(made, step_pause(volume), left)
+    return made, jnp.where(made, left + step_pause(volume), left)
 
 
 def hear_steps(
