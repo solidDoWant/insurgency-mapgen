@@ -24,8 +24,8 @@ grid every place is open."""
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
 import weakref
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -377,9 +377,7 @@ def _filled(
     return out
 
 
-def lines_clear(
-    grid: tuple[Any, ...], eye: Any, ends: Any, passed: Callable[[Any], Any] | None = None
-) -> jax.Array:
+def lines_clear(grid: tuple[Any, ...], eye: Any, ends: Any, passed: Callable[[Any], Any] | None = None) -> jax.Array:
     """Whether the straight line from `eye` to each of `ends` (points, k x 3) that share one ground position stays in
     open space of the field `grid`: its `solid` and `origin`, or those of several maps (map first) and the map's
     index. `passed` says which points (..., 3) are open whatever the field holds there."""

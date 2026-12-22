@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import functools
 import itertools
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any, NamedTuple
@@ -1149,7 +1149,7 @@ def window_field(*doors: SimDoor) -> HullField:
 
 
 @contextmanager
-def _breakables(*, broken: bool) -> Iterator[None]:
+def _breakables(*, broken: bool) -> Generator[None]:
     """The worlds built inside start with all that breaks broken, or with all of it whole."""
     from unittest import mock  # noqa: PLC0415
 

@@ -539,7 +539,7 @@ def _in_boards(boards: tuple[Any, Any, Any, Any], points: Any) -> Any:
     return ((away <= half + jnp.asarray(_FILLS)) & gone[:, None]).all(axis=-1).any(axis=-1)
 
 
-def _past_boards(m: Any, taken: Any, start: Any, end: Any, origin: Any, shared: Any) -> Any:
+def _past_boards(m: Any, taken: Any, start: Any, end: Any, origin: Any, shared: Any) -> Any:  # noqa: PLR0917
     table, solid = shared
     boards = _boards_of(table, m, taken)
     grid = (solid, origin) if solid.ndim == 3 else (solid, origin, m)

@@ -1692,8 +1692,8 @@ class JaxBatch:
         return {**s, "breaking_taken": breakage.hurt(table, 0, taken, lost, "bullet")}
 
     def _past_boards(self, s: State, eyes: Any, points: Any, grid: Any) -> Any:
-        """A x S: the line from each of `eyes` to each of `points` is open in the field `grid` because a board on it broke
-        (`breakage.past_boards`)."""
+        """A x S: the line from each of `eyes` to each of `points` is open in the field `grid` because a board on it
+        broke (`breakage.past_boards`)."""
         if self._breaking is None or grid is None:
             return jnp.zeros((), jnp.bool_)
         table, taken = self._breaking, s["breaking_taken"]

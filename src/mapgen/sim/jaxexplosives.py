@@ -434,14 +434,13 @@ class JaxExplosives(ExplosiveSettings):
             else:
                 clear = blast_lines(grid, batch._blast_grid, start, ends, self._line_reach)
             shut = jnp.zeros(clear.shape, jnp.bool_)
-            if batch._breaking is not None:
+            field = batch._blast_grid
+            if batch._breaking is not None and field is not None:
                 # The field holds only the glass that never breaks. What breaks stops a blast as long as it is whole.
                 shut, whole = breakage.crossed(batch._breaking, 0, core["breaking_taken"], start, ends)
                 # A line past a broken board is read a box higher, as `blast_lines` does, for the floor under the blast.
                 up, taken = jnp.asarray([0.0, 0.0, RISE]), core["breaking_taken"]
-                past = jax.vmap(
-                    lambda end: breakage.past_boards(batch._breaking, 0, taken, start + up, end, batch._blast_grid)
-                )
+                past = jax.vmap(lambda end: breakage.past_boards(batch._breaking, 0, taken, start + up, end, field))
                 clear = (clear | past(ends)) & ~whole
             behind = players_on_line(start, ends, feet, heights, solid)
             near = jnp.linalg.norm(ends - start, axis=-1) <= self._penetration[kinds[i]]

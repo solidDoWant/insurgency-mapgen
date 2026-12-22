@@ -332,7 +332,7 @@ def test_a_window_that_breaks_is_heard_once_by_everybody_near_it() -> None:
     broken = whole.copy()
     broken[0, 0] = np.inf
     # Only the state of the breakables is read.
-    env = SimpleNamespace(batch=SimpleNamespace(state={"breaking_taken": whole}), _broken=None)
+    env: Any = SimpleNamespace(batch=SimpleNamespace(state={"breaking_taken": whole}), _broken=None)
     read = functools.partial(Level1Env._breaking_sounds, env, table)
     assert not read().made.any()
     env.batch.state["breaking_taken"] = broken
@@ -352,7 +352,7 @@ def test_a_window_that_breaks_is_heard_once_by_everybody_near_it() -> None:
 def test_the_breaking_of_a_board_makes_no_sound_that_is_known() -> None:
     table = _table(BOARD)
     state = {"breaking_taken": np.full((1, table.health.shape[1]), np.inf, np.float32)}
-    env = SimpleNamespace(batch=SimpleNamespace(state=state), _broken=None)
+    env: Any = SimpleNamespace(batch=SimpleNamespace(state=state), _broken=None)
     assert not Level1Env._breaking_sounds(env, table).made.any()
 
 

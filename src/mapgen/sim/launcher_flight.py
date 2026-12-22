@@ -222,9 +222,7 @@ def area_under(xp: Any, points: Any, rects: Any, heights: Any, grid: tuple[Any, 
     return area, covered, under
 
 
-def _open_share(
-    solid: tuple[Any, ...], starts: Any, ends: Any, passed: Callable[[Any], Any] | None = None
-) -> Any:
+def _open_share(solid: tuple[Any, ...], starts: Any, ends: Any, passed: Callable[[Any], Any] | None = None) -> Any:
     """How much of each step from `starts` to `ends` (N x 3) comes before its first solid place (1: all of it).
     `passed` says which places (..., 3) are open whatever the field holds there."""
     import jax.numpy as jnp  # noqa: PLC0415
