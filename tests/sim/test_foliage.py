@@ -26,6 +26,8 @@ from tests.sim.test_one_sight import AREAS, FLOOR, SPACING, TARGET_X, _batch, _f
 BUSH = (TARGET_X - 110.0, -40.0, 0.0, TARGET_X - 60.0, 40.0, 120.0)
 BOX = (-100.0 - PAD, -100.0 - PAD, AREAS * SPACING + PAD, 100.0 + PAD)
 NEAR, FAR = TARGET_X - 200.0, TARGET_X - 300.0
+_GOLDEN = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text(encoding="utf-8"))
+READS = {r["name"]: r["expected"] for r in _GOLDEN["static_reads"]}
 
 
 def _plant() -> np.ndarray:
@@ -95,6 +97,32 @@ def test_a_view_brush_hides_a_player_from_a_stock_bot_at_every_range_and_from_no
     assert _seen(ours, viewer_x=FAR)
 
 
+def _stock_bot_sees(found: foliage.Foliage, away: float) -> bool:
+    """Whether a stock bot sees a player whose eye, 70 units up, is `away` units from the bot's feet."""
+    feet = jnp.array([[TARGET_X - math.sqrt(away**2 - 70.0**2), 0.0, 0.0], [TARGET_X, 0.0, 0.0]])
+    viewers = sightrule.Viewers(stock=True, veils=foliage.veils_of(_planted_field(found)))
+    obscurants = sightrule.Obscurants(viewers=viewers)
+    return bool(sightrule.clear_of(feet, feet, 1, obscurants, feet + jnp.array([0.0, 0.0, 70.0]))[0, 1])
+
+
+def test_a_plant_hides_from_a_stock_bot_from_exactly_the_read_range_on() -> None:
+    hides_from = READS["stock_bot.sight.plant_hides_from"]
+    plant = foliage.foliage_of(_plant())
+    assert _stock_bot_sees(plant, hides_from - 0.1)
+    assert not _stock_bot_sees(plant, hides_from)
+    assert _stock_bot_sees(foliage.foliage_of(), hides_from)
+
+
+def test_a_view_brush_stops_both_looks_of_a_stock_bot_that_were_read() -> None:
+    read = READS["stock_bot.sight.view_brush"]
+    contents = foliage.VIEW_CONTENTS.value
+    assert read["contents"] == contents
+    brush = foliage.foliage_of(brushes=[_view_brush()])
+    threshold = READS["stock_bot.sight.plant_hides_from"]
+    for mask, away in ((read["mask_near"], threshold - 50.0), (read["mask_far"], threshold + 50.0)):
+        assert _stock_bot_sees(brush, away) == (not mask & contents)
+
+
 @pytest.mark.parametrize("viewer_x", [NEAR, FAR])
 def test_our_bots_see_into_a_plant_by_its_depth_at_every_range(viewer_x: float) -> None:
     veils = foliage.veils_of(_planted_field(foliage.foliage_of(_plant())))
@@ -135,5 +163,6 @@ def test_the_file_beside_an_export_brings_back_the_plants_and_refuses_another_ma
 @pytest.mark.corpus
 def test_heights_holds_the_plants_and_view_brushes_that_were_counted(corpus_dir: Path) -> None:
     found, missing = foliage.read_foliage(corpus_dir / "heights_coop" / "heights_coop.bsp", corpus_dir)
+    # No plant of heights is wide enough for a second ball, so the balls count the plants.
     assert len(found.balls) + sum(missing.values()) == 152
     assert len(found.dists) == 19
