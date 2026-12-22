@@ -465,6 +465,8 @@ class JaxExplosives(ExplosiveSettings):
             getattr(self, "_through", None) is None,
             # The slots of the commands that the batch was built with; the players' slots follow them.
             *((self._static_slots,) if self.policy_throws else ()),
+            # Where the places of the dust begin among those of the smoke.
+            getattr(self, "_dust_first", None),
         )
 
     def line_reach(self) -> float:

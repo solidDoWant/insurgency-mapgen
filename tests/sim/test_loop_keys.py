@@ -9,6 +9,7 @@ from dataclasses import replace
 from typing import Any
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -76,6 +77,18 @@ def test_a_shotgun_and_a_rifle_have_loops_of_their_own() -> None:
         return JaxEngagement(["rifle"] * 2, guns=guns, bullet_weapons=[weapon] * 2).trace_key()
 
     assert len({key(w) for w in ("weapon_m4a1", "weapon_m590", "weapon_m40a1")}) == 3
+
+
+def test_a_batch_with_teammates_has_a_loop_of_its_own() -> None:
+    """Without teammates the loop has no test for one in the line of fire."""
+
+    def key(teams: tuple[int, int]) -> Any:
+        engage = JaxEngagement(["rifle"] * 2, guns=kit_guns(["weapon_m4a1"] * 2), bullet_weapons=["weapon_m4a1"] * 2)
+        agents = [AgentSpec(team, ((area,),)) for team, area in zip(teams, (1, 3), strict=True)]
+        JaxBatch(corridor_map(), agents, seed=3, rounds=1, time_limit=60.0, hooks=(engage,), ends_on_arrival=False)
+        return engage.trace_key()
+
+    assert key((ATTACK, DEFEND)) != key((ATTACK, ATTACK))
 
 
 # -- all that a loop closes over -------------------------------------------
@@ -170,18 +183,30 @@ def _kits() -> JaxBatch:
     return kit_batch(kit_table([[NOTHING, NOTHING], [RIFLE, SHOTGUN]]))
 
 
+# Inputs that are None in some batches. The names of the inputs are in the key, so a batch without one has another key
+# (`test_an_input_that_some_batches_lack_changes_the_key`).
+INPUT_OR_NONE = frozenset(
+    {
+        "JaxBatch._area_grid",
+        "JaxBatch._blast_grid",
+        "JaxBatch._breaking",
+        "JaxBatch._hull_grid",
+        "JaxBatch._sight_grid",
+        "JaxBatch._veils",
+        "JaxBatch._wall_grid",
+        "JaxBatch._wall_materials",
+        "JaxCheckpointRules._fallen",
+        "Level0Hook._jumps",
+        "Level0Hook._ladders",
+        "Level0Hook._stock_mates",
+    }
+)
 # What a loop may close over without a word in the key, each with the reason.
 ALLOWED: dict[str, str] = {
+    **dict.fromkeys(INPUT_OR_NONE, "an input or None, and the names of the inputs are in the key"),
     "BulletHits.pair_shooter": "follows from the pellet slots",
     "BulletHits.pair_pellet": "follows from the pellet slots",
     "BulletHits.first_pair": "follows from the pellet slots",
-    "JaxBatch._area_grid": "an input, whose name is in the key; read as None without one",
-    "JaxBatch._blast_grid": "an input, whose name is in the key; read as None without one",
-    "JaxBatch._breaking": "an input, whose name is in the key; read as None on a map where nothing breaks",
-    "JaxBatch._hull_grid": "an input, whose name is in the key; read as None without one",
-    "JaxBatch._sight_grid": "an input, whose name is in the key; read as None without one",
-    "JaxBatch._wall_grid": "an input, whose name is in the key; read as None without one",
-    "JaxBatch._wall_materials": "an input, whose name is in the key; read as None without one",
     "JaxBatch.smoke_life_ticks": "the explosives set it from a value of their key",
     "JaxBatch.smoke_radius": "the explosives set it from a value of their key",
     "JaxEngagement.count_rounds": "the counts are entries of the state, whose names are in the key",
@@ -190,13 +215,35 @@ ALLOWED: dict[str, str] = {
     "JaxPolicies._tree": "the state of the policy functions, which are in the key",
     "JaxPolicies.teams": "the teams of the policy functions, which are in the key",
     "Level0Hook._fresh_script": "an input; with no order delay it holds nothing",
-    "Level0Hook._ladders": "an input, whose name is in the key; read as None on a map with no ladder",
     "Level0Hook._learners": "the width of `sighted` in the state, which is in the key",
 }
 
 
-@pytest.mark.parametrize("build", [_all_hooks, _kits, _level1, _level2])
+BUILDS = (_all_hooks, _kits, _level1, _level2)
+
+
+@pytest.mark.parametrize("build", BUILDS)
 def test_all_that_a_loop_closes_over_is_an_input_or_in_its_key(build: Callable[[], JaxBatch]) -> None:
-    assert sorted(_closed_over(build()) - ALLOWED.keys()) == []
+    unknown = _closed_over(build()) - ALLOWED.keys()
     # A loop that records rounds writes more, and shares the key of a record's other loops.
-    assert sorted(_closed_over(build(), np.asarray([0])) - ALLOWED.keys()) == []
+    unknown |= _closed_over(build(), np.asarray([0])) - ALLOWED.keys()
+    # As one text, because pytest cuts a long list.
+    assert not unknown, ", ".join(sorted(unknown))
+
+
+def test_an_input_that_some_batches_lack_changes_the_key() -> None:
+    checked = set()
+    for build in BUILDS:
+        batch = build()
+        key = batch._loop_key(None, False, batch._loop_args())
+        for owner in batch._owners():
+            for attribute, value in list(vars(owner).items()):
+                name = f"{type(owner).__name__}.{attribute}"
+                if name not in INPUT_OR_NONE:
+                    continue
+                object.__setattr__(owner, attribute, jnp.zeros(3) if value is None else None)
+                assert batch._loop_key(None, False, batch._loop_args()) != key, name
+                object.__setattr__(owner, attribute, value)
+                assert batch._loop_key(None, False, batch._loop_args()) == key, name
+                checked.add(name)
+    assert checked == INPUT_OR_NONE
