@@ -45,15 +45,16 @@ AIM_FLOOR_DEG: Final = 0.25
 # normal's, so one scale cannot match both the median and the 90th percentile) times a scale in units at the
 # target: `hypot(distance * tan(angle), offset)`, an angle plus a small offset that matters up close.
 # Sideways, the angle is the knob `aim_spread` (degrees). The numbers were fitted to the miss of the first round of
-# each burst of people at an enemy they could see (`docs/dev/human-trace.md`, `tests/fixtures/human_limits.json`):
-# later rounds hold recoil, which the simulator plays by itself. The knob scales the whole error: the offsets are for
-# the measured `aim_spread` (`settings.MEASURED_AIM_SPREAD`) and grow with the knob, so a spread of 0 is a perfect aim.
-AIM_TAIL_DF: Final = 3.25
-AIM_OFFSET_UNITS: Final = 16.3
-# Vertically the error is centred on the target, with the angle `AIM_VERTICAL_RATIO * aim_spread` (0.81
+# each burst of people with one enemy in sight near its line (`docs/dev/human-trace.md`,
+# `tests/fixtures/human_first_aim.json`): later rounds hold recoil, which the simulator plays by itself. The first
+# round at a new enemy and those of later bursts have the same error. The knob scales the whole error: the offsets are
+# for the measured `aim_spread` (`settings.MEASURED_AIM_SPREAD`) and grow with it, so a spread of 0 is a perfect aim.
+AIM_TAIL_DF: Final = 2.25
+AIM_OFFSET_UNITS: Final = 22.0
+# Vertically the error is centred on the target, with the angle `AIM_VERTICAL_RATIO * aim_spread` (0.57
 # degrees at the measured `aim_spread` of 1.42) and its own offset.
-AIM_VERTICAL_RATIO: Final = 0.57
-AIM_VERTICAL_OFFSET_UNITS: Final = 11.0
+AIM_VERTICAL_RATIO: Final = 0.4
+AIM_VERTICAL_OFFSET_UNITS: Final = 13.0
 # With the measured aim, the final yaw or pitch error is clipped to this many degrees either way. The heavy
 # tail times a scale that grows toward 90 degrees at point-blank would otherwise turn a bot away from its target
 # (35% of the draws at 20 units are over 45 degrees). 30 degrees is a miss of 58

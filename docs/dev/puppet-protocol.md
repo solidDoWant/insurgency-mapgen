@@ -72,16 +72,16 @@ Five knobs set how human the aim of a puppet is. They have the names and the uni
 
 The defaults are the values of the simulator (`mapgen.sim.settings.Level0Knobs`), so the simulator and the puppets always use the same values. The turn rate, the aim spread and the tracking lag are measured from human traces (see [With the map's geometry](human-trace.md#with-the-maps-geometry)). The reaction time is not: the traces hold it to about 0.2 to 0.6 s.
 
-`MAPGEN_HUMAN_LIMITS` can switch the measured turn rate and aim off. It is `all` (the default; `1` means the same), `turn` (the measured turn rate only), `aim` (the measured aim only) or `off`. A part that is off has the value of before: 360 degrees per second with a base turn limit of 180, or an aim spread of 1.5 degrees with a normal draw. The exam documents add 1000 (turn rate), 2200 (aim) or 3200 (both) to their `version` (and to the `schema_version` of the aim exam), so results with different limits never mix. Every training run (plain, level-0, level-1, level-2 and each sweep trial) records the switch, each part and its values under `human_limits` in `run.json` and its mode as a last comment line of its `config.yaml`, and refuses to resume when either part differs (a run without the record counts as off; an older record with only `on` counts as both parts). The level-1 knob ranges (`KNOB_RANGES`) are wider with each part: to 5 degrees of aim spread (with `aim`) and 600 degrees per second (with `turn`).
+`MAPGEN_HUMAN_LIMITS` can switch the measured turn rate and aim off. It is `all` (the default; `1` means the same), `turn` (the measured turn rate only), `aim` (the measured aim only) or `off`. A part that is off has the value of before: 360 degrees per second with a base turn limit of 180, or an aim spread of 1.5 degrees with a normal draw. The exam documents add 1000 (turn rate), 2200 (aim) or 3200 (both) to their `version` (and to the `schema_version` of the aim exam), so results with different limits never mix. Every training run (plain, level-0, level-1, level-2 and each sweep trial) records the switch, each part and its values under `human_limits` in `run.json` and its mode as a last comment line of its `config.yaml`, and refuses to resume when either part differs (a run without the record counts as off; an older record with only `on` counts as both parts). The level-1 knob ranges (`KNOB_RANGES`) follow each part: 1 to 2 degrees of aim spread (with `aim`) and up to 600 degrees per second (with `turn`).
 
 ### Measured aim
 
-An aim error is a draw from a Student-t distribution with 3.25 degrees of freedom (a heavier tail than a normal) times a scale, clipped to 30 degrees either way (`AIM_MAX_ERROR_DEG`). The scale is in units at the target: `hypot(distance * tan(angle), offset)`, so it is an angle plus a small offset that matters up close.
+An aim error is a draw from a Student-t distribution with 2.25 degrees of freedom (a heavier tail than a normal) times a scale, clipped to 30 degrees either way (`AIM_MAX_ERROR_DEG`). The scale is in units at the target: `hypot(distance * tan(angle), offset)`, so it is an angle plus a small offset that matters up close.
 
 | Axis | Angle (degrees) | Offset (units) |
 | --- | --- | --- |
-| Sideways (yaw) | `aim_spread` (1.42) | 16.3 |
-| Vertical (pitch) | 0.57 times `aim_spread` (0.81) | 11 |
+| Sideways (yaw) | `aim_spread` (1.42) | 22 |
+| Vertical (pitch) | 0.4 times `aim_spread` (0.57) | 13 |
 
 The scale in degrees is `mapgen.sim.limits.aim_spread_at` (sideways) and `aim_pitch_at` (vertical). The simulator and the puppet brain use the same rules. The vertical error is centred on the target. The offsets are for the default `aim_spread` and grow with it, so a spread of 0 is a perfect aim. The fit is in [With the map's geometry](human-trace.md#with-the-maps-geometry).
 

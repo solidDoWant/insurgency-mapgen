@@ -52,7 +52,7 @@ def _record(obs: TeamObservations, state: Any, params: Any, key: Any) -> tuple[T
     return orders, (jnp.fmax(level, obs.teammate_suppression), jnp.fmax(hit, obs.teammate_hit_time[..., 0]))
 
 
-def _batch(*, suppression: bool, seed: int = 10) -> JaxBatch:
+def _batch(*, suppression: bool, seed: int = 10, rounds: int = 2) -> JaxBatch:
     gun = GUNS["weapon_m4a1"]
     agents = [
         AgentSpec(ATTACK, ((TARGET,),)),
@@ -74,7 +74,7 @@ def _batch(*, suppression: bool, seed: int = 10) -> JaxBatch:
         sim_map,
         agents,
         seed=seed,
-        rounds=2,
+        rounds=rounds,
         time_limit=30.0,
         hooks=(
             JaxPolicies(sim_map, teams, [WATCHER]),
@@ -89,8 +89,7 @@ def _batch(*, suppression: bool, seed: int = 10) -> JaxBatch:
         ),
         ends_on_arrival=False,
     )
-    # Rounds at the legs wound before they kill, so the target lives on suppressed after its first hit in most rounds,
-    # and in both rounds of the default seed.
+    # Rounds at the legs wound before they kill, so the target lives on suppressed after its first hit in most rounds.
     aim = batch.hook_state[1]["aim_group"]
     batch.hook_state[1]["aim_group"] = np.full_like(np.asarray(aim), HIT_GROUPS.index("leftleg"))
     return batch
@@ -104,11 +103,16 @@ def _play(batch: JaxBatch, ticks: int = 40) -> tuple[np.ndarray[Any, Any], np.nd
 
 
 def test_a_player_sees_the_suppression_and_hits_of_a_teammate_in_its_sight() -> None:
-    level, hit = _play(_batch(suppression=True))
+    batch = _batch(suppression=True, rounds=16)
+    level, hit = _play(batch)
     assert np.all(level[:, W, T] > 0.0)
     assert np.all(level[:, W, T] <= 100.0)
-    assert np.all(~np.isnan(hit[:, W, T]))
-    assert np.all(hit[:, W, T] >= 0.0)
+    # The shooter misses as a person does, so not every round has a hit.
+    health, alive = np.asarray(batch.state["health"])[:, T], np.asarray(batch.state["alive"])[:, T]
+    wounded, whole = alive & (health < 100.0), alive & (health == 100.0)
+    assert wounded.sum() >= 2
+    assert np.all(hit[wounded, W, T] >= 0.0)
+    assert np.all(np.isnan(hit[whole, W, T]))
 
 
 def test_a_player_gets_nothing_of_a_teammate_out_of_its_sight() -> None:
