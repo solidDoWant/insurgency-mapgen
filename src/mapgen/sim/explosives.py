@@ -187,7 +187,7 @@ def _shut_by_glass(sim: SimMap, mesh: CollisionMesh, radius: float) -> npt.NDArr
         near = near[~mesh.open_many(middle, "blast")]
         ends = np.broadcast_to(eyes[near][:, None], (len(near), eyes.shape[1], *eyes.shape[1:]))
         pairs = np.stack([np.broadcast_to(eyes[i][None, :, None], ends.shape), ends], axis=3)
-        shut[i, near] = ~mesh.open_many(pairs.reshape(-1, 2, 3), "blast").reshape(len(near), -1).any(axis=1)
+        shut[i, near] = ~mesh.open_many(pairs.reshape(-1, 2, 3), "blast").reshape(*ends.shape[:3]).any(axis=(1, 2))
     return shut | shut.T
 
 

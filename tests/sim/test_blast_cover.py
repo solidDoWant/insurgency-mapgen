@@ -152,6 +152,8 @@ def test_a_wall_takes_a_quarter_of_a_frag_from_an_eye_within_40_units_and_all_fr
         open_line, behind = (_hurt([(x, 0.0, PRONE)], FRAG, (0.0, 0.0, 0.0), boxes=b)[1][0][0] for b in ([], wall))
         assert open_line > 100.0
         assert behind == pytest.approx(open_line * share, rel=1e-4)
+        golden = GOLDEN[f"blast_cover.weapon_m67.{'inside' if share else 'outside'}_radius"]
+        assert behind / open_line == pytest.approx(golden["expected"], abs=golden["tolerance"])
     # Every wall stops a fire.
     assert _hurt([(34.0, 0.0, PRONE)], FIRE, (0.0, 0.0, 0.0), boxes=wall)[1][0][0] == 0.0
 
@@ -326,7 +328,7 @@ def test_the_area_table_of_a_blast_is_shut_by_glass_and_open_through_a_fence() -
     marked = np.arange(len(mesh.faces)) >= 12
     reaches = [
         explosives.build_tables(sim, CollisionMesh(mesh.vertices, mesh.faces, **{mark: marked})).blast_reaches(
-            750.0, 0, 1
+            750.0, 0, 2
         )
         for mark in ("glass_faces", "grate_faces")
     ]
