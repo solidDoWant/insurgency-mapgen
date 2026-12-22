@@ -206,7 +206,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 ## Measured, not checked
 
-17 rows come from the engine or a measurement and have no engine check:
+18 rows come from the engine or a measurement and have no engine check:
 
 - `move.stock_hurry`
 - `stance.prone.fire`
