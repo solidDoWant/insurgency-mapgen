@@ -43,7 +43,7 @@ def _line(distance: float, light: float) -> SimMap:
 
     def area(number: int, x: float) -> SimArea:
         corners = ((x - 40, -40.0, 0.0), (x + 40, -40.0, 0.0), (x + 40, 40.0, 0.0), (x - 40, 40.0, 0.0))
-        return SimArea(number, (x, 0.0, 0.0), 0, corners, None, corner_light=(light,) * 4)
+        return SimArea(number, (x, 0.0, 0.0), 0, corners, None, corner_light=(light, light, light, light))
 
     seconds = distance / 220
     stage = SimStage(
