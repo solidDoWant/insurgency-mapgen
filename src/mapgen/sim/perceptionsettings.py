@@ -1,0 +1,80 @@
+"""The perception settings of a level-1 run, between their config form, `Level1Config` and the fingerprint.
+
+`position_noise` (with its `concealment`, `darkness` and `glare`), `health_noise`, `voice_lines` and `team_skills` are
+the fields of `Level1Config` that decide how well a bot sees, hears and is told. The `level1:` mapping of a config and
+the fingerprint of a checkpoint hold them in the same plain form, so one reader serves both: what a run was
+trained with is what a pin restores.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, Final
+
+from mapgen.sim.settings import Concealment, Darkness, Glare, HealthNoise, PositionNoise, SettingsError
+from mapgen.sim.skillknobs import TeamSkills
+
+if TYPE_CHECKING:
+    from mapgen.sim.level1env import Level1Config
+
+PERCEPTION_KEYS: Final = ("health_noise", "position_noise", "team_skills", "voice_lines")
+_NESTED: Final[dict[type[Any], dict[str, type[Any]]]] = {
+    PositionNoise: {"concealment": Concealment, "darkness": Darkness, "glare": Glare}
+}
+
+
+def _tuples(value: Any) -> Any:
+    """`value` with every list as a tuple: the settings are hashed, and a config file has only lists."""
+    return tuple(_tuples(v) for v in value) if isinstance(value, list | tuple) else value
+
+
+def _lists(value: Any) -> Any:
+    """`value` with every tuple as a list, as it reads back from a JSON file."""
+    if isinstance(value, dict):
+        return {k: _lists(v) for k, v in value.items()}
+    return [_lists(v) for v in value] if isinstance(value, list | tuple) else value
+
+
+def _settings(cls: type[Any], values: Any, name: str) -> Any:
+    if not isinstance(values, Mapping):
+        raise SettingsError(f"{name} must be a mapping ({{}} gives the defaults), not {values!r}")
+    unknown = sorted(str(k) for k in set(values) - {f.name for f in dataclasses.fields(cls)})
+    if unknown:
+        raise SettingsError(f"unknown keys for {name}: {', '.join(unknown)}")
+    nested = _NESTED.get(cls, {})
+    built = {
+        k: _settings(nested[k], v, f"{name}.{k}") if k in nested and v is not None else _tuples(v)
+        for k, v in values.items()
+    }
+    try:
+        return cls(**built)
+    except SettingsError as error:
+        raise SettingsError(f"{name}: {error}") from error
+    except TypeError as error:
+        raise SettingsError(f"{name}: a value has the wrong type ({error})") from error
+
+
+def read_perception(values: Mapping[str, Any]) -> dict[str, Any]:
+    """The `Level1Config` fields that `values` names, from their plain form. A noise that is null stays off, and an
+    empty mapping turns it on with its defaults. An unknown key or a bad value raises `SettingsError` with its name."""
+    fields: dict[str, Any] = {}
+    for name, cls in (("health_noise", HealthNoise), ("position_noise", PositionNoise)):
+        if name in values:
+            fields[name] = None if values[name] is None else _settings(cls, values[name], name)
+    if "team_skills" in values:
+        fields["team_skills"] = _settings(TeamSkills, values["team_skills"], "team_skills")
+    if "voice_lines" in values:
+        if not isinstance(values["voice_lines"], bool):
+            raise SettingsError(f"voice_lines must be true or false, not {values['voice_lines']!r}")
+        fields["voice_lines"] = values["voice_lines"]
+    return fields
+
+
+def perception_document(config: Level1Config) -> dict[str, Any]:
+    """The four settings of `config` in their plain form, every value included: `read_perception` gives them back."""
+
+    def plain(value: Any) -> Any:
+        return value if value is None or isinstance(value, bool) else _lists(dataclasses.asdict(value))
+
+    return {name: plain(getattr(config, name)) for name in PERCEPTION_KEYS}
