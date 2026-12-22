@@ -1010,7 +1010,7 @@ class Level0Hook:
 
     def _script_queue(self) -> Any:
         """One scripted bot's queue of intents on their way before the first step: idle ones."""
-        idle = idle_intents(1)._replace(aim_error=jnp.zeros((1, 3), jnp.float32))
+        idle = idle_intents(1)._replace(aim_error=jnp.zeros((1, 3), jnp.float32), prone=jnp.zeros(1, jnp.bool_))
         return order_queue(jax.tree.map(lambda leaf: leaf[0], idle), math.ceil(self.latency))
 
     def learners_now(self, own: State) -> dict[str, Any]:
@@ -1567,6 +1567,7 @@ class Level0Hook:
             # No area is -1, which as an index would read the last row.
             move_to=jnp.where(area >= 0, self.policies._ids[jnp.maximum(area, 0)], -1).astype(jnp.int32),
             crouch=stance[s] == STANCES.index("crouch"),
+            prone=stance[s] == STANCES.index("prone"),
             aim_at=jnp.where(aimed[s] >= 0, aimed[s], first_seen).astype(jnp.int32),
             fire=fires[s],
             aim_error=errors[s],
