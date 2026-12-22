@@ -16,11 +16,10 @@ level1:
   # `level0_state`, what its level 0 is doing, stays out for now: it is refused over a trained level 0, and a policy that
   # plays the second seat of a league game does not get it.
   heads: true
-  # What it sees and hears is as wrong as a player's. An empty mapping takes the default values; a cloud of smoke, low
-  # light and a light in the eyes hide an enemy.
+  # What it sees and hears is as wrong as a player's. An empty mapping takes the default values; a cloud of smoke and
+  # a light in the eyes hide an enemy. Low light does too, by its own default (`low_light`).
   position_noise:
     concealment: {}
-    darkness: {}
     glare: {}
   health_noise: {}
   # It sees a live grenade and a fire, and hears one land and a shout.
