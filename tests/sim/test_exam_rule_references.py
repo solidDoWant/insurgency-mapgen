@@ -102,9 +102,7 @@ def test_process_rules_are_diagnostics_and_never_gate_a_stage() -> None:
         for rule in stage.rules:
             if rule.unused:
                 continue
-            is_process = rule.metric in PROCESS_METRICS or rule.metric.startswith(
-                ("exposed_seconds", "sight_after_hold")
-            )
+            is_process = rule.metric in PROCESS_METRICS or rule.metric.startswith("exposed_seconds")
             assert rule.gate is not is_process, (stage.name, rule.metric)
 
 

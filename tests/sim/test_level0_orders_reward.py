@@ -39,10 +39,12 @@ def test_no_stage_reward_names_a_tactic_with_orders(decl: object, exam_rewards: 
 
 
 @pytest.mark.parametrize("orders", [False, True])
-def test_the_positional_stage_trains_on_hits_alone(orders: bool) -> None:
+def test_the_positional_stage_trains_on_hits_and_with_orders_on_the_order_carried_out(orders: bool) -> None:
     train = TrainConfig(orders=orders, exam_rewards=True)
     given = replace(SMALL, orders=orders, reward_weights=stage_reward_weights(train, LEVEL0_POSITIONAL.name))
-    assert positionalexam.positional_config(given).reward_weights == {"path_error": 0.0, "hit": 1.0}
+    assert positionalexam.positional_config(given).reward_weights == {"path_error": 0.0, "hit": 1.0} | (
+        {"carried_out": 0.5, "against_order": 0.5} if orders else {}
+    )
 
 
 def test_time_in_the_targets_sight_costs_nothing_with_orders_and_is_still_reported() -> None:

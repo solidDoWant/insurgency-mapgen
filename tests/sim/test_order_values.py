@@ -150,7 +150,7 @@ def _practised() -> Values:
     corner = jnp.arange(n) % 2 == 0
     side = jnp.where(jnp.arange(n) % 4 < 2, 1.0, -1.0)
     no = jnp.zeros(n, jnp.bool_)
-    placed = Placed(point, 2 * point, point, 3 * point, jnp.ones(n, jnp.int32), point, corner, side, ~no, no)
+    placed = Placed(point, 2 * point, point, 3 * point, jnp.ones(n, jnp.int32), corner, side, ~no, no)
     keys = jax.random.split(jax.random.key(0), n)
     found: Values = {"reload": {True}, "bipod": {True}}
     batches = [sample_orders(stage, keys, placed) for stage in level0orderinput.STAGES]

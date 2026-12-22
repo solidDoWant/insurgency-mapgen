@@ -306,6 +306,9 @@ def mix_episodes(
         for source, c, n, k in zip(sources, configs, sizes, keys, strict=True)
     ]
     states = [p[0] for p in parts]
+    armed = next((s for s in states if s.target_gun is not None), None)
+    if armed is not None:  # only some stages' targets fire back
+        states = [s if s.target_gun is not None else level0env.passive_target(s, armed) for s in states]
     for name in level0env.SHARED_FIELDS:  # the tables that are not per map are the same for every stage
         if name in level0env.TABLE_FIELDS:
             continue

@@ -45,8 +45,9 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import hullfield, level0env, ranges
+from mapgen.sim import bullet_damage, hullfield, level0env, ranges
 from mapgen.sim.curriculum import POSITIONAL_KINDS
+from mapgen.sim.episodetable import Table
 from mapgen.sim.jaxmotor import PEEK, PIE_CORNER, IntentArrays, idle_intents
 from mapgen.sim.level0env import (
     TARGET,
@@ -100,14 +101,14 @@ def kinds_for(config: Level0Config) -> tuple[str, ...]:
 
 
 def positional_config(training: Level0Config) -> Level0Config:
-    """The training configuration with the reward of the positional stage (hits, as the training weights give them;
-    with `Level0Config.urgency` also their time weight, which orders refuse) and primitives allowed. The seconds in
-    the target's sight are measured, never charged: they grade how the bot played, not what came of it."""
+    """The training configuration with the reward of the positional stage (hits, the health the target's rounds took,
+    the order carried out and a round fired against it, as the training weights give them; with `Level0Config.urgency`
+    also their time weight, which orders refuse) and primitives allowed. The seconds in the target's sight are
+    measured, never charged: they grade how the bot played, not what came of it."""
     given = training.reward_weights
     weights = {"path_error": 0.0, "hit": given["hit"]}
-    if "taken" in given:
-        # The target's rounds cost health when it fires back: an outcome of standing in its sight.
-        weights["taken"] = given["taken"]
+    # The target's rounds cost health when it fires back: an outcome of standing in its sight.
+    weights |= {name: given[name] for name in ("taken", "against_order", "carried_out") if name in given}
     if training.urgency and "time" in given:
         # With urgency (never with orders, which refuse it) the stage also pays for time, weighted by each
         # episode's urgency.
@@ -513,20 +514,48 @@ def positional_scores(played: Rollout, config: Level0Config) -> dict[str, float]
     }
 
 
-def kind_scores(
+def outcome_table(played: Rollout) -> dict[str, np.ndarray]:
+    """What came of each episode of `played`, a run with orders. The pass rule reads these (`curriculum.ExamRule`).
+
+    - `carried_out_rate`: 1 when the bot carried its order out (`level0env._carries_out`), else 0;
+    - `health_removed`: what the rounds fired on the order took from the target; it does not count (NaN) for an order
+      that never says fire, so a bot that ignores such an order gains nothing here;
+    - `fired_against_order_rate`: 1 when the bot fired while its order said not to; it does not count for an order that
+      says fire at every step;
+    - `health_lost`: what the target's rounds took from the bot, where the target fires back."""
+    info = played.info
+    asked = np.asarray(info.order_fire, bool)
+    fired = np.asarray(info.fired, float) > 0
+    removed = np.asarray(info.hit, float) * bullet_damage.FULL_HEALTH if info.damage is None else info.damage
+    out = {
+        "carried_out_rate": np.asarray(info.carried_out, bool)[-1].astype(float),
+        "health_removed": np.where(asked.any(axis=0), (np.asarray(removed, float) * asked).sum(axis=0), np.nan),
+        "fired_against_order_rate": np.where(asked.all(axis=0), np.nan, (fired & ~asked).any(axis=0).astype(float)),
+        "return": np.asarray(played.rewards, float).sum(axis=0),
+    }
+    if info.taken is not None:
+        out["health_lost"] = np.asarray(info.taken, float).sum(axis=0)
+    return out
+
+
+def kind_scores(  # noqa: PLR0917
     policy: Policy,
     config: Level0Config,
     seed: int,
     kind: str | None = None,
     episodes: list[ranges.RangeEpisode] | None = None,
+    tables: dict[str, Table] | None = None,
 ) -> dict[str, Any]:
-    """`positional_scores` of one kind, or the mean over the kinds when `kind` is None."""
+    """`positional_scores` of one kind, or the mean over the kinds when `kind` is None. With `tables`, each kind's
+    `outcome_table` is put there under its name."""
     names = kinds_for(config) if kind is None else (kind,)
     each, pooled = [], episodes if episodes is not None else []
     for name in names:
         kinds = jnp.full(config.batch, (*KINDS, *ROUTE_KINDS).index(name), jnp.int32)
         played = rollout(jax.random.key(seed), config, policy, kinds)
         pooled.extend(ranges.from_rollout(played, config.dt))
+        if tables is not None:
+            tables[name] = outcome_table(played), {}
         setups = reset_counted(jax.random.split(jax.random.key(seed))[0], config, kinds)[2]
         each.append({**positional_scores(played, config), **level0env.setup_totals(setups)})
     mean = {key: float(np.mean([e[key] for e in each])) for key in each[0]}

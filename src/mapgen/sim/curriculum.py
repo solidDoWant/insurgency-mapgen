@@ -1061,64 +1061,70 @@ def move_and_shoot_stage(orders: bool = False) -> StageDeclaration:
 
 
 LEVEL0_MOVE_AND_SHOOT: Final = move_and_shoot_stage()
-# The positional sub-stage is examined by scenario (`mapgen.sim.positionalexam`): the bot starts in cover, the
-# target cannot see it, and the bot may peek, slice the corner or do neither. Its pass rule: on the hold-out maps the
-# hit rate of each kind is at least the scripted controller's and the seconds the bot spends in the target's
-# sight (the stand-in for damage taken) are at most its, and the training return is at least the scripted controller's.
-# With
-# orders on, a peek ordered with each hold at each gait must be carried out and leave the target's sight within a fixed
-# limit after the hold (`sight_after_hold_over_limit_<gait>` is 0, with no benchmark). The full exam
-# (`positionalexam.run`) adds the skill sweep: the hit rate never falls from low to mid to high skill.
+# The positional sub-stage is examined by scenario (`mapgen.sim.positionalexam`): the bot starts in cover, the target
+# cannot see it, and the order says to peek or to slice the corner. Its pass rule reads what came of the order
+# (`positionalexam.outcome_table`). On the hold-out maps, for each kind, against the scripted bot on the same episodes:
+# - the share of orders carried out is at least the scripted bot's. A peek is carried out when the watch point was in
+#   sight for the ordered hold and the bot was back in cover after it. A pie corner ends at the opening, so it is
+#   carried out once the watch point has been in sight for the ordered hold;
+# - the health removed, over the orders to fire, is at least the scripted bot's;
+# - the health the target's rounds took is at most the scripted bot's.
+# At most one order not to fire in a hundred is broken (the resolution of a rate; no benchmark), and the training return
+# is at least the scripted bot's. The hit rates and the seconds in sight are shown and gate nothing. The full exam
+# (`positionalexam.run`) adds the skill sweep (the hit rate never falls from low to mid to high skill) and the time in
+# sight after each hold, by gait.
+# The smallest difference in the mean health of an episode that matters (health points). A first value.
+POSITIONAL_HEALTH_RESOLUTION: Final = 1.0
 POSITIONAL_KINDS: Final = ("peek", "corner")
-POSITIONAL_GAITS: Final = ("walk", "run", "crouch_walk", "crouch_run")
 _POSITIONAL_METRICS: Final = tuple(
     metric
     for kind in POSITIONAL_KINDS
     for metric in (
+        StageMetric(f"carried_out_rate_{kind}", f"Orders carried out, {kind}", "higher"),
+        StageMetric(f"health_removed_{kind}", f"Health removed, {kind}", "higher"),
+        StageMetric(f"health_lost_{kind}", f"Health lost, {kind}", "lower"),
+        StageMetric(f"fired_against_order_rate_{kind}", f"Hold-fire orders broken, {kind}", "lower"),
         StageMetric(f"hit_rate_{kind}", f"Hit rate, {kind}", "higher"),
         StageMetric(f"hit_rate_in_sight_{kind}", f"Hit rate in sight, {kind}", "higher"),
         StageMetric(f"setups_rejected_{kind}", f"Setups rejected, {kind}", "lower"),
         StageMetric(f"exposed_seconds_{kind}", f"Seconds in sight, {kind}", "lower", " s"),
     )
 )
-_HOLD_METRICS: Final = tuple(
-    StageMetric(f"sight_after_hold_over_limit_{gait}", f"Peeks over the sight limit after the hold, {gait}", "lower")
-    for gait in POSITIONAL_GAITS
+# Each outcome's number, what it is compared with, the margin (for "value" the threshold) and the resolution.
+_POSITIONAL_OUTCOMES: Final[tuple[tuple[str, Reference, float, float], ...]] = (
+    ("carried_out_rate", "scripted", 0.0, RATE_RESOLUTION),
+    ("health_removed", "scripted", 0.0, POSITIONAL_HEALTH_RESOLUTION),
+    ("health_lost", "scripted", 0.0, POSITIONAL_HEALTH_RESOLUTION),
+    ("fired_against_order_rate", "value", RATE_RESOLUTION, RATE_RESOLUTION),
 )
 _POSITIONAL_RULES: Final = (
     *(
         rule
         for kind in POSITIONAL_KINDS
         for rule in (
-            ExamRule(
-                f"hit_rate_in_sight_{kind}",
-                "scripted",
-                0.0,
-                count_key=f"episodes_{kind}",
-                min_count=MIN_RATE_EPISODES,
+            *(
+                ExamRule(
+                    f"{name}_{kind}",
+                    reference,
+                    margin,
+                    count_key=f"episodes_{kind}",
+                    min_count=MIN_RATE_EPISODES,
+                    required=True,
+                    resolution=resolution,
+                )
+                for name, reference, margin, resolution in _POSITIONAL_OUTCOMES
             ),
             ExamRule(f"exposed_seconds_{kind}", "scripted", 0.0, gate=False),
         )
-    ),
-    *(
-        ExamRule(
-            f"sight_after_hold_over_limit_{gait}",
-            "value",
-            0.0,
-            count_key="sight_after_hold_episodes",
-            required=False,
-            gate=False,
-        )
-        for gait in POSITIONAL_GAITS
     ),
 )
 LEVEL0_POSITIONAL: Final = _level0(
     "level0-4-positional-primitives",
     LEVEL0_MOVE_AND_SHOOT.name,
-    (*_POSITIONAL_METRICS, *_HOLD_METRICS, _RETURN),
+    (*_POSITIONAL_METRICS, _RETURN),
     (*_POSITIONAL_RULES, _RETURN_RULE),
     ("position", "aim", "target"),
-    main_metric="hit_rate_in_sight_peek",
+    main_metric="carried_out_rate_peek",
 )
 # The reward terms that grade an outcome, at every level. A term outside this list grades how the bot played (the
 # distance from the scripted route, rounds fired, reload timing, time in the target's sight, a grenade's time on the
@@ -1127,7 +1133,7 @@ LEVEL0_POSITIONAL: Final = _level0(
 OUTCOME_TERMS: Final = (
     # Level 0 (`mapgen.sim.level0env.REWARD_TERMS`): a hit on the target (or the damage it did), reaching the goal,
     # the time taken, a fall, the ordered item picked up, the health the target's rounds took, the view on the point of
-    # a turn order, and a first round fired against an order not to fire.
+    # a turn order, a first round fired against an order not to fire, and a peek or a pie corner carried out.
     "hit",
     "goal",
     "time",
@@ -1135,6 +1141,7 @@ OUTCOME_TERMS: Final = (
     "pickup_done",
     "on_point",
     "against_order",
+    "carried_out",
     # Level 1 (`mapgen.sim.level1trainer.Rewards`): damage dealt to enemies, taken, and dealt to teammates; the goal
     # and the time (scaled by the order's urgency) as at level 0; the ordered grenade gone off in its area.
     "dealt",
@@ -1160,19 +1167,21 @@ STAGE_REWARD_TERMS: Final = {
     LEVEL0_TRACK.name: ("hit",),
     LEVEL0_AIM.name: ("hit", "goal", "time", "taken"),
     LEVEL0_MOVE_AND_SHOOT.name: ("hit", "goal", "time", "taken"),
-    LEVEL0_POSITIONAL.name: ("hit", "taken"),
+    LEVEL0_POSITIONAL.name: ("hit", "taken", "against_order", "carried_out"),
 }
 
 # The terms that grade a tactic rather than an outcome. A run with `Level0Config.orders` has none of them: the
 # environment refuses them in its weights, and the shooting stages train on hits and the shot cost only.
 TACTIC_TERMS: Final = ("exposed", "bad_reload", "miss_extra")
+# The terms that grade an order: a run without `Level0Config.orders` has none.
+ORDER_TERMS: Final = ("on_point", "against_order", "carried_out")
 
 
 def stage_reward_terms(stage: str, orders: bool) -> tuple[str, ...]:
-    """The reward terms of the level-0 sub-stage `stage`; with `orders` none grades a tactic
-    (`level0env.TACTIC_TERMS`)."""
-    terms = STAGE_REWARD_TERMS[stage]
-    return tuple(t for t in terms if t not in TACTIC_TERMS) if orders else terms
+    """The reward terms of the level-0 sub-stage `stage`: with `orders` none grades a tactic (`TACTIC_TERMS`), and
+    without them none grades an order (`ORDER_TERMS`)."""
+    left_out = TACTIC_TERMS if orders else ORDER_TERMS
+    return tuple(t for t in STAGE_REWARD_TERMS[stage] if t not in left_out)
 
 
 # The aim stage measures the reward its learner earns per round missed in sight (a diagnostic, logged as `aim_skill`):

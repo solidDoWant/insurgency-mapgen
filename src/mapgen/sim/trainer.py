@@ -336,11 +336,16 @@ def stage_reward_weights(config: TrainConfig, stage: str) -> dict[str, float]:
         "time": config.reward_time,
         "fall": config.reward_fall,
         "taken": config.reward_taken,
+        "against_order": config.reward_against_order,
+        "carried_out": config.reward_carried_out,
     }
     # The target's rounds cost health only where it fires (`Level0Config.target_fires`).
     terms = tuple(t for t in stage_reward_terms(stage, config.orders) if t != "taken")
     if not config.exam_rewards and stage != LEVEL0_MOVEMENT.name:
         terms = ("hit",)
+    if config.orders and stage == LEVEL0_POSITIONAL.name:
+        # The exam gates on the order carried out, so the stage pays for it.
+        terms = (*terms, "against_order", "carried_out")
     if config.target_fires and "taken" in STAGE_REWARD_TERMS[stage] and "taken" not in terms:
         # The damage is charged in the shooting stages.
         terms = (*terms, "taken")
@@ -491,13 +496,18 @@ class TrainConfig(BaseModel):
     # The weight of the health the target's rounds take from the bot, per full health (the same scale as a hit's
     # share of the target's health); used only with `target_fires`.
     reward_taken: float = Field(default=1.0, gt=0)
+    # The positional stage with `orders`: what the first round fired against an order not to fire costs, and what a peek
+    # or a pie corner that was carried out pays (each once an episode, on the scale of a target killed: 1).
+    reward_against_order: float = Field(default=0.5, gt=0)
+    reward_carried_out: float = Field(default=0.5, gt=0)
     # The positional stage's time weight per second, used only with `urgency` (which multiplies it by the urgency;
     # `orders` refuses `urgency`).
     reward_positional_time: float = Field(default=POSITIONAL_TIME_COST, gt=0)
     # Train the aim and move-and-shoot stages on hits, reaching the goal and time (on), or on hits alone (off).
     exam_rewards: bool = False
     # The episode length in seconds. Unset: the movement stage plays `MOVEMENT_EPISODE_SECONDS` (its goal is a
-    # point of the route, so the route must be long enough to be worth following), the other stages 5.
+    # point of the route, so the route must be long enough to be worth following), the positional
+    # stage with `orders` `positionalstage.ORDER_EPISODE_SECONDS`, the other stages 5.
     episode_seconds: float | None = Field(default=None, gt=0)
     # The learner's gun in the stage this config trains (`mapgen.sim.level0guns`): the aim stage plays `aim`, the
     # move-and-shoot stage `full`; `start_rounds` is `Level0Config.start_rounds` (only with `full`).

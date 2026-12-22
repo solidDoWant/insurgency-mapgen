@@ -36,7 +36,10 @@ RULE_TERMS = {
     "fire_on_target": ("shot",),
     "bad_reload_seconds": ("bad_reload",),
     "exposed_seconds": ("exposed",),
-    "sight_after_hold_over_limit": ("exposed",),
+    "carried_out_rate": ("carried_out",),
+    "health_removed": ("hit",),
+    "health_lost": ("taken",),
+    "fired_against_order_rate": ("against_order",),
 }
 # The training-return rule compares the reward itself with the warm start's: no single term trains it.
 EXEMPT = {"return"}
@@ -56,7 +59,10 @@ def _metric_name(key: str) -> str:
 
 @pytest.mark.parametrize("decl", STAGES, ids=lambda d: d.name)
 def test_every_outcome_rule_of_a_level0_stage_has_a_reward_term(decl: object) -> None:
-    weights = stage_reward_weights(TrainConfig(exam_rewards=True), decl.name)  # ty: ignore[missing-attribute]
+    # The positional rules judge orders and the target's fire, which only a run with these switches has.
+    fights = decl is LEVEL0_POSITIONAL
+    config = TrainConfig(exam_rewards=True, orders=fights, falling=fights, target_fires=fights)
+    weights = stage_reward_weights(config, decl.name)  # ty: ignore[missing-attribute]
     for rule in decl.rules:  # ty: ignore[missing-attribute]
         terms = RULE_TERMS[_metric_name(rule.metric)] if rule.metric not in EXEMPT else ()
         # A rule on how the bot played (the route, firing, reloads, exposure) has no reward term by design.

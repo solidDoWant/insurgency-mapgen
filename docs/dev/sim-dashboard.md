@@ -80,6 +80,10 @@ Every exam metric has a plain label, a one-line description and a better directi
 | `closest_distance` | Closest distance to goal | ↓ | Median of the closest distance in units the bot came to its goal in an exam episode (per kind: `KIND regions only`) |
 | `hit_rate` | Hit rate | ↑ | Share of shots that hit the target (per kind: `KIND targets only`) |
 | `hit_rate_in_sight` | Hit rate in sight | ↑ | Share of the shots fired while the target was in sight that hit it (per kind: `KIND targets only`) |
+| `carried_out_rate` | Orders carried out | ↑ | Share of the ordered peeks and pie corners that were carried out: the watch point in sight for the ordered hold, and after a peek the bot back in cover (per kind: `KIND orders only`) |
+| `health_removed` | Health removed | ↑ | Mean health (of 100) that the bot's rounds took from its target in an exam episode with an order to fire (per kind: `KIND episodes only`) |
+| `health_lost` | Health lost | ↓ | Mean health (of 100) that the target's rounds took from the bot in an exam episode (per kind: `KIND episodes only`) |
+| `fired_against_order_rate` | Hold-fire orders broken | ↓ | Share of the exam episodes with an order not to fire in which the bot fired against it (per kind: `KIND episodes only`) |
 | `time_to_first_hit` | Time to first hit | ↓ | Mean seconds from the start of an exam episode to the first hit (the whole episode when none) (per kind: `KIND targets only`) |
 | `episodes` | Episodes | ↑ | Number of exam episodes behind the other values (per kind: `KIND only`) |
 | `setups_rejected` | Setups rejected | ↓ | Exam setups redrawn because the target was in sight for too little of the route (per kind: `KIND targets only`) |
@@ -89,7 +93,6 @@ Every exam metric has a plain label, a one-line description and a better directi
 | `rounds_against_order` | Rounds against the order | ↓ | Mean rounds per episode fired while the order says fire = no, in a run with orders |
 | `bad_reload_seconds` | Badly timed gun seconds in sight | ↓ | Mean seconds per episode of avoidable bad gun timing with the enemy in sight: the firing time of the rounds a reload begun with rounds still in the clip threw away, and the time empty with no reload begun. Move-and-shoot only, on the full gun model |
 | `lead` | Lead on moving targets | ↑ | Degrees the view is ahead of the moving target, mean over the steps where it moved (observed only: bullets are hitscan) |
-| `sight_after_hold_over_limit` | Peeks over the sight limit after the hold | ↓ | Share of ordered peeks that failed or left the bot in the target's sight longer than the limit after the hold (per kind: `KIND gait only`) |
 | `exposed_seconds` | Seconds in sight | ↓ | Mean seconds the bot stood in the target's line of sight (per kind: `KIND scenario only`) |
 | `success` | Throws on target | ↑ | Share of grenade throws that went off close to the target (per kind: `KIND throws only`) |
 | `error` | Landing error | ↓ | Mean distance in map units from where the grenade went off to the target (per kind: `KIND throws only`) |

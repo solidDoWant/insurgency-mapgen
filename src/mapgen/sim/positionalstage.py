@@ -2,12 +2,17 @@
 
 It trains the level-0 actor-critic of `mapgen.sim.trainer` on the peek and corner scenarios of
 `mapgen.sim.positionalexam`, one kind in two episodes. It starts from the checkpoint of the move-and-shoot
-sub-stage (the weights; with none, a new network) and trains with PPO on the
-outcome reward: hits pay and each second in the target's sight costs. A checkpoint holds the weights only.
+sub-stage (the weights; with none, a new network) and trains with PPO on what came of the episode. The health the
+bot's rounds take from the target pays. With orders, a peek or a pie corner that was carried out pays once, the first
+round fired against an order not to fire costs once, and the target fires back (when `falling` gives the bot a health
+to lose): the health its rounds take costs. The seconds in the target's sight are measured and cost nothing
+themselves. A checkpoint holds the weights only.
 
-Its exam plays the greedy policy and the scripted controller on the training and the hold-out maps, with the
-knobs sampled over their whole range, and reports for each kind the hit rate and the seconds in the target's
-sight, and the return. `spread` is the difference between two exams of the same policy with different seeds.
+Its exam plays the greedy policy and the scripted controller on the same episodes of the training and the hold-out
+maps, with the knobs sampled over their whole range. With orders it gates, for each kind, the share of orders carried
+out, the rounds fired against an order, the health removed and the health lost (`positionalexam.outcome_table`), with
+the standard error of the paired difference (`se`). `spread` is the difference between two exams of the same policy
+with different seeds.
 Every result depends on its inputs and the seeds only.
 """
 
@@ -16,13 +21,13 @@ from __future__ import annotations
 import tempfile
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import fingerprint, level0env, level0reference, positionalexam, ranges
+from mapgen.sim import episodetable, fingerprint, level0env, level0reference, positionalexam, ranges
 from mapgen.sim.curriculum import LEVEL0_POSITIONAL
 from mapgen.sim.examcache import ScriptedReference, stage_context
 from mapgen.sim.jaxmotor import IntentArrays
@@ -30,6 +35,7 @@ from mapgen.sim.level0env import Level0Config, Level0State, Observation
 from mapgen.sim.level0exam import exam_config
 from mapgen.sim.positionalexam import scripted_positional
 from mapgen.sim.rehearsal import Rehearsing, ppo_on_mix, warm_pending_critic
+from mapgen.sim.shootstage import shooting_gun
 from mapgen.sim.trainer import (
     TrainConfig,
     Trainer,
@@ -40,6 +46,10 @@ from mapgen.sim.trainer import (
     stage_start,
 )
 
+# An episode with orders lasts long enough for the longest ordered hold (`level0orderinput.PRIMITIVE_HOLDS`), the way
+# out and back at the slowest gait and a moment to see the target. In 5 s nobody could carry out a hold of 4 s.
+ORDER_EPISODE_SECONDS: Final = 7.0
+
 
 class PositionalEnvironment(Rehearsing):
     """A `StageEnvironment` for the positional sub-stage."""
@@ -48,9 +58,14 @@ class PositionalEnvironment(Rehearsing):
         self._scripted = ScriptedReference()
         self.config = config
         with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / "config.yaml").write_text(
-                config.model_copy(update={"launcher_share": 0.0}).model_dump_json(), encoding="utf-8"
-            )
+            own = config.model_copy(update={"launcher_share": 0.0})
+            if config.orders and config.episode_seconds is None:
+                own = own.model_copy(update={"episode_seconds": ORDER_EPISODE_SECONDS})
+            if config.orders and config.falling:
+                # The target fires back, which needs the health of `falling` and a gun: the bot plays the full gun of
+                # the stage before this one.
+                own = own.model_copy(update={**shooting_gun(config), "target_fires": True})
+            (Path(folder) / "config.yaml").write_text(own.model_dump_json(), encoding="utf-8")
             self.trainer = Trainer(
                 Path(folder),
                 lr_decay=config.positional_lr_decay_iterations,
@@ -59,7 +74,7 @@ class PositionalEnvironment(Rehearsing):
         self.train_config = positionalexam.positional_config(
             replace(
                 self.trainer.env,
-                reward_weights=stage_reward_weights(config, LEVEL0_POSITIONAL.name),
+                reward_weights=stage_reward_weights(own, LEVEL0_POSITIONAL.name),
                 order_stage="positional",
             )
         )
@@ -160,7 +175,7 @@ class PositionalEnvironment(Rehearsing):
         seed = self.config.exam_seed
         trainer.write_records(run_dir, step, lambda: positionalexam.rollout(jax.random.key(seed), env, policy, kinds))
 
-    def _score(self, policy: Any, holdout: bool, seed: int) -> dict[str, float]:
+    def _score(self, policy: Any, holdout: bool, seed: int) -> dict[str, Any]:
         c = self.config
         env = replace(self.train_config, batch=c.exam_episodes, holdout=holdout)
         if holdout:
@@ -169,8 +184,9 @@ class PositionalEnvironment(Rehearsing):
         returns = []
         fire_rates: list[float] = []
         pool: list[ranges.RangeEpisode] = []
+        tables: dict[str, episodetable.Table] | None = {} if env.orders else None
         for kind in positionalexam.kinds_for(env):
-            scores = positionalexam.kind_scores(policy, env, seed, kind, pool)
+            scores = positionalexam.kind_scores(policy, env, seed, kind, pool, tables)
             result[f"episodes_{kind}"] = float(env.batch)
             result[f"hit_rate_{kind}"] = round(scores["hit_rate"], 4)
             result[f"hit_rate_in_sight_{kind}"] = round(scores["hit_rate_in_sight"], 4)
@@ -179,13 +195,11 @@ class PositionalEnvironment(Rehearsing):
             result[f"exposed_seconds_{kind}"] = round(scores["exposed_seconds"], 4)
             fire_rates.append(scores["fire_rate"])
             returns.append(scores["return"])
-        if env.orders and holdout:
-            # The hold exam sweeps every hold and gait: the hold-out exam only, where the rule is judged.
-            result.update(positionalexam.gait_scores(policy, env, c.exam_episodes, seed))
         result["fire_rate"] = round(float(np.mean(fire_rates)), 4)
         result["return"] = round(float(np.mean(returns)), 4)
         measured = ranges.summarise(pool, env.steps * env.dt)
-        return {**result, **{k: v for k, v in measured.items() if v is not None}}
+        result |= {k: v for k, v in measured.items() if v is not None}
+        return result if tables is None else episodetable.with_table(result, episodetable.joined(tables))
 
     def examine(self, checkpoint: bytes) -> dict[str, Any]:
         """This stage's exam of the network in any stage's checkpoint, without training it."""
@@ -206,13 +220,12 @@ class PositionalEnvironment(Rehearsing):
             holdout = split == "holdout"
             first = self._score(policy, holdout, seed)
             second = self._score(policy, holdout, seed + 1)
-            out[split] = {
-                "policy": first,
-                "scripted": self._scripted.get(
-                    split, self._score, reference, holdout, seed, context=stage_context(self)
-                ),
-                "spread": {k: round(abs(first[k] - second[k]), 4) for k in first if k in second},
-            }
+            scripted = self._scripted.get(split, self._score, reference, holdout, seed, context=stage_context(self))
+            if self.config.orders:
+                out[split] = episodetable.split_entry(first, scripted, second)
+            else:
+                spread = {k: round(abs(first[k] - second[k]), 4) for k in first if k in second}
+                out[split] = {"policy": first, "scripted": scripted, "spread": spread}
         return out
 
 

@@ -13,7 +13,6 @@ import numpy as np
 import pytest
 
 from mapgen.sim import positionalexam
-from mapgen.sim.curriculum import LEVEL0_POSITIONAL
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, IntentArrays, idle_intents, motor_state
 from mapgen.sim.jaxmotor import motor_step as _motor_step
 from mapgen.sim.level0env import Level0Config, Observation
@@ -156,45 +155,12 @@ def test_a_new_hold_restarts_the_peek_and_a_repeated_one_does_not() -> None:
     assert int(idle_intents(1).primitive[0]) == NO_PRIMITIVE
 
 
-def _exam_with(over: float | None) -> dict[str, Any]:
-    policy: dict[str, float] = {}
-    if over is not None:
-        policy = {f"sight_after_hold_over_limit_{gait}": over for gait in positionalexam_gaits()}
-        policy["sight_after_hold_episodes"] = 64.0
-    return {"holdout": {"policy": policy, "scripted": {}}}
-
-
-def positionalexam_gaits() -> tuple[str, ...]:
-    return tuple(name for name, _, _ in positionalexam.GAITS)
-
-
-def _hold_rules(over: float | None) -> list[dict[str, Any]]:
-    results = LEVEL0_POSITIONAL.rule_results(_exam_with(over), None)
-    return [r for r in results if str(r["metric"]).startswith("sight_after_hold_over_limit_")]
-
-
-def test_the_curriculum_gate_fails_a_stage_with_peeks_over_the_limit() -> None:
-    rules = _hold_rules(0.25)
-    assert {r["metric"] for r in rules} == {f"sight_after_hold_over_limit_{g}" for g in positionalexam_gaits()}
-    assert all(r["status"] == "measured" and not r["ok"] for r in rules)
-
-
-def test_the_curriculum_gate_passes_a_stage_whose_peeks_are_all_within_the_limit() -> None:
-    assert all(r["status"] == "measured" and r["ok"] for r in _hold_rules(0.0))
-
-
-def test_the_curriculum_gate_leaves_the_hold_rules_unmeasured_without_orders() -> None:
-    assert all(r["status"] == "not_measured" for r in _hold_rules(None))
-
-
-def test_the_stage_metrics_name_each_gait_and_count_the_episodes() -> None:
+def test_the_hold_exam_names_each_gait_and_counts_its_episodes() -> None:
     scores = positionalexam.gait_scores(scripted_positional, _ordered(), 4, 3)
-    assert set(scores) == {
-        *(f"sight_after_hold_over_limit_{g}" for g in positionalexam_gaits()),
-        "sight_after_hold_episodes",
-    }
+    gaits = tuple(name for name, _, _ in positionalexam.GAITS)
+    assert set(scores) == {*(f"sight_after_hold_over_limit_{g}" for g in gaits), "sight_after_hold_episodes"}
     assert scores["sight_after_hold_episodes"] == 4 * len(PRIMITIVE_HOLDS) * len(positionalexam.GAITS)
-    assert all(v == 0.0 for k, v in scores.items() if k.endswith(positionalexam_gaits()))
+    assert all(v == 0.0 for k, v in scores.items() if k.endswith(gaits))
 
 
 def _wrong_side(obs: Observation, key: jax.Array) -> IntentArrays:
@@ -231,14 +197,14 @@ def test_a_chain_of_peeks_each_restarted_just_before_its_hold_ends_fails_the_ord
     assert not done[0]
 
 
-def test_the_stage_score_runs_the_hold_exam_on_the_holdout_with_orders_on() -> None:
+def test_the_stage_score_gives_what_came_of_each_kind_of_order() -> None:
     from mapgen.sim.positionalstage import PositionalEnvironment  # noqa: PLC0415
     from mapgen.sim.trainer import TrainConfig  # noqa: PLC0415
 
     config = TrainConfig(hidden=8, rollout_episodes=4, exam_episodes=4, exam_rewards=True, orders=True)
     scores = PositionalEnvironment(config)._score(scripted_positional, True, 3)
-    assert scores["sight_after_hold_episodes"] == 4 * len(PRIMITIVE_HOLDS) * len(positionalexam.GAITS)
-    assert all(f"sight_after_hold_over_limit_{g}" in scores for g in positionalexam_gaits())
+    assert {f"carried_out_rate_{kind}" for kind in positionalexam.KINDS} <= set(scores)
+    assert {f"episodes_{kind}" for kind in positionalexam.KINDS} <= set(scores)
 
 
 def test_a_peek_dropped_before_its_hold_ends_fails_the_order() -> None:
