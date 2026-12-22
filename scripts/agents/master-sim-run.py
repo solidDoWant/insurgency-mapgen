@@ -14,9 +14,10 @@ and the smoke tests, without the paused ones. The longest start first.
   runs once a day.
 - A file that fails runs once more in a new process. When it passes then, it is `flaky`: the run stays green, and its
   failed tests go to flaky.tsv. A file that gives no result (its time limit, a kill, no tests) never counts as passed.
-- It shares the 14 CPUs with the agents' runs through the queue of run-queue.sh: it holds a ticket there and never
-  waits in line. It keeps SHARE CPUs for itself, uses idle ones too while no run waits, and gives them back as its
-  files end. No file starts while memory is low.
+- It shares the 14 CPUs with the agents' runs. It runs SHARE files at a time, and more on idle CPUs while no run waits.
+  Its ticket in the queue of run-queue.sh takes only HOLD CPUs, so agents' runs start while its long files go on. The
+  CPU weight of its unit (master-sim.py) is lower than theirs: they come first, and it gets what they leave. No file
+  starts while memory is low.
 
 All files are in ~/.cache/master-sim (MASTER_SIM_DIR):
 
@@ -46,6 +47,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 CPUS = int(os.environ.get("PYTEST_REMOTE_CPUS", "14"))
 SHARE = int(os.environ.get("MASTER_SIM_SHARE", "10"))
+HOLD = int(os.environ.get("MASTER_SIM_HOLD", "6"))
 PYTEST_ARGS = ["-p", "no:xdist", "-q", "--timeout=900"]
 # The settings of the CI stages that can change what a test does or how much memory it takes.
 ENV = {
@@ -141,10 +143,8 @@ class Queue:
         with self._locked():
             others = sum(self._cost(t) for t in self.folder.glob("run-*") if t != self.ticket and self._held(t))
             waiters = any(self._held(t) for t in self.folder.glob("wait-*"))
-            limit = SHARE if waiters else CPUS
-            start = left > 0 and running < limit and running + others < CPUS
-            # The share is kept even while runs that borrowed it still use it: no new run may take it then.
-            self._write(max(running + start, min(SHARE, running + left)))
+            start = left > 0 and (running < SHARE or (not waiters and running + others < CPUS))
+            self._write(min(HOLD, running + left))
             return start
 
     def close(self):

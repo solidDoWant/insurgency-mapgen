@@ -393,31 +393,22 @@ class SharesTheQueue(unittest.TestCase):
 
     def test_it_uses_every_cpu_while_nobody_waits_and_its_share_when_a_run_does(self):
         self.assertTrue(self.queue.take(13, 5))
-        self.assertEqual(self.cost(), 14)
         self.assertFalse(self.queue.take(14, 5))
         self.ticket("wait-5.77", 3)
         self.assertFalse(self.queue.take(10, 5))
         self.assertTrue(self.queue.take(9, 5))
 
-    def test_borrowed_cpus_go_back_as_files_end(self):
-        self.ticket("wait-5.77", 3)
-        self.queue.take(12, 5)
-        self.assertEqual(self.cost(), 12)
-        self.queue.take(10, 5)
-        self.assertEqual(self.cost(), 10)
-
-    def test_it_waits_for_the_cpus_of_other_runs_and_keeps_its_share_meanwhile(self):
+    def test_it_runs_its_share_beside_other_runs_and_no_more_when_they_use_the_rest(self):
         self.ticket("run-5.77", 3)
-        self.ticket("run-6.78", 9)
-        self.assertTrue(self.queue.take(1, 20))
-        self.assertFalse(self.queue.take(2, 20))
-        self.assertEqual(self.cost(), 10)
+        self.ticket("run-6.78", 5)
+        self.assertTrue(self.queue.take(9, 20))
+        self.assertFalse(self.queue.take(10, 20))
+        self.assertFalse(self.queue.take(9, 0))
 
-    def test_the_share_shrinks_with_the_files_that_are_left(self):
-        self.queue.take(3, 0)
-        self.assertEqual(self.cost(), 3)
-        self.queue.take(0, 2)
-        self.assertEqual(self.cost(), 2)
+    def test_its_ticket_leaves_cpus_to_agents_runs_whatever_it_runs(self):
+        for running, left, cost in ((0, 50, 6), (14, 5, 6), (8, 0, 6), (3, 0, 3), (0, 2, 2)):
+            self.queue.take(running, left)
+            self.assertEqual(self.cost(), cost)
 
     def test_tickets_of_ended_runs_do_not_count(self):
         self.ticket("run-5.77", 14, held=False)
@@ -442,10 +433,10 @@ class SharesTheQueue(unittest.TestCase):
         self.assertFalse(self.queue.take(13, 5))
 
     def test_agents_runs_see_its_share(self):
-        """run-queue.sh reads the ticket: with 10 of 14 taken, a run of 4 starts and a run of 5 does not."""
+        """run-queue.sh reads the ticket: with 6 of 14 taken, runs of 8 start and no more."""
         self.queue.take(0, 50)
         script = f'source "{Path(__file__).with_name("run-queue.sh")}"; _run_queue_turn "$1" none 14 "$2"'
-        for cost, code in (("4", 0), ("5", 1)):
+        for cost, code in (("8", 0), ("9", 1)):
             done = msr.subprocess.run(["bash", "-c", script, "bash", str(self.dir / "queue"), cost])
             self.assertEqual(done.returncode, code, cost)
 
