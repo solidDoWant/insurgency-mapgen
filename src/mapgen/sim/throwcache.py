@@ -2,8 +2,8 @@
 
 The throws of a big map take minutes to fly. `saved_tables` reads them from `folder` when the file's name fits: it holds
 a digest of all that the build reads (the areas and their sight, the mesh, the targets, the theater values and the code
-of the throw flight), so a file never goes stale, it is only no longer asked for. A file is written under another name and
-then renamed. While one process builds, the others that want the same tables wait for its file."""
+of the throw flight), so a file never goes stale, it is only no longer asked for. A file is written under another name
+and then renamed. While one process builds, the others that want the same tables wait for its file."""
 
 from __future__ import annotations
 
