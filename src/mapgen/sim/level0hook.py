@@ -33,13 +33,16 @@ The functions of a level 0 work on one bot's arrays (no leading axis); `jax.vmap
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections.abc import Callable, Hashable, Sequence
+from dataclasses import dataclass
 from typing import Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
 import numpy as np
+from jax.core import Tracer
 
 from mapgen.sim import bipod, level0recoil
 from mapgen.sim import rays as ray_ring
@@ -189,9 +192,21 @@ def under_order_rules(level0: Level0, *, allow_reload_sprint: bool = False) -> L
     step later (the batch throws it on its request); fire comes back `Level0Input.draw_seconds` after the release.
     The pickup's state (`pickup_progress`) is level 0's report to level 1: the carry keeps it. The order level 0 sees
     keeps level 1's `pickup_status`, as level 0's own trainer shows it.
-    `allow_reload_sprint` is the theater's key of that name (`mapgen.sim.level0order.OrderContext`)."""
+    `allow_reload_sprint` is the theater's key of that name (`mapgen.sim.level0order.OrderContext`).
 
-    def ruled(params: Any, carry: Level0Carry, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
+    Two results for the same `level0` and `allow_reload_sprint` are equal, so their batches share compiled steps
+    (`Level0Hook.trace_key`). `level0` must be a pure function: what it reads besides its arguments must not change."""
+    return _Ruled(level0, allow_reload_sprint)
+
+
+@dataclass(frozen=True)
+class _Ruled:
+    """`under_order_rules`'s result. Every setting it reads is a field, so that two with other settings differ."""
+
+    level0: Level0
+    allow_reload_sprint: bool
+
+    def __call__(self, params: Any, carry: Level0Carry, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
         now = jnp.asarray(own.now, jnp.float32)
         sprinted_at = jnp.where(jnp.asarray(own.sprint_time) > 0, now, carry.sprinted_at)
         ctx = order_context(
@@ -207,12 +222,12 @@ def under_order_rules(level0: Level0, *, allow_reload_sprint: bool = False) -> L
             throw_kind=carry.throw_kind,
             throw_area=carry.throw_area,
             carried_throw_point=carry.throw_point,
-            allow_reload_sprint=allow_reload_sprint,
+            allow_reload_sprint=self.allow_reload_sprint,
             sprint_released=sprint_just_released(now, sprinted_at),
         )
         status, since = pickup_progress(carry, order, own)
         applied, flag, row = resolve(order, ctx)
-        intents, net = level0(params, carry.net, own, applied)
+        intents, net = self.level0(params, carry.net, own, applied)
         released = carry.throwing
         pressed = ~carry.throwing & (applied.throw_kind >= 0)
         restart = ~same_primitive(applied, carry.last_order)
@@ -232,8 +247,6 @@ def under_order_rules(level0: Level0, *, allow_reload_sprint: bool = False) -> L
             flag=jnp.asarray(flag, jnp.int32),
             row=row,
         )
-
-    return ruled
 
 
 def pickup_progress(carry: Level0Carry, order: Order, own: Level0Input) -> tuple[Any, Any]:
@@ -274,9 +287,44 @@ def scripted_level0(params: Any, carry: Any, own: Level0Input, order: Order) -> 
 
 def frozen_level0(level0: Level0, params: Any) -> Callable[[Any, Level0Input, Order], tuple[IntentArrays, Any]]:
     """`level0` with its `params` held fixed: the gradient of anything with respect to them is zero. The carry
-    passes through as `level0` returns it."""
-    fixed = jax.tree.map(jax.lax.stop_gradient, params)
-    return lambda carry, own, order: level0(fixed, carry, own, order)
+    passes through as `level0` returns it.
+
+    Two results for an equal `level0` and params with the same bytes are equal (see `under_order_rules`)."""
+    return _Frozen(level0, params)
+
+
+class _Frozen:
+    """`frozen_level0`'s result. The params are constants of a trace, so params that differ in one bit, in a type or in
+    the tree make it unequal."""
+
+    def __init__(self, level0: Level0, params: Any) -> None:
+        # A NumPy array is copied: its owner may write to it later, and a kept program has the values of today.
+        params = jax.tree.map(lambda leaf: leaf.copy() if isinstance(leaf, np.ndarray) else leaf, params)
+        self._level0 = level0
+        self._fixed = jax.tree.map(jax.lax.stop_gradient, params)
+        leaves, tree = jax.tree.flatten(params)
+        self._key = (level0, tree, tuple(_leaf_key(leaf) for leaf in leaves))
+
+    def __call__(self, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
+        return self._level0(self._fixed, carry, own, order)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _Frozen) and other._key == self._key
+
+    def __hash__(self) -> int:
+        return hash(self._key)
+
+
+def _leaf_key(leaf: Any) -> Hashable:
+    """What a trace reads of a constant: its type and its bytes. A leaf that is no array, or whose bytes cannot be read
+    here (a tracer, a typed random key), equals only itself."""
+    if not isinstance(leaf, jax.Array | np.ndarray | np.generic) or isinstance(leaf, Tracer):
+        return _Same(leaf)
+    if jnp.issubdtype(leaf.dtype, jax.dtypes.prng_key):
+        return _Same(leaf)
+    value = np.asarray(leaf)
+    digest = hashlib.sha256(value.tobytes()).digest()
+    return type(leaf), getattr(leaf, "weak_type", False), value.dtype, value.shape, digest
 
 
 # The seconds an order of level 1 takes to reach level 0: the measured live delay.
@@ -664,8 +712,8 @@ class Level0Hook:
         return (self.policies,)
 
     def trace_key(self) -> Hashable:
-        """What the tick reads as Python values. The level 0 and the hull field are held as they are: the level 0's
-        params and the field's grids are constants of the trace, so only the same objects share a program."""
+        """What the tick reads as Python values. The level 0's params and the hull field's grids are constants of the
+        trace: only a level 0 with the same params (`frozen_level0`) and the same field object share a program."""
         return (
             self.policies.trace_key(),
             self.team,
