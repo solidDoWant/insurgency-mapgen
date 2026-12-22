@@ -180,6 +180,8 @@ So make these objects one time for each file, and put tests with the same config
 
 Do not keep an environment or a compiled function for the whole session: it keeps its programs in memory for files that do not need them.
 
+Don't pin a digest of whole played rounds to show that a switch changes nothing while it is off: each correct rule change breaks it. Play twice in the same test instead, once with the switch's inputs changed, and compare the bytes. Then do the same with the switch on, to show that the test can fail. `tests/sim/test_played_values.py` holds the only values that say whether the play changed at all. It is skipped unless `PLAYED_VALUES=1` is set.
+
 ### Live tests
 
 Tests with the `corpus` or `service` marker run only when the environment has `MAPGEN_LIVE_TESTS=1`. Any other value, or no value, skips them with a message, whatever `-m` selects. `tests/conftest.py` does this check once for all tests. `make corpus-check` and `make build-check` do not set the variable. They stop and say how to set it.
