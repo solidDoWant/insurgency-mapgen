@@ -9,7 +9,7 @@ from __future__ import annotations
 import functools
 import itertools
 from collections.abc import Generator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from typing import Any, NamedTuple
 
@@ -314,6 +314,7 @@ def level1_env(
     jumping: bool = False,
     hull: bool = True,
     drawn_delay: bool = False,
+    drawn_kits: bool = False,
     **more: Any,
 ) -> Level1Env:
     """A level-1 world of `learners` and one opponent on `source`, the learners moved to `start`. The opponent stands
@@ -341,6 +342,7 @@ def level1_env(
         contract=drops,
         area_rows=6 if drops else 0,
         secondary_gun=secondary_gun,
+        drawn_kits=drawn_kits,
         heads=secondary_gun,
         sights=sights,
         jumping=jumping,
@@ -1072,10 +1074,37 @@ def _in_stance(stance: str) -> Any:
     return policy
 
 
+# A weapon and its upgrades.
+Fitted = tuple[str, tuple[str, ...]]
+
+
+def _form_index(fitted: Fitted) -> int:
+    """The row of a weapon with its upgrades in the catalogue that level 0 draws its guns from."""
+    forms = zip(level0weapons.catalogue_weapons(), level0weapons.catalogue_upgrades(), strict=True)
+    return list(forms).index(fitted)
+
+
+@contextmanager
+def every_kit_has(fitted: Fitted) -> Generator[None]:
+    """Worlds with drawn kits that are built in this block deal kits whose only gun is `fitted`."""
+    from unittest import mock  # noqa: PLC0415
+
+    from mapgen.sim import kit_table  # noqa: PLC0415
+    from mapgen.sim.kit_draw import DrawnGun  # noqa: PLC0415
+
+    real, guns = kit_table.table, (DrawnGun(*fitted),)
+
+    def table(pool: Any, kits: Any, *rest: Any) -> Any:
+        return real(pool, [replace(kit, guns=guns) for kit in kits], *rest)
+
+    with mock.patch.object(kit_table, "table", table):
+        yield
+
+
 @functools.cache
-def _kicks_level0(stance: str) -> np.ndarray:
-    """How far the view of a level 0 learner that holds the trigger in `stance` climbs in each step (steps x episodes,
-    degrees). An episode that has ended climbs no more."""
+def views_level0(stance: str, fitted: Fitted | None = None) -> np.ndarray:
+    """The view of a level 0 learner that holds the trigger in `stance` after each step (steps x episodes x yaw and
+    pitch). `fitted` is the gun whose recoil it has, if not that of its own."""
     config = level0env.Level0Config(
         batch=KICK_EPISODES,
         episode_seconds=STANCE_TICKS * TICK + 2.0,
@@ -1088,6 +1117,11 @@ def _kicks_level0(stance: str) -> np.ndarray:
         sights=stance == "sights",
     )
     state, _ = level0env.reset(jax.random.key(3), config)
+    if fitted is not None:
+        from mapgen.sim import level0draw  # noqa: PLC0415
+
+        factors = jnp.ones(len(level0draw.FACTOR_NAMES), jnp.float32)
+        state = state._replace(recoil_table=level0weapons.episode_recoil(_form_index(fitted), factors))
     assert state.order is not None
     order = state.order._replace(
         sights=jnp.ones(KICK_EPISODES, jnp.bool_) if config.sights else None,
@@ -1100,28 +1134,47 @@ def _kicks_level0(stance: str) -> np.ndarray:
         has_aim_point=jnp.zeros(KICK_EPISODES, jnp.bool_),
     )
     stepper = jax.jit(level0env.step)
-    pitches = []
+    views = []
     hold = idle_intents(KICK_EPISODES)._replace(fire=jnp.ones(KICK_EPISODES, jnp.bool_))
     for _ in range(STANCE_TICKS):
         state = stepper(level0env.with_order(state, order), hold).state
-        pitches.append(np.asarray(state.motors.pitch)[:, 0])
-    return np.diff(np.stack(pitches), axis=0)
+        views.append(np.stack([np.asarray(state.motors.yaw)[:, 0], np.asarray(state.motors.pitch)[:, 0]], axis=-1))
+    return np.stack(views)
+
+
+def _kicks_level0(stance: str) -> np.ndarray:
+    """How far the view of a level 0 learner that holds the trigger in `stance` climbs in each step (steps x episodes,
+    degrees). An episode that has ended climbs no more."""
+    return np.diff(views_level0(stance)[..., 1], axis=0)
 
 
 @functools.cache
-def _kicks_level1(stance: str) -> np.ndarray:
-    """`_kicks_level0` of level 1's learner in its default world."""
+def views_level1(stance: str, fitted: Fitted | None = None) -> np.ndarray:
+    """`views_level0` of level 1's one learner in its default world, or in a world whose drawn kits hold `fitted`."""
     source = yard(sees=True)
-    env = level1_env(source, FLOOR_START, _in_stance(stance), sights=stance == "sights", ahead=True)
+    with nullcontext() if fitted is None else every_kit_has(fitted):
+        env = level1_env(
+            source,
+            FLOOR_START,
+            _in_stance(stance),
+            sights=stance == "sights",
+            drawn_kits=fitted is not None,
+            ahead=True,
+        )
     stay = move_to_area(env, nearest_area(source, FLOOR_START))
-    pitches = []
+    views = []
     for _ in range(STANCE_TICKS):
         health = np.asarray(env.batch.state["health"]).copy()
         health[:, 1] = UNKILLABLE
         env.batch.state["health"] = health
         env.step(stay)
-        pitches.append(float(np.asarray(env.batch.state["view"])[0, 0, 1]))
-    return np.diff(pitches)
+        views.append(np.asarray(env.batch.state["view"])[0, 0])
+    return np.stack(views)
+
+
+def _kicks_level1(stance: str) -> np.ndarray:
+    """`_kicks_level0` of level 1's learner in its default world."""
+    return np.diff(views_level1(stance)[..., 1])
 
 
 def kick_share(level: str, stance: str) -> float:
@@ -1836,13 +1889,15 @@ UNHURT = 1e4  # health no round uses up, so a round's whole damage counts
 class RoundCase(NamedTuple):
     """Rounds fired at the chest of a standing target in no armour: the gun, the distance, the aim error knob (degrees)
     whether the gun's own spread is played, and the rounds that the gun fires in the one step (its magazine holds no
-    more, and its fire cycle must be shorter than a step for a second one)."""
+    more, and its fire cycle must be shorter than a step for a second one). A gun with `upgrades` comes from a drawn
+    kit at level 1."""
 
     weapon: str
     distance: float
     aim_spread: float
     gun_spread: bool
     rounds: int = 1
+    upgrades: tuple[str, ...] = ()
 
 
 @functools.cache
@@ -1870,7 +1925,7 @@ def rounds_level0(case: RoundCase) -> np.ndarray[Any, Any]:
     from mapgen.sim import level0loadout  # noqa: PLC0415
 
     state, action, stepper = _draw_batch()
-    index = jnp.full(SEEDED_ROUNDS, level0weapons.catalogue_index(case.weapon), jnp.int32)
+    index = jnp.full(SEEDED_ROUNDS, _form_index((case.weapon, case.upgrades)), jnp.int32)
     factors = jnp.ones_like(state.weapon_factors)
     tables = jax.vmap(level0weapons.episode_guns)(index, factors)
     gun = jax.vmap(level0weapons.gun_start)(tables)
@@ -2042,11 +2097,18 @@ def rounds_level1(case: RoundCase) -> np.ndarray[Any, Any]:
     from mapgen.sim import level1env as level1module  # noqa: PLC0415
     from mapgen.sim.jaxguns import agent_tables  # noqa: PLC0415
 
-    with mock.patch.object(level1module, "attacker_weapons", lambda count: [case.weapon] * count):
-        env = level1_env(yard(), FLOOR_START)
+    rows = jnp.arange(2)
+    if case.upgrades:
+        with every_kit_has((case.weapon, case.upgrades)):
+            env = level1_env(yard(), FLOOR_START, drawn_kits=True)
+        # Row 0 is the empty hand.
+        rows = jnp.ones(2, jnp.int32)
+    else:
+        with mock.patch.object(level1module, "attacker_weapons", lambda count: [case.weapon] * count):
+            env = level1_env(yard(), FLOOR_START)
     engagement: Any = level1_engagement(env)
     engagement._bullets.aim_spread = jnp.full(2, case.aim_spread, jnp.float32)
-    tables = agent_tables(engagement._guns, jnp.arange(2))
+    tables = agent_tables(engagement._guns, rows)
     if not case.gun_spread:
         tables = tables._replace(spread_tan=jnp.zeros_like(tables.spread_tan))
     core = {name: leaf[0] for name, leaf in env.batch.state.items()}
@@ -2062,7 +2124,7 @@ def rounds_level1(case: RoundCase) -> np.ndarray[Any, Any]:
     }
 
     hook = next(h for h in env.batch.hooks if isinstance(h, Level0Hook))
-    recoil = jax.tree.map(lambda leaf: leaf[0], hook.recoil_tables)
+    recoil = jax.tree.map(lambda leaf: leaf[rows[0]], hook.recoil_tables)
 
     def health_lost(key: Any) -> Any:
         # The hook gives each round of the step the kicks of the rounds before it.
@@ -2071,7 +2133,7 @@ def rounds_level1(case: RoundCase) -> np.ndarray[Any, Any]:
             {**core, "kick_between": jnp.asarray(core["kick_between"]).at[0].set(kicks)},
             {},
             key=key,
-            guns={"shots": jnp.asarray([case.rounds, 0], jnp.int32), "shot_at": jnp.zeros(2), "kit": jnp.arange(2)},
+            guns={"shots": jnp.asarray([case.rounds, 0], jnp.int32), "shot_at": jnp.zeros(2), "kit": rows},
             tables=tables,
             has=jnp.asarray([True, False]),
             target=jnp.asarray([1, 0], jnp.int32),

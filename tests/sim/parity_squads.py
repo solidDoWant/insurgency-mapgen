@@ -7,7 +7,7 @@ because its commander orders it. Nobody walks or shoots, and nobody comes back t
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from types import SimpleNamespace
 from typing import Any, Final, NamedTuple
 
@@ -24,6 +24,7 @@ from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.grenadeenv import RELEASE
 from mapgen.sim.jaxexplosives import NO_CHARGE, JaxExplosives
 from mapgen.sim.jaxguns import TACTICAL
+from mapgen.sim.jaxsuppression import HOLD_SECONDS
 from mapgen.sim.level0hook import PICKUP_HAS, PICKUP_KIND, PICKUP_POINT
 from mapgen.sim.level1env import Level0Plug, Level1Config, Level1Env, Level1Episode
 from mapgen.sim.settings import GameSettings, Level0Knobs
@@ -73,8 +74,8 @@ class Scene(NamedTuple):
     the teammate is ordered to take a gun of its own kind at step `USE`, which lies in its view. `reborn`: the step at
     which the thrower lives again. `asks_gun`: from the start, the thrower waits for the gun that its enemies carry.
     `leaves_after`: the steps after the throw began at which the thrower stands `OUT_OF_REACH`. `then_frag`: the step
-    from which the thrower asks for a frag at `THERE` instead. `health`: what each bot starts with. The thrower asks at
-    every step to set off a charge."""
+    from which the thrower asks for a frag at `THERE` instead. `health`: what each bot starts with. `suppressed`: the
+    suppression that a round has just given to each bot. The thrower asks at every step to set off a charge."""
 
     kind: int = FRAG
     target: Point = THERE
@@ -90,6 +91,7 @@ class Scene(NamedTuple):
     leaves_after: int | None = None
     then_frag: int | None = None
     health: float = 100.0
+    suppressed: float = 0.0
 
 
 def _around(distance: float, middle: Point = THERE) -> tuple[Point, Point, Point]:
@@ -117,6 +119,7 @@ SCENES: Final[dict[str, Scene]] = {
     "reborn": Scene(dies_after=16, reborn=60),
     "new_gun": Scene(dies_after=16, reborn=60, asks_gun=True),
     "quiet": Scene(kind=NOTHING),
+    "suppressed": Scene(kind=NOTHING, suppressed=80.0),
     "attackers_die": Scene(kind=NOTHING, carries=3, dead=(THROWER, MATE)),
     "defenders_die": Scene(kind=NOTHING, dead=(FOE, ARMOURED_FOE)),
     "crowded": Scene(kind=NOTHING, dead=(FOE,), crowded=True),
@@ -138,8 +141,9 @@ LAUNCHER_ROUNDS: Final = tuple(name for name in NAMES if name.startswith("launch
 
 class Played(NamedTuple):
     """What one round showed after each step (steps x ...): the health of the four bots, the items of the thrown kind
-    the thrower still has, and where the last blast that struck each bot went off (NaN before one did). `began` is the
-    step at which the thrower's count fell, or `STEPS` when it never did. `charge`: a charge of the thrower lies."""
+    the thrower still has, where the last blast that struck each bot went off (NaN before one did), and the suppression
+    of the four bots. `began` is the step at which the thrower's count fell, or `STEPS` when it never did. `charge`: a
+    charge of the thrower lies."""
 
     health: np.ndarray[Any, Any]
     left: np.ndarray[Any, Any]
@@ -148,6 +152,7 @@ class Played(NamedTuple):
     items: dict[str, np.ndarray[Any, Any]]  # steps x places for items
     guns: dict[str, np.ndarray[Any, Any]]  # steps x bots
     charge: np.ndarray[Any, Any]
+    suppression: np.ndarray[Any, Any]
 
     @property
     def began(self) -> int:
@@ -214,6 +219,9 @@ def _set_up(env: Any) -> None:
             kind[r], held[r], places[r] = jaxdrops.GRENADE, 1, HERE
         health[r] = np.where(health[r] > 0.0, scene.health, 0.0)
     env.batch.state["health"], env.batch.state["alive"] = health, alive
+    level = np.asarray([[t.suppressed] * 4 for t in scenes], np.float32)
+    env.batch.state["suppression"] = level
+    guns["suppression_hold"] = np.where(level > 0.0, HOLD_SECONDS, 0.0).astype(np.float32)
     asks: Any = np.asarray([t.asks_gun for t in scenes])
     pending = np.asarray(guns["gun_pending"]).copy()
     pending[asks, THROWER] = np.asarray(guns["gun_kit"])[asks, FOE]
@@ -276,6 +284,7 @@ def _play(env: Any, step: Callable[[int], None]) -> dict[str, Played]:
             "items": {name: guns[f"item_{name}"] for name in jaxdrops.ItemTables._fields},
             "guns": {name: guns[f"gun_{name}"] for name in GUN_FIELDS},
             "charge": np.asarray(_hook(env)["charge_state"])[:, THROWER] != NO_CHARGE,
+            "suppression": state["suppression"],
         }
         seen.append(jax.tree.map(lambda leaf: np.asarray(leaf).copy(), now))
 
@@ -435,18 +444,18 @@ def _dress(env: Any) -> None:
     engagement["armour_groups"] = np.asarray(ARMOUR_FACTORS, np.float32)[worn]
 
 
-def health_behind(level: str) -> tuple[float, float]:
-    """The health that one round of the teammate takes from an enemy straight ahead and from the enemy behind it, by the
-    level's own engagement. The teammate's gun is a rifle: its rounds go through a body. Nobody wears armour, and the
-    round has no error."""
+def _one_round(level: str, places: Sequence[tuple[float, float]]) -> tuple[Any, Any]:
+    """The state after one round of the teammate along +x, by the level's own engagement, and the suppression that the
+    round gives each bot. `places` is where the bots stand. The teammate's gun is a rifle: its rounds go through a body.
+    Nobody wears armour, and the round has no error."""
     env = _env_level1() if level == "level1" else _env_level2()
     engagement = world.level1_engagement(env)
     core = {name: jnp.asarray(leaf[0]) for name, leaf in env.batch.state.items()}
-    places = jnp.asarray([(x, y, 0.0) for x, y in ((0.0, 200.0), (0.0, 0.0), (150.0, 0.0), (210.0, 0.0))], jnp.float32)
+    stand = jnp.asarray([(x, y, 0.0) for x, y in places], jnp.float32)
     nobody, everybody = jnp.zeros(4, jnp.int32), jnp.ones(4, jnp.bool_)
     core |= {
-        "positions": places,
-        "shot_from": places,
+        "positions": stand,
+        "shot_from": stand,
         "view": jnp.asarray([(0.0, 0.0) if bot == MATE else (np.nan, np.nan) for bot in range(4)], jnp.float32),
         "health": jnp.full(4, 1000.0, jnp.float32),
         "alive": everybody,
@@ -454,7 +463,7 @@ def health_behind(level: str) -> tuple[float, float]:
         **{name: jnp.zeros(4, jnp.bool_) for name in ("crouched", "prone", "protected") if name in core},
         **{name: jnp.zeros_like(core[name]) for name in ("aim_punch", "kick_ahead") if name in core},
     }
-    after, *_ = engagement._bullet_hits(
+    after, *_, hits = engagement._bullet_hits(
         core,
         {
             "aim_group": jnp.full(4, HIT_GROUPS.index("chest"), jnp.int32),
@@ -473,8 +482,34 @@ def health_behind(level: str) -> tuple[float, float]:
         distance=jnp.full(4, 150.0, jnp.float32),
         walls=jnp.where(jnp.eye(4, dtype=jnp.bool_), jnp.inf, 0.0),
     )
+    return after, hits.gained
+
+
+def health_behind(level: str) -> tuple[float, float]:
+    """The health that one round of the teammate takes from an enemy straight ahead and from the enemy behind it."""
+    after, _ = _one_round(level, ((0.0, 200.0), (0.0, 0.0), (150.0, 0.0), (210.0, 0.0)))
     lost = 1000.0 - np.asarray(after["health"])
     return float(lost[FOE]), float(lost[ARMOURED_FOE])
+
+
+def suppression_of_a_round(level: str) -> np.ndarray[Any, Any]:
+    """The suppression that a round gives each bot: a teammate at its side, the shooter, an enemy 25 units beside its
+    line and one 50 units beside it. Then the level of an enemy after each of 30 steps, from the round that brought it
+    to 80 on: it holds and falls."""
+    _, gained = _one_round(level, ((200.0, 30.0), (0.0, 0.0), (300.0, -25.0), (400.0, 50.0)))
+    rise = np.asarray(gained)
+    assert rise[FOE] > rise[ARMOURED_FOE] > 0.0
+    kept = of(level)["suppressed"].suppression[:30, FOE]
+    assert kept[5] == kept[0] > kept[-1]
+    return np.concatenate([rise, kept])
+
+
+def suppression_of_a_blast(level: str) -> np.ndarray[Any, Any]:
+    """The suppression of the three bots around a frag in the step of the blast and in each of the 5 after it."""
+    shot = of(level)["frag"]
+    after = shot.suppression[shot.began + int(shot.went_off()) :][:6, MATE:]
+    assert after.max() > 0.0
+    return after
 
 
 class Reference(NamedTuple):

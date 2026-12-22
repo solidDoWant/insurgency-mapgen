@@ -126,6 +126,8 @@ IMPORTED_NOT_PLAYED: Final[dict[tuple[str, str], str]] = {
     ("w45.grenade_bounce", "level1"): "a throw is cooked to go off as it lands",
     ("w45.grenade_bounce", "level2"): "a throw is cooked to go off as it lands",
     ("stock_bot.teammate_in_line", "level1"): "no bot of level 1 plays as one of the game's own bots",
+    ("w58.suppression_sway", "level1"): "no round reads the sway",
+    ("w58.suppression_sway", "level2"): "no round reads the sway",
     ("w37.penetration", "level0"): "level 0 has one opposing body, so a round meets nobody behind it",
 }
 
