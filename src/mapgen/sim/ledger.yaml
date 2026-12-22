@@ -1655,15 +1655,24 @@ rows:
     parity_case: none
     used_by: [level0]
     owner: "#4505: the owner wants it played (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
-  - id: explosives.deafness
-    rule: "A blast or a flash deafens a player for a time."
+  - id: explosives.screen_shake
+    rule: "A blast shakes the screen of the players near it."
     source: not_modelled
-    value: "no deafness. The rule was not read in the library."
+    value: "no shake. Static read of `UTIL_ScreenShake`: the server sends each player in the shake radius an amplitude (at most 16, falling to 0 at the edge). The player's game moves the eye point by at most that many units, back and forth, and rolls the view. It turns neither the pitch nor the yaw, and the server's bullets do not follow it. No model input has a roll, and the average of the movement is 0, so there is nothing for a bot to correct."
     implemented_at: []
     engine_check: none
-    parity_case: none
+    parity_case: not_modelled
     used_by: [level0]
-    owner: "#4505: the owner wants it played (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
+    owner: "#4505: left out for the reason in the value. This is an agent's decision of 2026-12-22, not the owner's"
+  - id: explosives.deafness
+    rule: "A blast or a flash deafens a player for a time."
+    source: engine
+    value: "Static read of `CINSRules::RadiusDamage`, `CFlashBangGrenade::DoDeafenEffect` and `CINSPlayer::Deafen`, with the numbers of the sound presets they start. A blast deafens everyone it does damage to, 0.3 s later, for 3 s. The two fire grenades deafen nobody (theater key `Deafen`). A flash does so 0.25 s later by distance: under 600 units for 1.6 s with only a ringing, under 800 for 1 s, under 1000 for 1.5 s. The gain of the other presets is 0.5. A shot is heard where half its gain is still above the least gain. Of every other sound it halves the hearing range (the amplitude falls with one over the distance). A bot also knows how deaf it is (`own_deaf`). Not played: the low-pass filter (1000 Hz after a blast), the fade-out, and a flash through a thin wall. The call of a teammate that saw a grenade still comes through. The server reads the theater key `explosion_deafen_radius_factor` but nothing in it uses the value."
+    implemented_at: [mapgen.sim.deafness.hearing]
+    engine_check: tests/sim/test_deafness.py::test_a_flash_deafens_by_the_distance_as_the_game_does
+    parity_case: none
+    used_by: [level1]
+    owner: "#4505"
   - id: w48.blast_damage
     rule: "A blast does its damage times one minus distance over radius to each living player that its line reaches."
     source: engine

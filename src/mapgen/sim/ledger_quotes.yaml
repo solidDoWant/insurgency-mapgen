@@ -6,6 +6,7 @@ tests/sim/test_attachments.py::test_a_fast_action_shortens_only_the_cocking_step
 tests/sim/test_batch_fire_perception.py::test_a_silenced_shot_is_not_heard_where_a_loud_one_is: "the sound scripts: 110 dB, 94 dB with a silencer; the engine's range, 100 units for each dB above 50"
 tests/sim/test_bipod.py::test_a_bot_ordered_at_a_ledge_deploys_and_sways_less_only_at_the_right_height: "static read of `CINSWeapon::CanBipod`; the theater sway fraction 0.25"
 tests/sim/test_blast_suppression.py::test_an_armoured_and_an_unarmoured_agent_take_the_same_blast_damage: "`armour.applies_to_blasts` of the golden file: a blast ignores armour"
+tests/sim/test_deafness.py::test_a_flash_deafens_by_the_distance_as_the_game_does: "static read of `CFlashBangGrenade::DoDeafenEffect`: under 600, 800 and 1000 units"
 tests/sim/test_engine_rule_checks.py::test_a_bot_spawns_with_the_engines_100_health_and_does_not_heal_by_itself: "static read of `CINSPlayer::SharedSpawn`: 100"
 tests/sim/test_engine_rule_checks.py::test_a_player_blocks_a_player_of_the_other_team_and_not_a_teammate: "static read of `CINSPlayer::ShouldCollide` and `CINSPlayer::PlayerSolidMask`"
 tests/sim/test_engine_rule_checks.py::test_the_view_stops_89_degrees_up_and_down_and_the_yaw_wraps: "static read of the default of `cl_pitchup` and `cl_pitchdown`: 89"

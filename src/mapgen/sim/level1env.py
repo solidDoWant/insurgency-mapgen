@@ -47,7 +47,16 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import bullet_damage, bullet_pierce, firesight, kit_values, theater_values, weapon_stats, weaponlights
+from mapgen.sim import (
+    bullet_damage,
+    bullet_pierce,
+    deafness,
+    firesight,
+    kit_values,
+    theater_values,
+    weapon_stats,
+    weaponlights,
+)
 from mapgen.sim import glare as glare_module
 from mapgen.sim import grenadeperception as grenades
 from mapgen.sim.agentspec import AgentSpec
@@ -679,6 +688,9 @@ class Observation(NamedTuple):
     # With `Level1Config.live_grenades` (else None), R x L x L: teammate j shouted "grenade!" after seeing one,
     # `CHANNELS.sighting_delay` ago. It says nothing of where, what kind or when it goes off.
     ally_saw_grenade: Any = None
+    # With `Level1Config.live_grenades` (else None), R x L: how deaf a blast or a flash has left the learner now, from 0
+    # (it hears as always) to 1 (it hears nothing). Its ears ring, so it knows (`mapgen.sim.deafness`).
+    own_deaf: Any = None
     # With `Level1Config.fire_rows` (else None), R x L x `FIRE_SLOTS`, nearest fire first, an empty slot all 0 and
     # false. The fires the learner sees (its area sees the fire's area, no smoke cloud is on the line from its eye
     # and no flash blinds it) or a teammate told it of: where each burns relative to the learner (x 3) and the
@@ -820,6 +832,8 @@ class OwnState(NamedTuple):
     conflict_rows: Any = None
     # With `Level1Config.fire_rows` (else None): R x L, how many flames burn on the learner itself, which it feels.
     own_flames: Any = None
+    # With `Level1Config.live_grenades` (else None): R x L, how deaf the learner is now, which it notices.
+    own_deaf: Any = None
     # With `Level1Config.contract` (else None): the reserved resupply and kit columns of `Observation`.
     resupply_in: Any = None
     supply_budget: Any = None
@@ -998,6 +1012,7 @@ def observe(knowledge: Knowledge) -> Observation:
         flame_heard_distance=seen.flame_heard_distance,
         flame_heard_known=seen.flame_heard_known,
         own_flames=own.own_flames,
+        own_deaf=own.own_deaf,
         ally_mask=known.ally_mask,
         enemy_position=memory.enemy_position,
         enemy_seen_ago=memory.enemy_seen_ago,
@@ -1796,6 +1811,7 @@ class Level1Env:
                     else None
                 ),
                 **own_flames,
+                **(self._own_deaf(players) if self.config.live_grenades else {}),
                 **{n: reserved[n] for n in OWN_RESERVED if n in reserved},
                 **(self._order_reading(team, players, position) if self.config.contract else {}),
             ),
@@ -2324,6 +2340,11 @@ class Level1Env:
             "grenade_heard_known": to_device(heard.known),
         }
 
+    def _own_deaf(self, players: np.ndarray[Any, Any]) -> dict[str, Any]:
+        """R x L: how deaf each of `players` is now, 0 to 1."""
+        hears = deafness.hearing(np, self.batch.state, int(self.batch.tick))
+        return {"own_deaf": jnp.asarray(1.0 - hears[:, players])}
+
     def grenade_callout_heard(self) -> np.ndarray[Any, Any]:
         """R x A: a living teammate called "grenade!" as the snapshot `CHANNELS.sighting_delay` ago shows it, and the
         agent is alive. The call says nothing of which grenade."""
@@ -2395,9 +2416,10 @@ class Level1Env:
         distance = np.linalg.norm(gap, axis=-1)
         reaches = np.asarray([float(hearing_range(values[k].sound_db)) for k in FIRE_KINDS])
         reach_each = reaches[kind - FIRE]  # R x F
-        reach = reach_each[:, None, :]
+        hearing = deafness.hearing(np, state, tick)
+        reach = reach_each[:, None, :] * hearing[:, players, None]
         live = burning[:, None, :] & alive[:, :, None]
-        seen, heard = live & told, live & (distance <= reach)
+        seen, heard = live & told, live & (distance <= reach) & (reach > 0.0)
         order_seen = np.argsort(np.where(seen, distance, np.inf), axis=-1, kind="stable")[..., :FIRE_SLOTS]
         order_heard = np.argsort(np.where(heard, distance, np.inf), axis=-1, kind="stable")[..., :FIRE_SLOTS]
 
@@ -3402,6 +3424,7 @@ class Level1Env:
             tick=tick,
             positions=np.asarray(state["positions"]),
             alive=np.asarray(state["alive"]),
+            hearing=deafness.hearing(np, state, tick),
         )
         self._landing_heard = np.where(landing[:, None, :], heard[..., : landing.shape[1]], self._landing_heard)
 

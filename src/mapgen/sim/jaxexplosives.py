@@ -44,7 +44,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import turning, viewpunch
+from mapgen.sim import deafness, turning, viewpunch
 from mapgen.sim.agentspec import SimCoreError
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import (
@@ -524,6 +524,10 @@ class JaxExplosives(ExplosiveSettings):
             batch.state["blind_peak"] = np.zeros((rounds, agents), dtype=np.float32)
             batch.state["blind_from"] = np.zeros((rounds, agents), dtype=np.int32)
             batch.state["blind_ticks"] = np.zeros((rounds, agents), dtype=np.int32)
+        # From when to when each agent is deafened, and how much it still hears (`mapgen.sim.deafness`).
+        batch.state["deaf_start"] = np.zeros((rounds, agents), dtype=np.int32)
+        batch.state["deaf_end"] = np.zeros((rounds, agents), dtype=np.int32)
+        batch.state["deaf_share"] = np.ones((rounds, agents), dtype=np.float32)
         # Where the last blast that struck each agent went off, and its tick (-1 for none): the hit direction.
         batch.state["blast_from"] = np.full((rounds, agents, 3), np.nan, dtype=np.float32)
         batch.state["blast_hit_tick"] = np.full((rounds, agents), -1, dtype=np.int32)
@@ -787,6 +791,7 @@ class JaxExplosives(ExplosiveSettings):
         blast_rise = jnp.zeros(alive.shape, jnp.float32)
         eyes = batch._eyes(core)
         punch = jnp.full(alive.shape, jnp.nan, jnp.float32)
+        deaf = deafness.Deafness(*(core[k] for k in deafness.KEYS))
         flash = self.features.flash
         if flash:
             if self.view_turns and "view_memory_tick" in core:
@@ -1081,6 +1086,8 @@ class JaxExplosives(ExplosiveSettings):
             blast_hit_tick = jnp.where(struck, tick, blast_hit_tick)
             burns = (kind == FIRE) | (kind == INCENDIARY)
             punch = viewpunch.strongest(punch, viewpunch.blast_pitch(jnp.where(struck & ~burns, strength, 0.0)))
+            # The theater turns the deafening of the two fire grenades off.
+            deaf = deafness.after_blast(jnp, deaf, struck & ~burns, tick)
             blast_rise = blast_rise + jnp.where(struck & ~burns, SUPPRESSION_RISE, 0.0)
             killed = struck & (health <= 0.0)
             kills = kills + killed.sum().astype(jnp.int32)
@@ -1118,6 +1125,8 @@ class JaxExplosives(ExplosiveSettings):
             if flash:
                 flashes = off & (kind == FLASH)
                 sees = (shares[i] > 0.0) & alive
+                ears = jnp.linalg.norm(positions - centre, axis=-1)
+                deaf = deafness.after_flash(jnp, deaf, ears, flashes & sees, tick)
                 after = flash_blinds(jnp, eyes, yaw, centre, sees, tick=tick, blind=blind)
                 rise = flash_rise(jnp, eyes, yaw, centre, sees)
                 blast_rise = blast_rise + jnp.where(flashes, rise, 0.0)
@@ -1144,6 +1153,7 @@ class JaxExplosives(ExplosiveSettings):
         core["hands_free_at"] = hands_free_at
         core["blast_strike_tick"] = jnp.where(blast_rise > 0.0, tick, core["blast_strike_tick"])
         core["blast_rise"] = jnp.where(blast_rise > 0.0, blast_rise, core["blast_rise"])
+        core.update(zip(deafness.KEYS, deaf, strict=True))
         if "blast_punch" in core:
             core["blast_punch"] = punch
         if flash:

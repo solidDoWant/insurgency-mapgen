@@ -102,14 +102,15 @@ def gunshot_gain(level_db: Any, distance: Any) -> Any:
     return near * air / jnp.maximum(distance, 1.0)
 
 
-def gunshot_range(level_db: Any) -> Any:
-    """The distance (Hammer units) past which a shot of `level_db` is below `HEARD_GAIN`. The gain only falls with the
-    distance, so halving an interval finds it."""
-    level = jnp.asarray(level_db, jnp.float32)
+def gunshot_range(level_db: Any, hearing: Any = 1.0) -> Any:
+    """The distance (Hammer units) past which a shot of `level_db` is below `HEARD_GAIN` for a player that hears the
+    share `hearing` of its gain (`mapgen.sim.deafness`). The gain only falls with the distance, so halving an interval
+    finds it."""
+    level, share = jnp.broadcast_arrays(jnp.asarray(level_db, jnp.float32), jnp.asarray(hearing, jnp.float32))
     low, high = jnp.zeros_like(level), jnp.full_like(level, 65536.0)
     for _ in range(24):
         middle = (low + high) / 2.0
-        heard = gunshot_gain(level, middle) > HEARD_GAIN
+        heard = share * gunshot_gain(level, middle) > HEARD_GAIN
         low, high = jnp.where(heard, middle, low), jnp.where(heard, high, middle)
     return low
 
@@ -187,12 +188,14 @@ def observe_fire(
     walled: Any | None = None,
     key: Any,
     noise: PositionNoise | None = None,
+    hearing: Any = None,
 ) -> FireBuffers:
     """The buffers after one tick of `shots`.
 
     `players` is the P agent ids; `positions` is A x 3 (every agent); `yaw` and `alive` are P. The line of
     sight from each player to each shot's impact point and origin is `impact_visible` and `origin_visible`
-    (P x S). `walled` (P x S) tells where a wall is between the player and the shooter; None is no walls."""
+    (P x S). `walled` (P x S) tells where a wall is between the player and the shooter; None is no walls. `hearing`
+    (P, or None for 1) is the share of a sound's gain that each player hears (`mapgen.sim.deafness`)."""
     now = jnp.asarray(now, jnp.float32)
     eyes = positions[players]
     live = shots.live[None, :] & alive[:, None] & (shots.shooter[None, :] != players[:, None])
@@ -200,14 +203,15 @@ def observe_fire(
     # Heard: inside the hearing range of the shot's sound level, measured to the shooter.
     to_shooter = shots.origin[None, :, :] - eyes[:, None, :]
     distance = jnp.linalg.norm(to_shooter, axis=-1)
-    reach = gunshot_range(shots.level_db)
-    heard = live & (distance <= reach[None, :])
+    share = (jnp.ones(players.shape[0]) if hearing is None else jnp.asarray(hearing))[:, None]
+    reach = gunshot_range(shots.level_db[None, :], share)
+    heard = live & (distance <= reach) & (reach > 0.0)
     if walled is not None:
-        heard = heard & (~walled | (distance <= gunshot_range(shots.level_db - WALL_DB)[None, :]))
+        heard = heard & (~walled | (distance <= gunshot_range(shots.level_db[None, :] - WALL_DB, share)))
     nearest = jnp.argmin(jnp.where(heard, distance, jnp.inf), axis=1)
     rows = jnp.arange(players.shape[0])
     take_heard = heard[rows, nearest]
-    far = jnp.clip(distance[rows, nearest] / jnp.minimum(reach[nearest], 1e9), 0.0, 1.0)
+    far = jnp.clip(distance[rows, nearest] / jnp.clip(reach[rows, nearest], 1.0, 1e9), 0.0, 1.0)
     k_bearing, k_distance = jax.random.split(key)
     bearing_sd = BEARING_NOISE[0] + (BEARING_NOISE[1] - BEARING_NOISE[0]) * far
     distance_sd = DISTANCE_NOISE[0] + (DISTANCE_NOISE[1] - DISTANCE_NOISE[0]) * far

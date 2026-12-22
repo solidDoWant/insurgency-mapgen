@@ -77,6 +77,7 @@ from mapgen.analyze.output import dumps
 from mapgen.sim import (
     areagrid,
     bullet_damage,
+    deafness,
     fireperception,
     jaxcache,
     jaxsuppression,
@@ -3921,6 +3922,7 @@ class JaxPolicies:
         seen_from = batch.point_sight(core, shots.impact, end, tick)
         walled = ~batch.no_wall(core, batch._eyes(core), area)
         now = jnp.asarray(tick, jnp.float32) * jnp.float32(TICK)
+        hearing = deafness.hearing(jnp, core, tick)
         out: State = {f"{_FIRE}view_yaw": yaw, f"{_FIRE}view_from": positions}
         for team, players in self._players.items():
             p = jnp.asarray(players)
@@ -3940,6 +3942,7 @@ class JaxPolicies:
                 walled=walled[p],
                 key=jax.random.fold_in(key, _FIRE_STREAM + team),
                 noise=self.position_noise,
+                hearing=None if hearing is None else hearing[p],
             )
             out.update({f"{_FIRE}{name}.{team}": value for name, value in updated._asdict().items()})
         return out
