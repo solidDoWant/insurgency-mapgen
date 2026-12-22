@@ -4921,7 +4921,9 @@ class JaxPolicies:
         self._lights = self.fire_perception and any(
             bool(np.any(np.asarray(t.flashlight)) or np.any(np.asarray(t.laser))) for t in tables
         )
-        self._tracers = self.fire_perception and any(bool(np.any(np.asarray(t.tracer))) for t in tables)
+        # A hook that changes kits during a round can bring in a gun that the batch did not have at first.
+        changes = any(getattr(h, "changes", False) for h in batch.hooks)
+        self._tracers = self.fire_perception and (changes or any(np.any(np.asarray(t.tracer)) for t in tables))
         if self._lights or self._tracers:
             # Lights, and the line of a tracer, are seen along open lines, whatever hides the body of their user.
             batch.state["open_line"] = np.zeros((rounds, len(batch.team), len(batch.team)), dtype=bool)
