@@ -1138,9 +1138,23 @@ def test_a_table_and_slots_of_two_theaters_are_refused(monkeypatch: pytest.Monke
     from mapgen.sim import weapon_slots  # noqa: PLC0415
 
     other = {**weapon_slots.load(), "theater": {"file": "other.theater", "merged_sha256": "0" * 64}}
-    monkeypatch.setattr(weapon_slots, "load", lambda: other)
+    monkeypatch.setattr(weapon_slots, "load", lambda _path: other)
     with pytest.raises(ws.WeaponStatsError, match="different theaters"):
         ws.load()
+
+
+def test_a_table_written_to_another_path_loads_with_its_own_slots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "default.theater").write_text(THEATER, encoding="latin-1")
+    (tmp_path / "base.theater").write_text(BASE, encoding="latin-1")
+    # The small theater has values that are the same for every weapon, which the command would refuse.
+    monkeypatch.setattr(ws, "constant_scales", lambda _doc: [])
+    out = tmp_path / "out.json"
+    assert ws.main([str(tmp_path / "default.theater"), str(out)]) == 0
+    slots = ws.load(out)[ws.SLOTS_KEY]
+    assert slots["theater"]["file"] == "default.theater"
+    assert slots["theater"] != ws.load()[ws.SLOTS_KEY]["theater"]
 
 
 def test_a_gear_with_extra_ammo_gives_a_round_by_round_weapon_loose_rounds_by_the_tube() -> None:

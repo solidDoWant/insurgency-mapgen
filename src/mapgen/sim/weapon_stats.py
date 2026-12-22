@@ -399,6 +399,13 @@ def _stats_json(doc: Mapping[str, Any]) -> bytes:
     return dumps({k: v for k, v in doc.items() if k != SLOTS_KEY})
 
 
+def _slots_file(table_file: Path) -> Path:
+    """Where the weapon slots of the table at `table_file` are written and read."""
+    return (
+        weapon_slots.SLOTS_FILE if table_file == TABLE_FILE else table_file.with_name(f"{table_file.stem}_slots.json")
+    )
+
+
 def load(path: Path = TABLE_FILE) -> dict[str, Any]:
     """The table at `path`, with the weapon slots of the same theater under `SLOTS_KEY`. Raises `WeaponStatsError`
     when its schema or its layout is not this module's, or when the slots were read from another theater."""
@@ -408,9 +415,10 @@ def load(path: Path = TABLE_FILE) -> dict[str, Any]:
     layout = {"version": LAYOUT_VERSION, "weapon": list(LAYOUT), "armour": list(ARMOUR_LAYOUT)}
     if doc.get("layout") != layout:
         raise WeaponStatsError(f"{path} was written for another vector layout; regenerate it")
-    slots = weapon_slots.load()
+    slots_file = _slots_file(path)
+    slots = weapon_slots.load(slots_file)
     if slots["theater"] != doc["theater"]:
-        raise WeaponStatsError(f"{path} and {weapon_slots.SLOTS_FILE} hold different theaters; regenerate them")
+        raise WeaponStatsError(f"{path} and {slots_file} hold different theaters; regenerate them")
     return {**doc, SLOTS_KEY: slots}
 
 
@@ -1043,8 +1051,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"these values are the same for every weapon, so their slot always reads 0: {constant}", file=sys.stderr)
         return 1
     out.write_bytes(_stats_json(doc))
-    slots_out = weapon_slots.SLOTS_FILE if out == TABLE_FILE else out.with_name(f"{out.stem}_slots.json")
-    slots_out.write_bytes(dumps(doc[SLOTS_KEY]))
+    _slots_file(out).write_bytes(dumps(doc[SLOTS_KEY]))
     return 0
 
 

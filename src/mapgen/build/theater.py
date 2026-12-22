@@ -253,12 +253,12 @@ class Record:
     missing: list[str] = field(default_factory=list)
 
 
-# Fields per section: a field is a key path inside the definition. A field ending in "/*" takes every value
-# in that block (a curve such as damage by distance, or the recoil block), keyed by the value's own name.
-# Lists are repeated keys whose values are names of other definitions.
 # The weapon slots of the engine in its own order (the token table that ``StringToWeaponSlot`` reads, at 0xb10180 in
 # the library named in the module docstring). A gear item can change the capacity of each and add ammunition to it.
 WEAPON_SLOTS: Final = ("primary", "secondary", "melee", "explosive")
+# Fields per section: a field is a key path inside the definition. A field ending in "/*" takes every value
+# in that block (a curve such as damage by distance, or the recoil block), keyed by the value's own name.
+# Lists are repeated keys whose values are names of other definitions.
 WEAPON_FIELDS: Final = (
     "rounds_per_minute",
     "weapon_slot",
