@@ -815,6 +815,8 @@ class JaxBatch:
             # has it on.
             "siderail_kind": np.zeros((rounds, count), dtype=np.int32),
             "siderail_on": np.zeros((rounds, count), dtype=bool),
+            # Published with them: what the upgrades of each held gun add to the reach that a near wall blocks, units.
+            "gun_length": np.zeros((rounds, count), dtype=np.float32),
             # Published by the engagement model: the rounds each agent fired this tick, which a level 0 motor turns
             # into recoil on its next step.
             "shots_fired": np.zeros((rounds, count), dtype=np.int32),
@@ -2865,6 +2867,7 @@ class JaxEngagement:
                 "round_by_round": jnp.asarray(tables.by_round, jnp.bool_),
                 "draw_seconds": tables.draw,
                 "siderail_kind": weaponlights.siderail_kind(tables),
+                "gun_length": tables.length,
             }
             on = core["siderail_order"] & (core["siderail_kind"] != weaponlights.NONE)
             core["siderail_on"] = on & core["alive"] & ~core["round_over"]

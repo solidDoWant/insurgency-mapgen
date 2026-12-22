@@ -865,7 +865,7 @@ class Level0Hook:
         walk_to = centers[where]
         guard, intents = self._unstuck(mine, intents, positions[p], walk_to, has_walk, tick)
         keys = jax.random.split(jax.random.fold_in(key, MOTOR_STREAM), p.shape[0])
-        wall = self._wall_ahead(motors)
+        wall = self._wall_ahead(motors, core["gun_length"][p])
         intents = self._bipod_in_hand(core, intents)
         surface = self._bipod_surface(motors, intents)
         step = jax.vmap(
@@ -1317,22 +1317,23 @@ class Level0Hook:
         has = jnp.zeros(players, jnp.bool_).at[: self._learners].set(self.recoil_tables.has_bipod)
         return can & has
 
-    def _wall_ahead(self, motors: MotorState) -> Any:
+    def _wall_ahead(self, motors: MotorState, length: Any) -> Any:
         """Whether a wall of the sight field is within the weapon's reach of each learner's eye along its view
-        (False without the weapon-lowering switch or a hull field)."""
+        (False without the weapon-lowering switch or a hull field). `length` is what the upgrades of each held gun
+        add to that reach."""
         count = motors.yaw.shape[0]
         if motors.weapon_ready_at is None or self.field is None:
             return jnp.zeros(count, jnp.bool_)
         grid = grid_of(self.field)
-        reach = jnp.float32(self.switches.weapon_reach + WEAPON_HALF_WIDTH)
+        reaches = jnp.float32(self.switches.weapon_reach + WEAPON_HALF_WIDTH) + length
 
-        def ahead(motor: MotorState) -> Any:
+        def ahead(motor: MotorState, reach: Any) -> Any:
             yaw, pitch = jnp.radians(motor.yaw), jnp.radians(motor.pitch)
             direction = jnp.stack([jnp.cos(pitch) * jnp.cos(yaw), jnp.cos(pitch) * jnp.sin(yaw), jnp.sin(pitch)])
             eye = motor.position + jnp.array([0.0, 0.0, 1.0]) * eye_height(motor)
             return ~line_clear(grid, eye, eye + direction * reach)
 
-        return jax.vmap(ahead)(motors)
+        return jax.vmap(ahead)(motors, reaches)
 
     def _renew(self, mine: dict[str, Any], back: Any, positions: Any) -> dict[str, Any]:
         """A bot that came back to life starts over: a fresh motor where it stands, no memory, no order on its
