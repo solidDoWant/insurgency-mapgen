@@ -133,7 +133,7 @@ def _golden(name: str) -> tuple[float, float]:
 def test_a_held_fire_order_fires_each_kind_of_gun_at_the_engines_interval(name: str) -> None:
     ticks, tolerance = _golden(f"fire_order.weapon_{name}.interval_ticks")
     gun = table_row(weapon_stats.load(), f"weapon_{name}")
-    assert gun.semi_only == (name in {"m9", "sks", "m590", "m40a1"})
+    assert gun.semi_only == (name in {"m9", "sks"})
     interval = _mean_interval(_play(gun, lambda _: True, burst=False))
     assert interval == pytest.approx(ticks * GAME_TICK, abs=tolerance * GAME_TICK + 1e-4)
 
