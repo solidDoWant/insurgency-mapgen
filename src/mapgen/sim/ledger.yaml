@@ -1217,12 +1217,12 @@ rows:
   - id: w25.optics
     rule: "An optic changes how well a player sees at range."
     source: theater
-    value: "Played: a magnified optic (theater scope FOV above 0) zooms the kill-rate half distance by its scope, for the five of the stock theater and the five more of the server's. Only scripted rounds with class kits play it. Not played at levels 0, 1 and 2 with real bullets, for two reasons. The first: a scope changes no shot. In the server library only bots read it, not the spread, recoil or damage code (static read), and the server's theater gives these ten optics no other value. The second: what it gives a person hangs on having the sights up, which is no action here (`gun.sights_up`, signed as later). With the sights up a person sees the target in the lens at a field of view of 10 to 16 degrees instead of 90, so larger, and not farther away: a simulated bot already sees and tells an enemy at any distance. The factor of the played zoom takes the lens as wide as the screen, so it is an upper bound. The same hand movement turns the view less: by the scope FOV over 90 times 3, which is 0.33 to 0.53, against 0.72 with most iron sights (static read of the client library, default settings of the player). A stock bot with a scope below 20 degrees attacks up to 1.25 times farther and picks its aim point as for a near target up to 4500 units instead of 2700 (static read). No level plays an attack range of stock bots (`stock_bot.fire_control`). How much smaller a person's aim error is with a scope is not measured, so no number stands for it."
+    value: "Played: a magnified optic (theater scope FOV above 0) zooms the kill-rate half distance by its scope, for the five of the stock theater and the five more of the server's. Only scripted rounds with class kits play it. Not played at levels 0, 1 and 2 with real bullets, for two reasons. The first: a scope changes no shot. In the server library only bots read it, not the spread, recoil or damage code (static read), and the server's theater gives these ten optics no other value. The second: what it gives a person hangs on having the sights up, which is no action here (`gun.sights_up`). With the sights up a person sees the target in the lens at a field of view of 10 to 16 degrees instead of 90, so larger, and not farther away: a simulated bot already sees and tells an enemy at any distance. The factor of the played zoom takes the lens as wide as the screen, so it is an upper bound. The same hand movement turns the view less: by the scope FOV over 90 times 3, which is 0.33 to 0.53, against 0.72 with most iron sights (static read of the client library, default settings of the player). A stock bot with a scope below 20 degrees attacks up to 1.25 times farther and picks its aim point as for a near target up to 4500 units instead of 2700 (static read). No level plays an attack range of stock bots (`stock_bot.fire_control`). How much smaller a person's aim error is with a scope is not measured, so no number stands for it."
     implemented_at: [mapgen.sim.aimed_zoom.magnifies]
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#50: signed as zoom for magnified optics only"
+    owner: "#4211. #50: the owner decided on 2026-12-21 for the zoom of magnified optics only and parked the full model (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7930351500)"
   - id: gun.hold_breath
     rule: "A player holds breath to lower the sway of the aimed view for a short time."
     source: not_modelled
@@ -1987,7 +1987,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#50: signed as later"
+    owner: "#4211. #50: the owner signed the row as later on 2026-12-18 (https://github.com/solidDoWant/insurgency-mapgen/issues/3921#issuecomment-7832008583) and on 2026-12-21 parked the action that raises the sights with the full optics model (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7930351500)"
   - id: damage.bot_scale
     rule: "`bot_damage` scales the damage that bots do to people (engine default 1). It acts only in single-player modes, so in checkpoint bots do full damage. The simulator plays a skill knob instead, with the default 1."
     source: model_choice
