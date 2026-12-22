@@ -11,11 +11,14 @@ network) loads for every weight it has and the head starts from the seed, so the
 trained the earlier sub-stages; the checkpoint of this stage holds the trunk and the head. The weights of the earlier
 sub-stages never change here.
 
-The reward counts outcomes only (the blast's damage at the target, less the seconds the grenade lay on the ground).
+The reward counts outcomes only: the share of the blast's damage that reaches the target. The seconds the grenade lies
+on the ground cost nothing themselves. A target that has the time runs off, so the blast then reaches it less.
 Training is a policy gradient with the mean reward of the batch as the baseline. Throws of the four kinds (frag and
 smoke, open and over cover) come in turn.
 
-The exam throws the greedy policy (the mean action) and the scripted throwers on the training and hold-out maps.
+The exam throws the greedy policy (the mean action) and the scripted thrower on the same throws of the training and
+hold-out maps. For each kind it gates the share of throws that go off near the target and the mean distance of the
+blast, with the standard error of the paired difference (`se`).
 `spread` is the difference between two exams of the same policy with different seeds.
 """
 
@@ -32,8 +35,9 @@ import numpy as np
 import optax
 from flax import linen, serialization
 
-from mapgen.sim import fingerprint, grenadeenv, grenadeexam, level0orderinput, rays
-from mapgen.sim.curriculum import LEVEL0_GRENADES, THROW_KINDS
+from mapgen.sim import episodetable, fingerprint, grenadeenv, grenadeexam, level0orderinput, rays
+from mapgen.sim.curriculum import LEVEL0_GRENADES
+from mapgen.sim.episodetable import Table
 from mapgen.sim.examcache import ScriptedReference, stage_context
 from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
 from mapgen.sim.grenadeenv import GEOMETRIES, GRENADES, Action, Episode, scripted_policy
@@ -249,18 +253,13 @@ class GrenadeEnvironment:
         resume = {"stage": "grenade", "opt_state": state.opt_state, "iteration": state.step}
         return bytes(serialization.to_bytes({"params": state.params, "resume": resume}))
 
-    def _scores(self, policy: grenadeenv.Policy, holdout: bool, seed: int) -> dict[str, float]:
+    def _table(self, policy: grenadeenv.Policy, holdout: bool, seed: int) -> Table:
         config = replace(self.train_config, batch=self.config.exam_episodes, holdout=holdout)
-        result: dict[str, float] = {}
-        returns = []
-        for kind in THROW_KINDS:
-            scores = grenadeexam.kind_scores(policy, config, seed, kind)
-            result[f"episodes_{kind}"] = float(config.batch)
-            for name in ("success", "error", "dwell"):
-                result[f"{name}_{kind}"] = round(scores[name], 4)
-            returns.append(scores["return"])
-        result["return"] = round(float(np.mean(returns)), 4)
-        return result
+        return grenadeexam.exam_table(policy, config, seed)
+
+    def _reference(self, holdout: bool, seed: int) -> dict[str, Any]:
+        numbers, groups = self._table(reference_thrower, holdout, seed)
+        return {"numbers": numbers, "groups": groups}
 
     def exam(self, state: _State) -> dict[str, Any]:
         def policy(ep: Episode, _seed: int) -> Action:
@@ -271,15 +270,11 @@ class GrenadeEnvironment:
         out: dict[str, Any] = {}
         for split in ("training", "holdout"):
             holdout = split == "holdout"
-            first = self._scores(policy, holdout, seed)
-            second = self._scores(policy, holdout, seed + 1)
-            out[split] = {
-                "policy": first,
-                "scripted": self._scripted.get(
-                    split, self._scores, reference_thrower, holdout, seed, context=stage_context(self)
-                ),
-                "spread": {k: round(abs(first[k] - second[k]), 4) for k in first},
-            }
+            # The learner and the reference throw the same throws, so the error of their difference is a paired one.
+            learner = self._table(policy, holdout, seed)
+            again = episodetable.scores(self._table(policy, holdout, seed + 1))
+            kept = self._scripted.get(split, self._reference, holdout, seed, context=stage_context(self))
+            out[split] = episodetable.entry(learner, (kept["numbers"], kept["groups"]), again)
         return out
 
 

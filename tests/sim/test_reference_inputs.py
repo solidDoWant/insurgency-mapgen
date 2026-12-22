@@ -240,8 +240,9 @@ def test_every_stage_of_the_gate_run_is_judged_against_such_a_reference(
         if isinstance(env, MovementEnvironment):
             played.append(env.trainer._teacher)
         else:
-            score = "_scores" if isinstance(env, grenadestage.GrenadeEnvironment) else "_score"
-            monkeypatch.setattr(env, score, lambda policy, *_, played=played: played.append(policy) or {})
+            throws = isinstance(env, grenadestage.GrenadeEnvironment)
+            score, nothing = ("_table", ({"return": np.zeros(2)}, {})) if throws else ("_score", {})
+            monkeypatch.setattr(env, score, lambda policy, *_, p=played, n=nothing: p.append(policy) or n)
             env.exam(env.start(None))
         # The learner's own player is no function of a module: it is made for the exam.
         scripted = {p.__name__ for p in played if getattr(p, "__closure__", True) is None}

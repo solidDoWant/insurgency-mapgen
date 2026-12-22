@@ -261,3 +261,71 @@ def test_a_smoke_scores_by_where_it_is_and_not_by_cover() -> None:
     ep = _episode(config, OPEN, 0, 1, SMOKE)
     out = grenadeenv.throw(ep, aimed(ep, 0), config)
     assert float(out.reward[0]) == float(1.0 - out.error[0] / grenadeenv.SCORE_RADIUS)
+
+
+EPISODES = 64
+
+
+def _stage_exam(learner: grenadeenv.Policy, episodes: int = EPISODES) -> dict[str, Any]:
+    """The stage's own exam with `learner` in the network's place, against the stage's reference."""
+    env = _environment()
+    env.config = env.config.model_copy(update={"exam_episodes": episodes})
+    own = env._table
+    reference = grenadestage.reference_thrower
+
+    def table(policy: grenadeenv.Policy, holdout: bool, seed: int) -> Any:
+        return own(policy if policy is reference else learner, holdout, seed)
+
+    env._table = table  # type: ignore[method-assign]
+    return env.exam(env.start(None))
+
+
+def _failed(exam: dict[str, Any]) -> set[str]:
+    results = curriculum.LEVEL0_GRENADES.rule_results(exam, None)
+    return {r["metric"] for r in results if r["gate"] and not r.get("ok")}
+
+
+def _off_by(yaw: float) -> grenadeenv.Policy:
+    def thrower(ep: Episode, seed: int) -> Action:
+        action = grenadestage.reference_thrower(ep, seed)
+        return action._replace(yaw=action.yaw + yaw)
+
+    return thrower
+
+
+def test_the_stage_passes_the_reference_and_fails_a_thrower_that_misses() -> None:
+    assert _failed(_stage_exam(grenadestage.reference_thrower)) == set()
+    failed = _failed(_stage_exam(_off_by(1.5)))
+    assert {f"{n}_{k}" for n in ("success", "error") for k in curriculum.THROW_KINDS} <= failed
+
+
+def test_a_kind_thrown_wrong_fails_only_the_rules_of_that_kind() -> None:
+    def no_smoke(ep: Episode, seed: int) -> Action:
+        action = grenadestage.reference_thrower(ep, seed)
+        return action._replace(yaw=action.yaw + np.where(np.asarray(ep.grenade) == SMOKE, 1.5, 0.0))
+
+    failed = _failed(_stage_exam(no_smoke)) - {"return"}
+    assert failed == {f"{n}_{k}" for n in ("success", "error") for k in ("smoke_open", "smoke_over")}
+
+
+def test_a_stage_with_too_few_throws_of_a_kind_does_not_pass() -> None:
+    exam = _stage_exam(grenadestage.reference_thrower, curriculum.MIN_RATE_EPISODES - 1)
+    assert curriculum.LEVEL0_GRENADES.unmeasured_required(exam, None)
+
+
+def test_the_seconds_on_the_ground_gate_nothing() -> None:
+    gating = {r.metric for r in curriculum.LEVEL0_GRENADES.rules if r.gate}
+    assert gating == {f"{n}_{k}" for n in ("success", "error") for k in curriculum.THROW_KINDS} | {"return"}
+
+
+def test_the_exam_gives_the_error_of_the_difference_on_the_same_throws() -> None:
+    learner, exam = _off_by(0.1), _stage_exam(_off_by(0.1))
+    config = replace(_environment().train_config, batch=EPISODES, holdout=True)
+    seed = TrainConfig().exam_seed
+    for kind in curriculum.THROW_KINDS:
+        ours = grenadeexam.kind_table(learner, config, seed, kind)[0]
+        theirs = grenadeexam.kind_table(grenadestage.reference_thrower, config, seed, kind)[0]
+        for name in ("success", "error"):
+            gap = ours[name] - theirs[name]
+            wanted = gap.std(ddof=1) / np.sqrt(EPISODES)
+            np.testing.assert_allclose(exam["holdout"]["se"][f"{name}_{kind}"], wanted, rtol=1e-9)

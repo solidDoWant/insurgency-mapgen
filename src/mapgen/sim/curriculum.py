@@ -1048,16 +1048,18 @@ POSITIONAL_TIME_COST: Final = MOVEMENT_REWARD["time"]
 # The grenade sub-stage is examined by the geometry of the throw (`mapgen.sim.grenadeexam`). Its pass rule: on the
 # hold-out maps, for each thrown kind (frag, smoke) and each geometry (open: the low arc is clear, over: only the high
 # arc is clear; both found with the map's collision mesh) the share of throws that go off within
-# `grenadeenv.SUCCESS_RADIUS` of the
-# target is at least the scripted thrower's, the mean distance of the blast to the target is at most its
-# and the mean seconds the grenade lies on the ground before it goes off are at most its; and the return on the
-# training maps is at least the scripted thrower's. A bank shot off a wall is left out: nobody has measured the bounce.
+# `grenadeenv.SUCCESS_RADIUS` of the target is at least the scripted thrower's and the mean distance of the blast to
+# the target is at most its; and the return on the training maps is at least the scripted thrower's. The seconds the
+# grenade lies on the ground are shown and gate nothing: a target that has the time runs off, which the distance
+# already counts. A bank shot off a wall is left out: nobody has measured the bounce.
 THROW_GRENADES: Final = ("frag", "smoke")
 THROW_GEOMETRIES: Final = ("open", "over")
 THROW_KINDS: Final = tuple(f"{g}_{c}" for g in THROW_GRENADES for c in THROW_GEOMETRIES)
 THROW_SUCCESS_MARGIN: Final = 0.0
 THROW_ERROR_MARGIN: Final = 0.0
-THROW_DWELL_MARGIN: Final = 0.0
+# The smallest difference in the mean distance that matters, in units: the blast's damage falls off over 750 units, so
+# this is a hundredth of the damage (as a rate rule's resolution is a hundredth of the episodes).
+THROW_ERROR_RESOLUTION: Final = 7.5
 _THROW_METRICS: Final = tuple(
     metric
     for kind in THROW_KINDS
@@ -1073,13 +1075,14 @@ _THROW_RULES: Final = tuple(
         "scripted",
         margin,
         count_key=f"episodes_{kind}",
-        min_count=MIN_RATE_EPISODES if name == "success" else 1,
+        min_count=MIN_RATE_EPISODES,
+        required=True,
+        resolution=resolution,
     )
     for kind in THROW_KINDS
-    for name, margin in (
-        ("success", -THROW_SUCCESS_MARGIN),
-        ("error", -THROW_ERROR_MARGIN),
-        ("dwell", -THROW_DWELL_MARGIN),
+    for name, margin, resolution in (
+        ("success", -THROW_SUCCESS_MARGIN, RATE_RESOLUTION),
+        ("error", -THROW_ERROR_MARGIN, THROW_ERROR_RESOLUTION),
     )
 )
 LEVEL0_GRENADES: Final = _level0(
