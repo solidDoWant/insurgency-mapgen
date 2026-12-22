@@ -539,12 +539,12 @@ rows:
   - id: sound.gunshot_range
     rule: A player hears a shot inside a range that depends on the sound level of the gun.
     source: engine
-    value: "The server sends a shot to every player, so the client decides. The range is where the gain of the client (static read of its engine library, default settings) falls to 0.01, the level at which the client itself fades a sound out: 8,090 units for a loud gun (94 dB) and 7,195 for a silenced one (90 dB). To take 0.01 as the end of hearing is a choice. A wall between takes 2.7 dB more, which is not played."
+    value: "The server sends a shot to every player, so the client decides. The range is where the gain of the client (static read of its engine library, default settings) falls to 0.01, the level at which the client itself fades a sound out: 8,090 units for a loud gun (94 dB) and 7,195 for a silenced one (90 dB). To take 0.01 as the end of hearing is a choice. A wall between takes 2.7 dB (7,485 and 6,610 units). It is played where the exact eye line is blocked. Glass does not count as such a wall yet, as it does in the client."
     implemented_at: [mapgen.sim.fireperception.gunshot_range]
-    engine_check: none
+    engine_check: tests/sim/test_fire_perception.py::test_a_gunshot_is_heard_as_far_as_the_client_plays_it
     parity_case: none
     used_by: [level1]
-    owner: "#4278"
+    owner: "#4279"
   - id: sound.bullet_passes
     rule: A player hears a round that passes close by.
     source: not_modelled
