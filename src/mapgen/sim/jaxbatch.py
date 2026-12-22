@@ -1456,12 +1456,18 @@ class JaxBatch:
             clear = clear & jnp.where(self._stock_viewers[:, None], ~solid, partly)
         return clear & s["alive"][:, None]
 
-    def no_wall(self, s: State, points: Any, areas: Any) -> Any:
+    def muffled(self, s: State, points: Any, areas: Any) -> Any:
+        """A x S: a wall or a pane is between the eyes of each agent and each of `points`, which makes a sound from
+        there quieter. A fence or a grate does not."""
+        return ~self.no_wall(s, points, areas, glass=True)
+
+    def no_wall(self, s: State, points: Any, areas: Any, *, glass: bool = False) -> Any:
         """A x S: no wall is between the eyes of each agent and each of `points` (S x 3, in the areas `areas`), by the
-        exact line when the batch has the sight grid, else by the areas."""
+        exact line when the batch has the sight grid, else by the areas. With `glass`, a pane counts as a wall too; the
+        areas know no panes."""
         viewers, eyes = s["area_index"], self._eyes(s)
-        if self._sight_grid is not None:
-            grid = self._sight_grid
+        grid = self._blast_grid if glass else self._sight_grid
+        if grid is not None:
             clear = jax.vmap(lambda eye: jax.vmap(lambda point: eye_line_clear(grid, eye, point))(points))(eyes)
         elif self._sight_table is None:
             clear = jnp.ones((eyes.shape[0], points.shape[0]), jnp.bool_)
@@ -4214,7 +4220,7 @@ class JaxPolicies:
         area = core["area_index"]
         end = area[jnp.clip(core["fired_at"], 0, area.shape[0] - 1)]
         seen_from = batch.point_sight(core, shots.impact, end, tick)
-        walled = ~batch.no_wall(core, batch._eyes(core), area)
+        walled = batch.muffled(core, batch._eyes(core), area)
         now = jnp.asarray(tick, jnp.float32) * jnp.float32(TICK)
         hearing = deafness.hearing(jnp, core, tick)
         out: State = {f"{_FIRE}view_yaw": yaw, f"{_FIRE}view_from": positions}

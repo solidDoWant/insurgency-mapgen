@@ -15,9 +15,10 @@ from __future__ import annotations
 import ast
 import functools
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Final
+from typing import Any, Final, cast
 
 import jax
 import jax.numpy as jnp
@@ -27,6 +28,7 @@ import pytest
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import bipod, explosives, hullfield, jaxdrops, launcher_flight, level0env, rays, sightfield
 from mapgen.sim.hullfield import HullField, build_field, mesh_triangles
+from mapgen.sim.jaxbatch import JaxBatch
 from mapgen.sim.jaxmotor import motor_state
 from mapgen.sim.level0hook import Level0Hook
 from mapgen.sim.map import SimMap, visibility_matrix
@@ -53,7 +55,8 @@ PASSES: Final[dict[str, frozenset[str]]] = {
 # The functions, fields and tables that answer for the geometry.
 WATCHED: Final = frozenset({
     "visible_many", "walkable_many", "first_hits", "open_many", "ray_sees_pairs", "grid_sees", "grid_sees_many",
-    "with_ray_visibility", "ray_visibility", "_vis", "sees_area", "items_in_sight", "point_sight", "no_wall", "grid_of",
+    "with_ray_visibility", "ray_visibility", "_vis", "sees_area", "items_in_sight", "point_sight", "no_wall", "muffled",
+    "grid_of",
     "_sight_grid", "_blast_grid", "blast_grid_of",
     "_solid_grid", "solid_grid_of", "solid_at", "line_clear", "lines_clear", "eye_line_clear", "sight_clear",
     "sight_solid", "hull_sight", "hull_sights", "blast_lines", "walls_on_line", "link_passable", "rays.cast",
@@ -78,6 +81,7 @@ READERS: Final[dict[str, str]] = {
     "model/sightlines.py measure_field visible_many": "view",
     "model/spawnsafety.py shortest_sightline visible_many": "view",
     "report/map3d.py map_document ray_visibility": HANDS_ON,
+    "scripts/sim/measure-human-first-aim.py read_round visible_many": "view",
     "scripts/sim/measure-human-limits.py Geometry.open visible_many": "view",
     "sim/bipod.py can_deploy.clear_ahead line_clear": "bipod",
     "sim/bipod.py can_deploy.rests line_clear": "bipod",
@@ -113,7 +117,7 @@ READERS: Final[dict[str, str]] = {
     "sim/jaxbatch.py JaxBatch.eyes_to_floor _sight_grid": HANDS_ON,
     "sim/jaxbatch.py JaxBatch.eyes_to_floor.lines eye_line_clear": "view",
     "sim/jaxbatch.py JaxEngagement._drops _vis": HANDS_ON,
-    "sim/jaxbatch.py JaxPolicies._perceive_fire no_wall": "sound",
+    "sim/jaxbatch.py JaxPolicies._perceive_fire muffled": "sound",
     "sim/jaxbatch.py JaxPolicies._perceive_fire point_sight": "view",
     "sim/jaxbatch.py JaxPolicies._shine _vis": "view",
     "sim/jaxdrops.py play_tick hand_reaches": "thing",
@@ -148,6 +152,9 @@ READERS: Final[dict[str, str]] = {
     "sim/level0hook.py Level0Hook._wall_ahead grid_of": HANDS_ON,
     "sim/level0hook.py Level0Hook._wall_ahead.ahead line_clear": "thing",
     "sim/level0hook.py own_rays rays.cast": "walk",
+    # The game sweeps the body of the leaning player, so what a player cannot walk through stops the lean.
+    "sim/leaning.py blocked hull_sight": "walk",
+    "sim/level1cache.py cache_sites ray_visibility": "view",
     "sim/level1env.py Level1Env._feed_items _vis": HANDS_ON,
     "sim/level1env.py Level1Env._feed_items items_in_sight": "view",
     "sim/level1env.py Level1Env._grenade_tables JaxExplosives._sight": "view",
@@ -183,7 +190,6 @@ WAITS: Final[dict[str, str]] = {
     "sim/bipod.py can_deploy.clear_ahead line_clear": "gear",
     "sim/bipod.py can_deploy.rests line_clear": "gear",
     "sim/cacheattack.py cache_reach ray_visibility": "level2",
-    "sim/jaxbatch.py JaxPolicies._perceive_fire no_wall": "engine",
     # The area table, which only a world without a hull field reads.
     "sim/jaxexplosives.py JaxExplosives._shift JaxExplosives._sight": "blast",
     "sim/jaxexplosives.py JaxExplosives.setup JaxExplosives._sight": "blast",
@@ -280,6 +286,17 @@ def _segments(height: float = 60.0) -> np.ndarray[Any, Any]:
 
 def _sight_line(barrier: str) -> Any:
     return sightfield.line_clear(sightfield.grid_of(_field(barrier)), *_points(60.0))
+
+
+def _sound(barrier: str) -> bool:
+    """The batch's own answer, for an agent at the first point and a shot at the second."""
+    eye, shot = _points(60.0)
+    field = _field(barrier)
+    batch = SimpleNamespace(
+        _eyes=lambda _: eye[None], _sight_grid=sightfield.grid_of(field), _blast_grid=sightfield.blast_grid_of(field)
+    )
+    batch.no_wall = partial(JaxBatch.no_wall, batch)
+    return not bool(JaxBatch.muffled(cast(Any, batch), {"area_index": jnp.zeros(1, int)}, shot[None], None)[0, 0])
 
 
 def _blast(barrier: str, grid: Callable[[HullField], Any] = sightfield.blast_grid_of) -> Any:
@@ -387,6 +404,7 @@ PLAYS: Final[dict[str, Callable[[str], Any]]] = {
     **dict.fromkeys(("ray_visibility", "_vis", "items_in_sight", "JaxExplosives._sight"), _areas),
     **dict.fromkeys(("lines_clear", "eye_line_clear", "sight_clear", "_sight_grid", "sight_solid"), _sight_line),
     **dict.fromkeys(("point_sight", "no_wall"), _sight_line),
+    "muffled": _sound,
     "blast_lines": _blast,
     "sim/explosives.py _shut_by_glass open_many": lambda b: _mesh(b).open_many(_segments(), "blast")[0],
     "sim/explosives.py blast_exposure ray_visibility": _blast_table,
@@ -396,6 +414,7 @@ PLAYS: Final[dict[str, Callable[[str], Any]]] = {
     "sim/flashlines.py flash_shares.around.sees blast_lines": _flash,
     "walls_on_line": _round,
     "link_passable": _walk,
+    "hull_sight": lambda b: hullfield.hull_sight(_hull(b), *_points(60.0)),
     "rays.cast": _ring,
     "hand_reaches": _pickup,
     # With no hull field the play has only the areas, which is no answer to the question.
