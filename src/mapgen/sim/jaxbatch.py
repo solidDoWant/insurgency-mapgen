@@ -3433,7 +3433,8 @@ class JaxPolicies:
         )
 
     def _walk(self, core: State, move: Any) -> State:
-        """Send every agent towards its area id in `move` (-1 to keep walking), as `JaxBatch.set_route` does.
+        """Send every agent towards its area id in `move`, as `JaxBatch.set_route` does. A bot that a motor moves
+        stops where it is told to stay (`_stay`); any other agent walks on with -1.
 
         The walk is a row of the batch's next-hop table, read one edge at a time as the agent moves. The
         search over the targets is unrolled: a loop inside the tick costs the GPU a host round trip a pass."""
@@ -3470,7 +3471,7 @@ class JaxPolicies:
             return jnp.where(change, value, core[name])
 
         count = move.shape[0]
-        return {
+        walked = {
             **core,
             "walk": put("walk", row.astype(jnp.int32)),
             "walk_from": put("walk_from", start),
@@ -3479,6 +3480,18 @@ class JaxPolicies:
             "step_index": put("step_index", jnp.zeros(count, jnp.int32)),
             "progress": put("progress", jnp.zeros(count, jnp.float32)),
         }
+        return self._stay(core, walked, move) if "motor_driven" in core else walked
+
+    def _stay(self, core: State, walked: State, move: Any) -> State:
+        """`walked` with the walk of each bot that is told to stay ended where the bot stands: a move to the area it
+        stands in, or no move (-1) while on a walk. A bot whose walk goes to the area it stands in keeps it, so it
+        ends at the area's centre. A route the host set goes on with -1."""
+        here = core["area_index"]
+        stays = (move == self._ids[here]) & (core["goal"] != here)
+        stops = (move < 0) & (core["walk"] >= 0)
+        ends = core["motor_driven"] & core["alive"] & ~core["round_over"] & (stays | stops)
+        still = {"walk": -1, "walk_from": here, "route_length": 0, "goal": here, "step_index": 0, "progress": 0.0}
+        return {**walked, **{name: jnp.where(ends, value, walked[name]) for name, value in still.items()}}
 
     def _fire_state(self, rounds: int, agents: int) -> State:
         """The empty fire buffers of each team and the stand-in views of every agent; none with fire perception

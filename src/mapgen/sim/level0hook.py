@@ -1001,7 +1001,8 @@ class Level0Hook:
             fires = fires.at[players].set(own[f"fire.{team}"].astype(jnp.bool_))
         first_seen = jnp.where(seen.any(axis=-1), jnp.argmax(seen, axis=-1), -1)
         return idle_intents(s.shape[0])._replace(
-            move_to=self.policies._ids[area].astype(jnp.int32),
+            # No area is -1, which as an index would read the last row.
+            move_to=jnp.where(area >= 0, self.policies._ids[jnp.maximum(area, 0)], -1).astype(jnp.int32),
             crouch=stance[s] == STANCES.index("crouch"),
             aim_at=jnp.where(aimed[s] >= 0, aimed[s], first_seen).astype(jnp.int32),
             fire=fires[s],
