@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import json
+from dataclasses import fields, replace
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +11,7 @@ import numpy as np
 import pytest
 from flax import serialization
 
-from mapgen.sim import curriculum_run, fingerprint
+from mapgen.sim import curriculum_run, fingerprint, level2pin
 from mapgen.sim.level1env import Level1Config
 from mapgen.sim.level1pin import Level0Spec
 from mapgen.sim.level2pin import (
@@ -24,6 +25,7 @@ from mapgen.sim.level2pin import (
     previous_observations,
     record_lower_levels,
 )
+from mapgen.sim.settings import PositionNoise
 from mapgen.sim.trainer import TrainConfig, initial_params, level0_net
 
 LEVEL0_CONFIG = TrainConfig(hidden=8, orders=True)
@@ -242,6 +244,50 @@ def test_a_level0_with_a_throw_head_under_the_level1_checkpoint_is_rebuilt() -> 
     stored = fingerprint.level1_fingerprint(Level1Config(), below, _level1_params())
     current = _current_level1(stored)
     assert fingerprint.compare(stored, current).action == "ok"
+
+
+def _other(config: Level1Config, name: str) -> Any:
+    """Another value of the setting `name` than the one of `config`."""
+    value = getattr(config, name)
+    if isinstance(value, bool):
+        return not value
+    if name == "stage":
+        explosives = replace(value.features.explosives, launcher=True)
+        return replace(value, features=replace(value.features, explosives=explosives))
+    return {"position_noise": PositionNoise(), "area_rows": 6}[name]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        f.name
+        for f in fields(Level1Config)
+        if isinstance(f.default, bool) or f.name in ("stage", "position_noise", "area_rows")
+    ],
+)
+def test_a_level1_setting_that_changes_the_layout_is_restored_from_the_checkpoint(name: str) -> None:
+    """The setting is turned over with every other input on. The restored config must give the same layout, else a
+    level-2 run would build a network of another shape, or refuse a checkpoint that fits."""
+    base = Level1Config(
+        heads=True, team_counts=True, live_grenades=True, fire_rows=True, kit_stats=True, armour_classes=True
+    )
+    if name == "urgency":
+        base = replace(base, contract=False)
+    if name == "heads":
+        base = replace(base, level0_state=False)
+    if name == "combat":
+        base = replace(base, kit_stats=False, armour_classes=False)
+    stored = fingerprint.level1_fingerprint(replace(base, **{name: _other(base, name)}))
+    assert _current_level1(stored)["layout"] == stored["layout"]
+
+
+@pytest.mark.parametrize("name", ["live_grenades", "fire_rows", "secondary_gun"])
+def test_a_level1_checkpoint_names_the_rows_that_its_input_has(name: str) -> None:
+    off = fingerprint.level1_fingerprint(Level1Config(heads=True))
+    on = fingerprint.level1_fingerprint(replace(Level1Config(heads=True), **{name: True}))
+    assert fingerprint.compare(off, on).action == "retrain"
+    assert getattr(level2pin._level1_config(on), name) is True
+    assert getattr(level2pin._level1_config(off), name) is False
 
 
 def _level0_exam(tmp_path: Path, scripted: list[dict[str, Any]]) -> Path:
