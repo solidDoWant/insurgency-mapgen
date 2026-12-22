@@ -288,6 +288,15 @@ def test_a_step_line_of_the_movement_step_is_read_for_a_weapon_outside_the_class
     assert [row["name"] for row in rows] == ["movement"]
 
 
+def test_no_other_try_has_the_number_of_the_movement_try() -> None:
+    measure = (SOURCEMOD / "mapgen_measure.inc").read_text()
+    kinds = re.findall(
+        r"^#define (MEASURE_\w+) (\d+)$", measure.split("// The variants of a reload-press try")[0], re.M
+    )
+    (number,) = [number for name, number in kinds if name == "MEASURE_MOVEMENT"]
+    assert [name for name, other in kinds if other == number] == ["MEASURE_MOVEMENT"]
+
+
 def test_the_image_build_gets_the_movement_include() -> None:
     path = "images/builder/sourcemod/mapgen_movement.inc"
     assert '#include "mapgen_movement.inc"' in (SOURCEMOD / "mapgen_puppet.sp").read_text()
