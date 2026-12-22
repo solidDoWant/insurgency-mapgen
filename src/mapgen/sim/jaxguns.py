@@ -573,7 +573,7 @@ def gun_tick(
         "trigger": g["trigger"] & ~fresh,
         "load_stop": g["load_stop"] & ~(fresh | ~alive | cancel_reload),
     }
-    drawing: Any = False
+    drawing: Any = jnp.bool_(False)
     if hands_free_at is not None:
         free_in = jnp.where(fresh, -jnp.inf, hands_free_at - (jnp.asarray(tick) - 1).astype(f) * TICK)
         ready_in = free_in + jnp.where(t.draw > 0, t.draw, DRAW_SECONDS)
