@@ -127,6 +127,7 @@ ENGINE_CHECK_ARTIFACT_NAMES = (
     ec.AIM_FILE,
     ec.AIM_RANGE_FILE,
     ec.AIM_BURST_FILE,
+    ec.VIEW_KICK_FILE,
     ec.THEATER_COMPARE_FILE,
     "summary.json",
 )
@@ -335,7 +336,8 @@ class EngineCheckOptions(pydantic.BaseModel):
     light_rounds: int | None = pydantic.Field(default=None, ge=1, le=ec.MAX_LIGHT_ROUNDS)
     # Add the cache runs: the damage a weapon cache takes from each team's explosives, fire and bullets.
     cache: bool = False
-    # Add the burst run: the spread of the rounds of a held trigger at each wall of the aim-distance test.
+    # Add the burst run: the spread of the rounds of a held trigger at each wall of the aim-distance test, and
+    # the view-kick run: how far the rounds of a burst turn a view that the plugin leaves alone.
     burst: bool = False
     # Add the runs of these measurement steps (``ec.MEASURE_STEPS``), with the throwables of the
     # sprint_release_throw step, the rifles of the underbarrel_reload step and the armour item of the

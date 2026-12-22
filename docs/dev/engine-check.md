@@ -126,7 +126,7 @@ To set the rounds of light tries, add `"light_rounds": N` to `options.json`, wit
 
 To measure the weapon caches, add `"cache": true` to `options.json`. The check then adds one run, `cache-attacker`, with one Security puppet. Only the defending team has caches, and only the explosives and fire of the attackers damage them. Bullets do no damage to a cache. So the check has no run for the defenders and no bullet tries. The run goes on the lane with the least planned time, after the light runs. It does the `cache` step with the sources `CACHE_BLAST` and `CACHE_FIRE` of `engine_check.py`: a frag and an RPG-7 round as blasts, and a molotov and an incendiary as fires (see `images/builder/sourcemod/README.md`, "Cache tries"). The planned time of the run is `CACHE_SECONDS`. No run measured it yet. Without the option, the check has no cache runs.
 
-To measure the spread of a held trigger, add `"burst": true` to `options.json` (see "The burst test"). The check then adds one run, `aim-burst`, on the lane with the least planned time. The run plans `AIM_BURST_SECONDS` (100) seconds for each weapon of `options.json`. A limit of 600 s applies to one run. So name 5 weapons or fewer. No run measured it yet.
+To measure the spread of a held trigger, add `"burst": true` to `options.json` (see "The burst test"). The check then adds one run, `aim-burst`, on the lane with the least planned time. The run plans `AIM_BURST_SECONDS` (100) seconds for each weapon of `options.json`. A limit of 600 s applies to one run. So name 5 weapons or fewer. No run measured it yet. The option also adds the run `view-kick`, with the fixed weapons `VIEW_KICK_WEAPONS` (see "The view kick test"). The weapons of `options.json` do not change that run.
 
 To measure a throw after a sprint, add `"measure_steps": ["sprint_release_throw"]` to `options.json`. To measure the reload of an underbarrel launcher, name the step `"underbarrel_reload"`. One check can do both. `"measure_grenades"` (1 to 8 throwables) goes with the first step and `"measure_weapons"` with the second. The gateway refuses a step without its list and a list without its step. It also refuses a rifle that is not in `UNDERBARREL_HOSTS`. The plugin skips such a rifle and logs nothing. The worker refuses a name that the theater of the server does not have. [The engine check theater page](../admin/engine-check-theater.md) has an example. The rows go into `sprint_release_throw` and `underbarrel_reload` of `measure.json`.
 
@@ -151,6 +151,35 @@ The aim-range test fires single shots 0.5 s apart. The burst test holds fire. So
 3. `mapgen.build.aim_burst` writes `aim_burst.json`. For each weapon and distance it holds the sets `burst_1` (round 1), `burst_1_3` (rounds 1 to 3), `burst_1_10` (rounds 1 to 10) and `single`. Each set has `shots`, `rms` and `radius`. `rms` is the root mean square of the angle from the view, in degrees. `radius` is the largest angle: the radius around the view that holds every impact. The `single` set takes the shots of the aim-range run that stand still and fire from the hip. The offset that the check drew is taken off. The service gives the reader the logs of both runs. So `aim_burst.json` of a check with `"burst": true` has all four sets.
 
 To read logs by hand, give the reader the logs in order: `python -m mapgen.build.aim_burst burst.log aim_range.log --out aim_burst.json`.
+
+## The view kick test
+
+Each round that a player fires turns the view up and to the side. This turn is the view kick. The view kick test shows whether a puppet keeps the kick of its own rounds. The aim-burst run cannot show it, because the plugin turns the view back to the wall in each command.
+
+1. The run `view-kick` uses `weapon_m249`, `weapon_m4a1` and `weapon_ump45`. Each weapon plays 20 tries of 10 rounds, as in the burst test, at one wall (`VIEW_KICK_DISTANCE`).
+2. The puppet aims at the wall until round 1. After round 1, the plugin starts each command from the view that the game left, as it does for a puppet with no aim target.
+3. The plugin logs the view on every tick from round 1 to 0.5 s after round 10 (see [`puppet-protocol.md`](puppet-protocol.md), "View kick lines").
+4. `mapgen.build.view_kick` writes `view_kick.json`. The angles are in degrees.
+
+Each entry of `weapons` in `view_kick.json` is for one weapon:
+
+- `tries` and `rounds`: the finished tries and all their rounds. `cut_tries` is the number of tries that a round end stopped. The plugin plays those tries again.
+- `climb_per_round`: the mean turn up for each round, without the last round of a try. `side_per_round` is the mean turn to the left. `ticks_between_rounds` is the median.
+- `last_round_climb`: the mean turn up after the last round.
+- `total_climb`: the mean turn up of a full try. `returned` is how far the view came down again before the end of the try. If the view does not come back, `returned` is 0.
+- `ratio_to_vertical`: `climb_per_round` divided by `vertical_mean`. `vertical_mean` is the mean of `recoil_vertical_range` in the theater that the server plays.
+- `ratio_to_kick`: `climb_per_round` divided by `kick_mean`. `kick_mean` is the part of `vertical_mean` that turns the view. The other part is the aim punch, which turns only bullets.
+- `fake_client`: if the game had the flag `FL_FAKECLIENT` set on the puppet in any tick, the value is `true`.
+
+`missing` lists the weapons without a finished try. If the server has no theater, the two means and the two ratios are `null`.
+
+The table gives the ratios for a puppet that keeps the full kick. They come from a static read of the game libraries and from the recoil values in `kit_values.json`. The stance and the carried weight multiply them, so a measured ratio can differ. If the plugin or the game removes the kick, the ratios are near 0.
+
+| Weapon | Ticks between rounds | `ratio_to_kick` | `ratio_to_vertical` |
+|---|---|---|---|
+| `weapon_m4a1` | 6 | 1.73 | 0.78 |
+| `weapon_m249` | 5 | 1.44 | 0.36 |
+| `weapon_ump45` | 7 | 1.85 | 0.83 |
 
 ## Test the plugin of your branch
 

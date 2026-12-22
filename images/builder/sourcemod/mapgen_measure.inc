@@ -721,6 +721,7 @@ void MeasureCreateConVars()
     DropCreateConVars();
     BounceCreateConVars();
     AmmoCreateConVars();
+    ViewKickCreateConVars();
 }
 
 // Prepares the call of CBasePlayer::Weapon_Switch(CBaseCombatWeapon *weapon, int viewmodelindex)
@@ -2096,6 +2097,7 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         if (g_tryRange[g_measureTry])
         {
             MeasureAimRangeView(client, angles);
+            ViewKickView(client, angles);
             MeasureAimRangeMove(client, buttons, vel);
         }
         buttons |= MeasureWallStance(client, g_tryVariant[g_measureTry]);
@@ -2973,6 +2975,11 @@ void MeasureWallAct(int client, int &buttons, float elapsed)
     }
     if (g_measureShots >= g_wallRounds)
     {
+        if (ViewKickWatching())
+        {
+            return;
+        }
+        ViewKickEnd();
         LogToGame("mapgen_puppet wall_done uid=%d weapon=%s stance=%s shots=%d", GetClientUserId(client), g_tryWeapon[t],
             STANCE_NAMES[g_tryVariant[t]], g_measureShots);
         MeasureNext(client);
@@ -4301,7 +4308,8 @@ public void MeasureAimRangeDamage(int victim, int attacker, int inflictor, float
         return;
     }
     int t = g_measureTry;
-    if (!g_tryRange[t])
+    // A free burst does not aim at the wall after its first round, so its impacts say nothing about spread.
+    if (!g_tryRange[t] || ViewKickTry(t))
     {
         return;
     }

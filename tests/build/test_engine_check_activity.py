@@ -62,6 +62,8 @@ SERVER = """
         run = "grenade"
     elif "mapgen_puppet_measure_pickup " in cfg:
         run = "pickup"
+    elif "mapgen_puppet_measure_burst_free" in cfg:
+        run = "view-kick"
     elif "mapgen_puppet_measure_burst" in cfg:
         run = "aim-burst"
     elif "mapgen_puppet_measure_aim_range" in cfg:
@@ -796,7 +798,7 @@ def test_a_check_with_the_burst_option_writes_the_burst_document_with_the_single
         *RUNS["aim-range"][:2],
         DONE,
     ]
-    acts, folder = _setup(tmp_path, {**RUNS, "aim-burst": burst})
+    acts, folder = _setup(tmp_path, {**RUNS, "aim-burst": burst, "view-kick": [DONE]})
     request = EngineCheckInput(build_id=BUILD, map_name=MAP, weapons=WEAPONS, burst=True)
     result: EngineCheckResult = asyncio.run(ActivityEnvironment().run(acts.engine_check, request))
     assert result.status == "ok", result.errors

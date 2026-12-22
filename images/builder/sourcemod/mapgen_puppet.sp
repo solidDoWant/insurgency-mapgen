@@ -472,6 +472,7 @@ char COST_NAMES[][] = {"run_cmd", "game_frame"};
 #include "mapgen_bounce.inc"
 #include "mapgen_ammo.inc"
 #include "mapgen_combat.inc"
+#include "mapgen_view_kick.inc"
 #include "mapgen_fire_control.inc"
 #include "mapgen_door_state.inc"
 

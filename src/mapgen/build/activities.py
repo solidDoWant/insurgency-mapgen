@@ -74,6 +74,8 @@ from mapgen.build.models import (
 from mapgen.build.puppet_level0 import SPRINT_SPEED, AimKnobs, theater_turn_limits
 from mapgen.build.puppet_stuck import Obstacle
 from mapgen.build.summary import write_summary
+from mapgen.build.view_kick import read_view_kick
+from mapgen.build.view_kick import to_json as view_kick_json
 from mapgen.model.mapscript import parse_map_script
 from mapgen.model.nav import NavFormatError, load_nav
 from mapgen.model.objectives import AreaLocator
@@ -501,6 +503,30 @@ def _write_burst_result(folder: Path, complete: dict[str, list[str]]) -> list[st
     document = ec.aim_burst_document(complete[ec.AIM_BURST_RUN], complete.get(ec.AIM_RANGE_RUN, ()))
     (folder / ec.AIM_BURST_FILE).write_text(aim_burst_json(document), encoding="utf-8")
     return [ec.AIM_BURST_FILE]
+
+
+def _write_view_kick_result(folder: Path, complete: dict[str, list[str]], theater: th.Theater | None) -> list[str]:
+    """Write ``view_kick.json`` when the view-kick run finished, against the recoil values of the theater the
+    server plays (when it has one); the names written."""
+    if ec.VIEW_KICK_RUN not in complete:
+        return []
+    records = None if theater is None else th.records(theater)["weapons"]
+    document = read_view_kick(complete[ec.VIEW_KICK_RUN], ec.VIEW_KICK_WEAPONS, records)
+    (folder / ec.VIEW_KICK_FILE).write_text(view_kick_json(document), encoding="utf-8")
+    return [ec.VIEW_KICK_FILE]
+
+
+def _write_burst_results(
+    folder: Path, complete: dict[str, list[str]], theater: th.Theater | None, result: EngineCheckResult
+) -> None:
+    """Write the documents of the two burst runs that finished and add them to ``result``. A log that does not
+    read makes the check ``unreadable``: another attempt of the whole check would not read it either."""
+    try:
+        result.files += _write_burst_result(folder, complete)
+        result.files += _write_view_kick_result(folder, complete, theater)
+    except ValueError as exc:
+        result.status = "unreadable"
+        result.errors.append(f"the run logs do not read: {exc}")
 
 
 def _write_engine_results(
@@ -1706,7 +1732,7 @@ class BuildActivities:
             result.errors.append(f"the run logs do not read: {exc}")
             return result
         result.files += _write_engine_results(folder, measure, aim, aim_range)
-        result.files += _write_burst_result(folder, complete)
+        _write_burst_results(folder, complete, found, result)
         if request.damage and found is not None:
             result.files += _write_theater_compare(folder, found, measure)
         result.finish_seconds = round(self.clock() - lanes_ended, 1)
