@@ -19,6 +19,7 @@ set -uo pipefail
 
 cpus=${PYTEST_REMOTE_CPUS:-14}
 workers=${PYTEST_REMOTE_WORKERS:-3}
+spare=${PYTEST_REMOTE_SPARE:-2}
 cap=${PYTEST_REMOTE_MEMORY_MAX:-16G}
 queue=$HOME/.cache/mapgen-test-queue
 mkdir -p "$queue"
@@ -42,14 +43,15 @@ run_queue_cost() {
 } 2>/dev/null
 
 # Worktrees from before the queue lock one of 4 slot files instead; each such run counts as 3 CPUs. No run starts
-# when the memory for its workers (up to 2.5 GB each) and a reserve of 8 GB are not free.
+# when the memory for its workers (up to 2.5 GB each) and a reserve of 8 GB are not free. A run with 3 workers leaves
+# 2 CPUs free, so that long runs never fill the machine and a short one can start beside them.
 run_queue_outside() {
 	local slot key available
 	while read -r key available _; do
 		[[ $key != MemAvailable: ]] || break
 	done <"${PYTEST_REMOTE_MEMINFO:-/proc/meminfo}"
 	((available >= (8 + 3 * $1) * 1024 * 1024)) || return 1
-	REPLY=0
+	REPLY=$(($1 < 3 ? 0 : spare))
 	for slot in "$old_slots"/*; do
 		[[ ! -e $slot ]] || flock -n "$slot" true || REPLY=$((REPLY + 3))
 	done

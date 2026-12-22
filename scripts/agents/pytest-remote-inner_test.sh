@@ -44,7 +44,7 @@ INNER
 chmod +x "$work"/bin/*
 export PATH="$work/bin:$PATH"
 # A CI pod has less free memory than a run on the runner needs.
-export PYTEST_REMOTE_SCOPES=$work/scopes PYTEST_REMOTE_MEMINFO=$work/meminfo
+export PYTEST_REMOTE_SCOPES=$work/scopes PYTEST_REMOTE_MEMINFO=$work/meminfo PYTEST_REMOTE_SPARE=0
 echo "MemAvailable: 60000000 kB" >"$PYTEST_REMOTE_MEMINFO"
 cd "$tree"
 
@@ -130,7 +130,7 @@ reads RUNNER_WAIT_ENDS "$work/long" || fail "throwaway.py does not see the end o
 # Admission by CPUs. Another run holds ticket run-1.1 with the given cost; starts and waits say what a run then does.
 queue=$HOME/.cache/mapgen-test-queue
 try() { # try COST CPUS ARGS...: sets $did to started or waited
-	rm -f "$work"/*.log
+	rm -f "$work"/*.log "$work/out" # an old `out` can say that the run before this one waited
 	exec 8>"$queue/run-1.1"
 	flock -n 8
 	echo "$1 /elsewhere: tests/sim" >&8
@@ -151,6 +151,9 @@ expect() { # expect DID COST CPUS ARGS...
 	try "${@:2}"
 	[[ $did == "$1" ]] || fail "cost $2 of $3 taken, ${*:4}: $did, want $1"
 }
+PYTEST_REMOTE_SPARE=2 expect started 9 14 tests/sim
+PYTEST_REMOTE_SPARE=2 expect waited 10 14 tests/sim
+PYTEST_REMOTE_SPARE=2 expect started 12 14 tests/sim/test_a.py
 expect started 11 14 tests/sim
 expect waited 12 14 tests/sim
 expect started 12 14 tests/sim/test_a.py
