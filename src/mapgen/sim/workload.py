@@ -32,7 +32,7 @@ from mapgen.sim.sanity import RoundFlags
 from mapgen.sim.settings import ROUND_SERVER, EngagementParams, GameSettings, Level0Knobs
 
 if TYPE_CHECKING:
-    from mapgen.sim.hullfield import HullField  # only for the type: the renderer reads records without JAX
+    from mapgen.sim.hullfield import HullField
 
 # The speed workload: 6 v 6 for a full round.
 DEFAULT_AGENTS: Final = 6
