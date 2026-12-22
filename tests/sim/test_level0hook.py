@@ -337,8 +337,8 @@ def _learner_xy(env: Level1Env) -> np.ndarray[Any, Any]:
 
 
 def test_learned_level0_moves_and_fires_the_learners_in_level1env() -> None:
-    east, west = _play(_plug("learned east")), _play(_plug("learned west"))
-    scripted = _play(_plug("scripted"))
+    # Longer than the first draw of the guns, so that they fire.
+    east, west, scripted = (_play(_plug(name), ticks=25) for name in ("learned east", "learned west", "scripted"))
     gap = np.linalg.norm(_learner_xy(east) - _learner_xy(west), axis=-1)
     assert (gap > 50.0).all(), gap
     assert not np.array_equal(_rounds_fired(east), _rounds_fired(west))
@@ -1060,6 +1060,7 @@ def test_an_aim_punch_in_the_batch_state_lifts_a_stock_bots_rounds_above_its_vie
         "view": jnp.asarray([[0.0, 0.0], [np.nan, np.nan]], jnp.float32),
         "positions": jnp.asarray([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]], jnp.float32),
         "aim_punch": jnp.asarray([1.5, 0.0], jnp.float32),
+        "kick_ahead": jnp.zeros((2, 2), jnp.float32),
     }
     error = np.asarray(JaxEngagement._view_error(core, jnp.asarray([1, 0])))
     assert error[0, 0] == pytest.approx(0.0)

@@ -29,7 +29,7 @@ import numpy as np
 
 from mapgen.sim import armour as armour_values
 from mapgen.sim import bullet_damage, level0draw, level0recoil, weapon_stats
-from mapgen.sim.guns import TICK_RATE, tick_count, whole_ticks
+from mapgen.sim.guns import whole_ticks
 from mapgen.sim.jaxguns import GunTables, gun_tables
 
 # What the stat vector of an episode's weapon describes with the draw on: the drawn, perturbed gun, which starts
@@ -214,17 +214,11 @@ def episode_guns(index: Any, factors: Any) -> GunTables:
     )
 
 
-# The replaced-kick turn depends only on the whole ticks of the fire cycle; from 7 ticks on it is the full kick.
-_REPLACED_BY_TICKS: Final = tuple(level0recoil.replaced_turn(t / TICK_RATE) for t in range(1, 9))
-
-
 def episode_recoil(index: Any, factors: Any) -> level0recoil.RecoilTable:
     """The recoil table of an episode that drew pool weapon `index` with `factors`: each recoil value and the
-    spread times its factor (a range's two ends share one), and the replaced kick of the perturbed fire cycle."""
+    spread times its factor (a range's two ends share one), and the perturbed fire cycle."""
     row: level0recoil.RecoilTable = jax.tree.map(lambda a: a[index], catalogue().recoil)
     values = perturbed_raw(index, factors)
-    cycle = _raw(values, "fire_cycle")
-    ticks = jnp.clip(tick_count(cycle), 1, len(_REPLACED_BY_TICKS)).astype(jnp.int32)
     f = jnp.float32
     return row._replace(
         vertical=jnp.stack([_raw(values, "recoil_vertical_lo"), _raw(values, "recoil_vertical_hi")]).astype(f),
@@ -236,7 +230,7 @@ def episode_recoil(index: Any, factors: Any) -> level0recoil.RecoilTable:
         rest_delay=_raw(values, "recoil_rest_delay").astype(f),
         reset_time=_raw(values, "recoil_reset_time").astype(f),
         spread=_raw(values, "spread").astype(f),
-        replaced=jnp.asarray(_REPLACED_BY_TICKS, f)[ticks - 1],
+        cycle=whole_ticks(_raw(values, "fire_cycle")).astype(f),
     )
 
 

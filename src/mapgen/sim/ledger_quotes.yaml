@@ -19,6 +19,7 @@ tests/sim/test_ladder_heading.py::test_a_move_point_at_the_mount_angle_limit_mou
 tests/sim/test_lean.py::test_a_full_lean_moves_the_shot_start_and_head_by_the_measured_offsets: "the offsets measured in the game, stated in the test"
 tests/sim/test_level0_launcher.py::test_putting_the_at4_away_after_a_shot_takes_its_after_fire_holster_plus_the_played_weapons_draw: "operator puppet measurement: the AT4 holsters in 1.29 s after a shot"
 tests/sim/test_level0_recoil.py::test_a_held_burst_is_as_wide_as_the_engine_measured: "the spread of held bursts measured in the game, stated in the test"
+tests/sim/test_level0_recoil.py::test_held_fire_climbs_as_far_as_the_client_measured: "the climb of held fire in a real client over the sum of the kicks: m249 1.43, m4a1 1.74"
 tests/sim/test_melee.py::test_the_motor_hits_up_to_the_reach_and_not_past_it: "the theater knife range 75 and damage 60, and the read swing box"
 tests/sim/test_motor_prone.py::test_a_prone_bot_cannot_get_up_before_the_game_lets_it: "static read of `UTIL_ProneThreshold`: 1.35 s from standing, 0.85 s from crouched"
 tests/sim/test_motor_prone.py::test_going_prone_holds_the_bot_and_lowers_the_eye_over_the_measured_ticks: "measured: 30 ticks from standing, 17 from crouched"

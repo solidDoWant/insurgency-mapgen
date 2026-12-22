@@ -38,14 +38,18 @@ What this model does not settle, with the value used (the design lists them as n
   amount times the maximum lean roll (`CINSPlayer::GetMaxLeanRollOffset`), but the theater report does not read the
   player's lean keys, so the angle has no value here.
 * The learner turns like a player with a mouse: the view kick has no bot factor and the view does not return.
-* A step is one tick of 0.1 s. A kick lasts 0.1 s, so the whole turn of a round (1.8496 times its view kick, or
-  `replaced_turn` of the weapon's fire cycle, 1.7285 for 6 ticks, when another round of the same step replaces it)
-  lands in the step of the round, and the shot time inside a step is not tracked: the time since the last round is 0
-  at the end of a step that fired.
+* A step is 0.1 s and a kick lasts 0.1 s from its round, so a kick can run into the next step. The step of a round
+  turns the view by the part of the kick that fell in it (`turn_after`), and the state keeps the rest for the next
+  step, where the next round replaces what is left at that moment. In full a round turns the view by 1.8496 times its
+  view kick, and by 1.7285 times when the next one leaves 6 ticks later. The bot sees the part that has played and
+  corrects it; the part that plays before its next round leaves turns that round (`kick_before_shot`).
+* The aim punch does not track the shot time inside a step: the time since the last round is 0 at the end of a step
+  that fired.
 """
 
 from __future__ import annotations
 
+import math
 from typing import Any, Final, NamedTuple
 
 import jax
@@ -53,7 +57,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import kit_values, theater_reads
-from mapgen.sim.guns import GUNS, TICK_RATE, tick_count
+from mapgen.sim.guns import GUNS, TICK_RATE, whole_ticks
 
 # The turn that a kick gives the view over the 0.1 s it lasts at 64 ticks a second: a full kick, and a kick that the
 # next round (6 ticks later) replaces.
@@ -61,29 +65,39 @@ KICK_FULL: Final = 1.8496
 KICK_TIME: Final = 0.1
 
 
-def replaced_turn(cycle: float) -> float:
+def _tick_turns() -> np.ndarray:
+    """The turn that each server tick of a kick gives the view, as a multiple of the view kick: w = s * (2 - s) with
+    s = 10 * min(tick time, time left)."""
+    left = KICK_TIME - np.arange(math.ceil(KICK_TIME * TICK_RATE)) / TICK_RATE
+    s = 10.0 * np.minimum(1.0 / TICK_RATE, left)
+    return np.asarray(s * (2.0 - s), np.float32)
+
+
+_TICK_TURNS: Final = _tick_turns()
+
+
+def turn_after(seconds: Any) -> Any:
+    """The turn, as a multiple of the view kick, that a kick has given the view `seconds` after its round. It is the
+    engine's sum at each server tick and linear between two ticks, because a step of the simulator can end there."""
+    ticks = jnp.asarray(seconds, jnp.float32)[..., None] * TICK_RATE - jnp.arange(len(_TICK_TURNS))
+    return jnp.sum(jnp.clip(ticks, 0.0, 1.0) * _TICK_TURNS, axis=-1)
+
+
+def replaced_turn(cycle: Any) -> Any:
     """The turn, as a multiple of the view kick, of a round that the next round replaces after a fire cycle of
-    `cycle` seconds. The next round comes on the first tick at or after the cycle, so the kick runs for n ticks, and
-    each tick turns the view by w = s * (2 - s) with s = 10 * min(tick time, time left). From 7 ticks on the kick is
-    over and the turn is `KICK_FULL`."""
-    ticks = max(1, int(tick_count(cycle)))
-    frame = 1.0 / TICK_RATE
-    left, total = KICK_TIME, 0.0
-    for _ in range(ticks):
-        if left <= 0.0:
-            break
-        s = 10.0 * min(frame, left)
-        total += s * (2.0 - s)
-        left -= frame
-    return total
+    `cycle` seconds: the next round comes on the first tick at or after the cycle. From 7 ticks on the kick is over
+    and the turn is `KICK_FULL`."""
+    return turn_after(jnp.maximum(whole_ticks(cycle), 1.0 / TICK_RATE))
 
 
-# The turn of a replaced kick for the 6-tick cycle of `weapon_m4a1`.
-KICK_REPLACED: Final = replaced_turn(6 / TICK_RATE)
+# The fire cycle of `weapon_m4a1` in seconds: 6 ticks.
+DEFAULT_CYCLE: Final = 6 / TICK_RATE
 # The aim punch pitch is limited to this many degrees either way.
 PUNCH_LIMIT: Final = 89.0
 # The most rounds one 0.1 s step applies; a gun cannot fire more in a step.
 MAX_SHOTS: Final = 4
+# Seconds since a round that never left.
+LONG_AGO: Final = 1e6
 # The speed, in units a second, at and above which the movement curve applies in full.
 MOVE_FULL_SPEED: Final = 180.0
 # The engine's lean amount: clamp01((|lean| - LEAN_DEAD) * LEAN_GAIN), so a lean below 1% counts as upright.
@@ -128,18 +142,21 @@ class RecoilTable(NamedTuple):
     rest_delay: Any
     reset_time: Any
     spread: Any  # half-angle of the cone, degrees (`ballistics/spread`)
-    replaced: Any = KICK_REPLACED  # turn of a kick that the next round replaces, from the fire cycle
+    cycle: Any = DEFAULT_CYCLE  # seconds from a round to the next one with the trigger held, in whole ticks
     by_weight: WeightFactors | None = None  # the recoil curves at the carried weight; None: every factor is 1
     bipod: Any = 1.0  # what a deployed bipod multiplies the kick by
     has_bipod: Any = False  # the weapon has a built-in bipod
 
 
 class RecoilState(NamedTuple):
-    """An episode's recoil: the aim punch pitch, the shot count and the seconds since the last round."""
+    """An episode's recoil: the aim punch pitch, the shot count, the seconds since the last round, and the last
+    round's view kick with the seconds it has played."""
 
     pitch: Any
     shots: Any
     since: Any
+    kick: Any  # 2: yaw and pitch of the last round's view kick, before `turn_after`
+    played: Any
 
 
 def _range(values: dict[str, Any], key: str) -> list[float]:
@@ -153,9 +170,9 @@ def _number(values: dict[str, Any], key: str) -> float:
     return float(entry["value"]) if entry is not None else NUMBER_DEFAULTS[key]
 
 
-def _gun_replaced(weapon: str) -> float:
+def _gun_cycle(weapon: str) -> float:
     gun = GUNS.get(weapon)
-    return replaced_turn(gun.cycle) if gun is not None and gun.cycle is not None else KICK_REPLACED
+    return gun.cycle if gun is not None and gun.cycle is not None else DEFAULT_CYCLE
 
 
 def curve_at(values: dict[str, Any], curve: str, x: float) -> float:
@@ -209,7 +226,7 @@ def table_of(
         rest_delay=f(_number(values, "recoil/recoil_rest_delay")),
         reset_time=f(_number(values, "recoil/recoil_shot_reset_time")),
         spread=f(cone),
-        replaced=f(replaced_turn(cycle) if cycle is not None else _gun_replaced(weapon)),
+        cycle=f(whole_ticks(cycle if cycle is not None else _gun_cycle(weapon))),
         by_weight=None if weight is None else weight_factors(values, weight),
         bipod=f(curve_at(values, "recoil/recoilbipodfracbyweight", weight or 0.0) if has_bipod(weapon) else 1.0),
         has_bipod=jnp.asarray(has_bipod(weapon)),
@@ -231,7 +248,21 @@ def recoil_scale(factors: WeightFactors, crouched: Any, speed: Any, lean: Any = 
 
 
 def initial(batch: int) -> RecoilState:
-    return RecoilState(jnp.zeros(batch, jnp.float32), jnp.zeros(batch, jnp.int32), jnp.full(batch, 1e6, jnp.float32))
+    f = jnp.float32
+    return RecoilState(
+        pitch=jnp.zeros(batch, f),
+        shots=jnp.zeros(batch, jnp.int32),
+        since=jnp.full(batch, LONG_AGO, f),
+        kick=jnp.zeros((batch, 2), f),
+        played=jnp.full(batch, LONG_AGO, f),
+    )
+
+
+def kick_before_shot(table: RecoilTable, st: RecoilState) -> Any:
+    """The yaw and pitch that the last round's kick still turns the view before the next round leaves, for a trigger
+    held since that round: the bot has not seen this part, so its next round leaves off its view by it."""
+    left = replaced_turn(table.cycle) - turn_after(st.played)
+    return st.kick * jnp.maximum(left, 0.0)
 
 
 def spread_factor(crouched: Any, speed: Any, shots: Any) -> Any:
@@ -306,8 +337,12 @@ def after_shots(
     speed: Any = 0.0,
     lean: Any = 0.0,
     deployed: Any = None,
+    first: Any = 0.0,
 ) -> tuple[RecoilState, Any]:
-    """The recoil after a step in which the gun fired `shots` rounds, and the yaw and pitch change of the view.
+    """The recoil after a step in which the gun fired `shots` rounds, and the yaw and pitch change of the view in it:
+    the kick of an earlier round up to this step's first one, and each round's own kick up to the next round or the
+    end of the step. `first` is the seconds from the start of the step to its first round; the others follow at the
+    table's fire cycle.
     `crouched`, `speed` (units a second) and `lean` are the shooter's in that step; they count only with
     `table.by_weight`. `deployed` is whether the shooter's bipod is down (None: it has none)."""
     pitch, count = st.pitch, st.shots
@@ -315,8 +350,13 @@ def after_shots(
     scale = factor
     if table.by_weight is not None:
         scale = recoil_scale(table.by_weight, crouched, speed, lean, 1.0 if factor is None else factor)
-    kick = jnp.zeros(2, jnp.float32)
     shots = jnp.minimum(shots, MAX_SHOTS)
+    fresh = shots > 0
+    # What is left of the earlier round's kick plays until the first round of this step replaces it.
+    until = st.played + jnp.where(fresh, first, dt)
+    turned = st.kick * (turn_after(until) - turn_after(st.played))
+    played = jnp.where(fresh, jnp.maximum(dt - first - (shots - 1) * table.cycle, 0.0), until)
+    last = st.kick
     for j in range(MAX_SHOTS):
         k_v, k_l, k_a = jax.random.split(jax.random.fold_in(key, j), 3)
         vertical = jax.random.uniform(k_v, (), minval=table.vertical[0], maxval=table.vertical[1])
@@ -328,8 +368,10 @@ def after_shots(
         carried = jnp.where(table.additive_max > 0.0, jnp.minimum(carried, table.additive_max), carried)
         fired = j < shots
         pitch = jnp.where(fired, jnp.clip(carried + vertical * punch, -PUNCH_LIMIT, PUNCH_LIMIT), pitch)
-        turn = jnp.where(j < shots - 1, table.replaced, KICK_FULL)
-        kick = kick + jnp.where(fired, turn, 0.0) * jnp.stack([-(1.0 - punch) * lateral, (1.0 - punch) * vertical])
+        turn = jnp.where(j < shots - 1, replaced_turn(table.cycle), turn_after(played))
+        kick = jnp.stack([-(1.0 - punch) * lateral, (1.0 - punch) * vertical])
+        turned = turned + jnp.where(fired, turn, 0.0) * kick
+        last = jnp.where(fired, kick, last)
         count = count + fired.astype(jnp.int32)
     since = jnp.where(shots > 0, 0.0, st.since + dt)
     over = jnp.where(table.rest_max_shots > 0, jnp.minimum(count, table.rest_max_shots), count)
@@ -338,12 +380,13 @@ def after_shots(
     step = rate * dt * jnp.maximum(1.0, (since - table.rest_delay) * count)
     pitch = jnp.where(decaying, jnp.sign(pitch) * jnp.maximum(jnp.abs(pitch) - step, 0.0), pitch)
     count = jnp.where(decaying & (count > 0) & (since >= table.rest_delay + table.reset_time), 0, count)
-    return RecoilState(pitch.astype(jnp.float32), count, since.astype(jnp.float32)), kick
+    f = jnp.float32
+    return RecoilState(pitch.astype(f), count, since.astype(f), last.astype(f), played.astype(f)), turned
 
 
 __all__ = [
+    "DEFAULT_CYCLE",
     "KICK_FULL",
-    "KICK_REPLACED",
     "MAX_SHOTS",
     "MOVE_FULL_SPEED",
     "NUMBER_DEFAULTS",
@@ -355,6 +398,7 @@ __all__ = [
     "curve_at",
     "has_bipod",
     "initial",
+    "kick_before_shot",
     "pellets_off",
     "recoil_scale",
     "replaced_turn",
@@ -362,5 +406,6 @@ __all__ = [
     "spread_factor",
     "spread_offset",
     "table_of",
+    "turn_after",
     "weight_factors",
 ]

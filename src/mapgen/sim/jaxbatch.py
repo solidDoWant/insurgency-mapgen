@@ -738,6 +738,11 @@ class JaxBatch:
             # Published by the engagement model: the rounds each agent fired this tick, which a level 0 motor turns
             # into recoil on its next step.
             "shots_fired": np.zeros((rounds, count), dtype=np.int32),
+            # Published with it: the seconds from the start of this tick to the first of those rounds.
+            "shot_offset": np.zeros((rounds, count), dtype=np.float32),
+            # Published by a level 0 motor: the yaw and pitch, in degrees, that the last round's kick still turns each
+            # agent's view before its next round leaves (`mapgen.sim.level0recoil.kick_before_shot`).
+            "kick_ahead": np.zeros((rounds, count, 2), dtype=np.float32),
             # The pitch, in degrees, that each agent's rounds leave above its view: the aim punch of its earlier
             # rounds. Only a stock bot's bullets follow it in the engine, and no simulated stock bot has recoil yet,
             # so nothing writes it. A learner stands for a puppet: its entry must stay 0.
@@ -2735,7 +2740,12 @@ class JaxEngagement:
         direct = shot[:, None] & (jnp.arange(count)[None, :] == nearest[:, None])
         core = {**core, "fired_at": jnp.where(has & ~core["round_over"], nearest, -1).astype(jnp.int32)}
         if self._guns is not None:
-            core = {**core, "shots_fired": jnp.where(has & ~core["round_over"], guns["shots"], 0).astype(jnp.int32)}
+            offset = jnp.maximum(guns["shot_at"] - (jnp.asarray(tick) - 1).astype(jnp.float32) * TICK, 0.0)
+            core = {
+                **core,
+                "shots_fired": jnp.where(has & ~core["round_over"], guns["shots"], 0).astype(jnp.int32),
+                "shot_offset": jnp.where(has, offset, 0.0),
+            }
         landed = shot.astype(jnp.int32)
         if self._bullets is not None:
             core, hits, direct, gained, landed = self._bullet_hits(
@@ -2899,6 +2909,8 @@ class JaxEngagement:
         # A stock bot's rounds leave above its view by the aim punch of its earlier rounds; 0 for everyone else.
         punch = core.get("aim_punch", jnp.zeros(view.shape[0], jnp.float32))
         error = jnp.stack([view[:, 0] - yaw, view[:, 1] - pitch + punch], axis=-1)
+        # The rest of the last round's kick turns the view before the next round leaves.
+        error = error + core.get("kick_ahead", jnp.zeros((view.shape[0], 2), jnp.float32))
         return jnp.radians((error + 180.0) % 360.0 - 180.0)
 
     def _publish_hits(self, core: State, struck: Any) -> State:

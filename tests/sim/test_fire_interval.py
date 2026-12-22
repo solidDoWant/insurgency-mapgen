@@ -13,7 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import level0draw, level0guns, level0recoil, level0weapons, weapon_stats
+from mapgen.sim import level0draw, level0guns, level0weapons, weapon_stats
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
 from mapgen.sim.guns import GUNS, Gun, table_row, whole_ticks
@@ -157,9 +157,7 @@ def test_a_drawn_gun_fires_and_kicks_at_its_perturbed_cycle_in_whole_ticks() -> 
     m4a1 = level0weapons.pool().weapons.index("weapon_m4a1")
     fast = _factors(fire_cycle=0.9)  # 0.073 s is 4.67 ticks
     assert float(level0weapons.episode_guns(m4a1, fast).cycle[0]) == 5 * GAME_TICK
-    assert float(level0weapons.episode_recoil(m4a1, fast).replaced) == pytest.approx(
-        level0recoil.replaced_turn(5 * GAME_TICK)
-    )
+    assert float(level0weapons.episode_recoil(m4a1, fast).cycle) == pytest.approx(5 * GAME_TICK)
 
 
 def test_a_drawn_gun_with_a_measured_cycle_keeps_it() -> None:

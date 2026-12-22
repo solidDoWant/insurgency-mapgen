@@ -74,6 +74,13 @@ def _steps_to_arrive(trace: Trace, goal: Point) -> float:
     return float(np.argmax(gap <= ARRIVED)) if (gap <= ARRIVED).any() else float(len(gap))
 
 
+def _recoil_corrected(ticks: int, level: str) -> float:
+    """How far off the level line, on average, the rounds of a learner that corrects the pitch it reads leave."""
+    off = world.corrected_level0(ticks) if level == "level0" else world.corrected_level1(ticks)
+    assert len(off) >= 8
+    return float(np.abs(off[1:9]).mean())
+
+
 def _first_step(mask: np.ndarray) -> float:
     return float(np.argmax(mask)) if mask.any() else float(len(mask))
 
@@ -347,6 +354,8 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "aim_error": (functools.partial(_round_hits, AIM_ERROR_CASE), None),
     "shotgun_pellets": (functools.partial(_round_damage, PELLETS_CASE), None),
     "recoil_view_climb": (recoil_climb, None),
+    "recoil_corrected_6_ticks": (functools.partial(_recoil_corrected, 6), 0.05),
+    "recoil_corrected_13_ticks": (functools.partial(_recoil_corrected, 13), 0.05),
     "recoil_aim_punch": (_recoil_punch, 0.0),
     "lean_shot_start_standing": (_lean_standing, 0.01),
     "lean_shot_start_crouched": (_lean_crouched, 0.01),
@@ -378,6 +387,8 @@ NO_LEVEL_2 = (
     *GUN_RULES,
     *ROUND_RULES,
     "recoil_view_climb",
+    "recoil_corrected_6_ticks",
+    "recoil_corrected_13_ticks",
     "recoil_aim_punch",
     "disc_hit_off_aim",
     "lean_shot_start_standing",

@@ -748,6 +748,10 @@ class Level0Hook:
         learners = p[:count]
         positions = core["positions"]
         mine = self._renew(mine, core["respawns"][p], positions[p])
+        present = core["alive"] & ~core["round_over"]
+        ahead = core["kick_ahead"]
+        if "recoil" in mine:
+            mine, ahead = self._recoil(core, mine, present[p], key)
         motors: MotorState = mine["motor"]._replace(position=positions[p])
         now = jnp.asarray(tick, jnp.float32) * jnp.float32(TICK)
         centers = batch._centers
@@ -813,7 +817,6 @@ class Level0Hook:
         has_walk = match.any(axis=-1)
         walk_to = centers[where]
         guard, intents = self._unstuck(mine, intents, positions[p], walk_to, has_walk, tick)
-        present = core["alive"] & ~core["round_over"]
         keys = jax.random.split(key, p.shape[0])
         wall = self._wall_ahead(motors)
         intents = self._bipod_in_hand(core, intents)
@@ -824,9 +827,6 @@ class Level0Hook:
             )
         )(motors, intents, walk_to, has_walk, keys, wall, mine["climb_link"] >= 0, surface)
         live = present[p]
-        recoil = mine.get("recoil")
-        if recoil is not None:
-            moved, recoil = self._recoil(core, mine, moved, recoil, _crouched(moved, intents), live, key)
         target = jnp.where(live[:, None], moved.position, positions[p])
         crouched = _crouched(moved, intents)
         toward = jnp.where(has_walk, where, -1)
@@ -867,6 +867,7 @@ class Level0Hook:
             "shot_from": positions.at[p].set(shot),
             "fire_hold": hold,
             "view": view,
+            "kick_ahead": ahead,
             "crouched": core["crouched"].at[p].set(crouched & live),
             "eye_offset": self._eye_offset(positions.at[p].set(climbed), head_from, moved),
         }
@@ -889,32 +890,39 @@ class Level0Hook:
             "seen_times": sightings[1],
             "seen_points": sightings[2],
         }
-        if recoil is not None:
-            tree["recoil"] = recoil
+        if "recoil" in mine:
+            tree["recoil"] = mine["recoil"]
         leaves = jax.tree_util.tree_leaves(tree)
         out = {**rest, **dict(zip(names, leaves, strict=True))}
         return core, {**out, **{k: own[k] for k in PICKUP_LEAVES if k in own}}
 
-    def _recoil(  # noqa: PLR0917 - the pieces of the learners' step
-        self, core: State, mine: dict[str, Any], moved: MotorState, recoil: Any, crouched: Any, live: Any, key: Any
-    ) -> tuple[MotorState, Any]:
-        """The learners' motors after the recoil of the rounds the engagement counted last tick, and their new recoil
-        state. The kick turns each learner's view as in level 0's own environment; a bot that is not alive fires
-        nothing."""
+    def _recoil(self, core: State, mine: dict[str, Any], live: Any, key: Any) -> tuple[dict[str, Any], Any]:
+        """The bots' state with the recoil of the rounds the engagement counted last tick, and the turn (A x 2: yaw
+        and pitch) that the kick still gives the view before the next rounds leave. As in level 0's own environment,
+        the kick turns the view before the learner reads it, and the stance and speed are those of the tick the rounds
+        left in. A bot that is not alive fires nothing."""
         count, learners = self._learners, self._players[: self._learners]
-        came_back = core["respawns"][learners] != mine["respawns"][:count]
-        shots = jnp.where(live[:count] & ~came_back, core["shots_fired"][learners], 0)
-        speed = jnp.linalg.norm(mine["velocity"][:count], axis=-1)
-        keys = jax.random.split(jax.random.fold_in(key, RECOIL_STREAM), count)
-        deployed = None if moved.bipod_stance is None else moved.bipod_stance[:count] >= 0
+        motor: MotorState = mine["motor"]
+        back = core["respawns"][learners] != mine["respawns"][:count]
+        shots = jnp.where(live[:count] & ~back, core["shots_fired"][learners], 0)
         recoil, kick = jax.vmap(
-            lambda table, state, n, k, down, fast, rest: level0recoil.after_shots(
-                table, state, n, k, TICK, crouched=down, speed=fast, deployed=rest
+            lambda table, state, n, k, down, fast, rest, at: level0recoil.after_shots(
+                table, state, n, k, TICK, crouched=down, speed=fast, deployed=rest, first=at
             )
-        )(self.recoil_tables, recoil, shots, keys, crouched[:count], speed, deployed)
-        yaw, pitch = clamp_view(moved.yaw[:count] + kick[:, 0], moved.pitch[:count] + kick[:, 1])
-        moved = moved._replace(yaw=moved.yaw.at[:count].set(yaw), pitch=moved.pitch.at[:count].set(pitch))
-        return moved, recoil
+        )(
+            self.recoil_tables,
+            mine["recoil"],
+            shots,
+            jax.random.split(jax.random.fold_in(key, RECOIL_STREAM), count),
+            core["crouched"][learners],
+            jnp.linalg.norm(mine["velocity"][:count], axis=-1),
+            None if motor.bipod_stance is None else motor.bipod_stance[:count] >= 0,
+            core["shot_offset"][learners],
+        )
+        yaw, pitch = clamp_view(motor.yaw[:count] + kick[:, 0], motor.pitch[:count] + kick[:, 1])
+        motor = motor._replace(yaw=motor.yaw.at[:count].set(yaw), pitch=motor.pitch.at[:count].set(pitch))
+        ahead = jax.vmap(level0recoil.kick_before_shot)(self.recoil_tables, recoil)
+        return {**mine, "motor": motor, "recoil": recoil}, core["kick_ahead"].at[learners].set(ahead)
 
     def _unstuck(  # noqa: PLR0917 - the pieces of one bot's step
         self, mine: dict[str, Any], intents: IntentArrays, positions: Any, walk_to: Any, has_walk: Any, tick: Any
@@ -1345,7 +1353,8 @@ def _crouched(moved: MotorState, intents: IntentArrays) -> Any:
 def _one_recoil() -> Any:
     """The recoil of one learner that has not fired (`level0recoil.initial` for one episode, as NumPy scalars so it
     can be built inside a traced step)."""
-    return level0recoil.RecoilState(np.float32(0.0), np.int32(0), np.float32(1e6))
+    long_ago = np.float32(level0recoil.LONG_AGO)
+    return level0recoil.RecoilState(np.float32(0.0), np.int32(0), long_ago, np.zeros(2, np.float32), long_ago)
 
 
 def _stack(tree: Any, rounds: int, players: int) -> Any:
