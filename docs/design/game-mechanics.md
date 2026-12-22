@@ -3121,10 +3121,10 @@ Lighting is **in** for the simulator:
 - **Aim** by a stock bot is worse at a target in a nav area without light: the error is 1.4 times as large and lasts 1.6 times as long (`CINSNextBot::ApplyAimPenalty`, static read; the light is the mean of the area's four corner values). The run on #4250 agrees: at 300, 1,000 and 2,500 units the bots hit 0.170, 0.025 and 0.003 of their shots in the dark, and 0.314, 0.066 and 0.017 in bright light.
 - Dark, medium and bright rooms differ in the time to the first shot, but the difference comes from the room, not from the light. The two 30-round runs (the first run, and the run that swapped the nav light values of the dark and the bright room) gave the same order of the rooms. The table below has the numbers.
 - Glare is the exception that stays open: a strong light near the line of sight, or an enemy's lit flashlight pointed at the viewer, is not measured by the room runs and is not changed here. The simulator has an interim glare model for the trained bots' observation (`PositionNoise.glare`, off by default). It is ledger row `sight.glare`. A light that shines at a viewer hides an enemy near it in the viewer's view. A weapon light is turned on by the order `siderail_order` (`mapgen.sim.weaponlights`).
-- **Darkness for trained bots is a placeholder in the observation noise** (`mapgen.sim.settings.Darkness`). See the level-1 design page.
-- **The trained bots' perception is a separate question, and it stays open.** Darkness as a source of observation noise belongs with the perception-noise work (issue #2064, with the owner's smoke and foliage note). It does not use the stock-bot multiplier. Do not delete the idea.
+- **Darkness for trained bots is a placeholder, on by default at levels 1 and 2** (`low_light`, `mapgen.sim.settings.Darkness`). Nobody has measured its strength, so training draws it from none to the full size, and the exams play half. See ledger row `sight.darkness`.
+- **The trained bots' perception is a separate question, and it stays open.** Darkness for them does not use the stock-bot multiplier. Do not delete the idea.
 - A target's own lit light or laser makes the target easier to see in the dark.
-- The aim of the stock bots reads `SimArea.corner_light` (`mapgen.sim.jaxstock.aim_offset`). `SimArea.light` is another value. It is for the observation noise of our own bots only.
+- The aim of the stock bots reads `SimArea.corner_light` (`mapgen.sim.jaxstock.aim_offset`). `SimArea.light` is another value. Only the sight of our own bots reads it.
 
 | Mechanic | What it does | Source | Map evaluation | Decision |
 |---|---|---|---|---|

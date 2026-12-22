@@ -31,10 +31,18 @@ def _noise(**parts: Any) -> PositionNoise:
     return PositionNoise(near=0.0, per_range=0.0, fire_time=0.0, **parts)
 
 
-def _batch(noise: PositionNoise | None = None, light: float = 1000.0, agents: int = 2, seed: int = 5) -> JaxBatch:
+def _batch(
+    noise: PositionNoise | None = None,
+    light: float = 1000.0,
+    agents: int = 2,
+    seed: int = 5,
+    dark: Darkness | None = None,
+) -> JaxBatch:
     """An attacker and `agents - 1` defenders that see each other along a corridor, with a sight memory and guns."""
     base = corridor_map(sight=4)
-    sim_map = replace(base, areas=tuple(replace(a, light=light) for a in base.areas))
+    sim_map = replace(
+        base, areas=(replace(base.areas[0], light=300.0), *(replace(a, light=light) for a in base.areas[1:]))
+    )
     init = lambda players: jnp.zeros((agents, 3), jnp.float32)  # noqa: E731
     teams = {t: JaxTeam(_record, init, jnp.float32(0)) for t in (ATTACK, DEFEND)}
     return JaxBatch(
@@ -49,6 +57,8 @@ def _batch(noise: PositionNoise | None = None, light: float = 1000.0, agents: in
             JaxPolicies(sim_map, teams, [TARGET], fire_perception=True, position_noise=noise),
         ),
         ends_on_arrival=False,
+        low_light=dark,
+        low_light_strength=1.0,
     )
 
 
@@ -85,8 +95,8 @@ def _smoke(batch: JaxBatch, centre: tuple[float, float, float]) -> dict[str, Any
 
 @pytest.mark.parametrize("dark", [True, False])
 def test_an_enemy_missed_in_the_dark_is_not_remembered_and_not_shot_at(dark: bool) -> None:
-    noise = _noise(darkness=Darkness(full_light=100.0, per_dark=0.0, miss_dark=1.0))
-    batch = _batch(noise, light=0.0 if dark else 100.0)
+    low = Darkness(full_light=100.0, per_dark=0.0, miss_dark=1.0)
+    batch = _batch(light=0.0 if dark else 100.0, dark=low)
     shot = np.zeros(ROUNDS, bool)
     for _ in range(30):
         batch.step()

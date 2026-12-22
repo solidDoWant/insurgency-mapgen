@@ -61,7 +61,7 @@ def _env(stage: int, seed: int = 5, **kw: Any) -> Level1Env:
 # all of them again (about 15 s). The tests of the perception noise therefore share one env config, with every switch
 # of the position noise and the health noise on, and give the observation the noise they test after the play.
 NOISY: dict[str, Any] = {
-    "position_noise": PositionNoise(concealment=Concealment(), darkness=Darkness(), glare=Glare(lit=(5,))),
+    "position_noise": PositionNoise(concealment=Concealment(), glare=Glare(lit=(5,))),
     "health_noise": HealthNoise(),
 }
 # Long enough for a sighting to be three seconds old.
@@ -82,15 +82,20 @@ def _forget_played() -> Iterator[None]:
     _played.cache_clear()
 
 
-def _after_play(seed: int, noise: PositionNoise | None, light: float | None = None) -> Level1Env:
+def _after_play(
+    seed: int, noise: PositionNoise | None, light: float | None = None, dark: Darkness | None = None
+) -> Level1Env:
     """The env of `seed` after its play, as if no test had touched it, whose observation has `noise` (None: the switch
-    off, also during the play), in its own light or in a map lit to `light` everywhere."""
+    off, also during the play), in its own light or in a map lit to `light` everywhere, with the low light `dark` at its
+    full strength."""
     env, state, hooks = _played(seed, noise is not None)
     env = copy.copy(env)
     env.batch = copy.copy(env.batch)
     env.batch.state = DeviceState(copy.deepcopy(state))
     env.batch.hook_state = [DeviceState(copy.deepcopy(own)) for own in hooks]
     env.config = replace(env.config, position_noise=noise)
+    env.batch.low_light = dark
+    env.batch.state["low_light_strength"] = np.ones(len(env.batch.keys), np.float32)
     if light is not None:
         areas = tuple(replace(a, light=light) for a in env.batch.sim_map.areas)
         env.batch.sim_map = replace(env.batch.sim_map, areas=areas)
@@ -863,9 +868,9 @@ def test_smoke_over_a_seen_enemy_adds_error_to_its_remembered_position() -> None
     assert spread(cover, smoke=True) > 5.0  # the cloud adds half a unit for each unit of depth
 
 
-def _remembered_in_light(noise: PositionNoise, light: float, seed: int) -> Any:
+def _remembered_in_light(noise: PositionNoise, light: float, seed: int, dark: Darkness) -> Any:
     """The observation of a learner that saw an enemy this tick, in a map lit to `light` everywhere."""
-    env = _after_play(seed, noise, light)
+    env = _after_play(seed, noise, light, dark)
     enemy = int(np.flatnonzero(env.batch.team != LEARNER_TEAM)[0])
     _forget(env)
     _look(env, 0, enemy, (10.0, 20.0, 30.0), tick=env.batch.tick)
@@ -873,14 +878,13 @@ def _remembered_in_light(noise: PositionNoise, light: float, seed: int) -> Any:
 
 
 def test_a_remembered_enemy_in_the_dark_has_more_position_error() -> None:
-    def noise(per_dark: float, miss_dark: float) -> PositionNoise:
-        dark = Darkness(full_light=100.0, per_dark=per_dark, miss_dark=miss_dark)
-        return PositionNoise(near=1.0, per_range=0.0, per_second_unseen=0.0, darkness=dark)
+    noise = PositionNoise(near=1.0, per_range=0.0, per_second_unseen=0.0)
+    dark = Darkness(full_light=100.0, per_dark=10.0, miss_dark=0.0)
 
     def spread(light: float) -> float:
         errors = []
         for run in range(6):
-            obs = _remembered_in_light(noise(10.0, 0.0), light, run)
+            obs = _remembered_in_light(noise, light, run, dark)
             slot = int(np.flatnonzero(np.asarray(obs.enemy_known)[0, 0])[0])
             errors.append(
                 np.asarray(obs.enemy_position)[:, 0, slot]
@@ -893,7 +897,7 @@ def test_a_remembered_enemy_in_the_dark_has_more_position_error() -> None:
 
 
 def test_a_learner_reads_the_weapon_lights_that_are_on_and_its_own_night_vision() -> None:
-    noise = PositionNoise(darkness=Darkness(full_light=100.0, per_dark=0.0, miss_dark=1.0))
+    dark = Darkness(full_light=100.0, per_dark=0.0, miss_dark=1.0)
     env = _env(MANY, 1)
     rounds, count = np.asarray(env.batch.state["alive"]).shape
     enemy = int(np.flatnonzero(env.batch.team != LEARNER_TEAM)[0])
@@ -912,7 +916,7 @@ def test_a_learner_reads_the_weapon_lights_that_are_on_and_its_own_night_vision(
         for name, value in fields.items():
             env.batch.state[name] = value
         agent, seen = np.full((rounds, 1, 1), enemy), np.full((rounds, 1, 1), in_sight)
-        share = env._dark_share(np.array([0]), where, agent, seen, noise)
+        share = env._dark_share(np.array([0]), where, agent, seen, glare=None, dark=dark)
         assert np.ptp(share) == 0.0
         return float(share[0, 0, 0])
 

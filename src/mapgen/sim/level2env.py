@@ -123,7 +123,7 @@ from mapgen.sim.ordercontract import (
 )
 from mapgen.sim.policy import DECISION_STEP, ENGAGEMENT_CLASSES, TeamObservations
 from mapgen.sim.routes import DEFAULT_PARAMS, RouteBook, ScriptedParams
-from mapgen.sim.settings import ROUND_SERVER, GameSettings, sample_settings
+from mapgen.sim.settings import EXAM_LOW_LIGHT, LOW_LIGHT, ROUND_SERVER, Darkness, GameSettings, sample_settings
 from mapgen.sim.sightings import KnownEnemies, SightingQueue
 from mapgen.sim.simdevice import on_sim_device
 from mapgen.sim.skill_params import SkillParams
@@ -325,6 +325,8 @@ class Level2Config:
     # The commander also sees the recent fire its bots perceived, per area (`CommanderObs.recent_fire`). Off
     # leaves the observation and every output as they were.
     recent_fire: bool = False
+    # Low light hides a target in a dark area (`mapgen.sim.settings.Darkness`); None gives none.
+    low_light: Darkness | None = LOW_LIGHT
     # The commander also reads the kit block of each of its bots (`CommanderObs.kit`, `mapgen.sim.weapon_stats`),
     # with only the columns the simulator plays filled.
     kit_stats: bool = False
@@ -352,6 +354,8 @@ class Episode:
     skill: tuple[float, ...]  # per agent, attackers first
     settings: GameSettings
     knobs: CommanderKnobs
+    # The strength of low light in every round (`Darkness`). None, which training gives: each round draws its own.
+    low_light: float | None = EXAM_LOW_LIGHT
 
     def settings_vector(self) -> list[float]:
         return [float(getattr(self.settings, name)) for name in SETTING_NAMES]
@@ -381,7 +385,7 @@ def sample_episode(config: Level2Config, seed: int) -> Episode:
         lowest, highest = config.knob_ranges[name]
         value = float(rng.uniform(lowest, highest))
         drawn[name] = float(round(value)) if name in _WHOLE_KNOBS else value
-    return Episode(composition, tuple(float(s) for s in skill), settings, CommanderKnobs(**drawn))
+    return Episode(composition, tuple(float(s) for s in skill), settings, CommanderKnobs(**drawn), low_light=None)
 
 
 def reaction_of(skill: float) -> float:
@@ -1112,6 +1116,8 @@ class Level2Env:
             # test, and without one the map's ray matrix is.
             hull_field=hull_field,
             coarse_sight=hull_field is None,
+            low_light=config.low_light,
+            low_light_strength=self.episode.low_light,
         )
         self._keys = jax.random.split(jax.random.key(seed), config.rounds)
         self._decisions = 0

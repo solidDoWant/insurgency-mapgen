@@ -1,6 +1,6 @@
 """The perception settings of a level-1 run, between their config form, `Level1Config` and the fingerprint.
 
-`position_noise` (with its `concealment`, `darkness` and `glare`), `health_noise`, `voice_lines` and `team_skills` are
+`position_noise` (with its `concealment` and `glare`), `low_light`, `health_noise`, `voice_lines` and `team_skills` are
 the fields of `Level1Config` that decide how well a bot sees, hears and is told. The `level1:` mapping of a config and
 the fingerprint of a checkpoint hold them in the same plain form, so one reader serves both: what a run was
 trained with is what a pin restores.
@@ -18,10 +18,8 @@ from mapgen.sim.skillknobs import TeamSkills
 if TYPE_CHECKING:
     from mapgen.sim.level1env import Level1Config
 
-PERCEPTION_KEYS: Final = ("health_noise", "position_noise", "team_skills", "voice_lines")
-_NESTED: Final[dict[type[Any], dict[str, type[Any]]]] = {
-    PositionNoise: {"concealment": Concealment, "darkness": Darkness, "glare": Glare}
-}
+PERCEPTION_KEYS: Final = ("health_noise", "low_light", "position_noise", "team_skills", "voice_lines")
+_NESTED: Final[dict[type[Any], dict[str, type[Any]]]] = {PositionNoise: {"concealment": Concealment, "glare": Glare}}
 
 
 def _tuples(value: Any) -> Any:
@@ -63,7 +61,13 @@ def read_perception(values: Mapping[str, Any]) -> dict[str, Any]:
     """The `Level1Config` fields that `values` names, from their plain form. A noise that is null stays off, and an
     empty mapping turns it on with its defaults. An unknown key or a bad value raises `SettingsError` with its name."""
     fields: dict[str, Any] = {}
-    for name, cls in (("health_noise", HealthNoise), ("position_noise", PositionNoise)):
+    noise = values.get("position_noise")
+    if isinstance(noise, Mapping) and "darkness" in noise:
+        # The old place of `low_light`. Null there was the default and says nothing.
+        values = {**values, "position_noise": {k: v for k, v in noise.items() if k != "darkness"}}
+        if noise["darkness"] is not None:
+            values.setdefault("low_light", noise["darkness"])
+    for name, cls in (("health_noise", HealthNoise), ("low_light", Darkness), ("position_noise", PositionNoise)):
         if name in values:
             fields[name] = None if values[name] is None else _settings(cls, values[name], name)
     if "team_skills" in values:
@@ -76,7 +80,7 @@ def read_perception(values: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def perception_document(config: Level1Config) -> dict[str, Any]:
-    """The four settings of `config` in their plain form, every value included: `read_perception` gives them back."""
+    """The perception settings of `config` in their plain form, every value included, as `read_perception` reads."""
 
     def plain(value: Any) -> Any:
         return value if value is None or isinstance(value, bool) else _lists(dataclasses.asdict(value))

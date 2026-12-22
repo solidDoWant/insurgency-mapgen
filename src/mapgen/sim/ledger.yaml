@@ -503,16 +503,16 @@ rows:
   - id: sight.darkness
     rule: A target in a dark area is missed more often and seen with a larger position error. The effect is zero at full light. The game's own bots do not see worse in the dark, but aim worse (row `stock_bot.aim`).
     source: placeholder
-    value: "full light at level 300, 20 units of position error and a 0.5 miss chance in total darkness. A missed target is not known, not remembered and not shot at. The draw holds for 2 s (`mapgen.sim.sight.LOOK_SECONDS`). In the recorded rounds the light level of an area changes neither how soon people shoot (factor 1.07, 95% range 0.95 to 1.18) nor their miss, but it hardly predicts when they use a flashlight. So it is no measure of darkness for them. Off by default. A level-1 run turns it on with `position_noise.darkness` in its `level1:` mapping."
-    implemented_at: [mapgen.sim.settings.Darkness]
+    value: "Not measured. Full light at level 300. In total darkness a 0.5 miss chance and, with `position_noise` on, 20 units of position error, both times the round's strength: training draws it from 0 to 1 for each round, an exam plays 0.5. A missed target is not known, not remembered and not shot at. The draw holds for 2 s (`mapgen.sim.sight.LOOK_SECONDS`). On by default (`low_light`); a map where no area has light plays without. All 13 stock maps have light data (`mapgen.sim.lighting`: lights, sun and sky, without bounced light and texture lights, so rooms can be too dark). The recorded rounds give no value for the strength and do not show that darkness has no effect. A fit over 13,140 sightings gives a factor of 1.07 (95% range 0.95 to 1.18) on the rate of first shots in total darkness against full light, and the middle sideways miss is 24.4 units against 24.3. But that light is the level of the nav area nearest to the enemy, which hardly says how dark a place looks: a flashlight is on in 19% of the sightings in the darkest areas and in 13% in full light. How many sightings were in the dark is not counted."
+    implemented_at: [mapgen.sim.jaxbatch.JaxBatch._dark_share, mapgen.sim.settings.Darkness]
     engine_check: none
-    parity_case: none
-    used_by: [level1]
+    parity_case: unguarded
+    used_by: [level1, level2]
     owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
   - id: sight.flashlight
     rule: "A flashlight lights what its beam falls on, for every viewer, and people see its lamp from the front."
     source: placeholder
-    value: "A target in the beam gets light up to the full-light level: the cosine of its angle off the view to the 4th power, a half at 400 units (the shape of row `sight.glare`, not measured). The lamp shows inside 90 degrees of the beam, a laser inside 15 degrees, and darkness does not hide a user whose lamp shows. The light counts only with `position_noise.darkness`, which is off by default. Level 1 switches it with its head `siderail`, and it acts in the next tick, as in the game (static read of `CINSWeapon::ToggleSiderailAccessory`). `mp_flashlight` 0 on the live server does not turn a weapon light off (static read: only `FAllowFlashlight` reads it)."
+    value: "A target in the beam gets light up to the full-light level: the cosine of its angle off the view to the 4th power, a half at 400 units (the shape of row `sight.glare`, not measured). The lamp shows inside 90 degrees of the beam, a laser inside 15 degrees, and darkness does not hide a user whose lamp shows. The light counts only with `low_light`, which is on by default. Level 1 switches it with its head `siderail`, and it acts in the next tick, as in the game (static read of `CINSWeapon::ToggleSiderailAccessory`). `mp_flashlight` 0 on the live server does not turn a weapon light off (static read: only `FAllowFlashlight` reads it)."
     implemented_at: [mapgen.sim.weaponlights.beam_light]
     engine_check: none
     parity_case: none
@@ -521,7 +521,7 @@ rows:
   - id: sight.night_vision
     rule: "Night vision goggles take the darkness away for their wearer alone."
     source: placeholder
-    value: "The wearer has no share of missing light. On the server the goggles only play a sound and set a networked switch (static read of `CINSGearNVG::OnBeginUse` and `OnEndUse`), so no bot reacts to them. The TUG 3.9 theater sells them to Security on every map for 0 points in the accessory slot. No stock co-op map is a night map, so they matter only in dark rooms. The effect counts only with `position_noise.darkness`, which is off by default. A drawn kit with goggles sets `night_vision_gear` (`mapgen.sim.jaxkits`); the fixed class kits have none. Level 1 switches them with its head `night_vision`, open only for a bot with goggles."
+    value: "The wearer has no share of missing light. On the server the goggles only play a sound and set a networked switch (static read of `CINSGearNVG::OnBeginUse` and `OnEndUse`), so no bot reacts to them. The TUG 3.9 theater sells them to Security on every map for 0 points in the accessory slot. No stock co-op map is a night map, so they matter only in dark rooms. The effect counts only with `low_light`, which is on by default. A drawn kit with goggles sets `night_vision_gear` (`mapgen.sim.jaxkits`); the fixed class kits have none. Level 1 switches them with its head `night_vision`, open only for a bot with goggles."
     implemented_at: [mapgen.sim.weaponlights.dark_share]
     engine_check: none
     parity_case: none
