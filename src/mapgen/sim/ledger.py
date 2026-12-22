@@ -48,6 +48,48 @@ LEVELS: Final = frozenset({"level0", "level1", "level2"})
 # The `parity_case` of a rule that more than one level plays names a case of the parity guard, or says `unguarded`;
 # the page lists those by name.
 UNGUARDED: Final = "unguarded"
+# The only rows that may still say `unguarded`. The list gets shorter, never longer: a new shared rule comes with its
+# case, and a row that gets one leaves the list.
+OPEN_CASES: Final = frozenset(
+    {
+        "aim.tracking_lag",
+        "armour.blasts",
+        "collision.route_links",
+        "door.bullets",
+        "explosives.direct_hit",
+        "explosives.fire_out",
+        "gun.attachment_recoil_spread",
+        "gun.bipod",
+        "gun.laser",
+        "kill.credit",
+        "latency.order",
+        "perception.seen_impacts",
+        "respawn.new_kit",
+        "round.no_waves",
+        "round.spawn_points",
+        "settings.ranges",
+        "sight.area_matrix",
+        "sight.enemy_fov",
+        "sight.turns",
+        "sound.silencer",
+        "tick.order_of_a_shot",
+        "view.hit_kick",
+        "w19.draw_after_throw",
+        "w39.bullet_friendly_fire",
+        "w42.armour_misread",
+        "w45.impact_explosives",
+        "w48.blast_damage",
+        "w49.explosion_dust",
+        "w51.fire_area",
+        "w56.cache_blast",
+        "w56.cache_by_explosive",
+        "w57.suppression",
+        "w57.suppression_from_blasts",
+        "w58.suppression_sway",
+        "w64.resupply",
+        "w65.class_kits",
+    }
+)
 # A rule that no level plays has nothing to stage: its `parity_case` says so. Only a `not_modelled` row with no
 # implementation may say it, and its `value` gives the reason.
 NOT_MODELLED_CASE: Final = "not_modelled"
@@ -379,6 +421,19 @@ def _check_problems(rid: str, check: str, root: Path) -> list[str]:
     return []
 
 
+def _open_case(rid: str, case: str) -> list[str]:
+    """Whether a row may say `unguarded`: only the rows of `OPEN_CASES`. A row on that list that has its case is no
+    error: cases land at the same time from several branches, and each would else make the others red."""
+    if case == UNGUARDED and rid not in OPEN_CASES:
+        return [
+            f"{rid}: a new shared rule may not be 'unguarded'. Add a case to `RULES` in "
+            "tests/sim/test_parity_guard.py that plays it at each level and name it in `parity_case`. If at most one "
+            "level plays the rule, write 'none', take the other levels out of `used_by` and give the reason in "
+            "IMPORTED_NOT_PLAYED"
+        ]
+    return []
+
+
 def problems(rows: list[dict[str, Any]], root: Path) -> list[str]:
     """Every way the rows break the ledger's rules, one line each."""
     found: list[str] = []
@@ -420,6 +475,7 @@ def problems(rows: list[dict[str, Any]], root: Path) -> list[str]:
             found.append(f"{rid}: parity_case 'not_modelled' needs the reason in `value`")
         elif case not in ("none", UNGUARDED, NOT_MODELLED_CASE) and case not in guard_cases(root):
             found.append(f"{rid}: parity_case {case!r} is not a case of the parity guard")
+        found += _open_case(rid, case)
         if len(row["implemented_at"]) > 1 and rid not in KNOWN_DUPLICATES:
             found.append(f"{rid}: implemented in {len(row['implemented_at'])} places and not in KNOWN_DUPLICATES")
     return found
@@ -479,7 +535,7 @@ For: people who change the simulator. You know Python and this repository.
 
 This page is made from `src/mapgen/sim/ledger.yaml` by `scripts/docs/generate-reference.sh`. Do not edit it by hand. `tests/sim/test_ledger.py` checks the rows.
 
-Each row is one game rule. `source` says where the value comes from: `theater`, `engine`, `measured`, `human_trace`, `derived`, `model_choice`, `placeholder` or `not_modelled`. A row that is a placeholder, a model choice or not modelled names the issue or owner comment that settles it. A row that the simulator plays in more than one place is listed in `KNOWN_DUPLICATES` with the issue that removes the copy. `engine_check` is the test that compares the simulator with `tests/fixtures/engine_golden.json`. `parity_case` is the case of `tests/sim/test_parity_guard.py` that plays the rule at each level. A rule that more than one level plays names a case, or `unguarded`. A rule that no level plays says `not_modelled`, and `value` gives the reason. `used_by` lists every level whose environment imports the code in `implemented_at`, directly or through the hull field or the curriculum features. A setting can still keep the rule off at that level. The field `switch` in the data file names that setting, and the list at the end of this page has the rules that the final configurations in `trainer/` leave out. Where the simulator disagrees with a measurement, the row holds the measured value, and `owner` is the issue that fixes it.
+Each row is one game rule. `source` says where the value comes from: `theater`, `engine`, `measured`, `human_trace`, `derived`, `model_choice`, `placeholder` or `not_modelled`. A row that is a placeholder, a model choice or not modelled names the issue or owner comment that settles it. A row that the simulator plays in more than one place is listed in `KNOWN_DUPLICATES` with the issue that removes the copy. `engine_check` is the test that compares the simulator with `tests/fixtures/engine_golden.json`. `parity_case` is the case of `tests/sim/test_parity_guard.py` that plays the rule at each level. A rule that more than one level plays names a case. `unguarded` marks the rows whose case is still missing (`OPEN_CASES`): no new row may say it. A rule that no level plays says `not_modelled`, and `value` gives the reason. `used_by` lists every level whose environment imports the code in `implemented_at`, directly or through the hull field or the curriculum features. A setting can still keep the rule off at that level. The field `switch` in the data file names that setting, and the list at the end of this page has the rules that the final configurations in `trainer/` leave out. Where the simulator disagrees with a measurement, the row holds the measured value, and `owner` is the issue that fixes it.
 
 | Id | Rule | Source | Value | Implemented at | Engine check | Parity case | Used by | Owner |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |

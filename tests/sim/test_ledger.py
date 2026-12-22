@@ -128,10 +128,17 @@ def test_the_spread_factor_is_an_engine_value_of_one() -> None:
     assert row["value"].startswith("1.")
 
 
-def test_a_shared_rule_may_name_a_guard_case_or_say_it_is_unguarded() -> None:
+def test_a_shared_rule_names_a_guard_case() -> None:
     shared = {"used_by": ["level0", "level1"]}
     assert ledger.problems([_row(**shared, parity_case="drop_damage")], ROOT) == []
-    assert ledger.problems([_row(**shared, parity_case="unguarded")], ROOT) == []
+    assert "Add a case to `RULES`" in ledger.problems([_row(**shared, parity_case="unguarded")], ROOT)[0]
+    assert "has no parity_case" in ledger.problems([_row(**shared, parity_case="none")], ROOT)[0]
+
+
+def test_an_open_row_may_say_unguarded_or_name_its_case() -> None:
+    row = _row(id=min(ledger.OPEN_CASES), used_by=["level0", "level1"])
+    assert ledger.problems([{**row, "parity_case": "unguarded"}], ROOT) == []
+    assert ledger.problems([{**row, "parity_case": "drop_damage"}], ROOT) == []
 
 
 def test_a_rule_no_level_plays_may_say_it_is_not_modelled() -> None:
@@ -221,7 +228,7 @@ def test_a_row_lists_every_level_whose_environment_imports_its_code(code: str, l
         level for level in sorted(ledger.LEVELS) if any(f"does not list {level}" in line for line in found)
     } == levels
     assert len(found) == len(levels)
-    listed = _row(implemented_at=[code], used_by=sorted(levels), parity_case="unguarded")
+    listed = _row(implemented_at=[code], used_by=sorted(levels), parity_case="drop_damage")
     assert ledger.problems([listed], ROOT) == []
 
 

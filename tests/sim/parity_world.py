@@ -18,19 +18,19 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.geometry.collision import BrushPlanes, CollisionMesh
-from mapgen.sim import explosives, foliage, hullfield, level0env, level0guns, level0weapons, roundfield
+from mapgen.sim import explosives, foliage, hullfield, level0env, level0guns, level0weapons
 from mapgen.sim import sight as sightrule
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import DEFAULT_SMOKE_LIFE_TICKS
 from mapgen.sim.guns import Gun
-from mapgen.sim.hullfield import PAD, HullField, build_field, mesh_triangles
+from mapgen.sim.hullfield import PAD, HullField, mesh_triangles
 from mapgen.sim.jaxguns import gun_state, gun_tables
 from mapgen.sim.jaxmotor import idle_intents
 from mapgen.sim.kits import attacker_weapons
 from mapgen.sim.level0hook import Level0Hook, Level0Switches, scripted_level0
 from mapgen.sim.level0recoil import kick_before_shot, kick_between
-from mapgen.sim.level0tables import region_world
-from mapgen.sim.level1env import Action, Level0Plug, Level1Config, Level1Env, Opponents, no_action
+from mapgen.sim.level0tables import _field_with_doors, region_world
+from mapgen.sim.level1env import Action, Level0Plug, Level1Config, Level1Env, no_action
 from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap, visibility_matrix, with_water
 from mapgen.sim.movement import RUN_SPEED
 from mapgen.sim.regionmap import region_sim_map
@@ -88,8 +88,6 @@ class Gait(NamedTuple):
 # A ceiling that only a prone body passes, over this stretch of the walk along +y from the ground's first column.
 ROOF = (24.0, 90.0)
 ROOF_HEIGHT = 40.0
-# The wall across the yard (y), between the start and the goal of the flat walk.
-WALL, WALL_HEIGHT = 140.0, 600.0
 
 
 @functools.cache
@@ -101,12 +99,10 @@ def yard(
     stairs: bool = False,
     sees: bool = False,
     roof: bool = False,
-    wall: bool = False,
 ) -> RegionSource:
     """A `SIDE` x `SIDE` yard whose first two columns stand on a plateau `top` high. The plateau meets the ground
     with a drop; with `stairs` a flight of steps joins them instead; with `ladder` a ladder link joins them and the
-    plateau ends short of it, or with `platform` at it, as at a ladder of a real map. With `wall` a wall taller than
-    any hull field stands across the yard at `WALL`, though the nav links go through it."""
+    plateau ends short of it, or with `platform` at it, as at a ladder of a real map."""
     half = SPACING / 2
     areas, edges = [], []
     for i, (x, y) in enumerate(itertools.product(range(SIDE), range(SIDE))):
@@ -140,8 +136,6 @@ def yard(
     boxes.append((-200.0, -200.0, 0.0, plateau_end, far, top))
     if roof:
         boxes.append((EDGE, ROOF[0], ROOF_HEIGHT, far, ROOF[1], ROOF_HEIGHT + 20.0))
-    if wall:
-        boxes.append((-200.0, WALL, 0.0, far, WALL + 8.0, WALL_HEIGHT))
     if not sees:
         # Walls around the far corner, where the enemy stands: the sight of a world without the area matrix (level
         # 2's eye line alone) does not see the learner through them either.
@@ -201,8 +195,8 @@ def field_of(source: RegionSource) -> HullField:
         assert source.mesh is not None
         # As `level0tables` builds the field of a region and of a map.
         triangles = mesh_triangles(source.mesh, materials=source.mesh.face_materials)
-        rounds = roundfield.round_field(roundfield.round_triangles(source.mesh), box, span)
-        _fields[id(source)] = (source, roundfield.with_rounds(build_field(triangles, box, span), rounds))
+        built = _field_with_doors(source.sim, source.mesh, triangles, box=box, span=span)
+        _fields[id(source)] = (source, built)
     return _fields[id(source)][1]
 
 
@@ -212,7 +206,6 @@ def run_level0(
     goal: Point,
     steps: int,
     *,
-    across: bool = False,
     gait: Gait | None = None,
     jumping: bool = False,
 ) -> Trace:
@@ -240,7 +233,7 @@ def run_level0(
     # The learner looks along its walk and does not turn to its target during it: its view is random at reset, and a
     # walk across the view is slower.
     heading = np.asarray(goal, np.float64)[:2] - np.asarray(start, np.float64)[:2]
-    yaw = jnp.full(state.motors.yaw.shape, np.degrees(np.arctan2(heading[1], heading[0])) + 90.0 * across, jnp.float32)
+    yaw = jnp.full(state.motors.yaw.shape, np.degrees(np.arctan2(heading[1], heading[0])), jnp.float32)
     state = state._replace(
         motors=state.motors._replace(
             position=position, yaw=yaw, reaction_time=jnp.full(yaw.shape, steps * TICK + 1.0, jnp.float32)
@@ -260,8 +253,6 @@ def run_level0(
         # No aim target, as at the other levels: with one, the learner would own its view and walk back more slowly.
         action = level0env.walking_policy(obs, jax.random.key(k))
         action = action._replace(move_point=jnp.tile(jnp.asarray(goal, jnp.float32), (2, 1)))
-        if across:
-            action = action._replace(view_change=jnp.zeros((2, 2), jnp.float32))
         if gait is not None:
             # At this level the order raises the sights, not the intent.
             fields = gait._replace(sights=False).fields(k * TICK)
@@ -295,6 +286,16 @@ def _walk_order(order: Any, goal: Point, gait: Gait) -> Any:
     )
 
 
+def wait_whole_step(env: Any) -> None:
+    """Let every bot of `env` wait the longest delay of an order. Else each bot draws whether it waits a step less, and
+    a case compares two draws and not two levels."""
+    for hook, own in zip(env.batch.hooks, env.batch.hook_state, strict=True):
+        if isinstance(hook, Level0Hook):
+            tree = jax.tree.unflatten(hook._tree, [own[name] for name in hook._names])
+            tree["early"] = np.zeros_like(np.asarray(tree["early"]))
+            own.update(dict(zip(hook._names, jax.tree.leaves(tree), strict=True)))
+
+
 def level1_env(
     source: RegionSource,
     start: Point,
@@ -304,7 +305,6 @@ def level1_env(
     carry: Any = (),
     rounds: int = 1,
     field: HullField | None = None,
-    opponents: Opponents = "passive",
     combat: bool = True,
     secondary_gun: bool = False,
     drops: bool = False,
@@ -312,13 +312,16 @@ def level1_env(
     sights: bool = False,
     jumping: bool = False,
     hull: bool = True,
+    drawn_delay: bool = False,
+    **more: Any,
 ) -> Level1Env:
     """A level-1 world of one learner and one opponent on `source`, the learner moved to `start`. The opponent stands
     in the far corner, or with `ahead` where a learner that never turns looks, unless `opponents` says otherwise.
-    `carry` is what one bot's `level0` starts with, and `field` the hull field of `source`, built here unless given.
-    Without `combat` no level 0 plays the learner. With `drops` the items of the level contract are in the world.
-    With `secondary_gun` every bot carries two guns, and an order can ask for the switch. With
-    `jumping` the bots can jump. Without `hull` the world has no collision mesh."""
+    `carry` is what one bot's `level0` starts with, `field` the hull field of `source`, built here unless given, and
+    `more` are other fields of `Level1Config`. Without `combat` no level 0 plays the learner. With `drops` the items of
+    the level contract are in the world. With `secondary_gun` every bot carries two guns, and an order can ask for the
+    switch. With `jumping` the bots can jump. Without `hull` the world has no collision mesh. With `drawn_delay` each
+    bot draws the delay of its orders, else all wait the same (`wait_whole_step`)."""
     nav = source.sim
     ids = tuple(a.id for a in nav.areas)
     region = Region(
@@ -332,7 +335,6 @@ def level1_env(
         opponents_count=1,
         rounds=rounds,
         episode_seconds=60.0,
-        opponents=opponents,
         combat=combat,
         contract=drops,
         area_rows=6 if drops else 0,
@@ -340,6 +342,7 @@ def level1_env(
         heads=secondary_gun,
         sights=sights,
         jumping=jumping,
+        **more,
     )
     if drops:
         config = replace(config, stage=replace(config.stage, features=replace(config.stage.features, drops=True)))
@@ -358,6 +361,8 @@ def level1_env(
     far[:, 1] = np.asarray((SIDE * SPACING, start[1] if ahead else SIDE * SPACING, 0.0), np.float32)
     env.batch.state["positions"] = far
     env.batch.state["shot_from"] = far.copy()
+    if not drawn_delay:
+        wait_whole_step(env)
     return env
 
 
@@ -396,6 +401,34 @@ def run_level1(source: RegionSource, start: Point, goal: Point, steps: int, *, j
     return Trace(np.asarray(positions), np.asarray(lost))
 
 
+def run_level1_opponent(source: RegionSource, start: Point, goal: Point, steps: int) -> Trace:
+    """The opponent of level 1's world, a scripted bot, walking from `start` to the centre of the area of `goal` under
+    a `MOVE_TO` goal, the learner standing in the far corner."""
+    env = level1_env(source, start, opponents="goals")
+    batch = env.batch
+    places = np.asarray(batch.state["positions"]).copy()
+    places[:, 0], places[:, 1] = places[:, 1].copy(), np.asarray(start, np.float32)
+    batch.state["positions"] = places
+    batch.state["shot_from"] = places.copy()
+    batch.state["area_index"] = np.asarray(batch.area_at(jnp.asarray(places)))
+    stay = move_to_area(env, nearest_area(source, (SIDE * SPACING, SIDE * SPACING, 0.0)))
+    go = move_to_area(env, nearest_area(source, goal))
+    positions, lost = [], []
+    for _ in range(steps):
+        env.step(stay, go)
+        positions.append(np.asarray(batch.positions)[0, 1].copy())
+        lost.append(100.0 - float(np.asarray(batch.state["health"])[0, 1]))
+    return Trace(np.asarray(positions), np.asarray(lost))
+
+
+GUN_NO_ERROR = {
+    "reaction_time": (0.0, 0.0),
+    "aim_spread": (0.0, 0.0),
+    "tracking_lag": (0.0, 0.0),
+    "decision_noise": (0.0, 0.0),
+}
+
+
 def run_level1_gait(source: RegionSource, start: Point, goal: Point, steps: int, gait: Gait) -> Trace:
     """`run_level1` for a learner whose level 0 walks by `gait`. The step before the walk, in
     which the bot has no order yet, is left out."""
@@ -419,26 +452,6 @@ def run_level1_gait(source: RegionSource, start: Point, goal: Point, steps: int,
     return Trace(np.asarray(positions[1:]), np.asarray(lost[1:]))
 
 
-def run_level1_across(source: RegionSource, start: Point, goal: Point, steps: int) -> Trace:
-    """`run_level1` for a learner whose level 0 keeps its view (a view change of zero) at a right angle to the walk."""
-    from mapgen.sim.level0order import to_intents  # noqa: PLC0415
-
-    def hold_view(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
-        del params, own
-        return to_intents(order)._replace(view_change=jnp.zeros(2, jnp.float32)), carry
-
-    env = level1_env(source, start, hold_view)
-    heading = np.asarray(goal, np.float64)[:2] - np.asarray(start, np.float64)[:2]
-    env.batch.state["view"][0, 0] = (np.degrees(np.arctan2(heading[1], heading[0])) + 90.0, 0.0)
-    goto = move_to_area(env, nearest_area(source, goal))
-    positions, lost = [], []
-    for _ in range(steps):
-        env.step(goto)
-        positions.append(np.asarray(env.batch.positions)[0, 0].copy())
-        lost.append(100.0 - float(np.asarray(env.batch.state["health"])[0, 0]))
-    return Trace(np.asarray(positions), np.asarray(lost))
-
-
 def level2_env(
     source: RegionSource,
     start: Point,
@@ -453,6 +466,7 @@ def level2_env(
     zone: Sequence[int] = (),
     server: GameSettings | None = None,
     field: HullField | None = None,
+    drawn_delay: bool = False,
     **config: Any,
 ) -> Any:
     """Level 2's world with one bot of `side` spawned in the area of `start`, ordered aggressively to the area of `goal`
@@ -461,7 +475,8 @@ def level2_env(
     `stage` (else the one-checkpoint stage), `size` (bots on each side), `rounds`, the explosive `tables`, the `server`
     settings and `config` (other fields of `Level2Config`) make other worlds. Without `walks` nobody has an order.
     `zone`: more areas of the objective. A bot can be ordered only to an area that the stage's plans name, and these
-    are named. `field` is the hull field, built from `source` unless given."""
+    are named. `field` is the hull field, built from `source` unless given. `drawn_delay` is as in
+    `level1_env`."""
     from mapgen.sim.level2env import (  # noqa: PLC0415
         UTILITY_NONE,
         CommanderKnobs,
@@ -498,6 +513,8 @@ def level2_env(
         hull_field=field_of(source) if field is None else field,
         explosive_tables=tables,
     )
+    if not drawn_delay:
+        wait_whole_step(env)
 
     if not walks:
         return env
@@ -540,16 +557,16 @@ def run_level2(
 
 def run_level2_across(source: RegionSource, start: Point, goal: Point, steps: int) -> Trace:
     """`run_level2` for a bot that keeps an enemy in view at a right angle to its walk along y: a level-2 bot looks at
-    the enemy it sees. Each step puts the enemy back beside the bot, and both back to full health."""
+    the enemy it sees. Each step puts the enemy back beside the bot, and no fire kills either: a burst takes more than
+    a full health in one step."""
     env = level2_env(source, start, goal)
-    state = env.batch.state
     positions, lost = [], []
     for _ in range(steps):
         for name in ("positions", "shot_from"):
             places = np.asarray(env.batch.state[name]).copy()
             places[0, 1] = places[0, 0] + np.asarray((SPACING * 2, 0.0, 0.0), np.float32)
             env.batch.state[name] = places
-        env.batch.state["health"] = np.full_like(np.asarray(state["health"]), 100.0)
+        env.batch.state["health"] = np.full_like(np.asarray(env.batch.state["health"]), UNKILLABLE)
         env.tick()
         assert np.asarray(env.batch.state["alive"]).all()
         assert np.asarray(env.batch.sight)[0, 0, 1], "the bot does not see the enemy beside it"
@@ -772,26 +789,6 @@ def _shot_in(
         walls=jnp.where(jnp.eye(2, dtype=jnp.bool_), jnp.inf, 0.0),
     )
     return 100.0 - float(after["health"][1])
-
-
-def run_level1_opponent(source: RegionSource, start: Point, goal: Point, steps: int) -> Trace:
-    """The opponent of level 1's world, a scripted bot, walking from `start` to the centre of the area of `goal` under
-    a `MOVE_TO` goal, the learner standing in the far corner."""
-    env = level1_env(source, start, opponents="goals")
-    batch = env.batch
-    places = np.asarray(batch.state["positions"]).copy()
-    places[:, 0], places[:, 1] = places[:, 1].copy(), np.asarray(start, np.float32)
-    batch.state["positions"] = places
-    batch.state["shot_from"] = places.copy()
-    batch.state["area_index"] = np.asarray(batch.area_at(jnp.asarray(places)))
-    stay = move_to_area(env, nearest_area(source, (SIDE * SPACING, SIDE * SPACING, 0.0)))
-    go = move_to_area(env, nearest_area(source, goal))
-    positions, lost = [], []
-    for _ in range(steps):
-        env.step(stay, go)
-        positions.append(np.asarray(batch.positions)[0, 1].copy())
-        lost.append(100.0 - float(np.asarray(batch.state["health"])[0, 1]))
-    return Trace(np.asarray(positions), np.asarray(lost))
 
 
 GUN_NO_ERROR = {
@@ -1280,12 +1277,18 @@ def _sight_code(seen: list[bool]) -> float:
     return float(sum(1 << i for i, s in enumerate(seen) if s))
 
 
-def sight_level0(source: RegionSource, pairs: tuple[tuple[Point, Point], ...] = SIGHT_PAIRS) -> float:
+# All of a map of the guard is within this walking distance of the anchor of its region.
+WHOLE_MAP = 3000.0
+Pairs = Sequence[tuple[Point, Point]]
+
+
+def sight_level0(source: RegionSource, pairs: Pairs = SIGHT_PAIRS) -> float:
     """Level 0's sight (`level0env._in_sight`) for each of `pairs`, the learner the viewer."""
     config = replace(
         level0env.Level0Config(batch=1, episode_seconds=10.0),
-        region_sources={"parity_coop": source},
+        region_sources={source.sim.map_name: source},
         region_count=1,
+        region_radius=WHOLE_MAP,
         held_out=(),
     )
     state, _ = level0env.reset(jax.random.key(3), config)
@@ -1300,7 +1303,7 @@ def sight_level0(source: RegionSource, pairs: tuple[tuple[Point, Point], ...] = 
     return _sight_code(seen)
 
 
-def _batch_sight(batch: Any, first: int, second: int, pairs: tuple[tuple[Point, Point], ...]) -> float:
+def _batch_sight(batch: Any, first: int, second: int, pairs: Pairs = SIGHT_PAIRS) -> float:
     """The batch's own sight (`JaxBatch.pair_sight`) for each of `pairs`, agent `first` the viewer."""
     from mapgen.sim.jaxbatch import device_tree  # noqa: PLC0415
 
@@ -1321,8 +1324,9 @@ def _level1_sight_env(source: RegionSource) -> Level1Env:
     """Level 1's world on the region level 0 plays, cut as a training run cuts it."""
     config = replace(
         level0env.Level0Config(batch=1, episode_seconds=10.0),
-        region_sources={"parity_coop": source},
+        region_sources={source.sim.map_name: source},
         region_count=1,
+        region_radius=WHOLE_MAP,
         held_out=(),
     )
     region = config.maps()[0]
@@ -1339,15 +1343,15 @@ def _level1_sight_env(source: RegionSource) -> Level1Env:
     )
 
 
-def sight_level1(source: RegionSource, pairs: tuple[tuple[Point, Point], ...] = SIGHT_PAIRS) -> float:
+def sight_level1(source: RegionSource, pairs: Pairs = SIGHT_PAIRS) -> float:
     """Level 1's sight for `pairs`, on the region level 0 plays."""
     return _batch_sight(_level1_sight_env(source).batch, 0, 1, pairs)
 
 
-def sight_level2(source: RegionSource, pairs: tuple[tuple[Point, Point], ...] = SIGHT_PAIRS) -> float:
+def sight_level2(source: RegionSource, pairs: Pairs = SIGHT_PAIRS) -> float:
     """Level 2's sight for `pairs`: a whole map, so the eye line in the hull field alone."""
-    env = level2_env(source, (0.0, 0.0, PLATEAU), (0.0, 96.0, PLATEAU))
-    return _batch_sight(env.batch, 0, 1, pairs)
+    first, second = source.sim.areas[:2]
+    return _batch_sight(level2_env(source, first.center, second.center).batch, 0, 1, pairs)
 
 
 # Where the ordered item lies from the bot, view along +x: on the view's line, behind, out of reach, near and
