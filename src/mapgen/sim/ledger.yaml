@@ -1631,11 +1631,20 @@ rows:
   - id: c4.one_charge
     rule: "A player has one charge out at a time."
     source: model_choice
-    value: "the game keeps a list of a player's charges without a limit that is known here; the theater lets a player carry 1. The owner can pick a charge up again in the game, and here not. Enemies do not notice a charge that lies."
+    value: "the game keeps a list of a player's charges without a limit that is known here; the theater lets a player carry 1. The owner can take a lying charge back with the use key in the game (static read of `CGrenadeRemoteBase::Use`: unless it is set off already), and here not. That is left out of this phase and is a question to the owner of the project."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
     parity_case: unguarded
     used_by: [level1, level2]
+    owner: "#3916"
+  - id: c4.seen
+    rule: "A bot of either team sees a charge that lies in its view, and a teammate calls it out."
+    source: model_choice
+    value: "level 1, with `live_grenades`: a seen row of kind `c4`, by the sight test of a lying grenade (areas in sight, field of view, smoke, flash). Darkness and distance do not count, as for a grenade. The age stays 0 and the row does not name the owner, because a player can tell neither. The landing is heard like that of a grenade. Level 0 has no rows for grenades or charges: level 1 orders it away. A scripted bot flees neither a grenade nor a charge. The game's own bots do: one that catches sight of a grenade or a charge within its damage radius runs to cover for at most 15 s (static read of `CINSBotTacticalMonitor::OnSight`). That is not played here yet."
+    implemented_at: [mapgen.sim.level1env.Level1Env.charges_seen]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
     owner: "#3916"
   - id: c4.set_off_by_blast
     rule: "The blast of an enemy or of the owner that reaches a lying charge sets it off. The blast of a teammate does not."

@@ -30,7 +30,8 @@ from typing import TYPE_CHECKING, Final
 
 import numpy as np
 
-from mapgen.sim.jaxexplosives import blasting
+from mapgen.sim.explosive_use import C4
+from mapgen.sim.jaxexplosives import NO_CHARGE, blasting
 
 if TYPE_CHECKING:
     from mapgen.sim.level1env import Level1Env
@@ -81,6 +82,8 @@ class BlastWatch:
         self._landed_tick = np.full((rounds, commands), _NO_SLOT, np.int64)
         # Whether the grenade of the slot is a counted throw of this team (so its friendly damage counts too).
         self._counted = np.zeros((rounds, commands), bool)
+        # The decision step at which each bot first saw the charge of each player, while it lies.
+        self._charge_first = np.full((rounds, agents, agents), _NEVER, np.int64)
         self._step_tick = 0
 
     def decide(self) -> None:
@@ -97,10 +100,19 @@ class BlastWatch:
         self._first = np.where(told & (self._first == _NEVER), tick, self._first)
         radius = np.asarray(env._grenade_hook()[0]._radius)
         mine = np.asarray(env.batch.team)[world["thrower"]] == self.team
-        counted = fresh & blasting(np, world["kind"], radius) & mine
+        counted = fresh & (blasting(np, world["kind"], radius) | (world["kind"] == C4)) & mine
+        if env._grenade_hook()[0].features.c4:
+            # A charge is counted when it lands, in its thrower's slot, not when it goes off.
+            counted[:, env._grenade_hook()[0].charge_slot] = False
         self.tally.throws += int(counted.sum())
         # A grenade not landed (one going off in the hand) is no counted throw, nor is the old one of a reused slot.
         self._counted = np.where(world["landed"], np.where(fresh, counted, self._counted), False)
+        charges = env.charges_seen()
+        if charges is not None:
+            lies = np.asarray(env._grenade_hook()[1]["charge_state"]) != NO_CHARGE
+            told = (charges | env.grenade_callout_heard()[:, :, None]) & lies[:, None, :]
+            self._charge_first = np.where(lies[:, None, :], self._charge_first, _NEVER)
+            self._charge_first = np.where(told & (self._charge_first == _NEVER), tick, self._charge_first)
         self._step_tick = tick
 
     def after_tick(self) -> None:
@@ -115,11 +127,21 @@ class BlastWatch:
         taken = np.where((team == self.team)[None, None, :], damage, 0.0)
         # Told at an earlier decision step than this one.
         perceived = np.swapaxes(self._first < self._step_tick, 1, 2)  # R x C x P
+        counted = self._counted
+        hook = env._grenade_hook()[0]
+        if hook.features.c4:
+            # The slot of the charges plays the charge of its agent.
+            slot = hook.charge_slot
+            owner = thrower[:, slot]
+            first = np.take_along_axis(self._charge_first, owner[:, None, None], axis=2)[..., 0]
+            perceived[:, slot] = first < self._step_tick
+            counted = counted.copy()
+            counted[:, slot] = team[owner] == self.team
         # A bot is never told of its own grenade in time: what it does to itself is unperceived.
         perceived &= thrower[:, :, None] != np.arange(team.size)[None, None, :]
         self.tally.perceived += float(taken[perceived].sum())
         self.tally.unperceived += float(taken[~perceived].sum())
         same = team[thrower][:, :, None] == team[None, None, :]
         others = thrower[:, :, None] != np.arange(team.size)[None, None, :]
-        by_mine = self._counted[:, :, None]
+        by_mine = counted[:, :, None]
         self.tally.friendly += float(np.where(same & others & by_mine, damage, 0.0).sum())

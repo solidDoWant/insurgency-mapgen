@@ -19,6 +19,9 @@ it goes off.
   impact is a heard row at the stop point (`IMPACT_DB`, or `DUD_DB` for a round that stops before it arms) and
   a seen row (the impact of an armed round, the round lying there for a dud) for the time its round type has in
   the launcher table. Nothing keeps the aim point, so no row can show it.
+* **Lying charges** (C4 and IED, with that kind on). A charge is a seen row of kind `c4` by the same sight test, for
+  both teams. Its age stays 0, because a player cannot tell how long it has been there, and the row does not say whose
+  it is. Its landing is heard like that of a grenade.
 * **Called.** The sight of any grenade is what a teammate calls out; the environment delivers it after the share
   delay (`mapgen.sim.teamchannels.CHANNELS`), as a flag per teammate and with no position.
 

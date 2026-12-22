@@ -68,6 +68,7 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.enemyevents import EnemyEvents
 from mapgen.sim.explosive_use import (
+    C4,
     EYE_HEIGHT,
     FIRE,
     FIRE_KINDS,
@@ -94,7 +95,7 @@ from mapgen.sim.jaxbatch import (
     round_keys,
 )
 from mapgen.sim.jaxdrops import FREE, ITEM, ItemTables, items_in_sight
-from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.jaxexplosives import NO_CHARGE, JaxExplosives
 from mapgen.sim.jaxguns import agent_tables, capacity, spare_loads
 from mapgen.sim.jaxmotor import FIRE_WEAPON, PEEK_HOLD, IntentArrays, command, idle_intents, scripted_command
 from mapgen.sim.jaxsightmemory import NEVER, JaxSightMemory
@@ -1985,6 +1986,9 @@ class Level1Env:
         if self.config.live_grenades:
             world, in_sight = self._grenade_sight()
             grenade = in_sight.any(axis=-1)
+            charges = self.charges_seen()
+            if charges is not None:
+                grenade = grenade | charges.any(axis=-1)
             if self._voice is not None:
                 self._speak(tick, world)
             self._hear(tick, world)
@@ -2231,6 +2235,27 @@ class Level1Env:
             "kind": np.concatenate([kind, kind], axis=1),
         }
 
+    def _charge_world(self) -> dict[str, Any] | None:
+        """The lying charges (C4, IED) of every round, one column per player, in the keys `_grenade_reading` takes
+        from `_grenade_world` (None when they are off). A player who sees one cannot tell since when it lies, so its
+        landing tick is always now."""
+        hook, own = self._grenade_hook()
+        if not hook.features.c4:
+            return None
+        lies = np.asarray(own["charge_state"]) != NO_CHARGE
+        return {
+            "where": np.asarray(own["charge_at"]),
+            "target": np.asarray(own["charge_area"]),
+            "live": lies,
+            "landed_tick": np.full(lies.shape, int(self.batch.tick)),
+            "kind": np.full(lies.shape, C4, np.int32),
+        }
+
+    def charges_seen(self) -> np.ndarray[Any, Any] | None:
+        """R x A x A: which agent sees the charge of which player now (None when charges are off)."""
+        world = self._charge_world()
+        return None if world is None else np.asarray(self._seen_in(world))
+
     def _grenade_sight(self) -> tuple[Any, Any]:
         """The world of `_grenade_world` and R x A x C: which agent sees which live grenade now."""
         world = self._grenade_world()
@@ -2321,11 +2346,11 @@ class Level1Env:
         """The `Observation.grenade_*` fields of `players`: grenades in sight now, and the sounds the log has."""
         assert self._sounds is not None
         world, seen = self._grenade_sight()
-        rounds = self._round_world()
-        if rounds is not None:
-            # A launcher round adds its columns: in flight and where it stopped.
-            world = {k: np.concatenate([world[k], rounds[k]], axis=1) for k in rounds}
-            seen = np.concatenate([seen, self._seen_in(rounds)], axis=-1)
+        # A launcher round adds its columns, in flight and where it stopped, and so does a lying charge.
+        for more in (self._round_world(), self._charge_world()):
+            if more is not None:
+                world = {k: np.concatenate([world[k], more[k]], axis=1) for k in more}
+                seen = np.concatenate([seen, self._seen_in(more)], axis=-1)
         tick = int(self.batch.tick)
         state = self.batch.state
         positions = np.asarray(state["positions"])[:, players]
