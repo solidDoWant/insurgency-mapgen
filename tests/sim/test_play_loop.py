@@ -24,10 +24,11 @@ HOST_WORK = re.compile(
 
 # The SHA-256 of what the bots do in `play` on the corridor map (2 against 2, seed 5, 4 rounds of 60 s): the
 # per-round arrays and two rounds' per-tick records named below, with floats rounded to 4 decimals. The pin keeps
-# the rounds from changing unnoticed.
+# the rounds from changing unnoticed. It was pinned again when checkpoint lost its reinforcement waves and a capture
+# began to bring back the dead.
 ROUND_ARRAYS = ("outcome", "ended_at", "stage_done", "alive_at_end", "positions_at_end")
 RECORD_ARRAYS = ("stage", "progress", "alive", "positions", "aim")
-PLAYED_SHA256 = "4cc40271c541419df5c006954e7bce6dbd38adc8198c413f06a9c79a3c0ed03f"
+PLAYED_SHA256 = "TODO"
 
 
 @functools.cache

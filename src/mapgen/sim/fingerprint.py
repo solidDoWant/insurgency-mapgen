@@ -365,6 +365,8 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
         "observation": {
             "token": level2policy.token_width(kit_stats=config.kit_stats, contract=config.contract),
             "kit_stats": kit,
+            # The server settings the commander reads, so a checkpoint with other ones reads `retrain`.
+            "settings": list(level2policy.SETTING_NAMES),
         },
     }
     # The contract's heads replace the posture head, so a checkpoint of the other encoding reads `retrain`. The key
