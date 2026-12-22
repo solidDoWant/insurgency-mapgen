@@ -521,9 +521,8 @@ class Observation(NamedTuple):
     # `CHANNELS.position_period`, after `CHANNELS.position_delay`, with noise), 0 before the first callout.
     ally_position: Any  # x 3
     ally_alive: Any
-    ally_sees_enemy: (
-        Any  # a teammate's sighting that was called out (`TeamSkills`), as late as the call; false for a dead one
-    )
+    # A teammate's sighting that was called out, as late as the call (`TeamSkills`); false for a dead teammate.
+    ally_sees_enemy: Any
     ally_mask: Any
     # R x L x E (E opponents): what learner i last saw of the enemies, newest sighting first. The position is
     # relative to learner i and zero in an empty slot; `enemy_seen_ago` is game seconds and 0 in an empty slot.
