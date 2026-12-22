@@ -114,12 +114,14 @@ def test_a_player_sees_an_impact_in_its_own_area() -> None:
 
 def test_a_silenced_shot_is_not_heard_where_a_loud_one_is() -> None:
     # The observer is 4900 units from the shooter: inside the 6000 of a gunshot, outside the 4400 of a silenced one.
+    # The others hold empty guns, so its shots are the only ones.
+    empty = replace(GUNS["weapon_m4a1"], magazine=0, spares=0)
     for silenced in (False, True):
         gun = replace(GUNS["weapon_m4a1"], silenced=silenced)
-        batch = _batch(perceive=True, sim_map=_stretched(7.0), guns=[gun] * 3)
+        batch = _batch(perceive=True, sim_map=_stretched(7.0), guns=[empty, empty, gun])
         for _ in range(40):
             batch.step()
-        assert np.all(np.asarray(batch.hook_state[0]["gun_clip"])[:, 2] < gun.magazine)  # it fired
+        assert np.all(np.asarray(batch.hook_state[0]["gun_clip"])[:, 2] < 30)  # it fired
         heard = ~np.isnan(_seen_by_attackers(batch)[:, 0, 1, 0])
         assert np.all(heard != silenced)
 
