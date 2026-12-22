@@ -15,6 +15,9 @@ stays. A bot whose own place does not fit (a spawn inside a prop) is let out, so
 corner or up steep stairs that one long move does not.
 `link_passable` walks a hull along a nav link with this rule: a route uses only the links a hull can pass.
 
+A field can also keep the material code of each solid (`HullField.materials`), for `walls_on_line`, which
+gives the walls a line crosses.
+
 Hull sizes come from the Insurgency server's view vectors (`g_InsViewVectors`, set by a static initializer of
 `server_srv.so`, sha256 `HULL_SOURCE_SHA256`): a 34 x 34 box, 75 high standing, 49 crouched, 24 prone.
 """
@@ -27,7 +30,7 @@ import math
 import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -50,6 +53,14 @@ CELL: Final = 8.0
 WALKABLE_NZ: Final = 0.7
 # The field reaches this far past the region's areas, units.
 PAD: Final = 64.0
+# The material code of a solid whose material is not known. A round stops at it.
+UNKNOWN_MATERIAL: Final = 0
+# The most walls `walls_on_line` gives for one line. A round stops at the wall after them.
+MAX_WALLS: Final = 4
+# A stretch of solid shorter than this (units) is a touch, not a wall.
+_GRAZE: Final = 0.01
+# Two stretches of solid with less open space than this (units) between them are one wall.
+_JOIN: Final = 0.1
 # Free height above the highest floor of a cell (nothing over it).
 OPEN: Final = 1e4
 # A packed field (`pack_fields`) keeps each height as a 16-bit integer count of this many units above its map's
@@ -89,35 +100,46 @@ def honour_no_hull_setting() -> bool:
 @dataclass(frozen=True)
 class HullField:
     """`floors` (nx x ny x LAYERS, -inf where no floor) and `free` (the same shape) over the grid whose cell
-    (0, 0) is at `origin` (x, y)."""
+    (0, 0) is at `origin` (x, y). `materials` (the same shape) holds, for each floor, the material code of the
+    solid under it (`UNKNOWN_MATERIAL` where there is no floor), and is None for a field built without codes."""
 
     origin: npt.NDArray[np.float32]
     floors: npt.NDArray[np.float32]
     free: npt.NDArray[np.float32]
+    materials: npt.NDArray[np.uint8] | None = None
 
 
 @dataclass(frozen=True)
 class MeshTriangles:
-    """A mesh's triangles (faces x 3 x 3), their bounds and which are displacement sheets: gathered once, so
-    the many fields over one mesh do not each gather and bound every face of it."""
+    """A mesh's triangles (faces x 3 x 3), their bounds, which are displacement sheets and, when they are
+    known, their material codes: gathered once, so the many fields over one mesh do not each gather and bound
+    every face of it."""
 
     tri: npt.NDArray[np.float64]
     lo: npt.NDArray[np.float64]
     hi: npt.NDArray[np.float64]
     sheet: npt.NDArray[np.bool_]
+    material: npt.NDArray[np.uint8] | None = None
 
 
-def mesh_triangles(mesh: CollisionMesh, *, honour_no_hull: bool = False) -> MeshTriangles:
+def mesh_triangles(
+    mesh: CollisionMesh, *, honour_no_hull: bool = False, materials: npt.ArrayLike | None = None
+) -> MeshTriangles:
     """The triangles of `mesh` and their bounds, for `build_field`. With `honour_no_hull`, the faces a player falls
     through (`CollisionMesh.no_floor_faces`, the displacements flagged "no hull collision") are left out, so
-    the hull walks through them; by default they count as solid ground."""
+    the hull walks through them; by default they count as solid ground. `materials` holds one material code
+    per face of the mesh."""
+    codes = None if materials is None else np.asarray(materials, np.uint8)
+    if codes is not None and codes.shape != (len(mesh.faces),):
+        raise ValueError("materials needs one code per face")
     faces = np.asarray(mesh.faces)
     sheets = np.asarray(mesh.sheet_faces, np.bool_)
     if honour_no_hull:
         keep = ~np.asarray(mesh.no_floor_faces, np.bool_)
         faces, sheets = faces[keep], sheets[keep]
+        codes = None if codes is None else codes[keep]
     tri = np.asarray(mesh.vertices, np.float64)[faces]
-    return MeshTriangles(tri, tri.min(axis=1), tri.max(axis=1), sheets)
+    return MeshTriangles(tri, tri.min(axis=1), tri.max(axis=1), sheets, codes)
 
 
 @dataclass(frozen=True)
@@ -210,11 +232,13 @@ class FieldHits:
     heights: npt.NDArray[np.float64]
     crossing: npt.NDArray[np.int64]
     walkable: npt.NDArray[np.bool_]
+    material: npt.NDArray[np.uint8] | None = None
 
 
-def _no_hits(origin: npt.NDArray[np.float32], nx: int, ny: int) -> FieldHits:
+def _no_hits(triangles: MeshTriangles, origin: npt.NDArray[np.float32], nx: int, ny: int) -> FieldHits:
     empty = np.zeros(0, np.int64)
-    return FieldHits(origin, nx, ny, empty, empty, np.zeros(0, np.float64), empty, np.zeros(0, np.bool_))
+    material = None if triangles.material is None else np.zeros(0, np.uint8)
+    return FieldHits(origin, nx, ny, empty, empty, np.zeros(0, np.float64), empty, np.zeros(0, np.bool_), material)
 
 
 def _faces(
@@ -231,12 +255,14 @@ def hits_over(triangles: MeshTriangles, tile: TileHits, z_span: tuple[float, flo
     """The hits of `field_over(triangles, tile, z_span)`."""
     take = (triangles.hi[tile.ids, 2] >= z_span[0]) & (triangles.lo[tile.ids, 2] <= z_span[1])
     if not take.any():
-        return _no_hits(tile.origin, tile.nx, tile.ny)
+        return _no_hits(triangles, tile.origin, tile.nx, tile.ny)
     crossing, walkable = _faces(triangles.sheet[tile.ids][take], tile.nz[take])
     renumber = np.cumsum(take) - 1
     chosen = take[tile.faces]
     faces = renumber[tile.faces[chosen]]
-    return FieldHits(tile.origin, tile.nx, tile.ny, tile.rays[chosen], faces, tile.heights[chosen], crossing, walkable)
+    material = None if triangles.material is None else triangles.material[tile.ids][take]
+    heights = tile.heights[chosen]
+    return FieldHits(tile.origin, tile.nx, tile.ny, tile.rays[chosen], faces, heights, crossing, walkable, material)
 
 
 def field_over(triangles: MeshTriangles, tile: TileHits, z_span: tuple[float, float]) -> HullField:
@@ -269,7 +295,7 @@ def field_hits_many(
     """`field_hits` of each request (box, z_span), the hits of all of them found in the same device calls."""
     triangles = mesh if isinstance(mesh, MeshTriangles) else mesh_triangles(mesh)
     out: list[FieldHits | None] = [None] * len(requests)
-    pending: list[tuple[int, npt.NDArray[np.float32], int, int, npt.NDArray[np.int64], npt.NDArray[np.bool_]]] = []
+    pending: list[tuple[Any, ...]] = []
     items = []
     for k, (box, z_span) in enumerate(requests):
         tri, lo, hi = triangles.tri, triangles.lo, triangles.hi
@@ -283,6 +309,7 @@ def field_hits_many(
         )
         tri = tri[keep]
         sheet = triangles.sheet[keep]
+        material = None if triangles.material is None else triangles.material[keep]
         # Grid points at half units: brush edges lie on whole units, and a vertical line down the edge two
         # brushes share would cross both their faces at one height, which the inside count reads as one
         # crossing.
@@ -290,7 +317,7 @@ def field_hits_many(
         origin = corner.astype(np.float32)
         grid_box = np.array([corner[0], corner[1], box[2], box[3]], np.float64)
         if len(tri) == 0:
-            out[k] = _no_hits(origin, nx, ny)
+            out[k] = _no_hits(triangles, origin, nx, ny)
             continue
         normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
         nz = normals[:, 2] / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
@@ -298,16 +325,17 @@ def field_hits_many(
         # shadow, and that lone crossing would count as entering a solid and hide every floor below it.
         upright = _is_wall(tri, nz)
         tri, sheet, nz = tri[~upright], sheet[~upright], nz[~upright]
+        material = None if material is None else material[~upright]
         if len(tri) == 0:
-            out[k] = _no_hits(origin, nx, ny)
+            out[k] = _no_hits(triangles, origin, nx, ny)
             continue
         crossing, walkable = _faces(sheet, nz)
         items.append((tri, grid_box, nx, ny, np.abs(nz) > _FLAT_NZ))
-        pending.append((k, origin, nx, ny, crossing, walkable))
-    for (k, origin, nx, ny, crossing, walkable), (rays, faces, heights) in zip(
+        pending.append((k, origin, nx, ny, crossing, walkable, material))
+    for (k, origin, nx, ny, crossing, walkable, material), (rays, faces, heights) in zip(
         pending, _vertical_hits_many(items, cell), strict=True
     ):
-        out[k] = FieldHits(origin, nx, ny, rays, faces, heights, crossing, walkable)
+        out[k] = FieldHits(origin, nx, ny, rays, faces, heights, crossing, walkable, material)
     return [hits for hits in out if hits is not None]
 
 
@@ -338,14 +366,28 @@ def fields_from_hits(parts: Sequence[FieldHits]) -> list[HullField]:
             walkable=walkable,
             ny=1,
         )
-    return [
-        HullField(
-            p.origin,
-            floors[b : b + p.nx * p.ny, 0].reshape(p.nx, p.ny, LAYERS),
-            free[b : b + p.nx * p.ny, 0].reshape(p.nx, p.ny, LAYERS),
-        )
-        for p, b in zip(parts, ray_base, strict=True)
-    ]
+    out = []
+    for p, b in zip(parts, ray_base, strict=True):
+        own = floors[b : b + p.nx * p.ny, 0].reshape(p.nx, p.ny, LAYERS)
+        room = free[b : b + p.nx * p.ny, 0].reshape(p.nx, p.ny, LAYERS)
+        out.append(HullField(p.origin, own, room, _floor_materials(p, own)))
+    return out
+
+
+def _floor_materials(hits: FieldHits, floors: npt.NDArray[np.float32]) -> npt.NDArray[np.uint8] | None:
+    """`HullField.materials` of the field with `floors` built from `hits`: each floor takes the code of the face
+    it was found on (the top of the solid under it), the first face of the mesh when two share the height."""
+    if hits.material is None:
+        return None
+    out = np.full((hits.nx * hits.ny, LAYERS), UNKNOWN_MATERIAL, np.uint8)
+    top = hits.walkable[hits.faces] & (hits.crossing[hits.faces] >= 0)
+    rays, faces = hits.rays[top], hits.faces[top]
+    heights = hits.heights[top].astype(np.float32)
+    hit, slot = np.nonzero(floors.reshape(-1, LAYERS)[rays] == heights[:, None])
+    # Written last face first, so the first face is what stays.
+    order = np.argsort(-faces[hit], kind="stable")
+    out[rays[hit[order]], slot[order]] = hits.material[faces[hit[order]]]
+    return out.reshape(hits.nx, hits.ny, LAYERS)
 
 
 _Hits = tuple[npt.NDArray[np.int64], npt.NDArray[np.int64], npt.NDArray[np.float64]]
@@ -1096,6 +1138,95 @@ def hull_sights(grid: tuple[Any, ...], eye: Any, ends: Any) -> jax.Array:
     known = jnp.any(jnp.isfinite(f), axis=-1)
     clear: jax.Array = jnp.all(open_here | ~known | ~inside, axis=-1)
     return clear
+
+
+class Walls(NamedTuple):
+    """The walls on a line, nearest first, in `max_walls` slots. `material` is each wall's code, `entry` the
+    distance from the shooter to where the line goes in (inf in an empty slot) and `thickness` the distance from
+    there to where it comes out (0 in an empty slot). `held` is the number of filled slots. A round stops at
+    the distance `stop_at`: the first wall of unknown material, or the wall after the last slot (inf: neither)."""
+
+    material: jax.Array
+    entry: jax.Array
+    thickness: jax.Array
+    held: jax.Array
+    stop_at: jax.Array
+
+
+@functools.partial(jax.jit, static_argnames=("max_walls",))
+def walls_on_line(
+    grid: tuple[Any, ...], materials: Any, shooter: Any, target: Any, max_walls: int = MAX_WALLS
+) -> Walls:
+    """The `Walls` that the straight line from `shooter` to `target` (points, 3) crosses in the field `grid` (as
+    `hull_sight` takes it). `materials` is `HullField.materials` (map first for a grid of several maps), or None:
+    every wall is then unknown.
+
+    Solid is what `hull_sight` reads as solid, but every cell the line crosses is read over the exact length of
+    the line in it, not at sample points. So the field's cells set the accuracy: a wall is at least one cell
+    (`CELL`) thick. A wall that two materials make has the code at its entry, and is unknown when any part of it
+    is. A line that ends inside a solid has that wall end at the target."""
+    floors, free, origin = grid[:3]
+    nx, ny = _extent(floors)
+    delta = target - shooter
+    length = jnp.linalg.norm(delta)
+
+    def crossings(axis: int, cells: int) -> jax.Array:
+        lines = origin[axis] + (jnp.arange(cells + 1, dtype=jnp.float32) - 0.5) * CELL
+        step = jnp.where(jnp.abs(delta[axis]) < 1e-6, 1e-6, delta[axis])
+        return jnp.clip((lines - shooter[axis]) / step, 0.0, 1.0)
+
+    # The line cut at every cell border: parts of it (as shares of its length), each in one cell.
+    cuts = jnp.sort(jnp.concatenate([jnp.zeros(1), crossings(0, nx), crossings(1, ny), jnp.ones(1)]))
+    first, last = cuts[:-1], cuts[1:]
+    middle = shooter[:2] + delta[:2] * ((first + last) / 2)[:, None]
+    cell = jnp.round((middle - origin[:2]) / CELL).astype(jnp.int32)
+    inside = (cell[:, 0] >= 0) & (cell[:, 0] < nx) & (cell[:, 1] >= 0) & (cell[:, 1] < ny)
+    i, j = jnp.clip(cell[:, 0], 0, nx - 1), jnp.clip(cell[:, 1], 0, ny - 1)
+    at = (i, j) if len(grid) == 3 else (grid[3], i, j)
+    f, room = _heights(floors, free, at, origin)
+    codes = jnp.zeros(f.shape, jnp.uint8) if materials is None else materials[at]
+    has = jnp.isfinite(f)
+    # The solid spans of a cell, lowest first: under each floor, and above the last one (of unknown material).
+    edge = jnp.full((len(first), 1), jnp.inf)
+    low = jnp.concatenate([-edge, jnp.where(has, f + room, jnp.inf)], axis=1)
+    high = jnp.concatenate([jnp.where(has, f, jnp.inf), edge], axis=1)
+    codes = jnp.concatenate([jnp.where(has, codes, UNKNOWN_MATERIAL), jnp.zeros((len(first), 1), jnp.uint8)], axis=1)
+    za, zb = shooter[2] + delta[2] * first[:, None], shooter[2] + delta[2] * last[:, None]
+    rise = jnp.where(jnp.abs(delta[2]) < 1e-3, 1e-3, delta[2])
+    one, two = (low - shooter[2]) / rise, (high - shooter[2]) / rise
+    enter = jnp.clip(jnp.minimum(one, two), first[:, None], last[:, None])
+    leave = jnp.clip(jnp.maximum(one, two), first[:, None], last[:, None])
+    # A cell with no floor at all is not read as a wall, as in `hull_sight`.
+    solid = (low < jnp.maximum(za, zb)) & (high > jnp.minimum(za, zb)) & (jnp.any(has, axis=1) & inside)[:, None]
+    solid &= (leave - enter) * length > _GRAZE
+
+    def along(values: jax.Array) -> jax.Array:
+        """`values` of the spans in the order the line meets them: a falling line meets the highest first."""
+        return jnp.where(delta[2] < 0, values[:, ::-1], values).ravel()
+
+    enter, leave, solid, codes = along(enter), along(leave), along(solid), along(codes)
+    reached = jax.lax.cummax(jnp.where(solid, leave, -1.0))
+    before = jnp.concatenate([-jnp.ones(1), reached[:-1]])
+    start = solid & ((enter - before) * length > _JOIN)
+    number = jnp.cumsum(start) - 1
+    # Slot `max_walls` takes every wall past the slots, and the one after it every part that is not solid.
+    slot = jnp.where(solid, jnp.minimum(number, max_walls), max_walls + 1)
+    slots = max_walls + 2
+    entry = jnp.full(slots, jnp.inf).at[slot].min(enter * length)
+    exit_ = jnp.zeros(slots).at[slot].max(leave * length)
+    code = jnp.zeros(slots, jnp.uint8).at[slot].max(jnp.where(start, codes, UNKNOWN_MATERIAL))
+    unknown = jnp.zeros(slots, jnp.bool_).at[slot].max(solid & (codes == UNKNOWN_MATERIAL))
+    used = jnp.arange(max_walls)
+    count = jnp.minimum(jnp.sum(start), max_walls)
+    filled = used < count
+    stop_at = jnp.minimum(jnp.min(jnp.where(unknown[:max_walls], entry[:max_walls], jnp.inf)), entry[max_walls])
+    return Walls(
+        jnp.where(unknown[:max_walls], UNKNOWN_MATERIAL, code[:max_walls]),
+        jnp.where(filled, entry[:max_walls], jnp.inf),
+        jnp.where(filled, exit_[:max_walls] - entry[:max_walls], 0.0),
+        count,
+        stop_at,
+    )
 
 
 # Bot against bot. The engine (`server_srv.so`, sha256 `HULL_SOURCE_SHA256`) makes a player solid to another's

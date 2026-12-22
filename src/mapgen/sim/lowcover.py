@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Final
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim.hullfield import HULL_HALF_WIDTH, MeshTriangles
+from mapgen.sim.hullfield import HULL_HALF_WIDTH, UNKNOWN_MATERIAL, MeshTriangles
 from mapgen.sim.regions import SIGHT_GRID, Region, RegionSource
 
 if TYPE_CHECKING:
@@ -150,7 +150,10 @@ def with_cover(triangles: MeshTriangles, boxes: npt.NDArray[np.float64]) -> Mesh
     corners, faces = _box_corners_and_faces(boxes)
     tri = np.concatenate([triangles.tri, corners[faces]])
     sheet = np.concatenate([triangles.sheet, np.zeros(len(tri) - len(triangles.sheet), np.bool_)])
-    return MeshTriangles(tri, tri.min(axis=1), tri.max(axis=1), sheet)
+    material = triangles.material
+    if material is not None:
+        material = np.concatenate([material, np.full(len(tri) - len(material), UNKNOWN_MATERIAL, np.uint8)])
+    return MeshTriangles(tri, tri.min(axis=1), tri.max(axis=1), sheet, material)
 
 
 def mesh_with_cover(mesh: CollisionMesh, boxes: npt.NDArray[np.float64]) -> CollisionMesh:
