@@ -113,7 +113,7 @@ COUNTERATTACK_ALONE: Final = 0.5
 WAVE_SHARE: Final = (0.45, 0.55)
 
 
-def capture_speed(capturing: Any, holding: Any, attackers_capture: bool, cvars: tuple[Any, Any, Any]) -> Any:
+def capture_speed(capturing: Any, holding: Any, attackers_capture: bool, cvars: tuple[Any, ...]) -> Any:
     """How fast the progress of a zone moves, as a multiple of one player's capture (negative: back towards zero).
 
     `cvars` are `speedup_rate` (`rate`), `speedup_max` (`most`) and `counterattack_capture_speedup` (`clear_speedup`).
