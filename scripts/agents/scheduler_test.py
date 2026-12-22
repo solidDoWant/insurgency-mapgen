@@ -2281,6 +2281,24 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(s.Scheduler.precheck_failures(self.sched, {"key": "k", "worktree": str(wt)}), [])
         self.assertLess(time.time() - began, 12)
 
+    def test_the_time_limit_leaves_out_the_wait_for_a_run_slot(self):
+        # The run waits 3 s in the queue, then fails. Without the wait it is well inside the limit of 2 s.
+        wt = self.make_worktree('t=$$(date +%s); echo "$$$$ $$t" >>"$$RUN_QUEUE_WAITS"; sleep 3; '
+                                'echo "$$$$ $$t $$(date +%s)" >>"$$RUN_QUEUE_WAITS"; echo "FAIL: x"; exit 1')
+        self.sched.cfg["precheck_timeout_s"] = 2
+        self.assertEqual(s.Scheduler.precheck_failures(self.sched, {"key": "k", "worktree": str(wt)}), ["FAIL: x"])
+        # A wait whose process is gone, and a run after the wait, still count.
+        (wt / "Makefile").write_text(
+            'precheck:\n\t@echo "999999999 $$(date +%s)" >>"$$RUN_QUEUE_WAITS"; sleep 30\n')
+        began = time.time()
+        self.assertEqual(s.Scheduler.precheck_failures(self.sched, {"key": "k", "worktree": str(wt)}), [])
+        self.assertLess(time.time() - began, 15)
+
+    def test_queue_waits_that_overlap_count_once(self):
+        waits = Path(self.tmp.name) / "waits"
+        waits.write_text(f"1 100\n2 105\n1 100 110\n2 105 120\n{os.getpid()} 200\n")
+        self.assertEqual(s.queue_wait_s(waits, 230), 50)
+
     def test_a_restart_during_a_precheck_runs_it_again_and_keeps_the_exit_code(self):
         self.start_slow_precheck()
         after = s.Scheduler(

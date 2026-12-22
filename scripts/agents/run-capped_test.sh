@@ -176,7 +176,7 @@ INNER
 chmod +x "$work/bin/queued"
 export FAKE_SCRIPT=$script
 start() {
-	FAKE_Q="$work/q" RUN_CAPPED_SLOTS=1 TMPDIR="$work/tmp" FAKE_SUDO_LOG="$work/sudo-$1.log" \
+	FAKE_Q="$work/q" RUN_QUEUE_WAITS="$work/waits" RUN_CAPPED_SLOTS=1 TMPDIR="$work/tmp" FAKE_SUDO_LOG="$work/sudo-$1.log" \
 		PATH="$work/bin:$PATH" "$script" queued "$1" >"$work/q/$1.out" 2>&1 &
 	pids[$1]=$!
 }
@@ -206,6 +206,9 @@ touch "$work/q/end-first"
 await "a run inside a run waits for a slot, or the order is wrong" order "first nested inside"
 touch "$work/q/end-nested"
 await "the last run did not start" order "first nested inside last"
+waited=$(awk -v pid="${pids[nested]}" 'NF == 3 && $1 == pid {print $3 - $2}' "$work/waits")
+((waited >= 1)) || fail "the wait is not in RUN_QUEUE_WAITS: $(cat "$work/waits")"
+[[ $(awk -v pid="${pids[killed]}" '$1 == pid {print NF}' "$work/waits") == 2 ]] || fail "a killed wait has an end"
 # A holder that dies frees its slot, and a process that outlives its run does not keep it.
 kill -KILL "${pids[last]}"
 start daemon

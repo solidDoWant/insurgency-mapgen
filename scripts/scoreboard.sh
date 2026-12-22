@@ -36,8 +36,8 @@ mapfile -t ids < <(./scripts/acceptance-scoreboard.py --pytest-ids "${checklist_
 if ((${#ids[@]} > 0)); then
 	echo "scoreboard: running ${#ids[@]} acceptance tests (log: $out/pytest.log)" >&2
 	# -p no:cacheprovider keeps the run from writing .pytest_cache. The run is memory-capped
-	# (pytest-capped.sh), like every heavy command on the agents' VM.
-	timeout "${SCOREBOARD_TIMEOUT:-90m}" ./scripts/agents/pytest-capped.sh -m "" -p no:cacheprovider --junitxml="$results/pytest.xml" "${ids[@]}" \
+	# (pytest-capped.sh), like every heavy command on the agents' VM. The time limit does not count its wait for a run slot.
+	RUN_CAPPED_TIMEOUT="${SCOREBOARD_TIMEOUT:-90m}" ./scripts/agents/pytest-capped.sh -m "" -p no:cacheprovider --junitxml="$results/pytest.xml" "${ids[@]}" \
 		>"$out/pytest.log" 2>&1
 	status=$?
 	if ((status == 124 || status == 137)); then

@@ -1,11 +1,13 @@
 # shellcheck shell=bash
 # A queue in front of N run slots, for scripts to source. run-capped.sh uses it.
 #
-#   run_queue_enter DIR SLOTS NAME WHAT [DELAY]
+#   run_queue_enter DIR SLOTS NAME WHAT
 #
 # returns once this process holds a slot, and keeps it until the process ends. NAME prefixes the messages and
-# WHAT describes the run. Runs start in the order in which they came; a run with a DELAY queues as if it had
-# come DELAY seconds later, so runs without one may pass it, but only those that come within that time.
+# WHAT describes the run. Runs start in the order in which they came.
+#
+# With RUN_QUEUE_WAITS=FILE it adds `PID START` to FILE when it begins to wait and `PID START END` when it has a
+# slot (seconds since 1970), so that a caller with a time limit can leave the wait out (scheduler.py does).
 #
 # Every run has a ticket file in DIR, named wait-TIME.PID and later run-TIME.PID, and holds a lock on it. The kernel
 # frees the lock when the process ends, however it ends, so a ticket that nobody locks is stale and is removed.
@@ -40,10 +42,12 @@ _run_queue_turn() {
 }
 
 run_queue_enter() {
-	local dir=$1 slots=$2 name=$3 what=$4 delay=${5:-0} lock ticket key ahead other shown="" said=0 turn
+	local dir=$1 slots=$2 name=$3 what=$4 lock ticket key ahead other shown="" said=0 turn came
 	exec {lock}>"$dir/lock" || return 1
 	flock "$lock"
-	key=$(($(date +%s%N) + delay * 1000000000))
+	key=$(date +%s%N)
+	came=$(date +%s)
+	[[ -z ${RUN_QUEUE_WAITS:-} ]] || echo "$$ $came" >>"$RUN_QUEUE_WAITS"
 	ticket=$dir/wait-$key.$$
 	exec {run_queue_fd}>"$ticket"
 	flock "$run_queue_fd"
@@ -71,5 +75,6 @@ run_queue_enter() {
 		fi
 		sleep 1 {run_queue_fd}>&- {lock}>&-
 	done
+	[[ -z ${RUN_QUEUE_WAITS:-} ]] || echo "$$ $came $(date +%s)" >>"$RUN_QUEUE_WAITS"
 	exec {lock}>&-
 }

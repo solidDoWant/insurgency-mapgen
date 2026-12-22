@@ -62,6 +62,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -2497,22 +2498,36 @@ class Scheduler:
 
     def run_precheck(self, run: dict) -> tuple[int, str, str] | None:
         """(exit code, stdout, stderr) of one `make precheck` in the run's worktree; None when it could not run to
-        its end."""
+        its end. The time its runs wait for a run slot does not count against `precheck_timeout_s`."""
         wt = run.get("worktree")
         if self.dry_run or not wt or not Path(wt).is_dir():
             return None
+        handle, name = tempfile.mkstemp(prefix="precheck-waits-")
+        os.close(handle)
+        waits = Path(name)
         try:
             with self.precheck_lock:
                 if self.prechecks_stopped:
+                    waits.unlink()
                     return None
-                proc = subprocess.Popen(["make", "precheck"], cwd=wt, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                proc = subprocess.Popen(["make", "precheck"], cwd=wt, env={**os.environ, "RUN_QUEUE_WAITS": name}, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                         text=True, errors="replace", start_new_session=True)
                 self.precheck_procs.add(proc)
         except OSError as err:
+            waits.unlink()
             self.event("precheck_error", key=run["key"], error=str(err)[:200])
             return None
+        limit = self.cfg.get("precheck_timeout_s", 1200)
+        began = time.time()
         try:
-            out, errors = proc.communicate(timeout=self.cfg.get("precheck_timeout_s", 1200))
+            while True:
+                left = began + limit + queue_wait_s(waits, time.time()) - time.time()
+                try:
+                    out, errors = proc.communicate(timeout=max(left, 0.1))
+                    break
+                except subprocess.TimeoutExpired as err:
+                    if time.time() - began - queue_wait_s(waits, time.time()) >= limit:
+                        raise subprocess.TimeoutExpired(err.cmd, limit) from None
         except subprocess.TimeoutExpired as err:
             end_groups([proc.pid], own=proc)
             try:
@@ -2523,6 +2538,7 @@ class Scheduler:
             self.event("precheck_error", key=run["key"], error=str(err)[:200])
             return None
         finally:
+            waits.unlink()
             self.precheck_procs.discard(proc)
         return proc.returncode, out, errors
 
@@ -3567,6 +3583,20 @@ def launch_test(sched: Scheduler) -> int:
 
 
 CAPPED_SCOPE_RE = re.compile(r"^(?:pytest|run)-capped-(\d+)\.scope$")
+
+
+def queue_wait_s(path: Path, now: float) -> float:
+    """Seconds that the runs named in a RUN_QUEUE_WAITS file (run-queue.sh) waited for a run slot, up to `now`.
+    Waits that overlap count once. A wait without an end lasts until now while its process lives."""
+    spans: dict = {}
+    for line in path.read_text().splitlines():
+        pid, start, *end = map(int, line.split())
+        spans[pid, start] = end[0] if end else now if pid_alive(pid) else start
+    total, covered = 0.0, 0.0
+    for (_, start), end in sorted(spans.items(), key=lambda item: item[0][1]):
+        total += max(0.0, end - max(start, covered))
+        covered = max(covered, end)
+    return total
 
 
 def pid_alive(pid: int) -> bool:
