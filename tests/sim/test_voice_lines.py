@@ -111,3 +111,17 @@ def test_a_dead_character_does_not_shout_and_a_reload_in_progress_shouts_once() 
     again = log.reload_state(np.array([[True, False]]), tick=2, positions=where, alive=alive)
     assert first[0, 0]
     assert not again.any()
+
+
+def test_a_death_is_heard_where_it_happened_to_about_1025_units() -> None:
+    env = _env()
+    spot = _speaker_at(env)
+    _listeners(env, spot, near=1000.0, far=1050.0)
+    env._record()
+    assert not _heard(env).any()
+    env.death_counts[:, SPEAKER] += 1
+    _set_state(env, "alive", {SPEAKER: False})
+    env._record()
+    heard = _heard(env)
+    assert heard[:, 0].all()
+    assert not heard[:, 1].any()

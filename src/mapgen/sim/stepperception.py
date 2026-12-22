@@ -100,6 +100,12 @@ def step_range(share: Any) -> Any:
     return jnp.where(needed > np.log(gains[0]), 0.0, jnp.exp(found))
 
 
+def played_range(volume: float, level_db: float) -> float:
+    """The distance (units) at which a sound that is no shot is last heard in the open: the rule and the threshold of a
+    step, for a sound script's `volume` (0 to 1) and `level_db`."""
+    return float(step_range(volume * 10.0 ** ((level_db - STEP_DB) / 20.0)))
+
+
 def steps_made(left: Any, volume: Any, alive: Any) -> tuple[Any, Any]:
     """Who makes a step in this tick (A) and the seconds until each may make the next, from the seconds `left`."""
     # A step falls on the nearest tick, and the next pause counts from the time it was due: so the mean pause is right.
@@ -192,6 +198,7 @@ __all__ = [
     "StepRows",
     "empty_buffers",
     "hear_steps",
+    "played_range",
     "rows",
     "step_pause",
     "step_range",

@@ -139,16 +139,25 @@ def seen_rows(seen: Any, where: Any, positions: Any, landed_ago: Any, kind: Any)
 
 class Sounds(NamedTuple):
     """The sounds of one tick as S columns: whether column `s` made one in this tick (R x S), where (R x S x 3), the
-    agent that made it and so does not hear it (R x S, -1 for nobody), and its sound level, dB (R x S)."""
+    agent that made it and so does not hear it (R x S, -1 for nobody), and its sound level, dB (R x S). `reach` (R x S,
+    units) is the range of a sound that does not get it from the level (`hearing_range`)."""
 
     made: Any
     where: Any
     maker: Any
     level_db: Any
+    reach: Any = None
+
+
+def _reach(sounds: Sounds) -> np.ndarray[Any, Any]:
+    if sounds.reach is not None:
+        return np.asarray(sounds.reach, np.float64)
+    return np.asarray(hearing_range(np.asarray(sounds.level_db, np.float32)), np.float64)
 
 
 def joined(blocks: Sequence[Sounds]) -> Sounds:
     """The columns of all `blocks`, in order."""
+    blocks = [block._replace(reach=_reach(block)) for block in blocks]
     return Sounds(*(np.concatenate(field, axis=1) for field in zip(*blocks, strict=True)))
 
 
@@ -175,7 +184,7 @@ class SoundLog:
             return np.zeros((rounds, agents, made.shape[1]), bool)
         gap = sounds.where[:, None, :, :] - positions[:, :, None, :]
         distance = np.linalg.norm(gap, axis=-1)
-        reach = np.asarray(hearing_range(np.asarray(sounds.level_db, np.float32)), np.float64)[:, None, :]
+        reach = _reach(sounds)[:, None, :]
         if hearing is not None:
             reach = reach * np.asarray(hearing, np.float64)[:, :, None]
         own = sounds.maker[:, None, :] == np.arange(agents)[None, :, None]

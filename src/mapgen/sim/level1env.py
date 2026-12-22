@@ -198,7 +198,7 @@ from mapgen.sim.skillknobs import DEFAULT_TEAM_SKILLS, TeamSkills
 from mapgen.sim.stepperception import StepBuffers
 from mapgen.sim.teamchannels import CHANNELS
 from mapgen.sim.utilityorder import ordered_item_went_off
-from mapgen.sim.voiceperception import GRENADE, VoiceLog
+from mapgen.sim.voiceperception import GRENADE, VoiceLog, death_sounds
 
 LEARNER_TEAM, OPPONENT_TEAM = 2, 3
 # Why a bot's utility order failed (`Level1Env.utility_failed`): not failed; at arrival the bot carried no item of the
@@ -3771,7 +3771,7 @@ class Level1Env:
 
     def _hear(self, tick: int, world: dict[str, Any]) -> None:
         """Log who hears the sounds made in this tick: the landings of `world` (`_grenade_world`), the firings and
-        impacts of launcher rounds, and the shouts."""
+        impacts of launcher rounds, the shouts and the deaths."""
         assert self._sounds is not None
         assert self._landing_heard is not None
         landing = world["landed"] & (world["landed_tick"] == tick)
@@ -3789,6 +3789,12 @@ class Level1Env:
             ]
         if self._voice is not None:
             blocks.append(self._voice.sounds(tick))
+            if self._history:
+                last = self._history[-1]
+                # A bot that is already back at its spawn died where it was before.
+                back = np.asarray(self.batch.state["alive"])[..., None]
+                fell = np.where(back, last.positions, np.asarray(self.batch.state["positions"]))
+                blocks.append(death_sounds(self.death_counts > last.deaths, fell))
         state = self.batch.state
         heard = self._sounds.hear(
             grenades.joined(blocks),
