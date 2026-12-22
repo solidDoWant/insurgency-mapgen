@@ -159,6 +159,28 @@ def _triangles(map_name: str, mesh: CollisionMesh, honour_no_hull: bool = False)
     return kept[1]
 
 
+def _field_with_doors(
+    sim: SimMap,
+    mesh: CollisionMesh,
+    triangles: hullfield.MeshTriangles,
+    *,
+    box: np.ndarray,
+    span: tuple[float, float],
+    honour_no_hull: bool,
+    cover: np.ndarray | None = None,
+) -> hullfield.HullField:
+    """The field of `triangles` (those of `mesh` and of `cover`) over `box`. Where a door of `sim` that a player opens
+    reaches into it, it also holds the door's times and the field without the doors, which a hull moves against."""
+    built = hullfield.build_field(triangles, box, span)
+    gates = gates_of(sim, (*box[:2], span[0]), (*box[2:], span[1]))
+    if gates is None:
+        return built
+    open_mesh = hullfield.mesh_triangles(hullroutes.without_doors(sim, mesh), honour_no_hull=honour_no_hull)
+    if cover is not None:
+        open_mesh = lowcover.with_cover(open_mesh, cover)
+    return replace(built, passage=hullfield.build_field(open_mesh, box, span), gates=gates)
+
+
 def region_hull_field(
     region: Region, source: RegionSource | None, honour_no_hull: bool = False, low_cover: bool = False
 ) -> hullfield.HullField | None:
@@ -183,16 +205,10 @@ def region_hull_field(
             triangles = _triangles(m.map_name, mesh, honour_no_hull)
             if low_cover:
                 triangles = lowcover.with_cover(triangles, lowcover.cover_boxes(m))
-            built = hullfield.build_field(triangles, box, span)
-            gates = gates_of(source.sim, (*box[:2], span[0]), (*box[2:], span[1]))
-            if gates is not None:
-                open_mesh = hullfield.mesh_triangles(
-                    hullroutes.without_doors(source.sim, mesh), honour_no_hull=honour_no_hull
-                )
-                if low_cover:
-                    open_mesh = lowcover.with_cover(open_mesh, lowcover.cover_boxes(m))
-                built = replace(built, passage=hullfield.build_field(open_mesh, box, span), gates=gates)
-            _FIELDS[key] = built
+            cover = lowcover.cover_boxes(m) if low_cover else None
+            _FIELDS[key] = _field_with_doors(
+                source.sim, mesh, triangles, box=box, span=span, honour_no_hull=honour_no_hull, cover=cover
+            )
     return _FIELDS[key]
 
 
@@ -204,14 +220,16 @@ def region_world(region: Region, source: RegionSource) -> SimMap:
 
 def map_world(sim: SimMap, mesh: CollisionMesh) -> SimMap:
     """The whole map `sim` as level 2 plays it: with the hull field of `mesh` over all its areas, the ones outside
-    the nav included."""
+    the nav included, and its doors as the bots open them."""
     areas = (*sim.areas, *sim.climb_areas)
     corners = np.array([a.corners for a in areas], np.float64).reshape(-1, 3)
     pad = hullfield.PAD
     box = np.concatenate([corners[:, :2].min(axis=0) - pad, corners[:, :2].max(axis=0) + pad])
     span = (float(corners[:, 2].min()) - pad * 4, float(corners[:, 2].max()) + pad * 4)
-    triangles = hullfield.mesh_triangles(mesh, honour_no_hull=hullfield.honour_no_hull_setting())
-    return replace(sim, hull_field=hullfield.build_field(triangles, box, span))
+    no_hull = hullfield.honour_no_hull_setting()
+    triangles = hullfield.mesh_triangles(mesh, honour_no_hull=no_hull)
+    field = _field_with_doors(sim, mesh, triangles, box=box, span=span, honour_no_hull=no_hull)
+    return replace(sim, hull_field=field)
 
 
 def _hull_arrays(
