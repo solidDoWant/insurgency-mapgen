@@ -15,18 +15,22 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from srctools.vmf import VMF, Output
 
 import tests.sim.parity_world as world
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import breakage, bullet_pierce, grenadeperception, hullfield, jumping, launcher_flight, roundfield
 from mapgen.sim.breakage import Breakables, Fact
 from mapgen.sim.constants import TICK
+from mapgen.sim.doors import DoorFeatures
+from mapgen.sim.features import Features
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import JaxBatch
 from mapgen.sim.level0env import _pierce_rows
 from mapgen.sim.level0tables import map_world
 from mapgen.sim.level1env import Level1Env
-from mapgen.sim.map import SimDoor
+from mapgen.sim.map import SimDoor, SimObjective, SimStage
+from mapgen.sim.regions import RegionSource
 from mapgen.sim.sightfield import blast_grid_of, grid_of, solid_grid_of
 from tests.sim.test_door_walk import GOAL, ROW, START, WALL
 from tests.sim.test_parity_guard import cases, check
@@ -419,7 +423,7 @@ def test_the_field_for_rounds_and_the_breakables_agree_on_which_glass_breaks() -
 def test_the_file_of_a_map_belongs_to_one_mesh(tmp_path: Path) -> None:
     mesh, out = tmp_path / "a.simmesh.npz", tmp_path / f"a{breakage.SUFFIX}"
     mesh.write_bytes(b"one")
-    facts = {4: Fact(5.0, True), 9: Fact(None, False)}
+    facts = {4: Fact(5.0, True), 9: Fact(None, False), 12: Fact(None, False, 3)}
     breakage.write_facts(facts, mesh, out)
     assert breakage.read_facts(out, mesh) == facts
     assert json.loads(out.read_text())["mesh_sha256"] == breakage.mesh_digest(mesh)
@@ -428,3 +432,101 @@ def test_the_file_of_a_map_belongs_to_one_mesh(tmp_path: Path) -> None:
         breakage.read_facts(out, mesh)
     with pytest.raises(breakage.BreakageError):
         breakage.read_facts(tmp_path / "none", mesh)
+
+
+# -- walls that the map breaks when an objective is taken ------------------
+
+
+@functools.cache
+def _objective_wall() -> tuple[RegionSource, HullField]:
+    """The yard with a board in its doorway that the first objective breaks, and nothing else does."""
+    source = _source(BOARD)
+    assert source.mesh is not None
+    mesh = CollisionMesh(source.mesh.vertices, source.mesh.faces)
+    mesh = breakage.with_facts(source.sim, mesh, {BOARD.entity: Fact(None, False, 0)})
+    field = map_world(source.sim, mesh).hull_field
+    assert field is not None
+    return RegionSource(source.sim, mesh), field
+
+
+def test_the_outputs_of_an_objective_name_the_walls_that_it_breaks() -> None:
+    """An output reaches every entity of its name: the wall of revolt is five brushes of one name."""
+    vmf = VMF()
+    wall = [vmf.create_ent("func_breakable", targetname=name) for name in ("Block", "Block", "roof_1", "crate")]
+    point, cache = vmf.create_ent("point_controlpoint", targetname="cp3"), vmf.create_ent("obj", targetname="Cache_B")
+    point.add_out(Output("OnCapturedBySecurity", "Block", "Break"))
+    cache.add_out(Output("OnDestroyed", "roof*", "Break"), Output("OnDestroyed", "crate", "Kill"))
+    at = {id(e): i for i, e in enumerate(vmf.entities)}
+    found = breakage.walls_of_objectives(vmf, [(), ("cp3",), ("cache_b", "cache_b_zone")])
+    assert found == {at[id(wall[0])]: 1, at[id(wall[1])]: 1, at[id(wall[2])]: 2}
+
+
+def test_no_damage_breaks_a_wall_that_waits_for_its_objective() -> None:
+    table = _table(BOARD)
+    waits = table._replace(falls=table.falls.at[0, 0].set(2))
+    count = table.health.shape[1]
+    for cause in breakage.FACTORS:
+        hit = jnp.full(count, 1e6)
+        assert bool(breakage.broken(table, 0, breakage.hurt(table, 0, jnp.zeros(count), hit, cause))[0])
+        assert not bool(breakage.broken(waits, 0, breakage.hurt(waits, 0, jnp.zeros(count), hit, cause))[0])
+
+
+def test_a_wall_goes_with_its_objective_also_when_a_round_leaves_stages_out() -> None:
+    """The third objective (stage 2) breaks the wall. A stage of the training plays only the capture zones."""
+
+    def stage(index: int, kind: str, x: float) -> SimStage:
+        return SimStage(index, SimObjective(kind, (x, 0.0, 0.0), (1,)), None, None)
+
+    game = [stage(0, "capture_zone", 0.0), stage(1, "capture_zone", 1.0), stage(2, "cache", 2.0)]
+    game.append(stage(3, "capture_zone", 3.0))
+    places = tuple((s.objective.kind, s.objective.position) for s in game if s.objective is not None)
+    falls = np.array([2, -1], np.int32)
+    whole = breakage.fallen_at(falls, places, game)
+    assert whole[:, :, 0].tolist() == [[False, False], [False, False], [False, True], [True, True]]
+    zones = [replace(s, index=i) for i, s in enumerate(game) if s.objective is not None and s.objective.kind != "cache"]
+    zones = [replace(s, index=i) for i, s in enumerate(zones)]
+    part = breakage.fallen_at(falls, places, zones)
+    assert part[:, :, 0].tolist() == [[False, False], [False, False], [True, True]]
+    assert not whole[:, :, 1].any()
+    assert not part[:, :, 1].any()
+
+
+def test_the_taken_objective_opens_the_wall_for_the_rest_of_the_round_and_no_longer() -> None:
+    """Level 2's attacker stands in the zone of the first objective and takes it; the wall stands until then."""
+    source, field = _objective_wall()
+    env = world.level2_env(source, START, START, field=field)
+    waits = np.asarray(env.batch.breaking.falls[0]) == 0
+    assert waits.sum() == 1
+    done = 0
+    for _ in range(600):
+        env.tick()
+        state = env.batch.state
+        gone, done = np.isinf(np.asarray(state["breaking_taken"])[0]), int(np.asarray(state["stages_done"])[0])
+        assert bool(gone[waits][0]) == (done > 0)
+        if done:
+            break
+    assert done == 1, "the objective was not taken"
+    fresh = world.level2_env(source, START, START, field=field)
+    assert not np.asarray(fresh.batch.state["breaking_taken"]).any()
+
+
+@pytest.mark.parametrize("level", world.LEVELS)
+def test_a_fallen_wall_is_open_at_each_level_and_a_standing_one_is_not(level: str) -> None:
+    source, field = _objective_wall()
+    assert world.doorway_walk(level, source, field, broken=False) < WALL
+    assert world.doorway_walk(level, source, field, broken=True) > WALL + 24.0
+
+
+def test_a_wall_that_an_objective_breaks_keeps_the_links_across_it() -> None:
+    """With glass and boards in the way, level 2 takes the links across them away. The only entrance to the fifth
+    objective of sinjar is such a wall, and it is open when the attackers are sent there."""
+    source, _ = _objective_wall()
+    sim, edge = source.sim, source.sim.edges[0]
+    door = replace(BOARD, crossings=((min(edge.source, edge.target), max(edge.source, edge.target)),))
+    sim = replace(sim, doors=(door,))
+    features = Features(doors=DoorFeatures(doors=True, glass_blocks=True))
+    assert source.mesh is not None
+    marked = breakage.with_objective_walls(sim, source.mesh)
+    assert edge not in features.play_map(sim).edges
+    assert edge in features.play_map(marked).edges
+    assert features.play_map(marked).doors == marked.doors

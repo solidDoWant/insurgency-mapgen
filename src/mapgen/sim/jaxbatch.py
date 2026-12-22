@@ -1198,6 +1198,7 @@ class JaxBatch:
         self._clear_solids = False
         # What breaks on the map (`mapgen.sim.breakage`), None when nothing does.
         self._breaking = jax.tree.map(jnp.asarray, breakage.of_field(hull_field))
+        self.places: tuple[Any, ...] = getattr(hull_field, "places", ())
         whole = self._breaking is None
         self._blast_grid = None if hull_field is None else blast_grid_of(hull_field, panes=whole)
         if hull_field is not None:
@@ -2660,6 +2661,9 @@ class JaxCheckpointRules:
                 for st in self.stages
             ]
         )
+        if batch.breaking is not None:
+            falls = np.asarray(batch.breaking.falls[0])
+            self._fallen = jnp.asarray(breakage.fallen_at(falls, batch.places, self.stages))
         i32 = jnp.int32
         self._last = jnp.asarray(count - 1, i32)
         # Ticks from the capture to each wave of a counterattack (an ordinary stage has one, the last stage two), to
@@ -2844,6 +2848,10 @@ class JaxCheckpointRules:
             "objective_progress": own["progress"],
             "stages_done": (stage_done >= 0).sum().astype(jnp.int32),
         }
+        if "breaking_taken" in core:
+            # The walls that the map breaks when an objective is taken.
+            gone = self._fallen[own["stage"], (stage_done[own["stage"]] >= 0).astype(jnp.int32)]
+            core = {**core, "breaking_taken": jnp.where(gone, jnp.inf, core["breaking_taken"])}
         # A stage that moves on brings back all the dead, a wave of a counterattack a part of the dead defenders.
         wave = countering & ~held & ~retaken & (elapsed == self._wave_ticks[at]).any()
         defending = self._defending(own)

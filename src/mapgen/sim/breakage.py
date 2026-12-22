@@ -7,6 +7,9 @@ of the entity lists of the 13 stock maps:
   whatever its health (`CBreakableSurface::TraceAttack` and `OnTakeDamage` call `Die`). `Die` makes it not solid.
 - **Breakable** (`func_breakable`): it loses the damage times a factor of the cause (`FACTORS`) and breaks at 0. One
   with health 0 takes no damage at all, and neither does one that only a trigger breaks or one of unbreakable glass.
+- A wall that only a trigger breaks (`func_breakable` with spawnflag 1) takes no damage. On three stock maps the output of
+  an objective sends it `Break` when the attackers take that objective: 8 walls (buhriz 1, revolt 5, sinjar 2). It is
+  gone from then on (`Fact.falls`, `fallen_at`).
 - A running player breaks nothing: no breakable of the stock maps has the flag for it.
 - A broken one stays broken until the round is reset, which makes every entity new (`CINSRules::CleanUpMap`).
 
@@ -36,14 +39,22 @@ import numpy.typing as npt
 
 from mapgen.analyze.doors import GLASS_SURFACE_CLASSES, read_items
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.model.bsp_entities import read_bsp_entities
+from mapgen.model.bsp_file import open_bsp
+from mapgen.model.mapscript import merge_script_entities, read_map_script
+from mapgen.model.nav import read_nav
+from mapgen.model.objectives import build_objective_graph
 from mapgen.sim import hullfield, jumping
+from mapgen.sim.breaks import BREAKABLE_CLASS, broken_by
 from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH, LAYERS, HullField, MeshTriangles
-from mapgen.sim.map import SimDoor, SimMap
+from mapgen.sim.map import SimDoor, SimMap, SimStage, Vec3
 from mapgen.sim.roundfield import FieldWithRounds
 from mapgen.sim.sightfield import RISE, line_clear, lines_clear
 from mapgen.sim.somerows import for_some
 
 if TYPE_CHECKING:
+    from srctools.vmf import VMF
+
     from mapgen.sim.regions import RegionSource
 
 logger = logging.getLogger(__name__)
@@ -65,7 +76,9 @@ ONE_ROUND: Final = 20.0
 FAR: Final = 8192.0
 # The file with the health of each breakable, beside the mesh of an export.
 SUFFIX: Final = ".simbreaks.json"
-_VERSION: Final = 1
+_VERSION: Final = 2
+# The `SimDoor.opening_mode` of a wall that goes when an objective is taken.
+BY_OBJECTIVE: Final = "objective"
 # How far outside the box of an entity its faces may lie (units): the export rounds them.
 _SLACK: Final = 1.5
 # A bot moves at most this far in a step (units, sideways), so its patch reaches that far past its hull.
@@ -99,6 +112,8 @@ class Fact:
 
     health: float | None
     window: bool
+    # The stage of the map (from 0) whose objective breaks it when the attackers take it; None: no objective does.
+    falls: int | None = None
 
 
 class Breakables(NamedTuple):
@@ -114,6 +129,7 @@ class Breakables(NamedTuple):
     window: Any  # D: the first hit opens it
     glass: Any  # D: people see through it while it is whole
     cost: Any  # D: the material code, for the power that it takes from a round
+    falls: Any  # D: the stage of the map whose objective breaks it, and nothing else does (-1: damage breaks it)
     # The field where one is gone: for each cell and each of G sheets the row of `floors` and `free` (-1: none), and for
     # each row the breakable it belongs to. Two in one column (windows one over the other) are on two sheets.
     rows: Any  # X x Y x G
@@ -130,14 +146,38 @@ _FACTS: weakref.WeakKeyDictionary[CollisionMesh, Mapping[int, Fact]] = weakref.W
 
 def facts_of_bsp(bsp_path: Path) -> dict[int, Fact]:
     """The facts of every breakable brush of the BSP, by entity index."""
+    items = [i for i in read_items(bsp_path) if i["group"] == "breakables" and i["kind"] != "prop"]
+    falls = _objective_walls(bsp_path) if any("trigger" in i["broken_by"] for i in items) else {}
     found = {}
-    for item in read_items(bsp_path):
-        if item["group"] != "breakables" or item["kind"] == "prop":
-            continue
+    for item in items:
         window = item["classname"].lower() in GLASS_SURFACE_CLASSES
         breaks = "bullets" in item["broken_by"]
         # A window opens at the first hit. Its health only says whether a blast reaches it: with 0 it takes no damage.
-        found[int(item["id"])] = Fact(float(item["health"]) if breaks else None, window)
+        index = int(item["id"])
+        found[index] = Fact(float(item["health"]) if breaks else None, window, None if breaks else falls.get(index))
+    return found
+
+
+def _objective_walls(bsp_path: Path) -> dict[int, int]:
+    """`walls_of_objectives` of a compiled map, whose nav and script lie beside it as for `load_sim_map`."""
+    script = read_map_script(bsp_path.with_suffix(".txt"), bsp_path.stem)
+    entities = merge_script_entities(read_bsp_entities(bsp_path, bsp_path.stem), script)
+    graph = build_objective_graph(entities, script, read_nav(bsp_path.with_suffix(".nav").read_bytes()))
+    taken = [s.objective for s in graph.stages]
+    names = [() if o is None else (o.control_point, *(e.targetname for e in o.entities if e.targetname)) for o in taken]
+    return walls_of_objectives(open_bsp(bsp_path).ents, names)
+
+
+def walls_of_objectives(ents: VMF, stage_names: Sequence[Sequence[str]]) -> dict[int, int]:
+    """The `func_breakable` entities, by entity index, that the taking of an objective breaks, each with the first stage
+    that does. `stage_names` holds the names of the objective's entities for each stage. An output reaches every entity
+    of the name that it gives."""
+    found: dict[int, int] = {}
+    for stage, names in enumerate(stage_names):
+        hit = {e["targetname", ""].strip().lower() for e in broken_by(ents, names)}
+        for index, ent in enumerate(ents.entities):
+            if ent["classname"].lower() == BREAKABLE_CLASS and ent["targetname", ""].strip().lower() in hit:
+                found.setdefault(index, stage)
     return found
 
 
@@ -147,7 +187,7 @@ def mesh_digest(mesh_path: Path) -> str:
 
 def write_facts(facts: Mapping[int, Fact], mesh_path: Path, out: Path) -> None:
     """The file of a map's breakables (`SUFFIX`), bound to the mesh of its export."""
-    rows = {str(k): [f.health, f.window] for k, f in sorted(facts.items())}
+    rows = {str(k): [f.health, f.window, f.falls] for k, f in sorted(facts.items())}
     out.write_text(json.dumps({"version": _VERSION, "mesh_sha256": mesh_digest(mesh_path), "breakables": rows}) + "\n")
 
 
@@ -156,9 +196,11 @@ def read_facts(path: Path, mesh_path: Path) -> dict[int, Fact]:
     if not path.is_file():
         raise BreakageError(f"{path}: missing; build it with scripts/sim/export-breakables.py")
     doc = json.loads(path.read_text())
-    if doc.get("version") != _VERSION or doc.get("mesh_sha256") != mesh_digest(mesh_path):
+    if doc.get("version") not in (1, _VERSION) or doc.get("mesh_sha256") != mesh_digest(mesh_path):
         raise BreakageError(f"{path}: made for another mesh than {mesh_path}")
-    return {int(k): Fact(health, bool(window)) for k, (health, window) in doc["breakables"].items()}
+    if doc["version"] == 1:
+        logger.warning("%s: of an older version, so a wall that an objective breaks stays; build it again", path)
+    return {int(k): Fact(health, bool(window), *falls) for k, (health, window, *falls) in doc["breakables"].items()}
 
 
 def keep_facts(mesh: CollisionMesh, facts: Mapping[int, Fact]) -> None:
@@ -169,7 +211,7 @@ def keep_facts(mesh: CollisionMesh, facts: Mapping[int, Fact]) -> None:
 def facts_key(mesh: CollisionMesh) -> tuple[Any, ...] | None:
     """What sets the facts of `mesh` apart from those of an equal mesh, for the key of a cache."""
     known = _FACTS.get(mesh)
-    return None if known is None else tuple(sorted((k, f.health, f.window) for k, f in known.items()))
+    return None if known is None else tuple((k, f.health, f.window, f.falls) for k, f in sorted(known.items()))
 
 
 def _breaks(sim: SimMap) -> bool:
@@ -328,7 +370,7 @@ def breakables_of(  # noqa: PLR0915
         if door.kind == "door" or not (np.array(door.mins[:2]) <= last).all() or not (door.maxs[:2] >= first).all():
             continue
         fact = _fact(mesh, door)
-        if fact.health is None:
+        if fact.health is None and fact.falls is None:
             continue
         faces = np.flatnonzero(_faces_of(mesh, door))
         if len(faces) == 0:
@@ -377,10 +419,12 @@ def breakables_of(  # noqa: PLR0915
         half=half,
         low=low_,
         high=high_,
-        health=np.array([f.health for f in facts], np.float32),
+        # The health of a wall that an objective breaks is never used up: no damage counts (`hurt`).
+        health=np.array([1.0 if f.health is None else f.health for f in facts], np.float32),
         window=np.array([f.window for f in facts], np.bool_),
         glass=np.array(glass, np.bool_),
         cost=np.array(codes, np.int32),
+        falls=np.array([-1 if f.falls is None else f.falls for f in facts], np.int32),
         rows=np.stack([*sheets, *[np.full((nx, ny), -1, np.int16)] * (_SHEETS - len(sheets))], axis=-1),
         owner=np.concatenate(owner or [np.zeros(1, np.int32)]),
         floors=np.concatenate(floors or [nothing]),
@@ -413,6 +457,7 @@ def _nothing() -> Breakables:
         window=np.zeros(0, np.bool_),
         glass=np.zeros(0, np.bool_),
         cost=np.zeros(0, np.int32),
+        falls=np.zeros(0, np.int32),
         rows=np.zeros((0, 0, _SHEETS), np.int16),
         owner=np.zeros(0, np.int32),
         floors=np.zeros((0, LAYERS), np.float32),
@@ -434,6 +479,7 @@ _FILL: Final[Mapping[str, float]] = {
     "rows": -1,
     "centre": np.inf,
     "boards": -1,
+    "falls": -1,
 }
 
 
@@ -488,11 +534,52 @@ def broken(table: Breakables, m: Any, taken: Any) -> Any:
     return taken >= table.health[m]
 
 
+def _breakable(table: Breakables, m: Any, taken: Any) -> Any:
+    """D: what damage can still break. A wall that waits for its objective is a wall like any other: the fields hold it,
+    and its box may have open space in it (a roof on posts)."""
+    return ~broken(table, m, taken) & (table.falls[m] < 0)
+
+
 def hurt(table: Breakables, m: Any, taken: Any, damage: Any, cause: str) -> Any:
     """The damage taken after each breakable of map `m` has met `damage` (D, 0: none) of `cause` (a key of
-    `FACTORS`)."""
+    `FACTORS`). What only an objective breaks takes none."""
     lost = jnp.where(table.window[m], jnp.where(damage > 0.0, jnp.inf, 0.0), damage * FACTORS[cause])
-    return taken + jnp.where(jnp.isfinite(table.health[m]), lost, 0.0)
+    return taken + jnp.where(jnp.isfinite(table.health[m]) & (table.falls[m] < 0), lost, 0.0)
+
+
+def fallen_at(
+    falls: npt.NDArray[np.int32], places: Sequence[tuple[str, Vec3] | None], played: Sequence[SimStage]
+) -> npt.NDArray[np.bool_]:
+    """S x 2 x D: which walls the objectives have broken in each of the `played` stages, before its own objective is
+    taken and after. `falls` are the stages of the map that break them (D, `Breakables.falls`) and `places` the
+    objectives of those stages (`places_of`). A round may play a part of them: a stage that it leaves out counts as taken
+    once a later one is played."""
+    out = np.zeros((len(played), 2, len(falls)), np.bool_)
+    for i, stage in enumerate(played):
+        own = _place(stage)
+        at = places.index(own) if own is not None and own in places else stage.index
+        out[i] = (falls >= 0) & (falls < np.array([[at], [at + 1]]))
+    return out
+
+
+def _place(stage: SimStage) -> tuple[str, Vec3] | None:
+    return None if stage.objective is None else (stage.objective.kind, stage.objective.position)
+
+
+def places_of(sim: SimMap) -> tuple[tuple[str, Vec3] | None, ...]:
+    """The kind and the position of the objective of each stage of `sim`."""
+    return tuple(_place(s) for s in sim.stages)
+
+
+def with_objective_walls(sim: SimMap, mesh: CollisionMesh) -> SimMap:
+    """`sim`, the map of `mesh`, with the walls marked that an objective breaks (`BY_OBJECTIVE`): `Features.play_map`
+    keeps the links across them. No way of an earlier stage of the stock maps needs such a link."""
+    known = _FACTS.get(mesh, {})
+    walls = {k for k, f in known.items() if f.falls is not None}
+    if not walls:
+        return sim
+    doors = (replace(d, opening_mode=BY_OBJECTIVE) if d.entity in walls else d for d in sim.doors)
+    return replace(sim, doors=tuple(doors))
 
 
 def on_line(table: Breakables, m: Any, start: Any, end: Any) -> tuple[Any, Any]:
@@ -585,7 +672,7 @@ def struck(  # noqa: PLR0917
     for `reach` units meets. `clear(start, end)` says whether no wall is on a line: what lies behind a wall is not
     met."""
     way, enter = on_line(table, m, start, start + direction * reach)
-    met = (way > 0.0) & ~broken(table, m, taken)
+    met = (way > 0.0) & _breakable(table, m, taken)
     most = min(STRUCK, met.shape[-1])
     far, at = jax.lax.top_k(jnp.where(met, -enter, -jnp.inf), most)
     # The line ends a cell before the breakable: a board stops the view itself.
@@ -616,8 +703,8 @@ def shot(  # noqa: PLR0917
 
 def crossed(table: Breakables, m: Any, taken: Any, start: Any, ends: Any) -> tuple[Any, Any]:
     """For each line from `start` to one of `ends` (k x 3): whether it goes through a whole window, and whether it goes
-    through anything whole. The blast that breaks a window does not reach what is behind it."""
-    whole = ~broken(table, m, taken)
+    through anything whole that damage breaks. The blast that breaks a window does not reach what is behind it."""
+    whole = _breakable(table, m, taken)
     through = jax.vmap(lambda end: on_line(table, m, start, end)[0] > 0.0)(ends) & whole
     return (through & table.window[m]).any(axis=-1), through.any(axis=-1)
 
@@ -630,7 +717,7 @@ def _blasted(  # noqa: PLR0917
     m: Any, taken: Any, start: Any, radius: Any, damage: Any, reach: Any, shared: Any
 ) -> Any:
     table, grid, view = shared
-    whole = ~broken(table, m, taken)
+    whole = _breakable(table, m, taken)
     axes, half, centre = table.axes[m], table.half[m], table.centre[m]
     real = jnp.isfinite(table.health[m])
     centre = jnp.where(real[:, None], centre, 0.0)
@@ -774,13 +861,17 @@ class BreakingField(FieldWithRounds):
     """A hull field with the breakables that reach into it, and with what a bullet meets."""
 
     breakables: Breakables | None = None
+    # The objectives of the map's stages (`places_of`).
+    places: tuple[tuple[str, Vec3] | None, ...] = ()
 
 
-def with_breakables(field: HullField, table: Breakables | None) -> HullField:
-    """`field` with its breakables."""
+def with_breakables(
+    field: HullField, table: Breakables | None, places: tuple[tuple[str, Vec3] | None, ...] = ()
+) -> HullField:
+    """`field` with its breakables, of a map with the objectives `places` (`places_of`)."""
     if table is None:
         return field
-    return BreakingField(**{f.name: getattr(field, f.name) for f in fields(field)}, breakables=table)
+    return BreakingField(**{f.name: getattr(field, f.name) for f in fields(field)}, breakables=table, places=places)
 
 
 def breakables_in(field: HullField | None) -> Breakables | None:
@@ -789,6 +880,7 @@ def breakables_in(field: HullField | None) -> Breakables | None:
 
 __all__ = [
     "BLASTED",
+    "BY_OBJECTIVE",
     "BREAK_DB",
     "BREAK_VOLUME",
     "FACTORS",

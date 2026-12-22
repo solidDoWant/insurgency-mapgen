@@ -1195,10 +1195,14 @@ def _breakables(*, broken: bool) -> Generator[None]:
 
 def window_walk(level: str, *, broken: bool, steps: int = 60) -> float:
     """The furthest x that a bot of `level` reaches when it walks at a window in the only doorway of a wall."""
-    source = window_yard(WINDOW)
+    return doorway_walk(level, window_yard(WINDOW), window_field(WINDOW), broken=broken, steps=steps)
+
+
+def doorway_walk(level: str, source: RegionSource, field: HullField, *, broken: bool, steps: int = 60) -> float:
+    """`window_walk` in the yard `source`, whose hull field is `field`."""
     start, goal = (SPACING, _WINDOW_ROW, 0.0), (4.0 * SPACING, _WINDOW_ROW, 0.0)
     # Level 0 cuts its own field from the source.
-    _fields[id(source)] = (source, window_field(WINDOW))
+    _fields[id(source)] = (source, field)
     with _breakables(broken=broken):
         run = {"level0": run_level0, "level1": run_level1, "level2": run_level2}[level]
         return float(run(source, start, goal, steps).positions[:, 0].max())
