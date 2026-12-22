@@ -613,7 +613,8 @@ class JaxExplosives(ExplosiveSettings):
         objectives = [stage.objective for stage in batch.sim_map.stages]
         caches = [o if o is not None and o.kind == "cache" else None for o in objectives]
         # Smoke and flash do nothing to a cache: with only these on, a stage has no explosive that destroys one.
-        self.has_cache = any(caches) and (self.features.frag or self.features.launcher or self.features.fire)
+        on = self.features
+        self.has_cache = any(caches) and (on.frag or on.launcher or on.fire or on.c4)
         if self.has_cache:
             self._is_cache = jnp.asarray([o is not None for o in caches])
             self._cache_at = jnp.asarray([(0.0, 0.0, 0.0) if o is None else o.position for o in caches], f)
@@ -1014,7 +1015,7 @@ class JaxExplosives(ExplosiveSettings):
             )
         if charges:
             lay, laid_at = charge["charge_state"] == LYING, charge["charge_at"] + self._rise[C4]
-            reached = shares[:slots, -alive.shape[0] :] > 0.0
+            laid_reach = shares[:slots, -alive.shape[0] :] > 0.0
         shares = shares[:slots, : alive.shape[0]]
         for i in range(slots):
             kind, agent, target = own["command_kind"][i], own["command_agent"][i], targets[i]
@@ -1033,8 +1034,8 @@ class JaxExplosives(ExplosiveSettings):
             usable = usable & self._enabled[kind] & alive[agent] & (count[agent, kind] > 0)
             thrown = kind != LAUNCHER
             # A charge has its own, shorter reach: the landing table alone knows it.
-            reached = self._throw[lying[agent], area[agent], self._throw_target[target]]
-            used = usable & jnp.where(thrown & (kind != C4), reached, True)
+            in_throw = self._throw[lying[agent], area[agent], self._throw_target[target]]
+            used = usable & jnp.where(thrown & (kind != C4), in_throw, True)
             # A throw is level 0's: its flight, cook and fuse come from the landing table, for a player and for a
             # scripted command alike.
             players = self.policy_throws
@@ -1150,7 +1151,7 @@ class JaxExplosives(ExplosiveSettings):
                 # does nothing.
                 near = jnp.linalg.norm(laid_at - centre - self._rise[kind], axis=-1) < self._radius[kind]
                 foe = (self._team != self._team[agent]) | (jnp.arange(alive.shape[0]) == agent)
-                jolted = blasts & reached[i] & near & foe & lay & (charge["charge_state"] == LYING)
+                jolted = blasts & laid_reach[i] & near & foe & lay & (charge["charge_state"] == LYING)
                 charge["charge_state"] = jnp.where(jolted, HIT, charge["charge_state"])
                 charge["charge_tick"] = jnp.where(jolted, tick + self._hit_fuse, charge["charge_tick"])
             away = jnp.linalg.norm(eyes - centre - self._rise[kind], axis=-1)
