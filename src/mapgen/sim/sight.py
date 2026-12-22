@@ -147,17 +147,19 @@ def region_table(region: Region, area_ids: Sequence[int]) -> tuple[np.ndarray[An
     return np.ascontiguousarray(sight[np.ix_(rows, rows)]), np.asarray(bounds, np.float32)[rows]
 
 
-def grid_seen(sight: Any, bounds: Any, viewer_area: Any, area: Any, point: Any) -> jax.Array:
+def grid_seen(sight: Any, bounds: Any, viewer_area: Any, area: Any, point: Any, map_id: Any = None) -> jax.Array:
     """Whether the eye of a player in area `viewer_area` sees the eye of a player standing at `point` in area
     `area`, by the coarse table (`sight`, A x A x G x G, and `bounds`, A x 4, of one map; G is 1 for a table of
     whole areas). The point picks the
     grid point of its area nearest it, so a player behind cover in a large area is not seen as the whole area
-    is."""
-    x0, y0, x1, y1 = bounds[area]
+    is. With `map_id`, `sight` and `bounds` hold one table per map (a leading axis) and the read is of that map's:
+    one indexed read, as taking the map's table out first copies all of it for every episode of a batch."""
+    of_map = () if map_id is None else (map_id,)
+    x0, y0, x1, y1 = bounds[(*of_map, area)]
     last = sight.shape[-1] - 1
     ix = jnp.clip(jnp.round((point[0] - x0) / jnp.maximum(x1 - x0, 1e-3) * last), 0, last).astype(jnp.int32)
     iy = jnp.clip(jnp.round((point[1] - y0) / jnp.maximum(y1 - y0, 1e-3) * last), 0, last).astype(jnp.int32)
-    return jnp.asarray(sight[viewer_area, area, ix, iy])
+    return jnp.asarray(sight[(*of_map, viewer_area, area, ix, iy)])
 
 
 def eye_line_clear(grid: tuple[Any, ...], from_eye: Any, to_eye: Any) -> jax.Array:
