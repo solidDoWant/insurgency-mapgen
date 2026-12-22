@@ -85,7 +85,7 @@ stages:
     # Each stage has its own cache folder (jax/<stage>) with its own cap: the cap makes JAX lock the
     # folder on every read and write (10 s timeout), and stages that share one lock time out. When a cache is full, JAX drops
     # the least recently used programs, so a cap must hold what one full run uses and what changed code adds. With 128 MiB for
-    # every stage, `sim-10` fell from 4,107 to 2,655 programs. All the caches at their caps take 3.8 GiB of the pod's 30 GiB
+    # every stage, `sim-10` fell from 4,107 to 2,655 programs. All the caches at their caps take 4.4 GiB of the pod's 30 GiB
     # disk; with 512 MiB each they filled with old programs and the disk reached 91%. tests/ci/test_jax_cache_limit.py checks both.
     # MALLOC_ARENA_MAX and MALLOC_TRIM_THRESHOLD_ stop glibc keeping a heap per
     # XLA thread and holding freed memory: the pod's dind sidecar was OOM-killed
@@ -100,9 +100,9 @@ stages:
     # `unit` so that a change to a compiled JAX function, which misses the saved
     # compiles, cannot push `unit` past its limit. Same compile cache setup and
     # limits as `unit`; see the comment there. Worker counts: see the memory comment at the top of `stages`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim make test-sim-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim make test-sim-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim MAPGEN_COMPILE_BUDGET_PROGRAMS=10 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim ./scripts/ci/stage-memory.sh sim timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim MAPGEN_COMPILE_BUDGET_PROGRAMS=10 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim ./scripts/ci/stage-memory.sh sim timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -124,9 +124,9 @@ stages:
       - "uv.lock"
   sim-2:
     # The other half of `sim`'s test files (SIM_2_TESTS in the Makefile), run beside it. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-2 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-2" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-2 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-2 make test-sim-2-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-2 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-2 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-2" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-2 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-2 make test-sim-2-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-2 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-2 MAPGEN_COMPILE_BUDGET_PROGRAMS=10 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-2" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-2 ./scripts/ci/stage-memory.sh sim-2 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-2 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-2 MAPGEN_COMPILE_BUDGET_PROGRAMS=10 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-2" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-2 ./scripts/ci/stage-memory.sh sim-2 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-2 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -149,9 +149,9 @@ stages:
   sim-3:
     # A group of `sim`'s test files (SIM_3_TESTS in the Makefile), run beside it. Same setup, limits and `paths` as `sim`.
     # A push run uses 1 worker: with 2, the heaviest file (test_aimexam.py took 5.3 GiB alone before its loops were freed after each test) and another file made the stage reach 7.5 GiB and the dind sidecar ran out of memory.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-3 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-3" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-3 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-3 make test-sim-3-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-3 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-3 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-3" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-3 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-3 make test-sim-3-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-3 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-3 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-3" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-3 ./scripts/ci/stage-memory.sh sim-3 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-3 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-3 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-3" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-3 ./scripts/ci/stage-memory.sh sim-3 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-3 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -173,9 +173,9 @@ stages:
       - "uv.lock"
   sim-4:
     # A group of `sim`'s test files (SIM_4_TESTS in the Makefile), run beside it. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-4 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-4" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=2 ./scripts/ci/stage-memory.sh sim-4 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-4 make test-sim-4-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-4 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-4 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-4" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=2 ./scripts/ci/stage-memory.sh sim-4 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-4 make test-sim-4-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-4 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-4 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-4" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-4 ./scripts/ci/stage-memory.sh sim-4 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-4 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-4 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-4" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-4 ./scripts/ci/stage-memory.sh sim-4 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-4 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -197,9 +197,9 @@ stages:
       - "uv.lock"
   sim-5:
     # Another group of `sim`'s test files (SIM_5_TESTS in the Makefile), run beside it. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-5 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-5" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-5 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-5 make test-sim-5-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-5 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-5 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-5" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-5 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-5 make test-sim-5-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-5 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-5 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-5" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-5 ./scripts/ci/stage-memory.sh sim-5 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-5 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-5 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-5" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-5 ./scripts/ci/stage-memory.sh sim-5 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-5 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -221,9 +221,9 @@ stages:
       - "uv.lock"
   sim-6:
     # A group split off `sim` (SIM_6_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-6 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-6" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-6 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-6 make test-sim-6-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-6 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-6 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-6" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-6 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-6 make test-sim-6-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-6 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-6 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-6" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-6 ./scripts/ci/stage-memory.sh sim-6 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-6 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-6 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-6" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-6 ./scripts/ci/stage-memory.sh sim-6 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-6 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -245,9 +245,9 @@ stages:
       - "uv.lock"
   sim-7:
     # A group split off `sim` (SIM_7_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-7 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-7" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-7 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-7 make test-sim-7-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-7 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-7 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-7" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-7 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-7 make test-sim-7-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-7 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-7 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-7" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-7 ./scripts/ci/stage-memory.sh sim-7 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-7 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-7 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-7" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-7 ./scripts/ci/stage-memory.sh sim-7 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-7 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -269,9 +269,9 @@ stages:
       - "uv.lock"
   sim-8:
     # A group split off `sim-3` (SIM_8_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-8 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-8" JAX_COMPILATION_CACHE_MAX_SIZE=142606336 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-8 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-8 make test-sim-8-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-8 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-8 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-8" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-8 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-8 make test-sim-8-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-8 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-8 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-8" JAX_COMPILATION_CACHE_MAX_SIZE=142606336 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-8 ./scripts/ci/stage-memory.sh sim-8 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-8 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-8 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-8" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-8 ./scripts/ci/stage-memory.sh sim-8 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-8 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -293,9 +293,9 @@ stages:
       - "uv.lock"
   sim-9:
     # A group split off `sim-5` (SIM_9_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-9 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-9" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-9 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-9 make test-sim-9-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-9 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-9 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-9" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-9 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-9 make test-sim-9-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-9 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-9 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-9" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-9 ./scripts/ci/stage-memory.sh sim-9 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-9 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-9 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-9" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-9 ./scripts/ci/stage-memory.sh sim-9 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-9 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -317,9 +317,9 @@ stages:
       - "uv.lock"
   sim-10:
     # Three level exams split off `sim-pipeline` (SIM_10_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-10 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-10" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-10 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-10 make test-sim-10-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-10 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-10 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-10" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-10 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-10 make test-sim-10-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-10 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-10 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-10" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-10 ./scripts/ci/stage-memory.sh sim-10 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-10 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-10 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-10" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-10 ./scripts/ci/stage-memory.sh sim-10 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-10 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -341,9 +341,9 @@ stages:
       - "uv.lock"
   sim-11:
     # Files split off `sim` and `sim-10` (SIM_11_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-11 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-11" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-11 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-11 make test-sim-11-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-11 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-11 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-11" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-11 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-11 make test-sim-11-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-11 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-11 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-11" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-11 ./scripts/ci/stage-memory.sh sim-11 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-11 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-11 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-11" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-11 ./scripts/ci/stage-memory.sh sim-11 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-11 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -365,9 +365,9 @@ stages:
       - "uv.lock"
   sim-12:
     # A shard of the simulator test files (SIM_12_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-12 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-12" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-12 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-12 make test-sim-12-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-12 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-12 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-12" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-12 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-12 make test-sim-12-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-12 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-12 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-12" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-12 ./scripts/ci/stage-memory.sh sim-12 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-12 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-12 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-12" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-12 ./scripts/ci/stage-memory.sh sim-12 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-12 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -389,9 +389,9 @@ stages:
       - "uv.lock"
   sim-13:
     # A shard of the simulator test files (SIM_13_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-13 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-13" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-13 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-13 make test-sim-13-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-13 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-13 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-13" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-13 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-13 make test-sim-13-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-13 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-13 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-13" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-13 ./scripts/ci/stage-memory.sh sim-13 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-13 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-13 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-13" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-13 ./scripts/ci/stage-memory.sh sim-13 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-13 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -413,9 +413,9 @@ stages:
       - "uv.lock"
   sim-14:
     # A shard of the simulator test files (SIM_14_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-14 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-14" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-14 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-14 make test-sim-14-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-14 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-14 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-14" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-14 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-14 make test-sim-14-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-14 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-14 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-14" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-14 ./scripts/ci/stage-memory.sh sim-14 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-14 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-14 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-14" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-14 ./scripts/ci/stage-memory.sh sim-14 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-14 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -438,9 +438,9 @@ stages:
       - "uv.lock"
   sim-15:
     # A shard of the simulator test files (SIM_15_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-15 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-15" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-15 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-15 make test-sim-15-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-15 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-15 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-15" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-15 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-15 make test-sim-15-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-15 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-15 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-15" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-15 ./scripts/ci/stage-memory.sh sim-15 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-15 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-15 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-15" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-15 ./scripts/ci/stage-memory.sh sim-15 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-15 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -462,9 +462,9 @@ stages:
       - "uv.lock"
   sim-16:
     # A shard of the simulator test files (SIM_16_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-16 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-16" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-16 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-16 make test-sim-16-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-16 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-16 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-16" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-16 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-16 make test-sim-16-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-16 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-16 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-16" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-16 ./scripts/ci/stage-memory.sh sim-16 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-16 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-16 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-16" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-16 ./scripts/ci/stage-memory.sh sim-16 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-16 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -486,9 +486,9 @@ stages:
       - "uv.lock"
   sim-17:
     # A shard of the simulator test files (SIM_17_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-17 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-17" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-17 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-17 make test-sim-17-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-17 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-17 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-17" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-17 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-17 make test-sim-17-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-17 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-17 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-17" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-17 ./scripts/ci/stage-memory.sh sim-17 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-17 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-17 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-17" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-17 ./scripts/ci/stage-memory.sh sim-17 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-17 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -510,9 +510,9 @@ stages:
       - "uv.lock"
   sim-18:
     # A shard of the simulator test files (SIM_18_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-18 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-18" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-18 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-18 make test-sim-18-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-18 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-18 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-18" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-18 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-18 make test-sim-18-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-18 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-18 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-18" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-18 ./scripts/ci/stage-memory.sh sim-18 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-18 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-18 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-18" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-18 ./scripts/ci/stage-memory.sh sim-18 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-18 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -534,9 +534,9 @@ stages:
       - "uv.lock"
   sim-19:
     # A shard of the simulator test files (SIM_19_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-19 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-19" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-19 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-19 make test-sim-19-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-19 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-19 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-19" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-19 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-19 make test-sim-19-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-19 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-19 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-19" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-19 ./scripts/ci/stage-memory.sh sim-19 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-19 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-19 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-19" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-19 ./scripts/ci/stage-memory.sh sim-19 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-19 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -558,9 +558,9 @@ stages:
       - "uv.lock"
   sim-20:
     # A shard of the simulator test files (SIM_20_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-20 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-20" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-20 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-20 make test-sim-20-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-20 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-20 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-20" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-20 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-20 make test-sim-20-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-20 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-20 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-20" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-20 ./scripts/ci/stage-memory.sh sim-20 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-20 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-20 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-20" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-20 ./scripts/ci/stage-memory.sh sim-20 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-20 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -582,9 +582,9 @@ stages:
       - "uv.lock"
   sim-21:
     # A shard of the simulator test files (SIM_21_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-21 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-21" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-21 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-21 make test-sim-21-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-21 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-21 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-21" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-21 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-21 make test-sim-21-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-21 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-21 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-21" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-21 ./scripts/ci/stage-memory.sh sim-21 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-21 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-21 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-21" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-21 ./scripts/ci/stage-memory.sh sim-21 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-21 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -606,9 +606,9 @@ stages:
       - "uv.lock"
   sim-22:
     # A shard of the simulator test files (SIM_22_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-22 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-22" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-22 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-22 make test-sim-22-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-22 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-22 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-22" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-22 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-22 make test-sim-22-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-22 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-22 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-22" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-22 ./scripts/ci/stage-memory.sh sim-22 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-22 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-22 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-22" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-22 ./scripts/ci/stage-memory.sh sim-22 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-22 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -630,9 +630,9 @@ stages:
       - "uv.lock"
   sim-23:
     # A shard of the simulator test files (SIM_23_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-23 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-23" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-23 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-23 make test-sim-23-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-23 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-23 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-23" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-23 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-23 make test-sim-23-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-23 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-23 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-23" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-23 ./scripts/ci/stage-memory.sh sim-23 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-23 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-23 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-23" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-23 ./scripts/ci/stage-memory.sh sim-23 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-23 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -654,9 +654,9 @@ stages:
       - "uv.lock"
   sim-24:
     # A shard of the simulator test files (SIM_24_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-24 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-24" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-24 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-24 make test-sim-24-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-24 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-24 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-24" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-24 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-24 make test-sim-24-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-24 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-24 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-24" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-24 ./scripts/ci/stage-memory.sh sim-24 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-24 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-24 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-24" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-24 ./scripts/ci/stage-memory.sh sim-24 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-24 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -678,9 +678,9 @@ stages:
       - "uv.lock"
   sim-25:
     # A shard of the simulator test files (SIM_25_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-25 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-25" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-25 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-25 make test-sim-25-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-25 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-25 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-25" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-25 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-25 make test-sim-25-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-25 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-25 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-25" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-25 ./scripts/ci/stage-memory.sh sim-25 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-25 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-25 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-25" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-25 ./scripts/ci/stage-memory.sh sim-25 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-25 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -702,9 +702,9 @@ stages:
       - "uv.lock"
   sim-26:
     # A shard of the simulator test files (SIM_26_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-26 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-26" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-26 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-26 make test-sim-26-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-26 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-26 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-26" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-26 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-26 make test-sim-26-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-26 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-26 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-26" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-26 ./scripts/ci/stage-memory.sh sim-26 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-26 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-26 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-26" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-26 ./scripts/ci/stage-memory.sh sim-26 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-26 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -726,9 +726,9 @@ stages:
       - "uv.lock"
   sim-27:
     # A shard of the simulator test files (SIM_27_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-27 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-27" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-27 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-27 make test-sim-27-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-27 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-27 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-27" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-27 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-27 make test-sim-27-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-27 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-27 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-27" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-27 ./scripts/ci/stage-memory.sh sim-27 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-27 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-27 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-27" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-27 ./scripts/ci/stage-memory.sh sim-27 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-27 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -750,9 +750,9 @@ stages:
       - "uv.lock"
   sim-28:
     # A shard of the simulator test files (SIM_28_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-28 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-28" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-28 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-28 make test-sim-28-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-28 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-28 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-28" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-28 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-28 make test-sim-28-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-28 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-28 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-28" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-28 ./scripts/ci/stage-memory.sh sim-28 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-28 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-28 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-28" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-28 ./scripts/ci/stage-memory.sh sim-28 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-28 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -774,9 +774,9 @@ stages:
       - "uv.lock"
   sim-29:
     # A shard of the simulator test files (SIM_29_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-29 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-29" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-29 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-29 make test-sim-29-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-29 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-29 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-29" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-29 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-29 make test-sim-29-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-29 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-29 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-29" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-29 ./scripts/ci/stage-memory.sh sim-29 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-29 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-29 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-29" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-29 ./scripts/ci/stage-memory.sh sim-29 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-29 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
@@ -798,9 +798,249 @@ stages:
       - "uv.lock"
   sim-30:
     # A shard of the simulator test files (SIM_30_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-30 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-30" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-30 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-30 make test-sim-30-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-30 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-30 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-30" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-30 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-30 make test-sim-30-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-30 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-30 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-30" JAX_COMPILATION_CACHE_MAX_SIZE=125829120 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-30 ./scripts/ci/stage-memory.sh sim-30 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-30 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-30 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-30" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-30 ./scripts/ci/stage-memory.sh sim-30 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-30 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
+    # pull request; a master run always runs it (it fills the golden cache).
+    paths:
+      - ".tekton/chart-push.yaml"
+      - ".tekton/engine-check.yaml"
+      - ".tekton/pull-request.yaml"
+      - ".tekton/push.yaml"
+      - "Makefile"
+      - "ci.yaml"
+      - "docs/design/game-mechanics.md"
+      - "docs/dev/human-trace.md"
+      - "docs/dev/mechanics-ledger.md"
+      - "flake.lock"
+      - "flake.nix"
+      - "packages/**"
+      - "pyproject.toml"
+      - "src/**"
+      - "tests/**"
+      - "uv.lock"
+  sim-31:
+    # A shard of the simulator test files (SIM_30_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-31 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-31" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-31 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-31 make test-sim-31-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-31 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-31 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-31" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-31 ./scripts/ci/stage-memory.sh sim-31 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-31 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
+    # pull request; a master run always runs it (it fills the golden cache).
+    paths:
+      - ".tekton/chart-push.yaml"
+      - ".tekton/engine-check.yaml"
+      - ".tekton/pull-request.yaml"
+      - ".tekton/push.yaml"
+      - "Makefile"
+      - "ci.yaml"
+      - "docs/design/game-mechanics.md"
+      - "docs/dev/human-trace.md"
+      - "docs/dev/mechanics-ledger.md"
+      - "flake.lock"
+      - "flake.nix"
+      - "packages/**"
+      - "pyproject.toml"
+      - "src/**"
+      - "tests/**"
+      - "uv.lock"
+  sim-32:
+    # A shard of the simulator test files (SIM_30_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-32 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-32" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-32 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-32 make test-sim-32-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-32 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-32 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-32" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-32 ./scripts/ci/stage-memory.sh sim-32 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-32 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
+    # pull request; a master run always runs it (it fills the golden cache).
+    paths:
+      - ".tekton/chart-push.yaml"
+      - ".tekton/engine-check.yaml"
+      - ".tekton/pull-request.yaml"
+      - ".tekton/push.yaml"
+      - "Makefile"
+      - "ci.yaml"
+      - "docs/design/game-mechanics.md"
+      - "docs/dev/human-trace.md"
+      - "docs/dev/mechanics-ledger.md"
+      - "flake.lock"
+      - "flake.nix"
+      - "packages/**"
+      - "pyproject.toml"
+      - "src/**"
+      - "tests/**"
+      - "uv.lock"
+  sim-33:
+    # A shard of the simulator test files (SIM_30_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-33 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-33" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-33 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-33 make test-sim-33-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-33 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-33 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-33" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-33 ./scripts/ci/stage-memory.sh sim-33 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-33 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
+    # pull request; a master run always runs it (it fills the golden cache).
+    paths:
+      - ".tekton/chart-push.yaml"
+      - ".tekton/engine-check.yaml"
+      - ".tekton/pull-request.yaml"
+      - ".tekton/push.yaml"
+      - "Makefile"
+      - "ci.yaml"
+      - "docs/design/game-mechanics.md"
+      - "docs/dev/human-trace.md"
+      - "docs/dev/mechanics-ledger.md"
+      - "flake.lock"
+      - "flake.nix"
+      - "packages/**"
+      - "pyproject.toml"
+      - "src/**"
+      - "tests/**"
+      - "uv.lock"
+  sim-34:
+    # A shard of the simulator test files (SIM_30_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-34 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-34" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-34 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-34 make test-sim-34-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-34 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-34 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-34" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-34 ./scripts/ci/stage-memory.sh sim-34 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-34 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
+    # pull request; a master run always runs it (it fills the golden cache).
+    paths:
+      - ".tekton/chart-push.yaml"
+      - ".tekton/engine-check.yaml"
+      - ".tekton/pull-request.yaml"
+      - ".tekton/push.yaml"
+      - "Makefile"
+      - "ci.yaml"
+      - "docs/design/game-mechanics.md"
+      - "docs/dev/human-trace.md"
+      - "docs/dev/mechanics-ledger.md"
+      - "flake.lock"
+      - "flake.nix"
+      - "packages/**"
+      - "pyproject.toml"
+      - "src/**"
+      - "tests/**"
+      - "uv.lock"
+  sim-35:
+    # A shard of the simulator test files (SIM_30_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-35 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-35" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-35 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-35 make test-sim-35-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-35 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-35 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-35" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-35 ./scripts/ci/stage-memory.sh sim-35 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-35 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
+    # pull request; a master run always runs it (it fills the golden cache).
+    paths:
+      - ".tekton/chart-push.yaml"
+      - ".tekton/engine-check.yaml"
+      - ".tekton/pull-request.yaml"
+      - ".tekton/push.yaml"
+      - "Makefile"
+      - "ci.yaml"
+      - "docs/design/game-mechanics.md"
+      - "docs/dev/human-trace.md"
+      - "docs/dev/mechanics-ledger.md"
+      - "flake.lock"
+      - "flake.nix"
+      - "packages/**"
+      - "pyproject.toml"
+      - "src/**"
+      - "tests/**"
+      - "uv.lock"
+  sim-36:
+    # A shard of the simulator test files (SIM_30_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-36 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-36" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-36 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-36 make test-sim-36-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-36 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-36 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-36" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-36 ./scripts/ci/stage-memory.sh sim-36 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-36 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
+    # pull request; a master run always runs it (it fills the golden cache).
+    paths:
+      - ".tekton/chart-push.yaml"
+      - ".tekton/engine-check.yaml"
+      - ".tekton/pull-request.yaml"
+      - ".tekton/push.yaml"
+      - "Makefile"
+      - "ci.yaml"
+      - "docs/design/game-mechanics.md"
+      - "docs/dev/human-trace.md"
+      - "docs/dev/mechanics-ledger.md"
+      - "flake.lock"
+      - "flake.nix"
+      - "packages/**"
+      - "pyproject.toml"
+      - "src/**"
+      - "tests/**"
+      - "uv.lock"
+  sim-37:
+    # A shard of the simulator test files (SIM_30_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-37 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-37" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-37 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-37 make test-sim-37-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-37 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-37 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-37" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-37 ./scripts/ci/stage-memory.sh sim-37 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-37 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
+    # pull request; a master run always runs it (it fills the golden cache).
+    paths:
+      - ".tekton/chart-push.yaml"
+      - ".tekton/engine-check.yaml"
+      - ".tekton/pull-request.yaml"
+      - ".tekton/push.yaml"
+      - "Makefile"
+      - "ci.yaml"
+      - "docs/design/game-mechanics.md"
+      - "docs/dev/human-trace.md"
+      - "docs/dev/mechanics-ledger.md"
+      - "flake.lock"
+      - "flake.nix"
+      - "packages/**"
+      - "pyproject.toml"
+      - "src/**"
+      - "tests/**"
+      - "uv.lock"
+  sim-38:
+    # A shard of the simulator test files (SIM_30_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-38 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-38" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-38 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-38 make test-sim-38-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-38 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-38 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-38" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-38 ./scripts/ci/stage-memory.sh sim-38 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-38 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
+    # pull request; a master run always runs it (it fills the golden cache).
+    paths:
+      - ".tekton/chart-push.yaml"
+      - ".tekton/engine-check.yaml"
+      - ".tekton/pull-request.yaml"
+      - ".tekton/push.yaml"
+      - "Makefile"
+      - "ci.yaml"
+      - "docs/design/game-mechanics.md"
+      - "docs/dev/human-trace.md"
+      - "docs/dev/mechanics-ledger.md"
+      - "flake.lock"
+      - "flake.nix"
+      - "packages/**"
+      - "pyproject.toml"
+      - "src/**"
+      - "tests/**"
+      - "uv.lock"
+  sim-39:
+    # A shard of the simulator test files (SIM_30_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-39 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-39" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-39 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-39 make test-sim-39-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-39 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-39 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-39" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-39 ./scripts/ci/stage-memory.sh sim-39 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-39 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
+    # pull request; a master run always runs it (it fills the golden cache).
+    paths:
+      - ".tekton/chart-push.yaml"
+      - ".tekton/engine-check.yaml"
+      - ".tekton/pull-request.yaml"
+      - ".tekton/push.yaml"
+      - "Makefile"
+      - "ci.yaml"
+      - "docs/design/game-mechanics.md"
+      - "docs/dev/human-trace.md"
+      - "docs/dev/mechanics-ledger.md"
+      - "flake.lock"
+      - "flake.nix"
+      - "packages/**"
+      - "pyproject.toml"
+      - "src/**"
+      - "tests/**"
+      - "uv.lock"
+  sim-40:
+    # A shard of the simulator test files (SIM_30_TESTS in the Makefile), so each stage ends well before its hang guard. Same setup, limits and `paths` as `sim`.
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-40 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-40" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/stage-memory.sh sim-40 timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh sim-40 make test-sim-40-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-40 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    # A pull request runs the fast lane (scripts/ci/fast-lane.sh); master runs the whole stage; a pull request runs only the test files of it that reach a changed file (no label changes that).
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_STAGE_BUDGET_MIB=3584 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-sim-40 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/sim-40" JAX_COMPILATION_CACHE_MAX_SIZE=102760448 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PYTEST_WORKERS=1 ./scripts/ci/fast-lane.sh sim-40 ./scripts/ci/stage-memory.sh sim-40 timeout -s INT -k 10 1800 make test-selected-py || { rc=$?; [ "$rc" -ne 124 ] || echo "sim-40 stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # Directory globs, so a new test file does not touch this file. The fast lane skips the stage on a
     # pull request; a master run always runs it (it fills the golden cache).
     paths:
