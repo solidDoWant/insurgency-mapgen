@@ -107,8 +107,9 @@ def _watched(owners: tuple[object, ...], reads: set[tuple[str, str]]) -> Generat
             object.__setattr__(owner, "__class__", cls)
 
 
-def _closed_over(batch: JaxBatch) -> set[str]:
-    """The attributes that the trace of the loop reads as constants and the key does not."""
+def _closed_over(batch: JaxBatch, *rows: Any) -> set[str]:
+    """The attributes that the trace of the loop reads as constants and the key does not. `rows` are the rounds to
+    record, if any."""
     owners = batch._owners()
     in_loop: set[tuple[str, str]] = set()
     hidden: set[str] = set()
@@ -116,7 +117,7 @@ def _closed_over(batch: JaxBatch) -> set[str]:
     args = batch._loop_args()
     loop = batch._compile_loop(jaxbatch._core_probe, chunked=False)
     with _watched(owners, in_loop):
-        loop.trace(*args)
+        loop.trace(*args, *rows)
     with _watched(owners, in_key):
         assert batch._loop_key(None, False, ()) is not None
     inputs = {(type(o).__name__, name) for o in owners for name in jaxbatch._device_inputs(o)}
@@ -197,3 +198,5 @@ ALLOWED: dict[str, str] = {
 @pytest.mark.parametrize("build", [_all_hooks, _kits, _level1, _level2])
 def test_all_that_a_loop_closes_over_is_an_input_or_in_its_key(build: Callable[[], JaxBatch]) -> None:
     assert sorted(_closed_over(build()) - ALLOWED.keys()) == []
+    # A loop that records rounds writes more, and shares the key of a record's other loops.
+    assert sorted(_closed_over(build(), np.asarray([0])) - ALLOWED.keys()) == []
