@@ -7,26 +7,11 @@ any more, delete the entry.
 
 from __future__ import annotations
 
-import dataclasses
-from collections.abc import Mapping
-from pathlib import Path
-from typing import Any, Final
+from typing import Final
 
 import pytest
 
-from mapgen.sim.curriculum_run import environments
-from mapgen.sim.explosive_use import ExplosiveFeatures
-from mapgen.sim.features import ClimbFeatures, CurriculumStage, DoorFeatures, Features
-from mapgen.sim.level1run import settings_of, stage_mappings
-from mapgen.sim.level2stage import LEVEL2, Level2Environment
-from mapgen.sim.settings import Concealment, Darkness, Glare, PositionNoise
-from mapgen.sim.trainer import read_config
-
-TRAINER: Final = Path(__file__).parents[2] / "trainer"
-NESTED: Final = (
-    *(CurriculumStage, Features, DoorFeatures, ClimbFeatures, ExplosiveFeatures),
-    *(PositionNoise, Concealment, Darkness, Glare),
-)
+from mapgen.sim.finalconfigs import CONFIGURATIONS, settings
 
 # By configuration: a reason, and the settings that are off for it. An "open" reason is work, not a decision.
 OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
@@ -41,13 +26,10 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
             *("rehearsal_own_lengths", "force_pass", "run_to_cap", "stop_on_collapse"),
         ),
         "each stage sets its own gun": ("guns",),
-        "open: the bot's own armour and weight as inputs, which a run with orders refuses (`ORDER_REFUSED_SWITCHES`)": (
-            "own_armour",
-            "own_weight",
-        ),
         "one launcher for a whole run, which excludes the mix": ("launcher",),
         "open: rockets and grenade launchers": ("launcher_mix", "launcher_share"),
         "the positional stage turns it on for itself": ("target_fires",),
+        "open: `stages` turns the jump on with the stage and the exam of the jump": ("jumping",),
         "the settings of another level": (
             *("level2_train_maps", "level2_holdout_maps", "level2_routeless_stages", "level1", "level2"),
         ),
@@ -73,13 +55,10 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         "one fixed gun or armour for tests; each episode draws its own": ("gun", "target_armour"),
         "the gait and stance come from the order": ("crouch",),
         "stock guns have no barrel length in the theater": ("weapon_reach",),
-        "open: the bot's own armour and weight as inputs, which a run with orders refuses (`ORDER_REFUSED_SWITCHES`)": (
-            "own_armour",
-            "own_weight",
-        ),
         "one launcher for a whole run, which excludes the mix": ("launcher",),
         "open: rockets and grenade launchers": ("launcher_mix", "launcher_share"),
         "open: the slide": ("stage.features.slide",),
+        "open: `stages` turns the jump on with the stage and the exam of the jump": ("jumping",),
         "open: TUG allows a reload in a sprint": ("allow_reload_sprint",),
     },
     "level1": {
@@ -130,45 +109,13 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
 }
 
 
-def _is_off(value: Any) -> bool:
-    if isinstance(value, bool | int | float):
-        return not value
-    return value is None or value in ("off", "none") or (isinstance(value, tuple | Mapping) and not value)
-
-
-def _settings(value: Any, prefix: str = "") -> dict[str, bool]:
-    """The settings of `value` and of the settings classes inside it, by dotted name, and whether each is off."""
-    names = type(value).model_fields if hasattr(type(value), "model_fields") else dataclasses.fields(value)
-    out: dict[str, bool] = {}
-    for name in (n if isinstance(n, str) else n.name for n in names):
-        inner = getattr(value, name)
-        if isinstance(inner, NESTED):
-            out |= _settings(inner, f"{prefix}{name}.")
-        else:
-            out[prefix + name] = _is_off(inner)
-    return out
-
-
-def _final(level: str, folder: Path) -> dict[str, bool]:
-    if level == "level0 run":
-        return _settings(read_config(TRAINER / "config.yaml"))
-    if level == "level0 stages":
-        # Each level-0 stage trains one skill, so a setting counts as off when no stage has it on.
-        stages = [
-            _settings(getattr(e, "train_config", None) or vars(e)["trainer"].env)
-            for e in environments(read_config(TRAINER / "config.yaml"), folder).values()
-        ]
-        return {name: all(s[name] for s in stages) for name in stages[0]}
-    if level == "level1":
-        return _settings(settings_of(stage_mappings(read_config(TRAINER / "level1.yaml").level1)[-1])[0])
-    maps = {"level2_train_maps": ("a.bsp",), "level2_holdout_maps": ("b.bsp",)}
-    config = read_config(TRAINER / "level2.yaml").model_copy(update=maps)
-    return _settings(Level2Environment(config, folder, len(LEVEL2) - 1).env)
+def test_every_configuration_has_its_reasons() -> None:
+    assert tuple(OFF) == CONFIGURATIONS
 
 
 @pytest.mark.parametrize("level", OFF)
-def test_a_setting_that_is_off_in_the_final_stage_has_a_reason(level: str, tmp_path: Path) -> None:
-    off = {name for name, is_off in _final(level, tmp_path).items() if is_off}
+def test_a_setting_that_is_off_in_the_final_stage_has_a_reason(level: str) -> None:
+    off = {name for name, is_on in settings(level).items() if not is_on}
     named = [name for names in OFF[level].values() for name in names]
     assert len(named) == len(set(named))
     assert {"off without a reason": sorted(off - set(named)), "not off any more": sorted(set(named) - off)} == {

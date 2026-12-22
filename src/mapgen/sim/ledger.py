@@ -89,6 +89,26 @@ WRITTEN_NOT_PLAYED: Final[dict[str, str]] = {
     "w58.suppression_sway": "no round reads the sway",
 }
 
+# A rule whose `switch` is off in the final configuration of a level, with the reason. An "open" reason is work that is
+# not done; "decided" is a decision of the owner. An entry whose switch is on is an error, so this list only shrinks.
+SWITCHED_OFF: Final[dict[tuple[str, str], str]] = {
+    ("stance.slide", "level0"): "open: a level-0 stage turns it on",
+    ("w24.aimed_zoom", "level1"): "decided: it zooms with every sight, and only magnified optics zoom",
+    ("w23.launcher_switch", "level0"): "open: rockets and grenade launchers",
+    ("w55.launcher_level0", "level0"): "open: rockets and grenade launchers",
+    **dict.fromkeys(
+        [
+            (f"c4.{r}", level)
+            for r in ("blast", "throw", "trigger", "times", "owner_death", "one_charge", "set_off_by_blast", "hold")
+            for level in ("level1", "level2")
+        ],
+        "open: no stage plays the C4 and the IED yet",
+    ),
+    ("c4.seen", "level1"): "open: no stage plays the C4 and the IED yet",
+    ("c4.orders", "level1"): "open: no stage plays the C4 and the IED yet",
+    ("move.jump", "level0"): "open: `stages` turns the jump on with the stage and the exam of the jump",
+}
+
 # A rule played in two places is allowed only here, each with the issue that removes the copy.
 KNOWN_DUPLICATES: Final[dict[str, str]] = {
     "door.blocks": "#4314",
@@ -292,6 +312,32 @@ def cites_decision(row: dict[str, Any]) -> bool:
     return _DECISION.search(str(row["owner"])) is not None
 
 
+def switches(row: dict[str, Any]) -> dict[str, list[str]]:
+    """By level, the settings that must be on for the rule to be played; no entry means that nothing turns it off."""
+    return {level: [names] if isinstance(names, str) else list(names) for level, names in row.get("switch", {}).items()}
+
+
+def switch_problems(rows: list[dict[str, Any]], is_on: Callable[[str, str], bool]) -> list[str]:
+    """The rules that the final configuration of a level leaves out without an entry in `SWITCHED_OFF`, the switches
+    that do not exist, and the entries whose switch is on or gone. `is_on` is `finalconfigs.switch_is_on`."""
+    found: list[str] = []
+    off: set[tuple[str, str]] = set()
+    for row in rows:
+        for level, names in switches(row).items():
+            for name in names:
+                try:
+                    on = is_on(level, name)
+                except KeyError:
+                    found.append(f"{row['id']}: {level} has no setting {name!r}")
+                    continue
+                if not on:
+                    off.add((row["id"], level))
+                    if (row["id"], level) not in SWITCHED_OFF:
+                        found.append(f"{row['id']}: {name!r} is off in the final configuration of {level}")
+    found += [f"{rid}: SWITCHED_OFF names {level}, where it is on" for rid, level in sorted(set(SWITCHED_OFF) - off)]
+    return found
+
+
 def ownerless(rows: list[dict[str, Any]], is_open: Callable[[int], bool]) -> list[str]:
     """The `not_modelled` rows that cite no decision and whose issues are all closed, one line each."""
     return [
@@ -348,6 +394,11 @@ def problems(rows: list[dict[str, Any]], root: Path) -> list[str]:
             for level in sorted(LEVELS - set(row["used_by"]))
             for name in row["implemented_at"]
             if imports_code(level, name) and (rid, level) not in IMPORTED_NOT_PLAYED
+        ]
+        found += [
+            f"{rid}: switch names {level}, which used_by does not list"
+            for level in switches(row)
+            if level not in LEVELS & set(row["used_by"])
         ]
         found += _check_problems(rid, row["engine_check"], root)
         case = row["parity_case"]
@@ -418,7 +469,7 @@ For: people who change the simulator. You know Python and this repository.
 
 This page is made from `src/mapgen/sim/ledger.yaml` by `scripts/docs/generate-reference.sh`. Do not edit it by hand. `tests/sim/test_ledger.py` checks the rows.
 
-Each row is one game rule. `source` says where the value comes from: `theater`, `engine`, `measured`, `human_trace`, `derived`, `model_choice`, `placeholder` or `not_modelled`. A row that is a placeholder, a model choice or not modelled names the issue or owner comment that settles it. A row that the simulator plays in more than one place is listed in `KNOWN_DUPLICATES` with the issue that removes the copy. `engine_check` is the test that compares the simulator with `tests/fixtures/engine_golden.json`. `parity_case` is the case of `tests/sim/test_parity_guard.py` that plays the rule at each level. A rule that more than one level plays names a case, or `unguarded`. A rule that no level plays says `not_modelled`, and `value` gives the reason. `used_by` lists every level whose environment imports the code in `implemented_at`, directly or through the hull field or the curriculum features. A setting can still keep the rule off at that level, and then `value` says so. Where the simulator disagrees with a measurement, the row holds the measured value, and `owner` is the issue that fixes it.
+Each row is one game rule. `source` says where the value comes from: `theater`, `engine`, `measured`, `human_trace`, `derived`, `model_choice`, `placeholder` or `not_modelled`. A row that is a placeholder, a model choice or not modelled names the issue or owner comment that settles it. A row that the simulator plays in more than one place is listed in `KNOWN_DUPLICATES` with the issue that removes the copy. `engine_check` is the test that compares the simulator with `tests/fixtures/engine_golden.json`. `parity_case` is the case of `tests/sim/test_parity_guard.py` that plays the rule at each level. A rule that more than one level plays names a case, or `unguarded`. A rule that no level plays says `not_modelled`, and `value` gives the reason. `used_by` lists every level whose environment imports the code in `implemented_at`, directly or through the hull field or the curriculum features. A setting can still keep the rule off at that level. The field `switch` in the data file names that setting, and the list at the end of this page has the rules that the final configurations in `trainer/` leave out. Where the simulator disagrees with a measurement, the row holds the measured value, and `owner` is the issue that fixes it.
 
 | Id | Rule | Source | Value | Implemented at | Engine check | Parity case | Used by | Owner |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -450,6 +501,9 @@ def render(rows: list[dict[str, Any]], root: Path = ROOT) -> str:
         f"{len(open_cases)} rules that more than one level plays have no guard case:",
         open_cases,
     )
+    page += "\n## Rules that a final configuration leaves out\n\n"
+    page += "The rule's switch is off in the final configuration of the level (`SWITCHED_OFF`).\n\n"
+    page += "".join(f"- `{rid}`, {level}: {reason}\n" for (rid, level), reason in sorted(SWITCHED_OFF.items()))
     page += "\n## Where the guard disagrees\n\n"
     page += "The `DISAGREE` entries of the parity guard: a level that plays a rule differently from level 0.\n\n"
     page += "".join(f"- `{case}`, {level}: {reason}\n" for case, level, reason in guard_disagreements(root))

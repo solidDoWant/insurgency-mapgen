@@ -36,6 +36,9 @@ armour_seen: true
 # The bot can lean (the Q and E keys). It is the network's own choice in every stage, no order asks for it. The key adds
 # three choices to the network's output (slide, lean left and lean right), so every stage of a run needs the same value.
 lean: true
+# It knows its own armour class and the weight it carries. The weight slows it, and its armour takes part of a hit.
+own_armour: true
+own_weight: true
 # A mix of rifle and launcher episodes in the aim and move-and-shoot stages (docs/dev/sim-trainer.md). Off here: it
 # changes the network input, and level 1 cannot pin a network with the launcher input yet. To train it, uncomment:
 # launcher_mix: [weapon_m203_he+underbarrel_m203_he, weapon_rpg7]

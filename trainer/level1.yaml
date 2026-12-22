@@ -1,7 +1,8 @@
-# The level-1 run: its four stages in one chain, each from the network of the one before it. The last stage plays every rule
-# of the game that is built, and so do its exams. Copy this file into an empty run folder as `config.yaml`, and add
-# `region_files` (or `corpus`) and `level1.level0`, the level-0 checkpoint (docs/admin/level1-training.md). Without
-# `level1.level0` the scripted level 0 plays under it.
+# The level-1 run: its four stages in one chain, each from the network of the one before it. The last stage plays the
+# rules of the game that are built, and so do its exams. Those that are still off are listed, with the reason, in
+# `tests/sim/test_off_switches.py`. Copy this file into an empty run folder as `config.yaml`, and add `region_files` (or
+# `corpus`) and `level1.level0`, the level-0 checkpoint (docs/admin/level1-training.md). Without `level1.level0` the
+# scripted level 0 plays under it.
 #
 # The keys above `stages` hold for every stage. What changes an input of the network (`player_slots`, `heads`, the rows
 # and the noise) must stay there: a stage takes over the network only when its inputs are the same. A rule that an
