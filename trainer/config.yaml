@@ -25,6 +25,12 @@ falling: true
 # The ladder skill is a stage of its own, on ladder micro-maps: the stock maps have no ladder. The network reads the
 # next link of its order.
 ladder_training: true
+# The gun is lowered in a sprint, in a slide and with its muzzle against a wall, and cannot fire until it is up again.
+weapon_lowering: true
+# The bot and its target block each other, as players of different teams do.
+bot_collision: true
+# The bot reads the target's armour class off its model, wrong more often from far away.
+armour_seen: true
 # A mix of rifle and launcher episodes in the aim and move-and-shoot stages (docs/dev/sim-trainer.md). Off here: it
 # changes the network input, and level 1 cannot pin a network with the launcher input yet. To train it, uncomment:
 # launcher_mix: [weapon_m203_he+underbarrel_m203_he, weapon_rpg7]
