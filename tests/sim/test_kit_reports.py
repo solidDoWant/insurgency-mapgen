@@ -28,6 +28,7 @@ from mapgen.sim.level2env import (
 from mapgen.sim.map import SimMap
 from mapgen.sim.ordercontract import GOAL_HOLD
 from mapgen.sim.screen import load_sim_map
+from tests.sim.jax_support import without_resupply
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 SMOKE_ORDER = SMOKE + 1
@@ -110,6 +111,7 @@ def test_a_bot_whose_report_is_not_delivered_yet_gets_no_smoke_order_though_it_h
 
 def test_a_bot_whose_delivered_report_holds_a_smoke_gets_the_order_though_it_holds_none() -> None:
     env = _env()
+    without_resupply(env)
     _set_true_smokes(env, 0)
     assert (_true_smokes(env) == 0).all()
     assert _smoke_order_stands(env).all()

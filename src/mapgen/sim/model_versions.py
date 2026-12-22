@@ -84,6 +84,7 @@ RULE_SOURCES: Final = {
         "jaxbullets",
         "jaxlayered",
         "jaxplay",
+        "cacheattack",
         "jaxresupply",
         "jaxskills",
         "jaxsuppression",

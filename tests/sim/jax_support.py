@@ -135,3 +135,12 @@ def state_bytes(*states: Mapping[str, Any]) -> int:
 
 def _held(state: Mapping[str, Any]) -> list[Any]:
     return list(state.spec().values()) if isinstance(state, DeviceState) else list(dict(state).values())
+
+
+def without_resupply(env: Any) -> None:
+    """The bots of `env` (a level-2 environment) get no new kit: they stand in their spawn zone, where a thrown item
+    would come back at once."""
+    batch = env.batch
+    for hook, own in zip(batch.hooks, batch.hook_state, strict=True):
+        if type(hook).__name__ == "JaxResupply":
+            own["next_tick"] = np.full_like(own["next_tick"], np.iinfo(np.int32).max)

@@ -388,7 +388,7 @@ def test_an_item_that_goes_off_after_the_deadline_between_snapshots_does_not_do_
     for _ in range(int(took.max())):
         env.batch.step()
     env._snapshot()
-    status = env._sides["attack"].snapshots[-1][1][-1]
+    status = env._sides["attack"].snapshots[-1][1][level2env.REPORT_FIELDS.index("utility_status")]
     expected = np.where(took <= deadline, UTILITY_STATUS_DONE, UTILITY_STATUS_FAILED)
     assert status.tolist() == expected.tolist()
     assert (status == UTILITY_STATUS_FAILED).any() == bool(ticks_short)

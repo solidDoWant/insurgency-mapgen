@@ -1,0 +1,184 @@
+"""Level 2 takes a cache with the attackers' explosives, by orders alone, and gets new ones when they are used up."""
+
+from __future__ import annotations
+
+import functools
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import explosives, grenadetable
+from mapgen.sim.explosive_use import FIRE, FRAG, LAUNCHER, SMOKE
+from mapgen.sim.jaxbatch import CACHE_HEALTH
+from mapgen.sim.level2env import (
+    KNOB_RANGES,
+    LEVEL2_STAGES,
+    Level2Config,
+    Level2Env,
+    Orders,
+    no_orders,
+    scripted_commander,
+)
+from mapgen.sim.level2policy import RESUPPLY_SLOT, decode_orders, encode_orders, head_columns, masks_of
+from mapgen.sim.map import SimMap
+from mapgen.sim.screen import load_sim_map
+
+BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
+CACHE_STAGE = LEVEL2_STAGES[3]
+CACHE, SPAWN = 1, 2  # nav areas 512 units apart
+PLAYERS = 3
+NO_MESH = CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int))
+
+
+@functools.cache
+def _sim() -> SimMap:
+    """The fixture with a cache in place of its first capture zone."""
+    sim = load_sim_map(BSP)
+    first = sim.stages[0]
+    assert first.objective is not None
+    return replace(sim, stages=(replace(first, objective=replace(first.objective, kind="cache")),))
+
+
+@functools.cache
+def _tables() -> explosives.ExplosiveTables:
+    return explosives.build_tables(_sim(), NO_MESH)
+
+
+def _env(*, guarded: bool = False, seconds: float | None = None) -> Level2Env:
+    knobs = {**KNOB_RANGES, "report_delay": (0.0, 0.0), "report_drop": (0.0, 0.0), "latency": (0.0, 0.0)}
+    knobs["replan_interval"] = (1.0, 1.0)
+    config = Level2Config(
+        stage=CACHE_STAGE, attackers=PLAYERS, defenders=1, rounds=1, knob_ranges=knobs, time_limit=seconds
+    )
+    env = Level2Env(_sim(), config, 4, explosive_tables=_tables())
+    if not guarded:
+        alive = np.array(env.batch.state["alive"])
+        alive[:, PLAYERS:] = False
+        env.batch.state["alive"] = alive
+    return env
+
+
+def _throw(env: Level2Env, kind: int, throwers: int) -> None:
+    """Order the first `throwers` attackers to throw an item of `kind` at the cache's area."""
+    orders = no_orders(PLAYERS)
+    here = np.arange(PLAYERS) < throwers
+    orders = orders._replace(
+        utility=jnp.asarray(np.where(here, kind + 1, orders.utility), jnp.int32),
+        utility_area=jnp.asarray(np.where(here, CACHE, -1), jnp.int32),
+    )
+    env.set_orders(Orders(*(None if v is None else v[None] for v in orders)))
+
+
+def _health(env: Level2Env) -> float:
+    return float(np.asarray(env.batch.hook_state[env.batch.hooks.index(env.rules)]["cache_health"])[0])
+
+
+def _play(env: Level2Env, seconds: float) -> None:
+    for _ in range(round(seconds * 10)):
+        if env.done:
+            return
+        env.tick()
+
+
+def _won(env: Level2Env) -> bool:
+    return int(np.asarray(env.batch.hook_state[env.batch.hooks.index(env.rules)]["outcome"])[0]) == 1
+
+
+def test_ordered_frags_take_the_health_of_the_cache_and_the_second_one_destroys_it() -> None:
+    env = _env()
+    _throw(env, FRAG, 1)
+    _play(env, 8.0)
+    assert not env.done
+    assert 0.0 < _health(env) < CACHE_HEALTH
+    # The commander hears which kind each bot threw; its kit report still shows it.
+    thrown = np.asarray(env.observation().thrown)[0]
+    assert thrown.tolist() == [1 << FRAG, 0, 0]
+    _throw(env, FRAG, PLAYERS)
+    _play(env, 8.0)
+    assert _won(env)
+
+
+def test_one_ordered_launcher_round_at_the_cache_destroys_it() -> None:
+    won = 0
+    for _ in range(3):
+        env = _env()
+        _throw(env, LAUNCHER, PLAYERS)
+        _play(env, 8.0)
+        won += _won(env)
+    assert won
+
+
+def test_smoke_and_a_stay_at_the_cache_do_not_destroy_it_in_a_stage_with_explosives() -> None:
+    env = _env()
+    _throw(env, SMOKE, 1)
+    env.batch.place(np.array([[False, True, True, False]]), np.full((1, PLAYERS + 1), CACHE))
+    _play(env, 1.5 * env.settings.cache_destroy_time)
+    assert not env.done
+    assert _health(env) == CACHE_HEALTH
+    assert float(np.asarray(env.batch.state["objective_progress"])[0]) == 0.0
+
+
+@pytest.mark.parametrize("used_up", [False, True])
+def test_the_scripted_commander_destroys_the_cache_also_after_its_team_used_up_its_explosives(used_up: bool) -> None:
+    env = _env(seconds=120.0)
+    if used_up:
+        # The team stands away from its spawn zone, with nothing left and as its orders used it.
+        env.batch.place(np.array([[True] * PLAYERS + [False]]), np.full((1, PLAYERS + 1), 9))
+        own = env.batch.hook_state[1]
+        own["count"] = np.zeros_like(own["count"])
+        env.batch.state["explosive_count"] = np.zeros_like(env.batch.state["explosive_count"])
+        env._sides["attack"].status["thrown"][:] = (1 << 6) - 1
+        env._snapshot()
+    commander = scripted_commander(env.sim_map, tables=env.tables)
+    first = commander(env.observation())
+    if used_up:
+        assert (np.asarray(first.area) == SPAWN).all()
+    env.play(commander, seconds=100.0)
+    assert _won(env)
+
+
+def test_the_network_can_order_the_way_back_for_a_new_kit_and_a_fire_grenade() -> None:
+    env = _env()
+    stage, side = jnp.zeros(1, jnp.int32), jnp.zeros(1)
+    orders = no_orders(PLAYERS)._replace(area=jnp.asarray([SPAWN, CACHE, -1], jnp.int32))
+    batch = Orders(*(None if v is None else v[None] for v in orders))
+    batch = batch._replace(utility=jnp.full((1, PLAYERS), FIRE + 1), utility_area=jnp.full((1, PLAYERS), CACHE))
+    actions = encode_orders(batch, env.tables, stage, side)
+    assert np.asarray(actions)[0, :, head_columns()["area"]].tolist() == [RESUPPLY_SLOT, 1, 0]
+    back = decode_orders(actions, env.tables, stage, side)
+    assert np.asarray(back.area)[0].tolist() == [SPAWN, CACHE, -1]
+    assert bool(masks_of(env.tables, stage, side).area_head()[0, RESUPPLY_SLOT])
+    env.set_orders(back)
+    assert (np.asarray(env.standing_orders().utility) == FIRE + 1).all()
+
+
+def test_a_throw_table_of_some_targets_holds_the_columns_of_the_whole_table() -> None:
+    centers = [a.center for a in _sim().areas]
+    whole, some = grenadetable.build(centers, NO_MESH), grenadetable.build(centers, NO_MESH, targets=[4, 0])
+    for name, full, part in zip(whole._fields, whole, some, strict=True):
+        np.testing.assert_array_equal(np.asarray(full)[:, [4, 0]], part, err_msg=name)
+
+
+def test_an_environment_builds_throw_tables_for_the_areas_that_an_order_can_name() -> None:
+    config = Level2Config(stage=CACHE_STAGE, attackers=PLAYERS, defenders=1, rounds=1)
+    env: Any = Level2Env(_sim(), config, 4)
+    assert env._throw_areas.tolist() == [CACHE]
+    assert np.asarray(env.batch.hooks[1]._land_valid).shape[2] == 2
+
+
+@pytest.mark.parametrize("commanded", [False, True])
+def test_only_the_bots_of_a_commander_resupply_and_only_when_they_miss_something(commanded: bool) -> None:
+    config = Level2Config(
+        stage=CACHE_STAGE, attackers=1, defenders=1, rounds=1, learner="attack", opponent_commanded=commanded
+    )
+    env = Level2Env(_sim(), config, 4, explosive_tables=_tables())
+    env.batch.state["health"] = np.full_like(env.batch.state["health"], 50.0)
+    env.tick()
+    assert np.asarray(env.batch.state["resupplied"])[0].tolist() == [True, commanded]
+    env.tick()
+    assert not np.asarray(env.batch.state["resupplied"]).any()

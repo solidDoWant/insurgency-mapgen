@@ -10,6 +10,7 @@ import pytest
 
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import grenadeenv, grenadetable
+from mapgen.sim.constants import TICK
 from mapgen.sim.explosives import LAND_HEIGHT
 from mapgen.sim.grenadeenv import OPEN, OVER
 from mapgen.sim.level0env import Level0Config
@@ -43,10 +44,19 @@ def test_landing_point_equals_the_throw_environments_for_every_valid_entry() -> 
         action = grenadeenv.scripted_policy(ep, 0)
         flown = grenadeenv.fly(ep, action, grenadeenv._meshes(config))
         # Batch size changes the last bits of sin and cos, so compare to far below a unit.
-        np.testing.assert_allclose(table.landing[here, there, kind], flown.blast[0], rtol=0, atol=1e-6)
-        assert table.cook[here, there, kind] == action.cook[0]
-        np.testing.assert_allclose(table.flight[here, there, kind], flown.flight[0], rtol=0, atol=1e-9)
-        assert table.fuse[here, there, kind] == grenadeenv.ALL_FUSES[kind]
+        # The table holds single precision: 1e-4 units at these coordinates, 1e-6 s.
+        np.testing.assert_allclose(table.landing[here, there, kind], flown.blast[0], rtol=0, atol=1e-4)
+        assert table.cook[here, there, kind] == np.float32(action.cook[0])
+        np.testing.assert_allclose(table.flight[here, there, kind], flown.flight[0], rtol=0, atol=1e-6)
+        assert table.fuse[here, there, kind] == np.float32(grenadeenv.ALL_FUSES[kind])
+        # A throw is played in ticks, and they are those of the full numbers.
+        numbers = ((table.cook[here, there, kind], table.flight[here, there, kind]), (action.cook[0], flown.flight[0]))
+        presses = [float(grenadeenv.press_seconds(int(kind), 0, cook)) for cook, _ in numbers]
+        single, full = (
+            (round(press / TICK), round((press + float(flight)) / TICK))
+            for press, (_, flight) in zip(presses, numbers, strict=True)
+        )
+        assert single == full
         seen += 1
     # All nine pairs of the three areas, their own area included, for each grenade; a charge reaches only its own area.
     assert table.grenades().all()

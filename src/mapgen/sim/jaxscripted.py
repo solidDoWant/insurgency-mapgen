@@ -131,17 +131,23 @@ class AttackTables(NamedTuple):
     lengths: Any
     zone: Any  # S x Z: the objective's nav areas padded with -1
     zone_counts: Any  # S
+    # The nav area where a bot of each side gets a new kit (S x 2, attackers first; -1: none): of its spawn zone, the
+    # area nearest the objective. None: nobody resupplies.
+    resupply: Any = None
+    # The kinds (`kitreport.REPORTED_KINDS`) that take the cache of a stage from an area: S x A x K, and the ids of the
+    # A areas in ascending order. None: the stages play no explosives.
+    cache_reach: Any = None
+    area_ids: Any = None
 
     def padded(self, pad: Callable[[Any, Any, Sequence[int]], Any]) -> AttackTables:
         """The tables with their routes, waypoints and zone areas padded by `pad` (`JaxBatch.padded`): padded
         routes have no waypoints and lie past the stage's routes, so they are never picked or read."""
-        tables = (
-            pad(self.waypoints, -1, (1, 2)),
-            pad(self.lengths, 0, (1,)),
-            pad(self.zone, -1, (1,)),
-            self.zone_counts,
+        return self._replace(
+            waypoints=jnp.asarray(pad(self.waypoints, -1, (1, 2))),
+            lengths=jnp.asarray(pad(self.lengths, 0, (1,))),
+            zone=jnp.asarray(pad(self.zone, -1, (1,))),
+            zone_counts=jnp.asarray(self.zone_counts),
         )
-        return AttackTables(*(jnp.asarray(t) for t in tables))
 
 
 class DefendTables(NamedTuple):

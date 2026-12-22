@@ -97,6 +97,7 @@ Operator decision: a bot knows of an enemy in X when it saw that enemy alive in 
 Implementation choices:
 
 - A utility order that the stage or the map does not allow (the kind is off, or Y is not an area of the map) fails at once, like an order for an item that the bot does not hold.
+- A bot calls out the kind of its utility order when it throws the item (`CommanderObs.thrown`), because a `kit` report does not tell a spent item. The callout ends when the bot gets its full kit again. It is delayed and lost like the status.
 - A new order changes the status from the next tick. The commander gets that status `report_delay` seconds later.
 
 **Sighting events replace the latch** when the switch is on. The bot queues each event at the tick it happens, with the position that the bot saw. The event arrives at `time + report_delay`. `report_drop` can lose it, with one draw for each event, seeded by seed, side and event index. Delivery reads nothing of the later state of the reporter, so a death after the sighting does not cancel the event. A queue also keeps a sighting that starts and ends between two decisions. The tokens "sees an enemy now" and "known enemy" of level 2 come from this queue. With the switch off, the latch stays.

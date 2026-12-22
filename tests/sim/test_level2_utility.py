@@ -28,6 +28,7 @@ from mapgen.sim.level2env import (
 from mapgen.sim.map import SimMap
 from mapgen.sim.ordercontract import GOAL_TAKE
 from mapgen.sim.screen import load_sim_map
+from tests.sim.jax_support import without_resupply
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 BASE = LEVEL2_STAGES[1].features
@@ -142,6 +143,7 @@ def test_a_utility_order_is_masked_off_when_no_member_carries_the_kind() -> None
 
 def test_one_utility_order_makes_each_member_throw_once_at_the_area() -> None:
     env = _env(ExplosiveFeatures(frag=True, smoke=True))
+    without_resupply(env)
     area = _reachable_area(env)
     index = [a.id for a in env.sim_map.areas].index(area)
     assert (_count(env, SMOKE) == 1).all()
@@ -162,6 +164,7 @@ def test_one_utility_order_makes_each_member_throw_once_at_the_area() -> None:
 
 def test_a_launcher_order_in_a_stage_with_launchers_fires_a_round_that_flies() -> None:
     env = _env(ExplosiveFeatures(frag=True, smoke=True, launcher=True), kit=(("launcher", 1),))
+    without_resupply(env)
     area = _reachable_area(env)
     env.set_orders(_utility_orders(env, LAUNCHER + 1, area))
     for _ in range(4):

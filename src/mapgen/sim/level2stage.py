@@ -253,11 +253,11 @@ def _decide(  # noqa: PLR0917
     net: Net, params: Any, tables: AttackTables, limit: float, obs: CommanderObs, key: Any, explore: bool
 ) -> tuple[Orders, Any, Any, Any, Inputs, Masks]:
     inputs = features(obs, limit)
-    masks = masks_of(tables, obs.stage)
+    masks = masks_of(tables, obs.stage, obs.side)
     logits, value = net.apply(params, inputs, obs.alive, masks)
     actions = sample(key, logits) if explore else greedy(logits)
     return (
-        decode_orders(actions, tables, obs.stage),
+        decode_orders(actions, tables, obs.stage, obs.side),
         actions,
         log_prob(logits, actions),
         value,
