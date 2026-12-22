@@ -26,6 +26,8 @@ PYTEST_WORKERS ?= 4
 # On the agents' VM (where `systemd-run` exists) the local corpus run goes
 # through the memory-capped wrapper; elsewhere it is plain pytest.
 CAPPED_PYTEST := $(if $(shell command -v systemd-run 2>/dev/null),./scripts/agents/pytest-capped.sh,$(UV_RUN) pytest)
+# mypy holds up to 1.7 GiB. On the agents' VM it counts toward the shared memory cap, and one runs at a time.
+CAPPED_MYPY := $(if $(shell command -v systemd-run 2>/dev/null),flock /tmp/mapgen-mypy.lock ./scripts/agents/run-capped.sh )$(UV_RUN) mypy
 
 # The phase whose checklist `make scoreboard` scores (docs/acceptance/phase-$(PHASE).md).
 PHASE ?= 1
@@ -68,7 +70,7 @@ lint: ## Run every linter and check (ruff lint and format, mypy --strict, shellc
 	@failed=""; \
 	./scripts/ci/timed.sh ruff-check ruff check || failed="$$failed ruff-check"; \
 	./scripts/ci/timed.sh ruff-format ruff format --check || failed="$$failed ruff-format"; \
-	./scripts/ci/timed.sh mypy $(UV_RUN) mypy || failed="$$failed mypy"; \
+	./scripts/ci/timed.sh mypy $(CAPPED_MYPY) || failed="$$failed mypy"; \
 	./scripts/ci/timed.sh shellcheck shellcheck $(SHELL_SCRIPTS) || failed="$$failed shellcheck"; \
 	./scripts/ci/timed.sh check-images ./scripts/check-images.py || failed="$$failed images"; \
 	./scripts/ci/timed.sh check-tracking-ids ./scripts/check-tracking-ids.py || failed="$$failed tracking-ids"; \
