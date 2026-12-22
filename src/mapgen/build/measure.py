@@ -179,11 +179,12 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   floor pad of concrete, dirt, wood or metal, or the wall), the tick of the first touch, the travel along x,
   the rebound height (pads) or the share of sideways speed the wall leaves (wall), and whether the grenade
   came to rest; see ``mapgen.build.measure_bounce``.
-- ``reload_fire``, ``reload_throw``, ``sprint_throw`` and ``sprint_reload``: present only when the run
-  logged lines of that kind. Fire or a throw pressed partway through a magazine reload (when the shot
-  came, whether the reload finished, and whether a throw was refused, waited for the reload or cancelled
-  it), and a throw or a reload pressed while sprinting (the speeds and times); see
-  ``mapgen.build.measure_reload_press``.
+- ``reload_fire``, ``reload_throw``, ``sprint_throw``, ``sprint_reload``, ``sprint_release_throw`` and
+  ``underbarrel_reload``: present only when the run logged lines of that kind. Fire or a throw pressed
+  partway through a magazine reload (when the shot came, whether the reload finished, and whether a throw was
+  refused, waited for the reload or cancelled it), a throw or a reload pressed while sprinting (the speeds and
+  times), one throw press after the sprint ends (whether it was taken) and the reload of an underbarrel
+  launcher (the times until it is loaded and fires again); see ``mapgen.build.measure_reload_press``.
 - ``suppression``: for each weapon, path (``open``, or ``wall`` when the bullet went through a wall first) and
   miss distance of a bullet that passed a target puppet, the median rise of the target's suppression level;
   ``suppression_decay``: the median seconds before the level starts to fall and its fall per second, null
@@ -234,7 +235,7 @@ from mapgen.build.measure_cache import FIELDS as CACHE_FIELDS
 from mapgen.build.measure_cache import KIND as CACHE_KIND
 from mapgen.build.measure_cache import Cache, CacheError
 from mapgen.build.measure_damage import FIELDS as DAMAGE_FIELDS
-from mapgen.build.measure_damage import Damage, DamageError
+from mapgen.build.measure_damage import SHOT_FIELDS, SHOT_KIND, Damage, DamageError, ShotCounts
 from mapgen.build.measure_drop_settle import FIELDS as DROP_SETTLE_FIELDS
 from mapgen.build.measure_drop_settle import KIND as DROP_SETTLE_KIND
 from mapgen.build.measure_drop_settle import DropSettle, DropSettleError
@@ -268,7 +269,7 @@ from mapgen.build.measure_suppression import KINDS as SUPPRESSION_KINDS
 from mapgen.build.measure_suppression import Suppression, SuppressionError
 from mapgen.stats import median
 
-SCHEMA_VERSION = 35
+SCHEMA_VERSION = 36
 STEP_NAMES = (
     "jump",
     "mantle",
@@ -453,6 +454,7 @@ _FIELDS = {
     "crouch": {"map", "uid", "eye"},
     "crouch_gap": {"map", "uid", "stance", "gap", "passed"},
     "damage": set(DAMAGE_FIELDS),
+    SHOT_KIND: set(SHOT_FIELDS),
     "lean": set(LEAN_FIELDS),
     "hitgroup": set(HITGROUP_FIELDS),
     SEQUENCE_KIND: set(SEQUENCE_FIELDS),
@@ -1042,6 +1044,7 @@ _UNCLASSED_STEPS = (
     "breakable",
     *PICKUP_KINDS,
     "damage",
+    SHOT_KIND,
     SEQUENCE_KIND,
     CACHE_KIND,
     "suppression",
@@ -1052,6 +1055,7 @@ _UNCLASSED_STEPS = (
     "grenade_bounce",
     # The weapon of a sprint_throw step is a throwable.
     "sprint_throw",
+    "sprint_release_throw",
     # Launchers fire rounds, not bullets: the class table of the firearms does not list them.
     "launcher_fire",
     # A kit_change_at step names the old primary of mapgen_puppet_measure_kit_change_weapons, any primary.
@@ -1678,7 +1682,7 @@ class _WeaponLines:
         ]
 
 
-def _add_damage(damage: Damage, fields: Mapping[str, str]) -> None:
+def _add_damage(damage: Damage | ShotCounts, fields: Mapping[str, str]) -> None:
     for key in ("weapon", "ammo", "armour"):
         _name(fields, key)
     try:
@@ -1867,6 +1871,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         **dict.fromkeys(PICKUP_KINDS, pickups.add),
         **dict.fromkeys(CROUCH_KINDS, crouch.add),
         "damage": lambda _, fields: _add_damage(damage, fields),
+        SHOT_KIND: lambda _, fields: _add_damage(damage.shots, fields),
         "lean": lambda _, fields: _add_lean(lean, fields, lean_ticks),
         "hitgroup": lambda _, fields: _add_hitgroup(hitgroups, fields),
         SEQUENCE_KIND: lambda _, fields: _add_sequence(sequences, fields),
@@ -1924,7 +1929,10 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     # those steps gives the document it gave before the steps existed.
     # The drop_settle sections, too, are there only when the run logged their lines.
     pressed = (
-        {kind: reload_press.rows(kind) for kind in reload_press.kinds()} | drop_settle.sections() | bounce.sections()
+        {kind: reload_press.rows(kind) for kind in reload_press.kinds()}
+        | drop_settle.sections()
+        | bounce.sections()
+        | damage.shots.sections()
     )
     return pressed | {
         "schema_version": SCHEMA_VERSION,

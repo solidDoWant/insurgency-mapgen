@@ -189,6 +189,12 @@ DAMAGE_RUN = "damage"
 DAMAGE_PAIRS_PER_RUN = 8
 MAX_DAMAGE_ARMOUR = 8
 MAX_DAMAGE_PAIRS = 32
+# The distances a request may name: the plugin takes at most 4, along the 3000 units of the damage lane,
+# and at most 50 shots a try. Without them the tries shoot from DEFAULT_DAMAGE_DISTANCES.
+MAX_DAMAGE_DISTANCES = 4
+MAX_DAMAGE_DISTANCE = 3000
+MAX_DAMAGE_SHOTS = 50
+DEFAULT_DAMAGE_DISTANCES = 2
 MAX_DAMAGE_RUNS = 8
 # The planned wall seconds a damage run may hold, its start included: half the worker's 600 s limit of a
 # run, because a weapon whose bullets stray from the aimed hit group fires every shot of each group.
@@ -231,6 +237,8 @@ STEP_END = "mapgen_puppet measure step "
 PLUGIN_LINE = "mapgen_puppet "
 # The line of one damage measurement; a damage step of a bolt-action weapon runs longer than STEP_SECONDS.
 DAMAGE_LINE = "mapgen_puppet measure damage "
+# The line of one bullet, hit or miss: a try whose bullets all miss writes no damage line.
+DAMAGE_SHOT_LINE = "mapgen_puppet measure damage_shot "
 # The line of one light try; a light step of many rounds runs longer than STEP_SECONDS.
 LIGHT_LINE = "mapgen_puppet measure light "
 # The lines of the launcher step; a try watches its round for seconds and writes its shot line only at its end.
@@ -408,7 +416,7 @@ class RunProgress:
         if self.first_at is None:
             self.first_at = now
         if STEP_END not in line:
-            return DAMAGE_LINE in line or LIGHT_LINE in line or LAUNCHER_LINE in line
+            return any(kind in line for kind in (DAMAGE_LINE, DAMAGE_SHOT_LINE, LIGHT_LINE, LAUNCHER_LINE))
         self.last_step_at = now
         fields = dict(part.split("=", 1) for part in line.split(STEP_END, 1)[1].split() if "=" in part)
         self.step = f"{fields.get('name', '?')} weapon={fields.get('weapon', '?')} status={fields.get('status', '?')}"
@@ -461,8 +469,19 @@ class DamageWork:
     armour: tuple[str, ...]
     slots: Mapping[str, tuple[int, int]] = field(default_factory=dict)
     manual: frozenset[str] = frozenset()
+    # The distances of the tries in units; empty keeps the plugin's default.
+    distances: tuple[int, ...] = ()
+    # The shots at the chest of each try; none tries each hit group until it is hit.
+    shots: int | None = None
 
     def __post_init__(self) -> None:
+        if len(self.distances) > MAX_DAMAGE_DISTANCES or not all(0 < d <= MAX_DAMAGE_DISTANCE for d in self.distances):
+            raise EngineCheckError(
+                f"the damage lane takes at most {MAX_DAMAGE_DISTANCES} distances of 1 to {MAX_DAMAGE_DISTANCE} "
+                f"units: {list(self.distances)}"
+            )
+        if self.shots is not None and not 0 < self.shots <= MAX_DAMAGE_SHOTS:
+            raise EngineCheckError(f"the damage lane takes 1 to {MAX_DAMAGE_SHOTS} shots a try: {self.shots}")
         if not self.pairs:
             raise EngineCheckError("the damage lane has no weapon=ammo pair: no weapon of the theater has an ammo type")
         if len(self.armour) > MAX_DAMAGE_ARMOUR:
@@ -476,7 +495,11 @@ class DamageWork:
     def pair_seconds(self, weapon: str) -> float:
         """The planned wall seconds of one pair of ``weapon``: one try with no armour and one with each item."""
         step = "damage_manual" if weapon in self.manual else DAMAGE_RUN
-        return (1 + len(self.armour)) * STEP_COST_SECONDS[step]
+        return (1 + len(self.armour)) * STEP_COST_SECONDS[step] * self.distance_scale()
+
+    def distance_scale(self) -> float:
+        """The planned cost of this work's distances: ``STEP_COST_SECONDS`` was measured at the default ones."""
+        return (len(self.distances) or DEFAULT_DAMAGE_DISTANCES) / DEFAULT_DAMAGE_DISTANCES
 
 
 def damage_groups(work: DamageWork) -> list[list[tuple[str, str]]]:
@@ -582,6 +605,12 @@ def _damage_runs(work: DamageWork) -> list[EngineRun]:
                     ("mapgen_puppet_measure_armour", ",".join(work.armour)),
                     ("mapgen_puppet_measure_weapons", ",".join(weapons)),
                     ("mapgen_puppet_measure_classes", class_slots_value(weapons, work.slots or None)),
+                    *(
+                        [("mapgen_puppet_measure_damage_distances", ",".join(map(str, work.distances)))]
+                        if work.distances
+                        else []
+                    ),
+                    *([("mapgen_puppet_measure_damage_shots", str(work.shots))] if work.shots is not None else []),
                 ),
             )
         )
@@ -825,9 +854,10 @@ def planned_seconds(lane: Sequence[EngineRun], weapons: Mapping[str, str], damag
         elif run.name.startswith(f"{DAMAGE_RUN}-"):
             armour = len([name for name in convars["mapgen_puppet_measure_armour"].split(",") if name])
             manual = damage.manual if damage is not None else frozenset()
+            scale = damage.distance_scale() if damage is not None else 1.0
             for pair in convars["mapgen_puppet_measure_damage"].split(","):
                 step = "damage_manual" if pair.split("=")[0] in manual else DAMAGE_RUN
-                total += (1 + armour) * STEP_COST_SECONDS[step]
+                total += (1 + armour) * STEP_COST_SECONDS[step] * scale
         elif run.name == MAGAZINE_RUN:
             upgrades = [name for name in convars["mapgen_puppet_measure_sequence_upgrades"].split(",") if name]
             total += (1 + len(upgrades)) * STEP_COST_SECONDS[MAGAZINE_STEP]

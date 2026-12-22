@@ -29,6 +29,29 @@ from tests.ci import sim_groups
 from tests.ci import stage_closure as sc
 
 ALWAYS = ("tests/ci",)
+# Test files that pin a whole run's output (a digest, a checkpoint fingerprint, a level-to-level parity check). They
+# reach almost every simulator file only through env construction or a fixture factory, so the import graph misses
+# them. A pull request that changes a file under SIM_SOURCE_PREFIX runs each of them, whatever the graph says.
+# A paused file (tests/paused_model_tests.txt) is left out like any other until it is unpaused.
+SIM_PINNED_TESTS = (
+    "tests/sim/test_drops_off_digest.py",
+    "tests/sim/test_fingerprint.py",
+    "tests/sim/test_hull_players.py",
+    "tests/sim/test_jax_cache.py",
+    "tests/sim/test_level0io.py",
+    "tests/sim/test_level1_pickup_head.py",
+    "tests/sim/test_level2_contract_orders.py",
+    "tests/sim/test_level2stage.py",
+    "tests/sim/test_level_contract.py",
+    "tests/sim/test_loadout_engagement.py",
+    "tests/sim/test_movement_target_obstacle.py",
+    "tests/sim/test_observed_loadout.py",
+    "tests/sim/test_parity_guard.py",
+    "tests/sim/test_play_loop.py",
+    "tests/sim/test_positional_routes.py",
+    "tests/sim/test_trace_package.py",
+)
+SIM_SOURCE_PREFIX = "src/mapgen/sim/"
 # Each worker imports JAX and holds a few hundred MiB; four fit the 4 GiB pull request pod beside the other stages.
 MAX_WORKERS = 4
 # Mirrors `not-code` in ci.yaml.
@@ -201,6 +224,8 @@ def reached_tests(changed: list[str]) -> set[str]:
 def affected(changed: list[str]) -> list[str]:
     """The unit test files to run for the changed files."""
     tests = {f for f in reached_tests(changed) if not has_own_stage(f) and not is_paused(f)}
+    if any(f.startswith(SIM_SOURCE_PREFIX) for f in changed):
+        tests |= {f for f in SIM_PINNED_TESTS if not has_own_stage(f) and not is_paused(f)}
     return sorted({*tests, *ALWAYS})
 
 
@@ -381,7 +406,11 @@ def pull_request_plan(changed: list[str], seconds: int = PR_SECONDS) -> tuple[li
     (changed test files first) until the time is used, and the rest are left to master.
     """
     master_only = set(sc.makefile_tests("MASTER_ONLY_TESTS"))
-    picked = [f for f in _direct_tests(changed) if f not in master_only and any(_in_stage(f, s) for s in SPLIT_STAGES)]
+    direct = _direct_tests(changed)
+    if any(c.startswith(SIM_SOURCE_PREFIX) for c in changed):
+        direct += [f for f in SIM_PINNED_TESTS if f not in direct]
+    pinned = set(SIM_PINNED_TESTS) if any(c.startswith(SIM_SOURCE_PREFIX) for c in changed) else set()
+    picked = [f for f in direct if f not in master_only and any(_in_stage(f, s) for s in SPLIT_STAGES)]
     run: list[str] = []
     skipped: list[str] = []
     used = 0.0
@@ -390,7 +419,7 @@ def pull_request_plan(changed: list[str], seconds: int = PR_SECONDS) -> tuple[li
     for f in picked:
         stage = file_stage(f)
         cost = file_cost(f, table) + (0.0 if stage in started else STAGE_SECONDS)
-        if used + cost <= seconds or (not run and f in changed):
+        if used + cost <= seconds or f in pinned or (not run and f in changed):
             run.append(f)
             started.add(stage)
             used += cost

@@ -44,7 +44,7 @@ def test_the_plugin_s_stance_line_reads_as_the_reader_s_rows() -> None:
         line % ("fixture_measure", 7, "weapon_m4a1", "stand", "crouch", 23, 64.0, 46.5, 1),
     ]
     document = read_measurements(lines, CLASSES)
-    assert document["schema_version"] == SCHEMA_VERSION == 35
+    assert document["schema_version"] == SCHEMA_VERSION == 36
     assert document["stance_ticks"] == [
         {
             "weapon": "weapon_m4a1",
@@ -220,7 +220,7 @@ def test_prone_stance_rows_flatten_to_the_ticks_of_each_weapon_and_change() -> N
     }
 
 
-def test_the_plugin_adds_five_tries_of_each_prone_change_and_presses_prone_once_per_change() -> None:
+def test_the_plugin_adds_five_tries_of_each_prone_change_and_presses_prone_once_to_go_down() -> None:
     source = _stance_source()
     tries = _function(source, "StanceAddTries")
     for variant in ("MEASURE_STANCE_PRONE_FROM_STAND", "MEASURE_STANCE_PRONE_FROM_CROUCH"):
@@ -229,8 +229,8 @@ def test_the_plugin_adds_five_tries_of_each_prone_change_and_presses_prone_once_
         )
     assert "#define MEASURE_STANCE_TRIES 5\n" in source
     act = _function(source, "StanceAct")
-    # Prone is a toggle: one press into prone from standing or crouched; the presses to get up are held.
-    assert act.count("buttons |= INS_PRONE;") == 4
+    # Prone is a toggle: one press into prone from standing or crouched.
+    assert act.count("buttons |= INS_PRONE;") == 1
     assert act.count("buttons |= INS_DUCK | INS_PRONE;") == 1
     for change in ('"stand", "prone"', '"crouch", "prone"', '"prone", "stand"'):
         assert (
@@ -242,17 +242,54 @@ def test_the_plugin_adds_five_tries_of_each_prone_change_and_presses_prone_once_
         )
 
 
-def test_the_get_up_press_is_held_for_ten_commands_and_a_failed_stance_try_resets_to_standing() -> None:
-    source = _stance_source()
-    assert "#define MEASURE_STANCE_GET_UP_PRESS 10\n" in source
-    act = _function(source, "StanceAct")
-    assert act.count("g_measureShots < MEASURE_STANCE_GET_UP_PRESS") == 2
-    # A puppet left prone gets up before the try starts, and fails "stance" only after the hold time.
+def test_the_get_up_taps_one_command_then_releases_until_the_game_takes_the_change() -> None:
+    act = _function(_stance_source(), "StanceAct")
+    get_up = act[act.index("if (!g_stanceTaken)") :]
+    # The game acts on a press edge only and refuses to stand a player up for a while after going prone,
+    # so a released command must follow each press.
+    assert re.search(r"if \(g_stanceTapDown\)\s*\{\s*g_stanceTapDown = false;", get_up)
+    assert re.search(r"buttons \|= input;\s*g_stanceTapDown = true;\s*return;", get_up)
+    assert "g_stanceTaken = StanceLeavingProne(client);" in act
+    taken = _function(_stance_source(), "StanceLeavingProne")
+    assert '"m_iCurrentStance") != STANCE_PRONE' in taken
+    assert "desired == 0 || desired == 1" in taken
+
+
+def test_the_get_up_time_counts_from_the_tap_that_took() -> None:
+    act = _function(_stance_source(), "StanceAct")
+    get_up = act[act.index("if (!g_stanceTaken)") :]
+    assert get_up.index('StanceStart(client, now, "prone", "stand", name);') < get_up.index("buttons |= input;")
+
+
+def test_the_get_up_tries_prone_then_crouch_then_jump() -> None:
+    pick = _function(_stance_source(), "StanceGetUpInput")
+    order = re.findall(r'strcopy\(name, size, "(\w+)"\);\s*return (INS_\w+);', pick)
+    assert order == [("prone", "INS_PRONE"), ("duck", "INS_DUCK"), ("jump", "INS_JUMP")]
+
+
+def test_a_crouch_or_jump_get_up_logs_no_timed_row() -> None:
+    act = _function(_stance_source(), "StanceAct")
+    end = act[act.index("if (!StanceWatch", act.index("if (!g_stanceTaken)")) :]
+    check = 'm_iCurrentStance") != 0 || !StrEqual(g_stanceInput, "prone")'
+    assert end.index(check) < end.index('StanceLog(map, uid, "prone", "stand", now);')
+
+
+def test_a_puppet_left_prone_taps_its_way_up_before_the_next_try() -> None:
+    act = _function(_stance_source(), "StanceAct")
     assert 'm_iCurrentStance") != 0 ? 6 : 1' in act
-    measure = (ROOT / "images" / "builder" / "sourcemod" / "mapgen_measure.inc").read_text(encoding="utf-8")
+    first = act[act.index("if (g_measureStep == 6)") : act.index("if (g_measureStep == 1)")]
+    assert "StanceGetUpInput(" in first
+    # The only press is guarded by the same stop condition as the timed get-up, so no tap follows the one
+    # the game took while the current stance still reads prone during the rise.
+    assert first.count("buttons |=") == 1
+    assert re.search(r"if \(!StanceLeavingProne\(client\) && !g_stanceTapDown\)\s*\{\s*buttons \|= input;", first)
+
+
+def test_a_failed_stance_try_does_not_write_the_puppet_s_stance() -> None:
+    measure = (SOURCEMOD / "mapgen_measure.inc").read_text(encoding="utf-8")
     fail = _function(measure, "MeasureFail")
-    log_at = fail.index("LogToGame")
-    assert fail.index('SetEntProp(client, Prop_Send, "m_iCurrentStance", 0)') > log_at
+    assert 'SetEntProp(client, Prop_Send, "m_iCurrentStance"' not in fail
+    assert 'SetEntProp(client, Prop_Send, "m_iDesiredStance"' not in fail
 
 
 def test_the_golden_file_holds_the_measured_stand_to_prone_ticks() -> None:
@@ -286,7 +323,7 @@ def _prone_to_stand_lines(delay: int, rise: int, *, final: float = 64.0) -> list
     for tick in range(1, delay + rise + 40):
         steps = tick - delay
         z = 20.0 if steps <= 0 else min(final, 20.0 + (final - 20.0) * steps / rise)
-        lines.append(eye % ("fixture_measure", 7, "weapon_m4a1", "prone", "stand", tick, z))
+        lines.append(eye % ("fixture_measure", 7, "weapon_m4a1", "prone", "stand", tick, z, "prone"))
     summary = _format() % ("fixture_measure", 7, "weapon_m4a1", "prone", "stand", 1, 20.0, final, 1)
     return [*lines, summary]
 
@@ -314,6 +351,24 @@ def test_a_change_without_eye_lines_keeps_the_plugin_count() -> None:
     assert _row([line])["ticks"] == 33
 
 
+def test_a_refused_tap_does_not_count_toward_the_get_up_time() -> None:
+    eye = _eye_format()
+    refused = [eye % ("fixture_measure", 7, "weapon_m4a1", "prone", "stand", 1, 20.0, "prone")] * 2
+    assert _row(refused + _prone_to_stand_lines(delay=3, rise=10))["ticks"] == 13
+
+
+@pytest.mark.parametrize("name", ["duck", "release", "prone", "jump"])
+def test_an_eye_line_names_the_input_of_its_change(name: str) -> None:
+    line = _eye_format() % ("fixture_measure", 7, "weapon_m4a1", "prone", "stand", 1, 20.0, name)
+    assert line.endswith(f" input={name}")
+    read_measurements([line], CLASSES)
+
+
+def test_an_eye_line_from_before_the_input_field_still_reads() -> None:
+    line = "mapgen_puppet stance_eye map=fixture_measure uid=7 weapon=weapon_m4a1 from=prone to=stand tick=3 z=20.00"
+    read_measurements([line], CLASSES)
+
+
 def test_eye_lines_of_one_change_do_not_leak_into_the_next() -> None:
     lines = _prone_to_stand_lines(delay=30, rise=10) + _prone_to_stand_lines(delay=5, rise=10)
     rows = read_measurements(lines, CLASSES)["stance_ticks"]
@@ -325,6 +380,8 @@ def test_eye_lines_of_one_change_do_not_leak_into_the_next() -> None:
     "line",
     [
         "mapgen_puppet stance_eye map=fixture_measure uid=7 weapon=weapon_m4a1 from=prone to=stand tick=3",
+        "mapgen_puppet stance_eye map=fixture_measure uid=7 weapon=weapon_m4a1 from=prone to=stand tick=3 z=20.00"
+        " input=use",
         "mapgen_puppet stance_eye map=fixture_measure uid=7 weapon=weapon_m4a1 from=prone to=stand tick=x z=20.00",
         "mapgen_puppet stance_eye map=fixture_measure uid=7 weapon=weapon_m4a1 from=prone to=stand tick=3 z=nan",
         "mapgen_puppet stance_eye map=fixture_measure uid=7 weapon=weapon_m4a1 from=prone to=crouch tick=3 z=20.00",
@@ -346,7 +403,7 @@ def test_eye_lines_without_a_summary_do_not_leak_into_the_next_press_of_the_chan
     # try) is followed by the same change with its summary: only the second series counts.
     abandoned = _prone_to_stand_lines(delay=60, rise=50)[:-1]
     eye = _eye_format()
-    flat = [eye % ("fixture_measure", 7, "weapon_m4a1", "prone", "stand", t, 20.0) for t in range(1, 30)]
+    flat = [eye % ("fixture_measure", 7, "weapon_m4a1", "prone", "stand", t, 20.0, "prone") for t in range(1, 30)]
     summary = _format() % ("fixture_measure", 7, "weapon_m4a1", "prone", "stand", 9, 20.0, 20.0, 1)
     # The eye never moves in the second press, so its ticks are 0, not the 1 of a drop from the abandoned series.
     assert _row([*abandoned, *flat, summary])["ticks"] == 0
@@ -355,9 +412,9 @@ def test_eye_lines_without_a_summary_do_not_leak_into_the_next_press_of_the_chan
 def test_a_change_with_too_many_eye_lines_stops_the_read() -> None:
     eye = _eye_format()
     limit = MAX_EYE_LINES
-    ok = [eye % ("fixture_measure", 7, "weapon_m4a1", "prone", "stand", t, 20.0) for t in range(1, limit + 1)]
+    ok = [eye % ("fixture_measure", 7, "weapon_m4a1", "prone", "stand", t, 20.0, "prone") for t in range(1, limit + 1)]
     read_measurements(ok, CLASSES)
     with pytest.raises(MeasureError):
         read_measurements(
-            [*ok, eye % ("fixture_measure", 7, "weapon_m4a1", "prone", "stand", limit + 1, 20.0)], CLASSES
+            [*ok, eye % ("fixture_measure", 7, "weapon_m4a1", "prone", "stand", limit + 1, 20.0, "prone")], CLASSES
         )

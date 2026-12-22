@@ -7,6 +7,12 @@ its row and its loss is left out. ``rows`` gives one row for each weapon, ammo t
 hit group and distance, with the tries, the mismatches and the median health lost over the tries that
 traced the planned group (null when none did). The rows are sorted, so the same lines give the same bytes.
 
+The puppet also writes one ``damage_shot`` line for every bullet that left the gun, a hit or a miss, with
+the number of pellets whose trace met the target (a shotgun fires several a shot). ``ShotCounts`` gives one
+row for each weapon, ammo type, armour item, planned hit group and distance: the ``shots``, ``hits`` and
+``misses``, the ``pellets`` of each shot (sorted) and the median health ``lost`` over all shots. Spread
+lowers the pellets little by little with distance; a range limit cuts them or the damage to nothing.
+
 The reader works on already parsed ``key=value`` fields; ``mapgen.build.measure`` parses the lines and calls
 it for the ``damage`` kind.
 """
@@ -25,6 +31,12 @@ NO_ARMOUR = "none"
 MAX_DISTANCE = 32768.0
 MAX_LOST = 10000.0
 FIELDS = frozenset({"map", "uid", "weapon", "ammo", "armour", "hitgroup", "traced", "distance", "lost"})
+SHOT_KIND = "damage_shot"
+SHOT_FIELDS = frozenset(
+    {"map", "uid", "weapon", "ammo", "armour", "hitgroup", "distance", "shot", "result", "pellets", "lost"}
+)
+SHOT_RESULTS = ("hit", "miss")
+MAX_PELLETS = 1000
 
 
 class DamageError(ValueError):
@@ -47,12 +59,65 @@ def _bounded(fields: Mapping[str, str], key: str, upper: float) -> float:
     return value
 
 
+def _count(fields: Mapping[str, str], key: str, upper: float) -> int:
+    value = _bounded(fields, key, upper)
+    if not value.is_integer():
+        raise DamageError(f"{key} is not a whole number: {fields[key]!r}")
+    return int(value)
+
+
+@dataclass
+class ShotCounts:
+    """The ``damage_shot`` lines read so far: the ``(result, pellets, lost)`` of each shot."""
+
+    shots: dict[tuple[str, str, str, str, float], list[tuple[str, int, float]]] = field(default_factory=dict)
+
+    def add(self, fields: Mapping[str, str]) -> None:
+        key = (
+            fields["weapon"],
+            fields["ammo"],
+            fields["armour"],
+            _group(fields, "hitgroup"),
+            _bounded(fields, "distance", MAX_DISTANCE),
+        )
+        if fields["result"] not in SHOT_RESULTS:
+            raise DamageError(f"result must be one of {list(SHOT_RESULTS)}: {fields['result']!r}")
+        _count(fields, "shot", MAX_LOST)
+        pellets = _count(fields, "pellets", MAX_PELLETS)
+        lost = _bounded(fields, "lost", MAX_LOST)
+        self.shots.setdefault(key, []).append((fields["result"], pellets, lost))
+
+    def rows(self) -> list[dict[str, object]]:
+        return [
+            {
+                "weapon": weapon,
+                "ammo": ammo,
+                "armour": armour,
+                "hitgroup": group,
+                "distance": distance,
+                "shots": len(shots),
+                "hits": sum(result == "hit" for result, _, _ in shots),
+                "misses": sum(result == "miss" for result, _, _ in shots),
+                "pellets": sorted(pellets for _, pellets, _ in shots),
+                "lost": statistics.median(lost for _, _, lost in shots),
+            }
+            for key, shots in sorted(self.shots.items())
+            for weapon, ammo, armour, group, distance in [key]
+        ]
+
+    def sections(self) -> dict[str, object]:
+        """The ``damage_shots`` section, only when the run logged its lines."""
+        return {"damage_shots": self.rows()} if self.shots else {}
+
+
 @dataclass
 class Damage:
     """The damage lines read so far, by weapon, ammo, armour, planned hit group and distance."""
 
     lost: dict[tuple[str, str, str, str, float], list[float]] = field(default_factory=dict)
     mismatches: dict[tuple[str, str, str, str, float], int] = field(default_factory=dict)
+    # The damage_shot lines of the same run.
+    shots: ShotCounts = field(default_factory=ShotCounts)
 
     def add(self, fields: Mapping[str, str]) -> None:
         planned, traced = _group(fields, "hitgroup"), _group(fields, "traced")
