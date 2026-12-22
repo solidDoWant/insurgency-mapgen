@@ -284,6 +284,33 @@ def test_the_longest_range_fits_between_the_walls_of_both_rooms() -> None:
         assert not [wall for wall in walls if wall[1] > ends[0] - 16 and wall[0] < ends[1] + 16]
 
 
+def test_the_puppet_gets_its_health_and_its_maximum_health_back_at_every_command() -> None:
+    # The game takes a health above the maximum back: with the health alone, five hits killed the puppet.
+    source = _source()
+    assert "CombatHealth(client, STOCK_FIRE_HEALTH);" in _function(source, "StockFireKeepAlive")
+    health = _function((SOURCEMOD / "mapgen_combat.inc").read_text(), "CombatHealth")
+    assert _in_order(health, '"m_iMaxHealth", health', "SetEntityHealth(client, health);")
+    assert _in_order(_function(source, "StockFireAct"), "StockFireKeepAlive(client);", "if (g_measureStep == 0)")
+
+
+def test_the_step_goes_on_after_the_puppet_died_in_a_try() -> None:
+    grenade = (SOURCEMOD / "mapgen_grenade.inc").read_text()
+    assert _in_order(
+        _function(grenade, "Timer_MeasureDied"),
+        "ForceRespawnPuppet(client);",
+        "g_stepAbort = !MeasureGoesOnAfterDeath(g_tryKind[g_measureTry]);",
+        'MeasureFail(client, "died");',
+    )
+    assert "return kind == MEASURE_STOCK_FIRE;" in _function(grenade, "MeasureGoesOnAfterDeath")
+
+
+def test_the_bot_faces_the_player_until_it_sees_them_and_turns_as_it_likes_after() -> None:
+    act = _function(_source(), "StockFireAct")
+    waits = "else if (now - g_stockFireMoved < STOCK_FIRE_SIGHT_WAIT)"
+    assert _in_order(act, "g_stockFireSight = now;", waits, "StockFireFace(g_stockFireBot, client);")
+    assert act.count("StockFireFace(") == 1
+
+
 def test_the_plugin_reads_the_settings_file_that_the_run_writes() -> None:
     found = re.search(r'#define STOCK_FIRE_SETTINGS_FILE "([^"]+)"', _source())
     most = re.search(r"#define STOCK_FIRE_MAX_SETTINGS (\d+)", _source())

@@ -150,6 +150,13 @@ def test_a_failed_check_fails_the_gate_and_shows_its_errors(tmp_path: Path) -> N
     assert "  the plugin source did not compile (spcomp exit 1): error 017" in said
 
 
+def test_a_step_with_failed_tries_is_shown_by_a_gate_that_passes(tmp_path: Path) -> None:
+    step = "stock_fire none: 2 of 60 tries failed, first reason died"
+    passed, said = _gate(tmp_path, Service(**_files(summary=_summary() | {"engine_failed_steps": [step]})))
+    assert passed
+    assert f"step with failed tries: {step}" in said
+
+
 def test_the_upload_holds_the_fixture_its_nav_the_golden_weapons_and_only_the_plugin_source(tmp_path: Path) -> None:
     options, members, plugin = read_engine_check_upload(pack_check(_repo(tmp_path)))
     assert options.weapons == GOLDEN["weapons"]

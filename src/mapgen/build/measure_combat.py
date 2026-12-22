@@ -17,14 +17,17 @@ Times are in game seconds and speeds in units per second.
 ``sections`` gives these parts of the document, each only when the run logged its lines:
 
 - ``hit_slow``: one row per weapon, gait, case and armour. An attempt whose bullet met another hit group than
-  the planned one counts only in ``mismatches``. ``lowest`` is the lowest speed after the hit as a share of
+  the planned one counts only in ``mismatches``, and one of a runner that did not move only in ``stuck``.
+  ``lowest`` is the lowest speed after the hit as a share of
   ``top`` and ``back`` the time of the last command below ``BACK_SHARE`` of ``top`` (0 when there is none,
   null when the runner was still slow at the end). ``modifier_lowest`` and ``modifier_back`` say the same of
   the game's factor, which has no noise from the runner's own steps.
 - ``spawn_protection``: one row per weapon and case. ``hurt`` is over the tries whose bullet met the victim;
   the others count only in ``misses``, because a miss says nothing about the protection.
 - ``bot_damage``: one row per weapon, hit group and value of the factor, with the health lost per hit.
-  ``bot_damage_values`` gives the pellets and hits at each value, and ``bot_damage_victim`` whether the victim
+  ``bot_damage_values`` gives the pellets and hits at each value over its ``tries``. ``not_held`` counts the tries
+  in which the game held another value; no hit line says which try it is from, so such a value has no
+  ``bot_damage`` rows. ``bot_damage_victim`` gives whether the victim
   was a real client and whether the game counted it as a bot. The game leaves the factor out for a bot, so
   rows with ``is_bot`` other than ``no`` say nothing about it.
 
@@ -174,7 +177,9 @@ def _median(values: Sequence[float | None], digits: int) -> float | None:
     return None if middle is None else round(middle, digits)
 
 
-def _slow_row(key: tuple[str, str, str, str], tries: Sequence[_SlowTry], mismatches: int) -> dict[str, object]:
+def _slow_row(
+    key: tuple[str, str, str, str], tries: Sequence[_SlowTry], mismatches: int, stuck: int
+) -> dict[str, object]:
     weapon, gait, case, armour = key
     modifiers = [t.modifiers() for t in tries]
     row: dict[str, object] = {
@@ -184,6 +189,7 @@ def _slow_row(key: tuple[str, str, str, str], tries: Sequence[_SlowTry], mismatc
         "armour": armour,
         "tries": len(tries),
         "mismatches": mismatches,
+        "stuck": stuck,
         "top": _median([t.top for t in tries], 1),
         "lost": _median([t.lost for t in tries], 1),
         "lowest": _median([t.lowest() for t in tries], 3),
@@ -233,10 +239,12 @@ class Combat:
     ticks: dict[tuple[str, int, int], list[_Tick]] = field(default_factory=dict)
     slow: dict[tuple[str, str, str, str], list[_SlowTry]] = field(default_factory=dict)
     mismatches: dict[tuple[str, str, str, str], int] = field(default_factory=dict)
+    stuck: dict[tuple[str, str, str, str], int] = field(default_factory=dict)
     shots: dict[tuple[str, str], list[_Shot]] = field(default_factory=dict)
     victims: list[tuple[bool, bool]] = field(default_factory=list)
     hits: dict[tuple[str, str, float], list[int]] = field(default_factory=dict)
     values: dict[float, list[tuple[int, int]]] = field(default_factory=dict)
+    not_held: dict[float, int] = field(default_factory=dict)
 
     def add(self, kind: str, fields: Mapping[str, str]) -> None:
         if kind not in FIELDS:
@@ -257,9 +265,12 @@ class Combat:
             self.hits.setdefault(hit, []).append(_count(fields, "lost"))
         else:
             value, held = _number(fields, "value", 1000.0), _number(fields, "set", 1000.0)
-            if value != held:
-                raise CombatError(f"the game held bot_damage at {held}, not at the {value} of the try")
-            self.values.setdefault(value, []).append((_count(fields, "pellets"), _count(fields, "hits")))
+            counts = (_count(fields, "pellets"), _count(fields, "hits"))
+            tries = self.values.setdefault(value, [])
+            if value == held:
+                tries.append(counts)
+            else:
+                self.not_held[value] = self.not_held.get(value, 0) + 1
 
     def _add_tick(self, fields: Mapping[str, str]) -> None:
         modifier = _number(fields, "modifier", 1000.0, unset=True)
@@ -281,13 +292,17 @@ class Combat:
         ticks = self.ticks.pop(attempt, [])
         top = _number(fields, "top", MAX_SPEED)
         second_at = _number(fields, "second_at", MAX_SECONDS, unset=True)
-        if not ticks or top <= 0.0:
-            raise CombatError(f"a hit_slow line has no speed before or after the hit: try {attempt[1]}")
+        if not ticks:
+            raise CombatError(f"a hit_slow line has no speed after the hit: try {attempt[1]}")
         met = _count(fields, "traced") in CASES[case]
         if case == SECOND_CASE:
             met = met and _count(fields, "second") in _ARMS
         self.slow.setdefault(key, [])
         self.mismatches.setdefault(key, 0)
+        self.stuck.setdefault(key, 0)
+        if top <= 0.0:
+            self.stuck[key] += 1
+            return
         if not met:
             self.mismatches[key] += 1
             return
@@ -313,7 +328,9 @@ class Combat:
         """The parts of the document that the run logged lines for."""
         out: dict[str, object] = {}
         if self.slow:
-            out["hit_slow"] = [_slow_row(key, tries, self.mismatches[key]) for key, tries in sorted(self.slow.items())]
+            out["hit_slow"] = [
+                _slow_row(key, tries, self.mismatches[key], self.stuck[key]) for key, tries in sorted(self.slow.items())
+            ]
         if self.shots:
             out["spawn_protection"] = [_shot_row(key, shots) for key, shots in sorted(self.shots.items())]
         if self.victims:
@@ -327,6 +344,7 @@ class Combat:
                 {
                     "value": value,
                     "tries": len(tries),
+                    "not_held": self.not_held.get(value, 0),
                     "pellets": sum(p for p, _ in tries),
                     "hits": sum(h for _, h in tries),
                 }
@@ -343,5 +361,6 @@ class Combat:
                     "lost_most": max(lost),
                 }
                 for (weapon, group, value), lost in sorted(self.hits.items())
+                if value not in self.not_held
             ]
         return out

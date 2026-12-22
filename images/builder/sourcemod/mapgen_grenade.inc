@@ -691,7 +691,8 @@ public Action Timer_GrenadeDeathEnd(Handle timer, int userid)
 // A dead puppet sends no commands, so neither the try nor its timeout would end and the run would stall.
 // The measure_died line names the game's cause, the seconds since the pin pull (a grenade try that
 // acts) or since the try began, and whether the throwable went off; then a timer respawns the puppet
-// and ends the step with the reason died.
+// and fails the try with the reason died. The rest of the step is dropped too, except in a step that goes on
+// (MeasureGoesOnAfterDeath).
 void MeasurePuppetDied(int client, const char[] cause)
 {
     if (client == 0 || client != g_measureClient || g_measureState == MEASURE_DONE
@@ -708,6 +709,13 @@ void MeasurePuppetDied(int client, const char[] cause)
     CreateTimer(MEASURE_DEATH_RESPAWN_SECONDS, Timer_MeasureDied, GetClientUserId(client), TIMER_FLAG_NO_MAPCHANGE);
 }
 
+// Whether a step of this kind plays its next try after the puppet died in one: its tries do not depend on each
+// other, and a stock bot shoots at the puppet in all of them.
+bool MeasureGoesOnAfterDeath(int kind)
+{
+    return kind == MEASURE_STOCK_FIRE;
+}
+
 public Action Timer_MeasureDied(Handle timer, int userid)
 {
     int client = GetClientOfUserId(userid);
@@ -719,7 +727,7 @@ public Action Timer_MeasureDied(Handle timer, int userid)
     {
         ForceRespawnPuppet(client);
     }
-    g_stepAbort = true;
+    g_stepAbort = !MeasureGoesOnAfterDeath(g_tryKind[g_measureTry]);
     MeasureFail(client, "died");
     return Plugin_Stop;
 }

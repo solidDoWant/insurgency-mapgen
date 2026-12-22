@@ -76,6 +76,7 @@ def test_a_slowed_runner_gives_its_lowest_speed_and_the_time_it_is_back() -> Non
             "armour": "none",
             "tries": 1,
             "mismatches": 0,
+            "stuck": 0,
             "top": 200.0,
             "lost": 40.0,
             "lowest": 0.6,
@@ -90,6 +91,7 @@ def test_a_slowed_runner_gives_its_lowest_speed_and_the_time_it_is_back() -> Non
             "armour": "none",
             "tries": 1,
             "mismatches": 0,
+            "stuck": 0,
             "top": 200.0,
             "lost": 40.0,
             "lowest": 0.99,
@@ -186,8 +188,8 @@ def test_the_bot_damage_rows_keep_each_value_and_hit_group_apart() -> None:
     document = read_measurements(lines, {})
     assert document["bot_damage_victim"] == {"tries": 2, "client": "yes", "is_bot": "no"}
     assert document["bot_damage_values"] == [
-        {"value": 0.0, "tries": 1, "pellets": 5, "hits": 0},
-        {"value": 1.0, "tries": 1, "pellets": 3, "hits": 3},
+        {"value": 0.0, "tries": 1, "not_held": 0, "pellets": 5, "hits": 0},
+        {"value": 1.0, "tries": 1, "not_held": 0, "pellets": 3, "hits": 3},
     ]
     chest = {"weapon": "weapon_akm", "hitgroup": "chest", "value": 1.0, "hits": 2}
     head = {"weapon": "weapon_akm", "hitgroup": "head", "value": 1.0, "hits": 1}
@@ -195,6 +197,24 @@ def test_the_bot_damage_rows_keep_each_value_and_hit_group_apart() -> None:
         {**chest, "lost": 42.0, "lost_least": 40, "lost_most": 44},
         {**head, "lost": 90.0, "lost_least": 90, "lost_most": 90},
     ]
+
+
+def test_a_bot_damage_value_that_the_game_did_not_hold_gives_no_damage_rows_and_keeps_the_others() -> None:
+    lines = [hit_line(1.0, 40), try_line(1.0, 1, 1), hit_line(0.25, 40), try_line(0.25, 1, 1, held=1.0)]
+    document = read_measurements(lines, {})
+    assert document["bot_damage_values"] == [
+        {"value": 0.25, "tries": 0, "not_held": 1, "pellets": 0, "hits": 0},
+        {"value": 1.0, "tries": 1, "not_held": 0, "pellets": 1, "hits": 1},
+    ]
+    # The other sections of the document are there as before.
+    ((held,), (runner,)) = (section([*lines, *slow_lines("chest", SLOWED)], n) for n in ("bot_damage", "hit_slow"))
+    assert (held["value"], runner["tries"]) == (1.0, 1)
+
+
+def test_a_runner_that_did_not_move_counts_as_stuck_and_keeps_the_other_tries() -> None:
+    still = [line.replace("top=200.0", "top=0.0") for line in slow_lines("chest", SLOWED, number=1)]
+    (row,) = section([*slow_lines("chest", SLOWED), *still], "hit_slow")
+    assert (row["tries"], row["stuck"], row["mismatches"], row["lowest"]) == (1, 1, 0, 0.6)
 
 
 def test_a_victim_that_the_game_counts_as_a_bot_shows_in_the_document() -> None:
@@ -219,7 +239,7 @@ def test_the_document_does_not_depend_on_the_order_of_the_tries() -> None:
 @pytest.mark.parametrize(
     ("lines", "message"),
     [
-        (slow_lines("chest", ()), "no speed before or after the hit"),
+        (slow_lines("chest", ()), "no speed after the hit"),
         (slow_lines("knee", SLOWED), "case must be one of"),
         (slow_lines("chest", SLOWED, gait="fly"), "gait must be one of"),
         (slow_lines("chest", ((0.0, 2001.0, 1.0),)), "speed must be from 0"),
@@ -228,7 +248,6 @@ def test_the_document_does_not_depend_on_the_order_of_the_tries() -> None:
         ([shot_line("never")], "case must be one of"),
         ([shot_line("early").replace("in_zone=1", "in_zone=2")], "in_zone must be 0 or 1"),
         ([hit_line(1.0, -5)], "lost must be a whole number"),
-        ([try_line(0.25, 3, 3, held=1.0)], "the game held bot_damage at 1.0"),
         ([shot_line("early") + " extra=1"], "extra"),
     ],
 )

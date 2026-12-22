@@ -1720,8 +1720,7 @@ class BuildActivities:
         complete = {name: lines for name, lines in logs.items() if runs[name].status == "ok"}
         # A finished run whose plugin left out a planned step fails too: no golden value shows the gap.
         failed = [f"{run.name}: {run.status}: {run.error}" for run in result.runs if run.status != "ok"]
-        failed += ec.missing_step_errors(lanes, complete)
-        failed += ec.bot_flag_errors(lanes, logs)
+        failed += [*ec.missing_step_errors(lanes, complete), *ec.bot_flag_errors(lanes, logs)]
         if failed:
             result.status = "runs_failed"
             result.errors += failed
@@ -1732,6 +1731,7 @@ class BuildActivities:
             result.status = "unreadable"
             result.errors.append(f"the run logs do not read: {exc}")
             return result
+        result.failed_steps = ec.failed_steps(measure)
         result.files += _write_engine_results(folder, measure, aim, aim_range)
         _write_burst_results(folder, complete, found, result)
         if request.damage and found is not None:
@@ -1788,6 +1788,10 @@ class BuildActivities:
             ec.check_ammo_theater(
                 [record.name for record in sections["weapons"]], [record.name for record in sections["player_gear"]]
             )
+        if request.movement:
+            if found is None:
+                raise ec.EngineCheckError("the movement run needs the server's theater, and the server has none")
+            ec.check_movement_theater([record.name for record in th.records(found)["weapons"]])
         lanes = ec.plan(
             request.weapons,
             slots,
@@ -1800,6 +1804,7 @@ class BuildActivities:
             ammo=request.ammo,
             combat=combat,
             stock_fire=request.stock_fire,
+            movement=request.movement,
         )
         nav = self._engine_nav(request.map_name, folder) if any(run.bots for lane in lanes for run in lane) else None
         return lanes, found, nav

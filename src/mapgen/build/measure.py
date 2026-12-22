@@ -199,6 +199,9 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   fires after it first sees a still player: the time to its first shot, the angle error and the hits in each
   second since sight, and its bursts. ``stock_fire_settings``: the value of each bot setting that the run asked for
   and the value the game then held; see ``mapgen.build.measure_stock_fire``.
+- ``movement``: present only when the run logged ``move`` lines. For each weapon, case and phase of the movement
+  step, the start, lowest and steady speed, the time and distance to the steady speed, and the times of a
+  reversal, a change to prone and a first shot; see ``mapgen.build.measure_movement``.
 - ``suppression``: for each weapon, path (``open``, or ``wall`` when the bullet went through a wall first) and
   miss distance of a bullet that passed a target puppet, the median rise of the target's suppression level;
   ``suppression_decay``: the median seconds before the level starts to fall and its fall per second, null
@@ -285,6 +288,10 @@ from mapgen.build.measure_light import DEFAULT_STATION as LIGHT_DEFAULT_STATION
 from mapgen.build.measure_light import FIELDS as LIGHT_FIELDS
 from mapgen.build.measure_light import KINDS as LIGHT_KINDS
 from mapgen.build.measure_light import Light, LightError
+from mapgen.build.measure_movement import FIELDS as MOVEMENT_FIELDS
+from mapgen.build.measure_movement import KINDS as MOVEMENT_KINDS
+from mapgen.build.measure_movement import STEP as MOVEMENT_STEP
+from mapgen.build.measure_movement import Movement, MovementError
 from mapgen.build.measure_pickup_aim import FIELDS as PICKUP_AIM_FIELDS
 from mapgen.build.measure_pickup_aim import KIND as PICKUP_AIM_KIND
 from mapgen.build.measure_pickup_aim import PickupAim, PickupAimError
@@ -304,7 +311,7 @@ from mapgen.build.measure_suppression import KINDS as SUPPRESSION_KINDS
 from mapgen.build.measure_suppression import Suppression, SuppressionError
 from mapgen.stats import median
 
-SCHEMA_VERSION = 41
+SCHEMA_VERSION = 42
 STEP_NAMES = (
     "jump",
     "mantle",
@@ -348,6 +355,7 @@ STEP_NAMES = (
     *AMMO_STEPS,
     *COMBAT_STEPS,
     STOCK_FIRE_STEP,
+    MOVEMENT_STEP,
 )
 STEP_STATUSES = ("failed", "ok", "skipped")
 # The order of the steps in the document: by name, then weapon; the other fields only break ties.
@@ -508,6 +516,7 @@ _FIELDS = {
     **{kind: set(fields) for kind, fields in AMMO_FIELDS.items()},
     **{kind: set(fields) for kind, fields in COMBAT_FIELDS.items()},
     **{kind: set(fields) for kind, fields in STOCK_FIRE_FIELDS.items()},
+    **{kind: set(fields) for kind, fields in MOVEMENT_FIELDS.items()},
 }
 # Fields a line may leave out, with the value that the absence means. A plugin that writes no ``full``
 # field only logs reloads that loaded a full magazine.
@@ -1097,6 +1106,8 @@ _UNCLASSED_STEPS = (
     *AMMO_STEPS,
     # A grenade_bounce step names a throwable, which the class table of the firearms does not list.
     "grenade_bounce",
+    # A movement step names the weapons of its own list.
+    MOVEMENT_STEP,
     # The weapon of a sprint_throw step is a throwable.
     "sprint_throw",
     "sprint_release_throw",
@@ -1826,6 +1837,13 @@ def _add_stock_fire(stock_fire: StockFire, kind: str, fields: Mapping[str, str])
         raise MeasureError(str(exc)) from exc
 
 
+def _add_movement(movement: Movement, kind: str, fields: Mapping[str, str]) -> None:
+    try:
+        movement.add(kind, fields)
+    except MovementError as exc:
+        raise MeasureError(str(exc)) from exc
+
+
 def _add_reload_press(reload_press: ReloadPress, kind: str, fields: Mapping[str, str]) -> None:
     try:
         reload_press.add(kind, fields)
@@ -1931,7 +1949,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     lean_ticks: dict[tuple[str, str, str, str], str] = {}
     stance_ticks = StanceTicks()
     pickup_aim, kit_change, reload_press = PickupAim(), KitChange(), ReloadPress()
-    launcher, ammo, combat, stock_fire = Launcher(), Ammo(), Combat(), StockFire()
+    launcher, ammo, combat, stock_fire, movement = Launcher(), Ammo(), Combat(), StockFire(), Movement()
     # The kinds of line that name no firearm.
     by_kind: dict[str, Callable[[str, Mapping[str, str]], None]] = {
         "rack_kit": lambda _, fields: kits.add(fields),
@@ -1956,6 +1974,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         **dict.fromkeys(RELOAD_PRESS_KINDS, lambda kind, fields: _add_reload_press(reload_press, kind, fields)),
         **dict.fromkeys(LAUNCHER_KINDS, lambda kind, fields: _add_launcher(launcher, kind, fields)),
         **dict.fromkeys(COMBAT_KINDS, lambda kind, fields: _add_combat(combat, kind, fields)),
+        **dict.fromkeys(MOVEMENT_KINDS, lambda kind, fields: _add_movement(movement, kind, fields)),
     }
     controls: list[tuple[int, int, int, int]] = []
     steps: list[dict[str, object]] = []
@@ -2000,8 +2019,8 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     rack = per_weapon.rack_rows(classes)
     # A reload-press section is in the document only when the run logged its lines, so a run without
     # those steps gives the document it gave before the steps existed.
-    # The drop_settle, ammunition, combat rule and stock_fire sections, too, are there only when the run logged
-    # their lines.
+    # The drop_settle, ammunition, combat rule, stock_fire and movement sections, too, are there only when the
+    # run logged their lines.
     pressed = (
         {kind: reload_press.rows(kind) for kind in reload_press.kinds()}
         | drop_settle.sections()
@@ -2010,6 +2029,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         | ammo.sections()
         | combat.sections()
         | stock_fire.sections()
+        | movement.sections()
     )
     return pressed | {
         "schema_version": SCHEMA_VERSION,

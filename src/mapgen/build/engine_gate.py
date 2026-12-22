@@ -171,6 +171,8 @@ def phase_lines(summary: Mapping[str, object]) -> list[str]:
     for run in runs if isinstance(runs, list) else []:
         if isinstance(run, dict):
             lines += _run_phase_lines(run)
+    failed = summary.get("engine_failed_steps")
+    lines += [f"step with failed tries: {step}" for step in (failed if isinstance(failed, list) else [])]
     return lines
 
 
