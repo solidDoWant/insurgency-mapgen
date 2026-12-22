@@ -341,10 +341,11 @@ The rule's switch is off in the final configuration of the level (`SWITCHED_OFF`
 - `c4.trigger`, level1: open: the orders and the kits for C4 and IED
 - `c4.trigger`, level2: open: the orders and the kits for C4 and IED
 - `ladder.mount_dismount`, level2: open: the level-2 maps are loaded without their ladders
+- `stance.lean.moving`, level0: open: a level-0 stage turns it on
 - `stance.lean.offset`, level0: open: a level-0 stage turns it on
+- `stance.lean.refused`, level0: open: a level-0 stage turns it on
 - `stance.lean.time`, level0: open: a level-0 stage turns it on
 - `stance.slide`, level0: open: a level-0 stage turns it on
-- `w18.weapon_switch`, level1: open: drawn kits bring the second gun
 - `w23.launcher_switch`, level0: open: rockets and grenade launchers
 - `w24.aimed_zoom`, level1: decided: it zooms with every sight, and only magnified optics zoom
 - `w47.armed_grenade_at_death`, level2: open: the time of the fuse at level 2
