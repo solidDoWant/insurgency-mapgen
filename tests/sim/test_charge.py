@@ -383,7 +383,8 @@ def test_a_planted_charge_sticks_to_the_wall_and_its_blast_starts_there() -> Non
     # The trigger is taken in hand after the plant.
     assert world.last_blast() == pytest.approx(planted + ticks(grenadeenv.PLANT_READY) + FUSE_TICKS, abs=1)
     away = float(np.hypot(x + 300.0, 1.0))
-    assert world.lost(FOE) == pytest.approx(DAMAGE * (1.0 - away / RADIUS), abs=0.1)
+    # The owner stands on the line to the enemy, and a body takes its share of a blast.
+    assert world.lost(FOE) == pytest.approx(DAMAGE * (1.0 - away / RADIUS) * (1.0 - BODY_SHARE), abs=0.1)
     assert world.lost(MATE) == 0.0, "the wall covers who stands behind it"
 
 
