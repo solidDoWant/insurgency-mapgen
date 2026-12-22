@@ -27,7 +27,28 @@ from mapgen.sim.calibrate import (
     simulate_many,
 )
 from mapgen.sim.jaxbatch import clear_loop_cache, loop_traces
-from tests.sim.test_calibrate import FIT_CHUNK, NAMES, _candidates, build, fit_log_lines, write_run
+from tests.sim.test_calibrate import NAMES, _candidates, build, fit_log_lines, write_run
+
+THREE = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.5, 0.9)]).T
+
+
+def _spreads(maps: list[MapInput]) -> dict[str, dict[str, float | None]]:
+    return {
+        m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0, "objective_counts": 11.0}
+        for m in maps
+    }
+
+
+@pytest.fixture(scope="module")
+def whole_losses(tmp_path_factory: pytest.TempPathFactory) -> list[float]:
+    """The losses of `THREE` on two maps, all candidates in one batch and its loop compiled when it ran: what every
+    other way to play them must give."""
+    maps = build(tmp_path_factory.mktemp("whole"))[1:3]
+    clear_loop_cache()
+    losses = fit_loss(maps, _spreads(maps), rounds=2, seed=2, budget=lambda: 2**60, compile_ahead=False)(THREE)
+    values = [float(v) for v in losses]
+    assert len(set(values)) == 3
+    return values
 
 
 def test_the_fit_reads_the_first_game_round_of_each_engine_round(tmp_path: Path) -> None:
@@ -102,12 +123,9 @@ def test_the_report_phase_logs_a_line_for_each_map_and_each_chunk(
     calibrate(
         build(tmp_path),
         rounds=5,
-        fit_rounds=2,
-        max_iterations=1,
-        population=2,
         held_out=2,
+        neutral=True,  # the report plays the same way after a fit
         report_chunk=2,
-        fit_chunk=FIT_CHUNK,
     )
     lines = capsys.readouterr().err.splitlines()
     for name in NAMES:
@@ -116,47 +134,35 @@ def test_the_report_phase_logs_a_line_for_each_map_and_each_chunk(
             assert sum(f"{name} rounds {span} of 5" in line for line in lines) == 1
 
 
-def test_the_fit_loss_is_identical_for_any_fit_chunk_size(tmp_path: Path) -> None:
+def test_the_fit_loss_is_identical_for_any_fit_chunk_size(tmp_path: Path, whole_losses: list[float]) -> None:
     maps = build(tmp_path)[1:3]
-    spreads = {
-        m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0, "objective_counts": 11.0}
-        for m in maps
-    }
-    population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.5, 0.9)]).T
 
     def run(chunk: int) -> list[float]:
-        return [float(v) for v in fit_loss(maps, spreads, rounds=2, seed=2, chunk=chunk)(population)]
+        loss = fit_loss(maps, _spreads(maps), rounds=2, seed=2, chunk=chunk, compile_ahead=False)
+        return [float(v) for v in loss(THREE)]
 
     # The fit's search sees only these losses, so equal losses give the same report. Chunks of 1, of 2 (2 and 1)
     # and the whole population.
-    assert run(1) == run(2) == run(3)
+    assert run(1) == run(2) == run(3) == whole_losses
 
 
-def test_a_short_last_batch_reuses_the_loop_of_the_full_batches_and_keeps_the_losses(tmp_path: Path) -> None:
+def test_a_short_last_batch_reuses_the_loop_of_the_full_batches_and_keeps_the_losses(
+    tmp_path: Path, whole_losses: list[float]
+) -> None:
     maps = build(tmp_path)[1:3]
-    spreads = {
-        m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0, "objective_counts": 11.0}
-        for m in maps
-    }
-    population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.5, 0.9)]).T
     clear_loop_cache()
     before = loop_traces()
     # Batches of 2 and 1 candidates: the short one is filled up to 2.
-    split_up = [float(v) for v in fit_loss(maps, spreads, rounds=2, seed=2, chunk=2)(population)]
+    split_up = [float(v) for v in fit_loss(maps, _spreads(maps), rounds=2, seed=2, chunk=2)(THREE)]
     assert loop_traces() - before == len(maps)
-    whole = [float(v) for v in fit_loss(maps, spreads, rounds=2, seed=2, chunk=3)(population)]
-    assert split_up == whole
-    assert len(set(whole)) == 3
+    assert split_up == whole_losses
 
 
 def test_each_compile_of_the_fit_logs_a_line_before_and_after_it(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     maps = build(tmp_path)[1:3]
-    spreads = {
-        m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0, "objective_counts": 11.0}
-        for m in maps
-    }
+    spreads = _spreads(maps)
     clear_loop_cache()
     capsys.readouterr()
     fit_loss(maps, spreads, rounds=2, seed=2, chunk=2)(np.array(_candidates()).T)
@@ -173,10 +179,7 @@ def test_the_fit_sizes_each_chunk_from_the_budget_read_before_it_and_logs_it(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     maps = build(tmp_path)[1:2]
-    spreads = {
-        m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0, "objective_counts": 11.0}
-        for m in maps
-    }
+    spreads = _spreads(maps)
     population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.3, 0.5, 0.7, 0.9)])
     # What the fit estimates for each candidate of the population, read before any batch is played.
     one = calibrate_module.candidate_estimate(maps[0], list(population), rounds=2, seed=2)
@@ -208,16 +211,13 @@ def test_no_fit_batch_holds_more_candidates_than_the_budget_holds_at_the_estimat
     tmp_path: Path, capsys: pytest.CaptureFixture[str], candidates_held: int, expected_first: int
 ) -> None:
     maps = build(tmp_path)[1:3]
-    spreads = {
-        m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0, "objective_counts": 11.0}
-        for m in maps
-    }
+    spreads = _spreads(maps)
     population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.3, 0.5, 0.7, 0.9)])
     ones = {m.name: calibrate_module.candidate_estimate(m, list(population), rounds=2, seed=2) for m in maps}
     larger = max(ones, key=lambda name: ones[name])
     # Room for exactly `candidates_held` candidates of the larger map at its estimate, and not for one more.
     budget = candidates_held * ones[larger] + (ones[larger] - 1)
-    loss = fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: budget)
+    loss = fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: budget, compile_ahead=False)
     capsys.readouterr()
     loss(population.T)
     lines = [line for line in capsys.readouterr().err.splitlines() if " candidates " in line and "chunk of " in line]
@@ -237,10 +237,7 @@ def test_a_map_is_released_only_when_the_budget_cannot_also_hold_the_next_map(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     maps = build(tmp_path)[1:3]
-    spreads = {
-        m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0, "objective_counts": 11.0}
-        for m in maps
-    }
+    spreads = _spreads(maps)
     population = np.array(_candidates()).T
     # The second map is not played yet when the first is scored, so it needs what XLA plans for its loop with
     # the population's estimate for each of its candidates.
@@ -248,7 +245,7 @@ def test_a_map_is_released_only_when_the_budget_cannot_also_hold_the_next_map(
     needed = each * population.shape[1]
 
     def first_scored(budget: int) -> str:
-        fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: budget)(population)
+        fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: budget, compile_ahead=False)(population)
         lines = capsys.readouterr().err.splitlines()
         return next(line for line in lines if f"fit: {maps[0].name} scored, " in line)
 
@@ -260,10 +257,7 @@ def test_the_loss_is_identical_whether_each_map_is_released_or_kept(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     maps = build(tmp_path)[1:3]
-    spreads = {
-        m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0, "objective_counts": 11.0}
-        for m in maps
-    }
+    spreads = _spreads(maps)
     population = np.array(_candidates()).T
     kept = fit_loss(maps, spreads, rounds=2, seed=2, chunk=2, budget=lambda: 2**60)(population)
     traces = loop_traces()
@@ -279,22 +273,14 @@ def test_the_loss_is_identical_whether_each_map_is_released_or_kept(
 
 
 def test_the_fit_losses_are_identical_when_its_loops_are_compiled_ahead_in_parallel_or_when_they_run(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, whole_losses: list[float], capsys: pytest.CaptureFixture[str]
 ) -> None:
     maps = build(tmp_path)[1:3]
-    spreads = {
-        m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0, "objective_counts": 11.0}
-        for m in maps
-    }
-    population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.5, 0.9)]).T
-    clear_loop_cache()
-    lazy = fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: 2**60, compile_ahead=False)(population)
     clear_loop_cache()
     jax.clear_caches()  # type: ignore[no-untyped-call]
     capsys.readouterr()
-    ahead = fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: 2**60)(population)
-    assert [float(v) for v in ahead] == [float(v) for v in lazy]
-    assert len({float(v) for v in ahead}) == 3
+    ahead = fit_loss(maps, _spreads(maps), rounds=2, seed=2, budget=lambda: 2**60)(THREE)
+    assert [float(v) for v in ahead] == whole_losses  # compiled when they ran
     lines = fit_log_lines(capsys.readouterr().err)
     first_played = next(i for i, line in enumerate(lines) if line.startswith("calibrate: fit: "))
     # Every map's loops (for one and two candidates, which give its estimate, and for its first batch) were
@@ -334,15 +320,12 @@ def test_the_fit_scores_as_many_maps_at_once_as_the_cores_the_maps_and_the_memor
 def _fit_run(
     maps: list[MapInput], concurrency: int | None, capsys: pytest.CaptureFixture[str]
 ) -> tuple[bytes, list[str]]:
-    spreads = {
-        m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0, "objective_counts": 11.0}
-        for m in maps
-    }
-    population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.5, 0.9)]).T
     capsys.readouterr()
     log = calibrate_module.FitLog()
-    loss = fit_loss(maps, spreads, rounds=2, seed=2, chunk=2, budget=lambda: 2**60, log=log, concurrency=concurrency)
-    values = loss(population)
+    loss = fit_loss(
+        maps, _spreads(maps), rounds=2, seed=2, chunk=2, budget=lambda: 2**60, log=log, concurrency=concurrency
+    )
+    values = loss(THREE)
     return values.tobytes(), fit_log_lines(capsys.readouterr().err)
 
 
@@ -463,16 +446,13 @@ def test_fit_batches_are_sized_from_the_measured_memory_after_the_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     maps = build(tmp_path)[1:2]
-    spreads = {
-        m.name: {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0, "objective_counts": 11.0}
-        for m in maps
-    }
+    spreads = _spreads(maps)
     population = np.array(
-        [[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in np.linspace(0.05, 0.95, 20)]
+        [[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in np.linspace(0.05, 0.95, 10)]
     ).T
-    plan, measured_each, budget = 125, 400, 2000
-    # A fake plan of 125 B per candidate holds 16 of 20 candidates; a growth of 400 B per candidate (520 B with
-    # the margin) holds 3 candidates, which snaps down to 2.
+    plan, measured_each, budget = 400, 500, 2000
+    # A fake plan of 400 B per candidate holds 5 of 10 candidates, which snaps down to 4; a growth of 500 B per
+    # candidate (650 B with the margin) holds 3 candidates, which snaps down to 2.
     monkeypatch.setattr(calibrate_module, "loop_bytes", lambda batches: plan * len(batches))
     monkeypatch.setattr(calibrate_module, "resident_bytes", lambda: 0)
     monkeypatch.setattr(calibrate_module, "peak_bytes", lambda: 0)
@@ -488,8 +468,9 @@ def test_fit_batches_are_sized_from_the_measured_memory_after_the_first(
     monkeypatch.setattr(calibrate_module, "_play_records", play)
     fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: budget, compile_ahead=False)(population)
     capsys.readouterr()
-    # The first batch follows the plan (2000 // 125 = 16); the next follow the measurement (2000 // 520 = 3, so 2).
-    assert sizes[0] == 16
+    # The first batch follows the plan (2000 // 400 = 5, so 4); the next follow the measurement (2000 // 650 = 3,
+    # so 2).
+    assert sizes[0] == 4
     assert len(sizes) > 2
     assert sizes[1:] == [2] * (len(sizes) - 1)
-    assert sum(sizes) == 20
+    assert sum(sizes) == 10
