@@ -17,7 +17,7 @@ import tests.sim.parity_world as world
 from mapgen.sim import hullfield, hullroutes
 from mapgen.sim.doors import DOOR_TIMES, gates_of, walk_through
 from mapgen.sim.hullfield import HullField
-from mapgen.sim.level0tables import region_hull_field
+from mapgen.sim.level0tables import map_world, region_hull_field
 from mapgen.sim.map import SimDoor
 from mapgen.sim.regions import Region, RegionSource
 from tests.sim.test_hull_clip import SIDE, SPACING, _box_mesh
@@ -74,9 +74,19 @@ def _field(*doors: SimDoor) -> HullField:
     return built
 
 
+@functools.cache
+def _map_field(*doors: SimDoor) -> HullField:
+    """The field of the whole map, which level 2 plays in training and in exams."""
+    source = _source(*doors)
+    assert source.mesh is not None
+    built = map_world(source.sim, source.mesh).hull_field
+    assert built is not None
+    return built
+
+
 def _arrival(level: int, monkeypatch: pytest.MonkeyPatch, *doors: SimDoor) -> float:
     """The seconds until the bot of `level` stands behind the wall, inf for never."""
-    field = _field(*doors)
+    field = _field(*doors) if level == 1 else _map_field(*doors)
     monkeypatch.setattr(world, "field_of", lambda _: field)
     run = world.run_level1 if level == 1 else world.run_level2
     x = run(_source(*doors), START, GOAL, STEPS).positions[:, 0]
