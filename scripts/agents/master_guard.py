@@ -79,6 +79,9 @@ TIME_LIMIT_RE = re.compile(r"\bstopped after its (?:hang guard|limit)\b|\b(?:han
 # The line a stage prints when the stage, its container or the docker client was killed or crashed (a signal such
 # as 9 or 11, exit 137 or 139). Such a stage did not stop at a time limit, even in a stopped run.
 CRASH_RE = re.compile(r"ended with status 1[3-9]\d\b|killed or crashed")
+# The line of a stage whose container reached its own memory limit (scripts/ci/memory-gate.sh). The kill ends a pytest
+# worker, and pytest then reports the test it ran as failed.
+OWN_LIMIT_RE = re.compile(r"out of memory at the stage's own limit")
 # A report that ends inside a `FAILED` or `ERROR` line, before the test ID is complete.
 CUT_FAILURE_RE = re.compile(r"(?:^|\s)(?:FAILED|ERROR) (\S*)\Z")
 # A failed stage check run whose whole report is its title, e.g. "sim-5 failed in 1248s": the report task did not
@@ -261,8 +264,11 @@ def classify(runs: list[dict]) -> dict:
     def time_stopped(r: dict) -> bool:
         return bool(TIME_LIMIT_RE.search(report_text(r)))
 
+    def memory_killed(r: dict) -> bool:
+        return bool(OWN_LIMIT_RE.search(report_text(r)))
+
     failed_stages = stages
-    stages = [r for r in stages if has_test_result(report_text(r)) and not time_stopped(r)]
+    stages = [r for r in stages if has_test_result(report_text(r)) and not time_stopped(r) and not memory_killed(r)]
     if not stages:
         if cancelled:
             return {"kind": "cancelled", **base}

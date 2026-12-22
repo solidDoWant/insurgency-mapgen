@@ -16,7 +16,6 @@ import unittest
 # Run as a script (the Makefile does), sys.path starts at scripts/ci, so the repository root is added for `tests`.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
-from tests import compile_budget  # noqa: E402
 from tests.ci import sim_groups  # noqa: E402
 
 SCRIPT = pathlib.Path(__file__).resolve().parent / "memory-gate.sh"
@@ -330,11 +329,11 @@ class MemoryGate(unittest.TestCase):
         self.assertIn("expected 3161 MiB", self.plan_of("sim-9", "pull-request"))
 
     def test_a_pull_request_keeps_the_master_plan_of_a_stage_without_a_measured_peak(self) -> None:
-        self.assertIn("expected 576 MiB", self.plan_of("solve", "pull-request"))
+        self.assertIn("expected 384 MiB", self.plan_of("solve", "pull-request"))
 
-    def test_a_pull_request_plans_unit_below_its_master_plan(self) -> None:
+    def test_a_pull_request_plans_unit_at_its_own_peak(self) -> None:
         self.assertIn("expected 2706 MiB", self.plan_of("unit", "pull-request"))
-        self.assertIn("expected 2496 MiB", self.plan_of("unit", ""))
+        self.assertIn("expected 1856 MiB", self.plan_of("unit", ""))
 
     def test_a_pull_request_plans_sim_2_and_sim_3_at_their_pull_request_peaks(self) -> None:
         self.assertIn("expected 3161 MiB", self.plan_of("sim-2", "pull-request"))
@@ -351,8 +350,8 @@ class MemoryGate(unittest.TestCase):
         self.assertIn("expected 2382 MiB", self.plan_of("sim-slow-3", "pull-request"))
 
     def test_master_keeps_its_plan(self) -> None:
-        self.assertIn("expected 2816 MiB", self.plan_of("sim-9", ""))
-        self.assertIn("expected 3968 MiB", self.plan_of("sim-4", ""))
+        self.assertIn("expected 1856 MiB", self.plan_of("sim-9", ""))
+        self.assertIn("expected 2880 MiB", self.plan_of("sim-4", ""))
 
     def test_a_pull_request_plans_lint_and_docs_though_docs_has_no_master_plan(self) -> None:
         self.assertIn("expected 832 MiB", self.plan_of("lint", "pull-request"))
@@ -415,168 +414,91 @@ class MemoryGate(unittest.TestCase):
             self.assertGreaterEqual(planned * 2, total, f"{label} plans {planned} s, its files recorded {total} s")
         self.assertGreater(checked, 8)
 
-
-class ColdPlan(unittest.TestCase):
-    """`sim` stages on a cold JAX compile cache: at most MEMORY_GATE_COLD_MAX of them run at once."""
-
-    def setUp(self) -> None:
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.dir = pathlib.Path(tmp.name)
-        self.log = self.dir / "log"
-        # A repository with two commits; the second changes the simulator.
-        self.repo = self.dir / "repo"
-        (self.repo / "src/mapgen/sim").mkdir(parents=True)
-        (self.repo / "docs").mkdir()
-        git = ["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t"]
-        subprocess.run([*git[:3], "init", "-q"], check=True)
-        (self.repo / "src/mapgen/sim/core.py").write_text("a = 1\n")
-        subprocess.run([*git, "add", "-A"], check=True)
-        subprocess.run([*git, "commit", "-qm", "one"], check=True)
-        self.before_sim_change = self.head()
-        (self.repo / "src/mapgen/sim/core.py").write_text("a = 2\n")
-        subprocess.run([*git, "commit", "-qam", "two"], check=True)
-        (self.repo / "docs/page.md").write_text("words\n")
-        subprocess.run([*git, "add", "-A"], check=True)
-        subprocess.run([*git, "commit", "-qm", "three"], check=True)
-        self.before_docs_change = subprocess.run(
-            ["git", "-C", str(self.repo), "rev-parse", "HEAD~1"], capture_output=True, text=True, check=True
-        ).stdout.strip()
-
-    def head(self) -> str:
-        return subprocess.run(
-            ["git", "-C", str(self.repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
-        ).stdout.strip()
-
-    def launch(
-        self,
-        label: str,
-        saved: str | None,
-        command: list[str] | None = None,
-        nap: str = "1",
-        expected: int = 100,
-        stats: tuple[int, int] | None = None,
-    ) -> subprocess.Popen[str]:
-        """A stage of `expected` MiB (the budget is 800 MiB) whose JAX cache saved commit `saved` (None: no commit)."""
-        cache = self.dir / f"jax-{label}"
-        (cache / "compile-misses").mkdir(parents=True, exist_ok=True)
-        if saved is not None:
-            (cache / "compile-misses" / f"{label}.commit").write_text(saved + "\n")
-        if stats is not None:
-            # The writer the test run uses, so the gate's parsing is checked against the real format.
-            compile_budget.save_stats(cache / "compile-misses" / f"{label}.stats.json", stats[0], stats[1])
-        env = {
-            **os.environ,
-            "MEMORY_GATE_DIR": str(self.dir / "gate"),
-            "MEMORY_EXPECTED_MIB": str(expected),
-            "MEMORY_EXPECTED_SECONDS": "100",
-            "MEMORY_POD_LIMIT_MIB": "1000",
-            "MEMORY_CGROUP_DIR": str(self.dir),
-            "MEMORY_GATE_SETTLE": "1",
-            "MEMORY_GATE_POLL": "0.2",
-            "MEMORY_GATE_COLD_MAX": "2",
-            "JAX_COMPILATION_CACHE_DIR": str(cache),
-            "LOG": str(self.log),
-            "NAP": nap,
-        }
-        process = subprocess.Popen(
-            [str(SCRIPT), label, *(command or ["sh", "-c", BODY, label])],
-            env=env,
-            cwd=self.repo,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        self.addCleanup(lambda: process.poll() is None and process.kill())
-        return process
-
-    def most_at_once(self) -> int:
-        running, most = 0, 0
-        for event in self.log.read_text().split("\n")[:-1]:
-            running += 1 if event.startswith("start") else -1
-            most = max(most, running)
-        return most
-
-    def run_all(self, processes: list[subprocess.Popen[str]]) -> list[str]:
-        return [p.communicate(timeout=60)[1] for p in processes]
-
-    def test_at_most_two_cold_sim_stages_run_at_once(self) -> None:
-        # The three fit the memory budget together; with no commit saved in their caches they are cold.
-        errs = self.run_all([self.launch(label, None) for label in ("sim", "sim-2", "sim-3")])
-        self.assertEqual(self.most_at_once(), 2)
-        self.assertTrue(any("no commit saved in its compile cache" in e for e in errs), errs)
-
-    def test_warm_sim_stages_run_together(self) -> None:
-        head = self.head()
-        errs = self.run_all([self.launch(label, head) for label in ("sim", "sim-2", "sim-3")])
-        self.assertEqual(self.most_at_once(), 3)
-        self.assertFalse(any("cold JAX cache" in e for e in errs), errs)
-
-    def test_a_simulator_change_with_no_saved_counts_makes_the_cache_cold(self) -> None:
-        errs = self.run_all([self.launch(label, self.before_sim_change) for label in ("sim", "sim-2", "sim-3")])
-        self.assertEqual(self.most_at_once(), 2)
-        self.assertIn("no cache counts are saved", errs[0])
-
-    def test_a_simulator_change_after_a_mostly_warm_run_keeps_the_cache_warm(self) -> None:
-        # 25 of 100 programs missed is the limit: not over it.
-        errs = self.run_all(
-            [self.launch(label, self.before_sim_change, stats=(75, 25)) for label in ("sim", "sim-2", "sim-3")]
-        )
-        self.assertEqual(self.most_at_once(), 3)
-        self.assertFalse(any("cold JAX cache" in e for e in errs), errs)
-
-    def test_a_simulator_change_after_a_run_that_missed_most_programs_makes_the_cache_cold(self) -> None:
-        # 26 of 100 is one over the limit.
-        errs = self.run_all(
-            [self.launch(label, self.before_sim_change, stats=(74, 26)) for label in ("sim", "sim-2", "sim-3")]
-        )
-        self.assertEqual(self.most_at_once(), 2)
-        self.assertIn("its last run missed 26 of 100 programs", errs[0])
-
-    def test_a_lock_file_change_makes_the_cache_cold_whatever_the_last_run_did(self) -> None:
-        git = ["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t"]
-        before = self.head()
-        (self.repo / "uv.lock").write_text("jax 2\n")
-        subprocess.run([*git, "add", "-A"], check=True)
-        subprocess.run([*git, "commit", "-qm", "lock"], check=True)
-        errs = self.run_all([self.launch(label, before, stats=(100, 0)) for label in ("sim", "sim-2", "sim-3")])
-        self.assertEqual(self.most_at_once(), 2)
-        self.assertIn("uv.lock changed since its cache's commit", errs[0])
-
-    def test_a_change_outside_the_simulator_keeps_the_cache_warm(self) -> None:
-        self.run_all([self.launch(label, self.before_docs_change) for label in ("sim", "sim-2", "sim-3")])
-        self.assertEqual(self.most_at_once(), 3)
-
-    def test_other_stages_are_never_cold(self) -> None:
-        self.run_all([self.launch(label, None) for label in ("unit", "solve", "perf")])
-        self.assertEqual(self.most_at_once(), 3)
-
-    def test_a_cold_stage_held_by_the_limit_does_not_hold_back_another_stage(self) -> None:
-        # sim and sim-2 run cold; sim-3 (cold, bigger, so it would go first) waits for the limit; unit fits
-        # the memory left and starts before the cold stages end.
-        first = [self.launch("sim", None, nap="3"), self.launch("sim-2", None, nap="3")]
-        deadline = time.monotonic() + 30
-        while len(list((self.dir / "gate").glob("run.*"))) < 2:
-            self.assertLess(time.monotonic(), deadline, "the cold stages never started")
-            time.sleep(0.05)
-        later = [self.launch("sim-3", None, nap="1", expected=300), self.launch("unit", self.head(), nap="1")]
-        self.run_all(first + later)
-        events = self.log.read_text().split("\n")[:-1]
-        self.assertLess(events.index("start unit"), events.index("end sim"))
-        self.assertGreater(events.index("start sim-3"), min(events.index("end sim"), events.index("end sim-2")))
+    def test_simulator_stages_that_fit_the_budget_all_run_at_once(self) -> None:
+        # No fixed number of simulator stages: four of 200 MiB fit the budget of 800 MiB.
+        started = [self.launch(label, 200) for label in ("sim", "sim-2", "sim-3", "sim-4")]
+        for process in started:
+            process.communicate(timeout=60)
+        self.assertTrue(all(e.startswith("start") for e in self.events()[:4]), self.events())
 
     def test_the_hang_guard_does_not_run_while_a_stage_waits(self) -> None:
-        # The guard is inside the gate's command (as in ci.yaml), so the 2 s guard of the waiting stage only
-        # starts once it is admitted, though it waits about 3 s for the cold limit.
-        guarded = ["timeout", "-s", "INT", "-k", "10", "2", "sh", "-c", BODY, "sim-3"]
-        running = [self.launch("sim", None, nap="4"), self.launch("sim-2", None, nap="4")]
-        waiting = self.launch("sim-3", None, command=guarded, nap="1")
-        self.run_all(running)
-        _, err = waiting.communicate(timeout=60)
-        self.assertEqual(waiting.returncode, 0, err)
+        # The guard is inside the gate's command (as in ci.yaml), so it starts only when the stage is admitted.
+        gate = self.dir / "gate"
+        gate.mkdir()
+        other = gate / "run.other"
+        other.write_text("999999\n")
+        env = {
+            **os.environ,
+            "MEMORY_GATE_DIR": str(gate),
+            "MEMORY_CGROUP_DIR": str(self.dir),
+            "MEMORY_GATE_SETTLE": "0",
+            "MEMORY_GATE_POLL": "0.2",
+        }
+        guarded = [str(SCRIPT), "sim-3", "timeout", "-s", "INT", "-k", "10", "2", "sleep", "0.5"]
+        process = subprocess.Popen(guarded, env=env, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(stop, process)
+        time.sleep(4)
+        other.unlink()
+        _, err = process.communicate(timeout=60)
+        self.assertEqual(process.returncode, 0, err)
         waited = re.search(r"memory plan of sim-3: .*waited (\d+) s", err)
         assert waited, err
-        # It waited longer than its own guard, and its guard did not stop it.
-        self.assertGreaterEqual(int(waited.group(1)), 2, err)
+        self.assertGreaterEqual(int(waited.group(1)), 3, err)
+
+    def limited(
+        self, command: str, kills: int = 0, docker_status: int = 0, **extra: str
+    ) -> tuple[subprocess.CompletedProcess[str], str]:
+        """Run `sim-3` (planned 1,000 MiB) as ci-stages does, with a fake docker; also return the docker calls."""
+        fake = self.dir / "bin" / "docker"
+        fake.parent.mkdir()
+        fake.write_text(f'#!/bin/sh\necho "$@" >>"{self.dir}/docker-calls"\nexit {docker_status}\n')
+        fake.chmod(0o755)
+        (self.dir / "memory.events").write_text(f"low 0\noom {kills}\noom_kill {kills}\n")
+        env = {
+            **os.environ,
+            "PATH": f"{fake.parent}:{os.environ['PATH']}",
+            "MEMORY_GATE_DIR": str(self.dir / "gate"),
+            "MEMORY_CGROUP_DIR": str(self.dir),
+            "MEMORY_EXPECTED_MIB": "1000",
+            "MEMORY_GATE_SETTLE": "0",
+            "STAGE_TABLE_FILE": str(self.dir / "table"),
+            **extra,
+        }
+        if not env["STAGE_TABLE_FILE"]:
+            del env["STAGE_TABLE_FILE"]
+        result = subprocess.run([str(SCRIPT), "sim-3", "sh", "-c", command], env=env, capture_output=True, text=True)
+        calls = self.dir / "docker-calls"
+        return result, calls.read_text() if calls.exists() else ""
+
+    def test_a_push_stage_gets_its_own_memory_limit(self) -> None:
+        result, calls = self.limited("true")
+        self.assertEqual(calls, "update --memory 2024m --memory-swap 2024m stage-sim-3\n")
+        self.assertIn("memory limit of sim-3: 2024 MiB", result.stderr)
+
+    def test_only_a_push_run_of_ci_stages_limits_a_container(self) -> None:
+        self.assertEqual(self.limited("true", MEMORY_GATE_PLAN="pull-request")[1], "")
+        shutil.rmtree(self.dir / "bin")
+        self.assertEqual(self.limited("true", STAGE_TABLE_FILE="")[1], "")
+
+    def test_a_stage_killed_at_its_own_limit_says_so(self) -> None:
+        result, _ = self.limited("exit 1", kills=1)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("killed or crashed, out of memory at the stage's own limit of 2024 MiB", result.stderr)
+
+    def test_a_failure_without_a_memory_kill_does_not_blame_memory(self) -> None:
+        self.assertNotIn("out of memory", self.limited("exit 1")[0].stderr)
+
+    def test_a_stage_runs_without_its_own_limit_when_docker_refuses(self) -> None:
+        result, _ = self.limited("exit 1", kills=1, docker_status=1)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not set, docker update failed", result.stderr)
+        self.assertNotIn("own limit of", result.stderr)
+
+    def test_one_stage_at_its_own_limit_still_fits_the_pod(self) -> None:
+        # The budget is the most the plans add up to. dockerd, the ci-tools container and the waiting stages took up to
+        # 500 MiB beside the stages.
+        headroom = int(re.search(r"MEMORY_STAGE_HEADROOM_MIB:-(\d+)", SCRIPT.read_text())[1])  # type: ignore[index]
+        self.assertLessEqual(8192 * 80 // 100 + headroom + 500, 8192)
 
 
 if __name__ == "__main__":
