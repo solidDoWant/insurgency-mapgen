@@ -89,10 +89,15 @@ def _status(run: Path) -> dict[str, Any]:
     return dict(json.loads((run / "stages.json").read_text())["stages"])
 
 
-def test_level0_is_five_ordered_substages_each_starting_from_the_previous() -> None:
+def test_level0_is_ten_ordered_substages_each_starting_from_the_previous() -> None:
     names = [s.name for s in CURRICULUM if s.level == 0]
     assert names == [
+        "level0-walk",
+        "level0-ladders",
         "level0-1-movement",
+        "level0-turn",
+        "level0-static-fire",
+        "level0-track",
         "level0-2-aim",
         "level0-3-move-and-shoot",
         "level0-4-positional-primitives",
@@ -382,21 +387,24 @@ def test_a_batched_stage_stops_at_each_logged_step_and_logs_its_samples_per_seco
 def _aim_exam(
     policy: dict[str, float],
     *,
-    scripted: float = 0.75,
-    spread: float = 0.005,
+    scripted: float = 60.0,
+    spread: float = 0.5,
     ret: float = -5.0,
     episodes: float = 64.0,
 ) -> Any:
+    """An exam of the aim stage: the health points removed from each kind of target, by default the scripted bot's."""
     kinds = ("static", "moving", "above", "below")
+    removed = {k: policy.get(k, scripted) for k in kinds}
+    keys = ("health_removed", *(f"health_removed_{k}" for k in kinds))
     return {
         "holdout": {
             "policy": {
-                **{f"hit_rate_in_sight_{k}": policy.get(k, scripted) for k in kinds},
+                "health_removed": sum(removed.values()) / len(kinds),
+                **{f"health_removed_{k}": removed[k] for k in kinds},
                 **{f"episodes_{k}": episodes for k in kinds},
-                "path_error": 10.0,
             },
-            "scripted": {**{f"hit_rate_in_sight_{k}": scripted for k in kinds}, "path_error": 10.0},
-            "spread": {**{f"hit_rate_in_sight_{k}": spread for k in kinds}, "path_error": 1.0},
+            "scripted": dict.fromkeys(keys, scripted),
+            "spread": dict.fromkeys(keys, spread),
         },
         "training": {"policy": {"return": ret}, "scripted": {"return": -6.0}},
     }
@@ -409,19 +417,21 @@ def test_aim_stage_that_equals_a_warm_start_meeting_every_rule_passes() -> None:
 
 
 def test_aim_stage_short_of_the_scripted_benchmark_by_more_than_the_spread_does_not_pass() -> None:
-    warm = _aim_exam({"moving": 0.5}, episodes=1000.0)
-    assert not LEVEL0_AIM.passes(_aim_exam({"moving": 0.55}, ret=-4.0, episodes=1000.0), warm)
+    warm = _aim_exam({"moving": 40.0}, episodes=1000.0)
+    exam = _aim_exam({"moving": 44.0}, ret=-4.0, episodes=1000.0)
+    assert LEVEL0_AIM.learned(exam, warm)
+    assert not LEVEL0_AIM.passes(exam, warm)
 
 
 def test_aim_stage_that_learned_and_ties_the_benchmark_within_the_spread_passes() -> None:
-    warm = _aim_exam({"moving": 0.6, "static": 0.745})
-    exam = _aim_exam({"moving": 0.752, "static": 0.746}, ret=-4.0)
+    warm = _aim_exam({"moving": 48.0, "static": 59.6})
+    exam = _aim_exam({"moving": 60.2, "static": 59.7}, ret=-4.0)
     assert LEVEL0_AIM.passes(exam, warm)
 
 
 def test_aim_stage_improvement_inside_the_spread_is_not_learning() -> None:
-    warm = _aim_exam({"moving": 0.75}, spread=0.01)
-    exam = _aim_exam({"moving": 0.755}, spread=0.01, ret=-4.0)
+    warm = _aim_exam({"moving": 60.0}, spread=1.0)
+    exam = _aim_exam({"moving": 62.0}, spread=1.0, ret=-4.0)
     assert not LEVEL0_AIM.learned(exam, warm)
     # The warm start already met every rule and the exam holds its level, so the stage passes all the same.
     assert LEVEL0_AIM.passes(exam, warm)
@@ -1104,7 +1114,7 @@ _LADDER_WARM = {"training": {"policy": {"return": -9.0}}, "holdout": {"policy": 
 def test_ladder_training_fails_a_policy_below_the_scripted_mover_on_ladders() -> None:
     stage = movement_stage(ladder_training=True)
     assert stage.not_used() == []
-    for worse in ({"reach_rate_ladder": 0.5}, {"time_ladder": 3.5}, {"fall_health_ladder": 0.2}):
+    for worse in ({"reach_rate_ladder": 0.5}, {"time_ladder": 3.5}, {"fall_health_ladder": 5.0}):
         assert not stage.passes(_ladder_exam(worse), _LADDER_WARM)
 
 
@@ -1243,14 +1253,14 @@ def _movement_retention(now: dict[str, Any]) -> dict[str, Any]:
 def test_a_retention_entry_carries_the_benchmark_flaws_of_its_exam() -> None:
     now = _movement_exam(20, reach=0.95, time=5.0, fall=0.02, ret=-2.0)
     for kind in ("flat", "slope", "stairs", "drop"):
-        now["holdout"]["scripted"][f"fall_health_{kind}"] = 0.99
+        now["holdout"]["scripted"][f"reach_rate_{kind}"] = 0.01
     flaws = LEVEL0_MOVEMENT.benchmark_flaws(now)
     assert flaws
     assert _movement_retention(now)["benchmark_flaws"] == flaws
 
 
 def test_a_policy_with_zeroed_movement_weights_fails_movement_retention() -> None:
-    zeroed = _movement_exam(20, reach=0.0, time=0.0, fall=1.0, ret=-9.0)
+    zeroed = _movement_exam(20, reach=0.0, time=0.0, fall=30.0, ret=-9.0)
     entry = _movement_retention(zeroed)
     assert entry["retained"] is False
     failed = {r["metric"] for r in entry["rules"] if not r["retained"]}
