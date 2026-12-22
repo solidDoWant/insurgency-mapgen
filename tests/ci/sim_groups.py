@@ -16,9 +16,13 @@ ci.yaml.
 This module reads only the standard library, so the Makefile can run it before the venv exists.
 """
 
+import io
 import json
 import re
+import subprocess
 import sys
+import tarfile
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -51,6 +55,11 @@ def pinned_files(makefile_text: str) -> set[str]:
     return {path for _, line in PINNED.findall(makefile_text) for path in line.split() if path.endswith(".py")}
 
 
+def is_candidate(path: str) -> bool:
+    """Whether the file can land in a group (a pinned or paused one, which cannot, also matches)."""
+    return path in EXTRA_FILES or re.fullmatch(r"tests/sim/test_[^/]*\.py", path) is not None
+
+
 def candidates(root: Path, pinned: set[str]) -> list[str]:
     found = {p.relative_to(root).as_posix() for p in (root / "tests" / "sim").glob("test_*.py")}
     found.update(f for f in EXTRA_FILES if (root / f).is_file())
@@ -78,6 +87,23 @@ def shard(root: Path = ROOT, groups: int = GROUPS) -> list[list[str]]:
         loads[i] += costs[f]
         bins[i].append(f)
     return [sorted(b) for b in bins]
+
+
+def shard_at(commit: str, root: Path = ROOT) -> list[list[str]]:
+    """The groups as they were at `commit`, by today's rules."""
+    paths = ("Makefile", "tests/sim/", "tests/ci/", PAUSED_FILE, *EXTRA_FILES)
+    listed = subprocess.run(
+        ["git", "ls-tree", "-r", "--name-only", commit, *paths],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    archive = subprocess.run(["git", "archive", commit, *listed], cwd=root, check=True, capture_output=True).stdout
+    with tempfile.TemporaryDirectory() as tmp:
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            tar.extractall(tmp, filter="data")
+        return shard(Path(tmp))
 
 
 def planned_seconds(files: list[str], root: Path = ROOT) -> float:

@@ -294,17 +294,31 @@ def _in_stage(file: str, stage: str) -> bool:
     return listed(stage_tests(stage))
 
 
-def master_selection(stage: str, changed: list[str]) -> list[str] | None:
+def moved_in(stage: str, changed: list[str], base: str) -> set[str]:
+    """The files a numbered simulator stage runs now and did not run at `base`.
+
+    Adding, removing or growing a test file can move other files between the shards. The pass of the stage at `base`
+    says nothing about a file that ran elsewhere then, and that other stage may have failed on it.
+    """
+    number = re.fullmatch(r"sim(?:-(\d+))?", stage)
+    if number is None or not any(sim_groups.is_candidate(f) for f in changed):
+        return set()
+    return set(stage_tests(stage)) - set(sim_groups.shard_at(base, sc.ROOT)[int(number[1] or 1) - 1])
+
+
+def master_selection(stage: str, changed: list[str], base: str | None = None) -> list[str] | None:
     """What a selective master run of `stage` runs for the files changed since the last full run.
 
     None means run the whole stage (a changed file forces a full run). An empty list means no test of
-    the stage reaches a change. `unit` gets its test files; a split stage gets the test files it would run.
+    the stage reaches a change. `unit` gets its test files; a split stage gets the test files it would run, and
+    with `base`, the commit where it last passed, also the files that moved into it since.
     """
     if any(forces_full_run(f) for f in changed):
         return None
     if stage == "unit":
         return affected(changed)
-    return sorted(f for f in reached_tests(changed) if _in_stage(f, stage))
+    reached = {f for f in reached_tests(changed) if _in_stage(f, stage)}
+    return sorted(reached | (moved_in(stage, changed, base) if base else set()))
 
 
 SPLIT_STAGES = (
@@ -556,7 +570,7 @@ if __name__ == "__main__":
     args = sys.argv[1:]
     if args[:1] == ["--master"]:
         # --master STAGE BASE: `full`, or `selective` and then one test file per line.
-        picked = master_selection(args[1], changed_files_since(args[2]))
+        picked = master_selection(args[1], changed_files_since(args[2]), args[2])
         print("full" if picked is None else "\n".join(["selective", *picked]))
         raise SystemExit(0)
     if args[:1] == ["--record"]:
