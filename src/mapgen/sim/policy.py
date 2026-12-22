@@ -708,6 +708,16 @@ class TeamObservations(NamedTuple):
     # the player saw in the last `RECENT_SECONDS`, NaN in an empty slot. "Sees" is the enemy sight test.
     teammate_suppression: Any = None
     teammate_hit_time: Any = None
+    # P: the player began a new life since the last decision, also when no decision saw it dead (`new_lives`). None: the
+    # caller does not say, and only `alive` shows a death.
+    respawned: Any = None
+
+
+def new_lives(observations: TeamObservations) -> Any:
+    """P: the players whose memory a scripted policy clears: the dead, once a teammate lives, and those that began a
+    new life since the last decision."""
+    gone = ~observations.alive & (observations.alive & observations.active).any()
+    return gone if observations.respawned is None else gone | observations.respawned
 
 
 class TeamOrders(NamedTuple):

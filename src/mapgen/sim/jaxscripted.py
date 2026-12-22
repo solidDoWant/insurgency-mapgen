@@ -35,6 +35,7 @@ from mapgen.sim.policy import (
     TeamObservations,
     TeamOrders,
     TeamStep,
+    new_lives,
     team_commands,
     team_observations,
 )
@@ -258,8 +259,7 @@ def attack_commander(
 
 def reset_dead_attackers(obs: TeamObservations, state: AttackState) -> AttackState:
     """A player that died starts over when it respawns."""
-    live = obs.alive & obs.active
-    dead = ~obs.alive & live.any()
+    dead = new_lives(obs)
     return state._replace(
         stage=jnp.where(dead, -1, state.stage),
         route=jnp.where(dead, -1, state.route),
@@ -352,7 +352,7 @@ def defend_commander(
     now = obs.time
     count = obs.alive.shape[0]
     live = obs.alive & obs.active
-    gone = ~obs.alive & live.any()
+    gone = new_lives(obs)
     hold = jnp.where(gone, -1, state.hold)
     next_move = jnp.where(gone, 0.0, state.next_move)
     stage = _stage(obs)

@@ -692,7 +692,6 @@ class Level0Hook:
             "climb_time": np.zeros((rounds, len(players)), np.int32),
             # The downward speed of each bot in the air (units a second, 0 on the ground): level 0's fall.
             "fall_speed": np.zeros((rounds, len(players)), np.float32),
-            "respawns": np.asarray(batch.state["respawns"])[:, players].copy(),
             # Each learner's sightings of the target its order names (`level0io.see`), and which agent that is.
             "sighted": np.full((rounds, learned), -1, np.int32),
             "seen_times": np.full((rounds, learned, SIGHTINGS), np.nan, np.float32),
@@ -760,7 +759,7 @@ class Level0Hook:
         p, count = self._players, self._learners
         learners = p[:count]
         positions = core["positions"]
-        mine = self._renew(mine, core["respawns"][p], positions[p])
+        mine = self._renew(mine, core["respawned"][p], positions[p])
         present = core["alive"] & ~core["round_over"]
         ahead = core["kick_ahead"]
         if "recoil" in mine:
@@ -904,7 +903,6 @@ class Level0Hook:
             "climb_link": climb_link,
             "climb_time": climb_time,
             "fall_speed": fall_speed,
-            "respawns": core["respawns"][p],
             "sighted": sightings[0],
             "seen_times": sightings[1],
             "seen_points": sightings[2],
@@ -924,7 +922,7 @@ class Level0Hook:
         left in. A bot that is not alive fires nothing."""
         count, learners = self._learners, self._players[: self._learners]
         motor: MotorState = mine["motor"]
-        back = core["respawns"][learners] != mine["respawns"][:count]
+        back = core["respawned"][learners]
         shots = jnp.where(live[:count] & ~back, core["shots_fired"][learners], 0)
         recoil, kick = jax.vmap(
             lambda table, state, n, k, down, flat, fast, side, rest, at: level0recoil.after_shots(
@@ -1247,10 +1245,10 @@ class Level0Hook:
 
         return jax.vmap(ahead)(motors)
 
-    def _renew(self, mine: dict[str, Any], respawns: Any, positions: Any) -> dict[str, Any]:
+    def _renew(self, mine: dict[str, Any], back: Any, positions: Any) -> dict[str, Any]:
         """A bot that came back to life starts over: a fresh motor where it stands, no memory, no order on its
-        way. The batch's respawn count shows it, also when the bot died and came back within one tick."""
-        back = respawns != mine["respawns"]
+        way. `back`: the batch's mark of the new lives (``respawned``), also for a bot that died and came back within
+        one tick."""
         motor0, carry0, queue0 = self._fresh
         motor0 = motor0._replace(position=positions)
 

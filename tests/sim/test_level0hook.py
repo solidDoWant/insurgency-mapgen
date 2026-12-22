@@ -721,8 +721,8 @@ def _hook_and_bots() -> tuple[Level0Hook, dict[str, Any]]:
 def test_a_bot_that_respawns_mid_fall_starts_on_the_ground_again() -> None:
     hook, mine = _hook_and_bots()
     falling = {**mine, "fall_speed": jnp.full_like(mine["fall_speed"], 300.0)}
-    back = hook._renew(falling, mine["respawns"] + 1, jnp.zeros_like(mine["motor"].position))
-    same = hook._renew(falling, mine["respawns"], jnp.zeros_like(mine["motor"].position))
+    back = hook._renew(falling, jnp.ones(mine["fall_speed"].shape, bool), jnp.zeros_like(mine["motor"].position))
+    same = hook._renew(falling, jnp.zeros(mine["fall_speed"].shape, bool), jnp.zeros_like(mine["motor"].position))
     assert np.asarray(back["fall_speed"]).tolist() == [0.0] * mine["fall_speed"].shape[0]
     assert np.asarray(same["fall_speed"]).tolist() == [300.0] * mine["fall_speed"].shape[0]
 

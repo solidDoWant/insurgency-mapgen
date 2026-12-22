@@ -285,7 +285,7 @@ def test_a_shotgun_has_its_chambered_round_at_the_start_after_a_respawn_and_as_t
     own = batch.hook_state[0]
     own["gun_clip"][0] = own["gun_estimate"][0] = 1
     own["gun_stash_clip"][0] = 1
-    own["gun_alive"][0] = False  # dead at the last tick, alive now: respawned
+    batch.state["respawns"][0] += 1  # died and came back since the last tick
     batch.step()
     after = _own(batch)
     assert after["clip"].tolist() == [9, 30]

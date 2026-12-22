@@ -533,11 +533,22 @@ class JaxExplosives(ExplosiveSettings):
         count, state, blast_tick = own["count"], own["command_state"], own["blast_tick"]
         gain = core.get("grenade_gain")
         if gain is not None:
-            # The grenades the engagement hook's drops gave by pickup since this hook last ran.
+            # The grenades the engagement hook's drops took (a death) and gave (a pickup) since this hook last ran.
             count = count + gain
         resupplied = core.get("resupplied")
         if resupplied is not None:
             count = jnp.where(resupplied[:, None] & ~core["round_over"], self._start, count)
+        respawned = core.get("respawned")
+        if respawned is not None:
+            # A new life has the explosives of its kit again, whatever the old one threw or dropped.
+            count = jnp.where(respawned[:, None], self._start, count)
+            # And it did not walk from where the old one stood.
+            own = {
+                **own,
+                **{
+                    k: jnp.where(respawned[:, None], jnp.nan, own[k]) for k in ("stood_at", "last_position") if k in own
+                },
+            }
         alive, health, area, positions = core["alive"], core["health"], core["area_index"], core["positions"]
         live = ~core["round_over"]
         in_spawn = in_own_spawn_zone(self._spawn_zone, self._spawn_side, core)

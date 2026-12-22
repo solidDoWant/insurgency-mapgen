@@ -56,7 +56,7 @@ from mapgen.sim.jaxscripted import (
 )
 from mapgen.sim.limits import MIN_REACTION, SHARE_DELAY
 from mapgen.sim.map import SimMap
-from mapgen.sim.policy import STANCES, Policy, StageState, TeamObservations, TeamOrders
+from mapgen.sim.policy import STANCES, Policy, StageState, TeamObservations, TeamOrders, new_lives
 from mapgen.sim.routes import DEFAULT_PARAMS, RouteBook, ScriptedParams
 from mapgen.sim.settings import EngagementParams
 
@@ -323,9 +323,10 @@ def _stock_defend(
     uniform = jax.random.uniform(key, (count, 3), minval=1e-30, maxval=1.0)
 
     # A dead bot forgets its order; it picks again when it respawns.
-    mode = jnp.where(obs.alive, state.mode, 0)
-    area = jnp.where(obs.alive, state.area, -1)
-    leave_at = jnp.where(obs.alive, state.leave_at, jnp.inf)
+    same_life = obs.alive & ~new_lives(obs)
+    mode = jnp.where(same_life, state.mode, 0)
+    area = jnp.where(same_life, state.area, -1)
+    leave_at = jnp.where(same_life, state.leave_at, jnp.inf)
 
     # The team's sighting: known `SHARE_DELAY` after it began, forgotten `SIGHT_MEMORY` after the last one.
     seen = obs.enemies.any(axis=1) & live
@@ -335,10 +336,10 @@ def _stock_defend(
     team_first = jnp.where(any_seen & ~(recent & ~jnp.isnan(state.team_first)), now, state.team_first)
     team_last = jnp.where(any_seen, now, state.team_last)
     target = _nearest_enemy(obs)
-    spotter = jnp.argmax(seen)
-    last_xy = jnp.where(any_seen, obs.positions[jnp.maximum(target[spotter], 0), :2], state.last_xy)
-    known = (now - team_last <= SIGHT_MEMORY + _SLACK) & (now - team_first >= SHARE_DELAY - _SLACK)
-    known = known & ~jnp.isnan(team_first)
+    spotted = jnp.maximum(target[jnp.argmax(seen)], 0)
+    last_xy = jnp.where(any_seen, obs.positions[spotted, :2], state.last_xy)
+    shared = (now - team_first >= SHARE_DELAY - _SLACK) & ~jnp.isnan(team_first)
+    known = (now - team_last <= SIGHT_MEMORY + _SLACK) & shared
 
     capturing = _capturing(tables, obs, stage)
 
@@ -350,8 +351,7 @@ def _stock_defend(
     sighting = known & ~state.known
     capture = capturing & ~state.capturing
     event = sighting | capture
-    draws = uniform[:, 0]
-    start_hunt = event & live & (mode == _HOLD) & ~seen & (draws < params.hunt_chance)
+    start_hunt = event & live & (mode == _HOLD) & ~seen & (uniform[:, 0] < params.hunt_chance)
     nearest_hunt = jnp.argmin(((tables.hunt_xy - last_xy[None, :]) ** 2).sum(axis=1))
     hunt_area = jnp.where(sighting, tables.hunt_areas[nearest_hunt], tables.objective[stage])
     mode = jnp.where(start_hunt, _HUNT, mode)

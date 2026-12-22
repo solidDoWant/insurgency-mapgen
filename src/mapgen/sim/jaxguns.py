@@ -14,7 +14,6 @@ agent's ammunition at the start of a round and `gun_tick` advances it by one tic
 * ``trigger`` and ``load_stop``: the trigger was held at the last tick, and a fire press has ended the round-by-round
   load under way (the round under way still goes in);
 * ``shots`` and ``shot_at``: the rounds fired this tick and the time of the first (-1 with none);
-* ``alive``: who was alive after the last tick, so a respawned agent gets a full kit;
 * ``kit`` and ``pending``: the agent's gun, as an index into the batch's gun catalogue (`GunTables`), and the
   gun it has asked for (-1 for none). A pending gun is held until the agent respawns or resupplies, and then
   replaces the old one with a full kit;
@@ -280,7 +279,6 @@ def gun_state(
         "reload": np.zeros((rounds, count), np.float32),
         "shots": np.zeros((rounds, count), np.int32),
         "shot_at": np.full((rounds, count), -1.0, np.float32),
-        "alive": np.ones((rounds, count), bool),
         "estimate": np.tile(np.asarray(own.start_rounds, np.float32), (rounds, 1)),
         "burst": np.zeros((rounds, count), np.int32),
         "kit": np.tile(np.arange(count, dtype=np.int32), (rounds, 1)),
@@ -506,6 +504,7 @@ def gun_tick(
     g: dict[str, Any],
     *,
     alive: Any,
+    respawned: Any = False,
     resupplied: Any = False,
     aiming: Any,
     sees: Any,
@@ -524,8 +523,9 @@ def gun_tick(
     hands_free_at: Any = None,
 ) -> dict[str, Any]:
     """One tick of every agent's gun in one round. `catalogue` holds the guns the agents' ``kit`` and
-    ``pending`` indices pick. `resupplied`: the agent resupplies at the start of this tick, which, like a
-    respawn, gives it the pending gun and a full kit (`mapgen.sim.jaxresupply`). `aiming`: the agent has a
+    ``pending`` indices pick. `respawned`: the agent began a new life since the last tick, also when it died in that
+    tick (``respawned`` of `mapgen.sim.jaxbatch.JaxBatch`), and `resupplied`: it resupplies at the start of this tick
+    (`mapgen.sim.jaxresupply`). Both give it the pending gun and a full kit. `aiming`: the agent has a
     target it may shoot now;
     `sees`: an enemy is in sight; `live`: the round is not over; `target`: the agent each one aims at.
     `key` draws the errors of the ammo estimate. Returns the new state; its ``shots`` are the rounds fired
@@ -561,7 +561,7 @@ def gun_tick(
     # A press during a reload does nothing, also when that reload ends in this tick.
     reload_request = jnp.asarray(reload_request) & (g["kind"] == NONE)
     # A respawned or resupplied agent takes its pending gun and has a full kit; a dead one stops reloading.
-    fresh = (alive & ~g["alive"]) | (alive & resupplied)
+    fresh = alive & (jnp.asarray(respawned) | resupplied)
     swap = fresh & (g["pending"] >= 0)
     kit = jnp.where(swap, g["pending"], g["kit"])
     t = agent_tables(catalogue, kit)
@@ -637,7 +637,7 @@ def gun_tick(
         **burst_state,
     }
     asks = (reload_request, auto_reload, dry_reload)
-    return {**_start_reloads(t, g, asks, ready=alive & live & ~drawing, sees=sees), "alive": alive}
+    return _start_reloads(t, g, asks, ready=alive & live & ~drawing, sees=sees)
 
 
 def targeted_by(shots: Any, target: Any) -> Any:

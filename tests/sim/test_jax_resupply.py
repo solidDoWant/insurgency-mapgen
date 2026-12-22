@@ -119,8 +119,8 @@ def test_a_pending_kit_change_applies_at_a_respawn() -> None:
     own["gun_pending"][0, 0] = 1
     batch.step()
     assert int(np.asarray(batch.hook_state[0]["gun_kit"])[0, 0]) == 0
-    # The gun state saw the agent dead last tick, so this tick is its respawn.
-    batch.hook_state[0]["gun_alive"][0, 0] = False
+    # It died and came back since the last tick: a respawn.
+    batch.state["respawns"][0, 0] += 1
     batch.step()
     after = batch.hook_state[0]
     assert int(np.asarray(after["gun_kit"])[0, 0]) == 1
