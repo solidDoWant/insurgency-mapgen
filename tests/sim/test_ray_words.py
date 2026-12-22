@@ -119,13 +119,11 @@ READERS: Final[dict[str, str]] = {
     "sim/jaxexplosives.py JaxExplosives._shares.cast _blast_grid": HANDS_ON,
     "sim/jaxexplosives.py JaxExplosives._shares.cast blast_lines": "blast",
     "sim/jaxexplosives.py JaxExplosives._shares.flash _sight_grid": HANDS_ON,
-    # The area table is for a world without a hull field, such as a test's map with no walls. With a field, a carried
-    # grenade and a rocket read `solid_grid_of`.
-    "sim/jaxexplosives.py JaxExplosives._shift JaxExplosives._sight": "view",
+    "sim/jaxexplosives.py JaxExplosives._shift JaxExplosives._sight": "thing",
     "sim/jaxexplosives.py JaxExplosives._shift blast_lines": "thing",
     "sim/jaxexplosives.py JaxExplosives._shift _solid_grid": HANDS_ON,
     "sim/jaxexplosives.py JaxExplosives.tick.shot _solid_grid": HANDS_ON,
-    "sim/jaxexplosives.py JaxExplosives.setup JaxExplosives._sight": "view",
+    "sim/jaxexplosives.py JaxExplosives.setup JaxExplosives._sight": "thing",
     "sim/jaxexplosives.py JaxExplosives.setup ray_visibility": HANDS_ON,
     "sim/jaxplay.py ray_map ray_visibility": HANDS_ON,
     "sim/jaxplay.py ray_map with_ray_visibility": HANDS_ON,
@@ -181,6 +179,9 @@ WAITS: Final[dict[str, str]] = {
     "sim/bipod.py can_deploy.clear_ahead line_clear": "gear",
     "sim/bipod.py can_deploy.rests line_clear": "gear",
     "sim/jaxbatch.py JaxPolicies._perceive_fire no_wall": "engine",
+    # The area table, which only a world without a hull field reads.
+    "sim/jaxexplosives.py JaxExplosives._shift JaxExplosives._sight": "blast",
+    "sim/jaxexplosives.py JaxExplosives.setup JaxExplosives._sight": "blast",
     "sim/level0env.py _sees_along sight_clear": "l0combat, l12combat",
     "sim/level0env.py _wall_ahead sight_clear": "gear",
     "sim/level0hook.py Level0Hook._wall_ahead.ahead line_clear": "gear",
