@@ -63,11 +63,17 @@ grep -qx MemoryMax=16G "$work/systemd-run.log" || fail "no memory cap"
 [[ -z $(ls -A "$work/tmp") ]] || fail "the environment file is left behind"
 FAKE_STATUS=1 run tests/sim
 [[ $got -eq 1 ]] || fail "test failure: exit $got, want 1"
-for args in "tests/sim/test_a.py::test_b" "-s tests/sim/test_a.py" "--capture=no tests/sim" "-p no:xdist tests/sim"; do
+for args in "tests/sim/test_a.py::test_b" "-s tests/sim/test_a.py" "-sv tests/sim" "-xs tests/sim" \
+	"--capture=no tests/sim" "--capture no tests/sim" "--capture=tee-sys tests/sim" "-p no:xdist tests/sim"; do
 	# shellcheck disable=SC2086 # a list of arguments
 	run $args
 	! workers || fail "$args: runs in workers"
 	grep -qF -- "$args" "$work/uv.log" || fail "$args: pytest got other arguments"
+done
+for args in "-rs tests/sim" "-x -q tests/sim" "--capture fd tests/sim" "-k slow tests/sim"; do
+	# shellcheck disable=SC2086 # a list of arguments
+	run $args
+	workers || fail "$args: runs in one process"
 done
 
 # Only worktrees that no run used for three days go.

@@ -59,9 +59,12 @@ for arg in "$@"; do
 	[[ $arg == tests/sim* || $arg == ./tests/sim* ]] && [[ $arg != *::* ]] && parallel=(-n "$workers" --dist loadgroup)
 done
 [[ " $* " == *no:xdist* ]] && parallel=()
-# Workers hide what a test prints with -s.
+# Workers hide what a test prints with -s, alone or after other flags that take no value (-xs, -sv).
+previous=
 for arg in "$@"; do
-	[[ $arg == -s || $arg == --capture=no || $arg == --capture=tee-sys ]] && parallel=(-p no:xdist)
+	[[ $previous == --capture ]] && arg=--capture=$arg
+	[[ $arg =~ ^-[vqxlh]*s || $arg == --capture=no || $arg == --capture=tee-sys ]] && parallel=(-p no:xdist)
+	previous=$arg
 done
 
 envfile=$(mktemp)
