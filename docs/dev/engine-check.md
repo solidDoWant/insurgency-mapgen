@@ -198,7 +198,7 @@ The stage tests the plugin source, the fixture and the golden values of the bran
 
 ### A check that ends after the wait
 
-When the wait ends on a build that still runs, the gate sends the pull request and the commit to the build service (`POST /builds/BUILD/gate-timeout`, see [build-gateway.md](build-gateway.md#record-a-gate-timeout)). The scheduler of the agents reads that record. When the build ends and the check failed, the scheduler reports the failure in an issue ([ci-guard.md](ci-guard.md#engine-checks-that-fail-late)). If the gate cannot send the record, it prints `could not record the timeout` with the error, and the stage still passes. A late failure of that build is then not reported.
+When the wait ends on a build that still runs, the gate sends the pull request and the commit to the build service. The call is in [build-gateway.md](build-gateway.md#record-a-gate-timeout). The scheduler of the agents reads that record. When the build ends and the check failed, the scheduler reports the failure in an issue ([ci-guard.md](ci-guard.md#engine-checks-that-fail-late)). If the gate cannot send the record, it prints `could not record the timeout` with the error, and the stage still passes. A late failure of that build is then not reported.
 
 To judge a finished build by hand, check out the commit that was tested. Then run the gate in that checkout, with the variables of the build service set:
 
@@ -206,7 +206,7 @@ To judge a finished build by hand, check out the commit that was tested. Then ru
 PYTHONPATH=src python -m mapgen.build.engine_gate --read-build BUILD --out DIRECTORY
 ```
 
-The gate sends no new check. It downloads the results of `BUILD` into `DIRECTORY`, prints the same lines as the stage and uses the same exit codes.
+The gate sends no new check. It downloads the results of `BUILD` into `DIRECTORY`. Then it prints the same lines as the stage and uses the same exit codes.
 
 ## Where the time goes
 

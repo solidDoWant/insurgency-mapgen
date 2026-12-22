@@ -59,7 +59,7 @@ The engine check stage of a pull request waits 7 minutes for its build. If the b
 - If the build still runs, the scheduler reads it again later.
 - If the scheduler cannot judge a check in 5 tries, it reports the build in the same issue with the last error. A person must then read the build.
 
-The scheduler only reports. It does not revert the merge, and it reports a failure also when the pull request is still open.
+The scheduler only reports. It does not revert the merge. A pull request that is still open is reported too.
 
 To judge a build, the scheduler makes a temporary checkout of the commit that was tested. There it runs the gate of that commit (`python -m mapgen.build.engine_gate --read-build BUILD`). So the golden values and the comparison code are the ones of the pull request, not the ones of `master`. This runs code of the pull request on the VM. For this reason, the scheduler does it only for the authors in `pr_authors` of its configuration. It reports a check of another author without a verdict.
 
