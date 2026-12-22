@@ -311,7 +311,7 @@ from mapgen.build.measure_suppression import KINDS as SUPPRESSION_KINDS
 from mapgen.build.measure_suppression import Suppression, SuppressionError
 from mapgen.stats import median
 
-SCHEMA_VERSION = 41
+SCHEMA_VERSION = 42
 STEP_NAMES = (
     "jump",
     "mantle",
@@ -1949,8 +1949,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     lean_ticks: dict[tuple[str, str, str, str], str] = {}
     stance_ticks = StanceTicks()
     pickup_aim, kit_change, reload_press = PickupAim(), KitChange(), ReloadPress()
-    launcher, ammo, combat = Launcher(), Ammo(), Combat()
-    stock_fire, movement = StockFire(), Movement()
+    launcher, ammo, combat, stock_fire, movement = Launcher(), Ammo(), Combat(), StockFire(), Movement()
     # The kinds of line that name no firearm.
     by_kind: dict[str, Callable[[str, Mapping[str, str]], None]] = {
         "rack_kit": lambda _, fields: kits.add(fields),
@@ -2020,8 +2019,8 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     rack = per_weapon.rack_rows(classes)
     # A reload-press section is in the document only when the run logged its lines, so a run without
     # those steps gives the document it gave before the steps existed.
-    # The drop_settle, ammunition, combat rule, stock_fire and movement sections, too, are there only when the run logged
-    # their lines.
+    # The drop_settle, ammunition, combat rule, stock_fire and movement sections, too, are there only when the
+    # run logged their lines.
     pressed = (
         {kind: reload_press.rows(kind) for kind in reload_press.kinds()}
         | drop_settle.sections()
