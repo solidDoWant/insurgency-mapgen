@@ -2,14 +2,27 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
+from types import SimpleNamespace
+from typing import Any, NamedTuple
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.sim import level0launcher
+from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import KINDS, ExplosiveFeatures
-from mapgen.sim.level1env import DEFAULT_KIT, Level1Env
-from mapgen.sim.level1heads import head_masks
+from mapgen.sim.guns import GUNS
+from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.jaxmotor import IntentArrays
+from mapgen.sim.level0hook import Level0Hook, Level0Switches, scripted_level0
+from mapgen.sim.level0io import Level0Input
+from mapgen.sim.level0order import Order
+from mapgen.sim.level1env import DEFAULT_KIT, Action, Level0Plug, Level1Env, Observation
+from mapgen.sim.level1heads import LAUNCHER_KIND_INDEX, THROW_KINDS, head_masks
+from tests.sim.test_level0hook import _fixture_field
 from tests.sim.test_level1env import _config, _region_map, _tables
 from tests.sim.test_level1policy import _two_away
 from tests.sim.test_level1utility import _blast_tick, _thrower
@@ -19,12 +32,19 @@ pytestmark = pytest.mark.xdist_group("level1trainer")
 LAUNCHER = KINDS.index("launcher")
 
 
-def _env(launcher: bool, orders: bool = True) -> Level1Env:
+def _env(launcher: bool, level0: Level0Plug | None = None) -> Level1Env:
     kit = (*DEFAULT_KIT, ("launcher", 1)) if launcher else DEFAULT_KIT
-    config = _config(0, contract=True, heads=True, area_rows=6, kit=kit, launcher_orders=orders)
+    config = _config(0, contract=True, heads=True, area_rows=6, kit=kit)
     features = replace(config.stage.features, explosives=ExplosiveFeatures(frag=True, smoke=True, launcher=launcher))
     stage = replace(config.stage, features=features)
-    env = Level1Env(_region_map(), replace(config, stage=stage, episode_seconds=6.0), 3, explosive_tables=_tables())
+    env = Level1Env(
+        _region_map(),
+        replace(config, stage=stage, episode_seconds=6.0),
+        3,
+        explosive_tables=_tables(),
+        level0=level0,
+        hull_field=None if level0 is None else _fixture_field(),
+    )
     env.play(None, seconds=0.5)
     return env
 
@@ -46,12 +66,132 @@ def test_the_throw_head_offers_no_launcher_shot_with_the_launcher_switch_off() -
     obs = env.observation()
     assert (np.asarray(obs.explosives_held)[..., LAUNCHER] == 0).all()
     mask = np.asarray(head_masks(obs)["throw"])[..., 1:]
-    per_kind = mask.reshape(*mask.shape[:-1], 4, -1)
-    assert not per_kind[..., 3, :].any()
+    per_kind = mask.reshape(*mask.shape[:-1], len(THROW_KINDS), -1)
+    assert not per_kind[..., LAUNCHER_KIND_INDEX, :].any()
 
 
-def test_a_bot_that_may_not_order_the_shot_still_knows_that_it_holds_a_launcher() -> None:
-    obs = _env(launcher=True, orders=False).observation()
-    assert (np.asarray(obs.explosives_held)[..., LAUNCHER] == 1).all()
-    mask = np.asarray(head_masks(obs)["throw"])[..., 1:]
-    assert not mask.reshape(*mask.shape[:-1], 4, -1)[..., 3, :].any()
+def _marksman(turn: float) -> Level0Plug:
+    """A level 0 that stands, turns its view to the point of its order plus `turn` degrees, and presses fire only with
+    a launcher that its inputs show as out, up and loaded."""
+
+    def level0(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
+        intents, carry = scripted_level0(params, carry, own, order)
+        line = order.aim_point - own.position - jnp.array([0.0, 0.0, 64.0])
+        yaw = jnp.degrees(jnp.arctan2(line[1], line[0])) + turn
+        pitch = jnp.degrees(jnp.arctan2(line[2], jnp.hypot(line[0], line[1])))
+        off = jnp.array([(yaw - own.view[0] + 180.0) % 360.0 - 180.0, pitch - own.view[1]])
+        steady = (jnp.abs(off) < 0.5).all()
+        up = own.launcher_out & ~own.launcher_switching & ~own.reloading & (own.ammo_estimate > 0)
+        return intents._replace(view_change=off.astype(jnp.float32), fire=order.fire & up & steady), carry
+
+    return Level0Plug(level0, switches=Level0Switches(launcher=True))
+
+
+def _orders(env: Level1Env, area: int, wanted: Callable[[int], bool]) -> Callable[[Observation], Action]:
+    """The scripted thrower, but it orders the launcher at `area` at every decision for which `wanted(tick)` holds."""
+    centre = np.asarray(next(a for a in env.sim_map.areas if a.id == area).center, np.float32)
+
+    def policy(obs: Observation) -> Action:
+        on = wanted(int(env.batch.tick))
+        action = _thrower(env, LAUNCHER if on else -1, area if on else -1)(obs)
+        shape = np.asarray(obs.alive).shape
+        orders = action.orders._replace(
+            aim_slot=jnp.full(shape, -1, jnp.int32),
+            aim_agent=jnp.full(shape, -1, jnp.int32),
+            has_aim_point=jnp.full(shape, on),
+            aim_point=jnp.broadcast_to(jnp.asarray(centre), (*shape, 3)),
+            fire=jnp.full(shape, on),
+            # The heads give the whole order, the aim and the fire too.
+            active=jnp.full(shape, on),
+            throw_only=jnp.zeros(shape, jnp.bool_),
+        )
+        return action._replace(orders=orders)
+
+    return policy
+
+
+def _explosives(env: Level1Env) -> dict[str, np.ndarray]:
+    own = next(o for h, o in zip(env.batch.hooks, env.batch.hook_state, strict=True) if isinstance(h, JaxExplosives))
+    slot = np.asarray(own["command_state"]).shape[1] - len(env.batch.team) + int(env._players[0])
+    return {k: np.asarray(own[k])[0, slot] for k in ("launch_point", "launch_origin", "blast_tick")}
+
+
+@pytest.mark.parametrize("turn", [0.0, 60.0])
+def test_level_0_takes_the_launcher_out_and_the_round_follows_its_view(turn: float) -> None:
+    env = _env(launcher=True, level0=_marksman(turn))
+    area = _two_away(env, int(np.asarray(env.observation().area)[0, 0]))
+    policy = _orders(env, area, lambda _: True)
+    start = int(env.batch.tick)
+    learner = int(env._players[0])
+    shot_at, view = None, None
+    while shot_at is None and int(env.batch.tick) < start + 50:
+        view = np.asarray(env.batch.state["view"])[0, learner]
+        env.play(policy, seconds=TICK)
+        # The bots fire no gun while the launcher is in their hands.
+        if np.asarray(env.observation().explosives_held)[0, 0, LAUNCHER] == 0:
+            shot_at = int(env.batch.tick)
+    assert shot_at is not None
+    assert view is not None
+    times = level0launcher.times_of("weapon_rpg7")
+    # The rifle is put away first, then the launcher comes out.
+    holster = GUNS["weapon_m4a1"].holster
+    assert holster is not None
+    assert (shot_at - start) * TICK >= holster + times.take_out
+    fired = _explosives(env)
+    line = fired["launch_point"] - fired["launch_origin"]
+    yaw = np.degrees(np.arctan2(line[1], line[0]))
+    # The rocket's own wobble turns it by a few degrees; an aim of the explosives' own would ignore `turn`.
+    assert abs((yaw - view[0] + 180.0) % 360.0 - 180.0) < 10.0
+
+
+def test_an_order_that_ends_before_the_shot_puts_the_launcher_away_unfired() -> None:
+    env = _env(launcher=True, level0=_marksman(0.0))
+    area = _two_away(env, int(np.asarray(env.observation().area)[0, 0]))
+    start = int(env.batch.tick)
+    env.play(_orders(env, area, lambda tick: tick < start + 5), seconds=5.0)
+    assert (np.asarray(env.observation().explosives_held)[0, 0, LAUNCHER]) == 1
+    free = np.asarray(env.batch.state["hands_free_at"])[0, int(env._players[0])]
+    assert start * TICK < free < int(env.batch.tick) * TICK
+
+
+def test_the_hands_go_through_the_measured_times_of_the_launcher() -> None:
+    times = level0launcher.Times(take_out=1.0, put_away=0.5, put_away_after_fire=0.3, reload=2.0)
+    hands, held, shown = level0launcher.fresh((1,)), 2, []
+    for k in range(60):
+        now = jnp.float32(k * TICK)
+        hands = level0launcher.step(
+            hands,
+            times,
+            wants=jnp.array([True]),
+            held=jnp.array([held]),
+            free=jnp.array([True]),
+            now=now,
+            holster=jnp.array([0.5]),
+        )
+        if bool(level0launcher.ready(hands, now)[0]):
+            shown.append(k)
+            held -= 1
+    # The gun is away after 0.5 s and the launcher out 1 s later; the shot is seen a step later, then 2 s of reload.
+    assert shown == [15, 36]
+    assert not bool(hands.out[0])
+
+
+class _Pressed(NamedTuple):
+    fire: Any
+    bipod: Any
+
+
+def test_a_launcher_in_the_hands_blocks_no_jump_and_deploys_no_bipod_of_the_gun() -> None:
+    # Two learners, the first with its launcher out, and a scripted bot. The hands of all three are busy.
+    hands = level0launcher.fresh((2,))._replace(out=jnp.array([True, False]))
+    has_bipod = SimpleNamespace(has_bipod=jnp.array([True, True]))
+    hook: Any = SimpleNamespace(
+        _players=jnp.arange(3), _learners=2, recoil_tables=has_bipod, _recoil_in_hand=lambda core: has_bipod
+    )
+    core = {"hands_free_at": jnp.full(3, 2.0)}
+    asked: Any = _Pressed(fire=jnp.zeros(3, bool), bipod=jnp.ones(3, bool))
+    now = jnp.float32(1.0)
+    assert Level0Hook._no_throw_runs(hook, core, hands, now).tolist() == [True, False, False]
+    assert Level0Hook._no_throw_runs(hook, core, None, now).tolist() == [False, False, False]
+    assert Level0Hook._bipod_in_hand(hook, core, asked, hands, now).bipod.tolist() == [False, True, False]
+    assert Level0Hook._bipod_in_hand(hook, core, asked, None, now).bipod.tolist() == [True, True, False]

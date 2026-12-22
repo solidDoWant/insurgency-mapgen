@@ -30,7 +30,7 @@ from mapgen.sim.regions import Region, RegionSource, sample_regions
 from mapgen.sim.screen import load_sim_map
 from mapgen.sim.trainer import TrainConfig, initial_params, level0_net
 from tests.sim.test_level0hook import _fixture_field, _order, _own
-from tests.sim.test_level1env import BSP, _config, _region_map, _tables, no_action_batch
+from tests.sim.test_level1env import BSP, _config, _goto, _region_map, _tables
 
 CONFIG = TrainConfig(hidden=8, orders=True)
 # The network's mean head and choice head (`trainer.Level0Net`: two actor layers come first).
@@ -81,13 +81,31 @@ def _play(plug: Level0Plug, ticks: int = 10) -> Level1Env:
         level0=plug,
         hull_field=_fixture_field(),
     )
-    for _ in range(ticks):
-        env.step(no_action_batch(env))
+    _walk(env, ticks)
     return env
+
+
+def _walk(env: Level1Env, ticks: int = 10) -> None:
+    """Plays `ticks` with one order for every learner: walk to the westmost area that none of them stands in. A bot
+    whose order names no place to go stands still whatever its network says (`level0order.may_walk`); with one, the
+    network decides where it goes."""
+    standing = set(np.asarray(env.batch.area_at(env.batch.positions))[:, : env.learners].ravel().tolist())
+    free = [area for i, area in enumerate(env.sim_map.areas) if i not in standing]
+    order = _goto(env, min(free, key=lambda area: area.center[0]).id)
+    for _ in range(ticks):
+        env.step(order)
 
 
 def _learner_x(env: Level1Env) -> np.ndarray[Any, Any]:
     return np.asarray(env.batch.positions)[:, : env.learners, 0]
+
+
+def _walked_x(plug: Level0Plug) -> np.ndarray[Any, Any]:
+    """How far along x each learner gets from its own start point in the ticks of `_play`."""
+    env = _play(plug, ticks=0)
+    start = _learner_x(env).copy()
+    _walk(env)
+    return _learner_x(env) - start
 
 
 @pytest.fixture(scope="module")
@@ -104,9 +122,10 @@ def test_a_pinned_level0_checkpoint_moves_the_learners_of_a_level1_env(
 ) -> None:
     west = _play(_pinned(tmp_path / "west", -1.0).plug)
     scripted = _play(Level0Plug(scripted_level0))
-    # The network's move, not level 1's order, sets where the learners go.
+    # The network's move, not level 1's order, sets where the learners go: all have the same order.
     assert (east_x - _learner_x(west) > 50.0).all(), east_x - _learner_x(west)
-    assert (np.abs(east_x - _learner_x(scripted)) > 50.0).all()
+    # The scripted level 0 walks the order's way. From the west wall, where two of them start, that leads east too.
+    assert (np.abs(east_x - _learner_x(scripted)) > 50.0).any()
 
 
 def test_no_gradient_reaches_the_parameters_of_a_pinned_level0(tmp_path: Path) -> None:
@@ -149,8 +168,22 @@ def test_a_checkpoint_trained_with_ladders_reads_the_next_link_under_level1(tmp_
     assert plugged is not None
     assert plugged.plug.switches.ladders
     # The network's input holds the next-link columns, so it plays only when the hook fills them.
-    east = _play(plugged.plug)
-    assert (_learner_x(east) > 0.0).any()
+    assert (_walked_x(plugged.plug) > 50.0).all()
+
+
+def test_a_checkpoint_trained_with_a_launcher_mix_plays_its_gun_under_level1(tmp_path: Path) -> None:
+    # With the lean on too, as in the committed settings: both add choices to the network's output.
+    config = CONFIG.model_copy(update={"launcher_mix": ("weapon_rpg7",), "launcher_share": 0.25, "lean": True})
+    plugged = pinned_plug(pin_level0(_checkpoint(tmp_path, 1.0, False, config)))
+    assert plugged is not None
+    # The network's input holds the two launcher columns, so it plays only when the hook fills them.
+    assert (_walked_x(plugged.plug) > 50.0).all()
+
+
+def test_a_checkpoint_that_only_ever_held_a_launcher_is_refused(tmp_path: Path) -> None:
+    config = CONFIG.model_copy(update={"guns": "aim", "launcher": "weapon_rpg7"})
+    with pytest.raises(Level0PinError, match="played only the launcher"):
+        pinned_plug(pin_level0(_checkpoint(tmp_path, 1.0, False, config)))
 
 
 def test_a_checkpoint_trained_with_the_own_weapon_input_plays_under_level1(tmp_path: Path) -> None:
@@ -159,8 +192,7 @@ def test_a_checkpoint_trained_with_the_own_weapon_input_plays_under_level1(tmp_p
     assert plugged is not None
     assert plugged.plug.switches.loadout_guns == "full"
     # The network's input holds the stat vector of the bot's own weapon, so it plays only when the hook fills it.
-    east = _play(plugged.plug)
-    assert (_learner_x(east) > 0.0).any()
+    assert (_walked_x(plugged.plug) > 50.0).all()
 
 
 def test_the_own_weapon_input_is_the_row_level0_training_reads_for_the_weapon() -> None:

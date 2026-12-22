@@ -151,7 +151,6 @@ LEVEL1: Final[dict[str, Source]] = {
     "enemy_event_known": M,
     "enemy_shot_count": M,
     "explosives_held": OWN,
-    "may_order_launcher": OWN,
     "magazine_capacity": OWN,
     "area_offset": OWN,
     "player_slots": K,  # the number of player rows of the input: only its width is read

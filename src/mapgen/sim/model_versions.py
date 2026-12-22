@@ -102,6 +102,7 @@ RULE_SOURCES: Final = {
         "level0env",
         "level0hook",
         "level0io",
+        "level0launcher",
         "level0loadout",
         "level0order",
         "level0orderinput",

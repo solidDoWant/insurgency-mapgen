@@ -6,8 +6,8 @@ of the current code (`mapgen.sim.fingerprint`):
 
 - a layout field differs: refuse, naming the field (retrain level 0);
 - the network has no order input (it was trained with `orders` off): refuse, because level 1 sends orders to level 0;
-- the network was trained with the launcher or fire-mode input, or a ray ring of another step or with the crouched
-  hull: refuse, because level 1's live input does not fill or match them;
+- the network was trained with a ray ring of another step or with the crouched hull: refuse, because level 1's live
+  input does not match them;
 - only model versions differ: run the level-0 exams on the checkpoint, and continue only when every stage still
   retains its result; otherwise stop with the failing rules and the suggested action (fine-tune from it, and retrain
   only if the fine-tune fails);
@@ -45,11 +45,14 @@ from mapgen.sim.trainer import (
 
 if TYPE_CHECKING:
     from mapgen.sim.hullfield import HullField
+    from mapgen.sim.level1env import Level1Config
     from mapgen.sim.level1exam import LiveLevel0
     from mapgen.sim.map import SimMap
 
 SCRIPTED: Final = "scripted"
 RETRAIN: Final = "retrain level 0"
+# A row of the launcher table that stands for whatever rows a run mixed in: the network's shape is the same for all.
+ANY_LAUNCHER: Final = ("weapon_rpg7",)
 
 
 def fine_tune(level: str) -> str:
@@ -88,14 +91,15 @@ class PinnedLevel0:
     @property
     def switches(self) -> Level0Switches:
         """The switches of level 0's environment the pinned network was trained with that its layout records
-        (`weapon_lowering`, `ladders`, `own_armour`, `own_weight`; none for the scripted level 0). Pass them as the
-        `switches` of the `Level0Plug`. The layout holds the lean columns whatever the run's switches were, so `lean`
-        stays off here and the caller sets it."""
+        (`weapon_lowering`, `ladders`, `launcher`, `own_armour`, `own_weight`; none for the scripted level 0). Pass
+        them as the `switches` of the `Level0Plug`. The layout holds the lean columns whatever the run's switches were,
+        so `lean` stays off here and the caller sets it."""
         layout = self.record.get("fingerprint", {}).get("layout", {})
         observation = layout.get("observation", {})
         return Level0Switches(
             weapon_lowering=bool(observation.get("weapon_lowering", False)),
             ladders=bool(observation.get("ladder_training", False)),
+            launcher=bool(observation.get("launcher", False)),
             own_armour=bool(observation.get("own_armour", False)),
             own_weight=bool(observation.get("own_weight", False)),
         )
@@ -149,6 +153,8 @@ def current_fingerprint(stored: Mapping[str, Any], params: Any) -> fingerprint.F
         urgency=observation.get("urgency", False),
         ladder_training=observation.get("ladder_training", False),
         orders=observation.get("orders", False),
+        # The layout says only that the launcher inputs are there, not which rows the run drew.
+        launcher_mix=ANY_LAUNCHER if observation.get("launcher", False) else (),
         rays=ring.get("rays", 0),
         ray_step=ring.get("step", TrainConfig().ray_step),
         ray_refresh=ring.get("refresh", TrainConfig().ray_refresh),
@@ -210,12 +216,9 @@ def examine_checkpoint(checkpoint: Path) -> list[str]:
 
 
 def _unsupported_inputs(stored: Mapping[str, Any]) -> str | None:
-    """Why level 1 cannot fill the input of the network `stored` describes, or None. Level 1's live input has no
-    launcher state (out, switch under way) so a network trained with
-    it would read an input too narrow; and its ray ring uses level 0's default settings, so a ring of other
-    settings would read other values."""
-    layout = stored.get("layout", {})
-    observation, ring = layout.get("observation", {}), layout.get("rays", {})
+    """Why level 1 cannot fill the input of the network `stored` describes, or None. Its ray ring uses level 0's default
+    settings, so a ring of other settings would read other values."""
+    ring = stored.get("layout", {}).get("rays", {})
     # The hook casts the ring with level 0's default step and the standing hull only.
     if ring.get("rays", 0) > 0 and (
         ring.get("step", DEFAULT_RAY_STEP) != DEFAULT_RAY_STEP or ring.get("crouch", False)
@@ -225,9 +228,7 @@ def _unsupported_inputs(stored: Mapping[str, Any]) -> str | None:
             f"{'on' if ring.get('crouch') else 'off'}, but level 1 casts the ring every {DEFAULT_RAY_STEP:g} units "
             "with the standing hull only"
         )
-    if not observation.get("launcher"):
-        return None
-    return "it was trained with the launcher input, which level 1 does not fill"
+    return None
 
 
 def pin_checkpoint(
@@ -326,6 +327,29 @@ def pin_level0(spec: Level0Spec, *, examiner: Examiner = examine_checkpoint) -> 
     )
 
 
+def refuse_untrained_launcher(pinned: PinnedLevel0, config: Level1Config, cache_share: float) -> None:
+    """Raise `Level0PinError` when level 1 may order a launcher shot and the run of the pinned network had no launcher
+    episodes. It may in a stage with launchers on, and in the rounds with a weapon cache (`cache_share` of the setups),
+    whose attackers each hold one. The scripted level 0 carries out every order."""
+    from mapgen.sim.trainer import read_config  # noqa: PLC0415
+
+    explosives = config.stage.features.explosives
+    orders = config.heads and (explosives.launcher or (explosives.frag and cache_share > 0.0))
+    if pinned.params is None or not orders:
+        return
+    path = Path(pinned.record["path"])
+    try:
+        run = read_config(path.parent.parent / "config.yaml")
+    except TrainerError as error:
+        raise Level0PinError(f"level0 checkpoint {path} cannot be judged: {error}", pinned.record) from error
+    if not (run.launcher_mix and run.launcher_share > 0.0):
+        raise Level0PinError(
+            f"level0 checkpoint {path} was not trained with launchers (`launcher_mix`), but this run's level 1 may "
+            f"order a launcher shot; {RETRAIN} with them, or turn off the stage's launcher and `cache_share`",
+            pinned.record,
+        )
+
+
 def pinned_plug(pinned: PinnedLevel0) -> LiveLevel0 | None:
     """The level 0 that plays a pinned level-0 checkpoint under level 1 (with the checkpoint's ray ring and no hull
     field yet: the caller gives each region's), or None for the scripted level 0. The network is the one of
@@ -350,6 +374,12 @@ def pinned_plug(pinned: PinnedLevel0) -> LiveLevel0 | None:
             f"({error})",
             pinned.record,
         ) from error
+    if config.launcher is not None:
+        raise Level0PinError(
+            f"level0 checkpoint {path} cannot be played: its run played only the launcher {config.launcher!r}, so it "
+            f"never held the gun it has under level 1; {RETRAIN} with `launcher_mix`",
+            pinned.record,
+        )
     stored = pinned.params
     params = stored["level0"] if isinstance(stored, Mapping) and "level0" in stored else stored
     # Level 1 reads only the actor; a network with one value output still plays.
@@ -373,6 +403,7 @@ def pinned_plug(pinned: PinnedLevel0) -> LiveLevel0 | None:
         loadout_guns=loadout_guns,
         loadout_bursts=loadout_guns is not None
         and level0loadout.plays_bursts(loadout_guns, weapon_draw=config.weapon_draw, launcher=False),
+        launcher=bool(config.launcher_mix),
         own_armour=config.own_armour,
         own_weight=config.own_weight,
         loadout_drawn=loadout_guns is not None and drawn,
@@ -381,7 +412,7 @@ def pinned_plug(pinned: PinnedLevel0) -> LiveLevel0 | None:
     # above). Crouch is an order field, always on here, so the config's `crouch` switch has no say. The checkpoint's
     # own layout records the other switches, and the config must agree with it.
     recorded = pinned.switches
-    named = ("weapon_lowering", "ladders", "own_armour", "own_weight")
+    named = ("weapon_lowering", "ladders", "launcher", "own_armour", "own_weight")
     ours, theirs = ([getattr(s, n) for n in named] for s in (switches, recorded))
     if ours != theirs:
         raise Level0PinError(
@@ -447,4 +478,5 @@ __all__ = [
     "pinned_plug",
     "played_level0",
     "record_level0",
+    "refuse_untrained_launcher",
 ]

@@ -591,6 +591,7 @@ class ExplosiveSettings:
         wobble: Any = None,
         solid: Any = None,
         passed: Any = None,
+        aimed: tuple[Any, Any] | None = None,
     ) -> tuple[Any, Any, Any, Any, Any]:
         """Fire a launcher round from a player at `position` (feet) at `aim_point`, with the aim error knob
         `aim_spread` (degrees): the stop tick of its flight, point, area, armed flag and speed
@@ -598,7 +599,10 @@ class ExplosiveSettings:
         pitch (`aim_noise` on the JAX core) and the launcher spread in yaw and pitch (normal). `wobble` (`wobbles` x
         2) holds the even draws in -1..1 of a rocket's turns. `geometry` is (area rectangles, corner heights, sight
         matrix, flight times, area grid), and `solid` the field whose walls stop the round (JAX only), but for
-        the places that are open by `passed`."""
+        the places that are open by `passed`.
+
+        `aimed` is the eye (3) and the view direction (3, a unit vector) of a shooter that aims for itself: where the
+        direction is finite, the round leaves from that eye along it, with no hold-over and no aim error on top."""
         rects, heights, sight, times, grid = geometry
         eye = position + xp.asarray([0.0, 0.0, EYE_HEIGHT], dtype=position.dtype)
         line = aim_point - eye
@@ -611,8 +615,12 @@ class ExplosiveSettings:
         yaw_scale = _spread_at(xp, aim_spread, distance)
         pitch_scale = _pitch_at(xp, aim_spread, distance)
         spread = xp.where(moving, self.launcher_spread[1], self.launcher_spread[0])
-        yaw = _aim_error(xp, draws[0], yaw_scale) + draws[2] * spread
-        pitch = _aim_error(xp, draws[1], pitch_scale) + draws[3] * spread
+        yaw, pitch = _aim_error(xp, draws[0], yaw_scale), _aim_error(xp, draws[1], pitch_scale)
+        if aimed is not None:
+            itself = xp.isfinite(aimed[1]).all()
+            eye, direction = xp.where(itself, aimed[0], eye), xp.where(itself, aimed[1], direction)
+            yaw, pitch = xp.where(itself, 0.0, yaw), xp.where(itself, 0.0, pitch)
+        yaw, pitch = yaw + draws[2] * spread, pitch + draws[3] * spread
         turned_line = turned(xp, direction, xp.radians(yaw), xp.radians(pitch))
         turns = None
         if wobble is not None and self.wobbles():

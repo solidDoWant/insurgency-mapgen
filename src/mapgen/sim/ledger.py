@@ -141,8 +141,6 @@ WRITTEN_NOT_PLAYED: Final[dict[str, str]] = {
 SWITCHED_OFF: Final[dict[tuple[str, str], str]] = {
     ("stance.slide", "level0"): "open: a level-0 stage turns it on",
     ("w24.aimed_zoom", "level1"): "decided: it zooms with every sight, and only magnified optics zoom",
-    ("w23.launcher_switch", "level0"): "open: rockets and grenade launchers",
-    ("w55.launcher_level0", "level0"): "open: rockets and grenade launchers",
     **dict.fromkeys(
         [
             (f"c4.{r}", level)
@@ -179,6 +177,7 @@ KNOWN_DUPLICATES: Final[dict[str, str]] = {
     "w38.damage_falloff": "#3928",
     "w54.launcher_flight": "#3962",
     "w55.launcher_level0": "#3962",
+    "w55.launcher_order": "#3962",
 }
 
 

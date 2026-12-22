@@ -203,7 +203,6 @@ def test_a_launcher_shot_needs_a_round_and_a_target_but_no_throw_table() -> None
     known = jnp.zeros(np.asarray(obs.enemy_known).shape, jnp.bool_)
     probe = obs._replace(
         explosives_held=jnp.asarray(held),
-        may_order_launcher=jnp.ones(shape, jnp.bool_),
         area_features=jnp.asarray(features),
         enemy_known=known,
     )

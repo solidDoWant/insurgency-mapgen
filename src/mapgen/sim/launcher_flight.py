@@ -72,6 +72,14 @@ class RoundValues:
     wobble_interval: float = 0.0
 
 
+def row_of(entity: str) -> str:
+    """The weapon whose row of the launcher table gives the round `entity` its values (`round_values`)."""
+    for name, row in sorted(load_table().items()):
+        if row.get("entity") == entity:
+            return name
+    raise LauncherTableError(f"no launcher of the table fires {entity}")
+
+
 def round_values(entity: str, rows: Mapping[str, Any] | None = None) -> RoundValues:
     """The values of the round `entity` (``rocket_rpg7``) from the launcher table: the first row by weapon name
     that fires it."""
@@ -327,6 +335,7 @@ __all__ = [
     "flight_times",
     "fly",
     "round_values",
+    "row_of",
     "spread_degrees",
     "turned",
     "wobble_count",

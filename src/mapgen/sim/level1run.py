@@ -62,6 +62,7 @@ from mapgen.sim.level1pin import (
     pin_level0,
     pinned_plug,
     record_level0,
+    refuse_untrained_launcher,
 )
 from mapgen.sim.level1team import Shipped
 from mapgen.sim.level1trainer import (
@@ -433,11 +434,14 @@ class _MemoryLog:
                 out.write(json.dumps({**line, **process, **device}, sort_keys=True) + "\n")
 
 
-def _check_level0(run_dir: Path, level1: Mapping[str, Any]) -> LiveLevel0 | None:
+def _check_level0(
+    run_dir: Path, level1: Mapping[str, Any], config: Level1Config, cache_share: float
+) -> LiveLevel0 | None:
     """Pin the level-0 checkpoint of the config and record it in `run.json`, before anything plays. Returns the
     level 0 that plays it (`pinned_plug`), or None for the scripted level 0."""
     try:
         pinned = pin_level0(parse_level0(level1.get(LEVEL0_KEY)))
+        refuse_untrained_launcher(pinned, config, cache_share)
     except Level0PinError as error:
         if error.record is not None:
             record_level0(run_dir, PinnedLevel0(error.record))
@@ -513,7 +517,7 @@ def _train_level1(run_dir: Path, stop: threading.Event | None) -> TrainResult:
         level1, trainer_config = settings_of(settings.level1)
         start_from = _start_from(settings.level1, level1.stage.name)
         with startup.step("pin_level0"):
-            plugged = _check_level0(run_dir, settings.level1)
+            plugged = _check_level0(run_dir, settings.level1, level1, trainer_config.cache_share)
         with startup.step("regions", f"{settings.region_count} regions"):
             sampled = _sampled_regions(settings, trainer_config.seed)
         regions = [(sim, source) for _, sim, source in sampled]
