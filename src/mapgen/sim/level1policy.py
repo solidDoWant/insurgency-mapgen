@@ -27,7 +27,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim.cacheattack import CachePlan, cache_plan, cache_reach, resupply_areas, shelter_areas
+from mapgen.sim.cacheattack import CachePlan, cache_plan, cache_reach, goes_on, resupply_areas, shelter_areas
+from mapgen.sim.explosive_use import C4
 from mapgen.sim.jaxskills import FALL_BACK, FOLLOW_ROUTE, HOLD_ANGLE, MOVE_TO
 from mapgen.sim.kitreport import REPORTED_KINDS
 from mapgen.sim.level1env import (
@@ -111,15 +112,20 @@ class CacheAttack:
         waits = self._free_at > time
         plan = CachePlan(*map(np.asarray, cache_plan(held, self._reach[row], alive & stands, waits, laid=laid)))
         throws = plan.throws & stands
+        stops = plan.stops & ~goes_on(held, own, self._cache)
+        plants = held[..., C4] & (own == self._cache) & alive & stands
         self._free_at = np.where(throws, time + THROW_WAIT, self._free_at)
         goes = np.where(plan.leaves, self._shelter, np.where(plan.goes_back, self._home, area))
-        area[:] = np.where(stands, np.where(plan.stops, own, goes), area)
-        kind[:] = np.where((plan.stops | plan.goes_back | plan.leaves) & stands, MOVE_TO, kind)
+        area[:] = np.where(stands, np.where(stops, own, goes), area)
+        kind[:] = np.where((stops | plan.goes_back | plan.leaves) & stands, MOVE_TO, kind)
         return orders._replace(
             throw_kind=jnp.where(throws, plan.kind, orders.throw_kind),
             throw_area=jnp.where(throws, self._cache, orders.throw_area),
             detonate=orders.detonate if obs.own_charge is None else jnp.asarray(laid),
-            throw_only=jnp.where(throws | laid, True, False if orders.throw_only is None else orders.throw_only),
+            plant=orders.plant if obs.own_charge is None else jnp.asarray(plants),
+            throw_only=jnp.where(
+                throws | laid | plants, True, False if orders.throw_only is None else orders.throw_only
+            ),
         )
 
 

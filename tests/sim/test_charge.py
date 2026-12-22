@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import functools
-from dataclasses import replace
 from typing import Any
 
 import jax.numpy as jnp
@@ -17,6 +16,7 @@ from mapgen.sim.explosive_use import C4, DUST, DUST_ROWS, NOTHING, ExplosiveFeat
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import DeviceState, JaxBatch, device_tree
 from mapgen.sim.jaxexplosives import BODY_SHARE, HIT, LYING, NO_CHARGE, SET_OFF, JaxExplosives
+from mapgen.sim.jaxmotor import STAND_EYE_HEIGHT
 from mapgen.sim.map import SimMap
 from mapgen.sim.settings import ROUND_SERVER
 from tests.sim.jax_support import ATTACK, DEFEND
@@ -37,8 +37,7 @@ def _started(
     boxes: tuple[tuple[float, ...], ...] = (), hold: bool = False, smoke: bool = False
 ) -> tuple[JaxBatch, dict[str, Any], dict[str, Any]]:
     """The owner of one C4, a mate and an enemy on the strip of nav areas, after the first tick."""
-    # Only the attackers can plant a charge.
-    sim: SimMap = replace(_strip(), attacking_team=THROWER)
+    sim: SimMap = _strip()
     agents = [AgentSpec(THROWER, ((0,),)), AgentSpec(THROWER, ((5,),)), AgentSpec(ENEMY, ((5,),))]
     hook = JaxExplosives(
         explosives.build_tables(sim, _box_mesh([FLOOR])),
@@ -377,7 +376,7 @@ def test_a_planted_charge_sticks_to_the_wall_and_its_blast_starts_there() -> Non
     world.step()
     assert (world.charge(), world.held()) == (LYING, 0)
     x, y, z = np.asarray(world.batch.state["charge_point"])[0, OWNER]
-    assert (x, y, z) == (pytest.approx(WALL[0], abs=6.0), pytest.approx(0.0, abs=0.1), pytest.approx(EYES[STAND]))
+    assert (x, y, z) == (pytest.approx(WALL[0], abs=6.0), pytest.approx(0.0, abs=0.1), pytest.approx(STAND_EYE_HEIGHT))
     planted = world.batch.tick
     world.trigger()
     world.step(ticks(3.0))
@@ -410,7 +409,7 @@ def test_a_charge_sticks_only_to_what_is_close_and_an_ied_to_nothing() -> None:
     far.step(PLANT_TICKS + 2)
     assert far.charge() == NO_CHARGE
     # The floor is too far from a standing eye and close enough for a crouched one.
-    down = World()
+    down = World({OWNER: 60.0})
     down.set("plant_request", True)
     down.set("view", (0.0, -89.0))
     down.step(PLANT_TICKS + 2)

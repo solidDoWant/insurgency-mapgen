@@ -213,14 +213,15 @@ def test_a_bot_goes_from_its_charge_to_the_nearest_area_that_the_blast_does_not_
     assert shelter_areas(replace(sim, ray_visibility=sight)).tolist() == [SPAWN]
 
 
-def test_a_charge_takes_the_cache_from_nearer_than_a_frag_but_not_from_its_own_area() -> None:
+def test_a_charge_takes_the_cache_from_nearer_than_a_frag_and_from_its_own_area() -> None:
     ids = sorted(a.id for a in _sim().areas)
     on = [True] * len(KINDS)
     reach = dict(zip(ids, cache_reach(_sim(), _tables(), on)[0], strict=True))
     near = 5  # 262 units from the cache
     assert reach[near][C4]
     assert not reach[near][FRAG]
-    assert not reach[CACHE][C4]
+    assert reach[CACHE][C4]
+    assert not reach[CACHE][FRAG]
     assert not cache_reach(_sim(), _tables(), [k != "c4" for k in KINDS])[..., C4].any()
 
 

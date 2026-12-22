@@ -49,7 +49,7 @@ from scipy.sparse.csgraph import dijkstra
 
 from mapgen.sim import breakage, kit_draw, kit_table, kit_values, level1guns, weapon_stats
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.cacheattack import cache_needs, cache_plan, cache_reach, resupply_areas, shelter_areas
+from mapgen.sim.cacheattack import cache_needs, cache_plan, cache_reach, goes_on, resupply_areas, shelter_areas
 from mapgen.sim.climbs import ClimbFeatures
 from mapgen.sim.constants import TICK
 from mapgen.sim.doors import DoorFeatures
@@ -955,7 +955,8 @@ def _with_cache_throws(tables: AttackTables, obs: CommanderObs, orders: Orders) 
     laid = ((obs.thrown >> C4) & 1).astype(bool)
     plan = cache_plan(held, reach, obs.alive, obs.utility_status == UTILITY_STATUS_PENDING, told, laid=laid)
     cache = obs.takes_cache[:, None]
-    throws, stops = cache & plan.throws, cache & plan.stops
+    target = tables.zone[obs.stage, 0][:, None]
+    throws, stops = cache & plan.throws, cache & plan.stops & ~goes_on(held, obs.area, target)
     back = tables.resupply[obs.stage, 0][:, None]
     away = tables.shelter[obs.stage][:, None]
     back = jnp.where(plan.leaves, away, back)
@@ -968,7 +969,7 @@ def _with_cache_throws(tables: AttackTables, obs: CommanderObs, orders: Orders) 
         route=jnp.where(stops | empty, -1, orders.route).astype(jnp.int32),
         start_delay=jnp.where(stops, 0.0, orders.start_delay),
         utility=jnp.where(throws, plan.kind + 1, orders.utility).astype(jnp.int32),
-        utility_area=jnp.where(throws, tables.zone[obs.stage, 0][:, None], orders.utility_area).astype(jnp.int32),
+        utility_area=jnp.where(throws, target, orders.utility_area).astype(jnp.int32),
     )
 
 

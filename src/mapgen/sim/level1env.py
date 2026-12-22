@@ -1462,7 +1462,7 @@ def _with_orders(intents: IntentArrays, o: HeadOrders) -> IntentArrays:
         switch_to=None if o.switch_to is None else jnp.where(o.active, o.switch_to, -1),
         bipod=intents.bipod if o.bipod is None else o.active & o.bipod,
         detonate=intents.detonate if o.detonate is None else (o.active | o.throw_only) & o.detonate,
-        plant=intents.plant if o.plant is None else o.active & o.plant,
+        plant=intents.plant if o.plant is None else (o.active | o.throw_only) & o.plant,
         take_back=intents.take_back if o.take_back is None else o.active & o.take_back,
         fire_mode=intents.fire_mode
         if o.fire_mode is None

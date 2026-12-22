@@ -159,6 +159,8 @@ DROP_SECONDS = 0.4687
 # What a player's charge does (`charge_state`): there is none, it lies, its owner sets it off, or a blast did.
 NO_CHARGE, LYING, SET_OFF, HIT = range(4)
 
+# The team whose charge is a C4; that of the other one is an IED, which cannot be planted.
+SECURITY_TEAM: Final = 2
 # The box of a lying charge (its collision bounds).
 CHARGE_BOX: Final = UseBox((2.0, 2.0, 3.5), 0.0)
 # The ways a bot looks for a surface to plant its charge on: every 22.5 degrees around, level, down and steeply down.
@@ -552,7 +554,7 @@ class JaxExplosives(ExplosiveSettings):
         idle = (own["command_state"][slot] != PENDING) & (own["command_state"][slot] != WAITING)
         idle = idle | (own["command_tick"][slot] < 0)
         ready = (charge["charge_state"] == NO_CHARGE) & (charge["charge_tick"] <= tick)
-        able = live & self._attacks & (count[:, C4] > 0) & ready & idle
+        able = live & self._plants & (count[:, C4] > 0) & ready & idle
 
         view = core.get("view")
         angles = jnp.radians(jnp.full((agents.shape[0], 2), jnp.nan) if view is None else view)
@@ -874,6 +876,9 @@ class JaxExplosives(ExplosiveSettings):
         self._range = jnp.asarray(self.launcher_range, f)
         # Only an attacker's launcher hit counts on the cache, which belongs to the defending side.
         self._attacks = jnp.asarray(batch.team == batch.sim_map.attacking_team)
+        # Who can plant. A training region names no attacking side: there it is the team that attacks on stock maps.
+        attackers = SECURITY_TEAM if batch.sim_map.attacking_team is None else batch.sim_map.attacking_team
+        self._plants = jnp.asarray(batch.team == attackers)
         self._team = jnp.asarray(batch.team)
         self._friendly = jnp.asarray(self.friendly_factors, f)
         zone, self._spawn_side = spawn_zone_table(batch)

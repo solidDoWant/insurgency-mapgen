@@ -79,8 +79,8 @@ def shelter_areas(sim: SimMap) -> np.ndarray[Any, Any]:
 def cache_reach(sim: SimMap, tables: ExplosiveTables, on: Sequence[bool]) -> np.ndarray[Any, Any]:
     """S x A x len(REPORTED_KINDS): whether an item of each kind takes the cache of each stage from each area, the areas
     in ascending id order. A thrown kind reaches the cache's area by the throw table, a launcher round when the areas
-    see each other, and a charge by its own landing table, from any area but the cache's own. `on` are the switches of
-    the kinds (`ExplosiveFeatures.enabled`). False in a stage with no cache."""
+    see each other, and a charge by its own landing table, and always in the cache's own area, where a bot plants it.
+    `on` are the switches of the kinds (`ExplosiveFeatures.enabled`). False in a stage with no cache."""
     count = len(sim.areas)
     order = np.argsort([a.id for a in sim.areas], kind="stable")
     index = {a.id: i for i, a in enumerate(sim.areas)}
@@ -100,7 +100,7 @@ def cache_reach(sim: SimMap, tables: ExplosiveTables, on: Sequence[bool]) -> np.
                 out[s, :, kind] = (sees if kind == LAUNCHER else throws) & far
         if len(on) > C4 and on[C4]:
             out[s, :, C4] = _charge_reaches(tables, at)
-            out[s, at, C4] = False
+            out[s, at, C4] = True
     return out[:, order]
 
 
@@ -119,6 +119,13 @@ def _charge_reaches(tables: ExplosiveTables, target: int) -> np.ndarray[Any, Any
         return valid[:, target]
     column = np.flatnonzero(np.asarray(tables.targets) == target)
     return valid[:, column[0]] if len(column) else np.zeros(len(valid), bool)
+
+
+def goes_on(held: Any, area: Any, cache: Any) -> Any:
+    """Whether each bot (... x P) that is to use a charge walks on instead of stopping: in the area of the cache, where
+    it plants the charge at the first surface that it comes near to. `area` and `cache` are the areas of the bots and
+    of the cache."""
+    return held[..., C4] & (area == cache)
 
 
 def cache_plan(held: Any, reach: Any, alive: Any, waits: Any, known: Any = True, *, laid: Any = False) -> CachePlan:
@@ -145,6 +152,7 @@ __all__ = [
     "cache_needs",
     "cache_plan",
     "cache_reach",
+    "goes_on",
     "resupply_areas",
     "shelter_areas",
 ]
