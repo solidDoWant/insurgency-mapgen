@@ -285,7 +285,7 @@ rows:
     owner: "#4029, #2995"
   # Sight, visibility and sound.
   - id: sight.walls
-    rule: Two players see each other when no wall, floor or cover is on the line between their eyes. The nav area they stand in does not matter.
+    rule: If no wall, floor or cover is on the line between their eyes, two players see each other. The nav area they stand in does not matter.
     source: model_choice
     value: "The line runs from eye to eye, each at the height of its stance, through the hull field (8-unit cells) of the collision mesh. Levels 0 and 1 also read a table cast from the centre of the viewer's area to 5 x 5 points of the target's area. Level 2 has no table."
     implemented_at: [mapgen.sim.sight.pair_sight]
