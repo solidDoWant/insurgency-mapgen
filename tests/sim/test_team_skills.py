@@ -13,8 +13,8 @@ import pytest
 from mapgen.sim import ledger
 from mapgen.sim.healthbit import HURT, UNHURT
 from mapgen.sim.jaxsightmemory import NEVER
-from mapgen.sim.level1env import LEARNER_TEAM, Level1Env
-from mapgen.sim.settings import HealthNoise, SettingsError
+from mapgen.sim.level1env import LEARNER_TEAM, Level1Env, _call_draws
+from mapgen.sim.settings import HealthNoise, PositionNoise, SettingsError
 from mapgen.sim.skillknobs import KNOB_BY_NAME, TeamSkills
 from tests.sim.test_level1_combat import MANY, _env, _set_health, only_callouts
 
@@ -233,3 +233,37 @@ def test_a_callout_fills_the_enemy_slot_when_it_arrives_with_the_age_of_the_look
     assert np.array_equal(filled, heard)
     assert (filled >= 5).all()
     assert ages == pytest.approx(sorted(filled * 0.1), abs=0.01)
+
+
+def test_the_places_of_one_sighting_are_off_by_one_error_and_the_bot_knows_its_size() -> None:
+    skills = TeamSkills(callout_chance=1.0, callout_delay=0.5, callout_jitter=0.0, mark_noise=100.0)
+    env = _env(MANY, team_skills=skills, position_noise=PositionNoise())
+    team = np.asarray(env.batch.team)
+    players, enemies = np.flatnonzero(team == LEARNER_TEAM), np.flatnonzero(team != LEARNER_TEAM)
+    rounds, start = env.config.rounds, 20
+    call = _call_draws(3, start, (rounds, len(team)))
+    sees = np.zeros((rounds, len(team)), bool)
+    sees[:, players[0]] = True
+    errors = []
+    env._told_tick[:] = NEVER
+    for look in (start, start + 1):  # the enemy walks 20 units between the two looks
+        slot = look % len(env._callouts)
+        env._looks[slot] = False
+        env._looks[slot][:, players[0], enemies[0]] = True
+        env._places[slot] = 20.0 * look
+        env._call_out(look, sees, call)
+        env._hear_callouts(look + 5)
+        assert (env._told_tick[:, players[0], enemies[0]] == look).all()
+        errors.append(env._told_position[:, players[0], enemies[0]] - 20.0 * look)
+    assert np.allclose(errors[0], errors[1], atol=1e-3)
+    assert np.allclose(errors[0], 100.0 * call[2:, :, players[0]].T, atol=1e-3)
+    assert np.std(_call_draws(3, start, (4000,))[2:], axis=1) == pytest.approx(1.0, abs=0.05)
+    # The one who saw it goes by its own eyes; the other was told, so its place is at least that uncertain.
+    memory = env.batch.hook_state[env.batch.hooks.index(env._memory)]
+    own_look = np.full_like(np.asarray(memory["last_tick"]), NEVER)
+    own_look[:, players[0], enemies[0]] = int(env.batch.tick)
+    env.batch.hook_state[env.batch.hooks.index(env._memory)] = {**memory, "last_tick": own_look}
+    env._told_tick[:, players[0], enemies[0]] = int(env.batch.tick)
+    known = np.asarray(env.observation().enemy_uncertainty)
+    assert (known[:, 1, 0] >= 100.0).all()
+    assert (known[:, 0, 0] < 100.0).all()

@@ -49,7 +49,7 @@ FULL = 1e5
 
 def _damage(weapon: str) -> list[float]:
     batch = _armed(weapon)
-    for _ in range(12):
+    for _ in range(40):  # the first draw and the rack take most of the first 2 seconds
         batch.step()
     return (FULL - np.asarray(batch.state["health"])[:, 1]).tolist()
 
@@ -143,7 +143,7 @@ def _all_hooks() -> JaxBatch:
     hooks = (
         JaxExplosives(tables, [{"frag": 1, "smoke": 1}] * 3, features=ExplosiveFeatures(frag=True, smoke=True)),
         JaxEngagement(["rifle"] * 3, guns=kit_guns(weapons), bullet_weapons=weapons, suppression=True, drops=True),
-        JaxSightMemory(3),
+        JaxSightMemory(),
         JaxResupply(),
         JaxSpawnProtection(ROUND_SERVER),
         JaxCheckpointRules(sim, ROUND_SERVER),

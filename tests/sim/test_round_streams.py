@@ -10,6 +10,7 @@ import numpy as np
 from mapgen.sim.jaxsightmemory import NEVER
 from mapgen.sim.level1env import Level1Env, _call_draws
 from mapgen.sim.settings import Concealment, Darkness, Glare, PositionNoise
+from mapgen.sim.skillknobs import TeamSkills
 
 BOTS = 4  # two on each team
 NOW = 7
@@ -20,15 +21,13 @@ def _remembered(rounds: int, team: int, noise: PositionNoise) -> dict[str, Any]:
     shape = (rounds, BOTS, BOTS)
     memory = {
         "last_tick": np.full(shape, NOW),
-        "arrived_tick": np.full(shape, NEVER),
         "last_position": np.zeros((*shape, 3)),
-        "arrived_position": np.zeros((*shape, 3)),
     }
     hook = object()
     half = np.full((rounds, 2, 2), 0.5)
     env: Any = SimpleNamespace(
         seed=3,
-        config=SimpleNamespace(position_noise=noise),
+        config=SimpleNamespace(position_noise=noise, team_skills=TeamSkills()),
         batch=SimpleNamespace(
             hooks=(hook,),
             hook_state=[memory],
@@ -37,6 +36,8 @@ def _remembered(rounds: int, team: int, noise: PositionNoise) -> dict[str, Any]:
             state={"positions": np.zeros((rounds, BOTS, 3))},
         ),
         _memory=hook,
+        _told_tick=np.full(shape, NEVER),
+        _told_position=np.zeros((*shape, 3)),
         _remembered_cover=lambda *_: half,
         _glare_miss=lambda *_: half,
         _dark_share=lambda *_: half,
