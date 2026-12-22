@@ -215,6 +215,14 @@ def blind_strength(xp: Any, peak: Any, start: Any, length: Any, tick: Any) -> An
 # Seconds an agent remembers where it last saw an enemy or heard fire, for where it looks (interim, not read
 # from the game; the sight memory has no forget time of its own).
 VIEW_MEMORY: Final = 10.0
+# Where a bot turns that sees no enemy, as the game's own bots do (`CINSBotTacticalMonitor`, `CINSNextBot`). It looks
+# this many seconds at who hit it, and at an enemy that fires, the last only when its own last shot is `TURN_FIGHT`
+# seconds ago. An enemy it lost it follows for `TURN_LOST` seconds, within `TURN_RANGE` units.
+TURN_HIT: Final = 1.0
+TURN_SHOT: Final = 0.75
+TURN_FIGHT: Final = 5.0
+TURN_LOST: Final = 3.0
+TURN_RANGE: Final = 256.0
 
 
 def stand_in_yaw(xp: Any, yaw: Any, last: Any, positions: Any, sight: Any) -> Any:

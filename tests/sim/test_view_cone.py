@@ -1,4 +1,4 @@
-"""A bot sees an enemy only inside its view cone: 90 degrees while it remembers one it saw, and 150 degrees at rest."""
+"""A bot sees an enemy only inside its view cone: 90 degrees while its gun fires, and 150 degrees at rest."""
 
 from __future__ import annotations
 
@@ -27,9 +27,8 @@ from tests.sim.test_real_view import AREA, ENEMY, LEARNER, _env
 def test_a_bot_sees_the_enemy_that_its_level_0_turned_it_to(yaw: float, attacks: bool, seen: bool) -> None:
     """The line to the enemy (along x) is clear in each case."""
     env = _env(yaw)
-    last = np.asarray(env.batch.state["enemy_tick"])
-    env.batch.state["enemy_tick"] = np.full_like(last, int(env.batch.tick) if attacks else -1)
-    # The first tick of the step looks with this memory.
+    env.batch.state["fired_at"] = np.full_like(np.asarray(env.batch.state["fired_at"]), ENEMY if attacks else -1)
+    # The first tick of the step looks with the cone of the last tick's shots.
     _, sight, _ = env.batch._jit_sense(env.batch.state, env.batch.tick + 1)
     assert bool(np.asarray(sight)[0, LEARNER, ENEMY]) is seen
 
@@ -38,7 +37,8 @@ def test_a_bot_that_sees_an_enemy_remembers_the_tick() -> None:
     env = _env(0.0)
     env.step(_goto(env, int(env.batch.sim_map.areas[AREA].id)))
     assert int(np.asarray(env.batch.state["enemy_tick"])[0, LEARNER]) == int(env.batch.tick)
-    assert float(np.asarray(env.batch.state["view_cone"])[0, LEARNER]) == ATTACK_CONE
+    # Its gun has not fired, so it still looks with the wide cone.
+    assert float(np.asarray(env.batch.state["view_cone"])[0, LEARNER]) == IDLE_CONE
 
 
 def test_the_cone_ends_at_half_its_angle_on_each_side_and_height_does_not_count() -> None:

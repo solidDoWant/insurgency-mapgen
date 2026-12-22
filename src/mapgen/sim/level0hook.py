@@ -862,9 +862,11 @@ class Level0Hook:
         # A throw cancels the reload under way (`mapgen.sim.jaxguns.gun_tick`).
         batch.state["reload_cancel"] = np.zeros(batch.alive.shape, bool)
         # The order's fire mode, which the engagement's gun reads (`mapgen.sim.jaxguns.gun_tick`).
-        batch.state["fire_burst"] = np.zeros(batch.alive.shape, bool)
-        batch.state["fire_semi"] = np.zeros(batch.alive.shape, bool)
+        batch.state.update({name: np.zeros(batch.alive.shape, bool) for name in ("fire_burst", "fire_semi")})
         batch.state["view"] = np.full((*batch.alive.shape, 2), np.nan, np.float32)
+        # Where a bot turns that sees no enemy (`JaxBatch._turns`).
+        batch.state["turn_point"] = np.zeros((*batch.alive.shape, 3), np.float32)
+        batch.state.update({name: np.full(batch.alive.shape, -1, np.int32) for name in ("turn_until", "turn_enemy")})
         # The pitch this tick's bullets and blasts set each agent's view punch to (`mapgen.sim.viewpunch`; NaN: none),
         # which the engagement and the explosives write and the learners' next step takes.
         batch.state.update({k: np.full(batch.alive.shape, np.nan, np.float32) for k in ("bullet_punch", "blast_punch")})
@@ -1394,7 +1396,8 @@ class Level0Hook:
         their policy chose (or of the route the host set, `JaxBatch.set_route`), read from the area they stand in,
         and to the goal once there. The stance and the aimed agent are the policy's orders (`TeamOrders`, in the
         policies' state `own`); with no aimed agent a bot looks at the first enemy it sees, and with none in sight to
-        where it last saw one or heard fire (`remembered_view_point`), when level 1 keeps those. A scripted bot fires
+        an enemy it lost, that hit it or that fires (`JaxBatch._turns`), else to where it last saw one or heard fire
+        (`remembered_view_point`), when level 1 keeps those. A scripted bot fires
         when its policy says so (a passive opponent never does); the engagement's own rule (an enemy in sight past the
         reaction time) then decides each round."""
         s = self._players[self._learners :]
@@ -1419,6 +1422,7 @@ class Level0Hook:
         fires = jnp.zeros(agents, jnp.bool_)
         errors = jnp.zeros((agents, 3), jnp.float32)
         looks = jnp.zeros((agents, 4), jnp.float32)
+        own_rule = jnp.zeros(agents, jnp.bool_)
         for team in self.scripted_teams:
             players = jnp.asarray(self.policies._players[team])
             stance = stance.at[players].set(own[f"stance.{team}"].astype(jnp.int32))
@@ -1429,6 +1433,7 @@ class Level0Hook:
                 errors = errors.at[players].set(given)
             if f"look.{team}" in own:
                 looks = looks.at[players].set(own[f"look.{team}"])
+                own_rule = own_rule.at[players].set(True)
         first_seen = jnp.where(seen.any(axis=-1), jnp.argmax(seen, axis=-1), -1)
         fast = batch.hurries(core)[s] if "hurry_over" in core else jnp.bool_(False)
         idles = idle_intents(s.shape[0])
@@ -1453,6 +1458,13 @@ class Level0Hook:
             foot = self._ladder_aims[jnp.argmax(rows, axis=-1)]
             takes = rows.any(axis=-1)
             idles = idles._replace(has_move_point=takes, move_point=jnp.where(takes[:, None], foot, 0.0))
+        # Its own rule of this kind, which its policy orders, comes in the next lines for a bot of the game.
+        turned = (core["turn_until"] >= tick) & ~own_rule
+        eyes = core["turn_point"][s] + jnp.asarray([0.0, 0.0, STAND_EYE_HEIGHT], jnp.float32)
+        idles = idles._replace(
+            has_aim_point=idles.has_aim_point | turned[s],
+            aim_point=jnp.where(turned[s][:, None], eyes, idles.aim_point),
+        )
         # A stock bot's own rule says where it looks; the view memory is for the others.
         turns = looks[s, 0] > 0.0
         errors = jnp.where((looks[:, 0] > 0.0)[:, None], errors.at[:, 1:].set(0.0), errors)
