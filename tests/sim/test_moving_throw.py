@@ -77,15 +77,17 @@ def _team(goal: int, target: int) -> JaxTeam:
 
 
 def _batch(
-    goal: int, *, blind_from: int | None = None, bucket: bool = False, target: int = TARGET
+    goal: int, *, blind_from: int | None = None, bucket: bool = False, target: int = TARGET, throwers: int = 1
 ) -> tuple[JaxBatch, explosives.ExplosiveTables]:
-    """A round of one thrower, who asks for its one frag at `target` from the area it starts in, and one enemy."""
+    """A round of throwers, who each ask for their one frag at `target` from the area they start in, and one enemy."""
     sim = _map(blind_from)
-    agents = [AgentSpec(ATTACK, ((START,),)), AgentSpec(DEFEND, ((_id(7, 13),),))]
+    agents = [*[AgentSpec(ATTACK, ((START,),))] * throwers, AgentSpec(DEFEND, ((_id(7, 13),),))]
     tables = explosives.build_tables(sim, OPEN_FIELD)
     hooks = (
         JaxPolicies(sim, {ATTACK: _team(goal, target)}, [START, END]),
-        JaxExplosives(tables, [{"frag": 1}, {}], features=ExplosiveFeatures(frag=True), policy_throws=True),
+        JaxExplosives(
+            tables, [*[{"frag": 1}] * throwers, {}], features=ExplosiveFeatures(frag=True), policy_throws=True
+        ),
     )
     batch = JaxBatch(
         sim,
@@ -148,6 +150,17 @@ def test_a_player_who_runs_sideways_lands_its_grenade_sideways(bucket: bool) -> 
     # The blast is over the area it moved to, so that area decides whom it reaches.
     assert moving_area == _id(6, int(moving[1] // SIDE))
     assert moving_area != TARGET
+
+
+def test_two_grenades_that_leave_on_the_same_tick_both_move_with_their_throwers() -> None:
+    batch, _ = _batch(END, throwers=2)
+    for _ in range(60):
+        batch.step()
+    own = batch.hook_state[1]
+    released = np.asarray(own["land_release"])[0, SLOT : SLOT + 2]
+    assert released[0] == released[1] >= 0
+    # The table's point is at y = 250, the centre of the target.
+    assert (np.asarray(own["land_point"])[0, SLOT : SLOT + 2, 1] > 310.0).all()
 
 
 def test_a_wall_stops_the_grenade_of_a_moving_thrower() -> None:
