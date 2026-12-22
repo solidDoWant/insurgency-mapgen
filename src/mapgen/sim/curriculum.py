@@ -1132,7 +1132,7 @@ LEVEL1_MANY_V_MANY: Final = _level1("level1-2-many-v-many", LEVEL1_1V1.name, rep
 LEVEL1_RESPAWNS: Final = _level1(
     "level1-3-many-v-many-respawns",
     LEVEL1_MANY_V_MANY.name,
-    replace(_LEVEL1_FEATURES, teammates=True, respawns=True, loadout_variety=True, drops=True),
+    replace(_LEVEL1_FEATURES, teammates=True, respawns=True, training_waves=True, loadout_variety=True, drops=True),
 )
 
 # The respawn stage with fire on: a molotov and an incendiary are explosive kinds, a scripted opponent throws them
@@ -1145,6 +1145,7 @@ LEVEL1_FIRE: Final = _level1(
         _LEVEL1_FEATURES,
         teammates=True,
         respawns=True,
+        training_waves=True,
         loadout_variety=True,
         drops=True,
         explosives=replace(_LEVEL1_FEATURES.explosives, fire=True),

@@ -502,6 +502,33 @@ rows:
     parity_case: unguarded
     used_by: [level1, level2]
     owner: "#50"
+  - id: round.no_waves
+    rule: Checkpoint has no reinforcement waves. A dead player waits for the next capture.
+    source: engine
+    value: "`CheckReinforcementWaves` runs in other modes only, so the `mp_wave_*` cvars do nothing (server library sha256 5d7fa541). The waves of `TrainingWaves` are a training switch of level 1."
+    implemented_at: [mapgen.sim.jaxbatch.JaxCheckpointRules]
+    engine_check: tests/sim/test_checkpoint.py::test_the_dead_stay_dead_while_no_point_is_taken
+    parity_case: none
+    used_by: [level2]
+    owner: "#4313"
+  - id: round.capture_respawn
+    rule: When a point is taken and the round goes on, the dead of both teams respawn at the next spawns. After a counterattack they respawn when it ends.
+    source: engine
+    value: "`CINSRules_Checkpoint::OnPointChangeTeam`, then `Advance` (server library sha256 5d7fa541). The last capture respawns nobody."
+    implemented_at: [mapgen.sim.jaxbatch.JaxCheckpointRules]
+    engine_check: tests/sim/test_checkpoint.py::test_a_capture_brings_back_the_dead_of_both_teams_at_the_next_spawns
+    parity_case: none
+    used_by: [level2]
+    owner: "#4313"
+  - id: round.capture_heal
+    rule: A capture gives each living player of the capturing team half of its missing health.
+    source: engine
+    value: "(100 - health) / 2, rounded down to a whole point, in `CINSRules_Checkpoint::OnPointChangeTeam` (server library sha256 5d7fa541). The game skips stock bots, but not our puppets."
+    implemented_at: [mapgen.sim.jaxbatch.JaxCheckpointRules]
+    engine_check: tests/sim/test_checkpoint.py::test_a_capture_gives_living_attackers_half_of_their_missing_health
+    parity_case: none
+    used_by: [level2]
+    owner: "#4313"
   - id: round.preround
     rule: The game stops movement and blocks damage for a time before the round starts.
     source: not_modelled
@@ -523,7 +550,7 @@ rows:
   - id: settings.ranges
     rule: Each game setting has a low, a centre and a high value, and the ends of the range are not all tied to a source.
     source: model_choice
-    value: "ends of `SETTING_RANGES` are model choices, except where a stock server value is cited"
+    value: "ends of `SETTING_RANGES` are model choices, except where a stock server value is cited. Reinforcement waves have no range: checkpoint has none (`round.no_waves`)"
     implemented_at: [mapgen.sim.settings.SETTING_RANGES]
     engine_check: none
     parity_case: unguarded

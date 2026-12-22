@@ -39,7 +39,7 @@ from mapgen.sim.level1env import (
 )
 from mapgen.sim.level1exam import Outcome, Task
 from mapgen.sim.limits import SHARE_DELAY
-from mapgen.sim.settings import ROUND_SERVER, Concealment, Darkness, Glare, HealthNoise, PositionNoise
+from mapgen.sim.settings import ROUND_SERVER, Concealment, Darkness, Glare, HealthNoise, PositionNoise, TrainingWaves
 from mapgen.sim.teamchannels import CHANNELS
 from tests.sim.test_level1env import _region_map, _tables
 
@@ -153,9 +153,9 @@ def _kill_first_learner(env: Level1Env) -> None:
     env.batch.state["alive"] = alive
 
 
-def _episode(**settings: Any) -> Level1Episode:
+def _episode(**waves: Any) -> Level1Episode:
     base = sample_episode(Level1Config(stage=LEVEL1[RESPAWNS].stage), 3, 6)
-    return Level1Episode(base.knobs, replace(ROUND_SERVER, **settings))
+    return Level1Episode(base.knobs, ROUND_SERVER, TrainingWaves(**waves))
 
 
 def test_a_dead_bot_respawns_in_a_spawn_area_when_the_wave_is_called() -> None:

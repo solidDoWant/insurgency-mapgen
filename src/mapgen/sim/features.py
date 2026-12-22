@@ -3,7 +3,10 @@
 Each curriculum stage turns on only what it teaches. A switch that is off means the
 run has none of that feature:
 
-- `respawns`: off, no team gets a reinforcement wave (every wave count is zero).
+- `respawns`: off, nobody respawns. On, the game settings decide: the dead of both teams respawn at a capture.
+- `training_waves`: on, dead agents come back in reinforcement waves (`mapgen.sim.settings.TrainingWaves`). The game
+  has none in this mode; they keep a fight going on a region with nothing to capture. It needs `respawns`, and it is
+  not part of the scenario: the level-1 environment reads the switch.
 - `counterattacks`: off, a capture never starts a counterattack, whatever the game
   settings say. On, the game settings decide, as before.
 - `objectives`: `all` plays the map's stages as they are. `none` keeps the stages and
@@ -76,6 +79,7 @@ class Features:
     """The feature switches of one scenario."""
 
     respawns: bool = True
+    training_waves: bool = False
     counterattacks: bool = True
     objectives: str = "all"
     stages: int | None = None
@@ -96,18 +100,13 @@ class Features:
             raise FeaturesError(f"objectives must be one of {list(OBJECTIVES)}, not {self.objectives!r}")
         if self.stages is not None and self.stages < 1:
             raise FeaturesError(f"stages must be at least 1 or None, not {self.stages!r}")
+        if self.training_waves and not self.respawns:
+            raise FeaturesError("training_waves needs respawns")
 
     def game_settings(self, settings: GameSettings) -> GameSettings:
         """The game settings with the switched-off respawns and counterattacks taken out."""
         if not self.respawns:
-            settings = replace(
-                settings,
-                wave_count_attackers=0,
-                wave_count_defenders=0,
-                wave_count_defenders_per_obj=0,
-                wave_capture_increment=0,
-                respawn_mode="waves",
-            )
+            settings = replace(settings, capture_respawns=False, respawn_mode="game")
         if not self.counterattacks:
             settings = replace(settings, counterattack_disable=True)
         return settings
@@ -133,6 +132,7 @@ class Features:
         if (
             replace(
                 self,
+                training_waves=False,
                 explosives=ExplosiveFeatures(),
                 flash=False,
                 loadout_variety=False,

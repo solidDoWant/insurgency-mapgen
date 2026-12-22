@@ -28,7 +28,7 @@ FIXTURE = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint"
 
 @pytest.fixture(autouse=True)
 def _small_sweeps(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(level2exam, "SWEEP_NUMERIC", ("wave_count_attackers",))
+    monkeypatch.setattr(level2exam, "SWEEP_NUMERIC", ("capture_time",))
     monkeypatch.setattr(level2exam, "SETTING_SWITCHES", ("bm2_respawn",))
 
 

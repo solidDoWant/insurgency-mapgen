@@ -50,17 +50,9 @@ class GameSettings:
     # Model choice, not a cvar: seconds the counterattack's round clock runs past its delay and duration (the
     # game shows about mp_checkpoint_counterattack_duration plus 10 s), so a counterattack ends before its clock.
     counterattack_clock_extra: float = 10.0
-    # mp_wave_count_attackers, mp_wave_count_defenders, mp_wave_count_defenders_per_obj: reinforcement waves.
-    wave_count_attackers: int = 10
-    wave_count_defenders: int = 20
-    wave_count_defenders_per_obj: int = 5
-    # mp_wave_dpr_attackers, mp_wave_dpr_defenders and their _finale values: the dead ratio that calls a wave.
-    wave_dpr_attackers: float = 0.2
-    wave_dpr_defenders: float = 0.2
-    wave_dpr_attackers_finale: float = 0.1
-    wave_dpr_defenders_finale: float = 0.1
-    # mp_wave_capture_increment: waves the attackers get for each capture.
-    wave_capture_increment: int = 0
+    # The dead of both teams respawn when a stage is taken and the round goes on (the engine's rule; no cvar). Off
+    # only for a curriculum stage that switches respawns off (`mapgen.sim.features`).
+    capture_respawns: bool = True
     # mp_roundtime: seconds for each objective (the game resets the clock at each capture; the game default is
     # 210, our servers use 900).
     round_time: float = 900.0
@@ -69,16 +61,17 @@ class GameSettings:
     preround_time: float = 15.0
     # Model choice: seconds an attacker must stay at a cache to destroy it.
     cache_destroy_time: float = 5.0
-    # bm2_respawn placement of the defenders' waves (the owner's servers). Off: they appear in the stage's spawn zone.
+    # bm2_respawn placement of the defenders that respawn (the owner's servers). Off: they appear in the stage's spawn
+    # zone.
     bm2_respawn: bool = False
     # sm_botspawn_objmax, sm_botspawn_next (kept for the plugin's retry step), sm_botspawn_capped.
     bm2_objmax: float = 400.0
     bm2_retry_step: float = 50.0
     bm2_retry_extra: float = 350.0
     bm2_capped: float = 500.0
-    # How the defenders respawn. "waves": the game's waves (above). "lives": the bm2_respawn plugin's shared pool
-    # of lives, one bot at a time (`mapgen.sim.checkpoint`); the attackers keep their waves.
-    respawn_mode: str = "waves"
+    # How the defenders respawn. "game": the game's rule, at a capture (`capture_respawns`). "lives": the bm2_respawn
+    # plugin's shared pool of lives, one bot at a time (`mapgen.sim.checkpoint`); the attackers keep the game's rule.
+    respawn_mode: str = "game"
     # sm_respawn_lives_team_ins_player_count_NN: lives in the defenders' pool for each attacker (our servers: 15).
     lives_per_player: int = 15
     # sm_respawn_delay_team_ins: seconds from a bot's death to its respawn.
@@ -106,7 +99,28 @@ class GameSettings:
             raise SettingsError(f"reinforce_multiplier must be at least 1, not {self.reinforce_multiplier!r}")
 
 
-RESPAWN_MODES: Final = ("waves", "lives")
+RESPAWN_MODES: Final = ("game", "lives")
+
+
+@dataclass(frozen=True)
+class TrainingWaves:
+    """Reinforcement waves, a training aid that keeps a fight going on a region with nothing to capture.
+
+    They are not a game setting: the checkpoint mode never calls a wave, whatever the server's `mp_wave_*` cvars
+    say. The curriculum switch `mapgen.sim.features.Features.training_waves` turns them on for a stage. When the
+    dead share of a team reaches its ratio and the team has waves left, every dead agent of the team respawns in
+    the active stage's spawn zone.
+    """
+
+    # The waves of each team, and the most the defenders call in one stage.
+    wave_count_attackers: int = 10
+    wave_count_defenders: int = 20
+    wave_count_defenders_per_obj: int = 5
+    # The dead share of a team that calls a wave, and the share in the last stage.
+    wave_dpr_attackers: float = 0.2
+    wave_dpr_defenders: float = 0.2
+    wave_dpr_attackers_finale: float = 0.1
+    wave_dpr_defenders_finale: float = 0.1
 
 
 ROUND_SERVER: Final = GameSettings()
@@ -477,29 +491,6 @@ SETTING_RANGES: Final[dict[str, SettingRange]] = {
         f"{_BINARY} 120",
         "owner plugin bm2_respawn.sp sm_respawn_final_counter_dur_sec default 180",
     ),
-    "wave_count_attackers": SettingRange(
-        5, 10, 20, f"{_STOCK_PVP} mp_wave_count_attackers", f"{_EST} (no stock default read)"
-    ),
-    "wave_count_defenders": SettingRange(
-        10, 20, 40, f"{_EST} (no stock default read)", f"{_EST} (no stock default read)"
-    ),
-    "wave_count_defenders_per_obj": SettingRange(
-        2, 5, 10, f"{_EST} (no stock default read)", f"{_EST} (no stock default read)"
-    ),
-    "wave_dpr_attackers": SettingRange(
-        0.1,
-        0.2,
-        0.4,
-        "owner cfg server_survival.cfg mp_wave_dpr_attackers",
-        f"{_EST} ({_OWNER_CHECKPOINT} test mp_wave_dpr_attackers 0.2)",
-    ),
-    "wave_dpr_defenders": SettingRange(
-        0.1, 0.2, 0.4, f"{_EST} (no stock default read)", f"{_EST} (no stock default read)"
-    ),
-    "wave_dpr_attackers_finale": SettingRange(0.05, 0.1, 0.2, f"{_EST} ({_BINARY} 0.1)", f"{_EST} ({_BINARY} 0.1)"),
-    "wave_dpr_defenders_finale": SettingRange(
-        0.05, 0.1, 0.2, f"{_EST} (no stock default read)", f"{_EST} (no stock default read)"
-    ),
     "round_time": SettingRange(
         210.0,
         900.0,
@@ -509,12 +500,33 @@ SETTING_RANGES: Final[dict[str, SettingRange]] = {
     ),
 }
 
+_TRAINING: Final = "estimate: a training choice, not a game setting"
+
+# The ranges the waves of a training stage are drawn from, by `TrainingWaves` field.
+TRAINING_WAVE_RANGES: Final[dict[str, SettingRange]] = {
+    "wave_count_attackers": SettingRange(5, 10, 20, _TRAINING, _TRAINING),
+    "wave_count_defenders": SettingRange(10, 20, 40, _TRAINING, _TRAINING),
+    "wave_count_defenders_per_obj": SettingRange(2, 5, 10, _TRAINING, _TRAINING),
+    "wave_dpr_attackers": SettingRange(0.1, 0.2, 0.4, _TRAINING, _TRAINING),
+    "wave_dpr_defenders": SettingRange(0.1, 0.2, 0.4, _TRAINING, _TRAINING),
+    "wave_dpr_attackers_finale": SettingRange(0.05, 0.1, 0.2, _TRAINING, _TRAINING),
+    "wave_dpr_defenders_finale": SettingRange(0.05, 0.1, 0.2, _TRAINING, _TRAINING),
+}
+
 # The on/off settings: each takes both values.
 SETTING_SWITCHES: Final[tuple[str, ...]] = ("counterattack_disable", "counterattack_always", "bm2_respawn")
 
 
-def _field_types() -> dict[str, type]:
-    return {f.name: type(getattr(ROUND_SERVER, f.name)) for f in fields(GameSettings)}
+def _field_types(of: GameSettings | TrainingWaves = ROUND_SERVER) -> dict[str, type]:
+    return {f.name: type(getattr(of, f.name)) for f in fields(of)}
+
+
+def _draw(rng: random.Random, ranges: dict[str, SettingRange], kinds: dict[str, type]) -> dict[str, object]:
+    """One value of each range, uniform in it, whole for an integer field, drawn in the order of the names."""
+    return {
+        name: rng.randint(int(r.low), int(r.high)) if kinds[name] is int else rng.uniform(r.low, r.high)
+        for name, r in sorted(ranges.items())
+    }
 
 
 def setting_points(name: str) -> tuple[float, float, float]:
@@ -538,11 +550,12 @@ def sample_settings(seed: int, base: GameSettings = ROUND_SERVER) -> GameSetting
     The same seed gives the same draw. Settings not in the tables keep their value from `base`.
     """
     rng = random.Random(seed)
-    kinds = _field_types()
-    values: dict[str, object] = {}
-    for name in sorted(SETTING_RANGES):
-        r = SETTING_RANGES[name]
-        values[name] = rng.randint(int(r.low), int(r.high)) if kinds[name] is int else rng.uniform(r.low, r.high)
+    values = _draw(rng, SETTING_RANGES, _field_types())
     for name in SETTING_SWITCHES:
         values[name] = rng.random() < 0.5
-    return replace(base, **values)
+    return replace(base, **values)  # type: ignore[arg-type]
+
+
+def sample_training_waves(seed: int) -> TrainingWaves:
+    """Draw the training waves of one episode, each field uniform in its range. The same seed gives the same draw."""
+    return TrainingWaves(**_draw(random.Random(seed), TRAINING_WAVE_RANGES, _field_types(TrainingWaves())))  # type: ignore[arg-type]

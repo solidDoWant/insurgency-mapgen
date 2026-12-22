@@ -100,10 +100,40 @@ def test_an_environment_plays_with_the_switches_its_stage_declares() -> None:
     one = Level2Env(sim, CONFIG, 1)
     assert len(one.sim_map.stages) == 1
     assert one.settings.counterattack_disable
-    assert one.settings.wave_count_attackers > 0
+    assert one.settings.capture_respawns
+    assert one.rules.waves is None
     last = Level2Env(sim, replace(CONFIG, stage=LEVEL2_STAGES[4]), 1)
     assert len(last.sim_map.stages) == len(sim.stages)
     assert last.settings.counterattack_disable is False
+
+
+def test_in_a_stage_with_objectives_the_dead_come_back_when_the_point_is_taken_and_not_before() -> None:
+    env = Level2Env(_sim(), replace(CONFIG, stage=LEVEL2_STAGES[2]), 1)
+    first, second = env.sim_map.stages[:2]
+    assert first.objective is not None
+    assert second.attacker_spawn is not None
+    assert second.defender_spawn is not None
+    zone = first.objective.nav_areas[0]
+    # Attacker 0 stands in the zone; attacker 1 and defender 0 (agent 3) are dead.
+    env.batch.place(np.array([[True] + [False] * 5] * 2), np.full((2, 6), zone))
+    down = np.array(env.batch.state["alive"])
+    down[:, [1, 3]] = False
+    env.batch.state["alive"] = down
+    for _ in range(20):
+        env.tick()
+    assert not np.asarray(env.batch.state["alive"])[:, [1, 3]].any()
+    assert (np.asarray(env.batch.state["stage"]) == 0).all()
+    index = env.batch.hooks.index(env.rules)
+    env.batch.hook_state[index]["progress"] = np.full(2, 0.9999, np.float32)
+    stood = np.array(env.batch.positions)
+    env.tick()
+    assert (np.asarray(env.batch.state["stage"]) == 1).all()
+    assert np.asarray(env.batch.state["alive"])[:, [1, 3]].all()
+    ids = np.asarray(env.batch.area_ids)
+    assert set(ids[:, 1].tolist()) <= set(second.attacker_spawn.nav_areas)
+    assert set(ids[:, 3].tolist()) <= set(second.defender_spawn.nav_areas)
+    # The living attacker is where it was, give or take one tick of walking.
+    assert np.linalg.norm(env.batch.positions[:, 0] - stood[:, 0], axis=-1).max() < 30.0
 
 
 def test_a_stage_with_no_cache_on_a_map_without_one_is_refused() -> None:

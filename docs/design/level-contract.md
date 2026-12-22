@@ -119,7 +119,7 @@ Three facts are open and need the operator: the live bot budget (which of `sm_su
 
 ### 3.2 Class handoff
 
-Level 2 sets the class of each bot at each respawn wave, within `SquadLimits` (`clamp_mix`). Level 1 chooses the kit. Level 1 sees the class as the stats of what it allows, never as a template id. A class change for a living bot waits for its respawn. A "carry" hint on the class order is decided later, from the explosive shares for each class that the level-1 exam reports.
+Level 2 sets the class of each bot at each respawn, within `SquadLimits` (`clamp_mix`). Level 1 chooses the kit. Level 1 sees the class as the stats of what it allows, never as a template id. A class change for a living bot waits for its respawn. A "carry" hint on the class order is decided later, from the explosive shares for each class that the level-1 exam reports.
 
 ### 3.3 The kit head
 

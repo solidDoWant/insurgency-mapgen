@@ -116,6 +116,7 @@ The later stages add teammates, respawns and kit choices.
 | suppression | on when it exists | on when it exists | on when it exists |
 | teammates (and friendly fire) | off | on | on |
 | respawns | off | off | on |
+| training waves (reinforcement waves, which the game does not have in checkpoint) | off | off | on |
 | counterattacks | off | off | off |
 | objectives | `none` | `none` | `none` |
 | resupply | off | off | on |

@@ -345,12 +345,12 @@ class KillLog:
         }
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
-        # The rules hook runs before the probes and a respawn wave can put a victim back on its feet in the
+        # The rules hook runs before the probes and a respawn can put a victim back on its feet in the
         # tick it died, so a rise in the respawn count is a death too.
         died = own["was_alive"] & (~core["alive"] | (core["respawns"] > own["respawns"]))
         slot = own["count"] + jnp.cumsum(died) - 1
         slot = jnp.where(died & (slot < MAX_KILLS), slot, MAX_KILLS)
-        # A wave moves the victim to the respawn point, so a victim whose respawn count rose is logged where it
+        # A respawn moves the victim to the respawn point, so a victim whose respawn count rose is logged where it
         # stood at the end of the last tick.
         revived = core["respawns"] > own["respawns"]
         where = jnp.where(revived[:, None], own["last_xy"], core["positions"][:, :2])

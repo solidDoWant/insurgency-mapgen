@@ -40,7 +40,7 @@ def _sim() -> SimMap:
 @pytest.fixture(autouse=True)
 def _small_sweeps(monkeypatch: pytest.MonkeyPatch) -> None:
     """One setting with a range stands in for the listed ones, which have no range yet."""
-    monkeypatch.setattr(level1exam, "LISTED_SETTINGS", {"wave_count_attackers": ("wave_count_attackers", False)})
+    monkeypatch.setattr(level1exam, "LISTED_SETTINGS", {"capture_time": ("capture_time", False)})
 
 
 def _run(
@@ -179,10 +179,10 @@ def test_a_policy_no_stronger_than_the_warm_start_does_not_pass() -> None:
 
 def test_listed_settings_without_a_range_are_reported_not_swept_and_do_not_fail() -> None:
     plan, skipped = level1exam.sweep_plan(CONFIG)
-    assert plan == ("wave_count_attackers",)
+    assert plan == ("capture_time",)
     assert skipped == {}
     listed = {n: (n, False) for n in ("bot_damage", "respawn_delay")}
-    listed["respawn_delay"] = ("wave_count_attackers", True)
+    listed["respawn_delay"] = ("capture_time", True)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(level1exam, "LISTED_SETTINGS", listed)
         plan, skipped = level1exam.sweep_plan(CONFIG)

@@ -88,8 +88,6 @@ SWEEP_NUMERIC: Final = (
     "capture_time",
     "counterattack_delay",
     "counterattack_duration",
-    "wave_count_attackers",
-    "wave_count_defenders",
 )
 BENCHMARK_MARGIN: Final = 0.05
 CELL_SLACK: Final = 0.15
