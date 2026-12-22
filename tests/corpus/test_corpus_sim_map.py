@@ -9,7 +9,7 @@ import networkx as nx
 import pytest
 
 from mapgen.corpus.roles import STOCK_MAPS
-from mapgen.sim.map import MAX_RANGE, PAIR_SAMPLE, SimMap, SimStage, build_sim_map
+from mapgen.sim.map import MAX_RANGE, PAIR_SAMPLE, Movement, SimMap, SimStage, build_sim_map
 from mapgen.sim.reach import stages_without_route
 from mapgen.sim.regions import load_sources
 from tests.corpus.passes import run_per_map
@@ -27,7 +27,7 @@ EXCEPTIONS = {
 }
 
 
-def unresolved(sim: SimMap, stage: SimStage, movement: str) -> list[str]:
+def unresolved(sim: SimMap, stage: SimStage, movement: Movement) -> list[str]:
     """What in the stage does not resolve to nav areas joined by a directed walk of `movement` from the attackers'
     spawn."""
     graph = sim.graph(movement)
@@ -67,9 +67,7 @@ def test_every_stock_map_builds_and_its_stages_resolve(corpus_dir: Path, corpus_
     assert not failures, failures
 
 
-def test_every_objective_can_be_reached_on_the_map_as_played(
-    corpus_dir: Path, corpus_maps: list[str]
-) -> None:
+def test_every_objective_can_be_reached_on_the_map_as_played(corpus_dir: Path, corpus_maps: list[str]) -> None:
     names = [name for name in corpus_maps if name in STOCK_MAPS]
     if not names:
         pytest.skip("no stock map among the corpus maps")

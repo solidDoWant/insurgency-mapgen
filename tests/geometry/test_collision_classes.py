@@ -286,6 +286,8 @@ def test_a_wall_toggle_stands_as_compiled_whatever_its_angles_say() -> None:
 @pytest.mark.parametrize(("classname", "turned"), [("func_wall", False), ("func_brush", True)])
 def test_only_a_func_wall_loses_its_angles(classname: str, turned: bool) -> None:
     def low(**keys: str) -> Any:
-        return mesh_from_brushes(collision_brushes(_as_entity(classname, **keys))).vertices.min(axis=0).round(3).tolist()
+        return (
+            mesh_from_brushes(collision_brushes(_as_entity(classname, **keys))).vertices.min(axis=0).round(3).tolist()
+        )
 
     assert (low() != low(angles="0 45 0")) == turned
