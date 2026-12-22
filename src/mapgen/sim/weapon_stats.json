@@ -2543,10 +2543,10 @@
     "recoil_lateral_hi": {
       "hi": 5.2,
       "kind": "linear",
-      "lo": 0.105
+      "lo": 0.3
     },
     "recoil_lateral_lo": {
-      "hi": -0.07,
+      "hi": -0.2,
       "kind": "linear",
       "lo": -4.0
     },
@@ -2573,12 +2573,12 @@
     "recoil_vertical_hi": {
       "hi": 10.75,
       "kind": "linear",
-      "lo": 0.6
+      "lo": 1.25
     },
     "recoil_vertical_lo": {
       "hi": 10.0,
       "kind": "linear",
-      "lo": 0.48
+      "lo": 0.975
     },
     "reload_empty": {
       "hi": 11.9285,
@@ -4328,8 +4328,6 @@
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
       "values": {
-        "recoil/recoil_lateral_frac": 0.7,
-        "recoil/recoil_vertical_frac": 0.85,
         "weight": 2.0
       }
     },
@@ -4422,8 +4420,6 @@
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
       "values": {
-        "recoil/recoil_lateral_frac": 0.8,
-        "recoil/recoil_vertical_frac": 0.7,
         "weight": 0.0
       }
     },
@@ -4440,9 +4436,7 @@
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
       "values": {
-        "length": 22.0,
-        "recoil/recoil_lateral_frac": 1.0,
-        "recoil/recoil_vertical_frac": 0.8
+        "length": 22.0
       }
     },
     "barrel_silencer_heavy": {
@@ -4774,10 +4768,7 @@
       "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
-      "values": {
-        "recoil/recoil_lateral_frac": 1.0,
-        "recoil/recoil_vertical_frac": 0.8
-      }
+      "values": {}
     },
     "base_flashlight": {
       "abilities": [
@@ -4817,10 +4808,7 @@
       "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
-      "values": {
-        "recoil/recoil_lateral_frac": 0.8,
-        "recoil/recoil_vertical_frac": 0.7
-      }
+      "values": {}
     },
     "base_lasersight": {
       "abilities": [
@@ -4874,10 +4862,7 @@
       "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "stock",
-      "values": {
-        "recoil/recoil_lateral_frac": 0.8,
-        "recoil/recoil_vertical_frac": 0.5
-      }
+      "values": {}
     },
     "base_silencer": {
       "abilities": [
@@ -7112,8 +7097,6 @@
       "scope_by_weapon": {},
       "upgrade_slot": "stock",
       "values": {
-        "recoil/recoil_lateral_frac": 0.8,
-        "recoil/recoil_vertical_frac": 0.5,
         "weight": 0.0
       }
     },
@@ -7136,8 +7119,6 @@
       "scope_by_weapon": {},
       "upgrade_slot": "stock",
       "values": {
-        "recoil/recoil_lateral_frac": 0.8,
-        "recoil/recoil_vertical_frac": 0.5,
         "weight": 0.0
       }
     },
@@ -7169,10 +7150,7 @@
       "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
-      "values": {
-        "recoil/recoil_lateral_frac": 0.8,
-        "recoil/recoil_vertical_frac": 0.9
-      }
+      "values": {}
     },
     "trijicon_optics": {
       "abilities": [],
@@ -7263,10 +7241,7 @@
       "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
-      "values": {
-        "recoil/recoil_lateral_frac": 0.6,
-        "recoil/recoil_vertical_frac": 0.75
-      }
+      "values": {}
     },
     "underbarrel_foldingforegrip_sec2": {
       "abilities": [
@@ -7295,10 +7270,7 @@
       "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
-      "values": {
-        "recoil/recoil_lateral_frac": 0.6,
-        "recoil/recoil_vertical_frac": 0.75
-      }
+      "values": {}
     },
     "underbarrel_foregrip_ins1": {
       "abilities": [
@@ -7322,10 +7294,7 @@
       "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
-      "values": {
-        "recoil/recoil_lateral_frac": 0.7,
-        "recoil/recoil_vertical_frac": 0.85
-      }
+      "values": {}
     },
     "underbarrel_foregrip_ins2": {
       "abilities": [
@@ -7341,10 +7310,7 @@
       "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
-      "values": {
-        "recoil/recoil_lateral_frac": 0.7,
-        "recoil/recoil_vertical_frac": 0.85
-      }
+      "values": {}
     },
     "underbarrel_foregrip_mk18_m0": {
       "abilities": [
@@ -7361,8 +7327,6 @@
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
       "values": {
-        "recoil/recoil_lateral_frac": 0.7,
-        "recoil/recoil_vertical_frac": 0.85,
         "weight": 2.0
       }
     },
@@ -7380,10 +7344,7 @@
       "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
-      "values": {
-        "recoil/recoil_lateral_frac": 0.7,
-        "recoil/recoil_vertical_frac": 0.85
-      }
+      "values": {}
     },
     "underbarrel_foregrip_scar": {
       "abilities": [
@@ -7399,10 +7360,7 @@
       "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
-      "values": {
-        "recoil/recoil_lateral_frac": 0.7,
-        "recoil/recoil_vertical_frac": 0.85
-      }
+      "values": {}
     },
     "underbarrel_foregrip_sec1": {
       "abilities": [
@@ -7431,10 +7389,7 @@
       "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
-      "values": {
-        "recoil/recoil_lateral_frac": 0.7,
-        "recoil/recoil_vertical_frac": 0.85
-      }
+      "values": {}
     },
     "underbarrel_foregrip_sec2": {
       "abilities": [
@@ -7464,10 +7419,7 @@
       "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
-      "values": {
-        "recoil/recoil_lateral_frac": 0.7,
-        "recoil/recoil_vertical_frac": 0.85
-      }
+      "values": {}
     },
     "underbarrel_foregrip_thompson": {
       "abilities": [
@@ -7483,10 +7435,7 @@
       "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
-      "values": {
-        "recoil/recoil_lateral_frac": 0.7,
-        "recoil/recoil_vertical_frac": 0.85
-      }
+      "values": {}
     },
     "underbarrel_gp25_he": {
       "abilities": [],
@@ -7532,10 +7481,7 @@
       "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
-      "values": {
-        "recoil/recoil_lateral_frac": 0.7,
-        "recoil/recoil_vertical_frac": 0.85
-      }
+      "values": {}
     },
     "underbarrel_m203_he": {
       "abilities": [],
@@ -7651,10 +7597,7 @@
       "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
-      "values": {
-        "recoil/recoil_lateral_frac": 0.7,
-        "recoil/recoil_vertical_frac": 0.85
-      }
+      "values": {}
     },
     "weapon_mod_m18_impact": {
       "abilities": [],
