@@ -3077,7 +3077,7 @@ void MeasureWallAct(int client, int &buttons, float elapsed)
         buttons |= INS_RELOAD;
         g_measureStep = 1;
     }
-    else if (clip > 0 && !triggerDown && WeaponReady(weapon) && !InReload(weapon)
+    else if (clip > 0 && !triggerDown && CanFire(client, weapon) && !InReload(weapon)
         && (!g_tryRange[t] || ((g_tryBurst[t] || GetGameTime() - g_rangeLastShot >= MEASURE_AIM_RANGE_GAP)
             && MeasureAimRangeReady(client))))
     {
