@@ -28,7 +28,7 @@ HOST_WORK = re.compile(
 # began to bring back the dead.
 ROUND_ARRAYS = ("outcome", "ended_at", "stage_done", "alive_at_end", "positions_at_end")
 RECORD_ARRAYS = ("stage", "progress", "alive", "positions", "aim")
-PLAYED_SHA256 = "TODO"
+PLAYED_SHA256 = "55be1c2902436d7fe5f790272b33350d80ee8487a0ca867bdcd62525698c5222"
 
 
 @functools.cache

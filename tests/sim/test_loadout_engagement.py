@@ -19,7 +19,7 @@ from mapgen.sim.screen import load_sim_map
 # The round document of the fixture round below, played with the loadout variety off.
 # Re-pinned when a fire cycle began to play in whole game ticks, and when checkpoint lost its reinforcement waves
 # and a capture began to bring back the dead: the rounds change, the loadouts do not.
-PLAYED_SHA256 = "TODO"
+PLAYED_SHA256 = "c28405784a552b9d004038657ae7d17fbf9158ac7595c9024f9e142b6d7a763a"
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 
 
