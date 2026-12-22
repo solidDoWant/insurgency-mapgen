@@ -55,7 +55,6 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         "the gait and stance come from the order": ("crouch",),
         "stock guns have no barrel length in the theater": ("weapon_reach",),
         "one launcher for a whole run, which excludes the mix": ("launcher",),
-        "open: the slide": ("stage.features.slide",),
         "open: `stages` turns the jump on with the stage and the exam of the jump": ("jumping",),
     },
     "level1": {
@@ -75,7 +74,6 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         "a training aid, no rule of the game": ("team_critic",),
         "the order gives the urgency, drawn for each task": ("urgency", "task_urgency"),
         "level 2 draws the chance of a lost report": ("report_drop",),
-        "open: the slide": ("stage.features.slide",),
         "a drawn kit brings its own second gun": ("secondary_gun",),
         "off means that each round draws its supply points from the range": ("kit_budget",),
         "the exam sets it for its games against the server's own bots": ("stock_team",),

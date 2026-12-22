@@ -226,6 +226,13 @@ class HandOver:
             assert record["env"].episode_config().lean, record["name"]
             assert record["env"].trainer.config.lean, record["name"]
 
+    def test_the_learner_can_slide_in_the_stages_where_it_moves_on_an_order(
+        self, records: list[dict[str, Any]]
+    ) -> None:
+        for record in records:
+            slides = record["env"].episode_config().stage.features.slide
+            assert slides == (record["name"] in {"movement", "move-and-shoot", "positional"}), record["name"]
+
     def test_each_stage_keeps_the_actor_it_loads_while_the_critic_warms(self, taken_over: list[dict[str, Any]]) -> None:
         for record in taken_over:
             for name in ("at_load", "after_warm_up"):

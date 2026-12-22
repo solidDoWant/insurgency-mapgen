@@ -75,6 +75,7 @@ class PositionalEnvironment(Rehearsing):
         self.train_config = positionalexam.positional_config(
             replace(
                 self.trainer.env,
+                stage=LEVEL0_POSITIONAL.stage,
                 reward_weights=stage_reward_weights(own, LEVEL0_POSITIONAL.name),
                 order_stage="positional",
                 switch_share=switch_share(self.trainer.env),

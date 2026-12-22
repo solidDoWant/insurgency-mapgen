@@ -13,7 +13,7 @@ import jax
 import pytest
 
 from mapgen.sim import level1trainer
-from mapgen.sim.curriculum import LEVEL0_GRENADES, LEVEL0_POSITIONAL
+from mapgen.sim.curriculum import LEVEL0_GRENADES, LEVEL0_MOVE_AND_SHOOT, LEVEL0_MOVEMENT, LEVEL0_POSITIONAL
 from mapgen.sim.level2stage import LEVEL2
 from mapgen.sim.rehearsal import mix_episodes, rehearsal_counts
 from tests.sim import test_grenadeexam
@@ -35,6 +35,18 @@ def test_a_level0_stage_traces(name: str, tmp_path: Path, monkeypatch: pytest.Mo
         )
     with trace_only():
         env.step(env.start(None), 0)
+
+
+def test_the_bots_can_slide_in_the_stages_where_they_move_on_an_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    envs = level0_stages(tmp_path, monkeypatch)
+    played = {name: env.episode_config() for name, env in envs.items() if hasattr(env, "episode_config")}
+    assert {name for name, config in played.items() if config.stage.features.slide} == {
+        LEVEL0_MOVEMENT.name,
+        LEVEL0_MOVE_AND_SHOOT.name,
+        LEVEL0_POSITIONAL.name,
+    }
 
 
 def test_a_level0_stage_traces_with_the_earlier_stages_in_its_batch(
