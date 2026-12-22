@@ -61,7 +61,6 @@ tests/sim/test_collapse_alert.py
 tests/sim/test_fire_rate.py
 tests/sim/test_metric_help.py
 tests/sim/test_rate_tie_band.py
-tests/sim/test_ranges.py
 tests/sim/test_resim.py
 tests/sim/test_stage_rank.py
 tests/sim/test_urgency_exams.py
@@ -78,7 +77,6 @@ tests/sim/test_movement_extra_regions.py
 tests/sim/test_movement_reward_ranking.py
 tests/sim/test_ladder_exam_share.py
 tests/sim/test_ladder_metrics.py
-tests/sim/test_ladder_sample_size.py
 tests/sim/test_ladder_stage_widths.py
 
 # The aim, move-and-shoot, positional, pickup and grenade stages and their exams.

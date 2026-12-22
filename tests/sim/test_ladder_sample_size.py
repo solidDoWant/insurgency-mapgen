@@ -18,6 +18,7 @@ def _ladder(*keys: str, reached: bool = True) -> dict[str, object]:
         "reached": reached,
         "time": 5.0,
         "fell": False,
+        "fall_lost": 0.0,
         "start_distance": 100.0,
         "final_distance": 1.0,
         "closest_distance": 1.0,
