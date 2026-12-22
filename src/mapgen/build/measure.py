@@ -99,7 +99,8 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
 - ``damage``: for each weapon, ammo type, armour item, planned hit group and distance, the ``tries`` that
   traced the planned group, the ``mismatches`` (bullets that traced another group; reported, not counted)
   and the median health ``lost`` (null without a counted try); see ``mapgen.build.measure_damage``, also for
-  the ``damage_shots`` and ``damage_walls`` sections, which a run has only when it logged their lines.
+  the ``damage_shots``, ``damage_walls`` and ``damage_sides`` sections, which a run has only when it logged
+  their lines.
 
 - ``door``: for each door (its targetname) and input that the puppet tried at it closed (for example ``near``,
   ``bump`` or ``use``), the door's ``class`` (``DOOR_CLASSES``), the tries, ``opened`` (``yes``, ``no`` or
@@ -271,11 +272,14 @@ from mapgen.build.measure_damage import FIELDS as DAMAGE_FIELDS
 from mapgen.build.measure_damage import (
     SHOT_FIELDS,
     SHOT_KIND,
+    SIDE_FIELDS,
+    SIDE_KIND,
     WALL_FIELDS,
     WALL_KIND,
     Damage,
     DamageError,
     ShotCounts,
+    SideShots,
     WallShots,
 )
 from mapgen.build.measure_drop_settle import FIELDS as DROP_SETTLE_FIELDS
@@ -319,7 +323,7 @@ from mapgen.build.measure_suppression import KINDS as SUPPRESSION_KINDS
 from mapgen.build.measure_suppression import Suppression, SuppressionError
 from mapgen.stats import median
 
-SCHEMA_VERSION = 43
+SCHEMA_VERSION = 44
 STEP_NAMES = (
     "jump",
     "mantle",
@@ -512,6 +516,7 @@ _FIELDS = {
     "damage": set(DAMAGE_FIELDS),
     SHOT_KIND: set(SHOT_FIELDS),
     WALL_KIND: set(WALL_FIELDS),
+    SIDE_KIND: set(SIDE_FIELDS),
     "lean": set(LEAN_FIELDS),
     "hitgroup": set(HITGROUP_FIELDS),
     SEQUENCE_KIND: set(SEQUENCE_FIELDS),
@@ -1754,7 +1759,7 @@ class _WeaponLines:
         ]
 
 
-def _add_damage(damage: Damage | ShotCounts | WallShots, fields: Mapping[str, str]) -> None:
+def _add_damage(damage: Damage | ShotCounts | WallShots | SideShots, fields: Mapping[str, str]) -> None:
     for key in ("weapon", "ammo", "armour"):
         _name(fields, key)
     try:
@@ -1980,6 +1985,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         "damage": lambda _, fields: _add_damage(damage, fields),
         SHOT_KIND: lambda _, fields: _add_damage(damage.shots, fields),
         WALL_KIND: lambda _, fields: _add_damage(damage.walls, fields),
+        SIDE_KIND: lambda _, fields: _add_damage(damage.sides, fields),
         "lean": lambda _, fields: _add_lean(lean, fields, lean_ticks),
         "hitgroup": lambda _, fields: _add_hitgroup(hitgroups, fields),
         SEQUENCE_KIND: lambda _, fields: _add_sequence(sequences, fields),

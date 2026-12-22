@@ -21,6 +21,11 @@ the open). A bullet the wall stopped is a miss and counts as a loss of 0, so the
 that stops the round is 0; a bullet that hit another hit group than the planned one is a ``mismatch`` and
 its loss is left out.
 
+A side try writes one ``damage_side`` line for every bullet: the target lies prone with its left side to the
+shooter, and the shots go at its lower left leg, a point that only a side view of the body covers. ``SideShots``
+gives one row for each weapon, ammo type, armour item, planned hit group and distance, with ``turned``, the angle
+between the target's body and the line to the shooter in degrees (the median).
+
 The reader works on already parsed ``key=value`` fields; ``mapgen.build.measure`` parses the lines and calls
 it for the ``damage`` kind.
 """
@@ -47,7 +52,9 @@ SHOT_RESULTS = ("hit", "miss")
 MAX_PELLETS = 1000
 WALL_KIND = "damage_wall"
 WALL_FIELDS = SHOT_FIELDS | {"traced", "wall", "thickness", "gap"}
-# What a wall line's ``traced`` says of a bullet that hit no named hit group.
+SIDE_KIND = "damage_side"
+SIDE_FIELDS = SHOT_FIELDS | {"traced", "turned"}
+# What a wall or side line's ``traced`` says of a bullet that hit no named hit group.
 NO_GROUP = "none"
 MAX_WALL = 1024.0
 
@@ -184,19 +191,85 @@ def _wall_row(key: tuple[str, str, str, str, float, int], shots: list[_WallShot]
     }
 
 
+@dataclass(frozen=True)
+class _SideShot:
+    """One ``damage_side`` line; ``lost`` is None for a hit on another group than the planned one."""
+
+    hit: bool
+    pellets: int
+    turned: float
+    lost: float | None
+
+
+@dataclass
+class SideShots:
+    """The ``damage_side`` lines read so far, by weapon, ammo, armour, planned group and distance."""
+
+    shots: dict[tuple[str, str, str, str, float], list[_SideShot]] = field(default_factory=dict)
+
+    def add(self, fields: Mapping[str, str]) -> None:
+        planned = _group(fields, "hitgroup")
+        traced = NO_GROUP if fields["traced"] == NO_GROUP else _group(fields, "traced")
+        hit = _result(fields) == "hit"
+        _count(fields, "shot", MAX_LOST)
+        lost = _bounded(fields, "lost", MAX_LOST)
+        shot = _SideShot(
+            hit=hit,
+            pellets=_count(fields, "pellets", MAX_PELLETS),
+            turned=_bounded(fields, "turned", 180.0),
+            lost=None if hit and traced != planned else lost,
+        )
+        key = (
+            fields["weapon"],
+            fields["ammo"],
+            fields["armour"],
+            planned,
+            _bounded(fields, "distance", MAX_DISTANCE),
+        )
+        self.shots.setdefault(key, []).append(shot)
+
+    def rows(self) -> list[dict[str, object]]:
+        return [_side_row(key, shots) for key, shots in sorted(self.shots.items())]
+
+
+def _side_row(key: tuple[str, str, str, str, float], shots: list[_SideShot]) -> dict[str, object]:
+    weapon, ammo, armour, group, distance = key
+    counted = [shot.lost for shot in shots if shot.lost is not None]
+    return {
+        "weapon": weapon,
+        "ammo": ammo,
+        "armour": armour,
+        "hitgroup": group,
+        "distance": distance,
+        "turned": round(statistics.median(shot.turned for shot in shots), 4),
+        "shots": len(shots),
+        "hits": sum(shot.hit for shot in shots),
+        "misses": sum(not shot.hit for shot in shots),
+        "mismatches": len(shots) - len(counted),
+        "pellets": sorted(shot.pellets for shot in shots),
+        "lost": statistics.median(counted) if counted else None,
+    }
+
+
 @dataclass
 class Damage:
     """The damage lines read so far, by weapon, ammo, armour, planned hit group and distance."""
 
     lost: dict[tuple[str, str, str, str, float], list[float]] = field(default_factory=dict)
     mismatches: dict[tuple[str, str, str, str, float], int] = field(default_factory=dict)
-    # The damage_shot and damage_wall lines of the same run.
+    # The damage_shot, damage_wall and damage_side lines of the same run.
     shots: ShotCounts = field(default_factory=ShotCounts)
     walls: WallShots = field(default_factory=WallShots)
+    sides: SideShots = field(default_factory=SideShots)
 
     def sections(self) -> dict[str, object]:
-        """The ``damage_shots`` and ``damage_walls`` sections, each only when the run logged its lines."""
-        sections = {"damage_shots": self.shots.rows(), "damage_walls": self.walls.rows()}
+        """The ``damage_shots``, ``damage_walls`` and ``damage_sides`` sections, each only when the run logged its
+        lines."""
+        sections = {
+            "damage_shots": self.shots.rows(),
+            "damage_walls": self.walls.rows(),
+            "damage_sides": self.sides.rows(),
+        }
         return {name: rows for name, rows in sections.items() if rows}
 
     def add(self, fields: Mapping[str, str]) -> None:

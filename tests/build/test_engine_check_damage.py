@@ -454,6 +454,14 @@ def test_a_wall_line_counts_as_progress() -> None:
     assert ec.RunProgress().read(_wall_line(12, 12.09, 0), 5.0)
 
 
+def test_a_side_line_counts_as_progress() -> None:
+    line = (
+        f"{STAMP} measure damage_side map=fixture_measure uid=2 weapon=weapon_g00 ammo=ammo00 armour=none "
+        "hitgroup=leftleg traced=none distance=200 turned=90.0 shot=1 result=miss pellets=0 lost=0"
+    )
+    assert ec.RunProgress().read(line, 5.0)
+
+
 def test_the_check_writes_the_three_losses_and_the_thicknesses_of_a_wall_request(tmp_path: Path) -> None:
     runs = dict(RUNS)
     runs["damage-1"] = [

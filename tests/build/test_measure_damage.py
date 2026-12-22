@@ -235,6 +235,62 @@ def test_a_wall_bullet_that_hit_another_group_is_reported_and_its_loss_is_not_co
     assert (stray["mismatches"], stray["lost"]) == (1, None)
 
 
+def side_shot(**changes: str) -> str:
+    fields = {
+        "map": "m",
+        "uid": "2",
+        "weapon": "weapon_ak74",
+        "ammo": "545x39",
+        "armour": "none",
+        "hitgroup": "leftleg",
+        "traced": "leftleg",
+        "distance": "200",
+        "turned": "90.0",
+        "shot": "1",
+        "result": "hit",
+        "pellets": "1",
+        "lost": "20",
+        **changes,
+    }
+    return f"{PREFIX}_side " + " ".join(f"{key}={value}" for key, value in fields.items())
+
+
+def test_the_side_row_gives_the_hits_on_a_prone_target_seen_from_its_side() -> None:
+    lines = [
+        side_shot(),
+        side_shot(shot="2", lost="24", turned="89.0"),
+        side_shot(shot="3", traced="rightleg", lost="50"),
+        side_shot(shot="4", **STOPPED),
+    ]
+    document = read_measurements(lines, {})
+    assert document["damage_sides"] == [
+        {
+            "weapon": "weapon_ak74",
+            "ammo": "545x39",
+            "armour": "none",
+            "hitgroup": "leftleg",
+            "distance": 200.0,
+            "turned": 90.0,
+            "shots": 4,
+            "hits": 3,
+            "misses": 1,
+            "mismatches": 1,
+            "pellets": [0, 1, 1, 1],
+            "lost": 20.0,
+        }
+    ]
+    assert document["damage"] == []
+    assert "damage_walls" not in document
+    assert to_json(document) == to_json(read_measurements(list(reversed(lines)), {}))
+    assert "damage_sides" not in read_measurements([damage(), wall_shot()], {})
+
+
+@pytest.mark.parametrize("bad", [{"turned": "181"}, {"turned": "nan"}, {"traced": "elbow"}, {"result": "graze"}])
+def test_a_malformed_side_line_is_rejected(bad: dict[str, str]) -> None:
+    with pytest.raises(MeasureError):
+        read_measurements([side_shot(**bad)], {})
+
+
 def test_a_run_without_wall_lines_has_no_wall_section() -> None:
     assert "damage_walls" not in read_measurements([damage(), shot()], {})
 

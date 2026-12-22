@@ -3,9 +3,11 @@ at the hit groups the reader names, at the target stations of the fixture, and t
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
+import pytest
 from srctools.keyvalues import Keyvalues
 from srctools.vmf import VMF
 
@@ -249,6 +251,58 @@ def test_the_plugin_s_wall_lines_read_as_one_row_for_each_wall() -> None:
         (4, 4.03, 26.1, 1, 42.0),
         (12, 12.09, 26.1, 0, 0.0),
     ]
+
+
+def test_the_plugin_s_side_line_reads_as_the_side_row() -> None:
+    (line,) = re.findall(r'LogToGame\("(mapgen_puppet measure damage_side [^"]*)"', _source())
+    start = ("fixture_measure", 7, "weapon_ak74", "545x39", "none", "leftleg")
+    lines = [
+        line % (*start, "leftleg", 200, 90.0, 1, "hit", 1, 20),
+        line % (*start, "none", 200, 90.0, 2, "miss", 0, 0),
+    ]
+    (row,) = read_measurements(lines, {})["damage_sides"]  # ty: ignore[not-iterable]
+    assert (row["turned"], row["hits"], row["misses"], row["lost"]) == (90.0, 1, 1, 10.0)
+
+
+@pytest.mark.parametrize("theater", ["stock", "tug"])
+def test_the_side_try_aims_at_a_leg_that_only_the_side_view_of_a_prone_body_covers(theater: str) -> None:
+    ahead, left, up = (float(v) for v in _array("MEASURE_DAMAGE_SIDE_AIM"))
+    group = re.search(r"#define MEASURE_DAMAGE_SIDE_GROUP (\d+)\n", _source())
+    assert group is not None
+    assert _array("MEASURE_DAMAGE_GROUP_NAMES")[int(group.group(1))] == "leftleg"
+    maps = json.loads((ROOT / "src" / "mapgen" / "sim" / "hit_groups" / f"{theater}.json").read_text())
+    prone = maps["stances"]["prone"]
+
+    def cells(view: str, across: float) -> set[str]:
+        """The groups of the view's cells about `across` and `up`; a point outside the grid is a miss."""
+        found = set()
+        for row in prone[view]["rows"]:
+            at = round((across - row["from"]) / prone[view]["step"])
+            if abs(row["z"] - up) <= 1.0:
+                found.add(row["cells"][at] if 0 <= at < len(row["cells"]) else maps["miss"])
+        return found
+
+    assert {maps["groups"][c] for c in cells("side", ahead)} == {"leftleg"}
+    # A shooter in front of the target or behind it would aim this far to one side of its body.
+    assert cells("front", ahead) == cells("front", -ahead) == {maps["miss"]}
+    assert left > 0
+
+
+def test_the_side_try_lays_the_target_prone_with_its_left_side_to_the_shooter() -> None:
+    source = _source()
+    assert "return DamageShooterYaw() - (DamageSideTry(g_measureTry) ? 90.0 : 0.0);" in source
+    assert "return DamageSideTry(g_measureTry) ? STANCE_PRONE : 0;" in source
+    assert "    DamageTargetButtons(client, buttons);\n" in (SOURCEMOD / "mapgen_measure.inc").read_text()
+    act = source[source.index("void DamageAct(") : source.index("void DamageHurt(")]
+    # No shot leaves before the target has the stance of the try and its pose has followed.
+    wait = act.index('"m_iCurrentStance") != DamageTargetStance()')
+    assert wait < act.index("g_damageGroupAt = now + MEASURE_DAMAGE_POSE;") < act.index("buttons |= INS_ATTACK1;")
+    # It follows the wall tries of its weapon, at the station with no wall, and logs no line of the open damage.
+    add = source[source.index("void DamageAddWallTries(") : source.index("void DamageAddTries(")]
+    assert add.index("MEASURE_DAMAGE_WALL, weapon") < add.index('MeasureStation("measure_damage_wall_0", origin)')
+    hurt = source[source.index("void DamageHurt(") :]
+    side = hurt.index("if (DamageSideTry(g_measureTry))")
+    assert side < hurt.index("return;", side) < hurt.index("LogToGame(")
 
 
 def test_a_wall_try_logs_no_open_damage_line_and_measures_the_wall_on_the_bullet_s_line() -> None:

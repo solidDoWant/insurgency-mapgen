@@ -11,10 +11,11 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import bullet_hits, level0draw, level0env, level0recoil, level0weapons, weapon_stats
+from mapgen.sim import bullet_damage, bullet_hits, level0draw, level0env, level0recoil, level0weapons, weapon_stats
 from mapgen.sim.jaxmotor import MotorState, hit_model, idle_intents, motor_state, motor_step, pellet_sum
 from mapgen.sim.level0env import Level0Config, _episode_hits, map_episodes, reset, scripted_policy, step
 from mapgen.sim.settings import Level0Knobs
+from tests.sim.test_motor_hit_damage import off_the_chest_to_the_leg
 
 DT = 1 / 16
 WEAPON = "weapon_m4a1"
@@ -23,8 +24,10 @@ WIDE = (45.0, 0.0)
 _motor_step = jax.jit(motor_step, static_argnames="dt")
 
 
-def _model(slots: int, fired: int) -> object:
-    base = hit_model(WEAPON)
+def _model(slots: int, fired: int, stance: str = "stand", facing: float | None = None) -> object:
+    base = hit_model(WEAPON, stance=stance)
+    if facing is not None:
+        base = base._replace(facing=jnp.float32(facing))
     return base._replace(
         pellet_counts=jnp.asarray([fired], jnp.int32),
         pellet_axis=jnp.arange(slots, dtype=jnp.int32),
@@ -74,6 +77,13 @@ def test_the_round_is_on_target_when_any_pellet_is_but_not_the_first() -> None:
     assert int(np.asarray(off.landing)[0]) == bullet_hits.MISS
     assert float(np.asarray(off.landing)[1]) == 0.0
     assert bool(_step(_model(4, 4), [WIDE, WIDE, (0.0, 0.0), WIDE]).fired)
+
+
+def test_a_pellet_meets_the_shape_the_target_has_from_the_shooters_side() -> None:
+    pellets = [WIDE, off_the_chest_to_the_leg()]
+    leg = bullet_damage.HIT_GROUPS.index("leftleg")
+    assert int(np.asarray(_step(_model(2, 2, "prone", 90.0), pellets).landing)[0]) == leg
+    assert int(np.asarray(_step(_model(2, 2, "prone", 0.0), pellets).landing)[0]) == bullet_hits.MISS
 
 
 def test_a_pellet_slot_the_weapon_does_not_fire_neither_hits_nor_counts() -> None:

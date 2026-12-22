@@ -10,8 +10,8 @@ import numpy as np
 import pytest
 
 from mapgen.sim import level0env
-from mapgen.sim.jaxmotor import idle_intents
-from mapgen.sim.level0env import Level0Config, Level0EnvError
+from mapgen.sim.jaxmotor import AIM_AGENT, idle_intents
+from mapgen.sim.level0env import LEARNER, TARGET, Level0Config, Level0EnvError
 from mapgen.sim.settings import DEFAULT_KNOBS
 from mapgen.sim.trainer import TrainConfig, Trainer, stage_reward_weights
 
@@ -126,3 +126,34 @@ def test_the_positional_stage_keeps_the_taken_weight() -> None:
     assert kept.reward_weights["taken"] == 2.0
     plain = positionalexam.positional_config(replace(CONFIG, reward_weights={"path_error": 0.1, "hit": 1.0}))
     assert "taken" not in plain.reward_weights
+
+
+def test_each_bots_rounds_land_on_the_side_the_other_shows() -> None:
+    state, _ = level0env.reset(jax.random.key(3), replace(CONFIG, target_health=True))
+    seen: dict[str, Any] = {}
+
+    def spy(*args: Any, hits: Any = None, **kwargs: Any) -> Any:
+        seen.setdefault("facing", []).append(hits.facing)
+        return motor_step(*args, hits=hits, **kwargs)
+
+    def facings(one: Any, action: Any) -> Any:
+        seen.clear()
+        level0env._motor_phase(one, action)
+        return tuple(seen["facing"])
+
+    motor_step = level0env.motor_step
+    yaws, heading = np.linspace(-170.0, 170.0, BATCH, dtype=np.float32), np.radians(np.linspace(10.0, 350.0, BATCH))
+    motors = state.motors._replace(
+        yaw=state.motors.yaw.at[:, LEARNER].set(yaws).at[:, TARGET].set(5.0),
+        heading=state.motors.heading.at[:, TARGET].set(np.stack([np.cos(heading), np.sin(heading)], axis=-1)),
+        # Half of the targets aim at the learner, and the other half at nothing.
+        aim_kind=state.motors.aim_kind.at[:, TARGET].set(np.arange(BATCH) % 2 * AIM_AGENT),
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(level0env, "motor_step", spy)
+        play = jax.vmap(facings, in_axes=(level0env.EPISODE_AXES, 0))
+        target, learner = play(state._replace(motors=motors), idle_intents(BATCH))
+    # The learner's body is where it looks. A target faces what it aims at, else the way it last moved.
+    np.testing.assert_allclose(np.asarray(learner), yaws)
+    turn = np.radians(np.asarray(target)) - np.where(np.arange(BATCH) % 2 == 1, np.radians(5.0), heading)
+    np.testing.assert_allclose(np.cos(turn), 1.0, atol=1e-5)

@@ -195,6 +195,13 @@ def _shot_off_chest(level: str) -> float:
     return _shot(level, "sec_light_armor", 1.0)
 
 
+def _shot_from_the_side(level: str) -> float:
+    """The health a round 1.4 degrees off the aim point takes from a target in light armour that stands with its left
+    side to the shooter. From the front, and on the other side of the aim point, the round takes another value."""
+    shot = {"level0": world.side_shot_level0, "level1": world.side_shot_level1, "level2": world.side_shot_level2}[level]
+    return shot(1.4, "sec_light_armor")
+
+
 def _shot_kills_from_full_health(level: str) -> float:
     """The health a round on the chest takes from a target in no armour: all of it."""
     return _shot(level, "none", 0.0)
@@ -382,6 +389,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "shot_damage_far": (_shot_far, 0.01),
     "hit_off_aim": (_hit_two_degrees_off, 0.0),
     "shot_damage_off_chest": (_shot_off_chest, 0.01),
+    "shot_damage_from_the_side": (_shot_from_the_side, 0.01),
     "shot_kills_from_full_health": (_shot_kills_from_full_health, 0.01),
     "fire_cycle": (_fire_cycle, 0.0),
     "burst_fire": (_burst, 0.0),
