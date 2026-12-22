@@ -360,7 +360,9 @@ def defend_commander(
     here = live & obs.active & (holds > 0)
     counter = here & obs.counterattack & (obs.objective_index >= 0)
     holding = here & ~counter
-    pick = holding & ((hold < 0) | (now >= next_move - _SLACK))
+    # A hold position of the stage before is no hold of this one: the bot picks again at once.
+    stale = ~(tables.holds[stage] == hold[:, None]).any(axis=1)
+    pick = holding & ((hold < 0) | stale | (now >= next_move - _SLACK))
     # One draw a player for both choices: the hold position and the wait.
     draw = jax.random.uniform(key, (2, count))
     index = jnp.minimum(jnp.floor(draw[0] * holds), jnp.maximum(holds, 1) - 1).astype(jnp.int32)
@@ -401,7 +403,7 @@ def round_keys(seeds: Sequence[int]) -> jax.Array:
 
 
 class JaxTeamPolicy:
-    """A JAX policy as a `TeamPolicy` for the NumPy batch: one jitted call per decision step over every round.
+    """A JAX policy as a `TeamPolicy`, over NumPy observations: one jitted call per decision step over every round.
 
     Each round has its own key from its seed; a step's key folds in the decision step's number, so a round
     plays the same in a batch of any size. The state is built on the first call, from the team's size and

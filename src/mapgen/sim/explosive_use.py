@@ -15,7 +15,7 @@ Kinds. Four kinds, each behind its own switch of `ExplosiveFeatures` (all off by
 A command of a kind that is switched off does nothing. A batch without the hook, or with every switch off,
 plays the same bytes as before: the hook changes no core state unless a switch is on.
 
-Rules, for each command at its tick (ticks count from 1, as `Batch.tick` does):
+Rules, for each command at its tick (ticks count from 1, as `JaxBatch` ticks do):
 
 * The agent must be alive, its round not over, and it must hold at least one explosive of the kind. Each use
   takes one from its count; an agent with none cannot use one.
@@ -302,8 +302,8 @@ def _aim_error(xp: Any, draw: Any, scale: Any) -> Any:
 
 def defer_launches(command_tick: Any, waiting: Any, kind: Any, tick: Any) -> Any:
     """One launcher round flies per round per tick: of the launcher commands due at `tick` and still waiting, the
-    first slot keeps its tick and the others move to the next tick. Returns the new command ticks (and, on the
-    NumPy core, sets them in place)."""
+    first slot keeps its tick and the others move to the next tick. Returns the new command ticks (and, when
+    given a NumPy array, sets them in place)."""
     due = waiting & (kind == LAUNCHER) & (command_tick == tick)
     first = due & (np.cumsum(due) == 1) if isinstance(due, np.ndarray) else due & (due.cumsum() == 1)
     later = due & ~first
@@ -314,7 +314,7 @@ def defer_launches(command_tick: Any, waiting: Any, kind: Any, tick: Any) -> Any
 
 
 class ExplosiveSettings:
-    """What both cores' hooks take. `counts` gives each agent its count of each kind (a mapping from kind to
+    """What the explosives hook takes. `counts` gives each agent its count of each kind (a mapping from kind to
     count; a missing kind is 0)."""
 
     def __init__(  # noqa: PLR0912

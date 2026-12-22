@@ -1,7 +1,7 @@
 """Play the rounds of one seed in several processes and join the results as if one batch had played them.
 
 The rounds are split into contiguous runs, one per process. Each run is a batch whose first row is its
-first round (`Batch(first_round=...)`), so every round keeps the generator `SeedSequence(seed).spawn(...)[i]`
+first round (`JaxBatch(first_round=...)`), so every round keeps the generator `SeedSequence(seed).spawn(...)[i]`
 and its policies keep their seeds: the joined result does not depend on the number of processes.
 
 The job is a callable `(first_round, rounds) -> documents`: it builds and plays one batch and returns

@@ -1,4 +1,4 @@
-"""The flight of a launcher round, shared by both cores (`xp` is `numpy` or `jax.numpy`).
+"""The flight of a launcher round, for NumPy and JAX callers (`xp` is `numpy` or `jax.numpy`).
 
 A fired round leaves the shooter's eye toward the aim point, turned by the shooter's aim error and the
 launcher's own spread. Its flight is sampled `SUBSTEPS` times a tick for at most `MAX_FLIGHT_TICKS` ticks:

@@ -277,7 +277,7 @@ def _ladder_slots(m: MicroMap | Region, degree: int) -> np.ndarray:
 
 def ladder_ends(maps: tuple[MicroMap | Region, ...], areas: int, degree: int) -> np.ndarray:
     """For each map, area and neighbour slot that is a ladder link, its foot and its far end (M x A x D x 2 x 3);
-    NaN elsewhere. The ends follow the area-level simulator's rule, so a climb takes the
+    NaN elsewhere. The ends follow the batch core's rule, so a climb takes the
     same time in both: the foot is the border point of the area the bot leaves (the middle of the overlap of the
     two areas' rectangles, clipped into each), on that area's floor, and the far end is straight above or below it
     on the floor of the area it reaches. A map without rectangles uses the middle of the two centres."""
