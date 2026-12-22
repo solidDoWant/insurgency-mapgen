@@ -25,10 +25,20 @@ def _counts(env: Any) -> tuple[float, float]:
 
 
 def test_the_counts_are_absent_unless_switched_on_and_the_input_width_follows() -> None:
-    off, on = _env(1), _env(1, team_counts=True, combat=False)
+    # A fight has an input of its own, the suppression, so neither of the two plays one.
+    off, on = _env(1, combat=False), _env(1, team_counts=True, combat=False)
     assert off.observation().own_alive_count is None
     assert off.observation().enemy_alive_count is None
-    assert flat_input(on.observation()).shape[-1] == flat_input(off.observation()).shape[-1] + 2
+    seen = on.observation()
+    before = np.asarray(flat_input(seen))
+    assert before.shape[-1] == flat_input(off.observation()).shape[-1] + 2
+    # Each count has a column of its own.
+    columns = []
+    for name in ("own_alive_count", "enemy_alive_count"):
+        after = np.asarray(flat_input(seen._replace(**{name: getattr(seen, name) + 1.0})))
+        columns.append(np.flatnonzero((after != before).any(axis=(0, 1))).tolist())
+    assert [len(c) for c in columns] == [1, 1]
+    assert columns[0] != columns[1]
 
 
 def test_the_own_count_follows_the_scoreboard_at_once() -> None:
