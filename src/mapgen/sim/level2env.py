@@ -49,9 +49,10 @@ from scipy.sparse.csgraph import dijkstra
 
 from mapgen.sim import kit_values, weapon_stats
 from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.cacheattack import cache_plan, cache_reach, resupply_areas
 from mapgen.sim.constants import TICK
 from mapgen.sim.doors import DoorFeatures
-from mapgen.sim.explosive_use import FIRE, FRAG, GONE_OFF, INCENDIARY, KINDS, LAUNCHER, PENDING, ExplosiveFeatures
+from mapgen.sim.explosive_use import GONE_OFF, KINDS, LAUNCHER, PENDING, ExplosiveFeatures
 from mapgen.sim.explosives import ExplosiveTables, build_tables
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.hullfield import HullField
@@ -133,10 +134,6 @@ from mapgen.sim.weapon_stats import KIT_WIDTH
 # What each agent carries in a stage with explosives: the one fixed kit.
 # A kind that the stage has off is left out.
 DEFAULT_KIT: Final = (("frag", 1), ("smoke", 1), ("launcher", 1), ("fire", 1))
-# The kinds that destroy a cache, in the order the scripted commander uses them, and the nearest it throws them from:
-# half the blast radius of a frag, so the thrower and the bots with it live.
-CACHE_KINDS: Final = (LAUNCHER, FRAG, INCENDIARY, FIRE)
-NEAREST_CACHE_THROW: Final = 375.0
 
 # The level-2 stages of the curriculum. Each turns on only what it teaches.
 # Doors and glass as level 1 has them: no route goes through a pane or a door that no player opens, and a door that a
@@ -832,33 +829,26 @@ def _scripted_orders(tables: AttackTables, obs: CommanderObs, params: ScriptedPa
 
 
 def _with_cache_throws(tables: AttackTables, obs: CommanderObs, orders: Orders) -> Orders:
-    """`orders` with the scripted way to destroy a cache. A bot that has the cache in reach of an explosive it carries
-    stops there and throws it, the kinds in the order of `CACHE_KINDS`, one at a time. When no living bot carries one
-    any more, all go back for a new kit."""
+    """`orders` with the scripted way to destroy a cache (`cacheattack.cache_plan`), from what the bots reported."""
     held = obs.kit_report[..., : len(REPORTED_KINDS)] > 0
     held = held & ~((obs.thrown[..., None] >> jnp.arange(len(REPORTED_KINDS))) & 1).astype(bool)
     row = jnp.clip(jnp.searchsorted(tables.area_ids, obs.area), 0, tables.area_ids.shape[0] - 1)
     reach = tables.cache_reach[obs.stage[:, None], row] & (tables.area_ids[row] == obs.area)[..., None]
-    kinds = jnp.asarray(CACHE_KINDS)
-    can = (held & reach)[..., kinds] & obs.alive[..., None]
-    cache = obs.takes_cache[:, None]
-    waits = cache & (obs.utility_status == UTILITY_STATUS_PENDING)
-    throws = cache & can.any(axis=-1) & ~waits
-    left = (held[..., kinds].any(axis=-1) & obs.alive).any(axis=-1, keepdims=True)
-    # Before the first report a bot is not known to hold nothing.
+    # Before the first report no bot is known to hold nothing.
     told = (obs.kit_report != 0).any(axis=-1).any(axis=-1, keepdims=True)
+    plan = cache_plan(held, reach, obs.alive, obs.utility_status == UTILITY_STATUS_PENDING, told)
+    cache = obs.takes_cache[:, None]
+    throws, stops = cache & plan.throws, cache & plan.stops
     back = tables.resupply[obs.stage, 0][:, None]
-    empty = cache & told & ~left & ~waits & (back >= 0)
-    stops = throws | waits
+    empty = cache & plan.goes_back & (back >= 0)
     area = jnp.where(stops, obs.area, jnp.where(empty, back, orders.area))
     goal = jnp.where(stops, GOAL_HOLD, jnp.where(empty, GOAL_MOVE, orders.goal_kind))
-    kind = kinds[jnp.argmax(can, axis=-1)]
     return orders._replace(
         area=area.astype(jnp.int32),
         goal_kind=goal.astype(jnp.int32),
         route=jnp.where(stops | empty, -1, orders.route).astype(jnp.int32),
         start_delay=jnp.where(stops, 0.0, orders.start_delay),
-        utility=jnp.where(throws, kind + 1, orders.utility).astype(jnp.int32),
+        utility=jnp.where(throws, plan.kind + 1, orders.utility).astype(jnp.int32),
         utility_area=jnp.where(throws, tables.zone[obs.stage, 0][:, None], orders.utility_area).astype(jnp.int32),
     )
 
@@ -1031,41 +1021,6 @@ def _map_explosives(shared: _MapTables) -> ExplosiveTables:
     return shared.explosives
 
 
-def _resupply_areas(sim: SimMap) -> np.ndarray[Any, Any]:
-    """`AttackTables.resupply`."""
-    centers = {a.id: np.asarray(a.center) for a in sim.areas}
-    out = np.full((len(sim.stages), 2), -1, np.int32)
-    for s, stage in enumerate(sim.stages):
-        for k, zone in enumerate((stage.attacker_spawn, stage.defender_spawn)):
-            areas = [a for a in zone.nav_areas if a in centers] if zone is not None else []
-            if areas:
-                goal = centers[areas[0]] if stage.objective is None else np.asarray(stage.objective.position)
-                out[s, k] = min(areas, key=lambda a: (float(np.linalg.norm(centers[a] - goal)), a))
-    return out
-
-
-def _cache_reach(sim: SimMap, tables: ExplosiveTables, on: Sequence[bool]) -> np.ndarray[Any, Any]:
-    """`AttackTables.cache_reach`, the areas in ascending id order: a thrown kind reaches the cache's area by the throw
-    table, a launcher round when the areas see each other. Nobody throws from nearer than `NEAREST_CACHE_THROW`."""
-    count = len(sim.areas)
-    order = np.argsort([a.id for a in sim.areas], kind="stable")
-    index = {a.id: i for i, a in enumerate(sim.areas)}
-    centers = np.asarray([a.center for a in sim.areas], np.float64)
-    assert sim.ray_visibility is not None
-    sees = np.unpackbits(np.asarray(sim.ray_visibility), axis=1, count=count).astype(bool)
-    throws = np.unpackbits(np.asarray(tables.throw), axis=1, count=count).astype(bool)
-    out = np.zeros((len(sim.stages), count, len(REPORTED_KINDS)), bool)
-    for s, stage in enumerate(sim.stages):
-        if stage.objective is None or stage.objective.kind != "cache":
-            continue
-        at = index[stage.objective_areas[0]]
-        far = np.linalg.norm(centers - np.asarray(stage.objective.position), axis=1) >= NEAREST_CACHE_THROW
-        for kind in CACHE_KINDS:
-            if kind < len(on) and on[kind]:
-                out[s, :, kind] = (sees if kind == LAUNCHER else throws)[:, at] & far
-    return out[:, order]
-
-
 @on_sim_device
 class Level2Env:
     """A batch of level-2 episodes: build one to reset, then `step` it with a commander policy.
@@ -1112,9 +1067,6 @@ class Level2Env:
         self.explosives = replace(features.explosives, flash=features.flash)
         self._throws = any(self.explosives.enabled())
         explosive_tables = self._with_explosives(shared, explosive_tables)
-        self._is_cache = np.asarray(
-            [st.objective is not None and st.objective.kind == "cache" for st in self.sim_map.stages]
-        )
         self.policies = self._policies(len(agents))
         # Each bot plays a gun of its own (the attackers' slot weapons, the defenders' by their share of kills) with
         # that gun's cycle, magazine and reloads; a shot can hit a teammate.
@@ -1231,6 +1183,9 @@ class Level2Env:
 
     def _with_explosives(self, shared: _MapTables, explosive_tables: ExplosiveTables | None) -> ExplosiveTables | None:
         """Set the map's tables, with what a stage with explosives adds to them; returns its explosive tables."""
+        self._is_cache = np.asarray(
+            [st.objective is not None and st.objective.kind == "cache" for st in self.sim_map.stages]
+        )
         self.tables = shared.tables
         # The areas a grenade can be thrown at; None: every area.
         self._throw_areas: np.ndarray[Any, Any] | None = None
@@ -1239,8 +1194,8 @@ class Level2Env:
             if explosive_tables.targets is not None:
                 self._throw_areas = np.asarray([self.sim_map.areas[int(i)].id for i in explosive_tables.targets])
             self.tables = shared.tables._replace(
-                resupply=jnp.asarray(_resupply_areas(self.sim_map)),
-                cache_reach=jnp.asarray(_cache_reach(self.sim_map, explosive_tables, self.explosives.enabled())),
+                resupply=jnp.asarray(resupply_areas(self.sim_map)),
+                cache_reach=jnp.asarray(cache_reach(self.sim_map, explosive_tables, self.explosives.enabled())),
                 area_ids=jnp.asarray(sorted(a.id for a in self.sim_map.areas), jnp.int32),
             )
         return explosive_tables
