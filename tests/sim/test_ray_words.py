@@ -43,7 +43,8 @@ PASSES: Final[dict[str, frozenset[str]]] = {
     "blast": frozenset({"grate"}),
     # What makes a sound quieter in the client: solids and windows.
     "sound": frozenset({"grate"}),
-    # A grenade, a rocket, the barrel of a gun, a knife, a hand that reaches for an item.
+    # A grenade, a rocket, the barrel of a gun, a hand that reaches for an item. Not a knife: its swing breaks a pane
+    # and goes on to the player behind it (measured in the engine).
     "thing": frozenset(),
     # The line that must be free ahead of a bipod, and what it rests on (`CINSWeapon::CanBipod`: solid and window).
     "bipod": frozenset({"grate"}),
@@ -98,6 +99,8 @@ READERS: Final[dict[str, str]] = {
     "sim/jaxbatch.py JaxBatch._tables _vis": HANDS_ON,
     "sim/jaxbatch.py JaxBatch._tables grid_of": HANDS_ON,
     "sim/jaxbatch.py JaxBatch._tables ray_visibility": HANDS_ON,
+    "sim/jaxbatch.py JaxBatch.eyes_to_floor _sight_grid": HANDS_ON,
+    "sim/jaxbatch.py JaxBatch.eyes_to_floor.lines eye_line_clear": "view",
     "sim/jaxbatch.py JaxEngagement._drops _vis": HANDS_ON,
     "sim/jaxbatch.py JaxPolicies._perceive_fire no_wall": "sound",
     "sim/jaxbatch.py JaxPolicies._perceive_fire point_sight": "view",
@@ -118,7 +121,9 @@ READERS: Final[dict[str, str]] = {
     "sim/level0env.py _in_sight sight_solid": "view",
     "sim/level0env.py _play_step sight_clear": "view",
     "sim/level0env.py _play_step sight_solid": HANDS_ON,
+    "sim/level0env.py _sees_along sight_clear": "bullet",
     "sim/level0env.py _sweep rays.cast": "walk",
+    "sim/level0env.py _through.passed sight_solid": HANDS_ON,
     "sim/level0env.py _wall_ahead sight_clear": "thing",
     "sim/level0env.py _wall_ahead sight_solid": HANDS_ON,
     "sim/level0hook.py Level0Hook._bipod_surface grid_of": HANDS_ON,
@@ -164,6 +169,7 @@ WAITS: Final[dict[str, str]] = {
     "sim/jaxexplosives.py JaxExplosives._shares.cast blast_lines": "blast",
     "sim/jaxexplosives.py JaxExplosives._shift JaxExplosives._sight": "blast",
     "sim/jaxexplosives.py JaxExplosives.setup JaxExplosives._sight": "blast",
+    "sim/level0env.py _sees_along sight_clear": "l0combat, l12combat",
     "sim/level0env.py _wall_ahead sight_clear": "gear",
     "sim/level0hook.py Level0Hook._wall_ahead.ahead line_clear": "gear",
     "walls_on_line": "l0combat, l12combat",
