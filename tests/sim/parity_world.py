@@ -608,6 +608,13 @@ class HeldAlone(NamedTuple):
     fired: int
 
 
+def _standing(action: Any) -> Any:
+    """`action` without its move: the scripted bot of level 0 walks to its goal, and a walk scales the kick."""
+    return action._replace(
+        has_move_point=jnp.zeros_like(action.has_move_point), move_to=jnp.full_like(action.move_to, -1)
+    )
+
+
 def hold_level0(ticks: int, weapon: str | None = None) -> HeldAlone:
     """Level 0's learner after `ticks` steps of holding the trigger, with an even kick (`_even`)."""
     state, obs = _start_level0(ticks, weapon or attacker_weapons(1)[0])
@@ -615,7 +622,7 @@ def hold_level0(ticks: int, weapon: str | None = None) -> HeldAlone:
     start, clip = np.asarray(state.motors.pitch)[0, 0], np.asarray(state.gun["clip"])[0, 0]
     for k in range(ticks):
         action = level0env.scripted_policy(obs, jax.random.key(k))
-        action = action._replace(fire=jnp.ones_like(action.fire), view_change=jnp.zeros((1, 2), jnp.float32))
+        action = _standing(action)._replace(fire=jnp.ones_like(action.fire), view_change=jnp.zeros((1, 2), jnp.float32))
         result = stepper(state, action)
         state, obs = result.state, result.observation
     return HeldAlone(
@@ -678,7 +685,7 @@ def corrected_level0(ticks: int, steps: int = 20) -> np.ndarray[Any, Any]:
     for k in range(steps):
         action = level0env.scripted_policy(obs, jax.random.key(k))
         turn = jnp.stack([jnp.zeros_like(obs.pitch), -obs.pitch], axis=-1)
-        action = action._replace(fire=jnp.ones_like(action.fire), view_change=turn)
+        action = _standing(action)._replace(fire=jnp.ones_like(action.fire), view_change=turn)
         pitch, clip = float(leaves(state, action)), int(state.gun["clip"][0, 0])
         result = stepper(state, action)
         state, obs = result.state, result.observation
