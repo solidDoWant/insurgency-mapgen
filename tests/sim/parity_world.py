@@ -93,6 +93,7 @@ def yard(
     top: float = PLATEAU,
     *,
     ladder: bool = False,
+    platform: bool = False,
     stairs: bool = False,
     sees: bool = False,
     roof: bool = False,
@@ -100,8 +101,8 @@ def yard(
 ) -> RegionSource:
     """A `SIDE` x `SIDE` yard whose first two columns stand on a plateau `top` high. The plateau meets the ground
     with a drop; with `stairs` a flight of steps joins them instead; with `ladder` a ladder link joins them and the
-    plateau ends short of it. With `wall` a wall taller than any hull field stands across the yard at `WALL`, though
-    the nav links go through it."""
+    plateau ends short of it, or with `platform` at it, as at a ladder of a real map. With `wall` a wall taller than
+    any hull field stands across the yard at `WALL`, though the nav links go through it."""
     half = SPACING / 2
     areas, edges = [], []
     for i, (x, y) in enumerate(itertools.product(range(SIDE), range(SIDE))):
@@ -126,7 +127,7 @@ def yard(
     )
     far = SIDE * SPACING + 100.0
     boxes: list[tuple[float, ...]] = [(-200.0, -200.0, -20.0, far, far, 0.0)]
-    plateau_end = LADDER_EDGE if ladder else EDGE
+    plateau_end = LADDER_EDGE if ladder and not platform else EDGE
     if stairs:
         count = round(top / STEP_RISE)
         plateau_end = EDGE - (count - 1) * STEP_RUN

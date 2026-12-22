@@ -39,6 +39,8 @@ def _armed(weapon: str) -> JaxBatch:
     batch = JaxBatch(corridor_map(), agents, seed=3, rounds=4, time_limit=60.0, hooks=(engage,), ends_on_arrival=False)
     # The defender outlives every hit.
     batch.state["health"][:, 1] = FULL
+    # The gun is racked, so it fires within the ticks that `_damage` plays.
+    batch.hook_state[0]["gun_wait"][:], batch.hook_state[0]["gun_racked"][:] = 0.0, True
     return batch
 
 
