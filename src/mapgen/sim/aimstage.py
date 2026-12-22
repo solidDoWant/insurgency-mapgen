@@ -26,7 +26,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import aimexam, fingerprint, level0env, ranges
+from mapgen.sim import aimexam, fingerprint, level0env, level0reference, ranges
 from mapgen.sim.curriculum import LEVEL0_AIM
 from mapgen.sim.examcache import ScriptedReference, stage_context
 from mapgen.sim.jaxmotor import IntentArrays
@@ -229,8 +229,10 @@ class AimEnvironment(Rehearsing):
         return self.exam(_State(params, self.trainer.ppo_optimizer.init(params), 1))
 
     def _benchmark(self, holdout: bool, seed: int) -> dict[str, float]:
-        stopping = self._score(aimexam.stop_and_aim_policy, holdout, seed)
-        return aimexam.hit_rate_benchmark(stopping, self._score(scripted_policy, holdout, seed))
+        stops, walks = aimexam.stop_and_aim_policy, scripted_policy
+        if self.config.orders:  # with orders the references read only what the learner reads
+            stops, walks = level0reference.stops_and_shoots, level0reference.walks_and_shoots
+        return aimexam.hit_rate_benchmark(self._score(stops, holdout, seed), self._score(walks, holdout, seed))
 
     def exam(self, state: _State) -> dict[str, Any]:
         policy = aimexam.BoundPolicy(self._act, state.params)

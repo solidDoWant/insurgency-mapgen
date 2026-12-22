@@ -22,7 +22,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import fingerprint, level0env, positionalexam, ranges
+from mapgen.sim import fingerprint, level0env, level0reference, positionalexam, ranges
 from mapgen.sim.curriculum import LEVEL0_POSITIONAL
 from mapgen.sim.examcache import ScriptedReference, stage_context
 from mapgen.sim.jaxmotor import IntentArrays
@@ -196,6 +196,8 @@ class PositionalEnvironment(Rehearsing):
             return trainer._intent(state.params, obs)
 
         seed = self.config.exam_seed
+        # With orders the reference reads only what the learner reads.
+        reference = level0reference.walks_and_shoots if self.config.orders else scripted_positional
         out: dict[str, Any] = {}
         for split in ("training", "holdout"):
             holdout = split == "holdout"
@@ -204,7 +206,7 @@ class PositionalEnvironment(Rehearsing):
             out[split] = {
                 "policy": first,
                 "scripted": self._scripted.get(
-                    split, self._score, scripted_positional, holdout, seed, context=stage_context(self)
+                    split, self._score, reference, holdout, seed, context=stage_context(self)
                 ),
                 "spread": {k: round(abs(first[k] - second[k]), 4) for k in first if k in second},
             }

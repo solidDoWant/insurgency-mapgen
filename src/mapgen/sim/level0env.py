@@ -778,6 +778,38 @@ class Observation(NamedTuple):
     health: Any = None
 
 
+def level0_input(obs: Observation) -> level0io.Level0Input:
+    """The `level0io.Level0Input` of each observation in a batch of a run with `orders`: the bot's own state as the
+    level-1 hook fills it. A stage with no gun reads no rounds and no reload; without the weapon-lowering switch the
+    weapon is always ready."""
+    batch = obs.time.shape
+    none = jnp.zeros(batch, jnp.float32)
+    rays = jnp.stack([obs.ray_dist, obs.ray_floor, obs.ray_low], axis=-1)
+    return level0io.Level0Input(
+        position=obs.position,
+        view=jnp.stack([obs.yaw, obs.pitch], axis=-1),
+        velocity=obs.velocity,
+        crouched=obs.crouched,
+        ammo_estimate=none if obs.ammo_estimate is None else obs.ammo_estimate,
+        reloading=jnp.zeros(batch, jnp.bool_) if obs.reloading is None else obs.reloading,
+        weapon_ready=jnp.ones(batch, jnp.bool_) if obs.weapon_wait is None else obs.weapon_wait <= 0.0,
+        rays=rays,
+        now=obs.time,
+        # In sight now: the last sighting is this step's.
+        target_in_sight=~obs.target_never_seen & (obs.target_age <= 0.0),
+        target_seen=obs.target_seen,
+        sprint_time=none,
+        round_by_round=jnp.zeros(batch, jnp.bool_),
+        throw_point=obs.position,
+        launcher_out=obs.launcher_out,
+        launcher_switching=obs.launcher_switching,
+        own_weapon=obs.own_weapon,
+        armour_seen=obs.armour_seen,
+        next_link=obs.next_link,
+        lookahead=obs.lookahead,
+    )
+
+
 class Level0State(NamedTuple):
     """A batch of episodes (leading axis) in play."""
 
@@ -4284,7 +4316,13 @@ def walking_policy(obs: Observation, key: jax.Array) -> IntentArrays:
 
 # The policies that hold no state and close over nothing, so `rollout` can compile them into one scan (a policy
 # built per call, such as a trained network's, would compile again on every call).
-_SCANNABLE_POLICIES: Final = frozenset({scripted_policy, walking_policy})
+_SCANNABLE_POLICIES: Final[set[Any]] = {scripted_policy, walking_policy}
+
+
+def scannable(policy: Policy) -> Policy:
+    """Marks a module's own `policy` as one that `rollout` may compile into its scan."""
+    _SCANNABLE_POLICIES.add(policy)
+    return policy
 
 
 class Rollout(NamedTuple):
@@ -4543,6 +4581,7 @@ __all__ = [
     "launcher_counts",
     "launcher_rates",
     "launcher_scores",
+    "level0_input",
     "map_tables",
     "order_fire_scores",
     "peek_line_point",
@@ -4553,6 +4592,7 @@ __all__ = [
     "reset_setups",
     "reward_breakdown",
     "rollout",
+    "scannable",
     "scores",
     "scripted_policy",
     "scripted_reload",

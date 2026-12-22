@@ -22,7 +22,7 @@ from typing import Any, Final
 
 import jax
 
-from mapgen.sim import fingerprint, level0env, level0guns, shootexam
+from mapgen.sim import fingerprint, level0env, level0guns, level0reference, shootexam
 from mapgen.sim.curriculum import LEVEL0_MOVE_AND_SHOOT
 from mapgen.sim.examcache import ScriptedReference, stage_context
 from mapgen.sim.jaxmotor import IntentArrays
@@ -186,6 +186,8 @@ class MoveAndShootEnvironment(Rehearsing):
     def exam(self, state: _State) -> dict[str, Any]:
         policy = self._policy(state)
         seed = self.config.exam_seed
+        # With orders the reference reads only what the learner reads.
+        reference = level0reference.walks_and_shoots if self.config.orders else scripted_policy
         out: dict[str, Any] = {}
         for split in ("training", "holdout"):
             holdout = split == "holdout"
@@ -194,7 +196,7 @@ class MoveAndShootEnvironment(Rehearsing):
             out[split] = {
                 "policy": first,
                 "scripted": self._scripted.get(
-                    split, self._score, scripted_policy, holdout, seed, context=stage_context(self)
+                    split, self._score, reference, holdout, seed, context=stage_context(self)
                 ),
                 "spread": {k: round(abs(first[k] - second[k]), 4) for k in first if k in second},
             }
