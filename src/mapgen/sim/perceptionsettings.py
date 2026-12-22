@@ -42,6 +42,10 @@ def _settings(cls: type[Any], values: Any, name: str) -> Any:
     unknown = sorted(str(k) for k in set(values) - {f.name for f in dataclasses.fields(cls)})
     if unknown:
         raise SettingsError(f"unknown keys for {name}: {', '.join(unknown)}")
+    for f in dataclasses.fields(cls):
+        # The classes only loop over these fields, so without this check a mapping passes as a list of its keys.
+        if isinstance(f.default, tuple) and not isinstance(values.get(f.name, ()), list | tuple):
+            raise SettingsError(f"{name}.{f.name} must be a list, not {values[f.name]!r}")
     nested = _NESTED.get(cls, {})
     built = {
         k: _settings(nested[k], v, f"{name}.{k}") if k in nested and v is not None else _tuples(v)
