@@ -11,10 +11,13 @@ from mapgen.sim import grenadeperception
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import EYE_HEIGHT, FLASH, FRAG, GONE_OFF, PENDING
 from mapgen.sim.fireperception import RECENT_SECONDS, hearing_range
+from mapgen.sim.hullfield import build_field
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.level1env import Level1Env, Level1EnvError, Observation
 from mapgen.sim.level1learned import flat_input
+from mapgen.sim.sightfield import grid_of
 from mapgen.sim.teamchannels import CHANNELS
+from tests.sim.test_hull_clip import _box_mesh
 from tests.sim.test_level1env import _config, _region_map, _tables
 
 SECOND = round(1 / TICK)
@@ -239,6 +242,20 @@ def _cloud(env: Level1Env, observer: int, spot: Any, slot: int = 0) -> None:
     centre[:, slot], until[:, slot] = (eye + np.asarray(spot, np.float32)) / 2, tick + 1000
     _put(env, "smoke_center", centre)
     _put(env, "smoke_until", until)
+
+
+@pytest.mark.parametrize("wall", [False, True])
+def test_a_wall_on_the_eye_line_hides_a_grenade_in_an_area_in_sight(wall: bool) -> None:
+    env = _env()
+    spot = _throw(env, thrower=2, target=0)
+    _facing(env, 0, spot, area=0)
+    x, y, z = (float(v) for v in spot)
+    boxes: list[tuple[float, ...]] = [(x - 300.0, y - 300.0, z - 20.0, x + 300.0, y + 300.0, z)]
+    if wall:
+        boxes.append((x - 60.0, y - 100.0, z, x - 40.0, y + 100.0, z + 120.0))
+    around = np.array([x - 200.0, y - 200.0, x + 200.0, y + 200.0])
+    env.batch._sight_grid = grid_of(build_field(_box_mesh(boxes), around, (z - 100.0, z + 256.0)))
+    assert bool(np.asarray(env.observation().grenade_known)[0, 0].any()) is not wall
 
 
 def test_a_smoke_cloud_between_the_bot_and_a_grenade_hides_it() -> None:

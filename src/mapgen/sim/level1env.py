@@ -2212,7 +2212,8 @@ class Level1Env:
         return world, self._seen_in(world)
 
     def _seen_in(self, world: dict[str, Any]) -> Any:
-        """R x A x C: which agent sees which live object of `world` now."""
+        """R x A x C: which agent sees which live object of `world` now: by the exact line from its eye when the batch
+        has the sight grid, else by the areas."""
         hook, _ = self._grenade_hook()
         state = self.batch.state
         area = np.asarray(state["area_index"])
@@ -2220,6 +2221,8 @@ class Level1Env:
         area_sees = sight[area[:, :, None], world["target"][:, None, :]] | (
             area[:, :, None] == world["target"][:, None, :]
         )
+        clear = self.batch.eyes_to_floor(world["where"])
+        area_sees = area_sees if clear is None else clear
         yaw = np.degrees(np.asarray(self.batch.hook_state[0]["perceived.view_yaw"], np.float64))
         seen = grenades.visible(
             world["where"],
