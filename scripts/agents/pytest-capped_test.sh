@@ -231,4 +231,11 @@ grep -q '^on the runner: .*tests/sim/a_test.py' "$work/out" || fail "the run did
 [[ ! -e $work/uv.log ]] || fail "the remote run also ran here"
 PATH="$work/remote:$PATH" PYTEST_REMOTE_FILE="$work/runner" PYTEST_REMOTE=0 run 0 events-clean tests/sim/a_test.py
 [[ $got -eq 0 ]] || fail "PYTEST_REMOTE=0: exit $got, want 0"
+
+# On a machine with the no-local-tests file nothing runs here, also when the
+# runner hands the run back.
+touch "$work/no-local-tests"
+got=0
+output=$(PATH="$work/bin:$PATH" PYTEST_REMOTE=0 PYTEST_NEVER_LOCAL_FILE="$work/no-local-tests" "$script" tests/sim/a_test.py 2>&1) || got=$?
+[[ $got -eq 75 && $output == *"this machine runs no tests"* ]] || fail "no-local-tests: exit $got, output $output"
 has_line uv.log tests/sim/a_test.py
