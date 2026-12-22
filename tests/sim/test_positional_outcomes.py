@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import episodetable, level0env, level0orderinput, positionalexam
+from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.curriculum import LEVEL0_POSITIONAL, POSITIONAL_KINDS
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, PIE_CORNER, IntentArrays
 from mapgen.sim.level0env import Level0Config, Observation, Policy, Rollout
@@ -103,10 +104,19 @@ def _failed(policy: Policy) -> set[str]:
     return {name for name, rule in _judged(policy).items() if rule["status"] == "measured" and not rule["ok"]}
 
 
+def _carried_out_by_the_living(policy: Policy, kind: str) -> float:
+    """The share of the bots that live to the end of their episode which carried their order out. The target shoots
+    back, and a bot that dies first cannot finish, however well it follows the order."""
+    outcomes = positionalexam.outcome_table(_played(policy, kind))
+    living = np.asarray(outcomes["health_lost"]) < FULL_HEALTH - 0.5  # the rounding of a sum of hits
+    assert living.sum() >= BATCH / 8, "too few bots live to say anything about their orders"
+    return float(np.mean(np.asarray(outcomes["carried_out_rate"])[living]))
+
+
 def test_the_reference_carries_out_its_orders_and_passes_every_rule() -> None:
     scores = episodetable.scores(_table(walks_and_shoots))
     for kind in POSITIONAL_KINDS:
-        assert scores[f"carried_out_rate_{kind}"] > 0.8, scores
+        assert _carried_out_by_the_living(walks_and_shoots, kind) > 0.95
         assert scores[f"health_removed_{kind}"] > 5.0, scores
         assert scores[f"health_lost_{kind}"] > 0.0, scores
         assert scores[f"fired_against_order_rate_{kind}"] == 0.0, scores
@@ -160,7 +170,10 @@ def test_a_peek_goes_toward_the_opening_on_either_side_of_the_target() -> None:
 def test_a_bot_that_never_fires_fails_on_the_health_removed() -> None:
     failed = _failed(_never_fires)
     assert {f"health_removed_{kind}" for kind in POSITIONAL_KINDS} <= failed
-    assert not {f"carried_out_rate_{kind}" for kind in POSITIONAL_KINDS} & failed
+    # It follows its orders as the reference does. Its rate over all bots is lower, because a target that nobody shoots
+    # at kills more of them.
+    for kind in POSITIONAL_KINDS:
+        assert _carried_out_by_the_living(_never_fires, kind) > 0.95
 
 
 def test_the_error_of_each_rule_comes_from_the_paired_episodes() -> None:
