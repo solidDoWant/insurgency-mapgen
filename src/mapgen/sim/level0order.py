@@ -27,6 +27,7 @@ from typing import Any, Final, NamedTuple
 
 import jax.numpy as jnp
 
+from mapgen.sim.guns import DRAW_SECONDS
 from mapgen.sim.jaxdrops import PICKUP_RANGE
 from mapgen.sim.jaxmotor import FIRE_BURST, FIRE_SEMI, NO_PRIMITIVE, SLACK, SLIDE_MIN_SPRINT, IntentArrays
 from mapgen.sim.limits import SPRINT_ABOVE
@@ -42,10 +43,6 @@ ROWS: Final = 35
 ROW_WIDTH: Final = ROWS + 1
 # The pickup's state, as level 0 reports it.
 PICKUP_NONE, PICKUP_UNDER_WAY, PICKUP_DONE, PICKUP_NOT_FOUND = 0, 1, 2, 3
-# The draw time of a weapon with no measured draw time and no stand-in (`mapgen.sim.guns.Gun.draw`; the m4a1's, the
-# commonest rifle's). Fire comes back a draw time after the grenade leaves the hand; the caller sets
-# `OrderContext.draw_ready_at` from it.
-DRAW_SECONDS: Final = 0.7187
 # A throw is refused until this long after the sprint key is released (the engine refused a press after 0.109 s and
 # took one after 0.203 s).
 SPRINT_THROW_SECONDS: Final = 0.2

@@ -15,7 +15,7 @@ under it does not see the area it started over.
 from __future__ import annotations
 
 from collections.abc import Hashable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 import jax
 import jax.numpy as jnp
@@ -63,6 +63,9 @@ LAUNCH_STREAM = 23
 
 # How many points of a moving thrower's shift are tested for a wall: about 16 units apart for a sprint and a long throw.
 SHIFT_STEPS = 32
+
+# `hands_free_at` of an agent that has thrown nothing in this life, in seconds: long before the round.
+NEVER_THREW: Final = -1000.0
 
 # A simulation tick in whole milliseconds.
 TICK_MS = round(TICK * 1000)
@@ -280,6 +283,9 @@ class JaxExplosives(ExplosiveSettings):
         # The tick of the last blast (not a burn or a bullet) that struck each agent: the engagement model's
         # suppression reads it.
         batch.state["blast_strike_tick"] = np.full((rounds, agents), -1, dtype=np.int32)
+        # When each agent's hands are free again after its last throw, in seconds: its gun is drawn from then on
+        # (`mapgen.sim.jaxguns.gun_tick`).
+        batch.state["hands_free_at"] = np.full((rounds, agents), NEVER_THREW, dtype=np.float32)
         if self.features.launcher or self.policy_throws:
             # Padded areas get no rectangle (NaN), so nothing is ever over one; the grid holds only real areas.
             grid = area_grid(g.rects)
@@ -473,6 +479,7 @@ class JaxExplosives(ExplosiveSettings):
         damage = own.get("command_damage")
         blast_from, blast_hit_tick = core["blast_from"], core["blast_hit_tick"]
         blast_strike_tick = core["blast_strike_tick"]
+        hands_free_at = jnp.where(alive, core["hands_free_at"], NEVER_THREW)
         flash = self.features.flash
         if flash:
             if self.view_turns and "view_memory_tick" in core:
@@ -584,6 +591,8 @@ class JaxExplosives(ExplosiveSettings):
                 drop_tick = drop_tick.at[i].set(jnp.where(dropped, tick, drop_tick[i]))
                 blast_tick = blast_tick.at[i].set(jnp.where(dropped, tick + self._fuse[kind], blast_tick[i]))
             count_used = used
+            # The grenade is in the hand from the press until it leaves, or until it is put away again.
+            hold = self._land_release[entry] if players else self._release[0]
             if timing and local is not None and release is not None:
                 under = own["command_under"][i]
                 hold = jnp.maximum(self._release[under], own["command_cook"][i])
@@ -598,6 +607,8 @@ class JaxExplosives(ExplosiveSettings):
                     ((own["command_cancel"][i] != 0) & self._cookable[kind]) | (tick + hold >= detonation)
                 )
                 count_used = used & ~kept
+            free_at = (tick + hold).astype(jnp.float32) * TICK
+            hands_free_at = hands_free_at.at[agent].set(jnp.where(used & thrown, free_at, hands_free_at[agent]))
             count = count.at[agent, kind].add(-count_used.astype(jnp.int32))
             distance = jnp.linalg.norm(self._centers[target] - positions[agent])
             # A launcher fires only at a target within its range; the round then flies and stops where it hits.
@@ -715,6 +726,7 @@ class JaxExplosives(ExplosiveSettings):
             core["flame_until"] = flames
         core["blast_from"], core["blast_hit_tick"] = blast_from, blast_hit_tick
         core["blast_strike_tick"] = blast_strike_tick
+        core["hands_free_at"] = hands_free_at
         if flash:
             core["view_yaw"], core["view_from"] = yaw, positions
             core["blind_peak"], core["blind_from"], core["blind_ticks"] = blind

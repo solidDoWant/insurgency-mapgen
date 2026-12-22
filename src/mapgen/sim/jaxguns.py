@@ -89,7 +89,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.constants import TICK
-from mapgen.sim.guns import TICK_RATE, Gun
+from mapgen.sim.guns import DRAW_SECONDS, TICK_RATE, Gun
 from mapgen.sim.settings import DEFAULT_AMMO_NOISE, AmmoNoise
 
 NONE: Final = 0
@@ -507,6 +507,7 @@ def gun_tick(
     burst: Any = False,
     cancel_reload: Any = False,
     semi: Any = False,
+    hands_free_at: Any = None,
 ) -> dict[str, Any]:
     """One tick of every agent's gun in one round. `catalogue` holds the guns the agents' ``kit`` and
     ``pending`` indices pick. `resupplied`: the agent resupplies at the start of this tick, which, like a
@@ -536,7 +537,11 @@ def gun_tick(
 
     `burst` (per agent, with a state that holds ``queue``): the agent asks for burst mode; it applies to a weapon that
     has one, and a burst-only weapon fires bursts either way. `semi` (the same): the agent asks for one round per
-    press; it applies to a weapon that has a semi mode, and a semi-only weapon fires so either way."""
+    press; it applies to a weapon that has a semi mode, and a semi-only weapon fires so either way.
+
+    `hands_free_at` (per agent, seconds; None: nobody throws): when the grenade of the agent's last throw leaves its
+    hand. Until then the gun is put away, which stops a reload and a first draw. Then the agent draws the gun again: it
+    fires no round and starts no reload before its draw time has passed."""
     f = jnp.float32
     bursting = "queue" in g
     # A press during a reload does nothing, also when that reload ends in this tick.
@@ -566,6 +571,19 @@ def gun_tick(
         "trigger": g["trigger"] & ~fresh,
         "load_stop": g["load_stop"] & ~(fresh | ~alive | cancel_reload),
     }
+    drawing: Any = False
+    if hands_free_at is not None:
+        free_in = jnp.where(fresh, -jnp.inf, hands_free_at - (jnp.asarray(tick) - 1).astype(f) * TICK)
+        ready_in = free_in + jnp.where(t.draw > 0, t.draw, DRAW_SECONDS)
+        away, drawing = free_in > _SLACK, ready_in > _SLACK
+        g = {
+            **g,
+            "wait": jnp.where(drawing, jnp.maximum(jnp.where(away, 0.0, g["wait"]), ready_in), g["wait"]),
+            "racked": g["racked"] | away,
+            "kind": jnp.where(away, NONE, g["kind"]),
+            "reload": jnp.where(away, 0.0, g["reload"]),
+            "load_stop": g["load_stop"] & ~away,
+        }
     g, loaded = _load_tick(t, g, aiming=aiming, live=live)
     # Fire: every cycle that starts inside this tick, while rounds last.
     wait = g["wait"]
@@ -605,7 +623,7 @@ def gun_tick(
         **burst_state,
     }
     asks = (reload_request, auto_reload, dry_reload)
-    return {**_start_reloads(t, g, asks, ready=alive & live, sees=sees), "alive": alive}
+    return {**_start_reloads(t, g, asks, ready=alive & live & ~drawing, sees=sees), "alive": alive}
 
 
 def targeted_by(shots: Any, target: Any) -> Any:
