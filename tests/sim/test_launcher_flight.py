@@ -179,9 +179,13 @@ def test_launcher_landings_are_the_same_bytes_in_two_runs() -> None:
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_a_shooter_with_a_wider_aim_error_scatters_more(backend: str) -> None:
     # Only the shooter's own aim error knob counts: the other agent's knob changes nothing.
-    sloppy = _landings(backend, 0.0, aim_spread=(6.0, 0.5))
-    steady = _landings(backend, 0.0, aim_spread=(0.5, 6.0))
-    assert np.ptp(sloppy[:, 1]) > 2.0 * np.ptp(steady[:, 1]) > 0.0
+    # The middle round of each is compared: the aim error has far outliers, and the corridor cuts them off.
+    middle = _landings(backend, 0.0)[0, 1]
+    sloppy, steady = (
+        np.median(np.abs(_landings(backend, 0.0, aim_spread=knobs)[:, 1] - middle))
+        for knobs in ((6.0, 0.5), (0.5, 6.0))
+    )
+    assert sloppy > 2.0 * steady > 0.0
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
