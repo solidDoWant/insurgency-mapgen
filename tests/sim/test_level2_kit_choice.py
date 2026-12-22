@@ -23,6 +23,7 @@ from mapgen.sim.level2env import (
     Level2Env,
     Level2EnvError,
     RoundState,
+    saved_scripted_round,
     scripted_commander,
 )
 from mapgen.sim.level2kits import KitCommander, KitPolicy, fixed_kits
@@ -245,6 +246,40 @@ def test_a_saved_round_goes_on_with_the_chosen_kits() -> None:
     assert env.batch.state.keys() == again.batch.state.keys()
     for name, value in env.batch.state.items():
         np.testing.assert_array_equal(np.asarray(value), np.asarray(again.batch.state[name]), err_msg=name)
+
+
+def test_a_round_that_starts_midway_asks_for_a_kit_at_the_next_death() -> None:
+    saved = saved_scripted_round(_sim(), CONFIG, 4, 2.0, [_sim().map_name], explosive_tables=_tables())
+    env = Level2Env.from_state(_sim(), CONFIG, saved, explosive_tables=_tables())
+    assert env.shop is not None
+    assert env.kits is not None
+    _, gun, _ = _names()
+    _kill(env, 0)
+    alive = np.asarray(env.batch.state["alive"])[:, :PLAYERS]
+    assert alive.any()
+    # Nobody is sent to a resupply.
+    orders = env.standing_orders()
+    env.set_orders(orders._replace(area=np.full(np.shape(orders.area), 9)))
+    asked: list[Any] = []
+    choose = _policy(env, gun)
+
+    def kits(request: Any) -> Any:
+        asked.append(request)
+        return choose(request)
+
+    env._choose_kits("attack", KitCommander(lambda _: env.standing_orders(), kits))
+    np.testing.assert_array_equal(asked[0].ask, ~alive)
+    # The drawn classes of the living hold their squad slots. A drawn kit can be of a class of the other team, which
+    # this side's commander never gets.
+    rows = np.asarray(env.batch.state["kit_row"])[:, :PLAYERS]
+    seats = np.asarray(env.shop.items.seats)
+    for r in range(ROUNDS):
+        for k in {env.shop.class_of(env.kits.kits[int(i)]) for i in rows[r][alive[r]]} - {-1}:
+            held = sum(env.shop.class_of(env.kits.kits[int(i)]) == k for i in rows[r][alive[r]])
+            mine = env.shop.classes[k][0] == "security"
+            assert asked[0].free[r, k] == (max(seats[k] - held, 0) if mine else 0)
+    env._choose_kits("attack", KitCommander(lambda _: env.standing_orders(), kits))
+    assert len(asked) == 1
 
 
 def test_a_defender_that_the_round_plays_without_gets_no_kit() -> None:

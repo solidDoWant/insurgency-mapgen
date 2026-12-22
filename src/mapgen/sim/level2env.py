@@ -2344,8 +2344,26 @@ class Level2Env:
                 )
                 for i, (due, decision) in enumerate(info["pending"])
             ]
+        self._name_drawn_kits()
         self._reward[:] = 0.0
         self._credit[:] = 0.0
+
+    def _name_drawn_kits(self) -> None:
+        """In a round that began with drawn kits a bot has the class of its drawn kit, so its commander is first asked
+        at its next death or resupply. Asked at once, the choice would wait and be judged by a life with another kit."""
+        if self.shop is None or self.batch.tick == 0:
+            return
+        assert self.kits is not None
+        state = self.batch.state
+        rules = self.batch.hook_state[self.batch.hooks.index(self.rules)]
+        plays = np.asarray(rules["present"]) if "present" in rules else np.ones(np.shape(state["alive"]), bool)
+        rows = np.asarray(state["kit_row"])
+        for side in self._sides.values():
+            p = side.players
+            if side.kit_class.shape != rows[:, p].shape:
+                continue
+            drawn = [[self.shop.class_of(self.kits.kits[int(k)]) for k in row] for row in rows[:, p]]
+            side.kit_class = np.where((side.kit_class < 0) & plays[:, p], drawn, side.kit_class).astype(np.int32)
 
     @functools.cached_property
     def _order_names(self) -> tuple[str, ...]:
