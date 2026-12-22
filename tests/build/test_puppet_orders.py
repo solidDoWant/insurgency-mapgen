@@ -139,7 +139,8 @@ def test_a_press_of_use_lasts_long_enough_and_takes_one_item() -> None:
     source = (SOURCEMOD / "mapgen_door_state.inc").read_text()
     commands = re.search(r"#define USE_PRESS_COMMANDS (\d+)", source)
     assert commands is not None
-    # The game takes an item in the second command (0.0312 s), and a door needs the key up before the next answer.
+    # The game took an item no sooner than the second command of a press, and a door needs the key up before the
+    # next answer.
     assert 2 < int(commands[1]) < DECISION_STEP * 64
     assert "UseOrder(client, command.HasKey" in puppet_source()
     buttons = source[source.index("int UseButtons(") :]
