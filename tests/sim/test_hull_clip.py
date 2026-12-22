@@ -11,7 +11,7 @@ import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.clipcheck import clip_check
-from mapgen.sim.level0env import Level0Config, reset, scripted_policy, step
+from mapgen.sim.level0env import Level0Config, reset, step, walking_policy
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.regions import RegionSource
 
@@ -69,7 +69,9 @@ def test_level0_bots_on_a_yard_with_crates_neither_clip_nor_float_and_reach_thei
     stepper = jax.jit(step)
     positions = []
     for k in range(config.steps):
-        result = stepper(state, scripted_policy(obs, jax.random.key(k)))
+        # The bots look along their walk: one that watches a target walks slower sideways and back, and would not
+        # finish its route in the episode.
+        result = stepper(state, walking_policy(obs, jax.random.key(k)))
         state, obs = result.state, result.observation
         positions.append(np.asarray(state.motors.position).reshape(-1, 3))
     feet = np.concatenate(positions)
