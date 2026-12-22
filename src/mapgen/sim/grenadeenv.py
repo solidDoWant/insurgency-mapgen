@@ -2,24 +2,23 @@
 
 An episode puts a thrower and a target point on two areas of a region of a stock map. The thrower presses the throw
 input, holds the armed grenade for the cook time, lets it go and watches it fly through the map's own collision mesh
-(the mesh that `mapgen.sim.explosives.throw_reach` casts its arcs against). The episode ends when the grenade goes off.
+(the mesh that `mapgen.sim.grenadetable` flies its throws through). The episode ends when the grenade goes off.
 A thrown kind is `frag` (the theater's `grenade_m67`) or `smoke` (`grenade_m18`); their fuses differ. A geometry is a
 fact of the map between the two areas, found by casting the aimed arcs against the mesh:
 
 - `open`: the low arc to the target is clear;
 - `over`: the low arc is blocked and the high arc is clear (the grenade must go over the cover).
 
-Only measured or read numbers are used. The throw speed (overhand), the roll speeds (underhand, as launch speeds), their
-prone values and the fuse are the theater's. The gravity is the map's times the explosive's factor. The grenade starts
-a short way from the eye along the aim, stopped by a wall, and the thrower's own velocity adds to the throw
+Only measured or read numbers are used. The throw speed (overhand), the roll speeds (underhand, as launch speeds),
+their prone values and the fuse are the theater's. The gravity is the map's times the explosive's factor. The grenade
+starts a short way from the eye along the aim, stopped by a wall, and the thrower's own velocity adds to the throw
 (`mapgen.sim.explosives` says where these rules are read). The throwers of the stage stand still. The release times
-(1.81 s overhand, 1.48 s underhand) and the start of the fuse (1.39 s after the press overhand, at the release
-underhand) come from the measured throw table. A cook longer than the release time holds the grenade and shortens its
-flight. The grenade never goes off before its release.
+(1.81 s overhand, 1.48 s underhand, 2.14 s for the molotov's one throw) and the start of the fuse (1.39 s after the
+press overhand, at the release underhand) come from the measured throw table. A cook longer than the release time
+holds the grenade and shortens its flight. The grenade never goes off before its release.
 
-What a grenade does after it touches something (its bounce and roll) is not measured. So the model stops a grenade at
-its first contact with the mesh: the blast is placed where the flight ended, and the seconds from there to the blast
-count as seconds on the ground. A bank shot off a wall needs the bounce and is left out until it is measured.
+After its first contact a grenade slides along the floor until it stops or goes off (`mapgen.sim.grenadebounce`), and a
+wall drops it at its foot. The seconds from the first contact to the blast count as seconds on the ground.
 
 The reward counts outcomes only: the share of the blast's damage at the target (the frag's linear falloff over its
 blast radius, used as the scoring scale of both kinds). The target runs off a grenade that lies on the ground
@@ -62,6 +61,7 @@ from mapgen.sim.explosives import (
     throw_speed,
 )
 from mapgen.sim.grenade_reaction import REACTION_SECONDS
+from mapgen.sim.grenadebounce import LONG, ROUND, settle
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.movement import RUN_SPEED
 from mapgen.sim.regions import Region
@@ -69,20 +69,40 @@ from mapgen.sim.regions import Region
 GEOMETRIES: Final = THROW_GEOMETRIES
 GRENADES: Final = THROW_GRENADES
 OPEN, OVER = range(2)
-# The thrown kinds the model can fly. The stage samples only `GRENADES`; the molotov is flown by index 2.
-ENTITIES: Final = {"frag": "grenade_m67", "smoke": "grenade_m18", "molotov": "grenade_molotov"}
+# The thrown kinds the model can fly. The stage samples only `GRENADES`, the first of them.
+ENTITIES: Final = {
+    "frag": "grenade_m67",
+    "smoke": "grenade_m18",
+    "molotov": "grenade_molotov",
+    "flash": "grenade_m84",
+    "incendiary": "grenade_anm14",
+}
 # Seconds from the press to the release, and from the press to the start of the fuse (overhand, underhand).
 RELEASE: Final = (1.81, 1.48)
 FUSE_START: Final = (1.39, 1.48)
+# Seconds from the end of a cook to the release: 6 engine ticks. A fit to the distances of the m84 and the AN-M14 held
+# for 2.5 s; the m67 and the m18 agree with it.
+COOK_RELEASE: Final = 6.0 / 64.0
+# A molotov has one throw: the underhand button throws it overhand too, and it leaves the hand this late.
+MOLOTOV_RELEASE: Final = 2.14
+# How each of `ENTITIES` slides after it lands (`mapgen.sim.grenadebounce`).
+SHAPES: Final = tuple(LONG if kind == "smoke" else ROUND for kind in ENTITIES)
+# `RELEASE` of each of `ENTITIES`.
+RELEASES: Final = tuple((MOLOTOV_RELEASE,) * 2 if kind == "molotov" else RELEASE for kind in ENTITIES)
+# `FUSE_START` of each of `ENTITIES`: the pin of the m84 comes out 3 engine ticks later (measured).
+_FLASH_START: Final = (FUSE_START[0] + 3.0 / 64.0, FUSE_START[1])
+FUSE_STARTS: Final = tuple(_FLASH_START if kind == "flash" else FUSE_START for kind in ENTITIES)
 DT: Final = 1.0 / 64.0
 # The halvings of the step in which a grenade meets the mesh: the contact is then known to a hundredth of a unit.
 CONTACT_HALVINGS: Final = 11
 MAX_FLIGHT: Final = 4.0
-MIN_DISTANCE: Final = 250.0
-MAX_DISTANCE: Final = 1100.0
+# A throw at the thrower's own feet aims this far ahead, so that it has a direction (units).
+MIN_AIM: Final = 1.0
 # How many pairs of areas an episode looks at to find the geometry it was asked for.
 CANDIDATES: Final = 24
 MAX_COOK: Final = 5.2
+# The slide after a contact is worked out from this long before the step of the contact (seconds).
+SETTLE_BEFORE: Final = 1e-4
 # A start point that a wall stops ends this far in front of it: half the box the game sweeps from the eye.
 START_CLEARANCE: Final = 2.0
 
@@ -190,7 +210,7 @@ def _meshes(config: Level0Config) -> dict[int, CollisionMesh]:
 _MEMO: dict[str, Episode] = {}
 # How many batches `_reset` built in this process; tests read it to see that a second start did not build again.
 builds = 0
-EPISODE_CACHE_VERSION: Final = 2
+EPISODE_CACHE_VERSION: Final = 4
 
 
 def _episode_key(seed: int, config: Level0Config, geometries: Any, grenades: Any) -> str:
@@ -207,7 +227,7 @@ def _episode_key(seed: int, config: Level0Config, geometries: Any, grenades: Any
     h.update(np.ascontiguousarray(geometries, np.int64).tobytes())
     h.update(b"-" if grenades is None else np.ascontiguousarray(grenades, np.int64).tobytes())
     constants = [
-        *(seed, CANDIDATES, ARC_SEGMENTS, MIN_DISTANCE, MAX_DISTANCE, THROW_SPEED, EPISODE_CACHE_VERSION),
+        *(seed, CANDIDATES, ARC_SEGMENTS, MIN_AIM, THROW_SPEED, EPISODE_CACHE_VERSION),
         *(START_FORWARD, *GRAVITIES),
     ]
     h.update(json.dumps(constants).encode())
@@ -259,13 +279,12 @@ def find_geometry(  # noqa: PLR0917
     prone: Any = False,
 ) -> npt.NDArray[np.int64]:
     """The geometry of each throw of `grenade` (an index into `ENTITIES`) from the eye `origin` to `target` on the mesh
-    of its `map_id`: `OPEN` when the low arc is clear, `OVER` when only the high arc is, -1 when neither is or the pair
-    is out of throwing range."""
+    of its `map_id`: `OPEN` when the low arc is clear, `OVER` when only the high arc is, -1 when neither is or no throw
+    carries that far. The game has no smallest distance."""
     flat = target[:, :2] - origin[:, :2]
-    distance = np.linalg.norm(flat, axis=1)
+    distance = np.maximum(np.linalg.norm(flat, axis=1), MIN_AIM)
     bearing = np.arctan2(flat[:, 1], flat[:, 0])
     rise = target[:, 2] - origin[:, 2]
-    in_range = (distance >= MIN_DISTANCE) & (distance <= MAX_DISTANCE)
     map_id = np.asarray(map_id)
     speed = np.broadcast_to(_speed(prone), distance.shape)
     gravity = np.broadcast_to(_gravity(grenade), distance.shape)
@@ -284,9 +303,9 @@ def find_geometry(  # noqa: PLR0917
             out[rows] = _clear(meshes, map_id[rows], points)
         return out
 
-    low_clear = clear_arc(False, in_range)
+    low_clear = clear_arc(False, np.ones(len(distance), np.bool_))
     # The high arc matters only where the low arc is blocked.
-    high_clear = clear_arc(True, in_range & ~low_clear)
+    high_clear = clear_arc(True, ~low_clear)
     return np.where(low_clear, OPEN, np.where(high_clear, OVER, -1)).astype(np.int64)
 
 
@@ -347,22 +366,30 @@ def _reset(seed: int, config: Level0Config, geometries: npt.NDArray[np.integer[A
     )
 
 
+def press_seconds(grenade: Any, underhand: Any, cook: Any) -> Any:
+    """Seconds from the press to the release: a longer cook holds the grenade, which leaves `COOK_RELEASE` after it."""
+    shortest = np.asarray(RELEASES)[np.asarray(grenade), np.asarray(underhand).astype(np.int64)]
+    return np.maximum(shortest, np.asarray(cook) + COOK_RELEASE)
+
+
 def flight_seconds(grenade: Any, underhand: Any, cook: Any) -> Any:
     """Seconds from the release to the blast: the fuse's end, or for an impact explosive the longest flight (it goes
     off at its first contact, which `throw` finds)."""
     under = np.asarray(underhand).astype(np.int64)
-    release = np.maximum(np.asarray(RELEASE)[under], cook)
-    blast = np.asarray(FUSE_START)[under] + np.asarray(ALL_FUSES)[np.asarray(grenade)]
+    release = press_seconds(grenade, underhand, cook)
+    blast = np.asarray(FUSE_STARTS)[np.asarray(grenade), under] + np.asarray(ALL_FUSES)[np.asarray(grenade)]
     fused = np.clip(blast - release, 0.0, MAX_FLIGHT)
     return np.where(np.asarray(IMPACT)[np.asarray(grenade)], MAX_FLIGHT, fused)
 
 
 class Flight(NamedTuple):
-    """Where each throw of a batch ends: the point of the blast, the step of the first contact (`steps` when the
+    """Where each throw of a batch goes off, where it first touches something (where it goes off when it met nothing),
+    the step of its first contact (`steps` when the
     grenade met nothing before it went off), the seconds from the release to the blast, and the seconds from the
     release to the first contact, or to the blast when the grenade met nothing."""
 
     blast: Any
+    touch: Any
     hit: Any
     flight: Any
     air: Any
@@ -393,10 +420,18 @@ def start_points(ep: Episode, action: Action, meshes: Mapping[Any, CollisionMesh
     return np.asarray(eye + offset * share[:, None])
 
 
+def one_hand(grenade: Any, underhand: Any) -> npt.NDArray[np.bool_]:
+    """The underhand throws of a batch: a molotov has none (measured: both buttons throw it alike)."""
+    molotov = np.asarray(grenade) == list(ENTITIES).index("molotov")
+    return np.asarray(np.asarray(underhand, np.bool_) & ~molotov)
+
+
 def fly(ep: Episode, action: Action, meshes: Mapping[Any, CollisionMesh]) -> Flight:
-    """Fly every throw of a batch through the mesh of its map and stop it at its first contact."""
+    """Fly every throw of a batch through the mesh of its map: to its first contact, and from there along the floor
+    (`mapgen.sim.grenadebounce`) until it goes off. An impact explosive goes off at the contact."""
     count = len(ep.grenade)
-    under = np.asarray(action.underhand, np.bool_)
+    under = one_hand(ep.grenade, action.underhand)
+    action = action._replace(underhand=under)
     prone = np.asarray(ep.prone, np.bool_)
     cook = np.asarray(action.cook, np.float64)
     pitch = np.asarray(action.pitch, np.float64)
@@ -430,10 +465,30 @@ def fly(ep: Episode, action: Action, meshes: Mapping[Any, CollisionMesh]) -> Fli
         clear = np.where(_clear(meshes, ep.map_id, np.stack([first, reached], axis=1)), further, clear)
     touched = hit < steps
     blast = np.where(touched[:, None], first + (last - first) * clear[:, None], first)
+    touch = blast.copy()
     air = np.where(touched, air + part * clear, flight)
     # An impact explosive goes off at its first contact, so it never lies on the ground.
-    flight = np.where(np.asarray(IMPACT)[np.asarray(ep.grenade)], air, flight)
-    return Flight(blast, hit, flight, air, steps)
+    impact = np.asarray(IMPACT)[np.asarray(ep.grenade)]
+    flight = np.where(impact, air, flight)
+    rolls = np.flatnonzero(touched & ~impact & (flight > air))
+    if len(rolls):
+        fall = _gravity(ep.grenade)[rolls]
+        # From just before the step that meets something, so that the ray to the contact starts in the open.
+        since = np.maximum(hit[rolls] * DT - SETTLE_BEFORE, 0.0)
+        moving = leaves[rolls].copy()
+        moving[:, 2] -= fall * since
+        begin = points[rolls, 0] + leaves[rolls] * since[:, None]
+        begin[:, 2] -= 0.5 * fall * since**2
+        blast[rolls] = settle(
+            meshes,
+            np.asarray(ep.map_id)[rolls],
+            begin,
+            moving,
+            flight[rolls] - since,
+            np.asarray(SHAPES)[np.asarray(ep.grenade)[rolls]],
+            fall,
+        )
+    return Flight(blast, touch, hit, flight, air, steps)
 
 
 def throw(ep: Episode, action: Action, config: Level0Config) -> Outcome:
@@ -496,11 +551,12 @@ def aimed(ep: Episode, seed: int) -> Action:
     not lead for the thrower's own velocity."""
     del seed
     high = np.asarray(ep.geometry == OVER)
+    distance = np.maximum(ep.distance, MIN_AIM)
     speed, gravity = _speed(ep.prone), _gravity(ep.grenade)
     pitch = np.where(
         high,
-        launch_pitch(ep.distance, ep.rise, speed, gravity, True),
-        launch_pitch(ep.distance, ep.rise, speed, gravity, False),
+        launch_pitch(distance, ep.rise, speed, gravity, True),
+        launch_pitch(distance, ep.rise, speed, gravity, False),
     )
     return Action(
         yaw=np.zeros(len(ep.geometry)),
@@ -515,7 +571,8 @@ def cooking(policy: Policy) -> Policy:
 
     def timed(ep: Episode, seed: int) -> Action:
         action = policy(ep, seed)
-        cook = FUSE_START[0] + np.asarray(ALL_FUSES)[ep.grenade] - landing_time(ep, action)
+        off = np.asarray(FUSE_STARTS)[ep.grenade, 0] + np.asarray(ALL_FUSES)[ep.grenade]
+        cook = off - landing_time(ep, action) - COOK_RELEASE
         return action._replace(cook=np.where(action.underhand, 0.0, np.clip(cook, 0.0, MAX_COOK)))
 
     return timed
@@ -534,6 +591,7 @@ def cover_blind(ep: Episode, seed: int) -> Action:
 __all__ = [
     "GEOMETRIES",
     "GRENADES",
+    "MIN_AIM",
     "OPEN",
     "OVER",
     "Action",
@@ -547,6 +605,7 @@ __all__ = [
     "cover_blind",
     "find_geometry",
     "fly",
+    "press_seconds",
     "reset",
     "scripted_policy",
     "start_points",

@@ -11,10 +11,11 @@ theater text is held. The theater has no smoke duration and no launcher range, s
   most the radius apart and the areas see each other (the map's ray visibility when it holds one, else the nav's
   visibility). An area always reaches itself. Only a world without
   a hull field reads it: with one, a line goes to each player (`mapgen.sim.jaxexplosives`).
-- throw reachability: a grenade thrown by a player in area i, at the throw speed, lands in area j when a lob that
-  reaches the centre of j (the low or the high arc) is within range and clear of the collision mesh. The grenade
-  starts `START_FORWARD` units from the eye along the aim. Each arc is cast as `ARC_SEGMENTS` rays, after one ray
-  from the eye to the start. An area never reaches itself. A second matrix holds the throws of a prone player.
+- throw reachability: a player in area i can throw a grenade that lands at the centre of area j. It is `valid` of the
+  landing table (`mapgen.sim.grenadetable`), so the masks and the throws never disagree: the low or the high arc is
+  clear of the collision mesh and carries that far. There is no smallest distance, and an area reaches itself. The
+  grenade starts `START_FORWARD` units from the eye along the aim. Each arc is cast as `ARC_SEGMENTS` rays, after one
+  ray from the eye to the start. A second matrix holds the throws of a prone player.
 
 How a throw starts and falls is read from the server library (`server_srv.so`, sha256 `THROW_SOURCE_SHA256`):
 
@@ -48,7 +49,7 @@ if TYPE_CHECKING:
 
 Floats = npt.NDArray[np.float64]
 
-SCHEMA_VERSION: Final = 3
+SCHEMA_VERSION: Final = 4
 EXPLOSIVE_DEFINITIONS: Final = (
     "grenade_anm14",
     "grenade_c4",
@@ -198,7 +199,8 @@ def launch_pitch(distance: Any, rise: Any, speed: float | Floats, gravity: float
     A throw that starts `START_FORWARD` along the aim is at `START_FORWARD + speed * t` along it after `t` seconds, and
     has fallen `gravity * t**2 / 2`. So the time of the hit solves
     `(START_FORWARD + speed * t)**2 = distance**2 + (rise + gravity * t**2 / 2)**2`. The difference of the two sides
-    has one lowest point for t > 0, with the low arc's time before it and the high arc's after it."""
+    has one lowest point for t > 0, with the low arc's time before it and the high arc's after it. A point nearer than
+    `START_FORWARD` is behind the start of the grenade: the low throw at it looks straight at it."""
     distance, rise = np.asarray(distance, np.float64), np.asarray(rise, np.float64)
     g, v = np.asarray(gravity, np.float64), np.asarray(speed, np.float64)
     square = g * rise - v**2
@@ -222,8 +224,10 @@ def launch_pitch(distance: Any, rise: Any, speed: float | Floats, gravity: float
     lowest = root(np.zeros(end.shape), end, slope, False)
     time = root(lowest, end, miss, False) if high else root(np.zeros(end.shape), lowest, miss, True)
     reached = (miss(lowest) <= 0) & (high | (miss(np.zeros(end.shape)) >= 0))
-    pitch = np.arctan2(rise + 0.5 * g * time**2, distance)
-    return np.where(reached, pitch, np.nan)
+    pitch = np.where(reached, np.arctan2(rise + 0.5 * g * time**2, distance), np.nan)
+    if high:
+        return pitch
+    return np.where(np.hypot(distance, rise) < START_FORWARD, np.arctan2(rise, distance), pitch)
 
 
 def arc_points(  # noqa: PLR0917
@@ -231,7 +235,7 @@ def arc_points(  # noqa: PLR0917
 ) -> Floats:
     """The points of N throws from the eye (N x 3) toward the horizontal unit `direction` (N x 2) at `pitch`: the eye,
     then `ARC_SEGMENTS` + 1 points from the start of the grenade to the horizontal `distance` (N x (S + 2) x 3)."""
-    begin = START_FORWARD * np.cos(pitch)[:, None]
+    begin = np.minimum(START_FORWARD * np.cos(pitch), distance)[:, None]
     x = begin + (distance[:, None] - begin) * np.linspace(0.0, 1.0, ARC_SEGMENTS + 1)[None, :]
     flat_speed = (np.asarray(speed) * np.cos(pitch))[:, None]
     fall = 0.5 * np.reshape(gravity, (-1, 1)) * ((x - begin) / flat_speed) ** 2
@@ -240,40 +244,6 @@ def arc_points(  # noqa: PLR0917
     points[:, 1:, :2] = eye[:, None, :2] + direction[:, None, :] * x[:, :, None]
     points[:, 1:, 2] = eye[:, None, 2] + x * np.tan(pitch)[:, None] - fall
     return points
-
-
-def throw_reach(
-    sim: SimMap, mesh: CollisionMesh, speed: float, gravity: float | None = None, prone: bool = False
-) -> npt.NDArray[np.uint8]:
-    """The packed throw matrix: row i, bit j is set when a throw from area i can land in area j. `gravity` defaults to
-    the stock theater's; `prone` throws from a prone player's eye."""
-    count = len(sim.areas)
-    reach = np.zeros((count, count), dtype=np.bool_)
-    if count == 0:
-        return np.zeros((0, 0), dtype=np.uint8)
-    fall = thrown_gravity(explosive_facts()) if gravity is None else gravity
-    floors = np.array([a.center for a in sim.areas], dtype=np.float64)
-    eyes = floors + np.array([[0.0, 0.0, PRONE_EYE_HEIGHT if prone else eye_height(a)] for a in sim.areas])
-    goals = floors + np.array([0.0, 0.0, LAND_HEIGHT])
-    for i in range(count):
-        flat = goals[:, :2] - eyes[i, :2]
-        distance = np.linalg.norm(flat, axis=1)
-        targets = np.flatnonzero(distance > 0)
-        targets = targets[targets != i]
-        for high in (False, True):
-            # An area that the low arc reaches needs no high arc.
-            wanted = targets[~reach[i, targets]]
-            pitch = launch_pitch(distance[wanted], goals[wanted, 2] - eyes[i, 2], speed, fall, high)
-            able = np.isfinite(pitch)
-            wanted, pitch = wanted[able], pitch[able]
-            if len(wanted) == 0:
-                continue
-            d = distance[wanted]
-            eye = np.broadcast_to(eyes[i], (len(wanted), 3))
-            points = arc_points(eye, flat[wanted] / d[:, None], d, pitch, speed, fall)
-            segments = np.stack([points[:, :-1], points[:, 1:]], axis=2).reshape(-1, 2, 3)
-            reach[i, wanted] = mesh.visible_many(segments).reshape(len(wanted), -1).all(axis=1)
-    return np.packbits(reach, axis=1)
 
 
 @dataclass(frozen=True)
@@ -308,18 +278,20 @@ def build_tables(sim: SimMap, mesh: CollisionMesh, values: Mapping[str, object] 
 
     document = theater_values.load() if values is None else values
     radii = tuple(sorted({*blast_radii(explosive_facts(document)), *fire_radii(document)}))
-    speed = throw_speed(document).value
-    fall = thrown_gravity(explosive_facts(document))
+    # The landing table flies every kind at the stock gravity: one matrix serves all of them.
+    thrown_gravity(explosive_facts(document))
     centers = [a.center for a in sim.areas]
+    landing = grenadetable.build(centers, mesh, eye_heights=[eye_height(a) for a in sim.areas])
+    prone = grenadetable.build(centers, mesh, prone=True)
     return ExplosiveTables(
         sim.nav_sha256,
         radii,
-        speed,
+        throw_speed(document).value,
         tuple(blast_exposure(sim, r) for r in radii),
-        throw_reach(sim, mesh, speed, fall),
-        grenadetable.build(centers, mesh),
-        throw_reach(sim, mesh, PRONE_THROW_SPEED, fall, prone=True),
-        grenadetable.build(centers, mesh, prone=True),
+        np.packbits(landing.valid.all(axis=-1), axis=1),
+        landing,
+        np.packbits(prone.valid.all(axis=-1), axis=1),
+        prone,
     )
 
 
@@ -409,7 +381,6 @@ __all__ = [
     "launch_pitch",
     "read_tables",
     "tables_path",
-    "throw_reach",
     "throw_speed",
     "thrown_gravity",
     "write_tables",

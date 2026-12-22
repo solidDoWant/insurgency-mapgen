@@ -89,9 +89,6 @@ KNOWN_DUPLICATES: Final[dict[str, str]] = {
     "w34.shotgun_pellets": "#3928",
     "w36.armour": "#3928",
     "w38.damage_falloff": "#3928",
-    "w44.throw_area_level": "#3929",
-    "w45.throw_flight": "#3929",
-    "w46.release_and_fuse": "#3929",
     "w54.launcher_flight": "#3962",
     "w55.launcher_level0": "#3962",
 }

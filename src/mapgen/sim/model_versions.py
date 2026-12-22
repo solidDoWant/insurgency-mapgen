@@ -127,6 +127,7 @@ RULE_SOURCES: Final = {
         "fire",
         "flash",
         "grenade_reaction",
+        "grenadebounce",
         "grenadeenv",
         "grenadetable",
         "jaxexplosives",
