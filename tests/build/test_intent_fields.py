@@ -1,0 +1,56 @@
+"""Every field of an intent is read by the driving plugin, or `mapgen.build.intent_fields` says why not."""
+
+from __future__ import annotations
+
+import dataclasses
+import re
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.build.brain import _intent
+from mapgen.build.intent_fields import MISSING, NOT_NEEDED, READ
+from mapgen.sim.intent import Intent
+from mapgen.sim.jaxmotor import IntentArrays, idle_intents
+from tests.build.puppet_source import puppet_source
+
+FIELDS = set(IntentArrays._fields) | {f.name for f in dataclasses.fields(Intent)}
+
+
+def plugin_keys() -> set[str]:
+    """The keys `ReadIntent` takes out of the wire's intent and keeps."""
+    source = puppet_source()
+    start = source.index("bool ReadIntent(JSONObject intent, int client)")
+    body = source[start : source.index("\n}\n", start)]
+    keys = set(re.findall(r'intent\.Get\w*\("(\w+)"', body))
+    return (keys | set(re.findall(r'ReadOptional\w+\(intent, "(\w+)"', body))) - {"schema_version", "aim_error"}
+
+
+def test_every_field_of_an_intent_is_read_or_has_a_reason() -> None:
+    named = [*READ, *NOT_NEEDED, *MISSING]
+    assert len(named) == len(set(named)), "a field stands in two tables"
+    assert set(named) == FIELDS
+    assert all((NOT_NEEDED | MISSING).values())
+
+
+def test_the_plugin_reads_just_the_keys_of_the_table() -> None:
+    assert plugin_keys() == set(READ.values())
+
+
+def test_the_brain_passes_on_each_field_the_plugin_reads() -> None:
+    idle = jax.tree_util.tree_map(lambda leaf: jnp.asarray(leaf)[None], idle_intents(1))
+    before = _intent(idle, 0)
+    # A field that has an effect only together with others is set with them.
+    together = {
+        "move_point": ("has_move_point",),
+        "aim_point": ("has_aim_point",),
+        "primitive_point": ("primitive",),
+        "primitive_side": ("primitive",),
+    }
+    for name in READ:
+        base = idle._replace(**{k: jnp.ones_like(getattr(idle, k)) for k in together.get(name, ())})
+        value = np.asarray(getattr(base, name))
+        other = ~value if value.dtype == bool else np.full_like(value, -1 if name == "primitive_side" else 1)
+        reference = before if name not in together else _intent(base, 0)
+        assert _intent(base._replace(**{name: jnp.asarray(other)}), 0) != reference, f"the brain drops {name}"
