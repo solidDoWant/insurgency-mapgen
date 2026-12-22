@@ -207,7 +207,7 @@ The event history is a list of the bot's last 16 events, newest first, padded wi
 
 The fields of the goal, utility, kit and item rows are in [`level-contract.md`](level-contract.md).
 
-A teammate's sighting reaches the bot after `SHARE_DELAY` in the scripted level-1 policy. In the environment it is a callout that can be missed (`Teammates`, below).
+A teammate's sighting reaches the bot after `SHARE_DELAY` in the scripted level-1 policy. In the environment it is a callout that can be missed or come late (`Teammates`, below). The enemy slot of the bot holds the sighting only from the moment the callout arrives.
 
 The model reads the event rows with one attention layer (64 wide, 4 heads) and pools them. A two-layer MLP of 128 units reads the pooled history and the other parts. The size is about 150,000 parameters. That is inside "a few million parameters at most" (item 2).
 

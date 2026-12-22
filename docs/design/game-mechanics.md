@@ -3221,14 +3221,16 @@ Notes:
 
 ### Does the bot's vision check fog?
 
-No, by static read. The evidence in `server_srv.so`:
+Yes, but it changes nothing on the maps of our table. Both sight functions of the bot call `GetFogObscuredRatio` through a virtual call, and refuse a target at a ratio of 0.95 or more. On these maps the fog never gets that thick within the 5,000 units that a bot sees.
+
+An earlier static read said no, because it looked for direct calls only. What it found in `server_srv.so`:
 
 - Fog is a networked entity. `CFogController` and `fogparams_t` have only data maps and send tables. `CFogSystem` (`LevelInitPreEntity` 0x454d80, `InitMasterController` 0x455e50) picks the master controller. `CBasePlayer::InitFogController` (0x555180) and `CBasePlayer::UpdateFXVolume` (0x5574e0) are the only code that calls `FogSystem()` and `CFogVolume::FindFogVolumeForPosition` (0x457150). They copy the fog to the player so the client can draw it.
 - `CBaseCombatCharacter::GetFogParams` (0x39fb90) has no direct caller in the library. It is a virtual accessor that reads the player's fog values.
 - The bot sight test is `CINSBotVision::IsAbleToSee(Vector const&, FieldOfViewCheckType)` (0x757be0). It checks, in order: a range test against `CINSBotVision::GetMaxVisionRange` (0x757b60), the field of view, then line of sight. The entity form `CINSBotVision::IsAbleToSee(CBaseEntity*, …)` (0x7587a0) and `IsLineOfSightClear` (0x758d70) call no fog or fog-volume symbol.
 - `GetMaxVisionRange` returns a constant: `flds` of a float in `.rodata` (0x957024) that reads as 5000.0 game units. It does not depend on the map or on fog. So a bot sees up to 5000 units on every map, whatever the fog end is. (Fog ends of 4000 on `hard_rain` and 3000 on `iron_express` are shorter than this.)
 
-What this read cannot show: a virtual call of `GetFogParams` from code that was inlined or reached only through a vtable would not appear as a direct call. The bot vision functions listed above make only virtual calls on the bot, body and locomotion interfaces, and on the vision base; none of the targets read fog values by name. No fog check was found; it is not proved absent from every path.
+That read could not show a virtual call, and there is one.
 
 ### Does rain change visibility?
 
@@ -3238,7 +3240,7 @@ No, by static read. `CPrecipitation` (the `func_precipitation` class) has only `
 
 For the bot vision question, no: the server library decides what a bot sees, and it has no fog or rain input. The server does not apply fog to player hits or damage either (no call from the weapon or trace code was found).
 
-What a human player can see through fog is a render effect (the client draws fog with the controller values above). Nothing in the simulator needs it unless the owner decides that bots should lose sight of targets in fog even though the game's own bots do not. That is a design choice, not a measurement, so no operator issue was filed.
+What a human player can see through fog is a render effect (the client draws fog with the controller values above). Nothing in the simulator needs it unless the owner decides that bots should lose sight of targets in fog even though the game's own bots do not on these maps. That is a design choice, not a measurement, so no operator issue was filed.
 
 Consequence for modelling fog like smoke: it would be a new rule of this project, not a copy of a game rule. The data to feed it (start, end, density per map) is in the table above.
 
