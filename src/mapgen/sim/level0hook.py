@@ -1286,6 +1286,9 @@ class Level0Hook:
             learned = self._taught(learned)
             move_to = orders.move_to
             intents = _joined(learned, self._taught(intents))
+            if orders.plant is not None and orders.take_back is not None and intents.aim_error is not None:
+                errors = _steady_aim(orders, intents.aim_error[:count])
+                intents = intents._replace(aim_error=intents.aim_error.at[:count].set(errors))
         else:
             intents = self._taught(intents)
         intents = self._sights_asked(intents)
@@ -1744,7 +1747,7 @@ class Level0Hook:
         # The policies have put what these bots ask of their charge into the core already.
         asks = {"plant": core["plant_request"][s], "take_back": core["take_back_request"][s]}
         intents = jax.vmap(with_charge)(intents._replace(**asks), self._charge_places(batch, core, s))
-        return intents._replace(plant=None, take_back=None)
+        return intents._replace(plant=None, take_back=None, aim_error=_steady_aim(intents, intents.aim_error))
 
     def _fire_places(self, own: State, agents: int) -> Any:
         """A x 3: the place each bot fires at with no enemy there, by the order of its policy, NaN for none."""
@@ -2548,6 +2551,15 @@ def on_nav(xy: Any, here: Any, ahead: Any) -> Any:
     points = jnp.clip(xy[..., None, :], rects[..., :2], rects[..., 2:])
     best = jnp.argmin(((points - xy[..., None, :]) ** 2).sum(axis=-1), axis=-1)
     return jnp.take_along_axis(points, best[..., None, None], axis=-2)[..., 0, :]
+
+
+def _steady_aim(orders: Any, errors: Any) -> Any:
+    """The `aim_error` of the intents (B x 3) of bots whose `orders` went through `with_charge`. Who plants a charge or
+    takes one back, within reach of the spot, looks at it with no aim error. That is a choice of this model: the error
+    is that of a person who shoots, and at arm's length it turns the view by up to 30 degrees, off the surface that has
+    to stay in view. On the way to a charge and for everything else the motor draws the error."""
+    steady = (orders.plant | orders.take_back) & ~orders.has_move_point
+    return jnp.where(steady[:, None], jnp.asarray([1.0, 0.0, 0.0], errors.dtype), errors)
 
 
 def _joined(first: IntentArrays, second: IntentArrays) -> IntentArrays:
