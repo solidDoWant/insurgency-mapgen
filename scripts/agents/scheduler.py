@@ -1549,12 +1549,14 @@ def select_jobs(plan: Plan, state: dict, cfg: dict, free: int, locks_held: dict,
     # state["running"] is keyed by job id; a job is identified by its key.
     running_keys = {run["key"] for run in state.get("running", {}).values()}
     locks = dict(locks_held)
+    # A job in its precheck uses no slot (`Scheduler.end`).
+    working = [run for run in state.get("running", {}).values() if not run.get("checking")]
     new_cap = cfg.get("max_new_work_slots", cfg["slots"])
-    new_work = sum(1 for r in state.get("running", {}).values() if r.get("tier") == 5)
+    new_work = sum(1 for r in working if r.get("tier") == 5)
     cont_cap = cfg.get("max_continuation_slots", cfg["slots"])
-    conts = sum(1 for r in state.get("running", {}).values() if r.get("continuation"))
+    conts = sum(1 for r in working if r.get("continuation"))
     lane_cap = cfg.get("lane_max_slots", 0)
-    lanes = sum(1 for r in state.get("running", {}).values() if r.get("lane"))
+    lanes = sum(1 for r in working if r.get("lane"))
     # Without a reserved planner slot the planner takes one of `slots`: lane jobs leave it free.
     spare = 0 if cfg.get("planner", {}).get("reserved_slot", True) else 1
     other_ready = False
@@ -1893,6 +1895,7 @@ class Scheduler:
         self.procs: dict = {}  # job id -> Popen (children of this process)
         self.prechecks: dict = {}  # job id -> {"thread", "rc", "lines"}, of ended workers whose precheck runs
         self.precheck_procs: set = set()  # the `make precheck` processes that run now
+        self.prechecks_stopped = False
         self.precheck_slots = threading.BoundedSemaphore(self.cfg.get("precheck_parallel", 3))
         self.state = self.load_state()
         self.code_dir = SCRIPT.parent
@@ -2026,7 +2029,13 @@ class Scheduler:
 
         def work() -> None:
             with self.precheck_slots:
-                check["lines"] = self.precheck_failures(run)
+                if self.prechecks_stopped:
+                    return
+                try:
+                    check["lines"] = self.precheck_failures(run)
+                except Exception as err:  # noqa: BLE001 - a crash must not count as a pass
+                    self.event("precheck_error", key=run["key"], error=str(err)[:200])
+                    check["lines"] = [f"FAIL: the scheduler could not run make precheck: {err}"[:600]]
 
         check["thread"] = threading.Thread(target=work, name=f"precheck {job_id}", daemon=True)
         self.prechecks[job_id] = check
@@ -2050,7 +2059,9 @@ class Scheduler:
         return bool(handoff and handoff["state"] == "pr-ready")
 
     def stop_prechecks(self) -> None:
-        """Stops the prechecks that run. The next scheduler starts them again, so two never share a worktree."""
+        """Stops the prechecks that run, and lets no waiting one start. The next scheduler starts them again, so
+        two never share a worktree. Call it only when this scheduler ends: `reap` must not run after it."""
+        self.prechecks_stopped = True
         for proc in list(self.precheck_procs):
             try:
                 os.killpg(proc.pid, signal.SIGTERM)
@@ -2393,11 +2404,13 @@ class Scheduler:
             return []
         try:
             proc = subprocess.Popen(["make", "precheck"], cwd=wt, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                    text=True, start_new_session=True)
+                                    text=True, errors="replace", start_new_session=True)
         except OSError as err:
             self.event("precheck_error", key=run["key"], error=str(err)[:200])
             return []
         self.precheck_procs.add(proc)
+        if self.prechecks_stopped:  # stop_prechecks ran while this one started
+            self.stop_prechecks()
         try:
             out, errors = proc.communicate(timeout=self.cfg.get("precheck_timeout_s", 1200))
         except subprocess.TimeoutExpired as err:
