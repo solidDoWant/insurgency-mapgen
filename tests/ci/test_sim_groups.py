@@ -48,6 +48,17 @@ def test_every_sim_test_file_is_in_exactly_one_stage_unless_it_is_paused() -> No
     assert sorted(placed) == sorted(expected - paused)
 
 
+def test_the_master_simulator_run_has_the_files_of_every_simulator_stage() -> None:
+    files = sg.simulator_files()
+    pinned = sg.pinned_files((sg.ROOT / "Makefile").read_text())
+    in_groups = {f for g in sg.shard() for f in g}
+    assert in_groups < set(files)
+    assert set(files) - in_groups <= pinned
+    assert not set(files) & sg.paused()
+    assert "tests/sim/test_calibrate_pipeline.py" in files
+    assert "tests/sim/test_metric_help.py" not in files
+
+
 def test_every_paused_file_exists_and_no_stage_runs_it() -> None:
     paused = sg.paused()
     assert paused
