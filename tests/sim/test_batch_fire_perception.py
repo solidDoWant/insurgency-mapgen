@@ -34,9 +34,9 @@ def _record(obs: TeamObservations, state: Any, params: Any, key: Any) -> tuple[T
     return orders, jnp.stack([obs.heard_time, obs.seen_fire_time])
 
 
-def _stretched(factor: float) -> SimMap:
-    """The corridor with every area `factor` times as far along it."""
-    sim_map = corridor_map(sight=4)
+def _stretched(factor: float, sight: int) -> SimMap:
+    """The corridor with every area `factor` times as far along it; an area sees `sight` areas each way."""
+    sim_map = corridor_map(sight=sight)
 
     def far(p: tuple[float, float, float]) -> tuple[float, float, float]:
         return (p[0] * factor, p[1], p[2])
@@ -116,18 +116,30 @@ def test_a_player_sees_an_impact_in_its_own_area() -> None:
     assert at_target.any(axis=1).all()
 
 
-def test_a_silenced_shot_is_not_heard_where_a_loud_one_is() -> None:
-    # The observer is 7700 units from the shooter: inside the 8090 of a gunshot, outside the 7195 of a silenced one.
-    # The others hold empty guns, so its shots are the only ones.
+def _heard_at_7700(*, silenced: bool, sight: int) -> bool:
+    """Whether the observer hears the shooter 7 areas and 7700 units away. The others hold empty guns, so its shots
+    are the only ones."""
     empty = replace(GUNS["weapon_m4a1"], magazine=0, spares=0)
-    for silenced in (False, True):
-        gun = replace(GUNS["weapon_m4a1"], silenced=silenced)
-        batch = _batch(perceive=True, sim_map=_stretched(11.0), guns=[empty, empty, gun])
-        for _ in range(40):
-            batch.step()
-        assert np.all(np.asarray(batch.hook_state[0]["gun_clip"])[:, 2] < 30)  # it fired
-        heard = ~np.isnan(_seen_by_attackers(batch)[:, 0, 1, 0])
-        assert np.all(heard != silenced)
+    gun = replace(GUNS["weapon_m4a1"], silenced=silenced)
+    batch = _batch(perceive=True, sim_map=_stretched(11.0, sight), guns=[empty, empty, gun])
+    for _ in range(40):
+        batch.step()
+    assert np.all(np.asarray(batch.hook_state[0]["gun_clip"])[:, 2] < 30)  # it fired
+    heard = ~np.isnan(_seen_by_attackers(batch)[:, 0, 1, 0])
+    assert heard.all() or not heard.any()
+    return bool(heard.all())
+
+
+def test_a_silenced_shot_is_not_heard_where_a_loud_one_is() -> None:
+    # 7700 is inside the 8090 units of a gunshot and outside the 7195 of a silenced one.
+    assert _heard_at_7700(silenced=False, sight=8)
+    assert not _heard_at_7700(silenced=True, sight=8)
+
+
+def test_a_wall_hides_a_far_shot_that_is_heard_in_the_open() -> None:
+    # 7700 is inside the 8090 units of a gunshot in the open and outside the 7485 of one behind a wall.
+    assert _heard_at_7700(silenced=False, sight=8)
+    assert not _heard_at_7700(silenced=False, sight=4)
 
 
 def test_a_point_is_seen_as_a_player_there_would_be_and_also_in_the_own_area() -> None:

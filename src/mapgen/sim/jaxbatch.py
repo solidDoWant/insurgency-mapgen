@@ -1270,6 +1270,16 @@ class JaxBatch:
     def point_sight(self, s: State, points: Any, areas: Any, tick: Any) -> Any:
         """A x S: the agents that see each of `points` (S x 3, in the areas `areas`) this tick, by the walls, the eye
         line and the smoke that decide which players they see."""
+        clear, eyes = self.no_wall(s, points, areas), self._eyes(s)
+        smoke = self._obscurants(s, tick).smoke
+        if smoke is not None:
+            count = eyes.shape[0]
+            clear = clear & ~smoke_hides(jnp, jnp.concatenate([eyes, points]), smoke, tick)[:count, count:]
+        return clear & s["alive"][:, None]
+
+    def no_wall(self, s: State, points: Any, areas: Any) -> Any:
+        """A x S: no wall is between the eyes of each agent and each of `points` (S x 3, in the areas `areas`), by the
+        exact line when the batch has the sight grid, else by the areas."""
         viewers, eyes = s["area_index"], self._eyes(s)
         if self._sight_grid is not None:
             grid = self._sight_grid
@@ -1284,11 +1294,7 @@ class JaxBatch:
                 )
             )(viewers)
             clear = clear | (viewers[:, None] == areas[None, :])  # nothing of an area hides one part from another
-        smoke = self._obscurants(s, tick).smoke
-        if smoke is not None:
-            count = eyes.shape[0]
-            clear = clear & ~smoke_hides(jnp, jnp.concatenate([eyes, points]), smoke, tick)[:count, count:]
-        return clear & s["alive"][:, None]
+        return clear
 
     def _sight(self, s: State, tick: Any) -> tuple[State, Any]:
         sight = self._lines_of_sight(s, tick) & self._enemies
@@ -3790,6 +3796,7 @@ class JaxPolicies:
         area = core["area_index"]
         end = area[jnp.clip(core["fired_at"], 0, area.shape[0] - 1)]
         seen_from = batch.point_sight(core, shots.impact, end, tick)
+        walled = ~batch.no_wall(core, batch._eyes(core), area)
         now = jnp.asarray(tick, jnp.float32) * jnp.float32(TICK)
         out: State = {f"{_FIRE}view_yaw": yaw, f"{_FIRE}view_from": positions}
         for team, players in self._players.items():
@@ -3807,6 +3814,7 @@ class JaxPolicies:
                 alive=core["alive"][p] & ~core["round_over"],
                 impact_visible=visible,
                 origin_visible=jnp.zeros_like(visible),
+                walled=walled[p],
                 key=jax.random.fold_in(key, _FIRE_STREAM + team),
                 noise=self.position_noise,
             )
