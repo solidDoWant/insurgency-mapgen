@@ -218,6 +218,22 @@ mapgen_puppet aim_burst weapon=W distance=D shot=N tick=K
 
 `N` is the number of the round in its burst, from 1 to 10. `K` is the server tick of the strike. A reader of the `aim_range` lines skips this line. `mapgen.build.aim_burst` stops with an error at an `aim_burst` line that no `aim_range` line follows. It also stops at a round outside 1 to 10.
 
+## View kick lines
+
+With `mapgen_puppet_measure_burst_free 1` and `mapgen_puppet_measure_burst 1`, a burst try aims only until its first round (see [the engine check](engine-check.md#the-view-kick-test)). It writes no `aim_burst` or `aim_range` lines. In each command from round 1 to 0.5 s after the last round, it writes:
+
+```text
+mapgen_puppet view_kick weapon=W try=T sample=I rounds=N tick=K view=PITCH,YAW fake=F
+```
+
+`T` is the number of the try in the run. `I` counts the lines of the try from 0. `N` is the number of rounds that left the gun before this line. `K` is the server tick. The view is the view of the puppet at the start of the command, before the plugin writes a view. Line 0 is different: it has the view and the tick of the command that fired round 1. If the view points up, the pitch is negative, as in the game. If `FL_FAKECLIENT` is set on the puppet, `F` is 1. When a try finishes, it writes:
+
+```text
+mapgen_puppet view_kick_end weapon=W try=T samples=S rounds=N
+```
+
+If a round end stops a try, the try has no end line. It starts again in the next round with line 0. `mapgen.build.view_kick` leaves out a try with no end line. It stops with an error at a malformed line and at a line that does not follow the line before it. It also stops at an end line that does not fit its try.
+
 ## Aim range line
 
 With `mapgen_puppet_measure_aim_range 1`, the plugin does only the aim-distance test. It reads the offsets from `addons/sourcemod/data/mapgen_aim_range.txt`, one `distance yaw pitch` line for each shot, and writes `mapgen_puppet measure_aim_range walls=N shots=S file=read` (`file=none` without the file). It does one try for each wall and mode, with the first weapon of `mapgen_puppet_measure_weapons`, and fires one shot for each offset of that wall. The tries of all walls and modes take longer than one round. If a round ends during a try, the next round starts again at that try, not at the first try of the test. The shots that the cut try logged stay in the log, so a few offsets of that try are fired twice. A mode is a stance, a speed, the iron sights and, if chosen, a held suppression level (see `images/builder/sourcemod/README.md` for the settings that choose them). The plugin writes one line for each bullet that strikes the wall of the running try (see the [wall line](#bullet-lines)):

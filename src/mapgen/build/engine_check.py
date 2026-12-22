@@ -12,6 +12,9 @@ play at the same time (a lane plays its runs one after the other):
 - ``aim-burst``: only when the check asks for it (``burst``). The burst test (``mapgen_puppet_measure_burst``):
   each weapon holds fire for 10 rounds at each wall of the aim-distance test, in many tries.
   Its log goes to ``aim_burst.json`` (``mapgen.build.aim_burst``).
+- ``view-kick``: with ``aim-burst``. Bursts that do not steer after their first round
+  (``mapgen_puppet_measure_burst_free``), with the fixed weapons of ``VIEW_KICK_WEAPONS``. Its log goes to
+  ``view_kick.json`` (``mapgen.build.view_kick``).
 - ``aim`` then ``aim-range``: the aim test (``mapgen_puppet_measure_wall``: ``AIM_ROUNDS`` standing
   rounds at each of the views of ``AIM_VIEWS``) and the aim-distance test.
 - ``fire-control`` then ``pickup``: the fire-control test, which needs two puppets.
@@ -118,6 +121,7 @@ MEASURE_FILE = "measure.json"
 AIM_FILE = "aim.json"
 AIM_RANGE_FILE = "aim_range.json"
 AIM_BURST_FILE = "aim_burst.json"
+VIEW_KICK_FILE = "view_kick.json"
 THEATER_COMPARE_FILE = "theater_compare.json"
 # The offsets file of the aim-range run, under the game folder of its round server.
 AIM_RANGE_OFFSETS = "addons/sourcemod/data/mapgen_aim_range.txt"
@@ -155,6 +159,10 @@ BODY_STEPS = ("jump", "mantle", "rack_kit", "door", "door_shot", "breakable")
 AIM_RUN = "aim"
 AIM_RANGE_RUN = "aim-range"
 AIM_BURST_RUN = "aim-burst"
+# The free bursts: three guns that fire every 6, 5 and 7 ticks, at the one wall the puppet aims at before round 1.
+VIEW_KICK_RUN = "view-kick"
+VIEW_KICK_WEAPONS = ("weapon_m249", "weapon_m4a1", "weapon_ump45")
+VIEW_KICK_DISTANCE = 1000
 FIRE_CONTROL_RUN = "fire-control"
 GRENADE_RUN = "grenade"
 # The throwables of the stock kits that a player throws by hand, as the theater lists them
@@ -289,6 +297,7 @@ RUN_NAMES = (
     AIM_RUN,
     AIM_RANGE_RUN,
     AIM_BURST_RUN,
+    VIEW_KICK_RUN,
     FIRE_CONTROL_RUN,
     GRENADE_RUN,
     PICKUP_RUN,
@@ -426,6 +435,9 @@ AIM_RANGE_SECONDS = 110
 # Not yet measured: the burst run, per weapon 100 tries (20 bursts at each of the 5 walls) of a settle of 2
 # game seconds and a burst of at most 2, about 100 seconds at TIMESCALE.
 AIM_BURST_SECONDS = 100
+# Not yet measured: the view-kick run, per weapon 20 bursts of a settle of 2 game seconds, a burst of at most 2 and
+# half a second of watching, over TIMESCALE.
+VIEW_KICK_SECONDS = 23 * len(VIEW_KICK_WEAPONS)
 FIRE_CONTROL_SECONDS = 71
 # Measured: the play of the grenade run on a build-service engine check.
 GRENADE_SECONDS = 241
@@ -951,10 +963,10 @@ def plan(
     ``damage`` adds the damage runs and ``magazine`` the magazine run, each put on the lane with the least
     planned time so far. ``light_rounds`` sets the rounds of light tries; ``None`` keeps the plugin's
     ``LIGHT_DEFAULT_ROUNDS``. ``cache`` adds the two cache runs after the light runs. ``burst`` adds the burst
-    run of every weapon of the table (the lane with the least planned time takes it). ``reload_press`` adds
-    the sprint-throw and underbarrel runs last, each on the lane with the least planned time so far. ``ammo``
-    adds the ammunition run, ``combat`` the combat rule runs and ``stock_fire`` the stock-fire run after them, in
-    the same way.
+    run of every weapon of the table and the view-kick run, each on the lane with the least planned time so far.
+    ``reload_press`` adds the sprint-throw and underbarrel runs last, each on the lane with the least planned
+    time so far. ``ammo`` adds the ammunition run, ``combat`` the combat rule runs and ``stock_fire`` the
+    stock-fire run after them, in the same way.
     """
     names = check_weapons(weapons)
     light = _light_runs(light_rounds)
@@ -1029,9 +1041,9 @@ def plan(
     for run in _damage_runs(damage) if damage is not None else []:
         shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons, damage), n))
         lanes[shortest].append(run)
-    if burst:
+    for run in [_burst_run(names), _view_kick_run()] if burst else []:
         shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons, damage), n))
-        lanes[shortest].append(_burst_run(names))
+        lanes[shortest].append(run)
     if magazine is not None:
         shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons, damage), n))
         lanes[shortest].append(magazine.run())
@@ -1131,6 +1143,21 @@ def _burst_run(names: Sequence[str]) -> EngineRun:
     )
 
 
+def _view_kick_run() -> EngineRun:
+    """The view-kick run: bursts that leave the view alone after their first round."""
+    return EngineRun(
+        name=VIEW_KICK_RUN,
+        puppets=MEASURE_PUPPETS,
+        convars=(
+            ("mapgen_puppet_measure", "1"),
+            ("mapgen_puppet_measure_burst", "1"),
+            ("mapgen_puppet_measure_burst_free", "1"),
+            ("mapgen_puppet_measure_weapons", ",".join(VIEW_KICK_WEAPONS)),
+        ),
+        files=((AIM_RANGE_OFFSETS, offsets_text([(VIEW_KICK_DISTANCE, 0.0, 0.0)])),),
+    )
+
+
 def _cache_runs() -> list[EngineRun]:
     """The cache run: one puppet on Security."""
     convars = (
@@ -1157,6 +1184,7 @@ FIXED_RUN_SECONDS = {
     SPAWN_PROTECTION_RUN: STEP_COST_SECONDS[SPAWN_PROTECTION_STEP],
     BOT_DAMAGE_RUN: STEP_COST_SECONDS[BOT_DAMAGE_STEP],
     STOCK_FIRE_RUN: STOCK_FIRE_SECONDS,
+    VIEW_KICK_RUN: VIEW_KICK_SECONDS,
 }
 
 

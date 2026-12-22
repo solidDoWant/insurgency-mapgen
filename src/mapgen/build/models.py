@@ -595,7 +595,7 @@ class EngineCheckInput:
     light_rounds: int | None = None
     # Add the two cache runs (``mapgen.build.engine_check.plan``).
     cache: bool = False
-    # Add the burst run (``mapgen.build.engine_check.plan``).
+    # Add the burst and view-kick runs (``mapgen.build.engine_check.plan``).
     burst: bool = False
     # Add the runs of these measurement steps (``mapgen.build.engine_check.MEASURE_STEPS``), with the
     # throwables of the sprint_release_throw step, the rifles of the underbarrel_reload step and the armour
