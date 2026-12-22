@@ -43,6 +43,13 @@ ROUND_MIB = 64
 _STAGE = re.compile(r"^=+ stage (\S+): (?:passed in|FAILED after) \d+s =+$")
 _FILE = re.compile(r"^\s*(\d+(?:\.\d+)?)s (tests/\S+\.py)$")
 _PEAK = re.compile(r"::: stage-table: (\S+) wall \d+ s, cpu \S+ s, peak (\d+) MiB")
+# A stage that did not reach the end of its tests: stopped by a time limit, killed (also for memory), a worker that
+# died, or a pytest that ended with anything but passed or failed tests (`make` prints that status; 1 is failed tests).
+_CUT_SHORT = re.compile(
+    r"stopped after its (?:hang guard|limit)|stopped by its time limit|killed or crashed"
+    r"|^\[?gw\d+\]? node down|worker '\w+' crashed"
+    r"|^make: \*\*\* .* Error (?!1$)\d+$"
+)
 _SIM = re.compile(r"sim(-\d+)?")
 
 
@@ -50,11 +57,14 @@ _SIM = re.compile(r"sim(-\d+)?")
 class Stage:
     seconds: dict[str, float] = field(default_factory=dict)
     peak: int = 0
-    selective: bool = False
+    partial: bool = False
 
 
 def stages_of(log: str) -> dict[str, Stage]:
-    """The simulator stages of one run's log that ran in full: the time of each test file, and the stage's peak."""
+    """The simulator stages of one run's log that ran every test: the time of each test file, and the stage's peak.
+
+    A stage with failed tests counts. One that was cut short does not: its peak and its last file's time are too low.
+    """
     found: dict[str, Stage] = {}
     current = Stage()
     for line in log.splitlines():
@@ -64,9 +74,9 @@ def stages_of(log: str) -> dict[str, Stage]:
             current.seconds[m[2]] = float(m[1])
         elif m := _PEAK.search(line):
             found.setdefault(m[1], Stage()).peak = int(m[2])
-        elif line.startswith("::: fast-lane: selective"):
-            current.selective = True
-    return {n: s for n, s in found.items() if n.startswith("sim") and s.seconds and s.peak and not s.selective}
+        elif line.startswith("::: fast-lane: selective") or _CUT_SHORT.search(line):
+            current.partial = True
+    return {n: s for n, s in found.items() if n.startswith("sim") and s.seconds and s.peak and not s.partial}
 
 
 def is_full(run: dict[str, Stage]) -> bool:
@@ -150,7 +160,10 @@ def fetch(count: int) -> list[str]:
         last.setdefault(row["kubernetes.pod.name"], []).append(row["_time"])
     names = sorted((pod for pod, at in last.items() if len(at) >= FULL_RUN_STAGES), key=lambda pod: max(last[pod]))
     logs: list[str] = []
-    wanted = r'_msg:~"^=+ stage |^ *[0-9.]+s tests/|stage-table: |^::: fast-lane: selective"'
+    wanted = (
+        r'_msg:~"^=+ stage |^ *[0-9.]+s tests/|stage-table: |^::: fast-lane: selective|stopped (after|by) its '
+        r'|killed or crashed|node down|crashed$|^make: "'
+    )
     for pod in reversed(names):
         rows = query(f'{pods} kubernetes.pod.name:="{pod}" {wanted} | sort by (_time) | fields _msg', start, now)
         log = "\n".join(row["_msg"] for row in rows)

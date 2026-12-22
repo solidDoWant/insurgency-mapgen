@@ -29,6 +29,26 @@ def test_only_the_simulator_stages_that_ran_in_full_are_read() -> None:
     assert (stages["sim"].seconds, stages["sim"].peak) == ({A: 10.0}, 1700)
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "sim-2 stage stopped after its hang guard of 1800 s",
+        "ci-stages: stopped after its limit: the run's time limit",
+        "ci-stages: docker run ended with status 137 (signal 9): the stage was killed or crashed",
+        "::: memory limit of sim-2: a process was killed or crashed, out of memory",
+        "make: *** [Makefile:196: test-sim-2-py] Error 137",
+        "make: *** [Makefile:196: test-sim-2-py] Error 255",
+        "[gw0] node down: Not properly terminated",
+    ],
+)
+def test_a_stage_that_was_cut_short_does_not_count(line: str) -> None:
+    failed = _stage("sim-2", 1861, {B: 129}).replace("passed in", "FAILED after")
+    whole = _stage("sim-3", 1700, {C: 5}).replace("passed in", "FAILED after")
+    whole += "\nmake: *** [Makefile:200: test-sim-3-py] Error 1"
+    log = "\n".join([_stage("sim", 1700, {A: 10}), failed, line, whole])
+    assert set(rt.stages_of(log)) == {"sim", "sim-3"}
+
+
 def test_only_missing_and_clearly_wrong_times_change(tmp_path: Path) -> None:
     kept = {f"tests/sim/test_{n}.py": v for n, v in {"near": 100.0, "short": 2.0, "slow": 50.0, "fast": 300.0}.items()}
     measured = dict(zip(kept, [130.0, 15.0, 200.0, 90.0], strict=True)) | {A: 70.0, GONE: 5.0}
