@@ -34,7 +34,8 @@ environment() {
     rm -rf "$all"
   fi
   # Always sync: it installs this repository's own packages, and does nothing for what is already there.
-  if ! UV_PROJECT_ENVIRONMENT=$kept UV_LINK_MODE=hardlink ./scripts/ci/timed.sh "uv sync (shared venv)" ./scripts/ci/uv-sync.sh; then
+  # UV_NO_SYNC (the Makefile sets it once an environment is ready) would make uv-sync.sh keep the old one as it is.
+  if ! env -u UV_NO_SYNC UV_PROJECT_ENVIRONMENT="$kept" UV_LINK_MODE=hardlink ./scripts/ci/timed.sh "uv sync (shared venv)" ./scripts/ci/uv-sync.sh; then
     echo "prepare: the shared environment did not build; each stage syncs its own" >&2
     rm -rf "$all"
     return 0

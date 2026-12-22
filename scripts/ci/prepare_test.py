@@ -166,7 +166,8 @@ class Prepare(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             run_in(root, "push")
-            result, shared = run_in(root, "push", FAKE_UV_FAIL="1")
+            # In a stage that uses the run's environment, the Makefile sets UV_NO_SYNC. The sync must still run.
+            result, shared = run_in(root, "push", FAKE_UV_FAIL="1", UV_NO_SYNC="1")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertFalse((shared / "venv.ready").exists())
             self.assertFalse((root / "cache" / "run-venvs").exists())
