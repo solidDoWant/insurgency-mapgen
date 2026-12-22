@@ -1595,6 +1595,9 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     track_times = kept_times.at[0].set(jnp.where(kind != AIM_NONE, now, jnp.nan))
     track_points = jnp.roll(state.track_points, 1, axis=0).at[0].set(target)
     turning = (kind != AIM_NONE) & (now >= aim_since + state.reaction_time - SLACK)
+    if intent.aim_error is not None:
+        # A policy that decides its own aim looks at a point at once: the point may move with an enemy at every step.
+        turning = turning | ((intent.aim_error[0] > 0) & (kind == AIM_POINT))
     # Every aimer, scripted or learned, turns within the same human limit for its state.
     limit = view_limit(ordered_stance, step_length > 0.0, sprinting, state.turn_rate, dt, lean=state.lean)
     if turns is None:

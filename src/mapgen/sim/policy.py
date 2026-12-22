@@ -728,6 +728,8 @@ class StockFacts(NamedTuple):
     shot_target: Any  # A: the agent it fired at then, or -1
     gun_range: Any  # A: units within which a bot hears its gun without a silencer
     gun_silenced: Any  # A
+    agent_ahead: Any  # P x A: whether the agent stands in the player's view cone
+    agent_open: Any  # P x A: whether the player's nav area sees the agent's
     sees_teammate: Any  # P x P: the player (row) sees the teammate
     agent_light: Any  # A: the light of the nav area each agent is in, as the nav file gives it, 0 to 1
     agent_stance: Any  # A: the stance each agent is hit in, an index into `STANCES`
@@ -831,6 +833,9 @@ class TeamOrders(NamedTuple):
     switch_to: Any = None
     hurry_over: Any = None
     detonate: Any = None
+    # P x 4: 1 and the place on the ground the head turns to while the bot aims at nobody, or 0. Only a stock-bot policy
+    # sets it.
+    look: Any = None
 
 
 def team_observations(step: TeamStep) -> TeamObservations:

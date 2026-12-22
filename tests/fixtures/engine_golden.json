@@ -6405,6 +6405,14 @@
         "shot_chance": 0.67,
         "shot_range": 1000,
         "shot_wait": 10,
+        "shot_seen": [
+          0.9,
+          5
+        ],
+        "shot_open": [
+          0.75,
+          5
+        ],
         "step_every": 0.5,
         "step_radius": 800,
         "step_speed": 320,
@@ -6413,7 +6421,16 @@
           7
         ],
         "death_chance": 0.5,
-        "hit_range": 1500
+        "hit_range": 1500,
+        "turn_for": 3,
+        "turn_range": 256,
+        "turn_error": 0.5,
+        "turn_seconds": 0.5,
+        "keeps_aim": 0.5,
+        "look_hit": 1,
+        "look_shot": 0.75,
+        "look_steps": 1,
+        "combat_for": 5
       },
       "source": "server_library",
       "key": "CINSBotInvestigationMonitor::Update",
