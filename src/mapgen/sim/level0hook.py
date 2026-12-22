@@ -836,28 +836,14 @@ class Level0Hook:
         if self.field is not None and self.field.gates is not None:
             # The time from which each door stands open (`mapgen.sim.doors.walk_through`).
             tree["doors"] = np.full((rounds, len(self.field.gates.opens)), -np.inf, np.float32)
-        # The bots with pickup orders: the learners, or with none (level 2) the scripted bots.
-        ordered = learned or len(players)
-        if self.pickups and not learned:
-            tree["search"] = _Search(
-                np.full((rounds, ordered), PICKUP_NONE, np.int32),
-                np.zeros((rounds, ordered, 3), np.float32),
-                np.full((rounds, ordered), -1.0, np.float32),
-            )
+        orders, search = self._pickup_state(rounds, learned, len(players))
+        tree.update(search)
         if self.recoil_tables is not None:
             tree["recoil"] = jax.tree.map(np.asarray, _stack(_one_recoil(), rounds, learned))
         leaves, self._tree = jax.tree_util.tree_flatten(tree)
         self._names = [f"level0.{k}" for k in range(len(leaves))]
         own.update({f"level0.{k}": np.asarray(leaf) for k, leaf in enumerate(leaves)})
-        if self.pickups:
-            # Level 1's pickup orders, next to the other order fields: set by the host, only read here.
-            own.update(
-                {
-                    PICKUP_HAS: np.zeros((rounds, ordered), bool),
-                    PICKUP_POINT: np.zeros((rounds, ordered, 3), np.float32),
-                    PICKUP_KIND: np.full((rounds, ordered), -1, np.int32),
-                }
-            )
+        own.update(orders)
         return own
 
     def _first_view(self, batch: JaxBatch, positions: Any, alive: Any) -> Any:
@@ -868,6 +854,24 @@ class Level0Hook:
         middle = (enemies[..., None] * positions[None]).sum(axis=1) / jnp.maximum(count, 1)[:, None]
         yaw = jnp.degrees(positions_to(jnp, positions[self._players], middle))
         return jnp.where((jnp.arange(count.shape[0]) >= self._learners) & (count > 0), yaw, 0.0).astype(jnp.float32)
+
+    def _pickup_state(self, rounds: int, learned: int, bots: int) -> tuple[State, dict[str, Any]]:
+        """The leaves of level 1's pickup orders (set by the host, only read here), and the state of the scripted bots'
+        search. The learners have the orders, and with none (level 2) the scripted bots."""
+        if not self.pickups:
+            return {}, {}
+        ordered = learned or bots
+        orders = {
+            PICKUP_HAS: np.zeros((rounds, ordered), bool),
+            PICKUP_POINT: np.zeros((rounds, ordered, 3), np.float32),
+            PICKUP_KIND: np.full((rounds, ordered), -1, np.int32),
+        }
+        search = _Search(
+            np.full((rounds, ordered), PICKUP_NONE, np.int32),
+            np.zeros((rounds, ordered, 3), np.float32),
+            np.full((rounds, ordered), -1.0, np.float32),
+        )
+        return orders, {} if learned else {"search": search}
 
     def _script_queue(self) -> Any:
         """One scripted bot's queue of intents on their way before the first step: idle ones."""
@@ -991,14 +995,7 @@ class Level0Hook:
             intents = _joined(learned, self._taught(intents))
         else:
             intents = self._taught(intents)
-        search = mine.get("search")
-        if search is not None:
-            taken = core["picked_kind"][p] if "picked_kind" in core else jnp.full(p.shape[0], -1, jnp.int32)
-            hands = _Hand(jnp.broadcast_to(now, p.shape), positions[p], taken)
-            search, intents = jax.vmap(scripted_pickup)(
-                search, intents, (own[PICKUP_HAS], own[PICKUP_POINT], own[PICKUP_KIND]), hands
-            )
-            core = {**core, "use_press": core["use_press"].at[p].set(intents.use & present[p])}
+        core, searched, intents = self._scripted_pickups(core, mine, own, intents, now)
         # The area each bot's route goes to: the learner's order's, the scripted bot's next area.
         scripted_to = intents.move_to[count:]
         move_to = scripted_to if move_to is None else jnp.concatenate([move_to, scripted_to])
@@ -1135,13 +1132,12 @@ class Level0Hook:
             "sighted": sightings[0],
             "seen_times": sightings[1],
             "seen_points": sightings[2],
+            **searched,
         }
         if "recoil" in mine:
             tree["recoil"] = mine["recoil"]
         if doors is not None:
             tree["doors"] = doors
-        if search is not None:
-            tree["search"] = search
         leaves = jax.tree_util.tree_leaves(tree)
         out = {**rest, **dict(zip(names, leaves, strict=True))}
         return core, {**out, **{k: own[k] for k in PICKUP_LEAVES if k in own}}
@@ -1314,6 +1310,22 @@ class Level0Hook:
         if not self.pickups:
             return jax.vmap(_order_of)(state.order)
         return jax.vmap(_order_of)(state.order, (own[PICKUP_HAS], own[PICKUP_POINT], own[PICKUP_KIND]))
+
+    def _scripted_pickups(
+        self, core: State, mine: dict[str, Any], own: State, intents: IntentArrays, now: Any
+    ) -> tuple[State, dict[str, Any], IntentArrays]:
+        """The scripted bots' pickup orders carried out (`scripted_pickup`), when they have any: the core with their
+        presses, the state of their search and their intents."""
+        if "search" not in mine:
+            return core, {}, intents
+        p = self._players
+        taken = core["picked_kind"][p] if "picked_kind" in core else jnp.full(p.shape[0], -1, jnp.int32)
+        hands = _Hand(jnp.broadcast_to(now, p.shape), core["positions"][p], taken)
+        pickup = own[PICKUP_HAS], own[PICKUP_POINT], own[PICKUP_KIND]
+        search, intents = jax.vmap(scripted_pickup)(mine["search"], intents, pickup, hands)
+        live = core["alive"][p] & ~core["round_over"]
+        core = {**core, "use_press": core["use_press"].at[p].set(intents.use & live)}
+        return core, {"search": search}, intents
 
     def _fall(
         self, before: Any, floor: Any, placed: Any, mine: dict[str, Any], *, climb_link: Any, live: Any
