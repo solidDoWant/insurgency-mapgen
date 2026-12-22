@@ -20,7 +20,6 @@ from mapgen.sim.jaxmotor import (
     motor_state,
     motor_step,
 )
-from mapgen.sim.motorconstants import STANCES
 from mapgen.sim.settings import Level0Knobs
 
 DT = 1 / 16
@@ -193,7 +192,7 @@ def test_a_body_faces_where_the_bot_looks_and_its_way_only_on_a_walk_without_an_
     before = motor_state([0.0, 0.0, 0.0])._replace(
         yaw=jnp.float32(90.0),
         aim_kind=jnp.int32(AIM_AGENT if aimed else AIM_NONE),
-        stance=jnp.int32(STANCES.index("prone" if prone else "stand")),
+        stance=jnp.int32(bullet_hits.STANCES.index("prone" if prone else "stand")),
         prone_yaw=jnp.float32(30.0),
     )
     after = before._replace(
