@@ -1876,6 +1876,30 @@ def find_marker(marker: str) -> int | None:
 # Scheduler
 
 
+def end_groups(pids: list[int], grace_s: float = 10, own: subprocess.Popen | None = None) -> None:
+    """Ends process groups: SIGTERM, so that a wrapper such as run-capped can end its own children, then SIGKILL
+    for a group that is still there after `grace_s`. `own`: the caller's child among them, which it must reap."""
+    def signal_all(sig: int) -> list[int]:
+        left = []
+        for pid in pids:
+            try:
+                os.killpg(pid, sig)
+                left.append(pid)
+            except OSError:
+                pass
+        return left
+
+    signal_all(signal.SIGTERM)
+    deadline = time.time() + grace_s
+    while time.time() < deadline:
+        if own:
+            own.poll()
+        if not signal_all(0):
+            return
+        time.sleep(0.05)
+    signal_all(signal.SIGKILL)
+
+
 class Scheduler:
     def __init__(self, repo_dir: Path, dry_run: bool = False, github: GitHub | None = None,
                  claude_bin: str | None = None, log_dir: Path | None = None, state_dir: Path | None = None,
@@ -1895,6 +1919,7 @@ class Scheduler:
         self.procs: dict = {}  # job id -> Popen (children of this process)
         self.prechecks: dict = {}  # job id -> {"thread", "rc", "lines"}, of ended workers whose precheck runs
         self.precheck_procs: set = set()  # the `make precheck` processes that run now
+        self.precheck_lock = threading.Lock()  # guards the start of a precheck against `stop_prechecks`
         self.prechecks_stopped = False
         self.precheck_slots = threading.BoundedSemaphore(self.cfg.get("precheck_parallel", 3))
         self.state = self.load_state()
@@ -1981,6 +2006,8 @@ class Scheduler:
                 run["pid"] = pid
                 self.event("adopt", job=job_id, pid=pid, found_by="marker")
                 continue
+            if run.get("checking"):
+                self.stop_stale_precheck(run.get("worktree"))
             self.end(job_id, run.get("rc"))
         self.save_state()
 
@@ -2061,12 +2088,26 @@ class Scheduler:
     def stop_prechecks(self) -> None:
         """Stops the prechecks that run, and lets no waiting one start. The next scheduler starts them again, so
         two never share a worktree. Call it only when this scheduler ends: `reap` must not run after it."""
-        self.prechecks_stopped = True
-        for proc in list(self.precheck_procs):
+        with self.precheck_lock:
+            self.prechecks_stopped = True
+            procs = list(self.precheck_procs)
+        end_groups([proc.pid for proc in procs])
+
+    def stop_stale_precheck(self, worktree: str | None) -> None:
+        """Ends a precheck that a scheduler left behind in the worktree when it was killed."""
+        if not worktree:
+            return
+        stale = []
+        for entry in Path("/proc").iterdir():
             try:
-                os.killpg(proc.pid, signal.SIGTERM)
+                if (entry.name.isdigit() and (entry / "cmdline").read_bytes() == b"make\0precheck\0"
+                        and (entry / "cwd").samefile(worktree) and os.getpgid(int(entry.name)) == int(entry.name)):
+                    stale.append(int(entry.name))
             except OSError:
-                pass
+                continue
+        if stale:
+            self.event("precheck_stale", worktree=worktree, pids=stale)
+            end_groups(stale)
 
     def finish(self, job_id: str, rc: int | None, precheck: list[str] | None = None) -> None:
         """Records the end of a job. `precheck`: the FAIL lines of a worker's precheck."""
@@ -2403,19 +2444,24 @@ class Scheduler:
         if self.dry_run or not wt or not Path(wt).is_dir():
             return []
         try:
-            proc = subprocess.Popen(["make", "precheck"], cwd=wt, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                    text=True, errors="replace", start_new_session=True)
+            with self.precheck_lock:
+                if self.prechecks_stopped:
+                    return []
+                proc = subprocess.Popen(["make", "precheck"], cwd=wt, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        text=True, errors="replace", start_new_session=True)
+                self.precheck_procs.add(proc)
         except OSError as err:
             self.event("precheck_error", key=run["key"], error=str(err)[:200])
             return []
-        self.precheck_procs.add(proc)
-        if self.prechecks_stopped:  # stop_prechecks ran while this one started
-            self.stop_prechecks()
         try:
             out, errors = proc.communicate(timeout=self.cfg.get("precheck_timeout_s", 1200))
         except subprocess.TimeoutExpired as err:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.communicate()
+            end_groups([proc.pid], own=proc)
+            try:
+                proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:  # a child outside the group still holds the pipes
+                proc.stdout.close()
+                proc.stderr.close()
             self.event("precheck_error", key=run["key"], error=str(err)[:200])
             return []
         finally:
@@ -3340,35 +3386,38 @@ class Scheduler:
 
         signal.signal(signal.SIGTERM, on_term)
         signal.signal(signal.SIGINT, on_term)
-        if not self.dry_run:
-            self.event("start", pid=os.getpid(), slots=self.cfg["slots"])
-            self.reconcile()
-            self.stop_orphan_capped_scopes()
-        while True:
-            self.poll()
-            if once or self.dry_run:
-                self.stop_prechecks()
-                return 0
-            if (self.pm / "STOP").exists() and not self.state["running"]:
-                self.event("stop")
-                return 0
-            if self.code_changed():
-                self.event("restart", why="a scripts/agents module changed")
-                self.stop_prechecks()
-                return EXIT_RESTART
-            deadline = time.time() + self.cfg["poll_interval_s"]
-            while time.time() < deadline and not stop["flag"]:
-                time.sleep(2)
-                if self.reap():
-                    # A slot freed: poll again soon (GitHub needs a moment
-                    # to show what the job pushed).
-                    deadline = min(deadline, time.time() + 15)
-            if stop["flag"]:
-                # Running agents keep going; a new scheduler adopts them.
-                self.event("signal_exit", signal=stop["flag"], running=len(self.state["running"]))
-                self.stop_prechecks()
-                self.save_state()
-                return 128 + stop["flag"]
+        try:
+            if not self.dry_run:
+                self.event("start", pid=os.getpid(), slots=self.cfg["slots"])
+                self.reconcile()
+                self.stop_orphan_capped_scopes()
+            while True:
+                self.poll()
+                if once or self.dry_run:
+                    while self.prechecks and not self.dry_run and not stop["flag"]:
+                        time.sleep(0.2)
+                        self.reap()
+                    return 0
+                if (self.pm / "STOP").exists() and not self.state["running"]:
+                    self.event("stop")
+                    return 0
+                if self.code_changed():
+                    self.event("restart", why="a scripts/agents module changed")
+                    return EXIT_RESTART
+                deadline = time.time() + self.cfg["poll_interval_s"]
+                while time.time() < deadline and not stop["flag"]:
+                    time.sleep(2)
+                    if self.reap():
+                        # A slot freed: poll again soon (GitHub needs a moment
+                        # to show what the job pushed).
+                        deadline = min(deadline, time.time() + 15)
+                if stop["flag"]:
+                    # Running agents keep going; a new scheduler adopts them.
+                    self.event("signal_exit", signal=stop["flag"], running=len(self.state["running"]))
+                    self.save_state()
+                    return 128 + stop["flag"]
+        finally:
+            self.stop_prechecks()
 
     # Status ------------------------------------------------------------
 

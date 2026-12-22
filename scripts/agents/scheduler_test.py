@@ -11,6 +11,7 @@ import datetime as dt
 import io
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -2052,6 +2053,61 @@ class SchedulerTest(unittest.TestCase):
             self.assertFalse(check["thread"].is_alive())
         self.assertEqual(len(began), 3)
         self.assertEqual(len(self.sched.state["running"]), 5)
+
+    def test_every_way_out_of_the_loop_stops_the_prechecks(self):
+        def crash():
+            raise subprocess.TimeoutExpired("nix", 900)
+
+        for poll, changed in ((crash, False), (lambda: None, True)):
+            self.sched.prechecks_stopped = False
+            self.sched.poll = poll
+            self.sched.code_changed = lambda changed=changed: changed
+            old = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)}
+            try:
+                if changed:
+                    self.assertEqual(self.sched.run(), s.EXIT_RESTART)
+                else:
+                    self.assertRaises(subprocess.TimeoutExpired, self.sched.run)
+            finally:
+                for sig, handler in old.items():
+                    signal.signal(sig, handler)
+            self.assertTrue(self.sched.prechecks_stopped)
+
+    def make_worktree(self, recipe):
+        wt = Path(self.tmp.name) / "wt"
+        wt.mkdir()
+        (wt / "Makefile").write_text(f"precheck:\n\t@{recipe}\n")
+        return wt
+
+    def test_a_precheck_left_by_a_killed_scheduler_ends_before_the_next_one_starts(self):
+        wt = self.make_worktree("sleep 60")
+        left = subprocess.Popen(["make", "precheck"], cwd=wt, start_new_session=True)
+        self.addCleanup(left.wait)
+        self.addCleanup(left.kill)
+        deadline = time.time() + 5
+        while s.proc_cmdline(left.pid).split() != ["make", "precheck"] and time.time() < deadline:
+            time.sleep(0.02)
+        other = Path(self.tmp.name) / "other"
+        other.mkdir()
+        self.sched.stop_stale_precheck(str(other))
+        self.assertIsNone(left.poll())
+        ended = []
+        threading.Thread(target=left.wait, daemon=True).start()
+        self.sched.precheck_failures = lambda run: []
+        self.end_workers(1)
+        self.sched.prechecks.pop("j0")["thread"].join(5)
+        self.sched.state["running"]["j0"]["worktree"] = str(wt)
+        self.sched.precheck_failures = lambda run: ended.append(left.poll()) or []
+        self.sched.reconcile()
+        self.wait_idle()
+        self.assertEqual(ended, [-signal.SIGTERM])
+
+    def test_the_time_limit_holds_when_a_child_outside_the_group_keeps_the_output_open(self):
+        wt = self.make_worktree("setsid sleep 20 & sleep 20")
+        self.sched.cfg["precheck_timeout_s"] = 1
+        began = time.time()
+        self.assertEqual(s.Scheduler.precheck_failures(self.sched, {"key": "k", "worktree": str(wt)}), [])
+        self.assertLess(time.time() - began, 12)
 
     def test_a_restart_during_a_precheck_runs_it_again_and_keeps_the_exit_code(self):
         self.start_slow_precheck()
