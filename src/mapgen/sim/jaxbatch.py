@@ -1277,7 +1277,7 @@ class JaxBatch:
         first tick is entry 0, the buffer runs to the time limit, past the batch's last tick it
         holds zeros), then the recorded rounds in round order. It is copied to the host once.
         Without a mask, or with an empty one, the result is None. `probe_key` names what `probe`
-        reads as Python values, so a later recorded run with an equal key, the same rounds and the
+        reads as Python values, so a later recorded run with an equal key, as many recorded rounds and the
         same shapes reuses the compiled loop; without it a recorded run compiles its own loop.
         """
         chosen = np.flatnonzero(np.zeros(0, bool) if record is None else np.asarray(record, dtype=bool))
@@ -1300,15 +1300,17 @@ class JaxBatch:
         probe_key: Hashable | None,
     ) -> Any:
         recording = bool(chosen.size)
-        # A recorded loop also bakes in the probe, the recorded rounds and the buffer's length.
-        recorded = (probe_key, tuple(int(r) for r in chosen), self.limit_ticks + 1 - self.tick) if recording else None
+        # A recorded loop also bakes in the probe, the number of recorded rounds and the buffer's length. Which rounds
+        # they are is an input.
+        recorded = (probe_key, chosen.size, self.limit_ticks + 1 - self.tick) if recording else None
+        rows = (jnp.asarray(chosen, jnp.int32),) if recording else ()
         chunked = self._chunked(jax.default_backend())
         inputs, keys, carry = self._loop_args()
         cache_key = (
             self._loop_key(recorded, chunked, (inputs, keys, carry)) if not recording or probe_key is not None else None
         )
-        loop, self.compile_seconds = self._kept_loop(cache_key, chosen if recording else None, probe, chunked)
-        tick, state, own, buf, passes, redone = loop(inputs, keys, carry)
+        loop, self.compile_seconds = self._kept_loop(cache_key, rows, probe, chunked)
+        tick, state, own, buf, passes, redone = loop(inputs, keys, carry, *rows)
         self.tick = int(tick)
         self.loop_passes, self.exact_chunks = int(passes), int(redone)
         self.state = self._host(state)
@@ -1320,7 +1322,7 @@ class JaxBatch:
     def _kept_loop(
         self,
         cache_key: Hashable | None,
-        chosen: np.ndarray[Any, Any] | None,
+        rows: tuple[jax.Array] | tuple[()],
         probe: Callable[[State, list[State]], Any],
         chunked: bool,
     ) -> tuple[Any, float]:
@@ -1331,7 +1333,7 @@ class JaxBatch:
             return loop, 0.0
         began = time.perf_counter()
         with _logged_compile(self):
-            loop = self._compile_loop(chosen, probe, chunked).lower(*self._loop_args()).compile()
+            loop = self._compile_loop(probe, chunked).lower(*self._loop_args(), *rows).compile()
         if cache_key is not None:
             keep_loop(cache_key, loop)
         return loop, time.perf_counter() - began
@@ -1339,7 +1341,7 @@ class JaxBatch:
     def _plain_loop(self) -> Any:
         """The compiled loop `run` plays this batch with when nothing is recorded."""
         chunked = self._chunked(jax.default_backend())
-        return self._kept_loop(self._loop_key(None, chunked, self._loop_args()), None, _core_probe, chunked)[0]
+        return self._kept_loop(self._loop_key(None, chunked, self._loop_args()), (), _core_probe, chunked)[0]
 
     def _loop_key(self, recorded: Hashable, chunked: bool, args: Any) -> Hashable | None:
         """The key a compiled loop of this batch is kept under, or None when a hook does not name its trace.
@@ -1368,22 +1370,21 @@ class JaxBatch:
     def loop_text(self) -> tuple[str, str]:
         """The whole-batch loop of `run` (no recording) as lowered StableHLO text and as compiled HLO text,
         for checks that it keeps its work on the device."""
-        lowered = self._compile_loop(None, _core_probe, self._chunked(jax.default_backend())).lower(*self._loop_args())
+        lowered = self._compile_loop(_core_probe, self._chunked(jax.default_backend())).lower(*self._loop_args())
         return lowered.as_text(), lowered.compile().as_text()
 
     def lowered_loop_text(self, platform: str) -> str:
         """The whole-batch loop of `run` (no recording) as StableHLO text lowered for `platform` ("cuda",
         "cpu"), which needs no such device here: the GPU's own lowering of a loop can differ from the CPU's."""
-        traced = self._compile_loop(None, _core_probe, self._chunked(platform)).trace(*self._loop_args())
+        traced = self._compile_loop(_core_probe, self._chunked(platform)).trace(*self._loop_args())
         text: str = traced.lower(lowering_platforms=(platform,)).as_text()
         return text
 
-    def _compile_loop(
-        self, chosen: np.ndarray[Any, Any] | None, probe: Callable[[State, list[State]], Any], chunked: bool
-    ) -> Any:
-        """The jitted whole-batch loop over (device inputs, round keys, carry), traced on this batch's objects.
+    def _compile_loop(self, probe: Callable[[State, list[State]], Any], chunked: bool) -> Any:
+        """The jitted whole-batch loop over (device inputs, round keys, carry) and, to record, the indices of the
+        rounds to record; traced on this batch's objects.
 
-        It returns the final tick, core state, hook states, the record buffer when `chosen` names rounds
+        It returns the final tick, core state, hook states, the record buffer when it got rounds
         to record (else None), and the loop's passes and the chunks it played again on the exact path.
 
         A GPU copies a loop's condition to the host at every pass, so one pass plays a chunk of
@@ -1397,8 +1398,6 @@ class JaxBatch:
         owners = self._owners()
         size = self.limit_ticks + 1 - self.tick
         hooks = [self._hook_fn(i) for i in range(len(self.hooks))]
-        recording = chosen is not None
-        rows = jnp.asarray(chosen if recording else np.zeros(0), dtype=jnp.int32)
         vread = jax.vmap(probe)
 
         def one(s: State, own: list[State], key: Any, tick: Any, passes: int | None) -> tuple[State, list[State], Any]:
@@ -1411,13 +1410,16 @@ class JaxBatch:
         def over(s: State) -> Any:
             return jnp.all(s["round_over"])
 
-        def read(s: State, own: list[State]) -> Any:
+        def read(s: State, own: list[State], rows: Any) -> Any:
             return vread(*jax.tree_util.tree_map(lambda leaf: leaf[rows], (s, own)))
 
         def put(buf: Any, frame: Any, at: Any) -> Any:
             return jax.tree_util.tree_map(lambda b, f: b.at[at].set(f, mode="drop"), buf, frame)
 
-        def loop(inputs: list[dict[str, Any]], keys: Any, carry: tuple[Any, State, list[State]]) -> Any:
+        def loop(
+            inputs: list[dict[str, Any]], keys: Any, carry: tuple[Any, State, list[State]], rows: Any = None
+        ) -> Any:
+            recording = rows is not None
             with _cache_lock:
                 _traces["loop"] += 1
             every = {
@@ -1435,7 +1437,7 @@ class JaxBatch:
                     s2, own2 = jax.tree_util.tree_map(lambda new, old: jnp.where(done, old, new), (s2, own2), (s, own))
                 if recording:
                     at = jnp.where(done, size, tick + 1 - carry[0])
-                    buf = put(buf, read(s2, own2), at)
+                    buf = put(buf, read(s2, own2, rows), at)
                 return (jnp.where(done, tick, tick + 1), s2, own2, buf), jnp.any(left) & ~done
 
             def fast_tick(_: Any, c: tuple[tuple[Any, ...], Any]) -> tuple[tuple[Any, ...], Any]:
@@ -1462,7 +1464,7 @@ class JaxBatch:
             with _bound(owners, inputs):
                 buf = None
                 if recording:
-                    first = read(carry[1], carry[2])
+                    first = read(carry[1], carry[2], rows)
                     buf = jax.tree_util.tree_map(lambda leaf: jnp.zeros((size, *leaf.shape), leaf.dtype), first)
                     buf = put(buf, first, 0)
                 zero = jnp.asarray(0, jnp.int32)
@@ -1864,7 +1866,7 @@ def _together(batches: Sequence[JaxBatch]) -> tuple[Hashable, tuple[Any, ...], A
     ]
     axes = jax.tree_util.tree_unflatten(tree, [0 if v else None for v in varying])
     cache_key = ("together", len(batches), varying, first._loop_key(None, chunked, args[0]))
-    mapped = jax.jit(jax.vmap(first._compile_loop(None, _core_probe, chunked), in_axes=tuple(axes)))
+    mapped = jax.jit(jax.vmap(first._compile_loop(_core_probe, chunked), in_axes=tuple(axes)))
     inputs, keys, carry = jax.tree_util.tree_unflatten(tree, stacked)
     return cache_key, (inputs, keys, carry), mapped
 
@@ -1884,7 +1886,7 @@ def lower_together(batches: Sequence[JaxBatch]) -> tuple[Hashable, Any] | None:
             raise ValueError("compiling ahead needs hooks that name their trace")
         if key in _loops:
             return None
-        return key, first._compile_loop(None, _core_probe, chunked).lower(*args)
+        return key, first._compile_loop(_core_probe, chunked).lower(*args)
     key, args, mapped = _together(batches)
     if key in _loops:
         return None
