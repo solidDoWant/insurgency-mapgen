@@ -113,7 +113,7 @@ def test_a_commander_over_the_inference_budget_does_not_pass() -> None:
 def test_the_exam_is_the_same_bytes_for_a_seed_and_carries_its_schema() -> None:
     report = _load(_exam("scripted"))
     assert report["schema"] == "level2_exam"
-    assert report["schema_version"] == 1
+    assert report["schema_version"] == 2
     sim = _sim()
 
     def short() -> bytes:

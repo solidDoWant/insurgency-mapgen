@@ -25,19 +25,14 @@ tests/sim/test_advance_on_fail.py
 tests/sim/test_level0_checkpoint.py
 tests/sim/test_level0_stages_without_cloning.py
 tests/sim/test_level0_training_transfers.py
-tests/sim/test_fingerprint.py
-tests/sim/test_heartbeat.py
-tests/sim/test_human_limits_run.py
 tests/sim/test_background_replay_writes.py
 tests/sim/test_trainprofile.py
 tests/sim/test_network_shape.py
 tests/sim/test_ring_encoder.py
 tests/sim/test_netlatency.py
-tests/sim/test_inferbench.py
 
 # The level-0 curriculum and its stages: stage rewards, exams, plateau and advance rules, run configs.
 tests/sim/test_curriculum_command.py
-tests/sim/test_curriculum_full_runs.py
 tests/sim/test_curriculum_launcher_mix.py
 tests/sim/test_curriculum_run.py
 tests/sim/test_curriculum_trainer.py
@@ -46,7 +41,6 @@ tests/sim/test_weapon_draw_guard.py
 tests/sim/test_outcome_only_rewards.py
 tests/sim/test_level0_stage_rewards.py
 tests/sim/test_level0_orders_reward.py
-tests/sim/test_level0envpickup.py
 tests/sim/test_level0_damage_exams.py
 tests/sim/test_level0exam.py
 tests/sim/test_examcache.py
@@ -57,13 +51,10 @@ tests/sim/test_exam_replays.py
 tests/sim/test_exam_rule_references.py
 tests/sim/test_exam_weapon_programs.py
 tests/sim/test_first_exam_marks.py
-tests/sim/test_collapse_alert.py
 tests/sim/test_fire_rate.py
 tests/sim/test_metric_help.py
 tests/sim/test_rate_tie_band.py
-tests/sim/test_ranges.py
 tests/sim/test_resim.py
-tests/sim/test_stage_rank.py
 tests/sim/test_urgency_exams.py
 tests/sim/test_weapon_exams.py
 tests/sim/test_overfit.py
@@ -78,7 +69,6 @@ tests/sim/test_movement_extra_regions.py
 tests/sim/test_movement_reward_ranking.py
 tests/sim/test_ladder_exam_share.py
 tests/sim/test_ladder_metrics.py
-tests/sim/test_ladder_sample_size.py
 tests/sim/test_ladder_stage_widths.py
 
 # The aim, move-and-shoot, positional, pickup and grenade stages and their exams.
@@ -94,12 +84,9 @@ tests/sim/test_positionalexam_standing.py
 tests/sim/test_positionalhold.py
 tests/sim/test_pickupexam.py
 tests/sim/test_repeated_pickups.py
-tests/sim/test_grenadeconflicts.py
 
 # Degenerate policies, benchmarks against the scripted reference, the league and sweeps.
 tests/sim/test_degenerate_policies.py
-tests/sim/test_benchmark_floor.py
-tests/sim/test_elo.py
 tests/sim/test_league.py
 tests/sim/test_sweep.py
 tests/sim/test_sweep_choice.py
@@ -114,7 +101,6 @@ tests/sim/test_level1learned.py
 tests/sim/test_level1rewards.py
 tests/sim/test_level1_time_price.py
 tests/sim/test_level1setupvalue.py
-tests/sim/test_level1trainer.py
 tests/sim/test_level1run.py
 tests/sim/test_level1league.py
 tests/sim/test_level1pin.py
@@ -130,7 +116,6 @@ tests/sim/test_level1route.py
 tests/sim/test_level1team.py
 tests/sim/test_level1team_run.py
 tests/sim/test_level2stage.py
-tests/sim/test_level2exam.py
 tests/sim/test_level2deaths.py
 
 # Report and dashboard pages of training runs and sweeps, and the trainer's restart script.
