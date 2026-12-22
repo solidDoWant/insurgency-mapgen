@@ -66,7 +66,8 @@ def test_the_level0_builder_takes_only_the_knowledge_and_the_host_view() -> None
     ("observe", "knowledge", "sources", "derived"),
     [
         # `stamina` is None until the environment plays stamina, so no knowledge part holds it yet.
-        (level1env.observe, level1env.Knowledge, LEVEL1, {"sees_enemy", "stamina"}),
+        # Of `player_slots` the network reads the width alone, and the environment adds it after `observe`.
+        (level1env.observe, level1env.Knowledge, LEVEL1, {"sees_enemy", "stamina", "player_slots"}),
         (level2env.observe, level2env.CommanderKnowledge, LEVEL2, set()),
     ],
 )
