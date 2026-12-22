@@ -81,11 +81,13 @@ def _ready() -> tuple[JaxBatch, float, tuple[float, float]]:
 @pytest.mark.parametrize("speed", [WALK, RUN])
 @pytest.mark.parametrize("hits", [True, False])
 def test_an_enemy_that_comes_from_behind_is_seen_once_it_fires(speed: float, hits: bool) -> None:
-    """The bot holds its place. The enemy comes up behind it and opens fire: only then the bot turns, and at once."""
+    """The bot holds its place. The enemy comes up behind it and opens fire: only then the bot turns, and at once. Its
+    steps are left out, because they would turn the bot before."""
     batch, start, _ = _ready()
     away = 160.0
     while away > NEAR:
         away -= speed * TICK
+        batch.state["turn_from"] = np.full((1, 2, 3), 1e6, np.float32)  # too fast for a walker: no steps
         _step(batch, _behind(start, away))
         assert not bool(np.asarray(batch.sight)[0, BOT, ENEMY])
     assert abs(_view(batch) - start) < 1.0, "a silent enemy turned the bot"
@@ -109,6 +111,30 @@ def test_a_shot_does_not_turn_a_bot_that_fights_but_a_hit_does() -> None:
     _step(batch, place, fires=(BOT, ENEMY))
     _step(batch, place, fires=(ENEMY, BOT), hits=True)
     assert _aware(batch, place, 2 * TURNED) is not None
+
+
+@pytest.mark.parametrize(("speed", "turns"), [(WALK, True), (30.0, False)])
+def test_a_bot_turns_to_the_steps_of_an_enemy_behind_it(speed: float, turns: bool) -> None:
+    """At 120 units a second steps reach 300 units, at 30 only 75."""
+    batch, start, _ = _ready()
+    away = 160.0
+    seen = False
+    while away > NEAR:
+        away -= speed * TICK
+        _step(batch, _behind(start, away))
+        seen |= bool(np.asarray(batch.sight)[0, BOT, ENEMY])
+    seen |= _aware(batch, _behind(start, away), TURNED) is not None  # the look lasts 1 s
+    turned = abs((_view(batch) - start + 180.0) % 360.0 - 180.0) > 1.0
+    assert seen is turns
+    assert turned is turns
+
+
+def test_steps_do_not_turn_a_bot_that_fights() -> None:
+    batch, start, _ = _ready()
+    _step(batch, _behind(start, 160.0), fires=(BOT, ENEMY))
+    for k in range(1, 11):
+        _step(batch, _behind(start, 160.0 - k * WALK * TICK))
+    assert abs(_view(batch) - start) < 1.0
 
 
 def test_a_bot_follows_the_enemy_that_slips_out_of_its_view() -> None:

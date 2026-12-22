@@ -1800,9 +1800,16 @@ class JaxBatch:
 
     def _turns(self, s: State, line: Any, sight: Any, tick: Any) -> State:
         """Where the head of each bot turns when its order gives it no aim (``turn_point``, A x 3 on the floor), and
-        the last tick of that (``turn_until``). The reasons, a later one before an earlier one: an enemy's shot it hears
-        with no wall between, unless it fights; the enemy it lost, whom it follows while they are near and in the open;
-        the enemy whose round hit it; the nearest enemy it sees. `line` and `sight` are those of `_lines_of_sight`."""
+        the last tick of that (``turn_until``). The reasons, a later one before an earlier one:
+
+        * an enemy's steps with no wall between (`stepperception.told_steps`), unless it fights or looks at something
+          else than steps (``turn_steps``);
+        * an enemy's shot it hears with no wall between, unless it fights;
+        * the enemy it lost, whom it follows while they are near and in the open;
+        * the enemy whose round hit it;
+        * the nearest enemy it sees.
+
+        `line` and `sight` are those of `_lines_of_sight`."""
         rows, positions, foes = jnp.arange(sight.shape[0]), s["positions"], self._enemies
         # Squares, because the play loop takes no root of every pair.
         away = ((positions[:, None] - positions[None]) ** 2).sum(axis=-1)
@@ -1811,11 +1818,26 @@ class JaxBatch:
             return which.any(axis=1), jnp.where(which, away, jnp.inf).argmin(axis=1).astype(jnp.int32)
 
         point, until, last = s["turn_point"], s["turn_until"], s["turn_enemy"]
+        calm = (s["own_shot_tick"] < 0) | (tick - s["own_shot_tick"] > round(TURN_FIGHT / TICK))
+        steps, walker = nearest(
+            line
+            & stepperception.told_steps(
+                away,
+                jnp.linalg.norm(positions - s["turn_from"], axis=-1) / TICK,
+                due=tick % round(stepperception.STEP_EVERY / TICK) == 0,
+                listens=s["alive"],
+                foes=foes,
+            )
+        )
+        steps &= calm & ((tick > until) | s["turn_steps"])
+        point = jnp.where(steps[:, None], positions[walker], point)
+        until = jnp.where(steps, tick + round(stepperception.LOOK_STEPS / TICK), until)
+
         level = jnp.broadcast_to(s["shot_db"], away.shape)
         share = deafness.hearing(jnp, s, tick)
         loud = fireperception.gunshot_range(level, 1.0 if share is None else share[:, None])
         shots, shooter = nearest(foes & line & (s["fired_at"] >= 0)[None, :] & (away <= loud**2))
-        shots &= (s["own_shot_tick"] < 0) | (tick - s["own_shot_tick"] > round(TURN_FIGHT / TICK))
+        shots &= calm
         point = jnp.where(shots[:, None], positions[shooter], point)
         until = jnp.where(shots, tick + round(TURN_SHOT / TICK), until)
 
@@ -1837,6 +1859,8 @@ class JaxBatch:
             "turn_point": point.astype(jnp.float32),
             "turn_until": jnp.where(lives | (s["alive"] & sees), until, -1).astype(jnp.int32),
             "turn_enemy": jnp.where(sees, target, jnp.where(lives, last, -1)).astype(jnp.int32),
+            "turn_steps": (steps | s["turn_steps"]) & ~(shots | lost | struck | sees),
+            "turn_from": positions,
         }
 
     def _sense(self, s: State, tick: Any, passes: int | None = None) -> tuple[State, Any, Any]:

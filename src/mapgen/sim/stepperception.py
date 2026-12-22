@@ -46,6 +46,12 @@ RUN_PAUSE: Final = 0.74
 SPRINT_PAUSE: Final = 0.34
 # A step below this gain is not heard. A choice, not measured.
 STEP_GAIN: Final = 0.1
+# The game's own bots hear steps by a rule of their own (`told_steps`): tested this often, within this many units at
+# `STEP_SPEED` and less at a lower speed. A bot looks at them for `LOOK_STEPS` seconds.
+STEP_EVERY: Final = 0.5
+STEP_RADIUS: Final = 800.0
+STEP_SPEED: Final = 320.0
+LOOK_STEPS: Final = 1.0
 # A walker faster than this times its sprint speed did not walk there: a respawn moved it.
 _MOVED: Final = 2.0
 # The gains of a step at full volume at distances up to `_FAR` units, for the way back from a gain to a distance.
@@ -158,6 +164,16 @@ def hear_steps(
     )
 
 
+def told_steps(away_squared: Any, speed: Any, *, due: Any, listens: Any, foes: Any) -> Any:
+    """P x A: the enemies (`foes`, P x A or A) whose steps the game tells each bot of when a test is `due`.
+    `away_squared` is P x A, `speed` A, `listens` P. Our scripted bots and the stock bots share this rule. The game
+    tells one bot of each walker: the first in range, in the order of the players (`CINSPlayer::PostThink`)."""
+    # An agent that a respawn moved did not run there.
+    loud = STEP_RADIUS * jnp.where(speed > 2 * STEP_SPEED, 0.0, jnp.minimum(speed / STEP_SPEED, 1.0))
+    steps = foes & due & listens[:, None] & (away_squared < loud[None, :] ** 2)
+    return steps & (jnp.cumsum(steps, axis=0) == 1)
+
+
 class StepRows(NamedTuple):
     """The steps P players heard, newest first (R x P x `SLOTS`)."""
 
@@ -195,9 +211,13 @@ def rows(buffers: StepBuffers, *, now: float, mates: Any) -> StepRows:
 
 __all__ = [
     "LADDER_DB",
+    "LOOK_STEPS",
     "QUIET_VOLUME",
     "STEP_DB",
+    "STEP_EVERY",
     "STEP_GAIN",
+    "STEP_RADIUS",
+    "STEP_SPEED",
     "StepBuffers",
     "StepRows",
     "empty_buffers",
@@ -208,4 +228,5 @@ __all__ = [
     "step_range",
     "step_volume",
     "steps_made",
+    "told_steps",
 ]
