@@ -106,7 +106,7 @@ from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.map import LADDER_REACH
 from mapgen.sim.micromaps import JITTER, LADDER_SIZES, SPACING, MicroMap, micro_maps, split
 from mapgen.sim.movement import WALK_SPEED
-from mapgen.sim.ranges import RANGE_BUCKETS, RANGE_NAMES
+from mapgen.sim.ranges import RANGE_BUCKETS, RANGE_NAMES, fire_asked
 from mapgen.sim.regions import MAX_AREAS, RADIUS, SIGHT_GRID, Region, RegionSource, sample_regions
 from mapgen.sim.settings import DEFAULT_KNOBS
 from mapgen.sim.skillknobs import DEFAULT_SKILLS, SkillOverrides
@@ -4496,13 +4496,15 @@ def order_fire_scores(info: StepInfo, dt: float) -> dict[str, float]:
 def sight_scores(info: StepInfo, dt: float) -> dict[str, float]:
     """The hit measures that leave out the steps with the target out of sight (steps are the first axis).
 
-    `hit_rate_in_sight` is the hits over the counted steps in sight; `hits_per_visible_second` is the hits over
-    the seconds of those steps; `sight_share` is the share of counted steps with the target in sight;
-    `fire_rate` is the rounds fired in those steps per second of them (left out when the info has no count);
-    `reload_share` is the share of those steps with a reload under way (left out without a gun)."""
+    `hit_rate_in_sight` is the hits over the counted steps in sight that ask for fire (`fire_asked`);
+    `hits_per_visible_second` is the hits over the seconds of those steps; `sight_share` is the share of counted
+    steps with the target in sight; `fire_rate` is the rounds fired in the counted steps in sight per second of them
+    (left out when the info has no count); `reload_share` is the share of those steps with a reload under way (left
+    out without a gun)."""
     counted = np.asarray(info.counted)
     seen = counted & np.asarray(info.in_sight)
-    hits = np.asarray(info.hit) & seen
+    asked = fire_asked(info) & np.asarray(info.in_sight)
+    hits, chances = int((np.asarray(info.hit) & asked).sum()), int(asked.sum())
     visible = int(seen.sum())
     fire = {}
     if info.reloading is not None:
@@ -4512,8 +4514,8 @@ def sight_scores(info: StepInfo, dt: float) -> dict[str, float]:
     return {
         **fire,
         **order_fire_scores(info, dt),
-        "hit_rate_in_sight": float(hits.sum() / max(visible, 1)),
-        "hits_per_visible_second": float(hits.sum() / max(visible * dt, 1e-9)),
+        "hit_rate_in_sight": float(hits / max(chances, 1)),
+        "hits_per_visible_second": float(hits / max(chances * dt, 1e-9)),
         "sight_share": float(visible / max(int(counted.sum()), 1)),
     }
 
