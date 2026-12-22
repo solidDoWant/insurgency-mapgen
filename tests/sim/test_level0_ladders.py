@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 from dataclasses import replace
 
 import jax
@@ -62,10 +63,7 @@ def _config(ladders: bool, maps: tuple[Region | MicroMap, ...] | None = None, to
 
 
 def _reset(config: Level0Config) -> tuple[level0env.Level0State, level0env.Observation]:
-    """The episodes `level0env.reset` draws, drawn eagerly: the compiled reset unrolls every redraw and needs
-    gigabytes to compile, and gives the same episodes."""
-    state, obs, _ = level0env.reset_counted(jax.random.key(SEED), config, tables=level0env.map_tables(config))
-    return state, obs
+    return level0env.reset(jax.random.key(SEED), config)
 
 
 def _play(config: Level0Config) -> tuple[np.ndarray, np.ndarray | None]:
@@ -79,6 +77,12 @@ def _play(config: Level0Config) -> tuple[np.ndarray, np.ndarray | None]:
         if state.climb_link is not None:
             links.append(np.asarray(state.climb_link)[:, 0])
     return np.stack(positions), np.stack(links) if links else None
+
+
+@functools.cache
+def _two_floors_play() -> tuple[np.ndarray, np.ndarray | None]:
+    """`_play` of `_config(True)`, played once for the tests that only read it."""
+    return _play(_config(True))
 
 
 def _climbs(links: np.ndarray, positions: np.ndarray) -> list[tuple[bool, int]]:
@@ -116,7 +120,7 @@ def test_a_climb_whose_time_is_a_whole_number_of_steps_spends_exactly_the_steps_
 
 def test_the_scripted_mover_climbs_a_ladder_up_and_down() -> None:
     config = _config(True)
-    positions, links = _play(config)
+    positions, links = _two_floors_play()
     assert links is not None
     heights = positions[..., 2]
     for episode in range(config.batch):
@@ -152,7 +156,7 @@ def test_the_scripted_mover_climbs_the_ladder_of_a_ladder_micro_map() -> None:
 
 def test_a_climb_takes_the_area_level_simulators_time() -> None:
     config = _config(True)
-    positions, links = _play(config)
+    positions, links = _two_floors_play()
     assert links is not None
     geometry = _Geometry(_sim_map())
     # Ladder time on each edge: from the end of the walk to the foot to the end of the dismount.
@@ -196,11 +200,7 @@ def test_the_ladder_ends_are_the_border_point_on_each_floor() -> None:
     assert np.allclose(ends[0, 1, 0], [[50.0, 0.0, TOP], [50.0, 0.0, 0.0]])
 
 
-def test_the_scripted_mover_reaches_the_goal_of_every_ladder_exam_episode(monkeypatch: pytest.MonkeyPatch) -> None:
-    # One draw per episode and a private program cache: the compiled reset unrolls every redraw, which needs
-    # gigabytes to compile.
-    monkeypatch.setattr(level0env, "SETUP_ATTEMPTS", 1)
-    monkeypatch.setattr(level0env, "_RESETS", {})
+def test_the_scripted_mover_reaches_the_goal_of_every_ladder_exam_episode() -> None:
     held = split(micro_maps({"ladder": LADDER_SIZES}, 12))[1]
     config = replace(_config(True, held[:2]), batch=16, goal_ranges=True)
     episodes = movementexam.play(scripted_policy, config, SEED)
