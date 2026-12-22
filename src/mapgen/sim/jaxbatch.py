@@ -149,6 +149,7 @@ from mapgen.sim.jaxdrops import (
 )
 from mapgen.sim.jaxguns import (
     BODY_RADIUS,
+    MODE_FEATURES,
     GunTables,
     agent_tables,
     best_gun,
@@ -161,6 +162,7 @@ from mapgen.sim.jaxguns import (
     gun_tick,
     kit_used,
     magazines_carried,
+    mode_seen,
     next_gun,
     put_guns,
     racking_now,
@@ -1010,6 +1012,7 @@ class JaxBatch:
             # Published by the engagement model for the policies: each agent's estimate of the rounds in its
             # gun and the magazines it carries (zero without guns).
             "ammo_estimate": np.zeros((rounds, count), dtype=np.float32),
+            "mode_seen": np.zeros((rounds, count, MODE_FEATURES), dtype=np.float32),
             "magazines": np.zeros((rounds, count), dtype=np.int32),
             # Published by the engagement model: the rounds a full magazine of the gun in hand holds.
             "magazine_size": np.zeros((rounds, count), dtype=np.int32),
@@ -3636,6 +3639,7 @@ class JaxEngagement:
         batch.state["gun_row"] = np.array(held, np.int32)
         batch.state["kit_used"] = np.zeros(held.shape, bool)
         batch.state["ammo_estimate"] = state[_GUN + "estimate"].astype(np.float32)
+        batch.state["mode_seen"] = np.array(mode_seen(state[_GUN + "fire_mode"], state[_GUN + "changing"]))
         batch.state["magazine_size"] = np.asarray(self._guns.magazine)[held].astype(np.int32)
         if _GUN + "hand" in state:
             batch.state["best_gun"] = np.array(state[_GUN + "hand"], np.int32)
@@ -3707,6 +3711,7 @@ class JaxEngagement:
             "mags": np.array(t.start_mags, np.int32),
             "wait": np.array(t.rack, np.float32),
             "estimate": np.array(t.start_rounds, np.float32),
+            "fire_mode": np.array(t.start_mode, np.int32),
         }
         if self.drops:
             state["pack_kit"] = np.full(first.shape, -1, np.int32)
@@ -3790,6 +3795,7 @@ class JaxEngagement:
             **core,
             "picked_kind": taken,
             "ammo_estimate": g["estimate"],
+            "mode_seen": mode_seen(g["fire_mode"], g["changing"]),
             "magazines": magazines_carried(tables, g),
             "magazine_size": tables.magazine.astype(jnp.int32),
             "racking": racking_now(g),
@@ -3829,6 +3835,7 @@ class JaxEngagement:
             slot=self._carry,
             fits=self._guns.fits,
             chamber=self._guns.chamber,
+            start_mode=self._guns.start_mode,
             capacity=capacity,
             explosives=explosives,
             keeps=self._keeps & in_own_spawn_zone(self._keep_zone, self._side, core),
@@ -3910,6 +3917,7 @@ class JaxEngagement:
             core = {
                 **core,
                 "ammo_estimate": guns["estimate"],
+                "mode_seen": mode_seen(guns["fire_mode"], guns["changing"]),
                 "magazines": magazines_carried(tables, guns),
                 "magazine_size": tables.magazine.astype(jnp.int32),
                 "racking": racking_now(guns),

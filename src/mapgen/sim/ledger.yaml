@@ -1170,16 +1170,25 @@ rows:
   - id: w2.fire_modes
     rule: "A weapon fires semi, full or burst. A semi-only weapon fires one round per press. A bot that keeps firing taps the trigger again as the gun is ready."
     source: engine
-    value: "`fire` means keep firing at every level: the puppet plugin releases and presses attack when the gun's next attack time has passed (`TriggerButtons`). So a semi-only weapon fires at its cycle, and at least two server ticks apart. Measured with a puppet under a held fire order: the interval between the rounds of seven guns (`fire_order.*` in the golden values), semi-automatic ones too. The mode is the order's: a level-1 head picks the weapon's own, semi or burst, and level 0 has no output for it."
+    value: "`fire` means keep firing at every level: the puppet plugin releases and presses attack when the gun's next attack time has passed (`TriggerButtons`). So a semi-only weapon fires at its cycle, and at least two server ticks apart. Measured with a puppet under a held fire order: the interval between the rounds of seven guns (`fire_order.*` in the golden values), semi-automatic ones too. The mode is the order's (`w3.fire_mode_order`)."
     implemented_at: [mapgen.sim.jaxguns.gun_tick, mapgen.sim.level0guns.tick]
     engine_check: tests/sim/test_fire_interval.py::test_a_held_fire_order_fires_each_kind_of_gun_at_the_engines_interval
     parity_case: semi_only_fire
     used_by: [level0, level1, level2]
     owner: "#3927"
+  - id: w3.fire_mode_order
+    rule: "A gun starts in the highest mode it has: automatic, else burst, else semi. An order names semi, burst or the mode the gun starts in. Each press of the fire mode button goes one mode on (semi, burst, automatic, semi). The gun fires nothing until the change ends."
+    source: engine
+    value: "Static read of the server library: the start mode (`CINSWeaponBallistic::OnDeploy`), the order of the modes, the time (`CycleFiremodes` sets the next attack to the end of the `ACT_VM_FIREMODE` sequence) and when a press works (`ItemPostFrameFireTrigger`: the gun could fire, or it reloads; in a reload the change takes no time). The times are the lengths of the view models' sequences, 0.64 to 1.61 s, most of them 54 ticks. A gun keeps its mode when it is put away and in the next life. The click of the change is an event of the player's own view model, so no other player hears it. Stock bots never press the button: nothing in the library calls it for them, so scripted bots fire in the mode the gun starts in. Level 0 has no output for the mode. It reads the mode and whether a change is under way, as level 1 does. Not modelled: the sequence for a gun held at the eye or with a grip (at most 6 ticks of difference), the mode of a gun that lies on the ground (it starts in its highest), and a mode that lasts into the next round. The change time is not measured in the game. The parity case plays level 0's gun step (`level0guns.tick`), not its environment. The way from the order to the gun in level 0's environment is covered by `test_fire_mode_change.py::test_level_0_trains_on_each_mode_and_on_the_change_and_reads_both`, not by the parity case."
+    implemented_at: [mapgen.sim.jaxguns.gun_tick]
+    engine_check: tests/sim/test_fire_mode_change.py::test_the_change_times_are_those_of_the_view_models
+    parity_case: fire_mode_order
+    used_by: [level0, level1, level2]
+    owner: "#3937"
   - id: w3.burst_fire
     rule: "A trigger pull starts a burst of rounds one cycle apart, then a wait before the next burst. The wait replaces the cycle after the last round."
     source: engine
-    value: "2 extra rounds and 0.1 s delay by default. The cycle and the delay are rounded up to whole game ticks. Measured: the rounds and their interval (m16a4 and mp5: 3 rounds, 5 ticks apart), and the delay of the m16a4 (15 ticks for 0.22 s). Levels 1 and 2 fire bursts through level 0. Burst against single-shot impact spread is not measured."
+    value: "A bot that keeps firing starts the next burst when the delay ends (measured with a puppet under a standing fire order: the m16a4 starts a burst 15 ticks after the last round of the one before). 2 extra rounds and 0.1 s delay by default. The cycle and the delay are rounded up to whole game ticks. Measured: the rounds and their interval (m16a4 and mp5: 3 rounds, 5 ticks apart), and the delay of the m16a4 (15 ticks for 0.22 s). Levels 1 and 2 fire bursts through level 0. Burst against single-shot impact spread is not measured."
     implemented_at: [mapgen.sim.jaxguns._burst_trigger]
     engine_check: tests/sim/test_fire_interval.py::test_a_burst_has_the_rounds_and_the_interval_that_the_engine_gives
     parity_case: burst_fire

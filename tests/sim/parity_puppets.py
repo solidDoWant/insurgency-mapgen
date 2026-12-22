@@ -375,7 +375,7 @@ def level1(water: float = 0.0) -> Puppets:
     mags[rows, 0] = np.pad(own["mags"][0], ((0, 0), (0, slots - own["mags"].shape[2])))
     held |= {"gun_kit": kit, "gun_mags": mags}
     ready = np.flatnonzero([p.racked for p in PUPPETS.values()])
-    for name, skipped in {"clip": None, "estimate": None, "wait": 0.0, "racked": True}.items():
+    for name, skipped in {"clip": None, "estimate": None, "fire_mode": None, "wait": 0.0, "racked": True}.items():
         column = np.asarray(held[f"gun_{name}"]).copy()
         column[rows, 0] = own[name][0]
         if skipped is not None:

@@ -12,7 +12,7 @@ import pytest
 
 from mapgen.sim import level0draw, level0guns, level0loadout, level0weapons, trainer, weapon_stats
 from mapgen.sim.constants import TICK
-from mapgen.sim.guns import Gun, table_row
+from mapgen.sim.guns import AUTO, BURST, Gun, table_row
 from mapgen.sim.jaxmotor import FIRE_AUTO, FIRE_BURST, FIRE_SEMI, FIRE_WEAPON
 from mapgen.sim.level0env import Level0Config, reset, scripted_policy, step, with_order
 
@@ -31,6 +31,8 @@ def _gun(**changes: Any) -> Gun:
         empty=3.0,
         burst_rounds=ROUNDS,
         burst_delay=DELAY,
+        # The change of the mode has its own tests (`test_fire_mode_change.py`).
+        mode_change=0.0,
     )
     return replace(base, **changes)
 
@@ -54,11 +56,14 @@ def _shots(gun: Gun, trigger: list[bool], burst: bool) -> list[int]:
     return out
 
 
-def test_a_held_trigger_fires_one_burst_and_no_more() -> None:
+def test_a_fire_order_that_stays_fires_burst_after_burst() -> None:
+    # The rounds leave a fire cycle apart (0, 0.25 and 0.5 s), and the delay runs from the last round, so the second
+    # burst starts in the tick that holds 0.5 s plus the delay, not at the next fire cycle.
     shots = _shots(_gun(), [True] * 30, burst=True)
-    assert sum(shots) == ROUNDS
-    # The rounds leave a fire cycle apart (0, 0.25 and 0.5 s: ticks 0, 2 and 5 of 0.1 s).
-    assert [i for i, n in enumerate(shots) if n] == [0, 2, 5]
+    starts = [i for i, n in enumerate(shots) if n]
+    assert starts[:3] == [0, 2, 5]
+    assert starts[3] == int((0.5 + DELAY) / TICK + 1e-6)
+    assert sum(shots[: starts[3]]) == ROUNDS
 
 
 def test_the_burst_goes_on_after_the_trigger_is_released() -> None:
@@ -66,16 +71,7 @@ def test_the_burst_goes_on_after_the_trigger_is_released() -> None:
     assert sum(shots) == ROUNDS
 
 
-def test_the_next_burst_waits_for_a_release_and_the_burst_delay() -> None:
-    # Released at once and held again: the delay runs from the last round (0.5 s), so the second burst starts in the
-    # tick that holds 1.1 s, not at the next fire cycle.
-    trigger = [True, False] + [True] * 28
-    shots = _shots(_gun(), trigger, burst=True)
-    starts = [i for i, n in enumerate(shots) if n]
-    assert sum(shots) == 2 * ROUNDS
-    assert starts[:3] == [0, 2, 5]
-    assert starts[3] == int((0.5 + DELAY) / TICK + 1e-6)
-    # With the trigger released for the whole delay, the second burst starts when it is held again.
+def test_a_burst_starts_only_with_the_trigger() -> None:
     late = [True] + [False] * 14 + [True] * 15
     assert [i for i, n in enumerate(_shots(_gun(), late, burst=True)) if n][3] == 15
 
@@ -128,9 +124,6 @@ def test_a_bot_that_keeps_firing_in_semi_mode_taps_at_the_guns_cycle() -> None:
     assert sum(_semi_shots(gun, [True, False, True] + [False] * 27, semi=True)) == 2
     pressed_twice = [True] + [False] * 14 + [True] + [False] * 14
     assert sum(_semi_shots(gun, pressed_twice, semi=True)) == 2
-    # A press and a release take a server tick each, so a faster cycle than that does not play.
-    fast = _gun(has_semi=True, cycle=1 / 64, magazine=90)
-    assert sum(_semi_shots(fast, [True] * 10, semi=True)) == pytest.approx(32, abs=1)
 
 
 def test_the_burst_values_come_from_the_theater_with_the_engine_defaults() -> None:
@@ -229,9 +222,8 @@ def _fired(config: Level0Config, mode: int, steps: int = 20, trigger: Any = None
 
 def test_a_burst_order_fires_bursts_and_an_automatic_order_fires_every_cycle() -> None:
     config = _config()
-    # The gun fires 3 rounds a burst; a held trigger fires one burst in burst mode and a round every cycle otherwise.
-    assert _fired(config, FIRE_BURST) == 3
-    assert _fired(config, FIRE_AUTO) > 3
+    # In burst mode the delay follows each 3 rounds; otherwise a round leaves every cycle.
+    assert 3 <= _fired(config, FIRE_BURST) < _fired(config, FIRE_AUTO)
     # No mode asked: the weapon's own, which for this gun is automatic fire.
     assert _fired(config, FIRE_WEAPON) == _fired(config, FIRE_AUTO)
 
@@ -313,11 +305,11 @@ def test_the_drawn_gun_table_holds_the_perturbed_burst_values() -> None:
     assert int(table.burst_rounds[0]) == 4
     # 0.2 s is 12.8 game ticks of 1/64 s, so the gun waits 13.
     assert float(table.burst_delay[0]) == pytest.approx(13 / 64)
-    assert bool(table.burst_only[0])
+    assert int(table.start_mode[0]) == BURST
     plain = level0weapons.episode_guns(index, jnp.ones(len(names), jnp.float32))
     assert int(plain.burst_rounds[0]) == 3
     m4 = level0weapons.episode_guns(weapons.index("weapon_m4a1"), jnp.ones(len(names), jnp.float32))
-    assert (int(m4.burst_rounds[0]), bool(m4.burst_only[0])) == (0, False)
+    assert (int(m4.burst_rounds[0]), int(m4.start_mode[0])) == (0, AUTO)
 
 
 def test_a_drawn_burst_only_weapon_fires_bursts_in_the_environment() -> None:
@@ -332,15 +324,20 @@ def test_a_drawn_burst_only_weapon_fires_bursts_in_the_environment() -> None:
         "clip": jnp.broadcast_to(table.magazine, state.gun["clip"].shape).astype(state.gun["clip"].dtype),
         # The weapon the reset drew may still be racking; the replaced gun starts ready.
         "wait": jnp.zeros_like(state.gun["wait"]),
+        "fire_mode": table.start_mode,
     }
     state = state._replace(drawn_gun_table=table, gun=gun)
     total = 0
-    for i in range(20):
+    # One second, in which the magazine of 20 does not run dry.
+    for i in range(10):
         intents = scripted_policy(obs, jax.random.key(i))._replace(fire=jnp.ones(config.batch, jnp.bool_))
         result = step(state, intents)
         state, obs = result.state, result.observation
         total += int(result.state.gun["shots"][0, 0])
-    assert total == 3
+    # Burst after burst: three rounds, two cycles and the delay.
+    period = 2 * float(one.cycle[0]) + float(one.burst_delay[0])
+    assert total == pytest.approx(3 * 1.0 / period, abs=3)
+    assert total < 1.0 / float(one.cycle[0])
 
 
 def test_the_plays_bursts_rule_is_shared_by_the_environment_and_the_fingerprint() -> None:

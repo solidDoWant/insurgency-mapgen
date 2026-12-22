@@ -163,6 +163,11 @@ SIGHTS_STREAM = 0x62
 SIGHTS_SHARE: Final = 0.5
 # Folded into a reset key to draw each episode's second gun and the times of its switch orders.
 SWITCH_STREAM = 0x61
+# Folded into a reset key to draw which guns start in another fire mode than the order's.
+MODE_STREAM = 0x63
+# The share of the episodes whose gun starts in the mode a player finds it in, whatever the order asks for: the bot then
+# begins with the change. The other guns are in the ordered mode already, as after an order that has stood for a while.
+MODE_CHANGE_SHARE: Final = 0.5
 
 jaxcache.configure()
 
@@ -805,9 +810,6 @@ class Observation(NamedTuple):
     ammo_estimate: Any = None  # the bot's own count of the rounds in its gun, never the true one
     reloading: Any = None  # a reload is under way
     shot_wait: Any = None  # seconds until the gun can fire its next round (0: ready)
-    # The gun fires no more until the bot lets go of the trigger: its burst has started. A semi-automatic gun is tapped
-    # for the bot while it keeps firing, so it is never set there. The scripted shooter reads it; no network input does.
-    trigger_held: Any = None
     # The aim punch has settled to at most the weapon's base spread: the bot feels its own kick and knows its gun. The
     # punch does not turn the learner's bullets, so no scripted shooter waits for it.
     recoil_settled: Any = None
@@ -815,6 +817,7 @@ class Observation(NamedTuple):
     bipod_down: Any = None
     # With the sights in play (else None): how far the learner's are up, from 0 to 1.
     sights: Any = None
+    fire_mode: Any = None  # `mapgen.sim.jaxguns.mode_seen` of its gun
     magazines: Any = None  # the carried magazines that hold rounds (the loose rounds of a round-by-round weapon)
     # With `Level0Config.weapon_lowering` (else None): seconds until the weapon can fire again, 0 when it is ready. A
     # positive value is a lowered weapon: the bot sees its own view model down, as a player does.
@@ -896,6 +899,7 @@ def level0_input(obs: Observation) -> level0io.Level0Input:
         prone=obs.prone,
         bipod_down=obs.bipod_down,
         sights=obs.sights,
+        fire_mode=obs.fire_mode,
     )
 
 
@@ -2285,7 +2289,7 @@ def _gun_observation(state: Level0State) -> dict[str, Any]:
         "reloading": reloading,
         "magazines": magazines,
         "shot_wait": level0guns.shot_wait(state.gun),
-        "trigger_held": state.gun["held"][0],
+        "fire_mode": level0guns.observe_mode(state.gun),
         "recoil_settled": level0recoil.settled(_recoil_table_of(state), state.recoil),
         "bipod_down": None if state.motors.bipod_stance is None else state.motors.bipod_stance[LEARNER] >= 0,
         "sights": None if state.motors.sights is None else state.motors.sights[LEARNER],
@@ -5214,12 +5218,25 @@ def with_orders(state: Level0State, config: Level0Config, key: jax.Array) -> Lev
     drawn = jax.random.uniform(jax.random.fold_in(key, RELOAD_STREAM), (state.step.shape[0],))
     below = jnp.where(drawn < TACTICAL_RELOAD_SHARE, TACTICAL_RELOAD_BELOW, 0.0).astype(jnp.float32)
     state = state._replace(tactical_reload_below=below)
+    if state.gun is not None:
+        there = jax.random.uniform(jax.random.fold_in(key, MODE_STREAM), (state.step.shape[0],)) >= MODE_CHANGE_SHARE
+        asked = jax.vmap(_asked_mode, in_axes=(EPISODE_AXES,))(state)
+        mode = jnp.where(there[:, None], asked, state.gun["fire_mode"])
+        state = state._replace(gun={**state.gun, "fire_mode": mode})
     if state.guns_ammo is not None:
         state = state._replace(switch_times=_switch_times(state, jax.random.fold_in(key, SWITCH_STREAM)))
     order = _ordered_now(state)
     # The bot has its first order when the episode starts; only the changes after it are on their way.
     waits = jax.random.uniform(jax.random.fold_in(key, LATENCY_STREAM), (state.step.shape[0],))
     return state._replace(order=order, order_before=order, order_late=waits * state.dt < config.order_latency)
+
+
+def _asked_mode(state: Level0State) -> Any:
+    """The fire mode that the order of one episode asks for, of the gun in hand."""
+    assert state.gun is not None
+    return jaxguns.ordered_mode(
+        jaxguns.agent_tables(_gun_table(state), state.gun["kit"]), *level0order.fire_flags(state.order.fire_mode)
+    )
 
 
 def _switch_times(state: Level0State, key: jax.Array) -> Any:
@@ -5455,15 +5472,13 @@ Policy = Callable[[Observation, jax.Array], IntentArrays]
 
 def scripted_policy(obs: Observation, key: jax.Array) -> IntentArrays:
     """The scripted level-0 controller: walk to the route's next waypoint, aim at the target and keep
-    firing: it holds the trigger, and lets go for one step when its gun needs that before the next round. The gun model
-    limits the rounds; the motor turns the view back from each kick."""
+    firing. The gun model limits the rounds; the motor turns the view back from each kick."""
     batch = obs.time.shape[0]
-    fire = jnp.ones(batch, jnp.bool_) if obs.trigger_held is None else ~obs.trigger_held
     return idle_intents(batch)._replace(
         has_move_point=jnp.ones(batch, jnp.bool_),
         move_point=obs.waypoint,
         aim_at=jnp.full(batch, TARGET, jnp.int32),
-        fire=fire,
+        fire=jnp.ones(batch, jnp.bool_),
         # It reloads only when its order says so (level 1 decides when).
         reload=scripted_reload(obs),
     )

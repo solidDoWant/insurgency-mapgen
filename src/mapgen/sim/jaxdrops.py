@@ -76,8 +76,9 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.constants import TICK
+from mapgen.sim.guns import AUTO
 from mapgen.sim.hullfield import CELL, _extent, _heights
-from mapgen.sim.jaxguns import NONE, put_away
+from mapgen.sim.jaxguns import NONE, STOWED, put_away
 
 FREE: Final = 0
 FIREARM: Final = 1
@@ -133,6 +134,7 @@ class CarryRules(NamedTuple):
     explosives: Any  # A: the kinds of explosives that an agent can hold
     keeps: Any  # A: the agent drops nothing when it dies
     most: Any = NO_LIMIT  # K, or one number: the grenades of each kind that an agent can hold
+    start_mode: Any = None  # C: the fire mode each gun starts in (`GunTables.start_mode`); None: automatic
 
 
 def plain_rules(guns: int, agents: int, fits: Any = None, chamber: Any = None) -> CarryRules:
@@ -210,7 +212,7 @@ def _listed(g: dict[str, Any]) -> dict[str, Any]:
     """The gun state with a gun list: a state without one is of agents that carry one gun each."""
     if "list_kit" in g:
         return g
-    own = {f"list_{k}": g[k][:, None] for k in ("kit", "clip", "mags", "estimate", "racked") if k in g}
+    own = {f"list_{k}": g[k][:, None] for k in ("kit", *STOWED) if k in g}
     return {**g, **own, "hand": jnp.zeros(g["kit"].shape, jnp.int32)}
 
 
@@ -411,9 +413,17 @@ def _take_gun(
         "reload": jnp.where(changed, 0.0, one["reload"]),
         "wait": jnp.where(changed, jnp.where(has, PICKUP_SECONDS, 0.0) + draw[row], one["wait"]),
     }
+    if "fire_mode" in one:
+        # The world does not keep the fire mode of a gun that lies there: it starts in its highest.
+        first = AUTO if rules.start_mode is None else rules.start_mode[row]
+        mode = jnp.where(has, first, away["list_fire_mode"][hand])
+        out |= {
+            "fire_mode": jnp.where(changed, mode, one["fire_mode"]),
+            "changing": one["changing"] & ~changed,
+        }
     if "queue" in one:
         # A burst under way ends with the gun that fired it.
-        out |= {"queue": jnp.where(changed, 0, one["queue"]), "held": one["held"] & ~changed}
+        out |= {"queue": jnp.where(changed, 0, one["queue"])}
     return items, out, has
 
 

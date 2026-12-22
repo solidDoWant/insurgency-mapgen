@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import itertools
 import json
 from collections.abc import Callable
 from dataclasses import replace
@@ -17,7 +16,7 @@ import pytest
 from mapgen.sim import level0draw, level0guns, level0weapons, weapon_stats
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
-from mapgen.sim.guns import GUNS, Gun, table_row, whole_ticks
+from mapgen.sim.guns import BURST, GUNS, Gun, table_row, whole_ticks
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 
@@ -108,11 +107,8 @@ def test_a_held_trigger_in_the_engagement_fires_at_the_interval_the_game_measure
     ],
 )
 def test_the_burst_delay_replaces_the_cycle_after_the_last_round_and_is_whole_ticks(weapon: str, ticks: int) -> None:
-    def ready(g: dict[str, Any]) -> bool:
-        return int(g["queue"][0]) == 0 and float(g["wait"][0]) < TICK - 1e-4
-
     gun = table_row(weapon_stats.load(), weapon)
-    fired = _play(gun, ready, burst=True)
+    fired = _play(gun, _held, burst=True)
     starts, rounds = [], 0
     for at, shots in fired:
         if rounds % gun.burst_rounds == 0:
@@ -141,8 +137,15 @@ def test_a_held_fire_order_fires_each_kind_of_gun_at_the_engines_interval(name: 
 def test_a_burst_has_the_rounds_and_the_interval_that_the_engine_gives(weapon: str) -> None:
     measured = {row["name"]: row.get("expected") for row in GOLDEN["values"]}
     size, apart = (measured[f"held_trigger.{weapon}.burst.{n}"] for n in ("rounds", "interval_ticks"))
-    press = itertools.chain([True], itertools.repeat(False))
-    fired = _play(table_row(weapon_stats.load(), weapon), lambda _: next(press), burst=True)
+    pressed = []
+
+    def once(g: dict[str, Any]) -> bool:
+        # One press, as soon as the gun is in burst mode and ready.
+        ready = int(g["fire_mode"][0]) == BURST and float(g["wait"][0]) <= 1e-4 and not pressed
+        pressed.extend([True] * ready)
+        return ready
+
+    fired = _play(table_row(weapon_stats.load(), weapon), once, burst=True)
     assert sum(shots for _, shots in fired) == size
     before = 0
     for at, shots in fired:

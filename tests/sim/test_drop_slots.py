@@ -66,7 +66,8 @@ def _guns(rows: list[int], hand: int, clips: list[int]) -> dict[str, Any]:
         "reload": jnp.zeros(1, jnp.float32),
         "wait": jnp.zeros(1, jnp.float32),
         "queue": jnp.asarray([2], jnp.int32),
-        "held": jnp.asarray([True]),
+        "fire_mode": g["list_fire_mode"][:, hand],
+        "changing": jnp.asarray([False]),
     }
 
 

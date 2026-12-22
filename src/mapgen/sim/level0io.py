@@ -19,6 +19,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim import episode_record, weapon_stats
+from mapgen.sim.jaxguns import MODE_FEATURES
 from mapgen.sim.jaxmotor import (
     LEAN_LEFT,
     LEAN_NONE,
@@ -72,9 +73,9 @@ HIT_BOX_CAP: Final = 4.0
 # The ordered target as the bot itself sees it: in sight, its offset in units of `MOVE_SCALE` and its view error.
 TARGET_FEATURES: Final = 1 + 3 + VIEW_ERROR_FEATURES
 # The columns of `level0_features` before the ray ring: velocity (3), view (2), crouched, prone, reloading, weapon
-# ready, bipod down, sights up, the ammunition estimate, the ordered target as seen and the view error of the order's
-# aim point.
-OWN_FEATURES: Final = 3 + 2 + 6 + 1 + TARGET_FEATURES + VIEW_ERROR_FEATURES
+# ready, bipod down, sights up, the fire mode (`mapgen.sim.jaxguns.mode_seen`), the ammunition estimate, the ordered
+# target as seen and the view error of the order's aim point.
+OWN_FEATURES: Final = 3 + 2 + 6 + MODE_FEATURES + 1 + TARGET_FEATURES + VIEW_ERROR_FEATURES
 # The inputs of a level 0 that reads the next link of the order's route: 1 for a ladder (0 for a walk), then the link's
 # foot and its top as offsets from the bot in units of `MOVE_SCALE`, then 1 when only a jump passes the link (its foot
 # is then the last place on the ground, its top the first after the jump).
@@ -140,6 +141,7 @@ class Level0Input(NamedTuple):
     prone: Any = False  # the bot lies down, or is on its way down or up
     bipod_down: Any = None  # the bot's bipod is down (None: no bipod in play)
     sights: Any = None  # how far the bot's sights are up, from 0 to 1 (None: no sights in play)
+    fire_mode: Any = None  # the fire mode of the gun in hand, `mapgen.sim.jaxguns.mode_seen` (None: no gun in play)
 
 
 # The sightings a bot keeps of its target: enough to look back the longest tracking lag in steps of a tick.
@@ -291,6 +293,9 @@ def level0_features(own: Level0Input, order: Order) -> jax.Array:
         jnp.asarray(own.velocity, jnp.float32) / MAX_SPEED,
         _bounded_view(own.view) / 180.0,
         flags,
+        jnp.zeros((*crouched.shape, MODE_FEATURES), jnp.float32)
+        if own.fire_mode is None
+        else jnp.asarray(own.fire_mode, jnp.float32),
         jnp.asarray(own.ammo_estimate, jnp.float32)[..., None] / AMMO_SCALE,
         *_target_columns(own, order),
         ring,

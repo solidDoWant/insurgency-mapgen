@@ -66,11 +66,13 @@ def test_the_first_shot_waits_for_the_rack() -> None:
     assert first >= RACK - TICK
 
 
-def test_a_burst_only_gun_fires_one_burst_for_a_held_trigger() -> None:
+def test_a_burst_only_gun_fires_burst_after_burst_while_its_bot_fires() -> None:
     states = _steps(_duel(BURSTER), 400)
-    assert sum(int(s["shots"][0]) for s in states) == BURSTER.burst_rounds
-    plain = _steps(_duel(replace(BURSTER, burst_only=False, burst_rounds=0)), 400)
-    assert sum(int(s["shots"][0]) for s in plain) == BURSTER.magazine
+    fired = [float(s["shot_at"][0]) for s in states if s["shots"][0] > 0]
+    assert sum(int(s["shots"][0]) for s in states) == BURSTER.magazine
+    # Three rounds a cycle apart, then the delay.
+    gaps = np.diff(fired)[:5]
+    np.testing.assert_allclose(gaps, [7 / 64, 7 / 64, 32 / 64, 7 / 64, 7 / 64], atol=1e-4)
 
 
 def test_the_count_error_has_no_under_fire_term() -> None:
@@ -90,15 +92,12 @@ def test_a_weapon_switch_ends_a_burst_under_way() -> None:
     state = {
         **state,
         "queue": jnp.asarray([2], jnp.int32),
-        "held": jnp.asarray([True]),
         **gun_list(catalogue, jnp.asarray([[0, 1]])),
     }
     kept = switch_guns(catalogue, state, jnp.asarray([-1]))
     assert int(kept["queue"][0]) == 2
-    assert bool(kept["held"][0])
     after = switch_guns(catalogue, state, jnp.asarray([1]))
     assert int(after["queue"][0]) == 0
-    assert not bool(after["held"][0])
 
 
 def _fired_with(gun: Gun, **asks: bool) -> int:
@@ -109,9 +108,11 @@ def _fired_with(gun: Gun, **asks: bool) -> int:
 
 
 def test_the_fire_mode_asks_of_the_batch_state_make_a_burst_gun_fire_a_burst_and_a_semi_gun_tap() -> None:
-    switchable = replace(RIFLE, rack=0.0, magazine=30, burst_rounds=3, burst_delay=2.0, has_semi=True)
+    switchable = replace(RIFLE, rack=0.0, magazine=30, burst_rounds=3, burst_delay=2.0, has_semi=True, mode_change=0.0)
     assert _fired_with(switchable) > 3
-    assert _fired_with(switchable, fire_burst=True) == 3
+    # Automatic to burst goes through semi. Each change takes time, and the gun fires nothing until it ends.
+    in_game = replace(switchable, mode_change=0.2)
+    assert 3 <= _fired_with(in_game, fire_burst=True) <= 6 < _fired_with(in_game)
     # `fire` means keep firing, so the bot taps a gun in semi: a press and a release take two ticks, which halves the
     # rate of a gun that fires each tick.
     each_tick = replace(switchable, cycle=1 / TICK_RATE, magazine=1000)

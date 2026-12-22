@@ -26,7 +26,7 @@ import jax.numpy as jnp
 
 from mapgen.sim.areafeatures import FEATURES
 from mapgen.sim.explosive_use import C4
-from mapgen.sim.jaxmotor import FIRE_BURST, FIRE_SEMI, FIRE_WEAPON, NO_PRIMITIVE, PEEK, PIE_CORNER
+from mapgen.sim.jaxmotor import FIRE_WEAPON, NO_PRIMITIVE, ORDERED_FIRE_MODES, PEEK, PIE_CORNER
 from mapgen.sim.level0order import sights_wanted
 from mapgen.sim.level1env import SCRIPTED_URGENCY, SIGHTS_BY_RULE, URGENCIES, HeadOrders, Observation
 from mapgen.sim.level1guns import FIELDS as GUN_FIELDS
@@ -52,8 +52,6 @@ THROW_CACHE: Final = SLOTS + NEARBY
 ORDERED_PRIMITIVES: Final = (PIE_CORNER, PEEK)
 PRIMITIVES: Final = 1 + len(ORDERED_PRIMITIVES) * 2
 
-# The weapon's own mode first. Fully automatic is no choice: every gun that has it fires so by itself.
-ORDERED_FIRE_MODES: Final = (FIRE_WEAPON, FIRE_SEMI, FIRE_BURST)
 # The choices of the charge head. Each of the last three needs the hands, so they are one head.
 CHARGE_NONE, CHARGE_DETONATE, CHARGE_PLANT, CHARGE_TAKE_BACK = range(4)
 HOLD_SECONDS: Final = (0.4, 1.0, 2.0, 4.0)  # how long a primitive holds its spot

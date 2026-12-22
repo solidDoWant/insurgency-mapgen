@@ -574,6 +574,7 @@ def learner_input(
     own_weapon: Any = None,
     own_armour: Any = None,
     own_weight: Any = None,
+    fire_mode: Any = None,
 ) -> Level0Input:
     """The `Level0Input` of a batch of learners from their motors (place, view, stance, sprint time and weapon
     raise), their velocity, their ray rings, the time `now` and their gun. The stance is `level0env.is_crouched`, the
@@ -605,6 +606,7 @@ def learner_input(
         own_weight=own_weight,
         bipod_down=None if motors.bipod_stance is None else motors.bipod_stance >= 0,
         sights=motors.sights,
+        fire_mode=fire_mode,
         lookahead=lookahead_input(motors.position, motors.position, jnp.zeros(batch, jnp.bool_)),
     )
 
@@ -1224,6 +1226,7 @@ class Level0Hook:
                 own_weapon=None if self.gun_vectors is None else self.gun_vectors[self._guns_in_hand(core)],
                 own_armour=self._own_armour(core),
                 own_weight=self._own_weight(core),
+                fire_mode=core["mode_seen"][learners] if "mode_seen" in core else None,
             )
             inputs = inputs._replace(view=jnp.stack([seen_yaw, seen_pitch], axis=-1))
             inputs = self._launcher_inputs(inputs, hands, now)

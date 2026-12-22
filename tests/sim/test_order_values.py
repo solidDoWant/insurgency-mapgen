@@ -26,7 +26,6 @@ from mapgen.sim.explosive_use import FIRE, INCENDIARY, KINDS
 from mapgen.sim.grenadeenv import GRENADES, Episode
 from mapgen.sim.grenadestage import throw_orders
 from mapgen.sim.jaxmotor import (
-    FIRE_AUTO,
     FIRE_WEAPON,
     NO_PRIMITIVE,
     PEEK,
@@ -51,8 +50,6 @@ ONE_SIDED: Final[dict[tuple[str, Any, str], str]] = {
     # its own practises one to the end yet.
     ("plant", True, HEADS): "#3916",
     ("take_back", True, HEADS): "#3916",
-    # Level 1 orders the weapon's own mode instead, which is this one for each gun that has it.
-    ("fire_mode", FIRE_AUTO, TRAINING): "#3937",
 }
 # What both sides miss: no head orders it and no stage practises it. (field, value): the issue.
 NEITHER: Final = {("has_pickup", True): "#3957"}
