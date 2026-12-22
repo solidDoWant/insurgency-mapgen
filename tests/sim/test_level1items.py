@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 
 from mapgen.sim.jaxdrops import FIREARM, GRENADE, ItemTables
-from mapgen.sim.level1items import CLASS_WIDTH, FIELDS, SLOTS, KnownItems
+from mapgen.sim.level1items import CLASS_WIDTH, FIELDS, GRENADE_KINDS, SLOTS, KnownItems
 from mapgen.sim.observation_sources import LEVEL1
 from tests.sim.test_level1env import _env, _goto
 
@@ -90,7 +90,7 @@ def test_a_seen_rifle_shows_no_grenade_kind() -> None:
     m.see_items(world([{"kind": FIREARM, "pos": (10.0, 0, 0), "gun": 1}]), seen(0), HERE, 1.0)
     rows = m.rows(HERE, 1.0)
     assert rows["item_kind"][0, 0, 0].tolist() == [1.0, 0.0]
-    assert rows["item_grenade_kind"][0, 0, 0].tolist() == [0.0, 0.0, 0.0]
+    assert rows["item_grenade_kind"][0, 0, 0].tolist() == [0.0] * len(GRENADE_KINDS)
     assert rows["item_class"][0, 0, 0].tolist() == CLASS_ROWS[1].tolist()
 
 
@@ -98,7 +98,7 @@ def test_a_seen_grenade_shows_its_kind_and_a_count_of_one() -> None:
     m = memory()
     m.see_items(world([{"kind": GRENADE, "pos": (10.0, 0, 0), "count": 3, "grenade_kind": 2}]), seen(0), HERE, 1.0)
     rows = m.rows(HERE, 1.0)
-    assert rows["item_grenade_kind"][0, 0, 0].tolist() == [0.0, 0.0, 1.0]
+    assert rows["item_grenade_kind"][0, 0, 0].tolist() == [float(k == "flash") for k in GRENADE_KINDS]
     assert rows["item_count"][0, 0, 0] == 1.0
 
 
@@ -161,7 +161,12 @@ def test_with_the_contract_the_observation_holds_the_item_slots_empty_and_withou
     off = _env(1, area_rows=6).observation()
     on = _env(1, contract=True, area_rows=6).observation()
     rounds, learners = np.asarray(on.alive).shape
-    widths = {"item_position": (3,), "item_kind": (2,), "item_class": (CLASS_WIDTH,), "item_grenade_kind": (3,)}
+    widths = {
+        "item_position": (3,),
+        "item_kind": (2,),
+        "item_class": (CLASS_WIDTH,),
+        "item_grenade_kind": (len(GRENADE_KINDS),),
+    }
     for name in FIELDS:
         assert getattr(off, name) is None, name
         value = np.asarray(getattr(on, name))
