@@ -43,6 +43,9 @@ cat >"$work/bin/git" <<'INNER'
 INNER
 chmod +x "$work"/bin/*
 export PATH="$work/bin:$PATH"
+# A CI pod has less free memory than a run on the runner needs.
+export PYTEST_REMOTE_SCOPES=$work/scopes PYTEST_REMOTE_MEMINFO=$work/meminfo
+echo "MemAvailable: 60000000 kB" >"$PYTEST_REMOTE_MEMINFO"
 cd "$tree"
 
 fail() {
@@ -98,7 +101,7 @@ exec 8>"$HOME/.cache/mapgen-test-queue/run-1.1"
 flock -n 8
 rm -f "$work"/*.log "$work/order"
 queued() { # queued OUT ARGS...
-	PYTEST_REMOTE_SLOTS=1 ./scripts/agents/pytest-remote-inner.sh "${@:2}" >"$1" 2>&1 < <(exec 8>&-; exec sleep 20) 8>&- &
+	PYTEST_REMOTE_CPUS=1 ./scripts/agents/pytest-remote-inner.sh "${@:2}" >"$1" 2>&1 < <(exec 8>&-; exec sleep 20) 8>&- &
 	for _ in $(seq 100); do grep -q waiting "$1" && return; sleep 0.05; done
 	fail "a run without a slot does not say that it waits"
 }
@@ -109,12 +112,90 @@ folder=$!
 queued "$work/short" tests/sim/test_c.py
 short=$!
 [[ ! -e $work/order ]] || fail "a run without a slot started"
+# throwaway.py reads the message to leave the wait out of a time limit.
+reads() { # reads PATTERN FILE
+	PYTHONPATH=$here python3 -c 'import sys, throwaway
+sys.exit(not getattr(throwaway, sys.argv[1]).search(open(sys.argv[2]).read()))' "$1" "$2"
+}
+reads RUNNER_WAITS "$work/long" || fail "throwaway.py does not know the message of a wait"
+! reads RUNNER_WAIT_ENDS "$work/long" || fail "throwaway.py takes a wait for its end"
 exec 8>&-
 wait "$long" "$folder" "$short" || fail "a run that waited failed"
+reads RUNNER_WAIT_ENDS "$work/long" || fail "throwaway.py does not see the end of a wait"
 [[ $(tr '\n' ' ' <"$work/order") == "tests/sim/test_c.py tests/sim/test_b.py tests/sim " ]] || fail "order: $(cat "$work/order")"
 
 # A run that ends leaves no ticket: pytest-remote.sh counts them.
 [[ -z $(find "$HOME/.cache/mapgen-test-queue" -type f -name '*-*' ! -name run-1.1) ]] || fail "a ticket is left behind: $(ls "$HOME/.cache/mapgen-test-queue")"
+
+# Admission by CPUs. Another run holds ticket run-1.1 with the given cost; starts and waits say what a run then does.
+queue=$HOME/.cache/mapgen-test-queue
+try() { # try COST CPUS ARGS...: sets $did to started or waited
+	rm -f "$work"/*.log
+	exec 8>"$queue/run-1.1"
+	flock -n 8
+	echo "$1 /elsewhere: tests/sim" >&8
+	PYTEST_REMOTE_CPUS=$2 ./scripts/agents/pytest-remote-inner.sh "${@:3}" >"$work/out" 2>&1 < <(exec 8>&-; exec sleep 20) 8>&- &
+	local pid=$!
+	did=
+	for _ in $(seq 100); do
+		[[ ! -e $work/uv.log ]] || did=started
+		! grep -q waiting "$work/out" || did=waited
+		[[ -z $did ]] || break
+		sleep 0.05
+	done
+	[[ $did != waited ]] || kill "$pid"
+	wait "$pid" 2>/dev/null || true
+	exec 8>&-
+}
+expect() { # expect DID COST CPUS ARGS...
+	try "${@:2}"
+	[[ $did == "$1" ]] || fail "cost $2 of $3 taken, ${*:4}: $did, want $1"
+}
+expect started 11 14 tests/sim
+expect waited 12 14 tests/sim
+expect started 12 14 tests/sim/test_a.py
+expect waited 13 14 tests/sim/test_a.py
+expect started 13 14 tests/sim/test_a.py::test_b tests/sim/test_a.py::test_c
+expect started 13 14 -s tests/sim
+expect waited 14 14 tests/sim/test_a.py::test_b
+# An older script writes no cost: its run counts as 3. A run that locks an old slot does too.
+expect started "" 6 tests/sim
+expect waited "" 5 tests/sim
+mkdir "$HOME/.cache/mapgen-test-slots"
+exec 9>"$HOME/.cache/mapgen-test-slots/1"
+flock -n 9
+expect waited 1 6 tests/sim 9>&-
+expect started 1 7 tests/sim 9>&-
+exec 9>&-
+expect started 1 6 tests/sim
+# A run with one worker left takes one CPU. Before its workers start it takes its cost.
+mkdir -p "$work/scopes/mapgen-pytest-1.scope"
+echo $$ >"$work/scopes/mapgen-pytest-1.scope/cgroup.procs"
+expect waited 3 5 tests/sim
+# The fake worker is bash: in the CI image sleep is part of one coreutils program, which goes by its name.
+mkfifo "$work/idle"
+bash -c 'exec -a "import sys;exec(eval(sys.stdin.readline()))" bash -c "read -rt 60 <>\"$FAKE/idle\""' &
+worker=$!
+echo "$worker" >>"$work/scopes/mapgen-pytest-1.scope/cgroup.procs"
+sleep 0.2
+expect started 3 4 tests/sim
+kill "$worker"
+rm -r "$work/scopes"
+# A run that needs 3 CPUs keeps its place: a later run that needs only 1 does not pass it.
+exec 8>"$queue/run-1.1"
+flock -n 8
+echo "13 /elsewhere: tests/sim" >&8
+PYTEST_REMOTE_CPUS=14 ./scripts/agents/pytest-remote-inner.sh tests/sim >"$work/big" 2>&1 < <(exec 8>&-; exec sleep 20) 8>&- &
+big=$!
+for _ in $(seq 100); do grep -q waiting "$work/big" && break; sleep 0.05; done
+exec 8>&-
+expect waited 13 14 -s tests/sim
+wait "$big" || fail "the run at the head of the queue failed"
+# Memory for the workers and a reserve must be free.
+echo "MemAvailable: 17000000 kB" >"$PYTEST_REMOTE_MEMINFO"
+expect waited 1 14 tests/sim
+expect started 1 14 tests/sim/test_a.py
+echo "MemAvailable: 60000000 kB" >"$PYTEST_REMOTE_MEMINFO"
 
 # The end of the input stops the run.
 rm -f "$work"/*.log
