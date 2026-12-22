@@ -11,6 +11,7 @@ import datetime as dt
 import io
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -2283,6 +2284,42 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(self.run_once(precheck), 128 + signal.SIGTERM)
         self.assertIn("j0", self.sched.state["running"])
 
+    def test_a_restart_for_new_code_waits_for_the_running_precheck_and_starts_no_other(self):
+        runs = []
+        polls = []
+
+        def poll():
+            polls.append(1)
+            self.end_workers(1)
+
+        def precheck(run):
+            runs.append(run["key"])
+            # A second worker hands back while the scheduler waits: its precheck is for the next scheduler.
+            self.sched.state["running"]["j1"] = {**self.sched.state["running"]["j0"], "key": "worker:1", "checking": None}
+            time.sleep(1)
+            return []
+
+        self.sched.precheck_failures = precheck
+        self.sched.poll = poll
+        self.sched.code_changed = lambda: True
+        old = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)}
+        try:
+            self.assertEqual(self.sched.run(), s.EXIT_RESTART)
+        finally:
+            for sig, handler in old.items():
+                signal.signal(sig, handler)
+        self.assertEqual(self.sched.state["sessions"]["worker:0"]["handoff"]["state"], "pr-ready")
+        self.assertEqual(list(self.sched.state["running"]), ["j1"])
+        self.assertEqual((runs, len(polls)), (["worker:0"], 1))
+        # The next scheduler reads the saved state: only the second worker gets a precheck.
+        following = s.Scheduler(self.repo, github=self.sched.github, log_dir=self.sched.log_dir,
+                                state_dir=self.sched.state_dir, out=self.sched.out)
+        following.precheck_failures = lambda run: runs.append(run["key"]) or []
+        following.reconcile()
+        for check in following.prechecks.values():
+            check["thread"].join(5)
+        self.assertEqual(runs, ["worker:0", "worker:1"])
+
     def make_worktree(self, recipe):
         wt = Path(self.tmp.name) / "wt"
         wt.mkdir()
@@ -2310,7 +2347,8 @@ class SchedulerTest(unittest.TestCase):
         self.sched.precheck_failures = lambda run: ended.append(left.poll()) or []
         self.sched.reconcile()
         self.wait_idle()
-        self.assertEqual(ended, [-signal.SIGTERM])
+        # `make` dies of the signal, or exits 2 when it sees first that the signal killed its child.
+        self.assertIn(ended, ([-signal.SIGTERM], [2]))
 
     def test_the_time_limit_holds_when_a_child_outside_the_group_keeps_the_output_open(self):
         wt = self.make_worktree("setsid sleep 20 & sleep 20")
@@ -5042,20 +5080,20 @@ class SchedulerCodeChangeTest(unittest.TestCase):
     setUp = SchedulerTest.setUp
     tearDown = SchedulerTest.tearDown
 
-    def test_change_to_any_helper_module_triggers_restart_check(self):
+    def test_only_a_change_to_a_loaded_file_asks_for_a_restart(self):
         code = self.repo / "code"
-        code.mkdir()
-        (code / "scheduler.py").write_text("a = 1\n")
-        (code / "run_cancel.py").write_text("b = 1\n")
+        shutil.copytree(s.SCRIPT.parent, code, ignore=shutil.ignore_patterns("__pycache__", "fixtures"))
         self.sched.code_dir = code
-        self.sched.code_hash = self.sched.dir_hash(code)
         self.assertFalse(self.sched.code_changed())
-        (code / "run_cancel.py").write_text("b = 2\n")
-        self.assertTrue(self.sched.code_changed())
-        (code / "run_cancel.py").write_text("b = 1\n")
+        for name in ("precheck.py", "speed-report.py", "master-sim_test.py", "new.py"):
+            (code / name).write_text("a = 1\n")
         self.assertFalse(self.sched.code_changed())
-        (code / "new_helper.py").write_text("c = 1\n")
-        self.assertTrue(self.sched.code_changed())
+        for name in ("scheduler.py", "master_guard.py", "master_push_runs.py", "master_sim_guard.py", "stage_watch.py"):
+            before = (code / name).read_text()
+            (code / name).write_text(before + "a = 1\n")
+            self.assertTrue(self.sched.code_changed(), name)
+            (code / name).write_text(before)
+            self.assertFalse(self.sched.code_changed(), name)
 
 
 class SchedulerMasterGuardTest(unittest.TestCase):

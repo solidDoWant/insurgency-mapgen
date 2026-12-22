@@ -1976,7 +1976,8 @@ class Scheduler:
         self.precheck_slots = threading.BoundedSemaphore(self.cfg.get("precheck_parallel", 3))
         self.state = self.load_state()
         self.code_dir = SCRIPT.parent
-        self.code_hash = self.dir_hash(self.code_dir)
+        self.code_files = self.loaded_modules()
+        self.code_hash = self.loaded_hash()
         self.once = False
         self.last_plan: Plan | None = None
         self.master_sim_proc: subprocess.Popen | None = None
@@ -2021,17 +2022,22 @@ class Scheduler:
         except OSError:
             return ""
 
-    @classmethod
-    def dir_hash(cls, directory: Path) -> str:
-        """One hash over every module in the directory, so a change to any helper the
-        scheduler imports (not only a named few) is noticed."""
+    @staticmethod
+    def loaded_modules() -> list[str]:
+        """The names of the files in the scheduler's directory that this process has loaded. The other scripts there
+        run as new processes, so a change to one of them needs no restart."""
+        files = [getattr(module, "__file__", None) for module in list(sys.modules.values())]
+        return sorted({SCRIPT.name, *(Path(f).name for f in files if f and Path(f).resolve().parent == SCRIPT.parent)})
+
+    def loaded_hash(self) -> str:
+        """One hash over the loaded files, as they are on disk now."""
         digest = hashlib.sha256()
-        for path in sorted(directory.glob("*.py")):
-            digest.update(path.name.encode() + b"\0" + cls.file_hash(path).encode() + b"\0")
+        for name in self.code_files:
+            digest.update(name.encode() + b"\0" + self.file_hash(self.code_dir / name).encode() + b"\0")
         return digest.hexdigest()
 
     def code_changed(self) -> bool:
-        return self.dir_hash(self.code_dir) != self.code_hash
+        return self.loaded_hash() != self.code_hash
 
     def holds(self) -> dict:
         path = self.pm / "holds.json"
@@ -2064,7 +2070,9 @@ class Scheduler:
             self.end(job_id, run.get("rc"))
         self.save_state()
 
-    def reap(self) -> int:
+    def reap(self, prechecks_only: bool = False) -> int:
+        """Finishes the jobs that have ended, and returns how many. `prechecks_only`: a job whose process has ended
+        stays in `running` for the next scheduler, so that no new precheck starts."""
         finished = 0
         for job_id, run in list(self.state["running"].items()):
             check = self.prechecks.get(job_id)
@@ -2074,6 +2082,8 @@ class Scheduler:
                 self.prechecks.pop(job_id)
                 self.finish(job_id, check["rc"], check["lines"])
                 finished += 1
+                continue
+            if prechecks_only:
                 continue
             proc = self.procs.get(job_id)
             if proc is not None:
@@ -2137,6 +2147,15 @@ class Scheduler:
             stderr_text = ""
         handoff = parse_handoff(info["result"]) if classify_exit(rc, info, stderr_text) == "ok" else None
         return bool(handoff and handoff["state"] == "pr-ready")
+
+    def wait_for_prechecks(self, stop: dict) -> None:
+        """Waits until the prechecks that run have ended and their results are saved. No job and no precheck starts
+        in that time. A signal ends the wait."""
+        if self.prechecks:
+            self.event("restart_waits", prechecks=sorted(self.prechecks))
+        while self.prechecks and not stop["flag"]:
+            time.sleep(0.2)
+            self.reap(prechecks_only=True)
 
     def stop_prechecks(self) -> None:
         """Stops the prechecks that run, and lets no waiting one start. The next scheduler starts them again, so
@@ -3553,8 +3572,10 @@ class Scheduler:
                     self.event("stop")
                     return 0
                 if self.code_changed():
-                    self.event("restart", why="a scripts/agents module changed")
-                    return EXIT_RESTART
+                    self.wait_for_prechecks(stop)
+                    if not stop["flag"]:
+                        self.event("restart", why="a scripts/agents module changed")
+                        return EXIT_RESTART
                 deadline = time.time() + self.cfg["poll_interval_s"]
                 while time.time() < deadline and not stop["flag"]:
                     time.sleep(2)

@@ -145,19 +145,6 @@ def wait_for(done: Callable[[], bool]) -> None:
         time.sleep(0.05)
 
 
-def first_text(path: Path) -> str:
-    """The text of the file once it has some, from the one read that found it: `mutate.py` runs a test in two checkouts
-    at once, and the second run empties the file before it writes its own text."""
-    texts = [""]
-
-    def has_text() -> bool:
-        texts.append(path.read_text() if path.exists() else "")
-        return texts[-1] != ""
-
-    wait_for(has_text)
-    return texts[-1]
-
-
 def test_the_tests_run_on_the_merge_with_the_current_master(repo: Repo) -> None:
     repo.write("tests/test_new.py", "from mod import double\n\n\ndef test_new():\n    assert double(1) == 2\n")
     repo.commit()
@@ -213,7 +200,7 @@ from pathlib import Path
 
 
 def test_slow():
-    Path(os.environ["PID_FILE"]).write_text(str(os.getpid()))
+    (Path(os.environ["PID_FOLDER"]) / str(os.getpid())).touch()
     time.sleep(100)
 """
 
@@ -228,8 +215,9 @@ def is_alive(pid: int) -> bool:
 @pytest.mark.parametrize("tool", ["changed-lines.py", "mutate.py"])
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGKILL])
 def test_a_killed_check_leaves_no_test_running_and_no_checkout(repo: Repo, tool: str, number: signal.Signals) -> None:
-    pid_file = repo.path.parent / "pid"
-    repo.env["PID_FILE"] = str(pid_file)
+    pids = repo.path.parent / "pids"
+    pids.mkdir()
+    repo.env["PID_FOLDER"] = str(pids)
     repo.write("tests/test_slow.py", SLOW_TEST)
     repo.commit()
     repo.write(
@@ -238,10 +226,11 @@ def test_a_killed_check_leaves_no_test_running_and_no_checkout(repo: Repo, tool:
     )
     state = repo.state()
     process = repo.start(tool, "../mutations.toml" if tool == "mutate.py" else "tests/test_slow.py")
-    pid = int(first_text(pid_file))
+    # `mutate.py` runs the test with and without the mutation at the same time.
+    wait_for(lambda: len(list(pids.iterdir())) == (2 if tool == "mutate.py" else 1))
     process.send_signal(number)
     process.communicate(timeout=60)
-    wait_for(lambda: not is_alive(pid))
+    wait_for(lambda: not any(is_alive(int(path.name)) for path in pids.iterdir()))
     if number == signal.SIGKILL:
         # Nothing can clean up at that moment; the next check does.
         assert repo.leftovers()
