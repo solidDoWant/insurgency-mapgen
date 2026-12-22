@@ -1027,19 +1027,7 @@ GAIT_RULES = (
     "prone_fire_distance",
     "low_ceiling_distance",
 )
-<<<<<<< HEAD
 RECOIL_RULES = (
-=======
-# Level 2's bots have no lean: their skills give no lean order.
-NO_LEVEL_2: tuple[str, ...] = (
-    *GAIT_RULES,
-    *GUN_RULES,
-    *ROUND_RULES,
-    # Level 2's bots read no view.
-    "landing_view",
-    # Level 2 plays the whole bot and reads no view that a jump throws.
-    "jump_view_kick",
->>>>>>> 7e30841b (fix(sim): a bot takes a run-up before it jumps over a hole)
     "recoil_view_climb",
     "recoil_corrected_6_ticks",
     "recoil_corrected_13_ticks",
@@ -1052,7 +1040,7 @@ NO_LEVEL_2: tuple[str, ...] = (
 NO_LEVEL_2: dict[str, str] = {
     **dict.fromkeys(GAIT_RULES, "no skill of level 2 gives a sprint or prone order"),
     **dict.fromkeys(("reload_distance", "reload_in_sprint_distance"), "a bot of level 2 reloads on no order"),
-    **dict.fromkeys(("landing_view",), "a bot of level 2 reads no view"),
+    **dict.fromkeys(("landing_view", "jump_view_kick"), "a bot of level 2 reads no view"),
     "ladder_not_looked_at_height": "a bot of level 2 turns its own view along its walk",
     **dict.fromkeys(GUN_RULES, "a bot of level 2 fires and reloads by its scripted skills, not on an order"),
     **dict.fromkeys(
