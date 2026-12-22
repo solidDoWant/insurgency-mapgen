@@ -148,6 +148,7 @@ LEVEL1: Final[dict[str, Source]] = {
     # The bot's own level-0 state: it knows its speed, stance, weapon, reload, primitive, throw and pickup, and what
     # level 0 did to its last order (the flag and the row of the conflict table are the bot's own order's).
     "own_speed": OWN,
+    "stamina": OWN,
     "own_crouch": OWN,
     "stance_changing": OWN,
     "weapon_lowered": OWN,
