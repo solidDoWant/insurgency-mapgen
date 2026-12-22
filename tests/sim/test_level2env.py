@@ -18,6 +18,7 @@ from mapgen.sim.armour import HIT_GROUPS
 from mapgen.sim.features import FeaturesError
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxbatch import JaxEngagement, clear_loop_cache, step_traces
+from mapgen.sim.jaxdrops import FREE
 from mapgen.sim.kits import SECURITY_VEST, attacker_weapons, defender_weapons, insurgent_vest, kit_guns
 from mapgen.sim.level2env import (
     KNOB_NAMES,
@@ -792,6 +793,22 @@ def test_every_capture_gives_a_round_its_own_number_of_defenders_again(fewest: i
     env.tick()
     assert (np.asarray(env.batch.state["stage"]) == 1).all()
     assert (np.asarray(env.batch.state["alive"]) == present).all()
+
+
+def test_a_defender_that_a_round_plays_without_leaves_no_trace() -> None:
+    config = replace(CONFIG, stage=LEVEL2_STAGES[2], attackers=6, defenders=15, defender_range=(2, 9))
+    env = Level2Env(_sim(), config, 3)
+    absent = ~np.array(env.batch.state["alive"])
+    assert absent[:, 6:].any(axis=1).all()
+    env.batch.state["protected"] = np.ones_like(np.asarray(env.batch.state["protected"]))
+    env.tick()
+    items = env.batch.hook_state[env._engage]
+    # Nobody died, so nothing lies in the world and nobody has a kill or a loss.
+    assert (np.asarray(env.batch.state["alive"]) == ~absent).all()
+    assert (np.asarray(items["item_kind"]) == FREE).all()
+    assert not np.asarray(items["kills"]).any()
+    assert not env._credit.any()
+    assert not env._reward.any()
 
 
 def test_all_21_bots_of_an_exam_round_play() -> None:

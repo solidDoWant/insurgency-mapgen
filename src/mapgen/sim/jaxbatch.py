@@ -982,7 +982,7 @@ class JaxBatch:
             **({"sight": np.zeros((rounds, count, count), dtype=bool)} if pair_sight else {}),
             **self._nothing_broken(rounds),
         }
-        self.hook_state: list[State] = [h.setup(self) if isinstance(h, JaxHook) else {} for h in self.hooks]
+        self.hook_state: list[State] = self._hook_states()
         self._jit_place = self._tick_fn("place", lambda: self._place, 0)
         self._jit_sense = self._tick_fn("sense", lambda: self._sense, (0, None))
         self._jit_hooks = {
@@ -999,6 +999,14 @@ class JaxBatch:
         }
         self._jit_finish = self._tick_fn("finish", lambda: self._finish, (0, None))
         self.state = DeviceState(self._jit_place(self.state))
+
+    def _hook_states(self) -> list[State]:
+        """What each hook keeps from tick to tick. The checkpoint rules first take out the defenders that a round plays
+        without, so that no other hook takes one of them for alive."""
+        for hook in self.hooks:
+            if isinstance(hook, JaxCheckpointRules):
+                hook.before_setups(self)
+        return [h.setup(self) if isinstance(h, JaxHook) else {} for h in self.hooks]
 
     def _chosen(self, options: Sequence[Sequence[Sequence[int]]], separation: float) -> Any:
         """Each round's route index per agent: independent draws from the round's key, then `_apart`."""
@@ -2560,6 +2568,8 @@ class JaxCheckpointRules:
         self.settings = settings
         self.waves = waves
         self.defender_counts = None if defender_counts is None else tuple(int(n) for n in defender_counts)
+        # R x A: who plays in each round; None when all do.
+        self._present: np.ndarray[Any, Any] | None = None
         self._lives = settings.respawn_mode == "lives"
         self.stages = sim_map.stages
         self.attacking_team = sim_map.attacking_team
@@ -2616,7 +2626,6 @@ class JaxCheckpointRules:
             ]
         )
         i32 = jnp.int32
-        present = self._absent_leave(batch, attacks)
         self._last = jnp.asarray(count - 1, i32)
         # Ticks from the capture to each wave of a counterattack (an ordinary stage has one, the last stage two), to
         # its early end and to its end, for an ordinary stage and for the last one.
@@ -2669,7 +2678,7 @@ class JaxCheckpointRules:
                 "was_alive": np.asarray(batch.state["alive"]).copy(),
             }
         return {
-            **present,
+            **({} if self._present is None else {"present": self._present}),
             **lives,
             **waves,
             "stage": np.zeros(rounds, dtype=np.int32),
@@ -2682,11 +2691,13 @@ class JaxCheckpointRules:
             "stage_done": np.full((rounds, count), -1, dtype=np.int32),
         }
 
-    def _absent_leave(self, batch: JaxBatch, attacks: np.ndarray[Any, Any]) -> State:
+    def before_setups(self, batch: JaxBatch) -> None:
         """Take the defenders that a round plays without off the map: with `defender_counts`, each round keeps that many
-        of its defenders, drawn over all of them so that every weapon keeps its share. The state says who plays."""
+        of its defenders, drawn over all of them so that every weapon keeps its share. This comes before every hook's
+        setup: one that saw them alive there would take them for killed in the first tick."""
         if self.defender_counts is None:
-            return {}
+            return
+        attacks = np.asarray(batch.team) == self.attacking_team
         alive = np.asarray(batch.state["alive"])
         counts = np.asarray(self.defender_counts, np.int64)
         if counts.shape != (len(alive),) or counts.min() < 1 or counts.max() > (~attacks).sum():
@@ -2694,10 +2705,9 @@ class JaxCheckpointRules:
         rng = np.random.default_rng(np.random.SeedSequence([batch.seed, batch.first_round, 8]))
         rank = np.zeros(alive.shape, np.int64)
         rank[:, ~attacks] = rng.random((len(alive), int((~attacks).sum()))).argsort(axis=1).argsort(axis=1)
-        present = attacks[None, :] | (rank < counts[:, None])
-        batch.state["alive"] = alive & present
-        batch.state["health"] = np.where(present, np.asarray(batch.state["health"]), np.float32(0.0))
-        return {"present": present}
+        self._present = attacks[None, :] | (rank < counts[:, None])
+        batch.state["alive"] = alive & self._present
+        batch.state["health"] = np.where(self._present, np.asarray(batch.state["health"]), np.float32(0.0))
 
     def _defending(self, own: State) -> Any:
         """The defenders that play this round (A)."""
