@@ -838,8 +838,7 @@ class JaxExplosives(ExplosiveSettings):
             rects, heights, floor_grid = self._floor
             self._flight = (rects, heights, self._sight, jnp.asarray(flight_times(), f), floor_grid)
             self._aim_spread = jnp.asarray(self.aim_spread, f)
-            if "kit_launcher" in batch.state:
-                self._kit_flights = jnp.asarray([self.flight_values(r) for r in kit_rounds()], f)
+            self._kit_flights = jnp.asarray([self.flight_values(r) for r in kit_rounds()], f)
         if "kit_explosives" in batch.state:
             table["count"] = np.array(batch.state["kit_explosives"][..., : len(self.kinds)], dtype=np.int32)
         # What each agent holds, for the observation: a resupply sets it back to the starting counts.
