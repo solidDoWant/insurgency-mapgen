@@ -3924,7 +3924,10 @@ class JaxPolicies:
             counterattack=core["counterattack"],
             ammo_estimate=core["ammo_estimate"][players],
             magazines=core["magazines"][players],
-            magazine_size=core["magazine_size"][players] if self._reloads_on_order else None,
+            # A bot that respawns in this tick knows its new gun only from the next one on.
+            magazine_size=jnp.where(core["respawned"], 0, core["magazine_size"])[players]
+            if self._reloads_on_order
+            else None,
             reloading=core["reloading"][players] if self._reloads_on_order else None,
             racking=core["racking"][players],
             suppression=core["suppression"][players] if "suppression" in core else None,

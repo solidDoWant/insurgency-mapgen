@@ -365,6 +365,24 @@ def test_learned_level0_moves_and_fires_the_learners_in_level1env() -> None:
         assert (moved > 50.0).all(), moved
 
 
+def test_a_learner_starts_no_life_with_a_reload_although_its_orders_arrive_late() -> None:
+    env = _env_of(_plug("scripted"))
+
+    def reloads() -> bool:
+        busy = []
+        for _ in range(4):
+            env.step(no_action_batch(env))
+            own = next(own for own in env.batch.hook_state if "gun_kind" in own)
+            busy.append(np.asarray(own["gun_kind"])[:, : env.learners] != 0)
+        return bool(np.any(busy))
+
+    assert not reloads()
+    # Every learner dies with an empty gun and comes back with a full one.
+    env.batch.state["respawns"] = np.asarray(env.batch.state["respawns"]) + 1
+    env.batch.state["ammo_estimate"] = np.zeros_like(np.asarray(env.batch.state["ammo_estimate"]))
+    assert not reloads()
+
+
 def _bytes(env: Level1Env) -> bytes:
     obs = env.observation()
     return b"".join(np.asarray(leaf).tobytes() for leaf in (*obs, env.batch.positions) if leaf is not None)
