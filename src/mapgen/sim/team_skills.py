@@ -101,13 +101,14 @@ class SkillBrain:
                     k.last, k.position = o.time, c.position
 
     def _targets(self, o: Observation) -> list[tuple[int, Vec3, bool]]:
-        """(id, position, seen by this bot) of every enemy the bot knows, nearest first, ties to the lower id."""
+        """(id, position, seen by this bot) of every enemy the bot knows: those it sees first, then those it only
+        remembers, each nearest first, ties to the lower id."""
         own = {c.id: c.position for c in o.enemies}
         found = [(i, p, True) for i, p in own.items()]
         for i, k in self.known.items():
             if i not in own and o.time - k.first >= SHARE_DELAY - 1e-9 and o.time - k.last <= SIGHT_MEMORY:
                 found.append((i, k.position, False))
-        return sorted(found, key=lambda t: (math.dist(t[1], o.position), t[0]))
+        return sorted(found, key=lambda t: (not t[2], math.dist(t[1], o.position), t[0]))
 
     def act(self, observations: Sequence[Observation], goals: dict[int, SkillGoal | None]) -> list[Intent]:
         """One intent per observation, in order; `goals` gives each bot's goal by player id."""
