@@ -516,8 +516,8 @@ def table_row(
     (``ballistics/singlereload``) and the chamber from the table's theater, the timing columns from `timing_table`
     (default the committed derived table; `mapgen.sim.weapon_timings.apply`), and the engine-measured fields of
     `MEASURED`. A pump or bolt weapon with no ``rounds_per_minute`` and no measured cycle keeps ``None``, and so do the
-    reloads and racks it lacks (`mapgen.sim.weapon_stats.gun` fills them from a stand-in). Raises ValueError when the theater and
-    the measured row load the weapon in different ways."""
+    reloads and racks it lacks (`mapgen.sim.weapon_stats.gun` fills them from a stand-in). Raises ValueError when the
+    theater and the measured row load the weapon in different ways."""
     timing_table = _TIMINGS if timing_table is None else timing_table
     values = doc["weapons"][weapon]["values"]
     if doc["weapons"][weapon].get("class") == MELEE_CLASS:
