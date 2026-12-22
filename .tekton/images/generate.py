@@ -181,9 +181,10 @@ CA_WORKSPACE = '''\
         name: registrygate-ca
 '''
 
-# A newer pull request run makes an older pending or running one useless. A push run is never
-# cancelled: a build that finishes writes the shared layer cache, which every later build reads, and
-# a run whose commit master has already passed stops itself (SUPERSEDED).
+# A newer run of the same PipelineRun makes an older pending or running one useless. This also holds
+# for the builder's push run: it starts on most merges, and only its newest image is deployed.
+# Pipelines-as-Code cancels the older run when the newer one starts, so a merge that does not change
+# the image's inputs cancels nothing. The other images change rarely, so their push runs always end.
 CANCEL = '''\
     # A newer run of the same PipelineRun makes an older pending or running one useless: only
     # the newest commit's image matters, and the old build holds a CI slot.
@@ -197,7 +198,8 @@ ACTION_CHECK = '      body.action != "ready_for_review" &&\n'
 
 # First thing in a push run: when master already moved on and the newer commit changes this
 # image's inputs, the newer push builds it, so stop. The marker makes the later tasks stop too.
-# Pipelines-as-Code can not cancel the older run itself (it refuses to with a concurrency limit).
+# It looks only once, about 40 s after the push, so it stopped one builder run in five; CANCEL stops
+# the ones that a merge overtakes later.
 SUPERSEDED = '''\
               apk add --no-cache git >/dev/null
               if sh ./scripts/ci/image-superseded.sh "$(params.revision)" @@INPUTS@@; then
@@ -287,7 +289,8 @@ for image in IMAGES:
         push = values.pop("push")
         ca_workspace = CA_WORKSPACE if chart and push else ""
         action_check = "" if push else ACTION_CHECK
+        cancel = CANCEL if not push or image == "builder" else ""
         (here / name).write_text(RUN.format(
             image=image, pipeline=pipeline_for(tag, chart and push, inputs if push else None),
             paths=paths if push else pr_paths,
-            action_check=action_check, cancel="" if push else CANCEL, ca_workspace=ca_workspace, **values))
+            action_check=action_check, cancel=cancel, ca_workspace=ca_workspace, **values))
