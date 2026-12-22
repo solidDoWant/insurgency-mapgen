@@ -61,6 +61,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 import uuid
@@ -1890,6 +1891,9 @@ class Scheduler:
         self.github = github or GitHub(self.cfg, dry_run=dry_run, log=self.event)
         self.claude = claude_bin or os.environ.get("SCHED_CLAUDE_BIN") or "claude"
         self.procs: dict = {}  # job id -> Popen (children of this process)
+        self.prechecks: dict = {}  # job id -> {"thread", "rc", "lines"}, of ended workers whose precheck runs
+        self.precheck_procs: set = set()  # the `make precheck` processes that run now
+        self.precheck_slots = threading.BoundedSemaphore(self.cfg.get("precheck_parallel", 3))
         self.state = self.load_state()
         self.code_dir = SCRIPT.parent
         self.code_hash = self.dir_hash(self.code_dir)
@@ -1974,23 +1978,29 @@ class Scheduler:
                 run["pid"] = pid
                 self.event("adopt", job=job_id, pid=pid, found_by="marker")
                 continue
-            self.finish(job_id, rc=None)
+            self.end(job_id, run.get("rc"))
         self.save_state()
 
     def reap(self) -> int:
         finished = 0
         for job_id, run in list(self.state["running"].items()):
+            check = self.prechecks.get(job_id)
+            if check is not None:
+                if check["thread"].is_alive():
+                    continue
+                self.prechecks.pop(job_id)
+                self.finish(job_id, check["rc"], check["lines"])
+                finished += 1
+                continue
             proc = self.procs.get(job_id)
             if proc is not None:
                 rc = proc.poll()
                 if rc is None:
                     continue
                 self.procs.pop(job_id, None)
-                self.finish(job_id, rc)
-                finished += 1
+                finished += self.end(job_id, rc)
             elif not proc_alive(run.get("pid"), run["marker"]):
-                self.finish(job_id, rc=None)  # adopted job: exit code unknown
-                finished += 1
+                finished += self.end(job_id, run.get("rc"))  # adopted job: exit code unknown
         if finished:
             self.save_state()
         return finished
@@ -2003,7 +2013,52 @@ class Scheduler:
         if run["log"] not in logs:
             logs.append(run["log"])
 
-    def finish(self, job_id: str, rc: int | None) -> None:
+    def end(self, job_id: str, rc: int | None) -> int:
+        """Finishes a job whose process has ended, and returns 1. A worker that hands back `pr-ready` first gets
+        its precheck, which can take many minutes. It runs in a thread, so the loop goes on: the job stays in
+        `running` (its worktree, issue and files stay taken) but uses no slot, and `reap` finishes it later. Then
+        this returns 0."""
+        run = self.state["running"][job_id]
+        if not self.wants_precheck(run, rc):
+            self.finish(job_id, rc)
+            return 1
+        check: dict = {"rc": rc, "lines": []}
+
+        def work() -> None:
+            with self.precheck_slots:
+                check["lines"] = self.precheck_failures(run)
+
+        check["thread"] = threading.Thread(target=work, name=f"precheck {job_id}", daemon=True)
+        self.prechecks[job_id] = check
+        run.update(checking=iso(now_utc()), rc=rc)
+        self.save_state()
+        self.event("precheck_start", job=job_id, key=run["key"], issue=run.get("issue"), pr=run.get("pr"))
+        check["thread"].start()
+        return 0
+
+    @staticmethod
+    def wants_precheck(run: dict, rc: int | None) -> bool:
+        if run["role"] != "issue-worker":
+            return False
+        log = Path(run["log"])
+        info = parse_stream(log)
+        try:
+            stderr_text = log.with_suffix(".stderr").read_text(errors="replace")
+        except OSError:
+            stderr_text = ""
+        handoff = parse_handoff(info["result"]) if classify_exit(rc, info, stderr_text) == "ok" else None
+        return bool(handoff and handoff["state"] == "pr-ready")
+
+    def stop_prechecks(self) -> None:
+        """Stops the prechecks that run. The next scheduler starts them again, so two never share a worktree."""
+        for proc in list(self.precheck_procs):
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except OSError:
+                pass
+
+    def finish(self, job_id: str, rc: int | None, precheck: list[str] | None = None) -> None:
+        """Records the end of a job. `precheck`: the FAIL lines of a worker's precheck."""
         run = self.state["running"].pop(job_id)
         key = run["key"]
         shutil.rmtree(self.scratch_dir(job_id), ignore_errors=True)
@@ -2045,8 +2100,7 @@ class Scheduler:
                 sess.pop(k, None)
             sess.pop("comments_since", None)
             sess.pop("precheck_failed", None)
-            failed_lines = (self.precheck_failures(run) if handoff and handoff["state"] == "pr-ready"
-                            and run["role"] == "issue-worker" else [])
+            failed_lines = precheck or []
             if failed_lines:
                 # Do not mark the PR ready: send the worker back with the failing lines.
                 handoff["state"] = "incomplete"
@@ -2338,15 +2392,25 @@ class Scheduler:
         if self.dry_run or not wt or not Path(wt).is_dir():
             return []
         try:
-            done = subprocess.run(["make", "precheck"], cwd=wt, capture_output=True, text=True,
-                                  timeout=self.cfg.get("precheck_timeout_s", 1200))
-        except (subprocess.SubprocessError, OSError) as err:
+            proc = subprocess.Popen(["make", "precheck"], cwd=wt, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    text=True, start_new_session=True)
+        except OSError as err:
             self.event("precheck_error", key=run["key"], error=str(err)[:200])
             return []
-        if done.returncode == 0:
+        self.precheck_procs.add(proc)
+        try:
+            out, errors = proc.communicate(timeout=self.cfg.get("precheck_timeout_s", 1200))
+        except subprocess.TimeoutExpired as err:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            self.event("precheck_error", key=run["key"], error=str(err)[:200])
             return []
-        lines = [ln[:600] for ln in done.stdout.splitlines() if ln.startswith("FAIL")]
-        return lines or [f"make precheck exited {done.returncode}: " + (done.stdout + done.stderr)[-600:]]
+        finally:
+            self.precheck_procs.discard(proc)
+        if proc.returncode == 0:
+            return []
+        lines = [ln[:600] for ln in out.splitlines() if ln.startswith("FAIL")]
+        return lines or [f"make precheck exited {proc.returncode}: " + (out + errors)[-600:]]
 
     def keep_draft_after_failed_precheck(self, run: dict) -> None:
         """A PR the worker opened in this run must stay a draft while its precheck fails, so the operator's
@@ -3192,7 +3256,8 @@ class Scheduler:
                 except Exception as err:  # noqa: BLE001
                     self.event("github_error", op="arm", pr=pr_n, error=str(err)[:300])
 
-        agent_running = sum(1 for r in self.state["running"].values() if r["key"] != "planner")
+        agent_running = sum(1 for r in self.state["running"].values()
+                            if r["key"] != "planner" and not r.get("checking"))
         free = 0 if blocked_by else max(0, self.cfg["slots"] - agent_running)
         locks = in_flight_locks(snap, self.state, self.cfg)
         chosen, queue = select_jobs(plan, self.state, self.cfg, free, locks, now)
@@ -3269,12 +3334,14 @@ class Scheduler:
         while True:
             self.poll()
             if once or self.dry_run:
+                self.stop_prechecks()
                 return 0
             if (self.pm / "STOP").exists() and not self.state["running"]:
                 self.event("stop")
                 return 0
             if self.code_changed():
                 self.event("restart", why="a scripts/agents module changed")
+                self.stop_prechecks()
                 return EXIT_RESTART
             deadline = time.time() + self.cfg["poll_interval_s"]
             while time.time() < deadline and not stop["flag"]:
@@ -3286,6 +3353,7 @@ class Scheduler:
             if stop["flag"]:
                 # Running agents keep going; a new scheduler adopts them.
                 self.event("signal_exit", signal=stop["flag"], running=len(self.state["running"]))
+                self.stop_prechecks()
                 self.save_state()
                 return 128 + stop["flag"]
 
@@ -3298,7 +3366,8 @@ class Scheduler:
         running = st["running"]
         agents = [r for r in running.values() if r["key"] != "planner"]
         flags = [f for f in ("PAUSE", "STOP") if (self.pm / f).exists()]
-        lines.append(f"slots: {len(agents)}/{self.cfg['slots']} in use; planner "
+        checking = sum(1 for r in agents if r.get("checking"))
+        lines.append(f"slots: {len(agents) - checking}/{self.cfg['slots']} in use; prechecks: {checking}; planner "
                      f"{'running' if len(agents) != len(running) else 'idle'}; last poll {st.get('last_poll')}"
                      + (f"; flags {','.join(flags)}" if flags else ""))
         if st.get("blocked_by"):
@@ -3308,7 +3377,8 @@ class Scheduler:
         lines.append("running:")
         for job_id, r in sorted(running.items(), key=lambda kv: kv[1]["started"]):
             age = int((now - parse_iso(r["started"])).total_seconds() // 60)
-            lines.append(f"  {r['key']:<22} {r['role']:<16} {r['mode']:<6} {age:>4} min  pid {r.get('pid')}  {job_id}")
+            lines.append(f"  {r['key']:<22} {r['role']:<16} {r['mode']:<6} {age:>4} min  "
+                         + ("precheck" if r.get("checking") else f"pid {r.get('pid')}") + f"  {job_id}")
         lines.append("queue head:")
         for q in st.get("queue", [])[:10]:
             lines.append(f"  {q['key']:<22} {q['role']:<16} {q['status']:<30} {q['reason']}")
