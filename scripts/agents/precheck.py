@@ -18,6 +18,10 @@
 7. when the branch changes a human-facing Markdown page (`scripts/docs/human_pages.sh`), the docs style report
    (`scripts/docs/style_report.sh origin/master`, the check CI's `docs` stage runs): no page may gain violations.
 
+8. when the branch changes `src/mapgen/sim/ledger.yaml`, each `not_modelled` row has an owner issue that is open on GitHub,
+   or cites a decision (`python -m mapgen.sim.ledger --owners`). CI cannot check this: closing an issue would turn
+   `master` red.
+
 A new `tests/sim/test_*.py` file needs no group: `tests/ci/sim_groups.py` shards every simulator file over the `sim` stages.
 
 "Changed" means changed on this branch since `origin/master`, plus uncommitted and untracked files. The exit status is
@@ -37,6 +41,7 @@ if str(ROOT) not in sys.path:
 from tests.ci import sim_groups  # noqa: E402  (the one reader of tests/paused_model_tests.txt)
 
 SIM_SOURCE = "src/mapgen/sim/"
+LEDGER = "src/mapgen/sim/ledger.yaml"
 TIMINGS_HEADING = re.compile(r"^##[ \t]+Timings[ \t]*$", re.M)
 NEXT_HEADING = re.compile(r"^#{1,2}[ \t]+\S", re.M)
 MEASURED = re.compile(
@@ -195,6 +200,14 @@ def docs_style_check(changed: list[str], root: Path = ROOT) -> tuple[bool, str]:
     return ok, "" if ok else report[-1500:]
 
 
+def ledger_owners_check(changed: list[str]) -> tuple[bool, str]:
+    """(ok, detail) of the ledger's owner check when the branch changes the ledger; ok with a skip reason when not."""
+    if LEDGER not in changed:
+        return True, "skipped: the ledger did not change"
+    ok, out = run(["uv", "run", "--locked", "python", "-m", "mapgen.sim.ledger", "--owners"])
+    return ok, "" if ok else out[-1500:]
+
+
 def run_in(cmd: list[str], cwd: Path) -> tuple[bool, str]:
     try:
         done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
@@ -260,6 +273,9 @@ def main(argv: list[str]) -> int:
 
     ok, detail = docs_style_check(changed)
     results.append(("docs style report (`./scripts/docs/style_report.sh origin/master`)", ok, detail))
+
+    ok, detail = ledger_owners_check(changed)
+    results.append(("owners of the ledger's not_modelled rows", ok, detail))
 
     refs_body, refs_reason = pr_body(body_file)
     orphans = orphaning_refs(refs_body) if refs_body else []

@@ -1,15 +1,20 @@
 """The mechanics ledger: reads `ledger.yaml`, checks its rows and writes `docs/dev/mechanics-ledger.md`.
 
 Run as `python -m mapgen.sim.ledger <path>`; `scripts/docs/generate-reference.sh` does, and `make docs-check`
-fails when the committed page differs.
+fails when the committed page differs. `python -m mapgen.sim.ledger --owners` asks GitHub (through `gh`) whether each
+`not_modelled` row still has an open owner; `make precheck` runs it when a branch changes the ledger. It is not a CI
+test, because closing an issue would then turn an unrelated run red.
 """
 
 from __future__ import annotations
 
 import ast
+import functools
 import importlib
 import re
+import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final
 
@@ -48,10 +53,23 @@ UNGUARDED: Final = "unguarded"
 NOT_MODELLED_CASE: Final = "not_modelled"
 ROOT: Final = Path(__file__).resolve().parents[3]
 PARITY_GUARD: Final = "tests/sim/test_parity_guard.py"
-_OWNER = re.compile(r"#\d+")
+_OWNER = re.compile(r"#(\d+)")
+# The decision log. An owner cites a decision as "#50: what was decided"; the bare number says nothing.
+DECISION_LOG: Final = 50
+_DECISION = re.compile(rf"#{DECISION_LOG}: *\w")
+
+# Code that an environment gets through another module: the hull field is built from the collision mesh, and the
+# curriculum features play the door rules. An environment that imports the module on the right uses the code on the
+# left, though it does not name it.
+CARRIED_BY: Final[dict[str, str]] = {
+    "mapgen.geometry.collision": "mapgen.sim.hullfield",
+    "mapgen.sim.hullfield.honour_no_hull_setting": "mapgen.sim.hullfield",
+    "mapgen.sim.doors": "mapgen.sim.features",
+}
 
 # A rule played in two places is allowed only here, each with the issue that removes the copy.
 KNOWN_DUPLICATES: Final[dict[str, str]] = {
+    "door.blocks": "#4314",
     "ladder.mount_dismount": "#3865",
     "w2.fire_modes": "#3927",
     "w3.burst_fire": "#3927",
@@ -146,6 +164,71 @@ def guard_disagreements(root: Path = ROOT) -> list[tuple[str, str, str]]:
     return sorted(found)
 
 
+@functools.cache
+def environment_imports(level: str) -> frozenset[str]:
+    """The dotted names that the environment module of `level` imports or reads from a module it imports, with the
+    modules themselves. The source is read, not run."""
+    tree = ast.parse(Path(__file__).with_name(f"{level}env.py").read_text(encoding="utf-8"))
+    bound: dict[str, str] = {}
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            found.add(node.module)
+            bound |= {a.asname or a.name: f"{node.module}.{a.name}" for a in node.names}
+    found |= set(bound.values())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in bound:
+            found.add(f"{bound[node.value.id]}.{node.attr}")
+    return frozenset(found)
+
+
+def _within(name: str, prefix: str) -> bool:
+    return name == prefix or name.startswith(f"{prefix}.")
+
+
+def imports_code(level: str, name: str) -> bool:
+    """Whether the environment of `level` holds the code `name` (`module.attr[.attr]`), imports it, or gets it through
+    the module that `CARRIED_BY` names."""
+    imported = environment_imports(level)
+    if _within(name, f"mapgen.sim.{level}env"):
+        return True
+    if any(_within(name, code) and carrier in imported for code, carrier in CARRIED_BY.items()):
+        return True
+    parts = name.split(".")
+    # A module alone is not enough: an environment that imports one function of a module does not use the others.
+    return any(".".join(parts[:cut]) in imported and not _is_module(parts[:cut]) for cut in range(2, len(parts) + 1))
+
+
+def _is_module(parts: list[str]) -> bool:
+    path = Path(__file__).resolve().parents[2].joinpath(*parts)
+    return path.is_dir() or path.with_suffix(".py").is_file()
+
+
+def owner_issues(row: dict[str, Any]) -> list[int]:
+    """The issues the row's owner names, without the decision log."""
+    return [n for n in map(int, _OWNER.findall(str(row["owner"]))) if n != DECISION_LOG]
+
+
+def cites_decision(row: dict[str, Any]) -> bool:
+    return _DECISION.search(str(row["owner"])) is not None
+
+
+def ownerless(rows: list[dict[str, Any]], is_open: Callable[[int], bool]) -> list[str]:
+    """The `not_modelled` rows that cite no decision and whose issues are all closed, one line each."""
+    return [
+        f"{r['id']}: not_modelled, and its owner {r['owner']!r} is neither an open issue nor a decision on "
+        f"#{DECISION_LOG}"
+        for r in rows
+        if r["source"] == "not_modelled" and not cites_decision(r) and not any(map(is_open, owner_issues(r)))
+    ]
+
+
+@functools.cache
+def _open_on_github(number: int) -> bool:
+    command = ["gh", "issue", "view", str(number), "--json", "state", "--jq", ".state"]
+    return subprocess.run(command, capture_output=True, text=True, check=True).stdout.strip() == "OPEN"
+
+
 def unchecked(rows: list[dict[str, Any]]) -> list[str]:
     """The ids of the measured and engine rows with no engine check."""
     return [str(r["id"]) for r in rows if r["source"] in ("engine", "measured") and r["engine_check"] == "none"]
@@ -168,7 +251,15 @@ def problems(rows: list[dict[str, Any]], root: Path) -> list[str]:
             found.append(f"{rid}: source {row['source']!r} is not one of {SOURCES}")
         if row["source"] in NEEDS_OWNER and not _OWNER.search(str(row["owner"])):
             found.append(f"{rid}: a {row['source']} row names no issue or owner comment")
+        elif row["source"] == "not_modelled" and not cites_decision(row) and not owner_issues(row):
+            found.append(f"{rid}: a not_modelled row names an issue, or says what #{DECISION_LOG} decided")
         found += [f"{rid}: implemented_at {n!r} does not exist" for n in row["implemented_at"] if not resolve(n)]
+        found += [
+            f"{rid}: the environment of {level} imports {name}, and used_by does not list {level}"
+            for level in sorted(LEVELS - set(row["used_by"]))
+            for name in row["implemented_at"]
+            if imports_code(level, name)
+        ]
         check = row["engine_check"]
         if check != "none" and not test_exists(check, root):
             found.append(f"{rid}: engine_check {check!r} does not exist")
@@ -198,7 +289,7 @@ For: people who change the simulator. You know Python and this repository.
 
 This page is made from `src/mapgen/sim/ledger.yaml` by `scripts/docs/generate-reference.sh`. Do not edit it by hand. `tests/sim/test_ledger.py` checks the rows.
 
-Each row is one game rule. `source` says where the value comes from: `theater`, `engine`, `measured`, `human_trace`, `derived`, `model_choice`, `placeholder` or `not_modelled`. A row that is a placeholder, a model choice or not modelled names the issue or owner comment that settles it. A row that the simulator plays in more than one place is listed in `KNOWN_DUPLICATES` with the issue that removes the copy. `engine_check` is the test that compares the simulator with `tests/fixtures/engine_golden.json`. `parity_case` is the case of `tests/sim/test_parity_guard.py` that plays the rule at each level. A rule that more than one level plays names a case, or `unguarded`. A rule that no level plays says `not_modelled`, and `value` gives the reason. Where the simulator disagrees with a measurement, the row holds the measured value, and `owner` is the issue that fixes it.
+Each row is one game rule. `source` says where the value comes from: `theater`, `engine`, `measured`, `human_trace`, `derived`, `model_choice`, `placeholder` or `not_modelled`. A row that is a placeholder, a model choice or not modelled names the issue or owner comment that settles it. A row that the simulator plays in more than one place is listed in `KNOWN_DUPLICATES` with the issue that removes the copy. `engine_check` is the test that compares the simulator with `tests/fixtures/engine_golden.json`. `parity_case` is the case of `tests/sim/test_parity_guard.py` that plays the rule at each level. A rule that more than one level plays names a case, or `unguarded`. A rule that no level plays says `not_modelled`, and `value` gives the reason. `used_by` lists every level whose environment imports the code in `implemented_at`, directly or through the hull field or the curriculum features. A setting can still keep the rule off at that level, and then `value` says so. Where the simulator disagrees with a measurement, the row holds the measured value, and `owner` is the issue that fixes it.
 
 | Id | Rule | Source | Value | Implemented at | Engine check | Parity case | Used by | Owner |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -237,6 +328,10 @@ def render(rows: list[dict[str, Any]], root: Path = ROOT) -> str:
 
 
 def main(argv: list[str]) -> int:
+    if argv[1] == "--owners":
+        found = ownerless(load(), _open_on_github)
+        print("\n".join(found) or "every not_modelled row has an open issue or a decision")
+        return 1 if found else 0
     Path(argv[1]).write_text(render(load()), encoding="utf-8")
     return 0
 

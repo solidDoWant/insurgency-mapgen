@@ -1,5 +1,6 @@
 """The mechanics ledger obeys its rules, and its page is up to date."""
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -8,6 +9,7 @@ import pytest
 from mapgen.sim import ledger
 
 ROOT = Path(__file__).parent.parent.parent
+DECISIONS = 50  # the decision log
 
 
 def _row(**change: Any) -> dict[str, Any]:
@@ -16,7 +18,7 @@ def _row(**change: Any) -> dict[str, Any]:
         "rule": "r",
         "source": "theater",
         "value": "1",
-        "implemented_at": ["mapgen.sim.movement.RUN_SPEED"],
+        "implemented_at": ["mapgen.sim.fogsight.see_chance"],
         "engine_check": "none",
         "parity_case": "none",
         "used_by": [],
@@ -47,11 +49,13 @@ def test_the_page_matches_the_data_file() -> None:
         ({"source": "placeholder", "owner": "someone"}, "names no issue"),
         ({"source": "model_choice", "owner": ""}, "names no issue"),
         ({"source": "not_modelled", "owner": "none"}, "names no issue"),
+        ({"source": "not_modelled", "owner": "#50"}, "says what #50 decided"),
+        ({"source": "not_modelled", "owner": "#50: "}, "says what #50 decided"),
         ({"implemented_at": ["mapgen.sim.movement.NOT_THERE"]}, "does not exist"),
         ({"engine_check": "tests/sim/test_ledger.py::test_not_there"}, "engine_check"),
         ({"used_by": ["level0", "level1"]}, "no parity_case"),
         ({"used_by": ["level0", "level1"], "parity_case": "not_a_case"}, "not a case of the parity guard"),
-        ({"implemented_at": ["mapgen.sim.movement.RUN_SPEED", "mapgen.sim.movement.WALK_SPEED"]}, "KNOWN_DUPLICATES"),
+        ({"implemented_at": ["mapgen.sim.fogsight.see_chance", "mapgen.sim.motor.Command"]}, "KNOWN_DUPLICATES"),
     ],
 )
 def test_a_broken_row_is_reported(change: dict[str, Any], word: str) -> None:
@@ -85,14 +89,19 @@ def test_a_shared_rule_may_name_a_guard_case_or_say_it_is_unguarded() -> None:
 
 def test_a_rule_no_level_plays_may_say_it_is_not_modelled() -> None:
     shared = {"used_by": ["level0", "level1"], "parity_case": "not_modelled"}
-    open_row = {"source": "not_modelled", "implemented_at": [], "value": "the grenade stops at first contact"}
+    open_row = {
+        "source": "not_modelled",
+        "implemented_at": [],
+        "value": "the grenade stops at first contact",
+        "owner": "#50: signed as later",
+    }
     assert ledger.problems([_row(**shared, **open_row)], ROOT) == []
     assert "reason" in ledger.problems([_row(**shared, **{**open_row, "value": " "})], ROOT)[0]
     # A rule some level plays needs a case, whatever the row says.
     played = ledger.problems([_row(**shared, source="engine")], ROOT)
     assert len(played) == 1
     assert "nothing implements" in played[0]
-    implemented = ledger.problems([_row(**shared, source="not_modelled", owner="#50")], ROOT)
+    implemented = ledger.problems([_row(**shared, source="not_modelled", owner="#50: signed as later")], ROOT)
     assert len(implemented) == 1
     assert "nothing implements" in implemented[0]
 
@@ -132,3 +141,72 @@ def test_the_measured_rows_of_level_zero_that_the_golden_file_covers_have_an_eng
 def test_every_row_that_needs_an_owner_names_the_decision_or_the_issue_that_settles_it() -> None:
     unsigned = [str(r["id"]) for r in ledger.load() if r["source"] in ledger.NEEDS_OWNER and r["owner"] == "#3921"]
     assert unsigned == []
+
+
+@pytest.mark.parametrize(
+    ("code", "levels"),
+    [
+        # Named in an import of the environment, or read from a module it imports.
+        ("mapgen.sim.jaxbatch.JaxCheckpointRules", {"level1", "level2"}),
+        ("mapgen.sim.curriculum.LEVEL0_STAGE", {"level0"}),
+        ("mapgen.sim.kit_values.load", {"level0", "level1", "level2"}),
+        # The environment's own code.
+        ("mapgen.sim.level1env.smoked_fire_seen_chance", {"level1"}),
+        # The hull field of every level holds the collision mesh, and the features of every level hold the doors.
+        ("mapgen.geometry.collision.SOLID_BRUSH_ENTITIES", {"level0", "level1", "level2"}),
+        ("mapgen.geometry.collision.DOOR_BRUSH_ENTITIES", {"level0", "level1", "level2"}),
+        ("mapgen.sim.hullfield.honour_no_hull_setting", {"level0", "level1", "level2"}),
+        ("mapgen.sim.doors.DOOR_TIMES", {"level0", "level1", "level2"}),
+        # Every environment imports something else from this module.
+        ("mapgen.sim.jaxmotor.PRONE_EYE_HEIGHT", set()),
+    ],
+)
+def test_a_row_lists_every_level_whose_environment_imports_its_code(code: str, levels: set[str]) -> None:
+    found = ledger.problems([_row(implemented_at=[code])], ROOT)
+    assert {
+        level for level in sorted(ledger.LEVELS) if any(f"does not list {level}" in line for line in found)
+    } == levels
+    assert len(found) == len(levels)
+    listed = _row(implemented_at=[code], used_by=sorted(levels), parity_case="unguarded")
+    assert ledger.problems([listed], ROOT) == []
+
+
+def test_a_not_modelled_row_needs_an_open_issue_or_a_decision() -> None:
+    def ownerless(owner: str, source: str = "not_modelled") -> list[str]:
+        return ledger.ownerless([_row(id="a.b", source=source, owner=owner)], {7, DECISIONS}.__contains__)
+
+    assert ownerless("#7") == []
+    assert ownerless("#8, #7") == []
+    assert ownerless("#8, #50: signed as later") == []
+    # The decision log is an open issue too, but its bare number names no decision.
+    for owner in ("#8", "#8, #9", "#50", "none"):
+        assert [line.split(":")[0] for line in ownerless(owner)] == ["a.b"]
+    assert ownerless("#8", source="measured") == []
+
+
+def test_the_owner_command_fails_when_an_owner_issue_is_closed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = [_row(id="a.b", source="not_modelled", owner="#8"), _row(id="c.d", source="not_modelled", owner="#7")]
+    monkeypatch.setattr(ledger, "load", lambda: rows)
+    monkeypatch.setattr(ledger, "_open_on_github", lambda number: number == 7)
+    assert ledger.main(["ledger", "--owners"]) == 1
+    out = capsys.readouterr().out
+    assert "a.b" in out
+    assert "c.d" not in out
+    monkeypatch.setattr(ledger, "_open_on_github", lambda _: True)
+    assert ledger.main(["ledger", "--owners"]) == 0
+
+
+def test_the_door_times_are_the_four_measured_doors() -> None:
+    document = json.loads((ROOT / "tests" / "fixtures" / "engine_golden.json").read_text(encoding="utf-8"))
+    golden = {v["name"]: v.get("expected") for v in document["values"]}
+    row = next(r for r in ledger.load() if r["id"] == "door.times")
+    for door, cause in (
+        ("door_sliding_touch", "bump"),
+        ("door_sliding_near", "near"),
+        ("door_rotating_touch", "bump"),
+        ("door_rotating_use", "use"),
+    ):
+        opened, passed = (golden[f"door.{door}.{cause}.{key}"] for key in ("open_seconds", "pass_seconds"))
+        assert f"open {opened:.2f} s, pass {passed:.2f} s" in row["value"], door
