@@ -2498,11 +2498,13 @@ class Level1Env:
         due = tick + np.rint(delays / TICK).astype(np.int64)
         self._callouts[due % len(self._callouts), rounds, players] = due
         self._called_look[due % len(self._callouts), rounds, players] = tick
-        self._called_error[due % len(self._callouts), rounds, players] = skills.mark_noise * call[2:5, rounds, players].T
+        self._called_error[due % len(self._callouts), rounds, players] = (
+            skills.mark_noise * call[2:5, rounds, players].T
+        )
 
     def _mark_enemies(self, tick: int, sees: np.ndarray[Any, Any], call: Any, goes_on: np.ndarray[Any, Any]) -> None:
-        """The marks of the order menu at this tick. Once in a sighting, with the chance `mark_chance`, a player marks the
-        nearest enemy it sees (`sees`, R x P x P), as long after the sighting began as a callout takes. The living
+        """The marks of the order menu at this tick. Once in a sighting, with the chance `mark_chance`, a player marks
+        the nearest enemy it sees (`sees`, R x P x P), as long after the sighting began as a callout takes. The living
         teammates within `MARK_RANGE` get the exact place at once. A sighting that ended before gives no mark."""
         skills, state = self.config.team_skills, self.batch.state
         alive, places = np.asarray(state["alive"]), np.asarray(state["positions"])

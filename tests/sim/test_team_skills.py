@@ -316,7 +316,7 @@ def test_a_mark_reaches_only_teammates_within_950_units() -> None:
 
 
 def test_a_mark_fills_the_enemy_slot_of_a_teammate_and_none_does_without_the_chance() -> None:
-    silent = {"callout_chance": 0.0, "callout_delay": 0.0, "callout_jitter": 0.0}
-    filled, _, ages = _slot_filled_after(TeamSkills(**silent, mark_chance=1.0))
+    skills = TeamSkills(callout_chance=0.0, callout_delay=0.0, callout_jitter=0.0, mark_chance=1.0)
+    filled, _, ages = _slot_filled_after(skills)
     assert (filled == 0).all()
     assert ages == pytest.approx([0.0] * len(ages))

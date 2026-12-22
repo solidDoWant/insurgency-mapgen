@@ -23,7 +23,7 @@ DEFAULT_CONCEALMENT = Concealment()
 CALLOUT_CHANCE: Final = 0.5
 CALLOUT_DELAY: Final = 1.5
 CALLOUT_JITTER: Final = 1.5
-# The order menu's mark on an enemy (the ledger row `perception.radial_markers`). An operator pick, not a measurement: one
+# The order menu's mark on an enemy (the ledger row `perception.radial_markers`). A choice, not a measurement: one
 # sighting in four is marked.
 MARK_CHANCE: Final = 0.25
 # Static reads of the server library: who gets the mark (units from the marker), the seconds between two marks of one
