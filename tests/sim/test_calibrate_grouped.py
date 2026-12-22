@@ -10,6 +10,7 @@ from typing import Any, cast
 import numpy as np
 import pytest
 
+import mapgen.sim.calibrate as calibrate_module
 from mapgen.analyze.output import dumps
 from mapgen.sim.calibrate import (
     FIT_SEED,
@@ -32,6 +33,13 @@ from tests.sim.test_calibrate import build, write_run
 
 FIXTURE = Path(__file__).parent.parent / "fixtures" / "fixture_checkpoint"
 SPREAD = {"occupancy": 2.0, "kills": 3.0, "lifetimes": 5.0, "objective_times": 7.0, "objective_counts": 11.0}
+
+
+@pytest.fixture
+def room_for_every_candidate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The plans that size a grouped loop say that it needs nothing. The real ones compile the loop for 2 and for 4
+    candidates, which a test that plays its whole population at once does not use. The tests of the sizes keep them."""
+    monkeypatch.setattr(calibrate_module, "grouped_plan", lambda *args, **kwargs: 0)
 
 
 @pytest.fixture(scope="module")
@@ -78,6 +86,7 @@ def test_the_fit_maps_are_grouped_by_their_team_sizes_in_the_fit_order(fixture_m
 
 
 @pytest.mark.timeout(300)
+@pytest.mark.usefixtures("room_for_every_candidate")
 def test_each_map_of_a_grouped_loop_plays_the_rounds_it_plays_alone(fixture_maps: list[MapInput]) -> None:
     # Each loop and each map played alone compiles for seconds, so the other team size stays out of this test.
     fixture_maps = [m for m in _without_checkpoint(fixture_maps) if m.name != "lanes_three"]
@@ -99,6 +108,7 @@ def test_each_map_of_a_grouped_loop_plays_the_rounds_it_plays_alone(fixture_maps
             assert padded == next_power_of_two(areas)
 
 
+@pytest.mark.usefixtures("room_for_every_candidate")
 def test_the_grouped_fit_loss_is_identical_to_the_per_map_fit_loss(fixture_maps: list[MapInput]) -> None:
     fixture_maps = _without_checkpoint(fixture_maps)
     spreads = {m.name: SPREAD for m in fixture_maps}
@@ -109,6 +119,7 @@ def test_the_grouped_fit_loss_is_identical_to_the_per_map_fit_loss(fixture_maps:
     assert len(set(per_map.tolist())) == 2
 
 
+@pytest.mark.usefixtures("room_for_every_candidate")
 @pytest.mark.parametrize("fit_rounds", [1, 2])
 def test_the_timing_reports_each_fit_rounds_value_its_loops_and_the_team_size_groups(
     fixture_maps: list[MapInput], fit_rounds: int
