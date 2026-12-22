@@ -451,7 +451,8 @@ bool ThrowStep(int client, const float eye[3], float view[3], int &buttons)
         return true;
     }
     view = g_throwView[client];
-    if (g_throwReleased[client])
+    // The game reports a charge as a thrown grenade too, but its thrower keeps the trigger (`THROW_CHARGE` below).
+    if (g_throwReleased[client] && g_throwKind[client] != THROW_CHARGE)
     {
         ThrowEnd(client, "thrown");
         return true;
