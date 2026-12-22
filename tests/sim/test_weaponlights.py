@@ -1,4 +1,4 @@
-"""Weapon lights and lasers: what they light, who sees them, and what a stock bot notices."""
+"""Weapon lights, lasers and night vision: what they light, who sees them, and what a stock bot notices."""
 
 from __future__ import annotations
 
@@ -74,6 +74,23 @@ def test_a_flashlight_shows_a_target_in_the_dark_and_a_laser_does_not() -> None:
         seen[name] = _seen(batch)
     assert seen["nothing"] == seen["off"] == seen["laser"] < 64
     assert seen["flashlight"] > seen["nothing"]
+
+
+def test_night_vision_goggles_show_a_target_in_the_dark_to_their_wearer_alone() -> None:
+    seen = {}
+    for name, orders, wearer in (
+        ("nothing", (), 0),
+        ("order only", ("night_vision_order",), 0),
+        ("off", ("night_vision_gear",), 0),
+        ("on", ("night_vision_order", "night_vision_gear"), 0),
+        ("on the enemy", ("night_vision_order", "night_vision_gear"), 1),
+    ):
+        batch = _batch()
+        for order in orders:
+            _order(batch, order, wearer)
+        seen[name] = _seen(batch)
+    assert seen["nothing"] == seen["order only"] == seen["off"] == seen["on the enemy"] < 64
+    assert seen["on"] == 64
 
 
 def test_a_lit_lamp_shows_its_user_in_the_dark() -> None:

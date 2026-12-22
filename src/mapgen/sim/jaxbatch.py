@@ -800,8 +800,11 @@ class JaxBatch:
             # at this tick, or -1.
             "fired_at": np.full((rounds, count), -1, dtype=np.int32),
             "shot_silenced": np.zeros((rounds, count), dtype=bool),
-            # The order to have the flashlight or laser of the held gun on. Whoever gives a bot its orders writes it.
+            # The order to have the flashlight or laser of the held gun on, and to have night vision on, and who carries
+            # night vision goggles. Whoever gives a bot its orders and its gear writes them.
             "siderail_order": np.zeros((rounds, count), dtype=bool),
+            "night_vision_order": np.zeros((rounds, count), dtype=bool),
+            "night_vision_gear": np.zeros((rounds, count), dtype=bool),
             # Published by the engagement model: the accessory of each held gun (`mapgen.sim.weaponlights`), and who
             # has it on.
             "siderail_kind": np.zeros((rounds, count), dtype=np.int32),
@@ -3453,7 +3456,8 @@ class JaxPolicies:
                 lit = jnp.zeros(light.shape, jnp.bool_).at[jnp.asarray(noise.glare.lit)].set(True)
                 light = glare_module.lit_light(noise.glare, light, lit, dark.full_light, jnp)
             shows = core["light_shows"][players] if self._lights else jnp.zeros(seen_by.shape, jnp.bool_)
-            share = weaponlights.dark_share(light, dark.full_light, shows)
+            goggles = core["night_vision_order"] & core["night_vision_gear"]
+            share = weaponlights.dark_share(light, dark.full_light, shows, goggles[players])
             # The team places a target as well as the player that sees it best in the dark.
             sd = sd + jnp.where(jnp.isfinite(away), dark.per_dark * jnp.where(seen_by, share, 1.0).min(axis=0), 0.0)
             missed = missed | (jax.random.uniform(jax.random.fold_in(key, 12), seen_by.shape) < dark.miss_dark * share)

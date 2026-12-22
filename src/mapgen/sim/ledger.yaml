@@ -439,12 +439,12 @@ rows:
     owner: "#4506"
   - id: sight.night_vision
     rule: "Night vision goggles take the darkness away for their wearer alone."
-    source: not_modelled
-    value: "no night vision yet. No stock co-op map is a night map, so it matters only in dark rooms."
-    implemented_at: []
+    source: placeholder
+    value: "The wearer has no share of missing light. On the server the goggles only play a sound and set a networked switch (static read of `CINSGearNVG::OnBeginUse` and `OnEndUse`), so no bot reacts to them. The TUG 3.9 theater sells them to Security on every map for 0 points in the accessory slot. No stock co-op map is a night map, so they matter only in dark rooms. The effect counts only with `position_noise.darkness`, which is off by default. No level-1 head gives the order yet, and no kit writes `night_vision_gear` yet."
+    implemented_at: [mapgen.sim.weaponlights.dark_share]
     engine_check: none
     parity_case: none
-    used_by: [level0]
+    used_by: [level2]
     owner: "#4506"
   - id: gun.laser
     rule: "A laser sight changes no bullet. It only shows its user."

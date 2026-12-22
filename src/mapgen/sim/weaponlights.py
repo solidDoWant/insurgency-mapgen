@@ -1,4 +1,4 @@
-"""Weapon lights and lasers: who is lit, who sees it, and what a stock bot notices.
+"""Weapon lights, lasers and night vision: who is lit, who sees it, and what a stock bot notices.
 
 A gun holds at most one accessory in its side rail, a flashlight or a laser (`GunTables.flashlight`, `.laser`). It
 shines while its bearer orders it on, lives and holds that gun (`siderail_on`).
@@ -7,7 +7,8 @@ What a laser gives its user: nothing in the bullets. The server uses the laser s
 value (static read: `IsLasersightsOn` has no caller there).
 
 What a flashlight gives its user's side: light on what the beam falls on (`beam_light`), for every viewer, so a target
-in a dark area is as easy to see as in a lit one.
+in a dark area is as easy to see as in a lit one. Night vision takes the darkness away for its wearer alone
+(`dark_share`). It is a screen effect of the wearer's client: the server only plays its sound.
 
 What gives the user away:
 
@@ -64,11 +65,12 @@ def beam_light(glare: Glare, eyes: Any, yaw: Any, pitch: Any, *, sight: Any, lit
     return jnp.where(falls, light, 0.0).max(axis=0)
 
 
-def dark_share(level: Any, full_light: float, shows: Any) -> Any:
+def dark_share(level: Any, full_light: float, shows: Any, night_vision: Any) -> Any:
     """V x T: the share of missing light (0..1) of each target for each viewer: `level` (T) is the light at the target,
-    and a target whose lamp faces the viewer (`shows`, V x T) is as easy to see as in full light."""
+    and a target whose lamp faces the viewer (`shows`, V x T) is as easy to see as in full light. A viewer with
+    `night_vision` (V) misses none."""
     share = jnp.clip(1.0 - level / full_light, 0.0, 1.0)
-    return jnp.where(shows, 0.0, share[None, :])
+    return jnp.where(shows | night_vision[:, None], 0.0, share[None, :])
 
 
 def shows_to(eyes: Any, yaw: Any, pitch: Any, kind: Any, on: Any) -> Any:
