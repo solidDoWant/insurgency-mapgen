@@ -111,7 +111,7 @@ def test_the_grenade_stage_input_carries_each_throws_order() -> None:
     kinds = np.asarray(grenadestage.throw_orders(ep).throw_kind)
     assert kinds.tolist() == [grenadestage.ORDER_KINDS[g] for g in np.asarray(ep.grenade)]
     named = {grenadeenv.GRENADES[g]: ALL_KINDS[k] for g, k in zip(np.asarray(ep.grenade), kinds, strict=True)}
-    assert named == {**{k: k for k in ("frag", "smoke", "flash", "incendiary", "c4")}, "molotov": "fire"}
+    assert named == {**{k: k for k in ("frag", "smoke", "flash", "incendiary", "bundle", "c4")}, "molotov": "fire"}
 
 
 def test_a_throw_goes_to_its_area_while_the_order_aims_elsewhere_or_nowhere() -> None:

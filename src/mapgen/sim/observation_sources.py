@@ -170,6 +170,7 @@ LEVEL1: Final[dict[str, Source]] = {
     "molotov_reach": OWN,
     "incendiary_reach": OWN,
     "can_prone": OWN,
+    "bundle_reach": OWN,
     "skill_intent": H,  # a cloning label: agent ids and world points
     "skill_aim_slot": H,
     "round_left": H,  # when the training round is cut off: the critic's value head reads it, no policy head does

@@ -154,6 +154,7 @@ def _open_observation() -> Any:
         molotov_reach=np.ones((*one, ROWS + 1), np.bool_),
         incendiary_reach=np.ones((*one, ROWS + 1), np.bool_),
         can_prone=np.ones(one, np.bool_),
+        bundle_reach=np.ones((*one, ROWS + 1), np.bool_),
     )
 
 
@@ -250,7 +251,11 @@ def test_a_value_on_one_side_only_is_found() -> None:
 
 @pytest.mark.parametrize(
     ("on", "kinds"),
-    [({"frag": True}, {"frag"}), ({"c4": True, "fire": True}, {"c4", "fire", "incendiary"}), ({}, set())],
+    [
+        ({"frag": True}, {"frag", "bundle"}),
+        ({"c4": True, "fire": True}, {"c4", "fire", "incendiary"}),
+        ({}, set()),
+    ],
 )
 def test_the_exam_orders_the_kinds_whose_switch_is_on(on: dict[str, bool], kinds: set[str]) -> None:
     features: Any = SimpleNamespace(explosives=ExplosiveFeatures(**on), flash=False)

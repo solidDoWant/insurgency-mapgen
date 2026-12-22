@@ -49,6 +49,7 @@ from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.curriculum import THROW_GEOMETRIES, THROW_GRENADES
 from mapgen.sim.explosives import (
     ARC_SEGMENTS,
+    BUNDLE_THROW_SPEED,
     CHARGE_THROW_SPEED,
     LAND_HEIGHT,
     PRONE_CHARGE_THROW_SPEED,
@@ -84,10 +85,12 @@ ENTITIES: Final = {
     "flash": "grenade_m84",
     "molotov": "grenade_molotov",
     "incendiary": "grenade_anm14",
+    "bundle": "grenade_geballteladung",
     "c4": "grenade_c4",
 }
 # The place of the charge in `ENTITIES`: the last, after all grenades.
 CHARGE: Final = len(ENTITIES) - 1
+BUNDLE: Final = CHARGE - 1
 # Seconds from the press to the release, and from the press to the start of the fuse (overhand, underhand).
 RELEASE: Final = (1.81, 1.48)
 FUSE_START: Final = (1.39, 1.48)
@@ -129,7 +132,9 @@ MIN_AIM: Final = 1.0
 LEAD_PASSES: Final = 8
 # How many pairs of areas an episode looks at to find the geometry it was asked for.
 CANDIDATES: Final = 24
-MAX_COOK: Final = 5.2
+# The longest hold, from the press (seconds). The bundle has the longest fuse: held so long, it goes off as it leaves
+# the hand.
+MAX_COOK: Final = 6.3
 # The slide after a contact is worked out from this long before the step of the contact (seconds).
 SETTLE_BEFORE: Final = 1e-4
 # A start point that a wall stops ends this far in front of it: half the box the game sweeps from the eye.
@@ -181,16 +186,20 @@ FIRE_RADII: Final = {
 # A charge succeeds when it comes to lie this near the target. This project's own choice: a charge aimed well slides
 # about 65 units on from the target, and one thrown as a grenade is thrown misses by more.
 CHARGE_RADIUS: Final = 100.0
-# The success radius of each of `ENTITIES`.
+# The success radius of each of `ENTITIES`. The bundle keeps the frag's, though it kills farther away: a throw is
+# judged by where it lands. This project's own choice.
 SUCCESS_RADII: Final = tuple(
     CHARGE_RADIUS if kind == "c4" else FIRE_RADII.get(kind, SUCCESS_RADIUS) for kind in ENTITIES
 )
-# How far a charge flies at most to a floor at the height of the thrower's (units).
-CHARGE_REACH: Final = (
-    CHARGE_THROW_SPEED
-    / GRAVITIES[CHARGE]
-    * math.sqrt(CHARGE_THROW_SPEED**2 + 2.0 * GRAVITIES[CHARGE] * (EYE_HEIGHT - LAND_HEIGHT))
-)
+
+
+def _reach(speed: float, gravity: float) -> float:
+    """How far a throw flies at most to a floor at the height of the thrower's (units)."""
+    return speed / gravity * math.sqrt(speed**2 + 2.0 * gravity * (EYE_HEIGHT - LAND_HEIGHT))
+
+
+CHARGE_REACH: Final = _reach(CHARGE_THROW_SPEED, GRAVITIES[CHARGE])
+BUNDLE_REACH: Final = _reach(BUNDLE_THROW_SPEED, GRAVITIES[BUNDLE])
 # The distance at which the reward of a throw is 0. A charge flies so short a way that the scale of a frag would pay
 # nearly the same for every throw.
 SCORE_RADII: Final = tuple(CHARGE_REACH if kind == "c4" else SCORE_RADIUS for kind in ENTITIES)
@@ -236,9 +245,10 @@ def throw_speeds(grenade: Any, prone: Any) -> Any:
     """The overhand throw speed of each of `grenade` (an index into `ENTITIES`) by a standing or a prone thrower."""
     charge = np.asarray(grenade) == CHARGE
     standing = np.where(charge, CHARGE_THROW_SPEED, THROW_SPEED)
-    return np.where(
+    speeds = np.where(
         np.asarray(prone, np.bool_), np.where(charge, PRONE_CHARGE_THROW_SPEED, PRONE_THROW_SPEED), standing
     )
+    return np.where(np.asarray(grenade) == BUNDLE, BUNDLE_THROW_SPEED, speeds)
 
 
 def _gravity(grenade: Any) -> Any:
@@ -283,7 +293,7 @@ _MEMO: dict[str, Episode] = {}
 KEPT_BATCHES: Final = 128
 # How many batches `_reset` built in this process; tests read it to see that a second start did not build again.
 builds = 0
-EPISODE_CACHE_VERSION: Final = 6
+EPISODE_CACHE_VERSION: Final = 7
 
 
 def _episode_key(seed: int, config: Level0Config, geometries: Any, grenades: Any) -> str:
@@ -301,7 +311,7 @@ def _episode_key(seed: int, config: Level0Config, geometries: Any, grenades: Any
     h.update(b"-" if grenades is None else np.ascontiguousarray(grenades, np.int64).tobytes())
     constants = [
         *(seed, CANDIDATES, ARC_SEGMENTS, MIN_AIM, THROW_SPEED, EPISODE_CACHE_VERSION),
-        *(START_FORWARD, *GRAVITIES, CHARGE_THROW_SPEED, CHARGE_REACH),
+        *(START_FORWARD, *GRAVITIES, CHARGE_THROW_SPEED, CHARGE_REACH, BUNDLE_THROW_SPEED),
     ]
     h.update(json.dumps(constants).encode())
     return h.hexdigest()
@@ -385,12 +395,12 @@ def find_geometry(  # noqa: PLR0917
     return np.where(low_clear, OPEN, np.where(high_clear, OVER, -1)).astype(np.int64)
 
 
-def _near(centers: Floats, here: npt.NDArray[np.int64], draw: Floats) -> npt.NDArray[np.int64]:
-    """An area within `CHARGE_REACH` of each of `here` (its own too), by `draw` in [0, 1): a charge is thrown a short
-    way, and most areas of a map are out of its reach."""
+def _near(centers: Floats, here: npt.NDArray[np.int64], draw: Floats, reach: float) -> npt.NDArray[np.int64]:
+    """An area within `reach` of each of `here` (its own too), by `draw` in [0, 1): a charge and a bundle are thrown a
+    short way, and most areas of a map are out of their reach."""
     asked, rows = np.unique(here, return_inverse=True)
     apart = np.linalg.norm(centers[asked, None, :2] - centers[None, :, :2], axis=2)
-    owner, areas = np.nonzero(apart <= CHARGE_REACH)
+    owner, areas = np.nonzero(apart <= reach)
     count = np.bincount(owner, minlength=len(asked))
     first = np.concatenate([[0], np.cumsum(count)[:-1]])
     return np.asarray(areas[first[rows] + (draw * count[rows]).astype(np.int64)], np.int64)
@@ -415,12 +425,13 @@ def _reset(seed: int, config: Level0Config, geometries: npt.NDArray[np.integer[A
         here[picked] = rng.integers(0, areas, len(picked))
         there[picked] = rng.integers(0, areas, len(picked))
     kinds = np.arange(count) % len(GRENADES) if grenades is None else np.asarray(grenades)
-    charges = np.flatnonzero(kinds[rows] == CHARGE)
-    nearer = rng.random(len(charges))
-    for index in sorted(set(map_id[charges].tolist())):
-        own_map = map_id[charges] == index
-        picked = charges[own_map]
-        there[picked] = _near(np.asarray(maps[index].centers, np.float64), here[picked], nearer[own_map])
+    for kind, reach in ((CHARGE, CHARGE_REACH), (BUNDLE, BUNDLE_REACH)):
+        short = np.flatnonzero(kinds[rows] == kind)
+        nearer = rng.random(len(short))
+        for index in sorted(set(map_id[short].tolist())):
+            own_map = map_id[short] == index
+            picked = short[own_map]
+            there[picked] = _near(np.asarray(maps[index].centers, np.float64), here[picked], nearer[own_map], reach)
     floors = np.stack([maps[m].centers[h] for m, h in zip(map_id, here, strict=True)]).astype(np.float64)
     goals = np.stack([maps[m].centers[t] for m, t in zip(map_id, there, strict=True)]).astype(np.float64)
     origin = floors + np.array([0.0, 0.0, EYE_HEIGHT])
@@ -623,7 +634,7 @@ def throw(ep: Episode, action: Action, config: Level0Config) -> Outcome:
     # from it, so the blast reaches the point the target left.
     ran = RUN_SPEED * np.maximum(dwell - REACTION_SECONDS, 0.0)
     error = np.linalg.norm(blast - ep.target, axis=1) + ran
-    # A smoke, a fire and a charge score by where they are: the cloud, the burst and the place where the charge lies.
+    # A smoke, a fire, a bundle and a charge score by where they are: the cloud, the burst and where the charge lies.
     share = np.maximum(1.0 - error / np.asarray(SCORE_RADII)[np.asarray(ep.grenade)], 0.0)
     near = error <= np.asarray(SUCCESS_RADII)[np.asarray(ep.grenade)]
     frag = np.asarray(ep.grenade) == GRENADES.index("frag")

@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from mapgen.model.spawnsafety import EYE_HEIGHT
-from mapgen.sim import grenadeenv, grenadetable
+from mapgen.sim import explosives, grenadeenv, grenadetable
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosives import LAND_HEIGHT
 from mapgen.sim.grenadeenv import OPEN, OVER
@@ -60,8 +60,10 @@ def test_landing_point_equals_the_throw_environments_for_every_valid_entry() -> 
         seen += 1
     # All nine pairs of the three areas, their own area included, for each grenade; a charge reaches only its own area.
     assert table.grenades().all()
+    # The slower bundle does not get over the 1000 units between the first and the last.
+    assert np.argwhere(~table.valid[..., grenadeenv.BUNDLE]).tolist() == [[0, 2], [2, 0]]
     assert np.array_equal(table.valid[..., grenadeenv.CHARGE], np.eye(3, dtype=bool))
-    assert seen == 9 * grenadeenv.CHARGE + 3
+    assert seen == 9 * grenadeenv.CHARGE - 2 + 3
 
 
 def test_geometry_follows_the_cover_between_areas() -> None:
@@ -75,13 +77,30 @@ def test_only_a_wall_or_the_range_leaves_a_pair_without_an_entry() -> None:
     centers = np.array([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [300.0, 0.0, 0.0], [1450.0, 0.0, 0.0], [1700.0, 0.0, 0.0]])
     wall = _box((190.0, -900.0, 0.0), (210.0, 900.0, 3000.0))
     floor = _mesh(FLOOR)
-    standing = grenadetable.build(centers, floor).grenades().all(axis=-1)
+    table = grenadetable.build(centers, floor)
+    standing = table.grenades().all(axis=-1)
     assert standing[0].tolist() == [True, True, True, True, False], "1450 units is in range and 1700 is not"
+    # The bundle leaves the hand at 750 units per second and not at 1000.
+    assert table.valid[0, :, grenadeenv.BUNDLE].tolist() == [True, True, True, False, False]
     lying = grenadetable.build(centers, floor, prone=True).grenades().all(axis=-1)
     assert lying[0].tolist() == [True, True, True, False, False]
     behind = grenadetable.build(centers, _mesh(FLOOR, wall))
     assert behind.grenades().all(axis=-1)[0].tolist() == [True, True, False, False, False]
     assert (behind.geometry[~behind.valid] == -1).all()
+
+
+@pytest.mark.parametrize("prone", [False, True])
+def test_the_throw_matrix_is_the_same_with_the_slower_bundle_in_the_table(prone: bool) -> None:
+    centers = np.stack([np.arange(0.0, 2000.0, 100.0), np.zeros(20), np.zeros(20)], axis=-1)
+    now = grenadetable.build(centers, _mesh(FLOOR), prone=prone)
+    # The table as it was before the bundle: the other kinds alone, with the charge at the end.
+    before = np.delete(now.valid, grenadeenv.BUNDLE, axis=-1)[..., :-1].all(axis=-1)
+    matrix = np.unpackbits(explosives._throw_matrix(now, None), axis=1, count=20).astype(bool)
+    assert np.array_equal(matrix, before)
+    if not prone:
+        # A frag gets 1500 units far, and a bundle less than 1000.
+        assert matrix[0].sum() == 16
+        assert now.valid[0, :, grenadeenv.BUNDLE].sum() < 11
 
 
 @pytest.mark.parametrize("prone", [False, True])

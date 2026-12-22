@@ -21,6 +21,7 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import EYE_HEIGHT, ExplosiveCommand, ExplosiveFeatures
 from mapgen.sim.grenadeenv import BLAST_RISE, REST_HEIGHT
 from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.jaxresupply import JaxResupply
 from mapgen.sim.map import SimMap, SimObjective
 from mapgen.sim.settings import ROUND_SERVER
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
@@ -103,6 +104,49 @@ def test_a_thrown_frag_kills_an_agent_in_its_blast_after_its_fuse(backend: str) 
     assert alive[FRAG_FUSE - 1] == [True, True], "nothing goes off before the fuse"
     assert alive[FRAG_FUSE] == [True, False], "the defender in the target area dies when it goes off"
     assert int(_own(backend, batch, hook)["blast_kills"]) == 1
+
+
+def test_a_bundle_goes_off_a_second_later_than_a_frag_and_hurts_farther_than_a_frag_reaches(backend: str) -> None:
+    # The bundle goes off 800 units from the defender: 240 damage that falls to 0 over 1200 units. The thrower stands
+    # behind it, because a body on the line takes a quarter of the damage.
+    fuse = round(READS["explosive.grenade_geballteladung"]["fuse_seconds"] / TICK)
+    command = ExplosiveCommand(0, 1, 0, "bundle", 2)
+    batch, hook = _batch(backend, corridor_map(), (1, 10), [{"bundle": 1}, {}], [command], features=ALL_ON)
+    health = []
+    for _ in range(fuse + 2):
+        batch.step()
+        health.append(float(np.asarray(batch.state["health"])[0, 1]))
+    assert health[fuse - 1] == 100.0
+    away = math.hypot(800.0, EYE_HEIGHT - REST_HEIGHT - BLAST_RISE)
+    assert 100.0 - health[fuse] == pytest.approx(240.0 * (1.0 - away / 1200.0), abs=0.5)
+    assert fuse == FRAG_FUSE + 10
+    assert int(_own(backend, batch, hook)["count"][0].sum()) == 0
+
+
+def test_an_agent_that_throws_all_it_has_in_its_spawn_zone_gets_back_no_more_than_the_game_gives(backend: str) -> None:
+    # An order to throw a smoke each 2 s for 30 s, and two smokes in the kit. The defender is out of sight.
+    commands = [ExplosiveCommand(0, tick, 0, "smoke", 4) for tick in range(1, 300, 20)]
+    batch, hook = _batch(
+        backend,
+        corridor_map(sight=2),
+        (1, 10),
+        [{"smoke": 2}, {}],
+        commands,
+        features=ALL_ON,
+        extra=(JaxResupply(),),
+    )
+    refills, held = [], []
+    for tick in range(299):
+        batch.step()
+        if np.asarray(batch.state["resupplied"])[0, 0]:
+            refills.append(tick)
+        held.append(int(_own(backend, batch, hook)["count"][0].sum()))
+    # The four quick ones of a new life each follow a throw. After them it is one each 15 s, however much it lacks.
+    assert np.diff(refills).tolist() == [20, 20, 20, 150]
+    empty = [tick for tick, count in enumerate(held) if count == 0]
+    assert len([t for t in empty if refills[3] < t < refills[4]]) > 100
+    # Two of its kit, four quick refills of one and a late one of two; 15 were ordered.
+    assert int((_own(backend, batch, hook)["command_state"] >= 1).sum()) == 8
 
 
 def test_a_blast_too_weak_at_the_agent_does_not_kill_it(backend: str) -> None:

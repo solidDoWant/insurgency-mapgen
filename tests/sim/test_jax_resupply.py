@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -14,14 +15,12 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from mapgen.sim.jaxresupply import (
-    GRACE,
-    GRACE_INITIAL,
     HEALTH_AFTER,
     QUICK_COUNT,
     QUICK_DELAY,
-    RESUPPLY_DELAY,
     JaxResupply,
 )
+from mapgen.sim.settings import ROUND_SERVER, GameSettings
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 
 RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty=3.0, rack=0.0)
@@ -41,7 +40,9 @@ BOLT = Gun(
 DELAY_TICKS = round(15.0 / TICK)
 
 
-def _batch(areas: list[int], teams: list[int], *, kits: tuple[Gun, ...] = ()) -> JaxBatch:
+def _batch(
+    areas: list[int], teams: list[int], *, kits: tuple[Gun, ...] = (), settings: GameSettings = ROUND_SERVER
+) -> JaxBatch:
     """Agents standing in `areas` of the corridor map (attackers spawn in area 1, defenders in area 10),
     with rifles and no deaths; the resupply hook first, the engagement second."""
     agents = [AgentSpec(team, ((area,),)) for area, team in zip(areas, teams, strict=True)]
@@ -54,7 +55,7 @@ def _batch(areas: list[int], teams: list[int], *, kits: tuple[Gun, ...] = ()) ->
         seed=3,
         rounds=1,
         time_limit=120.0,
-        hooks=(JaxResupply(), engagement),
+        hooks=(JaxResupply(settings), engagement),
         ends_on_arrival=False,
     )
 
@@ -91,8 +92,13 @@ def _refreshes(batch: JaxBatch, ticks: int) -> list[int]:
 def test_the_times_of_a_resupply_are_the_games() -> None:
     golden = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text(encoding="utf-8"))
     reads = {r["name"]: r["expected"] for r in golden["static_reads"]}
-    assert reads["resupply.seconds_between_two"] == {"later": RESUPPLY_DELAY, "quick": QUICK_DELAY}
-    quick = {"resupplies": QUICK_COUNT, "seconds": GRACE, "seconds_in_the_spawn_zone": GRACE_INITIAL}
+    assert reads["resupply.seconds_between_two"] == {"later": ROUND_SERVER.resupply_delay, "quick": QUICK_DELAY}
+    assert ROUND_SERVER.resupply_delay_max == ROUND_SERVER.resupply_delay
+    quick = {
+        "resupplies": QUICK_COUNT,
+        "seconds": ROUND_SERVER.resupply_grace,
+        "seconds_in_the_spawn_zone": ROUND_SERVER.resupply_grace_initial,
+    }
     assert reads["resupply.quick"] == quick
     assert reads["resupply.heals_a_life_older_than"] == HEALTH_AFTER
 
@@ -101,6 +107,20 @@ def test_a_new_life_has_four_quick_resupplies_and_then_one_each_15_seconds() -> 
     # The use of the magazines shows after the first tick.
     seen = _refreshes(_batch([1], [ATTACK]), 2 * DELAY_TICKS + 30)
     assert seen == [2, 7, 12, 17, 17 + DELAY_TICKS, 17 + 2 * DELAY_TICKS]
+
+
+def test_a_server_with_other_settings_has_other_times() -> None:
+    # 3 s, and 1 s more for each resupply of this life, at most 9 s; no quick ones after the first 0.8 s.
+    settings = replace(
+        ROUND_SERVER,
+        resupply_delay=3.0,
+        resupply_delay_max=9.0,
+        resupply_penalty=1.0,
+        resupply_grace=0.8,
+        resupply_grace_initial=0.0,
+    )
+    seen = _refreshes(_batch([1], [ATTACK], settings=settings), 450)
+    assert np.diff(seen).tolist() == [5, 50, 60, 70, 80, 90, 90]
 
 
 @pytest.mark.parametrize(("left", "quick"), [(False, True), (True, False)])

@@ -11,6 +11,8 @@ Kinds. Five kinds, each behind its own switch of `ExplosiveFeatures` (all off by
 * ``smoke``: a thrown smoke grenade (`grenade_m18`);
 * ``launcher``: a rocket or grenade launcher (`rocket_rpg7` by default);
 * ``flash``: a thrown flashbang (`grenade_m84`);
+* ``bundle``: the Geballte Ladung (`grenade_geballteladung`), a frag grenade that is heavier in every way: more damage
+  over a wider radius, a longer fuse and a slower throw. The switch of the frags turns it on;
 * ``c4``: a charge with a remote trigger, the C4 of Security and the IED of the insurgents (`grenade_c4`; the
   theater gives `grenade_ied` the same numbers).
 
@@ -90,8 +92,8 @@ from mapgen.sim.launcher_flight import (
 from mapgen.sim.limits import AIM_ERROR_DEG
 from mapgen.sim.map import MAX_RANGE
 
-KINDS: Final = ("frag", "smoke", "launcher", "flash", "c4")
-FRAG, SMOKE, LAUNCHER, FLASH, C4 = range(5)
+KINDS: Final = ("frag", "smoke", "launcher", "flash", "c4", "bundle")
+FRAG, SMOKE, LAUNCHER, FLASH, C4, BUNDLE = range(6)
 # Fire adds two kinds after these, a molotov and an incendiary, that exist only with `ExplosiveFeatures.fire`:
 # without it the counts, the tables and the observation keep the columns of `KINDS`.
 FIRE_KINDS: Final = ("fire", "incendiary")
@@ -104,6 +106,7 @@ DEFAULT_DEFINITIONS: Final = {
     "launcher": "rocket_rpg7",
     "flash": "grenade_m84",
     "c4": "grenade_c4",
+    "bundle": "grenade_geballteladung",
     "fire": "grenade_molotov",
     "incendiary": "grenade_anm14",
 }
@@ -166,7 +169,8 @@ class ExplosiveFeatures:
 
     def enabled(self) -> tuple[bool, ...]:
         """The switch of each kind: those of `KINDS`, and the two fire kinds only when the fire switch is on."""
-        base = (self.frag, self.smoke, self.launcher, self.flash, self.c4)
+        # The bundle is a frag grenade of the game with other values, so it has no switch of its own.
+        base = (self.frag, self.smoke, self.launcher, self.flash, self.c4, self.frag)
         return (*base, True, True) if self.fire else base
 
     def kinds(self) -> tuple[str, ...]:
@@ -441,7 +445,7 @@ class ExplosiveSettings:
         smoke_seconds: float = DEFAULT_SMOKE_SECONDS,
         smoke_radius: float = DEFAULT_SMOKE_RADIUS,
         launcher_range: float = DEFAULT_LAUNCHER_RANGE,
-        fuse_from_pin: Sequence[bool] = (True, True, False, True, False),
+        fuse_from_pin: Sequence[bool] = (True, True, False, True, False, True),
         fire_values: FireValues | Mapping[str, FireValues] | None = None,
         launcher_spread: Mapping[str, float] | None = None,
         aim_spread: float | Sequence[float] = AIM_ERROR_DEG,
@@ -510,7 +514,7 @@ class ExplosiveSettings:
             burst = [self.fire_values[kind] for kind in FIRE_KINDS]
             self.radius = (*self.radius[:FIRE], *(v.burst_radius for v in burst))
             self.damage = (*self.damage[:FIRE], *(v.burst_damage for v in burst))
-        wanted = {kind: self.radius[kind] for kind in (FRAG, LAUNCHER, FLASH, C4)}
+        wanted = {kind: self.radius[kind] for kind in (FRAG, LAUNCHER, FLASH, C4, BUNDLE)}
         if self.features.fire:
             wanted |= {
                 kind: max(self.fire_values[name].radius, self.fire_values[name].burst_radius)
@@ -651,6 +655,8 @@ class ExplosiveSettings:
 
 __all__ = [
     "ALL_KINDS",
+    "BUNDLE",
+    "C4",
     "DEFAULT_LAUNCHER_RANGE",
     "DEFAULT_SMOKE_LIFE_TICKS",
     "DEFAULT_SMOKE_RADIUS",

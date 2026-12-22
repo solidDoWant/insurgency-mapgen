@@ -38,6 +38,7 @@ the stock theater also lacks, were spliced in the same way from the stock report
 
 The damage and hit group rows of `weapon_m9` and `weapon_makarov` (`PISTOL_WEAPONS`) were added by hand from the stock
 report, with a ``not_read`` TUG cell. Regenerate the file from fresh reports to replace them.
+The rows of `grenade_geballteladung`, which the stock theater lacks, were added by hand from the TUG theater files.
 
 The rows of ``damage/velocityhitgroups``, ``speed/frac_speed_reload``, ``speed/frac_speed_sights`` and
 ``slide/post_sprint_grace`` were added by hand from the TUG theater, with a ``not_read`` stock cell.
@@ -180,6 +181,7 @@ CARRIED_EXPLOSIVES: Final = (
     "grenade_anm14",
     "grenade_c4",
     "grenade_f1",
+    "grenade_geballteladung",
     "grenade_gp25_he",
     "grenade_m18",
     "grenade_m203_he",
@@ -259,7 +261,7 @@ KEYS: Final = (
     ),
     KeySet(
         "explosives",
-        ("grenade_c4",),
+        ("grenade_c4", "grenade_geballteladung"),
         ("detonatedamage", "detonatedamageradius", "detonatepenetrationradius", "fusetime"),
     ),
     KeySet(

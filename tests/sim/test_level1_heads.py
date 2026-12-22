@@ -38,6 +38,7 @@ from mapgen.sim.level1heads import (
     AIM_GOAL,
     AIM_MOVE,
     AIM_NONE,
+    BUNDLE_KIND_INDEX,
     CHARGE_KIND_INDEX,
     CHOICE_ORDER,
     HEAD_SIZES,
@@ -168,7 +169,7 @@ def test_head_sizes_match_the_design_table() -> None:
         "primitive": 5,
         "primitive_hold": 4,
         "reload": 2,
-        "throw": 1 + 7 * 13,
+        "throw": 1 + 8 * 13,
         "urgency": 3,
         "pickup": 5,
         "switch": 1 + level1guns.ROWS,
@@ -817,7 +818,9 @@ def test_a_charge_is_thrown_where_its_own_reach_goes_and_set_off_only_while_it_l
     features = np.array(obs.area_features)
     features[..., FEATURES.index("throw_reach")] = 0.0  # no grenade gets anywhere
     held = np.ones(np.asarray(obs.explosives_held).shape, np.int32)
-    obs = obs._replace(area_features=jnp.asarray(features), explosives_held=jnp.asarray(held))
+    # Frags are on, so the observation has the reach of a bundle: taken out here, and put back below.
+    assert obs.bundle_reach is not None
+    obs = obs._replace(area_features=jnp.asarray(features), explosives_held=jnp.asarray(held), bundle_reach=None)
     first = 1 + CHARGE_KIND_INDEX * THROW_TARGETS
     nearby = slice(first + SLOTS, first + SLOTS + NEARBY)
     reach = np.zeros((*shape, ROWS + 1), bool)  # the last column is the weapon cache
@@ -834,6 +837,11 @@ def test_a_charge_is_thrown_where_its_own_reach_goes_and_set_off_only_while_it_l
     assert np.asarray(masks["throw"])[..., first + THROW_CACHE].all()
     # Nothing, set it off, plant one, take it back: the first bot's charge lies, the second stands at a surface.
     assert np.asarray(masks["charge"])[0].tolist() == [[True, True, False, True], [True, False, True, False]]
+    # A bundle has its own reach too, and the reach of a charge says nothing about it.
+    bundle = np.asarray(head_masks(obs._replace(bundle_reach=jnp.asarray(reach)))["throw"])
+    start = 1 + BUNDLE_KIND_INDEX * THROW_TARGETS
+    assert np.flatnonzero(bundle[0, 0, start + SLOTS : start + SLOTS + NEARBY]).tolist() == [1]
+    assert not np.asarray(masks["throw"])[..., start : start + THROW_TARGETS].any()
     without = head_masks(obs)
     assert not np.asarray(without["throw"])[..., first:].any()
     assert not np.asarray(without["charge"])[..., 1:].any()

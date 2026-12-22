@@ -89,3 +89,18 @@ def test_the_share_draws_supply_games_and_leaves_the_others_as_they_were(cache_s
     assert all((a.kind, b.kind) == ("move", "hold") and a.area == b.area and not a.cache for a, b in supply)
     assert all(b == a for b, a in zip(before, after, strict=True) if not a[1][0].supply)
     assert [b[2] for b in before] == [a[2] for a in after]
+
+
+def test_in_a_stage_with_respawns_bullets_and_grenades_know_the_same_supply_places() -> None:
+    # A teammate in its zone takes the damage of the spawn area, from a bullet as from a grenade.
+    region = _region_map()
+    site = sorted(a.id for a in region.areas)[0]
+    tasks = (Task("move", site, 0.5, supply=True), Task("hold", site, 0.5, supply=True))
+    base = _config(2, heads=True, contract=True, area_rows=6)
+    assert base.stage.features.respawns
+    sim, config = cache_round(region, base, tasks)
+    env = Level1Env(sim, config, 5, explosive_tables=_tables())
+    assert env._explosives is not None
+    bullets, grenades = (np.asarray(hook._spawn_zone) for hook in (env._engagement, env._explosives))
+    assert bullets.any()
+    assert np.array_equal(bullets, grenades)

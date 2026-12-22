@@ -55,6 +55,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | ammo | `grenade_anm14` | `carry` | 3 | 2 |  |
 | ammo | `grenade_c4` | `carry` | 1 | 1 |  |
 | ammo | `grenade_f1` | `carry` | 3 | 4 |  |
+| ammo | `grenade_geballteladung` | `carry` | no definition | 1 |  |
 | ammo | `grenade_gp25_he` | `carry` | 3 | 5 |  |
 | ammo | `grenade_m18` | `carry` | 3 | 4 |  |
 | ammo | `grenade_m203_he` | `carry` | 3 | 5 |  |
@@ -82,6 +83,10 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | explosives | `grenade_f1` | `detonatedamageradius` | 750 | 750 |  |
 | explosives | `grenade_f1` | `detonatepenetrationradius` | 40 | 40 |  |
 | explosives | `grenade_f1` | `fusetime` | 4 | 4 |  |
+| explosives | `grenade_geballteladung` | `detonatedamage` | no definition | 240 |  |
+| explosives | `grenade_geballteladung` | `detonatedamageradius` | no definition | 1200 |  |
+| explosives | `grenade_geballteladung` | `detonatepenetrationradius` | no definition | 60 |  |
+| explosives | `grenade_geballteladung` | `fusetime` | no definition | 5 |  |
 | explosives | `grenade_gp25_he` | `detonatedamage` | 170 | 170 |  |
 | explosives | `grenade_gp25_he` | `detonatedamageradius` | 600 | 600 |  |
 | explosives | `grenade_gp25_he` | `detonatepenetrationradius` | 40 | 40 |  |
@@ -2944,7 +2949,7 @@ ability_laser
 | Mechanic | What it does | Source | Map evaluation | Decision |
 |---|---|---|---|---|
 | Resupply zones | A player in a resupply zone gets health and ammo back and pending kit changes. The zones are map entities. The generator makes them too. | Map entities (the corpus). The cooldown is below. | **yes** (where the zones are, how far they are from the fight) | **In.** |
-| Resupply delay, penalty and grace | The engine uses a delay, a penalty and a grace period, not a flat cooldown. Engine defaults: co-op delay base 20 s, max 40 s, penalty 10 s per resupply, grace 15 s, initial grace 30 s, penalty reset after 45 s. The checkpoint cfg sets the co-op delay base to 15, the max to 15 and the penalty to 0, and these win. With penalty 0 the delay is 15 s. The grace values (15, 30) stay at the engine defaults, and they count (static read of `CINSPlayer::GetResupplyDelay`, not watched in a game): the first four resupplies of a life need only 0.5 s between them while the life is younger than 15 s, or 30 s for a player who has not left the spawn zone. No code that we found reads the penalty reset (45). A resupply gives the health back only in a life older than 60 s. | Engine cvars: `mp_player_resupply_coop_delay_base` 20, `_coop_delay_max` 40, `_coop_delay_penalty` 10, `_coop_grace` 15, `_coop_grace_initial` 30, `_coop_penalty_reset` 45. Checkpoint cfg: `mp_player_resupply_coop_delay_base`, `_coop_delay_max`, `_coop_delay_penalty` (and the non-co-op `mp_player_resupply_delay_base`, `_max`, all 15). | no | **In**, as a flat 15 s delay. |
+| Resupply delay, penalty and grace | The engine uses a delay, a penalty and a grace period, not a flat cooldown. Engine defaults: co-op delay base 20 s, max 40 s, penalty 10 s per resupply, grace 15 s, initial grace 30 s, penalty reset after 45 s. The checkpoint cfg sets the co-op delay base to 15, the max to 15 and the penalty to 0, and these win. With penalty 0 the delay is 15 s. The grace values (15, 30) stay at the engine defaults, and they count (static read of `CINSPlayer::GetResupplyDelay`, not watched in a game): the first four resupplies of a life need only 0.5 s between them while the life is younger than 15 s, or 30 s for a player who has not left the spawn zone. No code that we found reads the penalty reset (45). A resupply gives the health back only in a life older than 60 s. | Engine cvars: `mp_player_resupply_coop_delay_base` 20, `_coop_delay_max` 40, `_coop_delay_penalty` 10, `_coop_grace` 15, `_coop_grace_initial` 30, `_coop_penalty_reset` 45. Checkpoint cfg: `mp_player_resupply_coop_delay_base`, `_coop_delay_max`, `_coop_delay_penalty` (and the non-co-op `mp_player_resupply_delay_base`, `_max`, all 15). | no | **In**, with the times as settings. |
 | Supply gain | Supply points a player earns: 1 per `mp_supply_gain`, and 1 each for an objective capture, a destroyed objective and a regroup. A kill assist gives 1 after 5 assists. The checkpoint cfg sets the four `mp_supply_rate_*` values to 0. | Engine cvars: `mp_supply_gain` 1, `mp_supply_kill_assist_threshold` 5, `_kill_assist_amount` 1, `_obj_cap` 1, `_obj_destroyed` 1, `_regroup` 1. Checkpoint cfg: `mp_supply_rate_*`. | no | **Later.** Add it with the loadout stage, when kit changes cost points. |
 | Ammo caches | A cache gives ammo to players within 80 units. A loop runs every 8 s. | bm2_respawn: `sm_ammo_resupply_range`, `sm_resupply_delay` (code defaults). Live override: none found in the cfg files. | yes | **Later.** Only the zones are in at first. |
 | Pending kit change | A kit change applies at the next respawn or resupply. | Game behaviour. Confirmed by the owner (decision 72, addendum). | no | **In.** |

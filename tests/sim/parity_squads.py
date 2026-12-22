@@ -19,7 +19,7 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import explosives, jaxdrops
 from mapgen.sim.bullet_damage import HIT_GROUPS
-from mapgen.sim.explosive_use import C4, FIRE, FRAG, GONE_OFF, INCENDIARY, LAUNCHER, ExplosiveFeatures
+from mapgen.sim.explosive_use import BUNDLE, C4, FIRE, FRAG, GONE_OFF, INCENDIARY, LAUNCHER, ExplosiveFeatures
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.grenadeenv import RELEASE
 from mapgen.sim.jaxexplosives import NO_CHARGE, JaxExplosives
@@ -144,6 +144,8 @@ SCENES: Final[dict[str, Scene]] = {
     "frag_at_charge": _charge(then_frag=16),
     "planted": _charge(leaves_after=GETS_AWAY, target=HERE, plants=True),
     **{f"launcher_{k}": Scene(kind=LAUNCHER, others=_around(SAFE)) for k in range(LAUNCHES)},
+    # It goes off 6.4 s after its press. The thrower stands in its blast too, and nobody dies.
+    "bundle": Scene(kind=BUNDLE, others=_around(SAFE), health=TOUGH),
 }
 NAMES: Final = tuple(SCENES)
 LAUNCHER_ROUNDS: Final = tuple(name for name in NAMES if name.startswith("launcher_"))

@@ -56,6 +56,20 @@
       }
     },
     {
+      "definition": "grenade_geballteladung",
+      "key": "carry",
+      "section": "ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/grenade_geballteladung/carry",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
       "definition": "grenade_gp25_he",
       "key": "carry",
       "section": "ammo",
@@ -498,6 +512,62 @@
         "key": "explosives/grenade_f1/fusetime",
         "state": "set",
         "value": 4
+      }
+    },
+    {
+      "definition": "grenade_geballteladung",
+      "key": "detonatedamage",
+      "section": "explosives",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_custom_weapon.theater",
+        "key": "explosives/grenade_geballteladung/detonatedamage",
+        "state": "set",
+        "value": 240
+      }
+    },
+    {
+      "definition": "grenade_geballteladung",
+      "key": "detonatedamageradius",
+      "section": "explosives",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_custom_weapon.theater",
+        "key": "explosives/grenade_geballteladung/detonatedamageradius",
+        "state": "set",
+        "value": 1200
+      }
+    },
+    {
+      "definition": "grenade_geballteladung",
+      "key": "detonatepenetrationradius",
+      "section": "explosives",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_custom_weapon.theater",
+        "key": "explosives/grenade_geballteladung/detonatepenetrationradius",
+        "state": "set",
+        "value": 60
+      }
+    },
+    {
+      "definition": "grenade_geballteladung",
+      "key": "fusetime",
+      "section": "explosives",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_custom_weapon.theater",
+        "key": "explosives/grenade_geballteladung/fusetime",
+        "state": "set",
+        "value": 5
       }
     },
     {

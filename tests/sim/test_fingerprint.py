@@ -222,7 +222,7 @@ def test_the_level1_fingerprint_records_the_order_rows_only_with_the_contract_on
             "utility_age",
         ],
         "goals": ["move", "take", "hold", "leave"],
-        "utility_kinds": ["frag", "smoke", "launcher", "flash", "c4"],
+        "utility_kinds": ["frag", "smoke", "launcher", "flash", "c4", "bundle"],
         "waypoints": 3,
         "route_rejoin": 512.0,
         "urgency_stream": 0x0E6C,

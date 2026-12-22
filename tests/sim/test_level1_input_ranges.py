@@ -6,7 +6,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from mapgen.sim.jaxresupply import QUICK_COUNT, RESUPPLY_DELAY
+from mapgen.sim.jaxresupply import QUICK_COUNT
 from mapgen.sim.level1cache import cache_round, cache_sites
 from mapgen.sim.level1env import OPPONENT_TEAM, Level1Config, Level1Env, drawn_clocks
 from mapgen.sim.level1exam import Task
@@ -49,8 +49,8 @@ def test_the_attackers_of_a_cache_round_have_the_protection_and_the_resupply_of_
         timers["last_tick"] = np.zeros_like(np.asarray(timers["last_tick"]))
         env.step(None)
         wait = np.asarray(env.observation().resupply_in)
-        assert (wait > 0.9 * RESUPPLY_DELAY).all()
-        assert (wait <= RESUPPLY_DELAY).all()
+        assert (wait > 0.9 * ROUND_SERVER.resupply_delay).all()
+        assert (wait <= ROUND_SERVER.resupply_delay).all()
         while env.time <= held:
             env.step(None)
     assert not np.asarray(env.observation().own_protected).any()

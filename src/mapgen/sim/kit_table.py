@@ -53,6 +53,7 @@ KIND_OF: Final[Mapping[str, str]] = {
     "weapon_m67": "frag",
     "weapon_f1": "frag",
     "weapon_m26a2": "frag",
+    "weapon_geballteladung": "bundle",
     "weapon_m18": "smoke",
     "weapon_m18_us": "smoke",
     "weapon_m18_ins": "smoke",

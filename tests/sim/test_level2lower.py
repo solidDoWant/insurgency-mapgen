@@ -12,7 +12,7 @@ import pytest
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import level2lower
-from mapgen.sim.explosive_use import C4, FIRE, INCENDIARY
+from mapgen.sim.explosive_use import BUNDLE, C4, FIRE, INCENDIARY
 from mapgen.sim.explosives import build_tables
 from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.jaxexplosives import CACHE_MIDDLE, JaxExplosives
@@ -230,7 +230,7 @@ def test_a_learned_level_1_has_the_kinds_and_the_reaches_of_the_stages_throws(le
         level = env.level1
         assert level is not None
         rows = np.broadcast_to(np.asarray(ids), (CONFIG.rounds, CONFIG.attackers, len(ids)))
-        reach.append([np.asarray(level._reaches(env.attack_team, rows, k)) for k in (C4, FIRE, INCENDIARY)])
+        reach.append([np.asarray(level._reaches(env.attack_team, rows, k)) for k in (C4, BUNDLE, FIRE, INCENDIARY)])
     for every, some in zip(*reach, strict=True):
         assert every[..., named].any()
         np.testing.assert_array_equal(some[..., named], every[..., named])
