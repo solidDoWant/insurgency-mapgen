@@ -20,6 +20,7 @@ from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.kits import kit_guns
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env, scripted_commander
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
+from mapgen.sim.policy import STANCES
 from tests.sim.support import with_rays_like_nav
 
 ROUNDS = 128
@@ -27,7 +28,18 @@ WATCH = 10.0
 # The game's bot fired one magazine at most in a try, and the simulated bot reloads and fires on.
 MAGAZINE = 30
 # (light, units): the simulated bot's hits for each shot over those of the game's bot, measured over 256 tries.
-KNOWN_GAPS = {("dark", 300): 1.29, ("bright", 1000): 0.58}
+KNOWN_GAPS = {("bright", 1000): 0.75}
+# The part of the game's bots that crouched for most of their rounds, in the runs that logged it (held bots that fired:
+# 16 of 31, 10 of 10, 2 of 20, 18 of 58, 7 of 18, 8 of 18). A crouched bot hits much more often, and nobody has read
+# what decides the posture, so the simulated bots count with these shares and not with their own.
+CROUCHED = {
+    ("bright", 300): 0.52,
+    ("bright", 1000): 1.0,
+    ("bright", 2500): 0.1,
+    ("dark", 300): 0.31,
+    ("dark", 1000): 0.39,
+    ("dark", 2500): 0.44,
+}
 GOLDEN = Path("tests/fixtures/engine_golden.json")
 
 
@@ -80,7 +92,8 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
     guns = batch.hook_state[engagement]
     guns["gun_wait"] = np.zeros_like(np.asarray(guns["gun_wait"]))
     guns["gun_racked"] = np.ones_like(np.asarray(guns["gun_racked"]))
-    fired, shots, hits = (np.zeros(ROUNDS, dtype=int) for _ in range(3))
+    fired, shots, hits, low = (np.zeros(ROUNDS, dtype=int) for _ in range(4))
+    stance = f"stance.{env.defend_team}"
     punch = np.zeros(2)
     for _ in range(round(WATCH / TICK)):
         guns = batch.hook_state[engagement]
@@ -99,9 +112,13 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
         hits += (health - now > 0.5) & counts
         health = now
         shots += np.where(counts, leave, 0)
+        low += np.where(counts & (np.asarray(batch.hook_state[0][stance])[:, 0] == STANCES.index("crouch")), leave, 0)
         punch = np.maximum(punch, np.asarray(batch.state["aim_punch"]).max(axis=0))
     assert shots.sum() > 25 * ROUNDS
-    rate, game = hits.sum() / shots.sum(), golden["expected"]
+    game, crouched, share = golden["expected"], 2 * low > shots, CROUCHED[light, distance]
+    parts = [(share, crouched), (1.0 - share, ~crouched)]
+    rate = sum(part * hits[who].sum() / shots[who].sum() for part, who in parts)
+    error = float(np.hypot(*(part * _two_errors(hits[who], shots[who]) for part, who in parts)))
     agrees = abs(rate - game) <= golden["tolerance"]
     known = KNOWN_GAPS.get((light, distance))
     if known is None:
@@ -110,7 +127,7 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
         assert not agrees, f"the gap is closed ({rate} against {game}): take it off the list"
         assert (rate > game) == (known > 1.0), (rate, game)
         worse = (rate / game - known) * (1.0 if known > 1.0 else -1.0)
-        assert worse <= _two_errors(hits, shots) / game, (rate / game, known)
+        assert worse <= error / game, (rate / game, known)
     # Only the stock bot's bullets climb.
     assert punch[0] == 0.0
     assert punch[1] > 2.0

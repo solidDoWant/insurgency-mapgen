@@ -5289,46 +5289,46 @@
       "tolerance": 0
     },
     {
-      "expected": 0.0549,
+      "expected": 0.0489,
       "name": "stock_fire.bright.1000.hits_per_shot",
-      "reason": "four operator runs of the stock-fire step, pooled (weapon_aks74u, difficulty 1, 23 tries with shots, 638 shots, 35 hits): the hits for each shot of the tries that fired, one magazine at most. In half of the tries of the last two runs the bot was free to move; their shots count at the distance at which they were fired. The bright and the dark tries stood at different places of the map, so a difference between them is not known to come from the light. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
+      "reason": "5 engine runs of the stock-fire step, pooled (weapon_aks74u, difficulty 1, the bot held in its place; 59 of 80 tries had shots; 1757 shots, 86 hits): the hits for each shot of the tries that fired, one magazine at most. Nav light 1.0 (bright) or 0.08 (dark), by the light the run really had. The other bots turned away as the try began, so the bots that count are a selection. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
       "status": "pending",
-      "tolerance": 0.0169
-    },
-    {
-      "expected": 0.0124,
-      "name": "stock_fire.bright.2500.hits_per_shot",
-      "reason": "four operator runs of the stock-fire step, pooled (weapon_aks74u, difficulty 1, 41 tries with shots, 1132 shots, 14 hits): the hits for each shot of the tries that fired, one magazine at most. In half of the tries of the last two runs the bot was free to move; their shots count at the distance at which they were fired. The bright and the dark tries stood at different places of the map, so a difference between them is not known to come from the light. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
-      "status": "pending",
-      "tolerance": 0.0058
-    },
-    {
-      "expected": 0.3962,
-      "name": "stock_fire.bright.300.hits_per_shot",
-      "reason": "four operator runs of the stock-fire step, pooled (weapon_aks74u, difficulty 1, 26 tries with shots, 737 shots, 292 hits): the hits for each shot of the tries that fired, one magazine at most. In half of the tries of the last two runs the bot was free to move; their shots count at the distance at which they were fired. The bright and the dark tries stood at different places of the map, so a difference between them is not known to come from the light. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
-      "status": "pending",
-      "tolerance": 0.0659
+      "tolerance": 0.0090
     },
     {
       "expected": 0.0131,
+      "name": "stock_fire.bright.2500.hits_per_shot",
+      "reason": "4 engine runs of the stock-fire step, pooled (weapon_aks74u, difficulty 1, the bot held in its place; 40 of 40 tries had shots; 1149 shots, 15 hits): the hits for each shot of the tries that fired, one magazine at most. Nav light 1.0 (bright) or 0.08 (dark), by the light the run really had. The other bots turned away as the try began, so the bots that count are a selection. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
+      "status": "pending",
+      "tolerance": 0.0064
+    },
+    {
+      "expected": 0.3498,
+      "name": "stock_fire.bright.300.hits_per_shot",
+      "reason": "6 engine runs of the stock-fire step, pooled (weapon_aks74u, difficulty 1, the bot held in its place; 40 of 108 tries had shots; 1172 shots, 410 hits): the hits for each shot of the tries that fired, one magazine at most. Nav light 1.0 (bright) or 0.08 (dark), by the light the run really had. The other bots turned away as the try began, so the bots that count are a selection. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
+      "status": "pending",
+      "tolerance": 0.0596
+    },
+    {
+      "expected": 0.0108,
       "name": "stock_fire.dark.1000.hits_per_shot",
-      "reason": "four operator runs of the stock-fire step, pooled (weapon_aks74u, difficulty 1, 31 tries with shots, 918 shots, 12 hits): the hits for each shot of the tries that fired, one magazine at most. In half of the tries of the last two runs the bot was free to move; their shots count at the distance at which they were fired. The bright and the dark tries stood at different places of the map, so a difference between them is not known to come from the light. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
+      "reason": "4 engine runs of the stock-fire step, pooled (weapon_aks74u, difficulty 1, the bot held in its place; 31 of 40 tries had shots; 930 shots, 10 hits): the hits for each shot of the tries that fired, one magazine at most. Nav light 1.0 (bright) or 0.08 (dark), by the light the run really had. The other bots turned away as the try began, so the bots that count are a selection. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
       "status": "pending",
-      "tolerance": 0.0139
+      "tolerance": 0.0100
     },
     {
-      "expected": 0.0249,
+      "expected": 0.0009,
       "name": "stock_fire.dark.2500.hits_per_shot",
-      "reason": "four operator runs of the stock-fire step, pooled (weapon_aks74u, difficulty 1, 36 tries with shots, 1046 shots, 26 hits): the hits for each shot of the tries that fired, one magazine at most. In half of the tries of the last two runs the bot was free to move; their shots count at the distance at which they were fired. The bright and the dark tries stood at different places of the map, so a difference between them is not known to come from the light. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
+      "reason": "4 engine runs of the stock-fire step, pooled (weapon_aks74u, difficulty 1, the bot held in its place; 39 of 40 tries had shots; 1169 shots, 1 hits): the hits for each shot of the tries that fired, one magazine at most. Nav light 1.0 (bright) or 0.08 (dark), by the light the run really had. The other bots turned away as the try began, so the bots that count are a selection. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
       "status": "pending",
-      "tolerance": 0.0345
+      "tolerance": 0.0017
     },
     {
-      "expected": 0.1883,
+      "expected": 0.1835,
       "name": "stock_fire.dark.300.hits_per_shot",
-      "reason": "four operator runs of the stock-fire step, pooled (weapon_aks74u, difficulty 1, 63 tries with shots, 1636 shots, 308 hits): the hits for each shot of the tries that fired, one magazine at most. In half of the tries of the last two runs the bot was free to move; their shots count at the distance at which they were fired. The bright and the dark tries stood at different places of the map, so a difference between them is not known to come from the light. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
+      "reason": "6 engine runs of the stock-fire step, pooled (weapon_aks74u, difficulty 1, the bot held in its place; 71 of 108 tries had shots; 2103 shots, 386 hits): the hits for each shot of the tries that fired, one magazine at most. Nav light 1.0 (bright) or 0.08 (dark), by the light the run really had. The other bots turned away as the try began, so the bots that count are a selection. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
       "status": "pending",
-      "tolerance": 0.0414
+      "tolerance": 0.0340
     },
     {
       "expected": 0.0,
