@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 from dataclasses import replace
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from mapgen.sim.level0io import LOOKAHEAD_FEATURES, OWN_FEATURES
 from mapgen.sim.level0order import Order
 from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, RUN_SPEED, WALK_SPEED
 from mapgen.sim.trainer import TrainConfig, feature_count, features
+from tests.sim.level0_shared import reset_shapes
 
 SMALL = Level0Config(batch=16, episode_seconds=1.0, map_seeds=2, orders=True)
 
@@ -56,9 +58,14 @@ def _placed(batch: int, *, corner: bool = False, can_load: bool = True, by_round
     )
 
 
-def _sample(stage: str, batch: int = 64, **placed: bool) -> Order:
+@functools.partial(jax.jit, static_argnums=(0, 1, 2))
+def _drawn(stage: str, batch: int, placed: tuple[tuple[str, bool], ...]) -> Order:
     keys = jax.random.split(jax.random.key(7), batch)
-    return oi.sample_orders(stage, keys, _placed(batch, **placed))
+    return oi.sample_orders(stage, keys, _placed(batch, **dict(placed)))
+
+
+def _sample(stage: str, batch: int = 64, **placed: bool) -> Order:
+    return jax.tree.map(np.asarray, _drawn(stage, batch, tuple(placed.items())))  # type: ignore[no-any-return]
 
 
 def test_the_movement_stage_orders_a_move_to_the_goal_and_nothing_else() -> None:
@@ -202,9 +209,10 @@ def test_a_reset_with_orders_gives_each_episode_its_order_in_the_observation() -
 
 
 def test_a_reset_without_orders_has_none_and_the_old_width() -> None:
-    _, obs = reset(jax.random.key(1), replace(SMALL, orders=False))
+    # Only shapes are read, so the reset is not compiled.
+    _, obs = reset_shapes(replace(SMALL, orders=False))
     assert obs.order is None
-    assert features(obs, False).shape[-1] == feature_count() + obs.ray_dist.shape[-1] * 3
+    assert jax.eval_shape(lambda o: features(o, False), obs).shape[-1] == feature_count() + obs.ray_dist.shape[-1] * 3
     assert feature_count(orders=True) == OWN_FEATURES + LOOKAHEAD_FEATURES + oi.ORDER_FEATURES
 
 

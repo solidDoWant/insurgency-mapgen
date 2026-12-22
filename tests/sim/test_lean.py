@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+import functools
+from collections.abc import Iterator
 from typing import Any
 
 import jax
@@ -12,8 +13,9 @@ import pytest
 
 from mapgen.sim import positionalexam, trainer
 from mapgen.sim.jaxmotor import LEAN_LEFT, LEAN_NONE, LEAN_RIGHT, MotorState, idle_intents, motor_state, motor_step
-from mapgen.sim.level0env import Level0Config, Level0State, reset, rollout, scripted_policy, step
+from mapgen.sim.level0env import Level0Config, Level0State, reset, scripted_policy, step
 from mapgen.sim.regions import SIGHT_GRID, Region
+from tests.sim.level0_shared import SMALL, play, tree_bytes
 
 DT = 1 / 64
 # Measured in the engine with a puppet leaning fully: the shot start (y to the left, z up) and the head (y to the
@@ -26,25 +28,28 @@ MEASURED = {
 }
 # The engine's count of ticks (64 a second) a full lean takes, from the engine log (`lean_ticks`).
 FULL_LEAN_TICKS = 17
-SMALL = Level0Config(batch=8, episode_seconds=1.0, map_seeds=2)
 
 
-def _step(state: MotorState, now: float, lean: int | None, crouch: bool = False) -> MotorState:
-    intent = jax.tree.map(lambda a: a[0], idle_intents(1))._replace(
-        crouch=jnp.bool_(crouch), lean=None if lean is None else jnp.int32(lean)
-    )
+@jax.jit
+def _step(state: MotorState, now: Any, lean: Any, crouch: Any) -> MotorState:
+    intent = jax.tree.map(lambda a: a[0], idle_intents(1))._replace(crouch=crouch, lean=lean)
     nowhere = jnp.zeros((1, 3), jnp.float32)
     return motor_step(
-        state, intent, jnp.float32(now), DT, nowhere, jnp.zeros(1, jnp.bool_), nowhere[0], jnp.bool_(False),
+        state, intent, now, DT, nowhere, jnp.zeros(1, jnp.bool_), nowhere[0], jnp.bool_(False),
         jax.random.key(0),
     )  # fmt: skip
 
 
-def _leaning(ticks: int, lean: int | None, crouch: bool = False) -> MotorState:
-    state = motor_state([0.0, 0.0, 0.0])._replace(lean=jnp.float32(0.0), lean_offsets=jnp.zeros(3, jnp.float32))
+def _stepped(state: MotorState, ticks: int, lean: int | None, crouch: bool = False) -> MotorState:
+    asked = None if lean is None else jnp.int32(lean)
     for i in range(ticks):
-        state = _step(state, i * DT, lean, crouch)
+        state = _step(state, jnp.float32(i * DT), asked, jnp.bool_(crouch))
     return state
+
+
+def _leaning(ticks: int, lean: int | None, crouch: bool = False) -> MotorState:
+    upright = motor_state([0.0, 0.0, 0.0])._replace(lean=jnp.float32(0.0), lean_offsets=jnp.zeros(3, jnp.float32))
+    return _stepped(upright, ticks, lean, crouch)
 
 
 @pytest.mark.parametrize(("crouch", "side"), sorted(MEASURED))
@@ -59,22 +64,16 @@ def test_a_lean_takes_the_measured_ticks_to_reach_full_and_comes_back_upright() 
     assert float(_leaning(ticks - 1, LEAN_RIGHT).lean) < 1.0
     full = _leaning(ticks, LEAN_RIGHT)
     assert float(full.lean) == 1.0
-    back = full
-    for i in range(ticks):
-        back = _step(back, i * DT, None)
+    back = _stepped(full, ticks, None)
     assert float(back.lean) == pytest.approx(0.0, abs=1e-6)
     np.testing.assert_allclose(np.asarray(back.lean_offsets), 0.0, atol=1e-4)
 
 
 def test_a_bot_without_a_lean_state_ignores_a_lean_intent() -> None:
     plain = motor_state([0.0, 0.0, 0.0])
-    asked = _step(plain, 0.0, LEAN_RIGHT)
+    asked = _stepped(plain, 1, LEAN_RIGHT)
     assert asked.lean is None
     assert asked.lean_offsets is None
-
-
-def _bytes(tree: object) -> bytes:
-    return b"".join(np.asarray(leaf).tobytes() for leaf in jax.tree.leaves(tree))
 
 
 def _lean_always(obs: Any, key: jax.Array) -> Any:
@@ -90,11 +89,11 @@ def test_the_lean_switch_is_off_by_default() -> None:
 
 
 def test_with_the_switch_off_a_lean_intent_changes_nothing() -> None:
-    plain = rollout(jax.random.key(7), SMALL, scripted_policy)
-    asked = rollout(jax.random.key(7), SMALL, _lean_always)
-    assert _bytes(plain.observations) == _bytes(asked.observations)
-    assert _bytes(plain.rewards) == _bytes(asked.rewards)
-    assert _bytes(plain.info) == _bytes(asked.info)
+    plain = play(7, SMALL, scripted_policy)
+    asked = play(7, SMALL, _lean_always)
+    assert tree_bytes(plain.observations) == tree_bytes(asked.observations)
+    assert tree_bytes(plain.rewards) == tree_bytes(asked.rewards)
+    assert tree_bytes(plain.info) == tree_bytes(asked.info)
 
 
 def test_with_the_switch_off_the_network_and_its_actions_are_as_without_lean() -> None:
@@ -111,21 +110,11 @@ def test_with_the_switch_on_the_network_chooses_a_lean_left_or_right() -> None:
     params = net.init(jax.random.key(0), jnp.zeros((1, 4), jnp.float32))
     _, logits, _, _ = net.apply(params, jnp.zeros((1, 4), jnp.float32))  # ty: ignore[invalid-assignment]
     assert logits.shape[-1] == trainer.CHOICES + 3
-    _, obs = reset(jax.random.key(0), replace(SMALL, batch=4))
-    choices = jnp.asarray([[0, 0], [1, 0], [0, 1], [1, 1]], jnp.float32)
-    action = jnp.zeros((4, trainer.ACTION + 3), jnp.float32).at[:, trainer.ACTION + 1 :].set(choices)
+    _, obs = reset(jax.random.key(0), SMALL)
+    choices = jnp.asarray([[0, 0], [1, 0], [0, 1], [1, 1]] * 2, jnp.float32)
+    action = jnp.zeros((8, trainer.ACTION + 3), jnp.float32).at[:, trainer.ACTION + 1 :].set(choices)
     lean = trainer.to_intent(obs, action).lean
-    assert np.asarray(lean).tolist() == [LEAN_NONE, LEAN_LEFT, LEAN_RIGHT, LEAN_NONE]
-
-
-def test_with_the_switch_on_a_learner_that_asks_to_lean_leans() -> None:
-    config = replace(SMALL, lean=True)
-    state, _ = reset(jax.random.key(7), config)
-    for _ in range(32):
-        state = step(state, _lean_batch(config.batch)).state
-    lean = np.asarray(state.motors.lean)
-    assert np.all(lean[:, 0] == 1.0)
-    assert np.all(lean[:, 1] == 0.0)
+    assert np.asarray(lean).tolist() == [LEAN_NONE, LEAN_LEFT, LEAN_RIGHT, LEAN_NONE] * 2
 
 
 def _lean_batch(batch: int, lean: int = LEAN_RIGHT) -> Any:
@@ -160,12 +149,34 @@ def _held(state: Level0State) -> Level0State:
     )
 
 
-@pytest.mark.parametrize(("lean", "seen"), [(LEAN_NONE, False), (LEAN_LEFT, False), (LEAN_RIGHT, True)])
-def test_leaning_out_of_cover_shows_the_head_to_the_target(lean: int, seen: bool) -> None:
+@functools.cache
+def _drawn_with_lean() -> tuple[Level0Config, Level0State]:
+    """Episodes of the cover region with the lean switch on. Their reset and step compile for 12 s, so the tests that
+    need the switch share them."""
     config = positionalexam.positional_config(
         Level0Config(batch=4, episode_seconds=1.0, fixed_maps=(_cover_region(),), lean=True)
     )
-    state, _ = reset(jax.random.key(0), config)
+    return config, reset(jax.random.key(0), config)[0]
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _forget_drawn() -> Iterator[None]:
+    yield
+    _drawn_with_lean.cache_clear()
+
+
+def test_with_the_switch_on_a_learner_that_asks_to_lean_leans() -> None:
+    config, state = _drawn_with_lean()
+    for _ in range(32):
+        state = step(state, _lean_batch(config.batch)).state
+    lean = np.asarray(state.motors.lean)
+    assert np.all(lean[:, 0] == 1.0)
+    assert np.all(lean[:, 1] == 0.0)
+
+
+@pytest.mark.parametrize(("lean", "seen"), [(LEAN_NONE, False), (LEAN_LEFT, False), (LEAN_RIGHT, True)])
+def test_leaning_out_of_cover_shows_the_head_to_the_target(lean: int, seen: bool) -> None:
+    config, state = _drawn_with_lean()
     state = _held(state)
     exposed = []
     for _ in range(config.steps):
