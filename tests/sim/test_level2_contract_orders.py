@@ -1,5 +1,4 @@
-"""Level-2 orders under the level contract: goal kind, urgency and watch replace the posture, and the switch off
-leaves every output as it was."""
+"""Level-2 orders under the level contract: goal kind, urgency and watch."""
 
 from __future__ import annotations
 
@@ -14,6 +13,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim.jaxskills import FALL_BACK, FOLLOW_ROUTE, HOLD_ANGLE, MOVE_TO, NO_GOAL, Goals
+from mapgen.sim.level1env import Level1Config
 from mapgen.sim.level2env import (
     GOAL_HOLD,
     GOAL_LEAVE,
@@ -48,10 +48,10 @@ from mapgen.sim.level2policy import (
 from mapgen.sim.level2stage import scripted_defend_commander
 from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
+from mapgen.sim.trainer import TrainConfig
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 CONFIG = Level2Config(stage=LEVEL2_STAGES[1], attackers=3, defenders=3, rounds=2)
-CONTRACT = replace(CONFIG)
 LOOK = (1.0, 2.0, 3.0)
 
 
@@ -99,7 +99,7 @@ def _contract_orders(
 
 @functools.cache
 def _env() -> Level2Env:
-    return Level2Env(_sim(), CONTRACT, 4)
+    return Level2Env(_sim(), CONFIG, 4)
 
 
 def _goals(orders: Orders) -> Goals:
@@ -154,28 +154,33 @@ def test_a_hold_with_no_watch_or_a_watch_on_a_group_without_an_order_has_no_watc
         np.testing.assert_allclose(np.asarray(goals.point[bot]), LOOK)
 
 
+def test_the_contract_is_on_unless_a_config_turns_it_off() -> None:
+    assert Level1Config().contract
+    assert Level2Config().contract
+    assert TrainConfig().level2_contract
+
+
 def test_a_level_two_environment_without_the_contract_is_refused() -> None:
     with pytest.raises(Level2EnvError, match="contract"):
         Level2Env(_sim(), replace(CONFIG, contract=False), 4)
 
 
 def test_the_contract_warm_start_attack_is_take_with_urgency_one_and_no_watch() -> None:
-    env = Level2Env(_sim(), CONTRACT, 4)
+    env = Level2Env(_sim(), CONFIG, 4)
     orders = scripted_commander(env.sim_map, tables=env.tables)(env.observation())
     assert (np.asarray(orders.goal_kind) == GOAL_TAKE).all()
     assert (np.asarray(orders.urgency) == 1.0).all()
     assert (np.asarray(orders.watch_group) == -1).all()
     assert (np.asarray(orders.watch_area) == -1).all()
-    # The bots walk the route of the order, as the posture orders did.
-    plain = scripted_commander(env.sim_map, tables=env.tables)(env.observation())
-    assert (np.asarray(orders.route) == np.asarray(plain.route)).all()
+    # The bots walk the route of the order.
+    assert (np.asarray(orders.route) >= 0).all()
     env.set_orders(orders)
     env.tick()
     assert (env.move_areas() != env.batch.area_ids[:, :3]).any()
 
 
 def test_the_contract_warm_start_defence_holds_with_urgency_half_and_takes_back_in_a_counterattack() -> None:
-    env = Level2Env(_sim(), CONTRACT, 4)
+    env = Level2Env(_sim(), CONFIG, 4)
     obs = env.observation()
     defend = scripted_defend_commander(env.tables)
     held = defend(obs)
@@ -266,7 +271,7 @@ def test_a_learned_contract_commander_drives_a_contract_environment() -> None:
     from mapgen.sim.level2policy import CONTEXT, token_width  # noqa: PLC0415
     from mapgen.sim.level2stage import commander_of  # noqa: PLC0415
 
-    env = Level2Env(_sim(), CONTRACT, 4)
+    env = Level2Env(_sim(), CONFIG, 4)
     net = Net(width=8, heads=2)
     masks = Masks(jnp.ones((1, SLOTS + 1), bool), jnp.ones((1, 9), bool))
     params = net.init(
@@ -287,7 +292,7 @@ def test_a_learned_contract_commander_drives_a_contract_environment() -> None:
 def test_the_contract_heads_are_in_the_checkpoint_layout() -> None:
     from mapgen.sim import fingerprint  # noqa: PLC0415
 
-    on = fingerprint.level2_fingerprint(CONTRACT)
+    on = fingerprint.level2_fingerprint(CONFIG)
     assert on["layout"]["heads"] == list(HEAD_NAMES)
     older = {**on, "layout": {k: v for k, v in on["layout"].items() if k != "heads"}}
     assert fingerprint.compare(older, on).action == "retrain"
@@ -299,7 +304,7 @@ def test_the_contract_token_width_is_in_the_layout_and_an_older_width_reads_retr
     from mapgen.sim import fingerprint  # noqa: PLC0415
     from mapgen.sim.level2policy import TOKEN, token_width  # noqa: PLC0415
 
-    on = fingerprint.level2_fingerprint(CONTRACT)
+    on = fingerprint.level2_fingerprint(CONFIG)
     assert on["layout"]["observation"]["token"] == token_width(kit_stats=False)
     assert on["layout"]["observation"]["token"] > TOKEN
     # The same contract checkpoint except for the old 7-wide token.
@@ -316,7 +321,6 @@ def test_one_contract_training_step_logs_the_shares_of_its_decoded_orders(tmp_pa
 
     from mapgen.sim.curriculum_run import environments  # noqa: PLC0415
     from mapgen.sim.level2stage import LEVEL2, Level2Environment  # noqa: PLC0415
-    from mapgen.sim.trainer import TrainConfig  # noqa: PLC0415
 
     hold = tmp_path / "holdout_copy" / "holdout_copy.bsp"
     hold.parent.mkdir()
