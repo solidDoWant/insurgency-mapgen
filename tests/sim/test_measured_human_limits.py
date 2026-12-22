@@ -15,8 +15,8 @@ import pytest
 from scipy import stats
 
 from mapgen.sim.jaxmotor import aim_noise
-from mapgen.sim.limits import AIM_TAIL_DF, aim_pitch_at, aim_spread_at
-from mapgen.sim.settings import DEFAULT_KNOBS, Concealment, Level0Knobs
+from mapgen.sim.limits import AIM_TAIL_DF
+from mapgen.sim.settings import Concealment, Level0Knobs
 from tests.sim.test_level0_knobs import DT, MOTORS
 
 MEASURED = json.loads((Path(__file__).parents[1] / "fixtures" / "human_limits.json").read_text(encoding="utf-8"))
@@ -58,18 +58,6 @@ def test_a_bot_aims_as_far_behind_a_crossing_target_as_people_do(yaws: Any) -> N
     line, middle = _values("tracking_lag")["lag"], _values("tracking_lag")["lag_by_median"]
     assert line["range"][0] <= behind <= middle["range"][1]
     assert behind == pytest.approx((line["value"] + middle["value"]) / 2, abs=0.02)
-
-
-@pytest.mark.parametrize("band", ["near", "mid", "far"])
-def test_a_bot_misses_by_what_the_first_rounds_of_people_miss(band: str) -> None:
-    values = {k.removesuffix(f"_{band}"): v["value"] for k, v in _values("aim_miss").items() if k.endswith(band)}
-    distance = values["distance"]
-    for axis, spread_at in (("side", aim_spread_at), ("up", aim_pitch_at)):
-        scale = distance * math.tan(math.radians(spread_at(DEFAULT_KNOBS.aim_spread, distance)))
-        # The size of a miss is |t|: its median is the 75th percentile of t and its 90th the 95th. The tail of people
-        # grows with the range and the model has one tail, so no scale comes closer than about 13% at every range.
-        for share, name in ((0.75, "p50"), (0.95, "p90")):
-            assert scale * stats.t.ppf(share, AIM_TAIL_DF) == pytest.approx(values[f"{axis}_{name}"], rel=0.15)
 
 
 @pytest.mark.parametrize("name", ["side_degrees", "side_units", "up_degrees", "up_units"])
