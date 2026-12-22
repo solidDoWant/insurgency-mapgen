@@ -900,7 +900,7 @@ rows:
     used_by: [level1]
     owner: "#4404"
   - id: w1.fire_cycle
-    rule: "A living agent with a round in its clip and no reload under way fires while it holds the trigger. Rounds follow one fire cycle apart, rounded up to a whole game tick of 1/64 s, and several can leave in one 0.1 s tick."
+    rule: "A living agent with a round in its clip and no reload under way fires while it holds the trigger. Rounds follow one fire cycle apart, rounded up to a whole game tick of 1/64 s, and several can leave in one 0.1 s tick. Each of them lands on its own, with its own spread and pellets."
     source: engine
     value: "Theater: cycle = 60 / rounds per minute, rounded up to a whole game tick by `guns.whole_ticks`. `CINSWeaponBallistic::FireBullet` carries no remainder over. `weapon_ump45` measured 0.1093 s (7 ticks). A measured cycle is not rounded. Measured in the game for bolt, pump and round-by-round guns. The theater cycle of `weapon_doi2ins_m1897` is a placeholder of 0.06 s, against 0.7794 s measured. The simulator plays the measured value. Production, which feeds theater values, still gets 0.06 s for it."
     implemented_at: [mapgen.sim.jaxguns.gun_tick]
@@ -1163,7 +1163,7 @@ rows:
   - id: w27.hit_silhouette
     rule: "With a hit model, view, aim error and spread must land on a cell of the target's hit-group silhouette for a hit. The same cell sets the damage. A shooter within 45 degrees of the front or the back of the target's body meets the measured front view. Any other shooter meets the side view."
     source: model_choice
-    value: "level 0 and levels 1 and 2 (same disc spread and pellets). No shooter that stands for a puppet has an aim punch on its bullets (row `w8.recoil_aim_punch`). No simulated stock bot has recoil yet. The left and the right side share one map. The body faces the aim, or the last move of a bot that aims at nothing."
+    value: "level 0 and levels 1 and 2 (same disc spread and pellets). Every round of a step lands, not one for each step. No shooter that stands for a puppet has an aim punch on its bullets (row `w8.recoil_aim_punch`). No simulated stock bot has recoil yet. The left and the right side share one map. The body faces the aim, or the last move of a bot that aims at nothing."
     implemented_at: [mapgen.sim.bullet_hits.seen_view, mapgen.sim.jaxmotor.landing_damage, mapgen.sim.jaxbullets.BulletHits]
     engine_check: none
     parity_case: shot_damage_from_the_side
@@ -1199,7 +1199,7 @@ rows:
   - id: w31.bullet_damage_model
     rule: "With `combat` on, level 1 plays each round with an aim error and a spread, and takes health by the hit group. Level 2 always does."
     source: model_choice
-    value: "same TUG hit-group map and damage function as level 0: every factor (distance, bodies, hit group, armour) before the cap at full health, then one rounding for each bullet. Disc spread and pellets as level 0, an optional heavy-tailed human aim error. A shooter that stands for a puppet has no aim punch on its bullets (row `w8.recoil_aim_punch`)."
+    value: "same TUG hit-group map and damage function as level 0: every factor (distance, bodies, hit group, armour) before the cap at full health, then one rounding for each bullet. Disc spread and pellets as level 0, an optional heavy-tailed human aim error. A shooter that stands for a puppet has no aim punch on its bullets (row `w8.recoil_aim_punch`). All rounds of a step count together at levels 1 and 2, so two bots can kill each other in one step. Level 0 plays them in order (row `w40.target_shoots_back`)."
     implemented_at: [mapgen.sim.jaxbullets.BulletHits, mapgen.sim.jaxmotor.landing_damage]
     engine_check: none
     parity_case: shot_damage_no_armour
@@ -1220,13 +1220,13 @@ rows:
     value: "the TUG theater's damage curves and hit-group factors, and the TUG hit shapes, at every level. A drawn weapon of level 0 reads them from `weapon_stats.json`. The rest reads `theater_values.json`, and the ammo of a pistol from `weapon_stats.json`."
     implemented_at: [mapgen.sim.bullet_hits.round_damage]
     engine_check: none
-    parity_case: shot_damage_no_armour
+    parity_case: shot_damage_off_chest
     used_by: [level0, level1, level2]
     owner: "#3921"
   - id: w34.shotgun_pellets
     rule: "A shotgun shot is several pellets, each with its own spread. The damage is the sum of the pellets that land."
     source: theater
-    value: "the `bulletcount` of the TUG ammo at every level: 25 for 4 buckshot, 10 for 00 buckshot. A pellet that misses the target can land on another player. There is no other rule for the players near the target. `tests/sim/test_level_bullets.py` fires a shell through the whole tick of levels 1 and 2."
+    value: "the `bulletcount` of the TUG ammo at every level: 25 for 4 buckshot, 10 for 00 buckshot. A pellet that misses the target can land on another player. There is no other rule for the players near the target. `tests/sim/test_level_bullets.py` fires a shell through the whole tick of levels 1 and 2. At level 0 the gun of the target fires its pellets too."
     implemented_at: [mapgen.sim.level0recoil.pellets_off, mapgen.sim.jaxbullets.BulletHits]
     engine_check: none
     parity_case: shotgun_pellets
@@ -1287,9 +1287,9 @@ rows:
     used_by: [level1, level2]
     owner: "#4255: bullets"
   - id: w40.target_shoots_back
-    rule: "In the level 0 aim stage the target has an unlimited gun that never reloads. Its round lands on an exposed learner."
+    rule: "In the level 0 aim stage the target has an unlimited gun that never reloads. Each of its rounds lands on an exposed learner, with the spread and the pellets of its weapon."
     source: model_choice
-    value: "damage capped by the learner's health."
+    value: "damage capped by the learner's health. The rounds of a step go in the order of the server ticks in which they leave, and a round whose shooter an earlier one killed does not leave (`mapgen.sim.round_order`). Two rounds of one tick go in a drawn order."
     implemented_at: [mapgen.sim.level0env.step]
     engine_check: none
     parity_case: none

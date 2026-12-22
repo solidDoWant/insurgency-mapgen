@@ -1316,12 +1316,14 @@ UNHURT = 1e4  # health no round uses up, so a round's whole damage counts
 
 class RoundCase(NamedTuple):
     """Rounds fired at the chest of a standing target in no armour: the gun, the distance, the aim error knob (degrees)
-    and whether the gun's own spread is played."""
+    whether the gun's own spread is played, and the rounds that the gun fires in the one step (its magazine holds no
+    more, and its fire cycle must be shorter than a step for a second one)."""
 
     weapon: str
     distance: float
     aim_spread: float
     gun_spread: bool
+    rounds: int = 1
 
 
 @functools.cache
@@ -1343,8 +1345,9 @@ def _draw_batch() -> tuple[Any, Any, Any]:
 
 
 def rounds_level0(case: RoundCase) -> np.ndarray[Any, Any]:
-    """The health the first round of each of `SEEDED_ROUNDS` learners takes in one step of level 0's environment. Each
-    learner has just seen the target and looks straight at it, with its gun racked and no perturbed stats."""
+    """The health the `case.rounds` rounds of each of `SEEDED_ROUNDS` learners take in one step of level 0's
+    environment. Each learner has just seen the target and looks straight at it, with its gun racked and no perturbed
+    stats."""
     from mapgen.sim import level0loadout  # noqa: PLC0415
 
     state, action, stepper = _draw_batch()
@@ -1367,7 +1370,12 @@ def rounds_level0(case: RoundCase) -> np.ndarray[Any, Any]:
         drawn_gun_table=tables,
         drawn_recoil_table=recoil,
         weapon_factors=factors,
-        gun={**gun, "wait": jnp.zeros_like(gun["wait"]), "racked": jnp.ones_like(gun["racked"])},
+        gun={
+            **gun,
+            "wait": jnp.zeros_like(gun["wait"]),
+            "racked": jnp.ones_like(gun["racked"]),
+            "clip": jnp.full_like(gun["clip"], case.rounds),
+        },
         loadout_ammo=index,
         loadout_armour=jnp.full_like(state.loadout_armour, level0loadout.ARMOUR_ITEMS.index("none")),
         has_target=jnp.ones_like(state.has_target),
@@ -1384,11 +1392,13 @@ def rounds_level0(case: RoundCase) -> np.ndarray[Any, Any]:
         move_to=jnp.full_like(action.move_to, -1),
         view_change=jnp.zeros((SEEDED_ROUNDS, 2), jnp.float32),
     )
-    return UNHURT - np.asarray(stepper(state, action).state.target_health)
+    result = stepper(state, action)
+    assert (np.asarray(result.info.shots) == case.rounds).all()
+    return UNHURT - np.asarray(result.state.target_health)
 
 
 def rounds_level1(case: RoundCase) -> np.ndarray[Any, Any]:
-    """The health each of `SEEDED_ROUNDS` rounds takes in level 1's world, by its engagement. The bots hold
+    """The health `case.rounds` rounds take, `SEEDED_ROUNDS` times, in level 1's world, by its engagement. The bots hold
     `case.weapon`. With an aim error the shooter is a
     scripted bot, which draws the error for each round. Without one it is a learner looking straight at its target."""
     from unittest import mock  # noqa: PLC0415
@@ -1420,7 +1430,7 @@ def rounds_level1(case: RoundCase) -> np.ndarray[Any, Any]:
             core,
             {},
             key=key,
-            guns={"shots": jnp.asarray([1, 0], jnp.int32)},
+            guns={"shots": jnp.asarray([case.rounds, 0], jnp.int32)},
             tables=tables,
             has=jnp.asarray([True, False]),
             target=jnp.asarray([1, 0], jnp.int32),

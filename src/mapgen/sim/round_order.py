@@ -1,0 +1,42 @@
+"""The order of the rounds that players fire at each other inside one simulator step.
+
+In the game, players act one after another on each server tick, a bullet does its damage at once, and a dead player's
+gun does not run. So two players cannot kill each other with bullets: the first round wins. A simulator step is several
+server ticks long, so each level gives its rounds a server tick and asks `rounds_that_count` which of them leave.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+
+
+def rounds_that_count(
+    *, fired: Any, tick: Any, shooter: Any, takes: Any, health: Any, key: Any, passes: int | None = None
+) -> jax.Array:
+    """Which of the S rounds of a step leave their gun (S, bool): those `fired` whose shooter no earlier round killed.
+
+    `tick` (S) is the server tick of each round, `shooter` (S) the agent that fires it, `takes` (S x A) the health it
+    takes from each agent when it leaves, and `health` (A) what each agent has at the start of the step. Rounds of one
+    server tick go in a random order drawn from `key`: the game has a fixed order of players, which a bot must not
+    learn. Every round of a gun has a server tick of its own, except the pellets of one shot, which are one round here.
+
+    Each pass reads who is alive at each round with the rounds that the last pass left. A pass gets at least one more
+    death right, in the order of the deaths, so `passes` = A (the default) is exact. Fewer are exact when fewer agents
+    than that die in one step."""
+    fired = jnp.asarray(fired, jnp.bool_)
+    order = jnp.lexsort((jax.random.uniform(key, fired.shape), tick))
+    fired, shooter, takes = fired[order], jnp.asarray(shooter)[order], jnp.asarray(takes, jnp.float32)[order]
+    leaves = fired
+    for _ in range(takes.shape[1] if passes is None else passes):
+        each = jnp.where(leaves[:, None], takes, 0.0)
+        before = jnp.cumsum(each, axis=0) - each
+        left = health[shooter] - jnp.take_along_axis(before, shooter[:, None], axis=1)[:, 0]
+        leaves = fired & (left > 0.0)
+    result: jax.Array = jnp.zeros_like(fired).at[order].set(leaves)
+    return result
+
+
+__all__ = ["rounds_that_count"]
