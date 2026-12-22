@@ -167,6 +167,7 @@ def flat_input(obs: Observation) -> Any:  # noqa: PLR0912, PLR0915
         parts.append(own(jnp.asarray(obs.flame_heard_distance, f) / UNITS))
         parts.append(own(obs.flame_heard_known))
         parts.append(own(jnp.asarray(obs.own_flames, f) / FLAME_SCALE))
+        parts.append(own(obs.own_air_used))
     if obs.own_kit is not None:
         # Only with the kit-stats switch on, so the input keeps its width with it off. The blocks are already
         # scaled to about -1 to 1.

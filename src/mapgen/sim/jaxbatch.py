@@ -78,11 +78,13 @@ from mapgen.sim import (
     areagrid,
     bullet_damage,
     deafness,
+    drowning,
     fireperception,
     jaxcache,
     jaxsuppression,
     level0recoil,
     turning,
+    water,
     weapon_slots,
     weapon_stats,
     weaponlights,
@@ -813,6 +815,8 @@ class JaxBatch:
             # the death and the respawn fell in one tick. Every hook reads this mark and none compares ``alive``
             # with an earlier tick. `lives` is the count of `respawns` the mark was last read against.
             "respawned": np.zeros((rounds, count), dtype=bool),
+            # The seconds since each agent's eyes went under water, 0 out of it (`mapgen.sim.drowning`).
+            "under_water": np.zeros((rounds, count), dtype=np.float32),
             "lives": np.zeros((rounds, count), dtype=np.int32),
             "round_over": np.zeros(rounds, dtype=bool),
             "ended_tick": np.full(rounds, -1, dtype=np.int32),
@@ -1002,6 +1006,7 @@ class JaxBatch:
         g = self.geometry
         n = len(sim_map.areas)
         self._fog = master_fog(sim_map)
+        self._water = jnp.asarray(water.batch_table(sim_map.water))
         # Edge tables, with one blank edge so a map without edges still indexes. Padded edges are blank too:
         # no route or walk names them.
         f = jnp.float32
@@ -1292,9 +1297,13 @@ class JaxBatch:
         if "motor_driven" in s:
             # A motor-driven agent pays for its own landing (`mapgen.sim.level0hook.Level0Hook`), not for an edge.
             fall_lost = jnp.where(s["motor_driven"], 0.0, fall_lost)
-        health = jnp.maximum(s["health"] - fall_lost, 0.0)
+        # Whoever has the eyes under water where the last tick left it drowns when its air is gone.
+        below = live & s["alive"] & drowning.submerged(jnp, self._water, self._eyes(s))
+        under, drowned = drowning.step(jnp, s["under_water"], below, TICK)
+        health = jnp.maximum(s["health"] - fall_lost - drowned, 0.0)
         s = {
             **s,
+            "under_water": under.astype(jnp.float32),
             "health": health,
             "alive": s["alive"] & (health > 0.0),
             "step_index": step,
@@ -3128,9 +3137,10 @@ class JaxEngagement:
         ready = sight & (visible_for >= self._ready_at[:, None])
         squared = agent_squared_distances(core["positions"])
         nearest = jnp.argmin(jnp.where(ready, squared, jnp.inf), axis=1)
-        # A player on a ladder cannot fire, and an agent whose level 0 holds its
+        # A player on a ladder or with the eyes under water cannot fire, and an agent whose level 0 holds its
         # fire (`mapgen.sim.level0hook.Level0Hook`) fires no round.
-        has = ready.any(axis=1) & ~core["climbing"] & ~core.get("fire_hold", jnp.asarray(False))
+        has = ready.any(axis=1) & ~core["climbing"] & (core["under_water"] == 0.0)
+        has = has & ~core.get("fire_hold", jnp.asarray(False))
         # The square root of the one distance each shooter's rate needs, not of the whole matrix.
         d = jnp.sqrt(jnp.take_along_axis(squared, nearest[:, None], axis=1)[:, 0])
         target = jnp.where(self._crouch_only[core["area_index"]], self._crouch_target, self._target)

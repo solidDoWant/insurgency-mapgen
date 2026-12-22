@@ -120,6 +120,11 @@ def _wade(depth: int, level: str) -> float:
     return float(np.linalg.norm(trace.positions[9, :2] - np.asarray(FLAT_START[:2])))
 
 
+def _drowning(level: str) -> float:
+    """The health lost in 13.5 seconds under water far over the head of a bot."""
+    return float(_trace("flooded_300", level, FLAT_START, FLAT_GOAL, 135).lost[-1])
+
+
 def _side_walk(level: str) -> float:
     """The flat distance walked in one second by a bot that owns its view and keeps it at a right angle to its walk."""
     trace = _trace("flat", "level0_across" if level == "level0" else level + "_across", FLAT_START, FLAT_GOAL, 12)
@@ -522,6 +527,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "drop_landing_steps": (_drop_landing, 0.0),
     "wade_distance": (functools.partial(_wade, 20), 1.0),
     "deep_wade_distance": (functools.partial(_wade, 50), 1.0),
+    "drowning_health": (_drowning, 0.0),
     "landing_view": (_landing_view, 0.01),
     "drop_drift": (_drop_drift, 1.0),
     "ladder_height": (_ladder_mounts, 1.0),
@@ -669,6 +675,7 @@ MOVE_RULES = (
     "ladder_climb_steps",
     "wade_distance",
     "deep_wade_distance",
+    "drowning_health",
 )
 PUPPET_RULES = (
     *GUN_RULES,
