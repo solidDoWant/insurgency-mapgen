@@ -122,25 +122,26 @@ Three facts are open and need the operator: the live bot budget (which of `sm_su
 
 ### 3.2 Class handoff
 
-Level 2 sets the class of each bot at each respawn, within `SquadLimits` (`clamp_mix`). Level 1 chooses the kit. Level 1 sees the class as the stats of what it allows, never as a template id. A class change for a living bot waits for its respawn. A "carry" hint on the class order is decided later, from the explosive shares for each class that the level-1 exam reports.
+Level 2 sets the class of each bot at each respawn, within `SquadLimits` (`clamp_mix`). It also chooses the kit (section 3.3). Level 1 sees the class as the stats of what it allows, never as a template id. A class change for a living bot waits for its respawn. A "carry" hint on the class order is decided later, from the explosive shares for each class that the level-1 exam reports.
 
 ### 3.3 The kit head
 
-The kit head is a separate head of the level-1 policy. It has a shared encoder and its own output. It is not part of the 10 Hz action.
+The kit head belongs to level 2. The page first gave the kit to level 1. The operator moved it on 2026-12-22 ([the decision](https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7960985928)), and the owner can move it back. It is a network of its own beside the commander's (`mapgen.sim.level2kits`), with its weights in every level-2 checkpoint. Only the last stage, `level2-kits`, asks and trains it. In the stages before it every kit is drawn.
 
-- **Asked at:** the first spawn of the round. The death of the bot, for its next life (held in `KitState`, applied at the respawn). A ready resupply in the zone of the team (applied at that resupply). It is asked at most once for each event.
-- **Sees:** its goal row and the stage. The distance from the spawn to X. The allowed-item rows of its class and its budget. Its own kit as `LoadoutView` stats, with the ammo and magazines left. The class and the reported kit summary of its teammates, from the `kit` report event. The server settings and its own skill knobs. It never sees the kit of an enemy beyond its own observation events.
-- **Slots:** one row for each weapon slot of the theater, with its capacity and how many places are filled (`mapgen.sim.kit_head`). No input says "primary" or "secondary". Gear changes the capacities, so a kit can have no primary slot, or two.
+- **Asked at:** the first spawn of the round. The death of the bot, for its next life. An order that sends the bot to the place where its side resupplies. The bot wears the kit at its next spawn or resupply, and keeps it in later lives until it is asked again.
+- **Sees:** the bot's token, the mean of its living teammates' tokens (with their kit blocks when `kit_stats` is on), the mean of the known enemies, the context of the commander, and the supply points of the round. It never sees the kit of an enemy beyond the sighting events.
+- **Class:** a pointer over the classes of its side, each the mean of what it may buy. A class with no free squad slot is masked. The bots choose one after the other, so two of them never take the last slot.
+- **Slots:** one row for each weapon slot of the theater, with its capacity, how many places are filled and what goes there. No input says "primary" or "secondary". Gear changes the capacities, so a kit can have no primary slot, or two.
 - **Budget:** the supply points of the round and the points left. The budget differs from round to round.
-- **Output:** a pointer over item rows, or "done". Each row holds the kind of the item, its cost, its stats and the slot row that it fills, never an item id. The first choices are the gear that changes slots. After "done" the capacities are fixed, and the head fills them with guns, explosives, other gear and upgrades. A second "done" ends the kit. The rows are sorted by kind, then cost.
-- **Masks:** items that the class does not allow, items that find no free place in their slot, and items that cost more than the budget left. `fit_kit` stays the gate behind the mask.
-- **Stand-in:** `scripted_kit`. It is the only implementation yet.
+- **Output:** a pointer over items, or "done". Each item has its kind, its cost, its stats and the slot row that it fills, never an item id. The first choices are the gear that changes slots. After "done" the capacities are fixed, and the head fills them with guns, explosives, other gear and upgrades. A second "done" ends the kit.
+- **Masks:** items that the class does not allow, items that find no free place in their slot, items that cost more than the points left, and explosives that the stage does not play (`mapgen.sim.kit_items`). `kit_draw.problems` checks each kit behind the mask.
+- **Value:** its own. One decision lasts until the bot's next one, and its return is the reward of that time.
 
 ### 3.4 Resupply, rewards and reserved inputs
 
 - Resupply is a choice of level 1 inside a goal. Level 1 needs a resupply-zone flag on each area row, and "seconds until my resupply is ready". Level 2 can still order a move to the zone. There is no new status.
-- Rewards are outcomes only. No term counts a class, a kit, an item, a resupply or a kit change. The decision of the kit head is the first step of the life that it equips.
-- These inputs are reserved when the contract is built. They are zero until each part is built: the resupply-zone flag, the resupply-ready seconds, the budget, a "kit change pending" flag, the allowed-item summary of the class, the ally kit fields of section 1.1, the interface of the kit head with `scripted_kit` as its only implementation, and the `kit` report event.
+- Rewards are outcomes only. No term counts a class, a kit, an item, a resupply or a kit change. The decision of the kit head is paid by the reward until the bot's next decision.
+- These inputs are reserved when the contract is built. They are zero until each part is built: the resupply-zone flag, the resupply-ready seconds, the budget, a "kit change pending" flag, the allowed-item summary of the class, the ally kit fields of section 1.1, and the `kit` report event.
 
 ## 4. Dropped items and pickup
 

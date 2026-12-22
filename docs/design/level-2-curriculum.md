@@ -6,10 +6,10 @@ The fields that pass between level 2 and level 1 are on [`level-contract.md`](le
 
 **What the code does today.** This page is the design. The code has less of it, and `docs/dev/sim-trainer.md` ("The level-2 stages", "The level-2 exam") describes what is built:
 
-- There are five stages (`level2env.LEVEL2_STAGES`), L2-a to L2-e. The class mix stage L2-f does not exist.
+- There are six stages (`level2env.LEVEL2_STAGES`), L2-a to L2-f. In the last one, `level2-kits`, the commander picks the class and also the kit of each bot ([the operator's decision](https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7960985928), [section 3.3 of the level contract](level-contract.md)). No run has trained it yet.
 - The lower levels are the scripted skills of the environment. No trained checkpoint of level 0 or 1 plugs in under level 2 yet.
 - Doors, and glass that stops a walk, are on in every stage, and so are dropped items. Climbs are off.
-- No stage turns the explosives switch on, L2-d and L2-e included.
+- L2-d, L2-e and L2-f turn the explosives on.
 - The training starts from the initialized network. There is no warm start.
 - The exam plays weak, mid and strong commander tiers against low, mid, high and mixed skill, and a sweep of the server settings. It has no sweep of each commander knob. Its margins are those of `mapgen.sim.level2exam`, not the pass rules below.
 
@@ -40,7 +40,7 @@ Each stage starts from the result of the stage before it (see "When a stage ends
 | **L2-c several checkpoints** | Carry the team from one capture to the next | `capture` | on | off | off | up to 3 stages from a sampled start stage, cut at 900 game s |
 | **L2-d caches** | Destroy or guard caches, ranged destroy with launchers | `cache` | on | off | on | up to 3 stages, cut at 900 game s |
 | **L2-e counterattacks** | Hold a taken objective against a counterattack, then go on | `all` | on | on | on | full round |
-| **L2-f class mix** | Choose the class mix of the team (item D) | `all` | on | on | on | full round |
+| **L2-f class mix** | Choose the class of each bot (item D) and its kit | `all` | on | on | on | full round |
 
 **Respawns.** Level 2 plays the game's rule in every stage: there are no reinforcement waves. When a point is taken and the round goes on, the dead of both teams respawn at the spawns of the next stage. If a counterattack starts, they wait until it ends. Only the counterattack brings back dead defenders earlier, in its waves, and on the last point the dead attackers come back when it starts. A capture also gives each living attacker half of its missing health. A stage with one objective or with none (L2-a and L2-b) therefore brings nobody back.
 
@@ -205,7 +205,6 @@ Each stage writes these fields. The dashboard page (`docs/dev/sim-dashboard.md`)
 
 These are the inputs that the stages need and that are not in the simulator or the trainer yet:
 
-- The class-mix order and the stage L2-f.
 - Levels 0 and 1 as trained checkpoints under level 2.
 - The tactic classifier of item 10.
 - The exam's sweep of each commander knob.

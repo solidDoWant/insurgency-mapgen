@@ -93,6 +93,7 @@ RULE_SOURCES: Final = {
         "jaxsuppression",
         "keepapart",
         "kit_draw",
+        "kit_items",
         "kit_table",
         "kit_values",
         "kits",

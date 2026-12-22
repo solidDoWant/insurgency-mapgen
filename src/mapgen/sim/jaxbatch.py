@@ -160,6 +160,7 @@ from mapgen.sim.jaxguns import (
     kit_used,
     magazines_carried,
     next_gun,
+    put_guns,
     racking_now,
     stray_chances,
     switch_guns,
@@ -3322,10 +3323,7 @@ class JaxEngagement:
             else (*(bullet_weapons or ()), *(name for name in secondary_weapons or () if name is not None))
         )
         self._punched, self._recoils = self._punch_tables(aim_punch, () if guns is None else self.gun_names)
-        aimed = [sights_of(name) for name in self.gun_names]
-        self._sights_seconds = jnp.asarray(
-            [(s.raise_seconds, s.lower_seconds) for s in aimed] or [(0.0, 0.0)], jnp.float32
-        )
+        self._sights_seconds = self._sights_table()
         self.params = params
         self.reactions = None if reactions is None else tuple(float(v) for v in reactions)
         self.rate_scales = None if rate_scales is None else tuple(float(v) for v in rate_scales)
@@ -3356,6 +3354,42 @@ class JaxEngagement:
         # The bullet-damage switch: rounds hit by hitbox and take read health (`mapgen.sim.jaxbullets`).
         self._bullets = self._bullet_model(bullet_weapons, secondary_weapons, theater, suppression=suppression)
         self.suppression = suppression
+
+    def _sights_table(self) -> Any:
+        """The seconds to raise and to lower the sights of each gun of the catalogue."""
+        aimed = [sights_of(name) for name in self.gun_names]
+        return jnp.asarray([(s.raise_seconds, s.lower_seconds) for s in aimed] or [(0.0, 0.0)], jnp.float32)
+
+    def refill(self, table: KitTable, rows: Sequence[int]) -> None:
+        """Plays `table`, which holds the catalogue of the old kit table with new guns in `rows` (`kit_table.write`). A
+        larger table makes every device table again; a table of the same size changes only those rows, so the compiled
+        steps stay."""
+        old, self.kit_table = self.kit_table, table
+        if old is None or self._guns is None or self._bullets is None:
+            raise ValueError("only an engagement with drawn kits takes other ones")
+        self.gun_names = tuple(gun.weapon for gun in table.names)
+        self._carry = jnp.asarray(self._gun_slots(), jnp.int32)
+        self._sights_seconds = self._sights_table()
+        grown = len(old.guns) != len(table.guns)
+        if not grown and not len(rows):
+            return
+        from mapgen.sim.kit_table import of_guns  # noqa: PLC0415 -- the kit table imports this module's hooks
+
+        at = np.asarray(rows, np.int64)
+        part = table if grown else of_guns(table, rows)
+        self._guns = gun_tables(table.guns) if grown else put_guns(self._guns, table.guns, rows)
+        # The bullet model stays the same object: the compiled steps read their inputs off it.
+        cycles = [float(g.played_cycle or 0.0) for g in part.guns]
+        self._bullets.put_rows(None if grown else at, part.bullets, cycles)
+        if self._punched is not None:
+            new = self._gun_recoils(tuple(gun.weapon for gun in part.names))
+
+            def put(kept: Any, value: Any) -> Any:
+                out = np.array(kept)
+                out[at] = np.asarray(value)
+                return jnp.asarray(out)
+
+            self._recoils = new if grown else jax.tree.map(put, self._recoils, new)
 
     def _bullet_model(
         self,
@@ -3923,10 +3957,20 @@ class JaxEngagement:
             return None, None
         if not guns:
             raise ValueError("the aim punch needs guns and `bullet_weapons`")
+        return jnp.asarray(np.asarray(aim_punch, bool)), JaxEngagement._gun_recoils(guns)
+
+    @staticmethod
+    def _gun_recoils(guns: Sequence[str]) -> Any:
+        """The recoil of each gun in the hands of one of the game's own bots."""
         # An empty hand and a launcher fire no bullets, so the recoil in their rows never plays.
         known = weapon_stats.load()["weapons"]
-        recoils = [weapon_stats.bot_recoil(w if w in known else min(known)) for w in guns]
-        return jnp.asarray(np.asarray(aim_punch, bool)), jax.tree.map(lambda *rows: jnp.stack(rows), *recoils)
+        names = [w if w in known else min(known) for w in guns]
+        row = {w: i for i, w in enumerate(dict.fromkeys(names))}
+        at = np.asarray([row[w] for w in names], np.int64)
+        return jax.tree.map(
+            lambda *rows: jnp.asarray(np.stack([np.asarray(r) for r in rows])[at]),
+            *(weapon_stats.bot_recoil(w) for w in row),
+        )
 
     def _punch_state(self, rounds: int, count: int) -> State:
         """The aim punch of agents that have not fired."""
@@ -4588,6 +4632,18 @@ class JaxPolicies:
             **self._stock_facts_state(batch, rounds),
         }
 
+    @staticmethod
+    def _shot_ranges(weapons: Sequence[str | None]) -> list[float]:
+        """How far a stock bot hears a shot of each weapon."""
+        table = weapon_stats.load()["weapons"]
+        other = fireperception.BOT_SHOT_RADIUS["rifle_automatic_fire"]
+        return [fireperception.BOT_SHOT_RADIUS.get(table.get(w or "", {}).get("class") or "", other) for w in weapons]
+
+    def refill(self, weapons: Sequence[str]) -> None:
+        """The guns of the catalogue changed (`JaxEngagement.refill`)."""
+        if self._stock_teams:
+            self._gun_range = jnp.asarray(self._shot_ranges(weapons), jnp.float32)
+
     def _stock_facts_state(self, batch: JaxBatch, rounds: int) -> State:
         """No shot yet of any agent, and the loudness of each gun of the catalogue to a stock bot; none without stock
         bots."""
@@ -4596,15 +4652,10 @@ class JaxPolicies:
         agents = batch.alive.shape[1]
         engagement = next((h for h in batch.hooks if isinstance(h, JaxEngagement)), None)
         weapons = engagement.gun_names if engagement is not None else ()
-        table = weapon_stats.load()["weapons"] if weapons else {}
-        classes = [table.get(w, {}).get("class") for w in weapons] or [None] * agents
-        other = fireperception.BOT_SHOT_RADIUS["rifle_automatic_fire"]
         light = np.array([np.mean(a.corner_light) for a in self.sim_map.areas], np.float32)
         self._nav_light = jnp.asarray(batch.padded(light, 1.0, (0,)))
         self._low = jnp.asarray(batch.padded(crouch_only(self.sim_map), False, (0,)))
-        self._gun_range = jnp.asarray(
-            [fireperception.BOT_SHOT_RADIUS.get(c or "", other) for c in classes], jnp.float32
-        )
+        self._gun_range = jnp.asarray(self._shot_ranges(weapons or [None] * agents), jnp.float32)
         return {
             f"{_STOCK}shot_time": np.full((rounds, agents), -np.inf, dtype=np.float32),
             f"{_STOCK}shot_target": np.full((rounds, agents), -1, dtype=np.int32),
@@ -5219,11 +5270,11 @@ class JaxPolicies:
         """Whether any gun of the batch has a flashlight or a laser, and then the fields they publish. With none, no
         light is computed. In the same way, whether any gun has rounds that draw a line."""
         tables = [h._guns for h in batch.hooks if isinstance(h, JaxEngagement) and h._guns is not None]
-        self._lights = self.fire_perception and any(
-            bool(np.any(np.asarray(t.flashlight)) or np.any(np.asarray(t.laser))) for t in tables
-        )
         # A hook that changes kits during a round can bring in a gun that the batch did not have at first.
         changes = any(getattr(h, "changes", False) for h in batch.hooks)
+        self._lights = self.fire_perception and (
+            changes or any(bool(np.any(np.asarray(t.flashlight)) or np.any(np.asarray(t.laser))) for t in tables)
+        )
         self._tracers = self.fire_perception and (changes or any(np.any(np.asarray(t.tracer)) for t in tables))
         if self._lights or self._tracers:
             # Lights, and the line of a tracer, are seen along open lines, whatever hides the body of their user.

@@ -1,8 +1,8 @@
 # The level-2 run with the rules of the game that are built. Those that are still off, with the reason, are listed in
 # `tests/sim/test_off_switches.py`. The run trains the stages of `level2env.LEVEL2_STAGES` in order;
-# the last one plays capture points, caches and counterattacks. Copy this file into an empty run folder as `config.yaml`,
-# and add `region_files`, the folder that `mapgen sim export-regions` wrote (or `corpus`). `level2_train_maps` and
-# `level2_holdout_maps` name other maps than the stock ones.
+# the last one plays capture points, caches and counterattacks, and its commander chooses the kits. Copy this file into an
+# empty run folder as `config.yaml`, and add `region_files`, the folder that `mapgen sim export-regions` wrote (or
+# `corpus`). `level2_train_maps` and `level2_holdout_maps` name other maps than the stock ones.
 #
 # The exams of the run play these switches too.
 seed: 1
@@ -20,3 +20,5 @@ level2:
   drawn_kits: true
   # Bots raise their sights to fire and to hold an angle.
   sights: true
+  # In the last stage the commander picks the class and the kit of each of its bots.
+  choose_kits: true

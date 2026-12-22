@@ -211,7 +211,7 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         semi_only=jnp.asarray([g.semi_only for g in guns]),
         next_draw_rate=floats("next_draw_rate"),
         previous_holster_rate=floats("previous_holster_rate"),
-        fits=jnp.asarray([[takes_magazines_of(g, other) for other in guns] for g in guns]),
+        fits=jnp.asarray(_fits(guns, guns)),
         silenced=jnp.asarray([g.silenced for g in guns]),
         shot_db=jnp.asarray([fireperception.shot_level(g.silenced, g.shot_db) for g in guns], jnp.float32),
         tracer=jnp.asarray([g.tracer for g in guns], jnp.int32),
@@ -224,6 +224,42 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         if any(g.melee_range is not None for g in guns)
         else None,
     )
+
+
+def _fits(guns: Sequence[Gun], others: Sequence[Gun]) -> np.ndarray[Any, np.dtype[np.bool_]]:
+    """Whether each gun takes the magazines of each of `others`. A catalogue repeats guns: each pair is asked once."""
+    row = {g: i for i, g in enumerate(dict.fromkeys(guns))}
+    column = {g: i for i, g in enumerate(dict.fromkeys(others))}
+    table = np.asarray([[takes_magazines_of(g, other) for other in column] for g in row], bool)
+    return table[np.asarray([row[g] for g in guns], np.int64)][:, np.asarray([column[g] for g in others], np.int64)]
+
+
+def put_guns(catalogue: GunTables, guns: Sequence[Gun], rows: Sequence[int]) -> GunTables:
+    """`catalogue`, the tables of `guns`, after the guns of `rows` changed. It gives what `gun_tables` makes
+    of all of `guns`, without going over the guns that stayed. The changed guns carry no more magazines than the tables
+    have room for."""
+    at = np.asarray(rows, np.int64)
+    changed = [guns[int(i)] for i in at]
+    new = gun_tables(changed)
+    room = catalogue.start_mags.shape[1]
+    if new.start_mags.shape[1] > room:
+        raise ValueError(f"a gun has {new.start_mags.shape[1]} magazines, and the tables have room for {room}")
+    out: dict[str, Any] = {}
+    for name, old, value in zip(GunTables._fields, catalogue, new, strict=True):
+        if old is None and value is None:
+            out[name] = None
+            continue
+        # Only a catalogue with a knife has a table for it.
+        kept = np.zeros((len(guns), *value.shape[1:]), value.dtype) if old is None else np.array(old)
+        if name == "fits":
+            kept[at], kept[:, at] = _fits(changed, guns), _fits(guns, changed)
+        elif name == "start_mags":
+            kept[at] = 0
+            kept[at, : value.shape[1]] = np.asarray(value)
+        else:
+            kept[at] = 0 if value is None else np.asarray(value)
+        out[name] = jnp.asarray(kept)
+    return GunTables(**out)
 
 
 def agent_tables(catalogue: GunTables, kit: Any) -> GunTables:
@@ -726,6 +762,7 @@ __all__ = [
     "magazines_carried",
     "next_gun",
     "put_away",
+    "put_guns",
     "racking_now",
     "rounds_carried",
     "spare_loads",
