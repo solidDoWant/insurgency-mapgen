@@ -2142,7 +2142,7 @@ rows:
   - id: w55.launcher_rounds
     rule: "Each launcher fires its own round: the RPG-7 and the AT4 a rocket each, the M203 and the GP-25 an HE or a smoke round."
     source: placeholder
-    value: "Not so at levels 1 and 2 yet: one environment plays one round type, the rocket of the RPG-7. An AT4 would fly as an RPG-7. The M203, the GP-25, the M79 and smoke rounds are not played there, and a drawn kit with an M79 has nothing to fire. Level 0 plays the M203 HE round and the RPG-7 in training."
+    value: "Half so at levels 1 and 2: the rocket of the kit flies, the RPG-7's or the AT4's, each with its own speeds and hand times (`launcher_flight.KIT_LAUNCHERS`). Damage, radius, arming and wobble are the same for both in the theater. A LAW has no row in the launcher table and flies as an RPG-7. The M203, the GP-25, the M79 and smoke rounds are not played there, and the kit draw leaves them out. Level 0 plays the M203 HE round and the RPG-7 in training."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
     parity_case: unguarded

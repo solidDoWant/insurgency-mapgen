@@ -116,7 +116,7 @@ from mapgen.sim.jaxmotor import (
 from mapgen.sim.jaxprotection import unshielded
 from mapgen.sim.jaxresupply import friendly_factor, in_own_spawn_zone, spawn_zone_table
 from mapgen.sim.jaxsuppression import BLAST_RISE as SUPPRESSION_RISE
-from mapgen.sim.launcher_flight import area_grid, area_under, flight_times
+from mapgen.sim.launcher_flight import area_grid, area_under, flight_times, kit_rounds
 from mapgen.sim.sightfield import RISE
 
 # The random stream of the launcher aim and spread draws (`jax.random.fold_in` of the tick's key).
@@ -838,6 +838,8 @@ class JaxExplosives(ExplosiveSettings):
             rects, heights, floor_grid = self._floor
             self._flight = (rects, heights, self._sight, jnp.asarray(flight_times(), f), floor_grid)
             self._aim_spread = jnp.asarray(self.aim_spread, f)
+            if "kit_launcher" in batch.state:
+                self._kit_flights = jnp.asarray([self.flight_values(r) for r in kit_rounds()], f)
         if "kit_explosives" in batch.state:
             table["count"] = np.array(batch.state["kit_explosives"][..., : len(self.kinds)], dtype=np.int32)
         # What each agent holds, for the observation: a resupply sets it back to the starting counts.
@@ -1267,6 +1269,7 @@ class JaxExplosives(ExplosiveSettings):
                     (batch._eyes(core)[shooter], core["launch_direction"][shooter])
                     if "launch_direction" in core
                     else None,
+                    self._kit_flights[core["kit_launcher"][shooter]] if "kit_launcher" in core else None,
                 )
 
             # A loop of at most one pass: a tick in which nobody fires a launcher works out no flight.

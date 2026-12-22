@@ -55,6 +55,11 @@ GRID_CELL: Final = 256.0
 INTERIM_LAUNCHER_SPREAD: Final = {"stand": 0.0, "move": 0.0, "aimed": 0.0}
 
 
+# The launchers that a kit can bring, in the order of ``kit_launcher`` in the core state. Both rockets have the same
+# damage, radius, arming and wobble (`launcher_table.json`); each flies with its own speeds.
+KIT_LAUNCHERS: Final = ("weapon_rpg7", "weapon_at4")
+
+
 @dataclass(frozen=True)
 class RoundValues:
     """The flight values of one launcher round (units, seconds)."""
@@ -133,6 +138,24 @@ def round_values(entity: str, rows: Mapping[str, Any] | None = None) -> RoundVal
             wobble_interval=value(projectile, "rocketwobblefrequency", 0.0),
         )
     raise LauncherTableError(f"no launcher in the table fires {entity}")
+
+
+def kit_rounds() -> tuple[RoundValues, ...]:
+    """The round of each of `KIT_LAUNCHERS`. One damage, one radius and one wobble serve them all, so a table in which
+    they differ is refused."""
+    table = load_table()
+    rows = [table[name] for name in KIT_LAUNCHERS]
+    rounds = tuple(round_values(row["entity"]) for row in rows)
+    shared = {
+        (
+            *(row["blast"][key]["value"] for key in ("detonatedamage", "detonatedamageradius")),
+            *(getattr(r, key) for key in ("wobble", "wobble_interval", "impact_seen_seconds", "dud_seen_seconds")),
+        )
+        for row, r in zip(rows, rounds, strict=True)
+    }
+    if len(shared) != 1:
+        raise LauncherTableError(f"{', '.join(KIT_LAUNCHERS)} share one damage and one wobble, and the table differs")
+    return rounds
 
 
 def spread_degrees(spread: Mapping[str, float]) -> tuple[float, float, float]:
@@ -326,6 +349,7 @@ def fly(  # noqa: PLR0917
 __all__ = [
     "GRID_CELL",
     "INTERIM_LAUNCHER_SPREAD",
+    "KIT_LAUNCHERS",
     "MAX_FLIGHT_TICKS",
     "STANCES",
     "SUBSTEPS",
@@ -334,6 +358,7 @@ __all__ = [
     "area_under",
     "flight_times",
     "fly",
+    "kit_rounds",
     "round_values",
     "row_of",
     "spread_degrees",

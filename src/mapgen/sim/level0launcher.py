@@ -17,6 +17,7 @@ import numpy as np
 
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import KINDS
+from mapgen.sim.launcher_flight import KIT_LAUNCHERS
 from mapgen.sim.level0guns import launcher_values
 from mapgen.sim.level0order import Order
 
@@ -36,12 +37,12 @@ class Hands(NamedTuple):
 class Times(NamedTuple):
     """The seconds of one launcher (`level0guns.launcher_values`). The put-away times end when the hands are free: the
     gun's own draw comes after them (`mapgen.sim.jaxguns.tick`). In the same way `take_out` starts when the gun is put
-    away, which takes the gun's holster time."""
+    away, which takes the gun's holster time. Numbers, or arrays with one value for each bot."""
 
-    take_out: float
-    put_away: float
-    put_away_after_fire: float
-    reload: float
+    take_out: Any
+    put_away: Any
+    put_away_after_fire: Any
+    reload: Any
 
 
 def times_of(row: str) -> Times:
@@ -52,6 +53,11 @@ def times_of(row: str) -> Times:
         raise ValueError(f"the put-away time of {row} includes the draw of the gun, which the engagement adds itself")
     away = values["switch_out_time"]
     return Times(values["switch_time"], away, values.get("switch_out_time_after_fire", away), values["reload_time"])
+
+
+def kit_times() -> Times:
+    """The times of each of `launcher_flight.KIT_LAUNCHERS`, as arrays."""
+    return Times(*(jnp.asarray(cell, jnp.float32) for cell in zip(*map(times_of, KIT_LAUNCHERS), strict=True)))
 
 
 def fresh(shape: tuple[int, ...]) -> Hands:

@@ -16,7 +16,11 @@ import pytest
 
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import ExplosiveCommand
+from mapgen.sim.jaxkits import JaxKits
+from mapgen.sim.kit_draw import DrawnKit
+from mapgen.sim.kit_table import table
 from mapgen.sim.launcher_flight import (
+    KIT_LAUNCHERS,
     area_grid,
     flight_times,
     fly,
@@ -30,6 +34,7 @@ from mapgen.sim.sightfield import solid_grid_of
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.support import BACKENDS, checkpoint_rules, new_batch
 from tests.sim.test_explosive_use import ALL_ON, _batch, _cache_map, _hook, _own, _tables
+from tests.sim.test_kit_table import POOL, RIFLEMAN
 from tests.sim.test_one_sight import _field
 
 GRENADE = {"frag": "grenade_m67", "smoke": "grenade_m18", "launcher": "grenade_m203_he"}
@@ -429,3 +434,30 @@ def test_a_rocket_that_meets_the_floor_of_the_field_stops_on_it() -> None:
     stop = _field_stop([], (float(down[0]), 0.0, float(down[2])))
     assert stop[0] == pytest.approx(200.0, abs=30.0)
     assert -1.0 <= stop[2] <= 8.0
+
+
+def test_each_rocket_of_a_kit_flies_with_its_own_speeds() -> None:
+    # Round 0 plays an RPG-7 and round 1 an AT4: the same shot, at the same area.
+    held = [DrawnKit(RIFLEMAN, "security", explosives=((name, 1),)) for name in KIT_LAUNCHERS]
+    bare = DrawnKit(RIFLEMAN, "security")
+    kits = table(POOL, [*held, bare], np.array([[[0], [2]], [[1], [2]]]), np.zeros((2, 2)))
+    assert kits.launchers.tolist() == [0, 1, 0]
+    sim = corridor_map()
+    agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))]
+    hook = _hook(
+        "jax",
+        _tables(sim),
+        [{}, {}],
+        [ExplosiveCommand(r, 2, 0, "launcher", 6) for r in range(2)],
+        features=ALL_ON,
+        definitions=ROCKET,
+    )
+    batch = new_batch(
+        "jax", sim, agents, seed=1, rounds=2, time_limit=30.0, hooks=(JaxKits(kits), hook), ends_on_arrival=False
+    )
+    for _ in range(12):
+        batch.step()
+    speeds = np.asarray(batch.hook_state[1]["launch_speed"])[:, 0]
+    tops = [load_table()[name]["projectile"]["rockettopspeed"]["value"] for name in KIT_LAUNCHERS]
+    assert tops == [2600, 3500]
+    np.testing.assert_allclose(speeds, tops, rtol=1e-3)

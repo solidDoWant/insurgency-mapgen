@@ -842,6 +842,7 @@ class Level0Hook:
         self.launcher_vector: Any = None
         if launcher is not None and level0 is not None and switches is not None and switches.launcher:
             self.launcher = level0launcher.times_of(launcher)
+            self._kit_times = level0launcher.kit_times()
             self._holsters = jnp.asarray([_holster_of(gun) for gun in gun_catalogue] or [0.0], jnp.float32)
             if switches.loadout_guns is not None:
                 self.launcher_vector = _launcher_vector(launcher, switches.loadout_guns, switches.loadout_bursts)
@@ -1854,7 +1855,11 @@ class Level0Hook:
         held = core["explosive_count"][p, level0launcher.LAUNCHER]
         free = core["hands_free_at"][p] <= now
         away = self._holsters[self._guns_in_hand(core)] if self.gun_catalogue else jnp.float32(0.0)
-        hands = level0launcher.step(hands, self.launcher, wants=asked, held=held, free=free, now=now, holster=away)
+        times = self.launcher
+        if "kit_launcher" in core:
+            # Each bot has the times of the launcher in its kit.
+            times = level0launcher.Times(*(cell[core["kit_launcher"][p]] for cell in self._kit_times))
+        hands = level0launcher.step(hands, times, wants=asked, held=held, free=free, now=now, holster=away)
         return hands, level0launcher.carried_out(orders, hands, now), area
 
     def _launch(self, core: State, hands: Any, area: Any, pressed: Any, now: Any) -> State:
