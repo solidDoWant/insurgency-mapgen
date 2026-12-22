@@ -641,10 +641,11 @@ _HOLSTERS: Final[Mapping[str, float]] = {
     **dict.fromkeys(("weapon_m9", "weapon_makarov"), 0.4571),
 }
 # The pistols of the class kits, measured with the engine check (``/workspace/ops-logs/3810/measure-pistols.json``):
-# the magazine reloads, the rack on give and the redraw. The measured
-# values win over the derived timing table's (`mapgen.sim.weapon_timings.MEASURED_CELLS`).
+# the magazine reloads, the rack on give and the redraw. The draw of the m9 is that of a later run, which counted 30
+# server ticks in a switch, as its view model has; the first run gave 32. The measured values win over the derived
+# timing table's (`mapgen.sim.weapon_timings.MEASURED_CELLS`).
 PISTOLS: Final[Mapping[str, Gun]] = {
-    "weapon_m9": _measured(tactical=1.968, empty=1.968, rack=0.4843, draw=0.4999),
+    "weapon_m9": _measured(tactical=1.968, empty=1.968, rack=0.4843, draw=0.4687),
     "weapon_makarov": _measured(tactical=2.140, empty=2.140, rack=0.4531, draw=0.4687),
 }
 # The measured gap from the end of a magazine reload to the first shot (the operator's engine check; the press time does

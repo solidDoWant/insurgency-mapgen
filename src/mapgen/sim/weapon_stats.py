@@ -642,8 +642,8 @@ def row(doc: Mapping[str, Any], weapon: str) -> Gun:
 
 def gun(doc: Mapping[str, Any], configured: Configured, *, kit_gear: bool = True) -> Gun:
     """The `Gun` the simulator plays for the configured weapon: its `row`, with the reloads and rack time it lacks
-    filled in from `stand_in` by `mapgen.sim.kits.kit_guns`, then the upgrades' magazine and rates
-    (`mapgen.sim.guns.with_rates`). Without `kit_gear` it has the ammunition of a player with no vest."""
+    filled in from `stand_in` by `mapgen.sim.kits.kit_guns`, then the upgrades' magazine, rates
+    (`mapgen.sim.guns.with_rates`) and choke. Without `kit_gear` it has the ammunition of a player with no vest."""
     weapon = configured.weapon
     if configured.weapon_class == MELEE_CLASS:
         return row(doc, weapon)
@@ -687,6 +687,8 @@ def gun(doc: Mapping[str, Any], configured: Configured, *, kit_gear: bool = True
         flashlight=FLASHLIGHT in configured.abilities,
         laser=LASER in configured.abilities,
         length=configured.length,
+        # A choke narrows both angles of the spread.
+        spread=played.spread * rates[SPREAD_KEY],
     )
     return kits.with_vest(played, weapon, KIT_GEAR, doc[SLOTS_KEY]) if kit_gear else played
 
