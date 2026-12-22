@@ -163,3 +163,16 @@ def test_level_two_plays_the_protection_and_a_region_without_a_real_spawn_zone_d
     region = _env()
     assert "protected" not in region.batch.state
     assert not np.asarray(region.observation().own_protected).any()
+
+
+def test_a_round_starts_when_the_wait_before_it_is_over() -> None:
+    env = Level2Env(_sim(), CONFIG, 5)
+    states = env.batch.hook_state
+    clock = next(own for own in states if "deadline" in own)
+    protection = next(own for own in states if "spawn_tick" in own)
+    waited = round(env.settings.preround_time / TICK)
+    assert waited == round(15.0 / TICK)
+    assert env.batch.tick == 0
+    # The players spawned at the start of the wait, and none of the round's own time has passed.
+    assert (np.asarray(protection["spawn_tick"]) == -waited).all()
+    assert (np.asarray(clock["deadline"]) == round(env.settings.round_time / TICK)).all()

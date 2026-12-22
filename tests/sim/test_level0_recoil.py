@@ -115,6 +115,19 @@ def test_the_aim_punch_waits_for_the_delay_then_decays_faster_with_the_shot_coun
     assert int(ends.shots) == 0  # long past the delay and the reset time
 
 
+def test_the_view_does_not_come_back_after_a_burst() -> None:
+    st, up = _state(), 0.0
+    for shots in (1, 1, 1, 1, 1, 0, 0):
+        st, turned = lr.after_shots(_table(), st, jnp.int32(shots), KEY, 0.1)
+        up += float(turned[1])
+    assert up > 1.0
+    # The game brings the view back only for a player with a controller. A puppet's stayed for the 0.5 s it was watched.
+    for _ in range(50):
+        st, turned = lr.after_shots(_table(), st, jnp.int32(0), KEY, 0.1)
+        assert np.asarray(turned).tolist() == [0.0, 0.0]
+    assert float(st.pitch) == 0.0  # the aim punch does come back
+
+
 def test_the_shot_count_resets_only_after_the_delay_and_the_reset_time() -> None:
     table = _table()
     kept, _ = lr.after_shots(table, _state(0.0, 3, 0.5), jnp.int32(0), KEY, 0.1)  # 0.6 s: under 0.12 + 0.5

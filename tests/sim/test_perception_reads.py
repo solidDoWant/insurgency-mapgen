@@ -41,3 +41,9 @@ def test_no_stock_map_turns_night_lighting_on() -> None:
     maps = READS["nightlighting"]["maps"]
     assert sorted(maps) == sorted(STOCK_MAPS)
     assert not any(maps.values())
+
+
+def test_no_stock_map_has_a_brush_that_stops_one_team() -> None:
+    maps = READS["team_blockers"]["maps"]
+    assert sorted(maps) == sorted(STOCK_MAPS)
+    assert not any(maps.values())
