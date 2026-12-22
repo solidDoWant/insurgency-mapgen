@@ -722,6 +722,7 @@ class StockFacts(NamedTuple):
     stock bots (`mapgen.sim.climbs.movement_of`) gets it."""
 
     agent_alive: Any  # A
+    agent_eyes: Any  # A x 3: where each agent's eyes are
     agent_area: Any  # A: the nav area id each agent is in
     health: Any  # P: the exact health
     shot_time: Any  # A: when the agent last fired, -inf before its first shot

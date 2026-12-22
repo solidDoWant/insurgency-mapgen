@@ -6494,6 +6494,23 @@
       "note": "Seconds the head must be still before a shot, by range in units, with a straight line between the two; none below point_blank."
     },
     {
+      "name": "stock_bot.rockets",
+      "expected": {
+        "every": 1.0,
+        "farther_than": 1200.0,
+        "cluster": 2,
+        "radius": 460.0,
+        "grace": 20.0,
+        "aim": 0.5,
+        "limit": 4.0,
+        "after": 0.75,
+        "again": 3.0
+      },
+      "source": "server_library",
+      "key": "CINSBotFireRPG",
+      "note": "When a stock bot fires a rocket at a group of players (with CINSBotTacticalMonitor::Update and the defaults of ins_bot_rpg_*): seconds between looks, the range beyond which it fires, players and radius of a group, seconds since a player's spawn, and seconds until the shot, until it gives up, after the shot and between two tries."
+    },
+    {
       "name": "stock_bot.guard",
       "expected": {
         "seconds": [

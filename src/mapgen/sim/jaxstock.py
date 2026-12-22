@@ -58,7 +58,10 @@ import numpy as np
 from mapgen.model.nav import HidingSpotFlag
 from mapgen.sim import bullet_damage, bullet_hits, live_classes
 from mapgen.sim.climbs import stock_bot_policy
-from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
+from mapgen.sim.explosive_use import LAUNCHER
+from mapgen.sim.hullfield import HULL_HALF_WIDTH
+from mapgen.sim.jaxbatch import STAND_EYE_HEIGHT, JaxPolicies, JaxTeam, bodies_beside_lines
+from mapgen.sim.jaxguns import BODY_RADIUS, DRAW_SECONDS
 from mapgen.sim.jaxmotor import scripted_reload
 from mapgen.sim.jaxscripted import (
     AttackTables,
@@ -69,6 +72,7 @@ from mapgen.sim.jaxscripted import (
     jax_params,
     scripted_attackers,
 )
+from mapgen.sim.level0guns import launcher_values
 from mapgen.sim.limits import MIN_REACTION
 from mapgen.sim.map import SimArea, SimMap, SimZone
 from mapgen.sim.policy import STANCES, Policy, StageState, StockFacts, TeamObservations, TeamOrders, new_lives
@@ -154,6 +158,23 @@ DESIRED_RANGE: Final = 1200.0
 MAX_RANGE: Final = 3600.0
 # An idle bot decides anew this often whether it guards a spawn point (`idle_draw`).
 IDLE_SLOT: Final = 4.0
+
+# Rockets (`CINSBotTacticalMonitor::Update`, `CINSBotFireRPG`, with the game's settings `ins_bot_rpg_*`, which our
+# servers leave alone). Once in this many seconds a bot that sees an enemy and holds a rocket launcher looks whether the
+# enemy is farther away than `ROCKET_FROM` units, and whether at least `ROCKET_CLUSTER` of them, each in the game for
+# `ROCKET_GRACE` seconds, stand within `ROCKET_RADIUS` units of that one. The game counts players that no bot sees.
+ROCKET_EVERY: Final = 1.0
+ROCKET_FROM: Final = 1200.0
+ROCKET_CLUSTER: Final = 2
+ROCKET_RADIUS: Final = 460.0
+ROCKET_GRACE: Final = 20.0
+# It stands, takes the launcher out and aims. It fires no sooner than `ROCKET_AIM` seconds after it began, and only with
+# the enemy in sight. It gives up after `ROCKET_LIMIT`. It holds its fire for `ROCKET_AFTER` seconds after the shot. It
+# begins no second try within `ROCKET_AGAIN` seconds of the first.
+ROCKET_AIM: Final = 0.5
+ROCKET_LIMIT: Final = 4.0
+ROCKET_AFTER: Final = 0.75
+ROCKET_AGAIN: Final = 3.0
 
 _CROUCH = STANCES.index("crouch")
 # How a bot that attacks in place holds itself: the shares of `STANCES` at two distances to its target, a straight line
@@ -353,6 +374,14 @@ class StockState(NamedTuple):
     look_at: Any  # P x 3: the place on the ground its head turns to while it sees no enemy
     look_until: Any  # when that look ends, -inf for none
     look_first: Any  # bool: only a look of the same rank ends it early, which a sound of footsteps is not
+    # A: since when each agent lives (inf while it is dead), for all of the team's bots alike.
+    alive_since: Any
+    # P: when the bot looks for a rocket target again, when it began its last try, whether it still holds the round of
+    # that try, and until when it holds the fire of its gun.
+    rocket_look: Any
+    rocket_since: Any
+    rocket_up: Any
+    rocket_busy: Any
 
 
 def stock_state(players: int, agents: int | None = None) -> StockState:
@@ -393,6 +422,11 @@ def stock_state(players: int, agents: int | None = None) -> StockState:
         look_at=jnp.zeros((players, 3), jnp.float32),
         look_until=jnp.full(players, -jnp.inf, jnp.float32),
         look_first=jnp.zeros(players, jnp.bool_),
+        alive_since=jnp.full(agents or players, jnp.inf, jnp.float32),
+        rocket_look=jnp.full(players, -jnp.inf, jnp.float32),
+        rocket_since=jnp.full(players, -jnp.inf, jnp.float32),
+        rocket_up=jnp.zeros(players, jnp.bool_),
+        rocket_busy=jnp.full(players, -jnp.inf, jnp.float32),
     )
 
 
@@ -619,6 +653,7 @@ def no_facts(obs: TeamObservations) -> StockFacts:
     areas = jnp.full(agents, -1, jnp.int32).at[obs.players].set(obs.nav_area)
     return StockFacts(
         agent_alive=jnp.ones(agents, jnp.bool_),
+        agent_eyes=obs.positions + jnp.asarray([0.0, 0.0, STAND_EYE_HEIGHT], jnp.float32),
         agent_area=areas,
         health=jnp.zeros(players, jnp.float32),
         shot_time=jnp.full(agents, -jnp.inf, jnp.float32),
@@ -771,6 +806,74 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
     renew_at = jnp.where(renews, now + settings.tracking * _between(HEAD_RENEWS, draws[:, 2]), state.renew_at)
     aim = _Aim(target.astype(jnp.int32), since, steady, burst, burst_end, still, off, drift, renew_at, bearing, posture)
     return fires, aim_error(distance, stance, off), aim
+
+
+class _Rocket(NamedTuple):
+    """The fields of `StockState` that a bot's launcher keeps."""
+
+    alive_since: Any
+    rocket_look: Any
+    rocket_since: Any
+    rocket_up: Any
+    rocket_busy: Any
+
+
+@functools.cache
+def _rocket_times() -> tuple[float, float]:
+    """The seconds from the start of a try until the RPG-7 can fire, and from its shot until the bot has its gun again:
+    the engine's waits, and the measured switches of the launcher where they last longer."""
+    values = launcher_values("weapon_rpg7")
+    away = values.get("switch_out_time_after_fire", values["switch_out_time"]) + DRAW_SECONDS
+    return max(ROCKET_AIM, values["switch_time"]), max(ROCKET_AFTER, away)
+
+
+def _mate_before(obs: TeamObservations, facts: StockFacts, threat: Any) -> Any:
+    """Whether a living teammate's body is on the thin line from each bot's eye to the eye of its `threat` (P), the
+    game's test before a shot of any weapon. One whose hull overlaps the bot's is not in the way, as with bullets."""
+    eyes, feet = facts.agent_eyes, obs.positions
+    own = eyes[obs.players]
+    on_line = bodies_beside_lines(feet, eyes, own, (eyes[threat] - own)[None])[0] < BODY_RADIUS**2
+    apart = jnp.abs(feet[obs.players][:, None, :2] - feet[None, :, :2]).max(axis=-1) >= 2 * HULL_HALF_WIDTH
+    mates = facts.agent_alive & jnp.zeros(feet.shape[0], jnp.bool_).at[obs.players].set(True)
+    return (on_line & apart & mates).any(axis=1)
+
+
+def _fire_rocket(  # noqa: PLR0917 - the pieces of one call
+    obs: TeamObservations, facts: StockFacts, state: StockState, foes: Any, sees: Any, threat: Any
+) -> tuple[Any, Any, _Rocket]:
+    """Whether each bot (P) fires a rocket now, at the area of its `threat`, whether it is busy with its launcher, and
+    what it keeps. The hook of the explosives fires the round and takes it off the kit."""
+    now, count = obs.time, obs.alive.shape[0]
+    since = jnp.where(facts.agent_alive, jnp.minimum(state.alive_since, now), jnp.inf)
+    live = obs.alive & obs.active
+    if obs.explosives is None:
+        no = jnp.zeros(count, jnp.bool_)
+        return no, no, _Rocket(since, state.rocket_look, state.rocket_since, no, state.rocket_busy)
+    up_after, away = _rocket_times()
+    held = obs.explosives[:, LAUNCHER] > 0
+    began = jnp.where(live, state.rocket_since, -jnp.inf)
+    busy_until = jnp.where(live, state.rocket_busy, -jnp.inf)
+    # A try under way: the shot, or its end.
+    up = state.rocket_up & live & held & (now - began <= ROCKET_LIMIT + _SLACK)
+    shoots = up & sees & (now - began >= up_after - _SLACK) & ~_mate_before(obs, facts, threat)
+    given_up = state.rocket_up & live & held & ~up
+    # A new try.
+    looks = live & held & sees & ~state.rocket_up & (now >= state.rocket_look - _SLACK)
+    at = obs.positions[threat]
+    near = jnp.linalg.norm(obs.positions[None] - at[:, None], axis=-1) <= ROCKET_RADIUS
+    settled = foes & (now - since > ROCKET_GRACE)
+    crowd = (near & settled[None]).sum(axis=1) >= ROCKET_CLUSTER
+    far = jnp.linalg.norm(at - obs.positions[obs.players], axis=-1) > ROCKET_FROM
+    begins = looks & crowd & far & (now - began >= ROCKET_AGAIN - _SLACK) & (now >= busy_until - _SLACK)
+    busy_until = jnp.where(shoots | given_up, now + away, busy_until)
+    kept = _Rocket(
+        since,
+        jnp.where(looks, now + ROCKET_EVERY, jnp.where(live, state.rocket_look, -jnp.inf)),
+        jnp.where(begins, now, began),
+        begins | (up & ~shoots),
+        busy_until,
+    )
+    return shoots, live & (kept.rocket_up | (now < busy_until)), kept
 
 
 def stock_defenders(tables: StockTables) -> PolicyFn:
@@ -1074,6 +1177,9 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         know.seen_for[who],
         jnp.concatenate([draws[:, 7:9], jax.random.uniform(jax.random.fold_in(key, 2), (count, 2))], axis=1),
     )
+    rockets, busy, rocket = _fire_rocket(obs, facts, state, foes, sees, threat)
+    # With the launcher in its hands a bot stands and fires no gun. It still looks at its enemy.
+    area, fires = jnp.where(busy, -1, area), fires & ~busy
     calm = jnp.ones(count, jnp.bool_) if obs.suppression is None else obs.suppression < STANDS_FROM
     fights_in = attack_stance(jnp.where(calm, aim.posture, 0), area, obs.nav_area)
     orders = TeamOrders(
@@ -1088,6 +1194,10 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         aim_error=error,
         aim_group=jnp.full(count, GUT, jnp.int32),
         look=jnp.concatenate([(live & ~sees & (now < look.look_until - _SLACK))[:, None], look.look_at], axis=1),
+        throw_kind=None if obs.explosives is None else jnp.where(rockets, LAUNCHER, -1).astype(jnp.int32),
+        throw_area=None
+        if obs.explosives is None
+        else jnp.where(rockets, facts.agent_area[threat], -1).astype(jnp.int32),
     )
     new = StockState(
         mode=mode.astype(jnp.int32),
@@ -1099,6 +1209,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         **know._asdict(),
         **aim._asdict(),
         **look._asdict(),
+        **rocket._asdict(),
         drawn=drawn,
         look_after=look_after,
         health=facts.health,
