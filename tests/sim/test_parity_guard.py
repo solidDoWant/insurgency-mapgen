@@ -296,7 +296,7 @@ def _own_health(health: float, level: str) -> float:
 
 
 def _rack_wait(level: str) -> float:
-    """The steps a spawned gun is ready after its rack time."""
+    """The rack time of the same spawned gun in seconds, plus 100 for each step the gun is ready after it."""
     wait = {"level0": world.rack_wait_level0, "level1": world.rack_wait_level1, "level2": world.rack_wait_level2}
     return wait[level]()
 
@@ -333,7 +333,7 @@ RULES: dict[str, tuple[Callable[[str], float], float]] = {
     "reload_to_fire_gap": (_reload_to_fire_gap, 0.0),
     "ammo_count_after_reload": (_count_after_reload, 0.0),
     "pickup_search": (_pickup_search, 0.0),
-    "spawn_rack_wait": (_rack_wait, 0.0),
+    "spawn_rack_wait": (_rack_wait, 1e-5),
     "recoil_view_climb": (_recoil_climb, 0.3),
     # Level 1 plays a round's punch one step after the round, so its punch after a fixed count of steps reads a
     # little under level 0's.
@@ -396,10 +396,16 @@ def _cases() -> list[object]:
     return cases
 
 
+@functools.cache
+def _reference(rule: str) -> float:
+    """Level 0's outcome of `rule`, measured once for all the cases that compare with it."""
+    return RULES[rule][0]("level0")
+
+
 @pytest.mark.parametrize(("rule", "level"), _cases())
 def test_a_level_gives_the_outcome_level_0_gives_for_the_same_situation(rule: str, level: Level) -> None:
     measure, tolerance = RULES[rule]
-    reference, other = measure("level0"), measure(level)
+    reference, other = _reference(rule), measure(level)
     assert other == pytest.approx(reference, abs=tolerance), f"{rule}: level 0 {reference}, {level} {other}"
 
 
@@ -418,14 +424,14 @@ MOVEMENT_RULES = (
 @pytest.mark.parametrize("rule", MOVEMENT_RULES)
 def test_level_1s_scripted_team_moves_as_level_0_does(rule: str) -> None:
     measure, tolerance = RULES[rule]
-    reference, other = measure("level0"), measure("level1_opponent")
+    reference, other = _reference(rule), measure("level1_opponent")
     assert other == pytest.approx(reference, abs=tolerance), f"{rule}: level 0 {reference}, opponent {other}"
 
 
 @pytest.mark.parametrize("rule", MOVEMENT_RULES)
 def test_level_2s_defender_moves_as_level_0_does(rule: str) -> None:
     measure, tolerance = RULES[rule]
-    reference, other = measure("level0"), measure("level2_defender")
+    reference, other = _reference(rule), measure("level2_defender")
     assert other == pytest.approx(reference, abs=tolerance), f"{rule}: level 0 {reference}, defender {other}"
 
 

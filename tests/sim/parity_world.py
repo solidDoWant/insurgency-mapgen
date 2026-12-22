@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import explosives, level0env
+from mapgen.sim import explosives, level0draw, level0env, level0weapons
 from mapgen.sim import sight as sightrule
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import DEFAULT_SMOKE_LIFE_TICKS
@@ -987,15 +987,24 @@ RACK_STEPS_LIMIT = 100  # longer than any rack time
 
 
 def _rack_measure(rack: float, step: Any) -> float:
-    """How many steps after its rack time of `rack` seconds a spawned gun is ready. `step` plays one step with the
-    trigger released and returns the gun's remaining wait."""
+    """The rack time `rack` of a spawned gun in seconds, plus 100 for each step the gun is ready after it. `step` plays
+    one step with the trigger released and returns the gun's remaining wait."""
     assert rack > TICK, "the gun has no rack time to wait"
     steps = next((n for n in range(1, RACK_STEPS_LIMIT + 1) if step() <= 0.0), RACK_STEPS_LIMIT)
-    return float(steps - np.ceil(rack / TICK - 1e-3))
+    return float(100.0 * (steps - np.ceil(rack / TICK - 1e-3)) + rack)
+
+
+def _only_draw(weapon: str) -> level0draw.Pool:
+    """Level 0's weapon pool with every chance on `weapon`, with no upgrade and its stats unscaled."""
+    drawn = level0weapons.pool()
+    assert weapon in drawn.weapons, f"level 0 never draws {weapon}"
+    chances = tuple(float(w == weapon) for w in drawn.weapons)
+    return replace(drawn, chances=chances, perturbation=(1.0, 1.0), upgrade_share=0.0)
 
 
 def rack_wait_level0() -> float:
-    """Level 0's learner, with the weapon draw, from its spawn."""
+    """Level 0's learner from its spawn, with the weapon draw giving the gun the first attacker of levels 1 and 2
+    holds."""
     config = level0env.Level0Config(
         batch=2,
         episode_seconds=RACK_STEPS_LIMIT * TICK,
@@ -1006,7 +1015,10 @@ def rack_wait_level0() -> float:
         weapon_draw=True,
         map_seeds=1,
     )
-    state, obs = level0env.reset(jax.random.key(3), config)
+    only = _only_draw(attacker_weapons(1)[0])
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(level0weapons, "pool", lambda: only)
+        state, obs = level0env.reset(jax.random.key(3), config)
     stepper = jax.jit(level0env.step)
     rack = float(np.asarray(state.gun["wait"])[0, 0])
     assert rack == pytest.approx(float(np.ravel(state.gun_table.rack)[0]))
