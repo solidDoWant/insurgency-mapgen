@@ -1708,6 +1708,35 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(Path(call["times"]).parent, Path(call["tmpdir"]))
         self.assertEqual(list(self.scratch.iterdir()), [])
 
+    def test_master_sim_steps_run_one_at_a_time_beside_the_polls_and_only_when_switched_on(self):
+        script = self.scratch.parent / "step.py"
+        script.write_text(
+            "import pathlib, sys, time\n"
+            "folder = pathlib.Path(sys.argv[sys.argv.index('--folder') + 1])\n"
+            "with open(folder / 'steps', 'a') as f: f.write('x')\n"
+            "print('it started', flush=True)\n"
+            "while not (folder / 'go').exists(): time.sleep(0.01)\n"
+            "sys.exit(3)\n"
+        )
+        folder = self.repo / ".pm" / "master-sim"
+        with mock.patch.object(s, "MASTER_SIM_SCRIPT", script):
+            self.sched.step_master_sim()
+            self.assertIsNone(self.sched.master_sim_proc)
+            self.sched.cfg["master_sim"] = {"enabled": True, "every_s": 0}
+            self.sched.step_master_sim()
+            first = self.sched.master_sim_proc
+            self.addCleanup(first.kill)
+            self.sched.step_master_sim()
+            self.assertIs(self.sched.master_sim_proc, first)
+            (folder / "go").touch()
+            first.wait(20)
+            self.sched.step_master_sim()
+            self.sched.master_sim_proc.wait(20)
+        self.assertEqual((folder / "steps").read_text(), "xx")
+        events = [json.loads(line) for line in self.sched.event_log.read_text().splitlines()]
+        step = next(e for e in events if e["event"] == "master_sim")
+        self.assertEqual((step["rc"], step["line"]), (3, "it started"))
+
     def test_sweep_removes_only_old_unowned_scratch(self):
         old = time.time() - 7 * 3600
         for name in ("venv-i1", "w12", "tmp.abc", "nix-shell.1", "job-dead", "job-live", "keep-me"):

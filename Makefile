@@ -306,6 +306,7 @@ perf: ## Time each sim path on a small fixed workload and print the rates (CI `p
 # (script_tests in tests/ci/select_tests.py). tests/ci fails when a scripts/**/*_test.* file is missing here.
 SCRIPT_TESTS := scripts/acceptance-scoreboard_test.py
 SCRIPT_TESTS += scripts/agents/master-sim-run_test.py
+SCRIPT_TESTS += scripts/agents/master-sim_test.py
 SCRIPT_TESTS += scripts/agents/pytest-capped_test.sh
 SCRIPT_TESTS += scripts/agents/pytest-remote-inner_test.sh
 SCRIPT_TESTS += scripts/agents/pytest-remote_test.sh

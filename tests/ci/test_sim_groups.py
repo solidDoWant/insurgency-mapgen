@@ -53,7 +53,10 @@ def test_the_master_simulator_run_has_the_files_of_every_simulator_stage() -> No
     pinned = sg.pinned_files((sg.ROOT / "Makefile").read_text())
     in_groups = {f for g in sg.shard() for f in g}
     assert in_groups < set(files)
-    assert set(files) - in_groups <= pinned
+    smoke = {f for f in files if f.startswith("tests/smoke/")}
+    assert smoke
+    assert set(files) - in_groups - smoke <= pinned
+    assert set(sg.EXTRA_FILES) < set(files)
     assert not set(files) & sg.paused()
     assert "tests/sim/test_calibrate_pipeline.py" in files
     assert "tests/sim/test_metric_help.py" not in files

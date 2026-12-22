@@ -83,6 +83,7 @@ SCRIPT = Path(__file__).resolve()
 GUARD_SCRIPT = SCRIPT.with_name("master_guard.py")
 WATCH_SCRIPT = SCRIPT.with_name("stage_watch.py")
 TIME_BOX_SCRIPT = SCRIPT.with_name("time-box.py")
+MASTER_SIM_SCRIPT = SCRIPT.with_name("master-sim.py")
 DEFAULT_REPO_DIR = SCRIPT.parents[2]
 
 # Exit code asking scheduler-loop.sh to restart at once (the script changed).
@@ -204,6 +205,8 @@ DEFAULT_CONFIG = {
     "master_guard": {"enabled": True, "dry_run": False, "every_s": 120, "commits": 10, "history_commits": 100},
     # Reports slow master stages in one ci-health issue (stage_watch.py, docs/dev/ci-guard.md). It only reports.
     "stage_watch": {"enabled": True, "every_s": 600, "commits": 100, "fetch_per_step": 30},
+    # Master's simulator tests on the test runner (master-sim.py, docs/dev/ci-guard.md). Off until the operator turns it on.
+    "master_sim": {"enabled": False, "every_s": 60},
     # A worker that handed back `wait-pr` on its own PR after a failed check is not started again for the same
     # failure (same head, same failed check runs) until this many seconds pass.
     "wait_own_pr_s": 1800,
@@ -1969,6 +1972,7 @@ class Scheduler:
         self.code_hash = self.dir_hash(self.code_dir)
         self.once = False
         self.last_plan: Plan | None = None
+        self.master_sim_proc: subprocess.Popen | None = None
         self.last_queue: list = []
         self.heads: dict = {}  # pr -> head sha, from the latest snapshot
         self.reports: dict = {}
@@ -3096,6 +3100,27 @@ class Scheduler:
         except Exception as err:  # noqa: BLE001 - GitHub hiccup: the next poll tries again
             self.event("github_error", op="stage_watch", error=str(err)[:500])
 
+    def step_master_sim(self) -> None:
+        """Starts one step of master-sim.py as its own process, so a slow ssh never holds up a poll. The next poll
+        logs what the step before it said."""
+        cfg = self.cfg["master_sim"]
+        proc = self.master_sim_proc
+        if proc is not None:
+            if proc.poll() is None:
+                return  # its own commands have time limits
+            self.master_sim_proc = None
+            with open(self.pm / "master-sim" / "step.log") as f:
+                text = f.read().strip()
+            if text or proc.returncode:
+                self.event("master_sim", rc=proc.returncode, line=text[-1000:])
+        if not cfg["enabled"] or self.dry_run or not (self.once or self.due("master_sim", cfg["every_s"])):
+            return
+        (self.pm / "master-sim").mkdir(parents=True, exist_ok=True)
+        with open(self.pm / "master-sim" / "step.log", "w") as out:
+            self.master_sim_proc = subprocess.Popen(
+                [sys.executable, str(MASTER_SIM_SCRIPT), "--folder", str(self.pm / "master-sim")],
+                cwd=self.repo, stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
+
     def resume_guard(self) -> None:
         """Restarts a stopped master guard when the operator creates `.pm/GUARD_RESUME`. The state is edited in
         memory, because a hand edit of the state file is overwritten by the next save."""
@@ -3365,6 +3390,7 @@ class Scheduler:
         if not (stop or pause):
             self.guard_master()
             self.watch_stages(snap)
+            self.step_master_sim()
 
         # CI re-runs need no slot.
         if not blocked_by:

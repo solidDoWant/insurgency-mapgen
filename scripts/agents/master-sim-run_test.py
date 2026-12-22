@@ -182,11 +182,17 @@ class Runs(unittest.TestCase):
         old = time.time() - (msr.KEEP_DAYS + 1) * 86400
         os.utime(self.home / "passed" / "key-a", (old, old))
         os.utime(self.home / "logs" / "c1", (old, old))
+        (self.home / "jax").mkdir()
+        for name, at in (("old", old), ("new", time.time())):
+            (self.home / "jax" / name).write_text("code")
+            os.utime(self.home / "jax" / name, (at, at))
         msr.prune(self.home)
         self.assertEqual(list((self.home / "passed").iterdir()) + list((self.home / "logs").iterdir()), [])
         self.assertTrue((self.home / "results" / "c1.json").exists())
+        self.assertEqual([p.name for p in (self.home / "jax").iterdir()], ["new"])
 
 
+ROOT = Path(__file__).resolve().parents[2]
 PINNED = "tests/sim/test_parity_guard.py"  # one of SIM_PINNED_TESTS in tests/ci/select_tests.py
 
 
@@ -314,6 +320,41 @@ class Trees(unittest.TestCase):
         self.script(self.commit)
         (self.tree / "src/mapgen/sim/core.py").write_text("X = 1\n")
         self.assertEqual(self.script(self.save())[1], [PINNED])
+
+    def test_another_checkout_never_writes_into_masters_compiled_programs(self):
+        pytest = self.tree / ".venv" / "bin" / "pytest"
+        pytest.write_text('#!/bin/sh\necho code >"$JAX_COMPILATION_CACHE_DIR/program"\n')
+        self.script(self.commit)
+        self.assertFalse((self.home / ".cache/master-sim/jax").exists())
+        self.assertTrue((self.home / ".cache/jax-tests/program").exists())
+
+    def test_a_run_of_its_own_checkout_uses_masters_compiled_programs_and_shares_them_at_the_end(self):
+        for source in (Path(SPEC.origin), *(ROOT / "tests" / "ci").glob("*.py")):
+            copy = self.tree / source.relative_to(ROOT)
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_bytes(source.read_bytes())
+        pytest = self.tree / ".venv" / "bin" / "pytest"
+        pytest.write_text(
+            '#!/bin/sh\necho code >"$JAX_COMPILATION_CACHE_DIR/program"; ls "$HOME/.cache/jax-tests" >>"$HOME/ran"\n'
+        )
+        commit = self.save()
+        (self.home / ".cache/jax-tests").mkdir(parents=True)
+        own = [sys.executable, str(self.tree / Path(SPEC.origin).relative_to(ROOT)), commit, "tests/sim/test_a.py"]
+        done = msr.subprocess.run(own, env=self.environment(), capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((self.home / "ran").read_text(), "")  # nothing is shared while the tests run
+        for folder in ("master-sim/jax", "jax-tests"):
+            self.assertEqual((self.home / ".cache" / folder / "program").read_text(), "code\n")
+
+    def test_the_programs_of_master_are_copied_without_replacing_any(self):
+        source, target = self.home / "from", self.home / "to"
+        source.mkdir()
+        (source / "new").write_text("master")
+        (source / "both").write_text("master")
+        target.mkdir()
+        (target / "both").write_text("other")
+        msr.share_programs(source, target)
+        self.assertEqual({p.name: p.read_text() for p in target.iterdir()}, {"new": "master", "both": "other"})
 
     def test_a_run_of_given_files_is_partial(self):
         done, ran = self.script(self.commit, "tests/sim/test_b.py")
