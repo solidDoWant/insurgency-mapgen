@@ -9,6 +9,7 @@ from typing import Any
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim import weapon_stats
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.guns import GUNS, Gun
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement, JaxPolicies, JaxTeam
@@ -140,6 +141,22 @@ def test_a_wall_hides_a_far_shot_that_is_heard_in_the_open() -> None:
     # 7700 is inside the 8090 units of a gunshot in the open and outside the 7485 of one behind a wall.
     assert _heard_at_7700(silenced=False, sight=8)
     assert not _heard_at_7700(silenced=False, sight=4)
+
+
+def test_an_asval_is_not_heard_where_a_silenced_rifle_is() -> None:
+    # 3010 units away: inside the 7195 of a silenced shot, outside the 1800 of the asval's own quiet sound.
+    doc = weapon_stats.load()
+    empty = replace(GUNS["weapon_m4a1"], magazine=0, spares=0)
+    rifle = replace(GUNS["weapon_m4a1"], silenced=True)
+    for quiet in (False, True):
+        asval = weapon_stats.gun(doc, weapon_stats.configure(doc, "weapon_asval"))
+        gun = replace(rifle, shot_db=asval.shot_db) if quiet else rifle
+        batch = _batch(perceive=True, sim_map=_stretched(4.3, 8), guns=[empty, empty, gun])
+        for _ in range(40):
+            batch.step()
+        assert np.all(np.asarray(batch.hook_state[0]["gun_clip"])[:, 2] < 30)  # it fired
+        heard = ~np.isnan(_seen_by_attackers(batch)[:, 0, 1, 0])
+        assert np.all(heard != quiet)
 
 
 def test_a_point_is_seen_as_a_player_there_would_be_and_also_in_the_own_area() -> None:

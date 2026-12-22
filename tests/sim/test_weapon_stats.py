@@ -718,9 +718,11 @@ def test_a_skin_with_a_reload_speed_loads_faster(doc: dict[str, Any]) -> None:
     assert fast["reload_tactical"] == pytest.approx(_raw(doc, "weapon_testsmg")["reload_tactical"] / 1.5)
 
 
-def test_grips_and_stocks_change_no_kick_and_add_their_weight(doc: dict[str, Any]) -> None:
-    # The theater sets recoil fractions on both. Measured in the game, they change nothing.
-    assert _raw(doc, "weapon_testrifle", ["grip_test", "stock_test"]) == _raw(doc, "weapon_testrifle")
+def test_grips_and_stocks_scale_the_kick_with_the_keys_the_engine_reads(doc: dict[str, Any]) -> None:
+    # The engine multiplies the vertical kick by recoil_lateral_frac and the lateral kick by recoil_vertical_frac.
+    both = _raw(doc, "weapon_testrifle", ["grip_test", "stock_test"])
+    got = [both[f"recoil_{n}_{e}"] for n in ("vertical", "lateral") for e in ("lo", "hi")]
+    assert got == pytest.approx([2 * 0.56, 4 * 0.56, -1 * 0.425, 1.5 * 0.425])
     assert ws.configure(doc, "weapon_testrifle", ["grip_test", "stock_test"]).weight == 2.0
 
 

@@ -1,8 +1,8 @@
 # Engine checks of the mechanics ledger that state the game's number themselves: the test, and where the number is from.
 tests/sim/test_alive_counts.py::test_the_enemy_count_drops_in_the_step_of_the_death_with_no_kill_feed_delay: "static read: the game adds no delay to the kill feed"
 tests/sim/test_armoured_rounds.py::test_level_0_takes_the_measured_health_in_armour: "MEASURED_ARMOURED_LOSS of tests/sim/test_bullet_damage.py: health lost by one armoured round on the game server"
+tests/sim/test_attachments.py::test_a_drawn_gun_kicks_and_spreads_by_the_fractions_of_its_attachment: "static read of `CINSWeapon::CreateRecoil` and `GetSpreadMod`; the theater fractions, stated in the test"
 tests/sim/test_attachments.py::test_a_fast_action_shortens_only_the_cocking_step: "static read of `GetBoltSpeedModifier`; the theater fire cycles 0.1 and 0.2 s and bolt speeds 1.4 and 1.6"
-tests/sim/test_attachments.py::test_a_grip_a_barrel_and_a_stock_change_no_kick: "measured with a puppet: 0.98 of the bare climb with a foregrip, 1.00 with a stock"
 tests/sim/test_batch_fire_perception.py::test_a_silenced_shot_is_not_heard_where_a_loud_one_is: "the sound scripts: 110 dB, 94 dB with a silencer; the engine's range, 100 units for each dB above 50"
 tests/sim/test_bipod.py::test_a_bot_ordered_at_a_ledge_deploys_and_sways_less_only_at_the_right_height: "static read of `CINSWeapon::CanBipod`; the theater sway fraction 0.25"
 tests/sim/test_blast_suppression.py::test_an_armoured_and_an_unarmoured_agent_take_the_same_blast_damage: "`armour.applies_to_blasts` of the golden file: a blast ignores armour"

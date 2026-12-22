@@ -7,10 +7,10 @@ it. The fields are optional on `mapgen.sim.policy.TeamObservations`, so the leve
 
 * **Heard fire.** The server sends a shot to every player, however far, so the player's own game decides how loud
   it is. A shot is heard inside `gunshot_range` of its sound level: where the game's gain is above `HEARD_GAIN`.
-  The level is `UNSILENCED_DB` or, for a silenced weapon, `SILENCED_DB`; a silenced shot is quieter only through
-  its lower level, and one behind a wall by `WALL_DB`. Other sounds have the engine's rule for which players a
-  networked sound reaches (`hearing_range`; `docs/design/game-mechanics.md`, sound table). The bot gets a noisy
-  bearing and a noisy distance; the nearer the shot, the smaller the noise. It never gets the shooter's id.
+  The level is that of the gun (`shot_level`), less `WALL_DB` behind a wall; a silenced shot is quieter only through
+  its lower level. Other sounds have the engine's rule for which players a networked sound reaches (`hearing_range`;
+  `docs/design/game-mechanics.md`, sound table). The bot gets a noisy bearing and a noisy distance; the nearer the
+  shot, the smaller the noise. It never gets the shooter's id.
 * **Seen fire.** An impact, near miss or hit is seen when it is inside the view cone and the caller's line of
   sight reaches the impact point, but not when it lies in the bot's own body; a tracer is also seen when the line
   of sight reaches its origin. The position is the true impact point and its time is the true time, unless a
@@ -63,6 +63,14 @@ SEEN_KINDS: Final = ("impact", "near_miss", "hit")
 # range, and the relative distance error likewise.
 BEARING_NOISE: Final = (4.0, 30.0)
 DISTANCE_NOISE: Final = (0.05, 0.4)
+
+
+def shot_level(silenced: bool, own: float | None = None) -> float:
+    """The sound level of a gun's shot, dB: its `own` when the gun has one (`mapgen.sim.guns.QUIET_SHOT_DB`), or that of
+    a silenced or a loud gun."""
+    if own is not None:
+        return own
+    return SILENCED_DB if silenced else UNSILENCED_DB
 
 
 def hearing_range(level_db: Any) -> Any:

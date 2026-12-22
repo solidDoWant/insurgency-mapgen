@@ -805,6 +805,7 @@ class JaxBatch:
             # at this tick, or -1.
             "fired_at": np.full((rounds, count), -1, dtype=np.int32),
             "shot_silenced": np.zeros((rounds, count), dtype=bool),
+            "shot_db": np.full((rounds, count), fireperception.UNSILENCED_DB, dtype=np.float32),
             # The order to have the flashlight or laser of the held gun on, and to have night vision on, and who carries
             # night vision goggles. Whoever gives a bot its orders and its gear writes them.
             "siderail_order": np.zeros((rounds, count), dtype=bool),
@@ -2883,6 +2884,7 @@ class JaxEngagement:
                 "shots_fired": jnp.where(has & ~core["round_over"], guns["shots"], 0).astype(jnp.int32),
                 "shot_offset": jnp.where(has, offset, 0.0),
                 "shot_silenced": jnp.asarray(tables.silenced, jnp.bool_),
+                "shot_db": tables.shot_db,
             }
         landed = shot.astype(jnp.int32)
         if self._bullets is not None:
@@ -3762,8 +3764,7 @@ class JaxPolicies:
         else:
             yaw = stand_in_yaw(jnp, own[f"{_FIRE}view_yaw"], own[f"{_FIRE}view_from"], positions, sight)
         yaw = driven_yaw(jnp, core.get("view"), yaw)
-        level = jnp.where(core["shot_silenced"], fireperception.SILENCED_DB, fireperception.UNSILENCED_DB)
-        shots = fireperception.shots_of(core["fired_at"], positions, level)
+        shots = fireperception.shots_of(core["fired_at"], positions, core["shot_db"])
         area = core["area_index"]
         end = area[jnp.clip(core["fired_at"], 0, area.shape[0] - 1)]
         seen_from = batch.point_sight(core, shots.impact, end, tick)
