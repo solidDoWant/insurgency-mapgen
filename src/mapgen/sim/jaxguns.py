@@ -196,7 +196,8 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         spread_pitch=floats("spread_pitch"),
         pellets=jnp.asarray([g.pellets for g in guns], jnp.float32),
         cutoff=jnp.asarray([np.inf if g.cutoff is None else g.cutoff for g in guns], jnp.float32),
-        rack=floats("rack"),
+        # A melee weapon has no round to rack: its first draw takes as long as any other.
+        rack=jnp.asarray([float((g.draw if g.melee_range is not None else g.rack) or 0.0) for g in guns], jnp.float32),
         rack_in_zone=jnp.asarray([g.rack_in_zone for g in guns]),
         draw=floats("draw"),
         holster=jnp.asarray([float((g.draw if g.holster is None else g.holster) or 0.0) for g in guns], jnp.float32),
@@ -376,6 +377,17 @@ def next_gun(g: dict[str, Any]) -> Any:
     places = (g["hand"][:, None] + 1 + jnp.arange(count)[None, :]) % count
     there = jnp.take_along_axis(g["list_kit"], places, axis=1) >= 0
     return jnp.take_along_axis(places, jnp.argmax(there, axis=1)[:, None], axis=1)[:, 0].astype(jnp.int32)
+
+
+def best_gun(catalogue: GunTables, g: dict[str, Any]) -> Any:
+    """The place of the gun (A) that a bot of the server takes in a fight (`CINSNextBot::ChooseBestWeapon`): the first
+    one of its list that has a round, in the gun or in a magazine, and its knife when none has. An agent with neither
+    keeps what it holds."""
+    held = put_away(g, jnp.ones(g["hand"].shape, bool))
+    rows = held["list_kit"]
+    swings = jnp.zeros(rows.shape, bool) if catalogue.melee is None else catalogue.melee[jnp.maximum(rows, 0), 0] > 0
+    loaded = (rows >= 0) & (swings | (held["list_clip"] > 0) | (held["list_mags"] > 0).any(axis=-1))
+    return jnp.where(loaded.any(axis=1), jnp.argmax(loaded, axis=1), g["hand"]).astype(jnp.int32)
 
 
 def _at(values: Any, place: Any) -> Any:
@@ -659,6 +671,14 @@ def gun_tick(
         "trigger": g["trigger"] & ~fresh,
         "load_stop": g["load_stop"] & ~(fresh | ~alive | cancel_reload),
     }
+    if t.melee is not None:
+        # A knife has no ammunition: it is ready for another swing in every tick.
+        swings = t.melee[:, 0] > 0
+        g = {
+            **g,
+            "clip": jnp.where(swings & alive, t.start_rounds, g["clip"]),
+            "estimate": jnp.where(swings & alive, t.start_rounds.astype(f), g["estimate"]),
+        }
     drawing: Any = jnp.bool_(False)
     if hands_free_at is not None:
         free_in = jnp.where(fresh, -jnp.inf, hands_free_at - (jnp.asarray(tick) - 1).astype(f) * TICK)

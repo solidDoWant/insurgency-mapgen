@@ -65,7 +65,7 @@ from mapgen.sim.bullet_damage import HIT_GROUPS
 from mapgen.sim.constants import TICK
 from mapgen.sim.doors import walk_through
 from mapgen.sim.explosive_use import VIEW_MEMORY, positions_to, remembered_view_point
-from mapgen.sim.guns import GUNS
+from mapgen.sim.guns import GUNS, MELEE_CLASS
 from mapgen.sim.hullfield import (
     STANCE_HEIGHTS,
     HullField,
@@ -713,7 +713,8 @@ def gun_vectors(catalogue: Sequence[str | DrawnGun], guns: str, bursts: bool, dr
     """The stat vector that a learner reads of each gun of `catalogue` while it holds it (a weapon of the class kits, or
     a drawn gun with its upgrades): the row that level 0's training draws for the weapon's ammunition
     (`level0loadout.weapon_vectors`), else the gun's own row of the stat table, with the same columns played. With
-    `drawn` it is the vector of the same gun drawn by an episode with every factor 1 (`level0weapons.own_vector`)."""
+    `drawn` it is the vector of the same gun drawn by an episode with every factor 1 (`level0weapons.own_vector`).
+    A knife shows what it is, how far it reaches and what a swing takes besides."""
     from mapgen.sim import level0draw, level0loadout, level0weapons, weapon_stats  # noqa: PLC0415
 
     ammo = level0loadout.ammo_types()
@@ -722,6 +723,7 @@ def gun_vectors(catalogue: Sequence[str | DrawnGun], guns: str, bursts: bool, dr
     pool = {form: row for row, form in enumerate(forms)}
     ones = jnp.ones(len(level0draw.FACTOR_NAMES), jnp.float32)
     played = np.isin(np.asarray(list(weapon_stats.LAYOUT)), columns)
+    knife = np.isin(np.asarray(list(weapon_stats.LAYOUT)), weapon_stats.MELEE_COLUMNS)
     rows: dict[str | DrawnGun, np.ndarray] = {}
     for gun in dict.fromkeys(catalogue):
         form = (gun, ()) if isinstance(gun, str) else (gun.weapon, tuple(gun.upgrades))
@@ -731,7 +733,9 @@ def gun_vectors(catalogue: Sequence[str | DrawnGun], guns: str, bursts: bool, dr
         elif isinstance(gun, str) and gun in ammo and not drawn:
             rows[gun] = level0loadout.weapon_vectors(gun, None, guns, bursts)[ammo.index(gun)]
         else:
-            rows[gun] = np.where(played, _stat_vector(gun), 0.0).astype(np.float32)
+            vector = _stat_vector(gun)
+            swings = vector[list(weapon_stats.LAYOUT).index("class_melee")] > 0.0
+            rows[gun] = np.where(played | (knife & swings), vector, 0.0).astype(np.float32)
     return np.stack([rows[gun] for gun in catalogue])
 
 
@@ -764,6 +768,9 @@ def _recoil_of(gun: str | DrawnGun) -> level0recoil.RecoilTable:
     name, upgrades = (gun, ()) if isinstance(gun, str) else (gun.weapon, gun.upgrades)
     if name not in doc["weapons"]:
         name, upgrades = min(doc["weapons"]), ()
+    if doc["weapons"][name]["class"] == MELEE_CLASS:
+        # A swing has no kick, no punch and no cone.
+        return jax.tree.map(np.zeros_like, _recoil_of(min(GUNS)))
     configured = weapon_stats.configure(doc, name, upgrades)
     values = {k: {"value": v} for k, v in weapon_stats.fitted_values(doc, configured).items()}
     cycle = weapon_stats.gun(doc, configured).cycle
@@ -2426,17 +2433,19 @@ def on_nav(xy: Any, here: Any, ahead: Any) -> Any:
 
 def _joined(first: IntentArrays, second: IntentArrays) -> IntentArrays:
     """The intents of two groups of bots, one after the other. A field one group leaves out (None) is the other's
-    zero value for it: no lean, no aim group, no switch."""
+    value for "none": no lean, no aim group, no switch."""
     fields: dict[str, Any] = {}
     for name in IntentArrays._fields:
         a, b = getattr(first, name), getattr(second, name)
         if a is None and b is None:
             fields[name] = None
             continue
+        # Place 0 of the gun list is a gun.
+        none = -1 if name == "switch_to" else 0
         if a is None:
-            a = jnp.zeros((jnp.shape(first.fire)[0], *jnp.shape(b)[1:]), jnp.asarray(b).dtype)
+            a = jnp.zeros((jnp.shape(first.fire)[0], *jnp.shape(b)[1:]), jnp.asarray(b).dtype) + none
         if b is None:
-            b = jnp.zeros((jnp.shape(second.fire)[0], *jnp.shape(a)[1:]), jnp.asarray(a).dtype)
+            b = jnp.zeros((jnp.shape(second.fire)[0], *jnp.shape(a)[1:]), jnp.asarray(a).dtype) + none
         fields[name] = jnp.concatenate([jnp.asarray(a), jnp.asarray(b).astype(jnp.asarray(a).dtype)])
     return IntentArrays(**fields)
 

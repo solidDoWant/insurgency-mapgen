@@ -148,6 +148,7 @@ def test_a_batch_round_hits_two_opponents_in_line() -> None:
         tables=cast(
             Any,
             SimpleNamespace(
+                melee=None,
                 spread_tan=jnp.zeros(3, jnp.float32),
                 spread_pitch=1.0,
                 pellets=jnp.ones(3, jnp.int32),

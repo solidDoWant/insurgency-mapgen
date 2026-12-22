@@ -5884,6 +5884,38 @@
       "note": "gearDefinition_t::ComputeDamageModification and CTheaterPlayerSettings::ComputeDamageModification are called only from CINSPlayer::TraceAttack (0x69ac60, 0x69ae10), the trace path of bullets. CINSRules::RadiusDamage (0x231060) deals blast damage through CBaseEntity::TakeDamage (0x2316c8), which does not pass through the hit-group factors. The game multiplies blast damage by the explosive_damage_frac of each worn gear. No gear of the server's theater (TUG 3.9) sets that key, so it is 1 there and armour changes nothing. The stock checkpoint theater sets it, through default_gear_test: light armour 0.75, heavy armour 0.5."
     },
     {
+      "name": "bot.knife_when_dry",
+      "expected": "primary, secondary, knife",
+      "source": "server_library",
+      "offsets": [
+        "0x75e5b9",
+        "0x75e5d4",
+        "0x75e639",
+        "0x75e67b",
+        "0x75e692"
+      ],
+      "note": "CINSNextBot::ChooseBestWeapon(CKnownEntity const*) (0x75e540): with an enemy known, the primary unless it has no round left, else the secondary unless it has none, else the weapon of the melee slot. CheckAnyAmmo (0x75df80) sets the two marks. A sniper (class 14) and a class 11 weapon can also give way to the secondary by distance."
+    },
+    {
+      "name": "bot.knife_swing_range",
+      "expected": 150.0,
+      "source": "server_library",
+      "offsets": [
+        "0x75e270"
+      ],
+      "note": "CINSNextBot::GetMaxAttackRange (0x75e150), weapon class 1, times bot_range_frac_maxrange. CINSBotAttackMelee::Update (0x6feb30) attacks when the enemy is nearer than this."
+    },
+    {
+      "name": "bot.knife_sprint_range",
+      "expected": 360.0,
+      "source": "server_library",
+      "offsets": [
+        "0x15d230",
+        "0x6fed45"
+      ],
+      "note": "ins_bot_knives_only_sprint_range: CINSBotAttackMelee::Update sprints at an enemy farther than this and jogs at a nearer one."
+    },
+    {
       "name": "cache_health_default",
       "expected": 200,
       "source": "server_library",

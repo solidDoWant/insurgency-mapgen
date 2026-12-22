@@ -151,6 +151,7 @@ from mapgen.sim.jaxguns import (
     BODY_RADIUS,
     GunTables,
     agent_tables,
+    best_gun,
     cone_closeness,
     deal_guns,
     draws_line,
@@ -169,7 +170,14 @@ from mapgen.sim.jaxguns import (
 from mapgen.sim.jaxguns import (
     NONE as NO_RELOAD,
 )
-from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT, PRONE_EYE_HEIGHT, STAND_EYE_HEIGHT, scripted_reload
+from mapgen.sim.jaxmotor import (
+    CROUCH_EYE_HEIGHT,
+    PRONE_EYE_HEIGHT,
+    STAND_EYE_HEIGHT,
+    is_behind,
+    melee_hits,
+    scripted_reload,
+)
 from mapgen.sim.jaxprotection import unshielded
 from mapgen.sim.jaxresupply import friendly_factor, in_own_spawn_zone, spawn_zone_table
 from mapgen.sim.level0guns import ROUNDS_PER_STEP
@@ -226,7 +234,7 @@ from mapgen.sim.sightfield import CELL as SIGHT_CELL
 from mapgen.sim.sightfield import RISE, blast_grid_of, grid_of, solid_grid_of
 from mapgen.sim.sights import of as sights_of
 from mapgen.sim.spawnplaces import PLAYER_HEIGHT, PLAYER_WIDTH
-from mapgen.sim.weapon_slots import MAX_GUNS
+from mapgen.sim.weapon_slots import LIST_PLACES
 
 if TYPE_CHECKING:
     from mapgen.sim.kit_table import KitTable
@@ -3243,7 +3251,8 @@ class JaxEngagement:
     respawns or resupplies (`mapgen.sim.jaxresupply`); the weapon class of the kill rate stays the agent's.
 
     An agent with more than one gun (`secondaries`, `kit_table` or `drops`) carries a list of up to
-    `mapgen.sim.weapon_slots.MAX_GUNS` guns, each with its own magazines and ammunition (`mapgen.sim.jaxguns.gun_list`).
+    `mapgen.sim.weapon_slots.MAX_GUNS` guns, each with its own magazines and ammunition (`mapgen.sim.jaxguns.gun_list`),
+    and a knife in the last place when its drawn kit has one (`_swings`).
     `secondaries` gives each agent a `mapgen.sim.guns.Gun` or ``None`` as its second gun. The first gun of the list is
     in hand after a spawn, a respawn and a resupply, which fill every gun. A policy switches with ``switch_to`` (A, in
     the core state: the place of a gun in the list, -1 to keep) or with ``switch_weapon`` (A: yes means the next gun of
@@ -3628,7 +3637,51 @@ class JaxEngagement:
         batch.state["kit_used"] = np.zeros(held.shape, bool)
         batch.state["ammo_estimate"] = state[_GUN + "estimate"].astype(np.float32)
         batch.state["magazine_size"] = np.asarray(self._guns.magazine)[held].astype(np.int32)
+        if _GUN + "hand" in state:
+            batch.state["best_gun"] = np.array(state[_GUN + "hand"], np.int32)
+            reach = np.zeros(held.shape) if self._guns.melee is None else np.asarray(self._guns.melee)[held, 0]
+            batch.state["swing_reach"] = reach.astype(np.float32)
         return state
+
+    def _arms(self, g: dict[str, Any], tables: GunTables) -> State:
+        """What the scripted and the stock bots read of their weapons (`mapgen.sim.jaxmotor.armed_orders`); nothing
+        for agents that never have more than one."""
+        if "list_kit" not in g:
+            return {}
+        assert self._guns is not None
+        none = jnp.zeros(g["kit"].shape, jnp.float32)
+        return {
+            "best_gun": best_gun(self._guns, g),
+            "swing_reach": none if tables.melee is None else tables.melee[:, 0],
+        }
+
+    def _swings(self, core: State, *, fired: Any, tables: GunTables, target: Any, lines: Any) -> Any:
+        """S x J: the health that the knife of agent s takes from agent j this tick, before the armour. The rule is
+        level 0's (`mapgen.sim.jaxmotor.melee_hits`, `is_behind`). A swing sweeps its arc, so it meets each player in
+        it with a free line (`lines`), a teammate too. An agent whose view no motor turns meets only the one it aims
+        at (`target`), and only the back of an agent with such a view is known."""
+        reach, damage, bonus = (row[:, None] for row in tables.melee.T)
+        at, others = core["positions"], jnp.arange(reach.shape[0])
+        aimed = others[None, :] == target[:, None]
+        view = jnp.full((reach.shape[0], 2), jnp.nan, jnp.float32) if "view" not in core else core["view"]
+        known = jnp.isfinite(view).all(axis=-1)[:, None]
+        off = jnp.zeros((*aimed.shape, 2), jnp.float32)
+        if "view" in core:
+            turned = jax.vmap(lambda one: self._view_error(core, jnp.full_like(target, one)), out_axes=1)(others)
+            off = jnp.where(known[..., None], jnp.degrees(turned), 0.0)
+        distance = jnp.sqrt(agent_squared_distances(at))
+        met = melee_hits(off[..., 0], off[..., 1], distance, reach) & (known | aimed)
+        met = (
+            met
+            & (True if lines is None else lines)
+            & core["alive"][None, :]
+            & (others[:, None] != others[None, :])
+            & ~self._inside_teammate(core)
+        )
+        yaw = view[:, 0]
+        behind = jax.vmap(lambda a, y: jax.vmap(lambda b, z: is_behind(a, y, b, z))(at, yaw))(at, yaw)
+        taken = damage + jnp.where(behind, bonus, 0.0)
+        return jnp.where(fired[:, None] & (reach > 0) & met, taken, 0.0)
 
     def _listed_guns(self, batch: JaxBatch, rounds: int) -> State:
         """The gun lists at the start of each round (`mapgen.sim.jaxguns.gun_list`), with the first gun of each list in
@@ -3638,7 +3691,7 @@ class JaxEngagement:
             rows = np.asarray(batch.state["kit_guns"], np.int32)
         elif self.secondaries is not None or self.drops:
             count = len(self.weapons)
-            rows = np.full((count, MAX_GUNS), -1, np.int32)
+            rows = np.full((count, LIST_PLACES), -1, np.int32)
             rows[:, 0] = np.arange(count)
             rows[:, 1] = self._secondary_rows or -1
             rows = np.tile(rows, (rounds, 1, 1))
@@ -3743,6 +3796,7 @@ class JaxEngagement:
             "round_by_round": jnp.asarray(tables.by_round, jnp.bool_),
             "draw_seconds": tables.draw,
             "gun_row": g["kit"],
+            **self._arms(g, tables),
         }
         if nades is not None and "grenade_gain" in core:
             # The change of this tick: a dead agent's grenades lie on the ground, so they leave its count.
@@ -3865,6 +3919,7 @@ class JaxEngagement:
                 "siderail_kind": weaponlights.siderail_kind(tables),
                 "gun_length": tables.length,
                 "gun_row": guns["kit"],
+                **self._arms(guns, tables),
             }
             core |= {"sights_seconds": self._sights_seconds[guns["kit"]]} if "sights_seconds" in core else {}
             on = core["siderail_order"] & (core["siderail_kind"] != weaponlights.NONE)
@@ -3879,13 +3934,15 @@ class JaxEngagement:
         shot = has & (jax.random.uniform(key, (len(self.weapons),)) < chance) & ~core["round_over"]
         hits = jnp.zeros(len(self.weapons), bool).at[nearest].max(shot)
         reached = shot[:, None] & (jnp.arange(count)[None, :] == nearest[:, None])
-        core = {**core, "fired_at": jnp.where(has & ~core["round_over"], nearest, -1).astype(jnp.int32)}
+        # A swing of a knife is no shot: nobody hears it or sees a flash, and it has no recoil.
+        shoots = has if self._guns is None or tables.melee is None else has & (tables.melee[:, 0] <= 0)
+        core = {**core, "fired_at": jnp.where(shoots & ~core["round_over"], nearest, -1).astype(jnp.int32)}
         if self._guns is not None:
             offset = jnp.maximum(guns["shot_at"] - (jnp.asarray(tick) - 1).astype(jnp.float32) * TICK, 0.0)
             core = {
                 **core,
-                "shots_fired": jnp.where(has & ~core["round_over"], guns["shots"], 0).astype(jnp.int32),
-                "shot_offset": jnp.where(has, offset, 0.0),
+                "shots_fired": jnp.where(shoots & ~core["round_over"], guns["shots"], 0).astype(jnp.int32),
+                "shot_offset": jnp.where(shoots, offset, 0.0),
                 "shot_silenced": jnp.asarray(tables.silenced, jnp.bool_),
                 "shot_db": tables.shot_db,
                 "shot_tracer": draws_line(tables.tracer, guns["clip"], guns["shots"]),
@@ -3906,12 +3963,13 @@ class JaxEngagement:
                 distance=d,
                 blind=blind,
                 walls=walls,
+                lines=lines,
                 facing=facing,
             )
             after["aim_group"] = own["aim_group"]
             gained, landed = struck_by.gained, struck_by.landed
             # A shooter that died first keeps the rounds it did not fire: its gun lies on the ground with them.
-            unfired = jnp.where(has & ~core["round_over"], guns["shots"], 0) - struck_by.fired
+            unfired = jnp.where(shoots & ~core["round_over"], guns["shots"], 0) - struck_by.fired
             for part in ("clip", "estimate"):
                 after[_GUN + part] = guns[part] + unfired.astype(guns[part].dtype)
             if gained is not None:
@@ -4001,13 +4059,14 @@ class JaxEngagement:
     @staticmethod
     def _gun_recoils(guns: Sequence[str]) -> Any:
         """The recoil of each gun in the hands of one of the game's own bots."""
-        # An empty hand and a launcher fire no bullets, so the recoil in their rows never plays.
-        known = weapon_stats.load()["weapons"]
+        # An empty hand, a launcher and a knife fire no bullets, so the recoil in their rows never plays.
+        rows = weapon_stats.load()["weapons"]
+        known = [w for w, row in rows.items() if row["class"] != weapon_stats.MELEE_CLASS]
         names = [w if w in known else min(known) for w in guns]
         row = {w: i for i, w in enumerate(dict.fromkeys(names))}
         at = np.asarray([row[w] for w in names], np.int64)
         return jax.tree.map(
-            lambda *rows: jnp.asarray(np.stack([np.asarray(r) for r in rows])[at]),
+            lambda *each: jnp.asarray(np.stack([np.asarray(r) for r in each])[at]),
             *(weapon_stats.bot_recoil(w) for w in row),
         )
 
@@ -4102,14 +4161,16 @@ class JaxEngagement:
         target: Any,
         distance: Any,
         walls: Any,
+        lines: Any = None,
         blind: Any = None,
         facing: Any = None,
     ) -> tuple[State, Any, Any, Hits]:
         """The switch's hits: each round takes read health from the players on its line that it can reach (`walls`,
         A x A: `JaxBatch.shot_walls`), a teammate too; a player at 0 dies. Gives the core with the new health, who died
         (A), which shooter's rounds hurt which agent (A x A) and the `Hits` of the tick. The rounds of a tick play in
-        their order, so a player that an earlier round killed fires no more. `facing` (A, radians) is the way each
-        agent's body faces."""
+        their order, so a player that an earlier round killed fires no more, and swings no knife. `lines` (A x A, or
+        None for no wall) are the free lines that a swing needs. `facing` (A, radians) is the way each agent's body
+        faces."""
         assert self._bullets is not None
         fired = has & ~core["round_over"]
         crouched = self._crouch_only[core["area_index"]]
@@ -4120,9 +4181,18 @@ class JaxEngagement:
         if "prone" in core:
             stance = jnp.where(core["prone"], STANCES.index("prone"), stance)
         aim_group = self._aim_group(core, own)
+        swings = jnp.zeros(fired.shape, jnp.bool_) if tables.melee is None else tables.melee[:, 0] > 0
+        # Nobody else can hurt a player under spawn protection.
+        friendly = self._friendly_factors(core) * unshielded(core)[None, :]
+        mates = self._team[:, None] == self._team[None, :]
+        cuts = None
+        if tables.melee is not None:
+            cuts = self._swings(core, fired=fired, tables=tables, target=target, lines=lines) * friendly
+            if "armour_groups" in own:
+                cuts = cuts * own["armour_groups"][None, :, bullet_damage.HIT_GROUPS.index("chest")]
         hits = self._bullets.tick(
             key=key,
-            shots=jnp.where(fired, guns["shots"], 0),
+            shots=jnp.where(fired & ~swings, guns["shots"], 0),
             target=target,
             distance=distance,
             stance=stance,
@@ -4136,9 +4206,8 @@ class JaxEngagement:
             positions=core["positions"],
             bodies=jnp.isfinite(walls) & ~self._inside_teammate(core),
             walls=walls,
-            # Nobody else can hurt a player under spawn protection.
-            friendly=self._friendly_factors(core) * unshielded(core)[None, :],
-            mates=self._team[:, None] == self._team[None, :],
+            friendly=friendly,
+            mates=mates,
             facing=facing,
             # The rounds are those of the gun in hand: from the kit, after a switch or picked up.
             weapon_rows=guns["kit"],
@@ -4146,6 +4215,7 @@ class JaxEngagement:
             health=core["health"],
             first_at=guns["shot_at"],
             cycle=tables.cycle,
+            cuts=cuts,
         )
         if "bullet_punch" in core:
             core = {**core, "bullet_punch": hits.punch}
@@ -4944,6 +5014,9 @@ class JaxPolicies:
             else None,
             reloading=core["reloading"][players] if self._reloads_on_order else None,
             racking=core["racking"][players],
+            best_gun=core["best_gun"][players] if "best_gun" in core else None,
+            swing_reach=core["swing_reach"][players] if "best_gun" in core else None,
+            agent_area=self._ids[core["area_index"]] if "best_gun" in core else None,
             suppression=core["suppression"][players] if "suppression" in core else None,
             event_kind=events.get("event_kind"),
             event_time=events.get("event_time"),

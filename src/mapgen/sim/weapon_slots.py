@@ -48,6 +48,11 @@ GUN_TYPE: Final = "ballistic"
 # primary and two secondaries, two primaries and one secondary, or three secondaries). A theater that allows more
 # is refused, because the list has a fixed length in the compiled simulator.
 MAX_GUNS: Final = 3
+# The place of the melee weapon in a bot's gun list, after its guns, and the length of the list with it.
+MELEE_PLACE: Final = MAX_GUNS
+LIST_PLACES: Final = MAX_GUNS + 1
+# The slot of a player's knife. Each player has one, and no gear changes that.
+MELEE_SLOT: Final = "melee"
 # A theater is untrusted input: a larger change of a capacity than this is refused.
 MAX_CHANGE: Final = 64
 
@@ -249,7 +254,10 @@ def most_guns(doc: Mapping[str, Any]) -> tuple[int, tuple[str, ...]]:
 
 __all__ = [
     "BASE_CAPACITY",
+    "LIST_PLACES",
     "MAX_GUNS",
+    "MELEE_PLACE",
+    "MELEE_SLOT",
     "SLOTS_FILE",
     "WEAPON_SLOTS",
     "WeaponSlotsError",

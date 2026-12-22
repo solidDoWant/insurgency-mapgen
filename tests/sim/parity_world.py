@@ -889,6 +889,7 @@ def _after_shot(
         key=jax.random.key(0),
         guns={"shots": jnp.asarray([1, 0], jnp.int32), "shot_at": jnp.zeros(2), "kit": jnp.arange(2)},
         tables=SimpleNamespace(
+            melee=None,
             spread_tan=jnp.zeros(2, jnp.float32),
             spread_pitch=1.0,
             pellets=jnp.ones(2, jnp.int32),

@@ -240,6 +240,8 @@ CONTINUOUS: Final[tuple[tuple[str, str], ...]] = (
 )
 # The values a melee weapon has. Its other continuous values are 0 in the vector and stay out of their ranges.
 _MELEE_VALUES: Final = ("fire_cycle", "melee_range", "melee_damage")
+# The columns of the stat vector that only a melee weapon fills. A bot with one in hand reads them.
+MELEE_COLUMNS: Final = ("class_melee", "melee_range", "melee_damage")
 _FLAGS: Final = ("fire_semi", "fire_full", "chamber", "drop_partial")
 # The mechanic descriptors: in the layout, 0 until the simulator plays the mechanic.
 DESCRIPTOR_BLOCKS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
@@ -1245,6 +1247,7 @@ __all__ = [
     "LAYOUT",
     "LAYOUT_VERSION",
     "MAX_PELLETS",
+    "MELEE_COLUMNS",
     "PLAYED_ALWAYS",
     "PLAYED_DAMAGE",
     "PLAYED_SPREAD",

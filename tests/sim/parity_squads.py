@@ -530,6 +530,7 @@ def _one_round(level: str, places: Sequence[tuple[float, float]]) -> tuple[Any, 
         key=jax.random.key(0),
         guns={"shots": nobody.at[MATE].set(1), "shot_at": jnp.zeros(4), "kit": jnp.arange(4)},
         tables=SimpleNamespace(
+            melee=None,
             spread_tan=jnp.zeros(4, jnp.float32),
             spread_pitch=jnp.ones(4, jnp.float32),
             pellets=jnp.ones(4, jnp.int32),

@@ -24,7 +24,7 @@ import numpy as np
 
 from mapgen.sim.commander import DefendCommander
 from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
-from mapgen.sim.jaxmotor import IntentArrays, command, scripted_reload
+from mapgen.sim.jaxmotor import IntentArrays, armed_orders, command, scripted_reload
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import (
     DECISION_STEP,
@@ -341,7 +341,7 @@ def _scripted_attack(
         reload=scripted_reload(obs),
     )
     new = AttackState(stage_of, route, depart_at, pointer, first_seen, last_seen, stopped, arrived_at, group_route)
-    return orders, new
+    return armed_orders(obs, orders), new
 
 
 class DefendOrders(NamedTuple):
@@ -402,7 +402,7 @@ def _scripted_defend(
         fire=seen & live,
         reload=scripted_reload(obs),
     )
-    return orders, decided.state
+    return armed_orders(obs, orders), decided.state
 
 
 def round_keys(seeds: Sequence[int]) -> jax.Array:

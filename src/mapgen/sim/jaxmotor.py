@@ -410,9 +410,43 @@ def scripted_reload(obs: TeamObservations, share: float = LOW_MAGAZINE) -> Any:
     return ((rounds <= 0) | (low & ~obs.enemies.any(axis=1))) & (obs.magazine_size > 0) & ~obs.reloading
 
 
+# A bot of the server with a knife in hand sprints at a target farther than this and jogs at a nearer one
+# (`ins_bot_knives_only_sprint_range`, read in `CINSBotAttackMelee::Update`).
+KNIFE_SPRINT_RANGE: Final = 360.0
+# It starts to swing this far from its target, before the knife can reach it (`CINSNextBot::GetMaxAttackRange`).
+KNIFE_SWING_RANGE: Final = 150.0
+
+
+def armed_orders(obs: TeamObservations, orders: TeamOrders, *, busy: Any = False) -> TeamOrders:
+    """`orders` of a scripted or a stock bot with the weapon that a bot of the server takes in a fight. It changes to
+    its next gun when the one in hand has no round left, and to its knife when no gun has one. With the knife in hand
+    it runs at the nearest enemy it sees and swings when it is near (`CINSBotAttackMelee::Update`). A `busy` bot has
+    its hands on something else, a launcher: it does neither."""
+    if obs.best_gun is None:
+        return orders
+    seen = obs.enemies.any(axis=1) & obs.alive & ~jnp.asarray(busy)
+    squared = jnp.where(obs.enemies, obs.squared_distance, jnp.inf)
+    nearest = squared.argmin(axis=1).astype(jnp.int32)
+    apart = jnp.sqrt(squared.min(axis=1))
+    orders = orders._replace(switch_to=jnp.where(seen, obs.best_gun, -1).astype(jnp.int32))
+    knife = obs.swing_reach > 0
+    attacks = knife & seen
+    out = orders._replace(
+        move_area=jnp.where(attacks, obs.agent_area[nearest], orders.move_area).astype(jnp.int32),
+        stance=jnp.where(attacks, 0, orders.stance).astype(jnp.int32),
+        aim_agent=jnp.where(attacks, nearest, orders.aim_agent).astype(jnp.int32),
+        fire=jnp.where(knife, attacks & (apart < KNIFE_SWING_RANGE), orders.fire),
+    )
+    if orders.aim_error is not None:
+        out = out._replace(aim_error=jnp.where(attacks[:, None], 0.0, orders.aim_error))
+    if orders.hurry_over is not None:
+        out = out._replace(hurry_over=jnp.where(attacks, KNIFE_SPRINT_RANGE, orders.hurry_over))
+    return out
+
+
 def scripted_command(intents: IntentArrays, obs: TeamObservations) -> TeamOrders:
-    """`command` for a scripted team, with the reloads that it orders."""
-    return command(intents)._replace(reload=scripted_reload(obs))
+    """`command` for a scripted team, with the reloads that it orders and the weapon that it takes."""
+    return armed_orders(obs, command(intents)._replace(reload=scripted_reload(obs)))
 
 
 class MotorState(NamedTuple):

@@ -1,4 +1,4 @@
-"""The guns a level-1 bot sees: one row for each gun it carries, and the gun it saw in an enemy's hand.
+"""The guns a level-1 bot sees: a row for each gun it carries, one for its knife, and the gun it saw in an enemy's hand.
 
 A row holds the played stats of the gun (`mapgen.sim.weapon_stats.played_vector`), the rounds the bot believes are in
 it, its magazines, its draw time and whether it is in hand. No row says which slot the gun is in, and the order of the
@@ -17,9 +17,9 @@ import numpy as np
 from mapgen.sim import weapon_stats
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxbatch import peek
-from mapgen.sim.weapon_slots import MAX_GUNS
+from mapgen.sim.weapon_slots import LIST_PLACES, MAX_GUNS
 
-ROWS: Final = MAX_GUNS
+ROWS: Final = LIST_PLACES
 FIELDS: Final = (*weapon_stats.LAYOUT, "loaded", "magazines", "draw", "in_hand")
 # What a player reads off the gun in an enemy's hand: `known` is 0, with every other field, before it has seen it.
 ENEMY_FIELDS: Final = (*weapon_stats.LAYOUT, "known")
@@ -34,7 +34,7 @@ LAYOUT: Final = {
     "enemy_fields": list(ENEMY_FIELDS),
     "magazine_scale": MAGAZINE_SCALE,
     "draw_scale": DRAW_SCALE,
-    "version": 1,
+    "version": 2,
 }
 ORDER_STREAM: Final = 9
 _LIVES: Final = 8  # a bot that lives more often starts again at its first order
@@ -84,9 +84,10 @@ def carried(gun: Mapping[str, Any]) -> dict[str, np.ndarray[Any, Any]]:
 
 
 def first_gun(gun: Mapping[str, Any]) -> np.ndarray[Any, Any]:
-    """R x A: the catalogue row of the first gun in each agent's list, which its kit report names; -1 for no gun."""
+    """R x A: the catalogue row of the first gun in each agent's list, which its kit report names; -1 for no gun, also
+    for an agent with a knife alone."""
     # It is read in every tick, so only the rows come to the host, not the magazines, and nothing goes back.
-    rows = peek(gun, "gun_list_kit") if "gun_list_kit" in gun else peek(gun, "gun_kit")[..., None]
+    rows = peek(gun, "gun_list_kit")[..., :MAX_GUNS] if "gun_list_kit" in gun else peek(gun, "gun_kit")[..., None]
     return np.asarray(np.take_along_axis(rows, (rows >= 0).argmax(axis=-1)[..., None], axis=-1)[..., 0])
 
 
@@ -105,9 +106,11 @@ def gun_rows(
     spare = np.where(
         np.asarray(tables.by_round)[row], have["mags"].sum(axis=-1) / size, (have["mags"] > 0).sum(axis=-1)
     )
+    # A knife has no rounds.
+    swings = np.zeros(row.shape, bool) if tables.melee is None else np.asarray(tables.melee)[row, 0] > 0
     numbers = np.stack(
         [
-            have["loaded"] / size,
+            np.where(swings, 0.0, have["loaded"] / size),
             spare / MAGAZINE_SCALE,
             np.asarray(tables.draw)[row] / DRAW_SCALE,
             have["in_hand"].astype(np.float32),
