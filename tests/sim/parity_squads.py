@@ -416,7 +416,7 @@ def health_behind(level: str) -> tuple[float, float]:
             "armour_groups": jnp.ones((4, len(HIT_GROUPS)), jnp.float32),
         },
         key=jax.random.key(0),
-        guns={"shots": nobody.at[MATE].set(1)},
+        guns={"shots": nobody.at[MATE].set(1), "kit": jnp.arange(4)},
         tables=SimpleNamespace(
             spread_tan=jnp.zeros(4, jnp.float32),
             spread_pitch=jnp.ones(4, jnp.float32),
