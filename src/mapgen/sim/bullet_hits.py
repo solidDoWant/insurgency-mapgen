@@ -18,6 +18,7 @@ with the engagement model's calibrated rate; with it on, every round a gun fires
 * **Damage.** A hit takes `mapgen.sim.bullet_damage.health_lost` of the weapon, group and distance: the
   ammo's damage curve times the ammo and player hit-group factors, capped at full health, rounded as the
   engine rounds. Nothing here is fitted.
+* **Range.** A round that travels further than the weapon's ``maxrange`` (`mapgen.sim.guns.max_range`) misses.
 
 `DamageTable` holds each weapon's curve and factors as arrays, and `round_damage` (NumPy) and
 `jax_round_damage` (JAX) give the health that rounds take from the same inputs, so the two cores agree.
@@ -39,7 +40,7 @@ import jax.numpy as jnp
 import numpy as np
 import numpy.typing as npt
 
-from mapgen.sim import bullet_damage, theater_values
+from mapgen.sim import bullet_damage, guns, theater_values
 
 MAP_DIR: Final = Path(__file__).with_name("hit_groups")
 THEATER_MAPS: Final = {"stock": "stock.json", "tug": "tug.json"}
@@ -140,6 +141,7 @@ class DamageTable:
     distances: Floats
     damages: Floats
     factors: Floats
+    max_ranges: Floats  # per weapon, inf without one
 
 
 def damage_table(
@@ -167,6 +169,7 @@ def damage_table(
         np.array([[d for d, _ in c] for c in padded]),
         np.array([[v for _, v in c] for c in padded]),
         np.array(factors),
+        np.array([guns.max_range(w) or np.inf for w in weapons]),
     )
 
 
@@ -190,6 +193,7 @@ def round_damage(
     across = _offsets(distance, yaw_error, np)
     up = aim_height + _offsets(distance, pitch_error, np)
     group = hit_map.groups(stance, across, up)
+    group = np.where(distance > table.max_ranges[shooter], MISS, group)
     curve = np.array(
         [np.interp(d, table.distances[s], table.damages[s]) for s, d in zip(shooter, distance, strict=True)]
     ).reshape(np.shape(distance))
@@ -214,9 +218,11 @@ def jax_round_damage(
     yaw_error: Any,
     pitch_error: Any,
     damage_factor: Any = None,
+    max_ranges: Any = None,
 ) -> tuple[Any, Any]:
     """`round_damage` in JAX, on the arrays of a `HitGroupMap` and a `DamageTable` (as float32 device arrays). With
-    `damage_factor` (one per round), each round's damage is scaled by it before the cap at full health."""
+    `damage_factor` (one per round), each round's damage is scaled by it before the cap at full health. With
+    `max_ranges` (one per weapon row), a round past its row's value misses."""
     across = _offsets(distance, yaw_error, jnp)
     up = aim_height + _offsets(distance, pitch_error, jnp)
     col = jnp.round((across - left) / step).astype(jnp.int32)
@@ -225,6 +231,8 @@ def jax_round_damage(
     inside = (col >= 0) & (col < width) & (row >= 0) & (row < height)
     found = cells[stance, jnp.clip(row, 0, height - 1), jnp.clip(col, 0, width - 1)]
     group = jnp.where(inside, found, MISS)
+    if max_ranges is not None:
+        group = jnp.where(distance > max_ranges[shooter], MISS, group)
     curve = _jax_interp(distance, distances[shooter], damages[shooter])
     factor = jnp.take_along_axis(factors[shooter], jnp.maximum(group, 0)[..., None], axis=-1)[..., 0]
     if damage_factor is None:

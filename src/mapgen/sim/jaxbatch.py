@@ -96,7 +96,7 @@ from mapgen.sim.explosive_use import (
 )
 from mapgen.sim.firesight import fire_extent
 from mapgen.sim.fogsight import master_fog
-from mapgen.sim.guns import Gun
+from mapgen.sim.guns import Gun, max_range
 from mapgen.sim.healthbit import health_bit
 from mapgen.sim.hullfield import STEP_HEIGHT, HullField, drop_damage
 from mapgen.sim.jaxbullets import BulletHits
@@ -2399,6 +2399,8 @@ class JaxEngagement:
         scales = self.rate_scales or (1.0,) * count
         self._rate = jnp.asarray([p.lookup("base_rate", w) * k for w, k in zip(self.weapons, scales, strict=True)], f)
         self._half = jnp.asarray([p.lookup("half_distance", w) for w in self.weapons], f)
+        # Without guns the agent's weapon still sets how far its rounds reach.
+        self._max_range = jnp.asarray([max_range(w) or np.inf for w in self.weapons], f)
         if self.aimed_zoom is not None:
             self._half = self._half * jnp.asarray(self.aimed_zoom, f)
         self._shooter = jnp.asarray([p.lookup("shooter_stance", s) for s in stances], f)
@@ -2613,6 +2615,7 @@ class JaxEngagement:
         count = len(self.weapons)
         if self._guns is None:
             exposure = jnp.full(len(self.weapons), TICK, jnp.float32)
+            rate = jnp.where(d <= self._max_range, rate, 0.0)
         else:
             held = {k[len(_GUN) :]: v for k, v in own.items() if k.startswith(_GUN)}
             guns = gun_tick(

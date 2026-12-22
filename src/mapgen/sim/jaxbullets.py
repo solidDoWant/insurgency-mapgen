@@ -75,6 +75,7 @@ class BulletHits:
         self.distances = jnp.asarray(table.distances, f)
         self.damages = jnp.asarray(table.damages, f)
         self.factors = jnp.asarray(table.factors, f)
+        self.max_ranges = jnp.asarray(table.max_ranges, jnp.float32)
         # The middle height of each hit group in each stance (S x G), NaN where a stance has none of it.
         middles = np.full((len(bullet_hits.STANCES), len(bullet_damage.HIT_GROUPS)), np.nan)
         for s, stance in enumerate(bullet_hits.STANCES):
@@ -240,6 +241,7 @@ class BulletHits:
         if line_up is None:
             group, health = bullet_hits.jax_round_damage(
                 self.cells,
+                max_ranges=self.max_ranges,
                 left=self.left,
                 bottom=self.bottom,
                 step=self.step,
@@ -330,6 +332,7 @@ class BulletHits:
         count, keep = pick.shape
         group, health = bullet_hits.jax_round_damage(
             self.cells,
+            max_ranges=self.max_ranges,
             left=self.left,
             bottom=self.bottom,
             step=self.step,

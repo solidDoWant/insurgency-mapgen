@@ -2298,7 +2298,10 @@ def _target_fire_fields(config: Level0Config, drawn: Any = None) -> dict[str, An
         gun = jax.vmap(level0weapons.gun_start)(tables)
         cat = level0weapons.catalogue()
         base = base._replace(
-            distances=jnp.asarray(cat.distances), damages=jnp.asarray(cat.damages), factors=jnp.asarray(cat.factors)
+            distances=jnp.asarray(cat.distances),
+            damages=jnp.asarray(cat.damages),
+            factors=jnp.asarray(cat.factors),
+            max_ranges=jnp.asarray(cat.guns.cutoff),
         )
     return {
         "target_gun": gun,
@@ -2321,6 +2324,8 @@ def _drawn_health_fields(config: Level0Config, key: jax.Array, drawn: Any, launc
         distances=distances,
         damages=damages,
         factors=factor_rows,
+        # A launcher's blast row has no `maxrange`.
+        max_ranges=jnp.concatenate([jnp.asarray(cat.guns.cutoff), jnp.full(len(blasts), jnp.inf, jnp.float32)]),
         pellet_counts=pellets,
         pellet_axis=jnp.arange(int(cat.pellets.max()), dtype=jnp.int32),
     )
@@ -2966,7 +2971,9 @@ def _picks_up(state: Level0State, learner: MotorState, time: Any) -> Any:
     return order.has_pickup & ~state.picked & (time <= state.pickup_search + SLACK) & found
 
 
-def _target_round(state: Level0State, target: MotorState, key: jax.Array, exposed: Any) -> tuple[Any, Any]:
+def _target_round(
+    state: Level0State, target: MotorState, key: jax.Array, exposed: Any, distance: Any
+) -> tuple[Any, Any]:
     """The target's gun after this step and the health its round took from the learner (None without
     `target_fires`): a round that lands takes its damage, at most the health the learner has left."""
     if state.target_gun is None:
@@ -2981,7 +2988,8 @@ def _target_round(state: Level0State, target: MotorState, key: jax.Array, expose
         key=jax.random.fold_in(key, 11),
     )
     left = jnp.maximum(hullfield.FALL_FULL_HEALTH - state.fall_lost[LEARNER], 0.0)
-    landed = target.fired & (shots > 0) & exposed
+    reach = state.target_gun_table.cutoff[gun["kit"][0]]
+    landed = target.fired & (shots > 0) & exposed & (distance <= reach)
     return gun, jnp.minimum(jnp.where(landed, target.landing[1] * state.bot_scale, 0.0), left)
 
 
@@ -3054,6 +3062,9 @@ def _play_step(  # noqa: PLR0915
         )
     in_sight = visible & state.has_target
     hit = learner.fired & in_sight
+    if gun is not None:
+        # A bullet past the gun's `maxrange` does nothing, also where no hit model lands the round.
+        hit = hit & (jnp.linalg.norm(target.position - shot) <= _gun_table(state).cutoff[gun["kit"][0]])
     target_health, has_target, removed = _after_hits(state, hit, learner.landing)
     counted = now >= learner.reaction_time
     route_now = _route_point(state.route, state.route_arc, ordered_pace(state) * time)
@@ -3090,7 +3101,7 @@ def _play_step(  # noqa: PLR0915
         lambda: jnp.zeros((), jnp.bool_),
     )
     exposed = exposed & (target_clear | ~state.has_hull)
-    target_gun, taken = _target_round(state, target, key, exposed)
+    target_gun, taken = _target_round(state, target, key, exposed, jnp.linalg.norm(learner.position - target.position))
     # The hit term pays the hit count; with target health it pays the health removed, as a share of a full health.
     paid = hit.astype(jnp.float32) if target_health is None else removed / bullet_damage.FULL_HEALTH
     reward = (

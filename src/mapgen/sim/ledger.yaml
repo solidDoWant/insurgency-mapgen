@@ -713,7 +713,7 @@ rows:
   - id: w13.reload_time
     rule: "A reload is empty or tactical, each with its own measured time, and the magazine swaps at its end."
     source: placeholder
-    value: "table of 104 weapons read from their view models, at 1/64 s. A value the models do not give takes a stand-in weapon of its class (see `weapon_stats.INTERIM_STAND_INS`). 28 measured weapons have an empty reload equal to the tactical one. Underbarrel launchers have a reload and draw per host rifle, unverified. The name `ACT_VM_RELOADEMPTY_GLSETUP` does not show which reload it is: that of the launcher, or that of the rifle with the launcher set up. Only the kit vector reads these times. A played launcher keeps the reload of the launcher table."
+    value: "table of 104 weapons read from their view models, at 1/64 s. A value the models do not give takes a stand-in weapon of its class (see `weapon_stats.INTERIM_STAND_INS`). 28 measured weapons have an empty reload equal to the tactical one. Underbarrel launchers have a reload and draw per host rifle. The reload times of the M4A1, M16A4, AKM and Enfield launchers match the engine. Only the kit vector reads these times. A played launcher keeps the reload of the launcher table."
     implemented_at: [mapgen.sim.jaxguns.GunTables]
     engine_check: none
     parity_case: reload_time
@@ -785,7 +785,7 @@ rows:
   - id: w21.order_conflicts
     rule: "Fire and throw: the throw wins. Sprint and throw: refused. Pickup and fire: the pickup wins within reach. Pickup and throw: the throw wins."
     source: placeholder
-    value: "the order conflict table. The delay between the end of a sprint and a throw is not measured."
+    value: "the order conflict table. A throw is refused for 0.2 s after the sprint is released (measured: refused after 0.109 s, taken after 0.203 s)."
     implemented_at: [mapgen.sim.level0order.ROW_RULES]
     engine_check: none
     parity_case: none
@@ -947,9 +947,9 @@ rows:
   - id: w38.damage_falloff
     rule: "Damage falls with distance. The `maxrange` key can stop a bullet."
     source: placeholder
-    value: "level 0 and the bullet model read the damage curve. The kill-rate model uses 1 / (1 + (d / half)^2). `maxrange` is not measured and the cutoff is infinite."
-    implemented_at: [mapgen.sim.bullet_damage.curve_damage, mapgen.sim.jaxbatch.JaxBatch]
-    engine_check: none
+    value: "level 0 and the bullet model read the damage curve. The kill-rate model uses 1 / (1 + (d / half)^2). Past the weapon's `maxrange` a bullet does no damage at every level. The engine check of the cutoff used one shotgun (`weapon_toz`)."
+    implemented_at: [mapgen.sim.bullet_damage.curve_damage, mapgen.sim.guns.max_range, mapgen.sim.jaxbatch.JaxBatch]
+    engine_check: tests/sim/test_weapon_range_and_throw_wait.py::test_the_toz_range_cutoff_matches_the_engine
     parity_case: shot_damage_far
     used_by: [level0, level1, level2]
     owner: "#4024, #3928"

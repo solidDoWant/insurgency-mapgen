@@ -41,7 +41,8 @@ theater value is the cone's edge. Weapons with no measurement (every weapon not 
 keep 0. The pellet count is the ammunition's ``bulletcount``, which the values file does not hold: the
 ``weapon_m590`` fires 12 pellets for each round, counted from its wall-test log (12 ``aim_range_fire`` lines
 for each ``fire_tick`` in 1,490 of 1,640 rounds; the other rounds lost pellets).
-Whether ``ballistics/maxrange`` stops a bullet is not measured, and the friendly-fire factor has no theater key.
+The range cutoff is the weapon's ``ballistics/maxrange`` in the stat table's theater (`max_range`): a bullet past
+it does no damage, as the engine check with one shotgun showed. The friendly-fire factor has no theater key.
 """
 
 from __future__ import annotations
@@ -195,6 +196,16 @@ def theater_cycle(weapon: str, values: Mapping[str, object] = _VALUES) -> float 
     ``fire_cycle``, which the values file does not hold)."""
     rpm = theater_values.stock_value(values, "weapons", weapon, "rounds_per_minute")
     return 60 / rpm if isinstance(rpm, int | float) and rpm > 0 else None
+
+
+_READS: Final = json.loads(Path(__file__).with_name("theater_reads.json").read_text(encoding="utf-8"))["weapons"]
+
+
+def max_range(weapon: str) -> float | None:
+    """The distance past which a bullet of `weapon` does no damage, in units: its ``ballistics/maxrange`` in the
+    theater of the stat table (`theater_reads.json`). `None` when the theater sets none."""
+    cell = _READS.get(weapon, {}).get("maxrange")
+    return None if cell is None else float(cell["value"])
 
 
 def _measured(**fields: Any) -> Gun:
@@ -537,6 +548,7 @@ def table_row(
         rack=timings["rack"],
         draw=timings["draw"],
         holster=_HOLSTERS.get(weapon),
+        cutoff=max_range(weapon),
         cycle=60.0 / rpm if rpm > 0 and not measured else own.cycle,
         cycle_measured=measured,
         magazine=count("ammo_clip/clip_max_rounds"),
