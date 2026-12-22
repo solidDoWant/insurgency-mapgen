@@ -10,14 +10,15 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.geometry.collision import CollisionMesh
 from mapgen.geometry.materials import NAMES
 from mapgen.sim import bullet_damage, bullet_pierce, theater_values, wall_penetration
 from mapgen.sim.guns import Gun
-from mapgen.sim.hullfield import pack_fields, walls_on_line
+from mapgen.sim.hullfield import HullField, build_field, pack_fields, walls_on_line
 from mapgen.sim.jaxmotor import idle_intents
 from mapgen.sim.level0env import Level0Config, Level0State, reset, step
 from mapgen.sim.wall_penetration import BRUSH_MATERIAL, Surface
-from tests.sim.test_hullfield import _field
+from tests.sim.test_hullfield import BOX, GROUND, _boxes, _field
 
 CODE = {name: code for code, name in NAMES.items()}
 WEAPON = "weapon_fal"
@@ -41,14 +42,20 @@ LOW_WALL = (-40.0, -200.0, 0.0, 40.0, 200.0, 32.0)
 
 
 def _scene(
-    *boxes: Any, material: str | None = BRUSH_MATERIAL, seen: bool = True, felt: bool = True
+    *boxes: Any,
+    material: str | None = BRUSH_MATERIAL,
+    seen: bool = True,
+    felt: bool = True,
+    fields: HullField | None = None,
 ) -> tuple[Level0State, Any]:
     """The bots on open ground on both sides of `boxes`, in areas that see each other, each looking at the other. Nobody
     dies and no gun kicks. Without `seen` sight passes the boxes, and without `felt` the hull field
-    lacks them. Also the hull field as `walls_on_line` reads it."""
+    lacks them; `fields` replaces both. Also the hull field as `walls_on_line` reads it."""
     state, _ = reset(jax.random.key(0), CONFIG)
     walled, bare = _field(*boxes), _field()
     field, view = walled if felt else bare, (walled if seen else bare).sight
+    if fields is not None:
+        field, view = fields, fields.sight
     assert view is not None
     heights, corners = pack_fields(field.floors[None], field.free[None], np.asarray(field.origin, np.float32)[None])
     codes = jnp.where(jnp.isfinite(jnp.asarray(field.floors[None])), 0 if material is None else CODE[material], 0)
@@ -165,4 +172,29 @@ def test_a_grate_takes_nothing_off_the_round() -> None:
 def test_a_wall_that_only_the_sight_field_has_stops_the_round() -> None:
     # A sheet with no thickness hides the target, and the hull field has no wall there.
     state, _ = _scene((-20.0, -200.0, 0.0, 20.0, 200.0, 200.0), felt=False)
+    assert _lost(state) == (0.0, 0.0)
+
+
+def _with_marks(*marks: str) -> HullField:
+    """The fields over open ground with a wall 40 units thick whose faces carry `marks` (arguments of
+    `CollisionMesh`)."""
+    mesh = _boxes(GROUND, (-20.0, -200.0, 0.0, 20.0, 200.0, 200.0))
+    wall = np.arange(len(mesh.faces)) >= len(mesh.faces) // 2
+    return build_field(CollisionMesh(mesh.vertices, mesh.faces, **dict.fromkeys(marks, wall)), BOX, (-100.0, 300.0))
+
+
+def test_a_player_clip_stops_no_round() -> None:
+    fields = _with_marks("clip_faces")
+    state, grid = _scene(fields=fields, material=None)
+    # The hull field has it, of no known material: a round that read it would stop.
+    ends = (jnp.array([100.0, 0.0, 60.0]), jnp.array([-100.0, 0.0, 60.0]))
+    assert int(walls_on_line(grid, None, *ends).held) == 1
+    assert _lost(state) == (100.0, 100.0)
+
+
+def test_terrain_that_a_player_falls_through_stops_a_round() -> None:
+    fields = _with_marks("sheet_faces", "no_floor_faces")
+    state, grid = _scene(fields=fields)
+    ends = (jnp.array([100.0, 0.0, 60.0]), jnp.array([-100.0, 0.0, 60.0]))
+    assert int(walls_on_line(grid, None, *ends).held) == 0
     assert _lost(state) == (0.0, 0.0)
