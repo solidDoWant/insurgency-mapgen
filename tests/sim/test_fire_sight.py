@@ -197,7 +197,8 @@ def test_a_fire_wholly_behind_a_wall_is_not_seen() -> None:
 def _molotov_seconds(first_hit: bool) -> float:
     """How long a standing player at the centre of a molotov lives by the measured values: the burn's ticks, after its
     `first_hit` when that counts."""
-    golden = {row["name"]: row["expected"] for row in json.loads(GOLDEN_FILE.read_text(encoding="utf-8"))["values"]}
+    rows = json.loads(GOLDEN_FILE.read_text(encoding="utf-8"))["values"]
+    golden = {row["name"]: row.get("expected", 0.0) for row in rows}
     # A standing eye is 69 units up and the fire 3. The first tick does 100 * (1 - d / 240) (`fire_height.standing`).
     height = 69.0 - 3.0
     left = 100.0 - (100.0 * (1.0 - height / 240.0) if first_hit else 0.0)

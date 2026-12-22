@@ -235,6 +235,8 @@ def test_level_2_plays_the_factor_of_its_settings_and_the_spawn_areas_of_the_map
     env = Level2Env(_source(), config, 3, explosive_tables=_region_tables())
     assert _centre_losses(env, 0, (1, 2), area=inside) == pytest.approx([0.0, DAMAGE], abs=0.05)
     env = Level2Env(_source(), config, 3, explosive_tables=_region_tables())
+    # The teammate stood in its spawn area a tick ago, and that protection would last for the tick of the blast.
+    env.batch.state["protected"] = np.zeros_like(np.asarray(env.batch.state["protected"]))
     assert _centre_losses(env, 0, (1, 2), area=outside) == pytest.approx([factor * DAMAGE, DAMAGE], abs=0.05)
 
 

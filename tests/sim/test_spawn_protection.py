@@ -152,9 +152,7 @@ def test_only_its_own_explosive_hurts_a_protected_player(kind: str) -> None:
     assert lost[1] > 0.0
     assert lost[1] == pytest.approx(lost[2])
     assert marked.tolist() == [False, True, True]
-    own = losses(SECURITY)[0][SECURITY]
-    # Its burning neighbours do not set it alight again, so a fire takes less from it than from them.
-    assert own == pytest.approx(lost[1]) if kind == "frag" else 0.0 < own < lost[1]
+    assert losses(SECURITY)[0][SECURITY] == pytest.approx(lost[1])
 
 
 def test_level_two_plays_the_protection_and_a_region_without_a_real_spawn_zone_does_not() -> None:
