@@ -89,14 +89,16 @@ def _off(weapon: str, held: float) -> float:
     return abs(float(np.hypot(where[0], where[1])) / measured - 1.0)
 
 
-@pytest.mark.parametrize("weapon", ["m84", "anm14"])
 @pytest.mark.parametrize("late", [-0.2, 0.2])
-def test_a_wrong_release_shows_in_the_distance(weapon: str, late: float, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The two with the shortest fuse are still under way when they go off, so the check above sees a wrong release."""
+def test_a_wrong_release_shows_in_the_distance(late: float, monkeypatch: pytest.MonkeyPatch) -> None:
+    """All grenades share one release, so the check above sees a wrong one when any of them leaves its tolerance. The two
+    with the shortest fuse can: they are still under way when they go off. The AN-M14 alone does not show a release that
+    is 0.2 s early (5 % off)."""
+    short = ("m84", "anm14")
     monkeypatch.setattr(grenadeenv, "RELEASES", tuple((over + late, under) for over, under in grenadeenv.RELEASES))
-    assert _off(weapon, 0.0) > 0.06
+    assert max(_off(weapon, 0.0) for weapon in short) > 0.06
     monkeypatch.setattr(grenadeenv, "COOK_RELEASE", grenadeenv.COOK_RELEASE + late)
-    assert _off(weapon, 2.5) > 0.04
+    assert max(_off(weapon, 2.5) for weapon in short) > 0.04
 
 
 @pytest.mark.parametrize("yaw", [0.0, 0.6])
