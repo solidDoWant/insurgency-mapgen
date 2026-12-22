@@ -87,6 +87,16 @@ The `ci` task of a master push run has the same limit as the run: `.tekton/push.
 
 Each stage prints one line when it finishes, from `scripts/ci/stage-memory.sh`: `::: stage-table: <name> wall <s> s, cpu <s> s, peak <MiB> MiB, queued <s> s`. The wall time includes `queued`, the seconds the stage waited at the memory gate for the other stages of its pod to finish, so subtract it before you call a stage slow. A run that a timeout stops still shows these lines in the logs of the stages that finished. The shared stage runner sets `STAGE_TABLE_FILE` to `/workspace/source/ci/out/<stage>.table` for each stage (after `ci.yaml`'s env, so this repository cannot change it), and the script appends the line there when the stage ends. The runner stops the stages shortly before the run's time limit, so a run near its limit still reports. Read a run's table in three places: the summary of the check run `stage: <name>`, the log of the `report` task, and the `output` result of the `ci` TaskRun. They survive the pod. If `STAGE_TABLE_FILE` is set, the script also appends each line to that file.
 
+## When the stage results appear
+
+The `report` task posts every `stage: <name>` check run at the end of the run. While a run waits or works, GitHub shows only the check of the whole run.
+
+The shared Pipeline also has a task that posts each stage as it ends (`report-live`). This repository turns it off: the run files in `.tekton/` give it no service account, so it has no token and exits at once. With the `ci-report` account, its pod starts while the `ci` pod still waits for a node. It then holds 416 MiB of memory and one of the 32 pods of the namespace until the run ends. Many waiting runs together held the memory that they waited for.
+
+If the cluster stops the `ci` pod, or a run is cancelled, Tekton skips the `report` task. The run then has no stage check runs, not even for the stages that passed. No check run stays in progress, because `report` creates only finished ones.
+
+Only the `labels` and `report` tasks get the `ci-report` account, which can write check runs. The `ci` pod runs the code of the pull request, so it must never get that account (`tests/ci/test_report_account.py`).
+
 ## Cancelling superseded runs
 
 Merges arrive faster than a master run ends, so old runs can pile up in Pending behind the CI pod's anti-affinity (one master run at a time). A CronJob in the cluster (infra-mk3) cancels the Pending runs that a newer master push run supersedes, and keeps the newest. The scheduler does not cancel runs: Pipelines-as-Code refuses `/cancel` on a commit that is not the branch head, so a comment cannot cancel a superseded run. A superseded run whose pod starts skips every stage, so a cancel loses no test result. `.tekton/push.yaml` does not use `cancel-in-progress`, because that would cancel every started run and master would never finish one. The guard counts a cancelled run as finished and judges the next finished run.
