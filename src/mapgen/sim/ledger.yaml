@@ -1640,7 +1640,7 @@ rows:
   - id: c4.seen
     rule: "A bot of either team sees a charge that lies in its view, and a teammate calls it out."
     source: model_choice
-    value: "level 1, with `live_grenades`: a seen row of kind `c4`, by the sight test of a lying grenade (areas in sight, field of view, smoke, flash). Darkness and distance do not count, as for a grenade. The age stays 0 and the row does not name the owner, because a player can tell neither. The landing is heard like that of a grenade. Level 0 has no rows for grenades or charges: level 1 orders it away. A scripted bot flees neither a grenade nor a charge. The game's own bots do: one that catches sight of a grenade or a charge within its damage radius runs to cover for at most 15 s (static read of `CINSBotTacticalMonitor::OnSight`). That is not played here yet."
+    value: "level 1, with `live_grenades`: a seen row of kind `c4`, by the sight test of a lying grenade (walls on the line from the eye, field of view, smoke, flash). Darkness and distance do not count, as for a grenade. The age stays 0 and the row does not name the owner, because a player can tell neither. The landing is heard like that of a grenade. Level 0 has no rows for grenades or charges: level 1 orders it away. A scripted bot flees neither a grenade nor a charge. The game's own bots do: one that catches sight of a grenade or a charge within its damage radius runs to cover for at most 15 s (static read of `CINSBotTacticalMonitor::OnSight`). That is not played here yet."
     implemented_at: [mapgen.sim.level1env.Level1Env.charges_seen]
     engine_check: none
     parity_case: none
