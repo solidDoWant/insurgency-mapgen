@@ -113,6 +113,9 @@ exec 8>&-
 wait "$long" "$folder" "$short" || fail "a run that waited failed"
 [[ $(tr '\n' ' ' <"$work/order") == "tests/sim/test_c.py tests/sim/test_b.py tests/sim " ]] || fail "order: $(cat "$work/order")"
 
+# A run that ends leaves no ticket: pytest-remote.sh counts them.
+[[ -z $(find "$HOME/.cache/mapgen-test-queue" -type f -name '*-*' ! -name run-1.1) ]] || fail "a ticket is left behind: $(ls "$HOME/.cache/mapgen-test-queue")"
+
 # The end of the input stops the run.
 rm -f "$work"/*.log
 mkfifo "$work/input"

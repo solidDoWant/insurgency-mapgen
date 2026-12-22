@@ -39,6 +39,12 @@ if ! sudo -n true 2>/dev/null; then
 	exec nice -n 19 ${RUN_CAPPED_TIMEOUT:+timeout -k 10 "$RUN_CAPPED_TIMEOUT"} "$@"
 fi
 
+# Start and end of the run, its wait included, for time-box.py.
+times=${MAPGEN_RUN_TIMES:-/dev/null}
+began=$(date +%s)
+echo "$$ $began" >>"$times"
+trap 'echo "$$ $began $(date +%s)" >>"$times"' EXIT
+
 budget=${RUN_CAPPED_SLICE_MAX:-10G}
 slice=${RUN_CAPPED_SLICE:-mapgen-capped.slice}
 cap_bytes=$(numfmt --from=iec "$cap" 2>/dev/null)
@@ -74,7 +80,7 @@ fi
 # contain newlines in one piece. The wrapper deletes the file once it has read
 # it; the trap here covers a run that never gets that far.
 envfile=
-trap 'rm -f "$envfile"' EXIT
+trap 'rm -f "$envfile"; echo "$$ $began $(date +%s)" >>"$times"' EXIT
 # A signal that arrives before sudo has started is remembered and passed on
 # once it has; after that the trap passes it on at once. sudo hands TERM to its
 # child, the wrapper below.
