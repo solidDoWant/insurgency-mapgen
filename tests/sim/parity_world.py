@@ -29,7 +29,7 @@ from mapgen.sim.level0hook import Level0Switches, scripted_level0
 from mapgen.sim.level0recoil import kick_before_shot
 from mapgen.sim.level0tables import region_world
 from mapgen.sim.level1env import Action, Level0Plug, Level1Config, Level1Env, Opponents, no_action
-from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
+from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource
 from tests.sim.test_hull_clip import SIDE, SPACING, _box_mesh
@@ -910,6 +910,25 @@ SIGHT_PAIRS: tuple[tuple[Point, Point], ...] = (
     ((48.0, 48.0, PLATEAU), (160.0, 48.0, 0.0)),
     ((240.0, 0.0, 0.0), (240.0, 300.0, 0.0)),
 )
+
+
+# Through the door of `door_yard`, and past it.
+DOOR_PAIRS: tuple[tuple[Point, Point], ...] = (
+    ((192.0, 96.0, 0.0), (288.0, 96.0, 0.0)),
+    ((192.0, 192.0, 0.0), (288.0, 192.0, 0.0)),
+)
+
+
+@functools.cache
+def door_yard() -> RegionSource:
+    """The yard where everyone sees everyone, with a closed door that a player opens on touch."""
+    source = yard(sees=True)
+    assert source.mesh is not None
+    door = SimDoor(1, "door", (232.0, 64.0, 0.0), (248.0, 128.0, 128.0), "touch", False, True, ())
+    slab = _box_mesh([(*door.mins, *door.maxs)])
+    vertices = np.concatenate([source.mesh.vertices, slab.vertices])
+    faces = np.concatenate([source.mesh.faces, slab.faces + len(source.mesh.vertices)])
+    return RegionSource(replace(source.sim, doors=(door,)), CollisionMesh(vertices, faces))
 
 
 # Two bots 60 units apart in one area, in the open.

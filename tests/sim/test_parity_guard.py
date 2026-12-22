@@ -310,6 +310,12 @@ def _sight(level: str) -> float:
     return {"level0": world.sight_level0, "level1": world.sight_level1, "level2": world.sight_level2}[level](source)
 
 
+def _sight_door(level: str) -> float:
+    """Sight through a closed door that a player can open (no), and past it (yes)."""
+    look = {"level0": world.sight_level0, "level1": world.sight_level1, "level2": world.sight_level2}
+    return look[level](world.door_yard(), world.DOOR_PAIRS)
+
+
 def _sight_same_area(level: str) -> float:
     look = {"level0": world.sight_level0, "level1": world.sight_level1, "level2": world.sight_level2}
     seen = look[level](_yard("plain"), world.SAME_AREA_PAIRS)
@@ -417,6 +423,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "lean_shot_start_standing": (_lean_standing, 0.01),
     "lean_shot_start_crouched": (_lean_crouched, 0.01),
     "sight": (_sight, 0.0),
+    "sight_closed_door": (_sight_door, 0.0),
     "sight_same_area": (_sight_same_area, 0.0),
     "own_health_unhurt": (functools.partial(_own_health, 100.0), 0.0),
     "own_health_one_point_hurt": (functools.partial(_own_health, 99.0), 0.0),
@@ -506,6 +513,7 @@ PUPPET_RULES = (
 )
 SIGHT_RULES = (
     "sight",
+    "sight_closed_door",
     "sight_through_smoke",
     "sight_through_fire",
     "sight_fog_at_range",

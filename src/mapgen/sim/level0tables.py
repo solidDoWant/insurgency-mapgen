@@ -472,18 +472,19 @@ def map_tables(config: Level0Config) -> MapTables:
         hulls = _hull_arrays(maps, config.region_sources, config.min_hull_cells, config.low_cover)
         hull_heights, hull_origin = hullfield.pack_fields(*hulls[:3])
         gates = _map_gates(maps, config.region_sources)
-        passage = None
+        passage, walked = None, hulls
         if gates is not None:
-            # A route goes through a door that a player opens, so its links are judged without those doors.
-            hulls = _hull_arrays(
+            # A route goes through a door that a player opens, so its links are judged without those doors. A closed
+            # door still hides what is behind it: the sight field stays the one with the doors.
+            walked = _hull_arrays(
                 maps,
                 config.region_sources,
                 config.min_hull_cells,
                 config.low_cover,
                 through_doors=True,
             )
-            passage = Passage(*hullfield.pack_fields(*hulls[:3]), gates)
-        routes = route_links(maps, arrays[1], hulls, ladders=config.ladder_training, low_cover=config.low_cover)
+            passage = Passage(*hullfield.pack_fields(*walked[:3]), gates)
+        routes = route_links(maps, arrays[1], walked, ladders=config.ladder_training, low_cover=config.low_cover)
         # A route starts on a drawn terrain kind only along a link it may take.
         terrain = np.where(routes >= 0, arrays[7], -1).astype(arrays[7].dtype)
         table, count_of = _edge_table(terrain)
