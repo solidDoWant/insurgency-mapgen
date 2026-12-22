@@ -46,7 +46,7 @@ def _fire(weapon: str, armour: list[str], turn: tuple[float, float], distance: f
     bullets = BulletHits([weapon] * count, [0.1] * count, theater="tug")
     none = jnp.full((count - 1, 2), jnp.nan)
     places = jnp.asarray([[0.0, 0.0, 0.0], *([distance + 100.0 * i, 0.0, 0.0] for i in range(count - 1))], jnp.float32)
-    lost, _, _ = bullets.tick(
+    lost, *_ = bullets.tick(
         key=jax.random.key(0),
         shots=jnp.asarray([1] + [0] * (count - 1), jnp.int32),
         target=jnp.asarray([1] + [0] * (count - 1), jnp.int32),

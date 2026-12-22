@@ -6,19 +6,22 @@ from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import WAITING
-from mapgen.sim.jaxbatch import JaxEngagement
+from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.kits import attacker_weapons, kit_guns
 from mapgen.sim.level1env import Level1Config, Level1Env
 from mapgen.sim.level1run import settings_of
 from mapgen.sim.level1trainer import Level1TrainConfig, Rewards, Step, _advantages, _returns, bot_rewards
 from mapgen.sim.settings import ROUND_SERVER
+from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.test_level1env import _region_map, _tables
 
 pytestmark = pytest.mark.xdist_group("heavy-sim-files")
@@ -83,18 +86,25 @@ def test_a_death_cuts_the_return_between_two_lives() -> None:
     assert adv.shape == (3, 1, 1)
 
 
-def test_a_teammate_hit_by_two_shooters_counts_for_the_lowest_numbered_one() -> None:
-    engagement = JaxEngagement(["rifle"] * 3, guns=kit_guns(attacker_weapons(3)), team_kill_credit=True)
-    reached = jnp.array([[False, False, True], [False, False, True], [False, False, False]])
-    alive = jnp.array([True, True, True])
-    own = {"team_kills": jnp.zeros(3, jnp.int32)}
-    assert engagement._mate_credit(own, reached, alive)["team_kills"].tolist() == [1, 0, 0]
-    assert engagement._mate_credit(own, reached, jnp.array([True, True, False]))["team_kills"].tolist() == [0, 0, 0]
+def test_two_shooters_that_hit_a_dying_player_get_the_kill_equally_often() -> None:
+    # Players 0 and 1 both hit 2 and 3; only 2 dies.
+    reached = jnp.zeros((4, 4), bool).at[:2, 2:].set(True)
+    died = jnp.array([False, False, True, False])
+    keys = jax.random.split(jax.random.key(0), 2000)
+    killed = np.asarray(jax.vmap(lambda key: JaxEngagement._killers(reached, died, key))(keys))
+    assert (killed.sum(axis=1) == [0, 0, 1, 0]).all()
+    share = killed[:, :, 2].mean(axis=0)
+    assert share[0] == pytest.approx(0.5, abs=0.05)
+    assert share[1] == pytest.approx(0.5, abs=0.05)
 
 
-def test_without_the_credit_the_engagement_state_has_no_teammate_count() -> None:
-    engagement = JaxEngagement(["rifle"] * 3, guns=kit_guns(attacker_weapons(3)))
-    assert engagement._mate_credit({}, jnp.zeros((3, 3), bool), jnp.ones(3, bool)) == {}
+@pytest.mark.parametrize("credit", [False, True])
+def test_only_with_the_credit_the_engagement_state_counts_teammates(credit: bool) -> None:
+    engagement = JaxEngagement(["rifle"] * 2, guns=kit_guns(attacker_weapons(2)), team_kill_credit=credit)
+    agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))]
+    batch = JaxBatch(corridor_map(), agents, seed=1, rounds=1, time_limit=5.0, hooks=(engagement,))
+    batch.step()
+    assert ("team_kills" in batch.hook_state[0]) == credit
 
 
 def _env(**kw: Any) -> Level1Env:

@@ -33,8 +33,8 @@ Sources of the filled values:
   measured rack keeps ``None`` and plays with a stand-in's (`mapgen.sim.kits.rack_stand_ins`); a
   weapon with neither refuses the run (`mapgen.sim.kits.missing_racks`).
 
-Spread, pellets, the range cutoff and the friendly-fire factor (`Gun.spread`, `Gun.pellets`, `Gun.cutoff`,
-`Gun.friendly`) shape where a round goes. The spread is the theater ``ballistics/spread`` with a spread factor of 1:
+Spread, pellets and the range cutoff (`Gun.spread`, `Gun.pellets`, `Gun.cutoff`) shape where a round goes.
+The spread is the theater ``ballistics/spread`` with a spread factor of 1:
 the wall test showed the same cone in every stance, speed and sights state, and a per-axis standard deviation
 of about 0.41 times the theater value, which is the engine's draw (`mapgen.sim.level0recoil.spread_disc`). The
 theater value is the cone's edge. The pellet count is the ammunition's ``bulletcount``.
@@ -44,7 +44,7 @@ pellet, or the stock values of the weapons the operator measured (`MEASURED_SPRE
 ``weapon_m590`` fires 12 pellets for each round, counted from its wall-test log (12 ``aim_range_fire`` lines
 for each ``fire_tick`` in 1,490 of 1,640 rounds; the other rounds lost pellets).
 The range cutoff is the weapon's ``ballistics/maxrange`` in the stat table's theater (`max_range`): a bullet past
-it does no damage, as the engine check with one shotgun showed. The friendly-fire factor has no theater key.
+it does no damage, as the engine check with one shotgun showed.
 """
 
 from __future__ import annotations
@@ -105,8 +105,7 @@ class Gun:
 
     Each round fires `pellets` pellets, each up to `spread` (radians) to the side and up to `spread_pitch` times that
     up or down. A round reaches no
-    target beyond `cutoff` units (`None`: no cutoff). `friendly` scales the chance that a round hits a
-    teammate near the line of fire.
+    target beyond `cutoff` units (`None`: no cutoff).
 
     `chamber`: the gun fires from a closed bolt, so a round stays in the chamber when it loads: a tactical reload gives
     `magazine` + 1 rounds, and a round-by-round load of a gun that is not empty goes to `magazine` + 1 (`capacity`).
@@ -146,7 +145,6 @@ class Gun:
     spread_pitch: float = 1.0
     pellets: int = 1
     cutoff: float | None = None
-    friendly: float = 0.0
     rack: float | None = None
     rack_in_zone: bool = False
     draw: float | None = None

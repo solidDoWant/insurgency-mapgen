@@ -2,33 +2,18 @@
 
 from __future__ import annotations
 
-import jax.numpy as jnp
 import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.guns import Gun
+from mapgen.sim.guns import GUNS, Gun
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
-from mapgen.sim.jaxguns import cone_closeness, gun_tables, stray_chances
 from mapgen.sim.sanity import JaxSanity, RoundFlags, flags_block
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 
-# Synthetic weapons: one round per tick at most, the same spread and friendly-fire factor.
-SHOTGUN = Gun(
-    cycle=0.9,
-    magazine=8,
-    spares=8,
-    chamber=False,
-    tactical=2.0,
-    empty=2.0,
-    spread=0.2,
-    pellets=8,
-    friendly=0.05,
-    rack=0.0,
-)
-RIFLE = Gun(
-    cycle=0.5, magazine=8, spares=8, chamber=False, tactical=2.0, empty=2.0, spread=0.2, friendly=0.05, rack=0.0
-)
+# Synthetic weapons: one round per tick at most, the same spread.
+SHOTGUN = Gun(cycle=0.9, magazine=8, spares=8, chamber=False, tactical=2.0, empty=2.0, spread=0.2, pellets=8, rack=0.0)
+RIFLE = Gun(cycle=0.5, magazine=8, spares=8, chamber=False, tactical=2.0, empty=2.0, spread=0.2, rack=0.0)
 # Kills its target with every round it fires.
 DEADLY = 1e6
 
@@ -83,57 +68,32 @@ def test_a_target_beyond_the_cutoff_is_never_hit() -> None:
     assert bool(batch.alive[0, 1])
 
 
-def _friendly_chance(gun: Gun, off_line: float = 0.0) -> float:
-    """The chance that one round of `gun` hits a teammate standing between the shooter and its target."""
-    positions = jnp.asarray([[0.0, 0.0, 0.0], [200.0, off_line, 0.0], [600.0, 0.0, 0.0]], jnp.float32)
-    tables = gun_tables([gun, gun, gun])
-    target = jnp.asarray([2, 2, 0])
-    closeness = cone_closeness(positions, target, jnp.full(3, 616.0, jnp.float32), tables.spread_tan)
-    _, mate = stray_chances(
-        tables,
-        closeness=closeness,
-        rate=jnp.ones((3, 3), jnp.float32),
-        exposure=jnp.ones(3, jnp.float32),
-        rounds=jnp.ones(3, jnp.int32),
-        enemy=jnp.zeros((3, 3), bool),
-        team=jnp.asarray([ATTACK, ATTACK, DEFEND]),
+def _friendly_rounds(rounds: int = 1, *, start: int = 2) -> JaxBatch:
+    """A shooter in area `start`, a teammate in its line of fire and an enemy behind it. Area 1 is the attackers' spawn
+    zone."""
+    weapon = "weapon_m14"
+    agents = [AgentSpec(ATTACK, ((start,),)), AgentSpec(ATTACK, ((5,),)), AgentSpec(DEFEND, ((10,),))]
+    # The teammate stays where it spawned: it has no route. It and the enemy never fire.
+    engagement = JaxEngagement(
+        ["rifle"] * 3, reactions=[0.1, 1e6, 1e6], guns=[GUNS[weapon]] * 3, bullet_weapons=[weapon] * 3
     )
-    return float(mate[0, 1])
-
-
-def test_a_teammate_on_the_line_of_fire_can_be_hit_and_more_by_a_shotgun_than_a_rifle() -> None:
-    shotgun, rifle = _friendly_chance(SHOTGUN), _friendly_chance(RIFLE)
-    assert rifle > 0.0
-    assert shotgun > rifle
-
-
-def test_the_friendly_chance_grows_with_closeness_to_the_line_and_with_the_spread() -> None:
-    assert _friendly_chance(RIFLE, off_line=20.0) < _friendly_chance(RIFLE)
-    wide = Gun(
-        cycle=0.5, magazine=8, spares=8, chamber=False, tactical=2.0, empty=2.0, spread=0.4, friendly=0.05, rack=0.0
+    batch = JaxBatch(
+        corridor_map(),
+        agents,
+        seed=5,
+        rounds=rounds,
+        time_limit=20.0,
+        hooks=(engagement, JaxSanity()),
+        ends_on_arrival=False,
     )
-    assert _friendly_chance(wide, off_line=40.0) > _friendly_chance(RIFLE, off_line=40.0)
-
-
-def _friendly_rounds(rounds: int = 1) -> JaxBatch:
-    """A shooter, a teammate in its line of fire and an enemy it cannot hurt; the shots hit only the teammate."""
-    reckless = Gun(
-        cycle=0.9,
-        magazine=8,
-        spares=8,
-        chamber=False,
-        tactical=2.0,
-        empty=2.0,
-        spread=0.2,
-        pellets=8,
-        friendly=10.0,
-        rack=0.0,
-    )
-    agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(ATTACK, ((5,),)), AgentSpec(DEFEND, ((10,),))]
-    batch = _batch(agents, [reckless] * 3, [0.0, 0.0, 0.0], rounds=rounds, seconds=5.0)
-    # The teammate stays where it spawned: it has no route.
     batch.run()
     return batch
+
+
+def test_a_teammate_in_the_line_of_fire_is_not_hurt_while_the_shooter_is_in_its_spawn_zone() -> None:
+    batch = _friendly_rounds(start=1)
+    assert float(np.asarray(batch.state["health"])[0, 1]) == 100.0
+    assert not bool(batch.alive[0, 2])
 
 
 def test_the_round_summary_counts_friendly_kills() -> None:

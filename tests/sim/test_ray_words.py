@@ -109,6 +109,7 @@ READERS: Final[dict[str, str]] = {
     "sim/inferlearned.py _Level0.__init__ rays.cast": "walk",
     "sim/jaxbatch.py JaxBatch.__init__ ray_visibility": HANDS_ON,
     "sim/jaxbatch.py JaxBatch._lines_of_sight _sight_grid": "view",
+    "sim/jaxbatch.py JaxBatch.shot_lines _sight_grid": "bullet",
     "sim/jaxbatch.py JaxBatch._tables _vis": HANDS_ON,
     "sim/jaxbatch.py JaxBatch._tables blast_grid_of": HANDS_ON,
     "sim/jaxbatch.py JaxBatch._tables grid_of": HANDS_ON,
@@ -190,6 +191,7 @@ WAITS: Final[dict[str, str]] = {
     "sim/bipod.py can_deploy.clear_ahead line_clear": "gear",
     "sim/bipod.py can_deploy.rests line_clear": "gear",
     "sim/cacheattack.py cache_reach ray_visibility": "level2",
+    "sim/jaxbatch.py JaxBatch.shot_lines _sight_grid": "l12combat",
     # The area table, which only a world without a hull field reads.
     "sim/jaxexplosives.py JaxExplosives._shift JaxExplosives._sight": "blast",
     "sim/jaxexplosives.py JaxExplosives.setup JaxExplosives._sight": "blast",

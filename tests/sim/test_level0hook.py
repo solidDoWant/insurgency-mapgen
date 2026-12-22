@@ -429,7 +429,7 @@ def test_a_learned_level0_in_level1env_gives_the_same_bytes_twice_and_no_gradien
 
 def _landed(view_error: Any) -> int:
     bullets = BulletHits(["weapon_m4a1", "weapon_m4a1"], [0.1, 0.1], aim_spread=[0.0, 0.0])
-    _, landed, _ = bullets.tick(
+    _, landed, *_ = bullets.tick(
         key=jax.random.PRNGKey(0),
         shots=jnp.asarray([1, 0]),
         target=jnp.asarray([1, 0]),

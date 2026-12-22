@@ -1104,6 +1104,8 @@ class Level2Env:
             drops=features.drops,
             aim_punch=[False] * config.attackers + [config.stock_defenders] * config.defenders,
             armour_rounds=None if self.armour_class is None else np.asarray(ARMOUR_FACTORS)[self.armour_class],
+            game_settings=self.settings,
+            suppression=True,
         )
         self.batch = JaxBatch(
             self.sim_map,

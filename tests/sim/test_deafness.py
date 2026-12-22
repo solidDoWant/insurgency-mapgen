@@ -60,7 +60,7 @@ def test_a_deafened_player_hears_a_shot_at_half_its_gain_and_one_with_only_a_rin
     positions = jnp.asarray([[x, 0.0, 0.0] for x in (0.0, 0.99 * reach, 0.99 * reach, 1.01 * reach, 0.0)], jnp.float32)
     out = fp.observe_fire(
         fp.empty_buffers(4),
-        fp.shots_of(jnp.asarray([1, -1, -1, -1, -1]), positions, fp.UNSILENCED_DB),
+        fp.shots_of(jnp.arange(5) == 0, positions, jnp.tile(positions[1], (5, 1)), fp.UNSILENCED_DB),
         now=1.0,
         players=players,
         positions=positions,

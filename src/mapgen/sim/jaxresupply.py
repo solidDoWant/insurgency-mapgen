@@ -60,6 +60,14 @@ def in_own_spawn_zone(zone: Any, side: Any, core: State) -> Any:
     return zone[jnp.clip(core["stage"], 0, zone.shape[0] - 1), side, core["area_index"]]
 
 
+def friendly_factor(team: Any, in_spawn: Any, factors: Any, attacker: Any) -> Any:
+    """Per agent, the factor on the damage that agent `attacker` does to it by a bullet, a blast or a fire: 1 for an
+    enemy and for the attacker itself. For a teammate it is `factors[0]`, or `factors[1]` when either of the two is in
+    its own spawn zone (`in_spawn`, `in_own_spawn_zone`). `team` is each agent's team."""
+    mates = (team == team[attacker]) & (jnp.arange(team.shape[0]) != attacker)
+    return jnp.where(mates, jnp.where(in_spawn | in_spawn[attacker], factors[1], factors[0]), 1.0)
+
+
 class JaxResupply:
     """The resupply hook: `delay` seconds between two refreshes of one agent. With `when_missing` an agent asks for
     one only while it misses health or an explosive of its kit, as a player presses the resupply key: a refresh makes
@@ -110,4 +118,4 @@ class JaxResupply:
         return core, {**own, "next_tick": next_tick}
 
 
-__all__ = ["RESUPPLY_DELAY", "JaxResupply", "in_own_spawn_zone", "spawn_zone_table"]
+__all__ = ["RESUPPLY_DELAY", "JaxResupply", "friendly_factor", "in_own_spawn_zone", "spawn_zone_table"]

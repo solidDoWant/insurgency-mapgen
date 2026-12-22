@@ -132,31 +132,33 @@ def chain_factors(
     distance: Any,
     hit: Any,
     use: Any = BODY_COST * BODY_THICKNESS,
+    walls: Any = 0.0,
 ) -> jax.Array:
     """The damage factor of each body a round meets (0 where the round never gets there or misses).
 
     `power_x`, `power_y`, `scale_x` and `scale_y` are the curves of the round's weapon (each R x P, one row for each
     round). `distance` and `hit` (R x K) are the distance of each of the K bodies from the shooter and whether the
     round hits it, in any order: the bodies are taken nearest first. `use` (one number or R x K) is the power each one
-    takes; a wall is a body with the use of `wall_hits`. Gives R x K, in the order given."""
+    takes; a wall is a body with the use of `wall_hits`. `walls` (one number or R x K) is the power that walls which are
+    not in the K take before each one (`wall_use`), inf where they stop the round. Gives R x K, in the order given."""
     order = jnp.argsort(distance, axis=-1)
     near = jnp.take_along_axis(distance, order, axis=-1)
     struck = jnp.take_along_axis(hit, order, axis=-1)
     uses = jnp.take_along_axis(jnp.broadcast_to(jnp.asarray(use, jnp.float32), distance.shape), order, axis=-1)
+    before = jnp.take_along_axis(jnp.broadcast_to(jnp.asarray(walls, jnp.float32), distance.shape), order, axis=-1)
     interp = jax.vmap(jnp.interp)
 
-    def step(used: Any, column: tuple[Any, Any, Any]) -> tuple[Any, Any]:
-        at, hits, takes = column
-        left = interp(at, power_x, power_y) - used
-        passes = hits & (left > 0.0)
-        factor = jnp.where(passes, interp(used, scale_x, scale_y), 0.0)
+    def step(used: Any, column: tuple[Any, Any, Any, Any]) -> tuple[Any, Any]:
+        at, hits, takes, wall = column
+        passes = hits & (interp(at, power_x, power_y) - used - wall > 0.0)
+        factor = jnp.where(passes, interp(jnp.where(passes, used + wall, 0.0), scale_x, scale_y), 0.0)
         # A body with power left takes its damage and adds its use to `used`. When the use is above the power left,
         # `used` ends above the power of every body further on (the power curve never rises), so the round stops
         # there: the stop needs no test of its own.
         return jnp.where(passes, used + takes, used), factor
 
     start = jnp.zeros(distance.shape[0], jnp.float32)
-    _, factors = jax.lax.scan(step, start, (near.T, struck.T, uses.T))
+    _, factors = jax.lax.scan(step, start, (near.T, struck.T, uses.T, before.T))
     ordered = factors.T
     result: jax.Array = jnp.take_along_axis(ordered, jnp.argsort(order, axis=-1), axis=-1)
     return result

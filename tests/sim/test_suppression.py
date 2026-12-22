@@ -10,6 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.sim import bullet_damage
 from mapgen.sim import jaxsuppression as sup
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
@@ -189,3 +190,28 @@ def test_the_switch_does_not_change_the_health_the_duel_takes() -> None:
         return seen
 
     assert run(False) == run(True)
+
+
+def test_a_round_suppresses_every_enemy_whose_head_it_passes() -> None:
+    """The target of the round, an enemy beside the target, one farther from the line than the measured 64 units, and
+    a teammate beside the line."""
+    places = [(0.0, 0.0, 0.0), (300.0, 0.0, 0.0), (300.0, 40.0, 0.0), (300.0, 120.0, 0.0), (300.0, -40.0, 0.0)]
+    count = len(places)
+    gained = np.asarray(
+        BulletHits(["weapon_m4a1"] * count, [0.1] * count, aim_spread=[0.0] * count, suppression=True)
+        .tick(
+            key=jax.random.PRNGKey(0),
+            shots=jnp.asarray([1, 0, 0, 0, 0]),
+            target=jnp.asarray([1, 0, 0, 0, 0]),
+            distance=jnp.full(count, 300.0),
+            stance=jnp.zeros(count, jnp.int32),
+            aim_group=jnp.full(count, bullet_damage.HIT_GROUPS.index("head")),
+            spread_tan=jnp.zeros(count),
+            positions=jnp.asarray(places, jnp.float32),
+            bodies=~jnp.eye(count, dtype=jnp.bool_),
+            mates=jnp.zeros((count, count), jnp.bool_).at[0, 4].set(True),
+        )
+        .gained
+    )
+    assert gained[1] > gained[2] > 0.0
+    assert gained[0] == gained[3] == gained[4] == 0.0

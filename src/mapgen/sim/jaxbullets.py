@@ -16,7 +16,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -24,6 +24,7 @@ import numpy as np
 
 from mapgen.sim import bullet_damage, bullet_hits, bullet_pierce, jaxsuppression, level0recoil, settings, viewpunch
 from mapgen.sim.constants import TICK
+from mapgen.sim.jaxguns import BODY_RADIUS
 from mapgen.sim.jaxmotor import aim_error, aim_noise, aim_pitch_at, aim_spread_at
 from mapgen.sim.limits import AIM_ERROR_DEG
 
@@ -45,6 +46,19 @@ class BulletRows:
     damage: bullet_hits.DamageTable
     pierce: bullet_pierce.PierceTable
     suppression: tuple[float, ...]
+
+
+class Hits(NamedTuple):
+    """What the rounds of one tick did: the health each agent loses (A), how many of each shooter's rounds hit an
+    enemy (A), the suppression each agent gains (A, None with the switch off), the health each shooter's rounds take
+    from each agent (A x A) and the pitch the hits set each agent's view punch to (A, the strongest of the tick, NaN for
+    none, `mapgen.sim.viewpunch`)."""
+
+    lost: Any
+    landed: Any
+    gained: Any
+    dealt: Any
+    punch: Any
 
 
 class BulletHits:
@@ -129,11 +143,7 @@ class BulletHits:
     def initial_aim(self, rounds: int, count: int) -> np.ndarray[Any, np.dtype[np.int32]]:
         return np.full((rounds, count), bullet_damage.HIT_GROUPS.index(DEFAULT_AIM), np.int32)
 
-    def tick(self, **shots: Any) -> tuple[Any, Any, Any]:
-        """`tick_with_punch` without its last output."""
-        return self.tick_with_punch(**shots)[:3]
-
-    def tick_with_punch(
+    def tick(
         self,
         *,
         key: Any,
@@ -152,22 +162,29 @@ class BulletHits:
         weapon_rows: Any = None,
         pellets: Any = None,
         spread_pitch: Any = 1.0,
+        friendly: Any = None,
+        mates: Any = None,
+        walls: Any = None,
         facing: Any = None,
-    ) -> tuple[Any, Any, Any, Any]:
-        """The health each agent loses this tick (A), how many of each shooter's rounds hit (A), the
-        suppression each agent gains (A; None with the switch off), and the pitch its hits set its view punch to (A;
-        the strongest of the tick, NaN for none, `mapgen.sim.viewpunch`).
-
-        `armour` (A x G, or None for none) is the damage
+        kicks: Any = None,
+    ) -> Hits:
+        """The `Hits` of this tick's rounds. `armour` (A x G, or None for none) is the damage
         factor each agent's armour has for each hit group: a round takes the factor of the group it hits, as level 0's
         `mapgen.sim.jaxmotor.landing_damage` does. `blocked` (A, bool) marks the shooters
-        whose rounds a wall stops: they add no suppression.
+        whose rounds a wall stops: they add no suppression. With `positions`, a round suppresses every enemy of `bodies`
+        whose head it passes, not only its target.
 
-        `positions` (A x 3) and `bodies` (A x A, bool: row i marks the agents a round of shooter i can hit, the
-        living opponents) are optional. Without them, a round hits only its target. With them, a round goes along
-        its line through every body of `bodies` that the line hits, nearest first, with the power left after each
+        `positions` (A x 3) and `bodies` (A x A, bool: row i marks the living agents a round of shooter i can reach,
+        teammates too) are optional. `friendly` (A x A, or None for 1) is the factor on the damage of shooter i's
+        rounds to agent j, before the armour, and `mates` (A x A, bool, or None for nobody) marks its teammates.
+        Without `positions`, a round hits only its target. With them, a round goes along its line through
+        every body of `bodies` that the line hits, nearest first, with the power left after each
         (`mapgen.sim.bullet_pierce`). Each body takes its own hit group's damage times the factor of the round at
-        that body. A round counts as landed (the second output) when it hits `target`.
+        that body. A round counts as landed when it hits a player who is no teammate and whom it can hurt.
+
+        `walls` (A x A, or None for no wall) is the power that the walls between shooter i and agent j take from a
+        round, inf when they stop it. The round keeps the power it lost for the bodies behind. A teammate behind a wall
+        stops the round and loses nothing (`mapgen.sim.wall_penetration`). A round suppresses nobody behind a wall.
 
         `facing` (A, radians; it needs `positions`) is the yaw of each agent's body, which picks the shape each shooter
         sees of it. Without it, every round reads the front map on its own axes.
@@ -179,7 +196,7 @@ class BulletHits:
         (`mapgen.sim.level0recoil.spread_disc`, the draw a level 0 learner's bullets use). `pellets` (A, or None for
         one) is how many bullets a round of each shooter's gun fires, each with its own spread draw; the round takes
         the sum of their damage, as level 0 does (`mapgen.sim.jaxmotor.pellet_sum`), and counts as landed when any
-        pellet hits the target. A shooter fires at most the `pellet_slots` it was built with.
+        pellet does. A shooter fires at most the `pellet_slots` it was built with.
 
         `shots` (A) is the rounds each shooter fired at `target` (A, agent index) `distance` (A) away;
         `stance` (A) is each agent's stance index in `bullet_hits.STANCES`. `blind` (A) is each shooter's flash
@@ -187,6 +204,9 @@ class BulletHits:
         `view_error` (A x 2, radians, NaN for none) is how far the view of a shooter its own motor turns
         (`mapgen.sim.level0hook.Level0Hook`) is off its aim point in yaw and pitch: such a round goes along the view,
         which already carries the shooter's aim error, so no aim error is drawn for it; the gun's spread still is.
+
+        `kicks` (A x K x 2, radians, or None for none) is how far the kicks of the rounds before it in this tick have
+        turned each round of a shooter (`mapgen.sim.level0recoil.kick_between`).
 
         A shooter's suppression level does not move its rounds. Suppression widens the engine's view sway,
         but the engine's shots do not follow it: the measured shot spread of a standing `weapon_m4a1` with
@@ -214,13 +234,16 @@ class BulletHits:
         aim, aim_turn = self._aim_point(
             stance=stance, aim_group=aim_group, distance=distance, positions=positions, target=target, facing=facing
         )
-        lost = jnp.zeros(count, jnp.float32)
+        dealt = jnp.zeros((count, count), jnp.float32)
         landed = jnp.zeros(count, jnp.int32)
         punch = jnp.full(count, jnp.nan, jnp.float32)
         gained = None if self.suppression is None else jnp.zeros(count, jnp.float32)
         if blind is not None:
             misses = jax.random.uniform(jax.random.fold_in(key, BLIND_STREAM), (self.rounds, count)) < blind[None, :]
         line_up = None
+        enemies = None
+        if bodies is not None:
+            enemies = bodies & (True if mates is None else ~mates) & (True if walls is None else walls == 0.0)
         if positions is not None:
             # The line geometry does not change between the rounds of a tick, only the errors do.
             line_up = self._line_up(
@@ -230,12 +253,16 @@ class BulletHits:
                 aim_group=aim_group,
                 positions=positions,
                 bodies=bodies,
+                friendly=friendly,
+                mates=mates,
+                walls=walls,
                 facing=facing,
             )
             line_up = tuple(None if part is None else part[ps] for part in line_up)
         for k in range(self.rounds):
-            aim_yaw = aim_error(draws[k, 0], sigma, radians=True) + offset[:, 0] + aim_turn
-            aim_pitch = aim_error(draws[k, 1], sigma_pitch, radians=True) + offset[:, 1]
+            kick = jnp.zeros((count, 2)) if kicks is None else kicks[:, min(k, kicks.shape[1] - 1)]
+            aim_yaw = aim_error(draws[k, 0], sigma, radians=True) + offset[:, 0] + aim_turn + kick[:, 0]
+            aim_pitch = aim_error(draws[k, 1], sigma_pitch, radians=True) + offset[:, 1] + kick[:, 1]
             round_fired = shots > k
             if blind is not None:
                 round_fired = round_fired & ~misses[k]
@@ -252,22 +279,28 @@ class BulletHits:
                 line_up=line_up,
                 agents=count,
             )
-            lost = lost + taken
+            dealt = dealt + taken
             punch = viewpunch.strongest(punch, struck)
             hit_any = jnp.zeros(count, jnp.bool_).at[ps].max(hit)
             landed = landed + hit_any.astype(jnp.int32)
-            if self.suppression is not None and gained is not None:
+            if gained is not None:
                 # The suppression of a round is that of its first pellet.
                 first = jnp.asarray(self.first_pair)
-                yaw_error, pitch_error = aim_yaw + disc[k, first, 0], aim_pitch + disc[k, first, 1]
-                up = aim + distance * jnp.tan(pitch_error)
-                vertical = jaxsuppression.head_offset(up, self.eyes[stance[target]])
-                reaches = round_fired if blocked is None else round_fired & ~blocked
-                rise = self.suppression.round_rise(shooter, distance * jnp.tan(yaw_error), vertical, reaches)
-                gained = gained.at[target].add(rise)
+                gained = gained + self._passed_by(
+                    shooter=shooter,
+                    target=target,
+                    distance=distance,
+                    stance=stance,
+                    aim_group=aim_group,
+                    positions=positions,
+                    yaw_error=aim_yaw + disc[k, first, 0],
+                    pitch_error=aim_pitch + disc[k, first, 1],
+                    fired=round_fired if blocked is None else round_fired & (~blocked | (positions is not None)),
+                    enemies=enemies,
+                )
         if gained is not None:
             gained = jnp.minimum(gained, jaxsuppression.MAX_LEVEL)
-        return lost, landed, gained, punch
+        return Hits(dealt.sum(axis=0), landed, gained, dealt, punch)
 
     def _aim_point(
         self, *, stance: Any, aim_group: Any, distance: Any, positions: Any, target: Any, facing: Any
@@ -311,8 +344,9 @@ class BulletHits:
         line_up: Any,
         agents: int,
     ) -> tuple[Any, Any, Any]:
-        """The health each of `agents` loses to one bullet of every pellet slot, whether each bullet (one per slot)
-        hit its target (bool), and the pitch the bullets set each agent's view punch to (NaN: none).
+        """The health one bullet of every pellet slot takes from each of `agents` (by shooter: agents x agents),
+        whether each bullet (one per slot) hit a player who is no teammate (bool), and the pitch the bullets set each
+        agent's view punch to (NaN: none).
         With `line_up` (None without body positions) the bullet goes through bodies."""
         if line_up is None:
             group, health = bullet_hits.jax_round_damage(
@@ -332,11 +366,12 @@ class BulletHits:
                 pitch_error=pitch_error,
                 armour=None if armour is None else armour[target],
             )
-            health = jnp.where(fired, health, 0.0)
-            taken = jnp.zeros(agents, jnp.float32).at[target].add(health)
-            punch = _punch_of(agents, target, group, health)
+            taken = jnp.zeros((agents, agents), jnp.float32)
+            taken = taken.at[jnp.asarray(self.pair_shooter), target].add(jnp.where(fired, health, 0.0))
+            hit = fired & (group != bullet_hits.MISS)
+            punch = _punch_of(agents, target, group, jnp.where(fired, health, 0.0))
         else:
-            taken, group, punch = self._through_bodies(
+            taken, hit, punch = self._through_bodies(
                 line_up,
                 fired=fired,
                 stance=stance,
@@ -346,14 +381,60 @@ class BulletHits:
                 weapon_rows=shooter,
                 agents=agents,
             )
-        return taken, fired & (group != bullet_hits.MISS), punch
+        return taken, hit, punch
+
+    def _passed_by(
+        self,
+        *,
+        shooter: Any,
+        target: Any,
+        distance: Any,
+        stance: Any,
+        aim_group: Any,
+        positions: Any,
+        yaw_error: Any,
+        pitch_error: Any,
+        fired: Any,
+        enemies: Any,
+    ) -> Any:
+        """The suppression each agent gains (A) from one round of every shooter in `fired` that passes its head.
+        `enemies` (A x A) marks the enemies each round can get to. A round flies as in the hit test (`_line_up`).
+        Without `positions` only the target of a round gains any."""
+        assert self.suppression is not None
+        rows = jnp.arange(target.shape[0])
+        if positions is None:
+            enemies = rows[None, :] == target[:, None]
+            side = jnp.broadcast_to(yaw_error[:, None], enemies.shape)
+            rise = pitch_error[:, None]
+            flat = distance[:, None]
+        else:
+            yaw, pitch, flat, _ = _bearings(positions)
+            side = yaw_error[:, None] + yaw[rows, target][:, None] - yaw
+            rise = pitch_error[:, None] + pitch[rows, target][:, None] - pitch
+        up = self.middles[stance, aim_group[:, None]] + flat * jnp.tan(rise)
+        vertical = jaxsuppression.head_offset(up, self.eyes[stance])
+        # A round passes only the players in front of its shooter.
+        reaches = fired[:, None] & enemies & (jnp.cos(side) > 0.0)
+        return self.suppression.round_rise(shooter[:, None], flat * jnp.sin(side), vertical, reaches).sum(axis=0)
 
     def _line_up(
-        self, *, target: Any, distance: Any, stance: Any, aim_group: Any, positions: Any, bodies: Any, facing: Any
+        self,
+        *,
+        target: Any,
+        distance: Any,
+        stance: Any,
+        aim_group: Any,
+        positions: Any,
+        bodies: Any,
+        friendly: Any,
+        mates: Any,
+        walls: Any,
+        facing: Any,
     ) -> tuple[Any, ...]:
         """What every round of a tick shares when it goes through bodies: the bodies each shooter's round tests (the
-        target first, then the ones nearest to its line) and, for each, the turn from the line to the target, the
-        distance, the aim height, and where the shooter is about its body (None without `facing`).
+        target first, then the ones nearest to its line) and, for each, the distance, the aim height, the turn from the
+        line to the target, whether the round can reach it, the friendly factor, whether it is a teammate, the
+        power the walls before it take, and where the shooter is about its body (None without `facing`).
 
         The round's line is the one that reaches the aim point of `target`. For each other agent, the line is turned
         by the angles between the two bearings from the shooter, and the same hit test reads that agent's silhouette
@@ -363,21 +444,20 @@ class BulletHits:
         shooter = jnp.arange(count)
         # The round flies level with the aim point of its target, so the bearings are those of the origins: a
         # body at another height is on the line when the origins' slope differs, not by its aim height.
-        line = positions[None, :, :] - positions[:, None, :]  # A x A x 3, from shooter i to agent j
-        flat = jnp.hypot(line[..., 0], line[..., 1])
-        yaw = jnp.arctan2(line[..., 1], line[..., 0])
-        pitch = jnp.arctan2(line[..., 2], flat)
+        yaw, pitch, flat, away = _bearings(positions)
         around = jnp.arange(count)
         turn_yaw = jnp.arctan2(
             jnp.sin(yaw[shooter, target][:, None] - yaw), jnp.cos(yaw[shooter, target][:, None] - yaw)
         )
         turn_pitch = pitch[shooter, target][:, None] - pitch
-        reach = jnp.where(around[None, :] == target[:, None], distance[:, None], jnp.linalg.norm(line, axis=-1))
+        reach = jnp.where(around[None, :] == target[:, None], distance[:, None], away)
         # Only the target and the bodies nearest to its line can be on the line: a round that has to pay for every body
         # it passes (`mapgen.sim.bullet_pierce`) has no power for more than a few, so the hit test runs on `K` per
         # shooter, not on every agent.
-        off_line = jnp.where(bodies & (around[None, :] != shooter[:, None]), jnp.abs(turn_yaw), jnp.inf)
-        off_line = jnp.where(around[None, :] == target[:, None], -1.0, off_line)
+        off_line = jnp.where(
+            bodies & (around[None, :] != shooter[:, None]), jnp.abs(turn_yaw) - jnp.arctan2(BODY_RADIUS, flat), jnp.inf
+        )
+        off_line = jnp.where(around[None, :] == target[:, None], -jnp.inf, off_line)
         keep = min(MAX_BODIES, count)
         _, pick = jax.lax.top_k(-off_line, keep)  # A x K agent indices
         pair = jnp.take_along_axis
@@ -392,6 +472,9 @@ class BulletHits:
             pair(turn_yaw, pick, axis=1),
             pair(turn_pitch, pick, axis=1),
             pair(bodies, pick, axis=1),
+            jnp.ones(pick.shape, jnp.float32) if friendly is None else pair(friendly, pick, axis=1),
+            jnp.zeros(pick.shape, jnp.bool_) if mates is None else pair(mates, pick, axis=1),
+            jnp.zeros(pick.shape, jnp.float32) if walls is None else pair(walls, pick, axis=1),
             seen,
         )
 
@@ -407,10 +490,11 @@ class BulletHits:
         weapon_rows: Any,
         agents: int,
     ) -> tuple[Any, Any, Any]:
-        """The health each agent loses (A) to one round of every shooter, when the round goes through bodies, the
-        hit group of the round at its target (A), and the pitch the rounds set each agent's view punch to (A).
-        `weapon_rows` (A) is the damage row of each shooter's gun."""
-        pick, reach, lift, turn_yaw, turn_pitch, opponent, seen = line_up
+        """The health one bullet of every pellet slot takes from each agent, by shooter (A x A), when it goes through
+        bodies, whether it hit a player who is no teammate (one per slot), and the pitch it sets each agent's view
+        punch to (A). `weapon_rows` (A)
+        is the damage row of each shooter's gun."""
+        pick, reach, lift, turn_yaw, turn_pitch, reachable, friendly, mate, walls, seen = line_up
         count, keep = pick.shape
         shooter = jnp.repeat(weapon_rows, keep)
         group = bullet_hits.jax_hit_group(
@@ -428,11 +512,14 @@ class BulletHits:
             seen_from=None if seen is None else seen.reshape(-1),
         )
         group = group.reshape(count, keep)
-        struck = (group != bullet_hits.MISS) & opponent & fired[:, None]
+        struck = (group != bullet_hits.MISS) & reachable & fired[:, None]
+        spared = mate & (walls > 0.0)
         factor = bullet_pierce.chain_factors(
             **{name: curve[weapon_rows] for name, curve in self.pierce.items()},
             distance=reach,
             hit=struck,
+            use=jnp.where(spared, jnp.inf, bullet_pierce.BODY_COST * bullet_pierce.BODY_THICKNESS),
+            walls=walls,
         )
         taken = bullet_hits.jax_health_taken(
             group.reshape(-1),
@@ -441,13 +528,14 @@ class BulletHits:
             factors=self.factors,
             shooter=shooter,
             distance=reach.reshape(-1),
-            damage_factor=factor.reshape(-1),
+            damage_factor=(factor * jnp.where(spared, 0.0, friendly)).reshape(-1),
             armour=None if armour is None else armour[pick.reshape(-1)],
-        )
-        taken = jnp.where(struck.reshape(-1), taken, 0.0)
-        lost = jnp.zeros(agents, jnp.float32).at[pick.reshape(-1)].add(taken)
-        # The target is the first body tested.
-        return lost, group[:, 0], _punch_of(agents, pick.reshape(-1), group.reshape(-1), taken)
+        ).reshape(count, keep)
+        taken = jnp.where(struck & (factor > 0.0), taken, 0.0)
+        by = jnp.asarray(self.pair_shooter)[:, None]
+        dealt = jnp.zeros((agents, agents), jnp.float32).at[by, pick].add(taken)
+        punch = _punch_of(agents, pick.reshape(-1), group.reshape(-1), taken.reshape(-1))
+        return dealt, (struck & (factor * friendly > 0.0) & ~mate).any(axis=1), punch
 
 
 def _punch_of(agents: int, victim: Any, group: Any, damage: Any) -> Any:
@@ -458,4 +546,13 @@ def _punch_of(agents: int, victim: Any, group: Any, damage: Any) -> Any:
     return jnp.where(most >= 0.0, most, jnp.nan)
 
 
-__all__ = ["DEFAULT_AIM", "STREAM", "BulletHits", "BulletRows"]
+def _bearings(positions: Any) -> tuple[Any, Any, Any, Any]:
+    """A x A each: the yaw and the pitch (radians) from where agent i stands to where agent j stands, and the distance
+    between them on the ground and in space."""
+    line = positions[None, :, :] - positions[:, None, :]
+    flat = jnp.hypot(line[..., 0], line[..., 1])
+    yaw, pitch = jnp.arctan2(line[..., 1], line[..., 0]), jnp.arctan2(line[..., 2], flat)
+    return yaw, pitch, flat, jnp.hypot(flat, line[..., 2])
+
+
+__all__ = ["DEFAULT_AIM", "STREAM", "BulletHits", "BulletRows", "Hits"]

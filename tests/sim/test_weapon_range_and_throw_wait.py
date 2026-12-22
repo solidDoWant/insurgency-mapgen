@@ -82,7 +82,7 @@ def test_a_bullet_of_levels_1_and_2_takes_health_up_to_the_range_and_none_past_i
         if through_bodies:
             line["positions"] = jnp.asarray([[0.0, 0.0, 0.0], [distance, 0.0, 0.0]], jnp.float32)
             line["bodies"] = jnp.asarray([[False, True], [False, False]])
-        taken, _, _ = bullets.tick(
+        taken, *_ = bullets.tick(
             key=jax.random.key(0),
             shots=jnp.asarray([1, 0], jnp.int32),
             target=jnp.asarray([1, 0], jnp.int32),

@@ -1706,6 +1706,10 @@ class Level1Env:
             spawn_drops=features.respawns,
             armour_rounds=None if self.armour_class is None or drawn else np.asarray(ARMOUR_FACTORS)[self.armour_class],
             kit_table=self.kits,
+            game_settings=self.episode.settings,
+            # The respawn stage makes every area a spawn zone, only to say where the bots may appear.
+            spawn_areas=cache_round or not features.respawns,
+            suppression=config.combat,
         )
         hooks.append(self._engagement)
         self._areas = area_features(self.sim_map) if config.area_rows > 0 else None

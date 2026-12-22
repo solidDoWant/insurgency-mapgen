@@ -65,6 +65,7 @@ from mapgen.sim.hullfield import (
 from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies, State
 from mapgen.sim.jaxdrops import PICKUP_RANGE
 from mapgen.sim.jaxmotor import (
+    AIM_NONE,
     CROUCH_EYE_HEIGHT,
     FIRE_WEAPON,
     NO_PRIMITIVE,
@@ -99,6 +100,7 @@ from mapgen.sim.level0env import (
     ladder_face_directions,
     leaned_points,
 )
+from mapgen.sim.level0guns import ROUNDS_PER_STEP
 from mapgen.sim.level0io import (
     ACTION,
     SIGHTINGS,
@@ -759,7 +761,7 @@ class Level0Hook:
         carried += [DEFAULT_WEAPON] * (players - len(carried))
         return jnp.asarray([weightmotion.curves_at(kit_values.carried_weight(kit, w)) for w in carried], jnp.float32)
 
-    def setup(self, batch: JaxBatch) -> State:
+    def setup(self, batch: JaxBatch) -> State:  # noqa: PLR0915
         own = self.policies.setup(batch)
         learners = np.flatnonzero(batch.team == self.team) if self.level0 is not None else np.zeros(0, np.int64)
         scripted = np.flatnonzero(np.isin(batch.team, self.scripted_teams))
@@ -775,6 +777,14 @@ class Level0Hook:
         driven[:, players] = True
         batch.state["motor_driven"] = driven
         batch.state["fire_hold"] = np.zeros(batch.alive.shape, bool)
+        # The bots whose level 0 pulls the trigger: a learner's gun fires when it says so, whatever the bot sees. A
+        # scripted bot fires at an enemy it has seen for its reaction time.
+        triggers = np.zeros(batch.alive.shape, bool)
+        triggers[:, learners] = True
+        batch.state["own_trigger"] = triggers
+        # The aim error (yaw and pitch, degrees) of a bot that turns its own view: it is on its bullets, not on its
+        # view.
+        batch.state["shot_error"] = np.zeros((*batch.alive.shape, 2), np.float32)
         # A throw cancels the reload under way (`mapgen.sim.jaxguns.gun_tick`).
         batch.state["reload_cancel"] = np.zeros(batch.alive.shape, bool)
         # The order's fire mode, which the engagement's gun reads (`mapgen.sim.jaxguns.gun_tick`).
@@ -869,6 +879,8 @@ class Level0Hook:
             tree["doors"] = np.full((rounds, len(self.field.gates.opens)), -np.inf, np.float32)
         if self.recoil_tables is not None:
             tree["recoil"] = jax.tree.map(np.asarray, _stack(_one_recoil(), rounds, learned))
+            # The key data of the kicks of the rounds that leave in a tick: the view takes them in the next one.
+            tree["recoil_key"] = np.zeros((rounds, learned, 2), np.uint32)
         leaves, self._tree = jax.tree_util.tree_flatten(tree)
         self._names = [f"level0.{k}" for k in range(len(leaves))]
         own.update({f"level0.{k}": np.asarray(leaf) for k, leaf in enumerate(leaves)} | orders)
@@ -1142,6 +1154,7 @@ class Level0Hook:
             "view": view,
             "kick_ahead": ahead,
             "body_yaw": core["body_yaw"].at[p].set(faces),
+            "shot_error": core["shot_error"].at[p].set(self._shot_error(moved, intents, count)),
             "crouched": core["crouched"].at[p].set(crouched & live),
             "prone": core["prone"].at[p].set((body == STANCES.index("prone")) & live),
             "eye_offset": self._eye_offset(positions.at[p].set(climbed), head_from, moved),
@@ -1171,6 +1184,7 @@ class Level0Hook:
         }
         if "recoil" in mine:
             tree["recoil"] = mine["recoil"]
+            core, tree["recoil_key"] = self._kicks(core, moved, velocity, key)
         if doors is not None:
             tree["doors"] = doors
         leaves = jax.tree_util.tree_leaves(tree)
@@ -1197,35 +1211,44 @@ class Level0Hook:
         tables = self._recoil_in_hand(core)
         shots = jnp.where(live[:count] & ~back, core["shots_fired"][learners], 0)
         recoil, kick = jax.vmap(
-            lambda table, state, n, k, down, flat, fast, side, rest, at: level0recoil.after_shots(
-                table,
-                state,
-                n,
-                k,
-                TICK,
-                crouched=down,
-                prone=flat,
-                speed=fast,
-                lean=0.0 if side is None else side,
-                deployed=rest,
-                first=at,
-            )
+            lambda table, state, n, k, at, how: level0recoil.after_shots(table, state, n, k, TICK, first=at, **how)
         )(
             tables,
             mine["recoil"],
             shots,
-            jax.random.split(jax.random.fold_in(key, RECOIL_STREAM), count),
-            core["crouched"][learners],
-            core["prone"][learners],
-            jnp.linalg.norm(mine["velocity"][:count], axis=-1),
-            None if motor.lean is None else motor.lean[:count],
-            None if motor.bipod_stance is None else motor.bipod_stance[:count] >= 0,
+            jax.random.wrap_key_data(mine["recoil_key"]),
             core["shot_offset"][learners],
+            self._footing(core, motor, mine["velocity"]),
         )
         yaw, pitch = clamp_view(motor.yaw[:count] + kick[:, 0], motor.pitch[:count] + kick[:, 1])
         motor = motor._replace(yaw=motor.yaw.at[:count].set(yaw), pitch=motor.pitch.at[:count].set(pitch))
         ahead = jax.vmap(level0recoil.kick_before_shot)(tables, recoil)
         return {**mine, "motor": motor, "recoil": recoil}, core["kick_ahead"].at[learners].set(ahead)
+
+    def _footing(self, core: State, motor: MotorState, velocity: Any) -> dict[str, Any]:
+        """How each learner stands and moves in the tick in which its rounds leave: what scales their kicks."""
+        count, learners = self._learners, self._players[: self._learners]
+        how = {
+            "crouched": core["crouched"][learners],
+            "prone": core["prone"][learners],
+            "speed": jnp.linalg.norm(velocity[:count], axis=-1),
+        }
+        if motor.lean is not None:
+            how["lean"] = motor.lean[:count]
+        if motor.bipod_stance is not None:
+            how["deployed"] = motor.bipod_stance[:count] >= 0
+        return how
+
+    def _kicks(self, core: State, motor: MotorState, velocity: Any, key: Any) -> tuple[State, Any]:
+        """The core with the turn of each round of this tick by the rounds before it, and the key data of those kicks:
+        the bot cannot answer a kick before the next round leaves, as at level 0."""
+        count = self._learners
+        keys = jax.random.split(jax.random.fold_in(key, RECOIL_STREAM), count)
+        kicks = jax.vmap(lambda table, k, how: level0recoil.kick_between(table, k, ROUNDS_PER_STEP, **how))(
+            self._recoil_in_hand(core), keys, self._footing(core, motor, velocity)
+        )
+        core = {**core, "kick_between": core["kick_between"].at[self._players[:count]].set(kicks)}
+        return core, jax.random.key_data(keys)
 
     def _unstuck(  # noqa: PLR0917 - the pieces of one bot's step
         self, mine: dict[str, Any], intents: IntentArrays, positions: Any, walk_to: Any, has_walk: Any, tick: Any
@@ -1531,6 +1554,16 @@ class Level0Hook:
         up = jnp.array([0.0, 0.0, 1.0], jnp.float32)
         heads = head_from[p] + up * jax.vmap(eye_height)(moved)[:, None]
         return (up * jnp.float32(STAND_EYE_HEIGHT) + jnp.zeros_like(positions)).at[p].set(heads - positions[p])
+
+    @staticmethod
+    def _shot_error(moved: MotorState, intents: IntentArrays, learners: int) -> Any:
+        """P x 2: how far (yaw and pitch, degrees) the bullets of each bot leave off its view. A learner that
+        turns its own view has its aim error there, as in level 0's motor. The motor puts any other bot's error on
+        its view."""
+        if intents.view_change is None:
+            return jnp.zeros_like(moved.error)
+        turns = (jnp.arange(moved.yaw.shape[0]) < learners) & (moved.aim_kind != AIM_NONE)
+        return jnp.where(turns[:, None], moved.error, 0.0)
 
     def _taught(self, intents: IntentArrays) -> IntentArrays:
         """Level 0's intents with what its switches leave out taken out, as its own environment does: no lean

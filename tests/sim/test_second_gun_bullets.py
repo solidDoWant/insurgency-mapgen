@@ -26,7 +26,7 @@ RANGE = 3000.0
 
 def _fire(bullets: BulletHits, rows: Any = None) -> np.ndarray[Any, Any]:
     """The health lost by three agents when agent 0 fires one round at agent 1, with agent 2 in line behind it."""
-    lost, _, _ = bullets.tick(
+    lost, *_ = bullets.tick(
         key=jax.random.key(0),
         shots=jnp.asarray([1, 0, 0], jnp.int32),
         target=jnp.asarray([1, 0, 0], jnp.int32),
