@@ -3,7 +3,12 @@
 // `lean` (-1 left, 1 right) holds the lean key. `fire_mode` (semi, burst or auto) taps the fire-mode button until the
 // gun in the hands is in that mode; a gun without the mode keeps its own. `weapon_switch` changes between the primary and
 // the secondary, and `switch` between the launcher and the gun that was in the hands before it: one change for each
-// answer that asks for it, none while the last one still runs. Prone is the command's stance.
+// order, however many answers it stands for. Prone is the command's stance.
+//
+// A `speed` above the run speed is a sprint, as in the simulator (`mapgen.sim.jaxmotor`): not with an order to fire, a
+// primitive or another stance. `slide` presses crouch once the sprint has lasted long enough. `view_change` (yaw and
+// pitch up, in degrees) turns the view by that much over one decision step, in place of the plugin's own turn to the aim
+// target. `aim_heights` (standing, crouched, prone) moves the aim to that height above the target's feet.
 
 // The game's numbers of the fire modes (m_iActiveFiremode), and the names of the wire in that order.
 char ORDER_MODES[][] = {"semi", "burst", "auto"};
@@ -12,13 +17,27 @@ char ORDER_MODES[][] = {"semi", "burst", "auto"};
 #define ORDER_MODE_TAPS 2
 #define ORDER_SLOT_PRIMARY 0
 #define ORDER_SLOT_SECONDARY 1
+// A sprint this long can slide, and the crouch key is held for as long as a slide runs (`mapgen.sim.jaxmotor`).
+#define ORDER_SLIDE_AFTER 1.5
+#define ORDER_SLIDE_SECONDS 0.531
 
 int g_orderLean[MAXPLAYERS + 1];
 int g_orderMode[MAXPLAYERS + 1];
+float g_orderPeek[MAXPLAYERS + 1] = {PEEK_HOLD, ...};
 int g_orderTaps[MAXPLAYERS + 1];
 int g_orderTapped[MAXPLAYERS + 1];
 bool g_orderTapDown[MAXPLAYERS + 1];
 int g_orderBefore[MAXPLAYERS + 1];
+bool g_orderSwapped[MAXPLAYERS + 1];
+bool g_orderTubed[MAXPLAYERS + 1];
+bool g_orderSlide[MAXPLAYERS + 1];
+float g_orderSlideUntil[MAXPLAYERS + 1];
+float g_orderSprintSince[MAXPLAYERS + 1];
+bool g_orderTurns[MAXPLAYERS + 1];
+float g_orderTurn[MAXPLAYERS + 1][2];
+float g_orderTurnUntil[MAXPLAYERS + 1];
+bool g_orderAims[MAXPLAYERS + 1];
+float g_orderHeights[MAXPLAYERS + 1][3];
 
 void OrdersReset(int client)
 {
@@ -28,6 +47,13 @@ void OrdersReset(int client)
     g_orderTapped[client] = INVALID_ENT_REFERENCE;
     g_orderTapDown[client] = false;
     g_orderBefore[client] = INVALID_ENT_REFERENCE;
+    g_orderSwapped[client] = false;
+    g_orderTubed[client] = false;
+    g_orderSlide[client] = false;
+    g_orderSlideUntil[client] = 0.0;
+    g_orderSprintSince[client] = -1.0;
+    g_orderTurns[client] = false;
+    g_orderAims[client] = false;
 }
 
 // Reads the orders out of an intent; false when one is malformed.
@@ -49,30 +75,42 @@ bool ReadOrders(JSONObject intent, int client)
     {
         return false;
     }
+    float turn[3], heights[3];
+    bool turns, aims;
+    if (!ReadOptionalVector(intent, "view_change", turn, turns) || !ReadOptionalVector(intent, "aim_heights", heights, aims))
+    {
+        return false;
+    }
+    g_orderTurns[client] = turns;
+    g_orderTurnUntil[client] = GetGameTime() + DECISION_STEP;
+    g_orderTurn[client][0] = turn[0];
+    g_orderTurn[client][1] = turn[1];
+    g_orderAims[client] = aims;
+    g_orderHeights[client] = heights;
+    g_orderPeek[client] = intent.HasKey("primitive_hold") ? intent.GetFloat("primitive_hold") : PEEK_HOLD;
+    g_orderSlide[client] = intent.HasKey("slide") && intent.GetBool("slide");
     g_orderLean[client] = lean;
     if (mode != g_orderMode[client])
     {
         g_orderMode[client] = mode;
         g_orderTaps[client] = 0;
     }
-    if (intent.HasKey("weapon_switch") && intent.GetBool("weapon_switch"))
-    {
-        OrderSwap(client, false);
-    }
-    if (intent.HasKey("switch") && intent.GetBool("switch"))
-    {
-        OrderSwap(client, true);
-    }
+    // An order of the policy can stand for many answers, and it is one change: the next one needs an answer without it.
+    bool swap = intent.HasKey("weapon_switch") && intent.GetBool("weapon_switch");
+    bool tube = intent.HasKey("switch") && intent.GetBool("switch");
+    g_orderSwapped[client] = swap && (g_orderSwapped[client] || OrderSwap(client, false));
+    g_orderTubed[client] = tube && (g_orderTubed[client] || OrderSwap(client, true));
     return true;
 }
 
 // Takes the other gun out: with `launcher` the launcher or the gun before it, else the secondary or the primary.
-void OrderSwap(int client, bool launcher)
+// False while the hands are busy, so that the order waits.
+bool OrderSwap(int client, bool launcher)
 {
     int held = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
     if (g_throwState[client] != THROW_NONE || held <= 0 || !IsValidEntity(held) || !WeaponReady(held))
     {
-        return;
+        return false;
     }
     int primary = GetPlayerWeaponSlot(client, ORDER_SLOT_PRIMARY);
     int to = held == primary ? GetPlayerWeaponSlot(client, ORDER_SLOT_SECONDARY) : primary;
@@ -85,7 +123,7 @@ void OrderSwap(int client, bool launcher)
     if (to <= 0 || to == held)
     {
         LogToGame("mapgen_puppet order uid=%d switch=%s result=none_held", GetClientUserId(client), launcher ? "launcher" : "gun");
-        return;
+        return true;
     }
     g_orderBefore[client] = EntIndexToEntRef(held);
     bool done = MeasureSwitch(client, to) != -1;
@@ -93,6 +131,7 @@ void OrderSwap(int client, bool launcher)
     GetEntityClassname(to, name, sizeof(name));
     LogToGame("mapgen_puppet order uid=%d switch=%s weapon=%s result=%s", GetClientUserId(client), launcher ? "launcher" : "gun", name,
         done ? "drawn" : "refused");
+    return true;
 }
 
 // The lean key of this command. A prone player does not lean.
@@ -134,4 +173,66 @@ bool OrderModeStep(int client, int weapon, int &buttons)
         g_orderTapDown[client] = false;
     }
     return true;
+}
+
+// Whether the intent orders a sprint.
+bool OrderSprints(int client)
+{
+    return g_hasIntent[client] && g_intentSpeed[client] > g_sprintSpeed.FloatValue && !g_intentFire[client] && !g_intentCrouch[client]
+        && g_intentPrimitive[client] == PRIMITIVE_NONE && g_stance[client] != STANCE_PRONE;
+}
+
+// The sprint and slide keys of this command. `ahead`: the forward key is down, without which the game does not sprint.
+int OrderRunButtons(int client, bool ahead)
+{
+    float now = GetGameTime();
+    if (now < g_orderSlideUntil[client])
+    {
+        return INS_DUCK;
+    }
+    if (!ahead || !OrderSprints(client))
+    {
+        g_orderSprintSince[client] = -1.0;
+        return 0;
+    }
+    if (g_orderSprintSince[client] < 0.0)
+    {
+        g_orderSprintSince[client] = now;
+    }
+    if (g_orderSlide[client] && now - g_orderSprintSince[client] >= ORDER_SLIDE_AFTER)
+    {
+        g_orderSlideUntil[client] = now + ORDER_SLIDE_SECONDS;
+        g_orderSprintSince[client] = -1.0;
+        return INS_DUCK;
+    }
+    return INS_SPRINT;
+}
+
+// Turns the view by this tick's part of the ordered change, at most `step` degrees on each axis. A late answer finds the
+// view where the last order ends.
+void OrderTurnStep(int client, float step, float tick, float view[3])
+{
+    if (GetGameTime() >= g_orderTurnUntil[client] - 0.0001)
+    {
+        return;
+    }
+    float share = tick / DECISION_STEP;
+    view[1] = WrapAngle(view[1] + Clamp(g_orderTurn[client][0] * share, -step, step));
+    // Source pitch grows downward; the order's pitch is upward, as in the simulator.
+    view[0] = Clamp(view[0] - Clamp(g_orderTurn[client][1] * share, -step, step), -PITCH_LIMIT, PITCH_LIMIT);
+    view[2] = 0.0;
+}
+
+// Moves the aim point from the target's eye to the ordered height for its stance.
+void OrderAimHeight(int client, int other, float target[3])
+{
+    if (!g_orderAims[client])
+    {
+        return;
+    }
+    float eye[3], feet[3];
+    GetClientEyePosition(other, eye);
+    GetClientAbsOrigin(other, feet);
+    int stance = GetEntProp(other, Prop_Send, "m_iCurrentStance");
+    target[2] += g_orderHeights[client][stance < 0 || stance > 2 ? 0 : stance] - (eye[2] - feet[2]);
 }

@@ -203,6 +203,7 @@
 #define STEER_LOG_SECONDS 0.5
 #define MAX_SPEED 170.0
 #define MAX_CROUCH_SPEED 108.0
+#define SPRINT_INPUT 288.0
 #define CORNER_RADIUS 60.0
 #define PIE_SWEEP 90.0
 #define PEEK_OFFSET 40.0
@@ -373,6 +374,7 @@ int g_historyCount[MAXPLAYERS + 1];
 int g_heldPrimitive[MAXPLAYERS + 1];
 float g_heldPrimitivePoint[MAXPLAYERS + 1][3];
 int g_heldPrimitiveSide[MAXPLAYERS + 1];
+float g_heldPeek[MAXPLAYERS + 1];
 float g_primitiveSince[MAXPLAYERS + 1];
 float g_primitiveOrigin[MAXPLAYERS + 1][3];
 // Stuck state: since when a wished move has not moved the puppet (-1 when it moves), until when it

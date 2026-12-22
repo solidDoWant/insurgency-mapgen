@@ -30,29 +30,35 @@ READ: Final[dict[str, str]] = {
     # An underbarrel launcher is not fired yet: `switch` takes out an RPG-7 or an AT4 only.
     "throw_kind": "throw",
     "throw_area": "throw",
+    # A press of use is a key of the command, which a door also sets.
+    "use": "use",
     # Prone is the stance of the command.
     "prone": "stance",
     "lean": "lean",
     "fire_mode": "fire_mode",
     "weapon_switch": "weapon_switch",
     "switch": "switch",
+    "primitive_hold": "primitive_hold",
+    "slide": "slide",
+    "slide_off": "slide",
+    "view_change": "view_change",
+    # The brain sends the heights of the hit group for each stance: the plugin has no hit-group map.
+    "aim_group": "aim_heights",
 }
+
+# Field of the wire's `Intent` that the arrays lack: the field of the arrays that the brain makes it from.
+MADE_FROM: Final[dict[str, str]] = {"aim_heights": "aim_group"}
 
 # Field: why no puppet needs it. These steer level 0 itself or the training, not the body.
 NOT_NEEDED: Final[dict[str, str]] = {
     "urgency": "a weight that level 0 reads as an input; the body does nothing with it",
+    "pickup": "level 0 walks to the item and turns the order into `use`",
     "move_next": "the area after the next one, which level 0 reads as its lookahead; the motor never reads it",
-    "slide_off": "the switch of a training stage: the plugin starts no slide at all",
 }
 
 # Field: what a puppet does instead, because the plugin does not carry the order out yet.
 MISSING: Final[dict[str, str]] = {
-    "pickup": "the brain never sets it; a puppet picks nothing up",
-    "slide": "the brain drops it; a puppet neither sprints nor slides",
-    "view_change": "the brain drops it; the plugin turns the view to the aim target with its own rule",
-    "aim_group": "the brain drops it; the plugin aims at the same point of every target",
     "bipod": "the brain drops it; a puppet never deploys one",
-    "primitive_hold": "the brain drops it; the plugin holds every peek for 0.4 seconds",
 }
 
 # Orders of the simulator that are not in its intent, by the place that holds them, and what a puppet does.

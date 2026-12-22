@@ -5,13 +5,25 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
+import jax
 import jax.numpy as jnp
 import pytest
 
-from mapgen.build.brain import PUPPET_SLOTS, PuppetBrain
+from mapgen.build.brain import PUPPET_SLOTS, PuppetBrain, aim_heights
 from mapgen.build.puppet_protocol import PuppetStep, WireCommand, read_response, write_request
-from mapgen.sim.intent import FIRE_MODES, Intent
-from mapgen.sim.jaxmotor import FIRE_AUTO, FIRE_BURST, FIRE_SEMI, FIRE_WEAPON, LEAN_LEFT, LEAN_RIGHT, idle_intents
+from mapgen.sim.bullet_damage import HIT_GROUPS
+from mapgen.sim.intent import FIRE_MODES, PRIMITIVES, Intent
+from mapgen.sim.jaxmotor import (
+    FIRE_AUTO,
+    FIRE_BURST,
+    FIRE_SEMI,
+    FIRE_WEAPON,
+    LEAN_LEFT,
+    LEAN_RIGHT,
+    SLIDE_MIN_SPRINT,
+    SLIDE_SECONDS,
+    idle_intents,
+)
 from mapgen.sim.jaxscripted import JaxTeamPolicy
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import Observation, PolicyFormatError, StageState
@@ -22,18 +34,21 @@ from tests.sim.test_scripted import ATTACK, two_route_map
 class _Orders:
     """A JAX policy factory whose every puppet gets the idle intent with `orders` in it."""
 
-    def __init__(self, **orders: int | bool) -> None:
+    def __init__(self, **orders: float | bool | jax.Array) -> None:
         self.orders = orders
 
     def batch(self, sim_map: SimMap, stage: StageState, seeds: Sequence[int], team: int) -> JaxTeamPolicy:
         def fn(obs: object, state: object, params: object, key: object) -> tuple[object, object]:
-            leaves = {name: jnp.full(PUPPET_SLOTS, value) for name, value in self.orders.items()}
+            leaves = {
+                name: value if isinstance(value, jax.Array) else jnp.full(PUPPET_SLOTS, value)
+                for name, value in self.orders.items()
+            }
             return idle_intents(PUPPET_SLOTS)._replace(**leaves), state
 
         return JaxTeamPolicy(fn, lambda players, agents: jnp.zeros(()), None, seeds, intents=True)
 
 
-def _command(**orders: int | bool) -> WireCommand:
+def _command(**orders: float | bool | jax.Array) -> WireCommand:
     seen = Observation(time=0.1, player=7, position=(0.0, 0.0, 0.0), nav_area=0, view=(0.0, 0.0), health=100)
     brain = PuppetBrain(two_route_map(), _Orders(**orders), 7)
     (command,) = read_response(brain.handle(write_request(PuppetStep(ATTACK, 0.1, (seen,)))))
@@ -54,8 +69,52 @@ def test_the_brain_sends_the_orders_of_the_policy_in_the_intent() -> None:
     assert not other.intent.weapon_switch
 
 
+def test_the_brain_sends_a_slide_a_turn_of_the_view_and_the_heights_of_the_hit_group() -> None:
+    turn = jnp.tile(jnp.asarray([3.0, -1.5]), (PUPPET_SLOTS, 1))
+    command = _command(slide=True, view_change=turn, aim_group=HIT_GROUPS.index("head"))
+    assert command.intent is not None
+    assert command.intent.slide
+    assert command.intent.view_change == (3.0, -1.5, 0.0)
+    head, chest = command.intent.aim_heights, aim_heights(HIT_GROUPS.index("chest"))
+    assert head is not None
+    assert all(high > low for high, low in zip(head, chest, strict=True))
+    assert head[0] > head[1] > head[2]
+
+
+def test_the_brain_sends_how_long_a_peek_stays_out() -> None:
+    peek = PRIMITIVES.index("peek") + 1
+    command = _command(primitive=peek, primitive_side=1, primitive_hold=1.5)
+    assert command.intent is not None
+    assert command.intent.primitive_hold == 1.5
+    other = _command(primitive=peek + 1, primitive_side=1, primitive_hold=1.5)
+    assert other.intent is not None
+    assert other.intent.primitive_hold is None
+
+
+def test_the_brain_presses_use_only_while_the_policy_does() -> None:
+    assert _command(use=True).use
+    assert not _command(use=False).use
+    assert not _command().use
+
+
+def test_a_stage_without_slides_sends_none() -> None:
+    command = _command(slide=True, slide_off=True)
+    assert command.intent is not None
+    assert not command.intent.slide
+
+
 def test_an_intent_without_the_orders_has_none_of_their_keys() -> None:
-    assert not {"prone", "lean", "fire_mode", "weapon_switch", "switch"} & set(Intent().to_dict())
+    assert not {
+        "primitive_hold",
+        "slide",
+        "view_change",
+        "aim_heights",
+        "prone",
+        "lean",
+        "fire_mode",
+        "weapon_switch",
+        "switch",
+    } & set(Intent().to_dict())
 
 
 @pytest.mark.parametrize("bad", [{"lean": 2}, {"fire_mode": "slow"}, {"prone": 1}])
@@ -79,3 +138,20 @@ def test_a_gun_without_the_mode_ends_in_its_own() -> None:
     modes = ["semi", "auto"]
     assert modes[(modes.index("auto") + int(taps[1])) % len(modes)] == "auto"
     assert int(taps[1]) >= len(FIRE_MODES) - 1
+
+
+def test_the_plugin_slides_after_the_same_sprint_and_for_the_same_time() -> None:
+    source = (SOURCEMOD / "mapgen_orders.inc").read_text()
+    values = {name: float(v) for name, v in re.findall(r"#define (ORDER_SLIDE_\w+) ([\d.]+)", source)}
+    assert values == {"ORDER_SLIDE_AFTER": SLIDE_MIN_SPRINT, "ORDER_SLIDE_SECONDS": SLIDE_SECONDS}
+
+
+@pytest.mark.parametrize(("key", "done"), [("weapon_switch", "g_orderSwapped"), ("switch", "g_orderTubed")])
+def test_a_switch_that_stands_for_many_answers_is_one_change(key: str, done: str) -> None:
+    source = (SOURCEMOD / "mapgen_orders.inc").read_text()
+    flag = re.search(rf'bool (\w+) = intent\.HasKey\("{key}"\)', source)
+    assert flag is not None
+    # Done stays set while the order stands, so nothing swaps again; an answer without the order clears it.
+    call = rf"\({done}\[client\] \|\| OrderSwap\(client, \w+\)\);"
+    assert re.search(rf"{done}\[client\] = {flag[1]} && {call}", source)
+    assert source.count("OrderSwap(client,") == 2
