@@ -1818,6 +1818,7 @@ def resolved_order(state: Level0State) -> tuple[Any, Any, Any]:
         throw_area=jnp.int32(-1),
         carried_throw_point=learner.position,
         allow_reload_sprint=False if state.allow_reload_sprint is None else state.allow_reload_sprint,
+        sprint_released=False,  # it only refuses throws
     )
     # A practice reload comes without fire, as level 1 orders it: fire would interrupt a round-by-round reload.
     practice = practice_reload(state)

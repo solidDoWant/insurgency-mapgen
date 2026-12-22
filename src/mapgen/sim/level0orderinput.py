@@ -251,6 +251,8 @@ def _resolved(order: Order, p: Placed) -> Order:
         throw_kind=jnp.int32(-1),
         throw_area=jnp.int32(-1),
         reloading=jnp.bool_(False),
+        allow_reload_sprint=jnp.bool_(False),
+        sprint_released=jnp.bool_(False),
     )
     return resolve(order, context)[0]
 

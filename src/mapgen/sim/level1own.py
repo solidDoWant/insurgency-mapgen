@@ -67,6 +67,8 @@ class OwnTrack:
         self.primitive_since = np.zeros(shape, np.float32)
         self.primitive_hold = np.zeros(shape, np.float32)
         self.sprint_time = np.zeros(shape, np.float32)
+        # The last time the bot had sprinted up to, as in `level0hook.Level0Carry`: -1 before any sprint of its life.
+        self.sprinted_at = np.full(shape, -1.0, np.float32)
         # The pickup state level 0 reported last (`report_pickup`).
         self.pickup_status = np.full(shape, level0order.PICKUP_NONE, np.int32)
         self.last: Any = None
@@ -97,6 +99,8 @@ class OwnTrack:
         self.sprint_time = np.where(sprinting, self.sprint_time + dt, 0.0).astype(np.float32)
         if died is not None:
             self.sprint_time = np.where(died, 0.0, self.sprint_time).astype(np.float32)
+            self.sprinted_at = np.where(died, -1.0, self.sprinted_at).astype(np.float32)
+        self.sprinted_at = np.where(self.sprint_time > 0, now, self.sprinted_at).astype(np.float32)
         self.lowered_until = np.where(sprinting, now + RAISE_SECONDS, self.lowered_until).astype(np.float32)
         prim = np.asarray(orders.primitive, np.int32)
         side = np.asarray(orders.primitive_side, np.int32)
@@ -142,7 +146,8 @@ class OwnTrack:
 
     def _conflict(self, now: float, position: Any, reloading: Any, by_round: Any = None) -> tuple[Any, Any]:
         """The flag and the row one-hot level 0 gives the last order, for each learner. The rows read the bot's
-        sprint time, its raised weapon and the reload under way; a bot has no throw or pickup under way here."""
+        sprint time and the end of its last sprint, its raised weapon and the reload under way; a bot has no throw or
+        pickup under way here."""
         if self.last is None:
             shape = self.crouch.shape
             return jnp.zeros(shape, jnp.int32), jnp.zeros((*shape, level0order.ROW_WIDTH), jnp.bool_).at[..., 0].set(
@@ -192,6 +197,7 @@ class OwnTrack:
             reloading=jnp.asarray(np.asarray(reloading).reshape(n)),
             # The stock theater's default; this observation does not read the theater's key.
             allow_reload_sprint=jnp.zeros(n, jnp.bool_),
+            sprint_released=jnp.asarray(level0order.sprint_just_released(now, self.sprinted_at).reshape(n)),
         )
         _, flag, rows = _resolve_all(order, ctx)
         shape = self.crouch.shape
