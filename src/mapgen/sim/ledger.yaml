@@ -839,9 +839,9 @@ rows:
     rule: "Each player spawns at a spawn point of its own: a random one of its team's active zone where nobody stands."
     source: engine
     value: "Static read of `CSpawnSystem_Default::GetNextSpawnPoint` and `CINSRules::IsSpawnPointValid`: a random one of the points of the team that are switched on and in which the player's box fits. The simulator takes the points from the map export, at the start and at each respawn. A player starts at its point (x and y) on the floor of the nav area under it. Not played: the direction a point faces (it is not in the export). With fewer points than players, which happens only on maps cut for tests and in the training regions of level 1, the others stand spread inside the zone's areas."
-    implemented_at: [mapgen.sim.spawnplaces.zone_places, mapgen.sim.jaxbatch.JaxCheckpointRules]
+    implemented_at: [mapgen.sim.spawnplaces.zone_places]
     engine_check: tests/sim/test_spawn_points.py::test_players_start_at_random_spawn_points_and_never_two_at_one
-    parity_case: none
+    parity_case: unguarded
     used_by: [level1, level2]
     owner: "#3916"
   - id: round.capture_heal
