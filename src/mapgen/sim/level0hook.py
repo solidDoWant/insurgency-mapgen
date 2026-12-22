@@ -719,10 +719,9 @@ class Level0Hook:
             one_round = _with_bipod(one_round, True)
         placed_at = jnp.asarray(positions, jnp.float32)
         motors = jax.tree.map(lambda leaf: jnp.broadcast_to(leaf, (rounds, *leaf.shape)), one_round)
-        motors = motors._replace(position=placed_at, origin=placed_at, slide_origin=placed_at)
-        where, up = jnp.asarray(batch.state["positions"]), jnp.asarray(batch.state["alive"])
-        facing = jax.vmap(self._first_view, in_axes=(None, 0, 0))(batch, where, up)
-        motors = motors._replace(yaw=facing.astype(jnp.float32))
+        motors = motors._replace(
+            position=placed_at, origin=placed_at, slide_origin=placed_at, yaw=self._first_views(batch)
+        )
         # Where each agent's rounds start: its position, or a learner's leaned shot start.
         batch.state["shot_from"] = np.asarray(batch.state["positions"]).copy()
         # Where each agent's eye is from where it stands, which the batch's sight looks from (`mapgen.sim.sight`):
@@ -791,7 +790,14 @@ class Level0Hook:
         count = enemies.sum(axis=-1)
         middle = (enemies[..., None] * positions[None]).sum(axis=1) / jnp.maximum(count, 1)[:, None]
         yaw = jnp.degrees(positions_to(jnp, positions[self._players], middle))
-        return jnp.where((jnp.arange(count.shape[0]) >= self._learners) & (count > 0), yaw, 0.0)
+        return jnp.where((jnp.arange(count.shape[0]) >= self._learners) & (count > 0), yaw, 0.0).astype(jnp.float32)
+
+    def _first_views(self, batch: JaxBatch) -> Any:
+        """R x P: `_first_view` of every round where the batch placed its bots."""
+        state = batch.state
+        return jax.vmap(lambda places, alive: self._first_view(batch, places, alive))(
+            jnp.asarray(state["positions"]), jnp.asarray(state["alive"])
+        )
 
     def _script_queue(self) -> Any:
         """One scripted bot's queue of intents on their way before the first step: idle ones."""
