@@ -63,7 +63,7 @@ SEMI_GUN = replace(MAGAZINE_GUN, has_semi=True, semi_only=True)
 class Puppet(NamedTuple):
     """What one bot does at every step. `reloads`: it asks for a reload when its own count says the gun is empty.
     `racked`: it starts with a gun ready to fire, not one just drawn at its spawn. `look_up`: the degrees it asks its
-    view to rise by each step."""
+    view to rise by each step. `walks`: it walks straight ahead of the map's first axis all the time."""
 
     fire: bool = True
     reloads: bool = False
@@ -71,6 +71,7 @@ class Puppet(NamedTuple):
     look_up: float = 0.0
     lean: int = 0
     crouched: bool = False
+    walks: bool = False
     gun: Gun | None = None
 
 
@@ -84,6 +85,7 @@ PUPPETS: Final[dict[str, Puppet]] = {
     "spawned": Puppet(fire=False, racked=False),
     "leaning": Puppet(fire=False, lean=1),
     "leaning_crouched": Puppet(fire=False, lean=1, crouched=True),
+    "leaning_on_the_move": Puppet(fire=False, lean=1, walks=True),
     "looking_up": Puppet(fire=False, look_up=ASK_DEGREES),
     # The kick of a round has a random part, so these rules read the mean of several bots.
     **{f"sprays_{k}": Puppet() for k in range(8)},
@@ -100,6 +102,7 @@ class Told(NamedTuple):
     turn: Any  # 2: yaw and pitch, degrees
     lean: Any
     crouched: Any
+    walks: Any
 
 
 def _told() -> Told:
@@ -111,7 +114,13 @@ def _told() -> Told:
         jnp.asarray([(0.0, p.look_up) for p in every], jnp.float32),
         jnp.asarray([p.lean for p in every], jnp.int32),
         jnp.asarray([p.crouched for p in every]),
+        jnp.asarray([p.walks for p in every]),
     )
+
+
+def _ahead(position: Any) -> Any:
+    """A point that a walking puppet at `position` never reaches."""
+    return position + jnp.asarray([100.0, 0.0, 0.0], jnp.float32)
 
 
 class Puppets(NamedTuple):
@@ -234,7 +243,8 @@ def level0() -> Puppets:
             view_change=told.turn,
             lean=told.lean,
             crouch=told.crouched,
-            has_move_point=jnp.zeros(len(NAMES), jnp.bool_),
+            has_move_point=told.walks,
+            move_point=_ahead(state.motors.position[:, level0env.LEARNER]),
             move_to=jnp.full(len(NAMES), -1, jnp.int32),
         )
         result = level0env.step(state, action)
@@ -254,6 +264,8 @@ def _puppet(params: Any, told: Told, own: Any, order: Any) -> tuple[Any, Any]:
     intents = to_intents(order)._replace(
         fire=told.fire, reload=told.reloads & dry, view_change=told.turn, lean=told.lean, crouch=told.crouched
     )
+    goes = {"has_move_point": told.walks, "move_point": _ahead(own.position)}
+    intents = intents._replace(**{k: jnp.where(told.walks, v, getattr(intents, k)) for k, v in goes.items()})
     return intents, told
 
 

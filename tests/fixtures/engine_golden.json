@@ -6527,7 +6527,7 @@
         "0x6943d5",
         "0x6943f2"
       ],
-      "note": "CINSPlayer::CanHearChatFrom (0x6942c0), which CVoiceGameMgrHelper::CanPlayerHearPlayer (0x272b00) asks first: during a round only OnSameTeam lets a voice through while sv_alltalk is 0. So the enemy distances of the mp_voice settings count only with sv_alltalk on."
+      "note": "CINSPlayer::CanHearChatFrom (0x6942c0), which CVoiceGameMgrHelper::CanPlayerHearPlayer (0x272b00) asks first: during a round only OnSameTeam lets a voice through while sv_alltalk is 0. So the enemy distances of the mp_voice settings count only with sv_alltalk on. The configs of the TUG servers set it to 1; their enemies are bots."
     },
     {
       "name": "voice.fades_with_distance_without_3d_voip",
