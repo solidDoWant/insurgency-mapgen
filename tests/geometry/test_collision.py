@@ -237,6 +237,18 @@ def test_player_clip_faces_hold_a_player_up_but_do_not_block_sight() -> None:
     assert not without.visible((-10, 32, 32), (100, 32, 32))
 
 
+@pytest.mark.parametrize("turned", [False, True])
+def test_a_point_in_a_solid_that_touches_another_is_inside(turned: bool) -> None:
+    # Cubes side by side, as a map's walls are cut: a ray from a point in one leaves it where it enters the next.
+    corners = [(x, y, z) for x in (-64, 0, 64) for y in (-64, 0, 64) for z in (-64, 0, 64)]
+    boxes = [box_planes((x, y, z), (x + 64, y + 64, z + 64)) for x, y, z in corners]
+    mesh = mesh_from_brushes(boxes[::-1] if turned else boxes)
+    steps = np.arange(4.5, 64.0, 8.0)
+    inside = np.stack(np.meshgrid(steps, steps, steps, indexing="ij"), axis=-1).reshape(-1, 3)
+    assert mesh.inside_solid(inside).all()
+    assert not mesh.inside_solid(inside + np.array([128.0, 0.0, 0.0])).any()
+
+
 def _clip_box_mesh(no_floor: bool = False) -> CollisionMesh:
     clip = mesh_from_brushes([box_planes((0, 0, 0), (64, 64, 64))])
     count = len(clip.faces)

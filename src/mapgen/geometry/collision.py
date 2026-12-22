@@ -73,7 +73,7 @@ import zipfile
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Literal, NamedTuple
+from typing import Any, Final, Literal, NamedTuple
 
 import numpy as np
 import trimesh
@@ -167,6 +167,14 @@ _RAY_EPSILON = 0.01
 _INSIDE_DIRECTIONS = tuple(
     np.array(d, dtype=np.float64) / np.linalg.norm(d) for d in ((0.3, 0.5, 0.81), (-0.7, 0.2, -0.4))
 )
+
+# Two faces of a ray this close (units) are one place: solids that touch.
+_TOUCHING: Final = 0.01
+# The most touching solids that one ray goes through before it gives up on the point.
+_MOST_TOUCHING: Final = 16
+# The faces a ray may leave a solid by, or enter one by: their caster (None for no faces), their places in the mesh,
+# their normals and the part of each normal along the ray.
+_Side = tuple[Any, NDArray[np.int64], NDArray[np.float64], NDArray[np.float64]]
 
 
 @dataclass(frozen=True)
@@ -1112,7 +1120,7 @@ class CollisionMesh:
         self._mesh = trimesh.Trimesh(self.vertices, self._sight_faces, process=False, validate=False)
         self._intersector = trimesh.ray.ray_pyembree.RayMeshIntersector(self._mesh) if len(self._sight_faces) else None
         self._ground_intersector = self._intersector
-        self._inside_casters: dict[bool, tuple[Any, NDArray[np.int64], NDArray[np.float64]]] = {}
+        self._inside_casters: dict[tuple[int, bool], tuple[_Side, _Side]] = {}
         ground_faces = self.faces[~self.no_floor_faces]
         if (self.clip_faces.any() or self.no_floor_faces.any() or self.see_through_faces.any()) and len(ground_faces):
             ground = trimesh.Trimesh(self.vertices, ground_faces, process=False, validate=False)
@@ -1128,9 +1136,10 @@ class CollisionMesh:
         """For an array of N points, whether each lies inside a closed part of the mesh.
 
         A point is inside when the first face a ray from it meets is seen from
-        behind (the faces wind counter-clockwise seen from outside). Two rays
-        in unrelated directions must agree, so a ray that grazes an edge does
-        not decide alone."""
+        behind (the faces wind counter-clockwise seen from outside). Where two
+        solids touch, the ray goes on into the second. Two rays in unrelated
+        directions must agree, so a ray that grazes an edge does not decide
+        alone. A point in two solids that overlap can still read as outside."""
         return self._inside_hits(points)[0]
 
     def inside_solid_faces(self, points: ArrayLike) -> NDArray[np.int64]:
@@ -1146,27 +1155,74 @@ class CollisionMesh:
     def _inside_hits(self, points: ArrayLike, *, clip: bool = False) -> tuple[NDArray[np.bool_], NDArray[np.int64]]:
         pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
         first = np.full(len(pts), -1, dtype=np.int64)
-        if clip not in self._inside_casters:
+        left = np.arange(len(pts))
+        for n in range(len(_INSIDE_DIRECTIONS)):
+            if len(left) == 0:
+                break
+            leaves = self._leaves_solid(pts[left], n, clip=clip)
+            if n == 0:
+                first[left] = leaves
+            else:
+                first[left[leaves < 0]] = -1
+            left = left[leaves >= 0]
+        return first >= 0, first
+
+    def _leaves_solid(self, points: NDArray[np.float64], n: int, *, clip: bool) -> NDArray[np.int64]:
+        """For each point, the face through which the ray in direction `n` of `_INSIDE_DIRECTIONS` leaves the solid
+        around the point; -1 when it starts in no solid. Where two solids touch, the ray leaves one and enters the next
+        at one place. It then goes on behind that place, so the order of the two faces does not matter."""
+        direction = _INSIDE_DIRECTIONS[n]
+        sides = self._inside_sides(n, clip=clip)
+        face = np.full(len(points), -1, dtype=np.int64)
+        start, at = points.copy(), np.arange(len(points))
+        for _ in range(_MOST_TOUCHING):
+            if len(at) == 0:
+                break
+            (out, out_face), (into, _) = (self._first_along(side, start[at], direction) for side in sides)
+            touches = (out <= into + _TOUCHING) & (into <= out + _TOUCHING) & np.isfinite(out)
+            inside = out < into - _TOUCHING
+            fresh = (inside | touches) & (face[at] < 0)
+            face[at[fresh]] = out_face[fresh]
+            face[at[~inside & ~touches]] = -1
+            start[at[touches]] += (out[touches] + 2 * _TOUCHING)[:, None] * direction
+            at = at[touches]
+        face[at] = -1
+        return face
+
+    def _inside_sides(self, n: int, *, clip: bool) -> tuple[_Side, _Side]:
+        """The faces of the closed solids (of player clip alone with `clip`) that a ray in direction `n` leaves a solid
+        by, and those it enters one by."""
+        if (n, clip) not in self._inside_casters:
             # Displacements are open sheets wound either way, so they say nothing of which side is inside.
             faces = np.flatnonzero((self.clip_faces if clip else ~self.clip_faces) & ~self.sheet_faces)
             v = self.vertices[self.faces[faces]]
             normals = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
-            solid = trimesh.Trimesh(self.vertices, self.faces[faces], process=False, validate=False)
-            caster = trimesh.ray.ray_pyembree.RayMeshIntersector(solid) if len(faces) else None
-            self._inside_casters[clip] = (caster, faces, normals)
-        caster, faces, normals = self._inside_casters[clip]
-        left = np.arange(len(pts))
-        for n, direction in enumerate(_INSIDE_DIRECTIONS):
-            if caster is None or len(left) == 0:
-                break
-            met = caster.intersects_first(pts[left], np.broadcast_to(direction, (len(left), 3)))
-            behind = (met >= 0) & (normals[met] @ direction > 0)
-            if n == 0:
-                first[left[behind]] = faces[met[behind]]
-            else:
-                first[left[~behind]] = -1
-            left = left[behind]
-        return first >= 0, first
+            along = normals @ _INSIDE_DIRECTIONS[n]
+
+            def side(keep: NDArray[np.bool_]) -> _Side:
+                if not keep.any():
+                    return None, faces[keep], normals[keep], along[keep]
+                part = trimesh.Trimesh(self.vertices, self.faces[faces[keep]], process=False, validate=False)
+                return trimesh.ray.ray_pyembree.RayMeshIntersector(part), faces[keep], normals[keep], along[keep]
+
+            self._inside_casters[n, clip] = side(along > 0), side(along < 0)
+        return self._inside_casters[n, clip]
+
+    def _first_along(
+        self, side: _Side, points: NDArray[np.float64], direction: NDArray[np.float64]
+    ) -> tuple[NDArray[np.float64], NDArray[np.int64]]:
+        """How far from each point the first face of `side` lies in `direction` (inf: none), and which face it is."""
+        caster, faces, normals, along = side
+        away, face = np.full(len(points), np.inf), np.full(len(points), -1, dtype=np.int64)
+        if caster is None:
+            return away, face
+        met = caster.intersects_first(points, np.broadcast_to(direction, points.shape))
+        hit = met >= 0
+        met = met[hit]
+        face[hit] = faces[met]
+        corner = self.vertices[self.faces[face[hit], 0]]
+        away[hit] = ((corner - points[hit]) * normals[met]).sum(axis=1) / along[met]
+        return away, face
 
     def floor_below(self, points: ArrayLike) -> NDArray[np.float64]:
         """For an array of N points, the height of the first surface straight below each (the point's own height

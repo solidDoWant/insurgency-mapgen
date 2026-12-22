@@ -699,21 +699,40 @@ def _vertical_hits(
     return _vertical_hits_many([(tri, box, nx, ny, flat)], cell)[0]
 
 
+def _met_with_widened_half(
+    hits: _Hits, tri: npt.NDArray[np.float64], thin: npt.NDArray[np.bool_]
+) -> npt.NDArray[np.int64]:
+    """The hits (their places in `hits`) of a face that meet the other half of the same side as well, because that half
+    is `thin` and was widened over them: two hits at one height, of triangles `tri` that share an edge."""
+    cells, owners, heights, _ = hits
+    some = np.flatnonzero(np.isin(cells, cells[thin[owners]]))
+    rounded = np.round(heights[some], 3)
+    order = np.lexsort((owners[some], rounded, cells[some]))
+    some, rounded = some[order], rounded[order]
+    level = (cells[some][1:] == cells[some][:-1]) & (rounded[1:] == rounded[:-1])
+    a, b = some[:-1][level], some[1:][level]
+    same = (tri[owners[a]][:, :, None] == tri[owners[b]][:, None, :]).all(axis=-1)
+    halves = same.any(axis=2).sum(axis=1) == _EDGE_CORNERS
+    return np.concatenate([a[halves], b[halves]])
+
+
 def _split_hits(
     cells: npt.NDArray[np.int64],
     owners: npt.NDArray[np.int64],
     heights: npt.NDArray[np.float64],
     inner: npt.NDArray[np.bool_],
-    tris: Sequence[npt.NDArray[np.float64]],
+    items: Sequence[tuple[npt.NDArray[np.float64], npt.NDArray[np.bool_]]],
 ) -> list[_Hits]:
-    """The hits of each item, whose triangles are `tris` in the order the hits number them, with the
-    triangles numbered within their item."""
-    ends = np.cumsum([len(t) for t in tris])
+    """The hits of each item, whose triangles (`items`: them, and which are thin) come in the order the hits number
+    them, with the triangles numbered within their item. A hit that a widened half of its side repeats is not inner."""
+    ends = np.cumsum([len(tri) for tri, _ in items])
     which = np.searchsorted(ends, owners, side="right")
     out: list[_Hits] = []
-    for k in range(len(tris)):
+    for k, (tri, thin) in enumerate(items):
         take = np.flatnonzero(which == k)
-        out.append((cells[take], owners[take] - (ends[k] - len(tris[k])), heights[take], inner[take]))
+        hits = (cells[take], owners[take] - (ends[k] - len(tri)), heights[take], inner[take])
+        hits[3][_met_with_widened_half(hits, tri, thin)] = False
+        out.append(hits)
     return out
 
 
@@ -826,8 +845,13 @@ def _vertical_hits_many(
             (np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float64), np.zeros(0, np.bool_))
             for _ in items
         ]
+    thin = np.split(thin_face, np.cumsum([len(item) for item in tris])[:-1])
     return _split_hits(
-        np.concatenate(cells), np.concatenate(owners), np.concatenate(heights), np.concatenate(inner), tris
+        np.concatenate(cells),
+        np.concatenate(owners),
+        np.concatenate(heights),
+        np.concatenate(inner),
+        list(zip(tris, thin, strict=True)),
     )
 
 
@@ -854,6 +878,8 @@ def _padded_rows(count: int) -> int:
 _HEIGHT_DIGITS: Final = 6
 # A hit this near an edge of its triangle (as a share of the triangle) is on the edge.
 _EDGE: Final = 1e-6
+# The corners that two halves of one side share.
+_EDGE_CORNERS: Final = 2
 
 
 @functools.partial(jax.jit, static_argnames=("cell", "points"))
