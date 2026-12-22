@@ -195,7 +195,8 @@ def _centre_losses(
         lost = 1000.0 - np.asarray(env.batch.state["health"])[0]
         if (lost > 0.0).any():
             break
-    away = np.linalg.norm(np.asarray(env.batch.state["positions"])[0] - spot + [0.0, 0.0, EYE_UP], axis=-1)
+    # From the eye that each one has now: a bot may be on its way into a crouch, with its eye nearer to the grenade.
+    away = np.linalg.norm(env.batch.eyes()[0] - spot - [0.0, 0.0, REST_HEIGHT + BLAST_RISE], axis=-1)
     return [float(lost[agent] / (1.0 - away[agent] / radius)) for agent in others]
 
 
