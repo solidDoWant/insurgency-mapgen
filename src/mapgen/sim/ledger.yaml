@@ -1982,8 +1982,8 @@ rows:
     value: "Static read of `CINSRules::RadiusDamage`, `CFlashBangGrenade::DoDeafenEffect` and `CINSPlayer::Deafen`, with the numbers of the sound presets they start. A blast deafens everyone it does damage to, 0.3 s later, for 3 s. The two fire grenades deafen nobody (theater key `Deafen`). A flash does so 0.25 s later by distance: under 600 units for 1.6 s with only a ringing, under 800 for 1 s, under 1000 for 1.5 s. The gain of the other presets is 0.5. A shot is heard where half its gain is still above the least gain. Of every other sound it halves the hearing range (the amplitude falls with one over the distance). A bot also knows how deaf it is (`own_deaf`). Not played: the low-pass filter (1000 Hz after a blast), the fade-out, and a flash through a thin wall. The call of a teammate that saw a grenade still comes through. The server reads the theater key `explosion_deafen_radius_factor` but nothing in it uses the value."
     implemented_at: [mapgen.sim.deafness.hearing]
     engine_check: tests/sim/test_deafness.py::test_a_flash_deafens_by_the_distance_as_the_game_does
-    parity_case: none
-    used_by: [level1]
+    parity_case: deafened
+    used_by: [level1, level2]
     owner: "#4505"
   - id: w48.blast_damage
     rule: "A blast does its damage times one minus distance over radius to each living player that its line reaches."
@@ -2075,19 +2075,19 @@ rows:
   - id: explosives.direct_hit
     rule: "A thrown grenade that touches an enemy hurts them by its speed and falls down there, its fuse running on. It does not hurt a teammate. A molotov flies through players."
     source: engine
-    value: "0.0204 health for each unit a second. Measured with an m18 at 598 to 996 units a second. An m67 did as much as an m18 at about 1000. An m18 and an m67 bounced off a teammate and took nothing. A molotov touched nobody in 9 throws. The path to where the grenade lands is an arc from the eyes of the thrower to that place, so a contact after a bounce is not played. Neither is the way a grenade bounces off a player: it falls down 24 units before them, a number chosen by an agent. The scripted grenade commands have no arc and hit nobody. A grenade does not touch a teammate whose hull overlaps the thrower's, as with rounds. This was not measured, it is a choice: otherwise a squad that waits on one point would drop its grenades at its own feet. Level 0 does not play the rule: its grenade stage throws at a point and counts what the blast does there, with no body that stops the grenade. A body at the target would move the blast by 24 units and add at most about 20 health."
+    value: "0.0204 health for each unit a second. Measured with an m18 at 598 to 996 units a second. An m67 did as much as an m18 at about 1000. An m18 and an m67 bounced off a teammate and took nothing. A molotov touched nobody in 9 throws. The path to where the grenade lands is an arc from the eyes of the thrower to that place, so a contact after a bounce is not played. Neither is the way a grenade bounces off a player: it falls down 24 units before them, a number chosen by an agent. The scripted grenade commands have no arc and hit nobody. A grenade does not touch a teammate whose hull overlaps the thrower's, as with rounds. This was not measured, it is a choice: otherwise a squad that waits on one point would drop its grenades at its own feet. Open: level 0 does not play the rule, and the owner has not decided whether it may stay so. Its grenade stage throws at a point and counts what the blast does there, with no body that stops the grenade. A body at the target would move the blast by 24 units and add at most about 20 health."
     implemented_at: [mapgen.sim.directhit.contact]
     engine_check: tests/sim/test_directhit.py::test_a_smoke_that_touches_a_player_hurts_once_and_goes_off_in_front_of_them
-    parity_case: unguarded
+    parity_case: direct_hit
     used_by: [level1, level2]
     owner: "#4505"
   - id: explosives.fire_out
     rule: "Water puts out a burning player, and a molotov or an incendiary grenade does nothing in it."
     source: engine
-    value: "Static read of `CINSPlayer::FlameThink`, `CAOEGrenade::DoAreaDamage` and the `DetonateUnderwater` key: a burning player with 1 unit of water or more over the feet is put out. The key is 0 only for the molotov and the anm14, so in water they are removed with no effect. Players burn only with the switch for a server plugin (`ExplosiveFeatures.player_burn`), so without it only the second half plays. The fire on the ground beside the water still hurts a player who stands in it. No grenade puts out the fire of another. A sprinkler does (`explosives.sprinkler`)."
+    value: "Static read of `CINSPlayer::FlameThink`, `CAOEGrenade::DoAreaDamage` and the `DetonateUnderwater` key: a burning player with 1 unit of water or more over the feet is put out. The key is 0 only for the molotov and the anm14, so in water they are removed with no effect. Players burn only with the switch for a server plugin (`ExplosiveFeatures.player_burn`), so without it only the second half plays. The fire on the ground beside the water still hurts a player who stands in it. No grenade puts out the fire of another. A sprinkler does (`explosives.sprinkler`). Open: on dry ground, the whole fire of a molotov takes 485 health from an enemy 60 units beside it at level 1 and 538 at level 2, and the cause is not known yet."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: tests/sim/test_water.py::test_a_burning_player_who_steps_into_water_is_out_and_the_fire_lights_no_one_in_it
-    parity_case: unguarded
+    parity_case: fire_in_water
     used_by: [level1, level2]
     owner: "#4505"
   - id: explosives.sprinkler
