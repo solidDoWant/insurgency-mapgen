@@ -182,7 +182,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 ## Measured, not checked
 
-19 rows come from the engine or a measurement and have no engine check:
+17 rows come from the engine or a measurement and have no engine check:
 
 - `stance.prone.rise_wait`
 - `ladder.mount_angle`
@@ -204,7 +204,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 ## Shared rules with no parity case
 
-33 rules that more than one level plays have no guard case:
+36 rules that more than one level plays have no guard case:
 
 - `move.step_height`
 - `move.players_block`
