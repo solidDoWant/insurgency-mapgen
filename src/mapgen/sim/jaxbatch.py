@@ -4096,7 +4096,7 @@ class JaxEngagement:
         target = jnp.where(pulls, jnp.argmax(cosine, axis=1), nearest)
         shooter = jnp.arange(nearest.shape[0])
         aims = ~pulls | (cosine[shooter, target] > jnp.cos(jnp.radians(HOLD_CONE)) ** 2)
-        ends = jnp.stack([toward[shooter, target], leaves * along[shooter, target][:, None]])  # 2 x A x 3
+        ends = jnp.stack([toward[shooter, target], leaves * jnp.maximum(along[shooter, target], 0.0)[:, None]])  # 2 x A x 3
         feet = core["positions"]
         body = jnp.stack([feet, (feet + eyes) / 2.0, eyes])[:, None, None] - eyes[:, None]  # 3 x 1 x A x A x 3
         ends = ends[None, :, :, None]

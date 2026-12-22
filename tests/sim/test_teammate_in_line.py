@@ -89,3 +89,7 @@ def test_a_teammate_on_the_way_of_a_round_that_leaves_beside_the_target_holds_th
 def test_the_radii_are_those_of_the_plugin() -> None:
     assert puppet_level0.LINE_OF_FIRE_RADIUS == jaxbatch.HOLD_RADIUS
     assert puppet_level0.SHOTGUN_LINE_OF_FIRE_RADIUS == jaxbatch.HOLD_RADIUS_SHOTGUN
+
+
+def test_a_teammate_behind_does_not_hold_the_fire_of_a_bot_that_looks_away_from_its_target() -> None:
+    assert not _holds(RIFLE, (-300.0, 0.0, 0.0), own=False, yaw=180.0)
