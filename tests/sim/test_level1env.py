@@ -253,8 +253,8 @@ def test_the_second_gun_is_off_by_default_and_needs_combat() -> None:
 
 
 def test_a_second_gun_without_theater_damage_rows_is_refused_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("mapgen.sim.level1env.secondary_of", lambda weapon, doc=None: "weapon_m9")
-    with pytest.raises(Level1EnvError, match="penetration rows of weapon_m9"):
+    monkeypatch.setattr("mapgen.sim.level1env.secondary_of", lambda weapon, doc=None: "weapon_none_such")
+    with pytest.raises(Level1EnvError, match="penetration rows of weapon_none_such"):
         _env(1, secondary_gun=True)
     stand_in_secondary(monkeypatch)
     assert any("gun_list_kit" in s for s in _env(1, secondary_gun=True).batch.hook_state)
