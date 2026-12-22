@@ -665,8 +665,8 @@ rows:
   - id: sound.voice_lines
     rule: A character makes sounds through the chat wheel and other triggers (callouts, reload and grenade shouts), and others hear them like other sounds.
     source: engine
-    value: "Static read of the sound scripts: the close voice is the TALKING level (60 dB), heard inside 1000 units (`CPASAttenuationFilter::Filter` drops a player farther than 2000 / attenuation), by enemies too (the scripts have no team filter). A reload shout repeats after 30 s, a grenade shout after 7 s. Past 1000 units the game plays a radio version. Whether enemies hear it is not decided, so it is not modelled (unresolved). Only reload and grenade shouts are played. Off by default. A level-1 run turns it on with `voice_lines` and `live_grenades` in its `level1:` mapping."
-    implemented_at: [mapgen.sim.voiceperception.VOICE_DB]
+    value: "Static read of the sound scripts: the close voice is the TALKING level (60 dB), heard inside 1000 units (`CPASAttenuationFilter::Filter` drops a player farther than 2000 / attenuation), by enemies too (the scripts have no team filter). A reload shout repeats after 30 s, a grenade shout after 7 s. Past 1000 units the game plays a radio version. Whether enemies hear it is not decided, so it is not modelled (unresolved). Only reload and grenade shouts and deaths are played. A death has volume 0.75 and 75 dB in the sound scripts (read from the running game), and is heard to about 1,025 units: the client's gain rule down to the gain at which a footstep is last heard, which is a choice and not measured (row `sound.footsteps`). The scripts have a second death sound for far players (80 dB); it is not played, because when the game uses it is not known. The loudness of the shouts was not found in the running game. Walls take nothing off shouts and deaths. Off by default. A level-1 run turns it on with `voice_lines` and `live_grenades` in its `level1:` mapping."
+    implemented_at: [mapgen.sim.voiceperception.VoiceLog]
     engine_check: tests/sim/test_voice_lines.py::test_a_voice_carries_as_far_as_the_engines_sound_filter_lets_a_60_db_sound
     parity_case: none
     used_by: [level1]

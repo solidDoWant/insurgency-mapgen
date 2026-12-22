@@ -13,16 +13,19 @@ a policy learns what to do with the shout.
   grenade. A shout inside the delay is silent.
 * **Which events speak.** A reload starting, and a grenade leaving the hand. Hurt, suppression, friendly-fire and
   callout lines are not modelled.
+* **Deaths.** A death is heard too (`death_sounds`), at the volume and level of its sound script. It has no gate.
 """
 
 from __future__ import annotations
 
+from functools import cache
 from typing import Any, Final
 
 import numpy as np
 
 from mapgen.sim.constants import TICK
 from mapgen.sim.grenadeperception import Sounds
+from mapgen.sim.stepperception import played_range
 
 # What the sound scripts give the close voice (their `TALKING` level), and the range that the engine makes of it
 # (`mapgen.sim.fireperception.hearing_range`; `CPASAttenuationFilter::Filter` in the server library).
@@ -33,6 +36,27 @@ CLOSE_VOICE_RANGE: Final = 1000.0
 RELOAD, GRENADE = 0, 1
 TRIGGERS: Final = ("reload", "grenade")
 GATE_SECONDS: Final = (30.0, 7.0)
+# The volume and level (dB) of the death sound that others hear (the sound scripts).
+DEATH_VOLUME: Final = 0.75
+DEATH_DB: Final = 75.0
+
+
+@cache
+def death_range() -> float:
+    """The distance (units) at which a death is last heard, about 1,025."""
+    return played_range(DEATH_VOLUME, DEATH_DB)
+
+
+def death_sounds(died: Any, where: Any) -> Sounds:
+    """The sounds of the agents that `died` in this tick (R x A), at the places `where` (R x A x 3)."""
+    died = np.asarray(died, bool)
+    return Sounds(
+        made=died,
+        where=np.asarray(where, np.float64),
+        maker=np.broadcast_to(np.arange(died.shape[1]), died.shape),
+        level_db=np.full(died.shape, DEATH_DB, np.float32),
+        reach=np.full(died.shape, death_range()),
+    )
 
 
 class VoiceLog:
