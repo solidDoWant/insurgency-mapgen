@@ -459,21 +459,30 @@ rows:
   - id: door.blocks
     rule: A closed `func_door` and `prop_door_rotating` block players. A Starts-Open `func_door` stands moved along `movedir` by its size.
     source: measured
-    value: "found in the game (build `build-01M9EZNBFRP056K3G124SAVE1M`). The collision mesh of every level holds the closed doors, so a bot that walks into one stops there. The curriculum door rules also change the map: they block sight, remove the links of a door that no player opens, and add the opening time to the others. The level-1 and level-2 stages turn them on."
-    implemented_at: [mapgen.geometry.collision.DOOR_BRUSH_ENTITIES, mapgen.sim.doors.apply_doors]
-    engine_check: none
+    value: "found in the game (build `build-01M9EZNBFRP056K3G124SAVE1M`). A door that opens on touch does not open for a player who only comes near. At levels 1 and 2 a bot that walks into a closed door opens it, waits in front of it and walks through (`walk_through`). A door that is locked, or that no player opens, stays a wall. At level 0 the collision mesh keeps every door closed, and the routes avoid them. A door hides what is behind it at every level, also while it stands open. The curriculum door rules of the level-1 and level-2 stages also change the map: they block sight, remove the links of a door that no player opens, and add the opening time to the others."
+    implemented_at: [mapgen.sim.doors.walk_through, mapgen.geometry.collision.DOOR_BRUSH_ENTITIES, mapgen.sim.doors.apply_doors]
+    engine_check: tests/sim/test_door_walk.py::test_a_door_opens_for_a_player_who_walks_into_it_and_not_for_one_who_comes_near
     parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#4314, #3925"
   - id: door.times
     rule: A door opens and closes in a time. A player opens it by touch, by use or by coming near.
     source: engine
-    value: "Sliding door (`func_door`): on touch, open 1.20 s, pass 1.46 s. When near, open 0.64 s, pass 1.47 s. Both close after 3.63 s. Rotating door (`func_door_rotating`): on touch, open 1.48 s, pass 1.21 s. On use, open 0.92 s, pass 1.31 s. Both close after 3.91 s. The simulator has two of the four: it plays the sliding times for every door that opens on touch, and the rotating times for every door that opens on use. Each crossing pays open plus pass, because the door closes again. The time is only a cost on a route. In the collision mesh of every level the door stays closed."
-    implemented_at: [mapgen.sim.doors.DOOR_TIMES]
-    engine_check: none
+    value: "Sliding door (`func_door`): on touch, open 1.20 s, pass 1.46 s. When near, open 0.64 s, pass 1.47 s. Both close after 3.63 s. Rotating door (`func_door_rotating`): on touch, open 1.48 s, pass 1.21 s. On use, open 0.92 s, pass 1.31 s. Both close after 3.91 s. The simulator has three of the four. The door that opens when near has a trigger that opens it, so the simulator reads it as a door that no player opens. A bot uses a door by walking into it. The times are of the doors of the test map: a door with another speed or size takes another time in the game. Each crossing of a route costs open plus pass, because the door closes again."
+    implemented_at: [mapgen.sim.doors.DOOR_TIMES, mapgen.sim.doors.ROTATING_TOUCH]
+    engine_check: tests/sim/test_door_walk.py::test_a_door_opens_and_closes_in_the_measured_times
     parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#4314, #4025, #3925"
+  - id: door.bullets
+    rule: A bullet goes through a closed door.
+    source: measured
+    value: "all 10 shots at each of the four measured doors hit the target behind it. The field that bullets and hulls use (`HullField.passage`) leaves out the doors that a player opens. A door that is locked or that a script opens stays in it."
+    implemented_at: [mapgen.sim.level0tables.region_hull_field]
+    engine_check: tests/sim/test_door_walk.py::test_a_bullet_meets_no_wall_at_a_closed_door
+    parity_case: unguarded
+    used_by: [level0, level1, level2]
+    owner: "#4314"
   - id: collision.breakable
     rule: A `func_breakable` and `func_breakable_surf` block players until shots break them. Nothing breaks in the simulator, so they stay solid.
     source: measured
