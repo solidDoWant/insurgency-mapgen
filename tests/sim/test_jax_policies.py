@@ -5,15 +5,18 @@ from __future__ import annotations
 import functools
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement
 from mapgen.sim.jaxscripted import scripted_policies
+from mapgen.sim.kits import kit_guns
+from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.screen import load_sim_map
 from mapgen.sim.settings import ROUND_SERVER
-from tests.sim.support import on_motor
+from tests.sim.support import on_motor, with_rays_like_nav
 
 # One worker runs the module, so the plays its tests cache are made once.
 pytestmark = pytest.mark.xdist_group("jax_policies")
@@ -25,8 +28,46 @@ ROUNDS = 4
 TIME_LIMIT = 90.0
 
 
-def _play(*, rounds: int, first_round: int = 0, seed: int = 3) -> tuple[JaxBatch, JaxCheckpointRules]:
-    sim = load_sim_map(BSP)
+def _corner_map() -> SimMap:
+    """A way of two straights around a corner. The attackers spawn at one end and the objective, where the defenders
+    spawn, is at the other: neither end sees the other, and the corner sees both."""
+    spots = {1: (0.0, 0.0), 2: (0.0, 500.0), 3: (0.0, 1000.0), 4: (500.0, 1000.0), 5: (1000.0, 1000.0)}
+    areas = tuple(
+        SimArea(
+            i,
+            (x, y, 0.0),
+            0,
+            ((x - 200, y - 200, 0.0), (x + 200, y - 200, 0.0), (x + 200, y + 200, 0.0), (x - 200, y + 200, 0.0)),
+            None,
+        )
+        for i, (x, y) in spots.items()
+    )
+    edges = tuple(
+        SimEdge(a, b, 500.0, 500.0 / 220.0, "walk")
+        for s, t in ((1, 2), (2, 3), (3, 4), (4, 5))
+        for a, b in ((s, t), (t, s))
+    )
+    sees = visibility_matrix(list(spots), {1: [2, 3], 2: [1, 3], 3: [1, 2, 4, 5], 4: [3, 5], 5: [3, 4]})
+    stage = SimStage(
+        0,
+        SimObjective("capture_zone", (*spots[5], 0.0), (5,)),
+        SimZone("a", 2, ((*spots[1], 0.0),), (1,)),
+        SimZone("d", 3, ((*spots[5], 0.0),), (5,)),
+    )
+    return with_rays_like_nav(SimMap("corner", 2, areas, edges, sees, (stage,)))
+
+
+def _play(
+    *,
+    rounds: int,
+    first_round: int = 0,
+    seed: int = 3,
+    sim: SimMap | None = None,
+    defending: int = SIDE,
+    defenders_hit: float = 1.0,
+) -> tuple[JaxBatch, JaxCheckpointRules]:
+    guns = None if sim is None else kit_guns(["weapon_akm"] * (SIDE + defending))
+    sim = load_sim_map(BSP) if sim is None else sim
     assert sim.attacking_team is not None
     attackers = sim.attacking_team
     defenders = next(t for t in (2, 3) if t != attackers)
@@ -34,12 +75,14 @@ def _play(*, rounds: int, first_round: int = 0, seed: int = 3) -> tuple[JaxBatch
     assert stage.attacker_spawn is not None
     assert stage.defender_spawn is not None
     agents = [AgentSpec(attackers, ((stage.attacker_spawn.nav_areas[0],),)) for _ in range(SIDE)] + [
-        AgentSpec(defenders, ((stage.defender_spawn.nav_areas[0],),)) for _ in range(SIDE)
+        AgentSpec(defenders, ((stage.defender_spawn.nav_areas[0],),)) for _ in range(defending)
     ]
     rules = JaxCheckpointRules(sim, ROUND_SERVER)
     hooks = (
         on_motor(scripted_policies(sim, attackers=attackers, defenders=defenders), (attackers, defenders)),
-        JaxEngagement(["rifle"] * (2 * SIDE)),
+        JaxEngagement(
+            ["rifle"] * (SIDE + defending), rate_scales=[1.0] * SIDE + [defenders_hit] * defending, guns=guns
+        ),
         rules,
     )
     batch = JaxBatch(
@@ -70,11 +113,28 @@ def _batch_bytes(rounds: int, first_round: int = 0) -> tuple[bytes, ...]:
     return tuple(_round_bytes(batch, rules, r) for r in range(rounds))
 
 
-def test_scripted_attackers_capture_the_first_objective_on_the_fixture_map() -> None:
-    batch, rules = _play(rounds=1)
+@pytest.mark.parametrize(("defenders_hit", "at_least"), [(1.0, 10), (0.0, 64)])
+def test_scripted_attackers_capture_the_first_objective_on_the_fixture_map(defenders_hit: float, at_least: int) -> None:
+    # The defenders spawn on the objective, in sight of the attackers' spawn. Measured over 64 rounds, before the
+    # attackers fired as early as the defenders: 22 captures, and in the other rounds all attackers are dead. Against
+    # defenders who cannot hit, every round is a capture: nothing stops the attackers on their way.
+    batch, rules = _play(rounds=64, defenders_hit=defenders_hit)
     rounds = rules.document(batch)["rounds"]
     assert isinstance(rounds, list)
-    assert rounds[0]["stages_done"][0] is not None
+    taken = np.array([r["stages_done"][0] is not None for r in rounds])
+    assert taken.sum() >= at_least
+    assert (taken | ~np.asarray(batch.alive)[:, :SIDE].any(axis=1)).all()
+
+
+def test_scripted_attackers_capture_an_objective_around_the_corner() -> None:
+    # 4 attackers win most fights against 3 defenders whom they meet at the corner, however well both aim. In the rounds
+    # they lose, all attackers are dead.
+    batch, rules = _play(rounds=64, sim=_corner_map(), defending=3)
+    rounds = rules.document(batch)["rounds"]
+    assert isinstance(rounds, list)
+    taken = np.array([r["stages_done"][0] is not None for r in rounds])
+    assert taken.mean() > 0.5
+    assert (taken | ~np.asarray(batch.alive)[:, :SIDE].any(axis=1)).all()
 
 
 def test_a_round_gives_the_same_bytes_in_a_batch_of_one_and_of_many() -> None:

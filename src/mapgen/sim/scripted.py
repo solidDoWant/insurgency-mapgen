@@ -123,7 +123,7 @@ class BatchAttackers:
                     self.commander.assign(int(r), int(i), step.players[i], int(rank[r, i]))
                 if draw[r, i]:
                     self.skill.react(int(r), int(i), self.rngs[r])
-        return motor.commands(self.skill.intents(step, live, engaged, self.commander.orders(live)))
+        return motor.commands(self.skill.intents(step, live, self.commander.orders(live)))
 
 
 class BatchDefenders:

@@ -334,7 +334,8 @@ def _scripted_attack(
         move_area=jnp.where(walking, goal_area, obs.nav_area).astype(jnp.int32),
         stance=jnp.where(live & stopped, _CROUCH, 0).astype(jnp.int32),
         aim_agent=_nearest_enemy(obs),
-        fire=engaged & live,
+        # The engagement model holds the first shot back for the reaction time, for both teams.
+        fire=seen & live,
         reload=scripted_reload(obs),
     )
     new = AttackState(stage_of, route, depart_at, pointer, first_seen, last_seen, stopped, arrived_at, group_route)
