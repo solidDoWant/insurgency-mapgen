@@ -26,7 +26,6 @@ from mapgen.sim import (
 from mapgen.sim.jaxmotor import NO_PRIMITIVE
 from mapgen.sim.level0env import KNOBS, TARGET, Observation, level0_input
 from mapgen.sim.movementstage import MovementEnvironment
-from mapgen.sim.positionalstage import PositionalEnvironment
 from mapgen.sim.skillstage import SkillEnvironment
 from mapgen.sim.trainer import features, positional_bits, read_config, to_intent
 
@@ -249,8 +248,8 @@ def test_every_stage_of_the_gate_run_is_judged_against_such_a_reference(
             played.append(env.skill.reference)
         else:
             throws = isinstance(env, grenadestage.GrenadeEnvironment)
-            # The positional stage keeps the numbers of each episode beside its scores.
-            scores = {episodetable.TABLE: ({}, {})} if isinstance(env, PositionalEnvironment) else {}
+            # Every other stage keeps the numbers of each episode beside its scores.
+            scores = {episodetable.TABLE: ({}, {})}
             score, nothing = ("_table", ({"return": np.zeros(2)}, {})) if throws else ("_score", scores)
             monkeypatch.setattr(env, score, lambda policy, *_, p=played, n=nothing: p.append(policy) or n)
             env.exam(env.start(None))
