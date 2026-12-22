@@ -1206,9 +1206,6 @@ THROW_ERROR_MARGIN: Final = 0.0
 # The smallest difference in the mean distance that matters, in units: the blast's damage falls off over 750 units, so
 # this is a hundredth of the damage (as a rate rule's resolution is a hundredth of the episodes).
 THROW_ERROR_RESOLUTION: Final = 7.5
-# The fuse of a flash (1.8 s) ends before a high arc comes down (2.8 s), so a flash thrown over cover goes off in the
-# air, far above the target, and no thrower succeeds. Its distance and the return judge it.
-THROWS_THAT_NEVER_SUCCEED: Final = ("flash_over",)
 _THROW_METRICS: Final = tuple(
     metric
     for kind in THROW_KINDS
@@ -1217,8 +1214,12 @@ _THROW_METRICS: Final = tuple(
         StageMetric(f"error_{kind}", f"Landing error, {kind}", "lower", " units"),
         StageMetric(f"dwell_{kind}", f"Seconds on the ground, {kind}", "lower", " s"),
     )
-    if not metric.key.startswith("success_") or kind not in THROWS_THAT_NEVER_SUCCEED
 )
+# A flash flies 1.4 s before its fuse ends, and a high arc comes down after 2.8 s. So the scripted thrower's flashes
+# over cover burst 700 to 800 units above the ground: they blind the target for about 0.73 of the longest time, but none
+# is near enough to succeed. A lower arc over the cover can be. A rule against a share of 0 would let everybody pass, so
+# the distance and the return judge these throws.
+SCRIPTED_NEVER_SUCCEEDS: Final = ("flash_over",)
 _THROW_RULES: Final = tuple(
     ExamRule(
         f"{name}_{kind}",
@@ -1234,7 +1235,7 @@ _THROW_RULES: Final = tuple(
         ("success", -THROW_SUCCESS_MARGIN, RATE_RESOLUTION),
         ("error", -THROW_ERROR_MARGIN, THROW_ERROR_RESOLUTION),
     )
-    if name != "success" or kind not in THROWS_THAT_NEVER_SUCCEED
+    if name != "success" or kind not in SCRIPTED_NEVER_SUCCEEDS
 )
 LEVEL0_GRENADES: Final = _level0(
     "level0-5-grenades",
