@@ -95,7 +95,10 @@ def test_the_simulator_and_the_input_see_the_same_perturbed_stats() -> None:
         table = jax.tree.map(lambda a, i=i: a[i], state.drawn_gun_table)
         recoil = jax.tree.map(lambda a, i=i: a[i], state.drawn_recoil_table)
         # What the simulator plays.
-        assert float(table.cycle[0]) == pytest.approx(expected["fire_cycle"], rel=1e-5)
+        # A theater cycle plays in whole game ticks of 1/64 s; the tube and bolt guns play their measured one.
+        cycle = expected["fire_cycle"]
+        interval = cycle if bool(table.by_round[0]) else math.ceil(cycle * 64 - 1e-6) / 64
+        assert float(table.cycle[0]) == pytest.approx(interval, rel=1e-5)
         assert int(table.magazine[0]) == expected["magazine"]
         slots = int(np.count_nonzero(np.asarray(table.start_mags[0])))
         # A round-by-round gun carries its loose rounds in one slot (none when the theater gives it no spare rounds,

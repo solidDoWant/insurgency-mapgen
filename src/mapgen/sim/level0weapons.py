@@ -29,7 +29,7 @@ import numpy as np
 
 from mapgen.sim import armour as armour_values
 from mapgen.sim import bullet_damage, level0draw, level0recoil, weapon_stats
-from mapgen.sim.guns import tick_count, whole_ticks
+from mapgen.sim.guns import TICK_RATE, tick_count, whole_ticks
 from mapgen.sim.jaxguns import GunTables, gun_tables
 
 # What the stat vector of an episode's weapon describes with the draw on: the drawn, perturbed gun, which starts
@@ -204,7 +204,7 @@ def episode_guns(index: Any, factors: Any) -> GunTables:
 
 
 # The replaced-kick turn depends only on the whole ticks of the fire cycle; from 7 ticks on it is the full kick.
-_REPLACED_BY_TICKS: Final = tuple(level0recoil.replaced_turn(t / level0recoil.TICK_RATE) for t in range(1, 9))
+_REPLACED_BY_TICKS: Final = tuple(level0recoil.replaced_turn(t / TICK_RATE) for t in range(1, 9))
 
 
 def episode_recoil(index: Any, factors: Any) -> level0recoil.RecoilTable:

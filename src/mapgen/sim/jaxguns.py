@@ -27,9 +27,9 @@ A trigger pull starts a burst: the first round leaves at once, and the burst fir
 cycle apart, whether or not the trigger stays held. Then the gun waits ``burst_delay`` seconds from the last round
 (not a fire cycle: the delay replaces it). A held trigger starts no second burst: the next one starts at the first
 tick after a release. A burst ends early when the magazine runs dry or a reload starts. Semi-automatic fire (a state
-with ``queue``; `gun_tick` gets ``semi``): a weapon whose only mode is semi (`GunTables.semi_only`), or that has a semi mode and its
-agent asks for it, fires one round per press: the trigger must have been clear at the tick before (``held`` records
-it). This is how the server plays it
+with ``queue``; `gun_tick` gets ``semi``): a weapon whose only mode is semi (`GunTables.semi_only`), or that has a
+semi mode and its agent asks for it, fires one round per press: the trigger must have been clear at the tick before
+(``held`` records it). This is how the server plays it
 (``CINSWeaponBallistic::PrimaryAttack`` at ``0x2ee770`` queues the ``bursts`` rounds after the first, and
 ``ItemPostFrame`` at ``0x2f0550`` fires them and then waits the burst delay).
 
