@@ -10,11 +10,37 @@ from tests import conftest
 
 CI_YAML = Path(__file__).resolve().parents[2] / "ci.yaml"
 MIB = 1024 * 1024
-# The largest cache that one full master run wrote from empty, measured on the `sim-5` stage. Below this size, a
-# run evicts programs that it needs again on the next run.
-LARGEST_RUN_BYTES = 86_484_525
-# All the caches together, a tenth of the 29.4 GiB volume.
-ALL_CACHES_BYTES = 3 * 1024 * MIB
+MB = 1_000_000
+# What one full master run of a stage uses, in MB. The programs come from the runs of 2026-12-21 that started with
+# empty caches; their size comes from what the full runs of 2026-12-22 added, because newer code compiles to larger
+# programs. Where the caches held more than that product, the largest cache counts.
+FULL_RUN_MB = {
+    "unit": 1,
+    "sim": 57,
+    "sim-2": 90,
+    "sim-3": 98,
+    "sim-4": 72,
+    "sim-5": 87,
+    "sim-6": 82,
+    "sim-7": 163,
+    "sim-8": 121,
+    "sim-9": 74,
+    "sim-10": 143,
+    "sim-11": 120,
+    "sim-12": 116,
+    "sim-13": 137,
+    "sim-14": 75,
+    "sim-15": 74,
+    "sim-pipeline": 60,
+    "sim-slow": 8,
+    "sim-slow-3": 50,
+}
+# The volume as `df` counts it: 29.4 GiB, less the 5% that ext4 reserves.
+VOLUME_BYTES = int(27.9 * 1024 * MIB)
+FREE_BYTES = 10 * 1024 * MIB
+# Everything else on the volume at its largest: the images of a run (4.0 GB), Docker's build cache at the budget that
+# the cleanup trims it to (8 GB), and uv's packages, the kept environment and the saved test results (2.5 GB).
+OTHER_BYTES = 14_500 * MB
 
 
 def _stage_limits() -> dict[str, set[int]]:
@@ -32,17 +58,19 @@ def _stage_limits() -> dict[str, set[int]]:
     return limits
 
 
-def test_every_stage_cache_holds_a_full_run_with_room_for_growth() -> None:
+def test_every_stage_cache_holds_a_full_run_with_room_for_changed_code() -> None:
     limits = _stage_limits()
-    assert "jax/sim-5" in limits
+    assert {f"jax/{stage}" for stage in FULL_RUN_MB} <= set(limits)
     for folder, found in limits.items():
         # A pull request run and a push run of a stage start from the same saved folder.
         assert len(found) == 1, f"{folder}: its commands set different limits {sorted(found)}"
-        assert min(found) >= 1.5 * LARGEST_RUN_BYTES, folder
+    for stage, used in FULL_RUN_MB.items():
+        assert min(limits[f"jax/{stage}"]) >= 1.5 * used * MB, stage
 
 
-def test_all_stage_caches_at_their_limit_take_a_tenth_of_the_volume() -> None:
-    assert sum(max(found) for found in _stage_limits().values()) <= ALL_CACHES_BYTES
+def test_all_stage_caches_at_their_limit_leave_room_on_the_volume() -> None:
+    caches = sum(max(found) for found in _stage_limits().values())
+    assert VOLUME_BYTES - OTHER_BYTES - caches >= FREE_BYTES
 
 
 def test_the_cache_line_counts_the_programs_that_the_limit_counts(tmp_path: Path) -> None:
