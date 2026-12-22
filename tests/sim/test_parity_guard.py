@@ -400,6 +400,11 @@ BURST_CASE = SPREAD_CASE._replace(rounds=2)
 PELLETS_CASE = world.RoundCase("weapon_m590", 600.0, 0.0, True)
 
 
+def _aim_error_hold(level: str) -> Samples:
+    """How often each of many bots that keep their target draw their aim error again."""
+    return world.corrections_level0() if level == "level0" else world.corrections_level1()
+
+
 def _round_damage(case: world.RoundCase, level: str) -> Samples:
     """The health each of many seeded rounds takes."""
     return world.rounds_level0(case) if level == "level0" else world.rounds_level1(case)
@@ -604,6 +609,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "pickup": (_pickup, 1e-4),
     "round_end": (_round_end, 0.0),
     "through_a_body": (_through_a_body, 0.01),
+    "aim_error_hold": (_aim_error_hold, None),
 }
 # Rules that level 0 does not play: level 2 is compared with level 1.
 NO_LEVEL_0 = (
@@ -658,6 +664,8 @@ NO_LEVEL_2 = (
     "lean_shot_start_crouched",
     "lean_shot_start_moving",
     "lean_waits_for_crouch",
+    # Level 2 moves its learners' motors with level 1's code (`Level0Hook`).
+    "aim_error_hold",
 )
 
 # The cases where a level disagrees with level 0 today, and why. A fix removes its entry.
