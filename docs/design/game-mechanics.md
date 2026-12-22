@@ -2909,7 +2909,7 @@ cycling_closed_bolt
 | Racking | A weapon racks (chambers a round) on its first draw after the game gives it, and on its first draw after a resupply. The rack makes that draw longer: the m4a1 can fire 2.25 s after the draw instead of 0.72 s. A press of fire does not start the rack and does not make it shorter. The first shot comes when the rack ends. A weapon that fired, then was dropped and picked up again, needs no rack. Measured values for five weapons: see "Racking" under "Measured weapon values". | The owner. Engine measurement by the measurement puppet (the `rack` and `rack_kit` lines, see `docs/dev/puppet-protocol.md`), values in `tests/fixtures/engine_golden.json`. tug2 has no rack, chamber or deploy code. | no | **In** for the simulator and the policies: a delay on the first shot of each weapon until it is racked, and a habit to rack all weapons after a spawn, which a policy can learn or a script can do. |
 | Weapon and grenade drops | When a player dies, the active weapon and the grenades drop to the ground as items that other players can pick up. A dropped item stays for more than 120 game seconds: the game did not remove a dropped `weapon_m4a1` or `weapon_m67` in a watch of 120 s. The game has no limit on dropped items up to 20 at once: after 20 drops of the `weapon_m4a1`, all 20 items were still there. Both are lower bounds, not exact values (see [Drops and pickups](#drops-and-pickups)). | The owner. Engine measurement by the measurement puppet (the `drop_life` and `drop_limit` lines, see `docs/dev/puppet-protocol.md`), values in `tests/fixtures/engine_golden.json`. | no | **In** for the simulator's ammo model and the policies. |
 | Pickup with use | A player picks up a dropped weapon or grenade with the use key. Picking up is fast and a reload is slow, so players pick up a gun in a fight instead of reloading. A press of use picks up an item 64 units away or nearer, and misses an item 96 units away or more. The item is in the inventory after 2 ticks (0.0312 s). A picked-up firearm is then drawn before it can fire, and it does not rack ([ready times](#racking)). A picked-up firearm drops the held firearm in exchange and goes to slot 0. A picked-up grenade goes to slot 3, and the held weapon stays. A grenade pickup gives one grenade (see [Drops and pickups](#drops-and-pickups)). The owner reports that the player must also aim at the item: looking at it from far away or standing next to it while looking elsewhere does not pick it up. The engine measurement of the aim (`pickup_aim`, see [Drops and pickups](#drops-and-pickups)) shows that the game does not use one cone. The simulator uses the game's search rule, read from the server library and fitted to the measurement. | The owner. Engine measurement (the `pickup` line). | no | **In** for the simulator and the policies, including picking up a weapon of another class. |
-| Ammo of a picked-up weapon | A picked-up firearm comes only with the rounds loaded in it, and with no reserve ammo (measured for the `weapon_m4a1` and the `weapon_ump45`). The player can load magazines that they already carry into it when the magazines match. A magazine matches when it is of the same weapon. Carried `weapon_m4a1` magazines load into a picked-up `weapon_m4a1`. Carried `weapon_m249` magazines do not load into it, although the m249 has the same ammo type (`ammo_clip/ammo_type` in the theater weapon, read by `mapgen.build.theater`). Carried `weapon_ump45` magazines do not load either. So the same ammo type is not enough (see [Drops and pickups](#drops-and-pickups)). | The owner. Theater weapon: `ammo_clip/ammo_type`. Engine measurement (the `pickup_load` line). | no | **In** for the simulator's ammo model. |
+| Ammo of a picked-up weapon | A picked-up firearm comes only with the rounds loaded in it, and with no reserve ammo (measured for the `weapon_m4a1` and the `weapon_ump45`). The player can load magazines that they already carry into it when the magazines match. A magazine matches when it has the same ammo type (`ammo_clip/ammo_type` in the theater weapon, read by `mapgen.build.theater`). Under the TUG theater, carried `weapon_mk18` magazines load into a picked-up `weapon_m4a1`, because both use `556_stanag_m4`. Carried `weapon_m249` magazines do not load, because the m249 uses `556_m27` (see [Drops and pickups](#drops-and-pickups)). | The owner. Theater weapon: `ammo_clip/ammo_type`. Engine measurement (the `ammo_pickup` line). | no | **In** for the simulator's ammo model. |
 | Explosives carried | Frag 4, smoke grenade 3, M84 flash 4, molotov 2, incendiary 2, RPG 1, C4 1, 40 mm launcher rounds 3 to 5. | theater ammo: `grenade_*/carry`, `rocket_rpg7/carry`. | no | **In**, as a limited count (decision 72). |
 | Supply points | A player spends supply points on the kit. A class has a budget, and each item has a cost. The checkpoint cfg sets 120 for players and 120 for bots, so the plugin defaults (100 for players, 35 for bots) do not apply to the bot value. The class templates list the allowed items. | checkpoint cfg: `mp_supply_token_base`, `mp_supply_token_bot_base`. supply plugin: `plugins/sourcemod/scripting/gg2_supply.sp`, cvars `sm_supply_player_tokens`, `sm_supply_bot_tokens` (code defaults). Item cost: `weapon_cost` and `gear_cost` per item. The main config sets `mp_supply_token_base 120` (`server_checkpoint.cfg`; engine default 10). `sm_supply_player_tokens` is not set in any `.cfg`; the live value is 100 (rcon on the live main server). The live server has both values: the plugin cvar `sm_supply_player_tokens` (100, the player value) and the cfg cvar `mp_supply_token_base` (120, engine default 10). | no | **In** for the loadout stage (bot chooses the kit within the budget). |
 | Kits and classes | The security squads are two fireteams of 6 with a fixed list of class templates per slot. The insurgents have six cells of 8. | theater checkpoint: `teams/security/squads/*`, `teams/insurgents/squads/*`. Allowed items: `allowed_items` in `theater_tug_39_default.theater`. | no | **In** for the loadout stage. The team policy picks the class mix within these slots. |
@@ -3331,7 +3331,8 @@ The measurement puppet measured these values in the running game on the map `fix
 | `weapon_m40a1` | 1.7677 | 5 | 4.953 | 3.328 | round by round, see below |
 
 - The m4a1 and the ump45 have a tactical reload time that equals the empty reload time to the millisecond, in both runs. We record it as measured. The `measure14` run shows that the tactical try did start with rounds in the clip (17 for the m4a1, 12 for the ump45, 188 for the m249), so the two times are not one span that the plugin timed twice. The game does not reload these two weapons faster when the clip is not empty. The m249 reload is faster when the clip is not empty.
-- A tactical reload gives no chambered +1 for the m4a1, the ump45 and the m249: the clip after the reload is the magazine size (30, 25 and 200), not the magazine size plus 1. The `measure14` run shows `chambered_round` is `no` for these three weapons.
+- The clip after a tactical reload is the magazine size (30, 25 and 200) for the m4a1, the ump45 and the m249. The `measure14` run read the clip only, and the clip leaves out the round in the chamber. The [ammunition run](#ammunition-run) read both: the m4a1 has 30 rounds in the clip and one in the chamber after a tactical reload. The simulator does not play this extra round yet.
+- The "empty" reloads of `measure12` and `measure14` started at an empty clip with a round in the chamber. The m4a1 and the ump45 then play the tactical reload, which explains the equal times. The ammunition run has the reloads of guns with an empty chamber.
 - The first try of each magazine weapon fails in `measure14` with the reason `no_loaded_magazine`; the later tries give the values above.
 
 ### Round-by-round weapons
@@ -3367,6 +3368,50 @@ The operator measured these weapons on the TUG theater (`theater_tug_39_default_
 The controls (`weapon_m40a1`, `weapon_m590`) gave the values above. The pump weapons have no rack (the rack is the redraw). The `weapon_enfield` and the `weapon_ksg` fire at about the semi-auto rate: their cycle is near the theater's 0.2 s, so the simulator plays them with no bolt or pump lock, as the measured cycle. A fire press never stopped the `weapon_enfield` load (0 of 3 tries), so its row has `no_interrupt`: the load always runs to the end. One more check on the same theater measured the `weapon_m1014` (semi-auto, 4-round tube) and the `weapon_doi2ins_m1897` (pump, 5-round tube). It used builder `sha-ee6e06bbf03c` and 3 tries each. The files are `/workspace/ops-logs/3700/check-1/` on the VM, not in git. The theater's `fire_cycle` of the `weapon_doi2ins_m1897` (0.06 s) is a placeholder. The cycle of the `weapon_m1014` is the engine's 0.2455 s, not the 0.2143 s of its `rounds_per_minute`. The simulator plays the measured cycle of a round-by-round row. The controls gave the known values.
 
 **What the draw plays.** A bolt rifle is a `sniper_rifle` with the `bolt` fire mode. The five bolt rifles that are not held out (`weapon_enfield`, `weapon_gol`, `weapon_m40a1`, `weapon_mosin`, `weapon_remingtonmsr`) share the bolt share of 15 % of the draw equally; the rifles keep 35 % and the shotguns 5 %. `weapon_kar98` is held out. A round-by-round gun loads at the pace that its perturbed reload values give: the loading times (first round, each next round, interrupt) scale by one factor, so that loading the perturbed magazine takes the perturbed tactical reload of the stat vector, and an empty load adds the chamber time that the perturbed empty reload leaves. The loose rounds are not perturbed, and the `spare_magazines` value stays 0. The measured shotgun `weapon_m590` is held out. The other measured shotguns (`weapon_doi2ins_m1897`, `weapon_ksg`, `weapon_m1014`, `weapon_m500`, `weapon_nova`, `weapon_spas12`, `weapon_toz`) are drawn as shotguns. They play the same cycle and loading rules. They share the shotgun class share with `weapon_saiga12auto`.
+
+### Ammunition run
+
+The operator ran the engine check with `"ammo": true` on `fixture_measure` with the theater `theater_tug_39_default_checkpoint` (builder `sha-eee13f99942e`). Each case had 3 tries, and all 3 gave the same values. The clip leaves out the round in the chamber, so the tables show both as clip + chamber. Times are in seconds.
+
+**Dry guns.** The puppet fired a full gun until the clip and the chamber were empty, and then reloaded. "Reload" ends when the magazine is in. "Ready" ends when the gun can fire.
+
+| Weapon | Shots | Full gun | Reload | Ready | After the reload |
+|---|---|---|---|---|---|
+| `weapon_uzi` | 30 | 30 + 0 | 4.203 | 5.718 | 30 + 0 |
+| `weapon_m16a1` | 30 | 29 + 1 | 2.843 | 4.640 | 29 + 1 |
+| `weapon_rpk` | 75 | 74 + 1 | 5.312 | 6.031 | 74 + 1 |
+| `weapon_mp5` | 30 | 29 + 1 | 3.140 | 4.531 | 29 + 1 |
+| `weapon_scar` | 20 | 19 + 1 | 2.843 | 4.578 | 19 + 1 |
+
+The uzi and the m16a1 hold 30 rounds, not the 32 and 20 of `clip_max_rounds`. The simulator plays these sizes and reload times. It does not play the "Ready" times.
+
+**Shotguns.** The puppet bought the gun and `sec_chest_rig`, and resupplied.
+
+| Weapon | Tube + chamber | Reserve |
+|---|---|---|
+| `weapon_m590` | 8 + 1 | 40 |
+| `weapon_toz` | 6 + 1 | 30 |
+| `weapon_m1014` | 4 + 1 | 26 |
+
+Level 0 plays these reserves. Levels 1 and 2 leave out the vest, and no level plays the round in the chamber.
+
+**End of a full load.** The puppet loaded a dry gun and held the trigger from the moment when the gun was full.
+
+| Weapon | Last round in | First shot | Last round to shot | After the shot |
+|---|---|---|---|---|
+| `weapon_m590` | 8.453 | 9.406 | 0.953 | 8 + 0 |
+| `weapon_m40a1` | 4.500 | 6.015 | 1.515 | 4 + 0 |
+
+The time from the last round to the shot is the interrupt time of the weapon. The simulator plays it at the end of each round-by-round load. The m590 had 8 rounds left after the shot, so 9 rounds went in. With 0.7343 s between rounds, the first one went in at 2.578 s. That is 1.453 s later than in a gun with a round in the chamber, and `guns.MEASURED` holds the difference as the chamber time.
+
+**Magazines and a picked-up gun.** The puppet carried only magazines of one other weapon and pressed reload.
+
+| Picked up | Carried magazines | Loaded | Before | After |
+|---|---|---|---|---|
+| `weapon_m4a1` | `weapon_mk18` (30, 30, 30), the same ammo type | yes | 6 + 1 | 30 + 1, with 30, 30 and 6 left |
+| `weapon_m4a1` | `weapon_m249`, another ammo type | no | 6 + 1 | 6 + 1 |
+
+**Not measured.** These cases gave no usable result: `weapon_sterling` magazines and a picked-up `weapon_mp5`, and the trigger held from the start of the load (`weapon_m590` and `weapon_m40a1`). The simulator keeps carried magazines only when the ammo type and the magazine size are the same.
 
 ### Racking
 
@@ -3415,7 +3460,7 @@ The engine check of the operator (builder `sha-8d21b765e8f9`) measured drops and
 
 - "Picked up at" is the longest distance of a try that picked up the item. "Missed at" is the shortest distance of a try that did not. So the range of use is between 64 and 96 units.
 - The reserve of the m67 is the one grenade that the pickup gave.
-- Carried magazines and a picked-up `weapon_m4a1`: the magazines of the `weapon_m4a1` load. The magazines of the `weapon_m249` and of the `weapon_ump45` do not load.
+- Carried magazines and a picked-up `weapon_m4a1`: see [Ammunition run](#ammunition-run). The older `pickup_load` step does not show how the game matches magazines, because the puppet did not start with a known set of magazines.
 - Aim (`pickup_aim`, the `weapon_m4a1` on the floor, the puppet's eye 67 units above its middle, 3 tries per cell): the aim is not one cone. At 32 units a use picked up from every yaw offset tried (up to 90 degrees; 35.6 degrees away from the middle) and from every pitch offset from the floor up to 20 degrees above the item; it missed from 30 degrees above. At 64 units it picked up only within 1.38 degrees of yaw (3.45 missed) and 5 degrees of pitch (10 missed). A view aimed 1 unit past the item's edge still picked it up. A thin wall between the eye and the item stopped the pickup at both distances. With two items on the view line, the nearer one was taken.
 - The rule that fits all 54 cells is the one in the server library (`CINSPlayer::FindUseEntity`, called with `player_use_radius`, default 96, and `player_use_tolerance`, default 0.82): the view ray, 96 units long, is tested against the item's box widened by 1 unit; if it misses, the direction from the eye to the nearest point of the box must be within a dot product of 0.82 of the view; and the eye needs a clear line to the item. The nearest-point rule held at 32 units and not at 64 units, so the simulator limits it to a box distance of 74 units (the data gives 66 to 82). The box (half sizes 10, 4 and 4 units, its middle 2 units over the origin) is fitted: the cells fix the half width (3.8 to 4.2), the half height (3 to 8) and the half length (8 to 14) only in these ranges.
 - Drop life: the game did not remove a dropped `weapon_m4a1` or `weapon_m67` in a watch of 120 game seconds.
@@ -3562,10 +3607,11 @@ The simulator plays the TUG theater, because the server runs TUG. So the TUG val
 | `weapon_mini14` | 2.171 | 2.171 | 1.5 |
 | `weapon_sks` | 2.406 | 2.406 | 1.5 |
 | `weapon_m249` | 9.281 | 7.187 | 2.6093 |
-| `weapon_rpk` | 3.546 | 3.546 | 2.1875 |
+| `weapon_rpk` | 5.312 (3.546 in this run) | 3.546 | 2.1875 |
 | `weapon_aks74u` | 2.281 | 2.281 | 0.7187 |
 | `weapon_mp40` | 3.234 | 2.203 | 0.7031 |
-| `weapon_mp5`, `weapon_ump45` | 2.343, 2.546 | 2.343, 2.546 | 0.6562 |
+| `weapon_mp5` | 3.140 (2.343 in this run) | 2.343 | 0.6562 |
+| `weapon_ump45` | 2.546 | 2.546 | 0.6562 |
 | `weapon_sterling` | 3.218 | 2.453 | 0.7343 |
 
 **The 45 TUG-only weapons.** The stock theater has no definition of them. The operator timed them with the same theater once the TUG weapon content was installed on the measurement server (6 checks; files in `/workspace/ops-logs/3143/tug/check-tug1..6/`). They are in `guns.TUG_TIMES` too, marked **measured**, with the same rules: the reloads are not divided by `reload_speed`, and the rack is the TUG value. Their redraw is in `guns.MEASURED` as `draw`. `weapon_c96carbine` and `weapon_sten` read a rack ready before the redraw ready (a negative extra of 0.17 s and 0.19 s). They do not rack, so their rack is their redraw. `weapon_m1garand` and `weapon_mk46` have a tactical reload longer than the empty one; both load by magazine in the theater, so the measured values are used as they are. Several rifles share timings because TUG reuses animations. In seconds:
@@ -3588,7 +3634,7 @@ The simulator plays the TUG theater, because the server runs TUG. So the TUG val
 | `weapon_honeybadger` | 2.703 | 2.703 | 2.25 | 0.7187 |
 | `weapon_krissvector` | 2.109 | 2.109 | 0.625 | 0.625 |
 | `weapon_l85a2` | 2.843 | 2.843 | 2.25 | 0.7187 |
-| `weapon_m16a1` | 2.281 | 2.281 | 1.5468 | 0.7343 |
+| `weapon_m16a1` | 2.843 (2.281 in this run) | 2.281 | 1.5468 | 0.7343 |
 | `weapon_m1918bar` | 4.921 | 3.546 | 2.4062 | 0.8125 |
 | `weapon_m1asocom16` | 2.14 | 2.14 | 1.5 | 0.7343 |
 | `weapon_m1garand` | 2.171 | 3.593 | 1.875 | 1.2031 |
@@ -3606,7 +3652,7 @@ The simulator plays the TUG theater, because the server runs TUG. So the TUG val
 | `weapon_ppsh41` | 4.171 | 3.078 | 0.6875 | 0.6875 |
 | `weapon_sandstorm_m110` | 2.812 | 2.812 | 2.25 | 1.2187 |
 | `weapon_sandstorm_sig_mcx` | 2.89 | 2.89 | 2.1875 | 1.2187 |
-| `weapon_scar` | 2.703 | 2.703 | 2.25 | 0.7187 |
+| `weapon_scar` | 2.843 (2.703 in this run) | 2.703 | 2.25 | 0.7187 |
 | `weapon_scarl` | 3.296 | 3.296 | 2.25 | 0.7187 |
 | `weapon_sig553` | 2.171 | 2.171 | 2.0468 | 0.7187 |
 | `weapon_spectre` | 1.171 | 1.171 | 0.8437 | 0.8437 |

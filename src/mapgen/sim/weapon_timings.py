@@ -47,8 +47,9 @@ TABLE_FILE: Final = Path(__file__).with_name("weapon_timings.json")
 
 # The cells the documented formulas do not settle from the theater and the models: these take the engine-measured
 # value (`mapgen.sim.guns.MEASURED`), and every other cell takes the derived one (`apply`).
-# * empty: the measured empty reload equals the tactical one, but the fill event of ``ACT_VM_RELOADEMPTY`` comes
-#   later, and nothing says which event ends an empty reload.
+# * empty: the measured empty reload equals the tactical one, but the fill event of ``ACT_VM_RELOADEMPTY`` comes at
+#   another time. These weapons were measured with a round still in the chamber. The four that were measured again
+#   with the chamber empty (`weapon_m16a1`, `weapon_mp5`, `weapon_rpk`, `weapon_scar`) took the derived time.
 # * rack of the SMGs and pump shotguns: they do not rack under TUG; the measured rack is the redraw, and nothing
 #   says which sequence gives it.
 # * draw and rack of five weapons whose models play about 1.5 times slower than the game, with no theater rate
@@ -64,14 +65,11 @@ _EMPTY: Final = [
     "weapon_hk417",
     "weapon_honeybadger",
     "weapon_l85a2",
-    "weapon_m16a1",
     "weapon_m1a1",
     "weapon_m1asocom16",
     "weapon_m4a1sopmod",
-    "weapon_rpk",
     "weapon_sandstorm_m110",
     "weapon_sandstorm_sig_mcx",
-    "weapon_scar",
     "weapon_scarl",
     "weapon_sks",
     "weapon_stg44",
@@ -82,6 +80,7 @@ _RACK: Final = [
     "weapon_m500",
     "weapon_mac10",
     "weapon_mp40",
+    "weapon_mp5",
     "weapon_nova",
     "weapon_ots33",
     "weapon_ppsh41",
@@ -94,7 +93,6 @@ _RACK: Final = [
 _EMPTY_AND_RACK: Final = [
     "weapon_colt9mm",
     "weapon_krissvector",
-    "weapon_mp5",
     "weapon_mp5a4",
     "weapon_mp7",
     "weapon_p90",

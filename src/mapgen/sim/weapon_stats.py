@@ -530,6 +530,7 @@ def gun(doc: Mapping[str, Any], configured: Configured) -> Gun:
     # The stand-in's holster is a column of its table row, which the measured row does not carry.
     measured = {name: replace(row_, holster=GUNS[name].holster) for name, row_ in MEASURED.items()}
     (played,) = kits.kit_guns([weapon], {**measured, weapon: base}, sources=sources)
+    played = replace(played, ammo=configured.ammo)
     if configured.magazine is not None:
         played = replace(played, magazine=configured.magazine)
     for name in configured.reload_upgrades:

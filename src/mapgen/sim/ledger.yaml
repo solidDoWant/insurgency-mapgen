@@ -686,12 +686,12 @@ rows:
   - id: w11.magazines
     rule: "A gun has a clip with a chambered round and a list of carried magazines with the rounds in each."
     source: theater
-    value: "theater clip size and defaults. The magazine choice is measured."
+    value: "theater clip size and defaults, except `weapon_uzi` and `weapon_m16a1`: 30 rounds, counted in the game (the theater says 32 and 20). The other sizes that the theater gives wrong are #4285. The magazine choice is measured. Measured for the shotguns with the chest rig: a reserve of 40 (`weapon_m590`), 30 (`weapon_toz`) and 26 (`weapon_m1014`), which level 0 plays. Levels 1 and 2 leave out the vest (#4288). Differs from the game: a shotgun starts with a full tube and one more round in the chamber, and a `weapon_m4a1` holds 30 + 1 after a tactical reload (#4281)."
     implemented_at: [mapgen.sim.jaxguns.gun_state]
-    engine_check: none
+    engine_check: tests/sim/test_measured_ammunition.py::test_a_full_gun_fires_the_measured_rounds_before_it_is_dry
     parity_case: magazines
     used_by: [level0, level1, level2]
-    owner: "#3921"
+    owner: "#3921, #4281, #4285, #4288"
   - id: w12.ammo_count_noise
     rule: "A player sees an estimate of its round count, not the true clip. Each round fired adds a random error, and a reload gives the true count."
     source: placeholder
@@ -704,12 +704,12 @@ rows:
   - id: w13.reload_time
     rule: "A reload is empty or tactical, each with its own measured time, and the magazine swaps at its end."
     source: placeholder
-    value: "table of 104 weapons read from their view models, at 1/64 s. A value the models do not give takes a stand-in weapon of its class (see `weapon_stats.INTERIM_STAND_INS`). 28 measured weapons have an empty reload equal to the tactical one. Underbarrel launchers have a reload and draw per host rifle, unverified. The name `ACT_VM_RELOADEMPTY_GLSETUP` does not show which reload it is: that of the launcher, or that of the rifle with the launcher set up. Only the kit vector reads these times. A played launcher keeps the reload of the launcher table."
+    value: "table of 104 weapons read from their view models, at 1/64 s. A value the models do not give takes a stand-in weapon of its class (see `weapon_stats.INTERIM_STAND_INS`). The dry reloads of `weapon_uzi` (4.203 s), `weapon_m16a1` (2.843 s), `weapon_rpk` (5.312 s), `weapon_mp5` (3.140 s) and `weapon_scar` (2.843 s) are measured with the clip and the chamber empty, and the view models give the same times. 24 other weapons still have an empty reload equal to the tactical one, because they were measured with a round in the chamber (#4290). Underbarrel launchers have a reload and draw per host rifle, unverified. The name `ACT_VM_RELOADEMPTY_GLSETUP` does not show which reload it is: that of the launcher, or that of the rifle with the launcher set up. Only the kit vector reads these times. A played launcher keeps the reload of the launcher table."
     implemented_at: [mapgen.sim.jaxguns.GunTables]
-    engine_check: none
+    engine_check: tests/sim/test_measured_ammunition.py::test_a_dry_gun_reloads_in_the_measured_time
     parity_case: reload_time
     used_by: [level0, level1, level2]
-    owner: "#4024, #3781"
+    owner: "#4024, #3781, #4290"
   - id: w14.reload_start
     rule: "An agent starts a reload by asking for it. In the game, a player with an empty magazine presses reload. Nothing reloads by itself."
     source: model_choice
@@ -720,14 +720,14 @@ rows:
     used_by: [level0, level1, level2]
     owner: "#3927"
   - id: w15.round_by_round_reload
-    rule: "A tube or bolt gun loads a first round, then one round per interval, then a chamber time. A fire press ends the load after an interrupt time."
+    rule: "A tube or bolt gun loads a first round, then one round per interval, and a chamber time more before the first round of an empty gun. A fire press ends the load, and the gun fires an interrupt time later. A load that runs to its end holds the gun for the same time after its last round."
     source: measured
-    value: "measured in the game for the shotguns and bolt rifles. Unmeasured ones are left out of the level 0 draw."
+    value: "measured in the game for the shotguns and bolt rifles. Unmeasured ones are left out of the level 0 draw. Last round to shot after a full load: 0.953 s (`weapon_m590`) and 1.515 s (`weapon_m40a1`), the same as their interrupt times. The other guns play their own interrupt time there, which is not measured. The chamber time of an empty `weapon_m590` is 1.453 s, from a full load of 9 rounds that ended at 8.453 s. The simulator loads 8, because it does not count the round in the chamber apart (#4281). The chamber time of the other shotguns was measured with a round in the chamber. Not measured: the trigger held from the start of the load (#4342)."
     implemented_at: [mapgen.sim.jaxguns.gun_tick]
     engine_check: tests/sim/test_engine_value_checks.py::test_a_round_by_round_gun_loads_its_rounds_at_the_measured_times
     parity_case: round_by_round_reload
     used_by: [level0, level1, level2]
-    owner: "#3921"
+    owner: "#3921, #4281, #4342"
   - id: w16.reload_cancel
     rule: "A weapon switch, a throw or a pickup stops a reload. A throw loads no rounds."
     source: model_choice
@@ -1188,14 +1188,14 @@ rows:
     used_by: [level0, level1, level2]
     owner: "#50: signed as a model choice"
   - id: w61.pickup_rule
-    rule: "A firearm pickup puts the item's gun in hand and drops the held one. The agent has only the rounds in the item. The gun is in the inventory after 0.0312 s, and is then drawn before it can fire. It is not racked again. A reload stops. A grenade pickup adds one grenade."
+    rule: "A firearm pickup puts the item's gun in hand and drops the held one. The agent has only the rounds in the item, and the magazines it carries if they load into the new gun: those of the same ammunition type and size. The gun is in the inventory after 0.0312 s, and is then drawn before it can fire. It is not racked again. A reload stops. A grenade pickup adds one grenade."
     source: measured
-    value: "0.0312 s plus the draw time of the picked-up gun. Ammo boxes and ammo-only pickups are not simulated."
+    value: "0.0312 s plus the draw time of the picked-up gun. Measured: the magazines of a `weapon_mk18` load into a `weapon_m4a1` (one ammunition type), those of a `weapon_m249` do not (another type). Not measured, and lost in the simulator: magazines of one type that differ in size, for example `weapon_sterling` into `weapon_mp5` (#4342), and the loose rounds of another gun. Ammo boxes and ammo-only pickups are not simulated."
     implemented_at: [mapgen.sim.jaxdrops.pickup_tick]
     engine_check: tests/sim/test_engine_value_checks.py::test_a_picked_up_gun_fires_the_measured_time_after_it_is_drawn_and_is_not_racked_again
     parity_case: unguarded
     used_by: [level1, level2]
-    owner: "#3921"
+    owner: "#3921, #4342"
   - id: w62.item_limit
     rule: "Items never leave the world. A drop with no free slot is lost."
     source: model_choice

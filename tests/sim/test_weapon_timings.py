@@ -102,7 +102,7 @@ def test_the_directory_reader_stays_inside_its_directory(tmp_path: Path) -> None
     assert read("missing.mdl") is None
 
 
-@pytest.mark.parametrize(("column", "count"), [("tactical", 64), ("empty", 36), ("rack", 50), ("draw", 71)])
+@pytest.mark.parametrize(("column", "count"), [("tactical", 64), ("empty", 40), ("rack", 50), ("draw", 71)])
 def test_every_derived_cell_is_within_a_tick_of_the_measured_weapon(column: str, count: int) -> None:
     table = T.load()
     checked = 0

@@ -46,9 +46,9 @@ choice rule picks (the fullest, or the first with rounds) and puts the old one a
 with its rounds (a gun with `Gun.drop_partial` loses it); a tactical reload on a closed-bolt
 weapon keeps the chambered round. An
 empty reload takes the empty time and keeps no round. A round-by-round reload loads one round per step
-until the gun is full or no loose round is left; a shooter with a target and a round in the gun stops it
-and fires `interrupt` seconds later. Reloads start at the end of a tick and end inside one, and the gun
-fires no sooner than that end.
+until the gun is full or no loose round is left, and the gun can fire `interrupt` seconds after the last
+round; a shooter with a target and a round in the gun stops it and fires `interrupt` seconds later.
+Reloads start at the end of a tick and end inside one, and the gun fires no sooner than that end.
 
 Where a round goes besides the target (`stray_chances`). Each round flies along the line from the shooter
 to its target, in a cone of the gun's spread. Another agent's closeness to that line is 1 on the line and
@@ -113,9 +113,18 @@ class GunTables(NamedTuple):
     no_interrupt: Any  # a fire press does not stop a round-by-round load
     has_semi: Any  # the weapon has a semi-automatic mode
     semi_only: Any  # semi is the weapon's only mode: it fires one round per press whatever the order says
+    magazine_type: Any  # guns with the same number load each other's spares (`_magazine_types`)
     # G x 2: each gun's melee reach and damage (0 for a firearm); None without a melee gun, so a batch of
     # firearms compiles the bullet path only.
     melee: Any = None
+
+
+def _magazine_types(guns: Sequence[Gun]) -> list[int]:
+    """A number per gun, equal for two guns that load each other's spares: magazine weapons with the same ammunition
+    type and magazine size, or the same weapon twice. Magazines of one type that differ in size, and the loose rounds
+    of another weapon, are not measured and do not load."""
+    keys = [g if g.ammo is None or g.round_by_round else (g.ammo, g.magazine) for g in guns]
+    return [keys.index(key) for key in keys]
 
 
 def gun_tables(guns: Sequence[Gun]) -> GunTables:
@@ -164,6 +173,7 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         no_interrupt=jnp.asarray([g.no_interrupt for g in guns]),
         has_semi=jnp.asarray([g.has_semi for g in guns]),
         semi_only=jnp.asarray([g.semi_only for g in guns]),
+        magazine_type=jnp.asarray(_magazine_types(guns), jnp.int32),
         melee=jnp.asarray([(g.melee_range or 0.0, g.melee_damage or 0.0) for g in guns], jnp.float32)
         if any(g.melee_range is not None for g in guns)
         else None,
@@ -473,6 +483,8 @@ def gun_tick(
         "mags": mags,
         "reload": jnp.where(more, g["reload"] + t.per_round, g["reload"]),
         "kind": jnp.where(loaded & ~more, NONE, g["kind"]),
+        # A load that ends holds the gun as long after its last round as a load that a fire press stops.
+        "wait": jnp.where(loaded & ~more, g["wait"] + t.interrupt, g["wait"]),
     }
     # Fire: every cycle that starts inside this tick, while rounds last.
     wait = g["wait"]

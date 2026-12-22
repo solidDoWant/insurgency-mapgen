@@ -37,11 +37,11 @@ The rules:
   candidate.
 * A firearm pickup puts the item's gun in slot 0 and drops the held firearm in its place, loaded rounds
   only. The agent has the rounds loaded in the item and no reserve of the new weapon, and loses the magazines
-  of the weapon it dropped. Magazines it carries stay and load only when the picked-up weapon is the same
-  weapon (the same catalogue index); a magazine of another weapon with the same ammo type does not load,
-  so those magazines are lost to it. The gun is in the inventory after `PICKUP_SECONDS` and is then drawn: it
-  cannot fire until its own draw time has passed too. Its first owner racked it, so it is not racked again. Any
-  reload stops.
+  of the weapon it dropped, unless they load into the new one: magazines of the same ammunition type and size do
+  (measured: an ``mk18``'s load into an ``m4a1``, an ``m249``'s do not), and so do the spares of the same weapon.
+  Magazines of one type that differ in size (a ``sterling``'s for an ``mp5``) are not measured and are lost.
+  The gun is in the inventory after `PICKUP_SECONDS` and is then drawn: it cannot fire until its own draw
+  time has passed too. Its first owner racked it, so it is not racked again. Any reload stops.
 * A grenade pickup gives one grenade and no swap.
 * Items never leave the world and the world has no limit up to `MIN_ITEM_LIMIT` items: the measurement gives
   only lower bounds (a dropped item stayed more than 120 s, and 20 drops all stayed). The simulator uses the
@@ -203,10 +203,21 @@ def pickup_tick(
     want: Any,
     draw: Any,
     blocked: Any = None,
+    magazine_type: Any = None,
 ) -> tuple[ItemTables, dict[str, Any], Any]:
     """`pickup_taking` without the kinds taken: the items, the gun state and the grenade counts."""
     items, g, grenades, _ = pickup_taking(
-        items, g, grenades, positions, eyes=eyes, views=views, alive=alive, want=want, draw=draw, blocked=blocked
+        items,
+        g,
+        grenades,
+        positions,
+        eyes=eyes,
+        views=views,
+        alive=alive,
+        want=want,
+        draw=draw,
+        blocked=blocked,
+        magazine_type=magazine_type,
     )
     return items, g, grenades
 
@@ -223,13 +234,15 @@ def pickup_taking(
     want: Any,
     draw: Any,
     blocked: Any = None,
+    magazine_type: Any = None,
 ) -> tuple[ItemTables, dict[str, Any], Any, Any]:
     """One tick of pickups for the agents in `want` (the pickup intent) that are alive. `eyes` are the eye
     positions and `views` the unit view directions of this tick, after the turn limits, one row per agent; the
     eye includes the stance height (standing: the 69 units of the measurement). `draw` is the draw time of each gun of
     the catalogue in seconds (`GunTables.draw`). `blocked` (agents x items, optional) marks the items a wall hides
-    from the eye. Returns the items, the gun state, the grenade counts and
-    the kind of the item each agent took (`FIREARM` or `GRENADE`; -1 for none)."""
+    from the eye. `magazine_type` is each catalogue gun's `GunTables.magazine_type`: the agent keeps its spares when
+    the new gun's equals the held one's (`None`: only for the same catalogue row). Returns the items, the gun state,
+    the grenade counts and the kind of the item each agent took (`FIREARM` or `GRENADE`; -1 for none)."""
     flat = grenades.ndim == 1
     if flat:
         grenades = grenades[:, None]
@@ -248,7 +261,7 @@ def pickup_taking(
         # A firearm pickup: swap the held firearm into the item's slot.
         held_gun, held_clip = g["kit"][a], g["clip"][a]
         new_gun, new_clip = items.gun[slot], items.rounds[slot]
-        same = new_gun == held_gun
+        loads = new_gun == held_gun if magazine_type is None else magazine_type[new_gun] == magazine_type[held_gun]
         swap_hot = slot_hot & is_gun
         items = ItemTables(
             kind=jnp.where(emptied, FREE, items.kind),
@@ -260,12 +273,12 @@ def pickup_taking(
         )
         row = jnp.arange(g["kit"].shape[0]) == a
         mine = row & is_gun
-        keep = mine[:, None] & ~same
+        lost = mine[:, None] & ~loads
         g = {
             **g,
             "kit": jnp.where(mine, new_gun, g["kit"]),
             "clip": jnp.where(mine, new_clip, g["clip"]),
-            "mags": jnp.where(keep, 0, g["mags"]),
+            "mags": jnp.where(lost, 0, g["mags"]),
             "estimate": jnp.where(mine, new_clip.astype(jnp.float32), g["estimate"]),
             "burst": jnp.where(mine, 0, g["burst"]),
             "kind": jnp.where(mine, NONE, g["kind"]),
@@ -333,11 +346,13 @@ def play_tick(
     want: Any,
     draw: Any,
     sees_area: Any,
+    magazine_type: Any = None,
 ) -> tuple[dict[str, Any], dict[str, Any], Any, Any, Any]:
     """One tick of drops and pickups for one round, on the item state of `initial_items` (`own`, without the round
     axis). The agents alive last tick and dead now (`alive`) drop at their positions; then the agents in `want` that
     are alive and `live` (the round is played) use, from `eyes` along `view` (A x 2 degrees, after the turn
-    limits). `draw` is the draw time of each gun of the catalogue in seconds. An item is hidden from an eye when the
+    limits). `draw` is the draw time of each gun of the catalogue in seconds and `magazine_type` which guns load each
+    other's spares (`pickup_taking`). An item is hidden from an eye when the
     area of the eye does not see the area of the item in `sees_area`, the engine's sight test between areas. Returns
     the item state, the gun state, the grenade counts after the drops, the grenades each agent picked up (same shape
     as `grenades`) and the kind of the item each agent took (-1 for none)."""
@@ -360,6 +375,7 @@ def play_tick(
         want=want & has_view,
         draw=draw,
         blocked=blocked,
+        magazine_type=magazine_type,
     )
     item_area = _areas_of(items, before, item_area, positions, area)
     new = {ITEM + name: value for name, value in items._asdict().items()}

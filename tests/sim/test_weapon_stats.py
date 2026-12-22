@@ -983,7 +983,9 @@ def test_every_gun_row_is_the_stat_table_row_before_the_stand_ins_fill_it() -> N
     assert set(GUNS) == set(MEASURED)
     for weapon, row in GUNS.items():
         values = doc["weapons"][weapon]["values"]
-        assert row.magazine == int(values["ammo_clip/clip_max_rounds"]), weapon
+        # Two weapons were counted in the game: they hold 30 rounds, not the theater's ``clip_max_rounds``.
+        size = {"weapon_m16a1": 30, "weapon_uzi": 30}.get(weapon, int(values["ammo_clip/clip_max_rounds"]))
+        assert row.magazine == size, weapon
         assert row.spares == int(values["ammo_clip/clip_default"]), weapon
         assert row.round_by_round == bool(values.get("ballistics/singlereload", 0.0)), weapon
         if "rounds_per_minute" in values and not row.round_by_round:

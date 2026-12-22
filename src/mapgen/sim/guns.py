@@ -12,7 +12,8 @@ Sources of the filled values:
 
 * ``cycle``: 60 / ``rounds_per_minute`` from the TUG theater; for the pump and bolt weapons, which have no
   ``rounds_per_minute``, the measured time between two shots (``fire[].cycle_seconds``).
-* ``magazine``: ``ammo_clip/clip_max_rounds``. ``spares``: ``ammo_clip/clip_default``, the magazines
+* ``magazine``: ``ammo_clip/clip_max_rounds``, except the weapons of `MEASURED_MAGAZINES`.
+  ``spares``: ``ammo_clip/clip_default``, the magazines
   carried for a magazine weapon and the loose rounds for a round-by-round weapon.
 * ``chamber``: ``magazines[].chambered_round`` (a tactical reload gives magazine + 1 when true).
 * ``tactical``, ``empty``, ``rack`` and ``draw``: derived from the theater's rates and the weapons' model
@@ -21,6 +22,7 @@ Sources of the filled values:
   values below. The measured values of every other cell stay here as the check of the derivation: each derived
   value is within one tick of them. Measured, ``tactical`` and ``empty`` are ``reload[].seconds`` by kind.
 * ``first_round``, ``per_round``, ``chamber_time`` and ``interrupt``: ``round_by_round[]``.
+* ``ammo``: the theater's ammunition type of the weapon.
 * ``choice``: ``next_magazine.rule`` (one rule for every weapon in the measurement).
 * ``rack``: ``rack[]`` with variant ``wait``, source ``give``: the ready time of the weapon's first draw after
   the game gives it. The five first measured weapons took it from ``tests/fixtures/engine_golden.json``
@@ -66,7 +68,11 @@ class Gun:
     A magazine weapon carries `spares` magazines of `magazine` rounds besides the one in the gun. A
     round-by-round weapon (`round_by_round`) carries `spares` loose rounds and loads them one at a time:
     `first_round` seconds to the first, `per_round` for each next one, plus `chamber_time` when the gun was
-    empty; firing interrupts the loading, and the shot comes `interrupt` seconds after.
+    empty; firing interrupts the loading, and the shot comes `interrupt` seconds after. A load that runs to its end
+    holds the gun for the same `interrupt` seconds after its last round.
+
+    `ammo` is the theater's ammunition type. A picked-up magazine weapon loads the carried magazines of its type and
+    size (`mapgen.sim.jaxguns.GunTables.magazine_type`); `None` loads only those of the same weapon.
 
     `rack` is the seconds from the first draw after a spawn or a resupply until the weapon can fire: the
     draw racks it. Only a run with racking on reads it. `draw` is the seconds from drawing the weapon (back
@@ -121,6 +127,7 @@ class Gun:
     # The weapon has a semi-automatic mode (one round per press), and semi is its only mode.
     has_semi: bool = False
     semi_only: bool = False
+    ammo: str | None = None
 
     def missing(self) -> tuple[str, ...]:
         """The fields the engagement model needs that are not measured yet."""
@@ -179,6 +186,9 @@ def _measured(**fields: Any) -> Gun:
 # `weapon_c96carbine` and `weapon_sten` measured the rack ready before the redraw ready (a negative extra): they do
 # not rack, and their rack is the redraw. A
 # `chamber` of False is the tactical reload of a weapon that gives no extra round, as the first measured weapons.
+# The empty reload of `weapon_m16a1`, `weapon_mp5`, `weapon_rpk`, `weapon_scar` and `weapon_uzi` was measured again with
+# the clip and the chamber empty. The runs above stopped at an empty clip, which leaves a round in the chamber of a
+# closed-bolt gun, so the other closed-bolt weapons hold the time of a tactical reload in both columns.
 TUG_TIMES: Final[Mapping[str, tuple[float, float, float]]] = {
     "weapon_ak74": (2.281, 2.281, 2.1875),
     "weapon_akm": (2.171, 2.171, 2.0468),
@@ -193,10 +203,10 @@ TUG_TIMES: Final[Mapping[str, tuple[float, float, float]]] = {
     "weapon_mini14": (2.171, 2.171, 1.5),
     "weapon_sks": (2.406, 2.406, 1.5),
     "weapon_m249": (9.281, 7.187, 2.6093),
-    "weapon_rpk": (3.546, 3.546, 2.1875),
+    "weapon_rpk": (5.312, 3.546, 2.1875),
     "weapon_aks74u": (2.281, 2.281, 0.7187),
     "weapon_mp40": (3.234, 2.203, 0.7031),
-    "weapon_mp5": (2.343, 2.343, 0.6562),
+    "weapon_mp5": (3.140, 2.343, 0.6562),
     "weapon_sterling": (3.218, 2.453, 0.7343),
     "weapon_ump45": (2.546, 2.546, 0.6562),
     "weapon_acr": (2.312, 2.312, 2.1406),
@@ -215,7 +225,7 @@ TUG_TIMES: Final[Mapping[str, tuple[float, float, float]]] = {
     "weapon_honeybadger": (2.703, 2.703, 2.25),
     "weapon_krissvector": (2.109, 2.109, 0.625),
     "weapon_l85a2": (2.843, 2.843, 2.25),
-    "weapon_m16a1": (2.281, 2.281, 1.5468),
+    "weapon_m16a1": (2.843, 2.281, 1.5468),
     "weapon_m1918bar": (4.921, 3.546, 2.4062),
     "weapon_m1asocom16": (2.14, 2.14, 1.5),
     "weapon_m1garand": (2.171, 3.593, 1.875),
@@ -233,7 +243,7 @@ TUG_TIMES: Final[Mapping[str, tuple[float, float, float]]] = {
     "weapon_ppsh41": (4.171, 3.078, 0.6875),
     "weapon_sandstorm_m110": (2.812, 2.812, 2.25),
     "weapon_sandstorm_sig_mcx": (2.89, 2.89, 2.1875),
-    "weapon_scar": (2.703, 2.703, 2.25),
+    "weapon_scar": (2.843, 2.703, 2.25),
     "weapon_scarl": (3.296, 3.296, 2.25),
     "weapon_sig553": (2.171, 2.171, 2.0468),
     "weapon_spectre": (1.171, 1.171, 0.8437),
@@ -245,6 +255,10 @@ TUG_TIMES: Final[Mapping[str, tuple[float, float, float]]] = {
     "weapon_thompson": (3.781, 2.453, 0.7187),
     "weapon_uzi": (4.203, 2.437, 0.75),
 }
+
+# The magazine sizes that the engine check counted (rounds fired from a full gun until it was dry) and that are not the
+# theater's ``clip_max_rounds``: the game takes the size of the ammunition's magazine for these weapons.
+MEASURED_MAGAZINES: Final[Mapping[str, int]] = {"weapon_m16a1": 30, "weapon_uzi": 30}
 
 
 def _rounds(
@@ -276,6 +290,9 @@ def _rounds(
 # cycle, magazine, spares and kind of reload, which `table_row` takes from the stat table of the
 # TUG theater. The cycle is here only for the pump and bolt weapons, which have no ``rounds_per_minute``.
 MEASURED: Final[dict[str, Gun]] = {
+    # The chamber time of the `weapon_m590` comes from a full load of a gun with nothing in the tube or the chamber. The
+    # last of its 9 rounds (one for the chamber, 8 for the tube) went in at 8.453 s, so the first went in 8 rounds of
+    # 0.7343 s before that, at 2.578 s: 1.453 s later than the first round of a gun with a round in the chamber.
     "weapon_m590": Gun(
         cycle=0.9201,
         magazine=None,
@@ -283,7 +300,7 @@ MEASURED: Final[dict[str, Gun]] = {
         round_by_round=True,
         first_round=1.125,
         per_round=0.7343,
-        chamber_time=0.0,
+        chamber_time=1.453,
         interrupt=0.953,
         rack=2.1718,
     ),
@@ -501,7 +518,7 @@ def table_row(
         holster=_HOLSTERS.get(weapon),
         # A round-by-round row's cycle is the engine's own: a semi-auto tube gun fires slower than its theater rate.
         cycle=own.cycle if own.round_by_round and own.cycle is not None else (60.0 / rpm if rpm > 0 else own.cycle),
-        magazine=count("ammo_clip/clip_max_rounds"),
+        magazine=MEASURED_MAGAZINES.get(weapon, count("ammo_clip/clip_max_rounds")),
         spares=count("ammo_clip/clip_default"),
         round_by_round=feed,
         # The first round of a burst and `bursts` more (engine default 2), then `burst_delay` (engine default 0.1 s).
@@ -510,6 +527,7 @@ def table_row(
         burst_only=modes == ["burst"],
         has_semi="semi" in modes,
         semi_only=modes == ["semi"],
+        ammo=doc["weapons"][weapon].get("ammo"),
     )
 
 
@@ -558,6 +576,7 @@ def measured_spreads(table: Mapping[str, Gun] | None = None) -> dict[str, Gun]:
 __all__ = [
     "GUNS",
     "MEASURED",
+    "MEASURED_MAGAZINES",
     "MEASURED_PELLETS",
     "MEASURED_SPREAD_WEAPONS",
     "PISTOLS",
