@@ -166,8 +166,8 @@ def test_a_reload_intent_on_a_dry_gun_takes_the_empty_time() -> None:
     assert abs((ticks - 1) * TICK - float(RIFLE.empty or 0)) <= TICK / 2
 
 
-def test_a_reload_intent_is_masked_when_the_magazine_is_full() -> None:
-    gun = _Gun(RIFLE, 30)
+def test_a_reload_intent_is_masked_when_the_magazine_and_the_chamber_are_full() -> None:
+    gun = _Gun(RIFLE, 31)
     for _ in range(5):
         gun.step(reload_request=jnp.ones(1, jnp.bool_), auto_reload=jnp.zeros(1, jnp.bool_))
         assert int(gun.state["kind"][0]) == NONE
