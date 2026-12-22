@@ -105,6 +105,32 @@
 				"library"	"server"
 				"linux"		"@_ZN10CINSPlayer15ForceChangeTeamEi"
 			}
+			// Called with SDKCall by mapgen_puppet, not detoured: respawns the dead players of a team as the
+			// game's own CheckRespawnWaves does. Args: (this CINSRules*, bool, bool, int team, bool). A local
+			// symbol of server_srv.so; tug2 has no entry for it.
+			"CINSRules::RespawnPlayers"
+			{
+				"library"	"server"
+				"linux"		"@_ZN9CINSRules14RespawnPlayersEbbib"
+			}
+			// Called with SDKCall by mapgen_puppet, not detoured: whether a player is safe from damage after
+			// its spawn, whether it stands in a spawn zone of its team, and whether the game counts it as a
+			// bot. Local symbols of server_srv.so. Each returns a bool.
+			"CINSPlayer::HasSpawnProtection"
+			{
+				"library"	"server"
+				"linux"		"@_ZN10CINSPlayer18HasSpawnProtectionEv"
+			}
+			"CINSPlayer::InSpawnZone"
+			{
+				"library"	"server"
+				"linux"		"@_ZNK10CINSPlayer11InSpawnZoneEv"
+			}
+			"CBasePlayer::IsBot"
+			{
+				"library"	"server"
+				"linux"		"@_ZNK11CBasePlayer5IsBotEv"
+			}
 			// Called with SDKCall by mapgen_puppet, not detoured: queues user commands for a player,
 			// which its PhysicsSimulate then runs through PlayerRunCommand. The game's NextBot
 			// players feed their own commands the same way.

@@ -337,11 +337,13 @@ class EngineCheckOptions(pydantic.BaseModel):
     cache: bool = False
     # Add the burst run: the spread of the rounds of a held trigger at each wall of the aim-distance test.
     burst: bool = False
-    # Add the runs of these measurement steps (``ec.RELOAD_PRESS_STEPS``), with the throwables of the
-    # sprint_release_throw step and the rifles of the underbarrel_reload step.
+    # Add the runs of these measurement steps (``ec.MEASURE_STEPS``), with the throwables of the
+    # sprint_release_throw step, the rifles of the underbarrel_reload step and the armour item of the
+    # hit_slow step.
     measure_steps: list[str] = pydantic.Field(default_factory=list)
     measure_grenades: list[str] = pydantic.Field(default_factory=list)
     measure_weapons: list[str] = pydantic.Field(default_factory=list)
+    measure_armour: str | None = None
     # Add the ammunition run (``ec.ammo_run``), whose weapons and vest are fixed.
     ammo: bool = False
 
@@ -381,7 +383,7 @@ class EngineCheckOptions(pydantic.BaseModel):
     @pydantic.model_validator(mode="after")
     def _valid_measure_steps(self) -> EngineCheckOptions:
         try:
-            ec.ReloadPressWork(tuple(self.measure_steps), tuple(self.measure_grenades), tuple(self.measure_weapons))
+            ec.measure_step_work(self.measure_steps, self.measure_grenades, self.measure_weapons, self.measure_armour)
         except ec.EngineCheckError as error:
             raise ValueError(f"measure_steps: {error}") from error
         return self
@@ -802,7 +804,7 @@ async def _post_engine_check(request: web.Request) -> web.Response:
     if options.light_rounds is not None:
         stored["light_rounds"] = options.light_rounds
     # The options that a request holds only when they ask for something.
-    for name in ("cache", "burst", "ammo", "measure_steps", "measure_grenades", "measure_weapons"):
+    for name in ("cache", "burst", "ammo", "measure_steps", "measure_grenades", "measure_weapons", "measure_armour"):
         if getattr(options, name):
             stored[name] = getattr(options, name)
     (folder / REQUEST_FILE).write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")
@@ -827,6 +829,7 @@ async def _post_engine_check(request: web.Request) -> web.Response:
         measure_grenades=options.measure_grenades,
         measure_weapons=options.measure_weapons,
         ammo=options.ammo,
+        measure_armour=options.measure_armour,
         option_keys=sorted(options.model_fields_set),
         gateway_builder_tag=builder_tag(os.environ),
     )

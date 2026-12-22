@@ -470,6 +470,7 @@ char COST_NAMES[][] = {"run_cmd", "game_frame"};
 #include "mapgen_pickup.inc"
 #include "mapgen_bounce.inc"
 #include "mapgen_ammo.inc"
+#include "mapgen_combat.inc"
 #include "mapgen_fire_control.inc"
 #include "mapgen_door_state.inc"
 
@@ -552,6 +553,7 @@ public void OnPluginStart()
             g_findMuzzle = EndPrepSDKCall();
         }
         DamagePrepare(conf);
+        CombatPrepare(conf);
         delete conf;
     }
     if (g_md5PseudoRandom == null)
@@ -946,6 +948,7 @@ public void Event_PlayerHurt(Event event, const char[] name, bool dontBroadcast)
     GrenadeHurt(victim, event.GetInt("dmg_health"));
     DamageHurt(victim, attacker, event.GetInt("hitgroup"), event.GetInt("dmg_health"));
     LauncherHurt(victim, event.GetInt("dmg_health"));
+    CombatHurt(victim, attacker, event.GetInt("hitgroup"), event.GetInt("dmg_health"));
     if (g_roundLive && victim != 0 && attacker != 0 && attacker != victim && IsPuppet(attacker))
     {
         // Every hit a puppet lands, so a check can count hits per shot against the weapon_fire lines.
@@ -1009,6 +1012,7 @@ public void Event_WeaponFire(Event event, const char[] name, bool dontBroadcast)
     DamageWeaponFire(GetClientOfUserId(event.GetInt("userid")));
     AmmoWeaponFire(GetClientOfUserId(event.GetInt("userid")));
     LightWeaponFire(GetClientOfUserId(event.GetInt("userid")));
+    CombatActed(GetClientOfUserId(event.GetInt("userid")), PROTECTION_FIRE);
 }
 
 // A grenade the game threw or set off: the measurement times its release and its detonation from them.
@@ -1016,6 +1020,7 @@ public void Event_WeaponFire(Event event, const char[] name, bool dontBroadcast)
 public void Event_GrenadeThrown(Event event, const char[] name, bool dontBroadcast)
 {
     GrenadeThrown(GetClientOfUserId(event.GetInt("userid")));
+    CombatActed(GetClientOfUserId(event.GetInt("userid")), PROTECTION_THROW);
 }
 
 public void Event_GrenadeDetonate(Event event, const char[] name, bool dontBroadcast)

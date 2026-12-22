@@ -108,3 +108,32 @@ Download `measure.json` from the build. Each number has the value of every try (
 - `ammo_pickup`: a gun that the puppet picks up while it carries only magazines of another gun (`carried`). `loaded` is 1 for a try in which the reload loaded a round, and 0 for the other tries.
 
 If a try failed, `engine-ammo.log` has a `measure_failed` line with the reason.
+
+## Measure the slow-down of a hit, the spawn protection and the bot damage
+
+Three more steps of `"measure_steps"` measure combat rules of the game:
+
+- `hit_slow` hits a player one time while it runs, sprints or crouches. The rows give how much the hit slows the player and for how long.
+- `spawn_protection` shoots at a player 10 or 31 seconds after its spawn. The rows tell whether the bullet took health.
+- `bot_damage` lets one stock Insurgent bot shoot at one Security player, with `bot_damage` at 1, 0.25 and 0. The rows give the health lost for each hit.
+
+One check can do all three:
+
+```json
+{"map_name": "fixture_measure", "weapons": {...}, "theater": "NAME",
+ "measure_steps": ["hit_slow", "spawn_protection", "bot_damage"],
+ "measure_armour": "ins_heavy_armor"}
+```
+
+- `weapons` is the table of `tests/fixtures/engine_golden.json`. For the stock theater, leave out `"theater"`.
+- `measure_armour` is one `player_gear` name of the theater. The step `hit_slow` needs it, and the other steps do not take it. Use the heavy armor of the Insurgents, because the player that runs is an Insurgent.
+- The upload must have the nav mesh of the fixture and its hash file, `fixture_measure.nav` and `fixture_measure.vmf.sha256`. The stock bot needs them.
+
+The check does all its usual runs too. The steps add the runs `hit-slow`, `spawn-protection` and `bot-damage`. The plan gives each run about 1.5 minutes. This time is an estimate.
+
+When the build is complete, download `measure.json` and return these sections:
+
+1. Return `hit_slow`. `lowest` is the lowest speed after the hit as a share of the top speed, and `back` is the seconds until the speed is back.
+2. Return `spawn_protection`. If the bullet took health, `hurt` is `yes`. A case with `tries` 0 has no result, because no bullet met the player.
+3. Return `bot_damage`, `bot_damage_values` and `bot_damage_victim`. If `is_bot` is `yes`, the game counted the player as a bot and did not apply `bot_damage`. The rows then do not show what `bot_damage` does to a person.
+4. Return the rows of the three steps in `steps`. If a step has the status `failed`, also return the `measure_failed` lines of the log of its run, for example `engine-hit-slow.log`.

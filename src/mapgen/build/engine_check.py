@@ -42,6 +42,13 @@ play at the same time (a lane plays its runs one after the other):
   full gun and its reload when clip and chamber are empty, a round-by-round load with the trigger held, the
   reserve a kit gives a shotgun, and the magazines a picked-up gun loads. The items of the pickup step come from
   a teammate puppet that dies, so the run starts two. It goes last, on the lane with the least planned time.
+- ``hit-slow``, ``spawn-protection`` and ``bot-damage``: only when the check asks for their steps
+  (``CombatRuleWork``), one run for each step. In the first, a Security puppet hits an Insurgent puppet that
+  runs, sprints or crouches, once in each hit group, and the plugin logs the runner's speed at every command.
+  In the second, an Insurgent puppet shoots a Security puppet in and out of its spawn zone at set times after
+  its spawn; a second Security puppet keeps the round alive. In the third, a stock Insurgent bot shoots the
+  one Security player at each value of ``bot_damage``; it needs the fixture's nav mesh. Each goes on the lane
+  with the least planned time, after every other run.
 - ``ladder``, after ``grenade`` on its round server: the ladder, crouch, lean and hit-group steps (``LADDER_STEPS``),
   with the kit of ``aim_range_weapon``.
 - ``light``: one stock Insurgent bot (``LIGHT_BOTS``) and one puppet. In each lit room of the fixture, the
@@ -249,6 +256,21 @@ AMMO_PICKUPS = (
     ("weapon_m4a1", "weapon_m249"),
 )
 UNDERBARREL_HOSTS = ("weapon_akm", "weapon_enfield", "weapon_m16a4", "weapon_m4a1")
+# The steps a check can add with ``CombatRuleWork``, each in its own run: the slow-down of a hit runner, the
+# protection after a spawn and the health that a stock bot's bullets take at each value of ``bot_damage``.
+HIT_SLOW_STEP = "hit_slow"
+SPAWN_PROTECTION_STEP = "spawn_protection"
+BOT_DAMAGE_STEP = "bot_damage"
+COMBAT_RULE_STEPS = (HIT_SLOW_STEP, SPAWN_PROTECTION_STEP, BOT_DAMAGE_STEP)
+HIT_SLOW_RUN = "hit-slow"
+SPAWN_PROTECTION_RUN = "spawn-protection"
+BOT_DAMAGE_RUN = "bot-damage"
+# The rifle that fires in both puppet steps, and the grenade that the plugin's spawn-protection case throws.
+COMBAT_WEAPON = "weapon_m4a1"
+COMBAT_GRENADE = "weapon_m67"
+BOT_DAMAGE_VALUES = ("1", "0.25", "0")
+BOT_DAMAGE_BOTS = 1
+MEASURE_STEPS = (*RELOAD_PRESS_STEPS, *COMBAT_RULE_STEPS)
 _PATTERN_FIRE = re.compile(r"fire ([1-9][0-9]{0,2})")
 # Every run name a plan can hold; the build service serves only the files of these runs.
 RUN_NAMES = (
@@ -270,6 +292,9 @@ RUN_NAMES = (
     *(f"{SPRINT_THROW_RUN}-{number}" for number in range(1, MAX_SPRINT_THROWABLES + 1)),
     UNDERBARREL_RUN,
     AMMO_RUN,
+    HIT_SLOW_RUN,
+    SPAWN_PROTECTION_RUN,
+    BOT_DAMAGE_RUN,
 )
 # The plugin's last line of every run, the fire-control test's included, whether it passed or failed.
 MEASURE_END = "mapgen_puppet measure_done "
@@ -289,6 +314,9 @@ LAUNCHER_LINE = "mapgen_puppet measure launcher_"
 # The line of one sprint_release_throw try; the step of a fire grenade waits for each fire to burn out, so it
 # runs longer than STEP_SECONDS.
 SPRINT_THROW_LINE = f"mapgen_puppet measure {SPRINT_THROW_STEP} "
+# The lines that end one try, or one hit, of the combat rule steps: each of those steps is many tries of one
+# weapon, so it runs longer than STEP_SECONDS.
+COMBAT_LINES = tuple(f"mapgen_puppet measure {step} " for step in COMBAT_RULE_STEPS)
 # Wall seconds a run may go without a step ending; at ``TIMESCALE`` that is 480 game seconds.
 STEP_SECONDS = 120.0
 # The plugin writes its measurement lines only to the game log; ``sv_logecho`` copies them to the console.
@@ -365,6 +393,15 @@ STEP_COST_SECONDS = {
     "sprint_release_throw": 114,
     "sprint_release_throw_fire": 263,
     "underbarrel_reload": 11,
+    # Not yet measured. 39 tries, each a settle, a warm-up of 1.5 game seconds, the hit and a watch of 3, with
+    # some shots that meet another hit group and play again: about 380 game seconds at TIMESCALE.
+    "hit_slow": 95,
+    # Not yet measured. 21 tries that end 10 game seconds after a spawn, 3 of them 31, and the waits for the
+    # waves: about 336 game seconds at TIMESCALE.
+    "spawn_protection": 84,
+    # Not yet measured. 9 tries (3 rounds of 3 values) that end at 8 hits or after 30 game seconds: at most
+    # about 290 game seconds at TIMESCALE.
+    "bot_damage": 72,
 }
 # The reloads and the slide of a sniper or a shotgun take longer: they reload one round at a time.
 CLASS_SCALE = {"sniper": 1.4, "shotgun": 1.4}
@@ -428,6 +465,8 @@ class EngineRun:
     files: tuple[tuple[str, str], ...] = ()
     # Stock Insurgent bots the run adds once the server takes commands; they need the fixture's nav mesh.
     bots: int = 0
+    # Insurgent puppets, beside the ``puppets`` on Security.
+    insurgents: int = 0
 
     def __post_init__(self) -> None:
         if not 0 <= self.bots <= MAX_BOTS:
@@ -462,8 +501,8 @@ class RunProgress:
 
     def read(self, line: str, now: float = 0.0) -> bool:
         """Note ``line``, read at clock reading ``now``; whether it shows progress: a step ended, or a
-        damage, light, launcher or sprint-throw line was written (a step of a slow weapon, of many light
-        rounds or of a fire grenade takes longer than the step limit)."""
+        damage, light, launcher, sprint-throw or combat rule line was written (a step of a slow weapon, of
+        many light rounds, of a fire grenade or of many combat tries takes longer than the step limit)."""
         if PLUGIN_LINE not in line:
             return False
         self.last_line = line
@@ -471,7 +510,7 @@ class RunProgress:
             self.first_at = now
         if STEP_END not in line:
             kinds = (DAMAGE_LINE, DAMAGE_SHOT_LINE, DAMAGE_WALL_LINE, LIGHT_LINE, LAUNCHER_LINE, SPRINT_THROW_LINE)
-            return any(kind in line for kind in kinds)
+            return any(kind in line for kind in (*kinds, *COMBAT_LINES))
         self.last_step_at = now
         fields = dict(part.split("=", 1) for part in line.split(STEP_END, 1)[1].split() if "=" in part)
         self.step = f"{fields.get('name', '?')} weapon={fields.get('weapon', '?')} status={fields.get('status', '?')}"
@@ -713,6 +752,86 @@ class ReloadPressWork:
         ]
 
 
+@dataclass(frozen=True)
+class CombatRuleWork:
+    """The steps of ``COMBAT_RULE_STEPS`` a check adds. ``armour`` is the gear item that the runner wears in
+    the armoured tries of the ``hit_slow`` step: which items are heavy armour depends on the theater."""
+
+    steps: tuple[str, ...]
+    armour: str | None = None
+
+    def __post_init__(self) -> None:
+        unknown = [step for step in self.steps if step not in COMBAT_RULE_STEPS]
+        if unknown:
+            raise EngineCheckError(f"unknown measure step {', '.join(unknown)}; the steps are {COMBAT_RULE_STEPS}")
+        if len(set(self.steps)) != len(self.steps):
+            raise EngineCheckError(f"a name is given twice: {list(self.steps)}")
+        if self.armour is not None:
+            if THEATER_NAME.fullmatch(self.armour) is None:
+                raise EngineCheckError(f"measure armour {self.armour!r} must be 1 to 64 letters, digits or underscores")
+            if HIT_SLOW_STEP not in self.steps:
+                raise EngineCheckError(f"measure armour needs the measure step {HIT_SLOW_STEP}")
+        elif HIT_SLOW_STEP in self.steps:
+            raise EngineCheckError(f"the measure step {HIT_SLOW_STEP} needs measure armour")
+
+    def check_theater(self, weapons: Sequence[str], gear: Sequence[str]) -> None:
+        """Raise ``EngineCheckError`` when the theater the server plays, with these weapon and gear names,
+        lacks something a step uses: each of its tries would fail after minutes of play."""
+        needed = {HIT_SLOW_STEP: (COMBAT_WEAPON,), SPAWN_PROTECTION_STEP: (COMBAT_WEAPON, COMBAT_GRENADE)}
+        known = {name.lower() for name in weapons}
+        used = sorted({name for step in self.steps for name in needed.get(step, ())})
+        missing = [name for name in used if name.lower() not in known]
+        if self.armour is not None and self.armour.lower() not in {name.lower() for name in gear}:
+            missing.append(self.armour)
+        if missing:
+            raise EngineCheckError(f"{', '.join(missing)}: not in the theater the server plays")
+
+    def runs(self) -> list[EngineRun]:
+        """One run for each step, in the order of ``COMBAT_RULE_STEPS``."""
+
+        def convars(step: str, *settings: tuple[str, str]) -> tuple[tuple[str, str], ...]:
+            return (("mapgen_puppet_measure", "1"), ("mapgen_puppet_measure_steps", step), *settings)
+
+        runs = {
+            HIT_SLOW_STEP: EngineRun(
+                name=HIT_SLOW_RUN,
+                puppets=1,
+                insurgents=1,
+                convars=convars(
+                    HIT_SLOW_STEP,
+                    ("mapgen_puppet_measure_hit_slow", COMBAT_WEAPON),
+                    ("mapgen_puppet_measure_hit_slow_armour", self.armour or ""),
+                ),
+            ),
+            SPAWN_PROTECTION_STEP: EngineRun(
+                name=SPAWN_PROTECTION_RUN,
+                puppets=2,
+                insurgents=1,
+                convars=convars(SPAWN_PROTECTION_STEP, ("mapgen_puppet_measure_spawn_protection", COMBAT_WEAPON)),
+            ),
+            BOT_DAMAGE_STEP: EngineRun(
+                name=BOT_DAMAGE_RUN,
+                puppets=1,
+                bots=BOT_DAMAGE_BOTS,
+                convars=convars(BOT_DAMAGE_STEP, ("mapgen_puppet_measure_bot_damage", ",".join(BOT_DAMAGE_VALUES))),
+            ),
+        }
+        return [runs[step] for step in COMBAT_RULE_STEPS if step in self.steps]
+
+
+def measure_step_work(
+    steps: Sequence[str], grenades: Sequence[str], weapons: Sequence[str], armour: str | None
+) -> tuple[ReloadPressWork, CombatRuleWork]:
+    """The runs that the measure steps of a request ask for; raises ``EngineCheckError`` when one cannot run."""
+    unknown = [step for step in steps if step not in MEASURE_STEPS]
+    if unknown:
+        raise EngineCheckError(f"unknown measure step {', '.join(unknown)}; the steps are {MEASURE_STEPS}")
+    return (
+        ReloadPressWork(tuple(step for step in steps if step in RELOAD_PRESS_STEPS), tuple(grenades), tuple(weapons)),
+        CombatRuleWork(tuple(step for step in steps if step in COMBAT_RULE_STEPS), armour),
+    )
+
+
 def _damage_runs(work: DamageWork) -> list[EngineRun]:
     """The damage runs of :func:`damage_groups`, numbered from 1."""
     runs = []
@@ -803,6 +922,7 @@ def plan(
     burst: bool = False,
     reload_press: ReloadPressWork | None = None,
     ammo: bool = False,
+    combat: CombatRuleWork | None = None,
 ) -> list[list[EngineRun]]:
     """The lanes of one check; each lane is a list of runs played one after the other.
 
@@ -813,7 +933,7 @@ def plan(
     ``LIGHT_DEFAULT_ROUNDS``. ``cache`` adds the two cache runs after the light runs. ``burst`` adds the burst
     run of every weapon of the table (the lane with the least planned time takes it). ``reload_press`` adds
     the sprint-throw and underbarrel runs last, each on the lane with the least planned time so far. ``ammo``
-    adds the ammunition run after them, in the same way.
+    adds the ammunition run and ``combat`` the combat rule runs after them, in the same way.
     """
     names = check_weapons(weapons)
     light = _light_runs(light_rounds)
@@ -894,12 +1014,14 @@ def plan(
     if magazine is not None:
         shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons, damage), n))
         lanes[shortest].append(magazine.run())
-    for run in reload_press.runs() if reload_press is not None else []:
+    asked = [
+        *(reload_press.runs() if reload_press is not None else []),
+        *([ammo_run()] if ammo else []),
+        *(combat.runs() if combat is not None else []),
+    ]
+    for run in asked:
         shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons, damage), n))
         lanes[shortest].append(run)
-    if ammo:
-        shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons, damage), n))
-        lanes[shortest].append(ammo_run())
     return lanes
 
 
@@ -998,6 +1120,9 @@ FIXED_RUN_SECONDS = {
     CACHE_ATTACKER_RUN: CACHE_SECONDS,
     SUPPRESSION_RUN: SUPPRESSION_SECONDS,
     AMMO_RUN: AMMO_SECONDS,
+    HIT_SLOW_RUN: STEP_COST_SECONDS[HIT_SLOW_STEP],
+    SPAWN_PROTECTION_RUN: STEP_COST_SECONDS[SPAWN_PROTECTION_STEP],
+    BOT_DAMAGE_RUN: STEP_COST_SECONDS[BOT_DAMAGE_STEP],
 }
 
 

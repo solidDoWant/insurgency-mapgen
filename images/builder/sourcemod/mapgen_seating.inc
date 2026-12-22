@@ -65,15 +65,21 @@ bool SlotConfirmed(int client)
 // The puppet that measures: the one in the lowest squad slot (squad first, then the slot in it), 0
 // while no puppet holds a slot. A run of one puppet measures with that slot's kit, so a run with a
 // teammate does too, whichever puppet's command the engine runs first. The kit decides the weapon a
-// grenade cancel switches to and the class whose armour a death try's blast hits.
+// grenade cancel switches to and the class whose armour a death try's blast hits. A step that needs
+// the shooter on one team asks for a puppet of that team (CombatMeasureTeam).
 int MeasurePuppet()
 {
     int best = 0;
     int bestSquad = -1;
     int bestSlot = -1;
+    int team = CombatMeasureTeam();
     for (int i = 0; i < g_puppetCount; i++)
     {
         int client = g_puppets[i];
+        if (team != 0 && g_puppetTeam[i] != team)
+        {
+            continue;
+        }
         int squad;
         int slot;
         HeldSlot(client, squad, slot);
