@@ -251,7 +251,7 @@ SIDE = 4
 ROUNDS = 2
 
 
-def _play(rounds: int, first_round: int = 0) -> tuple[JaxBatch, JaxCheckpointRules]:
+def _play(rounds: int, first_round: int = 0, *, defenders_hit: bool = True) -> tuple[JaxBatch, JaxCheckpointRules]:
     sim = load_sim_map(BSP)
     assert sim.attacking_team is not None
     attackers = sim.attacking_team
@@ -267,7 +267,7 @@ def _play(rounds: int, first_round: int = 0) -> tuple[JaxBatch, JaxCheckpointRul
         on_motor(
             layered_policies(sim, attackers=attackers, defenders=defenders, agents=len(agents)), (attackers, defenders)
         ),
-        JaxEngagement(["rifle"] * len(agents)),
+        JaxEngagement(["rifle"] * len(agents), rate_scales=[1.0] * SIDE + [float(defenders_hit)] * SIDE),
         rules,
     )
     batch = JaxBatch(
@@ -304,11 +304,11 @@ def _bytes(rounds: int, first_round: int = 0) -> tuple[bytes, ...]:
 
 
 def test_the_jax_layered_policy_captures_the_first_objective_inside_the_core_loop() -> None:
-    # Nobody comes back before a capture, and in most rounds the attackers die out first. In round 0 they take it.
-    batch, rules = _play(1, first_round=0)
+    # Nobody comes back before a capture, so a lost fight would end the round first: the defenders' rounds hit nobody.
+    batch, rules = _play(ROUNDS, defenders_hit=False)
     rounds = rules.document(batch)["rounds"]
     assert isinstance(rounds, list)
-    assert rounds[0]["stages_done"][0] is not None
+    assert all(played["stages_done"][0] is not None for played in rounds)
 
 
 def test_the_jax_layered_policy_gives_the_same_bytes_run_twice_and_in_any_batch_size() -> None:
