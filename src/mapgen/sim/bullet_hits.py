@@ -357,7 +357,7 @@ def jax_round_damage(
 
 def interp(x: Any, xs: Any, ys: Any) -> jax.Array:
     """`jnp.interp` for one number `x` and one curve (`xs` and `ys` are P, finite, and `xs` never falls), without its
-    search loop: a loop costs the GPU a copy of its condition to the host at every pass."""
+    search loop: a loop costs the GPU a copy of its condition to the host at every pass. The last bit can differ."""
     x, xs, ys = (jnp.asarray(a, jnp.float32) for a in (x, xs, ys))
     i = jnp.clip(jnp.sum(xs <= x), 1, len(xs) - 1)
     left, right = xs[i - 1], xs[i]

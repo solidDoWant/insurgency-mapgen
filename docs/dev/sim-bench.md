@@ -76,7 +76,7 @@ Large batches do not change how the rounds play. At batch 65,536 a round has 4.4
 A loop inside a step is slow on a GPU. At every pass, the GPU copies the condition of the loop to the host. This holds for `lax.while_loop`, `lax.scan` and `lax.fori_loop`. `jnp.interp` has such a loop too, and so does `jnp.searchsorted` with its default method.
 
 - **Count the loops.** Lower the step for the GPU and count `stablehlo.while` in the text. `tests/sim/test_play_loop.py` does this for the play loop. The CPU text also shows loops for random draws, and the GPU has none of these.
-- **Read a curve** with `mapgen.sim.bullet_hits.interp`. It gives the same numbers as `jnp.interp`.
+- **Read a curve** with `mapgen.sim.bullet_hits.interp`. It gives the same numbers as `jnp.interp`, except for the rounding of the last digit.
 - **Search a short table** with `jnp.searchsorted(..., method="compare_all")`.
 - **Write out a short loop** of a fixed length as a Python loop.
 
