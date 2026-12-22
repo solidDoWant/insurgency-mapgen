@@ -65,7 +65,8 @@ def test_the_level0_builder_takes_only_the_knowledge_and_the_host_view() -> None
 @pytest.mark.parametrize(
     ("observe", "knowledge", "sources", "derived"),
     [
-        (level1env.observe, level1env.Knowledge, LEVEL1, {"sees_enemy"}),
+        # `stamina` is None until the environment plays stamina, so no knowledge part holds it yet.
+        (level1env.observe, level1env.Knowledge, LEVEL1, {"sees_enemy", "stamina"}),
         (level2env.observe, level2env.CommanderKnowledge, LEVEL2, set()),
     ],
 )
