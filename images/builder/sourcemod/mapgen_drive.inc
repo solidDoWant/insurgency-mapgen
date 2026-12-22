@@ -169,25 +169,58 @@ bool InReload(int weapon)
     return HasEntProp(weapon, Prop_Data, "m_bInReload") && GetEntProp(weapon, Prop_Data, "m_bInReload") != 0;
 }
 
+// The rounds `weapon` can fire without a reload: the clip and the round in the chamber. -1 without a clip.
+int LoadedRounds(int weapon, int clip)
+{
+    return clip < 0 ? -1 : clip + (MagazineChambered(weapon) == 1 ? 1 : 0);
+}
+
+// Whether the plugin reloads an empty gun of `client` by itself: only for a measurement that shoots through the normal
+// command path and orders no reload.
+bool ReloadsByItself(int client)
+{
+    return g_autoReload.BoolValue || FireControlShooting(client);
+}
+
+// Whether this command presses reload: once for each order that came in, at the first command with the button up.
+// An order that comes while the gun reloads is dropped, as the simulator does.
+bool ReloadPress(int client, int weapon, int rounds)
+{
+    if (InReload(weapon))
+    {
+        g_reloadOrder[client] = false;
+        return false;
+    }
+    if (g_reloadDown[client] || (!g_reloadOrder[client] && (rounds != 0 || !ReloadsByItself(client))))
+    {
+        return false;
+    }
+    g_reloadOrder[client] = false;
+    return true;
+}
+
 // The trigger and reload buttons of one user command. A held trigger fires a semi-automatic or pump
 // weapon only once, so the trigger goes down only when it was up in the previous command and the
 // weapon can fire again: every weapon then fires at its own cycle rate, an automatic one too. An
-// empty magazine gets a tap of the reload button. The clip read here is the one NoteShot compares.
+// order to reload comes before the trigger. The rounds read here are the ones NoteShot compares.
 int TriggerButtons(int client, bool fire)
 {
     int clip;
     int weapon = ActiveWeapon(client, clip);
     g_clipWeapon[client] = weapon == -1 ? INVALID_ENT_REFERENCE : EntIndexToEntRef(weapon);
     g_clipBefore[client] = clip;
+    int rounds = weapon == -1 ? -1 : LoadedRounds(weapon, clip);
+    g_roundsBefore[client] = rounds;
     int buttons = 0;
     if (weapon != -1)
     {
-        if (clip == 0)
+        if (ReloadPress(client, weapon, rounds))
         {
-            if (!g_reloadDown[client] && !InReload(weapon))
-            {
-                buttons |= INS_RELOAD;
-            }
+            buttons |= INS_RELOAD;
+        }
+        else if (rounds == 0)
+        {
+            // An empty gun: no trigger, and no reload without an order.
         }
         else if (g_switchMode[client] == g_clipWeapon[client])
         {
@@ -223,12 +256,14 @@ void NoteShot(int client, int buttons)
     int ref = weapon == -1 ? INVALID_ENT_REFERENCE : EntIndexToEntRef(weapon);
     g_clipAfter[client] = clip;
     g_sprinting[client] = (buttons & INS_SPRINT) != 0;
-    if (ref != g_clipWeapon[client] || clip < 0 || clip >= g_clipBefore[client])
+    // A pump gun fires the round in its chamber and takes the next one from the clip later, so both count.
+    int fired = weapon == -1 ? 0 : g_roundsBefore[client] - LoadedRounds(weapon, clip);
+    if (ref != g_clipWeapon[client] || clip < 0 || fired <= 0)
     {
         return;
     }
-    g_shots[client] += g_clipBefore[client] - clip;
-    g_roundsSincePress[client] += g_clipBefore[client] - clip;
+    g_shots[client] += fired;
+    g_roundsSincePress[client] += fired;
     if (g_roundsSincePress[client] > 1)
     {
         g_switchMode[client] = ref;
@@ -1168,6 +1203,7 @@ float g_rackSwitchAt[MAXPLAYERS + 1];
 
 void RackCreateConVars()
 {
+    g_autoReload = CreateConVar("mapgen_puppet_auto_reload", "0", "1: a puppet with an empty gun presses reload without an order", _, true, 0.0, true, 1.0);
     g_puppetRack = CreateConVar("mapgen_puppet_rack", "1", "1: each puppet racks its firearms after a spawn or a resupply before it moves on", _, true, 0.0, true, 1.0);
     AddCommandListener(Command_Resupply, "inventory_resupply");
 }

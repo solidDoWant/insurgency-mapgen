@@ -1088,14 +1088,49 @@ def test_a_trigger_waits_for_the_clock_of_the_player() -> None:
     assert "GetGameTime" not in can_fire
 
 
-def test_the_plugin_reloads_an_empty_magazine() -> None:
-    trigger = _function(puppet_source(), "TriggerButtons")
+def test_an_empty_puppet_reloads_once_for_an_order_and_not_without_one() -> None:
+    source = puppet_source()
+    press = _function(source, "ReloadPress")
+    # Without an order only a measurement reloads an empty gun: the convar is off in play.
+    assert "(!g_reloadOrder[client] && (rounds != 0 || !ReloadsByItself(client)))" in press
+    own = _function(source, "ReloadsByItself")
+    assert "return g_autoReload.BoolValue || FireControlShooting(client);" in own
+    assert 'CreateConVar("mapgen_puppet_auto_reload", "0"' in source
+    # An order is one press: the press uses it up, and so does a reload that already runs.
+    assert press.count("g_reloadOrder[client] = false;") == 2
+    assert press.rindex("g_reloadOrder[client] = false;") < press.index("return true;")
+    assert press.index("InReload(weapon)") < press.index("g_reloadDown[client]")
 
-    empty = trigger.index("if (clip == 0)")
-    assert empty < trigger.index("buttons |= INS_RELOAD;") < trigger.index("buttons |= INS_ATTACK1;")
-    # A tap, not a hold, and not again while the weapon reloads.
-    assert "!g_reloadDown[client] && !InReload(weapon)" in trigger
+    trigger = _function(source, "TriggerButtons")
+    assert trigger.count("INS_RELOAD;") == 1
+    order = trigger.index("if (ReloadPress(client, weapon, rounds))")
+    assert order < trigger.index("buttons |= INS_RELOAD;") < trigger.index("buttons |= INS_ATTACK1;")
     assert "g_reloadDown[client] = (buttons & INS_RELOAD) != 0;" in trigger
+
+
+def test_a_reload_order_comes_from_the_intent_or_from_a_command_without_one() -> None:
+    source = puppet_source()
+    orders = _function(source, "OrdersReload")
+    without = orders.index('!command.HasKey("intent") || command.IsNull("intent")')
+    assert without < orders.index('command.GetBool("reload")') < orders.index('intent.GetBool("reload")')
+    apply = _function(source, "ApplyCommand")
+    # Only a command that is applied orders.
+    assert apply.rindex("return COMMAND_BAD;") < apply.index("OrdersReload(command)") < apply.index("COMMAND_APPLIED")
+
+
+def test_an_observation_tells_what_a_reload_depends_on() -> None:
+    source = puppet_source()
+    assert "AddGun(observation, client);" in _function(source, "Observe")
+    gun = _function(source, "AddGun")
+    assert re.findall(r'gun\.Set\w+\("(\w+)"', gun) == [
+        "rounds",
+        "chambered",
+        "magazines",
+        "magazine_size",
+        "reloading",
+    ]
+    # A value that cannot be read leaves the whole key out.
+    assert gun.index("clip < 0 || size <= 0 || spares < 0") < gun.index("new JSONObject()")
 
 
 def test_the_plugin_logs_each_drop_of_the_magazine_as_a_shot() -> None:
@@ -1109,8 +1144,12 @@ def test_the_plugin_logs_each_drop_of_the_magazine_as_a_shot() -> None:
     assert "NoteShot(client, buttons);" in _function(source, "OnPlayerRunCmdPost")
 
     shot = _function(source, "NoteShot")
-    assert "clip < 0 || clip >= g_clipBefore[client]" in shot
-    assert "g_shots[client] += g_clipBefore[client] - clip;" in shot
+    # The round in the chamber counts: the last round of a gun leaves the clip at 0, and a pump gun fills its chamber
+    # from the clip only after the shot.
+    assert "g_roundsBefore[client] - LoadedRounds(weapon, clip)" in shot
+    assert "MagazineChambered(weapon) == 1" in _function(source, "LoadedRounds")
+    assert "clip < 0 || fired <= 0" in shot
+    assert "g_shots[client] += fired;" in shot
     line = re.search(r'LogToGame\("(mapgen_puppet shot [^"]*)"', shot)
     assert line is not None
     assert line.group(1).startswith("mapgen_puppet shot uid=%d weapon=%s clip_before=%d clip_after=%d sprint=%d ")
@@ -1144,7 +1183,7 @@ def test_the_plugin_switches_a_weapon_that_fires_on_its_own_to_one_round_per_pre
 
     shot = _function(source, "NoteShot")
     # More than one round from one trigger press: a burst, which goes on after the trace fails.
-    assert "g_roundsSincePress[client] += g_clipBefore[client] - clip;" in shot
+    assert "g_roundsSincePress[client] += fired;" in shot
     assert "if (g_roundsSincePress[client] > 1)" in shot
     assert "g_switchMode[client] = ref;" in shot
 
