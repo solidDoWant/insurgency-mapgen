@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -13,12 +14,14 @@ from mapgen.sim import explosives
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import KINDS, ExplosiveCommand, ExplosiveFeatures, blind_strength, flash_stop_end
 from mapgen.sim.flash import flash_stops
-from mapgen.sim.jaxbatch import _flash_peak
+from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies, JaxTeam, _flash_peak
 from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.jaxstock import stock_defenders, stock_params, stock_state
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD as NO_SPREAD
 from mapgen.sim.map import SimMap
-from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
-from tests.sim.support import BACKENDS, new_batch
+from tests.sim.jax_support import ATTACK, DEFEND, corridor_map, wide_corridor_map
+from tests.sim.support import BACKENDS, new_batch, on_motor
+from tests.sim.test_movement_class import _tables_holding
 
 NO_WALL = CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int))
 FLASH_ON = ExplosiveFeatures(flash=True)
@@ -30,6 +33,8 @@ AFTER_FUSE = 25
 FACING_TICKS = 80
 AWAY_TICKS = 48
 AWAY_STRENGTH = 180 / 255
+# Ticks for which `_FlashAt` stops a bot.
+HELD = 40
 
 pytestmark = pytest.mark.parametrize("backend", BACKENDS)
 
@@ -156,3 +161,48 @@ def test_a_flash_dims_the_sight_of_a_learner_and_not_that_of_a_stock_bot(backend
         1.0,
         0.0,
     ]
+
+
+class _FlashAt:
+    """Flashes each bot once, as soon as it is in `area`, for `HELD` ticks."""
+
+    def __init__(self, area: int) -> None:
+        self.area = area
+
+    def trace_key(self) -> tuple[str, int]:
+        return "flash-at", self.area
+
+    def setup(self, batch: JaxBatch) -> dict[str, Any]:
+        batch.state["flashed_until"] = np.zeros(batch.alive.shape, np.int32)
+        self.row = batch.geometry.index[self.area]
+        return {}
+
+    def tick(
+        self, batch: JaxBatch, core: dict[str, Any], own: dict[str, Any], *, sight: Any, key: Any, tick: Any
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        del batch, sight, key
+        fresh = (core["area_index"] == self.row) & (core["flashed_until"] == 0)
+        return {**core, "flashed_until": jnp.where(fresh, tick + HELD, core["flashed_until"]).astype(jnp.int32)}, own
+
+
+def test_a_flash_ends_the_walk_of_a_bot_in_the_last_area_of_its_way(backend: str) -> None:
+    """Areas of 600 units: a bot that walks from area 3 to guard area 2 is flashed at the edge of it, 300 units before
+    the centre where its walk ends."""
+    sim, goal = wide_corridor_map(600.0), 2
+    agents = [AgentSpec(DEFEND, ((3,),)), AgentSpec(DEFEND, ((3,),))]
+    stock = JaxTeam(stock_defenders(_tables_holding(goal)), stock_state, stock_params())
+    hooks = [_FlashAt(goal), on_motor(JaxPolicies(sim, {DEFEND: stock}, [goal]), (DEFEND,))]
+    batch = new_batch(backend, sim, agents, seed=5, rounds=1, time_limit=30.0, ends_on_arrival=False, hooks=hooks)
+    places, until = [], 0
+    for _ in range(150):
+        batch.step()
+        until = int(batch.state["flashed_until"][0, 1])
+        if until:
+            places.append(float(np.asarray(batch.state["positions"])[0, 1, 0]))
+        if len(places) == HELD:
+            break
+    assert until, "the bot came into the area"
+    # It slides to a stand first.
+    held = np.asarray(places[10:-1])
+    assert np.ptp(held) < 0.5
+    assert held.min() > 900.0 + 100.0
