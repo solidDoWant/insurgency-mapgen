@@ -32,6 +32,8 @@ from mapgen.sim.settings import SETTING_RANGES
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 CONFIG = Level2Config(stage=LEVEL2_STAGES[1], attackers=3, defenders=3)
 BUDGET_OK = 0.5
+# Long enough for the slowest capture time of the sweep: 60 s with one attacker in the zone.
+EXAM_SECONDS = 90.0
 
 pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
 
@@ -66,7 +68,7 @@ def _exam(benchmark: str) -> bytes:
         maps={"fixture_checkpoint": sim},
         inference_p99_ms=BUDGET_OK,
         rounds=2,
-        seconds=45.0,
+        seconds=EXAM_SECONDS,
         config=CONFIG,
         benchmark=_idle if benchmark == "idle" else scripted_commander,
     )
@@ -260,7 +262,7 @@ def test_the_exam_played_in_worker_processes_has_the_bytes_of_the_serial_exam() 
         maps={"fixture_checkpoint": _sim()},
         inference_p99_ms=BUDGET_OK,
         rounds=2,
-        seconds=45.0,
+        seconds=EXAM_SECONDS,
         config=CONFIG,
         workers=2,
     )
