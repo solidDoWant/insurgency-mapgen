@@ -173,6 +173,7 @@ class Gun:
     next_draw_rate: float = 1.0
     previous_holster_rate: float = 1.0
     silenced: bool = False  # a silencer is on: its shots are heard less far
+    shot_db: float | None = None  # the level of its shot sound when that is neither the loud nor the silenced one
     flashlight: bool = False  # a weapon light is fitted
     laser: bool = False  # a laser sight is fitted
     length: float = 0.0  # what its upgrades add to the reach that a near wall blocks (a silencer: 8 or 12 units)
@@ -254,6 +255,10 @@ def with_rates(
 
 
 _VALUES: Final = theater_values.load()
+
+# The weapon and the upgrade (of `weapon_mp5a4`) that name the shot sound of a third weapon, for loud and silenced shots
+# alike, dB. Measured in the game on `weapon_asval`; the upgrade names the same sound.
+QUIET_SHOT_DB: Final[Mapping[str, float]] = {"weapon_asval": 60.0, "weapon_mod_mp5sd6": 60.0}
 
 
 def theater_cycle(weapon: str, values: Mapping[str, object] = _VALUES) -> float | None:
@@ -805,6 +810,7 @@ def table_row(
         burst_rounds=1 + int(values.get("bursts", ENGINE_BURSTS)) if bursts else 0,
         burst_delay=float(values.get("burst_delay", ENGINE_BURST_DELAY)) if bursts else 0.0,
         burst_only=modes == ["burst"],
+        shot_db=QUIET_SHOT_DB.get(weapon),
         has_semi="semi" in modes,
         semi_only=modes == ["semi"],
         drop_partial=bool(values.get("ammo_clip/lose_rounds_reload", 0.0)),

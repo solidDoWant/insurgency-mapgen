@@ -64,6 +64,7 @@ from mapgen.sim.guns import (
     GUNS,
     MEASURED,
     MELEE_CLASS,
+    QUIET_SHOT_DB,
     TABLE_FILE,
     TABLE_SHA256,
     TUG_TIMES,
@@ -181,14 +182,19 @@ _GEAR_KEYS: Final = (
 # security kits. The level-0 episode equips no gear on its shooter.
 KIT_GEAR: Final = kits.SECURITY_VEST
 _PLAYER_KEYS: Final = tuple(f"damage/damagehitgroups/hitgroup_{g}" for g in BULLET_HIT_GROUPS)
-# What each fitted upgrade multiplies, with 1 when it does not set the key: `Configured.rates`. The recoil fractions of
-# grips, barrels and stocks are left out: measured in the game, they change no kick.
+# What each fitted upgrade multiplies, with 1 when it does not set the key: `Configured.rates`. The engine reads
+# ``recoil_lateral_frac`` for the vertical kick and ``recoil_vertical_frac`` for the lateral one
+# (`CINSWeapon::CreateRecoil`), so the keys are named here by what they do.
+VERTICAL_KICK_KEY: Final = "recoil/recoil_lateral_frac"
+LATERAL_KICK_KEY: Final = "recoil/recoil_vertical_frac"
 SPREAD_KEY: Final = "spread_frac"
 _RATE_KEYS: Final = (
     *RATE_KEYS,
     "draw_speed_next_weapon",
     "holster_speed_prev_weapon",
     SPREAD_KEY,
+    VERTICAL_KICK_KEY,
+    LATERAL_KICK_KEY,
 )
 _UPGRADE_KEYS: Final = ("magsize_override", "optics_fov_override/fov_wpn_scope", "weight", "length", *_RATE_KEYS)
 # What an upgrade's ``weapon_mods`` block sets on one weapon: any key of the weapon itself
@@ -584,11 +590,15 @@ def configure(doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str] = ())
 
 
 # The weapon keys that a fraction of the fitted upgrades multiplies.
-_FITTED: Final[Mapping[str, str]] = {"ballistics/spread": SPREAD_KEY}
+_FITTED: Final[Mapping[str, str]] = {
+    "ballistics/spread": SPREAD_KEY,
+    "recoil/recoil_vertical_range": VERTICAL_KICK_KEY,
+    "recoil/recoil_lateral_range": LATERAL_KICK_KEY,
+}
 
 
 def fitted_values(doc: Mapping[str, Any], configured: Configured) -> dict[str, Any]:
-    """The theater values of the configured weapon with the spread fractions of its upgrades applied. Every
+    """The theater values of the configured weapon with the spread and recoil fractions of its upgrades applied. Every
     reader of a drawn gun's spread or recoil takes them from here."""
     values = {**doc["weapons"][configured.weapon]["values"], **configured.mods}
     for key, fraction in _FITTED.items():
@@ -672,6 +682,7 @@ def gun(doc: Mapping[str, Any], configured: Configured) -> Gun:
     played = replace(
         played,
         silenced=configured.silenced,
+        shot_db=next((QUIET_SHOT_DB[u] for u in configured.upgrades if u in QUIET_SHOT_DB), played.shot_db),
         flashlight=FLASHLIGHT in configured.abilities,
         laser=LASER in configured.abilities,
         length=configured.length,
@@ -1218,6 +1229,7 @@ __all__ = [
     "KIT_LAYOUT_VERSION",
     "KIT_WIDTH",
     "LASER",
+    "LATERAL_KICK_KEY",
     "LAYOUT",
     "LAYOUT_VERSION",
     "MAX_PELLETS",
@@ -1230,6 +1242,7 @@ __all__ = [
     "SLOTS_KEY",
     "SPREAD_KEY",
     "TABLE_FILE",
+    "VERTICAL_KICK_KEY",
     "Configured",
     "WeaponStatsError",
     "armour_vector",

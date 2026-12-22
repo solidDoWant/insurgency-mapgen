@@ -87,6 +87,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim import fireperception
 from mapgen.sim.constants import TICK
 from mapgen.sim.guns import DRAW_SECONDS, TICK_RATE, Gun, takes_magazines_of
 from mapgen.sim.settings import LEVEL0_AMMO_NOISE, AmmoNoise
@@ -147,6 +148,7 @@ class GunTables(NamedTuple):
     next_draw_rate: Any  # what this gun's upgrades divide the draw of the gun taken after it by
     previous_holster_rate: Any  # what they divide the holster of the gun put away for it by
     silenced: Any  # a silencer is on: its shots are heard less far
+    shot_db: Any  # the sound level of its shots
     flashlight: Any  # a weapon light is fitted
     laser: Any  # a laser sight is fitted
     length: Any  # what its upgrades add to the reach that a near wall blocks
@@ -212,6 +214,7 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         previous_holster_rate=floats("previous_holster_rate"),
         fits=jnp.asarray([[takes_magazines_of(g, other) for other in guns] for g in guns]),
         silenced=jnp.asarray([g.silenced for g in guns]),
+        shot_db=jnp.asarray([fireperception.shot_level(g.silenced, g.shot_db) for g in guns], jnp.float32),
         flashlight=jnp.asarray([g.flashlight for g in guns]),
         laser=jnp.asarray([g.laser for g in guns]),
         length=floats("length"),
