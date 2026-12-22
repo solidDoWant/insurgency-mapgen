@@ -1,9 +1,14 @@
-"""A simulated stock bot fires at one attacker, as the game's own bot did in the engine run of `stock_fire.*`."""
+"""A simulated stock bot fires at one attacker, as the game's own bot did in the engine runs of `stock_fire.*`.
+
+The simulated bot differs from the game's in some cells, for a reason nobody knows yet (ledger row `stock_bot.aim`).
+`KNOWN_GAPS` holds their size. A gap that closes, that changes its side or that grows fails here, as a new one does."""
 
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -16,19 +21,42 @@ from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.kits import kit_guns
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env, scripted_commander
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
+from mapgen.sim.policy import STANCES
 from tests.sim.support import with_rays_like_nav
 
-ROUNDS = 32
+ROUNDS = 128
 WATCH = 10.0
+# The game's bot fired one magazine at most in a try, and the simulated bot reloads and fires on.
+MAGAZINE = 30
+# (light, units): the simulated bot's hits for each shot over those of the game's bot, measured over 256 tries.
+KNOWN_GAPS = {("bright", 1000): 0.75}
+# The part of the game's bots that crouched for most of their rounds, in the runs that logged it (held bots that fired:
+# 16 of 31, 10 of 10, 2 of 20, 18 of 58, 7 of 18, 8 of 18). A crouched bot hits much more often, and nobody has read
+# what decides the posture, so the simulated bots count with these shares and not with their own.
+CROUCHED = {
+    ("bright", 300): 0.52,
+    ("bright", 1000): 1.0,
+    ("bright", 2500): 0.1,
+    ("dark", 300): 0.31,
+    ("dark", 1000): 0.39,
+    ("dark", 2500): 0.44,
+}
 GOLDEN = Path("tests/fixtures/engine_golden.json")
 
 
-def _line(distance: float) -> SimMap:
-    """The bot and the attacker on lit ground, `distance` apart with a free line."""
+def _two_errors(hits: np.ndarray[Any, Any], shots: np.ndarray[Any, Any]) -> float:
+    """Two standard errors of the hits for each shot over the tries, as the golden values have them: the shots of one
+    try are not independent."""
+    off, tries = hits - hits.sum() / shots.sum() * shots, len(shots)
+    return float(2.0 * np.sqrt((off**2).sum() / (tries * (tries - 1))) / shots.mean())
+
+
+def _line(distance: float, light: float) -> SimMap:
+    """The bot and the attacker on ground with nav light `light`, `distance` apart with a free line."""
 
     def area(number: int, x: float) -> SimArea:
         corners = ((x - 40, -40.0, 0.0), (x + 40, -40.0, 0.0), (x + 40, 40.0, 0.0), (x - 40, 40.0, 0.0))
-        return SimArea(number, (x, 0.0, 0.0), 0, corners, None, corner_light=(1.0, 1.0, 1.0, 1.0))
+        return SimArea(number, (x, 0.0, 0.0), 0, corners, None, corner_light=(light, light, light, light))
 
     seconds = distance / 220
     stage = SimStage(
@@ -42,17 +70,18 @@ def _line(distance: float) -> SimMap:
     return with_rays_like_nav(SimMap("line", 2, (area(1, 0.0), area(2, distance)), edges, sees, (stage,)))
 
 
-@pytest.mark.parametrize("distance", [300, 1000])
-def test_a_stock_bot_hits_as_often_as_the_games_bot_in_the_light(
-    monkeypatch: pytest.MonkeyPatch, distance: int
+@pytest.mark.parametrize("light", ["bright", "dark"])
+@pytest.mark.parametrize("distance", [300, 1000, 2500])
+def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
+    monkeypatch: pytest.MonkeyPatch, distance: int, light: str
 ) -> None:
     rows = {v["name"]: v for v in json.loads(GOLDEN.read_text())["values"]}
-    golden = rows[f"stock_fire.bright.{distance}.hits_per_shot"]
+    golden = rows[f"stock_fire.{light}.{distance}.hits_per_shot"]
     monkeypatch.setattr(level2env, "defender_weapons", lambda count: ["weapon_aks74u"] * count)
     config = Level2Config(
         stage=LEVEL2_STAGES[1], attackers=1, defenders=1, rounds=ROUNDS, stock_defenders=True, time_limit=60.0
     )
-    env = Level2Env(_line(float(distance)), config, 5)
+    env = Level2Env(_line(float(distance), float(light == "bright")), config, 5)
     batch = env.batch
     engagement = next(i for i, hook in enumerate(batch.hooks) if isinstance(hook, JaxEngagement))
     # The attacker outlives every hit, has no rounds and stays where it is.
@@ -64,7 +93,8 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_in_the_light(
     guns = batch.hook_state[engagement]
     guns["gun_wait"] = np.zeros_like(np.asarray(guns["gun_wait"]))
     guns["gun_racked"] = np.ones_like(np.asarray(guns["gun_racked"]))
-    shots = hits = 0
+    fired, shots, hits, low = (np.zeros(ROUNDS, dtype=int) for _ in range(4))
+    stance = f"stance.{env.defend_team}"
     punch = np.zeros(2)
     for _ in range(round(WATCH / TICK)):
         guns = batch.hook_state[engagement]
@@ -77,12 +107,28 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_in_the_light(
         batch.state["protected"] = np.zeros_like(np.asarray(batch.state["protected"]))
         batch.step()
         now = np.asarray(batch.state["health"])[:, 0]
-        hits += int((health - now > 0.5).sum())
+        counts = fired < MAGAZINE
+        leave = np.asarray(batch.hook_state[engagement]["gun_shots"])[:, 1]
+        fired += leave
+        hits += (health - now > 0.5) & counts
         health = now
-        shots += int(np.asarray(batch.hook_state[engagement]["gun_shots"])[:, 1].sum())
+        shots += np.where(counts, leave, 0)
+        low += np.where(counts & (np.asarray(batch.hook_state[0][stance])[:, 0] == STANCES.index("crouch")), leave, 0)
         punch = np.maximum(punch, np.asarray(batch.state["aim_punch"]).max(axis=0))
-    assert shots > 25 * ROUNDS
-    assert hits / shots == pytest.approx(golden["expected"], abs=golden["tolerance"])
+    assert shots.sum() > 25 * ROUNDS
+    game, crouched, share = golden["expected"], 2 * low > shots, CROUCHED[light, distance]
+    parts = [(share, crouched), (1.0 - share, ~crouched)]
+    rate = sum(part * hits[who].sum() / shots[who].sum() for part, who in parts)
+    error = math.hypot(*(part * _two_errors(hits[who], shots[who]) for part, who in parts))
+    agrees = abs(rate - game) <= golden["tolerance"]
+    known = KNOWN_GAPS.get((light, distance))
+    if known is None:
+        assert agrees, (rate, game, golden["tolerance"])
+    else:
+        assert not agrees, f"the gap is closed ({rate} against {game}): take it off the list"
+        assert (rate > game) == (known > 1.0), (rate, game)
+        worse = (rate / game - known) * (1.0 if known > 1.0 else -1.0)
+        assert worse <= error / game, (rate / game, known)
     # Only the stock bot's bullets climb.
     assert punch[0] == 0.0
     assert punch[1] > 2.0

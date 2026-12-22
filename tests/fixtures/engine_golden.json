@@ -5289,46 +5289,46 @@
       "tolerance": 0
     },
     {
-      "expected": 0.0663,
+      "expected": 0.0489,
       "name": "stock_fire.bright.1000.hits_per_shot",
-      "reason": "operator run build-01MAENHSNA1YG2RHK6F245RBNQ of the stock-fire step (weapon_aks74u, difficulty 1, 10 tries, 6 of them with shots); the hits for each shot of the tries that fired. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
+      "reason": "5 engine runs of the stock-fire step, pooled (weapon_aks74u, difficulty 1, the bot held in its place; 59 of 80 tries had shots; 1757 shots, 86 hits): the hits for each shot of the tries that fired, one magazine at most. Nav light 1.0 (bright) or 0.08 (dark), by the light the run really had. The other bots turned away as the try began, so the bots that count are a selection. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
       "status": "pending",
-      "tolerance": 0.03
+      "tolerance": 0.0090
     },
     {
-      "expected": 0.0169,
+      "expected": 0.0131,
       "name": "stock_fire.bright.2500.hits_per_shot",
-      "reason": "operator run build-01MAENHSNA1YG2RHK6F245RBNQ of the stock-fire step (weapon_aks74u, difficulty 1, 10 tries, 10 of them with shots); the hits for each shot of the tries that fired. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
+      "reason": "4 engine runs of the stock-fire step, pooled (weapon_aks74u, difficulty 1, the bot held in its place; 40 of 40 tries had shots; 1149 shots, 15 hits): the hits for each shot of the tries that fired, one magazine at most. Nav light 1.0 (bright) or 0.08 (dark), by the light the run really had. The other bots turned away as the try began, so the bots that count are a selection. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
       "status": "pending",
-      "tolerance": 0.011
+      "tolerance": 0.0064
     },
     {
-      "expected": 0.314,
+      "expected": 0.3498,
       "name": "stock_fire.bright.300.hits_per_shot",
-      "reason": "operator run build-01MAENHSNA1YG2RHK6F245RBNQ of the stock-fire step (weapon_aks74u, difficulty 1, 10 tries, 4 of them with shots); the hits for each shot of the tries that fired. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
+      "reason": "6 engine runs of the stock-fire step, pooled (weapon_aks74u, difficulty 1, the bot held in its place; 40 of 108 tries had shots; 1172 shots, 410 hits): the hits for each shot of the tries that fired, one magazine at most. Nav light 1.0 (bright) or 0.08 (dark), by the light the run really had. The other bots turned away as the try began, so the bots that count are a selection. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
       "status": "pending",
-      "tolerance": 0.172
+      "tolerance": 0.0596
     },
     {
-      "expected": 0.0247,
+      "expected": 0.0108,
       "name": "stock_fire.dark.1000.hits_per_shot",
-      "reason": "operator run build-01MAENHSNA1YG2RHK6F245RBNQ of the stock-fire step (weapon_aks74u, difficulty 1, 10 tries, 8 of them with shots); the hits for each shot of the tries that fired. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
+      "reason": "4 engine runs of the stock-fire step, pooled (weapon_aks74u, difficulty 1, the bot held in its place; 31 of 40 tries had shots; 930 shots, 10 hits): the hits for each shot of the tries that fired, one magazine at most. Nav light 1.0 (bright) or 0.08 (dark), by the light the run really had. The other bots turned away as the try began, so the bots that count are a selection. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
       "status": "pending",
-      "tolerance": 0.032
+      "tolerance": 0.0100
     },
     {
-      "expected": 0.0033,
+      "expected": 0.0009,
       "name": "stock_fire.dark.2500.hits_per_shot",
-      "reason": "operator run build-01MAENHSNA1YG2RHK6F245RBNQ of the stock-fire step (weapon_aks74u, difficulty 1, 10 tries, 10 of them with shots); the hits for each shot of the tries that fired. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
+      "reason": "4 engine runs of the stock-fire step, pooled (weapon_aks74u, difficulty 1, the bot held in its place; 39 of 40 tries had shots; 1169 shots, 1 hits): the hits for each shot of the tries that fired, one magazine at most. Nav light 1.0 (bright) or 0.08 (dark), by the light the run really had. The other bots turned away as the try began, so the bots that count are a selection. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
       "status": "pending",
-      "tolerance": 0.007
+      "tolerance": 0.0017
     },
     {
-      "expected": 0.1701,
+      "expected": 0.1835,
       "name": "stock_fire.dark.300.hits_per_shot",
-      "reason": "operator run build-01MAENHSNA1YG2RHK6F245RBNQ of the stock-fire step (weapon_aks74u, difficulty 1, 10 tries, 8 of them with shots); the hits for each shot of the tries that fired. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
+      "reason": "6 engine runs of the stock-fire step, pooled (weapon_aks74u, difficulty 1, the bot held in its place; 71 of 108 tries had shots; 2103 shots, 386 hits): the hits for each shot of the tries that fired, one magazine at most. Nav light 1.0 (bright) or 0.08 (dark), by the light the run really had. The other bots turned away as the try began, so the bots that count are a selection. Random: the tolerance is two standard errors over the tries, because the shots of one try are not independent",
       "status": "pending",
-      "tolerance": 0.102
+      "tolerance": 0.0340
     },
     {
       "expected": 0.0,
@@ -6420,6 +6420,19 @@
       "note": "What a stock bot out of combat goes to look at: a shot with no line to the shooter, footsteps, the death of a teammate; and the range within which a bot that is hit knows the shooter."
     },
     {
+      "name": "stock_bot.head",
+      "expected": {
+        "still": 100,
+        "renews": [
+          0.8,
+          1.2
+        ]
+      },
+      "source": "server_library",
+      "key": "PlayerBody::Upkeep",
+      "note": "Degrees a second (nb_head_aim_steady_max_rate) above which the head of a bot is not still, and the draw that scales the seconds between two corrections of its speed (bot_aim_aimtracking_base)."
+    },
+    {
       "name": "stock_bot.reload.rounds",
       "expected": 1,
       "source": "server_library",
@@ -6449,6 +6462,7 @@
         "bot_attack_aimpenalty_amt_far": 120.0,
         "bot_attack_aimpenalty_time_close": 0.85,
         "bot_attack_aimpenalty_time_far": 9.0,
+        "bot_aim_aimtracking_base": 0.45,
         "bot_vis_recognizetime_base": 0.08,
         "bot_attackdelay_base": 1.0,
         "bot_attackdelay_frac_hipfirerange": 0.07,
