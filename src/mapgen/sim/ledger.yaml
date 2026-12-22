@@ -740,9 +740,9 @@ rows:
   - id: w6.spread_factor
     rule: "The spread factor, which the game scales by stance, speed, spray and sights, is 1."
     source: engine
-    value: "1. The stock and TUG 3.9 theaters set none of the spread or spray keys or curves (static read of the game libraries). Measured on #3585: a held burst of a puppet is as wide as single shots, and no aim punch widens it."
+    value: "1. No weapon of the stock and TUG 3.9 theaters sets a spread or spray key or curve. Shotgun chokes and some shotgun ammunition of TUG do set one. The simulator draws none of them (#4253). Measured on #3585: a held burst of a puppet is as wide as single shots, and no aim punch widens it."
     implemented_at: [mapgen.sim.level0recoil.spread_factor]
-    engine_check: none
+    engine_check: tests/sim/test_level0_recoil.py::test_a_held_burst_is_as_wide_as_the_engine_measured
     parity_case: none
     used_by: [level0]
     owner: "#3585"
@@ -1026,7 +1026,7 @@ rows:
     used_by: [level0, level1]
     owner: "#4266"
   - id: w35.health
-    rule: "A player has 100 health at spawn. Damage lowers it. At 0 it dies. It never regenerates, and a resupply restores it."
+    rule: "A player has 100 health at spawn. Damage lowers it. At 0 it dies. It does not come back by itself. A resupply restores it, and a capture gives part of it back (row `round.capture_heal`)."
     source: engine
     value: "100. Three constants of the same value. `CINSPlayer::SharedSpawn()` sets health and full health to 100 at each spawn. Health comes back only on a map with the global state `player_regenerates_health`. The bonus for an outnumbered team (`sv_health_bonus_enable`) is off by default (static read of the server library)."
     implemented_at: [mapgen.sim.bullet_damage.FULL_HEALTH]
