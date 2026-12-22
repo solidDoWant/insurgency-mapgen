@@ -10,6 +10,8 @@ of the entity lists of the 13 stock maps:
 - A wall that only a trigger breaks (`func_breakable` with spawnflag 1) takes no damage. On three stock maps the output
   of an objective sends it `Break` when the attackers take that objective: 8 walls (buhriz 1, revolt 5, sinjar 2). It
   is gone from then on (`Fact.falls`, `fallen_at`).
+- A door that the output of an objective sends `Open` (`func_door` that no player opens) goes in the same way: the five
+  shop doors of siege. In the game such a door slides up some time after the capture.
 - A running player breaks nothing: no breakable of the stock maps has the flag for it.
 - A broken one stays broken until the round is reset, which makes every entity new (`CINSRules::CleanUpMap`).
 
@@ -81,6 +83,9 @@ SUFFIX: Final = ".simbreaks.json"
 _VERSION: Final = 2
 # The `SimDoor.opening_mode` of a wall that goes when an objective is taken.
 BY_OBJECTIVE: Final = "objective"
+# The input of an objective's output that opens a door for good, and the class of door that it opens here.
+_OPEN_INPUT: Final = "open"
+_DOOR_CLASS: Final = "func_door"
 # How far outside the box of an entity its faces may lie (units): the export rounds them.
 _SLACK: Final = 1.5
 # A bot moves at most this far in a step (units, sideways), so its patch reaches that far past its hull.
@@ -148,9 +153,12 @@ _FACTS: weakref.WeakKeyDictionary[CollisionMesh, Mapping[int, Fact]] = weakref.W
 
 def facts_of_bsp(bsp_path: Path) -> dict[int, Fact]:
     """The facts of every breakable brush of the BSP, by entity index."""
-    items = [i for i in read_items(bsp_path) if i["group"] == "breakables" and i["kind"] != "prop"]
-    falls = _objective_walls(bsp_path) if any("trigger" in i["broken_by"] for i in items) else {}
-    found = {}
+    every = read_items(bsp_path)
+    items = [i for i in every if i["group"] == "breakables" and i["kind"] != "prop"]
+    # A door that a player opens, or that is open, waits for no objective.
+    shut = {int(i["id"]) for i in every if i["group"] == "doors" and _waits(i)}
+    falls = _objective_walls(bsp_path) if shut or any("trigger" in i["broken_by"] for i in items) else {}
+    found = {index: Fact(None, False, falls[index]) for index in shut if index in falls}
     for item in items:
         window = item["classname"].lower() in GLASS_SURFACE_CLASSES
         breaks = "bullets" in item["broken_by"]
@@ -158,6 +166,11 @@ def facts_of_bsp(bsp_path: Path) -> dict[int, Fact]:
         index = int(item["id"])
         found[index] = Fact(float(item["health"]) if breaks else None, window, None if breaks else falls.get(index))
     return found
+
+
+def _waits(door: Mapping[str, Any]) -> bool:
+    """Whether only an output can open the `door`, an item of `read_items`."""
+    return door["classname"].lower() == _DOOR_CLASS and door["opening_modes"] == ["none"] and not door["starts_open"]
 
 
 def _objective_walls(bsp_path: Path) -> dict[int, int]:
@@ -171,15 +184,32 @@ def _objective_walls(bsp_path: Path) -> dict[int, int]:
 
 
 def walls_of_objectives(ents: VMF, stage_names: Sequence[Sequence[str]]) -> dict[int, int]:
-    """The `func_breakable` entities, by entity index, that the taking of an objective breaks, each with the first stage
-    that does. `stage_names` holds the names of the objective's entities for each stage. An output reaches every entity
-    of the name that it gives."""
+    """The `func_breakable` entities, by entity index, that the taking of an objective breaks, and the `func_door`
+    entities that it opens, each with the first stage that does. `stage_names` holds the names of the objective's
+    entities for each stage. An output reaches every entity of the name that it gives."""
     found: dict[int, int] = {}
     for stage, names in enumerate(stage_names):
         hit = {e["targetname", ""].strip().lower() for e in broken_by(ents, names)}
+        opened = _opened_by(ents, names)
         for index, ent in enumerate(ents.entities):
-            if ent["classname"].lower() == BREAKABLE_CLASS and ent["targetname", ""].strip().lower() in hit:
+            wanted = {BREAKABLE_CLASS: hit, _DOOR_CLASS: opened}.get(ent["classname"].lower(), set())
+            if ent["targetname", ""].strip().lower() in wanted:
                 found.setdefault(index, stage)
+    return found
+
+
+def _opened_by(ents: VMF, objective_names: Sequence[str]) -> set[str]:
+    """The names of the doors that an output of the named entities opens. A target that ends in `*` names all that start
+    with the rest."""
+    names = {n.strip().lower() for n in objective_names if n.strip()}
+    doors = {e["targetname", ""].strip().lower() for e in ents.by_class[_DOOR_CLASS]} - {""}
+    found: set[str] = set()
+    for ent in ents.entities:
+        if ent["targetname", ""].strip().lower() in names:
+            for output in ent.outputs:
+                if output.input.strip().lower() == _OPEN_INPUT:
+                    target = output.target.strip().lower()
+                    found |= {d for d in doors if d == target or (target[-1:] == "*" and d.startswith(target[:-1]))}
     return found
 
 
@@ -261,6 +291,11 @@ def with_exported_facts(sim: SimMap, mesh: CollisionMesh, folder: Path, name: st
 @functools.cache
 def _warn_whole(path: Path) -> None:
     logger.warning("%s: missing, so nothing on this map breaks; build it with scripts/sim/export-breakables.py", path)
+
+
+def _goes(mesh: CollisionMesh, door: SimDoor) -> bool:
+    """Whether `door` can be a breakable of the map: a door only where an objective opens it."""
+    return door.kind != "door" or door.entity in _FACTS.get(mesh, {})
 
 
 def _fact(mesh: CollisionMesh, door: SimDoor) -> Fact:
@@ -374,7 +409,7 @@ def breakables_of(  # noqa: PLR0915
     free: list[npt.NDArray[np.float32]] = []
     count = 0
     for door in sim.doors:
-        if door.kind == "door" or not (np.array(door.mins[:2]) <= last).all() or not (door.maxs[:2] >= first).all():
+        if not _goes(mesh, door) or not (np.array(door.mins[:2]) <= last).all() or not (door.maxs[:2] >= first).all():
             continue
         fact = _fact(mesh, door)
         if fact.health is None and fact.falls is None:
@@ -528,10 +563,11 @@ def table_size(sims: Sequence[SimMap]) -> tuple[int, int, int]:
     `sims` exceeds. Two stages on the same maps so have tables of one shape. Zeros where nothing breaks."""
     most, columns, boards = 0, 0, 0
     for sim in sims:
-        size = np.array([np.subtract(d.maxs, d.mins)[:2] for d in sim.doors if d.kind != "door"]).reshape(-1, 2)
+        some = [d for d in sim.doors if d.kind != "door" or (d.closed and d.opening_mode in {"none", BY_OBJECTIVE})]
+        size = np.array([np.subtract(d.maxs, d.mins)[:2] for d in some]).reshape(-1, 2)
         most = max(most, len(size))
         columns = max(columns, int(np.prod(np.ceil((size + 2 * _SLACK) / CELL) + 3, axis=1).sum()))
-        boards = max(boards, sum(d.kind != "door" and not d.glass for d in sim.doors))
+        boards = max(boards, sum(not d.glass for d in some))
     return _padded(most, columns, boards)
 
 
