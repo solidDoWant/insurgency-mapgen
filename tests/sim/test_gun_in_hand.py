@@ -52,6 +52,7 @@ def _played(monkeypatch: pytest.MonkeyPatch, guns: tuple[str, str], *, switch: b
         switches=Level0Switches(loadout_guns="full"),
         carry=Seen(jnp.int32(0), jnp.zeros(len(weapon_stats.LAYOUT), jnp.float32)),
         secondary_gun=True,
+        ahead=True,
     )
     stay = parity_world.move_to_area(env, parity_world.nearest_area(source, parity_world.FLOOR_START))
     orders = jax.tree.map(lambda x: jnp.broadcast_to(x, (1, *x.shape)), no_action(1, heads=True).orders)
