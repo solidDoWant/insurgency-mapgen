@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import re
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 
 import jax
+import numpy as np
 import pytest
 from srctools.bsp import BSP
 
@@ -256,3 +258,27 @@ def test_an_export_with_the_game_files_holds_each_faces_material(tmp_path: Path,
     assert set(mesh.face_materials[~mesh.clip_faces].tolist()) == {ord("R")}
     first, second = (tmp_path / out / f"{NAME}.simmesh.npz" for out in ("first", "second"))
     assert first.read_bytes() == second.read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("spoil", "message"),
+    [
+        (lambda codes: codes[:-1], "face materials have the wrong shape or type"),
+        (lambda codes: codes.astype(np.int64), "face materials have the wrong shape or type"),
+        (lambda codes: np.full_like(codes, 200), "names no material"),
+    ],
+    ids=["shape", "dtype", "unknown code"],
+)
+def test_bad_face_materials_in_an_export_are_refused(
+    tmp_path: Path, corpus: Path, spoil: Callable[[np.ndarray], np.ndarray], message: str
+) -> None:
+    out = tmp_path / "export"
+    args = ["sim", "export-regions", "--corpus", str(corpus), "--maps", NAME, "--no-hull-links"]
+    assert main([*args, "--out", str(out)]) == 0
+    path = out / f"{NAME}.simmesh.npz"
+    with np.load(path) as stored:
+        arrays = dict(stored)
+    arrays["face_materials"] = spoil(arrays["face_materials"])
+    np.savez(path, **arrays)
+    with pytest.raises(RegionError, match=message):
+        load_exported_sources(out, [NAME])

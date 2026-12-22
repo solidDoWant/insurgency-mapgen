@@ -15,6 +15,7 @@ from srctools.vpk import VPK
 from mapgen.geometry import collision, load_collision_mesh, materials
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.geometry.materials import MaterialError, material_name
+from mapgen.model.bsp_file import open_bsp
 from mapgen.sim.lowcover import mesh_with_cover
 
 FIXTURES = Path(__file__).parents[1] / "fixtures"
@@ -101,6 +102,40 @@ def test_each_brush_face_triangle_holds_the_material_of_its_side(tmp_path: Path,
     expected = [WALLS[_direction(normal)][1] for normal in normals]
     assert set(expected) == {name for _, name in WALLS.values()}
     assert _names(mesh) == expected
+
+
+def test_loose_game_files_are_found_whatever_the_case_of_their_names(tmp_path: Path, game: Path) -> None:
+    content = game / "insurgency"
+    test = content / "materials" / "test"
+    (test / "crate.vmt").rename(test / "Crate.VMT")
+    (test / "wall.vmt").rename(test / "WALL.vmt")
+    test.rename(content / "materials" / "Test")
+    (content / "materials").rename(content / "Materials")
+    scripts = content / "scripts"
+    (scripts / "surfaceproperties.txt").rename(scripts / "SurfaceProperties.txt")
+    (scripts / "surfaceproperties_manifest.txt").rename(scripts / "SurfaceProperties_Manifest.txt")
+    scripts.rename(content / "Scripts")
+    names = set(_names(load_collision_mesh(_textured_box(tmp_path), game_dir=game)))
+    assert {"char_tex_wood", "char_tex_plaster"} <= names
+
+
+def test_materials_do_not_rebuild_the_brush_polygons(
+    tmp_path: Path, game: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _textured_box(tmp_path)
+    built = collision._brush_polygons
+    calls: list[int] = []
+
+    def counted(brush: collision.BrushPlanes) -> list[tuple[int, Any]]:
+        calls.append(1)
+        return built(brush)
+
+    monkeypatch.setattr(collision, "_brush_polygons", counted)
+    load_collision_mesh(path)
+    without = len(calls)
+    calls.clear()
+    load_collision_mesh(path, game_dir=game)
+    assert len(calls) == without == len(list(collision.labelled_collision_brushes(open_bsp(path))))
 
 
 def test_without_the_game_files_every_face_is_unknown(tmp_path: Path) -> None:

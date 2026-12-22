@@ -636,35 +636,29 @@ def unknown_brush_classes(bsp: BSP) -> dict[str, int]:
     return dict(sorted(found.items()))
 
 
-def _brush_face_count(brush: BrushPlanes) -> int:
-    """The number of triangles `mesh_from_brushes` makes of one brush."""
-    return sum(len(polygon) - 2 for _, polygon in _brush_polygons(brush))
-
-
-def _brush_face_materials(brush: BrushPlanes, reader: MaterialReader) -> list[int]:
-    """The material code of each triangle `mesh_from_brushes` makes of one brush."""
-    return [
-        reader.texture_code(brush.textures[side])
-        for side, polygon in _brush_polygons(brush)
-        for _ in range(len(polygon) - 2)
-    ]
-
-
-def mesh_from_brushes(brushes: Iterable[BrushPlanes]) -> CollisionMesh:
-    """A collision mesh made of the faces of the given brushes, in their order."""
+def _brush_mesh(brushes: Iterable[BrushPlanes]) -> tuple[CollisionMesh, list[tuple[int, int]]]:
+    """A mesh of the brushes' faces, in their order, and for each triangle the index of its brush and of that
+    brush's side."""
     vertex_blocks: list[NDArray[np.float64]] = []
     face_blocks: list[NDArray[np.int64]] = []
+    sides: list[tuple[int, int]] = []
     used = 0
-    for brush in brushes:
-        for _, polygon in _brush_polygons(brush):
+    for index, brush in enumerate(brushes):
+        for side, polygon in _brush_polygons(brush):
             size = len(polygon)
             fan = np.arange(1, size - 1, dtype=np.int64)
             face_blocks.append(np.stack([np.zeros_like(fan), fan, fan + 1], axis=1) + used)
             vertex_blocks.append(polygon)
+            sides += [(index, side)] * len(fan)
             used += size
     vertices = np.concatenate(vertex_blocks) if vertex_blocks else np.zeros((0, 3), dtype=np.float64)
     faces = np.concatenate(face_blocks) if face_blocks else np.zeros((0, 3), dtype=np.int64)
-    return CollisionMesh(vertices, faces)
+    return CollisionMesh(vertices, faces), sides
+
+
+def mesh_from_brushes(brushes: Iterable[BrushPlanes]) -> CollisionMesh:
+    """A collision mesh made of the faces of the given brushes, in their order."""
+    return _brush_mesh(brushes)[0]
 
 
 def _merge(meshes: Iterable[tuple[NDArray[np.float64], NDArray[np.int64]]]) -> CollisionMesh:
@@ -879,13 +873,14 @@ def _sight_materials(
     bsp: BSP,
     models_root: Path | None,
     brushes: list[tuple[str, BrushPlanes]],
+    brush_sides: list[tuple[int, int]],
     displacements: list[Displacement],
     props: list[tuple[str, tuple[NDArray[np.float64], NDArray[np.int64]]]],
     count: int,
 ) -> NDArray[np.uint8]:
     """The material code of each of `count` faces of a mesh: those that stop sight, in the order they are merged
     (brushes, displacements, props, each prop with its model's name), then unknown."""
-    codes = [code for _, planes in brushes for code in _brush_face_materials(planes, reader)]
+    codes = [reader.texture_code(brushes[brush][1].textures[side]) for brush, side in brush_sides]
     for disp in displacements:
         texinfo = bsp.faces[disp.face].texinfo
         code = UNKNOWN if texinfo is None else reader.texture_code(texinfo.mat)
@@ -911,8 +906,8 @@ def load_collision_mesh(
     raises ``MaterialError``."""
     bsp = open_bsp(bsp_path)
     labelled = list(labelled_collision_brushes(bsp))
-    brushes = mesh_from_brushes(planes for _, planes in labelled)
-    sources = [label for label, planes in labelled for _ in range(_brush_face_count(planes))]
+    brushes, brush_sides = _brush_mesh(planes for _, planes in labelled)
+    sources = [labelled[brush][0] for brush, _ in brush_sides]
     parts = [(brushes.vertices, brushes.faces)]
     sky = sky_areas(bsp)
     reader = None if game_dir is None else MaterialReader(bsp, game_dir)
@@ -969,6 +964,7 @@ def load_collision_mesh(
             bsp=bsp,
             models_root=models_root,
             brushes=labelled,
+            brush_sides=brush_sides,
             displacements=sight_disps,
             props=list(zip(prop_models, props, strict=True)),
             count=count,

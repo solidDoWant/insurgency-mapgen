@@ -95,6 +95,33 @@ def surface_materials(files: FileSystem[Any]) -> dict[str, int]:
     return table
 
 
+class _LooseFiles(RawFileSystem):
+    """A real folder read as the engine reads it: a name matches whatever its case, an exact match first."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(str(path))
+        self._listings: dict[Path, dict[str, str]] = {}
+
+    def _get_file(self, name: str) -> Any:
+        return super()._get_file(self._on_disk(name))
+
+    def _on_disk(self, name: str) -> str:
+        folder = Path(self.path)
+        parts: list[str] = []
+        for wanted in name.replace("\\", "/").split("/"):
+            if folder not in self._listings:
+                try:
+                    entries = [entry.name for entry in folder.iterdir()]
+                except OSError:
+                    entries = []
+                # Of two names that differ only in case, the first in sorted order wins.
+                self._listings[folder] = {entry.casefold(): entry for entry in sorted(entries, reverse=True)}
+            exact = (folder / wanted).exists()
+            parts.append(wanted if exact else self._listings[folder].get(wanted.casefold(), wanted))
+            folder /= parts[-1]
+        return "/".join(parts)
+
+
 def _packed_files(bsp: BSP) -> dict[str, str | bytes]:
     """The materials and models packed in the map, by lower-case path."""
     found: dict[str, str | bytes] = {}
@@ -127,7 +154,7 @@ class MaterialReader:
         if not content.is_dir():
             raise MaterialError(f"{game_dir}: no such folder")
         try:
-            game: list[FileSystem[Any]] = [RawFileSystem(str(content))]
+            game: list[FileSystem[Any]] = [_LooseFiles(content)]
             game += [VPKFileSystem(str(path)) for path in sorted(content.glob("*_dir.vpk"))]
         except _UNREADABLE as error:
             raise MaterialError(f"{game_dir}: cannot read the game files ({error})") from error
