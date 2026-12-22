@@ -33,7 +33,7 @@ SHORT = _runs(0.1, "skipped", "skipped", "skipped", "skipped", "success")
         ([_runs(1, "success", "cancelled", None, None), _runs(6, *["success"] * 4)], True),  # it died early
         ([_runs(1, "success", "success", "failure", "failure")], False),  # half of the stages is enough
         ([_runs(1, "success", "failure", "failure", "failure")], True),  # its pod died after the first stage
-        ([[]] * 20 + [_runs(2, *["success"] * 4)], False),  # superseded runs have no stages
+        ([[]] * 20 + [_runs(1, *["success"] * 4)], False),  # superseded runs have no stages
         ([SHORT] * 5, True),  # never seen
         ([], True),
     ],

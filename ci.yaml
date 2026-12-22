@@ -40,7 +40,7 @@ superseded-check: sh scripts/ci/run-superseded.sh "$(git rev-parse HEAD)"
 # once and skips the stages with none, so no container starts for them. If it fails, the stages do both themselves.
 prepare: ./scripts/ci/prepare.sh
 env:
-  # "1": a push run runs its `sim` stages only when they are due, over 5 hours after the last time (tests/ci/sim_due.py).
+  # "1": a push run runs its `sim` stages only when they are due, over 90 minutes after the last time (tests/ci/sim_due.py).
   # "0": every push run runs them.
   SIM_STAGES_PERIODIC: "1"
 stages:

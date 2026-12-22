@@ -75,7 +75,7 @@ A docs or dashboard merge therefore runs no JAX stage, unless it changes a page 
 
 ## Simulator stages of master runs
 
-The simulator stages (`sim` to `sim-15`, `sim-slow` to `sim-slow-3` and `sim-pipeline`) take over an hour, and `master` has one push slot. So a push run skips them when they last ended less than 5 hours ago. On a busy `master`, one push run runs them about every 6.5 hours. That run also refills the saved JAX compiles in the golden cache, which pull requests start from.
+The simulator stages (`sim` to `sim-15`, `sim-slow` to `sim-slow-3` and `sim-pipeline`) take over an hour, and `master` has one push slot. So a push run skips them when they last ended less than 90 minutes ago. On a busy `master`, one push run runs them about every 3 hours. That run also refills the saved JAX compiles in the golden cache, which pull requests start from.
 
 `tests/ci/sim_due.py` decides it before any stage starts, from the check runs of the newest 60 commits. If GitHub does not answer, the stages run.
 
