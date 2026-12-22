@@ -48,8 +48,10 @@ def test_landing_point_equals_the_throw_environments_for_every_valid_entry() -> 
         np.testing.assert_allclose(table.flight[here, there, kind], flown.flight[0], rtol=0, atol=1e-9)
         assert table.fuse[here, there, kind] == grenadeenv.ALL_FUSES[kind]
         seen += 1
-    # All nine pairs of the three areas, their own area included, for each kind.
-    assert seen == 9 * len(grenadeenv.ENTITIES)
+    # All nine pairs of the three areas, their own area included, for each grenade; a charge reaches only its own area.
+    assert table.grenades().all()
+    assert np.array_equal(table.valid[..., grenadeenv.CHARGE], np.eye(3, dtype=bool))
+    assert seen == 9 * grenadeenv.CHARGE + 3
 
 
 def test_geometry_follows_the_cover_between_areas() -> None:
@@ -63,12 +65,12 @@ def test_only_a_wall_or_the_range_leaves_a_pair_without_an_entry() -> None:
     centers = np.array([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [300.0, 0.0, 0.0], [1450.0, 0.0, 0.0], [1700.0, 0.0, 0.0]])
     wall = _box((190.0, -900.0, 0.0), (210.0, 900.0, 3000.0))
     floor = _mesh(FLOOR)
-    standing = grenadetable.build(centers, floor).valid.all(axis=-1)
+    standing = grenadetable.build(centers, floor).grenades().all(axis=-1)
     assert standing[0].tolist() == [True, True, True, True, False], "1450 units is in range and 1700 is not"
-    lying = grenadetable.build(centers, floor, prone=True).valid.all(axis=-1)
+    lying = grenadetable.build(centers, floor, prone=True).grenades().all(axis=-1)
     assert lying[0].tolist() == [True, True, True, False, False]
     behind = grenadetable.build(centers, _mesh(FLOOR, wall))
-    assert behind.valid.all(axis=-1)[0].tolist() == [True, True, False, False, False]
+    assert behind.grenades().all(axis=-1)[0].tolist() == [True, True, False, False, False]
     assert (behind.geometry[~behind.valid] == -1).all()
 
 
@@ -80,6 +82,17 @@ def test_a_near_throw_first_touches_the_ground_at_its_target(prone: bool) -> Non
     # The aim point is 8 units above the floor, so a flat throw touches a little behind it.
     behind = table.landing[0, :, molotov, 0] - centers[:, 0]
     assert ((behind >= -1.0) & (behind < (120.0 if prone else 40.0))).all(), behind
+
+
+def test_a_charge_reaches_less_far_than_a_grenade_and_lies_from_its_landing() -> None:
+    centers = np.array([[0.0, 0.0, 0.0], [200.0, 0.0, 0.0], [400.0, 0.0, 0.0]])
+    table = grenadetable.build(centers, _mesh(FLOOR))
+    charge = grenadeenv.CHARGE
+    # At 400 units per second and a fall of 680 the flat range is 235 units, and the hand is 64 units up.
+    assert table.valid[0, :, charge].tolist() == [True, True, False]
+    assert table.grenades()[0].all()
+    assert table.flight[0, 1, charge] == table.air[0, 1, charge] < 1.5
+    assert table.cook[0, 1, charge] == 0.0
 
 
 def test_each_kind_goes_off_at_its_own_time_from_the_press() -> None:

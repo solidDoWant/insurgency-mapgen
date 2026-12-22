@@ -33,15 +33,17 @@ from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim.explosives import LAND_HEIGHT, PRONE_EYE_HEIGHT
 from mapgen.sim.grenadeenv import (
     ALL_FUSES,
+    CHARGE,
     ENTITIES,
     GRAVITIES,
     Episode,
     find_geometry,
     fly,
     scripted_policy,
+    throw_speeds,
 )
 
-TABLE_VERSION: Final = 5
+TABLE_VERSION: Final = 7
 # Throws flown at once: bounds the memory of the flight (one row is about 6 KB of points).
 CHUNK: Final = 2048
 
@@ -59,6 +61,10 @@ class LandingTable(NamedTuple):
     cook: Floats  # seconds the armed grenade is held after the press
     fuse: Floats  # the grenade's fuse (seconds)
     air: Floats  # seconds from the release to the first touch, or to the blast when that comes first
+
+    def grenades(self) -> npt.NDArray[np.bool_]:
+        """`valid` of the grenades alone: a charge (`c4`, the last kind) is thrown much less far."""
+        return self.valid[..., :CHARGE]
 
     def to_bytes(self) -> bytes:
         """A canonical encoding: a JSON header, then each array's bytes in field order."""
@@ -99,17 +105,18 @@ def build(
     air = np.zeros((count, count, kinds))
     fuse = np.broadcast_to(np.asarray(ALL_FUSES, np.float64), (count, count, kinds)).copy()
 
-    # The geometry depends on the kind only through its gravity: find it once per pair and gravity.
-    by_gravity: dict[float, npt.NDArray[np.int64]] = {}
+    # The geometry depends on the kind only through its gravity and its speed: find it once per pair and arc.
+    by_arc: dict[tuple[float, float], npt.NDArray[np.int64]] = {}
     for kind in range(kinds):
-        if GRAVITIES[kind] not in by_gravity:
+        arc = (GRAVITIES[kind], float(throw_speeds(kind, prone)))
+        if arc not in by_arc:
             found = np.empty(len(here), np.int64)
             for start in range(0, len(here), CHUNK):
                 part = slice(start, start + CHUNK)
                 same_map = np.zeros(len(found[part]), np.int64)
                 found[part] = find_geometry(meshes, same_map, eyes[here[part]], goals[there[part]], kind, prone)
-            by_gravity[GRAVITIES[kind]] = found
-        found = by_gravity[GRAVITIES[kind]]
+            by_arc[arc] = found
+        found = by_arc[arc]
         pairs = np.flatnonzero(found >= 0)
         for start in range(0, len(pairs), CHUNK):
             rows = pairs[start : start + CHUNK]

@@ -5,12 +5,14 @@ through an `ExplosiveCommand`: at a tick, throw a grenade or fire a launcher at 
 policies send no such command (tactics are learned, not programmed), so today only the caller and the tests
 send them.
 
-Kinds. Four kinds, each behind its own switch of `ExplosiveFeatures` (all off by default):
+Kinds. Five kinds, each behind its own switch of `ExplosiveFeatures` (all off by default):
 
 * ``frag``: a thrown fragmentation grenade (`grenade_m67` by default);
 * ``smoke``: a thrown smoke grenade (`grenade_m18`);
 * ``launcher``: a rocket or grenade launcher (`rocket_rpg7` by default);
-* ``flash``: a thrown flashbang (`grenade_m84`).
+* ``flash``: a thrown flashbang (`grenade_m84`);
+* ``c4``: a charge with a remote trigger, the C4 of Security and the IED of the insurgents (`grenade_c4`; the
+  theater gives `grenade_ied` the same numbers).
 
 A command of a kind that is switched off does nothing. A batch without the hook, or with every switch off,
 plays the same bytes as before: the hook changes no core state unless a switch is on.
@@ -35,6 +37,9 @@ Rules, for each command at its tick (ticks count from 1, as `JaxBatch` ticks do)
   reaches from the blast's area. The damage at the agent falls off linearly from the full ``detonatedamage``
   at the centre to 0 at ``detonatedamageradius`` (the Source engine's radius damage). It is taken from the
   agent's health (the cores' ``health``, 100 at a spawn); an agent whose health falls to 0 dies.
+* A charge is thrown a short way and stays where it lands. It has no timer: its owner sets it off with the trigger
+  (`detonate_request` in the core state), and it goes off its ``fusetime`` later as any blast does. The charge of an
+  owner who dies vanishes, unless its fuse already runs (`mapgen.sim.jaxexplosives`).
 * A smoke grenade makes a cloud of `smoke_radius`, centred on the point where it goes off. From the tick after
   it goes off, for `smoke_seconds`, two agents do not see each other when the line between their
   eyes passes through the cloud.
@@ -83,17 +88,18 @@ from mapgen.sim.launcher_flight import (
 from mapgen.sim.limits import AIM_ERROR_DEG
 from mapgen.sim.map import MAX_RANGE
 
-KINDS: Final = ("frag", "smoke", "launcher", "flash")
-FRAG, SMOKE, LAUNCHER, FLASH = 0, 1, 2, 3
-# Fire adds two kinds after the four, a molotov and an incendiary, that exist only with `ExplosiveFeatures.fire`:
-# without it the counts, the tables and the observation keep their four columns.
+KINDS: Final = ("frag", "smoke", "launcher", "flash", "c4")
+FRAG, SMOKE, LAUNCHER, FLASH, C4 = range(5)
+# Fire adds two kinds after these, a molotov and an incendiary, that exist only with `ExplosiveFeatures.fire`:
+# without it the counts, the tables and the observation keep the columns of `KINDS`.
 FIRE_KINDS: Final = ("fire", "incendiary")
-FIRE, INCENDIARY = 4, 5
+FIRE, INCENDIARY = len(KINDS), len(KINDS) + 1
 DEFAULT_DEFINITIONS: Final = {
     "frag": "grenade_m67",
     "smoke": "grenade_m18",
     "launcher": "rocket_rpg7",
     "flash": "grenade_m84",
+    "c4": "grenade_c4",
     "fire": "grenade_molotov",
     "incendiary": "grenade_anm14",
 }
@@ -120,6 +126,8 @@ class ExplosiveFeatures:
     smoke: bool = False
     launcher: bool = False
     flash: bool = False
+    # A charge with a remote trigger (C4 and IED); JAX core with `policy_throws` only.
+    c4: bool = False
     # A thrown molotov (`grenade_molotov`) or incendiary (`grenade_anm14`) starts a burning area (`mapgen.sim.fire`);
     # JAX core only.
     fire: bool = False
@@ -131,8 +139,8 @@ class ExplosiveFeatures:
     fuse_timing: bool = False
 
     def enabled(self) -> tuple[bool, ...]:
-        """The switch of each kind: the four of `KINDS`, and fire as a fifth only when the fire switch is on."""
-        base = (self.frag, self.smoke, self.launcher, self.flash)
+        """The switch of each kind: those of `KINDS`, and the two fire kinds only when the fire switch is on."""
+        base = (self.frag, self.smoke, self.launcher, self.flash, self.c4)
         return (*base, True, True) if self.fire else base
 
     def kinds(self) -> tuple[str, ...]:
@@ -362,7 +370,7 @@ class ExplosiveSettings:
         smoke_seconds: float = DEFAULT_SMOKE_SECONDS,
         smoke_radius: float = DEFAULT_SMOKE_RADIUS,
         launcher_range: float = DEFAULT_LAUNCHER_RANGE,
-        fuse_from_pin: Sequence[bool] = (True, True, False, True),
+        fuse_from_pin: Sequence[bool] = (True, True, False, True, False),
         fire_values: FireValues | Mapping[str, FireValues] | None = None,
         launcher_spread: Mapping[str, float] | None = None,
         aim_spread: float | Sequence[float] = AIM_ERROR_DEG,
@@ -416,7 +424,11 @@ class ExplosiveSettings:
                     kind: fire_values_of(area[definitions[kind]], known[definitions[kind]]) for kind in FIRE_KINDS
                 }
         # The engine's default of `Cookable` is 1, so a grenade whose theater leaves it unset is cookable.
-        self.cookable = tuple(f["cookable"].value != 0 if "cookable" in f else True for f in fact)
+        # A charge has no pin: the game never holds one armed in the hand.
+        self.cookable = tuple(
+            kind != "c4" and (f["cookable"].value != 0 if "cookable" in f else True)
+            for kind, f in zip(self.kinds, fact, strict=True)
+        )
         self.fuse = tuple(f["fuse"].value if "fuse" in f else 0.0 for f in fact)
         self.radius = tuple(f["radius"].value if "radius" in f else 0.0 for f in fact)
         self.damage = tuple(f["damage"].value if "damage" in f else 0.0 for f in fact)
@@ -426,7 +438,7 @@ class ExplosiveSettings:
             burst = [self.fire_values[kind] for kind in FIRE_KINDS]
             self.radius = (*self.radius[:FIRE], *(v.burst_radius for v in burst))
             self.damage = (*self.damage[:FIRE], *(v.burst_damage for v in burst))
-        wanted = {kind: self.radius[kind] for kind in (FRAG, LAUNCHER, FLASH)}
+        wanted = {kind: self.radius[kind] for kind in (FRAG, LAUNCHER, FLASH, C4)}
         if self.features.fire:
             wanted |= {
                 kind: max(self.fire_values[name].radius, self.fire_values[name].burst_radius)

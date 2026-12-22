@@ -39,7 +39,8 @@ SIDECAR_SUFFIX: Final = ".fingerprint.json"
 # the lookahead, the route point after the order's move point (`mapgen.sim.level0io.lookahead_input`).
 # 9: the input holds the ordered target as the bot sees it and the view error of it and of the order's aim point.
 # 10: the conflict rows have one more, a crouch with a ladder ahead.
-ORDER_INTERFACE_VERSION: Final = 10
+# 14: the throw input has one more kind, the charge with a remote trigger.
+ORDER_INTERFACE_VERSION: Final = 14
 # The way level 0's environment casts the ray ring; a checkpoint with a ring of another version reads other values.
 RAY_CAST_VERSION: Final = 2
 
