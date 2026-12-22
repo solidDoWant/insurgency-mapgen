@@ -15,8 +15,6 @@ import pytest
 
 import tests.sim.parity_world as world
 from mapgen.sim import hullfield, hullroutes, level0tables
-from mapgen.sim.doors import DOOR_TIMES, gates_of, walk_through
-from mapgen.sim import hullfield, hullroutes
 from mapgen.sim.doors import DOOR_TIMES, DoorGates, gates_of, walk_through
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.level0env import Level0Config
