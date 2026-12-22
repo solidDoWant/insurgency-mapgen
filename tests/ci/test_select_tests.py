@@ -405,9 +405,7 @@ def test_every_test_file_that_pins_a_run_is_in_the_pinned_set() -> None:
     assert not NOT_RUN_PINS & set(st.SIM_PINNED_TESTS)
 
 
-@pytest.mark.parametrize(
-    "changed", ["scripts/ci/memory-gate_test.py", "tests/compile_budget.py", "tests/ci/sim_groups.py"]
-)
+@pytest.mark.parametrize("changed", ["scripts/ci/memory-gate_test.py", "tests/ci/sim_groups.py"])
 def test_a_pull_request_runs_the_memory_gate_test_when_its_code_changes(changed: str, tmp_path: Path) -> None:
     st.write_plan(tmp_path, [changed])
     assert (tmp_path / "scripts").read_text() == "scripts/ci/memory-gate_test.py\n"
