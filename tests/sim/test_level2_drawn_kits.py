@@ -5,14 +5,23 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
+import jax
 import numpy as np
 import pytest
 
-from mapgen.sim import kit_table, level2exam
+from mapgen.sim import jaxbatch, kit_table, level1guns, level2env, level2exam, utilityorder
 from mapgen.sim.explosive_use import ALL_KINDS
+from mapgen.sim.jaxbatch import DeviceState, JaxBatch, peek
 from mapgen.sim.kit_draw import EXAM_BUDGETS
 from mapgen.sim.level0loadout import ARMOUR_CLASSES
-from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env, Level2EnvError
+from mapgen.sim.level2env import (
+    LEVEL2_STAGES,
+    Level2Config,
+    Level2Env,
+    Level2EnvError,
+    RoundState,
+    scripted_commander,
+)
 from mapgen.sim.policy import ENGAGEMENT_CLASSES
 from tests.sim import test_level2_cache
 from tests.sim.test_level2env import _sim
@@ -102,3 +111,67 @@ def test_a_team_that_must_destroy_a_cache_always_has_an_explosive_for_it() -> No
     attack = env._players("attack")
     assert held[:, attack].any(axis=1).all()
     assert not np.delete(held, attack, axis=1).any(axis=1).all()
+
+
+def _read_one_by_one(state: Any, name: str) -> np.ndarray[Any, Any]:
+    """An entry read as before: a copy of its own, which takes the place of the entry on the device."""
+    return np.asarray(state[name])
+
+
+def _all_that_a_round_gives(config: Level2Config) -> list[Any]:
+    """Every observation and reward of a round, its state in the middle, and those of the round that goes on from it."""
+    env, out = Level2Env(_sim(), config, 7), []
+    commander = scripted_commander(env.sim_map, tables=env.tables)
+
+    def watch(obs: Any) -> Any:
+        out.extend(np.asarray(x) for x in jax.tree.leaves(obs._replace(key=jax.random.key_data(obs.key))))
+        return commander(obs)
+
+    def play(world: Level2Env, seconds: int) -> None:
+        for _ in range(seconds):
+            reward = world.step(watch)
+            out.extend((reward.attack, reward.defend, world.spirit_credit(0.5)))
+
+    def keep(world: Level2Env) -> RoundState:
+        saved = world.save()
+        out.extend(saved.arrays[k] for k in sorted(saved.arrays))
+        return saved
+
+    play(env, 8)
+    saved = keep(env)
+    play(env, 6)
+    keep(env)
+    again = Level2Env(_sim(), config, 7)
+    again.load(saved)
+    play(again, 6)
+    keep(again)
+    return out
+
+
+def test_one_transfer_a_tick_gives_the_same_round_as_a_transfer_for_each_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = replace(CONFIG, stage=LEVEL2_STAGES[-1], time_limit=30.0)
+    together = _all_that_a_round_gives(config)
+    monkeypatch.setattr(JaxBatch, "read_each_tick", lambda *_: None)
+    for module in (jaxbatch, level1guns, level2env, utilityorder):
+        monkeypatch.setattr(module, "peek", _read_one_by_one)
+    alone = _all_that_a_round_gives(config)
+    assert len(together) == len(alone) > 100
+    for one, other in zip(together, alone, strict=True):
+        assert one.dtype == other.dtype
+        np.testing.assert_array_equal(one, other)
+
+
+def test_the_entries_read_each_tick_stay_on_the_device_and_a_write_replaces_the_copy() -> None:
+    env = Level2Env(_sim(), CONFIG, 5)
+    env.tick()
+    state = env.batch.state
+    assert isinstance(state, DeviceState)
+    read = {n for n in level2env.CORE_READ if n in state}
+    assert set(state.views) == read
+    assert read <= set(state.on_device())
+    for name in read:
+        np.testing.assert_array_equal(state.views[name], np.asarray(state.raw(name)), err_msg=name)
+    state["alive"][0, 0] = False
+    assert not peek(state, "alive")[0, 0]
+    state["stage"] = np.full_like(peek(state, "stage"), 1)
+    assert (peek(state, "stage") == 1).all()

@@ -63,7 +63,7 @@ import itertools
 import math
 import threading
 import time
-from collections.abc import Callable, Generator, Hashable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Hashable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast, runtime_checkable
 
@@ -563,14 +563,29 @@ class DeviceState(dict[str, Any]):
     reader may change it in place and the next tick uploads it. Entries nobody reads never leave the device.
     `device_tree` gives the entries as the jitted steps take them. As a pytree its leaves are the held entries,
     copying nothing; `_device_inputs` leaves it out, since a batch's state is an argument of the jitted steps,
-    not an input bound to the batch."""
+    not an input bound to the batch.
+
+    `views` holds host copies of entries that are still on the device (`JaxBatch.read_each_tick`), for `peek`. An
+    entry that is written, or read to be written, loses its view."""
+
+    def __init__(self, *args: Any, **entries: Any) -> None:
+        super().__init__(*args, **entries)
+        self.views: dict[str, np.ndarray[Any, Any]] = {}
+
+    def __setitem__(self, name: str, value: Any) -> None:
+        self.views.pop(name, None)
+        super().__setitem__(name, value)
+
+    def update(self, *args: Any, **entries: Any) -> None:
+        for name, value in dict(*args, **entries).items():
+            self[name] = value
 
     def __getitem__(self, name: str) -> Any:
         value = super().__getitem__(name)
         if isinstance(value, _Row):
             value = value.host()
         elif isinstance(value, jax.Array) and not isinstance(value, jax.core.Tracer):
-            value = to_host(value).copy()
+            value = (self.views.pop(name) if name in self.views else to_host(value)).copy()
         else:
             return value
         super().__setitem__(name, value)
@@ -603,6 +618,8 @@ class DeviceState(dict[str, Any]):
 
     def peek(self, name: str) -> np.ndarray[Any, Any]:
         """Entry `name` for reading only: it stays on the device, so the next tick does not upload it again."""
+        if name in self.views:
+            return self.views[name]
         value = self.raw(name)
         return to_host(value) if isinstance(value, jax.Array) else np.asarray(self[name])
 
@@ -643,6 +660,34 @@ def _device_value(value: Any) -> Any:
 def device_tree(state: Mapping[str, Any]) -> State:
     """`state` as a plain dict a jitted step takes, without copying device entries to the host."""
     return state.device_tree() if isinstance(state, DeviceState) else dict(state)
+
+
+@jax.jit
+def _as_bytes(values: tuple[Any, ...]) -> Any:
+    """All `values` in one row of bytes, in their order."""
+    return jnp.concatenate(
+        [
+            (v.astype(jnp.uint8) if v.dtype == jnp.bool_ else jax.lax.bitcast_convert_type(v, jnp.uint8)).reshape(-1)
+            for v in values
+        ]
+    )
+
+
+def show_together(entries: Sequence[tuple[DeviceState, str]]) -> None:
+    """Copy the entries that are on the device to the host in one transfer, as the `views` of their states. Each
+    transfer waits for the device, so many small ones cost far more than one."""
+    # The wide types come first, so that every view is aligned.
+    held = sorted(
+        ((state, name, value) for state, name in entries if isinstance(value := state.raw(name), jax.Array)),
+        key=lambda entry: -entry[2].dtype.itemsize,
+    )
+    if not held:
+        return
+    together, at = to_host(_as_bytes(tuple(value for _, _, value in held))), 0
+    for state, name, value in held:
+        size = value.size * value.dtype.itemsize
+        state.views[name] = together[at : at + size].view(np.dtype(value.dtype)).reshape(value.shape)
+        at += size
 
 
 def peek(state: Mapping[str, Any], name: str) -> np.ndarray[Any, Any]:
@@ -702,6 +747,8 @@ class JaxBatch:
     # before the chunk falls back to the exact movement loop (`_compile_loop`).
     CHUNK_TICKS: Final = 32
     MOVE_PASSES: Final = 2
+    # What the host reads after every `step` (`read_each_tick`).
+    _read: tuple[tuple[str, ...], Mapping[int, tuple[str, ...]]] = ((), {})
     # Whether the loop plays chunks: None plays them on every backend but the CPU, which never waits for the
     # host at a loop pass and so only pays for the chunk's extra work and its second trace of the tick.
     CHUNKED: bool | None = None
@@ -1235,12 +1282,12 @@ class JaxBatch:
     @property
     def area_ids(self) -> np.ndarray[Any, np.dtype[np.int64]]:
         """The nav area id each agent counts as inside, R x A."""
-        result: np.ndarray[Any, np.dtype[np.int64]] = self.geometry.ids[self.state["area_index"]]
+        result: np.ndarray[Any, np.dtype[np.int64]] = self.geometry.ids[peek(self.state, "area_index")]
         return result
 
     @property
     def finished(self) -> bool:
-        return bool(self.round_over.all())
+        return bool(peek(self.state, "round_over").all())
 
     # -- one round, in JAX -------------------------------------------------
 
@@ -1838,6 +1885,20 @@ class JaxBatch:
                 hook(self, np.asarray(sight))
                 state = device_tree(self.state)
         self.state = DeviceState(self._jit_finish(state, self.tick))
+        self._show()
+
+    def read_each_tick(self, core: Iterable[str], hooks: Mapping[int, Iterable[str]]) -> None:
+        """Name the entries of the core state and of the hooks' states (by index) that the host reads after every
+        `step`: they come over in one transfer, for `peek`. A name that a state does not have is left out."""
+        self._read = (
+            tuple(n for n in core if n in self.state),
+            {i: tuple(n for n in names if n in self.hook_state[i]) for i, names in hooks.items()},
+        )
+
+    def _show(self) -> None:
+        core, hooks = self._read
+        states = [(self.state, core), *((self.hook_state[i], names) for i, names in hooks.items())]
+        show_together([(s, n) for s, names in states if isinstance(s, DeviceState) for n in names])
 
     def run(
         self,
@@ -4932,6 +4993,7 @@ __all__ = [
     "round_keys",
     "run_jax_batch",
     "shared_table",
+    "show_together",
     "step_together",
     "step_traces",
     "teammate_sight_together",

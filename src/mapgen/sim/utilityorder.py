@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 
 from mapgen.sim.explosive_use import GONE_OFF
+from mapgen.sim.jaxbatch import peek
 
 
 def ordered_item_went_off(  # noqa: PLR0917
@@ -33,17 +34,17 @@ def ordered_item_went_off(  # noqa: PLR0917
     (the hook puts one command slot per player after the scripted commands), and `bot_areas` (R x B) the area id
     each bot stands in now: a cooked grenade that goes off in the hand lands where its holder stands, and one that a
     dead holder dropped lies where they fell."""
-    slots = np.asarray(own["command_state"]).shape[1] - players + np.asarray(bots)
-    went_off = np.asarray(own["command_state"])[:, slots] == GONE_OFF
-    thrown_since = np.asarray(own["command_tick"])[:, slots] >= np.asarray(since)
-    same_kind = np.asarray(own["command_kind"])[:, slots] == np.asarray(kind)
-    landed = np.asarray(ids)[np.asarray(own["command_target"])[:, slots]]
+    slots = peek(own, "command_state").shape[1] - players + np.asarray(bots)
+    went_off = peek(own, "command_state")[:, slots] == GONE_OFF
+    thrown_since = peek(own, "command_tick")[:, slots] >= np.asarray(since)
+    same_kind = peek(own, "command_kind")[:, slots] == np.asarray(kind)
+    landed = np.asarray(ids)[peek(own, "command_target")[:, slots]]
     if "local" in own:
-        fell = np.asarray(ids)[np.asarray(own["drop_area"])[:, slots]]
-        here = np.where(np.asarray(own["drop_tick"])[:, slots] >= 0, fell, np.asarray(bot_areas))
-        landed = np.where(np.asarray(own["local"])[:, slots], here, landed)
+        fell = np.asarray(ids)[peek(own, "drop_area")[:, slots]]
+        here = np.where(peek(own, "drop_tick")[:, slots] >= 0, fell, np.asarray(bot_areas))
+        landed = np.where(peek(own, "local")[:, slots], here, landed)
     done = went_off & thrown_since & same_kind & (landed == np.asarray(area))
-    tick = np.where(done, np.asarray(own["blast_tick"])[:, slots], -1).astype(np.int64)
+    tick = np.where(done, peek(own, "blast_tick")[:, slots], -1).astype(np.int64)
     return done, tick
 
 
