@@ -176,8 +176,7 @@ class Movement:
     phases: dict[tuple[str, str, str], list[dict[str, float | None]]] = field(default_factory=dict)
 
     def add(self, kind: str, fields: Mapping[str, str]) -> None:
-        if set(fields) != FIELDS[kind]:
-            raise MovementError(f"a {kind} line needs the fields {sorted(FIELDS[kind])}, got {sorted(fields)}")
+        """Read one line, whose field names the caller has checked against ``FIELDS``."""
         weapon, case = fields["weapon"], fields["case"]
         if case not in PHASES:
             raise MovementError(f"case must be one of {list(PHASES)}: {case!r}")

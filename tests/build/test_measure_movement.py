@@ -111,7 +111,9 @@ def test_sights_and_reload_are_1_only_when_they_held_to_the_end_of_the_phase() -
 
 
 def test_going_prone_gives_the_time_until_prone_and_the_path_moved_meanwhile() -> None:
-    lines = Try("prone").hold("run", [160.0] * 32).hold("prone", [128.0] * 2).hold("prone", [54.0] * 20, stance=2).end()
+    # On the way down the player is crouched for a command, which is not prone yet.
+    down = Try("prone").hold("run", [160.0] * 32).hold("prone", [128.0]).hold("prone", [128.0], stance=1)
+    lines = down.hold("prone", [54.0] * 20, stance=2).end()
     prone = _rows(lines)["prone", "prone"]
     assert prone["prone_seconds"]["values"] == [pytest.approx(3 / 64, abs=1e-4)]
     assert prone["end_speed"]["values"] == [54.0]
@@ -120,7 +122,9 @@ def test_going_prone_gives_the_time_until_prone_and_the_path_moved_meanwhile() -
 
 
 def test_fire_in_a_crawl_gives_the_time_of_the_first_round_and_the_speed_then() -> None:
-    lines = Try("crawl_fire").hold("crawl", [54.0] * 32, stance=2).hold("fire", [30.0, 0.0, 0.0], stance=2)
+    lines = Try("crawl_fire").hold("crawl", [54.0] * 32, stance=2).hold("fire", [30.0], stance=2)
+    # A clip of -1 is a command without a weapon in the hands, not a shot.
+    lines.hold("fire", [0.0], stance=2, clip=-1).hold("fire", [0.0], stance=2)
     fire = _rows(lines.hold("fire", [0.0] * 20, stance=2, clip=29).end())["crawl_fire", "fire"]
     assert fire["shot_seconds"]["values"] == [0.0625]
     assert fire["shot_speed"]["values"] == [0.0]
@@ -195,6 +199,13 @@ def test_a_line_with_a_bad_value_stops_the_read(old: str, new: str, message: str
     assert old in line
     with pytest.raises(MeasureError, match=message):
         read_measurements([line.replace(old, new)], {})
+
+
+def test_a_try_with_more_commands_than_the_limit_stops_the_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(measure_movement, "MAX_TICKS", 20)
+    assert _rows(Try("sights").hold("sights", [102.0] * 20).end())
+    with pytest.raises(MeasureError, match="more than 20 move lines"):
+        read_measurements(Try("sights").hold("sights", [102.0] * 21).end(), {})
 
 
 def test_an_end_without_its_commands_stops_the_read() -> None:
