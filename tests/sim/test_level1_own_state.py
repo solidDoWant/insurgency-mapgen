@@ -111,9 +111,9 @@ def test_a_sprint_with_fire_flags_the_row_that_ends_the_sprint() -> None:
 def test_the_flat_input_holds_the_level_0_state_only_with_the_switch() -> None:
     on = _env().observation()
     off = Level1Env(_region_map(), _config(0, heads=True, area_rows=ROWS), 3, explosive_tables=_tables()).observation()
-    # speed, crouch, changing, lowered, raise_in, reloading, reload_left, kind (3), state (3), hold, throwing,
+    # speed, crouch, prone, changing, lowered, raise_in, reloading, reload_left, kind (3), state (3), hold, throwing,
     # pickup (4), flag (3), rows, round in play, zone
-    extra = 1 + 1 + 1 + 1 + 1 + 1 + 1 + 3 + 3 + 1 + 1 + 4 + 3 + ROW_WIDTH + 1 + 1
+    extra = 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 3 + 3 + 1 + 1 + 4 + 3 + ROW_WIDTH + 1 + 1
     assert flat_input(on).shape[-1] == flat_input(off).shape[-1] + extra
 
 

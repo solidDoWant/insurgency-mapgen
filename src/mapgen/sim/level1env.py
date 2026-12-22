@@ -1899,8 +1899,8 @@ class Level1Env:
             action = no_action(players, self.config.urgency, self.config.heads)
             order = idle_skill_intents(players) if level0 is None else None
             if order is not None and self.config.heads:
-                # The heads' orders carry a weapon switch, a bipod order, a trigger, a prone order, a fire mode and a hold
-                # (`_with_orders`): the held intents do from the start.
+                # The heads' orders carry a weapon switch, a bipod order, a trigger, a prone order, a fire mode and a
+                # hold (`_with_orders`): the held intents do from the start.
                 off = jnp.zeros(players, jnp.bool_)
                 hold = jnp.full(players, PEEK_HOLD, jnp.float32)
                 mode = jnp.full(players, FIRE_WEAPON, jnp.int32)
