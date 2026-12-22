@@ -17,6 +17,7 @@ from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 
 RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty=3.0, rack=0.0)
 ROUNDS = 6
+UNKILLABLE = 1e4
 
 
 def _team(group: str | None) -> JaxTeam:
@@ -35,8 +36,8 @@ def _team(group: str | None) -> JaxTeam:
     return JaxTeam(fn, jnp.zeros, jnp.float32(0))
 
 
-def _health(group: str | None, *, ticks: int = 12, rounds: int = ROUNDS) -> np.ndarray:
-    """The health of the attacker and the defender in each round (R x 2) after `ticks` ticks of fire."""
+def _duel(group: str | None, rounds: int) -> JaxBatch:
+    """An attacker that aims at `group` and a scripted defender, in sight of each other."""
     sim = corridor_map(sight=10)
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((6,),))]
     engagement = JaxEngagement(
@@ -47,10 +48,25 @@ def _health(group: str | None, *, ticks: int = 12, rounds: int = ROUNDS) -> np.n
         bullet_weapons=["weapon_m4a1"] * 2,
     )
     hooks: list[Any] = [JaxPolicies(sim, {ATTACK: _team(group)}, [1]), engagement]
-    batch = JaxBatch(sim, agents, seed=5, rounds=rounds, time_limit=30.0, hooks=tuple(hooks), ends_on_arrival=False)
+    return JaxBatch(sim, agents, seed=5, rounds=rounds, time_limit=30.0, hooks=tuple(hooks), ends_on_arrival=False)
+
+
+def _health(group: str | None, *, ticks: int = 12, rounds: int = ROUNDS) -> np.ndarray:
+    """The health of the attacker and the defender in each round (R x 2) after `ticks` ticks of fire."""
+    batch = _duel(group, rounds)
     for _ in range(ticks):
         batch.step()
     return np.asarray(batch.health)
+
+
+def _lost_by_tick(group: str | None, ticks: int = 12) -> np.ndarray:
+    """The health that the attacker and the defender lose in each tick (T x R x 2) when no loss can kill them."""
+    batch, lost = _duel(group, ROUNDS), []
+    for _ in range(ticks):
+        batch.state["health"] = np.full((ROUNDS, 2), UNKILLABLE, np.float32)
+        batch.step()
+        lost.append(UNKILLABLE - np.asarray(batch.health))
+    return np.stack(lost)
 
 
 def _aimed_at(name: str | None, rounds: int = ROUNDS) -> np.ndarray:
@@ -72,8 +88,12 @@ def test_a_learned_agent_without_an_aim_order_shoots_at_the_chest() -> None:
 
 
 def test_the_aim_order_of_one_agent_leaves_a_scripted_agents_rounds_alone() -> None:
-    # The defender has no policy: its rounds at the attacker are the same whatever the attacker aims at.
-    assert _health("head")[:, 0].tobytes() == _health("leftleg")[:, 0].tobytes()
+    # The defender has no policy: its rounds at the attacker are the same whatever the attacker aims at. Nobody dies
+    # here, because a dead defender fires no more, and the aim decides when it dies.
+    head, leg = _lost_by_tick("head"), _lost_by_tick("leftleg")
+    assert head[..., 0].tobytes() == leg[..., 0].tobytes()
+    assert (head[..., 0] > 0.0).any(axis=0).all(), "the defender hits in every round"
+    assert head[..., 1].tobytes() != leg[..., 1].tobytes(), "the aim changes the attacker's own rounds"
 
 
 def test_command_passes_the_aim_group_of_the_intents() -> None:

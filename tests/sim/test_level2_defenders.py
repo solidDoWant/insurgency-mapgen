@@ -13,14 +13,17 @@ import numpy as np
 import pytest
 
 from mapgen.sim import level2exam, level2stage
+from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules
 from mapgen.sim.jaxscripted import defend_tables
 from mapgen.sim.jaxstock import GUARD, StockState, named_areas, stock_params, stock_tables
-from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env
+from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env, draw_defenders
 from mapgen.sim.level2stage import Level2Environment, scripted_defend_commander
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.ordercontract import GOAL_HOLD, GOAL_TAKE
 from mapgen.sim.routes import DEFAULT_PARAMS
-from tests.sim.jax_support import ATTACK, DEFEND
+from mapgen.sim.settings import ROUND_SERVER
+from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.support import load_world, with_rays_like_nav
 from tests.sim.test_level2_sightings import CONFIG, SEED, _sim
 from tests.sim.test_level2env import BSP
@@ -207,3 +210,40 @@ def test_every_place_a_bot_of_an_exam_cell_or_a_training_round_can_choose_has_a_
             assert {int(a) for t in named for a in np.asarray(t).ravel() if a >= 0} <= goals
             if cell.stock_defenders:
                 assert set(named_areas(stock_tables(env.sim_map))) <= goals
+
+
+def _playing(counts: tuple[int, ...], first_round: int = 0) -> np.ndarray[Any, Any]:
+    """Who plays each round (R x A), of 2 attackers and 8 defenders of whom `counts` play."""
+    sim = corridor_map()
+    agents = [AgentSpec(ATTACK, ((1,),))] * 2 + [AgentSpec(DEFEND, ((3,),))] * 8
+    rules = JaxCheckpointRules(sim, ROUND_SERVER, defender_counts=counts)
+    batch = JaxBatch(
+        sim,
+        agents,
+        seed=5,
+        rounds=len(counts),
+        first_round=first_round,
+        time_limit=30.0,
+        hooks=(rules,),
+        ends_on_arrival=False,
+    )
+    return np.asarray(batch.state["alive"])
+
+
+def test_which_defenders_a_round_plays_without_does_not_depend_on_the_rounds_beside_it() -> None:
+    counts = (3, 5, 4, 2)
+    whole = _playing(counts)
+    assert whole[:, :2].all()
+    assert tuple(whole[:, 2:].sum(axis=1)) == counts
+    for r in range(4):
+        assert (_playing(counts[r : r + 1], r)[0] == whole[r]).all()
+        assert (_playing(counts[r:], r) == whole[r:]).all()
+    # Rounds with as many defenders play different ones.
+    assert len(set(map(bytes, _playing((4,) * 6)))) > 1
+
+
+def test_how_many_defenders_a_round_plays_does_not_depend_on_the_rounds_beside_it() -> None:
+    config = replace(CONFIG, defenders=24, defender_range=(5, 24), rounds=8)
+    many = draw_defenders(config, 1)
+    assert many is not None
+    assert draw_defenders(replace(config, rounds=2), 1) == many[:2]
