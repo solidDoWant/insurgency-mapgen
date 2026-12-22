@@ -115,6 +115,19 @@ bool WeaponReady(int weapon)
     return GetEntPropFloat(weapon, Prop_Send, "m_flNextPrimaryAttack") <= GetGameTime();
 }
 
+// True when a trigger press in this command fires `weapon`. The game compares its next primary attack time with the
+// player's own clock (m_nTickBase), which runs 2 ticks ahead of the server's for a player with weapon prediction.
+// WeaponReady reads the server's clock, so a trigger that waits for it loses those 2 ticks with every round.
+bool CanFire(int client, int weapon)
+{
+    if (!HasEntProp(weapon, Prop_Send, "m_flNextPrimaryAttack"))
+    {
+        return true;
+    }
+    float clock = float(GetEntProp(client, Prop_Send, "m_nTickBase")) * GetTickInterval();
+    return GetEntPropFloat(weapon, Prop_Send, "m_flNextPrimaryAttack") <= clock;
+}
+
 // True while `weapon` reloads (smlib's Weapon_IsReloading reads the same netprop).
 bool InReload(int weapon)
 {
@@ -154,7 +167,7 @@ int TriggerButtons(int client, bool fire)
                 LogToGame("mapgen_puppet fire_mode uid=%d weapon=%s t=%.2f", GetClientUserId(client), name, RoundTime());
             }
         }
-        else if (fire && !g_triggerDown[client] && WeaponReady(weapon))
+        else if (fire && !g_triggerDown[client] && CanFire(client, weapon))
         {
             buttons |= INS_ATTACK1;
             g_roundsSincePress[client] = 0;

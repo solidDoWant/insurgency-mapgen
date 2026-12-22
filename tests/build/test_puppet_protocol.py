@@ -1065,7 +1065,7 @@ def test_the_plugin_taps_the_trigger_at_the_weapon_s_cycle_rate() -> None:
     trigger = _function(source, "TriggerButtons")
     # The trigger goes down only when it was up in the previous command and the weapon can fire again,
     # so a semi-automatic or pump weapon sees press, release, press.
-    assert "fire && !g_triggerDown[client] && WeaponReady(weapon)" in trigger
+    assert "fire && !g_triggerDown[client] && CanFire(client, weapon)" in trigger
     assert "g_triggerDown[client] = (buttons & INS_ATTACK1) != 0;" in trigger
     ready = _function(source, "WeaponReady")
     assert 'return GetEntPropFloat(weapon, Prop_Send, "m_flNextPrimaryAttack") <= GetGameTime();' in ready
@@ -1078,6 +1078,14 @@ def test_the_plugin_taps_the_trigger_at_the_weapon_s_cycle_rate() -> None:
     # The fire button is pressed nowhere else: a held trigger fires a semi-automatic weapon only once.
     assert "buttons |= INS_ATTACK1;" not in run
     assert run.index("CheckLineOfFire(client, eye, view, fire, dx, dy, scale);") < run.index("TriggerButtons(")
+
+
+def test_a_trigger_waits_for_the_clock_of_the_player() -> None:
+    """The next attack time of a gun is on the player's clock, which runs ahead of the server's: a trigger that
+    waits for the server's clock fires each round 2 ticks late."""
+    can_fire = _function(puppet_source(), "CanFire")
+    assert 'GetEntProp(client, Prop_Send, "m_nTickBase")' in can_fire
+    assert "GetGameTime" not in can_fire
 
 
 def test_the_plugin_reloads_an_empty_magazine() -> None:
