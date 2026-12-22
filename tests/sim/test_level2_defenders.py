@@ -186,12 +186,13 @@ def test_every_place_a_bot_of_an_exam_cell_or_a_training_round_can_choose_has_a_
     sides: list[dict[str, Any]] = [{}, {"learner": "defend"}, {"opponent_commanded": True}]
     for index in range(len(LEVEL2_STAGES)):
         config = replace(Level2Environment(_config(tmp_path), tmp_path, index)._exam_config(), rounds=1)
-        cells = {level2exam.cell_config(config, name) for name in level2exam.cells(config)}
+        cells = [level2exam.cell_config(config, name) for name in level2exam.cells(config)]
         assert any(cell.stock_defenders for cell in cells)
         # The supply points of a cell change no place.
-        played = {replace(cell, kit_budget=config.kit_budget) for cell in cells} | {
-            replace(config, **side) for side in sides
-        }
+        played: list[Level2Config] = []
+        for cell in [replace(c, kit_budget=config.kit_budget) for c in cells] + [replace(config, **s) for s in sides]:
+            if cell not in played:
+                played.append(cell)
         for cell in played:
             env = Level2Env(_sim(), cell, SEED)
             goals = set(env.policies.targets)
