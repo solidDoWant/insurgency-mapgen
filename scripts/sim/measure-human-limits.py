@@ -6,7 +6,7 @@ TRACES is a folder of version 2 human traces (`docs/dev/human-trace.md`). MESHES
 (`mapgen.sim.regions.export_sources`): `<map>.simmesh.npz` and `<map>.simmap.json`. The first folder with the map wins.
 A round of a map with no mesh gives only the turn rate and the empty guns. DIR gets one table for each round: delete it
 afterwards. The output has no ids, no round, no map and no single player, and the script refuses fewer than
-`MIN_ROUNDS` rounds. `docs/dev/human-trace.md` says what each number means and what it cannot show.
+`MIN_ROUNDS` rounds or `MIN_CONNECTIONS` connections. `docs/dev/human-trace.md` says what each number means and what it cannot show.
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ from mapgen.sim.human_limits import CHEST_RATIO, EYE_HEIGHT
 Array = np.ndarray[Any, Any]
 
 MIN_ROUNDS: Final = 100
+MIN_CONNECTIONS: Final = 100
 RESAMPLES: Final = 60
 SIGHT_RANGE: Final = 4000.0
 EYES: Final = np.array(EYE_HEIGHT)
@@ -44,6 +45,8 @@ ANSWER_DEG: Final = 8.0
 # A shot this long after the one before is the first of a burst: no recoil of an earlier round is in it.
 BURST_GAP: Final = 0.5
 MISS_CONE: Final = 10.0
+# First rounds of one connection that count when each connection gets about the same weight.
+SHOTS_EACH: Final = 20
 MISS_BANDS: Final = ((100.0, 500.0), (500.0, 1000.0), (1000.0, 2000.0))
 # Units of smoke on the line.
 SMOKE_SIGHT_BANDS: Final = ((0.0, 50.0), (50.0, 150.0), (150.0, 300.0), (300.0, 500.0), (500.0, 2000.0))
@@ -321,7 +324,7 @@ def shot_misses(
     return out
 
 
-TABLES: Final = {"sights": 12, "tracks": 3, "shots": 9, "empty": 4}
+TABLES: Final = {"sights": 12, "tracks": 3, "shots": 10, "empty": 4}
 
 
 def read_round(work: Path, folders: Sequence[Path], numbered: tuple[int, Path]) -> None:
@@ -341,14 +344,15 @@ def read_round(work: Path, folders: Sequence[Path], numbered: tuple[int, Path]) 
         elif e["type"] == "damage" and e.get("attacker"):
             hurt[e["attacker"]][e["victim"]].append(e["t"])
     tables: dict[str, list[tuple[float, ...]]] = {name: [] for name in TABLES}
-    turns = np.zeros(4000, np.int64)
+    turns: dict[int, Array] = defaultdict(lambda: np.zeros(4000, np.int64))
     for me in lives:
         if me.bot:
             continue
         a = me.samples
         playing = me.start + np.arange(len(a) - 1) / me.rate >= zero
         speed = me.rate * np.maximum(np.abs(wrap(np.diff(a[:, 3]))), np.abs(np.diff(a[:, 4])))
-        turns += np.bincount(np.minimum(speed[playing], 3999).astype(int), minlength=4000)
+        who = int(me.player[:10], 16)
+        turns[who] += np.bincount(np.minimum(speed[playing], 3999).astype(int), minlength=4000)
         tables["empty"] += empty_guns(me, zero)
         if ground.mesh is None or len(a) < 100:
             continue
@@ -359,13 +363,14 @@ def read_round(work: Path, folders: Sequence[Path], numbered: tuple[int, Path]) 
         tables["sights"] += sights
         tables["tracks"] += tracks
         hits = {victim: np.array(times) for victim, times in hurt[me.player].items()}
-        tables["shots"] += shot_misses(me, enemies, ground, zero, mine, hits)
+        tables["shots"] += [(*shot, who) for shot in shot_misses(me, enemies, ground, zero, mine, hits)]
     arrays = {name: np.array(rows, float).reshape(-1, TABLES[name]) for name, rows in tables.items()}
     run = int(trace["session"][:8], 16)
     np.savez(
         work / f"{number}.npz",
         **arrays,
-        turns=turns,
+        turns=np.array(list(turns.values()), np.int64).reshape(-1, 4000),
+        turn_who=np.array(list(turns), float),
         run=run,
         map_run_players=sum(not p["bot"] for p in trace["players"]),
     )
@@ -394,11 +399,19 @@ class Data:
             self.tables[name] = np.concatenate([h[name] for h in held])
             of = np.concatenate([np.full(len(h[name]), r) for h, r in zip(held, runs, strict=True)])
             self.where[name] = {int(r): np.flatnonzero(of == r) for r in self.runs}
-        self.tables["turns"] = np.stack([h["turns"] for h in held])
-        self.where["turns"] = {int(r): np.flatnonzero(np.array(runs) == r) for r in self.runs}
+        self.tables["turns"] = np.concatenate([h["turns"] for h in held])
+        self.tables["turn_who"] = np.concatenate([h["turn_who"] for h in held])
+        self.connections = len(np.unique(self.tables["turn_who"]))
+        of = np.concatenate([np.full(len(h["turns"]), r) for h, r in zip(held, runs, strict=True)])
+        self.where["turns"] = self.where["turn_who"] = {int(r): np.flatnonzero(of == r) for r in self.runs}
 
     def pick(self, runs: Array) -> Rows:
-        return {n: t[np.concatenate([self.where[n][int(r)] for r in runs])] for n, t in self.tables.items()}
+        rows = {n: t[np.concatenate([self.where[n][int(r)] for r in runs])] for n, t in self.tables.items()}
+        # A map run drawn twice counts as two, so its connections get other keys the second time.
+        for name, key in (("turn_who", np.s_[:]), ("shots", np.s_[:, -1])):
+            sizes = [len(self.where[name][int(r)]) for r in runs]
+            rows[name][key] += np.repeat(np.arange(len(runs)), sizes) * 2.0**41
+        return rows
 
 
 def quantiles_of(values: Array, shares: Sequence[float]) -> list[float]:
@@ -408,6 +421,26 @@ def quantiles_of(values: Array, shares: Sequence[float]) -> list[float]:
 def turn_rate(rows: Rows) -> list[float]:
     total = np.cumsum(rows["turns"].sum(0))
     return [float(np.searchsorted(total, s * total[-1])) for s in (0.5, 0.9, 0.99)]
+
+
+def turn_rate_by_connection(rows: Rows) -> list[float]:
+    """`turn_rate` with the same weight for each connection of at least a minute."""
+    who, at = np.unique(rows["turn_who"], return_inverse=True)
+    each = np.zeros((len(who), 4000))
+    np.add.at(each, at, rows["turns"])
+    each = each[each.sum(1) >= 60 * 32]
+    share = np.cumsum((each / each.sum(1, keepdims=True)).mean(0))
+    return [float(np.searchsorted(share, s)) for s in (0.5, 0.9, 0.99)]
+
+
+def few_shots_each(rows: Rows) -> Rows:
+    """The rows with at most `SHOTS_EACH` first rounds of each connection, drawn at random."""
+    shots = rows["shots"]
+    shots = np.random.default_rng(1).permutation(shots[shots[:, 5] > BURST_GAP])
+    shots = shots[np.argsort(shots[:, -1], kind="stable")]
+    _, starts, counts = np.unique(shots[:, -1], return_index=True, return_counts=True)
+    rank = np.arange(len(shots)) - np.repeat(starts, counts)
+    return {**rows, "shots": shots[rank < SHOTS_EACH]}
 
 
 def slope(x: Array, y: Array) -> float:
@@ -626,6 +659,8 @@ def measured(data: Data, names: Sequence[str], measure: Callable[[Rows], list[fl
 def summarise(data: Data) -> dict[str, Any]:
     if data.rounds < MIN_ROUNDS:
         raise SystemExit(f"only {data.rounds} rounds: too few to publish totals")
+    if data.connections < MIN_CONNECTIONS:
+        raise SystemExit(f"only {data.connections} connections: too few to publish totals")
     lag = lags(data.tables)[0]
     bands = [
         f"{k}_{b}" for b in ("near", "mid", "far") for k in ("distance", "side_p50", "side_p90", "up_p50", "up_p90")
@@ -652,10 +687,20 @@ def summarise(data: Data) -> dict[str, Any]:
         "rounds": data.rounds,
         "map_runs": len(data.runs),
         "player_entries": data.players,
+        "connections": data.connections,
         "turn_rate": measured(data, ("p50", "p90", "p99"), turn_rate, int(t["turns"].sum())),
         "tracking_lag": measured(data, lag_names, lags, counts["tracks"]),
         "aim_miss": measured(data, bands, partial(miss_bands, lag=lag), firsts),
         "aim_model": measured(data, model, lambda rows: aim_model(miss_bands(rows, lag)), firsts),
+        "turn_rate_by_connection": measured(
+            data, ("p50", "p90", "p99"), turn_rate_by_connection, int(t["turns"].sum())
+        ),
+        "aim_model_by_connection": measured(
+            data,
+            model,
+            lambda rows: aim_model(miss_bands(few_shots_each(rows), lag)),
+            len(few_shots_each(t)["shots"]),
+        ),
         "reaction": measured(data, reaction_names, reaction, counts["sights"]),
         "sight": measured(data, sight_names, sight_factors, len(sights_that_last(t))),
         "hidden_aim": measured(data, hidden_names, partial(hidden_aim, lag=lag), firsts),
