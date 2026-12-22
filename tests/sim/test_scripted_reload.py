@@ -39,6 +39,9 @@ def test_a_scripted_bot_reloads_a_dry_gun_and_a_low_one_with_no_enemy_in_sight(
     assert scripted_reload(obs).tolist() == [reloads]
     obs.reloading = jnp.asarray([True])
     assert scripted_reload(obs).tolist() == [False]
+    # Before the first tick no gun has a size or a count: that is not a dry gun.
+    obs.reloading, obs.magazine_size, obs.ammo_estimate = jnp.asarray([False]), jnp.asarray([0]), jnp.asarray([0.0])
+    assert scripted_reload(obs).tolist() == [False]
 
 
 def test_a_stock_bot_with_nobody_in_sight_reloads_at_the_games_number_of_rounds() -> None:
