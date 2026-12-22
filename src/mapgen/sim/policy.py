@@ -729,7 +729,8 @@ class TeamOrders(NamedTuple):
     throws come from the explosive command table. `aim_group` (an index into
     `mapgen.sim.bullet_damage.HIT_GROUPS`) is the part of the target a learned policy aims at; with the
     bullet-damage switch on, `None` keeps the chest. `weapon_switch` (bool) asks to swap the primary and the
-    secondary (`mapgen.sim.jaxbatch.JaxEngagement`); `None` asks for no swap."""
+    secondary (`mapgen.sim.jaxbatch.JaxEngagement`); `None` asks for no swap. `hurry_over` is the distance to its goal
+    in units beyond which an agent sprints there; `None` asks for no sprint. Only a stock-bot policy sets it."""
 
     move_area: Any
     stance: Any
@@ -740,6 +741,7 @@ class TeamOrders(NamedTuple):
     throw_area: Any = None
     aim_group: Any = None
     weapon_switch: Any = None
+    hurry_over: Any = None
 
 
 def team_observations(step: TeamStep) -> TeamObservations:

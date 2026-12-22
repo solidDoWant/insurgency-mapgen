@@ -12,6 +12,7 @@ import pytest
 from mapgen.analyze.output import dumps
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.jaxbatch import (
+    TICK,
     JaxBatch,
     JaxCheckpointRules,
     JaxEngagement,
@@ -23,6 +24,7 @@ from mapgen.sim.jaxstock import (
     FIT_PARAMETERS,
     HOLD_MAX,
     HUNT_LIMIT,
+    HURRY_OVER,
     StockState,
     fit_inputs,
     hold_candidates,
@@ -34,6 +36,7 @@ from mapgen.sim.jaxstock import (
 )
 from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
+from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
 from mapgen.sim.policy import TeamObservations
 from mapgen.sim.settings import ROUND_SERVER, EngagementParams
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map, wide_corridor_map
@@ -321,3 +324,54 @@ def test_a_stock_bot_walks_the_nav_way_round_and_never_an_inferred_link(stock_bo
         before = now
     assert ((1, 3) in steps) is stock_bots
     assert ((1, 2) in steps and (2, 3) in steps) or stock_bots
+
+
+def _long_map() -> SimMap:
+    """The one defender spawns 2,500 units from the objective, on a straight way."""
+    places, half = {1: 0.0, 2: 1250.0, 3: 2500.0, 4: 3750.0}, 625
+    areas = tuple(
+        SimArea(
+            i, (x, 0.0, 0.0), 0, ((x - half, -40, 0), (x + half, -40, 0), (x + half, 40, 0), (x - half, 40, 0)), None
+        )
+        for i, x in places.items()
+    )
+    edges = [
+        SimEdge(a, b, abs(places[a] - places[b]), abs(places[a] - places[b]) / RUN_SPEED, "walk")
+        for s, t in ((1, 2), (2, 3), (3, 4))
+        for a, b in ((s, t), (t, s))
+    ]
+    stage = SimStage(
+        0,
+        SimObjective("capture_zone", (places[3], 0.0, 0.0), (3,)),
+        SimZone("a", ATTACK, ((places[4], 0.0, 0.0),), (4,)),
+        SimZone("d", DEFEND, ((places[1], 0.0, 0.0),), (1,)),
+    )
+    sees: dict[int, list[int]] = {i: [] for i in places}
+    return with_rays_like_nav(
+        SimMap("long", ATTACK, areas, tuple(edges), visibility_matrix(list(places), sees), (stage,))
+    )
+
+
+def test_a_stock_bot_sprints_until_its_goal_is_1400_units_away_and_runs_the_rest() -> None:
+    agents = [AgentSpec(ATTACK, ((4,),)), AgentSpec(DEFEND, ((1,),))]
+    # With this short scale it holds at the objective.
+    policies = stock_policies(_long_map(), attackers=ATTACK, defenders=DEFEND, defend=stock_params(hold_scale=20.0))
+    batch = JaxBatch(_long_map(), agents, seed=3, rounds=1, time_limit=20.0, hooks=(policies,), ends_on_arrival=False)
+    places = []
+    for _ in range(150):
+        batch.step()
+        places.append(float(np.asarray(batch.positions)[0, 1, 0]))
+    speeds, left = np.diff(places) / TICK, 2500.0 - np.asarray(places[:-1])
+    # The first decisions and the step across the limit are neither.
+    far, near = left[5:] > 1400.0 + 30.0, (left[5:] < 1400.0) & (left[5:] > 30.0)
+    assert far.sum() > 20
+    assert near.sum() > 50
+    np.testing.assert_allclose(speeds[5:][far], SPRINT_SPEED, rtol=1e-3)
+    np.testing.assert_allclose(speeds[5:][near], RUN_SPEED, rtol=1e-3)
+
+
+def test_a_stock_bot_that_sees_an_attacker_does_not_sprint() -> None:
+    bots = _Bots(_hold_map())
+    orders = bots.call(_obs(0.0, [2, 2, 2], seen_by=(2,)))
+    assert orders.hurry_over.tolist() == [HURRY_OVER, HURRY_OVER, np.inf]
+    assert orders.fire.tolist() == [False, False, True]

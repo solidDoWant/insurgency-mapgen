@@ -139,7 +139,7 @@ from mapgen.sim.jaxguns import (
 from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT, PRONE_EYE_HEIGHT, STAND_EYE_HEIGHT
 from mapgen.sim.jaxprotection import unshielded
 from mapgen.sim.map import Movement, SimMap, crouch_only
-from mapgen.sim.movement import GAIT_SPEEDS
+from mapgen.sim.movement import GAIT_SPEEDS, RUN_SPEED, SPRINT_SPEED
 from mapgen.sim.policy import (
     DECISION_STEP,
     EVENT_HISTORY,
@@ -1136,6 +1136,12 @@ class JaxBatch:
         """The index of the area each point (... x 3) stands in (`mapgen.sim.areagrid.area_at`)."""
         return areagrid.area_at(self._area_grid, self._rects, self._heights, self._real_areas, position)
 
+    def hurries(self, s: State) -> Any:
+        """Whether each agent sprints: its goal is farther than the distance beyond which its policy lets it hurry
+        (`TeamOrders.hurry_over`)."""
+        left = jnp.linalg.norm(s["positions"] - self._centers[s["goal"]], axis=-1)
+        return s["alive"] & ~s["climbing"] & (left > s["hurry_over"])
+
     def _move(self, s: State, tick: Any, passes: int | None = None) -> tuple[State, Any]:
         """Advance every agent by one tick along its edges; also whether an agent still has an edge to finish.
 
@@ -1144,7 +1150,9 @@ class JaxBatch:
         nothing, so the result is the loop's whenever the flag is False."""
         live = ~s["round_over"]
         active = live & s["alive"] & (s["step_index"] < s["route_length"])
-        progress = jnp.where(active, s["progress"] + TICK, s["progress"])
+        # The edges are timed at the run speed: a bot that sprints is that much further on.
+        passed = TICK * jnp.where(self.hurries(s), SPRINT_SPEED / RUN_SPEED, 1.0) if "hurry_over" in s else TICK
+        progress = jnp.where(active, s["progress"] + passed, s["progress"])
 
         walking = s["walk"] >= 0
 
@@ -3340,6 +3348,9 @@ class JaxPolicies:
         self._loadout = self._observed_loadout(batch)
         # The walks are split by movement class only when a stock-bot team plays edges stock bots do not use.
         stock_teams = [team for team, movement in self.movements.items() if movement == "stock_bot"]
+        if stock_teams:
+            # The distance to its goal beyond which each agent sprints (`TeamOrders.hurry_over`).
+            batch.state["hurry_over"] = np.full(batch.alive.shape, np.inf, np.float32)
         self._by_class = bool(stock_teams and self.targets) and any(not e.stock_bots for e in batch.sim_map.edges)
         # Padded, each movement class's walks have one row for each padded target, so the stock bots'
         # rows start after the padded targets.
@@ -3780,6 +3791,7 @@ class JaxPolicies:
         throw_areas = jnp.full(agents, -1, jnp.int32)
         aims = jnp.full(agents, -1, jnp.int32)
         switches = jnp.zeros(agents, jnp.bool_)
+        hurries = jnp.full(agents, jnp.inf, jnp.float32)
         squared = agent_squared_distances(core["positions"])
         team_keys = jax.random.split(key, len(self.teams))
         for t, team in enumerate(self.teams):
@@ -3812,11 +3824,12 @@ class JaxPolicies:
             for field in TeamOrders._fields:
                 value = getattr(orders, field)
                 # A weapon switch is a request of one tick: it lives in the core state only.
-                if value is not None and field != "weapon_switch":
+                if value is not None and field not in ("weapon_switch", "hurry_over"):
                     new_own[f"{field}.{team}"] = value.astype(own[f"{field}.{team}"].dtype)
             players = jnp.asarray(self._players[team])
             if orders.weapon_switch is not None:
                 switches = switches.at[players].set(orders.weapon_switch & observed.alive)
+            hurries = hurries if orders.hurry_over is None else hurries.at[players].set(orders.hurry_over)
             if orders.reload is not None:
                 reloads = reloads.at[players].set(orders.reload & observed.alive)
                 auto = auto.at[players].set(False)
@@ -3842,6 +3855,7 @@ class JaxPolicies:
             "throw_request_kind": jnp.where(decide, throw_kinds, -1),
             "throw_request_area": jnp.where(decide, throw_areas, -1),
             "switch_weapon": decide & switches,
+            **({"hurry_over": jnp.where(decide, hurries, core["hurry_over"])} if "hurry_over" in core else {}),
         }
         if "aim_request" in core:
             # An aim stays until the next decision.

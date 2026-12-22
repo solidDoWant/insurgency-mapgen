@@ -115,7 +115,7 @@ from mapgen.sim.level0order import (
     to_intents,
 )
 from mapgen.sim.level0orderinput import with_area_move_point
-from mapgen.sim.movement import RUN_SPEED
+from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
 from mapgen.sim.policy import STANCES, TeamOrders
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
 from mapgen.sim.sightfield import grid_of, line_clear
@@ -1095,7 +1095,10 @@ class Level0Hook:
             aimed = aimed.at[players].set(own[f"aim_agent.{team}"].astype(jnp.int32))
             fires = fires.at[players].set(own[f"fire.{team}"].astype(jnp.bool_))
         first_seen = jnp.where(seen.any(axis=-1), jnp.argmax(seen, axis=-1), -1)
-        return idle_intents(s.shape[0])._replace(
+        fast = batch.hurries(core)[s] if "hurry_over" in core else jnp.bool_(False)
+        intents = idle_intents(s.shape[0])
+        return intents._replace(
+            speed=jnp.where(fast, SPRINT_SPEED, intents.speed),
             # No area is -1, which as an index would read the last row.
             move_to=jnp.where(area >= 0, self.policies._ids[jnp.maximum(area, 0)], -1).astype(jnp.int32),
             crouch=stance[s] == STANCES.index("crouch"),
