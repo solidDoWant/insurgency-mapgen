@@ -10,8 +10,8 @@
 // starts crouched, prone, in the air or less than a second after the last one. A puppet whose intent has the field, true or
 // false, jumps by order only: the stuck recovery then steps aside without a jump.
 //
-// `sights` holds the aim button while a gun is in the hands. The game lowers the sights in a sprint, a reload, a slide or a
-// stance change and raises them again while the button is down. With a grenade in the hands that button is a throw.
+// `sights` holds the aim button while a gun is in the hands. A sprint or a slide by order lets go of it, as in
+// the simulator: in the game no sprint starts while the button is down. With a grenade in the hands that button is a throw.
 //
 // A `speed` above the run speed is a sprint, as in the simulator (`mapgen.sim.jaxmotor`): not with an order to fire, a
 // primitive or another stance. `slide` presses crouch once the sprint has lasted long enough. `view_change` (yaw and
@@ -250,9 +250,13 @@ int OrderJumpKey(int client, bool prone)
     return !prone && g_hasIntent[client] && g_orderJump[client] ? INS_JUMP : 0;
 }
 
-// The aim button of this command.
-int OrderAimKey(int client)
+// The aim button of this command; `buttons` has its sprint key already.
+int OrderAimKey(int client, int buttons)
 {
+    if ((buttons & INS_SPRINT) != 0 || GetGameTime() < g_orderSlideUntil[client])
+    {
+        return 0;
+    }
     int held = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
     if (!g_hasIntent[client] || !g_orderSights[client] || held <= 0 || !IsValidEntity(held))
     {

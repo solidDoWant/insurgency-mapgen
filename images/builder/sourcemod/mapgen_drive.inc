@@ -1504,7 +1504,7 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
         buttons |= OrderJumpKey(client, prone || wantProne);
         buttons |= OrderLeanKey(client, prone || wantProne);
         buttons |= OrderBipodKey(client);
-        buttons |= OrderAimKey(client);
+        buttons |= OrderAimKey(client, buttons);
     }
     if (throwing)
     {

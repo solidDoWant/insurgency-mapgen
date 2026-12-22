@@ -124,8 +124,11 @@ def test_the_aim_button_is_held_with_a_gun_only() -> None:
     assert "held == GetPlayerWeaponSlot(client, ORDER_SLOT_PRIMARY)" in key
     assert "held == GetPlayerWeaponSlot(client, ORDER_SLOT_SECONDARY)" in key
     assert "return gun || OrderIsLauncher(held) ? INS_AIM : 0;" in key
+    # A sprint by order comes first: in the game a held aim button keeps it from starting.
+    assert "(buttons & INS_SPRINT) != 0 || GetGameTime() < g_orderSlideUntil[client]" in key
     command = puppet_source().split("public Action OnPlayerRunCmd(")[1]
-    unarmed = command[: command.index("buttons |= OrderAimKey(client);")]
+    assert command.index("OrderRunButtons(client") < command.index("OrderAimKey(client, buttons)")
+    unarmed = command[: command.index("buttons |= OrderAimKey(client, buttons);")]
     assert unarmed.rstrip().rsplit("if (", 1)[1].startswith("!throwing)")
 
 
