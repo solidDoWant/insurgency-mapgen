@@ -433,8 +433,21 @@ def solid_grid_of(field: HullField) -> tuple[jax.Array, jax.Array]:
 
 
 def solid_at(grid: tuple[Any, ...], points: Any) -> jax.Array:
-    """Whether the box of the field `grid` (its `solid` and `origin`) at each of `points` (..., 3) is solid."""
-    return hullfield._boxes_solid(grid, points)
+    """Whether the box of the field `grid` at each of `points` (..., 3) is solid, False outside the field: its `solid`
+    and `origin`, or those of several maps (map first) and the map's index, as `lines_clear` takes them."""
+    if len(grid) == 2:
+        return hullfield._boxes_solid(grid, points)
+    solid, origin, m = grid
+    origin = origin[m] if origin.ndim == 2 else origin
+    size = jnp.asarray([*solid.shape[1:3], solid.shape[3] * _WORD])
+    at = jnp.round((points[..., :2] - origin[:2]) / origin[3])
+    level = jnp.floor((points[..., 2:] - origin[2]) / RISE)
+    place = jnp.concatenate([at, level], axis=-1).astype(jnp.int32)
+    inside = ((place >= 0) & (place < size)).all(axis=-1)
+    i, j, k = jnp.moveaxis(jnp.clip(place, 0, size - 1), -1, 0)
+    hit = (solid[m, i, j, k // _WORD] >> (k % _WORD).astype(jnp.uint32)) & 1
+    result: jax.Array = (hit == 1) & inside
+    return result
 
 
 def line_clear(grid: tuple[Any, ...], eye: Any, other: Any) -> jax.Array:

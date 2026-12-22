@@ -95,8 +95,8 @@ READERS: Final[dict[str, str]] = {
     "report/map3d.py map_document ray_visibility": HANDS_ON,
     "scripts/sim/measure-human-first-aim.py read_round visible_many": "view",
     "scripts/sim/measure-human-limits.py Geometry.open visible_many": "view",
-    "sim/bipod.py deploy.clear_ahead line_clear": "bipod",
-    "sim/bipod.py deploy.clear_down line_clear": "bipod",
+    "sim/bipod.py deploy.clear_ahead solid_at": "bipod",
+    "sim/bipod.py deploy.under solid_at": "bipod",
     "sim/cacheattack.py cache_reach ray_visibility": "thing",
     "sim/cacheattack.py shelter_areas ray_visibility": "thing",
     "sim/climbs.py apply_climbs ray_visibility": HANDS_ON,
@@ -215,8 +215,8 @@ READERS: Final[dict[str, str]] = {
 UNREAD: Final = {"walls_on_line": "bullet"}
 # The readers with a wrong answer, and the lane that owes the fix.
 WAITS: Final[dict[str, str]] = {
-    "sim/bipod.py deploy.clear_ahead line_clear": "gear",
-    "sim/bipod.py deploy.clear_down line_clear": "gear",
+    "sim/bipod.py deploy.clear_ahead solid_at": "gear",
+    "sim/bipod.py deploy.under solid_at": "gear",
     "sim/cacheattack.py cache_reach ray_visibility": "level2",
     "sim/cacheattack.py shelter_areas ray_visibility": "level2",
     # The area table, which only a world without a hull field reads.
@@ -549,8 +549,8 @@ PLAYS: Final[dict[str, Callable[[str], Any]]] = {
     "sim/jaxdrops.py play_tick items_in_sight": _pickup,
     "sim/level0env.py _wall_ahead sight_clear": _barrel_level0,
     "sim/level0hook.py Level0Hook._wall_ahead.ahead line_clear": _barrel_level1,
-    "sim/bipod.py deploy.clear_ahead line_clear": _bipod_line,
-    "sim/bipod.py deploy.clear_down line_clear": _bipod_rest,
+    "sim/bipod.py deploy.clear_ahead solid_at": _bipod_line,
+    "sim/bipod.py deploy.under solid_at": _bipod_rest,
 }
 
 

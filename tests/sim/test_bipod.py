@@ -31,7 +31,7 @@ from mapgen.sim.level0env import Level0Config, reset, step, with_order
 from mapgen.sim.level0hook import Level0Hook, _order_of, gun_recoils
 from mapgen.sim.level1env import Level1Env, _with_orders, carry_out_throw, no_orders
 from mapgen.sim.settings import DEFAULT_KNOBS
-from mapgen.sim.sightfield import grid_of
+from mapgen.sim.sightfield import grid_of, line_clear
 from tests.sim import parity_world
 from tests.sim.test_hullfield import _boxes, _field
 
@@ -74,6 +74,42 @@ def test_the_eye_goes_to_fourteen_units_above_the_ledge_and_the_body_keeps_its_s
     for i in range(20):
         folded = _step(folded, 1.0 + DT * i, False)
     assert float(folded.eye) == STAND_EYE_HEIGHT
+
+
+def _by_lines(grid: Any, feet: Any) -> tuple[Any, Any]:
+    """`bipod.deploy` of a bot that is not prone and looks along x, with a whole line of the field for each question."""
+
+    def ahead(height: float) -> Any:
+        gun = feet + jnp.array([0.0, 0.0, height])
+        return line_clear(grid, gun, gun + jnp.array([2.0 * bipod.LENGTH, 0.0, 0.0]))
+
+    def down(top: float, bottom: float) -> Any:
+        return line_clear(grid, *(feet + jnp.array([bipod.LENGTH, 0.0, z]) for z in (top, bottom)))
+
+    can, eye = jnp.bool_(False), jnp.float32(0.0)
+    for gun in reversed(bipod._HEIGHTS):
+        box = gun - bipod.BOX_HALF
+        depths = [down(box, box - depth) for depth in range(1, 7)]
+        rests = ahead(gun) & down(gun + bipod.BOX_HALF, box) & ~depths[-1]
+        fell = jnp.argmin(jnp.stack(depths))
+        can, eye = can | rests, jnp.where(rests, box - fell + bipod.EYE_ABOVE_LEDGE, eye)
+    return can, eye
+
+
+@pytest.mark.parametrize("top", [22.0, 37.0, 50.0])
+def test_the_search_for_the_ledge_reads_few_points_and_finds_what_whole_lines_find(top: float) -> None:
+    solid, origin = _ledge(top)
+    rises = jnp.arange(-14.0, 14.0, 0.7)
+    feet = jnp.stack([jnp.zeros_like(rises), jnp.zeros_like(rises), rises], axis=-1)
+    can, eye = jax.vmap(lambda at: _by_lines((solid, origin), at))(feet)
+    assert bool(can.any())
+    assert not bool(can.all())
+    # The second form is the field of several maps with the map's index, as level 0 passes it.
+    for grid in ((solid, origin), (jnp.stack([jnp.zeros_like(solid), solid]), jnp.stack([origin, origin]), 1)):
+        found, height = jax.vmap(lambda at, grid=grid: bipod.deploy(grid, at, 0.0, False))(feet)
+        np.testing.assert_array_equal(np.asarray(found), np.asarray(can))
+        np.testing.assert_allclose(np.asarray(height)[np.asarray(can)], np.asarray(eye)[np.asarray(can)])
+    assert bipod.READS < 200
 
 
 def test_a_bot_that_looks_away_from_the_ledge_does_not_deploy() -> None:
