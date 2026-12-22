@@ -146,6 +146,19 @@ class JaxExplosives(ExplosiveSettings):
         moved = jnp.concatenate([flat[last], (point[2] + under[last] - under[0])[None]])
         return jnp.where(last > 0, moved, point), jnp.where(last > 0, where[last], area)
 
+    def _carry(self, leaves: Any, points: Any, targets: Any, carried: Any) -> tuple[Any, Any]:
+        """The landing points and areas of all command slots after the grenades of the slots `leaves` left the hand,
+        each `carried` (x, y) by its thrower. It shifts one grenade a pass: most ticks have none, so they cost none."""
+
+        def shift(loop: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
+            left, points, targets = loop
+            i = jnp.argmax(left)
+            point, where = self._shift(points[i], targets[i], carried[i])
+            return left.at[i].set(False), points.at[i].set(point), targets.at[i].set(where.astype(targets.dtype))
+
+        _, points, targets = jax.lax.while_loop(lambda loop: loop[0].any(), shift, (leaves, points, targets))
+        return points, targets
+
     def trace_key(self) -> Hashable:
         return (
             self.features,
@@ -478,6 +491,15 @@ class JaxExplosives(ExplosiveSettings):
             # dead a tick ago has none, so a respawn is not a move.
             steps = positions[:, :2] - own["stood_at"][:, :2]
             velocity = jnp.where(alive[:, None] & jnp.isfinite(steps), steps / TICK, 0.0)
+            assert land_release is not None
+            assert land_air is not None
+            leaves = (
+                live & (own["command_state"] == PENDING) & (own["command_kind"] != LAUNCHER) & (land_release == tick)
+            )
+            if local is not None:
+                leaves = leaves & ~local
+            carried = velocity[own["command_agent"]] * land_air[:, None]
+            land_point, targets = self._carry(leaves, land_point, targets, carried)
         launcher = self.features.launcher
         command_tick = own["command_tick"]
         if launcher:
@@ -579,13 +601,6 @@ class JaxExplosives(ExplosiveSettings):
                     jnp.where(taken, tick + self._land_release[entry], land_release[i])
                 )
                 land_air = land_air.at[i].set(jnp.where(taken, self._land_air[entry], land_air[i]))
-                leaves = live & (state[i] == PENDING) & (kind != LAUNCHER) & (land_release[i] == tick)
-                if local is not None:
-                    leaves = leaves & ~local[i]
-                point, where = self._shift(land_point[i], target, velocity[agent] * land_air[i])
-                land_point = land_point.at[i].set(jnp.where(leaves, point, land_point[i]))
-                target = jnp.where(leaves, where, target)
-                targets = targets.at[i].set(jnp.where(leaves, where, targets[i]))
             if launcher:
                 fires = lands & ~thrown
                 stop, point, where, armed, speed = flight
