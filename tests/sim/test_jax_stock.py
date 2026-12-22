@@ -212,6 +212,7 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
             "head_error": j.HEAD_ERROR,
         },
         "fire": {"steady": [list(p) for p in j.STEADY], "point_blank": j.POINT_BLANK},
+        "head": {"still": j.HEAD_STILL, "renews": list(j.HEAD_RENEWS)},
         "hearing": {
             "shot_chance": j.SHOT_CHANCE,
             "shot_range": j.SHOT_RANGE,
@@ -467,6 +468,44 @@ def test_the_first_shot_waits_for_the_recognition_the_delay_and_a_still_head() -
     assert [float(steady_seconds(d)) for d in (100.0, 500.0, 1750.0, 3000.0, 5000.0)] == pytest.approx(
         [0.0, 0.3, 0.525, 0.75, 0.75]
     )
+
+
+def _watch(bots: _Bots, places: list[int]) -> list[float]:
+    """How many units off bot 1 aims in each decision, with the attacker it sees in one area of `places` at each."""
+    off = []
+    for i, area in enumerate(places):
+        bots.call(QUIET + i / 10, attacker=area, seen_by=(0,))
+        off.append(float(bots.state.off[0]))
+    return off
+
+
+def test_a_head_that_turned_fast_brings_the_error_of_a_moving_head_back() -> None:
+    # The bot stands between areas 3 and 7, so the change of area turns its head by half a circle.
+    off = _watch(_Bots(_hold_map()), [3] * 80 + [7] * 30)
+    assert max(off[70:80]) < 1.0
+    # The head needs its tracking time to get there: no jump at once, and the largest error after some decisions.
+    assert off[80] < 10.0
+    assert 25.0 < max(off[80:90]) <= 50.0
+    assert max(abs(o) for o in off[100:]) < 5.0
+
+
+def test_a_head_that_turns_slowly_stays_still() -> None:
+    bots, off = _Bots(_hold_map()), []
+    for i in range(110):
+        # Along the line of sight: the distance changes and the direction does not.
+        bots.call(QUIET + i / 10, attacker=3, seen_by=(0,), moved=20.0 * max(i - 80, 0))
+        off.append(float(bots.state.off[0]))
+    assert max(off[80:]) < 1.0
+
+
+def test_the_aim_follows_the_settling_error_with_the_lag_of_the_head() -> None:
+    server: dict[str, Any] = {n: pair[1] for n, pair in STOCK_SETTINGS.items()}
+    off = _watch(_Bots(_hold_map(), **server), [3] * 60)
+    wanted = [float(aim_offset(OURS, 1000.0, 1.0, i / 10, 9.0)) for i in range(60)]
+    # The head follows with a lag: where the error alone would be gone, a rest is left, and a second later it is gone.
+    gone = next(i for i, w in enumerate(wanted) if w == 0.0)
+    assert off[gone] > 1.0
+    assert max(abs(o) for o in off[gone + 10 :]) < 1.0
 
 
 def _shots(bots: _Bots, seconds: float) -> list[bool]:

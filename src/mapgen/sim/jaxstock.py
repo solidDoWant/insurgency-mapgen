@@ -145,6 +145,12 @@ HULL_UP: Final = 0.5
 # The hit group in the orders of the bots. Their `aim_error` starts from its middle.
 GUT: Final = bullet_damage.HIT_GROUPS.index("stomach")
 _SLACK = 1e-3
+# A head that turns faster than this, in degrees a second to the side or up, is not still
+# (`nb_head_aim_steady_max_rate`, `PlayerBody::Upkeep`): the aim is `HEAD_ERROR` off again.
+HEAD_STILL: Final = 100.0
+# The head follows the point the bot wants to aim at. After each `StockSettings.tracking` seconds, times a draw between
+# these two, it gets the speed that takes it there in `tracking` seconds.
+HEAD_RENEWS: Final = (0.8, 1.2)
 # What a bot does: nothing, guard a spawn point, look at a place, hold a hiding spot of the point, fight.
 IDLE, GUARD, LOOK, RETAKE, COMBAT = range(5)
 _DRAWS = 9
@@ -157,6 +163,7 @@ class StockSettings(NamedTuple):
     aim_far: Any  # ... and at `AIM_FAR` units; a straight line through both
     settle_near: Any  # seconds in sight after which that error is gone, at no distance ...
     settle_far: Any  # ... and at `AIM_FAR` units
+    tracking: Any  # seconds in which its head comes to where it wants to aim
     recognise: Any  # seconds until it recognises a target it sees
     attack_delay: Any  # seconds from then to its first shot, times the factor of the range:
     delay_hip: Any  # up to `HIP_RANGE`
@@ -177,6 +184,7 @@ STOCK_SETTINGS: Final[dict[str, tuple[float, float]]] = {
     "aim_far": (120.0, 45.0),
     "settle_near": (0.85, 0.85),
     "settle_far": (9.0, 8.0),
+    "tracking": (0.45, 0.4),
     "recognise": (0.08, 0.8),
     "attack_delay": (1.0, 0.75),
     "delay_hip": (0.07, 0.75),
@@ -196,6 +204,7 @@ STOCK_CVARS: Final[dict[str, str]] = {
     "aim_far": "bot_attack_aimpenalty_amt_far",
     "settle_near": "bot_attack_aimpenalty_time_close",
     "settle_far": "bot_attack_aimpenalty_time_far",
+    "tracking": "bot_aim_aimtracking_base",
     "recognise": "bot_vis_recognizetime_base",
     "attack_delay": "bot_attackdelay_base",
     "delay_hip": "bot_attackdelay_frac_hipfirerange",
@@ -301,6 +310,11 @@ class StockState(NamedTuple):
     steady: Any  # when its wait for the next burst began
     burst: Any  # when its burst began, NaN outside one
     burst_end: Any
+    still: Any  # when its head last turned fast
+    off: Any  # units: how far off its aim is now ...
+    drift: Any  # ... and how fast that changes, in units a second ...
+    renew_at: Any  # ... until this time
+    bearing: Any  # P x 2: the yaw and pitch in degrees to its target at the last call
     crouches: Any  # bool: it crouches while it sees this target
 
 
@@ -333,6 +347,11 @@ def stock_state(players: int, agents: int | None = None) -> StockState:
         steady=jnp.zeros(players, jnp.float32),
         burst=jnp.full(players, jnp.nan, jnp.float32),
         burst_end=jnp.zeros(players, jnp.float32),
+        still=jnp.full(players, -jnp.inf, jnp.float32),
+        off=jnp.zeros(players, jnp.float32),
+        drift=jnp.zeros(players, jnp.float32),
+        renew_at=jnp.full(players, -jnp.inf, jnp.float32),
+        bearing=jnp.zeros((players, 2), jnp.float32),
         crouches=jnp.zeros(players, jnp.bool_),
     )
 
@@ -580,7 +599,18 @@ class _Aim(NamedTuple):
     steady: Any
     burst: Any
     burst_end: Any
+    still: Any
+    off: Any
+    drift: Any
+    renew_at: Any
+    bearing: Any
     crouches: Any
+
+
+def bearings(line: Any) -> Any:
+    """The yaw and pitch in degrees of each vector of `line` (P x 3)."""
+    flat = jnp.hypot(line[:, 0], line[:, 1])
+    return jnp.degrees(jnp.stack([jnp.arctan2(line[:, 1], line[:, 0]), jnp.arctan2(line[:, 2], flat)], axis=1))
 
 
 def _shoot(  # noqa: PLR0917 - the pieces of one call
@@ -588,7 +618,7 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
     state: StockState,
     settings: StockSettings,
     target: Any,
-    distance: Any,
+    line: Any,
     light: Any,
     stance: Any,
     seen_for: Any,
@@ -598,14 +628,14 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
     pitch)."""
     has = target >= 0
     new = has & (target != state.target)
+    distance = jnp.linalg.norm(line, axis=1)
     since = jnp.where(new, now, state.since)
     steady = jnp.where(new, now, state.steady)
     burst = jnp.where(new | ~has, jnp.nan, state.burst)
     # After a burst the bot waits as long again before the next.
     ends = ~jnp.isnan(burst) & (now >= state.burst_end - _SLACK)
     burst, steady = jnp.where(ends, jnp.nan, burst), jnp.where(ends, now, steady)
-    # The bot turns onto its target until its attack delay is over, and its head is still from then on: in the game a
-    # second burst starts without the error of the first.
+    # A burst waits for a still head after the attack delay.
     aimed = since + first_shot_delay(settings, distance)
     ready = now - jnp.maximum(steady, aimed) >= steady_seconds(distance) - _SLACK
     starts = has & ready & jnp.isnan(burst)
@@ -614,8 +644,21 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
     burst_end = jnp.where(starts, now + length, state.burst_end)
     fires = has & ~jnp.isnan(burst)
     crouches = jnp.where(new, draws[:, 1] < CROUCH_SHARE, state.crouches)
-    off = aim_offset(settings, distance, light, seen_for, now - aimed)
-    aim = _Aim(target.astype(jnp.int32), since, steady, burst, burst_end, crouches)
+    passed = jnp.where(jnp.isnan(state.time), 0.0, now - state.time)
+    bearing = bearings(line)
+    turned = jnp.abs((bearing - state.bearing + 180.0) % 360.0 - 180.0).max(axis=1)
+    fast = has & ~new & (turned > HEAD_STILL * passed + _SLACK)
+    still = jnp.where(new, -jnp.inf, jnp.where(fast, now, state.still))
+    # The bot turns to its target once it has recognised it, and its head is still after that turn. In the game's runs
+    # the first round left 0.93 s after the last fast turn (the median of 70 tries, quartiles 0.73 and 1.11).
+    wanted = aim_offset(settings, distance, light, seen_for, now - jnp.maximum(since + settings.recognise, still))
+    off = jnp.where(new, wanted, state.off + state.drift * passed)
+    renews = new | (now >= state.renew_at - _SLACK)
+    drift = jnp.where(renews, (wanted - off) / settings.tracking, state.drift)
+    renew_at = jnp.where(renews, now + settings.tracking * _between(HEAD_RENEWS, draws[:, 2]), state.renew_at)
+    aim = _Aim(
+        target.astype(jnp.int32), since, steady, burst, burst_end, still, off, drift, renew_at, bearing, crouches
+    )
     return fires, aim_error(distance, stance, off), aim
 
 
@@ -788,11 +831,11 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         state,
         settings,
         target,
-        jnp.sqrt(obs.squared_distance[who]),
+        obs.positions[nearest] - obs.positions[obs.players],
         facts.agent_light[nearest],
         facts.agent_stance[nearest],
         know.seen_for[who],
-        draws[:, 7:9],
+        jnp.concatenate([draws[:, 7:9], jax.random.uniform(jax.random.fold_in(key, 2), (count, 1))], axis=1),
     )
     calm = jnp.ones(count, jnp.bool_) if obs.suppression is None else obs.suppression < STANDS_FROM
     orders = TeamOrders(
