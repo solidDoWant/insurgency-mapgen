@@ -1015,10 +1015,6 @@ def _map_explosives(shared: _MapTables) -> ExplosiveTables:
     a table of every pair of areas would take gigabytes."""
     if shared.explosives is None:
         sim = shared.played
-        if sim.bsp_path is None:
-            raise Level2EnvError(
-                "a stage with explosives on needs the explosive tables of the map, or a map with a BSP"
-            )
         index = {a.id: i for i, a in enumerate(sim.areas)}
         zones = np.unique(np.asarray(shared.tables.zone))
         targets = np.asarray([index[int(a)] for a in zones if a >= 0], np.int64)
