@@ -44,23 +44,52 @@ def descendants(pid: int) -> list[int]:
     return found
 
 
+def state(pid: int) -> tuple[str, int]:
+    """The state letter of a process in /proc and its parent; ("Z", 0) when it is gone."""
+    try:
+        letter, parent = pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[:2]
+    except OSError:
+        return "Z", 0
+    return letter, int(parent)
+
+
 def alive(pid: int) -> bool:
     """True while `pid` runs (a zombie, ended but not yet reaped, counts as ended)."""
-    try:
-        return pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
-    except OSError:
-        return False
+    return state(pid)[0] != "Z"
+
+
+def kill_tree(pid: int, spare: int = 0) -> None:
+    """Kill a process and every process below it, but not `spare` and what is below that.
+
+    Each process is stopped before its children are listed. Otherwise one that starts a child between the listing
+    and the kill leaves that child running, and the child holds the output of the gate.
+    """
+    found: list[int] = []
+    todo = [pid]
+    while todo:
+        for new in todo:
+            try:
+                os.kill(new, signal.SIGSTOP)
+            except ProcessLookupError:
+                continue
+            found.append(new)
+            deadline = time.monotonic() + 30
+            while state(new)[0] not in "TZ" and time.monotonic() < deadline:
+                time.sleep(0.001)
+        spared = {spare, *descendants(spare)} if spare else set()
+        todo = [p for p in descendants(pid) if p not in spared and p not in found and alive(p)]
+    for one in found:
+        try:
+            os.kill(one, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 def stop(process: subprocess.Popen[str]) -> None:
     """Kill a gate and every process below it (its heartbeat and its command), then reap it. A test that
     fails or times out would otherwise leave them running, holding the output of the stage that runs the tests."""
-    running = [process.pid, *descendants(process.pid)] if process.poll() is None else []
-    for pid in running:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+    if process.poll() is None:
+        kill_tree(process.pid)
     process.communicate(timeout=30)
 
 
@@ -230,25 +259,24 @@ class MemoryGate(unittest.TestCase):
         finally:
             del os.environ["NAP"]
         self.wait_registered(gate, "killed")
-        # The run file is written just before the heartbeat subshell starts, so wait for the subshell.
+        # The heartbeat subshell starts before the command, so it is there once the command has logged its start. From
+        # then on it is the gate's only child with the gate's own command line (a child it starts has that too, until it
+        # runs its program).
         deadline = time.monotonic() + 30
-        while True:
-            heartbeat = [
-                pid
-                for pid in descendants(gate.pid)
-                if alive(pid)
-                and pathlib.Path(f"/proc/{pid}/cmdline").read_bytes()
-                == pathlib.Path(f"/proc/{gate.pid}/cmdline").read_bytes()
-            ]
-            if heartbeat or time.monotonic() > deadline:
-                break
-            time.sleep(0.05)
+        while not self.log.exists() or "start killed" not in self.log.read_text():
+            self.assertLess(time.monotonic(), deadline, "the command never started")
+            time.sleep(0.01)
+        heartbeat = [
+            pid
+            for pid in descendants(gate.pid)
+            if state(pid)[1] == gate.pid
+            and alive(pid)
+            and pathlib.Path(f"/proc/{pid}/cmdline").read_bytes()
+            == pathlib.Path(f"/proc/{gate.pid}/cmdline").read_bytes()
+        ]
         self.assertEqual(len(heartbeat), 1, "the gate has one heartbeat subshell")
         # The gate and its command are killed, as a hang guard kills them; the heartbeat has to notice.
-        spared = {heartbeat[0], *descendants(heartbeat[0])}
-        for pid in [gate.pid, *descendants(gate.pid)]:
-            if pid not in spared:
-                os.kill(pid, signal.SIGKILL)
+        kill_tree(gate.pid, spare=heartbeat[0])
         gate.wait(timeout=30)
         deadline = time.monotonic() + 15
         try:
