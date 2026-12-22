@@ -29,10 +29,15 @@ def _idle(obs: TeamObservations, state: Any, params: Any, key: Any) -> tuple[Tea
 
 
 def _batch(
-    attackers: tuple[int, ...], *, summary: bool = True, footsteps: bool = False, defender: tuple[int, ...] = (SHOOTER,)
+    attackers: tuple[int, ...],
+    *,
+    summary: bool = True,
+    footsteps: bool = False,
+    defender: tuple[int, ...] = (SHOOTER,),
+    shift: tuple[float, float] = (0.0, 0.0),
 ) -> JaxBatch:
     agents = [AgentSpec(ATTACK, ((a,),)) for a in attackers] + [AgentSpec(DEFEND, (defender,))]
-    sim_map = corridor_map(sight=4)
+    sim_map = corridor_map(shift, sight=4)
     init = lambda players: jnp.zeros(players, jnp.float32)  # noqa: E731
     teams = {ATTACK: JaxTeam(_idle, init, jnp.float32(0)), DEFEND: JaxTeam(_idle, init, jnp.float32(0))}
     return JaxBatch(
@@ -61,6 +66,14 @@ def test_fire_that_a_player_of_the_team_perceived_is_in_the_summary_of_its_area(
     # The observer sees the impact at the target; area ids run 1 to 10, so the target's index is 5.
     assert np.all(fire[:, TARGET - 1] > 0.0)
     assert np.all(fire >= 0.0)
+
+
+def test_a_second_map_with_as_many_areas_reads_its_own_areas() -> None:
+    """The two maps share one compiled program, and the second lies far east of the first."""
+    first, second = _batch((TARGET, OBSERVER)), _batch((TARGET, OBSERVER), shift=(5000.0, 0.0))
+    assert first._loop_key(None, False, first._loop_args()) == second._loop_key(None, False, second._loop_args())
+    _fire(first)
+    assert np.all(_fire(second)[:, TARGET - 1] > 0.0)
 
 
 def test_fire_that_no_player_of_the_team_perceived_is_not_in_the_summary() -> None:

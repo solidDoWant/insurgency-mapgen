@@ -4446,6 +4446,8 @@ class JaxEngagement:
             *(() if self.secondaries is None else (self._secondary_rows,)),
             *(() if self.kit_table is None else ("kits",)),
             *(() if self._bullets is None else ("bullets", *self._bullets.trace_key())),
+            # Only a batch with teammates looks for one in the line of fire.
+            getattr(self, "_has_mates", None),
         )
 
     def inner_owners(self) -> tuple[object, ...]:
@@ -4835,6 +4837,8 @@ class JaxPolicies:
         """Each team's empty recent fire per area; none with the summary off."""
         if not self.recent_fire:
             return {}
+        # An attribute, so it is an input of the program: maps with as many areas share one program.
+        self._area_centers = jnp.asarray(batch.geometry.centers, jnp.float32)
         empty = np.asarray(fireperception.empty_area_fire(len(batch.geometry.ids)))
         kinds = [_AREA_FIRE, _AREA_PASS] + ([_AREA_STEP] if self.footsteps else [])
         names = [f"{kind}{team}" for kind in kinds for team in self._players]
@@ -5434,7 +5438,7 @@ class JaxPolicies:
         position) and each seen teammate hit (at the teammate). Nothing reaches it that no player perceived.
         Apart from it, the rounds that passed close (at the player, because the sound has no distance) and the heard
         steps of enemies (once a second, at their noisy place)."""
-        centers = jnp.asarray(batch.geometry.centers, jnp.float32)
+        centers = self._area_centers
         now = jnp.asarray(tick, jnp.float32) * jnp.float32(TICK)
         out: State = {}
         for team, players in self._players.items():
