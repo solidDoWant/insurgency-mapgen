@@ -29,6 +29,8 @@ def _table() -> lr.RecoilTable:
     one = jnp.float32(0.0)
     fields: dict[str, Any] = dict.fromkeys(lr.RecoilTable._fields, one)
     fields.update(vertical=zero, lateral=zero, aim_punch=zero, spread=jnp.float32(SPREAD_DEGREES))
+    # The disc is as high as it is wide, as `BulletHits.tick` takes it by default.
+    fields.update(spread_pitch=one + 1.0)
     return lr.RecoilTable(**fields)
 
 
@@ -145,7 +147,8 @@ def test_blind_shooters_and_armour_apply_to_every_pellet() -> None:
     bare = np.asarray(bullets.tick(**args)[0])[1]
     armour = jnp.full((3, len(HIT_GROUPS)), 0.5, jnp.float32)
     bullets, args = _three_agents([12, 1, 1], pellets=jnp.asarray([12, 1, 1]), armour=armour)
-    assert np.asarray(bullets.tick(**args)[0])[1] == pytest.approx(0.5 * bare, rel=1e-5)
+    # Each pellet's health is rounded on its own, with and without the armour: at most 0.75 a pellet between the two.
+    assert np.asarray(bullets.tick(**args)[0])[1] == pytest.approx(0.5 * bare, abs=0.75 * 12)
 
 
 @pytest.mark.parametrize("slots", [[0, 1, 1], [1, 1]])
