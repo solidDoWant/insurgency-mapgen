@@ -18,6 +18,7 @@ from mapgen.sim.explosive_use import GONE_OFF, ExplosiveCommand, ExplosiveFeatur
 from mapgen.sim.explosives import LAND_HEIGHT
 from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies
 from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.test_batch_reload_throw import _alive_after, _batch, _team
 from tests.sim.test_grenadeexam import FLOOR, _box, _mesh
@@ -69,7 +70,8 @@ def _world(
     victim: int = 6,
 ) -> JaxBatch:
     """One of each kind in the hand of the agent in area 1, on a floor with `boxes`. It asks for a throw of `kind` at
-    `area` (None: it asks for none, and `commands` are the scripted throws). The features are level 1's."""
+    `area` (None: it asks for none, and `commands` are the scripted throws). The features and
+    the launcher's spread are level 1's."""
     sim = corridor_map()
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((victim,),))]
     mesh = _mesh(FLOOR, *(_box(*b) for b in boxes))
@@ -84,6 +86,7 @@ def _world(
             commands,
             features=features,
             policy_throws=True,
+            launcher_spread=INTERIM_LAUNCHER_SPREAD,
         ),
     )
     return JaxBatch(sim, agents, seed=3, rounds=1, time_limit=12.0, hooks=hooks, ends_on_arrival=False)
