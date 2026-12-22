@@ -82,6 +82,21 @@ def test_the_nearest_area_is_the_first_of_equally_near_ones_and_none_for_no_poin
     assert nearest_area(points, centers).tolist() == [1, 3, -1]
 
 
+def test_the_reports_are_the_same_after_a_save_and_a_load() -> None:
+    first, second = SoundReports(), SoundReports()
+    for now in (0.0, 1.0):
+        fire = {"area_fire.2": np.asarray([[1.0, 4.0 * (now + 1.0)]], np.float32)}
+        first.record(now, team_sounds(fire, 2, np.arange(6.0).reshape(2, 3)), 0.0)
+    arrays: dict[str, np.ndarray[Any, Any]] = {}
+    times = first.save(arrays, "sounds")
+    second.load(arrays, "sounds", times)
+    for now in (1.0, 2.0):
+        one, other = (reports.delivered(now, 1.0, 0.0, [1, 2, 0]) for reports in (first, second))
+        assert np.asarray(one.amount)[0, 0, FIRE] == 4.0 * now
+        for a, b in zip(one, other, strict=True):
+            np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+
+
 def test_a_saved_state_goes_on_with_what_was_heard() -> None:
     env, other = (_env(report_delay=1.0, report_drop=0.0) for _ in range(2))
     _put(env, env.attack_team, 3, 5.0)
