@@ -15,7 +15,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import level2env
+from mapgen.sim import jaxstock, level2env
 from mapgen.sim.constants import TICK
 from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.kits import kit_guns
@@ -70,6 +70,14 @@ def _line(distance: float, light: float) -> SimMap:
     return with_rays_like_nav(SimMap("line", 2, (area(1, 0.0), area(2, distance)), edges, sees, (stage,)))
 
 
+def _bots_of_the_game_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The game's bots of these runs had this gun and stood or crouched. As many simulated ones hold each of the two
+    postures from start to end, so both rates come from enough tries."""
+    monkeypatch.setattr(level2env, "defender_weapons", lambda count: ["weapon_aks74u"] * count)
+    monkeypatch.setattr(jaxstock, "POSTURES", tuple((far, (0.5, 0.5, 0.0)) for far, _ in jaxstock.POSTURES))
+    monkeypatch.setattr(jaxstock, "POSTURE_AGAIN", 0.0)
+
+
 @pytest.mark.parametrize("light", ["bright", "dark"])
 @pytest.mark.parametrize("distance", [300, 1000, 2500])
 def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
@@ -77,7 +85,7 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
 ) -> None:
     rows = {v["name"]: v for v in json.loads(GOLDEN.read_text())["values"]}
     golden = rows[f"stock_fire.{light}.{distance}.hits_per_shot"]
-    monkeypatch.setattr(level2env, "defender_weapons", lambda count: ["weapon_aks74u"] * count)
+    _bots_of_the_game_runs(monkeypatch)
     config = Level2Config(
         stage=LEVEL2_STAGES[1], attackers=1, defenders=1, rounds=ROUNDS, stock_defenders=True, time_limit=60.0
     )
@@ -116,7 +124,7 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
         held[np.asarray(batch.hook_state[0][stance])[:, 0], np.arange(ROUNDS)] += np.where(counts, leave, 0)
         punch = np.maximum(punch, np.asarray(batch.state["aim_punch"]).max(axis=0))
     assert shots.sum() > 25 * ROUNDS
-    # The game's bots of these runs stood or crouched, so the simulated ones that lie do not count.
+    assert held[STANCES.index("prone")].sum() == 0
     game, share = golden["expected"], CROUCHED[light, distance]
     parts = [(share, 2 * held[1] > shots), (1.0 - share, 2 * held[0] > shots)]
     rate = sum(part * hits[who].sum() / shots[who].sum() for part, who in parts)
