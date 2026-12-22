@@ -163,3 +163,37 @@ Download `measure.json` from the build. Its `stock_fire` section has one row for
 The `stock_fire_settings` section has one row for each bot setting. `asked` is the value of our servers, and `value` is the value that the game had in the run. If `kept` is false in a row, the bot did not play with the value of our servers. The difficulty of the bots (`ins_bot_difficulty`) is 1, which is normal.
 
 If a try failed, `engine-stock-fire.log` has a `measure_failed` line with the reason.
+
+## Measure the movement
+
+Add `"movement": true` to `options.json` to measure how the speed of a player follows the keys:
+
+```json
+{"map_name": "fixture_measure", "weapons": {...}, "theater": "NAME", "movement": true}
+```
+
+The weapons are fixed: `weapon_m4a1` plays every case, and `weapon_m1014` plays only the stop. If one of them is not in the theater that the server plays, the check stops at once with the error `the movement run needs NAME: not in the theater the server plays`.
+
+The check does all its usual runs too. The option adds one run, `movement`, of about 1 minute. This time is an estimate.
+
+Download `measure.json` from the build. Its `movement` section has one row for each weapon, case and phase. A phase is a part of a case in which the puppet holds the same keys. Each number has the value of every try (`values`) and the median (`median`). Speeds are in units per second, and times are in game seconds from the start of the phase.
+
+| Case and phase | What the puppet does | Numbers to read |
+|---|---|---|
+| `sights` / `sights` | Runs forward with the sights up | `end_speed` |
+| `reload` / `reload` | Runs forward while it reloads | `end_speed` |
+| `stop` / `release` | Lets go of forward at full run | `seconds`, `distance` |
+| `reversal` / `right` | Steps left at full speed, then presses right | `turn_seconds`, `seconds` |
+| `sprint_release` / `run` | Lets go of sprint and holds forward | `start_speed`, `end_speed`, `seconds` |
+| `sprint_side` / `sprint_side` | Holds sprint and only a side key | `end_speed` |
+| `sprint_back` / `sprint_back` | Holds sprint and only back | `end_speed` |
+| `prone` / `prone` | Goes prone with forward held | `prone_seconds`, `distance`, `low_speed`, `end_speed` |
+| `crawl_fire` / `fire` | Crawls, then holds fire too | `low_speed`, `shot_seconds`, `shot_speed` |
+| `hit` / `leg` and `hit` / `chest` | Takes a bullet in the leg while it runs, then one in the chest | `low_speed`, `seconds`, `end_speed` |
+
+- `end_speed` is the steady speed at the end of the phase, and `low_speed` is the lowest speed of the phase.
+- `seconds` and `distance` are the time and the path until the speed is steady. If the speed still changed at the end of the phase, they are null.
+- `turn_seconds` is the time until the puppet no longer moves in its old direction.
+- If a state held to the end of the phase, its number (`sights` or `reload`) is 1. If `reload` is 0 in the case `reload`, do not use its `end_speed`, because the reload ended too early.
+
+If a try failed, `engine-movement.log` has a `measure_failed` line with the reason. The log also has the position and the velocity of the player for each command (the `measure move` lines).

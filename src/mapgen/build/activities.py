@@ -1761,6 +1761,10 @@ class BuildActivities:
             ec.check_ammo_theater(
                 [record.name for record in sections["weapons"]], [record.name for record in sections["player_gear"]]
             )
+        if request.movement:
+            if found is None:
+                raise ec.EngineCheckError("the movement run needs the server's theater, and the server has none")
+            ec.check_movement_theater([record.name for record in th.records(found)["weapons"]])
         lanes = ec.plan(
             request.weapons,
             slots,
@@ -1773,6 +1777,7 @@ class BuildActivities:
             ammo=request.ammo,
             combat=combat,
             stock_fire=request.stock_fire,
+            movement=request.movement,
         )
         nav = self._engine_nav(request.map_name, folder) if any(run.bots for lane in lanes for run in lane) else None
         return lanes, found, nav

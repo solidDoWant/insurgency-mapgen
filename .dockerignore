@@ -23,6 +23,7 @@
 !images/builder/sourcemod/mapgen_bounce.inc
 !images/builder/sourcemod/mapgen_ammo.inc
 !images/builder/sourcemod/mapgen_combat.inc
+!images/builder/sourcemod/mapgen_movement.inc
 !images/builder/sourcemod/mapgen_measure_cache.inc
 !images/builder/sourcemod/mapgen_measure_suppression.inc
 !images/builder/sourcemod/mapgen_light.inc

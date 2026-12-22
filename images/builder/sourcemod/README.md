@@ -170,6 +170,7 @@ The operator also takes the list of stock weapon upgrades that change magazines 
 - `mapgen_puppet_measure_damage_shots`: the shots at the chest of each damage try, 1 to 50. The default is 0: a try shoots each hit group until it hits it.
 - `mapgen_puppet_measure_damage_walls`: `1` makes each weapon fire at the wall stations in place of the distances and the armour items. The default is `0`.
 - `mapgen_puppet_measure_armour`: the theater gear names of the armour items that the damage target wears, separated by commas, 8 at most. The damage tries first run with no armour, then with each item in turn.
+- `mapgen_puppet_measure_movement`: the weapon classnames of the `movement` step, separated by commas, 8 at most. The default is empty, and then the step has no tries. See "Movement tries".
 - `mapgen_puppet_measure_launchers`: the launcher classnames of the `launcher_fire` step, separated by commas, 16 at most (for example `weapon_rpg7,weapon_at4,weapon_m203_he`). The default is empty, and then the run has no launcher tries. The plugin contains no launcher names. The code of the launcher tries is in `mapgen_pickup.inc`, after the pickup tries.
 - `mapgen_puppet_measure_pickup_held`: the firearm that the puppet holds in a pickup try. A load try picks this firearm up, and the drop_limit try drops it. Without it, the run has no pickup or drop tries.
 - `mapgen_puppet_measure_pickup_life`: the items whose time on the ground a drop_life try watches, separated by commas.
@@ -446,6 +447,24 @@ The ammunition tries measure how a gun holds and loads its rounds. The code is i
 - `ammo_pickup`: a `pickup_load` try with known magazines. A puppet keeps the magazines of its spawn kit and of earlier tries, and the picked-up gun can load those. So the plugin first empties the magazines of both ammo types. Then it gives the puppet 3 full magazines of the carried gun. The diagnostic line `measure_ammo_carry` shows both lists. The game drops no gun of the slot `secondary` at a death, and the TUG theater puts the SMGs in that slot. So the plugin makes the teammate drop its gun with `SDKHooks_DropWeapon` just before the death.
 
 If an `ammo_dry` or `ammo_hold` try fails, the plugin writes a line `measure_ammo_state` before `measure_failed`. It gives the step of the try (`step`), the seconds in that step (`elapsed`) and the state of the gun: `clip`, `chambered`, `reserve`, `in_reload` and `ready` (it can fire). It also gives the shots so far (`shots`), if a reload was seen (`reload_seen`), the rounds that went in (`loaded`), and the times of the fire press (`hold`) and of the end of the reload (`end`). The reader ignores this line.
+
+### Movement tries
+
+The code of these tries is in `mapgen_movement.inc`. They measure how the speed of a player follows its keys. To run them, set `mapgen_puppet_measure_steps` to `movement` and name the weapons in `mapgen_puppet_measure_movement`. The first weapon plays every case with 3 tries. The other weapons play only the case `stop`.
+
+The puppet stands 400 units north of `measure_damage_3000` and looks north. Each case has one or two phases. The puppet holds the same keys during a phase:
+
+- `sights`: forward with the aim button held, for 3 seconds.
+- `reload`: forward, with one press of reload at the start, for 2 seconds. Before the phase, the puppet fires one round, because a full magazine takes no reload.
+- `stop`: forward (`run`), then no key (`release`).
+- `reversal`: left (`left`), then right (`right`).
+- `sprint_release`: forward and sprint (`sprint`), then forward (`run`).
+- `sprint_side` and `sprint_back`: sprint with only left, or with only back.
+- `prone`: forward (`run`), then one press of prone with forward still held (`prone`).
+- `crawl_fire`: the puppet lies down and waits 1 second. Then it holds forward (`crawl`), and then forward and fire (`fire`).
+- `hit`: a second puppet of the team runs toward the measuring puppet from 1500 units (`run`). The measuring puppet shoots it in the leg (`leg`), and 3 seconds later in the chest (`chest`). The plugin raises the health of the runner first. If a bullet hits another part of the body, the phase is `stray`, and the puppet shoots again after 3 seconds.
+
+Each command of a phase writes a `measure move` line. A try that played all its phases writes a `measure move_end` line ([puppet protocol](../../../docs/dev/puppet-protocol.md#measurement-lines)). A try fails with `stance` when the puppet does not lie down or get up, and with `not_short` when its magazine stays full. A `hit` try fails with `no_teammate`, `target_gone`, or `no_hit` when the runner came too near before both hits.
 
 ### Pickup and drop tries
 

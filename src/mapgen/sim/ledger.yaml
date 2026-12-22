@@ -1280,7 +1280,7 @@ rows:
   - id: gun.sights_up
     rule: "Sights up is an action: it takes time to raise, slows movement and changes spread and recoil."
     source: not_modelled
-    value: "not an action. Only the zoom factor of the calibration path exists."
+    value: "not an action. Only the zoom factor of the calibration path exists. In the engine, a sideways step with the sights up is measured at 0.6 of its hip speed in each gait: run 61.2, crouched run 38.8, walk 28.8, crouched walk 16.5 (`sights_speed.side` in `tests/fixtures/engine_golden.json`)."
     implemented_at: []
     engine_check: none
     parity_case: none

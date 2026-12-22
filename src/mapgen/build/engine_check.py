@@ -53,7 +53,11 @@ play at the same time (a lane plays its runs one after the other):
 - ``stock-fire``: only when the check asks for it (``stock_fire_run``). One stock Insurgent bot, with the bot
   settings of the owner's servers (``mapgen.build.bot_settings``), and one still puppet: how the bot aims and
   fires after it first sees the puppet, at each range in a dark and a bright room. It goes after the
-  other runs that a check can ask for, on the lane with the least planned time.
+  other runs that a check can ask for, except ``movement``, on the lane with the least planned time.
+- ``movement``: only when the check asks for it (``movement_run``). The movement step with ``MOVEMENT_WEAPONS``:
+  how the speed follows the inputs with the sights up, in a reload, at a stop, a reversal and the end of a
+  sprint, while going prone, while firing in a crawl and after a hit. The runner of the hit case is a teammate
+  puppet, so the run starts two. It goes last, on the lane with the least planned time.
 - ``ladder``, after ``grenade`` on its round server: the ladder, crouch, lean and hit-group steps (``LADDER_STEPS``),
   with the kit of ``aim_range_weapon``.
 - ``light``: one stock Insurgent bot (``LIGHT_BOTS``) and one puppet. In each lit room of the fixture, the
@@ -108,6 +112,7 @@ from mapgen.build.aim_range import read_aim_range
 from mapgen.build.bot_settings import BOT_SETTINGS_FILE, settings_text
 from mapgen.build.measure import WEAPON_CLASSES, read_measurements
 from mapgen.build.measure_ammo import STEPS as AMMO_STEPS
+from mapgen.build.measure_movement import STEP as MOVEMENT_STEP
 from mapgen.build.measure_stock_fire import STEP as STOCK_FIRE_STEP
 from mapgen.build.playtest import MEASURE_FIXTURE, timescale_commands
 from mapgen.build.puppet_level0 import AimErrors
@@ -265,6 +270,10 @@ AMMO_PICKUPS = (
 )
 # The stock-fire run: how a stock Insurgent bot aims and fires after it sees the puppet.
 STOCK_FIRE_RUN = "stock-fire"
+# The movement run: the gun that plays every case, then a shotgun that weighs more, which plays only the stop.
+MOVEMENT_RUN = "movement"
+MOVEMENT_WEAPONS = ("weapon_m4a1", "weapon_m1014")
+MOVEMENT_PUPPETS = 2
 UNDERBARREL_HOSTS = ("weapon_akm", "weapon_enfield", "weapon_m16a4", "weapon_m4a1")
 # The steps a check can add with ``CombatRuleWork``, each in its own run: the slow-down of a hit runner, the
 # protection after a spawn and the health that a stock bot's bullets take at each value of ``bot_damage``.
@@ -306,6 +315,7 @@ RUN_NAMES = (
     SPAWN_PROTECTION_RUN,
     BOT_DAMAGE_RUN,
     STOCK_FIRE_RUN,
+    MOVEMENT_RUN,
 )
 # The plugin's last line of every run, the fire-control test's included, whether it passed or failed.
 MEASURE_END = "mapgen_puppet measure_done "
@@ -456,6 +466,8 @@ AMMO_SECONDS = 200
 # sight of about 3 (at most 20) and a watch of 10, about 900 game seconds at TIMESCALE. If every wait runs to its
 # end, the run takes 480 wall seconds, inside the worker's limit of 600.
 STOCK_FIRE_SECONDS = 230
+# Not yet measured: 33 tries of 4 to 12 game seconds, about 210 game seconds at TIMESCALE.
+MOVEMENT_SECONDS = 60
 
 
 # A theater name is the stem of a file under scripts/theaters; it is also a server console argument.
@@ -943,6 +955,7 @@ def plan(
     ammo: bool = False,
     combat: CombatRuleWork | None = None,
     stock_fire: bool = False,
+    movement: bool = False,
 ) -> list[list[EngineRun]]:
     """The lanes of one check; each lane is a list of runs played one after the other.
 
@@ -953,8 +966,8 @@ def plan(
     ``LIGHT_DEFAULT_ROUNDS``. ``cache`` adds the two cache runs after the light runs. ``burst`` adds the burst
     run of every weapon of the table (the lane with the least planned time takes it). ``reload_press`` adds
     the sprint-throw and underbarrel runs last, each on the lane with the least planned time so far. ``ammo``
-    adds the ammunition run, ``combat`` the combat rule runs and ``stock_fire`` the stock-fire run after them, in
-    the same way.
+    adds the ammunition run, ``combat`` the combat rule runs, ``stock_fire`` the stock-fire run and ``movement``
+    the movement run after them, in the same way.
     """
     names = check_weapons(weapons)
     light = _light_runs(light_rounds)
@@ -1040,6 +1053,7 @@ def plan(
         *([ammo_run()] if ammo else []),
         *(combat.runs() if combat is not None else []),
         *([stock_fire_run()] if stock_fire else []),
+        *([movement_run()] if movement else []),
     ]
     for run in asked:
         shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons, damage), n))
@@ -1082,6 +1096,28 @@ def stock_fire_run() -> EngineRun:
         convars=(("mapgen_puppet_measure", "1"), ("mapgen_puppet_measure_steps", STOCK_FIRE_STEP)),
         files=((BOT_SETTINGS_FILE, settings_text()),),
         bots=LIGHT_BOTS,
+    )
+
+
+def check_movement_theater(weapons: Sequence[str]) -> None:
+    """Raise ``EngineCheckError`` when the theater the server plays, with these weapon names, lacks a weapon of
+    the movement run: each of its tries would fail after minutes of play."""
+    known = {name.lower() for name in weapons}
+    unknown = [name for name in MOVEMENT_WEAPONS if name not in known]
+    if unknown:
+        raise EngineCheckError(f"the movement run needs {', '.join(unknown)}: not in the theater the server plays")
+
+
+def movement_run() -> EngineRun:
+    """The movement run: the movement step with its fixed weapons."""
+    return EngineRun(
+        name=MOVEMENT_RUN,
+        puppets=MOVEMENT_PUPPETS,
+        convars=(
+            ("mapgen_puppet_measure", "1"),
+            ("mapgen_puppet_measure_steps", MOVEMENT_STEP),
+            ("mapgen_puppet_measure_movement", ",".join(MOVEMENT_WEAPONS)),
+        ),
     )
 
 
@@ -1157,6 +1193,7 @@ FIXED_RUN_SECONDS = {
     SPAWN_PROTECTION_RUN: STEP_COST_SECONDS[SPAWN_PROTECTION_STEP],
     BOT_DAMAGE_RUN: STEP_COST_SECONDS[BOT_DAMAGE_STEP],
     STOCK_FIRE_RUN: STOCK_FIRE_SECONDS,
+    MOVEMENT_RUN: MOVEMENT_SECONDS,
 }
 
 

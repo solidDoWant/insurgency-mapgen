@@ -472,6 +472,7 @@ char COST_NAMES[][] = {"run_cmd", "game_frame"};
 #include "mapgen_bounce.inc"
 #include "mapgen_ammo.inc"
 #include "mapgen_combat.inc"
+#include "mapgen_movement.inc"
 #include "mapgen_fire_control.inc"
 #include "mapgen_door_state.inc"
 
@@ -950,6 +951,7 @@ public void Event_PlayerHurt(Event event, const char[] name, bool dontBroadcast)
     DamageHurt(victim, attacker, event.GetInt("hitgroup"), event.GetInt("dmg_health"));
     LauncherHurt(victim, event.GetInt("dmg_health"));
     CombatHurt(victim, attacker, event.GetInt("hitgroup"), event.GetInt("dmg_health"));
+    MoveHurt(victim, attacker, event.GetInt("hitgroup"));
     if (g_roundLive && victim != 0 && attacker != 0 && attacker != victim && IsPuppet(attacker))
     {
         // Every hit a puppet lands, so a check can count hits per shot against the weapon_fire lines.
