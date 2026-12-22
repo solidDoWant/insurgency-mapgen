@@ -65,7 +65,7 @@ def view_error(state: Level0State) -> Any:
     return level0env.map_episodes(angle, state)
 
 
-def followed(info: level0env.StepInfo, off: Any) -> Any:
+def followed(info: Any, off: Any) -> Any:
     """The share of each episode in which the bot's view was within `FOLLOW_ANGLE` of its target. A bot that
     spins and shoots hits now and then; it does not follow."""
     del info
