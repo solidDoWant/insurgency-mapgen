@@ -84,7 +84,7 @@ A stage advances on **two passes in a row** (answer 5, with the trainer's platea
 | Item | Rule |
 |---|---|
 | Actor | Carried whole to the next stage. |
-| Critic | New at every stage start. It reads a critic-only input that names the source. It trains alone on rollouts of the carried actor until its explained variance stops rising. Only then does the actor update. A carried critic predicted a return that the new stage did not pay. |
+| Critic | New at every stage start. It reads a critic-only input that names the source: the episode's reward weights, which weigh the value of each reward term. It trains alone on rollouts of the carried actor until its explained variance stops rising. Only then does the actor update. A carried critic predicted a return that the new stage did not pay. |
 | `log_std` | Reset at the first stage of each group (M1, A1). Carried within the group. This is a first rule with low confidence, and the hand-over test records what it does. |
 | Reload output | Gone. The reload is applied from the order, so no stage resets it. |
 | Rehearsal | 0.25 of the batch, drawn from the aggregates of finished groups and the finished skills of the current group, so at most about five sources. The advantage is standardised for each source. |

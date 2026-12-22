@@ -32,7 +32,7 @@ from mapgen.sim.examcache import ScriptedReference, stage_context
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Level0State, Observation, scripted_policy
 from mapgen.sim.level0exam import exam_config
-from mapgen.sim.rehearsal import Rehearsing, ppo_on_mix
+from mapgen.sim.rehearsal import Rehearsing, ppo_on_mix, warm_pending_critic
 from mapgen.sim.shootstage import shooting_gun
 from mapgen.sim.trainer import (
     TrainConfig,
@@ -124,18 +124,13 @@ class AimEnvironment(Rehearsing):
         return self.trainer._intent(params, obs)
 
     def start(self, checkpoint: bytes | None) -> _State:
-        return stage_start(self.trainer, "aim", checkpoint, self._with_initial_noise)
-
-    def _with_initial_noise(self, params: Any) -> Any:
-        """`params` with the noise of every Gaussian head (the move and the view) at its initial value. Without it
-        the noise the movement stage's PPO left in them would reach the aim stage: a view head noisy enough to turn
-        at the limit every tick never finds the target."""
-        log_std = params["params"]["log_std"]
-        fresh = jnp.full_like(log_std, self.config.initial_log_std)
-        return {**params, "params": {**params["params"], "log_std": fresh}}
+        state = stage_start(self.trainer, "aim", checkpoint)
+        self.carried = checkpoint is not None and state.step == 0
+        return state
 
     def step(self, state: _State, step: int) -> _State:
         key = jax.random.fold_in(self.base, step)
+        state = warm_pending_critic(self, state, key)
         skill = jnp.float32(-1.0) if state.aim_skill is None else state.aim_skill
         params, opt_state, self.logged = ppo_on_mix(
             self, self.trainer, state.params, state.opt_state, key, iteration=state.step, skill=skill
