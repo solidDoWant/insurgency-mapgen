@@ -43,11 +43,13 @@ from mapgen.sim.grenadeenv import (
     throw_speeds,
 )
 
-TABLE_VERSION: Final = 8
+TABLE_VERSION: Final = 9
 # Throws flown at once: bounds the memory of the flight (one row is about 6 KB of points).
 CHUNK: Final = 2048
 
 Floats = npt.NDArray[np.float64]
+# The numbers of a table: a whole map has millions of them, and the simulator plays them in single precision.
+Numbers = npt.NDArray[np.float32]
 
 
 class LandingTable(NamedTuple):
@@ -56,11 +58,11 @@ class LandingTable(NamedTuple):
 
     valid: npt.NDArray[np.bool_]
     geometry: npt.NDArray[np.int8]
-    landing: Floats  # (..., 3) where the flight ends
-    flight: Floats  # seconds from the release to the blast
-    cook: Floats  # seconds the armed grenade is held after the press
-    fuse: Floats  # the grenade's fuse (seconds)
-    air: Floats  # seconds from the release to the first touch, or to the blast when that comes first
+    landing: Numbers  # (..., 3) where the flight ends
+    flight: Numbers  # seconds from the release to the blast
+    cook: Numbers  # seconds the armed grenade is held after the press
+    fuse: Numbers  # the grenade's fuse (seconds)
+    air: Numbers  # seconds from the release to the first touch, or to the blast when that comes first
 
     def grenades(self) -> npt.NDArray[np.bool_]:
         """`valid` of the grenades alone: a charge (`c4`, the last kind) is thrown much less far."""
@@ -107,11 +109,9 @@ def build(
 
     valid = np.zeros(shape, np.bool_)
     geometry = np.full(shape, -1, np.int8)
-    landing = np.zeros((*shape, 3))
-    flight = np.zeros(shape)
-    cook = np.zeros(shape)
-    air = np.zeros(shape)
-    fuse = np.broadcast_to(np.asarray(ALL_FUSES, np.float64), shape).copy()
+    landing = np.zeros((*shape, 3), np.float32)
+    flight, cook, air = (np.zeros(shape, np.float32) for _ in range(3))
+    fuse = np.broadcast_to(np.asarray(ALL_FUSES, np.float32), shape).copy()
 
     # The geometry depends on the kind only through its gravity and its speed: find it once per pair and arc.
     by_arc: dict[tuple[float, float], npt.NDArray[np.int64]] = {}
