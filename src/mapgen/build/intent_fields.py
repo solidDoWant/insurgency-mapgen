@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Final
 
-# Field: the key of the wire's intent that carries it, which the plugin reads.
+# Field: the key of the wire's intent (or of the command around it) that carries it, which the plugin reads.
 READ: Final[dict[str, str]] = {
     # The brain turns the area into the next point of the way (`brain._wire_intent`): the plugin has no nav mesh.
     "move_to": "move_point",
@@ -26,6 +26,9 @@ READ: Final[dict[str, str]] = {
     "primitive_point": "primitive",
     "primitive_side": "primitive",
     "reload": "reload",
+    # `mapgen.build.puppet_throw` turns the kind and the area into view angles. A launcher is not fired yet.
+    "throw_kind": "throw",
+    "throw_area": "throw",
 }
 
 # Field: why no puppet needs it. These steer level 0 itself or the training, not the body.
@@ -38,8 +41,6 @@ NOT_NEEDED: Final[dict[str, str]] = {
 # Field: what a puppet does instead, because the plugin does not carry the order out yet.
 MISSING: Final[dict[str, str]] = {
     "pickup": "the brain never sets it; a puppet picks nothing up",
-    "throw_kind": "reaches the wire; a puppet throws nothing and fires no launcher",
-    "throw_area": "see throw_kind",
     "slide": "the brain drops it; a puppet neither sprints nor slides",
     "view_change": "the brain drops it; the plugin turns the view to the aim target with its own rule",
     "lean": "the brain drops it; a puppet stands upright",
@@ -49,4 +50,12 @@ MISSING: Final[dict[str, str]] = {
     "fire_mode": "the brain drops it; the plugin switches a gun that fires a burst to one round for each press",
     "prone": "the brain drops it; a puppet stands or crouches",
     "bipod": "the brain drops it; a puppet never deploys one",
+}
+
+# Orders of the simulator that are not in its intent, by the place that holds them, and what a puppet does.
+ELSEWHERE: Final[dict[str, str]] = {
+    "weapon light and laser": "`siderail_order` of `mapgen.sim.jaxbatch`: off from the start and no policy sets it",
+    "night vision goggles": "`night_vision_order` of `mapgen.sim.jaxbatch`: off from the start and no policy sets it",
+    "shouts": "`mapgen.sim.voiceperception`: come with a reload or a throw, without an order",
+    "sights": "no order in the simulator; a puppet shoots from the hip",
 }

@@ -1356,6 +1356,8 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     GetClientEyePosition(client, eye);
     GetClientAbsOrigin(client, origin);
     GetClientEyeAngles(client, view);
+    float seen[3];
+    seen = view;
 
     float dx = 0.0;
     float dy = 0.0;
@@ -1383,6 +1385,16 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     if (RackStep(client))
     {
         // A racking puppet moves out only when each firearm can fire.
+        dx = 0.0;
+        dy = 0.0;
+        fire = false;
+    }
+    int throwButtons = 0;
+    bool throwing = ThrowStep(client, eye, seen, throwButtons);
+    if (throwing)
+    {
+        // The throw has the hands, the feet and the view.
+        view = seen;
         dx = 0.0;
         dy = 0.0;
         fire = false;
@@ -1452,11 +1464,21 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     {
         g_pronePressed[client] = false;
     }
-    if (g_stance[client] == 1 && !prone)
+    if (g_stance[client] == 1 && !prone && !throwing)
     {
         buttons |= INS_DUCK;
     }
-    buttons |= TriggerButtons(client, fire);
+    if (throwing)
+    {
+        buttons |= throwButtons;
+        g_triggerDown[client] = false;
+        g_fireModeDown[client] = false;
+        g_reloadDown[client] = false;
+    }
+    else
+    {
+        buttons |= TriggerButtons(client, fire);
+    }
     buttons |= UseButtons(client, origin);
     g_runCmds[client]++;
     g_setButtons[client] = buttons;

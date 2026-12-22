@@ -38,6 +38,7 @@ from threading import Lock, Thread
 import networkx as nx
 
 from mapgen.analyze.output import dumps
+from mapgen.build.puppet_throw import THROW_STATES, ThrowArc, WireThrow
 from mapgen.sim.intent import Intent
 from mapgen.sim.policy import (
     DIRECTIONS,
@@ -101,6 +102,8 @@ class PuppetStep:
     observation_teams: tuple[int, ...] = ()
     charge: PlantedCharge | None = None
     doors: tuple[DoorReport, ...] = ()
+    # What each observation's puppet does with its throw (`THROW_STATES`), None for no throw. Empty: nobody throws.
+    throw_states: tuple[str | None, ...] = ()
 
     def team_of(self, index: int) -> int:
         """The team (2 or 3) of the puppet that observation `index` belongs to."""
@@ -121,6 +124,7 @@ class WireCommand:
     aim_error: tuple[float, float] = (0.0, 0.0)
     use: bool = False  # press the use key this tick
     reload: bool = False  # press reload once; with an intent the plugin reads the intent's own `reload`
+    throw: WireThrow | None = None  # throw this grenade; the plugin takes the first arc with nothing in its way
 
 
 def _load(data: bytes, where: str) -> Mapping[str, object]:
@@ -167,6 +171,7 @@ def read_request(data: bytes, locate_area: Callable[[Vec3], int]) -> PuppetStep:
     team = _int(document.get("team"), "request.team")
     observations = []
     teams = []
+    throws: list[str | None] = []
     for i, raw in enumerate(_list(document.get("observations"), "request.observations")):
         where = f"request.observations[{i}]"
         if not isinstance(raw, Mapping):
@@ -178,6 +183,10 @@ def read_request(data: bytes, locate_area: Callable[[Vec3], int]) -> PuppetStep:
         if own_team not in TEAMS:
             raise PolicyFormatError(f"{where}.team: expected one of {TEAMS}")
         teams.append(own_team)
+        throw = raw.get("throw")
+        if throw is not None and throw not in THROW_STATES:
+            raise PolicyFormatError(f"{where}.throw: expected one of {THROW_STATES}")
+        throws.append(None if throw is None else str(throw))
         full = {**raw, "nav_area": locate_area(position), "schema_version": POLICY_SCHEMA_VERSION}
         observations.append(Observation.from_dict(full, where))
     return PuppetStep(
@@ -187,6 +196,7 @@ def read_request(data: bytes, locate_area: Callable[[Vec3], int]) -> PuppetStep:
         observation_teams=tuple(teams) if any(t != team for t in teams) else (),
         charge=_read_charge(document.get("charge"), "request.charge"),
         doors=_read_doors(document.get("doors", []), "request.doors"),
+        throw_states=tuple(throws) if any(throws) else (),
     )
 
 
@@ -227,6 +237,8 @@ def write_request(step: PuppetStep) -> bytes:
         del d["schema_version"]
         if step.team_of(i) != step.team:
             d["team"] = step.team_of(i)
+        if step.throw_states and step.throw_states[i] is not None:
+            d["throw"] = step.throw_states[i]
         observations.append(d)
     document: dict[str, object] = {
         "observations": observations,
@@ -275,6 +287,8 @@ def write_response(commands: Sequence[WireCommand], door_map: Sequence[DoorMapEn
             command["use"] = True
         if c.reload:
             command["reload"] = True
+        if c.throw is not None:
+            command["throw"] = c.throw.to_dict()
         out.append(command)
     document: dict[str, object] = {"commands": out, "schema_version": WIRE_SCHEMA_VERSION}
     if door_map:
@@ -338,9 +352,30 @@ def read_response(data: bytes) -> list[WireCommand]:
                 aim_error=aim_error,
                 use=use,
                 reload=_read_flag(raw, "reload", where),
+                throw=_read_throw(raw.get("throw"), f"{where}.throw"),
             )
         )
     return commands
+
+
+def _read_throw(raw: object, where: str) -> WireThrow | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping) or not isinstance(raw.get("kind"), str):
+        raise PolicyFormatError(f"{where}: expected null or an object with a `kind`")
+    arcs = []
+    for i, arc in enumerate(_list(raw.get("arcs"), f"{where}.arcs")):
+        if not isinstance(arc, Mapping):
+            raise PolicyFormatError(f"{where}.arcs[{i}]: expected an object")
+        numbers = {
+            name: _number(arc.get(name), f"{where}.arcs[{i}].{name}") for name in ("yaw", "pitch", "cook", "flight")
+        }
+        arcs.append(ThrowArc(**numbers))
+    if not arcs:
+        raise PolicyFormatError(f"{where}.arcs: expected an arc")
+    return WireThrow(
+        str(raw["kind"]), tuple(arcs), _number(raw.get("speed"), f"{where}.speed"), _number(raw.get("gravity"), where)
+    )
 
 
 def _read_flag(raw: Mapping[str, object], key: str, where: str, *, required: bool = False) -> bool:

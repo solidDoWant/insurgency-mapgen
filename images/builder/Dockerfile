@@ -70,7 +70,7 @@ COPY images/builder/sourcemod/SHA256SUMS images/builder/sourcemod/mapgen_telemet
      images/builder/sourcemod/mapgen_magazine.inc images/builder/sourcemod/mapgen_bounce.inc \
      images/builder/sourcemod/mapgen_ammo.inc images/builder/sourcemod/mapgen_combat.inc \
      images/builder/sourcemod/mapgen_stock_fire.inc images/builder/sourcemod/mapgen_view_kick.inc \
-     images/builder/sourcemod/mapgen_movement.inc \
+     images/builder/sourcemod/mapgen_movement.inc images/builder/sourcemod/mapgen_throw.inc \
      images/builder/sourcemod/mapgen_bot_fire.inc images/builder/sourcemod/mapgen_round_rules.inc ./
 RUN <<EOT
 curl -fsSLO "https://mms.alliedmods.net/mmsdrop/${MMSOURCE_BUILD%.*}/mmsource-${MMSOURCE_BUILD}-linux.tar.gz"
