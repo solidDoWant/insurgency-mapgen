@@ -68,10 +68,9 @@ def test_the_checkpoints_page_draws_its_charts_with_script(browser: Browser, bui
         assert page.count("svg") > 0
 
 
-def test_show_all_brings_back_the_checkpoints_hidden_by_a_comparison(browser: Browser, built_site: Path) -> None:
+def test_only_the_ticked_checkpoints_show_their_scores(browser: Browser, built_site: Path) -> None:
     with browser.open((built_site / "checkpoints.html").as_uri(), 1920, 1080) as page:
-        total = page.count(".ckpt")
-        assert total > 2
+        assert page.count(".ckpt") == 0
         page.evaluate(
             "document.querySelectorAll('input.pick')[0].click(); document.querySelectorAll('input.pick')[1].click()"
         )
@@ -79,8 +78,38 @@ def test_show_all_brings_back_the_checkpoints_hidden_by_a_comparison(browser: Br
         assert page.count(".ckpt") == 2
         page.click("#clear-picks")
         page.settle()
-        assert page.count(".ckpt") == total
+        assert page.count(".ckpt") == 0
         assert page.evaluate("document.querySelectorAll('input.pick:checked').length") == 0
+
+
+def test_a_link_to_a_checkpoint_opens_its_stage_and_shows_its_scores(browser: Browser, built_site: Path) -> None:
+    address = (built_site / "checkpoints.html").as_uri() + "#ckpt-500"
+    with browser.open(address, 1280, 900) as page:
+        assert page.count(".ckpt") == 1
+        assert page.evaluate("document.querySelector('[data-row=\"500\"]').closest('details').open") is True
+
+
+@pytest.mark.parametrize("width", [1280, 1920])
+def test_a_run_of_130_checkpoints_keeps_its_stage_in_view_and_never_scrolls_sideways(
+    browser: Browser, tmp_path: Path, width: int
+) -> None:
+    run = tmp_path / "run"
+    shutil.copytree(FIXTURE, run)
+    document = json.loads((run / "exams.json").read_text(encoding="utf-8"))
+    stage = document["exams"][-1]["stage"]
+    pattern = document["exams"][-1]
+    document["exams"] = document["exams"][:-1] + [{**pattern, "step": 100_000 + 250 * i} for i in range(121)]
+    (run / "exams.json").write_text(json.dumps(document), encoding="utf-8")
+    site.write_site(run, tmp_path / "site")
+    with browser.open((tmp_path / "site" / "checkpoints.html").as_uri(), width, 900) as page:
+        page.evaluate("document.querySelector('[data-row=\"115000\"]').scrollIntoView({block: 'center'})")
+        page.settle(200)
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth") is True
+        wide = "[...document.querySelectorAll('.stage-group .table-wrap')].some(t => t.scrollWidth > t.clientWidth)"
+        assert page.evaluate(wide) is False
+        # The line that names the stage stays on the screen, below the page's own bar.
+        seen = f"document.elementFromPoint({width // 2}, 70).closest('summary')?.title"
+        assert page.evaluate(seen) == stage
 
 
 @pytest.mark.parametrize("width", [1440, 1920])
@@ -439,7 +468,7 @@ def test_rules_not_used_at_level_zero_are_listed_apart_greyed_and_never_counted_
     browser: Browser, margins_site: Path
 ) -> None:
     with browser.open((margins_site / "stage-level0-1-movement.html").as_uri(), 1440, 900) as page:
-        assert "no ladders on the stock maps" in page.text(".unused")
+        assert "this run has ladder training off" in page.text(".unused")
         assert page.evaluate("document.querySelectorAll('.unused li').length") == 3
         assert page.evaluate("document.querySelectorAll('table.rules tbody tr').length") == page.evaluate(
             "document.querySelectorAll('table.rules .pill').length"
@@ -471,7 +500,8 @@ def test_a_clicked_chart_fills_the_window_with_its_labels_unclipped_and_esc_clos
         assert panel[0] > 1920 * 0.9
         assert panel[1] > 1080 * 0.9
         svg = page.evaluate(
-            "(() => { const s = document.querySelector('.chart-overlay svg'); const r = s.getBoundingClientRect();"
+            "(() => { const s = document.querySelector('.chart-overlay .plot svg');"
+            " const r = s.getBoundingClientRect();"
             " const clipped = [...s.querySelectorAll('text')].filter(t => { const b = t.getBoundingClientRect();"
             " return b.width > 0 && (b.left < r.left - 1 || b.right > r.right + 1 || b.top < 0 ||"
             " b.bottom > innerHeight); }).length;"
@@ -529,7 +559,7 @@ def test_a_tie_within_noise_reads_as_a_pass_and_a_passed_stage_that_still_trains
     (run / "stages.json").write_text(json.dumps({"stages": {NAME: entry}}), encoding="utf-8")
     site.write_site(run, tmp_path / "site")
     with browser.open((tmp_path / "site" / f"stage-{NAME}.html").as_uri(), 1440, 900) as page:
-        assert "✓ tie within noise (\u22120.020, band ±0.025)" in page.text("table.rules")
+        assert "✓ tie within noise (\u22120.007, band ±0.025)" in page.text("table.rules")
         assert "✘ fails" not in page.text("table.rules")
         assert "passed: training until it plateaus (2 of 4 checkpoints flat)" in page.text(".page-head")
         page.screenshot(1440, 900, tmp_path / "tie.png")

@@ -497,51 +497,47 @@
   })();
 
   /* ---------------- checkpoint explorer ---------------- */
-  function explorer() {
-    var picks = document.querySelectorAll("input.pick");
-    var cards = document.querySelectorAll(".ckpt");
+  function explorer(first) {
+    var picks = Array.prototype.slice.call(document.querySelectorAll("input.pick"));
     var grid = document.querySelector(".ckpts");
     var bar = document.querySelector(".compare-bar");
     var status = bar && bar.querySelector(".status");
     var clear = document.getElementById("clear-picks");
-    if (!picks.length) return;
+    if (!picks.length || !grid) return;
     function refresh() {
-      var chosen = Array.prototype.filter.call(picks, function (p) { return p.checked; });
-      cards.forEach(function (card) {
-        var mine = card.querySelector("input.pick");
-        card.classList.toggle("hidden", chosen.length > 1 && !(mine && mine.checked));
+      var steps = picks.filter(function (p) { return p.checked; }).map(function (p) { return p.value; });
+      grid.querySelectorAll(".ckpt").forEach(function (card) {
+        card.classList.toggle("hidden", steps.indexOf(card.getAttribute("data-step")) < 0);
       });
-      if (grid) grid.classList.toggle("comparing", chosen.length > 1);
-      document.querySelectorAll(".tl-node").forEach(function (n) {
-        var id = (n.getAttribute("href") || "").slice(1);
-        var inp = document.getElementById(id) && document.getElementById(id).querySelector("input.pick");
-        n.classList.toggle("picked", !!(inp && inp.checked));
-      });
-      if (bar) bar.classList.toggle("on", chosen.length > 0);
+      picks.forEach(function (p) { p.closest("tr").classList.toggle("picked", p.checked); });
+      grid.classList.toggle("comparing", steps.length > 1);
+      if (bar) bar.classList.toggle("on", steps.length > 0);
       if (status) {
-        var steps = chosen.map(function (p) { return p.closest(".ckpt").getAttribute("data-step"); });
-        status.textContent = chosen.length === 0 ? "Showing all checkpoints."
-          : chosen.length === 1 ? "Step " + steps[0] + " picked. Tick one more to compare side by side."
-          : "Comparing " + chosen.length + " side by side: steps " + steps.join(" · ") + ". Click the timeline to add or remove one.";
+        status.textContent = steps.length === 0 ? "Tick a checkpoint to see all its scores."
+          : steps.length === 1 ? "Showing step " + steps[0] + " below. Tick another to compare them."
+          : "Comparing " + steps.length + " side by side below: steps " + steps.join(" · ") + ".";
       }
     }
+    // A link to a checkpoint (from this page or from another) ticks it, opens its stage and goes to its scores.
+    function follow() {
+      var step = (/^#ckpt-(\d+)$/.exec(window.location.hash) || [])[1];
+      var pick = step && picks.filter(function (p) { return p.value === step; })[0];
+      if (!pick) return;
+      pick.checked = true;
+      pick.closest("details").open = true;
+      refresh();
+      document.getElementById("ckpt-" + step).scrollIntoView();
+    }
     picks.forEach(function (p) { p.addEventListener("change", refresh); });
-    // while comparing, timeline nodes toggle a checkpoint in or out instead of jumping to it
-    document.querySelectorAll(".tl-node").forEach(function (n) {
-      n.addEventListener("click", function (e) {
-        if (!grid || !grid.classList.contains("comparing")) return;
-        var card = document.getElementById((n.getAttribute("href") || "").slice(1));
-        var inp = card && card.querySelector("input.pick");
-        if (!inp) return;
-        e.preventDefault();
-        inp.checked = !inp.checked;
-        refresh();
-      });
-    });
     if (clear) clear.addEventListener("click", function () { picks.forEach(function (p) { p.checked = false; }); refresh(); });
     refresh();
+    if (first) follow();
+    window.onhashchange = follow;
+    document.querySelectorAll('.stage-group a[href^="#ckpt-"]').forEach(function (a) {
+      a.addEventListener("click", function () { if (a.hash === window.location.hash) follow(); });
+    });
   }
-  explorer();
+  explorer(true);
 
   /* ---------------- episode picker ---------------- */
   function pickers(scope) {
@@ -577,7 +573,7 @@
   window.siteRefresh = function (scope) {
     localTimes(scope);
     charts();
-    explorer();
+    explorer(false);
     pickers(scope);
     copies(scope);
   };
