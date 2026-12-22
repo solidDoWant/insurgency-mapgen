@@ -335,14 +335,14 @@ class JaxExplosives(ExplosiveSettings):
         return out, pulls
 
     def _shares(  # noqa: PLR0917
-        self, batch: JaxBatch, needed: Any, points: Any, kinds: Any, sources: Any, core: State, charge: State | None
+        self, batch: JaxBatch, needed: Any, points: Any, kinds: Any, sources: Any, core: State, charge: State
     ) -> Any:
         """N x A: the share of the damage of each explosion that its line to each living player's eye lets through:
         1 in the open, 0 behind a wall, less behind another player or a wall near the explosion. `needed` marks the
         explosions of this tick (the others get 0) at `points` (N x 3), of `kinds`, in the areas `sources`. On a map
         with caches one column for the cache of each stage follows the players (0 for a stage with none), and with
-        `charge` (the hook's charges) one column for the charge of each player comes last. It works on one explosion a
-        pass: most ticks have none, so they cast no line."""
+        `charge` (the hook's charges, empty without them) one column for the charge of each player comes last. It
+        works on one explosion a pass: most ticks have none, so they cast no line."""
         eyes, alive = batch._eyes(core), core["alive"]
         feet = jnp.concatenate([core["positions"][:, :2], core["eye_z"][:, None]], axis=-1)
         up = eyes[:, 2] - feet[:, 2]
@@ -359,7 +359,7 @@ class JaxExplosives(ExplosiveSettings):
             area = jnp.concatenate([area, self._cache_area])
             hurts = jnp.concatenate([alive, self._is_cache])
             solid = jnp.concatenate([alive, jnp.zeros(stages, jnp.bool_)])
-        if charge is not None:
+        if charge:
             lies = charge["charge_state"] == LYING
             feet = jnp.concatenate([feet, charge["charge_at"]])
             heights = jnp.concatenate([heights, jnp.zeros(lies.shape, heights.dtype)])
@@ -371,7 +371,7 @@ class JaxExplosives(ExplosiveSettings):
             i = jnp.argmax(left)
             start = points[i] + self._rise[kinds[i]]
             ends = jnp.concatenate([eyes, self._cache_points(start)]) if self.has_cache else eyes
-            if charge is not None:
+            if charge:
                 ends = jnp.concatenate([ends, charge["charge_at"] + self._rise[C4]])
             if grid is None:
                 clear = self._blast[kinds[i], sources[i]][area]
@@ -762,7 +762,7 @@ class JaxExplosives(ExplosiveSettings):
             }
         alive, health, area, positions = core["alive"], core["health"], core["area_index"], core["positions"]
         charges = self.features.c4
-        charge: State | None = None
+        charge: State = {}
         if charges:
             own, pulls = self._trigger(core, own, lost, tick)
             state, blast_tick = own["command_state"], own["blast_tick"]
@@ -928,7 +928,7 @@ class JaxExplosives(ExplosiveSettings):
                 shares[:slots, caches],
                 CACHE_HALF_WIDTH,
             )
-        if charge is not None:
+        if charges:
             lay, laid_at = charge["charge_state"] == LYING, charge["charge_at"] + self._rise[C4]
             reached = shares[:slots, -alive.shape[0] :] > 0.0
         shares = shares[:slots, : alive.shape[0]]
@@ -1058,7 +1058,7 @@ class JaxExplosives(ExplosiveSettings):
                 dud_killed, dud_taken = jnp.zeros_like(alive), jnp.zeros_like(health)
             else:
                 dud_killed, dud_taken = jnp.zeros_like(alive), jnp.zeros_like(health)
-            if charge is not None:
+            if charges:
                 # The blast of an enemy or of the owner sets a charge off, however little of it arrives; a teammate's
                 # does nothing.
                 near = jnp.linalg.norm(laid_at - centre - self._rise[kind], axis=-1) < self._radius[kind]
