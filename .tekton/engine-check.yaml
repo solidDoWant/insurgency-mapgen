@@ -8,6 +8,11 @@
 # Only the step that calls the build service gets its token (the mapgen-build secret). A pull request
 # from Renovate does not start this run (and the gate skips it again), so third-party code never sees
 # the token.
+#
+# GitHub shows only which task of a run failed, not the exit code or the log. So the gate's own result and a stopped
+# pod must fail different tasks: `run-gate` runs the gate, saves its exit code and never fails with it, and
+# `engine-check` fails when that code is not 0. A failed `run-gate` (or `clone`) then means that the cluster stopped its
+# pod, and the scheduler runs the check again (docs/dev/ci-guard.md, scripts/agents/master_guard.py).
 apiVersion: tekton.dev/v1
 kind: PipelineRun
 metadata:
@@ -52,7 +57,7 @@ spec:
         workspaces:
           - name: output
             workspace: source
-      - name: engine-check
+      - name: run-gate
         runAfter:
           - clone
         # The gate waits at most 7 minutes for the check (mapgen.build.engine_gate.WAIT_SECONDS);
@@ -70,6 +75,9 @@ spec:
               type: string
           workspaces:
             - name: source
+          results:
+            - name: exit-code
+              description: The exit code of the gate.
           steps:
             - name: check
               # The gate uses only the standard library, so a plain Python runs it from the source tree.
@@ -95,7 +103,30 @@ spec:
                 status=0
                 python3 -m mapgen.build.engine_gate --out /tmp/engine-check --sender "$SENDER" || status=$?
                 echo "engine check stage: $(( $(date +%s) - start )) s, exit $status"
-                exit "$status"
+                printf '%s' "$status" > "$(results.exit-code.path)"
+      # Starts no pod when the gate passed.
+      - name: engine-check
+        when:
+          - input: $(tasks.run-gate.results.exit-code)
+            operator: notin
+            values: ["0"]
+        params:
+          - name: exit-code
+            value: $(tasks.run-gate.results.exit-code)
+        taskSpec:
+          params:
+            - name: exit-code
+              type: string
+          steps:
+            - name: result
+              image: mirror.gcr.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+              env:
+                - name: EXIT_CODE
+                  value: $(params.exit-code)
+              script: |
+                #!/bin/sh
+                echo "the engine check gate ended with exit code $EXIT_CODE: see the log of the run-gate task" >&2
+                exit 1
   params:
     - name: repo_url
       value: "{{ repo_url }}"

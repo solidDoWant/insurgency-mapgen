@@ -187,8 +187,9 @@ DEFAULT_CONFIG = {
     # A stage that reports an infrastructure failure (INFRA_QUEUED_MARK in its report: its build never left the
     # build service's queue) is re-run, not sent to the worker: at most `infra_rerun_max` times for one head, with
     # `infra_rerun_wait_s` between the runs.
-    # Also a run whose report shows another infrastructure failure (master_guard.INFRA_MARKERS: SidecarOOM, an
-    # evicted pod, an image pull error). A second one on the same head files or updates one `bug` issue.
+    # Also a run whose report shows another infrastructure failure (master_guard.infra_reason: SidecarOOM, an
+    # evicted or deleted pod, an image pull error), and a run that failed before any stage reported. A second one
+    # on the same head files or updates one `bug` issue.
     "infra_rerun_max": 1,
     "infra_rerun_wait_s": 300,
     # Master's push runs (master_guard.py, docs/dev/ci-guard.md): revert the merge that failed a test, retry an
@@ -328,8 +329,9 @@ class PR:
     # PipelineRun they belong to; the scheduler adds "assertion" from the stage report (classify_failures).
     failed_runs: list = field(default_factory=list)
     body: str = ""
-    # {check_id, run, url} of the failed required check run (the PipelineRun itself), else None. Its report names
-    # infrastructure failures (SidecarOOM, an evicted pod) that stop a run before any stage reports.
+    # {check_id, run, url, no_stages} of the failed required check run (the PipelineRun itself), else None. Its report
+    # names infrastructure failures (SidecarOOM, an evicted pod) that stop a run before any stage reports. `no_stages`
+    # is True when the run posted no stage check run at all: its pod stopped before the stages started.
     failed_pipeline: dict | None = None
 
     def verdicts(self) -> list:
@@ -405,7 +407,7 @@ query($owner: String!, $name: String!, $cursor: String) {
         reviews(last: 30) { nodes { author { login __typename } submittedAt url body commit { oid } } }
         commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
           __typename
-          ... on CheckRun { name status conclusion detailsUrl databaseId }
+          ... on CheckRun { name status conclusion detailsUrl databaseId startedAt completedAt }
         } } } } } }
       }
     }
@@ -577,6 +579,13 @@ def parse_pr(node: dict, cfg: dict) -> PR:
                              "url": c.get("detailsUrl")}
                             for c in required if c["status"] == "COMPLETED" and c["conclusion"] in ("FAILURE", "TIMED_OUT")),
                            None)
+    if failed_pipeline:
+        # Equal start and end times mean a run that has only started (see master_guard.looks_unfinished).
+        ended = any(c.get("databaseId") == failed_pipeline["check_id"]
+                    and not (c.get("startedAt") and c.get("startedAt") == c.get("completedAt")) for c in required)
+        failed_pipeline["no_stages"] = ended and not any(
+            c["name"].startswith(master_guard.STAGE_PREFIX)
+            and pipelinerun_from_url(c.get("detailsUrl")) == failed_pipeline["run"] for c in contexts)
     reviews = []
     for r in node["reviews"]["nodes"]:
         if actor_login(r.get("author")) not in cfg["pr_authors"]:
@@ -789,9 +798,10 @@ class GitHub:
         self._write(f"draft #{pr}", "pr", "ready", str(pr), "--repo", self.cfg["repo"], "--undo")
 
     def stage_report(self, check_id: int) -> str:
-        """The failure report of a stage: the output text of its check run."""
+        """The failure report of a check run: its title, summary and text. A stage that was stopped with its pod says
+        so only in the title and the summary."""
         out = self._gh("api", f"repos/{self.cfg['repo']}/check-runs/{check_id}", timeout=60)
-        return (json.loads(out).get("output") or {}).get("text") or ""
+        return master_guard.report_text(json.loads(out))
 
     def retest(self, pr: int, run: str) -> None:
         """Starts a new PipelineRun: PaC takes /retest comments from the repository owner's account.
@@ -2947,19 +2957,25 @@ class Scheduler:
             if pr.check != "failure":
                 continue
             pipe = pr.failed_pipeline
-            if pipe and pipe.get("check_id") is not None and self.infra_report(pr, pipe["check_id"], seen, cache):
+            stopped = bool(pipe and pipe.get("check_id") is not None
+                           and (self.infra_report(pr, pipe["check_id"], seen, cache) or pipe.get("no_stages")))
+            if stopped:
                 # The run itself shows an infrastructure failure: every failed stage of it is one too, and a run
-                # stopped before any stage reported is re-run by its own name.
-                for f in pr.failed_runs:
+                # stopped before any stage reported is re-run by its own name. The checks of other runs (the image
+                # build, the engine check) are judged by their own reports below.
+                stages = [f for f in pr.failed_runs if f["name"].startswith(master_guard.STAGE_PREFIX)]
+                for f in stages:
                     f["infra"] = True
-                if not pr.failed_runs:
+                if not stages:
                     pr.failed_runs.append({"name": self.cfg["required_check"], "url": pipe.get("url"),
                                            "run": pipe.get("run"), "check_id": pipe["check_id"],
                                            "conclusion": "FAILURE", "infra": True})
-                continue
             for f in pr.failed_runs:
                 job = f.get("check_id")
-                if job is None:
+                if job is None or f.get("infra"):
+                    continue
+                if f.get("conclusion") == "CANCELLED" and not (pipe and f.get("run") == pipe.get("run")):
+                    # Somebody cancelled the run on purpose (its own check did not fail): never run it again.
                     continue
                 infra = self.infra_report(pr, job, seen, cache)
                 if infra is not None:
