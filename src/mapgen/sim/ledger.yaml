@@ -382,6 +382,15 @@ rows:
     parity_case: none
     used_by: [level0]
     owner: "#50: measured from the recorded rounds, as the owner chose (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
+  - id: aim.error.hold
+    rule: A bot that keeps its target draws its aim error again after a while, with the same chance in every second.
+    source: human_trace
+    value: "A mean of 0.33 s at 108 and at 230 units, 0.44 s at 400, 0.63 s at 644, 0.80 s at 989 and 1.39 s at 1,565, with a line between two of them and the end value outside. In 503 rounds with a map mesh, the sideways miss of a later round agrees with the first one by `exp(-time / hold)`. Of the misses with the first round, this share is not corrected after 0.5 and 1 s with the default spread (a calculation with a still target 20 units wide): 55% and 29% at 60 units (people at 30 to 90: 53% and 38%), 61% and 37% at 300 (people at 200 to 400: 66% and 47%), 87% and 74% at 950 (people at 700 to 1,200: 80% and 65%). Two differences stay. A bot hits with 34% to 38% of its first rounds up to 300 units, people with 18% to 30%. At 1,000 units 19% of the bots have no hit after 6 s, against 11% of people (95% range 7% to 16%): people come closer with each correction, a bot does not. How sure it is: the 95% range over map runs is within 12% of each hold, and the two halves differ by at most 11%. People also reload, pause and shoot at targets that move. The size of the miss below 100 units is measured too: people miss by 14 degrees in the middle at about 47 units and by 11 at about 83, the bot by 14.5 and 8.5."
+    implemented_at: [mapgen.sim.jaxmotor.aim_corrected]
+    engine_check: tests/sim/test_human_aim_hold.py::test_two_errors_at_one_target_agree_for_as_long_as_those_of_people
+    parity_case: unguarded
+    used_by: [level0, level1, level2]
+    owner: "#50: measured from the recorded rounds, as the owner chose (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   - id: aim.reaction_time
     rule: A bot turns toward a new aim target after a reaction time.
     source: placeholder

@@ -158,6 +158,7 @@ from mapgen.sim.settings import (
     DEFAULT_TRAINING_WAVES,
     HUMAN_AIM,
     HUMAN_TURN,
+    MEASURED_AIM_RANGE,
     ROUND_SERVER,
     Concealment,
     Darkness,
@@ -207,11 +208,11 @@ def smoked_fire_seen_chance(distance: Any) -> Any:
 DEFAULT_KIT: Final = (("frag", 1), ("smoke", 1))
 # The level-0 knobs a bot may have, as (lowest, highest) by field of `Level0Knobs`: the reaction time of
 # 150 to 600 ms is the owner's range; the others are interim until calibration fits them.
-# With the human-limits switch on for a part, the upper bound of its knob (the aim spread or the turn rate)
-# rises to hold the measured values (`mapgen.sim.settings`).
+# With the human-limits switch on for a part, the aim spread has the range of people, and the upper bound of the turn
+# rate rises to hold the measured one (`mapgen.sim.settings`).
 KNOB_RANGES: Final[dict[str, tuple[float, float]]] = {
     "reaction_time": (0.15, 0.6),
-    "aim_spread": (0.5, 5.0 if HUMAN_AIM else 4.0),
+    "aim_spread": MEASURED_AIM_RANGE if HUMAN_AIM else (0.5, 4.0),
     "tracking_lag": (0.0, 0.3),
     "turn_rate": (180.0, 600.0 if HUMAN_TURN else 540.0),
 }

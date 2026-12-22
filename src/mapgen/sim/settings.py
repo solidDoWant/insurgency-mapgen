@@ -377,6 +377,9 @@ class HealthNoise:
 # the sideways aim error in the measured model (`mapgen.sim.limits.aim_spread_at`: an angle plus an offset in units).
 MEASURED_TURN_RATE: Final = 580.0
 MEASURED_AIM_SPREAD: Final = 1.42
+# The `aim_spread` of 90% of the connections lies in this range (`tests/fixtures/human_aim_hold.json`). Training
+# samples it.
+MEASURED_AIM_RANGE: Final = (1.0, 2.0)
 # How long ago the target was where people aim. The view is 0.20 to 0.24 s behind a target that crosses it. The server
 # takes 0.18 to 0.19 s of that back when it checks a hit (the delay of the network and of the picture). The simulator
 # checks a hit against the target's present place, so only the rest counts: 0.02 to 0.05 s, with a range up to 0.07.
@@ -420,7 +423,7 @@ class Level0Knobs:
 
     # Seconds from a new aim target to the first turn toward it.
     reaction_time: float = EngagementParams().reaction_time
-    # Standard deviation, in degrees, of the error drawn for every new aim target.
+    # Standard deviation, in degrees, of the error drawn for every new aim target and again while it stays.
     aim_spread: float = MEASURED_AIM_SPREAD if HUMAN_AIM else 1.5
     # Seconds: the agent aims at where the target was this long ago.
     tracking_lag: float = MEASURED_TRACKING_LAG

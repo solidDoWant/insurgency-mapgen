@@ -47,7 +47,7 @@ from mapgen.build.puppet_level0 import (
     wrap,
 )
 from mapgen.sim.intent import PEEK, Intent, Primitive
-from mapgen.sim.limits import AIM_TAIL_DF, MIN_REACTION, TURN_RATE
+from mapgen.sim.limits import AIM_TAIL_DF, MIN_REACTION, TURN_RATE, aim_hold_at
 from mapgen.sim.lookat import look_at
 from mapgen.sim.policy import Contact, Observation
 
@@ -275,6 +275,15 @@ def test_the_brain_draws_one_aim_error_per_new_target() -> None:
     assert errors.error(1, peek) != first
     assert errors.error(1, Intent()) == (0.0, 0.0)
     assert AimErrors(3).error(1, Intent(aim_at=4)) == first
+
+
+def test_the_brain_corrects_an_aim_error_as_often_as_the_simulator() -> None:
+    errors = AimErrors(3)
+    distance, step, seconds = 100.0, 0.1, 400.0
+    drawn = {errors.error(1, Intent(aim_at=4), distance, k * step) for k in range(int(seconds / step))}
+    # Within one step two corrections count as one.
+    expected = seconds / step * (1 - math.exp(-step / aim_hold_at(distance)))
+    assert len(drawn) == pytest.approx(expected, rel=0.1)
 
 
 @pytest.mark.parametrize(

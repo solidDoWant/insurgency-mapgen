@@ -232,8 +232,10 @@ def test_the_brain_gives_the_commands_the_simulator_policy_gives_for_the_same_ob
     errors = AimErrors(derive_seed(SEED, ATTACK) + 2)
 
     for body, decided in zip(bodies, expected, strict=True):
+        # A held aim is drawn again as time passes, so the draw needs the time of the observation.
+        now = read_request(body, area_locator(sim)).observations[0].time
         wire = [
-            replace(w, aim_error=errors.error_for(w.player, _wire_aim_key(w), _target_distance(body, sim, w)))
+            replace(w, aim_error=errors.error_for(w.player, _wire_aim_key(w), _target_distance(body, sim, w), now))
             for w in _expected_wire(sim, body, decided)
         ]
         assert read_response(brain.handle(body)) == read_response(write_response(wire))

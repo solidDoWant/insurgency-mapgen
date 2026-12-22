@@ -59,6 +59,12 @@ AIM_VERTICAL_OFFSET_UNITS: Final = 11.0
 # (35% of the draws at 20 units are over 45 degrees). 30 degrees is a miss of 58
 # units at 100 units, well past the measured near-band 90th percentile of 37 units.
 AIM_MAX_ERROR_DEG: Final = 30.0
+# How long, on average, a person keeps one aim error at the same enemy before the next one. The side of the first round
+# and that of a later round agree less and less with the time between them (`docs/dev/human-trace.md`,
+# `tests/fixtures/human_aim_hold.json`). These are the seconds at each of the distances, with a line between two of
+# them and the value of the end outside.
+AIM_HOLD_DISTANCES: Final = (108.0, 230.0, 400.0, 644.0, 989.0, 1565.0)
+AIM_HOLD_SECONDS: Final = (0.33, 0.33, 0.44, 0.63, 0.8, 1.39)
 # Degrees per game second; the same as the puppet plugin's default.
 TURN_RATE: Final = DEFAULT_KNOBS.turn_rate
 # Seconds before the team learns of a sighting.
@@ -105,6 +111,18 @@ def aim_pitch_at(spread: float, distance: float) -> float:
     return aim_spread_at(spread, distance)
 
 
+def aim_hold_at(distance: float) -> float:
+    """The mean time in seconds for which a bot keeps one aim error at a target `distance` units away."""
+    return float(np.interp(distance, AIM_HOLD_DISTANCES, AIM_HOLD_SECONDS))
+
+
+def aim_corrected(rng: np.random.Generator, seconds: float, distance: float) -> bool:
+    """Whether a bot that kept its aim error for `seconds` more at a target draws the next one now. The chance does not
+    depend on how long it has had the error, so the agreement of two errors falls off as `exp(-time / hold)`. Without
+    the measured aim (`settings.HUMAN_AIM`) a bot keeps its error."""
+    return settings.HUMAN_AIM and bool(rng.random() < -math.expm1(-seconds / aim_hold_at(distance)))
+
+
 def aim_draw(rng: np.random.Generator, scale: float) -> float:
     """One aim error in degrees with the scale `aim_spread_at` or `aim_pitch_at` gave: normal, or with the
     measured aim a Student-t draw clipped to `AIM_MAX_ERROR_DEG`."""
@@ -121,6 +139,8 @@ def limit_reaction(requested: float) -> float:
 __all__ = [
     "AIM_ERROR_DEG",
     "AIM_FLOOR_DEG",
+    "AIM_HOLD_DISTANCES",
+    "AIM_HOLD_SECONDS",
     "AIM_MAX_ERROR_DEG",
     "AIM_NEAR_RANGE",
     "AIM_OFFSET_UNITS",
@@ -135,7 +155,9 @@ __all__ = [
     "SHARE_DELAY",
     "SPRINT_ABOVE",
     "TURN_RATE",
+    "aim_corrected",
     "aim_draw",
+    "aim_hold_at",
     "aim_pitch_at",
     "aim_spread_at",
     "limit_reaction",
