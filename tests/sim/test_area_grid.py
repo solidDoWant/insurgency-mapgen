@@ -53,7 +53,8 @@ def test_a_padded_grid_gives_the_same_areas() -> None:
     points = jnp.asarray(_points(rects, heights, 8))
     plain = jax.tree.map(jnp.asarray, areagrid.area_grid(rects, heights))
     padded = jax.tree.map(jnp.asarray, areagrid.area_grid(rects, heights, next_power_of_two))
-    assert plain is not None and padded is not None
+    assert plain is not None
+    assert padded is not None
     assert padded.near.count.shape[0] == next_power_of_two(plain.near.count.shape[0] - 1) + 1
     r, h = jnp.asarray(rects, jnp.float32), jnp.asarray(heights, jnp.float32)
     at = jax.jit(areagrid.area_at)

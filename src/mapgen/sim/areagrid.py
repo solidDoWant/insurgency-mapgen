@@ -59,9 +59,7 @@ def height_at(rects: Any, heights: Any, xy: Any) -> Any:
     return h[..., 0] * (1 - u) * (1 - v) + h[..., 1] * u * (1 - v) + h[..., 2] * u * v + h[..., 3] * (1 - u) * v
 
 
-def _block(
-    rects: Any, low: Any, high: Any, columns: Any, floors: Any
-) -> tuple[tuple[Any, Any], tuple[Any, Any], Any]:
+def _block(rects: Any, low: Any, high: Any, columns: Any, floors: Any) -> tuple[tuple[Any, Any], tuple[Any, Any], Any]:
     """The candidates of the cells over the `columns` (C x 2, their low corners) at the layers `floors` (F, their low
     heights), among the areas given: the pairs (cell, area) of the areas a point can stand on and of those that can be
     the nearest, and which cells (C x F) are not listed. A cell's number is its column's times F plus its layer."""
@@ -177,18 +175,18 @@ def _apart(rows: Any, position: Any, real: Any) -> Any:
 
 
 def _first_best(
-    grid: AreaGrid, lists: Lists, slot: Any, wanted: Any, position: Any, score: Callable[[Any, Any, Any], Any]
+    rows: Any, lists: Lists, slot: Any, position: Any, score: Callable[[Any, Any, Any], Any]
 ) -> tuple[Any, Any]:
     """The first area of each point's list with the highest `score`, and that score (-inf when none has one). A point
-    not `wanted` is not looked up."""
-    start, count = lists.start[slot], jnp.where(wanted, lists.count[slot], 0)
+    with the slot -1 is not looked up."""
+    start, count = lists.start[slot], jnp.where(slot >= 0, lists.count[slot], 0)
     longest = count.max()
 
     def look(c: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
         done, best, value = c
         k = done + jnp.arange(_CHUNK)
         ids = lists.areas[jnp.minimum(start[..., None] + k, lists.areas.shape[0] - 1)]
-        found = score(grid.rows[ids], position, k < count[..., None])
+        found = score(rows[ids], position, k < count[..., None])
         at = jnp.argmax(found, axis=-1)[..., None]
         there = jnp.take_along_axis(found, at, axis=-1)[..., 0]
         # An earlier area wins a tie, as in one test of all of them.
@@ -222,9 +220,8 @@ def area_at(grid: AreaGrid | None, rects: Any, heights: Any, real: Any, position
         at = jnp.where(inside[..., None], cell, 0).astype(jnp.int32)
         return jnp.where(inside, (at[..., 0] * grid.dims[1] + at[..., 1]) * grid.dims[2] + at[..., 2], outside)
 
-    below, floor = _first_best(
-        grid, grid.under, slot(jnp.concatenate([cell[..., :2], layer], axis=-1)), jnp.bool_(True), position, _under
-    )
+    over = slot(jnp.concatenate([cell[..., :2], layer], axis=-1))
+    below, floor = _first_best(grid.rows, grid.under, over, position, _under)
     stands = floor > -jnp.inf
-    near, _ = _first_best(grid, grid.near, slot(cell), ~stands, position, lambda *a: -_apart(*a))
+    near, _ = _first_best(grid.rows, grid.near, jnp.where(stands, -1, slot(cell)), position, lambda *a: -_apart(*a))
     return jnp.where(stands, below, near).astype(jnp.int32)
