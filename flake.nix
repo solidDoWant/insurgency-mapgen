@@ -101,9 +101,10 @@
           UV_PYTHON = "${python}/bin/python3.12";
           UV_PYTHON_DOWNLOADS = "never";
           UV_NO_MANAGED_PYTHON = "1";
-          # uv's cache and the worktrees sit on different file systems in the
-          # agents' VM, so hard links fail; copy without the warning.
-          UV_LINK_MODE = "copy";
+          # UV_LINK_MODE stays unset: uv then hard-links packages from its cache,
+          # so a worktree's .venv costs almost no disk. That needs the cache on
+          # the worktrees' file system; on the agents' VM, UV_CACHE_DIR puts it
+          # there. On two file systems uv warns and copies.
           # Wheels from PyPI (numpy, srctools) are built for manylinux and
           # load the C++ runtime and zlib by name; Nix has no /usr/lib.
           # Binary the build-workflow tests use; the tests fail when it is unset.
