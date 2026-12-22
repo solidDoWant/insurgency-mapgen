@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 from typing import Any
 
@@ -26,6 +27,7 @@ from mapgen.sim.jaxmotor import (
 from mapgen.sim.level0env import Level0Config, reset, step
 from mapgen.sim.level0hook import Level0Hook, _order_of
 from mapgen.sim.level1env import Level1Env, _with_orders, carry_out_throw, no_orders
+from mapgen.sim.settings import DEFAULT_KNOBS
 from mapgen.sim.sightfield import grid_of
 from tests.sim import parity_world
 from tests.sim.test_hullfield import _boxes, _field
@@ -69,15 +71,16 @@ def _motor() -> MotorState:
         stance_until=jnp.float32(NEVER),
         stance_from=jnp.int32(0),
         bipod_stance=jnp.int32(FOLDED),
+        bipod_yaw=jnp.float32(0.0),
     )
 
 
-def _step(state: MotorState, now: float, surface: bool, **fields: Any) -> MotorState:
+def _step(state: MotorState, now: float, surface: bool, *, seconds: Any = (0.0, 0.0), **fields: Any) -> MotorState:
     intent = jax.tree.map(lambda a: a[0], idle_intents(1))._replace(**fields)
     nowhere = jnp.zeros((1, 3), jnp.float32)
     return motor_step(
         state, intent, jnp.float32(now), DT, nowhere, jnp.zeros(1, jnp.bool_), nowhere[0], jnp.bool_(False),
-        jax.random.key(0), bipod_surface=jnp.bool_(surface),
+        jax.random.key(0), bipod_surface=jnp.bool_(surface), bipod_seconds=seconds,
     )  # fmt: skip
 
 
@@ -143,6 +146,57 @@ def test_a_pinned_bot_does_not_move_on_a_primitive(primitive: int) -> None:
     free = _step(state, 4.0, True, **act)
     free = _step(free, 4.0 + DT, True, **act)
     assert float(jnp.linalg.norm((free.position - state.position)[:2])) > 0.0
+
+
+def test_the_gun_fires_no_round_while_the_bipod_goes_down_or_comes_up() -> None:
+    down, up = level0recoil.bipod_seconds("weapon_rpk")
+    assert 0.0 < down < up
+    free = motor_state([0.0, 0.0, 0.0], knobs=replace(DEFAULT_KNOBS, reaction_time=0.0, aim_spread=0.0))
+    state = _motor()._replace(
+        bipod_ready_at=jnp.float32(0.0), reaction_time=free.reaction_time, aim_spread=free.aim_spread
+    )
+    ahead = {"fire": jnp.bool_(True), "has_aim_point": jnp.bool_(True), "aim_point": jnp.asarray([1000.0, 0.0, 0.0])}
+    fired = []
+    for i in range(400):
+        order = jnp.bool_(20 <= i < 200)
+        state = _step(state, i * DT, True, seconds=(down, up), **ahead, bipod=order)
+        fired.append(bool(state.fired))
+    silent = [i for i, shot in enumerate(fired) if not shot]
+    # The first round leaves in the step that the bipod's time ends in.
+    first = [start + math.ceil(round(seconds / DT, 3)) - 1 for start, seconds in ((20, down), (200, up))]
+    assert silent == [*range(20, first[0]), *range(200, first[1])]
+
+
+@pytest.mark.parametrize("prone", [False, True])
+def test_the_view_stops_at_the_limits_of_a_bipod_and_the_bipod_stays_down(prone: bool) -> None:
+    order = {**ORDERED, "prone": jnp.bool_(prone)}
+
+    def turned(change: tuple[float, float], start: float, **fields: Any) -> tuple[float, float, int]:
+        state = _motor()._replace(yaw=jnp.float32(start), bipod_yaw=jnp.float32(0.0))
+        state = _step(state, 0.0, True, **(order | fields))
+        for i in range(60):
+            view = jnp.asarray(change, jnp.float32)
+            state = _step(state, DT * (i + 1), True, **(order | fields), view_change=view)
+        return float(state.yaw), float(state.pitch), int(state.bipod_stance)
+
+    # The theater's limits, from a deploy that looks along 170 degrees: the range passes the end of the circle.
+    left, down, stance = turned((10.0, 5.0), 170.0)
+    assert (left, down) == pytest.approx((-145.0, 35.0), abs=1e-3)
+    right, up, _ = turned((-10.0, -5.0), 170.0)
+    assert (right, up) == pytest.approx((125.0, -20.0), abs=1e-3)
+    assert stance == (2 if prone else 0)
+    # Folded, the same turns go on.
+    _, down, stance = turned((10.0, 5.0), 170.0, bipod=jnp.bool_(False))
+    assert (down, stance) == (89.0, FOLDED)
+
+
+def test_a_bot_that_the_motor_aims_stops_at_the_limit_of_its_bipod_too() -> None:
+    state = _step(_motor(), 0.0, True, **ORDERED)
+    behind = {"has_aim_point": jnp.bool_(True), "aim_point": jnp.asarray([-1000.0, 1000.0, 0.0])}
+    for i in range(60):
+        state = _step(state, DT * (i + 1), True, **ORDERED, **behind)
+    assert float(state.yaw) == pytest.approx(45.0, abs=1e-3)
+    assert not bool(state.fired)
 
 
 def test_a_move_point_straight_above_the_feet_is_no_move() -> None:
@@ -213,10 +267,12 @@ def test_a_bipod_learner_in_the_environment_deploys_and_takes_less_recoil() -> N
         now = state._replace(order=order)
         turned = np.zeros(config.batch)
         deployed = np.zeros(config.batch, bool)
-        for _ in range(15):
+        for k in range(30):
             before = np.asarray(now.motors.pitch)[:, 0]
             now = step(now, idle._replace(fire=jnp.ones(config.batch, jnp.bool_))).state
-            turned += np.abs(np.asarray(now.motors.pitch)[:, 0] - before)
+            # The gun fires no round while its bipod goes down.
+            if k >= 15:
+                turned += np.abs(np.asarray(now.motors.pitch)[:, 0] - before)
             deployed |= np.asarray(now.motors.bipod_stance)[:, 0] >= 0
         return turned, deployed
 
@@ -338,6 +394,22 @@ def test_a_deployed_bipod_in_level_one_takes_the_kick_down(monkeypatch: pytest.M
     free = climbed(False)
     assert free > 0.0
     assert climbed(True) < 0.5 * free
+
+
+def test_a_learner_in_level_one_holds_its_fire_while_the_bipod_goes_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    def held(ordered: bool) -> list[bool]:
+        env = _level_one(monkeypatch, ordered=ordered, prone=True)
+        out = []
+        for _ in range(25):
+            _ticks(env, 1)
+            out.append(bool(np.asarray(env.batch.state["fire_hold"])[0, 0]))
+        return out
+
+    free, down = held(False), held(True)
+    longer = [i for i in range(25) if down[i] and not free[i]]
+    seconds = level0recoil.bipod_seconds("weapon_m249")[0]
+    assert len(longer) == pytest.approx(seconds / 0.1, abs=1)
+    assert not down[-1]
 
 
 def test_a_learner_that_takes_its_second_gun_folds_the_bipod(monkeypatch: pytest.MonkeyPatch) -> None:

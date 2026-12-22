@@ -19,6 +19,7 @@ from mapgen.sim.jaxmotor import (
     motor_step,
     with_stamina,
 )
+from mapgen.sim.level0env import _with_weapon_lowering
 from mapgen.sim.level1heads import SPRINT, fire_mask, head_masks
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
 from tests.sim.test_level1_heads import _env, _obs
@@ -101,17 +102,21 @@ def test_the_regain_stops_at_the_full_bar() -> None:
     assert [float(s.stamina) for s in states] == [float(full.stamina)] * 3
 
 
-def test_a_sprinting_bot_does_not_fire() -> None:
+def test_the_attack_button_ends_a_sprint_and_keeps_one_from_starting() -> None:
     shoot = _intent(SPRINT_SPEED, fire=jnp.bool_(True))
     states, speeds = _run(_bot(60.0), 20, shoot)
-    assert speeds == pytest.approx([SPRINT_SPEED] * 20, rel=1e-3)
-    assert not any(bool(s.fired) for s in states)
-    states, _ = _run(_bot(60.0), 20, _intent(RUN_SPEED, fire=jnp.bool_(True)))
+    assert speeds == pytest.approx([RUN_SPEED] * 20, rel=1e-3)
     assert all(bool(s.fired) for s in states)
+    sprint, speeds = _run(_with_weapon_lowering(_bot(60.0), True), 10, _intent(SPRINT_SPEED))
+    assert speeds == pytest.approx([SPRINT_SPEED] * 10, rel=1e-3)
+    states, speeds = _run(sprint[-1], 10, shoot, start=10)
+    assert speeds == pytest.approx([RUN_SPEED] * 10, rel=1e-3)
+    # The first round leaves 13 ticks after the button (measured: the m4a1, sprint released or still held).
+    assert ([bool(s.fired) for s in states].index(True) + 1) * DT == pytest.approx(13 / 64, abs=DT / 2)
 
 
 @pytest.mark.parametrize("path", ["bullet", "pellets", "melee"])
-def test_a_sprinting_bot_lands_no_hit(path: str) -> None:
+def test_a_bot_that_fires_out_of_a_sprint_lands_the_hits_of_a_running_one(path: str) -> None:
     weapon = "weapon_m4a1"
     paths: dict[str, Any] = {"hits": hit_model(weapon)}
     if path == "pellets":
@@ -119,12 +124,13 @@ def test_a_sprinting_bot_lands_no_hit(path: str) -> None:
         paths["turns"] = RoundTurns(jnp.zeros((2, 2), jnp.float32), (0, 0), (0, 1))
     if path == "melee":
         paths = {"melee": jnp.asarray([1000.0, 50.0], jnp.float32)}
-    states, _ = _run(_bot(60.0), 5, _intent(SPRINT_SPEED, fire=jnp.bool_(True)), **paths)
-    assert [int(jnp.ravel(s.landing)[0]) for s in states] == [bullet_hits.MISS] * 5
-    assert [float(jnp.ravel(s.landing)[1]) for s in states] == [0.0] * 5
+    sprint, _ = _run(_bot(60.0), 5, _intent(SPRINT_SPEED), **paths)
+    assert [int(jnp.ravel(s.landing)[0]) for s in sprint] == [bullet_hits.MISS] * 5
+    fired, _ = _run(_bot(60.0), 5, _intent(SPRINT_SPEED, fire=jnp.bool_(True)), **paths)
     states, _ = _run(_bot(60.0), 5, _intent(RUN_SPEED, fire=jnp.bool_(True)), **paths)
     landings = [jnp.ravel(s.landing) for s in states]
     assert all(int(group) != bullet_hits.MISS and float(lost) > 0.0 for group, lost in landings)
+    np.testing.assert_array_equal([s.landing for s in fired], [s.landing for s in states])
 
 
 def _turned(angle: float, speed: float) -> tuple[float, bool]:

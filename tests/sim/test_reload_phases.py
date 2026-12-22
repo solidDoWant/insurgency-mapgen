@@ -136,6 +136,19 @@ def test_the_semi_automatic_and_the_long_pump_shotgun_take_their_measured_time()
         assert _ends(seen) * TICK == pytest.approx(start + step + end, abs=TICK)
 
 
+@pytest.mark.parametrize(
+    ("weapon", "rounds"),
+    # The server tick, from the press, in which each round is in after the first. The gun had an empty chamber.
+    [("weapon_m1014", (248, 304, 360, 416)), ("weapon_doi2ins_m1897", (212, 259, 306, 353, 400))],
+)
+def test_a_dry_shotgun_fills_its_tube_at_the_measured_times(weapon: str, rounds: tuple[int, ...]) -> None:
+    seen = _play([_gun(weapon)], [0], 12.0)
+    clips = seen["clip"][:, 0]
+    got = [int(np.flatnonzero(clips == count)[0]) for count in range(2, len(rounds) + 2)]
+    np.testing.assert_allclose(np.asarray(got) * TICK * 64, rounds, atol=TICK * 64)
+    assert clips[-1] == len(rounds) + 1
+
+
 # Weapon, press: rounds loaded, reload end, first shot (None: no shot). Engine check, 3 of 3 tries each.
 HOLDS = [
     ("weapon_m40a1", False, 5, 4.953, 6.015),

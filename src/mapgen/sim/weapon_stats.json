@@ -2508,7 +2508,7 @@
     "rack": {
       "hi": 4.7187,
       "kind": "log1p",
-      "lo": 0.572867
+      "lo": 0.725429
     },
     "recoil_additive_factor": {
       "hi": 1.0,

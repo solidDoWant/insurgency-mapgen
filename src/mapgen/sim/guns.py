@@ -286,8 +286,8 @@ def _measured(**fields: Any) -> Gun:
 # The reloads equal the stock theater's, and the base reload is not scaled by the theater's ``reload_speed``
 # (only `with_rates` scales it). The SMGs do not rack under TUG (the rack is the redraw), unlike the stock
 # theater, where `weapon_ump45` and `weapon_mp5` racked in 1.1718 s and `weapon_sterling` in 2.6718 s.
-# `weapon_c96carbine` and `weapon_sten` measured the rack ready before the redraw ready (a negative extra): they do
-# not rack, and their rack is the redraw.
+# `weapon_c96carbine` does not rack: after a resupply in the spawn zone it is ready after its redraw. The rack of
+# `weapon_sten` was measured there too (1.531 s).
 TUG_TIMES: Final[Mapping[str, tuple[float, float, float]]] = {
     "weapon_ak74": (2.281, 2.281, 2.1875),
     "weapon_akm": (2.171, 2.171, 2.0468),
@@ -347,7 +347,7 @@ TUG_TIMES: Final[Mapping[str, tuple[float, float, float]]] = {
     "weapon_sig553": (2.171, 2.171, 2.0468),
     "weapon_spectre": (1.171, 1.171, 0.8437),
     "weapon_sr25": (3.015, 3.015, 1.9062),
-    "weapon_sten": (2.437, 2.437, 0.8593),
+    "weapon_sten": (2.437, 2.437, 1.5312),
     "weapon_steyraug": (2.328, 2.328, 1.5),
     "weapon_stg44": (2.234, 2.234, 1.8125),
     "weapon_svd": (2.281, 2.281, 1.6406),
@@ -394,8 +394,8 @@ MEASURED: Final[dict[str, Gun]] = {
     # ``reload.<weapon>`` rows). Of the others it is the start and insert sequences less ``first_round``, plus the tick
     # or two that the measured ones have over their models. ``start_loads`` is the theater's ``tacticalreload``.
     # ``chamber_time`` of the m590 is measured (its first round of a dry load is in after 2.578 s, not 0.391 s). The
-    # toz, m500, spas12 and nova have the longer empty start sequence in their models; the m1014 and the m1897 take the
-    # m590's (interim: their models are not read).
+    # toz, m500, spas12 and nova have the longer empty start sequence in their models; the start of the
+    # m1014 and the m1897 is measured from an empty chamber: it ends one round's time before the second round is in.
     "weapon_m590": _rounds(
         0.9201,
         first_round=1.125,
@@ -524,7 +524,7 @@ MEASURED: Final[dict[str, Gun]] = {
         0.2455,
         first_round=1.203,
         per_round=0.875,
-        chamber_time=2.187,
+        chamber_time=2.672,
         interrupt=1.109,
         finish=0.39,
         rack=0.7187,

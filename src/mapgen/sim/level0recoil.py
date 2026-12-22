@@ -57,7 +57,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import kit_values, theater_reads
+from mapgen.sim import kit_values, theater_reads, weapon_timings
 from mapgen.sim.guns import GUNS, TICK_RATE, spread_angles, whole_ticks
 from mapgen.sim.jaxmotor import RoundTurns
 
@@ -159,6 +159,7 @@ class RecoilTable(NamedTuple):
     by_weight: WeightFactors | None = None  # the recoil curves at the carried weight (`table_of` sets them); None: 1
     bipod: Any = 1.0  # what a deployed bipod multiplies the kick by
     has_bipod: Any = False  # the weapon has a built-in bipod
+    bipod_seconds: Any = (0.0, 0.0)  # how long it takes to go down and to come up, in which the gun does not fire
     spread_pitch: Any = 1.0  # how far it leaves up or down, as a share of `spread` (`mapgen.sim.guns.spread_angles`)
 
 
@@ -232,6 +233,12 @@ def has_bipod(weapon: str) -> bool:
     return bool(theater_reads.load()["weapons"].get(weapon, {}).get("built_in_bipod"))
 
 
+def bipod_seconds(weapon: str) -> tuple[float, float]:
+    """How long the built-in bipod of the weapon takes to go down and to come up (0 without one)."""
+    change = weapon_timings.load_bipod().get(weapon) if has_bipod(weapon) else None
+    return (0.0, 0.0) if change is None else (change["down"], change["up"])
+
+
 def table_of(
     weapon: str, doc: dict[str, Any] | None = None, cycle: float | None = None, weight: float | None = None
 ) -> RecoilTable:
@@ -263,6 +270,7 @@ def table_of(
         by_weight=weight_factors(values, weight),
         bipod=f(curve_at(values, "recoil/recoilbipodfracbyweight", weight) if has_bipod(weapon) else 1.0),
         has_bipod=jnp.asarray(has_bipod(weapon)),
+        bipod_seconds=jnp.asarray(bipod_seconds(weapon), f),
         spread_pitch=f(tall),
     )
 
@@ -478,6 +486,7 @@ __all__ = [
     "RecoilTable",
     "WeightFactors",
     "after_shots",
+    "bipod_seconds",
     "bullets_off",
     "curve_at",
     "has_bipod",

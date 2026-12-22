@@ -421,9 +421,9 @@ def row_15(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
 
 
 def row_16(order: Order, _ctx: OrderContext) -> tuple[Order, Any]:
-    """Sprint + fire: the fire is dropped (level 1 masks the pair; this covers an order that has both)."""
-    applies = _sprint(order) & order.fire
-    return order._replace(fire=_pick(applies, False, order.fire)), _flag(applies, DROPPED)
+    """Sprint + fire: the attack button ends the sprint, so the bot runs, and it fires once its weapon is up (`row_15`).
+    Level 1 masks the pair; this covers an order that has both."""
+    return _run_instead(order, _sprint(order) & order.fire)
 
 
 def _run_instead(order: Order, applies: Any) -> tuple[Order, Any]:
@@ -563,9 +563,10 @@ ROW_RULES: Final[tuple[Row, ...]] = (
     row_31, row_32, row_33, row_34, row_35, row_36,
 )  # fmt: skip
 # The order `resolve` applies them in: the actions under way first, as the rows after them read what they keep;
-# a refused throw (`row_20`) goes before the rows that read a throw; the rows that put a pickup off (23, 25) before
+# a refused throw (`row_20`) goes before the rows that read a throw; the sprint that a shot
+# ends (16) before the row that holds the shot of a lowered weapon (15); the rows that put a pickup off (23, 25) before
 # the rows that act on the pickup; the crouch gait (`row_2`) last, as it reads the speed the sprint rows leave.
-APPLY_ORDER: Final = (30, 28, 20, 29, 3, 4, 5, 6, 11, 15, 16, 17, 18, 19, 23, 25, 21, 22, 24, 26, 36, 2)
+APPLY_ORDER: Final = (30, 28, 20, 29, 3, 4, 5, 6, 11, 16, 15, 17, 18, 19, 23, 25, 21, 22, 24, 26, 36, 2)
 
 
 def row_one_hot(row: Any) -> Any:

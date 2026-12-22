@@ -1,4 +1,34 @@
 {
+  "bipod": {
+    "weapon_m240": {
+      "down": 1.3437,
+      "up": 1.3437
+    },
+    "weapon_m249": {
+      "down": 1.3437,
+      "up": 1.3437
+    },
+    "weapon_m60": {
+      "down": 1.3437,
+      "up": 1.3437
+    },
+    "weapon_mg42": {
+      "down": 1.9843,
+      "up": 1.5937
+    },
+    "weapon_mk46": {
+      "down": 1.3437,
+      "up": 1.3437
+    },
+    "weapon_pecheneg": {
+      "down": 1.3437,
+      "up": 1.3437
+    },
+    "weapon_rpk": {
+      "down": 1.5,
+      "up": 1.9375
+    }
+  },
   "by_round": {
     "weapon_cobra": {
       "finish": 0.9843,
@@ -85,7 +115,7 @@
       "per_round": 0.7343
     }
   },
-  "schema_version": 5,
+  "schema_version": 6,
   "tick": 0.015625,
   "underbarrel": {
     "weapon_gp25_he": {

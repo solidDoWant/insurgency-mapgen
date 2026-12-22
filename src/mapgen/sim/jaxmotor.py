@@ -45,7 +45,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.model.spawnsafety import EYE_HEIGHT
-from mapgen.sim import jaxcache, settings, stamina, turning, weightmotion
+from mapgen.sim import jaxcache, settings, stamina, theater_reads, turning, weightmotion
 from mapgen.sim.flash import GOLDEN_FILE
 from mapgen.sim.jaxguns import BODY_RADIUS
 from mapgen.sim.limits import (
@@ -428,6 +428,10 @@ class MotorState(NamedTuple):
     # With a bipod weapon in play (None without it): the stance the bipod was deployed in (an index into `STANCES`),
     # -1 while it is folded.
     bipod_stance: Any = None
+    # With `bipod_stance`: the time from which the gun fires again after its bipod went down or came up.
+    bipod_ready_at: Any = None
+    # With `bipod_stance`: the yaw of the view when the bipod went down, which the view stays near (`bipod_view`).
+    bipod_yaw: Any = None
     # With stamina in play (`with_stamina`; None without it): the sprint stamina left and the full bar of the carried
     # weight (`mapgen.sim.stamina`).
     stamina: Any = None
@@ -843,11 +847,28 @@ def _wrap(angle: jax.Array) -> jax.Array:
 
 # The game clamps the view pitch to this many degrees up or down.
 MAX_VIEW_PITCH: Final = 89.0
+# How far the view turns with the bipod down (degrees): each way from the yaw at the deploy, and the lowest and the
+# highest pitch (up is negative). The theater's values. The rule is a static read of the client library (`client.so`,
+# 0x2f3370, a virtual function of the weapon that changes the user command): the view stops at a limit and the bipod
+# stays down. The server does not check them.
+_BIPOD_TEMPLATE: Final = theater_reads.load()["bipod"]["template"]
+BIPOD_YAW_LIMIT: Final = float(_BIPOD_TEMPLATE["bipod_yaw_limit"]["value"])
+BIPOD_PITCH_LIMITS: Final = (
+    float(_BIPOD_TEMPLATE["bipod_pitch_min"]["value"]),
+    float(_BIPOD_TEMPLATE["bipod_pitch_max"]["value"]),
+)
 
 
 def clamp_view(yaw: Any, pitch: Any) -> tuple[jax.Array, jax.Array]:
     """The view as the game keeps it: yaw wrapped to [-180, 180) and pitch clamped to +-`MAX_VIEW_PITCH`."""
     return _wrap(jnp.asarray(yaw)), jnp.clip(jnp.asarray(pitch), -MAX_VIEW_PITCH, MAX_VIEW_PITCH)
+
+
+def bipod_view(yaw: Any, pitch: Any, deploy_yaw: Any) -> tuple[jax.Array, jax.Array]:
+    """The view with the bipod down: the yaw stays within `BIPOD_YAW_LIMIT` of the yaw of the deploy, and the pitch
+    within `BIPOD_PITCH_LIMITS` of level. The view stops at a limit, and the bipod stays down."""
+    turned = jnp.clip(_wrap(yaw - deploy_yaw), -BIPOD_YAW_LIMIT, BIPOD_YAW_LIMIT)
+    return _wrap(deploy_yaw + turned), jnp.clip(pitch, *BIPOD_PITCH_LIMITS)
 
 
 def lagged_point(times: Any, points: Any, when: Any) -> jax.Array:
@@ -995,6 +1016,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     turns: RoundTurns | None = None,
     climbing: Any = False,
     bipod_surface: Any = False,
+    bipod_seconds: Any = (0.0, 0.0),
     melee: Any = None,
     kick_ahead: Any = None,
     body_fits: Any = None,
@@ -1041,6 +1063,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     (`CINSWeapon::ShouldBeInBipod` in the server library; the
     engine folds on the side, back, jump and use keys, and the simulator, which has no keys, on any move). A standing
     or crouched bot deploys only when it does not move.
+
+    `bipod_seconds` (2) is how long the bipod takes to go down and to come up: the gun fires no round until then.
 
     With a `hits` model, the state's `landing` holds the hit group and damage of the round of the step.
 
@@ -1099,6 +1123,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
             intent.speed, (stance_from, ordered_stance), seconds - change_left, seconds, dt
         )
         speed = jnp.where(stance_held, jnp.minimum(asked, change_limit), speed)
+    # The attack button ends a sprint, and keeps one from starting.
+    speed = jnp.where(intent.fire & ~jnp.asarray(sprint_shoot, jnp.bool_), jnp.minimum(speed, RUN_SPEED), speed)
     # A primitive runs at the run speed at most: a sprint lowers the weapon a peek needs.
     primitive_speed = jnp.minimum(speed, RUN_SPEED)
     # Movement: a primitive replaces the walk.
@@ -1115,14 +1141,26 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     )
     goal = jnp.where(intent.has_move_point, intent.move_point, walk_to)
     has_goal = intent.has_move_point | ((intent.move_to >= 0) & has_walk_to)
-    # A prone bot that holds the trigger does not move.
-    bipod_stance, pinned = state.bipod_stance, prone & intent.fire & ~stance_held
+    # Going prone from standing is a crouch first. The body goes down in the last part of the change, which takes as
+    # long as the whole change of a crouched bot: from there on the weapon is down, and a bot that fires stays put.
+    crouches_down = prone & stance_held & (change_left > (PRONE_FROM_CROUCH_SECONDS or 0.0) + SLACK)
+    bipod_stance, pinned = state.bipod_stance, prone & intent.fire & ~crouches_down
     if bipod_stance is not None:
         # A bot walks on the ground, so a move point above or below its feet takes it nowhere.
         moves = (intent.primitive != NO_PRIMITIVE) | (has_goal & jnp.any(jnp.abs(goal - pos)[:2] > SLACK))
         bipod_stance = _next_bipod(
             bipod_stance, intent, ordered_stance, moves=moves, changing=stance_held, surface=bipod_surface
         )
+    # A bipod that is down after this step holds the view near the yaw it went down with (`bipod_view`).
+    deployed = None if bipod_stance is None else bipod_stance >= 0
+    deploy_yaw = None if deployed is None else jnp.where(state.bipod_stance >= 0, state.bipod_yaw, state.yaw)
+
+    def held(yaw: Any, pitch: Any) -> tuple[Any, Any]:
+        if deployed is None:
+            return yaw, pitch
+        near = bipod_view(yaw, pitch, deploy_yaw)
+        return jnp.where(deployed, near[0], yaw), jnp.where(deployed, near[1], pitch)
+
     speed = jnp.where(pinned, 0.0, speed)
     # Only a bot that owns its view (an aim target, or a view change it ordered) walks by the view: the motor does
     # not turn the view of any other bot toward its path, so its view says nothing about where it goes.
@@ -1149,6 +1187,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         view_yaw = _wrap(
             state.yaw + jnp.clip(jnp.asarray(intent.view_change, jnp.float32)[0], -turn_limit[0], turn_limit[0])
         )
+        view_yaw, _ = held(view_yaw, state.pitch)
         speed = jnp.where(holds_forward(goal - pos, view_yaw), asked_speed, jnp.minimum(asked_speed, RUN_SPEED))
         walked = jnp.where(pinned | ~has_goal, pos, _toward(pos, goal, speed * dt))
     cap = speed * dt
@@ -1231,8 +1270,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     if crawl_time is not None:
         crawl_time = jnp.where(prone & ~stance_held & (step_length > 0.0), crawl_time + dt, 0.0).astype(jnp.float32)
         crawls = crawl_time > CRAWL_LOWER_SECONDS + SLACK
-    # No weapon fires in a sprint, a prone change or a crawl, with or without the weapon-lowering switch.
-    banned = (sprinting & ~jnp.asarray(sprint_shoot, jnp.bool_)) | stance_held | crawls
+    # No weapon fires in a sprint, a prone change (after its crouch) or a crawl, with or without the lowering switch.
+    banned = (sprinting & ~jnp.asarray(sprint_shoot, jnp.bool_)) | (stance_held & ~crouches_down) | crawls
     heading = jnp.where(~sliding & (step_length > 0.0), (new - pos)[:2] / jnp.maximum(step_length, 1e-9), state.heading)
     one_round = turns is None
     # Aim: the target, by agent, then point, then a peek or strafe's point.
@@ -1270,6 +1309,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         dpitch = jnp.clip(pitch_l + error[1] - state.pitch, -limit[1], limit[1])
         yaw = jnp.where(turning, state.yaw + dyaw, state.yaw)
         pitch = jnp.where(turning, state.pitch + dpitch, state.pitch)
+        yaw, pitch = held(yaw, pitch)
         off = jnp.stack([_wrap(yaw_t - yaw), pitch_t - pitch])
         # A pie-corner with nothing to aim at looks along the way.
         path_yaw, _ = look_at(pos, new)
@@ -1284,7 +1324,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         change = jnp.clip(jnp.asarray(intent.view_change, jnp.float32), -limit, limit)
         reacting = (kind != AIM_NONE) & ~turning
         change = jnp.where(reacting, 0.0, change)
-        yaw, pitch = clamp_view(state.yaw + change[0], state.pitch + change[1])
+        yaw, pitch = held(*clamp_view(state.yaw + change[0], state.pitch + change[1]))
         off = jnp.stack([_wrap(yaw_t - (yaw + error[0])), pitch_t - (pitch + error[1])])
     lean, lean_offsets = None, None
     if state.lean is not None:
@@ -1354,6 +1394,12 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         lowered = banned | sliding | wall_blocked
         ready_at = jnp.where(lowered, now + dt + RAISE_SECONDS, ready_at).astype(jnp.float32)
         can_fire = ~lowered & (now + dt >= ready_at - SLACK)
+    bipod_ready_at = state.bipod_ready_at
+    if bipod_ready_at is not None:
+        was, down = state.bipod_stance >= 0, bipod_stance >= 0
+        change = jnp.asarray(bipod_seconds, jnp.float32)[jnp.where(down, 0, 1)]
+        bipod_ready_at = jnp.where(was != down, now + change, bipod_ready_at).astype(jnp.float32)
+        can_fire = can_fire & (now + dt >= bipod_ready_at - SLACK)
     return MotorState(
         position=new,
         yaw=yaw,
@@ -1398,6 +1444,10 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         prone_ready_at=prone_ready_at,
         crawl_time=crawl_time,
         bipod_stance=bipod_stance,
+        bipod_ready_at=bipod_ready_at,
+        bipod_yaw=None
+        if deploy_yaw is None or deployed is None
+        else jnp.where(deployed, deploy_yaw, 0.0).astype(jnp.float32),
         stamina=left,
         stamina_max=state.stamina_max,
     )
@@ -1430,6 +1480,8 @@ __all__ = [
     "AIM_AGENT",
     "AIM_NONE",
     "AIM_POINT",
+    "BIPOD_PITCH_LIMITS",
+    "BIPOD_YAW_LIMIT",
     "CRAWL_LOWER_SECONDS",
     "CROUCH_EYE_HEIGHT",
     "CROUCH_SECONDS",
