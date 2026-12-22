@@ -1,4 +1,4 @@
-"""Every noise and human-behaviour rule is a named skill knob whose default is what the rule played before."""
+"""Every noise and human-behaviour rule is a named skill knob whose default is what the rule plays."""
 
 from __future__ import annotations
 
@@ -34,9 +34,9 @@ def test_each_knob_has_one_name_and_a_sourced_ledger_row() -> None:
         assert needed in KNOB_BY_NAME
 
 
-def test_the_defaults_are_the_values_the_rules_played_before() -> None:
+def test_the_defaults_are_the_values_the_rules_play() -> None:
     assert KNOB_BY_NAME["aim.reaction_time"].default == DEFAULT_KNOBS.reaction_time == 0.3
-    assert KNOB_BY_NAME["aim.tracking_lag"].default == 0.1
+    assert KNOB_BY_NAME["aim.tracking_lag"].default == 0.05
     assert KNOB_BY_NAME["w12.ammo_count_noise.under_fire"].default == DEFAULT_AMMO_NOISE.under_fire == 0.2
     assert KNOB_BY_NAME["w42.armour_misread"].default == 0.5
     assert KNOB_BY_NAME["damage.bot_scale"].default == 1.0
@@ -71,8 +71,9 @@ def test_the_bot_damage_scale_scales_what_the_learner_takes() -> None:
     off = _idle_play(replace(CONFIG, skills=SkillOverrides(bot_scale=0.0)))["taken"].sum()
     small = _idle_play(replace(CONFIG, skills=SkillOverrides(bot_scale=0.01)))["taken"].sum()
     # The target walks its route while it looks at the learner, so it moves at the side and back speed fractions of
-    # the motor; that shifts when its rounds land and makes the total 500 where it was 400 with full speed.
-    assert base == 500.0
+    # the motor. The total is 500 with the aim and turn limits of before, and 400 with the measured ones: a heavy tail
+    # throws more rounds wide.
+    assert base == 400.0
     assert off == 0.0
     assert 0.0 < small < base
 

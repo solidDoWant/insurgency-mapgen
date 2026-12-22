@@ -25,6 +25,7 @@ from mapgen.sim.level0env import (
 )
 from mapgen.sim.level0exam import SETTINGS, exam_config
 from mapgen.sim.limits import MAX_SPEED, RUN_SPEED
+from mapgen.sim.settings import MEASURED_AIM_SPREAD
 from mapgen.sim.trainer import TrainConfig
 from tests.sim.test_hull_clip import _yard
 from tests.sim.test_regions import HELD, NAMES, _sources
@@ -539,7 +540,7 @@ def _scripted_hit_rate(*, measured_aim: bool, monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr("mapgen.sim.settings.HUMAN_AIM", measured_aim)
     jax.clear_caches()
     config = aimexam.aim_config(exam_config(Level0Config(batch=64), "mid", 64))
-    knobs = {**config.knob_ranges, "aim_spread": (2.63, 2.63)}
+    knobs = {**config.knob_ranges, "aim_spread": (MEASURED_AIM_SPREAD, MEASURED_AIM_SPREAD)}
     config = replace(config, knob_ranges=knobs, range_shares={})
     kinds = jnp.arange(config.batch, dtype=jnp.int32) % len(aimexam.KINDS)
     played = aimexam.rollout(jax.random.key(7), config, scripted_policy, kinds)

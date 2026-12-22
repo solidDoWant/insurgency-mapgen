@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from scipy import stats
 
 from mapgen.build.puppet_level0 import (
     LATERAL_SPACING,
@@ -46,7 +47,7 @@ from mapgen.build.puppet_level0 import (
     wrap,
 )
 from mapgen.sim.intent import PEEK, Intent, Primitive
-from mapgen.sim.limits import MIN_REACTION, TURN_RATE
+from mapgen.sim.limits import AIM_TAIL_DF, MIN_REACTION, TURN_RATE
 from mapgen.sim.lookat import look_at
 from mapgen.sim.policy import Contact, Observation
 
@@ -71,14 +72,12 @@ def _run(intents: list[Intent], positions: dict[int, tuple[float, float, float]]
 
 def test_per_tick_aim_between_two_intents_turns_no_faster_than_the_standing_turn_limit() -> None:
     # The target flips from east to west every half second, so each tick after the reaction wants a half turn.
-    # The turn rate knob (360) is above the theater's standing limit (180 degrees per second), so the limit holds.
     east, west = Intent(aim_point=(1000.0, 0.0, 0.0)), Intent(aim_point=(-1000.0, 10.0, 0.0))
     intents = [east if (i // 5) % 2 else west for i in range(40)]
     yaws = _run(intents, {}, 4.0)
     steps = [abs(wrap(b - a)) for a, b in pairwise(yaws)]
 
-    assert TURN_RATE > 180.0
-    assert 180.0 * TICK * 0.99 < max(steps) <= 180.0 * TICK + 1e-9
+    assert TURN_RATE * TICK * 0.99 < max(steps) <= TURN_RATE * TICK + 1e-9
 
 
 def test_a_held_target_is_reached_without_a_snap_after_the_reaction_time() -> None:
@@ -131,8 +130,7 @@ def test_the_turn_toward_the_barrel_error_is_limited_to_the_turn_limit() -> None
     yaws = [0.0, *_hold(aim, (179.0, 0.0), (2.0, 0.0), 32)]
     steps = [abs(wrap(b - a)) for a, b in pairwise(yaws)]
 
-    # The theater's standing limit, 180 degrees per second, is below the turn rate knob.
-    assert 180.0 * TICK * 0.99 < max(steps) <= 180.0 * TICK + 1e-9
+    assert TURN_RATE * TICK * 0.99 < max(steps) <= TURN_RATE * TICK + 1e-9
 
 
 def test_a_small_barrel_error_is_closed_over_several_ticks_not_at_once() -> None:
@@ -566,8 +564,8 @@ def test_a_target_that_leaves_sight_waits_the_reaction_time_again_when_it_comes_
     assert back[react] != held
 
 
-# Standing, the theater limits the turn to 180 degrees per second, whatever the knob.
-@pytest.mark.parametrize(("rate", "limit"), [(90.0, 90.0), (180.0, 180.0), (181.0, 180.0), (720.0, 180.0)])
+# Standing, the measured limit of people caps the turn at 580 degrees per second, whatever the knob.
+@pytest.mark.parametrize(("rate", "limit"), [(90.0, 90.0), (580.0, 580.0), (581.0, 580.0), (900.0, 580.0)])
 def test_the_view_turns_no_faster_than_the_turn_rate_knob_or_the_theater_limit(rate: float, limit: float) -> None:
     aim = TickAim(knobs=AimKnobs(reaction_time=0.0, turn_rate=rate))
     yaws = [aim.tick(("point", (0.0, 0.0, 0.0)), (170.0, 0.0), (0.0, 0.0), n * TICK, TICK)[0] for n in range(32)]
@@ -605,12 +603,12 @@ def test_a_barrel_on_the_target_plus_the_aim_error_checks_the_shot_on_the_target
 @pytest.mark.parametrize("spread", [0.5, 1.5, 4.0])
 def test_the_aim_errors_spread_as_the_aim_spread_knob(spread: float) -> None:
     errors = AimErrors(11, spread)
-    draws = [errors.error_for(1, ("agent", n)) for n in range(4000)]
-    yaws = [d[0] for d in draws]
-    pitches = [d[1] for d in draws]
+    draws = [errors.error_for(1, ("agent", n)) for n in range(40000)]
+    # The middle size of the draws, because the tail is heavy: it is that of the t distribution times the scale.
+    middle = stats.t.ppf(0.75, AIM_TAIL_DF)
 
-    assert statistics.pstdev(yaws) == pytest.approx(spread, rel=0.05)
-    assert statistics.pstdev(pitches) == pytest.approx(spread, rel=0.05)
+    assert statistics.median(abs(d[0]) for d in draws) == pytest.approx(middle * spread, rel=0.05)
+    assert statistics.median(abs(d[1]) for d in draws) == pytest.approx(middle * spread, rel=0.05)
 
 
 @pytest.mark.parametrize(("lag", "seen"), [(0.0, 64.0), (TICK, 63.0), (0.1, 57.0), (2.0, 1.0)])
@@ -629,9 +627,9 @@ def test_the_aim_knobs_set_the_plugin_settings_and_default_to_the_simulator_s_va
 
     assert knobs.to_dict() == {
         "reaction_time": 0.3,
-        "aim_spread": 1.5,
-        "tracking_lag": 0.1,
-        "turn_rate": 360.0,
+        "aim_spread": 1.42,
+        "tracking_lag": 0.05,
+        "turn_rate": 580.0,
         "decision_noise": 0.0,
     }
     assert AimKnobs(reaction_time=0.25, tracking_lag=0.05, turn_rate=180.0, decision_noise=0.2).convar_lines() == [
@@ -639,22 +637,22 @@ def test_the_aim_knobs_set_the_plugin_settings_and_default_to_the_simulator_s_va
         "mapgen_puppet_tracking_lag 0.05",
         "mapgen_puppet_turn_rate 180.0",
         "mapgen_puppet_decision_noise 0.2",
-        "mapgen_puppet_turn_limit_stand 180.0",
-        "mapgen_puppet_turn_limit_crouch 180.0",
-        "mapgen_puppet_turn_limit_prone 180.0",
-        "mapgen_puppet_turn_limit_sprint 153.0",
-        "mapgen_puppet_turn_limit_crawl 90.0",
+        "mapgen_puppet_turn_limit_stand 580.0",
+        "mapgen_puppet_turn_limit_crouch 580.0",
+        "mapgen_puppet_turn_limit_prone 580.0",
+        "mapgen_puppet_turn_limit_sprint 493.0",
+        "mapgen_puppet_turn_limit_crawl 290.0",
         "mapgen_puppet_sprint_speed 170.17",
     ]
 
 
-# The stock theater's turn limits in degrees per second: 180 standing, crouching and prone, 153 sprinting
-# (frac_turn_sprint 0.85) and 90 crawling (frac_turn_crawl 0.5).
+# The turn limits in degrees per second: 580 (measured of people) standing, crouching and prone, 493 sprinting
+# (the theater's frac_turn_sprint 0.85) and 290 crawling (frac_turn_crawl 0.5).
 @pytest.mark.parametrize(
     ("rate", "expected"),
     [
-        (360.0, {"stand": 180.0, "crouch": 180.0, "prone": 180.0, "sprint": 153.0, "crawl": 90.0}),
-        (160.0, {"stand": 160.0, "crouch": 160.0, "prone": 160.0, "sprint": 153.0, "crawl": 90.0}),
+        (900.0, {"stand": 580.0, "crouch": 580.0, "prone": 580.0, "sprint": 493.0, "crawl": 290.0}),
+        (500.0, {"stand": 500.0, "crouch": 500.0, "prone": 500.0, "sprint": 493.0, "crawl": 290.0}),
         (60.0, {"stand": 60.0, "crouch": 60.0, "prone": 60.0, "sprint": 60.0, "crawl": 60.0}),
     ],
 )
@@ -684,9 +682,9 @@ def test_the_turn_state_follows_the_stance_and_the_speed_as_the_simulator_s_moto
     assert turn_state(stance, speed, sprinting=sprinting) == state
 
 
-@pytest.mark.parametrize(("state", "limit"), [("stand", 180.0), ("sprint", 153.0), ("crawl", 90.0)])
+@pytest.mark.parametrize(("state", "limit"), [("stand", 580.0), ("sprint", 493.0), ("crawl", 290.0)])
 def test_the_view_turns_no_faster_than_the_theater_limit_of_its_state(state: str, limit: float) -> None:
-    aim = TickAim(knobs=AimKnobs(reaction_time=0.0, turn_rate=360.0))
+    aim = TickAim(knobs=AimKnobs(reaction_time=0.0, turn_rate=900.0))
     yaws = [
         aim.tick(("point", (0.0, 0.0, 0.0)), (170.0, 0.0), (0.0, 0.0), n * TICK, TICK, state=state)[0]
         for n in range(32)
@@ -735,28 +733,22 @@ def _limits_with(switch: str | None) -> dict[str, Any]:
     return cast(dict[str, Any], json.loads(done.stdout))
 
 
-@pytest.mark.parametrize("switch", ["all", "1"])
+@pytest.mark.parametrize("switch", ["all", "1", None])
 def test_the_human_limits_switch_gives_the_simulator_and_the_puppets_the_same_values(switch: str) -> None:
     on = _limits_with(switch)
-    assert on["puppet"] == on["settings"] == on["simulator"] == [2.63, 580.0]
-    assert on["offset"] == 3100
+    assert on["puppet"] == on["settings"] == on["simulator"] == [1.42, 580.0]
+    assert on["offset"] == 3200
 
 
-@pytest.mark.parametrize(("switch", "expected", "offset"), [("turn", [1.5, 580.0], 1000), ("aim", [2.63, 360.0], 2100)])
+@pytest.mark.parametrize(("switch", "expected", "offset"), [("turn", [1.5, 580.0], 1000), ("aim", [1.42, 360.0], 2200)])
 def test_each_part_of_the_switch_changes_only_its_own_limit(switch: str, expected: list[float], offset: int) -> None:
     result = _limits_with(switch)
     assert result["puppet"] == result["settings"] == result["simulator"] == expected
     assert result["offset"] == offset
 
 
-def test_without_the_human_limits_switch_the_interim_values_stay() -> None:
-    for off in (None, "0"):
+def test_the_human_limits_switch_can_give_the_values_of_before() -> None:
+    for off in ("off", "0"):
         result = _limits_with(off)
         assert result["puppet"] == result["settings"] == result["simulator"] == [1.5, 360.0]
         assert result["offset"] == 0
-
-
-def test_measured_aim_spread_is_the_fitted_sideways_angle() -> None:
-    # At 1,500 units the fitted scale is 2.63 degrees (68 units): the far median miss of 50.1 units is the
-    # median of |t| with 3.25 degrees of freedom, 0.757 of that scale.
-    assert _limits_with("aim")["puppet"][0] == 2.63

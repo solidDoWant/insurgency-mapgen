@@ -8,6 +8,7 @@ import statistics
 from pathlib import Path
 
 import pytest
+from scipy import stats
 
 from mapgen.build import aim as aim_reader
 from mapgen.build import measure as measure_reader
@@ -27,7 +28,7 @@ from mapgen.build.engine_check import (
 )
 from mapgen.build.puppet_level0 import AimErrors
 from mapgen.build.workflow import ENGINE_TIMESCALE
-from mapgen.sim.limits import AIM_ERROR_DEG, aim_spread_at
+from mapgen.sim.limits import AIM_ERROR_DEG, AIM_TAIL_DF, aim_spread_at
 
 GOLDEN_FILE = Path(__file__).resolve().parents[1] / "fixtures" / "engine_golden.json"
 WEAPONS = {
@@ -369,10 +370,12 @@ def test_the_aim_range_run_hands_the_plugin_offsets_drawn_by_the_brain_s_rule() 
         yaw, pitch = errors.error_for(0, ("aim_range", (distance, shot % 60)), float(distance))
         assert (row[1], row[2]) == (f"{yaw:.3f}", f"{pitch:.3f}")
     # The draws spread as the rule says: wide near, narrow far.
-    near = statistics.pstdev(float(row[1]) for row in rows[:60])
-    far = statistics.pstdev(float(row[1]) for row in rows[-60:])
-    assert near == pytest.approx(aim_spread_at(AIM_ERROR_DEG, 250.0), rel=0.3)
-    assert far == pytest.approx(aim_spread_at(AIM_ERROR_DEG, 3000.0), rel=0.3)
+    near = statistics.median(abs(float(row[1])) for row in rows[:60])
+    far = statistics.median(abs(float(row[1])) for row in rows[-60:])
+    assert near > 1.5 * far
+    # The tail is heavy, so the middle size of all rows is compared, each over the scale of its range.
+    sizes = [abs(float(row[1])) / aim_spread_at(AIM_ERROR_DEG, float(row[0])) for row in rows]
+    assert statistics.median(sizes) == pytest.approx(stats.t.ppf(0.75, AIM_TAIL_DF), rel=0.15)
     assert plan(WEAPONS) == plan(WEAPONS)
 
 

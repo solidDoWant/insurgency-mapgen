@@ -26,27 +26,27 @@ def doc(**keys: object) -> dict[str, object]:
 
 def test_a_state_with_a_fraction_gets_the_cap_times_the_fraction() -> None:
     values = doc(frac_turn_sprint=0.5, frac_turn_lean=0.25, frac_turn_crawl=0.1)
-    assert turning.turn_limit("sprint", values) == turning.TurnLimit(90.0, 90.0)
-    assert turning.turn_limit("lean", values) == turning.TurnLimit(45.0, 45.0)
-    assert turning.turn_limit("crawl", values) == turning.TurnLimit(18.0, 18.0)
+    assert turning.turn_limit("sprint", values, base=180.0) == turning.TurnLimit(90.0, 90.0)
+    assert turning.turn_limit("lean", values, base=180.0) == turning.TurnLimit(45.0, 45.0)
+    assert turning.turn_limit("crawl", values, base=180.0) == turning.TurnLimit(18.0, 18.0)
 
 
 @pytest.mark.parametrize("state", ["stand", "crouch", "prone"])
 def test_a_state_without_a_theater_fraction_gets_the_cap(state: str) -> None:
     assert turning.turn_limit(
-        state, doc(frac_turn_sprint=0.5, frac_turn_lean=0.5, frac_turn_crawl=0.5)
+        state, doc(frac_turn_sprint=0.5, frac_turn_lean=0.5, frac_turn_crawl=0.5), base=180.0
     ) == turning.TurnLimit(180.0, 180.0)
 
 
 def test_a_theater_without_turning_values_gives_the_cap_everywhere() -> None:
     for state in turning.STATE_FRACTION_KEYS:
-        assert turning.turn_limit(state, {"rows": []}) == turning.TurnLimit(180.0, 180.0)
+        assert turning.turn_limit(state, {"rows": []}, base=180.0) == turning.TurnLimit(180.0, 180.0)
 
 
 def test_the_committed_stock_fractions_scale_the_cap() -> None:
-    assert turning.turn_limit("sprint").yaw == pytest.approx(180.0 * 0.85)
-    assert turning.turn_limit("lean").pitch == pytest.approx(180.0 * 0.95)
-    assert turning.turn_limit("crawl").yaw == pytest.approx(90.0)
+    assert turning.turn_limit("sprint", base=180.0).yaw == pytest.approx(180.0 * 0.85)
+    assert turning.turn_limit("lean", base=180.0).pitch == pytest.approx(180.0 * 0.95)
+    assert turning.turn_limit("crawl", base=180.0).yaw == pytest.approx(90.0)
 
 
 def test_the_prone_range_is_exposed_raw() -> None:
@@ -81,7 +81,7 @@ def _active_base(mode: str | None) -> str:
     return run.stdout.strip()
 
 
-@pytest.mark.parametrize("mode", ["turn", "all"])
+@pytest.mark.parametrize("mode", ["turn", "all", None])
 def test_the_turn_setting_lets_the_view_turn_up_to_the_measured_rate_per_tick(mode: str) -> None:
     base, stand, sprint = (float(x) for x in _active_base(mode).split())
     assert base == 580.0
@@ -89,8 +89,8 @@ def test_the_turn_setting_lets_the_view_turn_up_to_the_measured_rate_per_tick(mo
     assert sprint == pytest.approx(580.0 * 0.85 * 0.1, rel=1e-5)
 
 
-@pytest.mark.parametrize("mode", [None, "aim"])
-def test_without_the_turn_setting_the_limit_stays_at_the_placeholder_cap(mode: str | None) -> None:
+@pytest.mark.parametrize("mode", ["off", "aim"])
+def test_without_the_turn_setting_the_limit_stays_at_the_placeholder_cap(mode: str) -> None:
     base, stand, sprint = (float(x) for x in _active_base(mode).split())
     assert base == 180.0
     assert stand == pytest.approx(18.0, rel=1e-5)

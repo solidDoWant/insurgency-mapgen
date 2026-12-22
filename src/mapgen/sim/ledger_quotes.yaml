@@ -1,5 +1,4 @@
 # Engine checks of the mechanics ledger that state the game's number themselves: the test, and where the number is from.
-tests/sim/test_aim_range.py::test_the_measured_aim_model_matches_the_sideways_miss_of_people: "the p50 and p90 of the sideways miss of people in 752 recorded rounds"
 tests/sim/test_alive_counts.py::test_the_enemy_count_drops_in_the_step_of_the_death_with_no_kill_feed_delay: "static read: the game adds no delay to the kill feed"
 tests/sim/test_attachments.py::test_a_drawn_gun_kicks_and_spreads_by_the_fractions_of_its_attachment: "static read of `CINSWeapon::CreateRecoil` and `GetSpreadMod`; the theater fractions, stated in the test"
 tests/sim/test_attachments.py::test_a_fast_action_shortens_only_the_cocking_step: "static read of `GetBoltSpeedModifier`; the theater fire cycles 0.1 and 0.2 s and bolt speeds 1.4 and 1.6"

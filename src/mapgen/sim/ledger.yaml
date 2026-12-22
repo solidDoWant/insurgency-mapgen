@@ -268,12 +268,12 @@ rows:
   - id: view.turn_limit
     rule: The view turns at most a cap times a theater fraction per second, by state (sprint, lean, crawl).
     source: model_choice
-    value: "cap 180 degrees/s times the theater fraction (sprint 0.85, lean 0.95, crawl 0.5)"
+    value: "cap 580 degrees/s, the measured limit of people (row `view.turn_rate.human`), times the theater fraction (sprint 0.85, lean 0.95, crawl 0.5). The game has no cap of its own for a mouse. The cap of before (180) was a placeholder."
     implemented_at: [mapgen.sim.jaxmotor.view_limit]
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#50: signed as a model choice"
+    owner: "#50: signed as a model choice, the cap is now the measured one (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   - id: move.mantle
     rule: The game has no mantle or vault. A jump clears a ledge of at most 48 units.
     source: not_modelled
@@ -295,39 +295,39 @@ rows:
   - id: view.turn_rate.human
     rule: People turn the view no faster than a cap on each axis. The cap is the 99th percentile of the faster view axis.
     source: human_trace
-    value: "580 degrees/s. It is the 99th percentile of 24.3 million samples of 752 rounds (rifle 566, machine gun 560). The 90th percentile is 106. Only `MAPGEN_HUMAN_LIMITS=turn` plays it. The default is 360."
+    value: "580 degrees/s. The 99th percentile of 24.1 million samples of 724 rounds is 579 (95% range 569 to 588; the two halves give 569 and 592). The 90th percentile is 105. It is the default; `MAPGEN_HUMAN_LIMITS=off` plays 360."
     implemented_at: [mapgen.sim.settings.MEASURED_TURN_RATE]
-    engine_check: none
+    engine_check: tests/sim/test_measured_human_limits.py::test_a_bot_turns_as_fast_as_people_do_at_most
     parity_case: none
     used_by: [level0]
-    owner: "#2995"
+    owner: "#50: measured from the recorded rounds, as the owner chose (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   - id: aim.error.human
     rule: The aim error of a shot is an angle plus a small offset in units at the target. It has a heavy tail and is cut off at 30 degrees.
     source: human_trace
-    value: "Sideways: angle 2.63 degrees, offset 17.5 units. Vertical: angle 0.57 times that, offset 10.75 units. The draw is Student-t with 3.25 degrees of freedom. It is fitted to the miss of all shots of 752 rounds. Rifle sideways p50 is 17.3, 28.7 and 50.1 units at 250, 750 and 1,500 units. The p90 is 44.0, 87.1 and 177 units. Only `MAPGEN_HUMAN_LIMITS=aim` plays it. The default angle is 1.5."
+    value: "Sideways: angle 1.42 degrees, offset 16.3 units. Vertical: angle 0.57 times that, offset 11 units. The draw is Student-t with 3.25 degrees of freedom. It is fitted to the first rounds of bursts at enemies in sight in 724 rounds, and is within 14% of the p50 and p90 from 100 to 2,000 units. The two halves of the rounds give 1.41 and 1.45 degrees. The knob `aim_spread` scales the whole error. It is the default; `MAPGEN_HUMAN_LIMITS=off` plays the rule of before."
     implemented_at: [mapgen.sim.limits.aim_spread_at]
-    engine_check: tests/sim/test_aim_range.py::test_the_measured_aim_model_matches_the_sideways_miss_of_people
+    engine_check: tests/sim/test_measured_human_limits.py::test_a_bot_misses_by_what_the_first_rounds_of_people_miss
     parity_case: none
     used_by: [level0]
-    owner: "#2995"
+    owner: "#50: measured from the recorded rounds, as the owner chose (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   - id: aim.reaction_time
     rule: A bot turns toward a new aim target after a reaction time.
     source: placeholder
-    value: "0.3 s, in the 0.15 to 0.6 s range that training samples. A trace has no map. So the time from an enemy coming into sight cannot be measured."
+    value: "0.3 s, in the 0.15 to 0.6 s range that training samples. The recorded rounds hold it only to about 0.2 to 0.6 s: people turn toward an enemy before it is in sight, and their first shot (median 0.59 s) has the choice to shoot in it."
     implemented_at: [mapgen.sim.limits.MIN_REACTION]
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#4029, #2995"
+    owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
   - id: aim.tracking_lag
     rule: A bot aims at where a moving target was a short time ago.
-    source: placeholder
-    value: "0.1 s. A hit on a moving enemy cannot separate the lag from the aim error, so it is not measured."
+    source: human_trace
+    value: "0.05 s. The view of people is 0.20 to 0.24 s behind a crossing enemy, and the server takes 0.18 to 0.19 s of that back when it checks a hit. The rest is 0.02 s (95% range 0.00 to 0.04) by a line and 0.05 s (0.04 to 0.07) by the median."
     implemented_at: [mapgen.sim.settings.Level0Knobs]
-    engine_check: none
+    engine_check: tests/sim/test_measured_human_limits.py::test_a_bot_aims_as_far_behind_a_crossing_target_as_people_do
     parity_case: unguarded
     used_by: [level0, level1]
-    owner: "#4029, #2995"
+    owner: "#50: measured from the recorded rounds, as the owner chose (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   # Sight, visibility and sound.
   - id: sight.area_matrix
     rule: A wall, a crate, a vehicle or another solid prop blocks sight.
@@ -376,22 +376,22 @@ rows:
     owner: "#50: signed as a model choice"
   - id: sight.concealment
     rule: Smoke and foliage hide a target without blocking sight. They widen the position error and make a miss more likely, by the depth of the line inside them.
-    source: placeholder
-    value: "0.25 units of position error per unit of depth, miss rate 0.004 per unit of depth, a moving target hidden by 0.5 of the depth. All interim. Method: a person marks a target behind smoke at several depths. Off by default. A level-1 run turns it on with `position_noise.concealment` in its `level1:` mapping."
+    source: human_trace
+    value: "Measured through smoke: 0.15 units of position error and a miss rate of 0.003 per unit of depth. People shoot at an enemy behind 50 to 150, 150 to 300 and 300 to 500 units of smoke 0.76, 0.72 and 0.50 times as often as with none, and miss by 0.05 to 0.10 units more for each unit. Through more smoke they shoot more often than the rule says. Not measured: a moving target is hidden by 0.5 of the depth, and foliage (the map export has none). Off by default. A level-1 run turns it on with `position_noise.concealment` in its `level1:` mapping."
     implemented_at: [mapgen.sim.settings.Concealment]
-    engine_check: none
+    engine_check: tests/sim/test_measured_human_limits.py::test_a_bot_misses_an_enemy_in_smoke_on_as_many_looks_as_people_do
     parity_case: none
     used_by: [level1]
-    owner: "#4026"
+    owner: "#50: measured from the recorded rounds, as the owner chose (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds the two parts that are not."
   - id: sight.position_noise
     rule: A player's idea of where a seen enemy or a seen shot is has an error that grows with the range. A seen shot's time is also off a little.
     source: model_choice
-    value: "Operator picks, not measurements, and free to change. Standard deviation 4 units plus 0.02 units per unit of range. A seen shot's time is off by 0.1 s. Add 20 units per second since the enemy was last seen. Geometry: about 0.09 degrees per pixel at the screen centre at 1,280 px, with an assumed 90 degree field of view. Off by default. A level-1 run turns it on with `position_noise` in its `level1:` mapping."
+    value: "Standard deviation 4 units plus 0.02 units per unit of range. A seen shot's time is off by 0.1 s. Add 20 units per second since the enemy was last seen. A recorded round has the aim of a player, not the place in mind. Geometry: about 0.09 degrees per pixel at the screen centre at 1,280 px, with an assumed 90 degree field of view. Off by default. A level-1 run turns it on with `position_noise` in its `level1:` mapping."
     implemented_at: [mapgen.sim.settings.PositionNoise]
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#4209: signed as a model choice"
+    owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
   - id: sight.enemy_memory
     rule: A bot remembers where it last saw an enemy for a limited time, then forgets it.
     source: model_choice
@@ -413,21 +413,21 @@ rows:
   - id: sight.glare
     rule: A bright light that shines at a viewer hides what is near it in the viewer's view. It is close to blinding at short range. It is weaker with distance and with the angle between the beam and the viewer. A lit flashlight makes its bearer easier to see in the dark. It never hides its bearer.
     source: placeholder
-    value: "Strength 1 at point-blank range and a half at 400 units. The beam cosine is raised to the 4th power. The viewer must look inside a 90 degree cone. A target within 25 degrees of the light in the view is hidden, and the hiding falls to 0 at that edge. A lit flashlight adds 0.5 of the full-light level to its bearer's light. The theater has no blind or flash value for a flashlight, so all values are interim. Method: a person stands in front of a lit flashlight at several ranges and angles. The person marks each range and angle at which a target beside it is still seen. Turning a flashlight on or off is a later order. It is not built. Off by default. A level-1 run turns it on with `position_noise.glare` in its `level1:` mapping."
+    value: "Strength 1 at point-blank range and a half at 400 units. The beam cosine is raised to the 4th power. The viewer must look inside a 90 degree cone. A target within 25 degrees of the light in the view is hidden, and the hiding falls to 0 at that edge. A lit flashlight adds 0.5 of the full-light level to its bearer's light. The theater has no blind or flash value for a flashlight, and the recorded rounds have only 43 sightings of a lit flashlight that faces the player, too few. Turning a flashlight on or off is a later order. It is not built. Off by default. A level-1 run turns it on with `position_noise.glare` in its `level1:` mapping."
     implemented_at: [mapgen.sim.settings.Glare]
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#4046: owner addition"
+    owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
   - id: sight.darkness
     rule: A target in a dark area is missed more often and seen with a larger position error. The effect is zero at full light. Stock bots do not change.
     source: placeholder
-    value: "full light at level 300, 20 units of position error and a 0.5 miss chance per look in total darkness. All interim. No trace or measurement gives them yet. Method: a person marks a target in dark and lit rooms. Off by default. A level-1 run turns it on with `position_noise.darkness` in its `level1:` mapping."
+    value: "full light at level 300, 20 units of position error and a 0.5 miss chance per look in total darkness. In the recorded rounds the light level of an area changes neither how soon people shoot (factor 1.07, 95% range 0.95 to 1.18) nor their miss, but it hardly predicts when they use a flashlight. So it is no measure of darkness for them. Off by default. A level-1 run turns it on with `position_noise.darkness` in its `level1:` mapping."
     implemented_at: [mapgen.sim.settings.Darkness]
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#4060"
+    owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
   - id: sight.lights
     rule: "A flashlight, a weapon light or a laser shows its bearer and lights a dark place. Night vision helps on a night map."
     source: not_modelled
@@ -686,12 +686,12 @@ rows:
   - id: latency.order
     rule: An order of level 1 reaches level 0 after a delay.
     source: placeholder
-    value: "0.0625 s, which is four ticks of the 64 Hz server. The files give the tick and command rates, not the delay. It stays a placeholder."
+    value: "0.0625 s, which is four ticks of the 64 Hz server. The files give the tick and command rates, not the delay. People get no orders in the recorded rounds."
     implemented_at: [mapgen.sim.level1env.Level1Env]
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#4026"
+    owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
   - id: perception.hit_flash
     rule: A player that is hit sees a full-screen colour flash. It starts within 40 ms, fades in about 0.5 s and is the same size for 5 to 50 damage.
     source: measured
@@ -721,8 +721,8 @@ rows:
     owner: "#4055"
   - id: sound.callout_ranges
     rule: "A teammate's callout carries by voice or by radio, and an enemy can hear a voice."
-    source: placeholder
-    value: "Operator report. A friendly voice carries 1,300 units, at 0.8 volume with no line of sight. Radio carries 6,000 units. An enemy hears 550 units, at 0.1 volume with no line of sight. Bots relay by radio at 1,500 units. None of this is played yet. The row `perception.callout_habits` holds how often and how late a sighting is called out."
+    source: engine
+    value: "Game defaults: a friendly voice carries 1,300 units (full volume to 100), at 0.8 volume with no line of sight. Radio carries 6,000 units. An enemy hears 550 units, at 0.1 volume with no line of sight. The TUG server sets `mp_voice_use_3d_voip` to 0 and `mp_voice_max_distance` to 10,240, so there a voice does not fade with range. That bots relay by radio at 1,500 units is an operator report, not a read. None of this is played yet. The row `perception.callout_habits` holds how often and how late a sighting is called out."
     implemented_at: [mapgen.sim.skillknobs.TeamSkills]
     engine_check: none
     parity_case: none
@@ -740,21 +740,21 @@ rows:
   - id: perception.callout_habits
     rule: "A teammate's sighting is not always called out, a call takes a varying time, and a marked place is not exact."
     source: model_choice
-    value: "Operator picks, not measurements, and free to change. `team.callout_chance` 0.5. `team.callout_delay` 1.5 s with `team.callout_jitter` 1.5 s, so a call arrives after 0 to 3 s. Chance and delay are drawn once for each sighting. A sighting starts with the first enemy in sight and ends with the last. `team.mark_noise` 128 units on each coordinate. A chance of 1 with a jitter of 0 gives the exact channel."
+    value: "Not measured: a recorded round has no voice or radio events. `team.callout_chance` 0.5. `team.callout_delay` 1.5 s with `team.callout_jitter` 1.5 s, so a call arrives after 0 to 3 s. Chance and delay are drawn once for each sighting. A sighting starts with the first enemy in sight and ends with the last. `team.mark_noise` 128 units on each coordinate. A chance of 1 with a jitter of 0 gives the exact channel."
     implemented_at: [mapgen.sim.skillknobs.TeamSkills]
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#4209: signed as a model choice"
+    owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
   - id: perception.team_channels
     rule: A player learns of teammates only through channels, each with its own refresh, delay and noise.
     source: placeholder
-    value: "values in `CHANNELS`. The row `perception.callout_habits` holds the knobs for marked places and sighting calls. The server files give no refresh or delay for the HUD channels. All are interim. Unmeasured: the shooter's hit cue, the kill feed, the wave counter, a seen reload and teammate markers. Method: a server plugin logs `player_hurt` with the hitgroup. A second client tests `mp_friendlyfire`. Audio goes through a PulseAudio null sink. First re-apply the client pod from `spikes/k8s/client-pod.yaml`. On by default, with these values. A level-1 run changes the knobs with `team_skills` in its `level1:` mapping."
+    value: "values in `CHANNELS`. The row `perception.callout_habits` holds the knobs for marked places and sighting calls. The server files give no refresh or delay for the HUD channels. All are interim. Unmeasured: the shooter's hit cue, the kill feed, the wave counter, a seen reload and teammate markers. A recorded round has no HUD or marker events. On by default, with these values. A level-1 run changes the knobs with `team_skills` in its `level1:` mapping."
     implemented_at: [mapgen.sim.teamchannels.CHANNELS]
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#4026"
+    owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
   - id: w1.fire_cycle
     rule: "A living agent with a round in its clip and no reload under way fires while it holds the trigger. Rounds follow one fire cycle apart, rounded up to a whole game tick of 1/64 s, and several can leave in one 0.1 s tick."
     source: engine
@@ -875,12 +875,12 @@ rows:
   - id: w12.ammo_count_noise
     rule: "A player sees an estimate of its round count, not the true clip. Each round fired adds a random error, and a reload gives the true count. The estimate is never below 0."
     source: placeholder
-    value: "shot 0.1, under fire 0.2, per burst round 0.01, all interim until calibration fits them. No measured source exists. The knobs are `w12.ammo_count_noise.shot`, `.under_fire` and `.per_burst_round`. Level 0 sets the under-fire part to 0 and the batch uses 0.2."
+    value: "shot 0.1, under fire 0.2, per burst round 0.01. The recorded rounds do not give them: 29 to 44% of the people who stop with the last round pull the trigger again, and the share depends on which pull counts as a mistake. The knobs are `w12.ammo_count_noise.shot`, `.under_fire` and `.per_burst_round`. Level 0 sets the under-fire part to 0 and the batch uses 0.2."
     implemented_at: [mapgen.sim.jaxguns._estimate_after, mapgen.sim.level0guns._NOISE]
     engine_check: none
     parity_case: ammo_count_after_reload
     used_by: [level0, level1, level2]
-    owner: "#4029, #3927"
+    owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
   - id: w13.reload_time
     rule: "A reload is tactical with a round left in the gun and empty without one, each with its own time. The rounds are in the gun at its end, before the animation ends."
     source: derived
@@ -1063,13 +1063,13 @@ rows:
     owner: "#3928"
   - id: w32.aim_error
     rule: "A shot has an aim error whose size grows with distance, in yaw and pitch."
-    source: model_choice
-    value: "one set of functions shared by level 0 and the bullet model. The source of the curve is unchecked."
+    source: human_trace
+    value: "one set of functions shared by level 0 and the bullet model. The curve is the measured aim error of people (row `aim.error.human`)."
     implemented_at: [mapgen.sim.jaxmotor.aim_spread_at]
-    engine_check: none
+    engine_check: tests/sim/test_measured_human_limits.py::test_a_bot_misses_by_what_the_first_rounds_of_people_miss
     parity_case: aim_error
     used_by: [level0, level1]
-    owner: "#2995"
+    owner: "#50: measured from the recorded rounds, as the owner chose (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   - id: w33.damage_by_hit_group
     rule: "A round's damage is the weapon's damage curve at the distance times the factor of the hit group. Level 0 rounds it."
     source: theater
@@ -1172,12 +1172,12 @@ rows:
   - id: w42.armour_misread
     rule: "A player reads an enemy's armour class wrongly with a chance that grows with range."
     source: placeholder
-    value: "skill knob `w42.armour_misread` (the chance at 2,000 units, default 0.5). 0 up to 300 units, then a straight line to 2,000. No measured source exists for the default, so it stays a placeholder."
+    value: "skill knob `w42.armour_misread` (the chance at 2,000 units, default 0.5). 0 up to 300 units, then a straight line to 2,000. A recorded round has no sign of what a player thinks an enemy wears."
     implemented_at: [mapgen.sim.level0loadout.misread_chance]
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#4029"
+    owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
   - id: w43.explosive_counts
     rule: "Each agent carries a count per kind of explosive. A use takes one. With none it cannot use one."
     source: model_choice
@@ -1288,13 +1288,13 @@ rows:
     owner: "#4025"
   - id: perception.smoke_concealment
     rule: "Our bots perceive smoke by depth, as players do: they partly see into and out of it. The engine blocker has the same life, and it is always hard."
-    source: placeholder
-    value: "skill knob `smoke.concealment`, default 1: the density of the cloud in the depth of a line (`Concealment.smoke_density`). The cloud is the growing sphere of the blocker, with the same 25 s life. The cloud that a person sees ends at about the same time: it is gone about 27 to 30 s after the throw. A real client inside a thrown smoke showed a visible fraction of target contrast of about 0.2. The range is 0.1 to 0.35. It is one throw per camera position, at standing eye height, on a local listen server. It shows no trend with depth. The cloud is a set of dense puffs. What changes is the share of the view covered: 4 to 6 percent from outside the edge or the far side, 20 to 30 percent at the edge and the centre. The default of the knob is not set from this yet."
+    source: human_trace
+    value: "skill knob `smoke.concealment`, default 1: the density of the cloud in the depth of a line (`Concealment.smoke_density`). The cloud is the growing sphere of the blocker, with the same 25 s life. The cloud that a person sees ends at about the same time: it is gone about 27 to 30 s after the throw. A real client inside a thrown smoke showed a visible fraction of target contrast of about 0.2. The range is 0.1 to 0.35. It is one throw per camera position, at standing eye height, on a local listen server. It shows no trend with depth. The cloud is a set of dense puffs. What changes is the share of the view covered: 4 to 6 percent from outside the edge or the far side, 20 to 30 percent at the edge and the centre. The default stays 1: the sizes of the row `sight.concealment` are measured from recorded rounds with this cloud at density 1."
     implemented_at: [mapgen.sim.concealment.cover_volumes]
-    engine_check: none
+    engine_check: tests/sim/test_measured_human_limits.py::test_a_bot_misses_an_enemy_in_smoke_on_as_many_looks_as_people_do
     parity_case: none
     used_by: [level1]
-    owner: "#4054: the opacity is open for the owner session"
+    owner: "#50: measured from the recorded rounds, as the owner chose (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   - id: perception.kill_feed
     rule: "A kill shows on the kill feed in the tick of the death."
     source: engine

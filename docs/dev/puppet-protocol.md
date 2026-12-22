@@ -65,49 +65,39 @@ Five knobs set how human the aim of a puppet is. They have the names and the uni
 | Knob | Unit | Default | Plugin setting | What it does |
 | --- | --- | --- | --- | --- |
 | `reaction_time` | s | 0.3 | `mapgen_puppet_reaction_time` | The view holds still for this time after the target changes, or after an agent target comes into sight again. The plugin checks sight in each tick, with the sight rule of the request (world geometry only). |
-| `aim_spread` | degrees | 1.5 | none (the brain) | The scale of the aim error on each axis. By default it is the standard deviation, for a target 500 units away or nearer; for a farther target the angle is smaller: the same offset at the target, but never less than 0.25 degrees. With `MAPGEN_HUMAN_LIMITS=aim` (or `all`) it is the angle, in degrees, of the sideways error (default 2.63), and the error is a heavy-tailed draw whose scale is that angle plus an offset in units (see [Measured aim](#measured-aim)). The brain draws one error for each new target of a puppet (`mapgen.sim.limits.aim_spread_at`, the same rule as the simulator). |
-| `tracking_lag` | s | 0.1 | `mapgen_puppet_tracking_lag` | The view aims at where the target was this long ago (see [Live target](#live-target)). |
-| `turn_rate` | degrees per s | 360 | `mapgen_puppet_turn_rate` | The largest turn of the view on each axis. The theater limit of the puppet's state can be lower (see [Turn limit](#turn-limit)). |
+| `aim_spread` | degrees | 1.42 | none (the brain) | The angle of the sideways aim error. The error is a heavy-tailed draw whose scale is that angle plus an offset in units (see [Measured aim](#measured-aim)). The brain draws one error for each new target of a puppet (`mapgen.sim.limits.aim_spread_at`, the same rule as the simulator). |
+| `tracking_lag` | s | 0.05 | `mapgen_puppet_tracking_lag` | The view aims at where the target was this long ago (see [Live target](#live-target)). |
+| `turn_rate` | degrees per s | 580 | `mapgen_puppet_turn_rate` | The largest turn of the view on each axis. The theater limit of the puppet's state can be lower (see [Turn limit](#turn-limit)). |
 | `decision_noise` | s | 0 | `mapgen_puppet_decision_noise` | Decision noise holds the aim back by 0 to this many seconds, in whole decision steps of 0.1 s. The plugin draws a new value at each decision step. The value grows by one step at most, so the aim never goes back to an older decision. The view aims at where the target was the tracking lag plus this time ago. The simulator holds back its scripted aim with the same rule. `mapgen.build.puppet_level0.DecisionLag` is the Python form. The simulator's scripted rounds have no decision noise, so the default is 0. |
 
-The defaults are interim values. The reaction time, the aim spread and the turn rate are the values of the simulator (`mapgen.sim.limits`), so that calibration runs the simulator and the puppets with the same values. The reaction time is in the 150 to 600 ms range that training samples (decision 73 of the playtest-model design). The tracking lag is the planner's interim value. No published human-factors value is cited for either of these two, and no trace measured them: the reaction time needs a sight test from the map.
+The defaults are the values of the simulator (`mapgen.sim.settings.Level0Knobs`), so the simulator and the puppets always use the same values. The turn rate, the aim spread and the tracking lag are measured from human traces (see [With the map's geometry](human-trace.md#with-the-maps-geometry)). The reaction time is not: the traces hold it to about 0.2 to 0.6 s.
 
-Human traces (752 rounds) measured the aim spread and the turn rate (`mapgen trace measure`, see [Measuring the limits of people](human-trace.md#measuring-the-limits-of-people)). `MAPGEN_HUMAN_LIMITS` is `turn` (the measured turn rate only), `aim` (the measured aim spread only), `all` (both; `1` means the same) or unset (neither). With a part on, the simulator (`mapgen.sim.limits`) and the puppets (`AimKnobs`) both take these values from the one place, `mapgen.sim.settings`, so they cannot differ. Without it, nothing changes. With a part on, the exam documents add 1000 (turn rate), 2000 (aim spread) or 3000 (both) to their `version` (and to the `schema_version` of the aim exam), so their results never mix with runs that use the defaults. Every training run (plain, level-0, level-1, level-2 and each sweep trial) records the switch, each part and its values under `human_limits` in `run.json` and its mode as a last comment line of its `config.yaml`, and refuses to resume when either part differs (a run without the record counts as off; an older record with only `on` counts as both parts). The level-1 knob ranges (`KNOB_RANGES`) widen with each part, to 5 degrees of aim spread (with `aim`) and 600 degrees per second (with `turn`), so that the measured values lie inside them.
-
-**The measured values are provisional.** The weapon classes of the measurement (most hits were in `other`) and the sample counts per round (they doubled with 22% more rounds) are not yet checked against a rerun of `mapgen trace measure` with the new output. The values may change.
-
-| Knob | Default | Measured | Source of the measured value |
-| --- | --- | --- | --- |
-| `turn_rate` | 360 | 580 (provisional) | The knob is a cap on each axis, so it is compared with an upper percentile. The 99th percentile of the faster view axis of people is 579 degrees per second (24.3 million samples; the 90th is 106, the median 3.2). The theater's turn limit of the puppet's state (see [Turn limit](#turn-limit)) still applies. With this setting its base is the measured rate, not 180, so the limit of a state is 580 times the theater fraction. |
-| `aim_spread` | 1.5 | 2.63 (with `MAPGEN_HUMAN_LIMITS=aim` or `all`) | The sideways miss of all shots of people, within 10 degrees of the bullet line (see [Measured aim](#measured-aim)). |
-| `reaction_time`, `tracking_lag` | 0.3, 0.1 | none | Not measured. |
-
-The measured values are for all weapons. The first measurement put 87% of the paired hits and 89% of the turn samples in the class `other`, because the class table held only the kit primaries; it now also holds pistols, melee, grenades, launchers and explosives. The values per class wait for the rerun.
+`MAPGEN_HUMAN_LIMITS` can switch the measured turn rate and aim off. It is `all` (the default; `1` means the same), `turn` (the measured turn rate only), `aim` (the measured aim only) or `off`. A part that is off has the value of before: 360 degrees per second with a base turn limit of 180, or an aim spread of 1.5 degrees with a normal draw. The exam documents add 1000 (turn rate), 2200 (aim) or 3200 (both) to their `version` (and to the `schema_version` of the aim exam), so results with different limits never mix. Every training run (plain, level-0, level-1, level-2 and each sweep trial) records the switch, each part and its values under `human_limits` in `run.json` and its mode as a last comment line of its `config.yaml`, and refuses to resume when either part differs (a run without the record counts as off; an older record with only `on` counts as both parts). The level-1 knob ranges (`KNOB_RANGES`) are wider with each part: to 5 degrees of aim spread (with `aim`) and 600 degrees per second (with `turn`).
 
 ### Measured aim
 
-With `MAPGEN_HUMAN_LIMITS=aim` (or `all`; default off), an aim error is a draw from a Student-t distribution with 3.25 degrees of freedom (a heavier tail than a normal) times a scale, clipped to 30 degrees either way (`AIM_MAX_ERROR_DEG`). The scale is in units at the target: `hypot(distance * tan(angle), offset)`, so it is an angle plus a small offset that matters up close.
+An aim error is a draw from a Student-t distribution with 3.25 degrees of freedom (a heavier tail than a normal) times a scale, clipped to 30 degrees either way (`AIM_MAX_ERROR_DEG`). The scale is in units at the target: `hypot(distance * tan(angle), offset)`, so it is an angle plus a small offset that matters up close.
 
 | Axis | Angle (degrees) | Offset (units) |
 | --- | --- | --- |
-| Sideways (yaw) | `aim_spread` (2.63) | 17.5 |
-| Vertical (pitch) | 0.57 times `aim_spread` (1.5) | 10.75 |
+| Sideways (yaw) | `aim_spread` (1.42) | 16.3 |
+| Vertical (pitch) | 0.57 times `aim_spread` (0.81) | 11 |
 
-The scale in degrees is `mapgen.sim.limits.aim_spread_at` (sideways) and `aim_pitch_at` (vertical). The simulator and the puppet brain use the same rules. The vertical error is centred on the target. Without the switch, the earlier rule stays. The fit is in [Measuring the limits of people](human-trace.md#measuring-the-limits-of-people).
+The scale in degrees is `mapgen.sim.limits.aim_spread_at` (sideways) and `aim_pitch_at` (vertical). The simulator and the puppet brain use the same rules. The vertical error is centred on the target. The offsets are for the default `aim_spread` and grow with it, so a spread of 0 is a perfect aim. The fit is in [With the map's geometry](human-trace.md#with-the-maps-geometry).
 
 The same knobs apply to a command with an intent and to one without. The puppet fires only after the reaction time, because it fires only when the barrel is inside the fire cone of the point it steers to.
 
 ## Turn limit
 
-The view turns at most the smaller of `turn_rate` and the theater's turn limit for the state of the puppet. The theater limit is a base rate times the theater fraction of the state: the base is 180 degrees per second, a placeholder, or with `MAPGEN_HUMAN_LIMITS=turn` (or `all`) the measured 580 (`mapgen.sim.turning.ACTIVE_BASE_TURN_RATE`). The simulator's motor uses the same rule (`mapgen.sim.jaxmotor.view_limit`). The build worker writes the theater limits from `mapgen.sim.turning` into these plugin settings:
+The view turns at most the smaller of `turn_rate` and the theater's turn limit for the state of the puppet. The theater limit is a base rate times the theater fraction of the state: the base is the measured 580 degrees per second (`mapgen.sim.turning.ACTIVE_BASE_TURN_RATE`). The simulator's motor uses the same rule (`mapgen.sim.jaxmotor.view_limit`). The build worker writes the theater limits from `mapgen.sim.turning` into these plugin settings:
 
-| State | Plugin setting | Stock value (degrees per s) | When the puppet is in it |
+| State | Plugin setting | Value (degrees per s) | When the puppet is in it |
 | --- | --- | --- | --- |
-| stand | `mapgen_puppet_turn_limit_stand` | 180 | Standing, slower than the sprint speed. |
-| crouch | `mapgen_puppet_turn_limit_crouch` | 180 | Crouching. |
-| prone | `mapgen_puppet_turn_limit_prone` | 180 | Prone and still. |
-| sprint | `mapgen_puppet_turn_limit_sprint` | 153 | Standing, and the puppet holds sprint or moves faster than `mapgen_puppet_sprint_speed`. |
-| crawl | `mapgen_puppet_turn_limit_crawl` | 90 | Prone and faster than 1 unit per second. |
+| stand | `mapgen_puppet_turn_limit_stand` | 580 | Standing, slower than the sprint speed. |
+| crouch | `mapgen_puppet_turn_limit_crouch` | 580 | Crouching. |
+| prone | `mapgen_puppet_turn_limit_prone` | 580 | Prone and still. |
+| sprint | `mapgen_puppet_turn_limit_sprint` | 493 | Standing, and the puppet holds sprint or moves faster than `mapgen_puppet_sprint_speed`. |
+| crawl | `mapgen_puppet_turn_limit_crawl` | 290 | Prone and faster than 1 unit per second. |
 
 `mapgen_puppet_sprint_speed` is 170.17 units per second: the run speed (170) with room for rounding. The simulator counts a standing step above that speed as a sprint, so the plugin does the same. A puppet never presses sprint. The plugin reads the stance and the speed of the puppet in each tick. `mapgen.build.puppet_level0.turn_state` and `turn_limits` are the Python form. The build summary records the limits in `puppet_aim`.
 

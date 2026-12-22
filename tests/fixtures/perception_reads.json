@@ -54,6 +54,42 @@
       "expected": 1,
       "unit": "ins_bot_difficulty",
       "source": "server config test cfg/server_checkpoint.cfg, key ins_bot_difficulty; the main config does not set it. The game library was not read for which name the number 1 means, so the cone factor for it is not fixed here"
+    },
+    {
+      "name": "mp_voice_max_distance_friendly",
+      "expected": 1300,
+      "unit": "units",
+      "source": "game library server_srv.so (sha256 5d7fa541...b483), ConVar constructor call at offset 0x126e79, default string read from its arguments"
+    },
+    {
+      "name": "mp_voice_max_distance_friendly_radio",
+      "expected": 6000,
+      "unit": "units",
+      "source": "game library server_srv.so (sha256 5d7fa541...b483), ConVar constructor call at offset 0x126e39, default string read from its arguments"
+    },
+    {
+      "name": "mp_voice_min_distance_friendly",
+      "expected": 100,
+      "unit": "units",
+      "source": "game library server_srv.so (sha256 5d7fa541...b483), ConVar constructor call at offset 0x126ea7, default string read from its arguments"
+    },
+    {
+      "name": "mp_voice_max_distance_enemy",
+      "expected": 550,
+      "unit": "units",
+      "source": "game library server_srv.so (sha256 5d7fa541...b483), ConVar constructor call at offset 0x126efc, default string read from its arguments"
+    },
+    {
+      "name": "mp_voice_blocked_lineofsight_friendly_volume",
+      "expected": 0.8,
+      "unit": "factor on the volume",
+      "source": "game library server_srv.so (sha256 5d7fa541...b483), ConVar constructor call at offset 0x127328, default string read from its arguments"
+    },
+    {
+      "name": "mp_voice_blocked_lineofsight_enemy_volume",
+      "expected": 0.1,
+      "unit": "factor on the volume",
+      "source": "game library server_srv.so (sha256 5d7fa541...b483), ConVar constructor call at offset 0x12738f, default string read from its arguments"
     }
   ]
 }

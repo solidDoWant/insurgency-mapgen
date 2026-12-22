@@ -112,7 +112,8 @@ def test_level_1_ranges_stay_as_they_were_when_the_switch_is_off() -> None:
         "tracking_lag": [0.0, 0.3],
         "turn_rate": [180.0, 540.0],
     }
-    assert _ranges(None) == expected
+    assert _ranges("off") == expected
+    assert _ranges(None) == _ranges("all")
 
 
 def _config(path: Path) -> Path:

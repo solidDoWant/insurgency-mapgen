@@ -67,6 +67,7 @@ from mapgen.sim.limits import (
 )
 from mapgen.sim.motorconstants import FIRE_CONE
 from mapgen.sim.policy import Contact, Observation, Vec3
+from mapgen.sim.settings import DEFAULT_KNOBS
 
 # A wished move whose read speed stays below this many units per second for STUCK_SECONDS is stuck.
 STUCK_SPEED = 20.0
@@ -110,9 +111,8 @@ SIDESTEP_DISTANCE = 64.0
 LATERAL_SPACING = 64.0
 SPACING_AHEAD = 256.0
 
-# Seconds the view trails a moving target by. An interim value with no measured source, as the other
-# aim knobs (`AimKnobs`), until human traces measure it.
-TRACKING_LAG = 0.1
+# Seconds the view trails a moving target by, measured from human traces (`mapgen.sim.settings`).
+TRACKING_LAG = DEFAULT_KNOBS.tracking_lag
 
 # Seconds between the brain's decisions: the plugin's step, and the step of the simulator's decision noise.
 DECISION_STEP = 0.1
@@ -131,10 +131,10 @@ CRAWL_SPEED = 1.0
 class AimKnobs:
     """How human a puppet's aim is: the level-0 skill knobs, in the simulator's names and units.
 
-    `reaction_time` is in seconds, `aim_spread` the standard deviation of the aim error in degrees on each
-    axis, `tracking_lag` in seconds, `turn_rate` in degrees per game second and `decision_noise` in seconds.
-    The defaults are the simulator's values (`mapgen.sim.limits`): interim, with no measured source yet. The
-    simulator's scripted rounds run with no decision noise, so its default is 0.
+    `reaction_time` is in seconds, `aim_spread` the angle of the sideways aim error in degrees, `tracking_lag` in
+    seconds, `turn_rate` in degrees per game second and `decision_noise` in seconds. The defaults are the
+    simulator's values (`mapgen.sim.limits`). The simulator's scripted rounds run with no decision noise, so its
+    default is 0.
     """
 
     reaction_time: float = MIN_REACTION
@@ -248,7 +248,7 @@ class AimErrors:
 
     The yaw error has the scale `aim_spread_at(spread, distance)` and the pitch error `aim_pitch_at(spread,
     distance)`. Without the measured aim both are normal with that standard deviation: `spread` near the target,
-    and the angle of the same offset at the target farther away. With it (`MAPGEN_HUMAN_LIMITS=aim`) each is a
+    and the angle of the same offset at the target farther away. With it (the default) each is a
     Student-t draw (`mapgen.sim.limits.AIM_TAIL_DF`) with that scale, an angle plus an offset in units.
     """
 

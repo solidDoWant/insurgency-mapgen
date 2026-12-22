@@ -97,11 +97,12 @@ KNOWN_DUPLICATES: Final[dict[str, str]] = {
 }
 
 
-# The committed files that hold the game's own numbers, and the module that reads each. A test that reads one of them
+# The committed files that hold the game's own numbers (or, for the human limits, those of people in recorded rounds),
+# and the module that reads each. A test that reads one of them
 # (itself, or through a helper of the tests) compares the simulator with the game.
 _GAME_DATA: Final = re.compile(
     r"engine_golden|theater_values|theater_reads|weapon_timings|weapon_stats|kit_values|class_limits|weapon_slots"
-    r"|launcher_table|hit_groups|aimed_zoom.load"
+    r"|launcher_table|hit_groups|aimed_zoom.load|human_limits\.json"
 )
 # The engine checks that read no such file, each with the source of the number that the test states. An `engine_check`
 # that neither reads a file nor is listed there compares the simulator with itself, and `problems` refuses it.
