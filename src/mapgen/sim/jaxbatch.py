@@ -3156,6 +3156,16 @@ WALL_ANGLE: Final = 3.0
 NO_HIT_AGO: Final = 600.0
 
 
+def bodies_beside_lines(feet: Any, eyes: Any, starts: Any, ends: Any) -> Any:
+    """K x S x A: the squared distance of each agent's body (its feet, its eyes or the point between, whichever is
+    nearest) from K lines of each of S shooters. A line goes from `starts` (S x 3) as far as `ends` (K x S x 3, from the
+    start)."""
+    body = jnp.stack([feet, (feet + eyes) / 2.0, eyes])[:, None, None] - starts[:, None]  # 3 x 1 x S x A x 3
+    ends = ends[None, :, :, None]
+    share = jnp.sum(body * ends, axis=-1) / jnp.maximum(jnp.sum(ends**2, axis=-1), 1.0)
+    return jnp.sum((body - jnp.clip(share, 0.0, 1.0)[..., None] * ends) ** 2, axis=-1).min(axis=0)
+
+
 class JaxEngagement:
     """The engagement model of `mapgen.sim.engagement` as a JAX hook, with every target fully exposed.
 
@@ -4108,11 +4118,7 @@ class JaxEngagement:
         aims = ~pulls | (cosine[shooter, target] > jnp.cos(jnp.radians(HOLD_CONE)) ** 2)
         length = jnp.maximum(along[shooter, target], 0.0)
         ends = jnp.stack([toward[shooter, target], leaves * length[:, None]])  # 2 x A x 3
-        feet = core["positions"]
-        body = jnp.stack([feet, (feet + eyes) / 2.0, eyes])[:, None, None] - eyes[:, None]  # 3 x 1 x A x A x 3
-        ends = ends[None, :, :, None]
-        share = jnp.sum(body * ends, axis=-1) / jnp.maximum(jnp.sum(ends**2, axis=-1), 1.0)
-        miss = jnp.sum((body - jnp.clip(share, 0.0, 1.0)[..., None] * ends) ** 2, axis=-1).min(axis=0)  # 2 x A x A
+        miss = bodies_beside_lines(core["positions"], eyes, eyes, ends)  # 2 x A x A
         radius = jnp.full(nearest.shape, HOLD_RADIUS, jnp.float32)
         if self._guns is not None:
             radius = jnp.where(self._guns.pellets[own[_GUN + "kit"]] > 1, HOLD_RADIUS_SHOTGUN, radius)
@@ -4605,6 +4611,7 @@ class JaxPolicies:
         here = self._ids[core["area_index"]]
         return StockFacts(
             agent_alive=core["alive"],
+            agent_eyes=batch._eyes(core),
             agent_area=here,
             health=core["health"][players],
             shot_time=own[f"{_STOCK}shot_time"],

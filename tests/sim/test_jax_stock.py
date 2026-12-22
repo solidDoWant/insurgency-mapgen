@@ -17,6 +17,7 @@ from mapgen.build.bot_settings import BOT_SETTINGS
 from mapgen.model.nav import HidingSpotFlag
 from mapgen.sim import bullet_hits, jaxstock, ledger, level0recoil, live_classes, stepperception
 from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.explosive_use import LAUNCHER
 from mapgen.sim.jaxbatch import (
     TICK,
     JaxBatch,
@@ -169,6 +170,7 @@ class _Bots:
             self.shot = (time, fires_at)
         facts = StockFacts(
             agent_alive=jnp.asarray([True, *alive]),
+            agent_eyes=jnp.asarray(positions + np.array([0.0, 0.0, 64.0], np.float32)),
             agent_area=jnp.asarray([attacker, *self.nav], jnp.int32),
             health=jnp.asarray(health, jnp.float32),
             shot_time=jnp.asarray([self.shot[0], -np.inf, -np.inf, -np.inf], jnp.float32),
@@ -270,6 +272,17 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
             "drop": j.SPOT_DROP,
             "slot": HOLD_SLOT,
             "leaves": HOLD_LEAVES,
+        },
+        "rockets": {
+            "every": j.ROCKET_EVERY,
+            "farther_than": j.ROCKET_FROM,
+            "cluster": j.ROCKET_CLUSTER,
+            "radius": j.ROCKET_RADIUS,
+            "grace": j.ROCKET_GRACE,
+            "aim": j.ROCKET_AIM,
+            "limit": j.ROCKET_LIMIT,
+            "after": j.ROCKET_AFTER,
+            "again": j.ROCKET_AGAIN,
         },
     }
     assert played == {group: READS[group] for group in played}
@@ -1039,3 +1052,125 @@ def test_a_stock_bot_sprints_from_the_distance_of_its_task_and_never_in_sight_of
     orders = bots.call(QUIET, counterattack=True)
     assert bots.mode == [RETAKE] * 3
     assert orders.hurry_over.tolist() == [HURRY_RETAKE] * 3
+
+
+def _rocket_run(
+    *,
+    apart: float = 0.0,
+    distance: float = 2000.0,
+    rockets: int = 1,
+    unseen_from: float = np.inf,
+    since: float = 60.0,
+    seconds: float = 8.0,
+    mate: tuple[float, float] | None = None,
+    aside_from: float = np.inf,
+) -> tuple[list[tuple[float, int]], list[tuple[float, bool, int]]]:
+    """One stock defender with an RPG-7 at x = 0 and two attackers, the first at `distance` and in sight until
+    `unseen_from`, the second `apart` units behind it. `since` is how long all are in the game when it first sees one.
+    `mate` is where a teammate without a launcher stands, until it steps 100 units aside at `aside_from`.
+    The times of its rockets with the area each is for, and per decision the time, the gun's trigger and the area it
+    moves to."""
+    fn = jax.jit(stock_defenders(stock_tables(_hold_map())))
+    state, params, key = stock_state(2, 4), stock_params("default"), jax.random.key(0)
+    team = jnp.asarray([0, 3], jnp.int32)
+    # The teammate is out of the game when no place is given for it.
+    alive = np.array([True, True, True, mate is not None])
+    stands = (-300.0, 0.0) if mate is None else mate
+    shots, gun, held = [], [], rockets
+    for tick in range(round((since + seconds) * 10) + 1):
+        now = tick / 10 - since
+        seen = np.zeros((2, 4), bool)
+        seen[0, 1] = 0.0 <= now < unseen_from
+        aside = 100.0 if now >= aside_from else 0.0
+        positions = np.array(
+            [[0.0, 0, 0], [distance, 0, 0], [distance + apart, 0, 0], [stands[0], stands[1] + aside, 0]], np.float32
+        )
+        facts = StockFacts(
+            agent_alive=jnp.asarray(alive),
+            agent_eyes=jnp.asarray(positions + np.array([0.0, 0.0, 64.0], np.float32)),
+            agent_area=jnp.asarray([1, 3, 4, 1], jnp.int32),
+            health=jnp.full(2, 100.0),
+            shot_time=jnp.full(4, -jnp.inf),
+            shot_target=jnp.full(4, -1, jnp.int32),
+            gun_range=jnp.full(4, 2400.0),
+            gun_silenced=jnp.zeros(4, bool),
+            sees_teammate=jnp.zeros((2, 2), bool),
+            agent_light=jnp.ones(4),
+            agent_stance=jnp.zeros(4, jnp.int32),
+            lit_time=jnp.full(2, -1.0),
+            lit_user=jnp.full(2, -1, jnp.int32),
+            kit_class=jnp.full(2, -1, jnp.int32),
+            agent_ahead=jnp.asarray(seen),
+            agent_open=jnp.asarray(seen),
+        )
+        obs = TeamObservations(
+            time=jnp.float32(tick / 10),
+            players=team,
+            active=jnp.bool_(True),
+            alive=jnp.asarray(alive[[0, 3]]),
+            positions=jnp.asarray(positions),
+            nav_area=jnp.ones(2, jnp.int32),
+            enemies=jnp.asarray(seen),
+            squared_distance=agent_squared_distances(jnp.asarray(positions))[team],
+            objective_index=jnp.int32(0),
+            counterattack=jnp.bool_(False),
+            explosives=jnp.asarray([[0, 0, held, 0, 0], [0] * 5], jnp.int32),
+            stock=facts,
+        )
+        orders, state = fn(obs, state, params, jax.random.fold_in(key, tick))
+        if int(orders.throw_kind[0]) == LAUNCHER:
+            shots.append((round(now, 1), int(orders.throw_area[0])))
+            held -= 1
+        gun.append((round(now, 1), bool(orders.fire[0]), int(orders.move_area[0])))
+    return shots, gun
+
+
+def test_a_stock_bot_fires_its_rocket_at_a_group_far_away() -> None:
+    shots, gun = _rocket_run()
+    up, away = jaxstock._rocket_times()
+    assert len(shots) == 1
+    when, area = shots[0]
+    # It takes the launcher out as it sees them, and fires at the first decision after that.
+    assert up <= when <= up + 0.11
+    assert area == 3
+    # It stands and fires no gun until its gun is back in its hands, and then it fires that.
+    assert not any(fires or area != 1 for now, fires, area in gun if 0.0 <= now < when + away - 0.05)
+    assert any(fires for now, fires, _ in gun if now >= when + away)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"apart": jaxstock.ROCKET_RADIUS + 1.0},
+        {"distance": jaxstock.ROCKET_FROM},
+        {"rockets": 0},
+        {"since": 5.0},
+        {"unseen_from": 0.3},
+    ],
+    ids=["one enemy alone", "too near", "no launcher", "just spawned", "out of sight again"],
+)
+def test_a_stock_bot_keeps_its_rocket(case: dict[str, Any]) -> None:
+    assert _rocket_run(**case)[0] == []
+
+
+def test_a_stock_bot_fires_once_the_group_has_been_in_the_game_long_enough() -> None:
+    shots, _ = _rocket_run(since=jaxstock.ROCKET_GRACE - 3.0)
+    assert len(shots) == 1
+    assert shots[0][0] >= 3.0 + jaxstock._rocket_times()[0]
+
+
+@pytest.mark.parametrize(("beside", "fires"), [(0.0, False), (15.0, False), (17.0, True)])
+def test_a_stock_bot_fires_no_rocket_through_a_teammate(beside: float, fires: bool) -> None:
+    shots, _ = _rocket_run(mate=(600.0, beside), seconds=jaxstock.ROCKET_LIMIT)
+    assert len(shots) == int(fires)
+
+
+def test_a_teammate_behind_the_stock_bot_or_its_enemy_stops_no_rocket() -> None:
+    for x in (-300.0, 2300.0):
+        assert len(_rocket_run(mate=(x, 0.0))[0]) == 1
+
+
+def test_a_stock_bot_fires_its_rocket_once_the_teammate_has_stepped_aside() -> None:
+    shots, _ = _rocket_run(mate=(600.0, 0.0), aside_from=3.0)
+    assert len(shots) == 1
+    assert 3.0 <= shots[0][0] <= 3.11

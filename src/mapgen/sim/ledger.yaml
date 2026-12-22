@@ -1721,14 +1721,14 @@ rows:
     used_by: [level2]
     owner: "#4380"
   - id: stock_bot.rockets
-    rule: "A stock bot with a launcher fires at a group of players."
-    source: not_modelled
-    value: "No simulated stock bot has a launcher. In the game `CINSBotFireRPG::HasRPGTarget` reads the `ins_bot_rpg_*` settings."
-    implemented_at: []
+    rule: "A stock bot with a rocket launcher fires at a group of players: it sees an enemy more than 1,200 units away, and at least 2 enemies are within 460 units of that one."
+    source: engine
+    value: "Static read of `CINSBotTacticalMonitor::Update`, `CINSBotFireRPG` and the defaults of `ins_bot_rpg_*`, which our servers do not change. It looks once a second. An enemy counts from 20 s after its spawn. The bot stands, takes the launcher out (measured switch time), fires at least 0.5 s after it began, gives up after 4 s, and begins again no sooner than 3 s after a try. Who carries an RPG-7 comes from the measured kits of the server's bots. Simpler than the game: the round goes to the middle of the enemy's nav area with the aim error of the simulator, where the game aims at the middle of the group and off by up to 80 units to a side and from 30 below to 70 above. Before the shot it asks for a free line as with every weapon (`stock_bot.teammate_in_line`): a teammate on the line from its eye to its enemy holds the rocket. The game's test of the line to the group is the bot's sight of its enemy. The wait of 15 s after a deployment is left out, because the 20 s cover it for each player."
+    implemented_at: [mapgen.sim.jaxstock._fire_rocket]
     engine_check: none
     parity_case: none
     used_by: [level2]
-    owner: "#4377, after the launchers of #3962"
+    owner: "#4377"
   - id: stock_bot.flashbang
     rule: "A flashbang stops a stock bot: until its time is over the bot does nothing."
     source: engine
