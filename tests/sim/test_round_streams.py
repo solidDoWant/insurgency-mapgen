@@ -30,6 +30,7 @@ def _remembered(rounds: int, team: int, noise: PositionNoise, now: int = NOW) ->
         config=SimpleNamespace(position_noise=noise, team_skills=TeamSkills()),
         batch=SimpleNamespace(
             hooks=(hook,),
+            low_light=None,
             hook_state=[memory],
             tick=now,
             team=np.asarray([0, 0, 1, 1]),
