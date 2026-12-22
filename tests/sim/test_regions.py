@@ -29,6 +29,7 @@ from mapgen.sim.regions import (
     sample_long_regions,
     sample_regions,
 )
+from tests.sim.test_hullfield import _boxes
 
 STEP = 96.0
 
@@ -119,9 +120,9 @@ def test_a_height_requirement_that_no_region_meets_is_an_error() -> None:
 
 
 def _wall(x: float) -> CollisionMesh:
-    """A thin tall wall across the row at `x`, in the plane x = const."""
-    vertices = [(x, -500, -500), (x, 500, -500), (x, 500, 5000), (x, -500, 5000)]
-    return CollisionMesh(vertices, [(0, 1, 2), (0, 2, 3)])
+    """A tall wall across the row at `x`, 16 units thick. It is a closed solid, as every wall of a real mesh is: the
+    sight field holds no other face, so a bare plane would stop no view."""
+    return _boxes((x - 8.0, -500.0, -500.0, x + 8.0, 500.0, 5000.0))
 
 
 def test_a_target_behind_a_prop_is_out_of_sight() -> None:
