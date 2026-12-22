@@ -1026,7 +1026,7 @@ rows:
     used_by: [level0]
     owner: "#3921"
   - id: w21.order_conflicts
-    rule: "Fire and throw: the throw wins. Sprint and throw: refused. Pickup and fire: the pickup wins within reach. Pickup and throw: the throw wins."
+    rule: "Fire and throw: the throw wins. Sprint and throw: refused. Pickup and fire: the pickup wins within reach. Pickup and throw: the throw wins. Crouch and a ladder as the next link: the bot stands up."
     source: placeholder
     value: "the order conflict table. A throw is refused for 0.2 s after the sprint is released (measured: refused after 0.109 s, taken after 0.203 s)."
     implemented_at: [mapgen.sim.level0order.ROW_RULES]

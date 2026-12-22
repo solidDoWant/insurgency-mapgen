@@ -142,7 +142,7 @@ def test_a_run_saved_with_another_conflict_row_width_cannot_resume(tmp_path: Pat
     _run(HEADS, quick, tmp_path)
     path = tmp_path / RESUME_FILE
     saved = flax.serialization.msgpack_restore(path.read_bytes())
-    assert int(saved["conflict_rows"]) == 36
+    assert int(saved["conflict_rows"]) == 37
     # A resume file of the level-0 state with the old row width (the level-0 state is off in the tiny run, so the
     # file is edited).
     saved["level0_state"] = True
