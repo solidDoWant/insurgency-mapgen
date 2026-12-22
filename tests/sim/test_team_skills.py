@@ -3,19 +3,22 @@ one-bit own health, read through level 1's observation."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 
 from mapgen.sim import ledger, level1env
+from mapgen.sim.constants import TICK
 from mapgen.sim.healthbit import HURT, UNHURT
 from mapgen.sim.jaxsightmemory import NEVER
 from mapgen.sim.level1env import LEARNER_TEAM, Level1Env, _call_draws
 from mapgen.sim.settings import HealthNoise, PositionNoise, SettingsError
-from mapgen.sim.skillknobs import KNOB_BY_NAME, MARK_RANGE, TeamSkills
+from mapgen.sim.skillknobs import KNOB_BY_NAME, MARK_RANGE, MARK_WAIT, TeamSkills
 from tests.sim.test_level1_combat import MANY, _env, _set_health, only_callouts
 
 # The exact channel: every sighting arrives after exactly the delay.
@@ -307,6 +310,20 @@ def test_a_mark_gives_the_exact_place_once_in_a_sighting_after_the_time_of_a_cal
     assert _marking(env, range(500, 530))[0].tolist() == [515]
     assert _marking(env, range(570, 600))[0].size == 0  # at 585, 7 s after 515
     assert _marking(env, range(585, 615))[0].tolist() == [600]
+
+
+def test_a_mark_has_the_range_and_the_waits_of_the_game() -> None:
+    golden = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text())
+    read = next(r["expected"] for r in golden["static_reads"] if r["name"] == "team.enemy_mark")
+    env = _env(MANY, team_skills=TeamSkills(mark_chance=1.0))
+    assert _marking(env, range(100, 130), away=read["range"] - 1.0)[0].tolist() == [115]
+    assert _marking(env, range(300, 330), away=read["range"] + 1.0)[0].size == 0
+    # The mark at 315 reached nobody, and still the enemy can be marked again only after the wait.
+    again = round(read["again_seconds"] / TICK)
+    assert _marking(env, range(315 + again - 16, 345 + again))[0].size == 0
+    assert _marking(env, range(1000, 1030))[0].tolist() == [1015]
+    assert _marking(env, range(1000 + again, 1030 + again))[0].tolist() == [1015 + again]
+    assert read["wait_seconds"] == MARK_WAIT
 
 
 def test_a_mark_reaches_only_teammates_within_950_units() -> None:

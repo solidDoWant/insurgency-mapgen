@@ -6675,6 +6675,53 @@
         "0x69cfef"
       ],
       "note": "CINSPlayer::Resupply gives the full health only when more than 60 s have passed since the time that CINSPlayer::Spawn wrote."
+    },
+    {
+      "name": "sound.footsteps",
+      "expected": {
+        "quiet_volume": 0.1,
+        "ladder_speed": 120.0,
+        "pause_seconds": {
+          "low": 0.9,
+          "run": 0.74,
+          "sprint": 0.34
+        },
+        "silent": [
+          "walk",
+          "crouched walk",
+          "prone",
+          "crouched with the sights up",
+          "in the air"
+        ]
+      },
+      "source": "server_library",
+      "offsets": [
+        "0x28d8e0",
+        "0x28d7f0",
+        "0x2962c0",
+        "0x282a70",
+        "0x12885e",
+        "0x1288a6",
+        "0x1288ed"
+      ],
+      "note": "CINSPlayer::UpdateStepSound: the volume is the speed over the sprint speed (on a ladder over 120), below 0.1 no sound. CINSPlayer::PlayFootstepSound and AdjustFootstepVolume leave out the silent gaits. The pause is a spline through the defaults of sv_footstep_low_time_sound, _run_time_sound and _sprint_time_sound."
+    },
+    {
+      "name": "team.enemy_mark",
+      "expected": {
+        "range": 950.0,
+        "wait_seconds": 1.6,
+        "again_seconds": 8.0,
+        "shown_seconds": 10.0
+      },
+      "source": "server_library",
+      "offsets": [
+        "0x6a1c70",
+        "0x155b80",
+        "0x155d86",
+        "0x155d3c"
+      ],
+      "note": "CINSPlayer::CreateMarker sends the mark to the team within 950 units. Defaults of sv_radial_cooldown, sv_radial_enemy_confirm and sv_radial_marker_duration_attack."
     }
   ],
   "static_sources": {

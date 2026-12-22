@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import jax
@@ -23,6 +25,27 @@ def _volume(speed: float, *, up: float = 0.0, climbs: bool = False, **stance: bo
     flags = {"crouched": False, "prone": False, "aims": False, "climbing": climbs, **stance}
     velocity = jnp.asarray([[speed, 0.0, up]])
     return float(steps.step_volume(velocity, **{k: jnp.asarray([v]) for k, v in flags.items()})[0])
+
+
+def test_the_steps_have_the_volumes_and_pauses_of_the_game() -> None:
+    golden = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text())
+    read = next(r["expected"] for r in golden["static_reads"] if r["name"] == "sound.footsteps")
+    quiet, pause = read["quiet_volume"], read["pause_seconds"]
+    # On a ladder every speed counts, so it shows where the sound starts.
+    climbs = [_volume(0.0, up=read["ladder_speed"] * v, climbs=True) for v in (quiet - 0.01, quiet + 0.01, 1.0)]
+    assert climbs == pytest.approx([0.0, quiet + 0.01, 1.0], abs=1e-5)
+    assert _volume(RUN_SPEED) == pytest.approx(RUN_SPEED / SPRINT_SPEED)
+    assert (pause["low"], pause["run"], pause["sprint"]) == (steps.LOW_PAUSE, steps.RUN_PAUSE, steps.SPRINT_PAUSE)
+    ends = [float(steps.step_pause(jnp.float32(v))) for v in (0.0, 1.0)]
+    assert ends == pytest.approx([pause["run"], pause["sprint"]], abs=1e-5)
+    silent = {
+        "walk": _volume(WALK_SPEED),
+        "crouched walk": _volume(CROUCH_WALK_SPEED, crouched=True),
+        "prone": _volume(RUN_SPEED, prone=True),
+        "crouched with the sights up": _volume(MAX_CROUCH_SPEED, crouched=True, aims=True),
+        "in the air": _volume(RUN_SPEED, airborne=True),
+    }
+    assert silent == dict.fromkeys(read["silent"], 0.0)
 
 
 def test_the_volume_of_a_step_is_the_speed_over_the_sprint_speed() -> None:
