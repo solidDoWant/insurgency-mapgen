@@ -4,9 +4,18 @@
 
 The fields that pass between level 2 and level 1 are on [`level-contract.md`](level-contract.md).
 
+**What the code does today.** This page is the design. The code has less of it, and `docs/dev/sim-trainer.md` ("The level-2 stages", "The level-2 exam") describes what is built:
+
+- There are five stages (`level2env.LEVEL2_STAGES`), L2-a to L2-e. The class mix stage L2-f does not exist.
+- The lower levels are the scripted skills of the environment. No trained checkpoint of level 0 or 1 plugs in under level 2 yet.
+- Doors, and glass that stops a walk, are on in every stage, and so are dropped items. Climbs are off.
+- No stage turns the explosives switch on, L2-d and L2-e included.
+- The training starts from the initialized network. There is no warm start.
+- The exam plays weak, mid and strong commander tiers against low, mid, high and mixed skill, and a sweep of the server settings. It has no sweep of each commander knob. Its margins are those of `mapgen.sim.level2exam`, not the pass rules below.
+
 ## The owner rule
 
-Tactics are learned, not programmed. Only primitives are programmed: the level-0 controllers, the level-1 skills, the order vocabulary below and the game rules. The commander learns how to combine them. Rewards, scenarios and exams reward outcomes only: objectives, the round result, lives taken and lives kept. Nothing rewards, scores or names a manoeuvre. Scripted behaviour stays only as the warm-start source and as an opponent for training and exams. This design adds no scripted tactic.
+Tactics are learned, not programmed. Only primitives are programmed: the level-0 controllers, the level-1 skills, the order vocabulary below and the game rules. The commander learns how to combine them. Rewards, scenarios and exams reward outcomes only: objectives, the round result, lives taken and lives kept. Nothing rewards, scores or names a manoeuvre. Scripted behaviour stays only as an opponent for training and exams. This design adds no scripted tactic.
 
 ## What level 2 is
 
@@ -22,7 +31,7 @@ Each level-1 checkpoint has a fingerprint file beside it, and the level-1 finger
 
 ## The stages
 
-Each stage starts from the result of the stage before it (see "When a stage ends"). The first stage starts from the warm start. Each stage turns on only what it teaches (item A). The switches are those of `mapgen.sim.features.Features`. The switches that `Features` does not have yet are marked *new* and listed under "What the simulator lacks".
+Each stage starts from the result of the stage before it (see "When a stage ends"). The first stage starts from the initialized network. Each stage turns on only what it teaches (item A). The switches are those of `mapgen.sim.features.Features`. The switches that `Features` does not have yet are marked *new* and listed under "What the simulator lacks".
 
 | Stage | Teaches | `objectives` | `respawns` | `counterattacks` | Explosives and smoke (*new*) | Episode |
 |---|---|---|---|---|---|---|
@@ -35,7 +44,7 @@ Each stage starts from the result of the stage before it (see "When a stage ends
 
 **Respawns.** Level 2 plays the game's rule in every stage: there are no reinforcement waves. When a point is taken and the round goes on, the dead of both teams respawn at the spawns of the next stage. If a counterattack starts, they wait until it ends. Only the counterattack brings back dead defenders earlier, in its waves, and on the last point the dead attackers come back when it starts. A capture also gives each living attacker half of its missing health. A stage with one objective or with none (L2-a and L2-b) therefore brings nobody back.
 
-Every stage has `teammates` on. `doors` and `climbs` stay at their defaults (off), as in calibration, so that level 2 trains on the map that calibration checked. They turn on in the last stage, L2-f, once the simulator models them fully: today the door opening times wait on a measurement in the game. Loadout variety (*new*) is off in L2-a to L2-e, where every agent has the one fixed kit. It is on in L2-f only, the stage that teaches the class mix.
+Every stage has `teammates` on. `doors` is on in every stage with the measured opening times, and intact glass stops a walk but not the sight. `climbs` stays off. Loadout variety (*new*) is off in L2-a to L2-e, where every agent has the one fixed kit. It is on in L2-f only, the stage that teaches the class mix.
 
 - **Maps.** Training uses the stock maps of the calibration's fit set (`mapgen.sim.calibrate.split`, which holds out the pinned four, `regions.CALIBRATION_HELD_OUT_MAPS`: heights, revolt, siege and verticality). `buhriz_coop` stays out, as in calibration (`LEFT_OUT_MAPS`). The exams use the calibration's 4 held-out maps, so no level-2 episode ever plays a map that calibration held out. A stage marked `unreachable` in the simulator map is never sampled as a start stage. A map with no stage of a stage's kind is skipped for that stage. Generated maps and the Workshop corpus join later, as Part 10 says.
 - **Episode starts.** Half of the episodes start at the start of a sampled stage. The other half start in the middle of a round, from a state saved from scripted rounds at a sampled time (Part 10 item 5, "episodes that start in the middle of a round"). The saved states come from the training maps only.
@@ -127,14 +136,9 @@ Each knob is sampled per episode and per side from its training range. Each knob
 
 The mid tier pins each numeric knob at the middle of its range, `adapts` and `sync` on.
 
-## Warm start by behaviour cloning
+## Start of the training
 
-Before stage L2-a, the model learns to copy today's scripted commanders (`mapgen.sim.commander`), with their orders written in the vocabulary above:
-
-- **`AttackCommander`.** Each group of `group_size` bots, by rank, becomes one group. Its route is the route of the `spread` rule. Its order is take *X* with urgency 1. Its start time is the nearest step to the group's departure. The stagger of `spacing_seconds` inside a group stays a level-1 matter.
-- **`DefendCommander`.** All defenders form one group with the order hold *X* at urgency 0.5, with *X* the area of the objective. In a counterattack, the group gets take *X* at urgency 1 with the objective as its area.
-
-The data comes from scripted rounds on the training maps, both sides, with knobs and settings sampled as in training. Cloning stops when the loss on a held-back tenth of the data stops falling. The warm start must reach at least 90% of the scripted attack commander's objectives per round on the training maps, against the scripted defenders. Its exam result is the "warm start" row of every later exam.
+There is no warm start by behaviour cloning. The first stage starts from the initialized network. The scripted commanders (`mapgen.sim.commander`) are benchmarks of the exams and the opponents of some training rounds, not teachers.
 
 ## Rewards
 
@@ -167,7 +171,7 @@ Both benchmarks and the checkpoint use the same frozen levels 0 and 1.
 
 **Pass rules.** A stage passes when all of these hold:
 
-1. **Learning.** At the mid tier and mid skill, the attack measure is at least 1.10 times the scripted attack commander's against each defender benchmark, and the lower end of the interval of the difference is above 0. The defend measure is at most 0.90 times the scripted defend commander's, with the interval of the difference below 0. Both are also better than the warm start.
+1. **Learning.** At the mid tier and mid skill, the attack measure is at least 1.10 times the scripted attack commander's against each defender benchmark, and the lower end of the interval of the difference is above 0. The defend measure is at most 0.90 times the scripted defend commander's, with the interval of the difference below 0.
 2. **Skill settings.** At low, mid, high and mixed skill (decision 73), the measure is monotone: mid at least as good as low, and high at least as good as mid.
 3. **Commander knobs.** For each knob, the measure at its weak, mid and strong values (the others at mid) is monotone in the same sense.
 4. **Tiers crossed with skill.** Weak commander with strong bots, strong commander with weak bots, both weak and both strong all play. Both strong is at least as good as each mixed pair, and each mixed pair is at least as good as both weak.
@@ -199,16 +203,12 @@ Each stage writes these fields. The dashboard page (`docs/dev/sim-dashboard.md`)
 
 ## What the simulator lacks
 
-These are the inputs that the stages need and that are not in the simulator or the trainer yet. Each becomes an environment issue after the owner's review:
+These are the inputs that the stages need and that are not in the simulator or the trainer yet:
 
-- `Features` switches for explosives (by type), smoke and flash, and loadout variety. Item A names them. `Features` has only respawns, counterattacks, objectives, teammates, doors and climbs.
-- A stage limit in `Features`, so that L2-b keeps only the first capture stage.
-- A batched (JAX) commander interface that takes group orders, the order fields that feed level 1 (goal kind, urgency, route, watch and utility; the field tables are in [`level-contract.md`](level-contract.md)), and the class-mix order of L2-f.
-- The information knobs in the simulator: report delay and loss, and the order latency.
-- Saved round states, to start episodes in the middle of a round.
-- The reports up from level 1 (goal status, utility status, sighting events and the kit report), and the switch `Level2Config.contract`. See [`level-contract.md`](level-contract.md).
+- The class-mix order and the stage L2-f.
+- Levels 0 and 1 as trained checkpoints under level 2.
 - The tactic classifier of item 10.
-- The level-2 exam runner, and `infer-bench` on a trained checkpoint instead of the scripted stack.
+- The exam's sweep of each commander knob.
 
 ## Decisions from the owner's review
 
@@ -218,7 +218,7 @@ The owner approved this design on 2026-12-06 (#1570). The cases that were open:
 2. **Sides.** One model plays both sides, with the side as an input.
 3. **The class mix.** It is a sixth stage, L2-f, after the counterattacks.
 4. **Team size.** Training uses at most 16 bots per team. Raising it to 25 is #1591.
-5. **Doors and climbs.** Off for now. On in the last stage once the simulator models them fully.
+5. **Doors and climbs.** Off for now. On in the last stage once the simulator models them fully. Since then the door times are measured, and doors are on in every stage.
 6. **Postures.** Replaced by the order fields of [`level-contract.md`](level-contract.md): goal kind, urgency and watch.
 7. **Tactic style.** Changed from the proposal: style is information on the dashboard, not a pass rule. No stage waits for the tactic classifier.
 8. **Settings the simulator does not model.** The sweeps leave them out until the simulator models them.

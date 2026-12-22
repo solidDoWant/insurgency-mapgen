@@ -2,7 +2,9 @@
 
 Status: approved by the owner (2026-12-08), with the changes of the two parts of the review applied. Nothing here changes a `SPEC.md` principle or the acceptance checklist.
 
-This page gives the detail of Order of work step 19 of [`phase-4.md`](phase-4.md). Part 10 of that design sets the level-1 stages only as rows of a table (item 5). This page decides the stages, the level-1 policy, the rewards, the warm start, the exams and the fields each stage declares for the dashboard. It also names each field that the simulator does not have yet.
+**The stage design on this page is to be redone.** Level 1 comes after the new level-0 stages, and its stages will follow the same rules as [`level-0-curriculum.md`](level-0-curriculum.md). Until then, the facts below agree with the code. The stage table, the pass numbers and the sweeps are the old design. `docs/dev/sim-trainer.md` describes the trainer and the exam as they are built.
+
+This page gives the detail of Order of work step 19 of [`phase-4.md`](phase-4.md). Part 10 of that design sets the level-1 stages only as rows of a table (item 5). This page decides the stages, the level-1 policy, the rewards, the exams and the fields each stage declares for the dashboard. It also names each field that the simulator does not have yet.
 
 Level 1 is the level that Part 9 calls "skills". The name belongs to the level only: no stage, goal, action or reward names a skill. A level-1 policy runs once for each bot at about 10 Hz. It gets a goal from level 2 and sends level-0 intents and primitives down. A primitive is a named level-0 move: pie a corner, peek, or strafe and shoot (`mapgen.sim.intent`).
 
@@ -14,7 +16,7 @@ Only primitives are programmed. How a bot reaches its goal, and the coordination
 2. Rewards count outcomes only: damage, deaths, the goal's result and time. No reward term reads a stance, a primitive, a reload, a throw or a position relative to cover.
 3. Goals are area outcomes only: move to, take, hold or leave an area. A goal never says how to reach the outcome.
 4. Scenarios set the map, the goals, the opponents and the switches. They never place a bot in a tactical posture.
-5. Scripted behaviour is used only as the source of the warm start and as the exam opponent. This design adds no scripted tactic.
+5. Scripted behaviour is used only as the exam opponent and as the opponent of some training rounds. This design adds no scripted tactic.
 
 Names such as "engage", "take cover", "reload timing", "grenades", "suppression response", "clear a room" and "hold an angle" appear only as exam observations on the dashboard (below). They are information. None of them is stage content, a goal, an action, a reward term or a pass rule. Whether a bot waits, flanks, clears or throws its way into an area is up to training.
 
@@ -73,22 +75,22 @@ Level 1 needs these. Each one is a separate implementation issue. A stage that n
 
 ## The stages
 
-There are three stages in the Part 10 table, and a fourth that turns fire on. Each stage starts from the result of the stage before it (see "When a stage ends"). The first stage starts from the warm start.
+There are three stages in the Part 10 table, and a fourth that turns fire on. Each stage starts from the result of the stage before it (see "When a stage ends"). The first stage starts from the initialized network.
 
 | Stage | Name in the curriculum definition | Bots | Episode | Goals come from |
 |---|---|---|---|---|
-| L1 1v1 | `level1-1v1` | 1 learner against 1 scripted bot | 10 to 20 game seconds | the goal sampler of the stage |
-| L1 many-v-many | `level1-many` | 2 v 2 to 6 v 6, sampled per episode | 20 to 40 game seconds | the scripted level-2 commander, frozen |
-| L1 many-v-many with respawns | `level1-many-respawns` | 4 v 4 to 8 v 8 | 90 to 180 game seconds | the scripted level-2 commander, frozen |
+| L1 1v1 | `level1-1-one-v-one` | 1 learner against 1 scripted bot | `episode_seconds`, 30 game seconds by default | the goal sampler of the stage |
+| L1 many-v-many | `level1-2-many-v-many` | `learners` against `opponents_count`, 3 v 3 by default, the same for every episode of a run | the same | the goal sampler (design: the scripted level-2 commander, frozen) |
+| L1 many-v-many with respawns | `level1-3-many-v-many-respawns` | as the stage above | the same | the goal sampler (design: the scripted level-2 commander, frozen) |
 | L1 many-v-many with fire | `level1-4-many-v-many-fire` | as the stage with respawns | as the stage with respawns | as the stage with respawns, and a molotov and an incendiary in the kit, thrown by a scripted opponent |
 
-An episode ends early when one side has no bot alive, or when the goal of every learner is done.
+The number of bots and the length of an episode are values of `Level1Config`. No stage sets its own. Level 2 is not in the loop yet: the goal sampler of the exam (`level1exam`) gives the goals in every stage.
 
-The learner plays both sides. Half the episodes give it the attacking goal and half give it the defending goal. In the many-v-many stages, every bot of the learner's team runs the learned policy. The other team runs the scripted level-1 policy.
+The learner plays both sides: each setup is played twice, with the two policies in each other's seats. In the many-v-many stages, every bot of the learner's team runs the learned policy. The league picks the policy of the other team ("Training opponents: the league").
 
 ### Goals
 
-A goal names one nav area X and one outcome. Level 2 gives the goals in the many-v-many stages, and the goal sampler of the stage gives them in the 1v1 stage. There are four goals, and each is done by an outcome:
+A goal names one nav area X and one outcome. In the design, level 2 gives the goals in the many-v-many stages and the goal sampler gives them in the 1v1 stage. Today the sampler gives all of them. There are four goals, and each is done by an outcome:
 
 | Goal | Done when |
 |---|---|
@@ -110,18 +112,19 @@ The later stages add teammates, respawns and kit choices.
 | guns, ammo and reload | on | on | on |
 | explosives: frag | on | on | on |
 | explosives: smoke | on | on | on |
-| explosives: flash | on when it exists | on when it exists | on when it exists |
+| explosives: flash | on | on | on |
 | explosives: launcher, C4 and IED | off | off | off |
 | explosives: fire (molotov) | off | off | off, on in the fire stage |
-| suppression | on when it exists | on when it exists | on when it exists |
+| suppression | on | on | on |
 | teammates (and friendly fire) | off | on | on |
 | respawns | off | off | on |
 | training waves (reinforcement waves, which the game does not have in checkpoint) | off | off | on |
 | counterattacks | off | off | off |
 | objectives | `none` | `none` | `none` |
 | resupply | off | off | on |
-| loadout variety | off: one fixed kit per side | on | on |
-| doors and climbs | off | off | off |
+| loadout variety | off: one fixed kit | off: one fixed kit | on |
+| dropped items | off | off | on |
+| doors, glass that stops a walk (sight goes through), ladders and climb surfaces | on | on | on |
 
 Launchers, C4 and IEDs belong with caches, which are level-2 stages. Fire (molotov and incendiary, both kinds) is in the simulator behind `ExplosiveFeatures.fire`, off in the first three stages and on in the fire stage (`mapgen.sim.fire`). The lifetime, spread, damage per tick and tick spacing are the server theater's `areadamage*` values; the sound level is 75 dB. The distance a player sees a fire from is still an interim value. Counterattacks are a level-2 stage of the table. Objectives stay `none` because a level-1 goal is an area, and the objective rules belong to level 2.
 
@@ -252,7 +255,7 @@ Both sets are padded and masked. Rows are sorted by path length from the bot, ti
 
 **Smoke and foliage.** A sighting through smoke or foliage gets position noise in proportion to the share of the line of sight that the cover blocks, and a delay to the "seen" flag. This is part of the perception-noise work. The sighting rows keep one more value, the noise level, so the network can tell a clear sighting from a poor one. The first training does not use it, and the value is 0.
 
-**Order of work.** In the first level-1 training: the area set without ids, enemy last-seen, teammates, objective and time, the noisy ammo estimate, health (with its noise), hit direction and heard fire. These fields exist now or are in the open issues of the fields table. They wait on mechanics: own suppression and the area-under-fire estimate (the suppression model), footsteps (hearing of steps), and smoke and foliage noise (perception noise). Each has a reserved slot in the input that is zero until its field exists, so a checkpoint keeps its shape when the field arrives. The network is trained again from the warm start when a waiting field joins, because a zero input teaches nothing.
+**Order of work.** In the first level-1 training: the area set without ids, enemy last-seen, teammates, objective and time, the noisy ammo estimate, health (with its noise), hit direction and heard fire. These fields exist now or are in the open issues of the fields table. They wait on mechanics: own suppression and the area-under-fire estimate (the suppression model), footsteps (hearing of steps), and smoke and foliage noise (perception noise). Each has a reserved slot in the input that is zero until its field exists, so a checkpoint keeps its shape when the field arrives. The network is trained again from the start when a waiting field joins, because a zero input teaches nothing.
 
 **Cost per step.** The area set is 20 rows of 15 values. One attention layer over 20 rows is about 20 x 20 x 64 multiply-adds for the scores and the same for the values, so near 100,000 per bot per decision. The entity set is 25 rows, about the same. The MLP stays at 128 units. In total the network grows from about 150,000 to about 250,000 parameters, still far inside "a few million", and the work per decision is about 1 million multiply-adds, below the budget of the 16-bot inference measurement. The static area features come from a cache built once per region. Only the dynamic features are computed each step.
 
@@ -274,7 +277,7 @@ The action is factored into heads. Each head is a categorical choice. A mask rem
 | Pickup (contract switch, reserved) | none, or one of the 4 known-item slots | empty slots |
 | Kit (contract switch, reserved; asked at the first spawn, at a death and at a ready resupply, not at 10 Hz) | a pointer over candidate item rows for one slot kind at a time | items the class does not allow, items that cost more than the budget left |
 
-**Urgency (owner rule).** With `Level1Config.urgency` on and the contract off, level 1's action includes an urgency for each order it gives (an Urgency head: 0, 0.5 or 1, no mask, no reward term). The value does not reach level 0 (`IntentArrays.urgency` stays None), with the contract on or off: level 0 grades nothing on urgency. The scripted level-1 policy sends 0.5 for every order, and that is the target of behaviour cloning for this head. No exam has a pass rule for it. With both switches off, the action and every output are as without the head. With `Level1Config.contract` on, the Urgency head is gone: level 2 sets the urgency of each order (0, 0.5 or 1) as an input to level 1, and it sets the price of time in the reward (below). Level 1 does not send it to level 0. The field tables are in [`level-contract.md`](level-contract.md).
+**Urgency (owner rule).** With `Level1Config.urgency` on and the contract off, level 1's action includes an urgency for each order it gives (an Urgency head: 0, 0.5 or 1, no mask, no reward term). The value does not reach level 0 (`IntentArrays.urgency` stays None), with the contract on or off: level 0 grades nothing on urgency. The scripted level-1 policy sends 0.5 for every order. No exam has a pass rule for it. With both switches off, the action and every output are as without the head. With `Level1Config.contract` on, the Urgency head is gone: level 2 sets the urgency of each order (0, 0.5 or 1) as an input to level 1, and it sets the price of time in the reward (below). Level 1 does not send it to level 0. The field tables are in [`level-contract.md`](level-contract.md).
 
 **Level 0 carries out the order (layering rule, `SPEC.md` principle 6).** Level 0 gets the order of each head as its input: move point, speed, stance, aim, fire, primitive with its hold (0.4, 1, 2 or 4 seconds), reload, throw and pickup. Each level-0 term grades one of them, and level 1 is scored on outcomes only (damage, deaths, time, objective). Where two heads of the order conflict, or an action is still under way when a new order arrives, level 0 applies one fixed rule for each case. Level 1 sees the rule that was applied as a flag (kept, changed, dropped) and as a one-hot row id in its observation. Level 0's learned output reaches the game through the same motor as at level 0 (`jaxmotor`), so the frozen policy plays the same in training, under level 1 and in the engine. Level 0 decides once per 0.1 s for each bot (staggered over the engine ticks live), and the motor applies the held output on every engine tick, synchronously. Levels 1 and 2 run asynchronously and do not share the tick budget. An order takes effect at the first level-0 step at or after the order latency (`Level1Config.order_latency`, 0.0625 s by default). A 64 Hz level 0 is a separate measured issue. With `Level1Config.contract` on, level 0 gets no urgency from level 1. The simulator sprint is built: the sprint test is above 170, `MAX_SPEED` is 288 and reachable only on a sprint order, and a crouch after a sprint gives the slide. **Built** behind `Level1Config.heads`: the masks (fire, hold, pickup) and the `primitive_hold` head. **Built** behind `Level1Config.level0_state`: level 0's state in level 1's observation (the pickup status and the throw under way stay constant until the pickup order and a learned level 0 exist). **Pending:** the order input, the interface with `order_latency`, and level 1's sprint choice (masked until stamina is modelled) are not built yet. The level-0 trainer with `orders` on trains on exactly this input and decode: `level0io.level0_features` (one builder, called by the trainer and by the level-0 hook) and `level0io.action_intents`; the route, the target's fields, the knobs and the switches that add them are not in it.
 
@@ -309,30 +312,11 @@ No reward term counts cover, stance, primitives, reloads, throws, shots fired or
 
 With `Level1Config.team_critic` on, the value head may read `Observation.team_truth` in training: the true alive flag, health and position of both teams. The policy heads never get it, and `team_truth` is a host-only field. Play and the exams run the network with zeros in its place, so a saved policy plays without the input. The one exception is the setup-value measurement (`level1setupvalue.step_zero_value`), which reads the value at step 0 with the true team state on purpose, so its setup advantage is the critic's, not a deployable value's. This is a training aid for the value, not a reward term, and nothing in it reads the round result.
 
-## Warm start
+## Start of the training
 
-The warm start is behaviour cloning of the scripted level-1 policy (`jaxskills.py`) in the same stage. Each goal of this page is played by one scripted goal, by a fixed table:
-
-| Goal | Scripted goal that plays it in the clone episodes |
-|---|---|
-| Move to X | `MOVE_TO` X |
-| Take X | `FOLLOW_ROUTE` to X |
-| Hold X | `HOLD_ANGLE` at X, watching the direction of the other side's start |
-| Leave X | `FALL_BACK` to the nearest area outside X on the path away from the other side |
-
-The clone episodes never use `CLEAR_ROOM`. So no room-clearing pattern enters the warm start. The scripted policy is the demonstration only. Training changes what it learned from it.
-
-The steps are:
-
-1. Play episodes of the stage with the scripted level-1 policy on both sides.
-2. Write each scripted intent in the action heads above. A scripted move to an area is the nearby area on its path. A tactical reload by the rule is `reload`.
-3. Train each head with cross-entropy, and the value head on the scripted returns, as the level-0 trainer does.
-
-The scripted policy never throws, so the throw head learns "none" from the clones. Throws must come from training. The training keeps an entropy floor on the throw head for this reason. This design adds no scripted throw as a demonstration, because of the owner's rule.
+There is no warm start. The first stage starts from the initialized network, and each later stage starts from the result of the stage before it. The scripted level-1 policy is a benchmark of the exams and the opponent of some training rounds, not a teacher. The run refuses the configuration keys of the old warm start by name. The training keeps an entropy floor on the throw head, so that the head does not settle on "none".
 
 The throw head also holds the launcher shot, as its last kind after frag, smoke and flash. A launcher choice names a target (an enemy slot or a nearby area) and is a shot at that area, not a throw: it flies with the launcher's own spread and drop, so it needs no throw table. It is open only when the bot holds a round and the target exists and is known. Range, cover and the worth of a scarce round with a slow reload are not masked: the policy learns them from damage and kills, and nothing pays for the choice itself. The head has no launcher choices open when the stage's `launcher` switch is off, because no kit then holds a round.
-
-The warm start is good enough when its win rate against the scripted level-1 policy, on the training maps, is within 5 points of 50%. Then PPO training starts, with the trainer's loop.
 
 ## Exams
 
@@ -340,7 +324,7 @@ Each stage has one exam. It runs with the stage's switches, on hold-out maps onl
 
 ### The opponent and the win
 
-The benchmark is the scripted level-1 policy with the default `SkillParams` and the goal table of the warm start, on the same frozen level 0. The benchmark is frozen for the whole curriculum. The field tables of the order that level 1 gets are in [`level-contract.md`](level-contract.md).
+The benchmark is the scripted level-1 policy with the default `SkillParams`, on the same frozen level 0. It only moves to the area of its goal. The benchmark is frozen for the whole curriculum. The field tables of the order that level 1 gets are in [`level-contract.md`](level-contract.md).
 
 A side wins an episode when its goal is done and the other side's goal is not, by the goal table above. An episode where both or neither goal is done is a draw. A draw counts as half a win.
 
@@ -349,8 +333,8 @@ A side wins an episode when its goal is done and the other side's goal is not, b
 A stage passes when all of these are true:
 
 1. At every skill setting, the win rate against the benchmark is at least 55%, and the lower end of its 95% Wilson interval is over 50%. Each setting plays at least 2,000 episodes, with the learner on each side in half.
-2. At every skill setting, the win rate is at least 5 points above the warm start's.
-3. The Elo of the checkpoint is at least 100 over the warm start, and not more than 25 under the best earlier checkpoint of the stage.
+2. At every skill setting, the win rate is at least 5 points above that of the initialized policy.
+3. The Elo of the checkpoint is at least 100 over the initialized policy, and not more than 25 under the best earlier checkpoint of the stage.
 4. From low to mid to high skill, the win rate never falls by more than 2 points.
 5. At every skill setting, the exchange ratio (damage dealt over damage taken) is at least the benchmark's at the same setting. This outcome rule is the "sensible style" check of Part 10 item 6.
 6. At every server-settings sweep point, the win rate is at least 50%, and not more than 10 points under the win rate at the centre of the ranges.
@@ -378,11 +362,11 @@ Two rule checks apply at the sweep points:
 
 ### Elo
 
-Each stage keeps a pool: the warm start, the scripted benchmark and the last 8 checkpoints of the stage. Each new checkpoint plays 200 episodes against each pool member on the hold-out maps. A Bradley-Terry fit gives the ratings, with the scripted benchmark fixed at 1000. The fit comes from a maintained library, chosen in the implementation issue. The episodes are seeded, so the ratings are deterministic.
+Each stage keeps a pool: the initialized policy, the scripted benchmark and the last 8 checkpoints of the stage. Each new checkpoint plays 200 episodes against each pool member on the hold-out maps. A Bradley-Terry fit gives the ratings, with the scripted benchmark fixed at 1000. The fit comes from a maintained library, chosen in the implementation issue. The episodes are seeded, so the ratings are deterministic.
 
 ### Training opponents: the league
 
-The exam above never changes. Training uses the same pool as the exam's Elo (the warm start, the scripted benchmark and the last 8 checkpoints of the stage) as a league of opponents. Each training episode draws one opponent:
+The exam above never changes. Training uses the same pool as the exam's Elo (the initialized policy, the scripted benchmark and the last 8 checkpoints of the stage) as a league of opponents. Each training episode draws one opponent:
 
 | Opponent | Share (config values, tunable by the sweep) |
 |---|---|
@@ -390,11 +374,11 @@ The exam above never changes. Training uses the same pool as the exam's Elo (the
 | A past checkpoint of the stage | 30% |
 | The scripted benchmark | 20% |
 
-A past checkpoint is drawn with a weight of `(1 - win rate)` squared, plus a small floor: the checkpoints that the current policy beats least play most (prioritised fictitious self-play). The warm start stays in the pool for the whole stage and is a past opponent like the checkpoints; with no checkpoint yet, it takes the whole past share. Both sides of a self-play episode learn only from their own outcomes: damage, deaths, the goal's result and time. The league adds no reward term and no tactic reward. A bot that avoids fire does so because being hit costs it.
+A past checkpoint is drawn with a weight of `(1 - win rate)` squared, plus a small floor: the checkpoints that the current policy beats least play most (prioritised fictitious self-play). The initialized policy stays in the pool for the whole stage and is a past opponent like the checkpoints; with no checkpoint yet, it takes the whole past share. Both sides of a self-play episode learn only from their own outcomes: damage, deaths, the goal's result and time. The league adds no reward term and no tactic reward. A bot that avoids fire does so because being hit costs it.
 
 The league cannot move the goalposts: a stage passes only on the exam rules, against the frozen scripted benchmark and the Elo rule "not more than 25 under the best earlier checkpoint". The dashboard shows the win rate of the current policy against each pool member over time, so cycling is visible.
 
-The parameters of the pool stay on the GPU for opponent play. `mapgen.sim.league.fits_budget` checks that the pool's parameters (the warm start, 8 checkpoints, the latest and the learner's copy) fit a set budget.
+The parameters of the pool stay on the GPU for opponent play. `mapgen.sim.league.fits_budget` checks that the pool's parameters (the initialized policy, 8 checkpoints, the latest and the learner's copy) fit a set budget.
 
 ## When a stage ends
 
@@ -405,15 +389,15 @@ The pass rules are a minimum, not the stop. This is the owner's stage-completion
 - The result of a stage is its best hold-out checkpoint, not its last one. The next stage starts from that checkpoint.
 - The run folder records for each stage: passed or not, plateaued or not, the plateau window (its first and last checkpoint), whether the step cap was reached, and the best checkpoint.
 
-The mechanism is the shared curriculum definition of the level-0 work (#1595). The level-1 stages declare themselves in it.
+The mechanism is the shared curriculum definition of the level-0 work (#1595). The level-1 stages are declared in it with their switches and replay fields, but with no metric and no pass rule yet. The level-1 trainer runs one stage to its number of iterations (`mapgen.sim.level1run`). It has no plateau rule and does not move on to the next stage.
 
 ## Dashboard fields
 
-Each `CurriculumStage` declares its metrics and its replay fields, so the dashboard shows a new stage with no change.
+Each stage declares its metrics and its replay fields, so the dashboard shows a new stage with no change. The level-1 stages declare only their replay fields yet, and the dashboard does not show level-1 runs.
 
 ### Metrics
 
-All three stages declare these:
+All stages will declare these:
 
 - The win rate against the benchmark, by side and by skill setting.
 - Elo.
@@ -459,7 +443,7 @@ The replay fields are a subset of the re-simulation list of the dashboard design
 | position, stance, speed, view | yes | yes | yes |
 | health, alive or dead | yes | yes | yes |
 | weapon, magazine, ammo estimate, grenades by kind | yes | yes | yes |
-| suppression | when it exists | when it exists | when it exists |
+| suppression | yes | yes | yes |
 | the level-1 goal | yes | yes | yes |
 | the level-1 action heads | yes | yes | yes |
 | the level-0 intent | yes | yes | yes |
@@ -488,7 +472,7 @@ The owner answered these cases in the second part of the review (2026-12-08):
 
 6. Goals are area outcomes only: move to, take, hold or leave an area. There is no "clear room" goal, and no room is defined as a radius of nav areas. "Hold an angle" became the goal "hold X".
 7. The seven named skills are not stage content. They appear only as exam observations on the dashboard, as information.
-8. The same slip is fixed in the scenario setup (the 1v1 goal pairs), the warm start (no `CLEAR_ROOM` in the clone episodes), the exam's win rule and pass rules (the peek-rate style rule became an exam observation, and the exchange-ratio rule replaced it), the missing-fields table and the dashboard fields.
+8. The same slip is fixed in the scenario setup (the 1v1 goal pairs), the warm start (it had no `CLEAR_ROOM` in its episodes; there is no warm start now), the exam's win rule and pass rules (the peek-rate style rule became an exam observation, and the exchange-ratio rule replaced it), the missing-fields table and the dashboard fields.
 
 The owner approved the rest of the design as written (2026-12-08).
 

@@ -1,16 +1,16 @@
 # The level-2 to level-1 contract
 
-**Status: approved design (2026-12-13). Built so far: the level-2 order (section 1: goal kind, urgency, route, watch and utility heads, and the warm start), behind `Level2Config.contract`, the order input of level 1 (section 1, the goal row and the utility row in the observation of level 1), the reserved columns, the level-1 network that reads them (the goal, utility and reserved rows, and the goal and waypoint areas in the area set), the goal and utility status that level 2 gets, the `kit` report event with level 2's utility mask on it (section 2), the sighting events of section 2 with the known-enemy tokens of level 2, and the informative-death diagnostic of the level-2 exam (section 6), the urgency price with the death time charge (section 5) and the progress-under-fire cell (section 6), behind `Level1Config.contract`.** Each part is added behind the switches below, in the order of the split. The test file in section 7 is planned. Tests 2 and 3 of section 7 are in `tests/sim/test_level2_status.py` for now, on the fixture map.
+**Status: approved design (2026-12-13). Built so far: the level-2 order (section 1: goal kind, urgency, route, watch and utility heads), the order input of level 1 (section 1, the goal row and the utility row in the observation of level 1), the reserved columns, the level-1 network that reads them (the goal, utility and reserved rows, and the goal and waypoint areas in the area set), the goal and utility status that level 2 gets, the `kit` report event with level 2's utility mask on it (section 2), the sighting events of section 2 with the known-enemy tokens of level 2, and the informative-death diagnostic of the level-2 exam (section 6), the urgency price with the death time charge (section 5) and the progress-under-fire cell (section 6), behind `Level1Config.contract`.** Each part is added behind the switches below, in the order of the split. The test file in section 7 is planned. Tests 2 and 3 of section 7 are in `tests/sim/test_level2_status.py` for now, on the fixture map.
 
 This page lists the fields that pass between level 2 (the team commander) and level 1 (the bot policy). It also lists the loadout and dropped-item fields of level 1. The other design pages cite it: [`level-2-curriculum.md`](level-2-curriculum.md) and [`level-1-curriculum.md`](level-1-curriculum.md). `SPEC.md` does not change.
 
-Every part of this contract is behind `Level2Config.contract` and `Level1Config.contract`. The drop movement of section 4 is also behind `Features.drop_settle`. With these switches off, every current configuration gives byte-identical output.
+Level 2 always follows this contract. The part of level 1 is behind `Level1Config.contract`, which is on by default. The drop movement of section 4 is also behind `Features.drop_settle`, which is off by default.
 
 ## What the code does today
 
-The contract replaces these behaviours:
+The first item is a change that the contract already made. The others are facts that the sections below build on:
 
-- The posture path of level 2 is gone. `Level1Config.contract` and `Level2Config.contract` are on by default, and level 2 has no other order encoding.
+- The posture path of level 2 is gone. Level 2 has no other order encoding.
 - Nothing from level 2 sets the urgency of level 1.
 - `sees_enemy` is a latch. `seen_enemy` is set at the first sight in the round and never cleared. It holds no position.
 - `_allowed_utility` checks the true item count of each bot.
@@ -60,7 +60,7 @@ The order is one goal-like row in the observation of level 1: the kind (one-hot)
 ### 1.4 The scripted stand-ins
 
 - **Level 1:** move is `MOVE_TO`. Take is `FOLLOW_ROUTE` on the route of the order. Hold is `HOLD_ANGLE` at X, looking at `watch` when `has_watch` is 1, else the default look of the stage. Leave is `FALL_BACK`. It never uses `CLEAR_ROOM`. It ignores urgency.
-- **Level-2 warm start:** `AttackCommander` gives take X, urgency 1, its `spread` route and watch none. `DefendCommander` gives hold X with urgency 0.5. In a counterattack, it gives take X with urgency 1. A scripted overwatch maps to the watch head only when it names a synced group. Otherwise watch is none.
+- **Level 2:** `AttackCommander` gives take X, urgency 1, its `spread` route and watch none. `DefendCommander` gives hold X with urgency 0.5. In a counterattack, it gives take X with urgency 1. A scripted overwatch maps to the watch head only when it names a synced group. Otherwise watch is none.
 
 ### 1.5 Postures go
 
@@ -131,7 +131,7 @@ The kit head is a separate head of the level-1 policy. It has a shared encoder a
 - **Sees:** its goal row and the stage. The distance from the spawn to X. The allowed-item rows of its class and its budget. Its own kit as `LoadoutView` stats, with the ammo and magazines left. The class and the reported kit summary of its teammates, from the `kit` report event. The server settings and its own skill knobs. It never sees the kit of an enemy beyond its own observation events.
 - **Output:** a pointer over candidate item rows, for one slot kind at a time (primary, secondary, explosives, gear, upgrades). Each row holds the stats of the item and its cost, never an item id. The rows are sorted by slot kind, then cost, then stats.
 - **Masks:** items that the class does not allow, and items that cost more than the budget left. `fit_kit` stays the gate behind the mask.
-- **Stand-in:** `scripted_kit`. It is also the target of behaviour cloning.
+- **Stand-in:** `scripted_kit`. It is the only implementation yet.
 
 ### 3.4 Resupply, rewards and reserved inputs
 
@@ -224,4 +224,4 @@ The distribution is not measured yet. The switch stays off until it is, and no p
 3. A utility order reaches the observation of level 1, the bot throws, and `utility_status` done comes back when the item lands in Y. With no item held, it is failed.
 4. The utility mask reads the reported kit. A bot whose true kit holds a smoke but whose delivered report says none gets no smoke order, and the reverse.
 5. A report survives death. Bot A sees an enemy at t0 and dies at t0 + 0.5 s, with `report_delay` 2 s and `report_drop` 0. At the first decision at or after t0 + 2 s, the known-enemy tokens of the commander hold that enemy at the seen position, with an age of about 2 s. With `report_drop` 1, nothing arrives.
-6. With both switches off, two runs give the same bytes as `master` (a digest of orders, goals and rewards).
+6. Two runs with the same seed give the same bytes (a digest of orders, goals and rewards).
