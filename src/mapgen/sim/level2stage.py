@@ -64,6 +64,8 @@ from mapgen.sim.level2env import (
 )
 from mapgen.sim.level2policy import (
     CONTEXT,
+    ENEMY_TOKEN,
+    Inputs,
     Masks,
     Net,
     advantages,
@@ -79,6 +81,7 @@ from mapgen.sim.level2policy import (
 )
 from mapgen.sim.map import SimMap
 from mapgen.sim.reach import stages_without_route
+from mapgen.sim.sightings import KNOWN_ENEMY_SLOTS
 from mapgen.sim.trainer import TrainConfig, TrainerError
 
 DISCOUNT_PER_SECOND: Final = 0.995
@@ -124,6 +127,7 @@ class _Rollout:
 
     tokens: Any
     context: Any
+    enemies: Any
     alive: Any
     mask_area: Any
     mask_route: Any
@@ -222,18 +226,17 @@ def _stock_paths(corpus: Path) -> tuple[tuple[str, ...], tuple[str, ...]]:
 
 def _decide(  # noqa: PLR0917
     net: Net, params: Any, tables: AttackTables, limit: float, obs: CommanderObs, key: Any, explore: bool
-) -> tuple[Orders, Any, Any, Any, Any, Any, Masks]:
-    tokens, context = features(obs, limit)
+) -> tuple[Orders, Any, Any, Any, Inputs, Masks]:
+    inputs = features(obs, limit)
     masks = masks_of(tables, obs.stage)
-    logits, value = net.apply(params, tokens, context, obs.alive, masks)
+    logits, value = net.apply(params, inputs, obs.alive, masks)
     actions = sample(key, logits) if explore else greedy(logits)
     return (
         decode_orders(actions, tables, obs.stage),
         actions,
         log_prob(logits, actions),
         value,
-        tokens,
-        context,
+        inputs,
         masks,
     )
 
@@ -286,8 +289,8 @@ class _Recorder:
     def __call__(self, obs: CommanderObs) -> Orders:
         key = jax.random.fold_in(self.key, len(self.calls))
         orders: Orders
-        orders, actions, logp, value, tokens, context, masks = _decide_jit(*self.args, obs, key, self.explore)
-        self.calls.append((tokens, context, masks.area, masks.route, actions, logp, value))
+        orders, actions, logp, value, inputs, masks = _decide_jit(*self.args, obs, key, self.explore)
+        self.calls.append((*inputs, masks.area, masks.route, actions, logp, value))
         self.stages.append(obs.stage)
         self.alive.append(obs.alive)
         return orders
@@ -350,8 +353,8 @@ def _play(
     if not env.done and count:
         # The cut is not the end of the round: the last state is valued by the network.
         final = np.asarray(_decide_jit(*recorder.args, env.observation(side), recorder.key, False)[3])
-    stack = [np.stack([np.asarray(c[k]) for c in recorder.calls]) for k in range(7)]
-    tokens, context, mask_area, mask_route, actions, logp, value = stack
+    stack = [np.stack([np.asarray(c[k]) for c in recorder.calls]) for k in range(8)]
+    tokens, context, enemies, mask_area, mask_route, actions, logp, value = stack
     blend = np.stack(team)
     done = np.asarray(env.batch.state["stages_done"], np.float64)
     objectives = max(env._objectives, 1)
@@ -359,6 +362,7 @@ def _play(
     return _Rollout(
         tokens,
         context,
+        enemies,
         np.stack([np.asarray(a) for a in recorder.alive]),
         mask_area,
         mask_route,
@@ -425,8 +429,11 @@ class Level2Environment:
         masks = Masks(jnp.ones((1, 9), bool), jnp.ones((1, 9), bool))
         return self.net.init(
             jax.random.key(self.config.seed),
-            jnp.zeros((1, 2, token_width(kit_stats=self.env.kit_stats))),
-            jnp.zeros((1, CONTEXT)),
+            Inputs(
+                jnp.zeros((1, 2, token_width(kit_stats=self.env.kit_stats))),
+                jnp.zeros((1, CONTEXT)),
+                jnp.zeros((1, KNOWN_ENEMY_SLOTS, ENEMY_TOKEN)),
+            ),
             jnp.ones((1, 2), bool),
             masks,
         )
@@ -551,6 +558,7 @@ class Level2Environment:
         rows_of = {
             "tokens": roll.tokens.reshape(rows, *roll.tokens.shape[2:]),
             "context": roll.context.reshape(rows, -1),
+            "enemies": roll.enemies.reshape(rows, *roll.enemies.shape[2:]),
             "alive": roll.alive.reshape(rows, -1),
             "mask_area": roll.mask_area.reshape(rows, -1),
             "mask_route": roll.mask_route.reshape(rows, -1),

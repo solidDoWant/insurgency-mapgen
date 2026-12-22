@@ -279,20 +279,20 @@ class _Level2:
         self.features = features
         self.limit = float(self.env.config.time_limit or 600.0)
         obs = self.env.observation("attack")
-        tokens, context = features(obs, self.limit)
+        inputs = features(obs, self.limit)
         self.alive = jnp.asarray(obs.alive)
         self.masks = Masks(jnp.ones((1, SLOTS + 1), jnp.bool_), jnp.ones((1, ROUTES + 1), jnp.bool_))
         net = Net(width=width, heads=heads)
-        self.params = net.init(jax.random.key(0), tokens, context, self.alive, self.masks)
+        self.params = net.init(jax.random.key(0), inputs, self.alive, self.masks)
         self.parameters = _param_count(self.params)
         self.forward = jax.jit(net.apply)
-        self.arrays = (tokens, context)
+        self.held = inputs
 
     def inputs(self) -> Any:
         return self.features(self.env.observation("attack"), self.limit)
 
     def network(self) -> Any:
-        return self.forward(self.params, *self.arrays, self.alive, self.masks)
+        return self.forward(self.params, self.held, self.alive, self.masks)
 
 
 def _level_report(parts: dict[str, list[float]], parameters: int) -> dict[str, Any]:
@@ -513,7 +513,7 @@ def run_learned(
         ),
         "L2_design_network": _program_profile(
             l2_design.forward,
-            (l2_design.params, *l2_design.arrays, l2_design.alive, l2_design.masks),
+            (l2_design.params, l2_design.held, l2_design.alive, l2_design.masks),
             levels["L2_design"]["network"]["p50_ms"],
             peak,
         ),

@@ -6,6 +6,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.jaxmotor import idle_intents
+from mapgen.sim.kitreport import KIT_REPORT_WIDTH
 from mapgen.sim.level1env import carry_out_throw
 from mapgen.sim.level2env import KNOB_NAMES, SETTING_NAMES, CommanderObs
 from mapgen.sim.level2policy import GOAL_STATUSES, TOKEN, UTILITY_STATUSES, features, token_width
@@ -42,7 +43,7 @@ def _obs(goal: np.ndarray | None = None, utility: np.ndarray | None = None) -> C
 
 
 def test_a_token_without_statuses_has_only_the_base_fields() -> None:
-    tokens, _ = features(_obs(), 100.0)
+    tokens, *_ = features(_obs(), 100.0)
     assert tokens.shape[-1] == TOKEN
 
 
@@ -51,9 +52,9 @@ def test_the_reported_statuses_are_in_the_token_of_the_bot_that_reported_them() 
     utility = np.zeros((ROUNDS, PLAYERS), np.int32)
     goal[1, 2] = GOAL_STATUS_BLOCKED
     utility[0, 1] = UTILITY_STATUS_FAILED
-    base, _ = features(_obs(goal * 0, utility * 0), 100.0)
-    tokens, _ = features(_obs(goal, utility), 100.0)
-    assert tokens.shape[-1] == token_width(kit_stats=False)
+    base, *_ = features(_obs(goal * 0, utility * 0), 100.0)
+    tokens, *_ = features(_obs(goal, utility), 100.0)
+    assert tokens.shape[-1] == token_width(kit_stats=False) - KIT_REPORT_WIDTH
     changed = np.asarray(tokens != base).any(axis=-1)
     assert changed.tolist() == [[False, True, False], [False, False, True]]
     goal_hot = np.asarray(tokens[1, 2, TOKEN : TOKEN + GOAL_STATUSES])
@@ -64,8 +65,8 @@ def test_the_reported_statuses_are_in_the_token_of_the_bot_that_reported_them() 
 
 def test_done_and_pending_reach_the_commander_as_different_inputs() -> None:
     goal = np.full((ROUNDS, PLAYERS), GOAL_STATUS_DONE, np.int32)
-    a, _ = features(_obs(goal, np.full((ROUNDS, PLAYERS), UTILITY_STATUS_PENDING)), 100.0)
-    b, _ = features(_obs(goal, np.full((ROUNDS, PLAYERS), UTILITY_STATUS_FAILED)), 100.0)
+    a, *_ = features(_obs(goal, np.full((ROUNDS, PLAYERS), UTILITY_STATUS_PENDING)), 100.0)
+    b, *_ = features(_obs(goal, np.full((ROUNDS, PLAYERS), UTILITY_STATUS_FAILED)), 100.0)
     assert not np.array_equal(np.asarray(a), np.asarray(b))
 
 

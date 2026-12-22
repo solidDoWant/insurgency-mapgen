@@ -1,8 +1,10 @@
 """The learned team commander: a small attention network that gives the attackers' orders, and its training maths.
 
 The network reads one token per attacker (alive, sees an enemy, position, skill) and one context vector (the
-clock, the objective, the commander knobs and the server settings). One self-attention layer over the live
-attackers lets each token see the team. Each token then has one categorical head for every part of an order
+clock, the objective, the commander knobs and the server settings), and one token per known enemy: where a bot
+reported it, how far that is from the reporter and how long ago. One attention layer over the live attackers and the
+known enemies lets each attacker's token see the team and the enemy.
+Each token then has one categorical head for every part of an order
 (`mapgen.sim.level2env.Orders`): group, goal area, route, goal kind, urgency, start delay, sync, watch, utility and
 utility area.
 The goal and utility areas are slots in the active objective's own areas, the list of candidate areas of the
@@ -29,6 +31,7 @@ import numpy as np
 
 from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.jaxscripted import AttackTables
+from mapgen.sim.kitreport import KIT_REPORT_WIDTH
 from mapgen.sim.level2env import (
     KNOB_NAMES,
     KNOB_RANGES,
@@ -39,6 +42,7 @@ from mapgen.sim.level2env import (
 )
 from mapgen.sim.ordercontract import GOAL_KINDS, GOAL_NONE, URGENCIES
 from mapgen.sim.settings import SETTING_RANGES
+from mapgen.sim.sightings import KNOWN_ENEMY_MAX_AGE, KNOWN_ENEMY_SLOTS
 from mapgen.sim.weapon_stats import KIT_WIDTH
 
 GROUPS: Final = 4
@@ -81,14 +85,20 @@ TOKEN: Final = 7
 # The widths of the one-hot status inputs (`ordercontract.GOAL_STATUS_*` and `UTILITY_STATUS_*`).
 GOAL_STATUSES: Final = 4
 UTILITY_STATUSES: Final = 4
+# The columns of a known-enemy token: whether the slot holds one, its place (3), its place from the reporting bot's last
+# reported place (3), and its age.
+ENEMY_TOKEN: Final = 8
 
 
 def token_width(*, kit_stats: bool) -> int:
-    """The width of a token: the base fields, the kit block with `kit_stats`, and the two one-hot statuses."""
-    return TOKEN + (KIT_WIDTH if kit_stats else 0) + GOAL_STATUSES + UTILITY_STATUSES
+    """The width of a token: the base fields, the kit block with `kit_stats`, the two one-hot statuses and the kit
+    report."""
+    return TOKEN + (KIT_WIDTH if kit_stats else 0) + GOAL_STATUSES + UTILITY_STATUSES + KIT_REPORT_WIDTH
 
 
 CONTEXT: Final = 6 + len(KNOB_NAMES) + len(SETTING_NAMES)
+# The units that one unit of a place input stands for.
+PLACE_SCALE: Final = 4096.0
 _NEG: Final = -1e9
 
 
@@ -99,18 +109,34 @@ class Masks(NamedTuple):
     route: Any
 
 
+class Inputs(NamedTuple):
+    """The network inputs of an observation: the bots' tokens (R x P x `token_width`), the context (R x CONTEXT) and
+    the known enemies (R x `KNOWN_ENEMY_SLOTS` x `ENEMY_TOKEN`)."""
+
+    tokens: Any
+    context: Any
+    enemies: Any
+
+
 class Net(nn.Module):
-    """The commander network."""
+    """The commander network. An enemy slot that holds no report (its first column is 0) is masked off."""
 
     width: int = 64
     heads: int = 4
 
     @nn.compact
-    def __call__(self, tokens: Any, context: Any, alive: Any, masks: Masks) -> tuple[tuple[Any, ...], Any]:
+    def __call__(self, inputs: Inputs, alive: Any, masks: Masks) -> tuple[tuple[Any, ...], Any]:
+        tokens, context, enemies = inputs
         ctx = nn.relu(nn.Dense(self.width)(context))[:, None, :]
         x = nn.relu(nn.Dense(self.width)(tokens)) + ctx
-        keep = alive[:, None, None, :] | jnp.eye(alive.shape[1], dtype=bool)[None, None]
-        attended = nn.MultiHeadDotProductAttention(num_heads=self.heads)(x, x, mask=keep)
+        foes = nn.relu(nn.Dense(self.width, name="enemies")(enemies))
+        rounds, players = alive.shape
+        keep = alive[:, None, None, :] | jnp.eye(players, dtype=bool)[None, None]
+        known = jnp.broadcast_to((enemies[..., 0] > 0.0)[:, None, None, :], (rounds, 1, players, enemies.shape[1]))
+        keep = jnp.concatenate([jnp.broadcast_to(keep, (rounds, 1, players, players)), known], axis=-1)
+        attended = nn.MultiHeadDotProductAttention(num_heads=self.heads)(
+            x, jnp.concatenate([x, foes], axis=1), mask=keep
+        )
         x = nn.LayerNorm()(x + attended)
         x = nn.LayerNorm()(x + nn.relu(nn.Dense(self.width)(x)))
         logits = []
@@ -136,12 +162,35 @@ _SETTING_SCALES: Final = np.array([_settings_scale(n) for n in SETTING_NAMES], n
 _KNOB_SCALES: Final = np.array([max(abs(KNOB_RANGES[n][1]), 1.0) for n in KNOB_NAMES], np.float32)
 
 
-def features(obs: CommanderObs, limit: float) -> tuple[Any, Any]:
-    """The network inputs of an observation: tokens (R x P x TOKEN) and the context (R x CONTEXT)."""
+def _enemy_tokens(obs: CommanderObs) -> Any:
+    """The known enemies as `Inputs.enemies`: places on the scale of the bots' own, ages as a share of the oldest a
+    token gets. All zeros for an observation without the tokens."""
+    if obs.known_enemy is None:
+        return jnp.zeros((obs.alive.shape[0], KNOWN_ENEMY_SLOTS, ENEMY_TOKEN), jnp.float32)
+    reporter = jnp.take_along_axis(obs.position, obs.known_enemy_reporter[..., None], axis=1)
+    age = jnp.clip(obs.known_enemy_age / KNOWN_ENEMY_MAX_AGE, 0.0, 1.0)
+    row = jnp.concatenate(
+        [
+            jnp.ones_like(age)[..., None],
+            obs.known_enemy_position / PLACE_SCALE,
+            (obs.known_enemy_position - reporter) / PLACE_SCALE,
+            age[..., None],
+        ],
+        axis=-1,
+    )
+    return jnp.where(obs.known_enemy[..., None], row, 0.0).astype(jnp.float32)
+
+
+# The fields of `CommanderObs` that the network does not read: the random key and the recent fire by area.
+HOST_FIELDS: Final = ("key", "recent_fire")
+
+
+def features(obs: CommanderObs, limit: float) -> Inputs:
+    """The network inputs of an observation. It reads every field but `HOST_FIELDS`."""
     parts = [
         obs.alive[..., None].astype(jnp.float32),
         obs.sees_enemy[..., None].astype(jnp.float32),
-        obs.position / 4096.0,
+        obs.position / PLACE_SCALE,
         obs.skill[..., None],
         (obs.area[..., None] >= 0).astype(jnp.float32),
     ]
@@ -152,6 +201,8 @@ def features(obs: CommanderObs, limit: float) -> tuple[Any, Any]:
     if obs.goal_status is not None and obs.utility_status is not None:
         parts.append(jax.nn.one_hot(obs.goal_status, GOAL_STATUSES, dtype=jnp.float32))
         parts.append(jax.nn.one_hot(obs.utility_status, UTILITY_STATUSES, dtype=jnp.float32))
+    if obs.kit_report is not None:
+        parts.append(obs.kit_report.astype(jnp.float32))
     tokens = jnp.concatenate(parts, axis=-1)
     context = jnp.concatenate(
         [
@@ -166,7 +217,7 @@ def features(obs: CommanderObs, limit: float) -> tuple[Any, Any]:
         ],
         axis=-1,
     )
-    return tokens, context
+    return Inputs(tokens, context, _enemy_tokens(obs))
 
 
 def masks_of(tables: AttackTables, stage: Any) -> Masks:
@@ -335,7 +386,10 @@ def ppo_loss(
     the value prediction may move at most that far from the rollout's value (`batch["value"]`) before the loss
     stops rewarding it."""
     logits, value = net.apply(
-        params, batch["tokens"], batch["context"], batch["alive"], Masks(batch["mask_area"], batch["mask_route"])
+        params,
+        Inputs(batch["tokens"], batch["context"], batch["enemies"]),
+        batch["alive"],
+        Masks(batch["mask_area"], batch["mask_route"]),
     )
     new = log_prob(logits, batch["actions"])
     ratio = jnp.exp(new - batch["logp"])
@@ -364,11 +418,14 @@ def ppo_loss(
 
 __all__ = [
     "CONTEXT",
+    "ENEMY_TOKEN",
     "HEADS",
     "HEAD_NAMES",
     "HEAD_SIZES",
+    "HOST_FIELDS",
     "TOKEN",
     "WATCHES",
+    "Inputs",
     "Masks",
     "Net",
     "advantages",

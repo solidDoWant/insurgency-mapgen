@@ -31,11 +31,13 @@ from mapgen.sim.level2env import (
     scripted_commander,
 )
 from mapgen.sim.level2policy import (
+    ENEMY_TOKEN,
     GROUPS,
     HEAD_NAMES,
     HEAD_SIZES,
     SLOTS,
     WATCHES,
+    Inputs,
     Masks,
     Net,
     decode_orders,
@@ -250,7 +252,10 @@ def test_the_contract_network_has_goal_urgency_and_watch_heads_and_no_posture_he
     net = Net(width=8, heads=2)
     masks = Masks(jnp.ones((1, SLOTS + 1), bool), jnp.ones((1, 9), bool))
     params = net.init(
-        jax.random.key(0), jnp.zeros((1, 2, 7)), jnp.zeros((1, 6 + 11 + 7)), jnp.ones((1, 2), bool), masks
+        jax.random.key(0),
+        Inputs(jnp.zeros((1, 2, 7)), jnp.zeros((1, 6 + 11 + 7)), jnp.zeros((1, 16, ENEMY_TOKEN))),
+        jnp.ones((1, 2), bool),
+        masks,
     )
     names = set(params["params"])
     assert {"head_goal_kind", "head_urgency", "head_watch"} <= names
@@ -277,8 +282,11 @@ def test_a_learned_contract_commander_drives_a_contract_environment() -> None:
     masks = Masks(jnp.ones((1, SLOTS + 1), bool), jnp.ones((1, 9), bool))
     params = net.init(
         jax.random.key(0),
-        jnp.zeros((1, 2, token_width(kit_stats=False))),
-        jnp.zeros((1, CONTEXT)),
+        Inputs(
+            jnp.zeros((1, 2, token_width(kit_stats=False))),
+            jnp.zeros((1, CONTEXT)),
+            jnp.zeros((1, 16, ENEMY_TOKEN)),
+        ),
         jnp.ones((1, 2), bool),
         masks,
     )

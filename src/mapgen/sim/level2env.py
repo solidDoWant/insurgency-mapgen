@@ -1053,6 +1053,7 @@ class Level2Env:
         self._kills_seen = np.zeros((config.rounds, agents_total), np.int64)
         self._zones = self.rules.zones()
         self._before = self._where_now()
+        self._note_stage()
         self._snapshot()
 
     def _where_now(self) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
@@ -1321,9 +1322,6 @@ class Level2Env:
         state = batch.state
         players = self._players(side)
         stage = np.asarray(state["stage"], np.int32)
-        changed = stage != self._last_stage
-        self._stage_began = np.where(changed, np.float32(self.time), self._stage_began)
-        self._last_stage = stage
         skill = np.asarray(self.episode.skill, np.float32)
         alive, sees, area, position, *statuses = self._reports(side)
         goal_status, utility_status = (jnp.asarray(s) for s in statuses) if statuses else (None, None)
@@ -1557,8 +1555,15 @@ class Level2Env:
         counter = np.asarray(state["counterattack"]).copy()
         respawns = np.asarray(state["respawns"]).copy()
         self.batch.step()
+        self._note_stage()
         self._snapshot()
         self.score_outcomes(alive, done, counter, respawns)
+
+    def _note_stage(self) -> None:
+        """Keep the game second at which each round's stage began."""
+        stage = np.asarray(self.batch.state["stage"], np.int32)
+        self._stage_began = np.where(stage != self._last_stage, np.float32(self.time), self._stage_began)
+        self._last_stage = stage.copy()
 
     def _give_due_orders(self) -> None:
         """Give the orders whose latency has passed."""

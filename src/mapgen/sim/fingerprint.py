@@ -353,6 +353,7 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
     With the saved `params`, it also records the token width the network really has."""
     from mapgen.sim import level2policy, weapon_stats  # noqa: PLC0415
     from mapgen.sim.level2env import SETTING_NAMES  # noqa: PLC0415
+    from mapgen.sim.sightings import KNOWN_ENEMY_SLOTS  # noqa: PLC0415
 
     kit = (
         {
@@ -366,6 +367,7 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
     layout: dict[str, Any] = {
         "observation": {
             "token": level2policy.token_width(kit_stats=config.kit_stats),
+            "enemies": [KNOWN_ENEMY_SLOTS, level2policy.ENEMY_TOKEN],
             "kit_stats": kit,
             # The server settings the commander reads, so a checkpoint with other ones reads `retrain`.
             "settings": list(SETTING_NAMES),
