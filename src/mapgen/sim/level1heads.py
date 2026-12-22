@@ -62,6 +62,8 @@ CHOICE_ORDER: Final = (
     "switch",
     "fire_mode",
     "bipod",
+    "siderail",
+    "night_vision",
 )
 AIM_NONE, AIM_GOAL, AIM_MOVE = 0, 1 + SLOTS, 2 + SLOTS  # the slots are choices 1 to SLOTS
 HEAD_SIZES: Final = {
@@ -82,6 +84,10 @@ HEAD_SIZES: Final = {
     "fire_mode": len(ORDERED_FIRE_MODES),
     # fold the bipod, or put it down and keep it down; only with `Level1Config.contract`
     "bipod": 2,
+    # the flashlight or laser of the gun off, or on; the night vision goggles off, or on; only with
+    # `Level1Config.contract`
+    "siderail": 2,
+    "night_vision": 2,
 }
 PICKUP_NONE: Final = 0  # the index of "none" in the pickup head; slot k is choice 1 + k
 # Whether a pickup order can take an item. No level presses use yet, so an ordered bot walks to the item and gets
@@ -111,6 +117,8 @@ class Choices(NamedTuple):
     switch: Any = None  # with the switch head (`Level1Config.secondary_gun`), else None
     fire_mode: Any = None  # with the fire-mode head (`Level1Config.contract`), else None
     bipod: Any = None  # with the bipod head (`Level1Config.contract`), else None
+    siderail: Any = None  # with the light heads (`Level1Config.contract`), else None
+    night_vision: Any = None  # as `siderail`
 
 
 def _slots(x: Any) -> Any:
@@ -234,13 +242,18 @@ def switch_mask(has_secondary: Any) -> Any:
 
 
 def _gun_masks(obs: Observation, shape: tuple[int, ...]) -> dict[str, Any]:
-    """The masks of the fire-mode head (R x L x modes) and the bipod head (R x L x 2): the modes the gun in hand has,
-    and the bipod only with one on it. Without these fields in the observation only the first choice is possible."""
+    """The masks of the fire-mode head (R x L x modes) and of the bipod and light heads (R x L x 2): the modes the gun
+    in hand has, and a switch only for what the bot has. Without these fields in the observation only the first choice
+    is possible."""
     first = jnp.broadcast_to(jnp.arange(len(ORDERED_FIRE_MODES)) == 0, (*shape, len(ORDERED_FIRE_MODES)))
+    none = jnp.zeros(shape, jnp.bool_)
+    lights = None if obs.own_lights is None else jnp.asarray(obs.own_lights) > 0.0  # `weaponlights.OWN_FIELDS`
     return {
         "fire_mode": first if obs.gun_modes is None else jnp.asarray(obs.gun_modes, jnp.bool_),
         # The same shape as the switch's: a choice that needs something the bot may not have.
-        "bipod": switch_mask(jnp.zeros(shape, jnp.bool_) if obs.has_bipod is None else obs.has_bipod),
+        "bipod": switch_mask(none if obs.has_bipod is None else obs.has_bipod),
+        "siderail": switch_mask(none if lights is None else lights[..., 0] | lights[..., 1]),
+        "night_vision": switch_mask(none if lights is None else lights[..., 3]),
     }
 
 
@@ -346,6 +359,8 @@ def scripted_choices(obs: Observation) -> Choices:
         switch=zero,
         fire_mode=zero,
         bipod=zero,
+        siderail=zero,
+        night_vision=zero,
     )
 
 
@@ -405,6 +420,8 @@ def orders_from_choices(obs: Observation, choices: Choices, move_row: Any) -> He
         throw_only=jnp.zeros(aim.shape, jnp.bool_),
         weapon_switch=jnp.zeros(aim.shape, jnp.bool_) if choices.switch is None else jnp.asarray(choices.switch) == 1,
         bipod=jnp.zeros(aim.shape, jnp.bool_) if choices.bipod is None else jnp.asarray(choices.bipod) == 1,
+        siderail=None if choices.siderail is None else jnp.asarray(choices.siderail) == 1,
+        night_vision=None if choices.night_vision is None else jnp.asarray(choices.night_vision) == 1,
         fire_mode=jnp.full(aim.shape, FIRE_WEAPON, jnp.int32)
         if choices.fire_mode is None
         else jnp.asarray(ORDERED_FIRE_MODES, jnp.int32)[jnp.asarray(choices.fire_mode)],
@@ -478,7 +495,7 @@ def choose(obs: Observation, logits: dict[str, Any], key: Any = None) -> Choices
     picked.setdefault("urgency", jnp.full(shape, URGENCIES.index(SCRIPTED_URGENCY), jnp.int32))
     picked.setdefault("primitive_hold", jnp.zeros(shape, jnp.int32))
     picked.setdefault("pickup", jnp.full(shape, PICKUP_NONE, jnp.int32))
-    for name in ("switch", "fire_mode", "bipod"):
+    for name in ("switch", "fire_mode", "bipod", "siderail", "night_vision"):
         picked.setdefault(name, jnp.zeros(shape, jnp.int32))
     return Choices(**picked)
 

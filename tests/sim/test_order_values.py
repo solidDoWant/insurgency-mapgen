@@ -29,6 +29,7 @@ from mapgen.sim.jaxmotor import (
 )
 from mapgen.sim.level0order import Order
 from mapgen.sim.level0orderinput import Placed, sample_orders, speed_class
+from mapgen.sim.weaponlights import OWN_FIELDS
 
 Values = dict[str, set[Any]]
 HEADS, TRAINING = "level 1 only", "level 0 only"
@@ -113,6 +114,7 @@ def _open_observation() -> Any:
         gun_modes=np.ones((*one, 3), np.bool_),
         has_bipod=np.ones(one, np.bool_),
         own_bipod_down=np.zeros(one, np.bool_),
+        own_lights=np.ones((*one, len(OWN_FIELDS)), np.float32),
     )
 
 

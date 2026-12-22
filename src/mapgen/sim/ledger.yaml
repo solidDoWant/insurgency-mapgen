@@ -512,7 +512,7 @@ rows:
   - id: sight.flashlight
     rule: "A flashlight lights what its beam falls on, for every viewer, and people see its lamp from the front."
     source: placeholder
-    value: "A target in the beam gets light up to the full-light level: the cosine of its angle off the view to the 4th power, a half at 400 units (the shape of row `sight.glare`, not measured). The lamp shows inside 90 degrees of the beam, a laser inside 15 degrees, and darkness does not hide a user whose lamp shows. The light counts only with `position_noise.darkness`, which is off by default. The switch `siderail_order` is a level-1 choice. No level-1 head gives the order yet. `mp_flashlight` 0 on the live server does not turn a weapon light off (static read: only `FAllowFlashlight` reads it)."
+    value: "A target in the beam gets light up to the full-light level: the cosine of its angle off the view to the 4th power, a half at 400 units (the shape of row `sight.glare`, not measured). The lamp shows inside 90 degrees of the beam, a laser inside 15 degrees, and darkness does not hide a user whose lamp shows. The light counts only with `position_noise.darkness`, which is off by default. Level 1 switches it with its head `siderail`, and it acts in the next tick, as in the game (static read of `CINSWeapon::ToggleSiderailAccessory`). `mp_flashlight` 0 on the live server does not turn a weapon light off (static read: only `FAllowFlashlight` reads it)."
     implemented_at: [mapgen.sim.weaponlights.beam_light]
     engine_check: none
     parity_case: none
@@ -521,7 +521,7 @@ rows:
   - id: sight.night_vision
     rule: "Night vision goggles take the darkness away for their wearer alone."
     source: placeholder
-    value: "The wearer has no share of missing light. On the server the goggles only play a sound and set a networked switch (static read of `CINSGearNVG::OnBeginUse` and `OnEndUse`), so no bot reacts to them. The TUG 3.9 theater sells them to Security on every map for 0 points in the accessory slot. No stock co-op map is a night map, so they matter only in dark rooms. The effect counts only with `position_noise.darkness`, which is off by default. A drawn kit with goggles sets `night_vision_gear` (`mapgen.sim.jaxkits`); the fixed class kits have none. No level-1 head gives the order yet."
+    value: "The wearer has no share of missing light. On the server the goggles only play a sound and set a networked switch (static read of `CINSGearNVG::OnBeginUse` and `OnEndUse`), so no bot reacts to them. The TUG 3.9 theater sells them to Security on every map for 0 points in the accessory slot. No stock co-op map is a night map, so they matter only in dark rooms. The effect counts only with `position_noise.darkness`, which is off by default. A drawn kit with goggles sets `night_vision_gear` (`mapgen.sim.jaxkits`); the fixed class kits have none. Level 1 switches them with its head `night_vision`, open only for a bot with goggles."
     implemented_at: [mapgen.sim.weaponlights.dark_share]
     engine_check: none
     parity_case: none
@@ -544,6 +544,15 @@ rows:
     engine_check: tests/sim/test_weaponlights.py::test_a_stock_bot_notices_the_spot_of_a_light_within_its_range
     parity_case: none
     used_by: [level2]
+    owner: "#4506"
+  - id: bot.switches_light
+    rule: "Stock bots switch their flashlight and laser on only on a night map."
+    source: not_modelled
+    value: "Off in the simulator, which is what the game does on the 13 maps of the corpus. Static read of the server library: `CINSNextBotManager::OnMapLoaded` takes the switch from the map script key `nightlighting`, and no map of the corpus sets it to 1. Every place where a bot turns a light on tests that switch first. On a night map a patrolling bot turns the flashlight on for 3 s when it enters an area with a mean light below 0.35 and does not sprint, for 5 s when it sees an enemy, and for 5 s when it hears an enemy's steps in an area with a mean light below 0.5. It turns the light off when it sprints. The live server has 3 night Checkpoint maps in its rotation, and the simulator has none of them. A map with that key needs this rule."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: []
     owner: "#4506"
   - id: sound.landing
     rule: A grenade landing is heard once, by the living players inside a hearing range that depends on its sound level when it lands. A player who comes into range or respawns later does not hear it.
