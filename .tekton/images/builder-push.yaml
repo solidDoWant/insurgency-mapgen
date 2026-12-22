@@ -55,13 +55,34 @@ spec:
         workspaces:
           - name: output
             workspace: source
+      # The shared docker task mounts registrygate's CA only in its daemon sidecar. Copy it
+      # into the source tree (under .git, so git ignores it) for the chart publish's clients.
+      - name: stage-ca
+        runAfter:
+          - clone
+        workspaces:
+          - name: source
+            workspace: source
+          - name: registrygate-ca
+            workspace: registrygate-ca
+        taskSpec:
+          workspaces:
+            - name: source
+            - name: registrygate-ca
+          steps:
+            - name: copy
+              image: public.ecr.aws/docker/library/ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
+              script: |
+                #!/bin/sh
+                set -eu
+                cp "$(workspaces.registrygate-ca.path)/ca.crt" "$(workspaces.source.path)/.git/registrygate-ca.crt"
       - name: build
         # A cold build takes about 7 to 11 minutes, a cached one 2 to 3. Tekton starts this clock
         # when the TaskRun is created, so a wait for node resources counts against it (one wait
         # used the whole 30 minutes and the build never ran): the limit is the work plus that wait.
         timeout: 1h
         runAfter:
-          - clone
+          - stage-ca
         taskRef:
           resolver: cluster
           params:
@@ -76,7 +97,6 @@ spec:
             value: |
               apk add --no-cache git >/dev/null
               if sh ./scripts/ci/image-superseded.sh "$(params.revision)" images/builder images/image.mk .tekton/images/builder-*.yaml .tekton/images/generate.py src pyproject.toml uv.lock packages images/compile/bin; then
-                touch .git/superseded
                 exit 0
               fi
               # Room on the Docker disk for a build with no cached layer (DISK_ROOM in generate.py).
@@ -97,46 +117,9 @@ spec:
               cd "images/$(params.image)"
               make "$(params.target)" CONTAINER_REGISTRY="$(params.registry)" IMAGE_TAG="sha-$(echo $(params.revision) | cut -c1-12)"
               echo "image: $(make print-image-name CONTAINER_REGISTRY="$(params.registry)" IMAGE_TAG="sha-$(echo $(params.revision) | cut -c1-12)")"
-        workspaces:
-          - name: source
-            workspace: source
-      # The shared docker task mounts registrygate's CA only in its daemon sidecar. Copy it
-      # into the source tree (under .git, so git ignores it) for the publish step's clients.
-      - name: stage-ca
-        runAfter:
-          - build
-        workspaces:
-          - name: source
-            workspace: source
-          - name: registrygate-ca
-            workspace: registrygate-ca
-        taskSpec:
-          workspaces:
-            - name: source
-            - name: registrygate-ca
-          steps:
-            - name: copy
-              image: public.ecr.aws/docker/library/ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
-              script: |
-                #!/bin/sh
-                set -eu
-                cp "$(workspaces.registrygate-ca.path)/ca.crt" "$(workspaces.source.path)/.git/registrygate-ca.crt"
-      - name: publish-chart
-        runAfter:
-          - stage-ca
-        taskRef:
-          resolver: cluster
-          params:
-            - name: kind
-              value: task
-            - name: name
-              value: docker
-            - name: namespace
-              value: ci-tekton
-        params:
-          - name: script
-            value: |
-              if [ -e .git/superseded ]; then exit 0; fi
+              # The chart, for the image just pushed. A failure fails the run; a rerun builds from the
+              # layer cache, pushes the same tag again and comes back here.
+              cd ../..
               apk add --no-cache bash git helm >/dev/null
               ./scripts/ci/publish-chart-run.sh "$(params.registry)" .git/registrygate-ca.crt
         workspaces:
@@ -156,8 +139,6 @@ spec:
       value: push
   taskRunSpecs:
     - pipelineTaskName: build
-      serviceAccountName: ci-release
-    - pipelineTaskName: publish-chart
       serviceAccountName: ci-release
   timeouts:
     pipeline: 2h30m

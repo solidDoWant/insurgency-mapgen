@@ -91,12 +91,6 @@ class GeneratedRuns(unittest.TestCase):
         for run in RUNS.glob("*-pull-request.yaml"):
             self.assertNotIn("superseded", run.read_text(), run.name)
 
-    def test_builder_chart_publish_is_skipped_when_superseded(self) -> None:
-        text = (RUNS / "builder-push.yaml").read_text()
-        self.assertLess(text.index("touch .git/superseded"), text.index("-e .git/superseded"))
-        self.assertIn("-e .git/superseded", text)
-        self.assertLess(text.index("-e .git/superseded"), text.index("publish-chart-run.sh"))
-
     def test_a_push_run_looks_for_a_newer_commit_only_before_its_build(self) -> None:
         # A second look before the chart's publish left a finished image undeployed whenever merges came fast.
         for run in RUNS.glob("*-push.yaml"):

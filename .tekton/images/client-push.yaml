@@ -75,7 +75,6 @@ spec:
             value: |
               apk add --no-cache git >/dev/null
               if sh ./scripts/ci/image-superseded.sh "$(params.revision)" images/client images/image.mk .tekton/images/client-*.yaml .tekton/images/generate.py; then
-                touch .git/superseded
                 exit 0
               fi
               # Room on the Docker disk for a build with no cached layer (DISK_ROOM in generate.py).
