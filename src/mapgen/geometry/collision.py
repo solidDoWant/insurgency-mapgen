@@ -11,9 +11,9 @@ What goes into the mesh:
   compiler merges into the world), and of the brush entities in
   ``SOLID_BRUSH_ENTITIES`` (class names match in any case, as in the game). Breakables and glass
   (``func_breakable``, ``func_breakable_surf``) are in as they stand at the start of the round; breaking them later
-  is not modelled. A
-  brush entity that is not solid when the round starts is left out (``starts_solid``: a ``func_brush`` that is
-  "never solid" or a toggle with ``StartDisabled``, and a ``func_wall_toggle`` that starts invisible);
+  is not modelled. A brush entity that is not solid when the round starts is left out (``starts_solid``: a
+  ``func_brush`` that is "never solid" or a toggle with ``StartDisabled``, and a ``func_wall_toggle`` that starts
+  invisible);
   ``toggle_brushes`` lists the toggleable ones with their start state. A ``func_lod`` whose
   ``Solid`` is "not solid" are left out. Doors (``DOOR_BRUSH_ENTITIES``, and the ``prop_door_rotating`` model) go in
   closed, where they stand; a ``func_door`` with "Starts Open" is moved along its ``movedir`` (read as angles) by
@@ -23,6 +23,9 @@ What goes into the mesh:
 - Only brushes whose contents include one of ``BLOCKING_CONTENTS``: solid,
   window, grate and opaque. Player and NPC clip, area portals and empty brushes
   do not block sight and are left out.
+- A brush whose contents are only window or grate (glass that does not break, fences) stops a player and lets sight
+  through, by the engine's contents flags. So does a pane that breaks (``is_glass``), whatever its contents. Their
+  faces are marked in ``glass_faces`` (a window, or a pane that breaks) and ``grate_faces``.
 - Brush sides flagged as 2D or 3D sky are left out (the sky is not a wall), and
   so are bevel planes, which the compiler adds for collision and which have no
   area. Nodraw sides of a solid brush stay: the brush is still solid.
@@ -66,7 +69,7 @@ import struct
 import weakref
 import zipfile
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -86,6 +89,9 @@ from mapgen.geometry.phy import ConvexPiece, PhyError, read_phy
 from mapgen.model.bsp_file import open_bsp
 
 BLOCKING_CONTENTS = BSPContents.SOLID | BSPContents.WINDOW | BSPContents.GRATE | BSPContents.OPAQUE
+# A brush with none of these is see-through. The engine's flags: window is translucent glass, and bullets and sight
+# pass through a grate.
+_SIGHT_CONTENTS = BSPContents.SOLID | BSPContents.OPAQUE
 SKIPPED_SIDE_FLAGS = SurfFlags.SKYBOX_2D | SurfFlags.SKYBOX_3D
 # func_breakable and func_breakable_surf (glass) are solid until shots break them; breaking them later is not modelled.
 SOLID_BRUSH_ENTITIES = frozenset(
@@ -139,6 +145,8 @@ LEFT_OUT_BRUSH_ENTITIES = frozenset(
 FLOOR_BRUSH_ENTITIES = frozenset(
     {"func_button", "func_elevator", "func_movelinear", "func_physbox", "func_rotating", "func_tracktrain"}
 )
+# func_breakable's material key: glass and unbreakable glass.
+_GLASS_MATERIALS = frozenset({"0", "7"})
 # func_brush's Solidity key: 0 toggles with the entity, 1 is never solid, 2 is always solid.
 _NEVER_SOLID = "1"
 _ALWAYS_SOLID = "2"
@@ -164,11 +172,14 @@ class BrushPlanes:
     """A convex brush: the points x with ``normals @ x <= dists`` for every plane.
 
     ``drawn`` marks the planes whose faces go into the mesh; the others (sky,
-    bevels) still bound the brush."""
+    bevels) still bound the brush. ``glass`` and ``grate`` say that sight passes the
+    brush, and which of the two it is."""
 
     normals: NDArray[np.float64]
     dists: NDArray[np.float64]
     drawn: NDArray[np.bool_]
+    glass: bool = False
+    grate: bool = False
 
 
 def brush_planes(
@@ -199,11 +210,23 @@ def brush_planes(
         shift = np.array(tuple(offset) if offset is not None else (0.0, 0.0, 0.0), dtype=np.float64)
         normals = normals @ rotation.T
         dists = dists + normals @ shift
-    return BrushPlanes(normals, dists, drawn)
+    clear = not brush.contents & _SIGHT_CONTENTS
+    glass = clear and bool(brush.contents & BSPContents.WINDOW)
+    grate = clear and not glass and bool(brush.contents & BSPContents.GRATE)
+    return BrushPlanes(normals, dists, drawn, glass, grate)
 
 
 def _flag(entity: Entity, key: str) -> bool:
     return entity[key, "0"].strip() == "1"
+
+
+def is_glass(entity: Entity) -> bool:
+    """Whether a brush entity is a pane that people see through: a ``func_breakable_surf``, or a ``func_breakable``
+    whose material is (unbreakable) glass, which is also the class's default."""
+    classname = entity["classname"].lower()
+    return classname == "func_breakable_surf" or (
+        classname == "func_breakable" and (entity["material", "0"].strip() or "0") in _GLASS_MATERIALS
+    )
 
 
 def is_toggleable(entity: Entity) -> bool:
@@ -460,6 +483,7 @@ def labelled_collision_brushes(
     world = next(iter(worldspawn), None)
     placements: dict[int, tuple[Matrix | None, Vec | None]] = {}
     sources: dict[int, str] = {}
+    panes: set[int] = set()
     label = "world"
     sky = sky_areas(bsp)
     brush_index = {id(brush): i for i, brush in enumerate(bsp.brushes)}
@@ -475,13 +499,15 @@ def labelled_collision_brushes(
                     continue
                 placements.setdefault(id(brush), placement)
                 sources.setdefault(id(brush), label)
+                if entity is not world and is_glass(entity):
+                    panes.add(id(brush))
     for brush in bsp.brushes:
         found = placements.get(id(brush))
         if found is None:
             continue
         planes = brush_planes(brush, *found, contents=contents, exclude=exclude)
         if planes is not None:
-            yield sources[id(brush)], planes
+            yield sources[id(brush)], replace(planes, glass=True, grate=False) if id(brush) in panes else planes
 
 
 def _brush_polygons(brush: BrushPlanes) -> list[tuple[int, NDArray[np.float64]]]:
@@ -646,6 +672,8 @@ def _brush_mesh(brushes: Iterable[BrushPlanes]) -> tuple[CollisionMesh, list[tup
     vertex_blocks: list[NDArray[np.float64]] = []
     face_blocks: list[NDArray[np.int64]] = []
     sides: list[tuple[int, int]] = []
+    glass: list[bool] = []
+    grate: list[bool] = []
     used = 0
     for index, brush in enumerate(brushes):
         for side, polygon in _brush_polygons(brush):
@@ -654,10 +682,12 @@ def _brush_mesh(brushes: Iterable[BrushPlanes]) -> tuple[CollisionMesh, list[tup
             face_blocks.append(np.stack([np.zeros_like(fan), fan, fan + 1], axis=1) + used)
             vertex_blocks.append(polygon)
             sides += [(index, side)] * len(fan)
+            glass += [brush.glass] * len(fan)
+            grate += [brush.grate] * len(fan)
             used += size
     vertices = np.concatenate(vertex_blocks) if vertex_blocks else np.zeros((0, 3), dtype=np.float64)
     faces = np.concatenate(face_blocks) if face_blocks else np.zeros((0, 3), dtype=np.int64)
-    return CollisionMesh(vertices, faces), sides
+    return CollisionMesh(vertices, faces, glass_faces=glass, grate_faces=grate), sides
 
 
 def mesh_from_brushes(brushes: Iterable[BrushPlanes]) -> CollisionMesh:
@@ -963,6 +993,8 @@ def load_collision_mesh(
         clip_faces,
         sheet_faces,
         no_floor_faces=no_floor_faces,
+        glass_faces=np.pad(brushes.glass_faces, (0, count - len(brush_sides))),
+        grate_faces=np.pad(brushes.grate_faces, (0, count - len(brush_sides))),
         face_materials=None
         if reader is None
         else _sight_materials(
@@ -1016,14 +1048,18 @@ class CollisionMesh:
         sheet_faces: ArrayLike | None = None,
         *,
         no_floor_faces: ArrayLike | None = None,
+        glass_faces: ArrayLike | None = None,
+        grate_faces: ArrayLike | None = None,
         face_materials: ArrayLike | None = None,
     ) -> None:
         """`prop_faces` marks, per face, the faces that come from static props (none when left out);
         `clip_faces` the faces of player clip, which a player stands on but which do not block sight (none when
-        left out). Sight and `inside_solid` use every face but those; `floor_below` uses every face.
+        left out). `inside_solid` uses every face but those; `floor_below` uses every face.
         `sheet_faces` marks the faces of displacements: open surfaces, wound either way, where every other face
         bounds a closed solid and faces out of it. `inside_solid` leaves them out.
         `no_floor_faces` marks faces that stop sight but that a player falls through: `floor_below` skips them.
+        `glass_faces` marks glass and `grate_faces` marks fences and grates: sight passes both (`see_through_faces`),
+        and everything else finds them solid.
         `face_materials` holds a material code per face (``mapgen.geometry.materials``), unknown when left out."""
         self.vertices = np.asarray(vertices, dtype=np.float64).reshape(-1, 3)
         self.faces = np.asarray(faces, dtype=np.int64).reshape(-1, 3)
@@ -1031,21 +1067,24 @@ class CollisionMesh:
         self.clip_faces = _marks(clip_faces, len(self.faces), "clip_faces")
         self.sheet_faces = _marks(sheet_faces, len(self.faces), "sheet_faces")
         self.no_floor_faces = _marks(no_floor_faces, len(self.faces), "no_floor_faces")
+        self.glass_faces = _marks(glass_faces, len(self.faces), "glass_faces")
+        self.grate_faces = _marks(grate_faces, len(self.faces), "grate_faces")
+        self.see_through_faces = self.glass_faces | self.grate_faces
         self.face_materials = _materials(face_materials, len(self.faces))
-        self._sight_faces = self.faces[~self.clip_faces]
+        self._sight_faces = self.faces[~self.clip_faces & ~self.see_through_faces]
         self._mesh = trimesh.Trimesh(self.vertices, self._sight_faces, process=False, validate=False)
         self._intersector = trimesh.ray.ray_pyembree.RayMeshIntersector(self._mesh) if len(self._sight_faces) else None
         self._ground_intersector = self._intersector
         self._inside_casters: dict[bool, tuple[Any, NDArray[np.int64], NDArray[np.float64]]] = {}
         ground_faces = self.faces[~self.no_floor_faces]
-        if (self.clip_faces.any() or self.no_floor_faces.any()) and len(ground_faces):
+        if (self.clip_faces.any() or self.no_floor_faces.any() or self.see_through_faces.any()) and len(ground_faces):
             ground = trimesh.Trimesh(self.vertices, ground_faces, process=False, validate=False)
             self._ground_intersector = trimesh.ray.ray_pyembree.RayMeshIntersector(ground)
         elif self.no_floor_faces.any():
             self._ground_intersector = None
 
     def visible(self, a: ArrayLike, b: ArrayLike) -> bool:
-        """Whether the segment from a to b crosses no part of the mesh."""
+        """Whether the segment from a to b crosses no part of the mesh that stops a view."""
         return bool(self.visible_many(np.stack([np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)]))[0])
 
     def inside_solid(self, points: ArrayLike) -> NDArray[np.bool_]:
@@ -1107,7 +1146,7 @@ class CollisionMesh:
         return result
 
     def visible_many(self, segments: ArrayLike) -> NDArray[np.bool_]:
-        """For an array of N segments (shape (N, 2, 3): start and end), whether each crosses no part of the mesh."""
+        """For an array of N segments (shape (N, 2, 3): start and end), whether each is `visible`."""
         return self._clear_many(segments, self._intersector)
 
     def first_hits(
@@ -1143,7 +1182,7 @@ class CollisionMesh:
 
     def walkable(self, a: ArrayLike, b: ArrayLike) -> bool:
         """Whether a player can move along the segment from a to b without meeting a wall: like `visible`, but
-        player clip blocks it too, and a surface a player falls through (a no-hull displacement) does not."""
+        player clip and glass block it too, and a surface a player falls through (a no-hull displacement) does not."""
         return bool(self.walkable_many(np.stack([np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)]))[0])
 
     def walkable_many(self, segments: ArrayLike) -> NDArray[np.bool_]:

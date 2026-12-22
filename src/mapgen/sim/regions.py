@@ -301,6 +301,9 @@ class RegionSource:
             if self.mesh is not None:
                 h.update(np.ascontiguousarray(self.mesh.vertices).tobytes())
                 h.update(np.ascontiguousarray(self.mesh.faces).tobytes())
+                for clear in (self.mesh.glass_faces, self.mesh.grate_faces):
+                    if clear.any():
+                        h.update(np.ascontiguousarray(clear).tobytes())
             self._digest = h.hexdigest()
         return self._digest
 
@@ -1021,6 +1024,8 @@ def write_mesh(path: Path, mesh: CollisionMesh) -> None:
             "clip_faces": mesh.clip_faces,
             "sheet_faces": mesh.sheet_faces,
             "no_floor_faces": mesh.no_floor_faces,
+            "glass_faces": mesh.glass_faces,
+            "grate_faces": mesh.grate_faces,
             "face_materials": mesh.face_materials,
         },
     )
@@ -1189,6 +1194,17 @@ def export_sources(
     return sorted(written)
 
 
+# The marks of a mesh's faces in its file, and what each marks.
+_FACE_MARKS: Final = {
+    "prop_faces": "prop",
+    "clip_faces": "player clip",
+    "sheet_faces": "displacement",
+    "no_floor_faces": "no-floor",
+    "glass_faces": "glass",
+    "grate_faces": "grate",
+}
+
+
 def read_mesh(path: Path) -> CollisionMesh:
     """The collision mesh of a file `write_mesh` wrote, checked."""
     try:
@@ -1216,23 +1232,26 @@ def read_mesh(path: Path) -> CollisionMesh:
         raise RegionError(f"{path}: a face names a vertex the mesh does not have")
     if not np.isfinite(vertices).all():
         raise RegionError(f"{path}: a vertex is not finite")
-    marks = arrays.get("prop_faces")  # absent in older exports: no face is marked
-    if marks is not None and (marks.dtype != np.bool_ or marks.shape != (len(faces),)):
-        raise RegionError(f"{path}: the prop face marks have the wrong shape or type")
-    clips = arrays.get("clip_faces")  # absent in older exports: no player clip
-    if clips is not None and (clips.dtype != np.bool_ or clips.shape != (len(faces),)):
-        raise RegionError(f"{path}: the player clip face marks have the wrong shape or type")
-    sheets = arrays.get("sheet_faces")  # absent: no displacement
-    if sheets is not None and (sheets.dtype != np.bool_ or sheets.shape != (len(faces),)):
-        raise RegionError(f"{path}: the displacement face marks have the wrong shape or type")
-    no_floor = arrays.get("no_floor_faces")  # absent in older exports: every face is floor
-    if no_floor is not None and (no_floor.dtype != np.bool_ or no_floor.shape != (len(faces),)):
-        raise RegionError(f"{path}: the no-floor face marks have the wrong shape or type")
+    # A mark that an older export lacks is None: no face has it.
+    for name, what in _FACE_MARKS.items():
+        flags = arrays.get(name)
+        if flags is not None and (flags.dtype != np.bool_ or flags.shape != (len(faces),)):
+            raise RegionError(f"{path}: the {what} face marks have the wrong shape or type")
     materials = arrays.get("face_materials")  # absent: every face is unknown
     if materials is not None and (materials.dtype != np.uint8 or materials.shape != (len(faces),)):
         raise RegionError(f"{path}: the face materials have the wrong shape or type")
     try:
-        return CollisionMesh(vertices, faces, marks, clips, sheets, no_floor_faces=no_floor, face_materials=materials)
+        return CollisionMesh(
+            vertices,
+            faces,
+            arrays.get("prop_faces"),
+            arrays.get("clip_faces"),
+            arrays.get("sheet_faces"),
+            no_floor_faces=arrays.get("no_floor_faces"),
+            glass_faces=arrays.get("glass_faces"),
+            grate_faces=arrays.get("grate_faces"),
+            face_materials=materials,
+        )
     except ValueError as error:
         raise RegionError(f"{path}: {error}") from error
 

@@ -628,14 +628,23 @@ rows:
     used_by: [level0, level1, level2]
     owner: "#4417"
   - id: collision.glass
-    rule: Intact glass is see-through in the game, and breaking it is loud. The simulator blocks movement and shots with intact glass at every level, because the collision mesh holds it.
+    rule: People see and shoot through intact glass, and it blocks movement. The first bullet breaks it, and then a player can walk through it.
     source: measured
-    value: "the game: see-through until broken. The simulator: blocks, and nothing breaks. Routes avoid glass at level 0, and at levels 1 and 2 with `glass_blocks`, which their stages turn on."
-    implemented_at: [mapgen.sim.doors.DoorFeatures]
+    value: "One bullet breaks a pane (health 5 in the engine check, 0 to 10 on the 13 stock maps, which have 603 panes). In the simulator bots see through each pane and hit what they see behind it. A pane blocks movement for the whole round, because no pane breaks, and routes avoid it (`glass_blocks` at levels 1 and 2). Our bots do not jump, so they could not climb through a window either. Not played: a broken pane is hard to see through until its pieces fall, and breaking glass is loud. A blast behind a pane does no damage. A static read of the stock bots' sight ray shows that it passes brushes marked window or grate, and the owner says that people see through glass. World brushes of glass (598 on the stock maps) and glass of other entities (89) are see-through too. A bot also hits what it sees behind these, although they do not break and may stop a weak round."
+    implemented_at: [mapgen.geometry.collision.is_glass, mapgen.sim.doors.apply_doors]
     engine_check: none
     parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#4314, #3921"
+  - id: collision.grate
+    rule: Sight and bullets pass a fence or a grate, and a player does not.
+    source: engine
+    value: "a brush whose contents are grate and neither solid nor opaque: 241 on 11 of the 13 stock maps. The stock bots' sight ray (`CINSBotVision::IsLineOfSightClear`, static read) passes them, and people see through them."
+    implemented_at: [mapgen.geometry.collision.brush_planes]
+    engine_check: none
+    parity_case: unguarded
+    used_by: [level0, level1, level2]
+    owner: "#4280"
   - id: collision.team_blockers
     rule: Team blocker brushes do not stop a player of the other team.
     source: not_modelled

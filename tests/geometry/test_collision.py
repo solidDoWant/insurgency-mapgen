@@ -117,8 +117,7 @@ def test_an_empty_mesh_blocks_nothing() -> None:
     [
         BSPContents.SOLID,
         BSPContents.SOLID | BSPContents.DETAIL,
-        BSPContents.WINDOW | BSPContents.TRANSLUCENT,
-        BSPContents.GRATE,
+        BSPContents.WINDOW | BSPContents.SOLID,
         BSPContents.OPAQUE,
     ],
 )
@@ -127,6 +126,18 @@ def test_brushes_that_block_sight_go_into_the_mesh(contents: BSPContents) -> Non
     assert planes is not None
     mesh = mesh_from_brushes([planes])
     assert not mesh.visible((-10, 32, 32), (100, 32, 32))
+
+
+@pytest.mark.parametrize("contents", [BSPContents.WINDOW | BSPContents.TRANSLUCENT, BSPContents.GRATE])
+def test_sight_passes_glass_and_a_fence_and_a_walk_does_not(contents: BSPContents) -> None:
+    planes = brush_planes(srctools_box(contents))
+    assert planes is not None
+    mesh = mesh_from_brushes([planes])
+    assert mesh.visible((-10, 32, 32), (100, 32, 32))
+    assert not mesh.walkable((-10, 32, 32), (100, 32, 32))
+    # A blast has to tell the two apart.
+    assert mesh.glass_faces.all() == bool(contents & BSPContents.WINDOW)
+    assert mesh.grate_faces.all() == bool(contents & BSPContents.GRATE)
 
 
 @pytest.mark.parametrize(

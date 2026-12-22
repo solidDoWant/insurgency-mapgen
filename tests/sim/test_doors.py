@@ -132,12 +132,13 @@ def test_glass_lets_sight_and_movement_through_by_default() -> None:
     assert sim.sees(1, 3)
 
 
-def test_intact_window_blocks_its_crossing_connection_with_the_glass_flag() -> None:
-    window = _door(kind="breakable", opening_mode="none")
+@pytest.mark.parametrize("glass", [False, True])
+def test_a_breakable_blocks_its_crossing_connection_and_only_glass_lets_sight_through(glass: bool) -> None:
+    window = _door(kind="breakable", opening_mode="none", glass=glass)
     sim = apply_doors(_map(window), DoorFeatures(glass_blocks=True))
     assert not sim.graph().has_edge(1, 2)
     assert not sim.graph().has_edge(2, 1)
-    assert not sim.sees(1, 3)
+    assert sim.sees(1, 3) is glass
     assert sim.sees(2, 3)
 
 
@@ -151,7 +152,7 @@ def test_rounds_with_closed_doors_are_byte_identical_for_the_same_seed(backend: 
 
 
 def test_doors_survive_writing_and_reading_the_map(tmp_path: Path) -> None:
-    sim = _map(_door(), _door(entity=5, kind="breakable", opening_mode="none", crossings=((2, 4),)))
+    sim = _map(_door(), _door(entity=5, kind="breakable", opening_mode="none", crossings=((2, 4),), glass=True))
     back = read_sim_map(write_sim_map(sim, tmp_path))
     assert back.doors == sim.doors
 

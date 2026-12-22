@@ -12,10 +12,10 @@ per-tick code does not know about doors.
 - Passing a closed door costs its opening time, by its opening mode: each
   crossing edge gets the mode's seconds added. A locked door, or one no player
   opens (a trigger or a script does), removes its crossing edges.
-- Glass and thin breakables let sight and movement through, as before, unless
-  `glass_blocks` is on: then they block sight and their crossing edges are
-  removed, as an intact window would. Breaking them is not simulated yet, so
-  they stay intact for the whole round.
+- Glass and thin breakables let sight and movement through, unless `glass_blocks`
+  is on: then their crossing edges are removed, and a breakable that is not glass
+  blocks sight. People see through glass. Breaking them is not simulated, so they
+  stay intact for the whole round.
 
 Both switches are curriculum feature flags and are off by default. A door closes
 again by itself 3.6 to 3.9 seconds after it opens, so every crossing finds it
@@ -213,7 +213,7 @@ def apply_doors(sim: SimMap, features: DoorFeatures) -> SimMap:
         for e in sim.edges
         if (e.source, e.target) not in removed
     )
-    boxes = np.array([(d.mins, d.maxs) for d in blocking], dtype=np.float64)
+    boxes = np.array([(d.mins, d.maxs) for d in blocking if not d.glass], dtype=np.float64).reshape(-1, 2, 3)
     return replace(
         sim,
         edges=edges,
