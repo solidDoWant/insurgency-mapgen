@@ -8,9 +8,9 @@ it. The fields are optional on `mapgen.sim.policy.TeamObservations`, so the leve
 * **Heard fire.** The server sends a shot to every player, however far, so the player's own game decides how loud
   it is. A shot is heard inside `gunshot_range` of its sound level: where the game's gain is above `HEARD_GAIN`.
   The level is `UNSILENCED_DB` or, for a silenced weapon, `SILENCED_DB`; a silenced shot is quieter only through
-  its lower level, and one behind a wall by `WALL_DB`. Other sounds have the engine's rule for which players a networked sound reaches
-  (`hearing_range`; `docs/design/game-mechanics.md`, sound table). The bot gets a noisy bearing and
-  a noisy distance; the nearer the shot, the smaller the noise. It never gets the shooter's id.
+  its lower level, and one behind a wall by `WALL_DB`. Other sounds have the engine's rule for which players a
+  networked sound reaches (`hearing_range`; `docs/design/game-mechanics.md`, sound table). The bot gets a noisy
+  bearing and a noisy distance; the nearer the shot, the smaller the noise. It never gets the shooter's id.
 * **Seen fire.** An impact, near miss or hit is seen when it is inside the view cone and the caller's line of
   sight reaches the impact point, but not when it lies in the bot's own body; a tracer is also seen when the line
   of sight reaches its origin. The position is the true impact point and its time is the true time, unless a
