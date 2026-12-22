@@ -13,7 +13,7 @@ import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.climbs import ClimbFeatures, apply_climbs, movement_of
+from mapgen.sim.climbs import ClimbFeatures, apply_climbs, movement_of, stock_bot_policy
 from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
 from mapgen.sim.jaxscripted import JaxTeamPolicy
 from mapgen.sim.jaxstock import (
@@ -93,8 +93,10 @@ def _hooks(backend: str, sim: SimMap, target: int, stock_fn: Any = None) -> list
     return [on_motor(JaxPolicies(sim, teams, [target]), (HUMAN, STOCK))]
 
 
-def _play(backend: str, sim: SimMap, target: int, *, seed: int = 5, stock_fn: Any = None) -> tuple[Any, bytes]:
-    agents = [AgentSpec(team=HUMAN, routes=((SPAWN,),)), AgentSpec(team=STOCK, routes=((SPAWN,),))]
+def _play(
+    backend: str, sim: SimMap, target: int, *, seed: int = 5, stock_fn: Any = None, human_at: int = SPAWN
+) -> tuple[Any, bytes]:
+    agents = [AgentSpec(team=HUMAN, routes=((human_at,),)), AgentSpec(team=STOCK, routes=((SPAWN,),))]
     batch = new_batch(
         backend,
         sim,
@@ -139,18 +141,28 @@ def test_a_human_like_agent_climbs_onto_a_surface_and_a_stock_defender_does_not(
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_with_the_flags_off_a_stock_defender_walks_as_a_human_like_agent(backend: str) -> None:
     # On the map as built every edge is a stock bot's, so the class changes nothing: the stock defenders
-    # play the same bytes as the same function in a wrapper that is not marked as a stock-bot policy.
-    sim = _climbs()
-    played = apply_climbs(sim, ClimbFeatures())
+    # play the same bytes as the same function that is not marked as a stock-bot policy. Neither gets what only a
+    # stock bot has: the facts, the aim error, the sprint rule and the turns of its head. The attacker stands in the
+    # defender's goal and no room sees another, because the two classes turn to a lost enemy by different rules, and a
+    # bot that looks aside walks slower.
+    played = apply_climbs(_climbs(), ClimbFeatures())
+    blind = np.zeros_like(played.visibility)
+    played = replace(played, visibility=blind, ray_visibility=blind)
     stock = stock_defenders(_tables_holding(1))
 
-    def unmarked(*args: Any) -> Any:
-        return stock(*args)
+    def unmarked(obs: Any, *rest: Any) -> Any:
+        orders, state = stock(obs._replace(stock=None, enemies=jnp.zeros_like(obs.enemies)), *rest)
+        return orders._replace(aim_error=None, hurry_over=None, look=None), state
 
-    assert movement_of(unmarked) == "human"
-    trace, as_stock = _play(backend, played, 1)
+    @stock_bot_policy
+    def marked(*args: Any) -> Any:
+        return unmarked(*args)
+
+    assert (movement_of(unmarked), movement_of(marked)) == ("human", "stock_bot")
+    trace, as_stock = _play(backend, played, 1, stock_fn=marked, human_at=1)
+    assert (trace[0, :, 1] == SPAWN).all()
     assert (trace[-1, :, :] == 1).all()
-    _, as_human = _play(backend, played, 1, stock_fn=unmarked)
+    _, as_human = _play(backend, played, 1, stock_fn=unmarked, human_at=1)
     assert as_stock == as_human
 
 
