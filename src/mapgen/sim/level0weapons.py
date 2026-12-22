@@ -29,6 +29,7 @@ import numpy as np
 
 from mapgen.sim import armour as armour_values
 from mapgen.sim import bullet_damage, kit_values, level0draw, level0recoil, weapon_stats
+from mapgen.sim.bullet_hits import interp
 from mapgen.sim.guns import whole_ticks
 from mapgen.sim.jaxguns import GunTables, gun_tables
 
@@ -254,7 +255,7 @@ def hit_lost(index: Any, damage_factor: Any, group: str, distance: Any, armour: 
     factors, then capped at full health and rounded."""
     cat = catalogue()
     g = bullet_damage.HIT_GROUPS.index(group)
-    curve = jnp.interp(distance, jnp.asarray(cat.distances)[index], jnp.asarray(cat.damages)[index])
+    curve = interp(distance, jnp.asarray(cat.distances)[index], jnp.asarray(cat.damages)[index])
     lost = bullet_damage.health_taken(curve * jnp.asarray(cat.factors)[index, g] * damage_factor * armour[g], jnp)
     return jnp.where(distance > jnp.asarray(cat.guns.cutoff)[index], 0.0, lost)
 
