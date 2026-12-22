@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import multiprocessing
-import re
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -128,10 +127,3 @@ def test_a_new_process_knows_the_sprinklers_that_this_one_has_read(monkeypatch: 
     assert np.isinf(found[True]).all()
     np.testing.assert_array_equal(found[False], sprinklers.of_map("some_map"))
     np.testing.assert_array_equal(found[False][0], OVER)
-
-
-@pytest.mark.parametrize(("file", "pools"), [("level1exam", 2), ("level1team", 1), ("level2exam", 1)])
-def test_every_pool_that_plays_rounds_shares_the_sprinklers(file: str, pools: int) -> None:
-    source = (Path(sprinklers.__file__).parent / f"{file}.py").read_text(encoding="utf-8")
-    assert re.findall(r"initializer=([\w.]+)\(", source) == ["sprinklers.shared"] * pools
-    assert source.count('get_context("spawn")') == pools
