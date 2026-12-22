@@ -338,9 +338,9 @@ rows:
     used_by: [level0]
     owner: "#50: an operator decision under the owner's approval of #2995: the base is the measured human rate, and 180 applies only with the limit off (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7818165736)"
   - id: view.prone_yaw_limit
-    rule: "The view of a prone player that lies still turns at most a fixed angle from the body each way, and slows down over the last part of it. The body points where the player looked when it went prone, and a crawl turns it with the view."
+    rule: "The view of a prone player that does not crawl turns at most a fixed angle from the body each way, and slows down over the last part of it. The body points where the player looked when it pressed prone, and the range holds from that press on. A crawl turns the body with the view. To look further round, a player turns before it goes prone, crawls or gets up."
     source: theater
-    value: "80 degrees each way, the turn slows to nothing over the last 20 (player `turning/prone_yaw_limit_amount`, `prone_yaw_limit_approach`, `frac_turn_prone_limit`). A crawl above 1 unit/s turns the body. The rule is from a static read of the client library. The server does not have it, so a bot of the engine is not held by it, and an engine row cannot check it."
+    value: "80 degrees each way, the turn slows to nothing over the last 20 (player `turning/prone_yaw_limit_amount`, `prone_yaw_limit_approach`, `frac_turn_prone_limit`). A crawl above 1 unit/s turns the body. The rule is from a static read of the client library. The server does not have it, so a bot of the engine is not held by it, and an engine row cannot check it; `tests/sim/test_motor_prone.py::test_a_prone_bot_that_lies_still_turns_its_view_only_near_its_body` compares the motor with the theater values."
     implemented_at: [mapgen.sim.jaxmotor.prone_yaw_change]
     engine_check: none
     parity_case: none
