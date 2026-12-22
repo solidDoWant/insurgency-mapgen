@@ -68,6 +68,7 @@ from mapgen.sim.jaxmotor import (
     FIRE_WEAPON,
     NO_PRIMITIVE,
     PEEK_HOLD,
+    PIE_CORNER,
     STAND_EYE_HEIGHT,
     IntentArrays,
     MotorState,
@@ -348,9 +349,12 @@ def scripted_pickup(
 
 
 def scripted_level0(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
-    """The scripted level 0: the order passes through, and it keeps no memory."""
+    """The scripted level 0: the order passes through, and it keeps no memory. The point of level 1's primitive is its
+    aim point, and a corner goes round the order's move point, not round what the bot wants to see."""
     del params, own
-    return to_intents(order), carry
+    intents = to_intents(order)
+    corner = (order.primitive == PIE_CORNER) & order.has_aim_point & order.has_move_point
+    return intents._replace(primitive_point=jnp.where(corner, order.move_point, order.primitive_point)), carry
 
 
 def frozen_level0(level0: Level0, params: Any) -> Callable[[Any, Level0Input, Order], tuple[IntentArrays, Any]]:

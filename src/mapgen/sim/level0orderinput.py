@@ -279,9 +279,9 @@ def _move_and_shoot(key: Any, p: Placed) -> Order:
 
 
 def _positional(key: Any, p: Placed) -> Order:
-    """The scenario's primitive: a pie corner around the opening or a peek beside the line to the target's area (the
-    point level 1 gives a peek), on the scenario's side with a drawn hold, a move to the opening, aimed at the target's
-    area; fire on a fair draw."""
+    """The scenario's primitive at the target's area, on the scenario's side (as seen facing that area) with a drawn
+    hold, and a move to the opening; fire on a fair draw. As level 1 gives it: its primitive is at its aim point, and it
+    names no opening. A peek steps sideways to the line to that point, a pie corner goes round the move point."""
     k_hold, k_fire = jax.random.split(jax.random.fold_in(key, 2))
     holds = jnp.asarray(PRIMITIVE_HOLDS, jnp.float32)
     order = _firing(key, _gait(key, _blank(p.position, key)))
@@ -289,7 +289,7 @@ def _positional(key: Any, p: Placed) -> Order:
         has_move_point=jnp.bool_(True),
         move_point=p.waypoint,
         primitive=jnp.where(p.corner, PIE_CORNER, PEEK).astype(jnp.int32),
-        primitive_point=jnp.where(p.corner, p.waypoint, p.aim_point),
+        primitive_point=p.aim_point,
         primitive_side=jnp.where(p.side >= 0, 1, -1).astype(jnp.int32),
         primitive_hold=holds[jax.random.randint(k_hold, (), 0, len(PRIMITIVE_HOLDS))],
         aim_at=jnp.int32(1),

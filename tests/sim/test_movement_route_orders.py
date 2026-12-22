@@ -156,7 +156,10 @@ def test_a_bot_that_walks_by_its_weight_never_stops_at_a_waypoint(latency: float
     assert 0 < len(turned) < len(speeds)
 
 
-def test_an_aim_order_still_points_at_the_goal() -> None:
-    state, obs = level0env.reset(jax.random.key(3), _config("aim"))
-    assert obs.order is not None
-    np.testing.assert_array_equal(np.asarray(obs.order.move_point), np.asarray(state.goal))
+def test_an_order_to_aim_or_shoot_on_the_way_walks_the_same_route_as_a_movement_order() -> None:
+    walks, aims, shoots = (
+        level0env.reset(jax.random.key(3), _config(stage))[1].order for stage in ("movement", "aim", "move-and-shoot")
+    )
+    for order in (aims, shoots):
+        assert order is not None
+        np.testing.assert_array_equal(np.asarray(order.move_point), np.asarray(walks.move_point))

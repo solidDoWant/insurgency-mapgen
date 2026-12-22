@@ -15,8 +15,9 @@ from mapgen.sim import level0orderinput as oi
 from mapgen.sim.curriculum import LEVEL0_MOVEMENT
 from mapgen.sim.curriculum_trainer import CurriculumError, CurriculumTrainer
 from mapgen.sim.explosive_use import KINDS
-from mapgen.sim.jaxmotor import PEEK, PIE_CORNER
+from mapgen.sim.jaxmotor import PEEK, PEEK_OFFSET, PIE_CORNER, _primitive_position, look_at
 from mapgen.sim.level0env import Level0Config
+from mapgen.sim.movement import RUN_SPEED
 from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.trainer import ORDER_FEATURES, TrainConfig
 from tests.sim.test_aimexam import _training as aim_training
@@ -56,17 +57,22 @@ def test_a_positional_reset_orders_the_scenario_it_placed(kind: str) -> None:
     right = np.stack([line[:, 1], -line[:, 0]], axis=-1)
     to_open = np.asarray(obs.waypoint - obs.position)[:, :2]
     along_right = np.sign(np.sum(right * to_open, axis=-1)).astype(np.int32)
+    np.testing.assert_array_equal(order.primitive_point, order.aim_point)
     placed_side = along_right if kind == "peek" else -along_right
     np.testing.assert_array_equal(np.asarray(order.primitive_side), placed_side)
     assert -1 in placed_side
     assert 1 in placed_side
     if kind == "corner":
         assert bool(np.all(order.primitive == PIE_CORNER))
-        np.testing.assert_allclose(order.primitive_point, obs.waypoint, atol=1e-3)
     else:
         assert bool(np.all(order.primitive == PEEK))
-        # The point that level 1 gives a peek. The side above is a side of the line to it.
-        np.testing.assert_allclose(order.primitive_point, order.aim_point, atol=1e-3)
+        # The order, played as the motor plays it, brings the bot out to the opening.
+        yaw = jax.vmap(lambda a, b: look_at(a, b)[0])(obs.position, order.primitive_point)
+        out = jax.vmap(lambda *order: _primitive_position(*order[:4], RUN_SPEED, PEEK_OFFSET / RUN_SPEED, order[4]))(
+            order.primitive, order.primitive_point, order.primitive_side, obs.position, yaw
+        )
+        missed = np.linalg.norm(np.asarray(out - obs.waypoint)[:, :2], axis=-1)
+        assert missed.max() < PEEK_OFFSET / 4, missed
 
 
 def test_an_aim_reset_orders_the_target_area_where_the_exam_placed_it() -> None:
@@ -74,8 +80,10 @@ def test_an_aim_reset_orders_the_target_area_where_the_exam_placed_it() -> None:
     kinds = jnp.full(16, aimexam.KINDS.index("above"), jnp.int32)
     state, obs = aimexam.reset_kinds(jax.random.key(3), config, kinds)
     np.testing.assert_allclose(obs.order.aim_point, _centres_of_targets(state), atol=1e-3)
-    # The route the order moves along ends where the placed bot's goal is, not where the draw first put it.
-    np.testing.assert_allclose(obs.order.move_point, state.goal, atol=1e-3)
+    # The order moves along the route that the exam placed, not along the one that was drawn first.
+    stops = np.concatenate([np.asarray(state.route), np.asarray(state.goal)[:, None]], axis=1)
+    off_route = np.linalg.norm(stops - np.asarray(obs.order.move_point)[:, None], axis=-1).min(axis=1)
+    np.testing.assert_allclose(off_route, 0.0, atol=1e-3)
 
 
 def test_the_order_does_not_follow_a_target_that_has_not_been_seen() -> None:

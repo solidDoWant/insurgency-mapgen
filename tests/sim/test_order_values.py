@@ -3,7 +3,10 @@
 A network that gets an input value it never saw in training does something nobody chose, and practice for an order that
 nobody gives is lost. So one table holds, for each field of the order, the values that some choice of the level-1 heads
 gives and the values that the level-0 stages draw. A value on one side only fails, unless `ONE_SIDED` names it with the
-issue that settles it; an entry that is settled fails too, so the list stays true."""
+issue that settles it; an entry that is settled fails too, so the list stays true.
+
+A point can lie in the same range at both levels and still stand for something else, so what a primitive's point is, is
+compared too. That a move point is the next area of the route in each stage is in `test_movement_route_orders`."""
 
 from __future__ import annotations
 
@@ -61,12 +64,14 @@ def _values(orders: Order) -> Values:
 
     primitive = column("primitive", NO_PRIMITIVE)
     on = primitive != NO_PRIMITIVE
+    at_aim = np.all(np.asarray(orders.primitive_point) == np.asarray(orders.aim_point), axis=-1)
     target, point = column("aim_at", -1) >= 0, column("has_aim_point", False)
     aim = np.where(target & point, "target and point", np.where(target, "target", np.where(point, "point", "none")))
     return {
         "speed": set(np.asarray(speed_class(orders.speed)).tolist()),
         "aim": set(aim.tolist()),
         "primitive": set(primitive.tolist()),
+        "primitive_at": set(np.where(at_aim, "aim point", "another point")[on].tolist()),
         "primitive_side": set(column("primitive_side", 1)[on].tolist()),
         "primitive_hold": {round(float(h), 3) for h in column("primitive_hold", 0.0)[on]},
         "throw_kind": set(column("throw_kind", -1).tolist()),

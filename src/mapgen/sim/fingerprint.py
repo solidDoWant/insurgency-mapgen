@@ -46,7 +46,9 @@ SIDECAR_SUFFIX: Final = ".fingerprint.json"
 # 17: the input holds the bipod: ordered, and down.
 # 18: level 0 presses use for a pickup (a choice after the jump), a pickup that is over leaves the order, and the aim
 # point of a pickup within reach puts the eye's line, not the feet's, on the item.
-ORDER_INTERFACE_VERSION: Final = 18
+# 19: the point of a primitive is the order's aim point (before: the opening, or a point on the peek's line), and an
+# aim order walks to the next area of its route.
+ORDER_INTERFACE_VERSION: Final = 19
 # The way level 0's environment casts the ray ring; a checkpoint with a ring of another version reads other values.
 RAY_CAST_VERSION: Final = 2
 

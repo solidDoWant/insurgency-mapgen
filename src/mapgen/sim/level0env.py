@@ -4700,10 +4700,10 @@ def with_orders(state: Level0State, config: Level0Config, key: jax.Array) -> Lev
         asked = jax.random.uniform(jax.random.fold_in(key, BIPOD_STREAM), (state.step.shape[0],)) < BIPOD_SHARE
         fires = config.order_stage != "movement"
         order = order._replace(bipod=asked & fires & jnp.asarray(_recoil_table_of(state).has_bipod, jnp.bool_))
-    # A movement order points at the route's next area, not at the far goal: the bot sees the order and no route,
-    # and walks straight to its move point, so a far goal behind a wall would leave it no way round. Arrival and time
-    # are still graded at the goal.
-    follows = jnp.full(state.step.shape[0], config.order_stage == "movement")
+    # An order to walk a route points at its next area, as level 1's do, not at the far goal: the bot sees the order and
+    # no route, and walks straight to its move point, so a far goal behind a wall would leave it no way round. Arrival
+    # and time are still graded at the goal.
+    follows = jnp.full(state.step.shape[0], config.order_stage in {"movement", "aim", "move-and-shoot"})
     turns = jnp.full(state.step.shape[0], config.order_stage == "turn")
     state = state._replace(order=order, route_order=follows, turns=turns)
     state = _with_follow_ups(state, config, jax.random.fold_in(key, FOLLOW_STREAM))
