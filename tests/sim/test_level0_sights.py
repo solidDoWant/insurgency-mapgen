@@ -175,6 +175,19 @@ def test_a_learner_with_its_sights_up_takes_the_weapons_share_of_the_kick() -> N
     np.testing.assert_allclose(sighted[fired], hip[fired] * np.asarray(state.recoil_table.sights), rtol=1e-4)
 
 
+def test_the_rack_of_a_fresh_gun_keeps_the_sights_down() -> None:
+    state, _ = reset(jax.random.key(4), CONFIG)
+    still = {**dict.fromkeys(("has_move_point", "reload", "prone"), ~UP), "move_to": jnp.int32(-1)}
+    order = _orders(state, sights=UP, speed=jnp.float32(jnp.nan), **still)
+    fresh = {**state.gun, "racked": jnp.zeros_like(state.gun["racked"]), "wait": jnp.ones_like(state.gun["wait"])}
+    up = [
+        np.asarray(step(with_order(now, order), idle_intents(CONFIG.batch))[0].motors.sights[:, 0])
+        for now in (state, state._replace(gun=fresh))
+    ]
+    assert up[0].min() > 0.0
+    assert up[1].max() == 0.0
+
+
 def test_the_time_is_graded_against_the_speed_with_the_sights_up() -> None:
     state, _ = reset(jax.random.key(4), CONFIG)
     for speed, crouch, want in ((170.0, False, 102.0), (80.0, False, 48.0), (250.0, False, 250.0)):

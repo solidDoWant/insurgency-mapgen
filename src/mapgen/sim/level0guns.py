@@ -28,7 +28,7 @@ import jax.numpy as jnp
 
 from mapgen.sim.constants import TICK
 from mapgen.sim.guns import GUNS, Gun, stat_row
-from mapgen.sim.jaxguns import GunTables, gun_state, gun_tables, gun_tick, magazines_carried
+from mapgen.sim.jaxguns import GunTables, gun_state, gun_tables, gun_tick, magazines_carried, racking_now
 from mapgen.sim.launchers import load_table
 from mapgen.sim.level0order import DRAW_SECONDS
 from mapgen.sim.settings import LEVEL0_AMMO_NOISE
@@ -381,6 +381,11 @@ def observe(tables: GunTables, g: dict[str, Any]) -> tuple[Any, Any, Any]:
     return g["estimate"][0], g["kind"][0] != 0, magazines_carried(tables, g)[0]
 
 
+def racks(g: dict[str, Any]) -> Any:
+    """Whether the bot still racks a gun that it has just drawn."""
+    return racking_now(g)[0]
+
+
 def observe_burst(tables: GunTables, g: dict[str, Any]) -> Any:
     """The share of its burst the bot has left to fire (the rounds queued over the rounds of a burst; 0 when no
     burst is under way or the weapon has none). It sees its own trigger finger go on."""
@@ -417,6 +422,7 @@ __all__ = [
     "observe_burst",
     "observe_launcher",
     "partial_start",
+    "racks",
     "run_dry_seconds",
     "shot_wait",
     "tick",

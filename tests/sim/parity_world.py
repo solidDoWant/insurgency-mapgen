@@ -65,7 +65,7 @@ class Trace:
 
 class Gait(NamedTuple):
     """How a bot is told to walk: its speed, for how many seconds it is told to lie down, and whether it holds the
-    trigger and has its sights up (level 1 only)."""
+    trigger and has its sights up."""
 
     speed: float
     prone_for: float = 0.0
@@ -198,6 +198,9 @@ def run_level0(
         region_count=1,
         held_out=(),
     )
+    if gait is not None and gait.sights:
+        # Only an order raises the sights, and only those of a gun: the one that level 1's learner carries.
+        config = replace(config, orders=True, sights=True, guns="aim", weapon=attacker_weapons(1)[0])
     state, obs = level0env.reset(jax.random.key(3), config)
     position = state.motors.position.at[:, 0].set(jnp.asarray(start, jnp.float32))
     # A bot mounts a ladder only when its route takes it to the area across it, so the learner's route runs from the
@@ -231,13 +234,30 @@ def run_level0(
         if across:
             action = action._replace(view_change=jnp.zeros((2, 2), jnp.float32))
         if gait is not None:
-            fields = gait.fields(k * TICK)
+            # At this level the order raises the sights, not the intent.
+            fields = gait._replace(sights=False).fields(k * TICK)
             action = action._replace(**{name: jnp.broadcast_to(value, (2,)) for name, value in fields.items()})
+            if gait.sights:
+                state = level0env.with_order(state, _walk_order(state.order, goal, gait))
         result = stepper(state, action)
         state, obs = result.state, result.observation
         positions.append(np.asarray(state.motors.position)[0, 0])
         lost.append(float(np.asarray(state.fall_lost)[0, 0]))
     return Trace(np.asarray(positions), np.asarray(lost))
+
+
+def _walk_order(order: Any, goal: Point, gait: Gait) -> Any:
+    """`order` (one for each of two episodes) made one to walk to `goal` by `gait` with the sights up, and no more."""
+    no, none = jnp.zeros(2, jnp.bool_), jnp.full(2, -1, jnp.int32)
+    return order._replace(
+        **dict.fromkeys(("crouch", "prone", "slide", "fire", "reload", "has_aim_point", "has_pickup"), no),
+        **dict.fromkeys(("move_to", "aim_at", "throw_kind"), none),
+        primitive=jnp.zeros(2, jnp.int32),
+        has_move_point=~no,
+        move_point=jnp.tile(jnp.asarray(goal, jnp.float32), (2, 1)),
+        speed=jnp.full(2, gait.speed, jnp.float32),
+        sights=~no,
+    )
 
 
 def level1_env(
@@ -348,6 +368,9 @@ def run_level1_gait(source: RegionSource, start: Point, goal: Point, steps: int,
         return to_intents(order)._replace(**gait.fields(own.now - 2 * TICK)), carry
 
     env = level1_env(source, start, walk, sights=gait.sights)
+    if gait.sights:
+        # The rack of a fresh gun keeps its sights down, and level 0's walk starts after it.
+        _ready_guns(env)
     goto = move_to_area(env, nearest_area(source, goal))
     positions, lost = [], []
     for _ in range(steps + 1):

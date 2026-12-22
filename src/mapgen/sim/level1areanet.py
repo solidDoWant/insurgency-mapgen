@@ -48,15 +48,15 @@ def reads_guns(params: Any) -> bool:
 
 def head_on(name: str, *, urgency: bool, pickup: bool, switch: bool = False, gun_orders: bool = False) -> bool:
     """Whether a net with action heads has the head `name`: the urgency head only with `urgency`, the pickup head
-    only with `pickup`, the weapon-switch head only with `switch`, the fire-mode, bipod, light and detonate heads only
-    with `gun_orders`, every other head always."""
+    only with `pickup`, the weapon-switch head only with `switch`, the fire-mode, bipod, light, detonate and
+    sights heads only with `gun_orders`, every other head always."""
     if name == "urgency":
         return urgency
     if name == "pickup":
         return pickup
     if name == "switch":
         return switch
-    if name in {"fire_mode", "bipod", "siderail", "night_vision", "detonate"}:
+    if name in {"fire_mode", "bipod", "siderail", "night_vision", "detonate", "sights"}:
         return gun_orders
     return True
 
@@ -76,7 +76,7 @@ class AreaNet(nn.Module):
     pickup: bool = False
     # With `action_heads`: adds the weapon-switch head of `mapgen.sim.level1heads` (`Level1Config.secondary_gun`).
     switch: bool = False
-    # With `action_heads`: adds the fire-mode, bipod and light heads of `mapgen.sim.level1heads`
+    # With `action_heads`: adds the fire-mode, bipod, light and sights heads of `mapgen.sim.level1heads`
     # (`Level1Config.contract`).
     gun_orders: bool = False
     # The end of the flat input holds the rows of the bot's guns (`Level1Config.sees_guns`). The switch head needs them.

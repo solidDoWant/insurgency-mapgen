@@ -3,7 +3,7 @@
 Each head is a categorical choice (`HEAD_SIZES`). A mask removes only the choices that are impossible, never the poor
 ones: an empty enemy slot, an aim that has no point for a primitive, a reload of a full gun or with no magazine to load,
 a throw the bot cannot make, a switch to an empty gun row or to the gun in hand, a fire mode its gun does not have and a
-bipod order without a bipod. `head_masks` builds the masks of the heads
+bipod or sights order without a bipod or sights. `head_masks` builds the masks of the heads
 that depend only on the observation. Some masks depend on a head chosen before: the stance on the speed
 (`stance_mask`), the primitive on the aim and the stance (`primitive_mask`), the hold on the primitive (`hold_mask`)
 and fire on the speed (`fire_mask`). A sampler therefore
@@ -27,7 +27,8 @@ import jax.numpy as jnp
 from mapgen.sim.areafeatures import FEATURES
 from mapgen.sim.explosive_use import C4
 from mapgen.sim.jaxmotor import FIRE_BURST, FIRE_SEMI, FIRE_WEAPON, NO_PRIMITIVE, PEEK, PIE_CORNER
-from mapgen.sim.level1env import SCRIPTED_URGENCY, URGENCIES, HeadOrders, Observation
+from mapgen.sim.level0order import sights_wanted
+from mapgen.sim.level1env import SCRIPTED_URGENCY, SIGHTS_BY_RULE, URGENCIES, HeadOrders, Observation
 from mapgen.sim.level1guns import FIELDS as GUN_FIELDS
 from mapgen.sim.level1guns import ROWS as GUN_ROWS
 from mapgen.sim.level1items import POSITION_SCALE
@@ -72,6 +73,7 @@ CHOICE_ORDER: Final = (
     "siderail",
     "night_vision",
     "detonate",
+    "sights",
 )
 AIM_NONE, AIM_GOAL, AIM_MOVE, AIM_CACHE = 0, 1 + SLOTS, 2 + SLOTS, 3 + SLOTS  # the slots are choices 1 to SLOTS
 HEAD_SIZES: Final = {
@@ -99,6 +101,8 @@ HEAD_SIZES: Final = {
     "night_vision": 2,
     # nothing, or set off the own lying charge; only with `Level1Config.contract`
     "detonate": 2,
+    # keep the sights down, or raise them and keep them up; only with `Level1Config.contract`
+    "sights": 2,
 }
 IN_HAND: Final = GUN_FIELDS.index("in_hand")
 PICKUP_NONE: Final = 0  # the index of "none" in the pickup head; slot k is choice 1 + k
@@ -133,6 +137,7 @@ class Choices(NamedTuple):
     siderail: Any = None  # with the light heads (`Level1Config.contract`), else None
     night_vision: Any = None  # as `siderail`
     detonate: Any = None  # with the detonate head (`Level1Config.contract`), else None
+    sights: Any = None  # with the sights head (`Level1Config.contract`), else None
 
 
 def _slots(x: Any) -> Any:
@@ -310,9 +315,9 @@ def _has_mask(has: Any) -> Any:
 
 
 def _gun_masks(obs: Observation, shape: tuple[int, ...]) -> dict[str, Any]:
-    """The masks of the fire-mode head (R x L x modes) and of the bipod, light and detonate heads (R x L x 2): the modes
-    the gun in hand has, a switch only for what the bot has, and the trigger only while its charge lies. Without these
-    fields in the observation only the first choice is possible."""
+    """The masks of the fire-mode head (R x L x modes) and of the bipod, light, detonate and sights heads (R x L x 2):
+    the modes the gun in hand has, a switch only for what the bot has, and the trigger only while its charge lies.
+    Without these fields in the observation only the first choice is possible."""
     first = jnp.broadcast_to(jnp.arange(len(ORDERED_FIRE_MODES)) == 0, (*shape, len(ORDERED_FIRE_MODES)))
     none = jnp.zeros(shape, jnp.bool_)
     lights = None if obs.own_lights is None else jnp.asarray(obs.own_lights) > 0.0  # `weaponlights.OWN_FIELDS`
@@ -322,6 +327,7 @@ def _gun_masks(obs: Observation, shape: tuple[int, ...]) -> dict[str, Any]:
         "bipod": _has_mask(none if obs.has_bipod is None else obs.has_bipod),
         "siderail": _has_mask(none if lights is None else lights[..., 0] | lights[..., 1]),
         "night_vision": _has_mask(none if lights is None else lights[..., 3]),
+        "sights": _has_mask(none if obs.has_sights is None else obs.has_sights),
         "detonate": _has_mask(none if obs.own_charge is None else obs.own_charge),
     }
 
@@ -441,6 +447,7 @@ def scripted_choices(obs: Observation) -> Choices:
         siderail=zero,
         night_vision=zero,
         detonate=zero,
+        sights=zero if obs.has_sights is None else (sights_wanted(intent) & obs.has_sights).astype(jnp.int32),
     )
 
 
@@ -506,6 +513,10 @@ def orders_from_choices(obs: Observation, choices: Choices, move_row: Any) -> He
         siderail=None if choices.siderail is None else jnp.asarray(choices.siderail) == 1,
         night_vision=None if choices.night_vision is None else jnp.asarray(choices.night_vision) == 1,
         detonate=jnp.zeros(aim.shape, jnp.bool_) if choices.detonate is None else jnp.asarray(choices.detonate) == 1,
+        # A bot that has no such choice follows the rule.
+        sights=jnp.full(aim.shape, SIGHTS_BY_RULE, jnp.int32)
+        if choices.sights is None or obs.has_sights is None
+        else jnp.where(obs.has_sights, jnp.asarray(choices.sights, jnp.int32), SIGHTS_BY_RULE),
         fire_mode=jnp.full(aim.shape, FIRE_WEAPON, jnp.int32)
         if choices.fire_mode is None
         else jnp.asarray(ORDERED_FIRE_MODES, jnp.int32)[jnp.asarray(choices.fire_mode)],
@@ -582,7 +593,7 @@ def choose(obs: Observation, logits: dict[str, Any], key: Any = None) -> Choices
     picked.setdefault("urgency", jnp.full(shape, URGENCIES.index(SCRIPTED_URGENCY), jnp.int32))
     picked.setdefault("primitive_hold", jnp.zeros(shape, jnp.int32))
     picked.setdefault("pickup", jnp.full(shape, PICKUP_NONE, jnp.int32))
-    for name in ("switch", "fire_mode", "bipod", "siderail", "night_vision", "detonate"):
+    for name in ("switch", "fire_mode", "bipod", "siderail", "night_vision", "detonate", "sights"):
         picked.setdefault(name, jnp.zeros(shape, jnp.int32))
     return Choices(**picked)
 
