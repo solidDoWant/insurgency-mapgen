@@ -13,19 +13,20 @@ from mapgen.build.brain import _intent
 from mapgen.build.intent_fields import MISSING, NOT_NEEDED, READ
 from mapgen.sim.intent import Intent
 from mapgen.sim.jaxmotor import IntentArrays, idle_intents
-from tests.build.puppet_source import puppet_source
+from tests.build.puppet_source import SOURCEMOD, puppet_source
 
 FIELDS = set(IntentArrays._fields) | {f.name for f in dataclasses.fields(Intent)}
 
 
 def plugin_keys() -> set[str]:
-    """The keys that `ReadIntent` and `OrdersReload` take out of the wire's intent and keep, and the throw."""
-    source = puppet_source()
+    """The keys that the plugin takes out of the wire's intent and keeps, and the command's throw and stance."""
+    source = puppet_source() + (SOURCEMOD / "mapgen_orders.inc").read_text()
+    assert "ReadOrders(intent, client)" in source
     assert "ReadThrow(command, client)" in source
-    starts = [source.index(f"bool {name}(JSONObject ") for name in ("ReadIntent", "OrdersReload")]
+    starts = [source.index(f"bool {name}(JSONObject ") for name in ("ReadIntent", "OrdersReload", "ReadOrders")]
     body = "".join(source[start : source.index("\n}\n", start)] for start in starts)
     keys = set(re.findall(r'intent\.Get\w*\("(\w+)"', body))
-    return (keys | set(re.findall(r'ReadOptional\w+\(intent, "(\w+)"', body)) | {"throw"}) - {
+    return (keys | set(re.findall(r'ReadOptional\w+\(intent, "(\w+)"', body)) | {"throw", "stance"}) - {
         "schema_version",
         "aim_error",
     }
@@ -56,7 +57,9 @@ def test_the_brain_passes_on_each_field_the_plugin_reads() -> None:
     }
     for name in READ:
         base = idle._replace(**{k: jnp.ones_like(getattr(idle, k)) for k in together.get(name, ())})
-        value = np.asarray(getattr(base, name))
+        leaf = getattr(base, name)
+        # A field that is None in the idle intent is an order nobody gives.
+        value = np.zeros((1, 1), np.int32) if leaf is None else np.asarray(leaf)
         other = ~value if value.dtype == bool else np.full_like(value, -1 if name == "primitive_side" else 1)
         reference = before if name not in together else _intent(base, 0)
         assert _intent(base._replace(**{name: jnp.asarray(other)}), 0) != reference, f"the brain drops {name}"

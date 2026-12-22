@@ -498,6 +498,7 @@ char COST_NAMES[][] = {"run_cmd", "game_frame"};
 #include "mapgen_bot_fire.inc"
 #include "mapgen_fire_control.inc"
 #include "mapgen_throw.inc"
+#include "mapgen_orders.inc"
 #include "mapgen_door_state.inc"
 
 public void OnPluginStart()
@@ -790,6 +791,7 @@ void ResetCommand(int client)
     g_pronePressed[client] = false;
     g_usePress[client] = false;
     ThrowReset(client);
+    OrdersReset(client);
     g_hasIntent[client] = false;
     g_heldAimKind[client] = AIM_NONE;
     g_aimError[client][0] = 0.0;
@@ -1462,6 +1464,10 @@ bool ReadIntent(JSONObject intent, int client)
     {
         aimKind = AIM_POINT;
         aimPoint = primitivePoint;
+    }
+    if (!ReadOrders(intent, client))
+    {
+        return false;
     }
     g_intentMove[client] = move;
     g_intentMovePoint[client] = movePoint;
