@@ -26,6 +26,8 @@ The guard and the scheduler act only on the newest commit. On master, a run whos
 
 ## Test failure on master
 
+The guard does not judge the simulator stages. Most push runs skip them (see `ci-fast-lane.md`), so a failure there can come from any merge of the hours before. The scheduler files one `bug` issue for it, `master: simulator tests failed in a push run`, with the failed tests (`scripts/agents/master_push_runs.py`).
+
 Before it picks a culprit, the guard looks at the commits newer than the failed one. If one of them has a push run that succeeded, or has no failed stage and has passed every stage that failed, the failure is already fixed. The guard then reverts nothing and logs `no action: fixed on a newer commit <sha>`. Pending, cancelled, superseded and red runs do not count.
 
 Before it reverts, the guard also looks for a newer commit whose run is still pending and whose merge changed an input of a failing test (the same files `tied_tests` checks). That run may show the fix, so the guard reverts nothing and logs `no action: waiting for <sha>, which changes the failing test's inputs`. It decides again when that run has finished: a pass ends the wait, a new failure leads to the revert, and a cancelled or superseded run counts as finished.

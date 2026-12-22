@@ -11,6 +11,8 @@
 #   - On a push, a `skip` line for each split stage whose test files are all paused
 #     (tests/paused_model_tests.txt), so it starts no container either. On a pull request the plan
 #     already leaves such a stage empty.
+#   - On a push, a `skip` line for each simulator stage unless they last ended over 5 hours ago
+#     (tests/ci/sim_due.py, off without SIM_STAGES_PERIODIC=1).
 # The two run side by side. A part that fails leaves nothing behind, and the stages then do it themselves
 # as before; the command always exits 0.
 #
@@ -91,12 +93,23 @@ paused() {
   echo "prepare: skipped before they start, every test file paused: ${stages//$'\n'/ }"
 }
 
+periodic_sim() {
+  local lines
+  # The lines are added only when the command succeeds, so a failure leaves every stage to run.
+  lines=$(python3 -m tests.ci.sim_due) || {
+    echo "prepare: cannot tell whether the simulator stages are due; the simulator stages run" >&2
+    return 0
+  }
+  [ -z "$lines" ] || printf '%s\n' "$lines" >>"$shared/skip"
+}
+
 environment &
 env_pid=$!
 if [ "${CI_EVENT:-}" = pull_request ]; then
   plan
 else
   paused
+  periodic_sim
 fi
 wait "$env_pid"
 exit 0

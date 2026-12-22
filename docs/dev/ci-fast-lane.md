@@ -73,6 +73,16 @@ A push to `master` does not run every stage every time. `scripts/ci/master-lane.
 
 A docs or dashboard merge therefore runs no JAX stage, unless it changes a page a test names: the push trigger in `.tekton/push.yaml` and the `paths` of the stage that runs the test list those pages, and `tests/ci` checks both lists. `lint`, `docs`, `scripts` and the other stages keep their `paths` rules.
 
+## Simulator stages of master runs
+
+The simulator stages (`sim` to `sim-15`, `sim-slow` to `sim-slow-3` and `sim-pipeline`) take over an hour, and `master` has one push slot. So a push run skips them when they last ended less than 5 hours ago. On a busy `master`, one push run runs them about every 6.5 hours. That run also refills the saved JAX compiles in the golden cache, which pull requests start from.
+
+`tests/ci/sim_due.py` decides it before any stage starts, from the check runs of the newest 60 commits. If GitHub does not answer, the stages run.
+
+Each skipped stage is reported as `skipped`, never as passed. So it is no base for a later run. The next run of the stages covers every merge since the last one. A failure that a pull request did not find can stay on `master` for about 8 hours, and longer when nothing is merged.
+
+`SIM_STAGES_PERIODIC` in `ci.yaml` turns this on. To run the stages on every push, set it to `"0"`.
+
 ## Memory on master
 
 All stages of a master run share one pod of 8 GiB. `scripts/ci/memory-gate.sh` starts a stage when the plans of the running stages leave room for it within 80% of the pod (6,553 MiB). There is no other limit on how many run at once.
