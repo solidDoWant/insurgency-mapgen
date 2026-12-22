@@ -731,6 +731,23 @@ def next_power_of_two(n: int) -> int:
 _EYE_KEYS: Final = frozenset({"positions", "eye_offset", "alive", "crouched", "prone", "eye_z"})
 
 
+def eyes_of(s: State) -> Any:
+    """A x 3: each agent's eye. A hook that moves bots publishes where their eyes are from where they stand,
+    leaned and at the height of their stance (``eye_offset``); without it an agent looks from the eye of its
+    stance over where it stands."""
+    if "eye_offset" in s:
+        return s["positions"] + s["eye_offset"]
+    crouched = s["crouched"] if "crouched" in s else jnp.zeros(s["alive"].shape, jnp.bool_)
+    height = jnp.where(crouched, jnp.float32(CROUCH_EYE_HEIGHT), jnp.float32(STAND_EYE_HEIGHT))
+    if "prone" in s:
+        height = jnp.where(s["prone"], jnp.float32(PRONE_EYE_HEIGHT), height)
+    return jnp.concatenate([s["positions"][:, :2], (s["eye_z"] + height)[:, None]], axis=-1)
+
+
+# The eyes of every round, compiled once for all batches of one shape: it is asked on every tick of a stage with drops.
+_every_eye = jax.jit(jax.vmap(eyes_of))
+
+
 def round_keys(seed: int, first_round: int, rounds: int) -> np.ndarray[Any, np.dtype[np.uint32]]:
     """The JAX key of each round, R x 2: the round's NumPy child seed, as two 32-bit words."""
     return np.array([s.generate_state(2, np.uint32) for s in _round_seeds(seed, first_round, rounds)], dtype=np.uint32)
@@ -1508,19 +1525,11 @@ class JaxBatch:
 
     def eyes(self) -> np.ndarray[Any, np.dtype[np.float32]]:
         """Each agent's eye at the batch's tick, R x A x 3, at the height of its stance."""
-        return np.asarray(jax.vmap(self._eyes)({k: jnp.asarray(v) for k, v in self.state.items() if k in _EYE_KEYS}))
+        return np.asarray(_every_eye({k: v for k, v in self.state.items() if k in _EYE_KEYS}))
 
     def _eyes(self, s: State) -> Any:
-        """A x 3: each agent's eye. A hook that moves bots publishes where their eyes are from where they stand,
-        leaned and at the height of their stance (``eye_offset``); without it an agent looks from the eye of its
-        stance over where it stands."""
-        if "eye_offset" in s:
-            return s["positions"] + s["eye_offset"]
-        crouched = s["crouched"] if "crouched" in s else jnp.zeros(s["alive"].shape, jnp.bool_)
-        height = jnp.where(crouched, jnp.float32(CROUCH_EYE_HEIGHT), jnp.float32(STAND_EYE_HEIGHT))
-        if "prone" in s:
-            height = jnp.where(s["prone"], jnp.float32(PRONE_EYE_HEIGHT), height)
-        return jnp.concatenate([s["positions"][:, :2], (s["eye_z"] + height)[:, None]], axis=-1)
+        """A x 3: each agent's eye (`eyes_of`)."""
+        return eyes_of(s)
 
     def _lines_of_sight(self, s: State, tick: Any) -> tuple[Any, Any]:
         """A x A each: the pairs of living agents, of any team, with no wall between them this tick, and those where

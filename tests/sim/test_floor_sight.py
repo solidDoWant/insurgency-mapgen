@@ -4,14 +4,17 @@ other hides them, and nothing else does."""
 from __future__ import annotations
 
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from mapgen.sim.firesight import FLAME_HEIGHT
 from mapgen.sim.hullfield import build_field
+from mapgen.sim.jaxbatch import JaxBatch, eyes_of
 from mapgen.sim.jaxdrops import FREE, ITEM
 from mapgen.sim.level1env import Level1Env
 from mapgen.sim.sightfield import grid_of
@@ -170,3 +173,20 @@ def test_a_bot_learns_of_a_dropped_gun_only_when_no_wall_is_between() -> None:
     assert known(None)
     # The gun lies at the place where the motor has the enemy, about 240 units ahead.
     assert not known(150.0)
+
+
+@pytest.mark.parametrize("known", [(), ("crouched",), ("crouched", "prone"), ("crouched", "prone", "eye_offset")])
+def test_the_compiled_eyes_are_those_of_the_rule_to_the_last_bit(known: tuple[str, ...]) -> None:
+    rng = np.random.default_rng(7)
+    shape = (16, 16)
+    places = rng.uniform(-9000.0, 9000.0, (*shape, 3)).astype(np.float32)
+    lean = rng.uniform(-70.0, 70.0, (*shape, 3)).astype(np.float32)
+    state = {"positions": places, "eye_z": places[..., 2] + np.float32(0.3), "alive": np.ones(shape, bool)}
+    more = {"crouched": rng.random(shape) < 0.5, "prone": rng.random(shape) < 0.3, "eye_offset": lean}
+    state |= {name: more[name] for name in known}
+    plain = np.asarray(jax.vmap(eyes_of)({name: jnp.asarray(value) for name, value in state.items()}))
+    # What the eyes do not read must not reach the compiled function.
+    batch: Any = SimpleNamespace(state={**state, "health": np.ones(shape, np.float32)})
+    eyes = JaxBatch.eyes(batch)
+    assert eyes.dtype == plain.dtype == np.float32
+    assert eyes.tobytes() == plain.tobytes()
