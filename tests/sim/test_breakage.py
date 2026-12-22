@@ -259,6 +259,31 @@ def test_the_rounds_of_a_bot_break_the_window_between_it_and_its_target(
     assert not broken([1, -1], jnp.full(2, 50.0))
 
 
+@pytest.mark.parametrize("level", [1, 2])
+def test_a_round_flies_where_a_board_broke_and_meets_the_wall_beside_it(
+    level: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(world, "field_of", lambda _: _field(BOARD))
+    source = _source(BOARD)
+    env = world.level1_env(source, START) if level == 1 else world.level2_env(source, START, GOAL)
+    core = {name: jnp.asarray(leaf[0]) for name, leaf in env.batch.state.items()}
+
+    def open_line(pair: tuple[Any, Any], taken: float) -> bool:
+        places = jnp.asarray(pair, jnp.float32)
+        state = {
+            **core,
+            "positions": places,
+            "eye_z": places[:, 2],
+            "breaking_taken": jnp.full_like(core["breaking_taken"], taken),
+        }
+        return bool(env.batch.shot_lines(state)[0, 1])
+
+    through, beside = world.BOARD_PAIRS
+    assert not open_line(through, 0.0)
+    assert open_line(through, np.inf)
+    assert not open_line(beside, np.inf)
+
+
 @pytest.mark.parametrize("level", world.LEVELS)
 def test_a_bot_walks_through_a_broken_window_and_not_through_a_whole_one(level: str) -> None:
     assert world.window_walk(level, broken=False) < WALL
