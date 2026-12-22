@@ -96,6 +96,8 @@ MOLOTOV_RELEASE: Final = 2.14
 CHARGE_RELEASE: Final = 0.94
 TRIGGER_READY: Final = 1.24
 TRIGGER_DRAW: Final = 1.24
+# Seconds from a blast that reaches a lying charge until the charge goes off (measured: 0.72 to 0.75).
+HIT_FUSE: Final = 0.73
 # How each of `ENTITIES` slides after it lands (`mapgen.sim.grenadebounce`).
 SHAPES: Final = tuple(LONG if kind == "smoke" else ROUND for kind in ENTITIES)
 # `RELEASE` of each of `ENTITIES`.

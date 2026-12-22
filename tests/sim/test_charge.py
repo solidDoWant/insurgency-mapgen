@@ -15,7 +15,7 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import C4, NOTHING, ExplosiveFeatures, ticks
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import DeviceState, JaxBatch, device_tree
-from mapgen.sim.jaxexplosives import BODY_SHARE, CACHE_HALF_WIDTH, LYING, NO_CHARGE, SET_OFF, JaxExplosives
+from mapgen.sim.jaxexplosives import BODY_SHARE, CACHE_HALF_WIDTH, HIT, LYING, NO_CHARGE, SET_OFF, JaxExplosives
 from mapgen.sim.map import SimMap
 from mapgen.sim.settings import ROUND_SERVER
 from tests.sim.jax_support import ATTACK, DEFEND
@@ -88,19 +88,19 @@ class World:
             self.batch.state["detonate_request"] = jnp.zeros((1, 3), jnp.bool_)
             self.batch.state["throw_request_kind"] = jnp.full((1, 3), -1, jnp.int32)
 
-    def lay(self, x: float = 0.0) -> None:
-        """A charge of the owner that lies at `x`, with the trigger ready."""
+    def lay(self, x: float = 0.0, who: int = OWNER) -> None:
+        """A charge of player `who` that lies at `x`, with the trigger ready."""
         for name, value in (("charge_state", LYING), ("charge_at", (x, 0.0, 0.0)), ("charge_area", 0)):
             column = np.array(self.own[name])
-            column[0, OWNER] = value
+            column[0, who] = value
             self.own[name] = jnp.asarray(column)
 
-    def trigger(self) -> None:
-        self.batch.state["detonate_request"] = jnp.asarray([[True, False, False]])
+    def trigger(self, who: int = OWNER) -> None:
+        self.batch.state["detonate_request"] = jnp.asarray([[k == who for k in range(3)]])
 
-    def blow(self) -> None:
+    def blow(self, who: int = OWNER) -> None:
         """Set the charge off and play until just after its blast."""
-        self.trigger()
+        self.trigger(who)
         self.step(DRAW_TICKS + FUSE_TICKS + 1)
 
     def lost(self, who: int) -> float:
@@ -108,6 +108,10 @@ class World:
 
     def charge(self) -> int:
         return int(np.asarray(self.own["charge_state"])[0, OWNER])
+
+    def last_blast(self) -> int:
+        """The tick of the last blast of a charge, of any player."""
+        return int(np.asarray(self.own["blast_tick"])[0, -4])
 
     def kill(self, who: int) -> None:
         for name, value in (("alive", False), ("health", 0.0)):
@@ -186,6 +190,35 @@ def test_a_charge_on_a_cache_destroys_it_and_one_far_away_or_of_a_defender_does_
     assert _cache_after_the_blast(0.0, 1) == (200.0, 0)
 
 
+@pytest.mark.parametrize(("who", "walls", "set_off"), [(FOE, (), True), (MATE, (), False), (FOE, (WALL,), False)])
+def test_the_blast_of_an_enemy_sets_a_charge_off_and_that_of_a_mate_or_behind_a_wall_does_not(
+    who: int, walls: tuple[tuple[float, ...], ...], set_off: bool
+) -> None:
+    world = World(boxes=walls)
+    world.lay()
+    world.lay(500.0, who)
+    world.blow(who)
+    before = world.last_blast()
+    assert world.charge() == (HIT if set_off else LYING)
+    world.step(ticks(grenadeenv.HIT_FUSE) - 1)
+    assert world.charge() == (HIT if set_off else LYING)
+    world.step()
+    assert world.charge() == (NO_CHARGE if set_off else LYING)
+    assert world.last_blast() == before + (ticks(grenadeenv.HIT_FUSE) if set_off else 0)
+
+
+def test_a_charge_that_a_blast_set_off_is_gone_when_its_owner_dies_first() -> None:
+    world = World()
+    world.lay()
+    world.lay(500.0, FOE)
+    world.blow(FOE)
+    before = world.last_blast()
+    world.step(ticks(grenadeenv.HIT_FUSE) - 2)
+    world.kill(OWNER)
+    world.step(4)
+    assert (world.charge(), world.last_blast()) == (NO_CHARGE, before)
+
+
 def test_a_player_can_blow_themselves_up_and_hurts_a_mate_less() -> None:
     world = World({OWNER: 300.0, MATE: -300.0, FOE: 7000.0})
     world.lay()
@@ -233,6 +266,23 @@ def test_a_thrown_charge_lands_near_its_target_and_leaves_the_hand_free() -> Non
     world.batch.state["throw_request_kind"] = jnp.asarray([[0, -1, -1]])
     world.step()
     assert int(np.asarray(world.own["count"])[0, OWNER, 0]) == 0
+
+
+def test_a_press_ordered_right_after_the_throw_waits_for_the_trigger_only() -> None:
+    world = World({OWNER: float(_strip().areas[0].center[0]), FOE: 300.0})
+    world.batch.state["throw_request_kind"] = jnp.asarray([[C4, -1, -1]])
+    world.batch.state["throw_request_area"] = jnp.asarray([[_strip().areas[0].id, -1, -1]])
+    world.step()
+    thrown_at = int(np.asarray(world.own["command_tick"])[0, -3])
+    for _ in range(ticks(3.0)):
+        if world.charge() == LYING:
+            break
+        world.step()
+    ready = thrown_at + ticks(grenadeenv.CHARGE_RELEASE) + ticks(grenadeenv.TRIGGER_READY)
+    assert world.batch.tick < ready, "it lies before the trigger is ready"
+    world.trigger()
+    world.step(ticks(3.0))
+    assert world.last_blast() == ready + FUSE_TICKS
 
 
 def test_a_thrower_who_dies_before_the_landing_leaves_no_charge() -> None:
