@@ -14,6 +14,7 @@ echo "local PYTEST_REMOTE=$PYTEST_REMOTE $*"
 INNER
 cat >"$work/bin/rsync" <<'INNER'
 #!/bin/sh
+echo "$*" >"$FAKE_LOG.rsync"
 exit "${FAKE_RSYNC:-0}"
 INNER
 cat >"$work/bin/git" <<INNER
@@ -24,7 +25,10 @@ INNER
 cat >"$work/bin/ssh" <<'INNER'
 #!/usr/bin/env bash
 last=${*: -1}
-[[ $last == *pytest-remote-inner.sh* ]] || exit 0
+if [[ $last != *pytest-remote-inner.sh* ]]; then
+	echo "$last" >"$FAKE_LOG.checkout"
+	exit 0
+fi
 echo "remote $last"
 if [[ -n ${FAKE_HANG:-} ]]; then
 	: >"$FAKE_HANG"
@@ -36,7 +40,7 @@ INNER
 chmod +x "$work"/bin/* "$work"/repo/scripts/agents/*
 echo runner@example >"$work/runner"
 cd "$work/repo"
-export PATH="$work/bin:$PATH" TMPDIR="$work/tmp" PYTEST_REMOTE_FILE="$work/runner"
+export FAKE_LOG="$work/log" PATH="$work/bin:$PATH" TMPDIR="$work/tmp" PYTEST_REMOTE_FILE="$work/runner"
 
 fail() {
 	echo "FAIL: $1" >&2
@@ -53,6 +57,9 @@ went() { grep -q "^$1 " "$work/out" || fail "$2: not a $1 run"; }
 run tests/sim/test_a.py -k 'one or two'
 went remote "a simulator test"
 grep -qF 'one\\\ or\\\ two' "$work/out" || fail "the -k expression was split"
+# The copy counts as used from the checkout on: the runner removes worktrees with an old time.
+grep -q 'git checkout .* && touch \.' "$work/log.checkout" || fail "the checkout does not set the folder's time"
+grep -qE -- '(^| )-O ' "$work/log.rsync" || fail "the copy sets the folder's time to that of the source"
 run -q -p no:cacheprovider tests/sim/test_a.py::test_b
 went remote "a run with a plugin option"
 FAKE_STATUS=1 run tests/sim
