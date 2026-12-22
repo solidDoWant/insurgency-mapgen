@@ -39,7 +39,6 @@ What this model does not settle, with the value used (the design lists them as n
 
 from __future__ import annotations
 
-import math
 from typing import Any, Final, NamedTuple
 
 import jax
@@ -47,12 +46,11 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import kit_values, theater_reads
-from mapgen.sim.guns import GUNS
+from mapgen.sim.guns import GUNS, TICK_RATE, tick_count
 
 # The turn that a kick gives the view over the 0.1 s it lasts at 64 ticks a second: a full kick, and a kick that the
 # next round (6 ticks later) replaces.
 KICK_FULL: Final = 1.8496
-TICK_RATE: Final = 64
 KICK_TIME: Final = 0.1
 
 
@@ -61,7 +59,7 @@ def replaced_turn(cycle: float) -> float:
     `cycle` seconds. The next round comes on the first tick at or after the cycle, so the kick runs for n ticks, and
     each tick turns the view by w = s * (2 - s) with s = 10 * min(tick time, time left). From 7 ticks on the kick is
     over and the turn is `KICK_FULL`."""
-    ticks = max(1, math.ceil(cycle * TICK_RATE - 1e-6))
+    ticks = max(1, int(tick_count(cycle)))
     frame = 1.0 / TICK_RATE
     left, total = KICK_TIME, 0.0
     for _ in range(ticks):

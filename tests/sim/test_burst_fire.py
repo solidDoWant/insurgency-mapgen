@@ -313,7 +313,8 @@ def test_the_drawn_gun_table_holds_the_perturbed_burst_values() -> None:
     table = level0weapons.episode_guns(index, jnp.asarray(factors))
     # 3 rounds times 1.5 is 4.5, which rounds half to even; 0.1 s times 2.
     assert int(table.burst_rounds[0]) == 4
-    assert float(table.burst_delay[0]) == pytest.approx(0.2)
+    # 0.2 s is 12.8 game ticks of 1/64 s, so the gun waits 13.
+    assert float(table.burst_delay[0]) == pytest.approx(13 / 64)
     assert bool(table.burst_only[0])
     plain = level0weapons.episode_guns(index, jnp.ones(len(names), jnp.float32))
     assert int(plain.burst_rounds[0]) == 3

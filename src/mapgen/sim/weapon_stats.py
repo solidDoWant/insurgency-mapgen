@@ -526,7 +526,11 @@ def gun(doc: Mapping[str, Any], configured: Configured) -> Gun:
     if base.cycle is None:
         # Interim, as the reloads: a pump or bolt weapon's time between shots is measured, not in the theater.
         source_rpm = float(doc["weapons"].get(source, {}).get("values", {}).get("rounds_per_minute", 0.0))
-        base = replace(base, cycle=60.0 / source_rpm if source_rpm > 0 else MEASURED[source].cycle)
+        base = (
+            replace(base, cycle=60.0 / source_rpm, cycle_measured=False)
+            if source_rpm > 0
+            else replace(base, cycle=MEASURED[source].cycle, cycle_measured=True)
+        )
     # The stand-in's holster is a column of its table row, which the measured row does not carry.
     measured = {name: replace(row_, holster=GUNS[name].holster) for name, row_ in MEASURED.items()}
     (played,) = kits.kit_guns([weapon], {**measured, weapon: base}, sources=sources)

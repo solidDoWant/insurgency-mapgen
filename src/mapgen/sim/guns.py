@@ -58,6 +58,22 @@ from mapgen.sim import theater_values, weapon_timings
 
 Choice = Literal["fullest", "next"]
 
+# The server's ticks a second: the game acts on a time at the first tick at or after it.
+TICK_RATE: Final = 64
+
+
+def tick_count(seconds: Any) -> Any:
+    """The server ticks from an event to the first tick at or after `seconds` later (a number or a JAX array). A time
+    within float error of a whole tick is that tick."""
+    # Floor division rounds a Python number and a traced array alike.
+    return 0.0 - (1e-6 - seconds * TICK_RATE) // 1
+
+
+def whole_ticks(seconds: Any) -> Any:
+    """`seconds` rounded up to whole server ticks. A round leaves only on a tick, and the next attack time counts from
+    the tick that fired, so no remainder carries over to the next round."""
+    return tick_count(seconds) / TICK_RATE
+
 
 @dataclass(frozen=True)
 class Gun:
@@ -86,6 +102,10 @@ class Gun:
     `burst_rounds`: the rounds one trigger pull fires in burst mode (0: the weapon has no burst mode), and
     `burst_delay` the seconds from its last round until the next burst may start. `burst_only`: burst is the
     weapon's only fire mode. See `mapgen.sim.jaxguns` for how a burst plays.
+
+    `cycle` and `burst_delay` are the theater's numbers, which a bot reads; a gun plays them in whole server ticks
+    (`played_cycle`, `played_burst_delay`). `cycle_measured`: `cycle` is a time measured in the game, so it already
+    holds the wait for the tick and plays as it is.
 
     `no_interrupt`: a round-by-round load always runs to its end; a fire press does not stop it.
     """
@@ -121,6 +141,19 @@ class Gun:
     # The weapon has a semi-automatic mode (one round per press), and semi is its only mode.
     has_semi: bool = False
     semi_only: bool = False
+    cycle_measured: bool = False
+
+    @property
+    def played_cycle(self) -> float | None:
+        """The seconds between two rounds of a held trigger."""
+        if self.cycle is None or self.cycle_measured:
+            return self.cycle
+        return float(whole_ticks(self.cycle))
+
+    @property
+    def played_burst_delay(self) -> float:
+        """The seconds from the last round of a burst until the next burst may start."""
+        return float(whole_ticks(self.burst_delay))
 
     def missing(self) -> tuple[str, ...]:
         """The fields the engagement model needs that are not measured yet."""
@@ -269,6 +302,7 @@ def _rounds(
         interrupt=interrupt,
         rack=rack,
         no_interrupt=no_interrupt,
+        cycle_measured=True,
     )
 
 
@@ -286,6 +320,7 @@ MEASURED: Final[dict[str, Gun]] = {
         chamber_time=0.0,
         interrupt=0.953,
         rack=2.1718,
+        cycle_measured=True,
     ),
     "weapon_m40a1": Gun(
         cycle=1.7677,
@@ -297,6 +332,7 @@ MEASURED: Final[dict[str, Gun]] = {
         chamber_time=0.0,
         interrupt=1.515,
         rack=2.9687,
+        cycle_measured=True,
     ),
     # Measured under the TUG theater (ops-logs 3141, check-1 and check-2): the bolt rifles and the other pump
     # shotguns. `weapon_enfield` and `weapon_ksg` fire at about the semi-auto rate, not at a bolt or pump
@@ -487,6 +523,8 @@ def table_row(
         got = values.get(key)
         return int(got) if isinstance(got, float | int) else None
 
+    # A round-by-round row's cycle is the engine's own: a semi-auto tube gun fires slower than its theater rate.
+    measured = own.cycle is not None and (own.round_by_round or rpm <= 0)
     modes = doc["weapons"][weapon]["fire_modes"]
     bursts = "burst" in modes
     timings = weapon_timings.apply(
@@ -499,8 +537,8 @@ def table_row(
         rack=timings["rack"],
         draw=timings["draw"],
         holster=_HOLSTERS.get(weapon),
-        # A round-by-round row's cycle is the engine's own: a semi-auto tube gun fires slower than its theater rate.
-        cycle=own.cycle if own.round_by_round and own.cycle is not None else (60.0 / rpm if rpm > 0 else own.cycle),
+        cycle=60.0 / rpm if rpm > 0 and not measured else own.cycle,
+        cycle_measured=measured,
         magazine=count("ammo_clip/clip_max_rounds"),
         spares=count("ammo_clip/clip_default"),
         round_by_round=feed,
@@ -563,6 +601,7 @@ __all__ = [
     "PISTOLS",
     "TABLE_FILE",
     "TABLE_SHA256",
+    "TICK_RATE",
     "TUG_TIMES",
     "Choice",
     "Gun",
@@ -571,4 +610,6 @@ __all__ = [
     "table_row",
     "theater_cycle",
     "theater_spread",
+    "tick_count",
+    "whole_ticks",
 ]

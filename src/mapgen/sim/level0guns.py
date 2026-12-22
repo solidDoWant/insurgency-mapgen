@@ -119,6 +119,8 @@ def launcher_gun(row: str) -> Gun:
         tactical=reload,
         empty=reload,
         spread=math.radians(values["spread_angle"]),
+        # The reload time, not a fire cycle of the theater: it plays as it is.
+        cycle_measured=True,
     )
 
 
@@ -239,10 +241,11 @@ def partial_start(tables: GunTables, g: dict[str, Any], share: float, key: Any, 
 def run_dry_seconds(gun: Gun) -> float:
     """Seconds a gun held on the trigger takes to empty its magazine and reload it empty (on the order to reload),
     plus a second to fire again: the shortest episode in which running dry is part of the play."""
-    assert gun.cycle is not None
+    cycle = gun.played_cycle
+    assert cycle is not None
     assert gun.magazine is not None
     empty = gun.empty if gun.empty is not None else 0.0
-    return float(gun.cycle * gun.magazine + empty + 1.0)
+    return float(cycle * gun.magazine + empty + 1.0)
 
 
 def tick(

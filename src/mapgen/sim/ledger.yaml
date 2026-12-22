@@ -585,11 +585,11 @@ rows:
     used_by: [level1]
     owner: "#4026"
   - id: w1.fire_cycle
-    rule: "A living agent with a round in its clip and no reload under way fires while it holds the trigger. Rounds follow one fire cycle apart, and several can leave in one 0.1 s tick."
-    source: placeholder
-    value: "Theater: cycle = 60 / rounds per minute. Measured in the game for bolt, pump and round-by-round guns. The theater cycle of `weapon_doi2ins_m1897` is a placeholder of 0.06 s, against 0.7794 s measured. The simulator plays the measured value. Production, which feeds theater values, still gets 0.06 s for it."
+    rule: "A living agent with a round in its clip and no reload under way fires while it holds the trigger. Rounds follow one fire cycle apart, rounded up to a whole game tick of 1/64 s, and several can leave in one 0.1 s tick."
+    source: engine
+    value: "Theater: cycle = 60 / rounds per minute, rounded up to a whole game tick by `guns.whole_ticks`. `CINSWeaponBallistic::FireBullet` carries no remainder over. `weapon_ump45` measured 0.1093 s (7 ticks). A measured cycle is not rounded. Measured in the game for bolt, pump and round-by-round guns. The theater cycle of `weapon_doi2ins_m1897` is a placeholder of 0.06 s, against 0.7794 s measured. The simulator plays the measured value. Production, which feeds theater values, still gets 0.06 s for it."
     implemented_at: [mapgen.sim.jaxguns.gun_tick]
-    engine_check: none
+    engine_check: tests/sim/test_fire_interval.py::test_a_held_trigger_fires_at_the_interval_the_game_measured
     parity_case: fire_cycle
     used_by: [level0, level1, level2]
     owner: "#4024, #3703"
@@ -603,9 +603,9 @@ rows:
     used_by: [level0, level1, level2]
     owner: "#3927"
   - id: w3.burst_fire
-    rule: "A trigger pull starts a burst of rounds one cycle apart, then a wait before the next burst."
+    rule: "A trigger pull starts a burst of rounds one cycle apart, then a wait before the next burst. The wait replaces the cycle after the last round."
     source: engine
-    value: "2 extra rounds and 0.1 s delay by default. Only level 0 fires bursts. Burst against single-shot impact spread is not measured."
+    value: "2 extra rounds and 0.1 s delay by default. The cycle and the delay are rounded up to whole game ticks. Only level 0 fires bursts. Burst against single-shot impact spread is not measured."
     implemented_at: [mapgen.sim.jaxguns._burst_trigger, mapgen.sim.level0guns.observe_burst]
     engine_check: none
     parity_case: burst_fire

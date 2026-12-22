@@ -2373,11 +2373,11 @@ class JaxEngagement:
             # The secondaries' damage rows follow the primaries', in the order of their catalogue rows.
             self._bullets = BulletHits(
                 bullet_weapons,
-                [float(g.cycle or 0.0) for g in guns],
+                [float(g.played_cycle or 0.0) for g in guns],
                 theater=theater,
                 suppression=suppression,
                 spare_weapons=[name for name, _ in spares],
-                spare_cycles=[float(gun.cycle or 0.0) for _, gun in spares],
+                spare_cycles=[float(gun.played_cycle or 0.0) for _, gun in spares],
                 pellet_slots=[
                     max(g.pellets, 1 if second is None else second.pellets)
                     for g, second in zip(guns, self.secondaries or (None,) * len(guns), strict=True)
