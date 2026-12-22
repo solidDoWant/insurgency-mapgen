@@ -9,15 +9,19 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.cacheattack import NEAREST_CACHE_THROW
+from mapgen.sim.explosives import build_tables
 from mapgen.sim.level1cache import cache_round, cache_sites
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env, Level1EnvError
 from mapgen.sim.level1exam import Outcome, Task, give_orders, group_inputs, scripted_benchmark
 from mapgen.sim.level1policy import ScriptedLevel1Policy
+from mapgen.sim.map import SimMap
 from tests.sim.level0_shared import quick_compiles
 from tests.sim.test_level1env import _config, _region_map, _tables
 
 SECONDS = 25.0
+NO_MESH = CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int))
 
 
 def _cache_config(**kw: Any) -> Level1Config:
@@ -25,8 +29,21 @@ def _cache_config(**kw: Any) -> Level1Config:
     return replace(config, episode_seconds=SECONDS, opponents="passive")
 
 
-def _tasks() -> tuple[Task, Task]:
-    site = cache_sites(_region_map())[-1]
+def _wider(sim: SimMap, times: float) -> SimMap:
+    """`sim` with every distance on the ground `times` as long, so that the shooter of a rocket stands clear of it."""
+
+    def far(point: Any) -> Any:
+        return (point[0] * times, point[1] * times, point[2])
+
+    return replace(
+        sim,
+        areas=tuple(replace(a, center=far(a.center), corners=tuple(map(far, a.corners))) for a in sim.areas),
+        edges=tuple(replace(e, distance=e.distance * times, seconds=e.seconds * times) for e in sim.edges),
+    )
+
+
+def _tasks(sim: SimMap | None = None) -> tuple[Task, Task]:
+    site = cache_sites(_region_map() if sim is None else sim)[-1]
     return Task("take", site, 0.5, cache=True), Task("hold", site, 0.5, cache=True)
 
 
@@ -67,6 +84,23 @@ def test_attackers_destroy_a_cache_from_a_distance_and_win() -> None:
     assert (nearest > NEAREST_CACHE_THROW / 2).all()
     # The game ends with the cache: nobody plays on.
     assert outcome.env.time < SECONDS
+
+
+def test_attackers_destroy_a_cache_with_rockets_and_live() -> None:
+    wide = _wider(_region_map(), 2.5)
+    tasks = _tasks(wide)
+    # No frag: only the launcher round that each attacker of a cache round carries, and the new ones from its zone.
+    config = replace(_cache_config(kit=(("smoke", 1),)), episode_seconds=90.0, rounds=8)
+    sim, config = cache_round(wide, config, tasks)
+    with quick_compiles():
+        env = Level1Env(sim, config, 5, explosive_tables=build_tables(wide, NO_MESH))
+        outcome, nearest = _game(env, tasks)
+    score, _, _ = outcome.scores()
+    alive = np.asarray(env.batch.state["alive"])[:, env.batch.team == LEARNER_TEAM].all(axis=-1)
+    # A rocket flies hundreds of units off its aim at this distance, so not every round is won in time.
+    assert score.mean() >= 0.5
+    assert alive.mean() >= 0.75
+    assert (nearest > 1000.0).all()
 
 
 def test_attackers_without_an_explosive_lose_even_when_they_stand_at_the_cache() -> None:
