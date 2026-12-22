@@ -84,10 +84,10 @@ def test_outside_the_measured_distances_the_hold_is_the_one_at_their_end() -> No
 
 
 @pytest.mark.parametrize("tick", [1 / 60, 1 / 15])
-@pytest.mark.parametrize("distance", [60.0, 100.0, 250.0, 300.0, 1000.0])
-def test_two_errors_at_one_target_agree_for_as_long_as_those_of_people(distance: float, tick: float) -> None:
-    errors = _errors(DEFAULT_KNOBS.aim_spread, distance, tick)
-    hold = aim_hold_at(distance)
+@pytest.mark.parametrize("part", HOLDS)
+def test_two_errors_at_one_target_agree_for_as_long_as_those_of_people(part: str, tick: float) -> None:
+    people = _values(part)
+    errors, hold = _errors(DEFAULT_KNOBS.aim_spread, people["distance"]["value"], tick), people["seconds"]["value"]
     for seconds in (0.2, 0.6, 1.2):
         kept = (errors[round(seconds / tick)] == errors[0]).all(axis=-1).mean()
         assert kept == pytest.approx(math.exp(-seconds / hold), abs=0.05)
