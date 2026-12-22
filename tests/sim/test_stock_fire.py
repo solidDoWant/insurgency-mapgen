@@ -6,6 +6,7 @@ The simulated bot differs from the game's in some cells, for a reason nobody kno
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -118,7 +119,7 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
     game, crouched, share = golden["expected"], 2 * low > shots, CROUCHED[light, distance]
     parts = [(share, crouched), (1.0 - share, ~crouched)]
     rate = sum(part * hits[who].sum() / shots[who].sum() for part, who in parts)
-    error = float(np.hypot(*(part * _two_errors(hits[who], shots[who]) for part, who in parts)))
+    error = math.hypot(*(part * _two_errors(hits[who], shots[who]) for part, who in parts))
     agrees = abs(rate - game) <= golden["tolerance"]
     known = KNOWN_GAPS.get((light, distance))
     if known is None:
