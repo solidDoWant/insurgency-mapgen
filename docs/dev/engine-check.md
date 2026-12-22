@@ -83,7 +83,7 @@ To play the check with a named theater, add `"theater": "NAME"` to `options.json
 
 To measure the health lost per bullet, add `"damage": true` to `options.json`, with the theater that you want measured. The damage rows go into `measure.json`. The worker also reads the theater and writes `theater_compare.json`, the comparison of "The theater comparison" below. The comparison has only the damage rows, the fire cycle and the magazine rows, because the check measures nothing else of the theater. `"damage_armour": ["NAME", ...]` (8 names at most, with `damage`) replaces the armour items of the theater. The request can also choose what the damage lane shoots:
 
-- `"damage_weapons": ["weapon=ammo", ...]` replaces the pairs that the worker takes from the theater. Each weapon must be one that a Security class can carry, and each ammo must be in the theater.
+- `"damage_weapons": ["weapon=ammo", ...]` replaces the pairs that the worker takes from the theater. The theater must define each weapon and each ammo. A Security class does not have to list the weapon, because the plugin gives it to the puppet. If the Security classes list no weapon that fires bullets, the worker finds no pairs. The request must then set `damage_weapons`.
 - `"damage_distances": [N, ...]` (at most 4, each 1 to 3000 units) replaces the distances 300 and 3000.
 - `"damage_shots": N` (1 to 50) makes each try fire `N` shots at the chest, hit or miss. Without it, a try shoots each hit group until it hits it.
 

@@ -483,7 +483,10 @@ class DamageWork:
         if self.shots is not None and not 0 < self.shots <= MAX_DAMAGE_SHOTS:
             raise EngineCheckError(f"the damage lane takes 1 to {MAX_DAMAGE_SHOTS} shots a try: {self.shots}")
         if not self.pairs:
-            raise EngineCheckError("the damage lane has no weapon=ammo pair: no weapon of the theater has an ammo type")
+            raise EngineCheckError(
+                "the damage lane has no weapon=ammo pair: no Security class of the theater lists a weapon that "
+                "fires bullets; name the weapons in damage_weapons"
+            )
         if len(self.armour) > MAX_DAMAGE_ARMOUR:
             raise EngineCheckError(
                 f"the damage lane takes at most {MAX_DAMAGE_ARMOUR} armour items: {len(self.armour)}"
