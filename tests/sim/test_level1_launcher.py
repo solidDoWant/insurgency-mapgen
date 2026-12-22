@@ -17,6 +17,7 @@ from mapgen.sim.explosive_use import KINDS, ExplosiveFeatures
 from mapgen.sim.guns import GUNS
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxmotor import IntentArrays
+from mapgen.sim.launcher_flight import KIT_LAUNCHERS
 from mapgen.sim.level0hook import Level0Hook, Level0Switches, scripted_level0
 from mapgen.sim.level0io import Level0Input
 from mapgen.sim.level0order import Order
@@ -174,6 +175,22 @@ def test_the_hands_go_through_the_measured_times_of_the_launcher() -> None:
     # The gun is away after 0.5 s and the launcher out 1 s later; the shot is seen a step later, then 2 s of reload.
     assert shown == [15, 36]
     assert not bool(hands.out[0])
+
+
+def test_each_bot_takes_out_the_launcher_of_its_kit_in_its_own_time() -> None:
+    times = level0launcher.kit_times()
+    hands = level0launcher.step(
+        level0launcher.fresh((2,)),
+        times,
+        wants=jnp.array([True, True]),
+        held=jnp.array([1, 1]),
+        free=jnp.array([True, True]),
+        now=jnp.float32(0.0),
+        holster=jnp.array([0.5, 0.5]),
+    )
+    alone = [level0launcher.times_of(name).take_out for name in KIT_LAUNCHERS]
+    assert alone[0] != alone[1]
+    np.testing.assert_allclose(np.asarray(hands.until), [0.5 + t for t in alone], rtol=1e-6)
 
 
 class _Pressed(NamedTuple):

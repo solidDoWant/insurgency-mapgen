@@ -78,6 +78,7 @@ from mapgen.sim.fire import fire_values as fire_values_of
 from mapgen.sim.flash import FLASH_RADIUS, facing_side, flash_peaks, flash_stops
 from mapgen.sim.jaxsuppression import FLASH_RISE, FLASH_SIDE_SHARES
 from mapgen.sim.launcher_flight import (
+    RoundValues,
     fly,
     round_values,
     spread_degrees,
@@ -567,10 +568,10 @@ class ExplosiveSettings:
             table["last_position"] = np.full((rounds, agents, 3), np.nan, dtype=np.float64)
         return table
 
-    def flight_values(self) -> tuple[float, float, float, float, float, float, float]:
-        """The launcher round's (start speed, acceleration, top speed, gravity, arm delay)."""
-        assert self.round is not None
-        r = self.round
+    def flight_values(self, played: RoundValues | None = None) -> tuple[float, ...]:
+        """The numbers of `fly` for the launcher round `played` (the hook's own one by default)."""
+        r = self.round if played is None else played
+        assert r is not None
         return (r.start_speed, r.acceleration, r.top_speed, r.gravity, r.arm_delay, r.drag, r.appear_delay)
 
     def wobbles(self) -> int:
@@ -592,6 +593,7 @@ class ExplosiveSettings:
         solid: Any = None,
         passed: Any = None,
         aimed: tuple[Any, Any] | None = None,
+        values: Any = None,
     ) -> tuple[Any, Any, Any, Any, Any]:
         """Fire a launcher round from a player at `position` (feet) at `aim_point`, with the aim error knob
         `aim_spread` (degrees): the stop tick of its flight, point, area, armed flag and speed
@@ -602,13 +604,14 @@ class ExplosiveSettings:
         the places that are open by `passed`.
 
         `aimed` is the eye (3) and the view direction (3, a unit vector) of a shooter that aims for itself: where the
-        direction is finite, the round leaves from that eye along it, with no hold-over and no aim error on top."""
+        direction is finite, the round leaves from that eye along it, with no hold-over and no aim error on top.
+        `values` are the numbers of the shooter's own round (`flight_values`, the default)."""
         rects, heights, sight, times, grid = geometry
         eye = position + xp.asarray([0.0, 0.0, EYE_HEIGHT], dtype=position.dtype)
         line = aim_point - eye
         distance = xp.maximum(xp.linalg.norm(line), 1.0)
         # The shooter holds over for the round's drop on the way (its leaf sight): the drop at the start speed.
-        values = xp.asarray(self.flight_values(), dtype=times.dtype)
+        values = xp.asarray(self.flight_values() if values is None else values, dtype=times.dtype)
         held = distance / values[0]
         line = line + xp.asarray([0.0, 0.0, 1.0], dtype=times.dtype) * (0.5 * values[3] * held**2)
         direction = line / xp.linalg.norm(line)

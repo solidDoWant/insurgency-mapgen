@@ -41,6 +41,7 @@ from mapgen.sim.jaxbullets import BulletRows
 from mapgen.sim.jaxdrops import GUN_SLOTS, NO_LIMIT
 from mapgen.sim.kit_draw import DrawnGun, DrawnKit, DrawSettings, Pool
 from mapgen.sim.kits import with_extra
+from mapgen.sim.launcher_flight import KIT_LAUNCHERS
 from mapgen.sim.level0loadout import ARMOUR_ITEMS
 
 # The simulator's kind of each explosive. The grenades of one kind play alike.
@@ -93,6 +94,7 @@ class KitTable:
     kits: tuple[DrawnKit, ...]
     kit_guns: np.ndarray[Any, Any]  # K x MAX_GUNS catalogue rows, -1 for none; the first is the gun in hand
     explosives: np.ndarray[Any, Any]  # K x len(ALL_KINDS)
+    launchers: np.ndarray[Any, Any]  # K: which of `launcher_flight.KIT_LAUNCHERS` it holds, 0 with none
     armour: np.ndarray[Any, Any]  # K x G damage factors
     weights: np.ndarray[Any, Any]  # K: what the kit weighs, for how its bearer speeds up and stops
     night_vision: np.ndarray[Any, Any]  # K: whether the kit has night vision goggles
@@ -149,6 +151,7 @@ def padded(t: KitTable, pellets: int) -> KitTable:
         slots=rows(t.slots, len(more)),
         kit_guns=rows(t.kit_guns, kits),
         explosives=rows(t.explosives, kits),
+        launchers=rows(t.launchers, kits),
         armour=rows(t.armour, kits),
         capacity=rows(t.capacity, kits),
         kit_class=np.concatenate([t.kit_class, np.full(kits, -1, np.int32)]),
@@ -297,6 +300,7 @@ def table(pool: Pool, kits: Sequence[DrawnKit], lives: np.ndarray[Any, Any], bud
     ammo: list[str] = [weapon_stats.configure(pool.stats, _ANY_GUN).ammo or ""]
     kit_guns = np.full((len(kits), weapon_slots.MAX_GUNS), -1, np.int32)
     explosives = np.zeros((len(kits), len(ALL_KINDS)), np.int32)
+    launchers = np.zeros(len(kits), np.int32)
     for k, kit in enumerate(kits):
         places: dict[str, int] = {}
         for i, gun in enumerate(kit.guns):
@@ -315,6 +319,8 @@ def table(pool: Pool, kits: Sequence[DrawnKit], lives: np.ndarray[Any, Any], bud
         for name, count in kit.explosives:
             if name in KIND_OF:
                 explosives[k, ALL_KINDS.index(KIND_OF[name])] += count
+                if name in KIT_LAUNCHERS:
+                    launchers[k] = KIT_LAUNCHERS.index(name)
             elif name not in kit_draw.NOT_PLAYED:
                 raise kit_draw.KitDrawError(f"no rule for the explosive {name!r}")
     return KitTable(
@@ -325,6 +331,7 @@ def table(pool: Pool, kits: Sequence[DrawnKit], lives: np.ndarray[Any, Any], bud
         kits=tuple(kits),
         kit_guns=kit_guns,
         explosives=explosives,
+        launchers=launchers,
         slots=np.asarray(
             [-1, *(GUN_SLOTS.index(weapon_slots.slot_of(pool.slots, gun.weapon)) for gun, _ in rows)], np.int32
         ),
