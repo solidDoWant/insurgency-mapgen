@@ -160,6 +160,7 @@ GAITS = {
     "crawl": world.Gait(RUN_SPEED, prone_for=60.0),
     "rise": world.Gait(RUN_SPEED, prone_for=0.4),
     "prone_fire": world.Gait(RUN_SPEED, prone_for=60.0, fire=True),
+    "slide": world.Gait(SPRINT_SPEED, slide=True),
 }
 GAIT_GOAL: Point = (192.0, 288.0, 0.0)
 
@@ -207,6 +208,11 @@ def _drop_drift(level: str) -> float:
 def _ladder_mounts(level: str) -> float:
     """The height up a ladder 7.5 s after the first move: the walker falls off its top and climbs it again."""
     return float(course.of(level)["ladder"].positions[74, 2])
+
+
+def _ladder_not_looked_at(level: str) -> float:
+    """The height reached by a bot that walks at the ladder and looks at a right angle to it: it does not get on."""
+    return float(course.of(level)["ladder_aside"].positions[:40, 2].max())
 
 
 def _ladder_climb(level: str) -> float:
@@ -741,6 +747,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "window_throw": (_window_throw, 1.0),
     "side_walk_distance": (_side_walk, 1.0),
     "sprint_distance": (functools.partial(_gait, "sprint", 10), 1.0),
+    "slide_distance": (functools.partial(_gait, "slide", 5), 1.0),
     "crawl_distance": (functools.partial(_gait, "crawl", 15), 1.0),
     "prone_rise_distance": (functools.partial(_gait, "rise", 25), 1.0),
     "prone_fire_distance": (functools.partial(_gait, "prone_fire", 15), 1.0),
@@ -756,6 +763,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "landing_view": (_landing_view, 0.01),
     "drop_drift": (_drop_drift, 1.0),
     "ladder_height": (_ladder_mounts, 1.0),
+    "ladder_not_looked_at_height": (_ladder_not_looked_at, 1.0),
     "ladder_climb_steps": (_ladder_climb, 0.0),
     "step_height": (_step_height, 0.5),
     "players_block": (_players_block, 3.0),
@@ -883,9 +891,10 @@ GUN_RULES = (
 # Level 2 fires through level 1's engagement (`JaxEngagement`), so its cases would play the same code again.
 DUEL_RULES = ("duel_first_gun_earlier", "duel_second_gun_earlier", "duel_same_moment")
 ROUND_RULES = ("spread_cone", "aim_error", "rounds_in_one_step", "shotgun_pellets", *DUEL_RULES)
-# Level 2's bots get no sprint and no prone order from their skills.
+# Level 2's bots get no sprint and no prone order from their skills, and so no slide.
 GAIT_RULES = (
     "sprint_distance",
+    "slide_distance",
     "crawl_distance",
     "prone_rise_distance",
     "prone_fire_distance",
@@ -904,6 +913,7 @@ RECOIL_RULES = (
 NO_LEVEL_2: dict[str, str] = {
     **dict.fromkeys(GAIT_RULES, "no skill of level 2 gives a sprint or prone order"),
     **dict.fromkeys(("landing_view",), "a bot of level 2 reads no view"),
+    "ladder_not_looked_at_height": "a bot of level 2 turns its own view along its walk",
     **dict.fromkeys(GUN_RULES, "a bot of level 2 fires and reloads by its scripted skills, not on an order"),
     **dict.fromkeys(
         ROUND_RULES, "level 2 fires through level 1's engagement, so a case would play the same code again"
@@ -957,6 +967,7 @@ MOVE_RULES = (
     "drop_landing_steps",
     "drop_drift",
     "ladder_height",
+    "ladder_not_looked_at_height",
     "ladder_climb_steps",
     "wade_distance",
     "deep_wade_distance",

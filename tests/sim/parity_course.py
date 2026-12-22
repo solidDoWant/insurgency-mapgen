@@ -83,6 +83,7 @@ ROUTES: Final[dict[str, Route]] = {
     # The case `drop_drift` still plays on a map of its own: here the scripted bots land elsewhere than level 0's.
     "drop": Route((SPACING, CLIFF_ROW * SPACING, PLATEAU), (2 * SPACING, CLIFF_ROW * SPACING, 0.0)),
     "ladder": _up(LADDER_ROW),
+    "ladder_aside": _up(LADDER_ROW)._replace(across=True),
     "low_step": _up(STEP_ROW),
     "high_step": _up(WALL_ROW),
     "wade": Route((0.0, SPACING, 0.0), (2 * SPACING, SPACING, 0.0)),

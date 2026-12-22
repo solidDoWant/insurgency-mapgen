@@ -128,6 +128,8 @@ class OwnTrack:
         self.primitive_since = np.zeros(shape, np.float32)
         self.primitive_hold = np.zeros(shape, np.float32)
         self.sprint_time = np.zeros(shape, np.float32)
+        # The same from the order on, also while the bot still speeds up.
+        self._sprint_ordered = np.zeros(shape, np.float32)
         # The last time the bot had sprinted up to, as in `level0hook.Level0Carry`: -1 before any sprint of its life.
         self.sprinted_at = np.full(shape, -1.0, np.float32)
         # The pickup state level 0 reported last (`report_pickup`).
@@ -157,9 +159,12 @@ class OwnTrack:
         self.crouch = crouch
         self.speed = (np.asarray(moved) / dt).astype(np.float32)
         sprinting = self.speed > SPRINT_ABOVE
-        self.sprint_time = np.where(sprinting, self.sprint_time + dt, 0.0).astype(np.float32)
+        ordered = (np.asarray(orders.speed) > SPRINT_ABOVE) & ~crouch & (self.speed > 0)
+        self._sprint_ordered = np.where(ordered | sprinting, self._sprint_ordered + dt, 0.0).astype(np.float32)
+        self.sprint_time = np.where(sprinting, self._sprint_ordered, 0.0).astype(np.float32)
         if died is not None:
             self.sprint_time = np.where(died, 0.0, self.sprint_time).astype(np.float32)
+            self._sprint_ordered = np.where(died, 0.0, self._sprint_ordered).astype(np.float32)
             self.sprinted_at = np.where(died, -1.0, self.sprinted_at).astype(np.float32)
         self.sprinted_at = np.where(self.sprint_time > 0, now, self.sprinted_at).astype(np.float32)
         self.lowered_until = np.where(sprinting, now + RAISE_SECONDS, self.lowered_until).astype(np.float32)

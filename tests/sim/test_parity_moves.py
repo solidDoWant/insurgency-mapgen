@@ -10,7 +10,8 @@ from tests.sim import test_parity_guard as guard
 
 # The rules of how a bot moves, which level 1's scripted team and level 2's scripted defenders obey too. A bot of
 # theirs has no view of its own to hold at a right angle to its walk.
-BOT_RULES = tuple(rule for rule in guard.MOVE_RULES if rule != "side_walk_distance")
+LOOKS_ASIDE = ("side_walk_distance", "ladder_not_looked_at_height")
+BOT_RULES = tuple(rule for rule in guard.MOVE_RULES if rule not in LOOKS_ASIDE)
 
 
 @pytest.mark.parametrize(("rule", "level"), guard.cases((*guard.MOVE_RULES, *guard.MAP_RULES)))

@@ -253,14 +253,24 @@ rows:
     switch: {level0: lean}
     owner: "#50"
   - id: stance.slide
-    rule: A sprint followed by crouch slides a measured distance and cannot fire.
+    rule: A sprint followed by crouch slides a measured distance and cannot fire. The kit's weight sets the speed and the time.
     source: measured
-    value: "136.7 units in 0.531 s"
+    value: "136.7 units in 0.531 s, measured with the stock theater. The game moves the player at 1.5 times `slide/SpeedByWeight` for the seconds in `slide/DistanceByWeight` (static read), so the measured slide has the values 180 and 0.5. The TUG theater has 240 and 0.6 at weight 60 or less, and gives no item a weight: 218.3 units in 0.631 s, at 360 units/s. Measured with the TUG theater and an M4A1: 217.6 units in 0.640 s, at 360 units/s (9 of 9 tries). A kit with a weight was not measured."
     implemented_at: [mapgen.sim.jaxmotor.slide_distance]
     engine_check: tests/sim/test_engine_value_checks.py::test_a_slide_covers_the_measured_distance_in_the_measured_seconds
-    parity_case: none
-    used_by: [level0]
-    switch: {level0: stage.features.slide}
+    parity_case: slide_distance
+    used_by: [level0, level1]
+    switch: {level0: stage.features.slide, level1: stage.features.slide}
+    owner: "#50"
+  - id: stance.slide.start
+    rule: A slide starts only 1.2 s after the order to sprint, on the ground, and not uphill.
+    source: engine
+    value: "1.2 s since the sprint began (`slide/min_sprint_time`), counted from the key, not from the sprint speed. Measured, from the sprint key to the duck key: after 1 s of running, 77 server ticks (1.203 s) slide and 76 do not; from a standstill 78 slide and 76 do not. Uphill: the hull, 1 unit up, hits something on the way of one server tick, so at the sprint speed the slope is over 12.5 degrees (static read of `CanStartSliding` and `IsSlideUpHill`). The game still starts a slide up to 0.08 s after the sprint (`slide/post_sprint_grace`; measured: 5 server ticks slide, 6 do not). At a step of 0.1 s this is the step in which the sprint stops: a slide ordered in it starts, and one step later it does not. A slide that comes to a slope later goes on in the simulator; the game ends it."
+    implemented_at: [mapgen.sim.jaxmotor.SLIDE_MIN_SPRINT]
+    engine_check: tests/sim/test_engine_value_checks.py::test_a_sprint_slides_from_the_measured_ticks_on
+    parity_case: slide_distance
+    used_by: [level0, level1]
+    switch: {level0: stage.features.slide, level1: stage.features.slide}
     owner: "#50"
   - id: fall.damage.speed
     rule: A player that lands faster than the safe speed loses health in proportion. The fatal speed takes all of it.
@@ -332,10 +342,10 @@ rows:
     source: engine
     value: "0.5, the default of `ladder_mountdot`: the least cosine between the view and the direction to the ladder, on the ground plane (static read of the server library)."
     implemented_at: [mapgen.sim.level0env.MOUNT_COSINE]
-    engine_check: tests/sim/test_ladder_heading.py::test_a_move_point_at_the_mount_angle_limit_mounts_and_one_past_it_does_not
-    parity_case: none
-    used_by: [movement, level0]
-    switch: {level0: ladder_training}
+    engine_check: tests/sim/test_ladder_heading.py::test_a_view_at_the_mount_angle_limit_mounts_and_one_past_it_does_not
+    parity_case: ladder_not_looked_at_height
+    used_by: [movement, level0, level1]
+    switch: {level0: ladder_training, level1: stage.features.climbs.ladders}
     owner: "#50"
   - id: ladder.eye_height
     rule: "The eye of a player on a ladder is 69 units above the feet for the whole climb, also when the player presses crouch."

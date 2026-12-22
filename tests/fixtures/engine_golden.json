@@ -5058,6 +5058,62 @@
       "tolerance": 0
     },
     {
+      "expected": 5,
+      "name": "slide_grace.longest_slid_ticks",
+      "reason": "operator run build-01MAFARQ7GXZNES17JC0DZFJZW (M4A1, flat ground, 1.5 s of sprint, then the sprint key up and forward held, 1 to 3 tries for each time); server ticks (1/64 s) from the first command without the sprint key to the first with the duck key; the engine check does not play these times",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 6,
+      "name": "slide_grace.shortest_failed_ticks",
+      "reason": "operator run build-01MAFARQ7GXZNES17JC0DZFJZW (M4A1, flat ground, 1.5 s of sprint, then the sprint key up and forward held, 1 to 3 tries for each time); server ticks (1/64 s) from the first command without the sprint key to the first with the duck key; the engine check does not play these times",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 76,
+      "name": "slide_start.rest.longest_failed_ticks",
+      "reason": "operator run build-01MAFAA3TTHZ29ARNB4E8SWN86 (M4A1, flat ground, from a standstill: forward and sprint pressed in one command, 2 or 3 tries for each time; 77 ticks were not played); server ticks (1/64 s) from the first command with the sprint key to the first with the duck key, read from the plugin code: one less than planned; the engine check does not play these times",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 78,
+      "name": "slide_start.rest.shortest_slid_ticks",
+      "reason": "operator run build-01MAFAA3TTHZ29ARNB4E8SWN86 (M4A1, flat ground, from a standstill: forward and sprint pressed in one command, 2 or 3 tries for each time; 77 ticks were not played); server ticks (1/64 s) from the first command with the sprint key to the first with the duck key, read from the plugin code: one less than planned; the engine check does not play these times",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 76,
+      "name": "slide_start.run.longest_failed_ticks",
+      "reason": "operator run build-01MAFB4F8G3S0AQYD6KDX3XKBW (M4A1, flat ground, 1 s of running, then the sprint key, 2 tries for each time); server ticks (1/64 s) from the first command with the sprint key to the first with the duck key; the engine check does not play these times",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 77,
+      "name": "slide_start.run.shortest_slid_ticks",
+      "reason": "operator run build-01MAFB4F8G3S0AQYD6KDX3XKBW (M4A1, flat ground, 1 s of running, then the sprint key, 2 tries for each time); server ticks (1/64 s) from the first command with the sprint key to the first with the duck key; the engine check does not play these times",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 217.6,
+      "name": "slide_tug.distance",
+      "reason": "operator run of 2026-12-22 with the TUG 3.9 theater (M4A1; the same step as slide.hold, 9 of 9 tries: 7 on flat ground, 1 down the slope, 1 with a tapped duck key); the engine check plays the stock theater",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 0.64,
+      "name": "slide_tug.seconds",
+      "reason": "operator run of 2026-12-22 with the TUG 3.9 theater (M4A1; the same step as slide.hold, 9 of 9 tries: 7 on flat ground, 1 down the slope, 1 with a tapped duck key); the engine check plays the stock theater",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
       "expected": 1.515,
       "name": "slide_thresholds.gap.shortest_slid",
       "status": "measured",

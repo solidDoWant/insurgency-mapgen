@@ -69,20 +69,31 @@ class _Ladder:
         count = self.state.area_count[0]
         return int(level0env._area_of(jnp.asarray(self.centers), count, point, 0.1))
 
-    def mounted(self, position: jax.Array, point: jax.Array, route_area: int, crouched: bool = False) -> bool:
-        """Whether a bot at `position` with move point `point`, whose route goes next to `route_area`, mounts."""
+    def mounted(
+        self,
+        position: jax.Array,
+        point: jax.Array,
+        route_area: int,
+        crouched: bool = False,
+        look: jax.Array | None = None,
+    ) -> bool:
+        """Whether a bot at `position` with move point `point`, whose route goes next to `route_area`, mounts. It looks
+        along `look`, or where it goes."""
+        to = np.asarray(point - position if look is None else look)
+        yaw = float(np.degrees(np.arctan2(to[1], to[0])))
 
         def tile(x: jax.Array) -> jax.Array:
             return jnp.broadcast_to(x, (self.batch, 2, 3))
 
         going = jnp.ones((self.batch, 2), jnp.bool_)
-        _, link, _ = jax.vmap(level0env.climb_ladders, in_axes=(level0env.EPISODE_AXES, 0, 0, 0, 0, 0))(
+        _, link, _ = jax.vmap(level0env.climb_ladders, in_axes=(level0env.EPISODE_AXES, 0, 0, 0, 0, 0, 0))(
             self.state,
             tile(position),
             tile(point),
             going,
             tile(jnp.asarray(self.centers[route_area])),
             jnp.full((self.batch, 2), crouched),
+            jnp.full((self.batch, 2), yaw, jnp.float32),
         )
         return bool(np.asarray(link[:, 0] >= 0).all())
 
@@ -117,6 +128,24 @@ def test_a_move_point_at_the_mount_angle_limit_mounts_and_one_past_it_does_not()
         turn = np.radians(degrees)
         point = ladder.foot + 10.0 * (np.cos(turn) * ladder.unit + np.sin(turn) * perpendicular)
         assert ladder.mounted(ladder.foot, point, ladder.far) == expected, degrees
+
+
+def test_a_view_at_the_mount_angle_limit_mounts_and_one_past_it_does_not() -> None:
+    ladder = _Ladder()
+    across = jnp.asarray([-float(ladder.unit[1]), float(ladder.unit[0]), 0.0])
+    straight = ladder.foot + 10.0 * ladder.unit
+    for degrees, expected in ((0.0, True), (59.0, True), (61.0, False), (90.0, False), (180.0, False)):
+        turn = np.radians(degrees)
+        for side in (-1.0, 1.0):
+            look = np.cos(turn) * ladder.unit + side * np.sin(turn) * across
+            assert ladder.mounted(ladder.foot, straight, ladder.far, look=look) == expected, (degrees, side)
+    # A bot that does not own its view looks where it goes (NaN), as nothing turns its view.
+    assert ladder.mounted(ladder.foot, straight, ladder.far, look=jnp.full(3, jnp.nan))
+    assert not ladder.mounted(ladder.foot, ladder.foot + 10.0 * across, ladder.far, look=jnp.full(3, jnp.nan))
+    # The way it goes only has to lead into the ladder.
+    slant = ladder.foot + 10.0 * (np.cos(np.radians(80.0)) * ladder.unit + np.sin(np.radians(80.0)) * across)
+    assert ladder.mounted(ladder.foot, slant, ladder.far, look=ladder.unit)
+    assert not ladder.mounted(ladder.foot, ladder.foot - 10.0 * ladder.unit, ladder.far, look=ladder.unit)
 
 
 def test_a_crouched_bot_at_the_foot_does_not_mount_by_facing() -> None:

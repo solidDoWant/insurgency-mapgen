@@ -37,7 +37,7 @@ char ORDER_MODES[][] = {"semi", "burst", "auto", "own"};
 // In the place of a gun: the launcher, or the gun before it.
 #define ORDER_PLACE_LAUNCHER -1
 // A sprint this long can slide, and the crouch key is held for as long as a slide runs (`mapgen.sim.jaxmotor`).
-#define ORDER_SLIDE_AFTER 1.5
+#define ORDER_SLIDE_AFTER 1.2
 #define ORDER_SLIDE_SECONDS 0.531
 // Not a button of the game: the crouch key of a slide in the key lines.
 #define ORDER_SLIDE_KEY (1 << 30)

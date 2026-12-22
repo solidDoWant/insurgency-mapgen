@@ -18,7 +18,8 @@ from mapgen.sim import guns, kit_values, level1guns, weapon_stats
 from mapgen.sim.kits import kit_guns
 from mapgen.sim.level0loadout import ARMOUR_CLASSES, misread_shift
 
-GLANCE_STREAM: Final = 8
+# No other stream of the simulator that starts with the seed has this number.
+GLANCE_STREAM: Final = 11
 # The steps of the share of a list that a wrong weapon read keeps.
 _STEPS: Final = 1 << 20
 

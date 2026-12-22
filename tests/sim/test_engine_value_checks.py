@@ -14,7 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import guns, jaxdrops, jaxmotor
+from mapgen.sim import guns, jaxdrops, jaxmotor, weightmotion
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import ExplosiveCommand, ExplosiveFeatures
@@ -25,9 +25,9 @@ from tests.sim.test_crouch import DT as CROUCH_DT
 from tests.sim.test_crouch import _eye_after
 from tests.sim.test_drops_engine import _aim_and_use, _batch, _held_gun, _items, _kill_agent_1, _micro_map
 from tests.sim.test_grenade_fuse_timing import _run
-from tests.sim.test_jax_guns import _agent_out_of_sight_with, _steps
+from tests.sim.test_jax_guns import _agent_out_of_sight_with, _ordered
 from tests.sim.test_lean import _leaning
-from tests.sim.test_slide import _slid_at, _sprint, _step
+from tests.sim.test_slide import HEAVY, LIGHT, _slid_at, _slides_on, _sprint, _step
 
 GOLDEN = json.loads((Path(__file__).parent.parent / "fixtures" / "engine_golden.json").read_text())
 VALUES = {v["name"]: v.get("expected") for v in GOLDEN["values"]}
@@ -59,20 +59,35 @@ def test_a_slide_covers_the_measured_distance_in_the_measured_seconds() -> None:
     assert _slid_at(ticks + 2) == pytest.approx(distance, abs=1e-3)
 
 
-def test_a_sprint_slides_from_the_measured_least_sprint_and_not_from_a_shorter_one() -> None:
-    shortest = float(VALUES["slide_thresholds.sprint.shortest_slid"])
-    assert shortest == jaxmotor.SLIDE_MIN_SPRINT
+def test_a_slide_of_a_kit_without_weight_is_the_one_measured_with_the_tug_theater() -> None:
+    *_, speed, time = weightmotion.curves_at(0.0)
+    seconds = jaxmotor.slide_seconds(time)
+    assert seconds == pytest.approx(float(VALUES["slide_tug.seconds"]), abs=CROUCH_DT)
+    distance = float(jaxmotor.slide_distance(seconds, speed, time))
+    assert distance == pytest.approx(float(VALUES["slide_tug.distance"]), rel=0.01)
 
-    def slid(sprint_seconds: float) -> bool:
-        state, now = _sprint(sprint_seconds)
+
+@pytest.mark.parametrize("weight", [LIGHT, HEAVY])
+@pytest.mark.parametrize(("start", "run"), [("rest", 0.0), ("run", 1.0)])
+def test_a_sprint_slides_from_the_measured_ticks_on(weight: float, start: str, run: float) -> None:
+    def slid(ticks: float) -> bool:
+        state, now = _sprint(ticks * CROUCH_DT, weight=weight, run=run)
         begin = float(state.position[0])
         state = _step(state, now, slide=True, move=False)
         for i in range(1, 40):
             state = _step(state, now + i * CROUCH_DT, move=False)
         return float(state.position[0]) - begin > 100.0
 
-    assert slid(shortest)
-    assert not slid(1.2)
+    assert not slid(VALUES[f"slide_start.{start}.longest_failed_ticks"])
+    assert slid(VALUES[f"slide_start.{start}.shortest_slid_ticks"])
+
+
+def test_a_sprint_up_the_measured_slope_gives_no_slide() -> None:
+    assert VALUES["slide.hold.up.weapon_m4a1.slid"] == 0
+    slope = float(np.tan(np.radians(15.0)))
+    assert not _slides_on(slope)
+    assert _slides_on(-slope)  # `slide.hold.down`: the measured slide
+    assert float(VALUES["slide.hold.down.weapon_m4a1.distance"]) == jaxmotor.SLIDE_DISTANCE
 
 
 @pytest.mark.parametrize("weapon", ["weapon_m590", "weapon_m40a1"])
@@ -97,7 +112,7 @@ def test_a_round_by_round_gun_loads_its_rounds_at_the_measured_times(weapon: str
     # the tube and one in the chamber.
     chambered = 2 * int(gun.start_loads)
     batch, _ = _agent_out_of_sight_with(chambered, gun)
-    states = _steps(batch, int((first + per_round * magazine) / TICK) + 10)
+    states = _ordered(batch, int((first + per_round * magazine) / TICK) + 10)  # from the order to reload on
     clips = [int(s["clip"][0]) for s in states]
     # Only a gun that starts with a round in the chamber ends one above its tube.
     full = magazine + int(chambered > 0)

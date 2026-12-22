@@ -34,7 +34,7 @@ tests/sim/test_jax_stock.py::test_the_stock_bots_play_at_the_normal_difficulty_e
 tests/sim/test_keepapart.py::test_the_push_is_fifty_units_a_second_away_from_the_teammates_within_reach: "static read of `CINSNextBot::AvoidPlayers`: 72 units and 50 units a second"
 tests/sim/test_ladder_fire.py::test_a_motor_on_a_ladder_fires_no_round_and_off_it_fires: "`ladder.up.fires` of the golden file: false"
 tests/sim/test_ladder_fire.py::test_a_standing_eye_is_69_above_the_feet_in_every_model: "measured: 69 units"
-tests/sim/test_ladder_heading.py::test_a_move_point_at_the_mount_angle_limit_mounts_and_one_past_it_does_not: "static read of the default of `ladder_mountdot`: 0.5, which is 60 degrees"
+tests/sim/test_ladder_heading.py::test_a_view_at_the_mount_angle_limit_mounts_and_one_past_it_does_not: "static read of the default of `ladder_mountdot`: 0.5, which is 60 degrees"
 tests/sim/test_lean.py::test_a_full_lean_moves_the_shot_start_and_head_by_the_measured_offsets: "the offsets measured in the game, stated in the test"
 tests/sim/test_lean.py::test_a_walking_bot_leans_to_the_moving_offset_of_the_theater_and_all_the_way_once_it_stops: "static read of `CINSPlayer::HandleLeaning`; the lean offsets of the TUG theater, stated in the test"
 tests/sim/test_leaning.py::test_a_change_between_standing_and_crouched_refuses_the_lean: "static read of `UTIL_StanceTransitionTime` and `CINSPlayer::CanLean`: 0.20 s down, 0.175 s up, no lean meanwhile"

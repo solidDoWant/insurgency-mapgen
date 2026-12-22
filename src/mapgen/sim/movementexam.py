@@ -28,7 +28,7 @@ from typing import Any, Final
 import jax
 import numpy as np
 
-from mapgen.sim import level0env, level0order, ranges
+from mapgen.sim import level0env, level0order, ranges, weightmotion
 from mapgen.sim.curriculum import (
     FALL_MARGIN,
     LADDER_MIN_EPISODES,
@@ -41,9 +41,9 @@ from mapgen.sim.jaxmotor import (
     CROUCH_EYE_HEIGHT,
     PRONE_EYE_HEIGHT,
     SLACK,
-    SLIDE_DISTANCE,
-    SLIDE_SECONDS,
     STAND_EYE_HEIGHT,
+    slide_distance,
+    slide_seconds,
 )
 from mapgen.sim.level0env import LEARNER, REACH_RADIUS, Level0Config, Policy, within_reach
 from mapgen.sim.limits import RUN_SPEED
@@ -499,8 +499,8 @@ def _order_scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
     return out
 
 
-# How far a measured slide may stray from the game's (`SLIDE_DISTANCE`), as a share, and how many seconds its length may
-# stray from `SLIDE_SECONDS`: one level-0 step, as the sampled positions are one step apart.
+# How far a slide may stray from the game's for the kit's weight, as a share, and how many seconds its length may
+# stray: one level-0 step, as the sampled positions are one step apart.
 SLIDE_DISTANCE_TOLERANCE: Final = 0.1
 SLIDE_SECONDS_TOLERANCE: Final = 0.1
 
@@ -511,8 +511,9 @@ def slide_scores(policy: Policy, config: Level0Config, seed: int) -> dict[str, f
     the slide began (horizontally) when the measured slide time has passed, and its seconds are how long the bot took
     to cover 99% of that distance. Reports `slide_started` (the share of episodes with a slide), `slide_distance`
     and `slide_seconds` (means over the slides that ran their whole length), `slide_distance_error` (the mean
-    share by which their distances differ from `SLIDE_DISTANCE`) and `slide_seconds_error` (the mean seconds by
-    which their lengths differ from `SLIDE_SECONDS`). Without a slide only `slide_started` (0) is reported."""
+    share by which their distances differ from the game's for the kit's weight, `jaxmotor.slide_distance`) and
+    `slide_seconds_error` (the same for their lengths in seconds). Without a slide only `slide_started` (0) is
+    reported."""
     k_reset, k_policy = jax.random.split(jax.random.key(seed))
     state, obs = level0env.reset(k_reset, config)
     times, positions, starts, origins = [], [], [], []
@@ -524,15 +525,27 @@ def slide_scores(policy: Policy, config: Level0Config, seed: int) -> dict[str, f
         positions.append(np.asarray(motor.position))
         starts.append(np.asarray(motor.slide_since))
         origins.append(np.asarray(motor.slide_origin))
-    return _slide_notes(np.array(times), np.stack(positions), np.stack(starts), np.stack(origins))
+    if state.weight_motion is None:
+        curves = np.broadcast_to(weightmotion.curves_at(weightmotion.MAX_WEIGHT), (len(positions[0]), 5))
+    else:
+        curves = np.asarray(state.weight_motion)
+    lengths = slide_seconds(curves[:, 4])
+    ways = np.asarray(slide_distance(lengths, curves[:, 3], curves[:, 4]))
+    game = np.stack([ways, lengths], axis=-1)
+    return _slide_notes(np.array(times), np.stack(positions), np.stack(starts), np.stack(origins), game)
 
 
-def _slide_notes(times: np.ndarray, positions: np.ndarray, starts: np.ndarray, origins: np.ndarray) -> dict[str, float]:
+def _slide_notes(
+    times: np.ndarray, positions: np.ndarray, starts: np.ndarray, origins: np.ndarray, game: np.ndarray
+) -> dict[str, float]:
     """`slide_scores` from the post-step times (steps), positions (steps x episodes x 3), slide start times and slide
-    origins (steps x episodes x 3) of a rollout."""
+    origins (steps x episodes x 3) of a rollout, and the distance and the seconds of the game's slide with each
+    episode's kit (episodes x 2)."""
     episodes = positions.shape[1]
     distances: list[float] = []
     seconds: list[float] = []
+    distance_errors: list[float] = []
+    seconds_errors: list[float] = []
     started = 0
     for i in range(episodes):
         begun = np.flatnonzero(np.isfinite(starts[:, i]))
@@ -542,21 +555,21 @@ def _slide_notes(times: np.ndarray, positions: np.ndarray, starts: np.ndarray, o
         began = float(starts[begun[0], i])
         origin = origins[begun[0], i]
         covered = np.linalg.norm((positions[:, i] - origin)[:, :2], axis=-1)
-        done = np.flatnonzero(times >= began + SLIDE_SECONDS - SLACK)
+        done = np.flatnonzero(times >= began + game[i, 1] - SLACK)
         if not done.size:
             continue  # the episode ended inside the slide
         total = float(covered[done[0]])
         reach = np.flatnonzero((times > began) & (covered >= 0.99 * total))
         distances.append(total)
         seconds.append(float(times[reach[0]]) - began)
+        distance_errors.append(abs(total - float(game[i, 0])) / float(game[i, 0]))
+        seconds_errors.append(abs(seconds[-1] - float(game[i, 1])))
     out = {"slide_started": round(started / max(episodes, 1), 4)}
     if distances:
         out["slide_distance"] = round(float(np.mean(distances)), 4)
         out["slide_seconds"] = round(float(np.mean(seconds)), 4)
-        out["slide_distance_error"] = round(
-            float(np.mean([abs(d - SLIDE_DISTANCE) / SLIDE_DISTANCE for d in distances])), 4
-        )
-        out["slide_seconds_error"] = round(float(np.mean([abs(t - SLIDE_SECONDS) for t in seconds])), 4)
+        out["slide_distance_error"] = round(float(np.mean(distance_errors)), 4)
+        out["slide_seconds_error"] = round(float(np.mean(seconds_errors)), 4)
     return out
 
 
