@@ -52,6 +52,20 @@
       "tolerance": 0.012
     },
     {
+      "expected": 170.0,
+      "name": "air_speed.running_jump",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): forward held in a jump at the run speed; units per second in the air; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 30.0,
+      "name": "air_speed.standing_jump",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): forward held in a jump from a standstill; units per second in the air; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
       "expected": 30,
       "name": "ammo_dry.weapon_m16a1.shots",
       "reason": "operator run build-01MAEFSB31PFZMBWVDTDZB2TZM of the ammunition step (3 tries, all equal); the engine check plays it only on request",
@@ -360,37 +374,128 @@
       "tolerance": 0
     },
     {
+      "expected": 44,
+      "name": "bipod.weapon_m249.control_down_ticks",
+      "reason": "operator run build-01MAF1BD7MDTNY6RGBJXGEZ1AB with a plugin sent for this question (theater_tug_39_default_checkpoint): m249, prone, the deployed flag read in each tick; control without the bipod: from the order to go prone to the first round; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2
+    },
+    {
+      "expected": 46,
+      "name": "bipod.weapon_m249.control_up_ticks",
+      "reason": "operator run build-01MAF1BD7MDTNY6RGBJXGEZ1AB with a plugin sent for this question (theater_tug_39_default_checkpoint): m249, prone, the deployed flag read in each tick; control without the bipod: from the start of the rise to the first round; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2
+    },
+    {
+      "expected": 86,
+      "name": "bipod.weapon_m249.deploy_ticks",
+      "reason": "operator run build-01MAF1BD7MDTNY6RGBJXGEZ1AB with a plugin sent for this question (theater_tug_39_default_checkpoint): m249, prone, the deployed flag read in each tick; from the deployed flag to the first possible round; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2
+    },
+    {
+      "expected": 86,
+      "name": "bipod.weapon_m249.fold_ticks",
+      "reason": "operator run build-01MAF1BD7MDTNY6RGBJXGEZ1AB with a plugin sent for this question (theater_tug_39_default_checkpoint): m249, prone, the deployed flag read in each tick; from the fold (the start of the rise) to the first possible round; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2
+    },
+    {
+      "expected": 5,
+      "name": "bipod.weapon_m249.rounds_ticks",
+      "reason": "operator run build-01MAF1BD7MDTNY6RGBJXGEZ1AB with a plugin sent for this question (theater_tug_39_default_checkpoint): m249, prone, the deployed flag read in each tick; between two rounds with the bipod deployed, the same as without; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2
+    },
+    {
+      "expected": 0.75,
+      "name": "blast_cover.weapon_m67.inside_radius",
+      "reason": "operator run build-01MAEZMTFF19WRQ97DR9Q6JGDS with a plugin sent for this question (theater_tug_39_default_checkpoint): a m67 explodes at a wall 4 or 12 units thick with a player behind it; damage over the open damage at the same distance; players 27 and 35 units away, penetration radius 40; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.01
+    },
+    {
+      "expected": 0,
+      "name": "blast_cover.weapon_m67.outside_radius",
+      "reason": "operator run build-01MAEZMTFF19WRQ97DR9Q6JGDS with a plugin sent for this question (theater_tug_39_default_checkpoint): a m67 explodes at a wall 4 or 12 units thick with a player behind it; damage over the open damage at the same distance; players 81 and 89 units away, penetration radius 40; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.01
+    },
+    {
+      "expected": 0.75,
+      "name": "blast_cover.weapon_rpg7.inside_radius",
+      "reason": "operator run build-01MAEZMTFF19WRQ97DR9Q6JGDS with a plugin sent for this question (theater_tug_39_default_checkpoint): a rocket of an rpg7 explodes at a wall 4 or 12 units thick with a player behind it; damage over the open damage at the same distance; players 22 to 172 units away, penetration radius 200; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.01
+    },
+    {
+      "expected": 0,
+      "name": "blast_cover.weapon_rpg7.outside_radius",
+      "reason": "operator run build-01MAEYSEW0PBRQ0KH7N193EK4M with a plugin sent for this question (theater_tug_39_default_checkpoint): a rocket of an rpg7 explodes at a wall 4 or 12 units thick with a player behind it; damage over the open damage at the same distance; penetration radius 200; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.01
+    },
+    {
+      "expected": 108.8,
+      "name": "blast_open.weapon_m67.damage_at_240",
+      "reason": "operator run build-01MAEZMTFF19WRQ97DR9Q6JGDS with a plugin sent for this question (theater_tug_39_default_checkpoint): damage of an m67 to a player without armour in the open, 240 units away; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 1
+    },
+    {
+      "expected": 97.28,
+      "name": "blast_open.weapon_m67.damage_at_294",
+      "reason": "operator run build-01MAEZMTFF19WRQ97DR9Q6JGDS with a plugin sent for this question (theater_tug_39_default_checkpoint): damage of an m67 to a player without armour in the open, 294 units away; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 1
+    },
+    {
       "expected": 0.89,
       "name": "body_share.arm",
-      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): a player at 140 units behind another at 100, no armour, share of the damage of the same shot without the first player; mean of 6 shots through the left arm with the ak74, m4a1 and fal; the engine check does not play it",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): a player at 140 units behind another at 100 who stands side on, no armour, share of the damage of the same shot without the first player; mean of 6 shots through the left arm with the ak74, m4a1 and fal; the engine check does not play it",
       "status": "pending",
       "tolerance": 0.1
     },
     {
       "expected": 0.69,
       "name": "body_share.weapon_ak74.chest",
-      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): a player at 140 units behind another at 100, no armour, share of the damage of the same shot without the first player; mean of 9 shots through the chest; the engine check does not play it",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): a player at 140 units behind another at 100 who stands side on, no armour, share of the damage of the same shot without the first player; mean of 9 shots through the chest; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.2
+    },
+    {
+      "expected": 0.42,
+      "name": "body_share.weapon_ak74.front",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): players without armour, the first one faces the shooter 100 units away, the second is 40 units behind; share of the damage of the same shot without the first player, mean of 7 shots; 9 of 30 rounds that hit the first also hit the second; the engine check does not play it",
       "status": "pending",
       "tolerance": 0.2
     },
     {
       "expected": 0.69,
       "name": "body_share.weapon_fal.chest",
-      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): a player at 140 units behind another at 100, no armour, share of the damage of the same shot without the first player; mean of 10 shots through the chest; the engine check does not play it",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): a player at 140 units behind another at 100 who stands side on, no armour, share of the damage of the same shot without the first player; mean of 10 shots through the chest; the engine check does not play it",
       "status": "pending",
       "tolerance": 0.2
     },
     {
       "expected": 0.75,
       "name": "body_share.weapon_m4a1.chest",
-      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): a player at 140 units behind another at 100, no armour, share of the damage of the same shot without the first player; mean of 6 shots through the chest; the engine check does not play it",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): a player at 140 units behind another at 100 who stands side on, no armour, share of the damage of the same shot without the first player; mean of 6 shots through the chest; the engine check does not play it",
       "status": "pending",
       "tolerance": 0.2
     },
     {
       "expected": 0.71,
       "name": "body_share.weapon_m9.chest",
-      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): a player at 140 units behind another at 100, no armour, share of the damage of the same shot without the first player; mean of 9 shots through the chest; the engine check does not play it",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): a player at 140 units behind another at 100 who stands side on, no armour, share of the damage of the same shot without the first player; mean of 9 shots through the chest; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.2
+    },
+    {
+      "expected": 0.26,
+      "name": "body_share.weapon_m9.front",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): players without armour, the first one faces the shooter 100 units away, the second is 40 units behind; share of the damage of the same shot without the first player, mean of 12 shots; 14 of 30 rounds that hit the first also hit the second; the engine check does not play it",
       "status": "pending",
       "tolerance": 0.2
     },
@@ -2961,6 +3066,13 @@
       "tolerance": 1.5
     },
     {
+      "expected": 69.0,
+      "name": "ladder_crouch.up.eye_low",
+      "reason": "operator run build-01MAEYSEW0PBRQ0KH7N193EK4M with a plugin sent for this question (theater_tug_39_default_checkpoint): crouch pressed in the middle of a climb; the lowest eye height until the top, the stance stays standing; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
       "expected": "no",
       "name": "ladder_exit.crouch.left",
       "status": "measured"
@@ -3082,6 +3194,125 @@
       "tolerance": 0
     },
     {
+      "expected": 42,
+      "name": "lean_offset.crouch.left.eye",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): height of the eye above the feet with the lean held; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 11,
+      "name": "lean_offset.crouch.left.side",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): units the eye moves to the side with the lean held, against the eye without a lean; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 42,
+      "name": "lean_offset.crouch.right.eye",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): height of the eye above the feet with the lean held; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 25,
+      "name": "lean_offset.crouch.right.side",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): units the eye moves to the side with the lean held, against the eye without a lean; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 43.09,
+      "name": "lean_offset.crouch_walk.left.eye",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): height of the eye above the feet with the lean held; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 5,
+      "name": "lean_offset.crouch_walk.left.side",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): units the eye moves to the side with the lean held, against the eye without a lean; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 43.36,
+      "name": "lean_offset.crouch_walk.right.eye",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): height of the eye above the feet with the lean held; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 8,
+      "name": "lean_offset.crouch_walk.right.side",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): units the eye moves to the side with the lean held, against the eye without a lean; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 0,
+      "name": "lean_offset.sprint.side",
+      "reason": "operator run build-01MAF20RVNBQZJKWDK0TW32TWZ with a plugin sent for this question (theater_tug_39_default_checkpoint): the lean key in 96 commands at 288 units a second, 2 tries; the same keys at a walk lean fully; units the eye moves to the side; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 58,
+      "name": "lean_offset.stand.left.eye",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): height of the eye above the feet with the lean held; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 14,
+      "name": "lean_offset.stand.left.side",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): units the eye moves to the side with the lean held, against the eye without a lean; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 58,
+      "name": "lean_offset.stand.right.eye",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): height of the eye above the feet with the lean held; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 27,
+      "name": "lean_offset.stand.right.side",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): units the eye moves to the side with the lean held, against the eye without a lean; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 62.71,
+      "name": "lean_offset.walk.left.eye",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): height of the eye above the feet with the lean held; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 8,
+      "name": "lean_offset.walk.left.side",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): units the eye moves to the side with the lean held, against the eye without a lean; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 64.11,
+      "name": "lean_offset.walk.right.eye",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): height of the eye above the feet with the lean held; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 12,
+      "name": "lean_offset.walk.right.side",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): units the eye moves to the side with the lean held, against the eye without a lean; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
       "expected": 4.0465,
       "name": "light.bright.far.first_shot",
       "reason": "60 tries per room and station, pooled from two 30-round runs on builder sha-5a05a30b2528 (stations 768 and 2400 units, 20 s watch, 30 tries per run); nav light value of the room: dark 0.075, medium 0.55, bright 1.0 in the first run; dark 1.0, medium 0.55, bright 0.075 in the second. The order follows the room, not the nav light value. Median over the 36 tries with a shot. Tolerance: the check compares the median of its 3 tries, over the tries with a shot, so it covers that median and not one try. It is the smallest step of 0.5 s for which, by enumeration of all draws of 3 from the 60 pooled tries (a try with no shot counts as no shot), at most 0.2 % of the checks fail.",
@@ -3198,6 +3429,48 @@
       "tolerance": 0.0
     },
     {
+      "expected": 260,
+      "name": "melee.weapon_kabar.behind.damage",
+      "reason": "operator run build-01MAF20RVNBQZJKWDK0TW32TWZ with a plugin sent for this question (theater_tug_39_default_checkpoint): kabar, no armour, 45 units between the feet, both view angles read at the hit; the victim looks the same way as the attacker, 9 hits in 3 tries, all equal; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 260,
+      "name": "melee.weapon_kabar.behind_45.damage",
+      "reason": "operator run build-01MAF20RVNBQZJKWDK0TW32TWZ with a plugin sent for this question (theater_tug_39_default_checkpoint): kabar, no armour, 45 units between the feet, both view angles read at the hit; the victim looks 45 degrees off the way of the attacker, 3 hits in 1 try, all equal; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 60,
+      "name": "melee.weapon_kabar.front.damage",
+      "reason": "operator run build-01MAF20RVNBQZJKWDK0TW32TWZ with a plugin sent for this question (theater_tug_39_default_checkpoint): kabar, no armour, 45 units between the feet, both view angles read at the hit; the victim faces the attacker, 6 hits in 2 tries, all equal; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 80,
+      "name": "melee.weapon_kabar.reach",
+      "reason": "operator run build-01MAF20RVNBQZJKWDK0TW32TWZ with a plugin sent for this question (theater_tug_39_default_checkpoint): kabar, view on the chest, units between the feet: 2 of 2 tries hit at 75 and at 80, none of 2 at 82, 85, 90 and 95; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2
+    },
+    {
+      "expected": 60,
+      "name": "melee.weapon_kabar.side.damage",
+      "reason": "operator run build-01MAF20RVNBQZJKWDK0TW32TWZ with a plugin sent for this question (theater_tug_39_default_checkpoint): kabar, no armour, 45 units between the feet, both view angles read at the hit; the victim stands side on, 3 hits in 1 try, all equal; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 56,
+      "name": "melee.weapon_kabar.ticks_between_hits",
+      "reason": "operator run build-01MAF20RVNBQZJKWDK0TW32TWZ with a plugin sent for this question (theater_tug_39_default_checkpoint): kabar, attack held, 64 ticks a second; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 1
+    },
+    {
       "expected": 26.98,
       "name": "movement.weapon_m1014.stop.release.distance",
       "reason": "operator run build-01MAEQXZ5GZ451XBM225QQ8P2P of the movement step (theater_tug_39_default_checkpoint, 3 tries that agree); the engine check plays it only when asked",
@@ -3282,6 +3555,13 @@
       "tolerance": 0.032
     },
     {
+      "expected": 72.3,
+      "name": "movement.weapon_m4a1.prone_from_crouch.distance",
+      "reason": "operator run build-01MAEXXXPSN5GYYJFBAKA0JYQJ with a plugin sent for this question (theater_tug_39_default_checkpoint): a running player goes to the crouch and then prone; units covered until the stop, over 80 ticks; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 3.0
+    },
+    {
       "expected": 127.5,
       "name": "movement.weapon_m4a1.reload.reload.end_speed",
       "reason": "operator run build-01MAEQXZ5GZ451XBM225QQ8P2P of the movement step (theater_tug_39_default_checkpoint, 3 tries that agree); the engine check plays it only when asked",
@@ -3301,6 +3581,27 @@
       "reason": "operator run build-01MAEQXZ5GZ451XBM225QQ8P2P of the movement step (theater_tug_39_default_checkpoint, 3 tries that agree); the engine check plays it only when asked",
       "status": "pending",
       "tolerance": 0.016
+    },
+    {
+      "expected": 34,
+      "name": "movement.weapon_m4a1.rise.crouch_ticks",
+      "reason": "operator run build-01MAEXXXPSN5GYYJFBAKA0JYQJ with a plugin sent for this question (theater_tug_39_default_checkpoint): a player rises from prone and runs; ticks from prone to the crouch; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2
+    },
+    {
+      "expected": 151.9,
+      "name": "movement.weapon_m4a1.rise.distance",
+      "reason": "operator run build-01MAEXXXPSN5GYYJFBAKA0JYQJ with a plugin sent for this question (theater_tug_39_default_checkpoint): a player rises from prone and runs; units covered; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 5.0
+    },
+    {
+      "expected": 13,
+      "name": "movement.weapon_m4a1.rise.stand_ticks",
+      "reason": "operator run build-01MAEXXXPSN5GYYJFBAKA0JYQJ with a plugin sent for this question (theater_tug_39_default_checkpoint): a player rises from prone and runs; ticks from the crouch to standing; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2
     },
     {
       "expected": 102.0,
@@ -3357,6 +3658,118 @@
       "reason": "operator run build-01MAEQXZ5GZ451XBM225QQ8P2P of the movement step (theater_tug_39_default_checkpoint, 3 tries that agree); the engine check plays it only when asked",
       "status": "pending",
       "tolerance": 0.032
+    },
+    {
+      "expected": 0.1,
+      "name": "pane_share.breakable_glass.weapon_m4a1.first",
+      "reason": "operator run build-01MAEZ5AS0DFXB3S6XVAHG30N3 with a plugin sent for this question (theater_tug_39_default_checkpoint): an m4a1 or m9 fired at a player without armour behind a pane 4 units thick; damage over the damage in the open lane, same hit group; the first round; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.01
+    },
+    {
+      "expected": 1,
+      "name": "pane_share.breakable_glass.weapon_m4a1.later",
+      "reason": "operator run build-01MAEZ5AS0DFXB3S6XVAHG30N3 with a plugin sent for this question (theater_tug_39_default_checkpoint): an m4a1 or m9 fired at a player without armour behind a pane 4 units thick; damage over the damage in the open lane, same hit group; the rounds after it; the first round broke the pane; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.01
+    },
+    {
+      "expected": 0,
+      "name": "pane_share.breakable_glass.weapon_m9.first",
+      "reason": "operator run build-01MAEZ5AS0DFXB3S6XVAHG30N3 with a plugin sent for this question (theater_tug_39_default_checkpoint): an m4a1 or m9 fired at a player without armour behind a pane 4 units thick; damage over the damage in the open lane, same hit group; the first round; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.01
+    },
+    {
+      "expected": 1,
+      "name": "pane_share.breakable_glass.weapon_m9.later",
+      "reason": "operator run build-01MAEZ5AS0DFXB3S6XVAHG30N3 with a plugin sent for this question (theater_tug_39_default_checkpoint): an m4a1 or m9 fired at a player without armour behind a pane 4 units thick; damage over the damage in the open lane, same hit group; the rounds after it; the first round broke the pane; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.01
+    },
+    {
+      "expected": 0.107,
+      "name": "pane_share.closed_door.weapon_m4a1.first",
+      "reason": "operator run build-01MAEZMTFF19WRQ97DR9Q6JGDS with a plugin sent for this question (theater_tug_39_default_checkpoint): a player without armour behind the closed door of the fixture map, 5 rounds, all equal; damage over the damage in the open lane; the door does not break; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.01
+    },
+    {
+      "expected": 0,
+      "name": "pane_share.closed_door.weapon_m9.first",
+      "reason": "operator run build-01MAEZMTFF19WRQ97DR9Q6JGDS with a plugin sent for this question (theater_tug_39_default_checkpoint): a player without armour behind the closed door of the fixture map, 5 rounds, all equal; damage over the damage in the open lane; the door does not break; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.01
+    },
+    {
+      "expected": 0.1,
+      "name": "pane_share.metalgrate_solid.weapon_m4a1.first",
+      "reason": "operator run build-01MAEZ5AS0DFXB3S6XVAHG30N3 with a plugin sent for this question (theater_tug_39_default_checkpoint): an m4a1 or m9 fired at a player without armour behind a pane 4 units thick; damage over the damage in the open lane, same hit group; the first round; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.01
+    },
+    {
+      "expected": 0.1,
+      "name": "pane_share.metalgrate_solid.weapon_m4a1.later",
+      "reason": "operator run build-01MAEZ5AS0DFXB3S6XVAHG30N3 with a plugin sent for this question (theater_tug_39_default_checkpoint): an m4a1 or m9 fired at a player without armour behind a pane 4 units thick; damage over the damage in the open lane, same hit group; the rounds after it; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.01
+    },
+    {
+      "expected": 0,
+      "name": "pane_share.metalgrate_solid.weapon_m9.first",
+      "reason": "operator run build-01MAEZ5AS0DFXB3S6XVAHG30N3 with a plugin sent for this question (theater_tug_39_default_checkpoint): an m4a1 or m9 fired at a player without armour behind a pane 4 units thick; damage over the damage in the open lane, same hit group; the first round; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.01
+    },
+    {
+      "expected": 0,
+      "name": "pane_share.metalgrate_solid.weapon_m9.later",
+      "reason": "operator run build-01MAEZ5AS0DFXB3S6XVAHG30N3 with a plugin sent for this question (theater_tug_39_default_checkpoint): an m4a1 or m9 fired at a player without armour behind a pane 4 units thick; damage over the damage in the open lane, same hit group; the rounds after it; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.01
+    },
+    {
+      "expected": 1,
+      "name": "pane_share.player_clip.weapon_m4a1.first",
+      "reason": "operator run build-01MAEZ5AS0DFXB3S6XVAHG30N3 with a plugin sent for this question (theater_tug_39_default_checkpoint): an m4a1 or m9 fired at a player without armour behind a pane 4 units thick; damage over the damage in the open lane, same hit group; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.01
+    },
+    {
+      "expected": 1,
+      "name": "pane_share.player_clip.weapon_m9.first",
+      "reason": "operator run build-01MAEZ5AS0DFXB3S6XVAHG30N3 with a plugin sent for this question (theater_tug_39_default_checkpoint): an m4a1 or m9 fired at a player without armour behind a pane 4 units thick; damage over the damage in the open lane, same hit group; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.01
+    },
+    {
+      "expected": 0.1,
+      "name": "pane_share.solid_glass.weapon_m4a1.first",
+      "reason": "operator run build-01MAEZ5AS0DFXB3S6XVAHG30N3 with a plugin sent for this question (theater_tug_39_default_checkpoint): an m4a1 or m9 fired at a player without armour behind a pane 4 units thick; damage over the damage in the open lane, same hit group; the first round; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.01
+    },
+    {
+      "expected": 0.1,
+      "name": "pane_share.solid_glass.weapon_m4a1.later",
+      "reason": "operator run build-01MAEZ5AS0DFXB3S6XVAHG30N3 with a plugin sent for this question (theater_tug_39_default_checkpoint): an m4a1 or m9 fired at a player without armour behind a pane 4 units thick; damage over the damage in the open lane, same hit group; the rounds after it; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.01
+    },
+    {
+      "expected": 0,
+      "name": "pane_share.solid_glass.weapon_m9.first",
+      "reason": "operator run build-01MAEZ5AS0DFXB3S6XVAHG30N3 with a plugin sent for this question (theater_tug_39_default_checkpoint): an m4a1 or m9 fired at a player without armour behind a pane 4 units thick; damage over the damage in the open lane, same hit group; the first round; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.01
+    },
+    {
+      "expected": 0,
+      "name": "pane_share.solid_glass.weapon_m9.later",
+      "reason": "operator run build-01MAEZ5AS0DFXB3S6XVAHG30N3 with a plugin sent for this question (theater_tug_39_default_checkpoint): an m4a1 or m9 fired at a player without armour behind a pane 4 units thick; damage over the damage in the open lane, same hit group; the rounds after it; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.01
     },
     {
       "expected": "yes",
@@ -3900,6 +4313,76 @@
       "tolerance": 0
     },
     {
+      "expected": 1.016,
+      "name": "ready_times.weapon_c96carbine.redraw",
+      "reason": "operator run build-01MAEYKPBTPD2DCJZW9J8CWRK4 with a plugin sent for this question (theater_tug_39_default_checkpoint): seconds from the act to the first possible shot; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 2.265,
+      "name": "ready_times.weapon_c96carbine.reload_seconds",
+      "reason": "operator run build-01MAEYKPBTPD2DCJZW9J8CWRK4 with a plugin sent for this question (theater_tug_39_default_checkpoint): seconds of a magazine change; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 1.016,
+      "name": "ready_times.weapon_c96carbine.resupply",
+      "reason": "operator run build-01MAEYKPBTPD2DCJZW9J8CWRK4 with a plugin sent for this question (theater_tug_39_default_checkpoint): seconds from the act to the first possible shot; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 0.734,
+      "name": "ready_times.weapon_m1014.redraw",
+      "reason": "operator run build-01MAEYKPBTPD2DCJZW9J8CWRK4 with a plugin sent for this question (theater_tug_39_default_checkpoint): seconds from the act to the first possible shot; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 2.203,
+      "name": "ready_times.weapon_m1014.resupply",
+      "reason": "operator run build-01MAEYKPBTPD2DCJZW9J8CWRK4 with a plugin sent for this question (theater_tug_39_default_checkpoint): seconds from the act to the first possible shot; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 0.672,
+      "name": "ready_times.weapon_sten.give",
+      "reason": "operator run build-01MAEYKPBTPD2DCJZW9J8CWRK4 with a plugin sent for this question (theater_tug_39_default_checkpoint): seconds from the act to the first possible shot; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 0.844,
+      "name": "ready_times.weapon_sten.pickup",
+      "reason": "operator run build-01MAEYKPBTPD2DCJZW9J8CWRK4 with a plugin sent for this question (theater_tug_39_default_checkpoint): seconds from the act to the first possible shot; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 0.859,
+      "name": "ready_times.weapon_sten.redraw",
+      "reason": "operator run build-01MAEYKPBTPD2DCJZW9J8CWRK4 with a plugin sent for this question (theater_tug_39_default_checkpoint): seconds from the act to the first possible shot; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 2.437,
+      "name": "ready_times.weapon_sten.reload_seconds",
+      "reason": "operator run build-01MAEYKPBTPD2DCJZW9J8CWRK4 with a plugin sent for this question (theater_tug_39_default_checkpoint): seconds of a magazine change; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 1.531,
+      "name": "ready_times.weapon_sten.resupply",
+      "reason": "operator run build-01MAEYKPBTPD2DCJZW9J8CWRK4 with a plugin sent for this question (theater_tug_39_default_checkpoint): seconds from the act to the first possible shot; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
       "name": "reload.weapon_m249.empty.seconds",
       "status": "pending"
     },
@@ -3972,6 +4455,146 @@
       "reason": "operator run build-01MAEV2DV7AVH8MJXTZFVVRXQY with a plugin sent for this question (theater_tug_39_default_checkpoint): largest angle between the view and the first motion of the rocket, 20 shots; the engine check does not play it",
       "status": "pending",
       "tolerance": 0.4
+    },
+    {
+      "expected": 143,
+      "name": "round_by_round.weapon_doi2ins_m1897.dry.chamber_ticks",
+      "reason": "operator run build-01MAF1BD7MDTNY6RGBJXGEZ1AB with a plugin sent for this question (theater_tug_39_default_checkpoint): ticks (64 a second), the chamber read in each tick, 1 try; an empty gun (clip 0, chamber 0): from the reload press to the round in the chamber; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2
+    },
+    {
+      "expected": 21,
+      "name": "round_by_round.weapon_doi2ins_m1897.dry.end_ticks",
+      "reason": "operator run build-01MAF20RVNBQZJKWDK0TW32TWZ with a plugin sent for this question (theater_tug_39_default_checkpoint): ticks (64 a second), the chamber read in each tick, 1 try; an empty gun: from the last round to the end of the load (m_bInReload); the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2
+    },
+    {
+      "expected": 69,
+      "name": "round_by_round.weapon_doi2ins_m1897.dry.second_ticks",
+      "reason": "operator run build-01MAF1BD7MDTNY6RGBJXGEZ1AB with a plugin sent for this question (theater_tug_39_default_checkpoint): ticks (64 a second), the chamber read in each tick, 1 try; an empty gun: from the round in the chamber to the first one in the tube; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2
+    },
+    {
+      "expected": 47,
+      "name": "round_by_round.weapon_doi2ins_m1897.dry.step_ticks",
+      "reason": "operator run build-01MAF1BD7MDTNY6RGBJXGEZ1AB with a plugin sent for this question (theater_tug_39_default_checkpoint): ticks (64 a second), the chamber read in each tick, 1 try; an empty gun: each further round; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2
+    },
+    {
+      "expected": 21,
+      "name": "round_by_round.weapon_doi2ins_m1897.loaded.end_ticks",
+      "reason": "operator run build-01MAEZR776WXA2BDRXKEGK20C2 with a plugin sent for this question (theater_tug_39_default_checkpoint): ticks from the last round to the end of the load, 3 tries, all equal; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2
+    },
+    {
+      "expected": 72,
+      "name": "round_by_round.weapon_doi2ins_m1897.loaded.first_ticks",
+      "reason": "operator run build-01MAF1BD7MDTNY6RGBJXGEZ1AB with a plugin sent for this question (theater_tug_39_default_checkpoint): ticks (64 a second), the chamber read in each tick, 1 try; rounds in the tube and the chamber: from the press to the first round; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2
+    },
+    {
+      "expected": 47,
+      "name": "round_by_round.weapon_doi2ins_m1897.loaded.step_ticks",
+      "reason": "operator run build-01MAF1BD7MDTNY6RGBJXGEZ1AB with a plugin sent for this question (theater_tug_39_default_checkpoint): ticks (64 a second), the chamber read in each tick, 1 try; rounds in the tube and the chamber: each further round; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2
+    },
+    {
+      "expected": 6,
+      "name": "round_by_round.weapon_doi2ins_m1897.rounds_after",
+      "reason": "operator run build-01MAF1BD7MDTNY6RGBJXGEZ1AB with a plugin sent for this question (theater_tug_39_default_checkpoint): rounds that leave the gun after a full load, dry or not, counted by firing until it is empty; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 50,
+      "name": "round_by_round.weapon_doi2ins_m1897.tube_empty.first_ticks",
+      "reason": "operator run build-01MAEZR776WXA2BDRXKEGK20C2 with a plugin sent for this question (theater_tug_39_default_checkpoint): tube empty and one round in the chamber (not a dry gun): ticks from the press to the first round, 3 tries, all equal; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2
+    },
+    {
+      "expected": 26,
+      "name": "round_by_round.weapon_doi2ins_m1897.tube_empty.second_ticks",
+      "reason": "operator run build-01MAEZR776WXA2BDRXKEGK20C2 with a plugin sent for this question (theater_tug_39_default_checkpoint): tube empty and one round in the chamber: ticks from the first round to the second, 3 tries, all equal; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2
+    },
+    {
+      "expected": 167,
+      "name": "round_by_round.weapon_m1014.dry.chamber_ticks",
+      "reason": "operator run build-01MAF1BD7MDTNY6RGBJXGEZ1AB with a plugin sent for this question (theater_tug_39_default_checkpoint): ticks (64 a second), the chamber read in each tick, 1 try; an empty gun (clip 0, chamber 0): from the reload press to the round in the chamber; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2
+    },
+    {
+      "expected": 25,
+      "name": "round_by_round.weapon_m1014.dry.end_ticks",
+      "reason": "operator run build-01MAF20RVNBQZJKWDK0TW32TWZ with a plugin sent for this question (theater_tug_39_default_checkpoint): ticks (64 a second), the chamber read in each tick, 1 try; an empty gun: from the last round to the end of the load (m_bInReload); the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2
+    },
+    {
+      "expected": 81,
+      "name": "round_by_round.weapon_m1014.dry.second_ticks",
+      "reason": "operator run build-01MAF1BD7MDTNY6RGBJXGEZ1AB with a plugin sent for this question (theater_tug_39_default_checkpoint): ticks (64 a second), the chamber read in each tick, 1 try; an empty gun: from the round in the chamber to the first one in the tube; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2
+    },
+    {
+      "expected": 56,
+      "name": "round_by_round.weapon_m1014.dry.step_ticks",
+      "reason": "operator run build-01MAF1BD7MDTNY6RGBJXGEZ1AB with a plugin sent for this question (theater_tug_39_default_checkpoint): ticks (64 a second), the chamber read in each tick, 1 try; an empty gun: each further round; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2
+    },
+    {
+      "expected": 25,
+      "name": "round_by_round.weapon_m1014.loaded.end_ticks",
+      "reason": "operator run build-01MAEYKPBTPD2DCJZW9J8CWRK4 with a plugin sent for this question (theater_tug_39_default_checkpoint): ticks from the last round to the end of the load, 3 tries, all equal; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2
+    },
+    {
+      "expected": 77,
+      "name": "round_by_round.weapon_m1014.loaded.first_ticks",
+      "reason": "operator run build-01MAF1BD7MDTNY6RGBJXGEZ1AB with a plugin sent for this question (theater_tug_39_default_checkpoint): ticks (64 a second), the chamber read in each tick, 1 try; rounds in the tube and the chamber: from the press to the first round; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2
+    },
+    {
+      "expected": 56,
+      "name": "round_by_round.weapon_m1014.loaded.step_ticks",
+      "reason": "operator run build-01MAF1BD7MDTNY6RGBJXGEZ1AB with a plugin sent for this question (theater_tug_39_default_checkpoint): ticks (64 a second), the chamber read in each tick, 1 try; rounds in the tube and the chamber: each further round; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2
+    },
+    {
+      "expected": 5,
+      "name": "round_by_round.weapon_m1014.rounds_after",
+      "reason": "operator run build-01MAF1BD7MDTNY6RGBJXGEZ1AB with a plugin sent for this question (theater_tug_39_default_checkpoint): rounds that leave the gun after a full load, dry or not, counted by firing until it is empty; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0
+    },
+    {
+      "expected": 46,
+      "name": "round_by_round.weapon_m1014.tube_empty.first_ticks",
+      "reason": "operator run build-01MAEYKPBTPD2DCJZW9J8CWRK4 with a plugin sent for this question (theater_tug_39_default_checkpoint): tube empty and one round in the chamber (not a dry gun): ticks from the press to the first round, 3 tries, all equal; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2
+    },
+    {
+      "expected": 31,
+      "name": "round_by_round.weapon_m1014.tube_empty.second_ticks",
+      "reason": "operator run build-01MAEYKPBTPD2DCJZW9J8CWRK4 with a plugin sent for this question (theater_tug_39_default_checkpoint): tube empty and one round in the chamber: ticks from the first round to the second, 3 tries, all equal; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2
     },
     {
       "name": "round_by_round.weapon_m40a1.chamber_seconds",
@@ -4088,6 +4711,48 @@
       "reason": "operator run build-01MAEPNV5SYBMCV7G4GX66B5MH of the round rules on fixture_checkpoint (6 Security and 2 Insurgent puppets, mp_cp_capture_time 30, mp_cp_deteriorate_time 0, 2 tries that agree); logged each 0.1 s; the engine check does not play it",
       "status": "pending",
       "tolerance": 0.2
+    },
+    {
+      "expected": 0.84,
+      "name": "shotgun_kit.weapon_m590.bare.pellet_std",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): an m590 fired at a wall 250 units away, 160 shells of 25 pellets for each kit; standard deviation of the pellets inside a shell on one axis, in degrees; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.03
+    },
+    {
+      "expected": 58,
+      "name": "shotgun_kit.weapon_m590.bare.ticks_between_shots",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): an m590 fired at a wall 250 units away, 160 shells of 25 pellets for each kit; ticks between two shots with attack held; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 1
+    },
+    {
+      "expected": 0.837,
+      "name": "shotgun_kit.weapon_m590.perk_fast_pump_action.pellet_std",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): an m590 fired at a wall 250 units away, 160 shells of 25 pellets for each kit; standard deviation of the pellets inside a shell on one axis, in degrees; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.03
+    },
+    {
+      "expected": 46,
+      "name": "shotgun_kit.weapon_m590.perk_fast_pump_action.ticks_between_shots",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): an m590 fired at a wall 250 units away, 160 shells of 25 pellets for each kit; ticks between two shots with attack held; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 1
+    },
+    {
+      "expected": 0.457,
+      "name": "shotgun_kit.weapon_m590.shotgun_choke_full.pellet_std",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): an m590 fired at a wall 250 units away, 160 shells of 25 pellets for each kit; standard deviation of the pellets inside a shell on one axis, in degrees; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.03
+    },
+    {
+      "expected": 46,
+      "name": "shotgun_kit.weapon_m590.shotgun_choke_full.ticks_between_shots",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): an m590 fired at a wall 250 units away, 160 shells of 25 pellets for each kit; ticks between two shots with attack held; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 1
     },
     {
       "expected": 38.8,
@@ -4451,6 +5116,13 @@
       "name": "spawn_protection.wave.hurt",
       "reason": "operator run build-01MAENBBA2H6D38NZBJT4NXAE9 of the combat rule steps (3 tries); the engine check plays them only on request",
       "status": "pending"
+    },
+    {
+      "expected": 13,
+      "name": "sprint_fire.weapon_m4a1.first_round_ticks",
+      "reason": "operator run build-01MAEXZ3ES7X3XMVE2M1AJ34AY with a plugin sent for this question (theater_tug_39_default_checkpoint): attack held while a sprint ends; ticks from the end of the sprint to the first round; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 1
     },
     {
       "expected": 0.203,
@@ -4863,6 +5535,76 @@
       "tolerance": 1.0
     },
     {
+      "expected": 31,
+      "name": "switch_sling.weapon_m4a1.draw_ticks",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): change between the m4a1 and the m9 with a tactical sling on the m4a1; without it 46 ticks; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 1
+    },
+    {
+      "expected": 23,
+      "name": "switch_sling.weapon_m4a1.holster_ticks",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): change between the m4a1 and the m9 with a tactical sling on the m4a1; without it 35 ticks; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 1
+    },
+    {
+      "expected": 20,
+      "name": "switch_sling.weapon_m9.draw_ticks",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): change between the m4a1 and the m9 with a tactical sling on the m4a1; without it 30 ticks; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 1
+    },
+    {
+      "expected": 19,
+      "name": "switch_sling.weapon_m9.holster_ticks",
+      "reason": "operator run build-01MAEYKEEYF6ZX691K2C5QA2X7 with a plugin sent for this question (theater_tug_39_default_checkpoint): change between the m4a1 and the m9 with a tactical sling on the m4a1; without it 29 ticks; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 1
+    },
+    {
+      "expected": 1167,
+      "name": "throw_velocity.ahead.ahead",
+      "reason": "operator run build-01MAEYSEW0PBRQ0KH7N193EK4M with a plugin sent for this question (theater_tug_39_default_checkpoint): velocity of a grenade at the throw, view level to the north; thrower runs ahead at 170; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 8
+    },
+    {
+      "expected": 891,
+      "name": "throw_velocity.back.ahead",
+      "reason": "operator run build-01MAEYSEW0PBRQ0KH7N193EK4M with a plugin sent for this question (theater_tug_39_default_checkpoint): velocity of a grenade at the throw, view level to the north; thrower walks back at 110; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 8
+    },
+    {
+      "expected": 98,
+      "name": "throw_velocity.right.side",
+      "reason": "operator run build-01MAEYSEW0PBRQ0KH7N193EK4M with a plugin sent for this question (theater_tug_39_default_checkpoint): velocity of a grenade at the throw, view level to the north; thrower moves right at 102; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 8
+    },
+    {
+      "expected": 1004,
+      "name": "throw_velocity.still.ahead",
+      "reason": "operator run build-01MAEYSEW0PBRQ0KH7N193EK4M with a plugin sent for this question (theater_tug_39_default_checkpoint): velocity of a grenade at the throw, view level to the north; thrower still; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 8
+    },
+    {
+      "expected": 3,
+      "name": "throw_velocity.still.side",
+      "reason": "operator run build-01MAEYSEW0PBRQ0KH7N193EK4M with a plugin sent for this question (theater_tug_39_default_checkpoint): velocity of a grenade at the throw, view level to the north; thrower still; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 8
+    },
+    {
+      "expected": -23,
+      "name": "throw_velocity.still.up",
+      "reason": "operator run build-01MAEYSEW0PBRQ0KH7N193EK4M with a plugin sent for this question (theater_tug_39_default_checkpoint): velocity of a grenade at the throw, view level to the north; thrower still; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 8
+    },
+    {
       "expected": 1.656,
       "name": "underbarrel_reload.weapon_akm.seconds",
       "reason": "reload press to loaded launcher, 3 tries; operator run of builder image sha-1af3048f3a88; the standard engine check has no step for it",
@@ -4910,6 +5652,160 @@
       "reason": "operator run build-01MAEVF91CYJRAK9N2HQMVV5VP with a plugin sent for this question (theater_tug_39_default_checkpoint): degrees that a round turns the view of a puppet up, 20 bursts of 10 rounds, with weapon prediction off while its command runs. The view does not come back in the 0.5 s after the burst; the engine check does not play it",
       "status": "pending",
       "tolerance": 0.1
+    },
+    {
+      "expected": 1.16,
+      "name": "view_kick_kit.weapon_m249.bare.crouch.climb",
+      "reason": "operator run build-01MAF1MGQ4VC7VDHE4VGB7F1JD with a plugin sent for this question (theater_tug_39_default_checkpoint): degrees between two rounds, up, mean of 108 steps in 12 bursts of 10 rounds; the part is in its slot at each round; the tolerance is three standard errors; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.095
+    },
+    {
+      "expected": 0.579,
+      "name": "view_kick_kit.weapon_m249.bare.crouch.side",
+      "reason": "operator run build-01MAF1MGQ4VC7VDHE4VGB7F1JD with a plugin sent for this question (theater_tug_39_default_checkpoint): degrees between two rounds, to a side (mean size), mean of 108 steps in 12 bursts of 10 rounds; the part is in its slot at each round; the tolerance is three standard errors; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.121
+    },
+    {
+      "expected": 1.251,
+      "name": "view_kick_kit.weapon_m249.bare.stand.climb",
+      "reason": "operator run build-01MAF1MGQ4VC7VDHE4VGB7F1JD with a plugin sent for this question (theater_tug_39_default_checkpoint): degrees between two rounds, up, mean of 108 steps in 12 bursts of 10 rounds; the part is in its slot at each round; the tolerance is three standard errors; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.094
+    },
+    {
+      "expected": 0.569,
+      "name": "view_kick_kit.weapon_m249.bare.stand.side",
+      "reason": "operator run build-01MAF1MGQ4VC7VDHE4VGB7F1JD with a plugin sent for this question (theater_tug_39_default_checkpoint): degrees between two rounds, to a side (mean size), mean of 108 steps in 12 bursts of 10 rounds; the part is in its slot at each round; the tolerance is three standard errors; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.127
+    },
+    {
+      "expected": 1.024,
+      "name": "view_kick_kit.weapon_m249.barrel_heavybarrel.stand.climb",
+      "reason": "operator run build-01MAF1MGQ4VC7VDHE4VGB7F1JD with a plugin sent for this question (theater_tug_39_default_checkpoint): degrees between two rounds, up, mean of 108 steps in 12 bursts of 10 rounds; the part is in its slot at each round; the tolerance is three standard errors; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.078
+    },
+    {
+      "expected": 0.42,
+      "name": "view_kick_kit.weapon_m249.barrel_heavybarrel.stand.side",
+      "reason": "operator run build-01MAF1MGQ4VC7VDHE4VGB7F1JD with a plugin sent for this question (theater_tug_39_default_checkpoint): degrees between two rounds, to a side (mean size), mean of 108 steps in 12 bursts of 10 rounds; the part is in its slot at each round; the tolerance is three standard errors; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.079
+    },
+    {
+      "expected": 1.568,
+      "name": "view_kick_kit.weapon_m4a1.bare.crouch.climb",
+      "reason": "operator run build-01MAF1MGQ4VC7VDHE4VGB7F1JD with a plugin sent for this question (theater_tug_39_default_checkpoint): degrees between two rounds, up, mean of 108 steps in 12 bursts of 10 rounds; the part is in its slot at each round; the tolerance is three standard errors; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.097
+    },
+    {
+      "expected": 0.321,
+      "name": "view_kick_kit.weapon_m4a1.bare.crouch.side",
+      "reason": "operator run build-01MAF1MGQ4VC7VDHE4VGB7F1JD with a plugin sent for this question (theater_tug_39_default_checkpoint): degrees between two rounds, to a side (mean size), mean of 108 steps in 12 bursts of 10 rounds; the part is in its slot at each round; the tolerance is three standard errors; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.051
+    },
+    {
+      "expected": 2.113,
+      "name": "view_kick_kit.weapon_m4a1.bare.stand.climb",
+      "reason": "operator run build-01MAF1MGQ4VC7VDHE4VGB7F1JD with a plugin sent for this question (theater_tug_39_default_checkpoint): degrees between two rounds, up, mean of 108 steps in 12 bursts of 10 rounds; the part is in its slot at each round; the tolerance is three standard errors; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.119
+    },
+    {
+      "expected": 0.398,
+      "name": "view_kick_kit.weapon_m4a1.bare.stand.side",
+      "reason": "operator run build-01MAF1MGQ4VC7VDHE4VGB7F1JD with a plugin sent for this question (theater_tug_39_default_checkpoint): degrees between two rounds, to a side (mean size), mean of 108 steps in 12 bursts of 10 rounds; the part is in its slot at each round; the tolerance is three standard errors; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.068
+    },
+    {
+      "expected": 1.682,
+      "name": "view_kick_kit.weapon_m4a1.barrel_heavybarrel.stand.climb",
+      "reason": "operator run build-01MAF1MGQ4VC7VDHE4VGB7F1JD with a plugin sent for this question (theater_tug_39_default_checkpoint): degrees between two rounds, up, mean of 108 steps in 12 bursts of 10 rounds; the part is in its slot at each round; the tolerance is three standard errors; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.091
+    },
+    {
+      "expected": 0.225,
+      "name": "view_kick_kit.weapon_m4a1.barrel_heavybarrel.stand.side",
+      "reason": "operator run build-01MAF1MGQ4VC7VDHE4VGB7F1JD with a plugin sent for this question (theater_tug_39_default_checkpoint): degrees between two rounds, to a side (mean size), mean of 108 steps in 12 bursts of 10 rounds; the part is in its slot at each round; the tolerance is three standard errors; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.042
+    },
+    {
+      "expected": 1.744,
+      "name": "view_kick_kit.weapon_m4a1.stock_aftermarketstock.stand.climb",
+      "reason": "operator run build-01MAF1MGQ4VC7VDHE4VGB7F1JD with a plugin sent for this question (theater_tug_39_default_checkpoint): degrees between two rounds, up, mean of 108 steps in 12 bursts of 10 rounds; the part is in its slot at each round; the tolerance is three standard errors; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.107
+    },
+    {
+      "expected": 0.176,
+      "name": "view_kick_kit.weapon_m4a1.stock_aftermarketstock.stand.side",
+      "reason": "operator run build-01MAF1MGQ4VC7VDHE4VGB7F1JD with a plugin sent for this question (theater_tug_39_default_checkpoint): degrees between two rounds, to a side (mean size), mean of 108 steps in 12 bursts of 10 rounds; the part is in its slot at each round; the tolerance is three standard errors; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.036
+    },
+    {
+      "expected": 1.536,
+      "name": "view_kick_kit.weapon_m4a1.underbarrel_foregrip_sec1.stand.climb",
+      "reason": "operator run build-01MAF1MGQ4VC7VDHE4VGB7F1JD with a plugin sent for this question (theater_tug_39_default_checkpoint): degrees between two rounds, up, mean of 108 steps in 12 bursts of 10 rounds; the part is in its slot at each round; the tolerance is three standard errors; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.087
+    },
+    {
+      "expected": 0.326,
+      "name": "view_kick_kit.weapon_m4a1.underbarrel_foregrip_sec1.stand.side",
+      "reason": "operator run build-01MAF1MGQ4VC7VDHE4VGB7F1JD with a plugin sent for this question (theater_tug_39_default_checkpoint): degrees between two rounds, to a side (mean size), mean of 108 steps in 12 bursts of 10 rounds; the part is in its slot at each round; the tolerance is three standard errors; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.06
+    },
+    {
+      "expected": 1.218,
+      "name": "view_kick_kit.weapon_ump45.bare.crouch.climb",
+      "reason": "operator run build-01MAF1MGQ4VC7VDHE4VGB7F1JD with a plugin sent for this question (theater_tug_39_default_checkpoint): degrees between two rounds, up, mean of 108 steps in 12 bursts of 10 rounds; the part is in its slot at each round; the tolerance is three standard errors; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.072
+    },
+    {
+      "expected": 0.279,
+      "name": "view_kick_kit.weapon_ump45.bare.crouch.side",
+      "reason": "operator run build-01MAF1MGQ4VC7VDHE4VGB7F1JD with a plugin sent for this question (theater_tug_39_default_checkpoint): degrees between two rounds, to a side (mean size), mean of 108 steps in 12 bursts of 10 rounds; the part is in its slot at each round; the tolerance is three standard errors; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.048
+    },
+    {
+      "expected": 1.659,
+      "name": "view_kick_kit.weapon_ump45.bare.stand.climb",
+      "reason": "operator run build-01MAF1MGQ4VC7VDHE4VGB7F1JD with a plugin sent for this question (theater_tug_39_default_checkpoint): degrees between two rounds, up, mean of 108 steps in 12 bursts of 10 rounds; the part is in its slot at each round; the tolerance is three standard errors; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.095
+    },
+    {
+      "expected": 0.352,
+      "name": "view_kick_kit.weapon_ump45.bare.stand.side",
+      "reason": "operator run build-01MAF1MGQ4VC7VDHE4VGB7F1JD with a plugin sent for this question (theater_tug_39_default_checkpoint): degrees between two rounds, to a side (mean size), mean of 108 steps in 12 bursts of 10 rounds; the part is in its slot at each round; the tolerance is three standard errors; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.062
+    },
+    {
+      "expected": 1.305,
+      "name": "view_kick_kit.weapon_ump45.barrel_heavybarrel.stand.climb",
+      "reason": "operator run build-01MAF1MGQ4VC7VDHE4VGB7F1JD with a plugin sent for this question (theater_tug_39_default_checkpoint): degrees between two rounds, up, mean of 108 steps in 12 bursts of 10 rounds; the part is in its slot at each round; the tolerance is three standard errors; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.079
+    },
+    {
+      "expected": 0.261,
+      "name": "view_kick_kit.weapon_ump45.barrel_heavybarrel.stand.side",
+      "reason": "operator run build-01MAF1MGQ4VC7VDHE4VGB7F1JD with a plugin sent for this question (theater_tug_39_default_checkpoint): degrees between two rounds, to a side (mean size), mean of 108 steps in 12 bursts of 10 rounds; the part is in its slot at each round; the tolerance is three standard errors; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.048
     }
   ],
   "weapons": {
