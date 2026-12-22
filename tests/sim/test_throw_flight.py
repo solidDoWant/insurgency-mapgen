@@ -97,6 +97,14 @@ def test_a_throw_leaves_with_the_measured_speed_to_the_side(way: str, speed: flo
     assert -float(flown.touch[0, 1]) / float(flown.air[0]) == pytest.approx(golden["expected"], abs=golden["tolerance"])
 
 
+def test_a_level_throw_leaves_without_an_upward_part_as_measured() -> None:
+    golden = GOLDEN["throw_velocity.still.up"]
+    flown = _fly(_mesh(_floor(0.0)))
+    seconds = float(flown.air[0])
+    upward = (float(flown.touch[0, 2]) - EYE + 0.5 * FALL * seconds**2) / seconds
+    assert upward == pytest.approx(golden["expected"], abs=golden["tolerance"])
+
+
 def test_each_explosive_falls_at_the_theaters_factor_of_the_maps_gravity_and_at_085_without_one() -> None:
     assert explosives.fall_gravity({}) == pytest.approx(680.0)
     assert explosives.fall_gravity({"gravity": Fact(0.5, "f", "k")}) == pytest.approx(400.0)
