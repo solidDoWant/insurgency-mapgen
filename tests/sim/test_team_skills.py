@@ -198,11 +198,11 @@ def _slot_filled_after(skills: TeamSkills) -> tuple[np.ndarray, np.ndarray, list
     memory = env.batch.hook_state[env.batch.hooks.index(env._memory)]
     look = np.full_like(np.asarray(memory["last_tick"]), NEVER)
 
-    def record() -> None:
+    def record(sees_mate: Any = None) -> None:
         # The players of this stage may see each other: the memory holds the one look only.
         kept = env.batch.hook_state[env.batch.hooks.index(env._memory)]
         env.batch.hook_state[env.batch.hooks.index(env._memory)] = {**kept, "last_tick": look.copy()}
-        real()
+        real(sees_mate)
 
     real, env._record = env._record, record  # type: ignore[method-assign]
     env.step(None)
