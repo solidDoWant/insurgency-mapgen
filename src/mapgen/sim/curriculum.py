@@ -778,16 +778,19 @@ def _level0(
 
 
 # The movement exam sorts its episodes by terrain kind (`mapgen.sim.movementexam`). For each kind the policy must
-# reach its goal at most REACH_MARGIN less often, take at most TIME_MARGIN seconds longer and fall at most
-# FALL_MARGIN more often than the scripted mover (all zero: parity, with the exam's spread as a tie), on regions of
-# the held-out maps.
+# reach its goal at most REACH_MARGIN less often, take at most TIME_MARGIN seconds longer and lose at
+# most FALL_MARGIN more health to falls than the scripted mover (all zero: parity, with the exam's spread as a tie), on
+# regions of the held-out maps.
 TERRAIN_KINDS: Final = ("flat", "slope", "stairs", "ladder", "drop")
 REACH_MARGIN: Final = 0.0
 TIME_MARGIN: Final = 0.0
 FALL_MARGIN: Final = 0.0
+# The smallest difference in the mean health an episode loses to falls that matters (health points). A first value.
+FALL_HEALTH_RESOLUTION: Final = 1.0
 # The movement reward (`Level0Config.reward_weights`). Every time-based weight is per second: the env multiplies it
 # by `dt` once where it sums the reward. Plus goal on the step the bot first reaches the goal; minus time x each second
-# before it has; minus fall x each second it is fallen. No term names a place, a route or a move.
+# before it has; minus fall x the health its falls cost (a share of a full health). No term names a place, a
+# route or a move.
 MOVEMENT_REWARD: Final = {"hit": 0.0, "goal": 5.0, "time": 0.5, "fall": 20.0}
 _MOVEMENT_METRICS: Final = tuple(
     metric
@@ -795,7 +798,7 @@ _MOVEMENT_METRICS: Final = tuple(
     for metric in (
         StageMetric(f"reach_rate_{kind}", f"Reach rate on {kind}", "higher"),
         StageMetric(f"time_{kind}", f"Time to goal on {kind}", "lower", " s"),
-        StageMetric(f"fall_rate_{kind}", f"Fall rate on {kind}", "lower"),
+        StageMetric(f"fall_health_{kind}", f"Health lost to falls on {kind}", "lower"),
     )
 )
 # With `falling` the exam also reports the health the learner's falls cost on routes with a drop
@@ -832,9 +835,10 @@ def _movement_rules(ladder_training: bool) -> tuple[ExamRule, ...]:
             min_count=LADDER_MIN_EPISODES if kind in UNUSED_TERRAIN_KINDS and ladder_training else MIN_RATE_EPISODES,
             required=kind in UNUSED_TERRAIN_KINDS and ladder_training,
             sample_key="ladder_small_sample" if kind in UNUSED_TERRAIN_KINDS else None,
+            resolution=FALL_HEALTH_RESOLUTION if name == "fall_health" else None,
         )
         for kind in TERRAIN_KINDS
-        for name, margin in (("reach_rate", -REACH_MARGIN), ("time", -TIME_MARGIN), ("fall_rate", -FALL_MARGIN))
+        for name, margin in (("reach_rate", -REACH_MARGIN), ("time", -TIME_MARGIN), ("fall_health", -FALL_MARGIN))
     )
 
 

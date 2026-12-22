@@ -194,8 +194,6 @@ def within_reach(position: Any, goal: Any) -> Any:
     return (jnp.linalg.norm(offset[..., :2], axis=-1) <= REACH_RADIUS) & (jnp.abs(offset[..., 2]) < VERTICAL_GAP)
 
 
-# The bot has fallen when it is this far below the route's point of that moment.
-FALL_DEPTH: Final = 96.0
 # A tactical reload begun with more than this share of the magazine in the clip is needless: each second of it in
 # sight is a bad gun second, and the reward charges it `NEEDLESS_RELOAD_WEIGHT` times over (the exam metric counts
 # it once). At the M4A1's numbers a bot that holds reload fires one or two rounds and reloads with about 28 left, and
@@ -280,7 +278,8 @@ class Level0Config:
     turn_rate: float = DEFAULT_KNOBS.turn_rate
     # Reward per step: -path_error x (units from the route's point) + hit x (1 on a hit).
     # Optional terms (0 when absent): + goal x (1 on the step the bot first reaches the goal), - time x
-    # (seconds until it has; with `orders` the share of `ideal_seconds` taken), - fall x (1 for each step it is fallen).
+    # (seconds until it has; with `orders` the share of `ideal_seconds` taken), - fall x (the
+    # health its falls cost, as a share of a full health).
     # `exposed`: - exposed x (seconds the target's eye has a clear line to the agent's eye). `shot`: - shot x
     # (each round fired that does not hit, whether the target is out of sight or in sight and missed; without a gun,
     # each step the bot holds the trigger without a hit; a round that hits costs nothing; with `orders` only while
@@ -946,13 +945,6 @@ class Level0State(NamedTuple):
     # read the route from there: the learner's waypoint (`progress`) moves on only when it walks near the centre of
     # an area (`waypoint_reached`), which its move points do not aim at.
     route_at: Any = None
-    # R: the area each point of `route` lies in, computed when the route is set (the route and the area centres are
-    # fixed for the episode), so the fall rule only compares it with the area the learner stands in.
-    route_areas: Any = None
-    # With `ladder_training` (else None): the lowest height a bot can be at without having fallen on a route that
-    # takes a ladder: the lower of the start and the ends of the ladders it takes (infinite on a route with none).
-    # The fall term charges a bot only below it, as the exam counts falls (`movementexam.ladder_floors`).
-    ladder_floor: Any = None
     # With `urgency` (else None): each episode's urgency in [0, 1], which weights its `time` reward term (not with
     # `orders`, which refuses it).
     urgency: Any = None
@@ -1040,14 +1032,6 @@ def map_episodes(fn: Callable[[Level0State], Any], state: Level0State) -> Any:
     return jax.vmap(fn, in_axes=(EPISODE_AXES,))(state)
 
 
-def fall_place(state: Level0State) -> Any:
-    """The route index (one episode) the fall rule measures the learner against after a step: the later of its
-    waypoint and the first route point at or after its route place in the area it stands in (`route_place_anywhere`)."""
-    here = state.motors.position[LEARNER]
-    place = route_place_anywhere(episode_centers(state), state.area_count, state.route_areas, state.route_at, here)
-    return jnp.maximum(state.progress, place)
-
-
 def episode_leaves(fn: Callable[..., Any], *states: Level0State) -> Level0State:
     """`fn` applied to each per-episode leaf of `states` (as `jax.tree.map`); the shared tables are taken from the
     first state unchanged."""
@@ -1065,7 +1049,7 @@ class StepInfo(NamedTuple):
     # The step began after the reaction time: it counts for the hit rate.
     counted: Any
     reached: Any  # the bot has reached the goal by the end of the step
-    fell: Any  # the bot is fallen at the end of the step
+    fell: Any  # a fall that ended this step cost the bot health
     exposed: Any  # the target's eye sees the agent's eye
     map_id: Any  # index into `Level0Config.maps()` of the map the episode is played on
     style: Any  # the target's movement style this step (index of `target_styles.STYLES`)
@@ -1103,6 +1087,8 @@ class StepInfo(NamedTuple):
     # from the learner's shot start to the target now, which the launcher exam diagnostics bucket by range.
     launcher_kind: Any = None
     launcher_range: Any = None
+    # The health the bot lost to a fall that ended this step (0 once the episode is over).
+    fall_health: Any = 0.0
 
 
 class StepResult(NamedTuple):
@@ -1368,23 +1354,6 @@ def route_index(centers: jax.Array, count: jax.Array, route: jax.Array, index: j
     order, _, areas = _route_window(centers, count, route, index)
     inside = _reachable(order, areas, index) & (areas == here)
     return jnp.where(jnp.any(inside), order[jnp.argmax(inside)], index).astype(jnp.int32)
-
-
-def route_areas_of(centers: jax.Array, count: jax.Array, route: jax.Array) -> Any:
-    """R: the area of each point of `route` (one episode), for `Level0State.route_areas`."""
-    return jax.vmap(lambda point: _area_of(centers, count, point))(route).astype(jnp.int32)
-
-
-def route_place_anywhere(
-    centers: jax.Array, count: jax.Array, route_areas: jax.Array, index: jax.Array, position: jax.Array
-) -> Any:
-    """The index of the first point of the route from `index` on that lies in the area of the bot at `position`, over
-    the whole route (`route_areas` holds each point's area); `index` when none does. A learner that cut across a
-    drop to an area further along than the next one has no waypoint in `route_index`'s window; the fall rule
-    measures it against this point instead."""
-    here = _area_of(centers, count, position)
-    inside = (jnp.arange(route_areas.shape[0]) >= index) & (route_areas == here)
-    return jnp.where(jnp.any(inside), jnp.argmax(inside), index).astype(jnp.int32)
 
 
 def route_ahead(centers: jax.Array, count: jax.Array, route: jax.Array, index: jax.Array, position: jax.Array) -> Any:
@@ -2617,15 +2586,20 @@ def _dead(fall_lost: jax.Array) -> jax.Array:
     return fall_lost[..., 0] >= hullfield.FALL_FULL_HEALTH
 
 
-def _step_one(
-    state: Level0State, motion: _Motion, positions: jax.Array, seen: jax.Array, targets: jax.Array
+def _step_one(  # noqa: PLR0917 - the pieces of one step
+    state: Level0State,
+    motion: _Motion,
+    positions: jax.Array,
+    seen: jax.Array,
+    targets: jax.Array,
+    fall_health: jax.Array,
 ) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
     """One step of an episode, whose bots the motor moved as `motion` and the mover put at `positions` (learner,
-    target), where the learner sees the target when `seen`. An episode that ends at its goal (a goal reward and
-    `Level0Config.end_at_goal`) ends the step the bot first reaches the goal: it is `done` from then on, the bot
-    stays where it stopped and nothing more is paid."""
+    target), where the learner sees the target when `seen` and a fall took `fall_health` from it. An episode that ends
+    at its goal (a goal reward and `Level0Config.end_at_goal`) ends the step the bot first reaches the goal: it is
+    `done` from then on, the bot stays where it stopped and nothing more is paid."""
     over = _over(state)
-    new, obs, reward, done, info = _play_step(state, motion, positions, seen, targets)
+    new, obs, reward, done, info = _play_step(state, motion, positions, seen, targets, fall_health)
     held = state._replace(step=new.step, time=new.time)
     kept = {
         name: jax.tree.map(
@@ -2637,7 +2611,13 @@ def _step_one(
     new = new._replace(**kept)
     obs = jax.tree.map(lambda frozen, moved: jnp.where(over, frozen, moved), _observe(new, False), obs)
     ended = new.reached & new.ends_at_goal
-    info = info._replace(reached=new.reached, goal_done=ended, fired=jnp.where(over, 0.0, info.fired))
+    info = info._replace(
+        reached=new.reached,
+        goal_done=ended,
+        fired=jnp.where(over, 0.0, info.fired),
+        fell=info.fell & ~over,
+        fall_health=jnp.where(over, 0.0, info.fall_health),
+    )
     if info.taken is not None:
         info = info._replace(taken=jnp.where(over, 0.0, info.taken))
     if info.damage is not None:
@@ -3029,24 +3009,6 @@ def _shot_cost(state: Level0State, fired: Any) -> Any:
     return jnp.where(state.order.fire, 0.0, fired)
 
 
-def _fallen(
-    state: Level0State, before: jax.Array, position: jax.Array, route_now: jax.Array, waypoint: jax.Array
-) -> jax.Array:
-    """Whether a bot that stepped from `before` to `position` is fallen: below both the route's pace point and the
-    route waypoint it heads for by `FALL_DEPTH`, and on a route with a ladder also below the ladder floor, so
-    waiting at the foot while the pace point climbs is not a fall. A bot ahead of the pace point that has taken a
-    drop of the route heads for the waypoint at its foot, so the drop the route itself takes is not a fall. On a
-    route with a ladder a step that drops more than `hullfield.SAFE_DROP` is a fall too, wherever the ladder's ends
-    are: the bot did not climb down (the exam's `dropped_past_safe_height`)."""
-    lowest = jnp.minimum(route_now[2], waypoint[2])
-    lowest = lowest if state.ladder_floor is None else jnp.minimum(lowest, state.ladder_floor)
-    result: jax.Array = position[2] < lowest - FALL_DEPTH
-    if state.ladder_floor is not None:
-        dropped = jnp.isfinite(state.ladder_floor) & (before[2] - position[2] > hullfield.SAFE_DROP)
-        result = result | dropped
-    return result
-
-
 def _picks_up(state: Level0State, learner: MotorState, time: Any) -> Any:
     """Whether the bot picks up the ordered item this step: the order (after the conflict rows) asks for a pickup, the
     item is not yet taken, the step ends within the search limit, and the game's use search from the bot's eye along
@@ -3091,8 +3053,13 @@ def _target_round(
     return gun, jnp.minimum(jnp.where(landed, target.landing[1] * state.bot_scale, 0.0), left)
 
 
-def _play_step(  # noqa: PLR0915
-    state: Level0State, motion: _Motion, positions: jax.Array, seen: jax.Array, targets: jax.Array
+def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
+    state: Level0State,
+    motion: _Motion,
+    positions: jax.Array,
+    seen: jax.Array,
+    targets: jax.Array,
+    fall_health: jax.Array,
 ) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
     key, history, applied, lag, before, learner, target, _, style, walk = motion
     now = state.time
@@ -3180,20 +3147,10 @@ def _play_step(  # noqa: PLR0915
         hit = hit & (jnp.linalg.norm(target.position - shot) <= _gun_table(state).cutoff[gun["kit"][0]])
     target_health, has_target, removed = _after_hits(state, hit, learner.landing)
     counted = now >= learner.reaction_time
-    route_now = _route_point(state.route, state.route_arc, ordered_pace(state) * time)
     # The learner's waypoint moves on only near an area centre (`waypoint_reached`), which its move points miss.
-    # The fall rule's waypoint is the later of it and the route point of the area the learner stands in, so a
-    # learner that went down a drop of its route is measured against the area below, as the scripted bot is.
     route_at = None
-    heads_for = progress
     if state.route_at is not None:
         route_at = route_index(episode_centers(state), state.area_count, state.route, state.route_at, learner.position)
-        heads_for = jnp.maximum(
-            progress,
-            route_place_anywhere(
-                episode_centers(state), state.area_count, state.route_areas, route_at, learner.position
-            ),
-        )
     # Arrival is outcome only: the bot is within reach of the goal, by whatever path it took.
     near = within_reach(learner.position, state.goal)
     follow = _follow_up(state, near, time, learner.position, route_at)
@@ -3202,7 +3159,6 @@ def _play_step(  # noqa: PLR0915
     if state.turns is not None:
         near = jnp.where(state.turns, view_on_point(learner, state.order.aim_point), near)
     reached_now = near & ~state.reached
-    fell = _fallen(state, before.position, learner.position, route_now, state.route[heads_for])
     by_area = seen_from(state, area_of(state, target.position), head)
     exposed = state.has_target & jnp.where(state.has_hull, target_clear, by_area)
     target_gun, taken = _target_round(state, target, key, exposed, jnp.linalg.norm(learner.position - target.position))
@@ -3223,7 +3179,7 @@ def _play_step(  # noqa: PLR0915
         + state.weights[1] * paid
         + jnp.where(reached_turn, state.weights[11], state.weights[2]) * reached_now.astype(jnp.float32)
         - _time_paid(state) * (~state.reached).astype(jnp.float32)
-        - state.weights[4] * state.dt * fell.astype(jnp.float32)
+        - state.weights[4] * fall_health / hullfield.FALL_FULL_HEALTH
         - state.weights[5] * state.dt * exposed.astype(jnp.float32)
         - state.weights[6]
         * _shot_cost(state, (applied.fire if shots is None else shots).astype(jnp.float32))
@@ -3287,7 +3243,7 @@ def _play_step(  # noqa: PLR0915
             hit,
             counted,
             new.reached,
-            fell,
+            fall_health > 0.0,
             exposed,
             state.map_id,
             style,
@@ -3309,6 +3265,7 @@ def _play_step(  # noqa: PLR0915
             taken=taken,
             launcher_kind=state.launcher_kind,
             launcher_range=None if state.launcher_kind is None else jnp.linalg.norm(shot - target.position),
+            fall_health=fall_health,
         ),
     )
 
@@ -3405,10 +3362,17 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
     fall: tuple[jax.Array, jax.Array] | None = None
     if state.fall_speed is not None:
         positions, fall = _falls(state, motion, positions, floors, climbs)
+        fall_health = fall[1][:, LEARNER] - state.fall_lost[:, LEARNER]
+    else:
+        # The bot lands in the tick it leaves the ledge: the health is what a fall from rest over that drop costs.
+        fall_health = hullfield.drop_damage(motion.before.position[:, 2] - positions[:, LEARNER, 2])
+        if climbs is not None:
+            climbing = (state.climb_link[:, LEARNER] >= 0) | (climbs[0][:, LEARNER] >= 0)
+            fall_health = jnp.where(climbing, 0.0, fall_health)
     seen = jax.lax.cond(targets, sight, lambda: jnp.zeros(positions.shape[0], jnp.bool_))
     new, obs, reward, done, info = jax.vmap(
-        _step_one, in_axes=(EPISODE_AXES, 0, 0, 0, None), out_axes=(EPISODE_AXES, 0, 0, 0, 0)
-    )(state, motion, positions, seen, targets)
+        _step_one, in_axes=(EPISODE_AXES, 0, 0, 0, None, 0), out_axes=(EPISODE_AXES, 0, 0, 0, 0)
+    )(state, motion, positions, seen, targets, fall_health)
     if climbs is not None:
         # An episode that has ended keeps its bots as they were, on a ladder or not.
         over = _over(state)[:, None]
@@ -3936,7 +3900,6 @@ def _draw(
         ),
         route=route,
         route_arc=arc,
-        route_areas=jax.vmap(route_areas_of)(jnp.asarray(centers)[map_id], episode_count, route),
         progress=jnp.zeros(batch, jnp.int32),
         target_route=target_route,
         target_next=jnp.zeros(batch, jnp.int32),
@@ -3992,28 +3955,10 @@ def _draw(
         pickup_search=jnp.full(batch, config.pickup_search, jnp.float32) if config.orders else None,
         path_paid=jnp.zeros(batch, jnp.float32),
     )
-    if config.ladder_training:
-        state = state._replace(
-            ladder_floor=jax.vmap(
-                lambda r, m: _ladder_floor(r, state.centers[m], state.links[m], state.ladder_ends[m])
-            )(state.route, state.map_id)
-        )
     result: Level0State = jax.vmap(
         lambda s: _remember(s, None, True if whole_ring else None), in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES
     )(state)
     return result, fell_back
-
-
-def _ladder_floor(route: jax.Array, centers: jax.Array, links: jax.Array, ends: jax.Array) -> jax.Array:
-    """The lowest height a bot can be at on `route` (the centres of areas of one map) without having fallen, when
-    the route takes a ladder link: the lower of the start and the heights of both ends of its ladders. A bot that
-    waits at the foot while the pace point climbs, or one whose pace point is on the top floor while it climbs, is
-    above it. Infinite for a route with no ladder link. `links` and `ends` are the map's tables, as in `_timed_arc`."""
-    area = jnp.argmin(jnp.linalg.norm(centers[None] - route[:, None], axis=-1), axis=-1)
-    here, there = area[:-1], area[1:]
-    slots = (links[here] == there[:, None]) & ~jnp.isnan(ends[here, :, 0, 0]) & (here != there)[:, None]
-    heights = jnp.where(slots[..., None], ends[here][..., 2], jnp.inf)  # (R - 1) x D x 2
-    return jnp.where(jnp.any(slots), jnp.minimum(route[0, 2], jnp.min(heights)), jnp.inf)
 
 
 def _episode_urgency(config: Level0Config, key: jax.Array, batch: int, fixed: Any = None) -> Any:
@@ -4574,24 +4519,24 @@ def kill_scores(played: Rollout, dt: float) -> dict[str, float]:
     }
 
 
-def reward_breakdown(played: Rollout, weights: Mapping[str, float], dt: float) -> dict[str, float]:
+def reward_breakdown(played: Rollout, weights: Mapping[str, float]) -> dict[str, float]:
     """The mean over the episodes of what the goal and fall terms paid and what the rest of the return is.
 
-    `goal` is the goal weight on the step the bot first reached its goal, `fall` minus the fall weight times `dt`
-    for each step it is fallen, both over each episode's own steps. `rest` is the mean return less those two: the
-    time cost, plus the hit term when the stage weights it. The three sum to the mean return of
+    `goal` is the goal weight on the step the bot first reached its goal, `fall` minus the fall weight times
+    the share of a full health its falls cost, both over each episode's own steps. `rest` is the mean return less those
+    two: the time cost, plus the hit term when the stage weights it. The three sum to the mean return of
     `trainer.episode_returns`."""
     info = played.info
     rewards = np.asarray(played.rewards, np.float64)
     reached = np.asarray(info.reached)
-    fell = np.asarray(info.fell)
+    lost = np.asarray(info.fall_health, np.float64) / hullfield.FALL_FULL_HEALTH
     if played.lengths is not None:
         inside = np.arange(rewards.shape[0])[:, None] < np.asarray(played.lengths)[None, :]
     else:
         inside = np.ones(rewards.shape, bool)
     first = reached & ~np.concatenate([np.zeros_like(reached[:1]), reached[:-1]]) & inside
     goal = float(weights.get("goal", 0.0)) * first.sum(axis=0)
-    fall = -float(weights.get("fall", 0.0)) * dt * (fell & inside).sum(axis=0)
+    fall = -float(weights.get("fall", 0.0)) * (lost * inside).sum(axis=0)
     total = np.where(inside, rewards, 0.0).sum(axis=0)
     return {
         "reward_goal": float(goal.mean()),

@@ -310,14 +310,14 @@ def test_a_missing_rule_value_does_not_make_the_last_exam_the_best(tmp_path: Pat
 
 def test_movement_rules_for_a_terrain_kind_without_episodes_are_not_measured_rather_than_failed() -> None:
     kinds = ("flat", "slope", "stairs")
-    values = {f"{n}_{k}": v for k in kinds for n, v in (("reach_rate", 0.9), ("time", 3.0), ("fall_rate", 0.0))}
+    values = {f"{n}_{k}": v for k in kinds for n, v in (("reach_rate", 0.9), ("time", 3.0), ("fall_health", 0.0))}
     values.update({f"episodes_{k}": 64.0 for k in kinds})
     exam = {
         "holdout": {"policy": dict(values), "scripted": dict(values)},
         "training": {"policy": {"return": -5.0}, "scripted": {"return": -6.0}},
     }
     warm = {"training": {"policy": {"return": -9.0}}, "holdout": {"policy": {"time_flat": 4.0}}}
-    assert LEVEL0_MOVEMENT.not_measured(exam) == ["fall_rate_drop", "reach_rate_drop", "time_drop"]
+    assert LEVEL0_MOVEMENT.not_measured(exam) == ["fall_health_drop", "reach_rate_drop", "time_drop"]
     assert LEVEL0_MOVEMENT.passes(exam, warm)
     margin = LEVEL0_MOVEMENT.margin(exam, warm)
     assert margin is not None
@@ -329,15 +329,15 @@ def test_movement_rules_for_a_terrain_kind_without_episodes_are_not_measured_rat
 
 def test_ladder_rules_are_not_used_on_the_stock_maps_and_never_gate_the_movement_stage() -> None:
     kinds = ("flat", "slope", "stairs", "drop", "ladder")
-    good = {f"{n}_{k}": v for k in kinds for n, v in (("reach_rate", 0.9), ("time", 3.0), ("fall_rate", 0.0))}
+    good = {f"{n}_{k}": v for k in kinds for n, v in (("reach_rate", 0.9), ("time", 3.0), ("fall_health", 0.0))}
     good.update({f"episodes_{k}": 64.0 for k in kinds})
-    bad = {**good, "reach_rate_ladder": 0.0, "time_ladder": 9.0, "fall_rate_ladder": 1.0}
+    bad = {**good, "reach_rate_ladder": 0.0, "time_ladder": 9.0, "fall_health_ladder": 1.0}
     exam = {
         "holdout": {"policy": bad, "scripted": dict(good)},
         "training": {"policy": {"return": -5.0}, "scripted": {"return": -6.0}},
     }
     warm = {"training": {"policy": {"return": -9.0}}, "holdout": {"policy": {"time_flat": 4.0}}}
-    assert LEVEL0_MOVEMENT.not_used() == ["fall_rate_ladder", "reach_rate_ladder", "time_ladder"]
+    assert LEVEL0_MOVEMENT.not_used() == ["fall_health_ladder", "reach_rate_ladder", "time_ladder"]
     assert LEVEL0_MOVEMENT.not_measured(exam) == []
     assert LEVEL0_MOVEMENT.passes(exam, warm)
 
@@ -1089,7 +1089,7 @@ def test_the_end_stage_command_writes_the_request_file(tmp_path: Path) -> None:
 
 def _ladder_exam(ladder: dict[str, float], episodes: float = 64.0) -> dict[str, Any]:
     kinds = ("flat", "slope", "stairs", "drop", "ladder")
-    good = {f"{n}_{k}": v for k in kinds for n, v in (("reach_rate", 0.9), ("time", 3.0), ("fall_rate", 0.0))}
+    good = {f"{n}_{k}": v for k in kinds for n, v in (("reach_rate", 0.9), ("time", 3.0), ("fall_health", 0.0))}
     good.update({f"episodes_{k}": 64.0 for k in kinds})
     policy = {**good, **ladder, "episodes_ladder": episodes}
     return {
@@ -1104,7 +1104,7 @@ _LADDER_WARM = {"training": {"policy": {"return": -9.0}}, "holdout": {"policy": 
 def test_ladder_training_fails_a_policy_below_the_scripted_mover_on_ladders() -> None:
     stage = movement_stage(ladder_training=True)
     assert stage.not_used() == []
-    for worse in ({"reach_rate_ladder": 0.5}, {"time_ladder": 3.5}, {"fall_rate_ladder": 0.2}):
+    for worse in ({"reach_rate_ladder": 0.5}, {"time_ladder": 3.5}, {"fall_health_ladder": 0.2}):
         assert not stage.passes(_ladder_exam(worse), _LADDER_WARM)
 
 
@@ -1149,7 +1149,7 @@ def test_ladder_training_leaves_a_ladder_with_too_few_episodes_not_measured() ->
     stage = movement_stage(ladder_training=True)
     bad = {"reach_rate_ladder": 0.0}
     assert stage.not_measured(_ladder_exam(bad, episodes=63.0)) == [
-        "fall_rate_ladder",
+        "fall_health_ladder",
         "reach_rate_ladder",
         "time_ladder",
     ]
@@ -1224,8 +1224,10 @@ def _movement_exam(step: int, *, reach: float, time: float, fall: float, ret: fl
     policy: dict[str, float] = {"return": ret}
     scripted: dict[str, float] = {"return": 0.0}
     for kind in kinds:
-        policy |= {f"reach_rate_{kind}": reach, f"time_{kind}": time, f"fall_rate_{kind}": fall, f"episodes_{kind}": 64}
-        scripted |= {f"reach_rate_{kind}": 0.9, f"time_{kind}": 4.0, f"fall_rate_{kind}": 0.05, f"episodes_{kind}": 64}
+        policy |= {f"reach_rate_{kind}": reach, f"time_{kind}": time}
+        policy |= {f"fall_health_{kind}": fall, f"episodes_{kind}": 64}
+        scripted |= {f"reach_rate_{kind}": 0.9, f"time_{kind}": 4.0}
+        scripted |= {f"fall_health_{kind}": 0.05, f"episodes_{kind}": 64}
     spread = dict.fromkeys(policy, 0.0)
     split = {"policy": policy, "scripted": scripted, "spread": spread}
     return {"training": split, "holdout": split, "step": step}
@@ -1241,7 +1243,7 @@ def _movement_retention(now: dict[str, Any]) -> dict[str, Any]:
 def test_a_retention_entry_carries_the_benchmark_flaws_of_its_exam() -> None:
     now = _movement_exam(20, reach=0.95, time=5.0, fall=0.02, ret=-2.0)
     for kind in ("flat", "slope", "stairs", "drop"):
-        now["holdout"]["scripted"][f"fall_rate_{kind}"] = 0.99
+        now["holdout"]["scripted"][f"fall_health_{kind}"] = 0.99
     flaws = LEVEL0_MOVEMENT.benchmark_flaws(now)
     assert flaws
     assert _movement_retention(now)["benchmark_flaws"] == flaws
@@ -1252,7 +1254,7 @@ def test_a_policy_with_zeroed_movement_weights_fails_movement_retention() -> Non
     entry = _movement_retention(zeroed)
     assert entry["retained"] is False
     failed = {r["metric"] for r in entry["rules"] if not r["retained"]}
-    assert {"reach_rate_flat", "fall_rate_flat"} <= failed
+    assert {"reach_rate_flat", "fall_health_flat"} <= failed
 
 
 def test_a_movement_time_worse_than_the_benchmark_is_not_retained_whatever_its_own_best() -> None:

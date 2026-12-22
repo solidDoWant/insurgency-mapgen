@@ -38,6 +38,7 @@ from mapgen.report.site_observations import balance_section, observations_sectio
 from mapgen.sim import heartbeat
 from mapgen.sim.curriculum import (
     CURRICULUM,
+    FALL_HEALTH_CASES,
     LEVEL0_MOVEMENT,
     NOISE_SHARE,
     PASS_TOLERANCE,
@@ -781,7 +782,7 @@ def _judged_exam(
         ladder_training = any(
             r["metric"].endswith(UNUSED_TERRAIN_KINDS) and not r.get("unused") for r in decl.get("rules", [])
         )
-        falling = any(r["metric"].startswith("fall_health") for r in decl.get("rules", []))
+        falling = any(r["metric"].removeprefix("fall_health_") in FALL_HEALTH_CASES for r in decl.get("rules", []))
         code = movement_stage(ladder_training, falling)
     recorded = None if status is None else status.get("best_checkpoint", status.get("checkpoint"))
     best = next((e for e in exams if recorded is not None and int(e["step"]) == int(recorded)), None)

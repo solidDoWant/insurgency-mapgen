@@ -46,7 +46,14 @@ FAMILIES: Final[tuple[Family, ...]] = (
     Family(
         "fall_rate",
         "Fall rate",
-        "Share of exam episodes where the bot fell{scope}",
+        "Share of exam episodes where a fall cost the bot health{scope}",
+        "lower",
+        ", {kind} regions only",
+    ),
+    Family(
+        "fall_health",
+        "Health lost to falls",
+        "Mean health (of 100) that falls cost the bot in an exam episode{scope}",
         "lower",
         ", {kind} regions only",
     ),

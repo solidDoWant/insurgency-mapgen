@@ -286,9 +286,6 @@ def with_kinds(state: Level0State, kinds: jax.Array, key: jax.Array) -> Level0St
             motors=state.motors._replace(position=state.motors.position.at[:, 0].set(start).at[:, 1].set(b_center)),
             target_route=held_target,
             route=at_opening,
-            route_areas=jax.vmap(level0env.route_areas_of)(
-                jnp.asarray(state.centers)[state.map_id], state.area_count, at_opening
-            ),
             progress=jnp.zeros_like(state.progress),
             **changes,
         )
