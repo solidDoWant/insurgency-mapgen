@@ -133,7 +133,7 @@ from mapgen.sim.fogsight import master_fog
 from mapgen.sim.guns import Gun, max_range
 from mapgen.sim.healthbit import health_bit
 from mapgen.sim.hullfield import HULL_HALF_WIDTH, HullField, drop_damage
-from mapgen.sim.jaxbullets import BulletHits
+from mapgen.sim.jaxbullets import BulletHits, Hits
 from mapgen.sim.jaxdrops import (
     GUN_SLOTS,
     ITEM,
@@ -3623,7 +3623,7 @@ class JaxEngagement:
         reading = {"health_prev": true, "health_age": age}
         return core, reading
 
-    def _fight(  # noqa: PLR0915
+    def _fight(  # noqa: PLR0912, PLR0915
         self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any
     ) -> tuple[State, State]:
         own = self._worn(core, own)
@@ -3725,7 +3725,7 @@ class JaxEngagement:
         if self._bullets is not None:
             facing = self._facing(core, own, sight)
             after["facing"], after["facing_from"] = facing, core["positions"]
-            core, hits, reached, gained, landed = self._bullet_hits(
+            core, hits, reached, struck_by = self._bullet_hits(
                 core,
                 own,
                 key=key,
@@ -3739,6 +3739,11 @@ class JaxEngagement:
                 facing=facing,
             )
             after["aim_group"] = own["aim_group"]
+            gained, landed = struck_by.gained, struck_by.landed
+            # A shooter that died first keeps the rounds it did not fire: its gun lies on the ground with them.
+            unfired = jnp.where(has & ~core["round_over"], guns["shots"], 0) - struck_by.fired
+            for part in ("clip", "estimate"):
+                after[_GUN + part] = guns[part] + unfired.astype(guns[part].dtype)
             if gained is not None:
                 # A dead agent starts again at 0 when it respawns.
                 alive = core["alive"]
@@ -3757,7 +3762,7 @@ class JaxEngagement:
                 after["blast_seen"] = jnp.maximum(own["blast_seen"], struck)
                 core = {**core, "suppression": level}
         if self.count_rounds:
-            fired_now = jnp.where(has & ~core["round_over"], guns["shots"], 0) if self._guns is not None else landed
+            fired_now = core["shots_fired"] if self._guns is not None else landed
             after.update(self._round_totals(own, fired_now, landed))
         if self._guns is not None and self._bullets is None:
             # The kill-rate model has no bullets, so it needs a rule for the enemies next to the target. With bullets,
@@ -3776,7 +3781,12 @@ class JaxEngagement:
             reached = reached | ((has & ~core["round_over"])[:, None] & strays & hurtable[None, :])
             hits = reached.any(axis=0)
         alive = core["alive"] & ~hits
-        counts, friendly_kills = self._kill_counts(own, reached, core["alive"], alive, key)
+        if self._bullets is None:
+            killed = self._killers(reached, core["alive"] & ~alive, jax.random.fold_in(key, CREDIT_STREAM))
+        else:
+            # The shooter of the round that took the last health.
+            killed = (jnp.arange(count)[:, None] == struck_by.killer[None, :]) & (core["alive"] & ~alive)[None, :]
+        counts, friendly_kills = self._kill_counts(own, killed, core["alive"], alive)
         after.update(counts)
         if self._bullets is not None:
             core = {**self._publish_hits(core), "health": jnp.where(alive, core["health"], 0.0)}
@@ -3905,11 +3915,12 @@ class JaxEngagement:
         walls: Any,
         blind: Any = None,
         facing: Any = None,
-    ) -> tuple[State, Any, Any, Any, Any]:
+    ) -> tuple[State, Any, Any, Hits]:
         """The switch's hits: each round takes read health from the players on its line that it can reach (`walls`,
         A x A: `JaxBatch.shot_walls`), a teammate too; a player at 0 dies. Gives the core with the new health, who died
-        (A), which shooter's rounds hurt which agent (A x A), the suppression gained and how many of each shooter's
-        rounds hit an enemy (A). `facing` (A, radians) is the way each agent's body faces."""
+        (A), which shooter's rounds hurt which agent (A x A) and the `Hits` of the tick. The rounds of a tick play in
+        their order, so a player that an earlier round killed fires no more. `facing` (A, radians) is the way each
+        agent's body faces."""
         assert self._bullets is not None
         fired = has & ~core["round_over"]
         crouched = self._crouch_only[core["area_index"]]
@@ -3943,6 +3954,9 @@ class JaxEngagement:
             # The rounds are those of the gun in hand: from the kit, after a switch or picked up.
             weapon_rows=guns["kit"],
             kicks=jnp.radians(core["kick_between"]) if "kick_between" in core else None,
+            health=core["health"],
+            first_at=guns["shot_at"],
+            cycle=tables.cycle,
         )
         if "bullet_punch" in core:
             core = {**core, "bullet_punch": hits.punch}
@@ -3950,7 +3964,7 @@ class JaxEngagement:
         if self.suppression:
             core = {**core, "wounded": health < core["health"]}
         died = core["alive"] & (health <= 0.0)
-        return {**core, "health": health}, died, hits.dealt > 0.0, hits.gained, hits.landed
+        return {**core, "health": health, "shots_fired": hits.fired}, died, hits.dealt > 0.0, hits
 
     def _inside_teammate(self, core: State) -> Any:
         """A x A: the teammates whose hull overlaps the shooter's. In the game two players never overlap, so a round
@@ -3977,10 +3991,9 @@ class JaxEngagement:
         # Any player when a round of the agent can reach none.
         return has, jnp.where(pulls, jnp.argmin(off + jnp.where(jnp.isfinite(walls), 0.0, 1e6), axis=1), nearest), walls
 
-    def _kill_counts(self, own: State, reached: Any, before: Any, after: Any, key: Any) -> tuple[State, Any]:
+    def _kill_counts(self, own: State, killed: Any, before: Any, after: Any) -> tuple[State, Any]:
         """The new ``kills``, ``killer`` and (with the count on) ``team_kills``, and how many players a teammate killed:
-        `reached` (S x J) is whose rounds hit whom, `before` and `after` (A) who lived before and after them."""
-        killed = self._killers(reached, before & ~after, jax.random.fold_in(key, CREDIT_STREAM))
+        `killed` (S x J) is who killed whom, `before` and `after` (A) who lived before and after."""
         enemy = self._team[:, None] != self._team[None, :]
         counts: State = {
             "kills": own["kills"] + (killed & enemy).sum(axis=1).astype(jnp.int32),

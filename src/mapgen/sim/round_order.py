@@ -13,6 +13,11 @@ import jax
 import jax.numpy as jnp
 
 
+def _order(tick: Any, key: Any) -> Any:
+    """The order of the rounds of a step: by server tick, at random within one."""
+    return jnp.lexsort((jax.random.uniform(key, tick.shape), tick))
+
+
 def rounds_that_count(
     *, fired: Any, tick: Any, shooter: Any, takes: Any, health: Any, key: Any, passes: int | None = None
 ) -> jax.Array:
@@ -27,7 +32,7 @@ def rounds_that_count(
     death right, in the order of the deaths, so `passes` = A (the default) is exact. Fewer are exact when fewer agents
     than that die in one step."""
     fired = jnp.asarray(fired, jnp.bool_)
-    order = jnp.lexsort((jax.random.uniform(key, fired.shape), tick))
+    order = _order(tick, key)
     fired, shooter, takes = fired[order], jnp.asarray(shooter)[order], jnp.asarray(takes, jnp.float32)[order]
     leaves = fired
     for _ in range(takes.shape[1] if passes is None else passes):
@@ -39,4 +44,14 @@ def rounds_that_count(
     return result
 
 
-__all__ = ["rounds_that_count"]
+def last_health_taken(*, leaves: Any, tick: Any, takes: Any, health: Any, key: Any) -> jax.Array:
+    """The round that takes the last health of each agent (A, an index into the S rounds; -1 for an agent that lives).
+    `leaves` (S) is what `rounds_that_count` gave for the same other arguments, so both use one order."""
+    order = _order(tick, key)
+    lost = jnp.cumsum(jnp.where(leaves[:, None], takes, 0.0)[order], axis=0)
+    dead = lost >= health
+    first = order[jnp.argmax(dead, axis=0)]
+    return jnp.where(dead[-1] & (health > 0.0), first, -1)
+
+
+__all__ = ["last_health_taken", "rounds_that_count"]

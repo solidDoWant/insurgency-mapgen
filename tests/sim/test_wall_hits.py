@@ -13,7 +13,7 @@ from mapgen.sim.wall_penetration import BRUSH_MATERIAL, Surface
 CODE = {name: code for code, name in NAMES.items()}
 LONGEST = 300.0
 BODY = 200.0
-BODY_USE = bullet_pierce.BODY_COST * bullet_pierce.BODY_THICKNESS
+SHARE = bullet_pierce.BODY_SHARE_FRONT
 
 
 def _walls(surfaces: list[Surface], stop_at: float = np.inf) -> Walls:
@@ -40,7 +40,8 @@ def _factors(weapon: str, walls: Walls, bodies: tuple[float, ...] = (BODY,)) -> 
         scale_y=jnp.asarray(table.scale_y),
         distance=jnp.concatenate([distance, jnp.asarray([bodies])], axis=1),
         hit=jnp.concatenate([there, jnp.ones((1, count), bool)], axis=1),
-        use=jnp.concatenate([use, jnp.full((1, count), BODY_USE)], axis=1),
+        use=jnp.concatenate([use, jnp.zeros((1, count))], axis=1),
+        share=jnp.concatenate([jnp.ones(use.shape), jnp.full((1, count), SHARE)], axis=1),
     )
     found: list[float] = np.asarray(factors)[0, -count:].tolist()
     return found
@@ -71,13 +72,12 @@ def test_the_round_ends_where_the_wall_query_ends() -> None:
     assert _factors("weapon_fal", _walls([], stop_at=100.0), (150.0,)) == [0.0]
 
 
-def test_a_wall_and_a_body_take_power_from_the_same_round() -> None:
-    # The body of 560 leaves enough of 1100 for a wall of 203, and what comes out has lost both. A second wall of 604
-    # is too much after the first body.
+def test_a_wall_and_a_body_take_damage_from_the_same_round() -> None:
+    # The body takes no power, so the wall behind it is as open as without it, and what comes out has lost to both.
     thin = _walls([Surface(BRUSH_MATERIAL, 100, 4.06)])
     first, second = _factors("weapon_fal", thin, (50.0, 200.0))
     assert first == pytest.approx(1.0)
-    assert second == pytest.approx(0.1)
+    assert second == pytest.approx(0.1 * SHARE)
     thick = _walls([Surface(BRUSH_MATERIAL, 100, 12.08)])
     assert _factors("weapon_fal", thick, (200.0,)) == [pytest.approx(0.1)]
-    assert _factors("weapon_fal", thick, (50.0, 200.0))[1] == 0.0
+    assert _factors("weapon_fal", thick, (50.0, 200.0))[1] == pytest.approx(0.1 * SHARE)

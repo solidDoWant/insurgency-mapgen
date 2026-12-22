@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any, cast
 
 import jax
@@ -14,9 +16,7 @@ from mapgen.sim.jaxbullets import BulletHits
 
 pytestmark = pytest.mark.xdist_group("heavy-sim-files")
 
-# Power 1100 near and 600 far: a body costs 35 * 16 = 560.
 STRONG = "weapon_m14"
-# Power 150 near: it cannot pay for one body.
 WEAK = "weapon_ak74"
 
 
@@ -46,10 +46,19 @@ def test_a_strong_round_hits_the_second_player_with_less_damage() -> None:
     assert 0 < lost[2] < lost[1]
 
 
-def test_a_round_with_too_little_power_stops_at_the_first_player() -> None:
+def test_a_body_does_not_stop_a_round_of_little_power() -> None:
+    # Measured on the game server: some rounds of an AK-74 and of an M9 hurt the second of two players in line. Every
+    # round here keeps the mean share.
     lost = _fire(WEAK, switch=True)
-    assert lost[1] > 0
-    assert lost[2] == 0
+    assert 0 < lost[2] < lost[1]
+
+
+@pytest.mark.parametrize(
+    ("group", "side", "share"), [("chest", False, 0.13), ("chest", True, 0.7), ("leftarm", True, 0.9)]
+)
+def test_a_body_leaves_the_measured_share_of_the_damage(group: str, side: bool, share: float) -> None:
+    found = bullet_pierce.body_share(jnp.asarray([bullet_damage.HIT_GROUPS.index(group)]), side)
+    assert float(found[0]) == pytest.approx(share)
 
 
 def test_a_player_off_the_line_is_not_hit() -> None:
@@ -66,8 +75,8 @@ def test_the_first_body_takes_the_same_damage_with_and_without_body_positions() 
     assert _fire(STRONG, switch=True)[1] == _fire(STRONG, switch=False)[1]
 
 
-def test_the_chain_stops_after_the_body_that_the_power_cannot_pay_for() -> None:
-    # Power 700 flat, a use of 560 a body: the first body passes the round on with 140 left, the second takes it.
+def test_the_chain_stops_after_the_hit_that_the_power_cannot_pay_for() -> None:
+    # Power 700 flat, a use of 560 a hit: the first passes the round on with 140 left, the second takes it.
     flat = np.asarray([[0.0, 1000.0]]), np.asarray([[700.0, 700.0]])
     scale = np.asarray([[0.0, 1000.0]]), np.asarray([[1.0, 1.0]])
     factors = bullet_pierce.chain_factors(
@@ -77,6 +86,7 @@ def test_the_chain_stops_after_the_body_that_the_power_cannot_pay_for() -> None:
         scale_y=scale[1],
         distance=jnp.asarray([[300.0, 100.0, 200.0]]),
         hit=jnp.asarray([[True, True, True]]),
+        use=560.0,
     )
     # Taken nearest first: 100 passes, 200 gets 140 power and a use of 560: hit, stops, 300 is never reached.
     assert np.asarray(factors).tolist() == [[0.0, 1.0, 1.0]]
@@ -92,10 +102,11 @@ def test_the_bullet_model_gives_the_factors_of_the_shared_chain_for_two_bodies()
             scale_y=jnp.asarray(table.scale_y, jnp.float32),
             distance=jnp.asarray([[100.0, 200.0]]),
             hit=jnp.asarray([[True, True]]),
+            share=bullet_pierce.BODY_SHARE_FRONT,
         )
     )[0]
     lost = _fire(STRONG, switch=True)
-    assert factors[0] == 1.0
+    assert factors.tolist() == [1.0, pytest.approx(bullet_pierce.BODY_SHARE_FRONT)]
     # Both bodies are hit in the chest. The factor scales the whole damage of the round, before the cap at full health.
     table = bullet_hits.damage_table([STRONG])
     chest = table.factors[0, bullet_damage.HIT_GROUPS.index("chest")]
@@ -133,9 +144,15 @@ def test_a_batch_round_hits_two_opponents_in_line() -> None:
         core,
         own,
         key=jax.random.key(0),
-        guns={"shots": jnp.asarray([1, 0, 0], jnp.int32), "kit": jnp.arange(3)},
+        guns={"shots": jnp.asarray([1, 0, 0], jnp.int32), "shot_at": jnp.zeros(3), "kit": jnp.arange(3)},
         tables=cast(
-            Any, SimpleNamespace(spread_tan=jnp.zeros(3, jnp.float32), spread_pitch=1.0, pellets=jnp.ones(3, jnp.int32))
+            Any,
+            SimpleNamespace(
+                spread_tan=jnp.zeros(3, jnp.float32),
+                spread_pitch=1.0,
+                pellets=jnp.ones(3, jnp.int32),
+                cycle=jnp.full(3, 0.1),
+            ),
         ),
         has=jnp.asarray([True, False, False]),
         target=jnp.asarray([1, 0, 0], jnp.int32),
@@ -146,3 +163,48 @@ def test_a_batch_round_hits_two_opponents_in_line() -> None:
     assert health[0] == 100.0
     assert health[1] < 100.0
     assert health[2] < 100.0
+
+
+GOLDEN = {
+    row["name"]: row
+    for row in json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text(encoding="utf-8"))[
+        "values"
+    ]
+}
+
+
+@pytest.mark.parametrize(
+    ("name", "group"),
+    [
+        ("body_share.arm", "leftarm"),
+        ("body_share.weapon_ak74.chest", "chest"),
+        ("body_share.weapon_fal.chest", "chest"),
+        ("body_share.weapon_m4a1.chest", "chest"),
+        ("body_share.weapon_m9.chest", "chest"),
+    ],
+)
+def test_a_body_seen_from_its_side_leaves_the_share_the_engine_measured(name: str, group: str) -> None:
+    index = bullet_damage.HIT_GROUPS.index(group)
+    share = float(bullet_pierce.body_share(jnp.int32(index), jnp.bool_(True)))
+    assert share == pytest.approx(GOLDEN[name]["expected"], abs=GOLDEN[name]["tolerance"])
+
+
+@pytest.mark.parametrize(("name", "through"), [("body_share.weapon_ak74.front", 9), ("body_share.weapon_m9.front", 14)])
+def test_a_body_seen_from_the_front_leaves_the_mean_share_of_all_rounds_that_hit_it(name: str, through: int) -> None:
+    """The measured share is the mean of the rounds that came through, `through` of 30. The simulator plays no round
+    that stops: each keeps the mean of all 30."""
+    index = bullet_damage.HIT_GROUPS.index("chest")
+    share = float(bullet_pierce.body_share(jnp.int32(index), jnp.bool_(False)))
+    of_all = through / 30
+    assert share == pytest.approx(GOLDEN[name]["expected"] * of_all, abs=GOLDEN[name]["tolerance"] * of_all)
+
+
+@pytest.mark.parametrize("stance", bullet_hits.STANCES)
+def test_the_head_of_the_silhouette_is_at_the_height_of_the_head_bone(stance: str) -> None:
+    shapes = bullet_hits.committed_map()
+    height = GOLDEN[f"bone_height.{stance}.hitbox_11"]["expected"]
+    cells = shapes.cells[shapes.shape_index(stance)]
+    rows = np.flatnonzero((cells == bullet_damage.HIT_GROUPS.index("head")).any(axis=1))
+    # A cell reaches half a step above and below its ray.
+    low, high = (shapes.bottom + shapes.step * (row + half) for row, half in ((rows.min(), -0.5), (rows.max(), 0.5)))
+    assert low <= height <= high
