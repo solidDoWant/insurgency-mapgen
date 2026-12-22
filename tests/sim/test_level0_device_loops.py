@@ -66,7 +66,9 @@ def _loops(jaxpr: Any) -> Iterator[str]:
             yield from _loops(sub)
 
 
-def test_the_level0_reset_runs_no_loop_on_the_device_but_its_setup_attempts() -> None:
+def test_the_level0_reset_runs_no_loop_on_the_device_but_its_setup_attempts(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The CPU's program keeps the walks along the route as loops, because they compile faster there.
+    monkeypatch.setattr(jax, "default_backend", lambda: "gpu")
     # The attempts share one loop body so the compiled reset holds one attempt's buffers, not one per attempt.
     program = jax.make_jaxpr(lambda k: reset(k, CONFIG))(jax.random.key(0))
     loops = list(_loops(program.jaxpr))
