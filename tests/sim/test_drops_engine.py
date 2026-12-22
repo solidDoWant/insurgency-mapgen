@@ -189,7 +189,7 @@ def test_a_gun_against_a_wall_or_up_a_slope_is_in_reach() -> None:
     steps = [(20.0 + 8.0 * k, -200.0, -20.0, 300.0, 300.0, 4.0 * k) for k in range(6)]
     for boxes, at in (([floor, wall], (64.0, 50.0, 0.0)), ([floor, *steps], (64.0, 50.0, 20.0))):
         extent, heights = np.array([-150.0, -150.0, 250.0, 250.0]), (-40.0, 300.0)
-        field = build_field(mesh_triangles(_box_mesh(boxes)), extent, heights)
+        field = build_field(mesh_triangles(_box_mesh(list(boxes))), extent, heights)
         items = no_items()
         items = items._replace(kind=items.kind.at[0].set(FIREARM), pos=items.pos.at[0].set(jnp.asarray(at)))
         grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
