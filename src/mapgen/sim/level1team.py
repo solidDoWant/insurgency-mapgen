@@ -53,6 +53,7 @@ from mapgen.sim.level1trainer import Rewards
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import DECISION_STEP
 from mapgen.sim.settings import GameSettings
+from mapgen.sim.sight import require_walls
 
 SCHEMA_NAME: Final = "level1_team_exam"
 SCHEMA_VERSION: Final = 1
@@ -234,6 +235,7 @@ def play_team_game(  # noqa: PLR0917
     """Play one group of rounds as `level1exam.play_group` does and return the scored rounds of the learner's team
     and of the other team. With `swapped` the learner has the second seat's goal and team."""
     config = replace(config, opponents="goals")
+    require_walls(sim_map)
     env = Level1Env(sim_map, config, seed, episode=episode, explosive_tables=tables)
     first, second = (other, learner) if swapped else (learner, other)
     own, enemy = first(env, tasks[0]), second(env, tasks[1])
@@ -538,6 +540,7 @@ def measure_run(
     """The team exam of a checkpoint of the level-1 run folder `run_dir` (the last `level1-N` when `checkpoint` is
     None), labelled with the `rewards.share_mode` of the run's `config.yaml`. The regions are the first
     `region_count` that the config names; the default is the hold-out regions, as the level-1 exam plays."""
+    from mapgen.sim.level0tables import region_world  # noqa: PLC0415
     from mapgen.sim.level1run import (  # noqa: PLC0415
         explosive_tables_for,
         explosives_enabled,
@@ -546,7 +549,6 @@ def measure_run(
         training_sources,
     )
     from mapgen.sim.level1trainer import CHECKPOINT_DIR, CHECKPOINT_SUFFIX, load_params, policy_factory  # noqa: PLC0415
-    from mapgen.sim.regionmap import region_sim_map  # noqa: PLC0415
     from mapgen.sim.regions import sample_regions  # noqa: PLC0415
     from mapgen.sim.trainer import read_config  # noqa: PLC0415
 
@@ -566,7 +568,7 @@ def measure_run(
     if holdout:
         sources = training_sources(settings)
         drawn = sample_regions(sources, settings.region_count, trainer.seed, holdout=True)
-        regions = [(region_sim_map(sources[r.map_name].sim, r), sources[r.map_name]) for r in drawn]
+        regions = [(region_world(r, sources[r.map_name]), sources[r.map_name]) for r in drawn]
     else:
         regions = training_regions(settings, trainer.seed)
     if not regions or region_count < 1:

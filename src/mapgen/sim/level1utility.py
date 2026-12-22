@@ -40,6 +40,7 @@ from mapgen.sim.level1order import UTILITY_KINDS
 from mapgen.sim.map import SimMap
 from mapgen.sim.ordercontract import URGENCIES, UTILITY_DEADLINE
 from mapgen.sim.settings import GameSettings
+from mapgen.sim.sight import require_walls
 
 # Why the report is empty when the stage turns no utility explosive on.
 NO_UTILITY: Final = "the stage turns on no utility explosive"
@@ -70,6 +71,7 @@ def play_setup(  # noqa: PLR0917
     config = replace(config, opponents="goals")
     team, other = config.team_sizes()
     knobs = (*skill_knobs("mid", team, seed), *skill_knobs("mid", other, seed + 1))
+    require_walls(sim_map)
     env = Level1Env(sim_map, config, seed, episode=Level1Episode(knobs, settings), explosive_tables=tables_for(sim_map))
     tasks = (task, Task("hold", task.area, URGENCIES[0]))
     give_orders(env, tasks, seed)

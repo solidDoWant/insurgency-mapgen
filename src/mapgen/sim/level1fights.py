@@ -30,13 +30,14 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives, level1exam
 from mapgen.sim.curriculum import LEVEL1_1V1, LEVEL1_MANY_V_MANY
 from mapgen.sim.explosives import ExplosiveTables
+from mapgen.sim.level0tables import map_world, region_world
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env, Level1Episode
 from mapgen.sim.level1exam import PolicyFactory
 from mapgen.sim.level1observations import Recorder, Recording
 from mapgen.sim.map import SimMap
-from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import STOCK_MAPS, sample_regions, shared_sources
 from mapgen.sim.screen import load_sim_map
+from mapgen.sim.sight import require_walls
 from mapgen.stats import quantile
 
 SCHEMA_NAME: Final = "level1_fight_lengths"
@@ -107,6 +108,7 @@ def measure(
             *level1exam.skill_knobs("mid", learners, group_seed),
             *level1exam.skill_knobs("mid", opponents, group_seed + 1),
         )
+        require_walls(sim_map)
         env = Level1Env(
             sim_map,
             replace(config, opponents="goals"),
@@ -170,7 +172,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.corpus is not None:
         sources = shared_sources(args.corpus, args.maps or STOCK_MAPS)
         sampled = sample_regions(sources, args.regions, level1exam.EXAM_SEED, holdout=False)
-        pairs = [(region_sim_map(sources[r.map_name].sim, r), sources[r.map_name]) for r in sampled]
+        pairs = [(region_world(r, sources[r.map_name]), sources[r.map_name]) for r in sampled]
         meshes = {id(sim): source.mesh for sim, source in pairs}
         regions = [sim for sim, _ in pairs]
 
@@ -178,7 +180,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return explosives.build_tables(sim_map, meshes[id(sim_map)] or _NO_MESH)
 
     elif args.bsp:
-        regions, corpus_tables = [load_sim_map(p) for p in args.bsp], _tables
+        whole = [load_sim_map(p) for p in args.bsp]
+        regions, corpus_tables = [map_world(sim, sim.collision_mesh(player_clip=True)) for sim in whole], _tables
     else:
         parser.error("give maps or --corpus")
     document = measure(regions, config, groups=args.groups, tables_for=corpus_tables)

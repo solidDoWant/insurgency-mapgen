@@ -439,9 +439,9 @@ def measure_run(
     """Measure a checkpoint of the level-1 run folder `run_dir` (the last `level1-N` when `checkpoint` is None) on
     the first `region_count` regions that its `config.yaml` names. The default is the training regions, which the
     level-1 exam plays too; `holdout` plays the hold-out maps instead."""
+    from mapgen.sim.level0tables import region_world  # noqa: PLC0415
     from mapgen.sim.level1run import explosive_tables_for, settings_of, training_regions, training_sources  # noqa: PLC0415
     from mapgen.sim.level1trainer import CHECKPOINT_DIR, CHECKPOINT_SUFFIX, load_params  # noqa: PLC0415
-    from mapgen.sim.regionmap import region_sim_map  # noqa: PLC0415
     from mapgen.sim.regions import sample_regions  # noqa: PLC0415
     from mapgen.sim.trainer import read_config  # noqa: PLC0415
 
@@ -459,7 +459,7 @@ def measure_run(
     if holdout:
         sources = training_sources(settings)
         drawn = sample_regions(sources, settings.region_count, trainer.seed, holdout=True)
-        regions = [(region_sim_map(sources[r.map_name].sim, r), sources[r.map_name]) for r in drawn]
+        regions = [(region_world(r, sources[r.map_name]), sources[r.map_name]) for r in drawn]
     else:
         regions = training_regions(settings, trainer.seed)
     if not regions or region_count < 1:

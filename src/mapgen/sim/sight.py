@@ -6,9 +6,10 @@ with these functions, so a fix to sight reaches every level. The test has two st
 - the coarse step, a table cast on the collision mesh: for an eye at the centre of area i, whether it sees an
   eye standing at each point of a G x G grid over area j (`mapgen.sim.regions.Region.sight`). Levels 0 and 1
   play regions, which carry the table. Level 2 plays whole maps, where the table would be area count squared
-  times G x G rays: with a hull field it skips this step. A world with no cast grid (level 2 without a hull
-  field, a level-1 world built without its region) reads the map's ray matrix as the table, one cell per area
-  (G = 1), as level 0's tables hold for a region cast without a mesh;
+  times G x G rays, so it skips this step: the eye line decides alone, as it does in a level-1 world that has a
+  hull field but no region. A world with neither (tests and measurements only: `require_walls` refuses one to
+  training and the exams) reads the map's ray matrix as the table, one cell per area (G = 1), as level 0's
+  tables hold for a region cast without a mesh;
 - the eye line: the straight line from one bot's eye to the other's stays in open space of the hull field
   (`mapgen.sim.hullfield.hull_sight`). Each bot looks from its own eye, at the height of its stance, so a bot
   crouched behind low cover is hidden from an eye that would see it standing. The field holds every floor and
@@ -39,12 +40,28 @@ from mapgen.sim import hullfield
 from mapgen.sim.explosive_use import blind_strength, smoke_blocks
 from mapgen.sim.firesight import backlit, flames_block
 from mapgen.sim.fogsight import see_chance
+from mapgen.sim.map import SimMap
 from mapgen.sim.regions import SIGHT_GRID, Region
 
 # The seed of the draws that decide whether a blinded agent detects another agent.
 DETECT_SEED: Final = 7
 # The seed of the draws that decide whether fog lets an agent see another agent.
 FOG_SEED: Final = 11
+
+
+class SightError(ValueError):
+    """A world whose sight no wall would decide."""
+
+
+def require_walls(sim_map: SimMap, hull_field: Any = None) -> None:
+    """Refuse a training or exam world on `sim_map` with neither a hull field (the map's own or `hull_field`) nor a
+    region's sight table. Such a world reads the map's area matrix: a player would be seen through a wall, or
+    behind cover, whenever any point of its area is visible."""
+    if hull_field is None and sim_map.hull_field is None and sim_map.region is None:
+        raise SightError(
+            f"map {sim_map.map_name!r} has neither a hull field nor a region sight table, so walls would not decide"
+            " who sees whom; build it with level0tables.region_world or level0tables.map_world"
+        )
 
 
 class Smoke(NamedTuple):
@@ -227,6 +244,7 @@ __all__ = [
     "Flash",
     "Fog",
     "Obscurants",
+    "SightError",
     "Smoke",
     "clear_of",
     "eye_line_clear",
@@ -234,6 +252,7 @@ __all__ = [
     "grid_seen",
     "pair_sight",
     "region_table",
+    "require_walls",
     "sees",
     "smoke_hides",
 ]

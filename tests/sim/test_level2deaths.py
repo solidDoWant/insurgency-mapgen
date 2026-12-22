@@ -15,7 +15,7 @@ from mapgen.sim import level2exam
 from mapgen.sim.level2deaths import BOOTSTRAP_RESAMPLES, DeathLog, _Round
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, scripted_commander
 from mapgen.sim.map import SimMap
-from mapgen.sim.screen import load_sim_map
+from tests.sim.support import load_world
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 
@@ -91,7 +91,7 @@ def test_a_death_whose_window_the_round_did_not_outlast_is_censored() -> None:
 
 @functools.cache
 def _sim() -> SimMap:
-    return load_sim_map(BSP)
+    return load_world(BSP)
 
 
 def _exam(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:

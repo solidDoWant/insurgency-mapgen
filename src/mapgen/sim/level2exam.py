@@ -66,6 +66,7 @@ from mapgen.sim.level2env import (
 )
 from mapgen.sim.map import SimMap
 from mapgen.sim.settings import SETTING_RANGES, SETTING_SWITCHES, GameSettings
+from mapgen.sim.sight import require_walls
 from mapgen.workerpool import worker_pool
 
 SCHEMA_NAME: Final = "level2_exam"
@@ -162,6 +163,7 @@ def play_cell(
     """One cell on one map: the objective success and the win rate over the rounds. With `deaths`, the cell's
     own deaths, sighting events and objective times go into that log."""
     tier, skill, settings = cell
+    require_walls(sim_map)
     env = Level2Env(sim_map, config, seed, episode=_episode(config, tier, skill, settings, seed))
     limit = math.inf if config.time_limit is None else config.time_limit
     taken = lost = 0.0
@@ -514,6 +516,7 @@ def play_defend_cell(  # noqa: PLR0917
     """One cell on one map: the share of the objectives the scripted attackers take against `defenders`."""
     tier, skill, settings = cell
     config = replace(config, learner="defend", opponent_commanded=True)
+    require_walls(sim_map)
     env = Level2Env(sim_map, config, seed, episode=_episode(config, tier, skill, settings, seed))
     limit = math.inf if config.time_limit is None else config.time_limit
     while not env.done and env.time < limit - 1e-6:

@@ -35,6 +35,7 @@ from mapgen.sim.map import SimMap
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region
 from mapgen.sim.screen import load_sim_map
+from tests.sim.support import load_world
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 
@@ -54,6 +55,12 @@ def _region_map() -> SimMap:
     n = len(ids)
     region = Region("fixture", ids[0], ids, np.zeros((n, 3), np.float32), ((),) * n, np.eye(n, dtype=np.bool_))
     return region_sim_map(_source(), region)
+
+
+@functools.cache
+def _region_world() -> SimMap:
+    """`_region_map` with its hull field, for training and the exams, which refuse a map without."""
+    return replace(_region_map(), hull_field=load_world(BSP).hull_field)
 
 
 def _config(index: int, **kw: Any) -> Level1Config:

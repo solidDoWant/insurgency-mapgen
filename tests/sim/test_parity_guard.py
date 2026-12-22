@@ -269,6 +269,13 @@ def _sight(level: str) -> float:
     return {"level0": world.sight_level0, "level1": world.sight_level1, "level2": world.sight_level2}[level](source)
 
 
+def _sight_same_area(level: str) -> float:
+    look = {"level0": world.sight_level0, "level1": world.sight_level1, "level2": world.sight_level2}
+    seen = look[level](_yard("plain"), world.SAME_AREA_PAIRS)
+    assert seen == 1.0, f"{level}: two bots in the open in one area do not see each other"
+    return seen
+
+
 @functools.cache
 def obscured(kind: str, level: str) -> float:
     """Sight past the obscurant `kind`: one bit for a pair it lets through, one for a pair it hides."""
@@ -357,6 +364,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "lean_shot_start_standing": (_lean_standing, 0.01),
     "lean_shot_start_crouched": (_lean_crouched, 0.01),
     "sight": (_sight, 0.0),
+    "sight_same_area": (_sight_same_area, 0.0),
     "own_health_unhurt": (functools.partial(_own_health, 100.0), 0.0),
     "own_health_one_point_hurt": (functools.partial(_own_health, 99.0), 0.0),
     "own_health_nearly_dead": (functools.partial(_own_health, 1.0), 0.0),

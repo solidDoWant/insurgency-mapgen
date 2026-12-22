@@ -42,7 +42,7 @@ from mapgen.sim.features import CurriculumStage
 from mapgen.sim.heartbeat import FINISHED, Heartbeat
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.league import LeagueConfig
-from mapgen.sim.level0tables import region_hull_field
+from mapgen.sim.level0tables import region_hull_field, region_world
 from mapgen.sim.level1env import Level1Config
 from mapgen.sim.level1exam import LiveLevel0, TablesFor, _no_tables
 from mapgen.sim.level1pin import (
@@ -66,7 +66,6 @@ from mapgen.sim.level1trainer import (
 )
 from mapgen.sim.map import SimMap
 from mapgen.sim.perceptionsettings import PERCEPTION_KEYS, read_perception
-from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import STOCK_MAPS, Region, RegionSource, sample_regions, shared_sources
 from mapgen.sim.removedkeys import reject_removed_keys
 from mapgen.sim.settings import SettingsError
@@ -273,7 +272,7 @@ def _sampled_regions(config: TrainConfig, seed: int) -> list[tuple[Region, SimMa
     )
     if not regions:
         raise TrainerError("the maps of the run give no training region")
-    return [(r, region_sim_map(sources[r.map_name].sim, r), sources[r.map_name]) for r in regions]
+    return [(r, region_world(r, sources[r.map_name]), sources[r.map_name]) for r in regions]
 
 
 def live_level0(plugged: LiveLevel0 | None, regions: list[tuple[Region, SimMap, RegionSource]]) -> LiveLevel0 | None:
