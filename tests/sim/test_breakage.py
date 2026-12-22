@@ -31,6 +31,7 @@ from tests.sim.test_parity_guard import cases, check
 
 WINDOW, BOARD = world.WINDOW, replace(world.WINDOW, glass=False)
 STAND = 75.0
+GOLDEN = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text(encoding="utf-8"))
 _source, _field = world.window_yard, world.window_field
 
 
@@ -62,9 +63,8 @@ def _after(cause: str, damage: float, door: SimDoor, health: float | None) -> bo
         # The engine check: a crate of health 50 stands after one m4a1 round (98) and goes at the second.
         ("bullet", 98.0, 50.0, False),
         ("bullet", 196.0, 50.0, True),
-        # 50 damage of a blast breaks it, 39 does not (39 x 1.25 < 50).
         ("blast", 50.0, 50.0, True),
-        ("blast", 39.0, 50.0, False),
+        ("blast", 49.0, 50.0, False),
         # A thrown grenade does 10 x 1.5.
         ("club", breakage.GRENADE_DAMAGE, 15.0, True),
         ("club", breakage.GRENADE_DAMAGE, 16.0, False),
@@ -75,6 +75,20 @@ def test_a_breakable_goes_when_its_health_is_used_up(
     cause: str, damage: float, health: float | None, breaks: bool
 ) -> None:
     assert _after(cause, damage, BOARD, health) is breaks
+
+
+@pytest.mark.parametrize(("name", "door"), [("breakable_crate", BOARD), ("breakable_window", WINDOW)])
+@pytest.mark.parametrize(("measured", "cause", "hits"), [("bullet", "bullet", None), ("explosive", "blast", 1.0)])
+def test_the_crate_and_the_window_of_the_game_break_at_the_measured_damage(
+    name: str, door: SimDoor, measured: str, cause: str, hits: float | None
+) -> None:
+    """The damage that broke each, and one hit less, which did not: one m4a1 round, or 1 point of a blast."""
+    golden = {row["name"]: row.get("expected") for row in GOLDEN["values"] if row["name"].startswith("breakable.")}
+    health, damage = (golden[f"breakable.{name}.{measured}.{k}"] for k in ("health", "damage"))
+    # The crate took two rounds, and the window one.
+    hit = hits or damage / {"breakable_crate": 2, "breakable_window": 1}[name]
+    assert _after(cause, damage, door, health)
+    assert not _after(cause, damage - hit, door, health)
 
 
 @pytest.mark.parametrize("cause", sorted(breakage.FACTORS))

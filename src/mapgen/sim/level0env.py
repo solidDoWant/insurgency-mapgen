@@ -3284,6 +3284,24 @@ def _broken(state: Level0State) -> jax.Array:
     return gone
 
 
+def _through_broken(  # noqa: PLR0917
+    state: Level0State, field: tuple[Any, Any], starts: Any, ends: Any, heights: Any, whole: Any
+) -> jax.Array:
+    """Where the bots (rows of batch x bots) end their moves on the ground, with what broke out of their way
+    (`breakage.move`). `field` is the packed field and the origin of each episode's map, `whole` where they end when
+    everything is whole."""
+    if state.breaking is None:
+        return jnp.asarray(whole)
+    bots = len(starts) // len(state.map_id)
+
+    def one(m: Any, gone: Any, corner: Any, start: Any, end: Any, height: Any, whole: Any) -> Any:  # noqa: PLR0917
+        return breakage.move(state.breaking, m, gone, (field[0], corner), start, end, height, whole)
+
+    per_bot = (jnp.repeat(a, bots, axis=0) for a in (state.map_id, _broken(state), field[1]))
+    moved: jax.Array = jax.vmap(one)(*per_bot, starts, ends, heights, whole)
+    return moved
+
+
 def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> tuple[jax.Array, jax.Array]:
     """Where the bots of every episode (batch x 2 x 3: learner, target) end the step: `grounded` for each, with
     the hull's split move run only for the bots a wall blocked (`hullfield.hull_moves`), and the learner and the
@@ -3302,13 +3320,6 @@ def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> 
     if state.passage is not None:
         heights_table, origin = state.passage.heights, state.passage.origin[state.map_id]
 
-    gone: Any = None
-    if state.breaking is not None:
-        gone = _broken(state)
-
-    def through_broken(m: Any, gone: Any, corner: Any, start: Any, end: Any, height: Any, whole: Any) -> Any:  # noqa: PLR0917
-        return breakage.move(state.breaking, m, gone, (heights_table, corner), start, end, height, whole)
-
     def world(starts: jax.Array, ends: jax.Array) -> jax.Array:
         hull = hullfield.hull_moves(
             heights_table,
@@ -3320,17 +3331,8 @@ def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> 
             heights,
             jnp.repeat(state.has_hull & ~_over(state), bots),
         )
-        if state.breaking is not None:
-            hull = jax.vmap(through_broken)(
-                jnp.repeat(state.map_id, bots),
-                jnp.repeat(gone, bots, axis=0),
-                jnp.repeat(origin, bots, axis=0),
-                starts.reshape(-1, 3),
-                ends.reshape(-1, 3),
-                heights,
-                hull,
-            )
-        hull = hull.reshape(batch, bots, 3)
+        ways = (starts.reshape(-1, 3), ends.reshape(-1, 3))
+        hull = _through_broken(state, (heights_table, origin), *ways, heights, hull).reshape(batch, bots, 3)
 
         def with_nav() -> jax.Array:
             # `on_ground` builds an area x link array for every bot; all episodes at once that is batch x bots x
@@ -3352,7 +3354,6 @@ def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> 
         if state.motors.airborne_jump is not None:
             # A bot in the air flies: no step up, and walls and roofs at the height of its feet.
             flies = _in_air(state, motion)[:, :bots].reshape(-1)
-            ways = (starts.reshape(-1, 3), ends.reshape(-1, 3))
             air = jax.lax.cond(jnp.any(flies), lambda: _flight(state, motion, *ways, bots), lambda: _no_flight(ways[0]))
             place = jnp.concatenate([air.position[:, :2], air.floor[:, None]], axis=1)
             hull = jnp.where(flies[:, None], place, hull.reshape(-1, 3)).reshape(batch, bots, 3)
