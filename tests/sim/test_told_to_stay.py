@@ -82,8 +82,8 @@ def test_a_bot_on_a_walk_stops_when_its_order_is_taken_away() -> None:
     env = world.level2_env(world.yard(), (192.0, 0.0, 0.0), CORNER)
     assert _walked(env, 5) > 10.0
     env.set_orders(jax.tree.map(lambda v: v[None], no_orders(1)))
-    env.tick()
-    env.tick()
+    # Friction takes about half a second to stop a run; a bot that went on would go 60 units in that time.
+    assert _walked(env, 6) < 55.0
     assert _walked(env, 30) < 2.0
 
 
