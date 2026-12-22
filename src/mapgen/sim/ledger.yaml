@@ -2155,7 +2155,7 @@ rows:
     value: "within 64 units of the head segment. Hold 1.1093 s and decay measured. Increment and resistance from the theater. On in both levels: each living enemy whose head the round passes gets it, with an open line, and a teammate does not. No increment of a pistol has been read from the theater, so its rounds add none here. Blasts and flashbangs: `w57.suppression_from_blasts`."
     implemented_at: [mapgen.sim.jaxsuppression.Suppression]
     engine_check: tests/sim/test_suppression.py::test_the_level_holds_then_falls_at_the_measured_rate
-    parity_case: unguarded
+    parity_case: suppression_of_a_round
     used_by: [level1, level2]
     owner: "#3921"
   - id: w57.suppression_from_blasts
@@ -2164,7 +2164,7 @@ rows:
     value: "a blast raises the suppression of each player it reaches by 100, with a hold time of 0. The theater's resistance does not apply (static read, `suppression.blast.*` in `static_reads`). A flashbang adds 100 times one minus distance over 1500 units, times 1 in front, 0.7 beside and 0.4 behind the player. The hit of a fire adds none. A blast or flash suppresses each player that its line reaches. A passing rocket adds none beyond its blast. The aim of a stock bot does not get wider: at level 100 its median angle is 3.53 degrees at 500 units and 3.57 at 1000, and in the control at level 0 it is 3.72 and 3.40 (20 tries each)."
     implemented_at: [mapgen.sim.jaxsuppression.step]
     engine_check: tests/sim/test_blast_suppression.py::test_a_blast_has_no_hold_so_the_level_falls_at_once
-    parity_case: unguarded
+    parity_case: suppression_of_a_blast
     used_by: [level1, level2]
     owner: "#4034"
   - id: w58.suppression_sway
@@ -2173,8 +2173,8 @@ rows:
     value: "standing angle measured, crouch fraction from the theater, prone 0.2 from the design. No round reads the sway, because it does not move a puppet's shots: measured with sights up, the spread stays about 0.09 degrees at suppression 0, 50 and 100 while the sway radius goes from 0.4 to 1.2 degrees. A person's shots may follow it (row `w6.client_sway`). The screen effect is not modelled."
     implemented_at: [mapgen.sim.jaxsuppression.sway_degrees]
     engine_check: tests/sim/test_suppression.py::test_the_sway_radius_at_a_held_level_matches_the_engine_s_sway_angle
-    parity_case: unguarded
-    used_by: [level1, level2]
+    parity_case: none
+    used_by: []
     owner: "#3921"
   - id: w59.drop_on_death
     rule: "A dead player's primary guns, in hand or put away, become items at its death position, each with its loaded clip. A gun of the secondary slot and a gun with an empty magazine never drop: a round in the chamber alone does not count. One grenade of each kind that it holds drops, and the others are gone. A player that dies in its own spawn zone drops nothing; a bot of the bot team does."
@@ -2355,7 +2355,7 @@ rows:
     value: "Read from the server library: `CINSWeapon::CreateRecoil` multiplies the vertical kick by the `recoil_lateral_frac` of every fitted upgrade and the lateral kick by the `recoil_vertical_frac`; `GetSpreadMod` multiplies the spread by the `spread_frac`. TUG 3.9: foregrip 0.70 and 0.85, folding foregrip 0.60 and 0.75, heavy barrel 0.80 and 0.70, recoil stock 0.80 and 0.50 (vertical, lateral). Chokes 0.85, 0.70 and 0.55 of the spread. Measured on the m590 (160 shells per kind): `shotgun_choke_full` narrows the pellet spread to 0.545. Measured for the recoil on the m4a1 (12 bursts of 10 rounds per kind, the part seen in its slot at every round), as the ratio to the bare gun: climb 0.72 with the foregrip, 0.83 with the recoil stock and 0.80 with the heavy barrel, each +- 0.02. The sideways fraction over the climb fraction, taken round by round, is 1.24, 0.63 and 0.85 for the rule's 1.21, 0.63 and 0.88 (the bare gun reads 1.04 for 1), so the sideways fractions are 0.89, 0.52 and 0.68. The heavy barrel does the same on the m249 and the ump45. The folding foregrip is read only. Level 1 plays them for a drawn kit and for the grip that a class kit buys. The sway and free-aim keys are client only (row `w6.client_sway`)."
     implemented_at: [mapgen.sim.weapon_stats.fitted_values]
     engine_check: tests/sim/test_engine_gun_checks.py::test_the_view_kicks_as_far_as_measured_with_each_part_and_stance
-    parity_case: unguarded
+    parity_case: fitted_grip_kick
     used_by: [level0, level1]
     owner: "#4506, #4253"
   - id: gun.attachment_rates
