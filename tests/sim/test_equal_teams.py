@@ -110,6 +110,10 @@ def test_the_scripted_attackers_and_defenders_open_fire_in_the_same_tick() -> No
         ),
         ends_on_arrival=False,
     )
+    # Every bot has its gun in hand and racked, so the reaction alone decides when it fires.
+    guns = batch.hook_state[1]
+    guns["gun_wait"] = np.zeros_like(np.asarray(guns["gun_wait"]))
+    guns["gun_racked"] = np.ones_like(np.asarray(guns["gun_racked"]))
     first = np.full(4, -1)
     for tick in range(20):
         batch.step()
