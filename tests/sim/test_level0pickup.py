@@ -113,7 +113,7 @@ def test_an_item_of_the_ordered_kind_at_the_point_is_picked_up_and_the_order_is_
 def test_level_0_reads_its_own_pickup_status_in_the_order() -> None:
     def tells(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[Any, Any]:
         del params, carry, own
-        return None, order.pickup_status
+        return to_intents(order), order.pickup_status
 
     order, here = _order(GRENADE), (0.0, 0.0, 0.0)
     ruled, view = under_order_rules(tells), _aim(here, POINT)
