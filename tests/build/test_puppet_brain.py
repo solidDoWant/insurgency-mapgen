@@ -60,6 +60,7 @@ from mapgen.sim.policy import (
     AimPoint,
     Command,
     Contact,
+    GunCount,
     ObjectiveState,
     Observation,
     PathToArea,
@@ -483,6 +484,32 @@ def test_the_brain_s_aim_resolved_as_the_plugin_resolves_it_points_at_the_only_e
         assert abs(wrap(yaw - toward_enemy[1])) < 1e-9
         assert abs(pitch - toward_enemy[0]) < 1e-9
         assert abs(wrap(yaw - toward_teammate[1])) > 45.0
+
+
+@pytest.mark.parametrize("intents", [False, True])
+@pytest.mark.parametrize(
+    ("gun", "seen", "reloads"),
+    [
+        (GunCount(0, 3, 30, False), True, True),  # dry, with an enemy in sight
+        (GunCount(0, 3, 30, False, chambered=True), True, False),  # one round is left to fire
+        (GunCount(0, 3, 30, True), True, False),  # the reload runs
+        (GunCount(10, 3, 30, False), False, True),  # low, with nobody in sight
+        (GunCount(25, 3, 30, False), False, False),
+        (None, False, False),  # a plugin that sends no count, or a puppet with no gun in its hands
+    ],
+)
+def test_the_brain_orders_a_reload_by_the_rule_of_the_simulator(
+    intents: bool, gun: GunCount | None, seen: bool, reloads: bool
+) -> None:
+    brain = attacker_brain(two_route_map(), SEED, intents=intents)
+    # The other puppet has a full gun: the count is each puppet's own.
+    pair = (
+        replace(_observation(12, 0.1, 50.0, seen), gun=gun),
+        replace(_observation(13, 0.1, 60.0, False), gun=GunCount(30, 3, 30, False)),
+    )
+    wire = read_response(brain.handle(write_request(PuppetStep(ATTACK, 0.1, pair))))
+    assert [c.reload for c in wire] == [reloads, False]
+    assert [c.intent is not None and c.intent.reload for c in wire] == [intents and reloads, False]
 
 
 @pytest.mark.parametrize("intents", [True, False])

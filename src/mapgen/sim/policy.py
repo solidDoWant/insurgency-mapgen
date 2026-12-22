@@ -12,6 +12,7 @@ a stream recorded from round start in one world can be replayed in another.
 All times are game seconds since round start.
 """
 
+import dataclasses
 import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -233,6 +234,30 @@ class LoadoutView:
 
 
 @dataclass(frozen=True)
+class GunCount:
+    """What a player knows of the gun in its hands."""
+
+    rounds: int  # in the magazine, without the chamber
+    magazines: int  # spares that hold rounds, or loose rounds for a gun that loads round by round
+    magazine_size: int
+    reloading: bool
+    chambered: bool = False
+
+    def to_dict(self) -> dict[str, object]:
+        return dataclasses.asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: object, where: str = "gun") -> "GunCount":
+        d = _mapping(data, where)
+        flags = {name: d.get(name, False) for name in ("reloading", "chambered")}
+        for name, value in flags.items():
+            if not isinstance(value, bool):
+                raise PolicyFormatError(f"{where}.{name}: expected a boolean")
+        counts = {name: _int(d.get(name), f"{where}.{name}") for name in ("rounds", "magazines", "magazine_size")}
+        return cls(**counts, reloading=bool(flags["reloading"]), chambered=bool(flags["chambered"]))
+
+
+@dataclass(frozen=True)
 class Observation:
     """What one player knows at one decision step."""
 
@@ -250,9 +275,12 @@ class Observation:
     # True when the map has fog. A player sees it drawn on screen, so this is public knowledge; the fog's start,
     # end and density are not given.
     fog_present: bool = False
+    gun: GunCount | None = None  # None where the world does not count the rounds, or with no gun in the hands
 
     def to_dict(self) -> dict[str, object]:
+        """The JSON form. `gun` appears only when it is known."""
         return {
+            **({} if self.gun is None else {"gun": self.gun.to_dict()}),
             "allies": [c.to_dict() for c in self.allies],
             "enemies": [c.to_dict() for c in self.enemies],
             "events": [e.to_dict() for e in self.events],
@@ -292,6 +320,7 @@ class Observation:
             events=tuple(Event.from_dict(e, f"{where}.events") for e in _list(d.get("events"), f"{where}.events")),
             loadout=None if loadout is None else LoadoutView.from_dict(loadout, f"{where}.loadout"),
             fog_present=bool(d.get("fog_present", False)),
+            gun=None if d.get("gun") is None else GunCount.from_dict(d["gun"], f"{where}.gun"),
         )
 
 
@@ -334,6 +363,7 @@ class Command:
     stance: str = "stand"
     aim: AimAgent | AimPoint | None = None
     fire: bool = False
+    reload: bool = False
 
     def __post_init__(self) -> None:
         if isinstance(self.move, str):
@@ -349,6 +379,7 @@ class Command:
             raise PolicyFormatError("fire: expected a boolean")
 
     def to_dict(self) -> dict[str, object]:
+        """The JSON form. `reload` appears only when set."""
         move: object = self.move if isinstance(self.move, str) else {"area": self.move.area}
         aim: object = None
         if isinstance(self.aim, AimAgent):
@@ -361,6 +392,7 @@ class Command:
             "move": move,
             "schema_version": SCHEMA_VERSION,
             "stance": self.stance,
+            **({"reload": True} if self.reload else {}),
         }
 
     @classmethod
@@ -370,6 +402,9 @@ class Command:
         fire = d.get("fire")
         if not isinstance(fire, bool):
             raise PolicyFormatError(f"{where}.fire: expected a boolean")
+        reload = d.get("reload", False)
+        if not isinstance(reload, bool):
+            raise PolicyFormatError(f"{where}.reload: expected a boolean")
         raw_move = d.get("move")
         move: str | PathToArea
         if isinstance(raw_move, str):
@@ -389,7 +424,7 @@ class Command:
                 aim = AimPoint(_vec(a["point"], f"{where}.aim.point"))
             else:
                 raise PolicyFormatError(f"{where}.aim: expected an object with only `agent` or only `point`")
-        return cls(move=move, stance=_str(d.get("stance"), f"{where}.stance"), aim=aim, fire=fire)
+        return cls(move=move, stance=_str(d.get("stance"), f"{where}.stance"), aim=aim, fire=fire, reload=reload)
 
 
 class Policy(Protocol):
@@ -511,6 +546,29 @@ def loadout_arrays(views: Sequence[LoadoutView | None]) -> LoadoutArrays:
     )
 
 
+class GunCounts(NamedTuple):
+    """The `TeamObservations` fields of the same names. A player without a count has an empty gun under reload, so that
+    it orders nothing."""
+
+    ammo_estimate: Any
+    magazines: Any
+    magazine_size: Any
+    reloading: Any
+
+
+def gun_counts(guns: Sequence[Sequence[GunCount | None]]) -> GunCounts:
+    """The counts of R x P players. The simulator's count of the rounds includes the one in the chamber."""
+    rows = [
+        [
+            (0, 0, 0, True) if g is None else (g.rounds + g.chambered, g.magazines, g.magazine_size, g.reloading)
+            for g in r
+        ]
+        for r in guns
+    ]
+    table = np.asarray(rows, dtype=np.int32).reshape(len(rows), -1, 4)
+    return GunCounts(table[..., 0].astype(np.float32), table[..., 1], table[..., 2], table[..., 3].astype(np.bool_))
+
+
 @dataclass(frozen=True)
 class TeamStep:
     """One team's observations in every round of a batch at one decision step (R rounds, P players, A agents).
@@ -533,6 +591,7 @@ class TeamStep:
     counterattack: Bools  # R: the observations carry a `counterattack` event
     health: Floats | None = None  # R x P: 0 to 100; None where the batch gives none
     loadout: LoadoutArrays | None = None  # R x P each; None when no player has a known kit
+    gun: GunCounts | None = None  # R x P each; None when no player knows the count of its gun
 
 
 @dataclass(frozen=True)
@@ -543,6 +602,7 @@ class TeamCommands:
     stance: Ints  # index into `STANCES`
     aim_agent: Ints  # -1 for no aim
     fire: Bools
+    reload: Bools | None = None  # None: nobody orders a reload
 
     def command(self, r: int, p: int) -> Command:
         area = int(self.move_area[r, p])
@@ -552,6 +612,7 @@ class TeamCommands:
             stance=STANCES[int(self.stance[r, p])],
             aim=None if aim < 0 else AimAgent(aim),
             fire=bool(self.fire[r, p]),
+            reload=self.reload is not None and bool(self.reload[r, p]),
         )
 
 
@@ -580,6 +641,7 @@ def team_step(steps: Sequence[Sequence[Observation]], players: Sequence[int], ag
     contested = np.zeros(rounds, dtype=np.bool_)
     counter = np.zeros(rounds, dtype=np.bool_)
     views: list[list[LoadoutView | None]] = [[None] * count for _ in steps]
+    guns: list[list[GunCount | None]] = [[None] * count for _ in steps]
     times = {o.time for step in steps for o in step}
     if len(times) > 1:
         raise PolicyFormatError("the observations of one step have different times")
@@ -600,6 +662,7 @@ def team_step(steps: Sequence[Sequence[Observation]], players: Sequence[int], ag
                 contested[r] = o.objective.contested
             counter[r] |= any(e.kind == "counterattack" for e in o.events)
             views[r][p] = o.loadout
+            guns[r][p] = o.gun
     known = any(v is not None for row in views for v in row)
     rows = [loadout_arrays(row) for row in views]
     return TeamStep(
@@ -618,6 +681,7 @@ def team_step(steps: Sequence[Sequence[Observation]], players: Sequence[int], ag
         loadout=LoadoutArrays(*(np.stack(field).reshape(rounds, count) for field in zip(*rows, strict=True)))
         if known
         else None,
+        gun=gun_counts(guns) if any(g is not None for row in guns for g in row) else None,
     )
 
 
@@ -760,6 +824,7 @@ def team_observations(step: TeamStep) -> TeamObservations:
         counterattack=np.asarray(step.counterattack, dtype=np.bool_),
         health=None if step.health is None else np.asarray(step.health, dtype=np.float32),
         loadout=None if step.loadout is None else device_loadout(step.loadout),
+        **({} if step.gun is None else step.gun._asdict()),
     )
 
 
@@ -781,4 +846,5 @@ def team_commands(orders: TeamOrders) -> TeamCommands:
         stance=np.asarray(orders.stance, dtype=np.int64),
         aim_agent=np.asarray(orders.aim_agent, dtype=np.int64),
         fire=np.asarray(orders.fire, dtype=np.bool_),
+        reload=None if orders.reload is None else np.asarray(orders.reload, dtype=np.bool_),
     )

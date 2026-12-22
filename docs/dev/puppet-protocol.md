@@ -357,6 +357,7 @@ Each observation has the fields of a policy `Observation`, without `nav_area` an
 - `objective` is the active point of `ins_objective_resource`. The plugin reads no capture progress, so `captured_fraction` is always 0 and `contested` is always false.
 - `events` holds the events of the last game second. The kind `damaged` gives the position of the attacker. The kind `kill` gives the position of the victim. The plugin sends no other kinds.
 
+- `gun` holds what the puppet knows of the gun in its hands: `{"rounds": 12, "chambered": true, "magazines": 3, "magazine_size": 30, "reloading": false}`. `rounds` is the magazine without the chamber. `magazines` counts the spares that hold rounds, or the loose rounds for a gun that loads round by round. The field is not there when the puppet holds no gun or when the plugin does not send it. Then the brain orders no reload.
 - An observation can have a `team` field (2 is Security, 3 is Insurgents). An observation without it takes the `team` of the request. Any other value is refused with status 400. So one request can carry puppets of both teams. The plugin writes the `team` of the puppet in each observation, and the request's `team` is always 2. `allies` are the players of the team of the puppet, and `enemies` are the players of the other team.
 
 The request has a `charge` field when a charge is planted at the active cache and did not go off yet. Otherwise the field is `null` or not there. It holds the `position` of the cache and the `radius` of the blast in units, for example `"charge": {"position": [x, y, z], "radius": 600.0}`. In charge-only mode, the director plugin plants the charge with a fuse (see `images/builder/sourcemod/README.md`). It tells `mapgen_puppet` through the global forward `MapgenDirector_OnChargePlanted`. The plugin sends `charge` until the cache is destroyed, the round restarts, or 2 game seconds after the fuse ends. A `charge` that is not an object, or that has no 3 numbers for `position` or no positive `radius`, is refused with status 400.
@@ -381,6 +382,7 @@ The brain sends this document:
 - `aim_error` is in a command with an `aim` and no `intent`. It has the form and the meaning of the `aim_error` of an intent (see [Intents](#intents)). It is optional for the plugin, and 0 when it is not there.
 - `fire` is `true` or `false`.
 
+- `reload` is optional and `true` when the puppet must press reload. The brain orders a reload by the rule of the simulator's scripted bots (`mapgen.sim.jaxmotor.scripted_reload`), from the `gun` of the observation. It repeats the order at each step until `reloading` is true. An intent has its own `reload`.
 - `intent` is optional. When a command has it, the plugin runs the intent every tick (see [Intents](#intents)). The other fields of the command must still be valid.
 
 `read_response` applies the rules that the plugin applies. The plugin drops a command for a player that is not a puppet, and a command it cannot read.
