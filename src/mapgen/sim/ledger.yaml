@@ -1026,7 +1026,7 @@ rows:
     value: "A round draws the line when the count of the rounds in the gun, itself and the chambered one included, is a multiple of `tracer_frequency`, or is at most `tracer_lowammo` (theater, by ammunition: 4 and 5 for the tracers of the M4, 3 and 5 for those of the M16). 39 kinds of ammunition do so: all tracer upgrades, and also every belt and drum of the M249, Mk 46, Pecheneg, RPK and MG 42, whatever the round. Static read of `CINSPlayer::FireBullet`, its caller and the client library, which has no function names; not tried in a running client. A player who sees either end of the line knows where it came from: the shot joins those it heard, also out of earshot, with the bearing error of the nearest shot, and with its distance error when it sees the gun too. These errors are a model choice. Left out: a player who sees only the middle of the line, and the hint that a gun is nearly empty. Clients draw the line, so the game's own bots have none to react to (our reading)."
     implemented_at: [mapgen.sim.jaxguns.draws_line]
     engine_check: tests/sim/test_fire_perception.py::test_the_line_goes_with_every_few_rounds_and_with_the_last_ones
-    parity_case: unguarded
+    parity_case: tracer_line
     used_by: [level1, level2]
     owner: "#3916"
   - id: perception.radial_markers
