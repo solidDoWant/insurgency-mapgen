@@ -101,7 +101,7 @@ The check does all its usual runs too. The option adds one run, `ammo`, of about
 
 Download `measure.json` from the build. Each number has the value of every try (`values`) and the median (`median`). The results are in these rows:
 
-- `ammo_dry`: the number of shots (`shots`) from a full gun until the clip and the chamber are empty.
+- `ammo_dry`: the number of shots (`shots`) that empty the clip and the chamber of a full gun.
 - `ammo_reload`: the time of the reload of that empty gun (`seconds`). `clip_before` and `chambered_before` must be 0.
 - `ammo_spares`: the rounds of a shotgun that the puppet buys with the default vest: the tube (`clip`), the chamber (`chambered`) and the reserve (`reserve`).
 - `ammo_hold`: a load round by round with the trigger held. `last` is the time of the last round in, `shot` is the time of the first shot, and `after_last` is the time between them. In the rows with `press` = `start`, the puppet holds the trigger from the start of the load. In the rows with `press` = `full`, it holds the trigger from the time that the gun is full.
