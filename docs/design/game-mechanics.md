@@ -3642,7 +3642,7 @@ The stat table is `src/mapgen/sim/weapon_stats.json`. It holds the firearms, the
 
 The vector describes the gun that the simulator plays. The simulator's own code builds it:
 
-- The fire cycle, the magazine, the spare magazines and the kind of reload come from the theater for every weapon. The played gun's spares also hold the gear's `extra_ammo`. The server's kit hand-out (`CPlayerInventory::GiveItemsFromTemplate`, static read) adds the count for the weapon's slot to `clip_default`. A weapon with magazine ammo gets that many more magazines. A weapon with loose-round ammo gets that count times its magazine capacity, a tube of rounds for each count. A drawn `weapon_ksg` has `clip_default` 0, so only the gear gives it loose rounds: 2 tubes of 14 with the default kit gear. Level 0 equips no gear on its shooter, so it plays `weapon_stats.KIT_GEAR` (`sec_chest_rig`, the least ammo a security vest carries). A table without that item changes nothing. `mapgen.sim.guns.GUNS` keeps the theater's own spares, as the engine baselines played them. The kind of reload is `ballistics/singleReload`: 1 loads round by round, else the weapon loads by magazine.
+- The fire cycle, the magazine, the spare magazines and the kind of reload come from the theater for every weapon. The played gun's spares also hold the gear's `extra_ammo`. The server's kit hand-out (`CPlayerInventory::GiveItemsFromTemplate`, static read) adds the count for the weapon's slot to `clip_default`. The theater sets that slot ([Weapon slots](#weapon-slots)), so an SMG in the secondary slot gets the `secondary` count. The M79 is in the explosive slot, so it does not get the `primary` count. A weapon with magazine ammo gets that many more magazines. A weapon with loose-round ammo gets that count times its magazine capacity, a tube of rounds for each count. A drawn `weapon_ksg` has `clip_default` 0, so only the gear gives it loose rounds: 2 tubes of 14 with the default kit gear. Level 0 equips no gear on its shooter, so it plays `weapon_stats.KIT_GEAR` (`sec_chest_rig`, the least ammo a security vest carries). A table without that item changes nothing. `mapgen.sim.guns.GUNS` keeps the theater's own spares, as the engine baselines played them. The kind of reload is `ballistics/singleReload`: 1 loads round by round, else the weapon loads by magazine.
 - The measured fields (the reloads, the rack time, `chamber`) come from the weapon's row in `guns.MEASURED`. A weapon whose row loads the other way than the theater stops the script with an error. `kits.kit_guns` fills each field that the weapon does not have from a stand-in, one field at a time.
 - The reload upgrades go through `guns.with_upgrade`. They divide only magazine reloads, and speed reload sets `drop_partial`.
 - The recoil and the spread come from `level0recoil.table_of` and `level0recoil.weight_factors`.
@@ -3682,7 +3682,7 @@ Pellets in level 0: the stat table keeps the ammo's `bulletcount` (`weapon_stats
 | `damage_head_10`, `damage_head_4000` (no armour) | as above | damage |
 | `fire_cycle`: seconds for each round | 60 / `rounds_per_minute`. Without it, the measured cycle of the weapon or of its stand-in. The vector holds the theater value. The simulator plays it rounded up to whole ticks. | log |
 | `magazine` | `ammo_clip/clip_max_rounds`, then `magsize_override` | log |
-| `spare_magazines` | `ammo_clip/clip_default` plus the `extra_ammo` of the default kit's gear (`weapon_stats.KIT_GEAR`: `primary`, or `secondary` for a pistol). It is 0 for a round-by-round weapon, because its spares are loose rounds. | log |
+| `spare_magazines` | `ammo_clip/clip_default` plus the `extra_ammo` of the default kit's gear (`weapon_stats.KIT_GEAR`: the count for the slot that the theater puts the weapon in). It is 0 for a round-by-round weapon, because its spares are loose rounds. | log |
 | `reload_empty`, `reload_tactical`: seconds | the `Gun` reloads. For a round-by-round weapon: `first_round` + `per_round` × (magazine − 1), plus `chamber_time` for the empty reload | log |
 | `spread`: degrees | `RecoilTable.spread`: the first `ballistics/spread` value | log |
 | `recoil_<r>_lo`, `recoil_<r>_hi` for r = vertical, lateral, aim_punch | the two ends of `recoil/recoil_vertical_range`, `recoil_lateral_range`, `recoil_aim_punch` | linear |
@@ -3701,6 +3701,28 @@ The order is `weapon_stats.LAYOUT`. It has 87 values.
 The armour vector has 3 values: the chest, stomach and head factors of the gear's `damagehitgroups/*`, 0 to 1 as -1 to 1, and 1 when unset. No armour gives factors of 1.
 
 Reload, rack and pump or bolt cycle times are interim, because the theater does not hold them. A weapon with its own measurement in `guns.MEASURED` uses it. For each field that it lacks, a weapon takes the value of its stand-in. The stand-in is the weapon's entry in `kits.STAND_INS`. If the weapon has no entry, the stand-in is the measured weapon of its class in `weapon_stats.INTERIM_STAND_INS`. Rifles and launchers take `weapon_m4a1`, SMGs and pistols `weapon_ump45`, LMGs `weapon_m249`, sniper rifles `weapon_m40a1` and shotguns `weapon_m590`. If that stand-in loads the other way than the weapon, the stand-in is `weapon_m4a1` for a magazine weapon and `weapon_m590` for a round-by-round weapon (`weapon_stats.INTERIM_BY_FEED`). For example, the magazine-fed `weapon_saiga12auto` takes the reloads of `weapon_m4a1`. The weapons of `guns.TUG_TIMES` (the 19 of the first TUG run and the 45 TUG-only ones) have their own measured reloads and rack, and use no stand-in for them. The bolt rifles and pump shotguns of "Bolt rifles and pump shotguns of the TUG theater" have their own cycle, loading times and rack too. The stand-in tables serve only a weapon outside the gun table.
+
+### Weapon slots
+
+The theater puts each weapon in one of four slots: primary, secondary, melee or explosive. The class of a weapon does not decide its slot. In the TUG theater, most SMGs and shotguns are in the secondary slot. `mapgen.sim.weapon_slots` holds these rules. They come from a static read of `server_srv.so`, and no game run confirms them yet.
+
+| Rule | Source |
+|---|---|
+| Each slot has room for one weapon. This base is a constant in the engine. | `CPlayerInventory::GetWeaponSlotCapacity`, `0x2aec70` |
+| Each worn gear item adds its `weapon_slots` number to the capacity. The number can be negative. Two items that change the same slot both count, and there is no lower limit. | the same function |
+| A weapon takes one position in its slot. The position is below the capacity. It is not below `weapon_min_subslot` and not above `weapon_max_subslot`. A weapon without these keys has no limit. | `CPlayerInventory::PurchaseWeapon`, `0x2b1010` |
+| The item in the vest slot gives the extra ammunition. The count is for the slot of the weapon. A count for one position in the slot replaces it at that position. | `CPlayerWeaponPurchase::GiveWeapon`, `0x2afc90` |
+
+The slings of the TUG theaters share one gear slot, so a player wears one of them:
+
+| Gear | Primary | Secondary | Most guns |
+|---|--:|--:|---|
+| none | 1 | 1 | 2 |
+| `primary_sling` | 2 | 1 | 3 |
+| `secondary_sling` | 1 | 2 | 3 |
+| `secondary2_sling` | 0 | 3 | 3 |
+
+The gun list of a bot thus has a length of 3 (`weapon_slots.MAX_GUNS`). A theater that lets a player carry more guns stops the reader with an error.
 
 ### Burst fire
 

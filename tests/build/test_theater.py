@@ -422,6 +422,7 @@ GEAR = """
 def test_a_gear_item_gives_its_hit_group_factors_and_a_gear_item_without_them_lists_them_missing() -> None:
     gear = {r.name: r for r in th.records(th.load(reader({"t.theater": GEAR}), "t.theater"))["player_gear"]}
     assert {k: v.value for k, v in gear["sec_heavy_armor"].values.items()} == {
+        "gear_slot": "armor",
         "gear_weight": 0,
         "gear_cost": 3,
         "penetration_power_loss": 185,
@@ -429,6 +430,12 @@ def test_a_gear_item_gives_its_hit_group_factors_and_a_gear_item_without_them_li
         "damagehitgroups/hitgroup_chest": 0.1,
     }
     assert gear["secondary_sling"].missing == [
+        "weapon_slots/*",
+        "extra_ammo/*",
+        "extra_ammo/primary/*",
+        "extra_ammo/secondary/*",
+        "extra_ammo/melee/*",
+        "extra_ammo/explosive/*",
         "gear_weight",
         "gear_cost",
         "penetration_power_loss",
@@ -438,6 +445,40 @@ def test_a_gear_item_gives_its_hit_group_factors_and_a_gear_item_without_them_li
     document = th.report(th.load(reader({"t.theater": GEAR}), "t.theater"))
     assert document["fields"]["player_gear"] == list(th.GEAR_FIELDS)  # ty: ignore[not-subscriptable]
     assert "never_in_the_report" not in th.report_json(th.load(reader({"t.theater": GEAR}), "t.theater"))
+
+
+SLOTS = """
+"theater"
+{
+    "weapons" { "weapon_a" { "weapon_slot" "Primary" "weapon_max_subslot" "0" "weapon_type" "ballistic" } }
+    "player_gear"
+    {
+        "vest"
+        {
+            "gear_slot" "vest"
+            "weapon_slots" { "explosive" "-1" }
+            "extra_ammo" { "primary" "4" "explosive" { "6" "3" } }
+        }
+    }
+}
+"""
+
+
+def test_the_report_gives_the_slots_of_weapons_and_what_gear_adds_to_them() -> None:
+    sections = th.records(th.load(reader({"t.theater": SLOTS}), "t.theater"))
+    weapon, vest = sections["weapons"][0], sections["player_gear"][0]
+    assert {k: v.value for k, v in weapon.values.items()} == {
+        "weapon_slot": "primary",
+        "weapon_max_subslot": 0,
+        "weapon_type": "ballistic",
+    }
+    assert "weapon_min_subslot" in weapon.missing
+    assert {k: v.value for k, v in vest.values.items()} == {
+        "gear_slot": "vest",
+        "weapon_slots/explosive": -1,
+        "extra_ammo/primary": 4,
+        "extra_ammo/explosive/6": 3,
+    }
 
 
 SQUADS = """

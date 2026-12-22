@@ -1250,6 +1250,15 @@ rows:
     parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#50: signed as a model choice"
+  - id: weapon.slots
+    rule: "The theater puts each weapon in a slot. A slot holds one weapon plus the `weapon_slots` numbers of all worn gear, also negative ones. The vest's extra ammunition follows the slot of the weapon, not its class."
+    source: theater
+    value: "`weapon_slot`, `weapon_min_subslot`, `weapon_max_subslot`, gear `weapon_slots` and `extra_ammo` of the TUG theater. The base of 1 is an engine constant (static read). At most 3 guns. The levels play the extra ammunition; the kits do not use the capacities yet."
+    implemented_at: [mapgen.sim.weapon_slots.kit_problems]
+    engine_check: none
+    parity_case: none
+    used_by: [level0]
+    owner: "#4351, #4361"
   - id: w66.weapon_draw_and_vector
     rule: "Each level 0 episode draws a weapon and an armour class, and the network sees the gun as a stat vector."
     source: placeholder
