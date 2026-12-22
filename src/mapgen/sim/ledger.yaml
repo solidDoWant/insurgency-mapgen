@@ -2256,7 +2256,7 @@ rows:
     value: "stock class kits (22 classes, 25 weapons). With drawn kits (`mapgen.sim.jaxkits`) each life has a new kit: guns, ammunition, explosives, armour, weight and night vision goggles. Levels 1 and 2 play them, in training and in the exam. The moment of a kit change, at the next spawn or resupply, is the owner's decision on #50 and is not tested against the game. Level 0 reads only the weights of the kit table. The vest of a fixed class kit is one for each side or class (row `w11.magazines`); a drawn kit has the vest it bought."
     implemented_at: [mapgen.sim.kit_values.load]
     engine_check: tests/sim/test_kit_draw.py::test_every_drawn_kit_keeps_the_prices_the_access_and_the_counts_of_the_theater
-    parity_case: unguarded
+    parity_case: new_life_kit
     used_by: [level0, level1, level2]
     owner: "#50, #4346"
   - id: kit.supply_points
@@ -2292,7 +2292,7 @@ rows:
     value: "Static read of the server library, with no measured number: `Spawn` calls `GiveDefaultItems`, which removes every item and gives the player's kit again. Every change of the player's state calls `ClearFlashbangScreenFade`. The batch marks a new life once each tick (`respawned`), from its respawn count."
     implemented_at: [mapgen.sim.jaxbatch.JaxBatch]
     engine_check: tests/sim/test_new_life.py::test_a_respawned_bot_has_the_kit_and_the_eyes_of_a_bot_that_starts_the_round
-    parity_case: unguarded
+    parity_case: new_life_kit
     used_by: [level1, level2]
     owner: "#4411"
   - id: weapon.slots

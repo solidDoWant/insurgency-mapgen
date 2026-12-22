@@ -64,7 +64,6 @@ OPEN_CASES: Final = frozenset(
         "kill.credit",
         "latency.order",
         "perception.seen_impacts",
-        "respawn.new_kit",
         "round.no_waves",
         "round.spawn_points",
         "settings.ranges",
@@ -86,7 +85,6 @@ OPEN_CASES: Final = frozenset(
         "w57.suppression_from_blasts",
         "w58.suppression_sway",
         "w64.resupply",
-        "w65.class_kits",
     }
 )
 # A rule that no level plays has nothing to stage: its `parity_case` says so. Only a `not_modelled` row with no
