@@ -194,3 +194,27 @@ if [[ -s $work/uv.pid ]] && kill -0 "$(cat "$work/uv.pid")" 2>/dev/null; then
 	fail "pytest still running after an early TERM"
 fi
 [[ -z $(ls -A "$work/tmp") ]] || fail "environment file left behind after an early TERM"
+
+# With a test runner set up, a tests/sim run goes there and nothing runs here.
+mkdir "$work/remote"
+printf '#!/bin/sh\nexit 0\n' >"$work/remote/rsync"
+cat >"$work/remote/git" <<INNER
+#!/bin/sh
+[ "\$1" = rev-parse ] && pwd -P
+exit 0
+INNER
+cat >"$work/remote/ssh" <<'INNER'
+#!/usr/bin/env bash
+[[ ${*: -1} == *pytest-remote-inner.sh* ]] || exit 0
+echo "on the runner: ${*: -1}"
+exit 7
+INNER
+chmod +x "$work/remote/"*
+echo runner@example >"$work/runner"
+PATH="$work/remote:$PATH" PYTEST_REMOTE_FILE="$work/runner" run 0 events-clean tests/sim/a_test.py
+[[ $got -eq 7 ]] || fail "remote run: exit $got, want the runner's 7"
+grep -q '^on the runner: .*tests/sim/a_test.py' "$work/out" || fail "the run did not go to the runner"
+[[ ! -e $work/uv.log ]] || fail "the remote run also ran here"
+PATH="$work/remote:$PATH" PYTEST_REMOTE_FILE="$work/runner" PYTEST_REMOTE=0 run 0 events-clean tests/sim/a_test.py
+[[ $got -eq 0 ]] || fail "PYTEST_REMOTE=0: exit $got, want 0"
+has_line uv.log tests/sim/a_test.py
