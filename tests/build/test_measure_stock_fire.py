@@ -31,6 +31,12 @@ def _function(source: str, name: str) -> str:
     return found.group(1)
 
 
+def _in_order(text: str, *parts: str) -> bool:
+    """Whether `text` holds every part, each first found after the one before."""
+    found = [text.find(part) for part in parts]
+    return -1 not in found and found == sorted(found)
+
+
 def _line(kind: str, *values: object) -> str:
     """The plugin's own ``kind`` line with these values, in the order its LogToGame call gives them."""
     formats = re.findall(rf'LogToGame\("(mapgen_puppet measure {kind} [^"]*)"', _source())
@@ -200,8 +206,8 @@ def test_a_bot_setting_that_changes_in_the_run_stops_the_read() -> None:
 
 def test_the_plugin_reads_each_setting_back_from_the_game_after_it_sets_it() -> None:
     apply = _function(_source(), "StockFireApplySettings")
-    order = ["setting.SetString(parts[1]);", "setting.GetString(value, sizeof(value));", "measure stock_fire_setting "]
-    assert [apply.index(text) for text in order] == sorted(apply.index(text) for text in order)
+    read = "setting.GetString(value, sizeof(value));"
+    assert _in_order(apply, "setting.SetString(parts[1]);", read, "measure stock_fire_setting ")
 
 
 @pytest.mark.parametrize(
@@ -212,6 +218,7 @@ def test_the_plugin_reads_each_setting_back_from_the_game_after_it_sets_it() -> 
         (_shot(1, 1, 1.0, 5.0), "t=1.000", "t=60.001", "t must be"),
         (_shot(1, 1, 1.0, 5.0), "t=1.000", "t=nan", "t must be"),
         (_shot(1, 1, 1.0, 5.0), "angle=5.000", "angle=180.001", "angle must be"),
+        (_shot(1, 1, 1.0, 5.0), "angle=5.000", "angle=wide", "angle is not a number"),
         (_shot(1, 1, 1.0, 5.0), "angle=5.000", "angle=-1", "only with the source none"),
         (_shot(1, 1, 1.0, 5.0), "source=bullet", "source=none", "only with the source none"),
         (_shot(1, 1, 1.0, 5.0), "source=bullet", "source=eye", "source must be"),
@@ -311,16 +318,16 @@ def test_the_plugin_ties_the_shots_the_hits_and_the_hold_to_the_try_s_bot() -> N
     assert 'StockFireWeaponFire(GetClientOfUserId(event.GetInt("userid")));' in _function(puppet, "Event_WeaponFire")
     bullet = _function((SOURCEMOD / "mapgen_bullet.inc").read_text(), "BulletDamage")
     # Before the return for an attacker that is not a puppet: a stock bot is none.
-    assert bullet.index("StockFireHit(victim, attacker, damage);") < bullet.index("!IsPuppet(attacker)")
+    assert _in_order(bullet, "StockFireHit(victim, attacker, damage);", "!IsPuppet(attacker)")
     drive = _function((SOURCEMOD / "mapgen_drive.inc").read_text(), "OnPlayerRunCmd")
-    assert drive.index("StockFireHold(client, buttons, vel)") < drive.index("!IsPuppet(client)")
+    assert _in_order(drive, "StockFireHold(client, buttons, vel)", "!IsPuppet(client)")
     source = _source()
     for name in ("StockFireWeaponFire", "StockFireHit"):
         assert "!StockFireWatches(" in _function(source, name)
     # Each try has its own first sight: the bot is moved, forgets the player, and only then the wait starts.
     start = _function(source, "StockFireStart")
-    assert start.index("TeleportEntity(bot, at, angles, still);") < start.index("SDKCall(g_forgetKnown, vision);")
-    assert start.index("SDKCall(g_forgetKnown, vision);") < start.index("g_stockFireMoved = now;")
+    moved, forgets = "TeleportEntity(bot, at, angles, still);", "SDKCall(g_forgetKnown, vision);"
+    assert _in_order(start, moved, forgets, "g_stockFireMoved = now;")
 
 
 def test_the_gamedata_has_every_call_of_the_step() -> None:

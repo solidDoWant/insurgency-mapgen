@@ -182,7 +182,7 @@ class StockFire:
 
     def rows(self) -> list[dict[str, object]]:
         cells: dict[tuple[str, int], list[_Key]] = {}
-        for key in sorted(self.tries):
+        for key in self.tries:
             cells.setdefault(key[:2], []).append(key)
         return [self._row(light, distance, keys) for (light, distance), keys in sorted(cells.items())]
 

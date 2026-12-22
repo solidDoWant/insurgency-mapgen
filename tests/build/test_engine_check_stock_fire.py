@@ -24,8 +24,9 @@ def test_the_option_adds_one_run_with_a_bot_and_the_servers_bot_settings_and_lea
     plain = [run for lane in ec.plan(WEAPON_TABLE) for run in lane]
     runs = [run for lane in ec.plan(WEAPON_TABLE, stock_fire=True) for run in lane]
     assert [run for run in runs if run in plain] == plain
-    (run,) = [run for run in runs if run not in plain]
-    assert run.name == "stock-fire"
+    added = [run for run in runs if run not in plain]
+    assert [run.name for run in added] == ["stock-fire"]
+    (run,) = added
     assert dict(run.convars) == {"mapgen_puppet_measure": "1", "mapgen_puppet_measure_steps": "stock_fire"}
     assert (run.puppets, run.bots) == (1, 1)
     assert run.start_commands()[-1] == "ins_bot_add_t2 1"
@@ -63,6 +64,7 @@ def test_the_rows_of_the_stock_fire_run_are_written_to_measure_json(tmp_path: Pa
     assert result.status == "ok", result.errors
     assert "stock-fire" in {run.name for run in result.runs}
     document = json.loads((folder / "measure.json").read_text())
+    assert {"stock_fire", "stock_fire_settings"} <= set(document)
     (row,) = document["stock_fire"]
     assert [one["value"] for one in document["stock_fire_settings"]] == [1.0]
     assert (row["light"], row["range"], row["first_shot"], row["hits_per_second"]) == ("dark", 1000, 1.25, 0.1)
@@ -81,7 +83,7 @@ def test_the_gateway_hands_the_option_to_the_check_and_stores_it(tmp_path: Path)
             resp = await http.post("/engine-checks", data=make_tar(engine_check_files(stock_fire=True)), headers=AUTH)
             assert resp.status == 202, await resp.text()
             build_id = (await resp.json())["build_id"]
-            assert json.loads((tmp_path / build_id / "request.json").read_text())["stock_fire"] is True
+            assert json.loads((tmp_path / build_id / "request.json").read_text()).get("stock_fire") is True
             await finished(http, client, build_id)
             started = ENGINE_REQUESTS[build_id]
             assert started.stock_fire is True
