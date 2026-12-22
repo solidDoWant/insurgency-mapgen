@@ -139,14 +139,14 @@ from mapgen.sim.weapon_stats import KIT_WIDTH
 
 # What each agent carries in a stage with explosives: the one fixed kit.
 # A kind that the stage has off is left out.
-DEFAULT_KIT: Final = (("frag", 1), ("smoke", 1), ("launcher", 1), ("fire", 1))
+DEFAULT_KIT: Final = (("frag", 1), ("smoke", 1), ("launcher", 1), ("fire", 1), ("flash", 1))
 
 # The level-2 stages of the curriculum. Each turns on only what it teaches.
 # Doors and glass as level 1 has them: no route goes through a pane or a door that no player opens, and a door that a
 # player opens costs its measured time.
 _DOORS: Final = DoorFeatures(doors=True, glass_blocks=True)
 # Only the attackers' explosives and fires destroy a cache, so every stage with one plays them.
-_EXPLOSIVES: Final = ExplosiveFeatures(frag=True, smoke=True, launcher=True, fire=True)
+_EXPLOSIVES: Final = ExplosiveFeatures(frag=True, smoke=True, launcher=True, fire=True, fuse_timing=True)
 LEVEL2_STAGES: Final = (
     CurriculumStage(
         "level2-many-v-many-respawns",
@@ -169,12 +169,19 @@ LEVEL2_STAGES: Final = (
             drops=True,
             doors=_DOORS,
             explosives=_EXPLOSIVES,
+            flash=True,
         ),
     ),
     CurriculumStage(
         "level2-counterattacks",
         Features(
-            respawns=True, counterattacks=True, objectives="all", drops=True, doors=_DOORS, explosives=_EXPLOSIVES
+            respawns=True,
+            counterattacks=True,
+            objectives="all",
+            drops=True,
+            doors=_DOORS,
+            explosives=_EXPLOSIVES,
+            flash=True,
         ),
     ),
 )

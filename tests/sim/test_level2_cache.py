@@ -13,7 +13,7 @@ import pytest
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives, grenadetable
-from mapgen.sim.explosive_use import FIRE, FRAG, LAUNCHER, SMOKE
+from mapgen.sim.explosive_use import FIRE, FLASH, FRAG, LAUNCHER, SMOKE
 from mapgen.sim.jaxbatch import CACHE_HEALTH
 from mapgen.sim.level2env import (
     KNOB_RANGES,
@@ -27,6 +27,7 @@ from mapgen.sim.level2env import (
 from mapgen.sim.level2policy import RESUPPLY_SLOT, decode_orders, encode_orders, head_columns, masks_of
 from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
+from tests.sim.jax_support import without_resupply
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 CACHE_STAGE = LEVEL2_STAGES[3]
@@ -104,13 +105,25 @@ def test_ordered_frags_take_the_health_of_the_cache_and_the_second_one_destroys_
 
 
 def test_one_ordered_launcher_round_at_the_cache_destroys_it() -> None:
+    # One bot fires its only round in each try, so no second hit helps; a round may miss.
     won = 0
     for _ in range(3):
         env = _env()
-        _throw(env, LAUNCHER, PLAYERS)
+        without_resupply(env)
+        _throw(env, LAUNCHER, 1)
         _play(env, 8.0)
         won += _won(env)
     assert won
+
+
+def test_a_bot_of_the_cache_stage_throws_its_flash_and_its_fuses_start_at_the_press() -> None:
+    env = _env()
+    without_resupply(env)
+    _throw(env, FLASH, 1)
+    _play(env, 6.0)
+    assert np.asarray(env.batch.state["explosive_count"])[0, :PLAYERS, FLASH].tolist() == [0, 1, 1]
+    assert _health(env) == CACHE_HEALTH
+    assert env.explosives.fuse_timing
 
 
 def test_smoke_and_a_stay_at_the_cache_do_not_destroy_it_in_a_stage_with_explosives() -> None:
