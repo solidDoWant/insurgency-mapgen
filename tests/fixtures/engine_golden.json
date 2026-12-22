@@ -360,6 +360,83 @@
       "tolerance": 0
     },
     {
+      "expected": 0.89,
+      "name": "body_share.arm",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): a player at 140 units behind another at 100, no armour, share of the damage of the same shot without the first player; mean of 6 shots through the left arm with the ak74, m4a1 and fal; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.1
+    },
+    {
+      "expected": 0.69,
+      "name": "body_share.weapon_ak74.chest",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): a player at 140 units behind another at 100, no armour, share of the damage of the same shot without the first player; mean of 9 shots through the chest; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.2
+    },
+    {
+      "expected": 0.69,
+      "name": "body_share.weapon_fal.chest",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): a player at 140 units behind another at 100, no armour, share of the damage of the same shot without the first player; mean of 10 shots through the chest; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.2
+    },
+    {
+      "expected": 0.75,
+      "name": "body_share.weapon_m4a1.chest",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): a player at 140 units behind another at 100, no armour, share of the damage of the same shot without the first player; mean of 6 shots through the chest; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.2
+    },
+    {
+      "expected": 0.71,
+      "name": "body_share.weapon_m9.chest",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): a player at 140 units behind another at 100, no armour, share of the damage of the same shot without the first player; mean of 9 shots through the chest; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.2
+    },
+    {
+      "expected": 37.2,
+      "name": "bone_height.crouch.hitbox_11",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): height above the feet of the origin of the bone of hit box 11, the head, mean with the m4a1 and the m9; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 21.6,
+      "name": "bone_height.crouch.hitbox_8",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): height above the feet of the origin of the bone of hit box 8, mean with the m4a1 and the m9; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 8.6,
+      "name": "bone_height.prone.hitbox_11",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): height above the feet of the origin of the bone of hit box 11, the head, mean with the m4a1 and the m9; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 6.6,
+      "name": "bone_height.prone.hitbox_8",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): height above the feet of the origin of the bone of hit box 8, mean with the m4a1 and the m9; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 63.8,
+      "name": "bone_height.stand.hitbox_11",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): height above the feet of the origin of the bone of hit box 11, the head, mean with the m4a1 and the m9; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 46.7,
+      "name": "bone_height.stand.hitbox_8",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): height above the feet of the origin of the bone of hit box 8, mean with the m4a1 and the m9; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
       "expected": 237.0,
       "name": "bot_damage.0.0.chest.lost",
       "reason": "operator run build-01MAEP7BRXW2HWTY00VSRK7XNQ of the bot_damage step (a stock bot with weapon_aks74u, a puppet victim that the game does not count as a bot); the values 1, 0.25 and 0 differ by less than the spread of one value",
@@ -689,15 +766,15 @@
     },
     {
       "expected": 1333.0,
-      "name": "damage_shots.weapon_m590.chest.300.lost",
+      "name": "damage_shots.weapon_m590.aimed_at_chest.300.lost",
       "reason": "operator run build-01MAER6TEV942FTY0KWJQS9SWM of the damage runs (theater_tug_39_default_checkpoint, no armour): the damage of one shot before the game limits it to the health, aimed at the chest, all 23 pellets on the target. Random: the pellets spread over the body, so the tolerance is a tenth; the engine check plays it only when asked",
       "status": "pending",
       "tolerance": 133.3
     },
     {
       "expected": 58.0,
-      "name": "damage_shots.weapon_m590.chest.3000.lost",
-      "reason": "operator run build-01MAER6TEV942FTY0KWJQS9SWM of the damage runs (theater_tug_39_default_checkpoint, no armour): the damage of one shot before the game limits it to the health, aimed at the chest, 1 pellet on the target in each of 8 shots; the engine check plays it only when asked",
+      "name": "damage_shots.weapon_m590.head.3000.lost",
+      "reason": "operator run build-01MAER6TEV942FTY0KWJQS9SWM of the damage runs (theater_tug_39_default_checkpoint): the damage of one pellet that hit the head. The puppet aimed at the chest, the game reported the hit group head. The puppet fires with a fixed random seed, so all 48 shots had the same pellets: one sample. The engine check plays it only when asked",
       "status": "pending",
       "tolerance": 1.0
     },
@@ -1162,6 +1239,76 @@
       "status": "measured"
     },
     {
+      "expected": 122,
+      "name": "fire_burn.weapon_anm14.first_radius",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): one anm14 watched for 26 s; the damage of a tick is D * (1 - d / R), with d from the fire to the player's eyes, fitted to 3 or 4 players: R of the second tick; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2.0
+    },
+    {
+      "expected": 150,
+      "name": "fire_burn.weapon_anm14.last_radius",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): one anm14 watched for 26 s; the damage of a tick is D * (1 - d / R), with d from the fire to the player's eyes, fitted to 3 or 4 players: R of the last tick; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2.0
+    },
+    {
+      "expected": 14.625,
+      "name": "fire_burn.weapon_anm14.seconds",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): one anm14 watched for 26 s; the time from the first tick of damage to the last; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.375
+    },
+    {
+      "expected": 76.2,
+      "name": "fire_burn.weapon_anm14.tick_damage",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): one anm14 watched for 26 s; the damage of a tick is D * (1 - d / R), with d from the fire to the player's eyes, fitted to 3 or 4 players: D of every tick after the first; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.4
+    },
+    {
+      "expected": 0.375,
+      "name": "fire_burn.weapon_anm14.tick_seconds",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): one anm14 watched for 26 s; the time between two ticks; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 241,
+      "name": "fire_burn.weapon_molotov.first_radius",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): one molotov watched for 26 s; the damage of a tick is D * (1 - d / R), with d from the fire to the player's eyes, fitted to 3 or 4 players: R of the second tick; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2.0
+    },
+    {
+      "expected": 260,
+      "name": "fire_burn.weapon_molotov.last_radius",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): one molotov watched for 26 s; the damage of a tick is D * (1 - d / R), with d from the fire to the player's eyes, fitted to 3 or 4 players: R of the last tick; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 2.0
+    },
+    {
+      "expected": 14.875,
+      "name": "fire_burn.weapon_molotov.seconds",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): one molotov watched for 26 s; the time from the first tick of damage to the last; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.4375
+    },
+    {
+      "expected": 18.0,
+      "name": "fire_burn.weapon_molotov.tick_damage",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): one molotov watched for 26 s; the damage of a tick is D * (1 - d / R), with d from the fire to the player's eyes, fitted to 3 or 4 players: D of every tick after the first; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.4
+    },
+    {
+      "expected": 0.4375,
+      "name": "fire_burn.weapon_molotov.tick_seconds",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): one molotov watched for 26 s; the time between two ticks; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.016
+    },
+    {
       "expected": "yes",
       "name": "fire_control.fired_when_clear",
       "status": "measured"
@@ -1179,6 +1326,69 @@
       "tolerance": 0
     },
     {
+      "expected": 69.72,
+      "name": "fire_height.crouched.first_tick_damage",
+      "reason": "operator run build-01MAEW0X54SERDAVJE331DC8S1 with a plugin sent for this question (theater_tug_39_default_checkpoint): the first tick of a molotov fire on a player 60 units to the side of it. The damage is 100 * (1 - d / 240), where d is the distance from the fire (3 units above the floor) to the player's eyes: crouched, eyes at 44 units; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.2
+    },
+    {
+      "expected": 62.83,
+      "name": "fire_height.standing.first_tick_damage",
+      "reason": "operator run build-01MAEW0X54SERDAVJE331DC8S1 with a plugin sent for this question (theater_tug_39_default_checkpoint): the first tick of a molotov fire on a player 60 units to the side of it. The damage is 100 * (1 - d / 240), where d is the distance from the fire (3 units above the floor) to the player's eyes: standing, eyes at 69 units; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.2
+    },
+    {
+      "expected": 15,
+      "name": "fire_order.weapon_m16a4.burst_gap_ticks",
+      "reason": "operator run build-01MAEW0X54SERDAVJE331DC8S1 with a plugin sent for this question (theater_tug_39_default_checkpoint): m16a4 in burst mode with the order to fire, until the magazine is empty, ticks from the last round of a burst to the first of the next; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 3,
+      "name": "fire_order.weapon_m16a4.burst_rounds",
+      "reason": "operator run build-01MAEW0X54SERDAVJE331DC8S1 with a plugin sent for this question (theater_tug_39_default_checkpoint): m16a4 in burst mode with the order to fire, until the magazine is empty, rounds in one burst; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 5,
+      "name": "fire_order.weapon_m16a4.interval_ticks",
+      "reason": "operator run build-01MAEW0X54SERDAVJE331DC8S1 with a plugin sent for this question (theater_tug_39_default_checkpoint): m16a4 in burst mode with the order to fire, until the magazine is empty, ticks between two rounds of a burst; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 5,
+      "name": "fire_order.weapon_m249.interval_ticks",
+      "reason": "operator run build-01MAEVF91CYJRAK9N2HQMVV5VP with a plugin sent for this question (theater_tug_39_default_checkpoint): ticks between two rounds of a puppet with the order to fire, with a trigger that waits for the player's own clock; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 113,
+      "name": "fire_order.weapon_m40a1.interval_ticks",
+      "reason": "operator run build-01MAEVF91CYJRAK9N2HQMVV5VP with a plugin sent for this question (theater_tug_39_default_checkpoint): ticks between two rounds of a puppet with the order to fire, with a trigger that waits for the player's own clock; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 1.0
+    },
+    {
+      "expected": 6,
+      "name": "fire_order.weapon_m4a1.interval_ticks",
+      "reason": "operator run build-01MAEVF91CYJRAK9N2HQMVV5VP with a plugin sent for this question (theater_tug_39_default_checkpoint): ticks between two rounds of a puppet with the order to fire, with a trigger that waits for the player's own clock; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 58,
+      "name": "fire_order.weapon_m590.interval_ticks",
+      "reason": "operator run build-01MAEVF91CYJRAK9N2HQMVV5VP with a plugin sent for this question (theater_tug_39_default_checkpoint): ticks between two rounds of a puppet with the order to fire, with a trigger that waits for the player's own clock; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 1.0
+    },
+    {
       "expected": 7,
       "name": "fire_order.weapon_m9.interval_ticks",
       "reason": "operator run build-01MAETC8CS2HE9M4AJ7M6ZJKZZ with a plugin sent for this question (theater_tug_39_default_checkpoint): the ticks between two rounds of a puppet with the order to fire, until the magazine is empty, 2 tries; the engine check does not play it",
@@ -1189,6 +1399,13 @@
       "expected": 7,
       "name": "fire_order.weapon_sks.interval_ticks",
       "reason": "operator run build-01MAETC8CS2HE9M4AJ7M6ZJKZZ with a plugin sent for this question (theater_tug_39_default_checkpoint): the ticks between two rounds of a puppet with the order to fire, until the magazine is empty, 2 tries; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 7,
+      "name": "fire_order.weapon_ump45.interval_ticks",
+      "reason": "operator run build-01MAEVF91CYJRAK9N2HQMVV5VP with a plugin sent for this question (theater_tug_39_default_checkpoint): ticks between two rounds of a puppet with the order to fire, with a trigger that waits for the player's own clock; the engine check does not play it",
       "status": "pending",
       "tolerance": 0.0
     },
@@ -1484,6 +1701,13 @@
       "expected": 0.25,
       "name": "friendly_fire.blast.share",
       "reason": "operator run build-01MAETC8CS2HE9M4AJ7M6ZJKZZ with a plugin sent for this question (theater_tug_39_default_checkpoint): the share of the damage of an m67 or a molotov that a teammate loses (mp_friendlyfire 1, mp_friendlyfire_damage 0.25); the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.02
+    },
+    {
+      "expected": 0.25,
+      "name": "friendly_fire.bullet.share",
+      "reason": "operator run build-01MAEV2DV7AVH8MJXTZFVVRXQY with a plugin sent for this question (theater_tug_39_default_checkpoint): the share of the damage of a bullet that a teammate loses (mp_friendlyfire 1, mp_friendlyfire_damage 0.25), with the ak74 and the m9; the engine check does not play it",
       "status": "pending",
       "tolerance": 0.02
     },
@@ -2066,9 +2290,37 @@
       "tolerance": 0.016
     },
     {
+      "expected": 0,
+      "name": "grenade_contact.teammate.damage",
+      "reason": "operator run build-01MAEV2DV7AVH8MJXTZFVVRXQY with a plugin sent for this question (theater_tug_39_default_checkpoint): an m18 (2 throws) or an m67 (1 throw) that hits a teammate bounces off and takes no health; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
       "expected": 21.3,
       "name": "grenade_contact.weapon_m18.damage",
       "reason": "operator run build-01MAETC8CS2HE9M4AJ7M6ZJKZZ with a plugin sent for this question (theater_tug_39_default_checkpoint): a standing puppet threw it at a standing enemy; the damage of the contact at about 1000 units a second (damage type 1), 4 contacts at 200 and 300 units; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.3
+    },
+    {
+      "expected": 12.3,
+      "name": "grenade_contact.weapon_m18.damage_at_598",
+      "reason": "operator run build-01MAEV2DV7AVH8MJXTZFVVRXQY with a plugin sent for this question (theater_tug_39_default_checkpoint): the damage of the contact of a thrown m18 with a standing enemy at 598 units a second: 0.0204 for each unit a second; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.3
+    },
+    {
+      "expected": 16.2,
+      "name": "grenade_contact.weapon_m18.damage_at_797",
+      "reason": "operator run build-01MAEV2DV7AVH8MJXTZFVVRXQY with a plugin sent for this question (theater_tug_39_default_checkpoint): the damage of the contact of a thrown m18 with a standing enemy at 797 units a second: 0.0204 for each unit a second; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.3
+    },
+    {
+      "expected": 20.35,
+      "name": "grenade_contact.weapon_m18.damage_at_996",
+      "reason": "operator run build-01MAEV2DV7AVH8MJXTZFVVRXQY with a plugin sent for this question (theater_tug_39_default_checkpoint): the damage of the contact of a thrown m18 with a standing enemy at 996 units a second: 0.0204 for each unit a second; the engine check does not play it",
       "status": "pending",
       "tolerance": 0.3
     },
@@ -2343,6 +2595,34 @@
       "status": "measured"
     },
     {
+      "expected": 0,
+      "name": "held_attack.weapon_m4a1.clip_after_empty",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): attack held as a button, m4a1, 2 tries: the rounds in the gun after 3 s more of attack and 3 s without a button. The gun does not reload by itself; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 0,
+      "name": "held_attack.weapon_m4a1.crawl_speed",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): attack held as a button, m4a1, 3 equal tries: speed in the prone stance with forward held; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 43,
+      "name": "held_attack.weapon_m4a1.prone_first_round_ticks",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): attack held as a button, m4a1, 3 equal tries from a run: ticks from the press of prone to the first round in the prone stance; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 1.0
+    },
+    {
+      "expected": 29,
+      "name": "held_attack.weapon_m4a1.prone_pause_ticks",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): attack held as a button, m4a1, 3 equal tries from a run: ticks from the start of the prone stance to the first round; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 1.0
+    },
+    {
       "expected": 5,
       "name": "held_trigger.weapon_m16a4.burst.interval_ticks",
       "reason": "operator run build-01MAERV27MEXSZPRGPF3YJ904H with a plugin sent for this question (theater_tug_39_default_checkpoint): the ticks between two rounds of a burst; the engine check does not play it",
@@ -2550,6 +2830,55 @@
       "name": "jump_apex",
       "status": "measured",
       "tolerance": 0.5
+    },
+    {
+      "expected": 0.0,
+      "name": "kit_drop.death_empty_primary.items",
+      "reason": "operator run build-01MAES6XXXNAEVM59ST5P1DW5R with a one-off plugin (TUG 3.9 theater), 3 equal tries: a player who dies with an empty m4a1 leaves no item: items on the ground",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 0.0,
+      "name": "kit_drop.death_full_secondary_in_hand.items",
+      "reason": "operator run build-01MAES6XXXNAEVM59ST5P1DW5R with a one-off plugin (TUG 3.9 theater), 3 equal tries: a player who dies with a full mp5 in hand and no other gun leaves no item: items on the ground",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 12.0,
+      "name": "kit_drop.death_primary_put_away.clip",
+      "reason": "operator run build-01MAES6XXXNAEVM59ST5P1DW5R with a one-off plugin (TUG 3.9 theater), 3 equal tries: a player who dies with an m9 in hand and an m4a1 with 12 rounds put away leaves the m4a1: its rounds",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 1.0,
+      "name": "kit_drop.death_primary_put_away.items",
+      "reason": "operator run build-01MAES6XXXNAEVM59ST5P1DW5R with a one-off plugin (TUG 3.9 theater), 3 equal tries: a player who dies with an m9 in hand and an m4a1 with 12 rounds put away leaves the m4a1: items on the ground",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 12.0,
+      "name": "kit_drop.pickup_primary_slot_full.clip",
+      "reason": "operator run build-01MAES6XXXNAEVM59ST5P1DW5R with a one-off plugin (TUG 3.9 theater), 3 equal tries: a player with an m9 in hand and an m4a1 with 12 rounds put away takes an akm, and leaves the m4a1: its rounds",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 1.0,
+      "name": "kit_drop.pickup_primary_slot_full.items",
+      "reason": "operator run build-01MAES6XXXNAEVM59ST5P1DW5R with a one-off plugin (TUG 3.9 theater), 3 equal tries: a player with an m9 in hand and an m4a1 with 12 rounds put away takes an akm, and leaves the m4a1: items on the ground",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 1,
+      "name": "kit_pickup.two_secondaries_and_sling.primary_taken",
+      "reason": "operator run build-01MAEXBXX2T8TH690EMCCCXDMS with a plugin sent for this question (theater_tug_39_default_checkpoint): 2 tries: a player who wears the secondary2_sling and holds two secondaries takes an akm from the ground and keeps both. The same without the sling, 2 tries; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.0
     },
     {
       "expected": "no",
@@ -3631,6 +3960,20 @@
       "tolerance": 0.016
     },
     {
+      "expected": 0.5,
+      "name": "rocket_spread.weapon_rpg7.axis_degrees",
+      "reason": "operator run build-01MAEV2DV7AVH8MJXTZFVVRXQY with a plugin sent for this question (theater_tug_39_default_checkpoint): root mean square angle on each axis between the view and the first motion of the rocket, 20 shots, from the hip and aimed alike; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.15
+    },
+    {
+      "expected": 1.15,
+      "name": "rocket_spread.weapon_rpg7.max_degrees",
+      "reason": "operator run build-01MAEV2DV7AVH8MJXTZFVVRXQY with a plugin sent for this question (theater_tug_39_default_checkpoint): largest angle between the view and the first motion of the rocket, 20 shots; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.4
+    },
+    {
       "name": "round_by_round.weapon_m40a1.chamber_seconds",
       "status": "pending"
     },
@@ -4448,6 +4791,48 @@
       "tolerance": 0.01
     },
     {
+      "expected": 37,
+      "name": "switch_first_draw.m4a1_holster_ticks",
+      "reason": "operator run build-01MAEW0X54SERDAVJE331DC8S1 with a plugin sent for this question (theater_tug_39_default_checkpoint): both guns new in the spawn zone, the first draw of the m4a1 broken off after 20 ticks, 3 equal tries: ticks to put the m4a1 away; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 1.0
+    },
+    {
+      "expected": 144,
+      "name": "switch_first_draw.m4a1_rack_ticks",
+      "reason": "operator run build-01MAEW0X54SERDAVJE331DC8S1 with a plugin sent for this question (theater_tug_39_default_checkpoint): both guns new in the spawn zone, the first draw of the m4a1 broken off after 20 ticks, 3 equal tries: ticks of the first draw of the m4a1; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 1.0
+    },
+    {
+      "expected": 44,
+      "name": "switch_first_draw.m4a1_return_ticks",
+      "reason": "operator run build-01MAEW0X54SERDAVJE331DC8S1 with a plugin sent for this question (theater_tug_39_default_checkpoint): both guns new in the spawn zone, the first draw of the m4a1 broken off after 20 ticks, 3 equal tries: ticks of the draw when the m4a1 comes back: the short draw, no rack; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 1.0
+    },
+    {
+      "expected": 31,
+      "name": "switch_first_draw.m9_holster_ticks",
+      "reason": "operator run build-01MAEW0X54SERDAVJE331DC8S1 with a plugin sent for this question (theater_tug_39_default_checkpoint): both guns new in the spawn zone, the first draw of the m4a1 broken off after 20 ticks, 3 equal tries: ticks to put the m9 away; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 1.0
+    },
+    {
+      "expected": 80,
+      "name": "switch_first_draw.m9_rack_ticks",
+      "reason": "operator run build-01MAEW0X54SERDAVJE331DC8S1 with a plugin sent for this question (theater_tug_39_default_checkpoint): both guns new in the spawn zone, the first draw of the m4a1 broken off after 20 ticks, 3 equal tries: ticks of the first draw of the m9; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 1.0
+    },
+    {
+      "expected": 28,
+      "name": "switch_first_draw.m9_return_ticks",
+      "reason": "operator run build-01MAEW0X54SERDAVJE331DC8S1 with a plugin sent for this question (theater_tug_39_default_checkpoint): both guns new in the spawn zone, the first draw of the m4a1 broken off after 20 ticks, 3 equal tries: ticks of the second draw of the m9; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 1.0
+    },
+    {
       "expected": 1.656,
       "name": "underbarrel_reload.weapon_akm.seconds",
       "reason": "reload press to loaded launcher, 3 tries; operator run of builder image sha-1af3048f3a88; the standard engine check has no step for it",
@@ -4474,6 +4859,27 @@
       "reason": "reload press to loaded launcher, 3 tries; operator run of builder image sha-1af3048f3a88; the standard engine check has no step for it",
       "status": "pending",
       "tolerance": 0.016
+    },
+    {
+      "expected": 1.257,
+      "name": "view_kick.weapon_m249.climb_per_round",
+      "reason": "operator run build-01MAEVF91CYJRAK9N2HQMVV5VP with a plugin sent for this question (theater_tug_39_default_checkpoint): degrees that a round turns the view of a puppet up, 20 bursts of 10 rounds, with weapon prediction off while its command runs. The view does not come back in the 0.5 s after the burst; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.1
+    },
+    {
+      "expected": 2.088,
+      "name": "view_kick.weapon_m4a1.climb_per_round",
+      "reason": "operator run build-01MAEVF91CYJRAK9N2HQMVV5VP with a plugin sent for this question (theater_tug_39_default_checkpoint): degrees that a round turns the view of a puppet up, 20 bursts of 10 rounds, with weapon prediction off while its command runs. The view does not come back in the 0.5 s after the burst; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.1
+    },
+    {
+      "expected": 1.656,
+      "name": "view_kick.weapon_ump45.climb_per_round",
+      "reason": "operator run build-01MAEVF91CYJRAK9N2HQMVV5VP with a plugin sent for this question (theater_tug_39_default_checkpoint): degrees that a round turns the view of a puppet up, 20 bursts of 10 rounds, with weapon prediction off while its command runs. The view does not come back in the 0.5 s after the burst; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.1
     }
   ],
   "weapons": {
