@@ -2879,17 +2879,25 @@ def _sees_along(start: Any, end: Any, map_id: Any, origin: Any, solid: Any) -> j
     return sight_clear((solid, origin, map_id), start, end)
 
 
+# The power that a unit of a free material takes in `_walls_along`, far below that of any other.
+_TRACE: Final = 1e-6
+
+
 def _walls_along(start: Any, end: Any, map_id: Any, origin: Any, field: tuple[Any, Any]) -> jax.Array:
-    """The power that the walls from `start` to `end` take from a round (`bullet_pierce.wall_use`)."""
+    """The power that the walls from `start` to `end`, a line that sight does not pass, take from a round
+    (`bullet_pierce.wall_use`). Where the field has no solid on it, the round stops: the wall that sight meets is a
+    sheet with no thickness, or stands over a drop."""
     heights, materials = field
-    return bullet_pierce.wall_use(
+    used = bullet_pierce.wall_use(
         (heights, None, origin, map_id),
         start,
         end,
         materials=materials,
-        costs=_wall_costs(),
+        # A free material (a grate) takes a trace, so that it is not read as no solid at all.
+        costs=np.maximum(_wall_costs(), _TRACE),
         longest=bullet_pierce.longest_way(),
     )
+    return jnp.where(used <= 0.0, jnp.inf, jnp.where(used <= _TRACE * bullet_pierce.longest_way(), 0.0, used))
 
 
 # Few shooters fire in a step, and few of those at a target behind a wall. Only these read the fields.
@@ -2900,7 +2908,8 @@ _WALL_USE: Final = for_some(_walls_along, 0.0)
 def _through(state: Level0State, model: Any) -> dict[str, Any]:
     """The `through` argument of `motor_step` for a shooter whose hit model is `model` (None without one): the walls
     on the way of its rounds. A line that is open in the sight field meets none, so what sight passes (a player clip, a
-    fence, glass) takes nothing. Empty where no map has a field."""
+    fence, glass) takes nothing. A shut line costs what `_walls_along` finds. Empty where no map has
+    a field."""
     if state.round_materials is None:
         return {}
     field = (state.round_heights, state.round_materials)
