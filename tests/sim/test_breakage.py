@@ -233,6 +233,7 @@ def test_a_window_makes_a_sound_behind_it_quieter_until_it_breaks() -> None:
         _breaking=table,
     )
     batch.no_wall = functools.partial(JaxBatch.no_wall, batch)
+    batch._past_boards = functools.partial(JaxBatch._past_boards, batch)
 
     def muffled(taken: float) -> bool:
         state = {"area_index": jnp.zeros(1, int), "breaking_taken": jnp.full(table.health.shape[1], taken)}

@@ -327,6 +327,7 @@ def _sound(barrier: str) -> bool:
         _breaking=None,
     )
     batch.no_wall = partial(JaxBatch.no_wall, cast(Any, batch))
+    batch._past_boards = partial(JaxBatch._past_boards, cast(Any, batch))
     return not bool(JaxBatch.muffled(cast(Any, batch), {"area_index": jnp.zeros(1, int)}, shot[None], None)[0, 0])
 
 
