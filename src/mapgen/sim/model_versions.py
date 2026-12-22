@@ -27,7 +27,7 @@ HIT_MODEL_VERSION: Final = 76
 # Climbing and leaving ladders.
 LADDERS_VERSION: Final = 2
 # The turn and aim limits of a human player (`turning.py`, `limits.py`, `theater_values.json`).
-TURN_AIM_LIMITS_VERSION: Final = 16
+TURN_AIM_LIMITS_VERSION: Final = 17
 # The weapon lowered near a wall, and the time until it is ready.
 WEAPON_LOWERING_VERSION: Final = 70
 # Which dropped item a use press picks up (`jaxdrops.py`): the reach, the aim rule, the item's box and the sight test
