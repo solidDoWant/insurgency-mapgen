@@ -105,7 +105,8 @@ def test_the_route_skill_waits_for_its_departure_then_walks_and_stops_when_engag
     assert skill.intent(_observation(0, 1.0, 1), goal) == Intent(move_to=1)
     assert skill.intent(_observation(0, 2.0, 1), goal) == Intent(move_to=3)
     enemy = (Contact(7, (450.0, 100.0, 0.0)),)
-    assert skill.intent(_observation(0, 2.1, 3, enemies=enemy), goal) == Intent(move_to=8, aim_at=7)
+    # It wants to fire at once: how long a bot takes to react is the engagement's to say, not the skill's.
+    assert skill.intent(_observation(0, 2.1, 3, enemies=enemy), goal) == Intent(move_to=8, aim_at=7, fire=True)
     assert skill.intent(_observation(0, 2.5, 3, enemies=enemy), goal) == Intent(
         move_to=3, crouch=True, aim_at=7, fire=True
     )
