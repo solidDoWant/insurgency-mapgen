@@ -16,19 +16,19 @@ from pathlib import Path
 from typing import Final
 
 # Walking, running, jumping, crouching, stairs and slopes.
-MOVEMENT_VERSION: Final = 36
+MOVEMENT_VERSION: Final = 37
 # The gun's fire rate, magazine, reload and ammunition rules.
 GUN_VERSION: Final = 45
 # Recoil, aim punch (and whose bullets follow it) and weapon spread.
 RECOIL_VERSION: Final = 11
 # Where a bullet lands and what it hits.
-HIT_MODEL_VERSION: Final = 35
+HIT_MODEL_VERSION: Final = 36
 # Climbing and leaving ladders.
 LADDERS_VERSION: Final = 2
 # The turn and aim limits of a human player (`turning.py`, `limits.py`, `theater_values.json`).
 TURN_AIM_LIMITS_VERSION: Final = 12
 # The weapon lowered near a wall, and the time until it is ready.
-WEAPON_LOWERING_VERSION: Final = 25
+WEAPON_LOWERING_VERSION: Final = 26
 # Which dropped item a use press picks up (`jaxdrops.py`): the reach, the aim rule, the item's box and the sight test
 # from the eye that the engagement hook plays; and how long a picked-up gun waits before it fires.
 PICKUP_VERSION: Final = 5

@@ -1182,6 +1182,13 @@ def stands_at(grid: tuple[Any, ...], point: Any, height: Any) -> jax.Array:
     return result
 
 
+def body_fits(grid: tuple[Any, ...], point: Any) -> jax.Array:
+    """Whether a player with its feet at `point` (3) fits there in each stance (one bool for each of
+    `STANCE_HEIGHTS`)."""
+    result: jax.Array = jnp.stack([_fits(grid, point[2], point[:2], h, STEP_HEIGHT)[0] for h in STANCE_HEIGHTS])
+    return result
+
+
 def hull_move(grid: tuple[Any, ...], start: Any, end: Any, height: Any, rise: Any = STEP_HEIGHT) -> jax.Array:
     """Where a hull of `height` that stands at `start` (feet, 3) and moves toward `end` (x and y used) ends
     the tick, on the field `grid` (its floors, free heights and origin): the whole move, else the move along x

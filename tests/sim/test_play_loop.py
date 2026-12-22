@@ -29,7 +29,7 @@ HOST_WORK = re.compile(
 # Pinned again when a bot began to speed up and stop by the weight it carries.
 ROUND_ARRAYS = ("outcome", "ended_at", "stage_done", "alive_at_end", "positions_at_end")
 RECORD_ARRAYS = ("stage", "progress", "alive", "positions", "aim")
-PLAYED_SHA256 = "087359ebf0a7d3dced3c92e2039d928684e34c7663f9ddbe403bb7b46b7e7abd"
+PLAYED_SHA256 = "c31e92cc8abbef0f863c56843d2baf2177d1d3790acca5920c0fd6150323f0b6"
 
 
 @functools.cache

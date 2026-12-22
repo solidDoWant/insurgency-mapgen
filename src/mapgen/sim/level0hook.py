@@ -52,6 +52,7 @@ from mapgen.sim.guns import GUNS
 from mapgen.sim.hullfield import (
     STANCE_HEIGHTS,
     HullField,
+    body_fits,
     fall_damage,
     fall_step,
     hull_move_substeps,
@@ -65,6 +66,7 @@ from mapgen.sim.jaxmotor import (
     STAND_EYE_HEIGHT,
     IntentArrays,
     MotorState,
+    body_stance,
     clamp_view,
     command,
     idle_intents,
@@ -82,7 +84,6 @@ from mapgen.sim.level0env import (
     climb_on_ladders,
     eye_height,
     is_crouched,
-    is_prone,
     leaned_points,
 )
 from mapgen.sim.level0io import (
@@ -647,9 +648,7 @@ class Level0Hook:
         batch.state["fire_semi"] = np.zeros(batch.alive.shape, bool)
         batch.state["view"] = np.full((*batch.alive.shape, 2), np.nan, np.float32)
         # The stance level 0 carries out, which the bullets read for the learners.
-        batch.state["crouched"] = np.zeros(batch.alive.shape, bool)
-        # Whether the bot lies, which its recoil reads.
-        batch.state["prone"] = np.zeros(batch.alive.shape, bool)
+        batch.state.update({name: np.zeros(batch.alive.shape, bool) for name in ("crouched", "prone")})
         knobs = [self.knobs[i] if i < len(self.knobs) else DEFAULT_KNOBS for i in players]
         positions = np.asarray(batch.state["positions"])[:, players]
         switches = self.switches
@@ -854,11 +853,21 @@ class Level0Hook:
         intents = self._bipod_in_hand(core, intents)
         surface = self._bipod_surface(motors, intents)
         step = jax.vmap(
-            lambda m, i, w, h, k, a, c, s: motor_step(
-                m, i, now, TICK, positions, present, w, h, k, a, climbing=c, bipod_surface=s
+            lambda m, i, w, h, k, a, c, s, f: motor_step(
+                m, i, now, TICK, positions, present, w, h, k, a, climbing=c, bipod_surface=s, body_fits=f
             )
         )
-        bots = (motors, intents, walk_to, has_walk, keys, wall, mine["climb_link"] >= 0, surface)
+        bots = (
+            motors,
+            intents,
+            walk_to,
+            has_walk,
+            keys,
+            wall,
+            mine["climb_link"] >= 0,
+            surface,
+            self._body_fits(motors),
+        )
         if intents.view_change is None or count == p.shape[0]:
             moved = step(*bots)
         else:
@@ -871,6 +880,7 @@ class Level0Hook:
         live = present[p]
         target = jnp.where(live[:, None], moved.position, positions[p])
         crouched = _crouched(moved, intents)
+        body = jax.vmap(body_stance)(moved, intents.crouch)
         toward = jnp.where(has_walk, where, -1)
         falls = live & (mine["climb_link"] < 0)
         doors = mine.get("doors")
@@ -879,7 +889,7 @@ class Level0Hook:
             gates = jax.tree.map(jnp.asarray, self.field.gates)
             target, doors = walk_through(gates, doors, positions[p], target, live, now)
         new_position, floors = self._players_move(
-            batch, positions[p], target, crouched, live, toward, mine["fall_speed"], falls
+            batch, positions[p], target, body, live, toward, mine["fall_speed"], falls
         )
         # Level 0's own ladder rules (`climb_on_ladders`): the bot mounts, climbs and leaves a ladder as there.
         climbed, climb_link, climb_time = self._climb(
@@ -889,7 +899,7 @@ class Level0Hook:
             walk_to,
             has_walk,
             move_to,
-            crouched,
+            body > 0,
             live,
             mine["climb_link"],
             mine["climb_time"],
@@ -918,7 +928,7 @@ class Level0Hook:
             "view": view,
             "kick_ahead": ahead,
             "crouched": core["crouched"].at[p].set(crouched & live),
-            "prone": core["prone"].at[p].set(_prone(moved, intents) & live),
+            "prone": core["prone"].at[p].set((body == STANCES.index("prone")) & live),
             "eye_offset": self._eye_offset(positions.at[p].set(climbed), head_from, moved),
         }
         if count:
@@ -1168,7 +1178,7 @@ class Level0Hook:
         batch: JaxBatch,
         start: Any,
         target: Any,
-        crouched: Any,
+        stance: Any,
         live: Any,
         toward: Any,
         fall_speed: Any,
@@ -1178,11 +1188,11 @@ class Level0Hook:
         enemies: a living bot blocks the living bots of the other teams. Also the floor each bot falls against.
         With a hull field a bot that `falls` (falling at `fall_speed`) is tested at the height of its fall, as in
         level 0's own environment (`hullfield.players_fall`); without one nobody falls (`hullfield.players_move`)."""
-        height = jnp.where(crouched, STANCE_HEIGHTS[1], STANCE_HEIGHTS[0])
+        height = jnp.asarray(STANCE_HEIGHTS, jnp.float32)[stance]
         players = (start[None], target[None], height[None], self._teams[None], live[None])
 
         def world(a: Any, b: Any) -> Any:
-            return self._hull_move(batch, a[0], b[0], crouched, toward)[None]
+            return self._hull_move(batch, a[0], b[0], stance, toward)[None]
 
         if self.field is None:
             moved: Any = players_move(*players, world=world)
@@ -1194,7 +1204,7 @@ class Level0Hook:
         places, floors = players_fall(*players, world=world, air_height=air_height, falls=falls[None])
         return places[0], floors[0]
 
-    def _hull_move(self, batch: JaxBatch, start: Any, target: Any, crouched: Any, toward: Any) -> Any:
+    def _hull_move(self, batch: JaxBatch, start: Any, target: Any, stance: Any, toward: Any) -> Any:
         """Where each bot ends up moving from `start` toward `target` against the map; `toward` is the index of
         the area its route goes to (-1: none)."""
         if self.field is None:
@@ -1215,7 +1225,7 @@ class Level0Hook:
         # most a stair step and falls down a drop.
         field = self.field if self.field.passage is None else self.field.passage
         grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
-        height = jnp.where(crouched, STANCE_HEIGHTS[1], STANCE_HEIGHTS[0])
+        height = jnp.asarray(STANCE_HEIGHTS, jnp.float32)[stance]
         return jax.vmap(lambda a, b, h: hull_move_substeps(grid, a, b, h))(start, target, height)
 
     def _eye_offset(self, positions: Any, head_from: Any, moved: MotorState) -> Any:
@@ -1247,6 +1257,15 @@ class Level0Hook:
         if "secondary_active" in core:
             held = held & ~core["secondary_active"][self._players]
         return intents._replace(bipod=jnp.asarray(intents.bipod, jnp.bool_) & held)
+
+    def _body_fits(self, motors: MotorState) -> Any:
+        """The stances each bot's body fits in where it is (`hullfield.body_fits`); None with no hull field or no stance
+        state, where nothing is checked."""
+        if motors.stance is None or self.field is None:
+            return None
+        field = self.field if self.field.passage is None else self.field.passage
+        grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+        return jax.vmap(lambda at: body_fits(grid, at))(motors.position)
 
     def _bipod_surface(self, motors: MotorState, intents: IntentArrays) -> Any:
         """Whether each bot can deploy a bipod where it stands (`mapgen.sim.bipod.can_deploy`): only a learner with a
@@ -1412,13 +1431,6 @@ def _crouched(moved: MotorState, intents: IntentArrays) -> Any:
     if moved.eye is None:
         return intents.crouch
     return moved.eye < jnp.float32((STAND_EYE_HEIGHT + CROUCH_EYE_HEIGHT) / 2)
-
-
-def _prone(moved: MotorState, intents: IntentArrays) -> Any:
-    """Whether each bot lies: the stance its motor holds; without a stance state the intent's."""
-    if moved.stance is not None:
-        return is_prone(moved)
-    return jnp.zeros_like(intents.crouch) if intents.prone is None else intents.prone
 
 
 def _one_recoil() -> Any:

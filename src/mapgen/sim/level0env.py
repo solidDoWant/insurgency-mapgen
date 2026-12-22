@@ -52,7 +52,6 @@ from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import (
     bipod,
     bullet_damage,
-    bullet_hits,
     hullfield,
     jaxcache,
     jaxdrops,
@@ -88,6 +87,7 @@ from mapgen.sim.jaxmotor import (
     STAND_EYE_HEIGHT,
     IntentArrays,
     MotorState,
+    body_stance,
     clamp_view,
     hit_box_offset,
     hit_model,
@@ -107,6 +107,7 @@ from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.map import LADDER_REACH
 from mapgen.sim.micromaps import JITTER, LADDER_SIZES, SPACING, MicroMap, micro_maps, split
 from mapgen.sim.movement import WALK_SPEED
+from mapgen.sim.policy import STANCES
 from mapgen.sim.ranges import RANGE_BUCKETS, RANGE_NAMES, fire_asked
 from mapgen.sim.regions import MAX_AREAS, RADIUS, SIGHT_GRID, Region, RegionSource, sample_regions
 from mapgen.sim.settings import DEFAULT_KNOBS
@@ -1617,7 +1618,7 @@ def is_prone(motor: MotorState) -> jax.Array:
     """Whether the stance a bot last asked for is prone; never for a motor without prone."""
     if motor.stance is None:
         return jnp.bool_(False)
-    prone: jax.Array = motor.stance == bullet_hits.STANCES.index("prone")
+    prone: jax.Array = motor.stance == STANCES.index("prone")
     return prone
 
 
@@ -2462,6 +2463,15 @@ def _bipod_surface(state: Level0State, motor: MotorState, prone: Any) -> jax.Arr
     return result
 
 
+def _body_fits(state: Level0State, motor: MotorState) -> Any:
+    """The stances the bot's body fits in where it is (`hullfield.body_fits`): all of them on a map with no hull field.
+    None for a bot with no stance state, whose stance is not checked."""
+    if motor.stance is None:
+        return None
+    grid = (state.hull_heights, None, state.hull_origin, state.map_id)
+    return ~state.has_hull | hullfield.body_fits(grid, motor.position)
+
+
 def _wall_ahead(state: Level0State, motor: MotorState) -> jax.Array:
     """Whether a wall of the sight field is within the weapon's reach of the bot's eye along its view."""
     yaw, pitch = jnp.radians(motor.yaw), jnp.radians(motor.pitch)
@@ -2487,6 +2497,7 @@ def _with_crouch(motors: MotorState, crouch: bool) -> MotorState:
         stance_until=jnp.full(motors.yaw.shape, NEVER, jnp.float32),
         stance_from=jnp.zeros(motors.yaw.shape, jnp.int32),
         prone_ready_at=jnp.full(motors.yaw.shape, NEVER, jnp.float32),
+        crawl_time=jnp.zeros(motors.yaw.shape, jnp.float32),
     )
 
 
@@ -2657,7 +2668,7 @@ class _Motion(NamedTuple):
     walk: Any  # the learner's walk after the motor (None without `weight_motion`)
 
 
-def _target_hits(state: Level0State, learner_crouched: Any) -> Any:
+def _target_hits(state: Level0State, learner_stance: Any) -> Any:
     """The hit model of the target's rounds against the learner: the shared model, with the drawn target weapon's row
     and damage factor when the episode drew one (one bullet a round), and the learner's stance."""
     model = state.target_hit_model
@@ -2668,8 +2679,7 @@ def _target_hits(state: Level0State, learner_crouched: Any) -> Any:
         )
     if state.own_armour_class is not None and model.armours is not None:
         model = model._replace(armour=model.armours[state.own_armour_class])
-    stance = jnp.where(learner_crouched, bullet_hits.STANCES.index("crouch"), bullet_hits.STANCES.index("stand"))
-    return model._replace(stance=stance.astype(jnp.int32))
+    return model._replace(stance=learner_stance)
 
 
 def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
@@ -2749,6 +2759,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         peek_hold=None if state.order is None else resolved_order(state)[0].primitive_hold,
         climbing=False if state.climb_link is None else state.climb_link[LEARNER] >= 0,
         melee=_melee_of(state),
+        body_fits=_body_fits(state, before),
         **lowering,
     )
     walk = learner.walk
@@ -2759,9 +2770,19 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         # new aim target, so the motor holds its aim for the reaction time and draws one aim error.
         sees = state.target_sees & state.has_target
         target_intent = target_intent._replace(aim_at=jnp.where(sees, LEARNER, -1).astype(jnp.int32), fire=sees)
-        target_hits = _target_hits(state, applied.crouch)
+        target_hits = _target_hits(state, body_stance(learner, applied.crouch))
     target = motor_step(
-        target, target_intent, now, state.dt, agents, present, nowhere, no_walk, k_target, hits=target_hits
+        target,
+        target_intent,
+        now,
+        state.dt,
+        agents,
+        present,
+        nowhere,
+        no_walk,
+        k_target,
+        hits=target_hits,
+        body_fits=_body_fits(state, target),
     )
     return _Motion(key, history, applied, lag, before, learner, target, crouch, style, walk)
 
@@ -2784,6 +2805,11 @@ def nav_read_is_grouped(batch: int, bots: int, areas: int, links: int) -> bool:
     return batch > NAV_GROUP and batch * bots * areas * links * NAV_BYTES_PER_LINK > NAV_BUDGET_BYTES
 
 
+def _body_stances(motion: _Motion) -> list[jax.Array]:
+    """The stances of the learner's and the target's body after the motor."""
+    return [body_stance(motion.learner, motion.applied.crouch), body_stance(motion.target, motion.crouch)]
+
+
 def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> tuple[jax.Array, jax.Array]:
     """Where the bots of every episode (batch x 2 x 3: learner, target) end the step: `grounded` for each, with
     the hull's split move run only for the bots a wall blocked (`hullfield.hull_moves`), and the learner and the
@@ -2795,8 +2821,8 @@ def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> 
     bots = 2 if targets else 1
     starts = jnp.stack([motion.before.position, state.motors.position[:, TARGET]][:bots], axis=1).reshape(-1, 3)
     ends = jnp.stack([motion.learner.position, motion.target.position][:bots], axis=1).reshape(-1, 3)
-    crouched = jnp.stack([motion.applied.crouch, motion.crouch][:bots], axis=1).reshape(-1)
-    heights = jnp.where(crouched, hullfield.STANCE_HEIGHTS[1], hullfield.STANCE_HEIGHTS[0])
+    stances = jnp.stack(_body_stances(motion)[:bots], axis=1).reshape(-1)
+    heights = jnp.asarray(hullfield.STANCE_HEIGHTS, jnp.float32)[stances]
 
     def world(starts: jax.Array, ends: jax.Array) -> jax.Array:
         hull = hullfield.hull_moves(
@@ -3354,7 +3380,7 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
             )
 
         ahead = jax.vmap(route_points, in_axes=(EPISODE_AXES,))(state)
-        crouched = jnp.stack([motion.applied.crouch, motion.crouch], axis=1)
+        crouched = jnp.stack(_body_stances(motion), axis=1) > 0
         positions, link, time = jax.vmap(climb_ladders, in_axes=(EPISODE_AXES, 0, 0, 0, 0, 0))(
             state, positions, heading, going, ahead, crouched
         )

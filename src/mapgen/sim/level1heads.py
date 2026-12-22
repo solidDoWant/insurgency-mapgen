@@ -60,7 +60,7 @@ CHOICE_ORDER: Final = (
 )
 AIM_NONE, AIM_GOAL, AIM_MOVE = 0, 1 + SLOTS, 2 + SLOTS  # the slots are choices 1 to SLOTS
 HEAD_SIZES: Final = {
-    "speed": 3,  # walk, run, sprint (masked unless the bot has stamina)
+    "speed": 3,  # walk, run, sprint
     "stance": 2,  # stand, crouch
     "aim": 3 + SLOTS,
     "fire": 2,
@@ -184,9 +184,9 @@ def fire_mask(mask: Any, speed: Any) -> Any:
 
 
 def _speed_mask(obs: Observation, shape: tuple[int, ...]) -> Any:
-    """R x L x 3: walk and run, and sprint for a bot with stamina left (never without stamina in the observation)."""
-    some = jnp.zeros(shape, jnp.bool_) if obs.stamina is None else jnp.asarray(obs.stamina) > 0.0
-    return jnp.stack([jnp.ones(shape, jnp.bool_), jnp.ones(shape, jnp.bool_), some], axis=-1)
+    """R x L x 3: walk, run and sprint are always open. The game lets a player sprint on an empty stamina bar."""
+    del obs
+    return jnp.ones((*shape, 3), jnp.bool_)
 
 
 def hold_mask(primitive: Any) -> Any:

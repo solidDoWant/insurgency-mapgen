@@ -4479,6 +4479,12 @@
       "tolerance": 0
     },
     {
+      "expected": 46,
+      "name": "stance_ticks.weapon_m249.prone.stand.ticks",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
       "expected": 14,
       "name": "stance_ticks.weapon_m249.stand.crouch.ticks",
       "status": "measured",
@@ -4499,6 +4505,12 @@
     {
       "expected": 13,
       "name": "stance_ticks.weapon_m40a1.crouch.stand.ticks",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": 46,
+      "name": "stance_ticks.weapon_m40a1.prone.stand.ticks",
       "status": "measured",
       "tolerance": 0
     },
@@ -4527,6 +4539,12 @@
       "tolerance": 0
     },
     {
+      "expected": 46,
+      "name": "stance_ticks.weapon_m4a1.prone.stand.ticks",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
       "expected": 14,
       "name": "stance_ticks.weapon_m4a1.stand.crouch.ticks",
       "status": "measured",
@@ -4551,6 +4569,12 @@
       "tolerance": 0
     },
     {
+      "expected": 46,
+      "name": "stance_ticks.weapon_m590.prone.stand.ticks",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
       "expected": 14,
       "name": "stance_ticks.weapon_m590.stand.crouch.ticks",
       "status": "measured",
@@ -4571,6 +4595,12 @@
     {
       "expected": 13,
       "name": "stance_ticks.weapon_ump45.crouch.stand.ticks",
+      "status": "measured",
+      "tolerance": 0
+    },
+    {
+      "expected": 46,
+      "name": "stance_ticks.weapon_ump45.prone.stand.ticks",
       "status": "measured",
       "tolerance": 0
     },

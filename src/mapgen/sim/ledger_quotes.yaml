@@ -30,6 +30,7 @@ tests/sim/test_motor_prone.py::test_going_prone_lowers_the_eye_over_the_measured
 tests/sim/test_motor_prone.py::test_the_prone_eye_is_the_engine_view_height_and_the_eye_goes_down_to_it: "measured: 16 units"
 tests/sim/test_motor_side_back_speed.py::test_straight_forward_side_and_back_walk_at_the_measured_speeds: "the measured speeds, stated in the test"
 tests/sim/test_second_gun.py::test_a_switch_takes_the_measured_holster_and_draw_of_the_two_guns: "operator engine check of the weapon switch: holster and draw of four guns, stated in the test"
+tests/sim/test_stance_room.py::test_a_body_passes_the_measured_gap_of_its_stance_and_not_a_lower_one: "measured: standing passes 76 and not 72, crouched 52 and not 48, prone 28 and not 24"
 tests/sim/test_stuckguard.py::test_the_stuck_start_jump_side_and_end_follow_the_plugins_guard: "the plugin's own guard, played beside the simulator"
 tests/sim/test_weaponlights.py::test_a_laser_changes_no_shot_and_an_order_without_an_accessory_lights_nothing: "static read: no spread, recoil or aim code of the server calls `IsLasersightsOn`"
 tests/sim/test_weaponlights.py::test_a_stock_bot_notices_the_spot_of_a_light_within_its_range: "static read of `CINSPlayer::PostThink`: 500 units for a flashlight, 300 for a laser"
