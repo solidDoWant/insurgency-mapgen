@@ -98,6 +98,7 @@ def _observation() -> Observation:
         lookahead=number(level0io.LOOKAHEAD_FEATURES),
         velocity=number(3, scale=100.0),
         crouched=flag(),
+        prone=flag(),
         health=number() ** 2,
     )
 
