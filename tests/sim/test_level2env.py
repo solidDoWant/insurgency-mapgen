@@ -13,9 +13,10 @@ import networkx as nx
 import numpy as np
 import pytest
 
-from mapgen.sim import bullet_damage, fingerprint, theater_values, weapon_stats
+from mapgen.sim import bullet_damage, fingerprint, level2env, theater_values, weapon_stats
 from mapgen.sim.armour import HIT_GROUPS
 from mapgen.sim.features import FeaturesError
+from mapgen.sim.guns import Gun
 from mapgen.sim.jaxbatch import JaxEngagement, clear_loop_cache, step_traces
 from mapgen.sim.kits import SECURITY_VEST, attacker_weapons, defender_weapons, insurgent_vest, kit_guns
 from mapgen.sim.level2env import (
@@ -682,6 +683,8 @@ def test_the_commanders_kit_columns_are_the_scaled_played_gun_rows_and_nothing_e
         low, high = math.log1p(scale["lo"]), math.log1p(scale["hi"])
         want["spread"] = 2.0 * (spread - low) / (high - low) - 1.0
         want["projectile_pellets"] = weapon_stats.pellet_descriptor(gun.pellets)
+        # The guns of the class kits are bare.
+        want |= {"ability_silencer": 0.0, "ability_flashlight": 0.0, "ability_laser": 0.0}
         assert set(want) == played
         for block in kit[:, bot]:
             assert block[0] == 1.0
@@ -693,6 +696,26 @@ def test_the_commanders_kit_columns_are_the_scaled_played_gun_rows_and_nothing_e
             for name, value in host.items():
                 assert value == pytest.approx(want.get(name, 0.0), abs=1e-6), name
     assert Level2Env(_sim(), CONFIG, 3).observation().kit is None
+
+
+@pytest.mark.parametrize("side", ["attack", "defend"])
+def test_the_commander_reads_which_attachment_each_of_its_bots_carries(
+    monkeypatch: pytest.MonkeyPatch, side: str
+) -> None:
+    # In each team of three: a flashlight, then a laser, then a silencer.
+    on = ({"flashlight": True}, {"laser": True}, {"silenced": True})
+
+    def fitted(*args: Any, **kw: Any) -> list[Gun]:
+        return [replace(gun, **on[i % 3]) for i, gun in enumerate(kit_guns(*args, **kw))]
+
+    monkeypatch.setattr(level2env, "kit_guns", fitted)
+    config = replace(CONFIG, kit_stats=True, learner=side)  # type: ignore[arg-type]
+    kit = np.asarray(Level2Env(_sim(), config, 3).observation(side).kit)  # type: ignore[arg-type]
+    columns = [
+        1 + weapon_stats.LAYOUT.index(name) for name in ("ability_flashlight", "ability_laser", "ability_silencer")
+    ]
+    for block in kit:
+        assert np.array_equal(block[:, columns], np.eye(3))
 
 
 def test_the_kit_columns_follow_the_bot_to_the_network_token() -> None:
