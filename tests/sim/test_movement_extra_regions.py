@@ -125,6 +125,18 @@ def test_extra_map_regions_are_split_by_ladder_between_training_and_the_exam(
     assert not _ladder_edges(train) & _ladder_edges(held_regions)
 
 
+@pytest.mark.parametrize("key", ["region_files", "corpus"])
+def test_a_run_loads_only_the_maps_that_region_maps_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    _fake_sources(monkeypatch)
+    named = ("market_coop", "siege_coop")
+    off = {"ladder_training": False, "extra_region_files": None, "extra_region_maps": (), "region_files": None}
+    run = Trainer(tmp_path / "run", _config(**{**off, key: "stock", "region_maps": named}))
+    assert run.sources is not None
+    assert set(run.sources) == set(named)
+
+
 def test_a_held_out_ladder_region_holds_both_ends_of_its_ladder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -185,6 +197,7 @@ def test_without_extra_maps_the_exam_scores_have_no_real_ladder_entries() -> Non
             "reached": True,
             "time": 1.0,
             "fell": False,
+            "fall_lost": 0.0,
             "start_distance": 5.0,
             "final_distance": 1.0,
             "closest_distance": 1.0,

@@ -1332,14 +1332,12 @@ def refuse_stale_export(folder: Path, names: Collection[str]) -> None:
 
 def _exported_files(folder: Path, names: Collection[str], *, allow_stale: bool) -> dict[str, tuple[Path, Path]]:
     """The map file and the mesh file of each map in `names`; a missing file or a stale export raises."""
-    files = {}
-    for name in sorted(names):
-        map_path = _map_file(folder, name, MAP_SUFFIX)
-        mesh_path = _map_file(folder, name, MESH_SUFFIX)
-        for path in (map_path, mesh_path):
-            if not path.is_file():
-                raise RegionError(f"{path}: missing from the exported region files")
-        files[name] = (map_path, mesh_path)
+    files = {n: (_map_file(folder, n, MAP_SUFFIX), _map_file(folder, n, MESH_SUFFIX)) for n in sorted(names)}
+    if missing := [n for n, paths in files.items() if not all(p.is_file() for p in paths)]:
+        raise RegionError(
+            f"{folder}: {', '.join(missing)} missing from the exported region files. To play without them, name "
+            "the maps of the run: region_maps for levels 0 and 1, level2_train_maps and level2_holdout_maps for level 2"
+        )
     if not allow_stale:
         refuse_stale_export(folder, names)
     return files

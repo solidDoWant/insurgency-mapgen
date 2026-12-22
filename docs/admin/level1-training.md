@@ -29,6 +29,7 @@ These keys have these meanings:
 
 - `curriculum: level1` selects the level-1 trainer. Without it, the `level1:` mapping is an error.
 - `region_files` is the folder that `mapgen sim export-regions` wrote. See [the corpus page](README.md#region-files-for-a-gpu-host-without-the-game). Use `corpus` instead of `region_files` on a host that has the corpus. Do not set both.
+- `region_maps` names the maps to load, for an export that does not hold all stock maps. Name at least one held-out map and one training map. Without the key, the run loads all stock maps and stops with a list of the missing ones.
 - `region_count` is the number of regions that the run samples. The run uses the training maps only, never the held-out maps.
 - `region_cache` is an optional folder that keeps the sampled regions between runs.
 - `memory_every: 1` writes one memory line to `timing.jsonl` after each iteration. The value 0 writes none.

@@ -614,7 +614,8 @@ class TrainConfig(BaseModel):
     # A folder that keeps the sampled regions between starts (the curriculum run sets it to `regions/` in the run
     # folder); a changed source, count, seed or split samples again.
     region_cache: str | None = None
-    # The stock maps the regions come from (all thirteen when empty): at least one held-out and one training map.
+    # The stock maps the regions come from (all thirteen when empty), for `corpus` and `region_files`: at least one
+    # held-out and one training map.
     region_maps: tuple[str, ...] = ()
     # `movement` trains the first sub-stage: the reward counts the path only (no hits), and each exam adds the
     # reach rate, time and fall rate by terrain kind (`mapgen.sim.movementexam`).
@@ -1509,12 +1510,11 @@ class Trainer:
                 # run's timing log when it ends, so a stopped setup still shows the maps it finished.
                 run_dir.mkdir(parents=True, exist_ok=True)
                 setup.enter_context(setuptiming.written_to(run_dir / TIMING_NAME, phase="setup", step=0))
+            stock = c.corpus or c.region_files
             self.sources = (
-                shared_sources(Path(c.corpus), c.region_maps or STOCK_MAPS)
-                if c.corpus is not None
-                else None
-                if c.region_files is None
-                else shared_sources(Path(c.region_files), exported=True)
+                None
+                if stock is None
+                else shared_sources(Path(stock), c.region_maps or STOCK_MAPS, exported=c.corpus is None)
             )
             self.community_names: tuple[str, ...] = ()
             if c.community_region_files is not None and c.stage == "movement" and self.sources is not None:
