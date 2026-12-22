@@ -45,8 +45,10 @@ def test_the_eye_line_passes_a_pane_and_the_hull_does_not(glass: bool) -> None:
     clear = sightfield.line_clear(sightfield.grid_of(field), start + jnp.asarray(eye), goal + jnp.asarray(eye))
     assert bool(clear) is glass
     walls = tuple(jnp.asarray(a) for a in (field.floors, field.free, field.origin))
-    end = np.asarray(hullfield.hull_move_substeps(walls, start, goal, 72.0))
-    assert end[0] < MIDDLE
+    # Steps as long as those of a tick: a hull is tested where a step ends.
+    for _ in range(30):
+        start = hullfield.hull_move_substeps(walls, start, start + jnp.array([8.0, 0.0, 0.0]), 72.0)
+    assert MIDDLE - 40.0 < float(start[0]) < MIDDLE
 
 
 def test_the_panes_of_a_map_are_marked_and_kept_in_the_mesh_file(tmp_path: Path) -> None:
