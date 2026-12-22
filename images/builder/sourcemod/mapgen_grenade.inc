@@ -713,7 +713,7 @@ void MeasurePuppetDied(int client, const char[] cause)
 // other, and a stock bot shoots at the puppet in all of them.
 bool MeasureGoesOnAfterDeath(int kind)
 {
-    return kind == MEASURE_STOCK_FIRE;
+    return kind == MEASURE_STOCK_FIRE || kind == MEASURE_BOT_FIRE;
 }
 
 public Action Timer_MeasureDied(Handle timer, int userid)

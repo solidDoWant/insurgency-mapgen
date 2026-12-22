@@ -373,7 +373,8 @@ void CombatCleanup()
         if (IsPlayerAlive(g_botDamageVictim))
         {
             SetEntityMoveType(g_botDamageVictim, MOVETYPE_WALK);
-            CombatHealth(g_botDamageVictim, 100);
+            // The bot goes on shooting between two tries, so the victim keeps the raised health.
+            CombatHealth(g_botDamageVictim, BOT_DAMAGE_HEALTH);
         }
     }
     g_botDamageVictim = 0;

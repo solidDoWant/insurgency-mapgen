@@ -301,7 +301,8 @@ def test_the_step_goes_on_after_the_puppet_died_in_a_try() -> None:
         "g_stepAbort = !MeasureGoesOnAfterDeath(g_tryKind[g_measureTry]);",
         'MeasureFail(client, "died");',
     )
-    assert "return kind == MEASURE_STOCK_FIRE;" in _function(grenade, "MeasureGoesOnAfterDeath")
+    goes_on = _function(grenade, "MeasureGoesOnAfterDeath")
+    assert "return kind == MEASURE_STOCK_FIRE || kind == MEASURE_BOT_FIRE;" in goes_on
 
 
 def test_the_bot_faces_the_player_until_it_sees_them_and_turns_as_it_likes_after() -> None:

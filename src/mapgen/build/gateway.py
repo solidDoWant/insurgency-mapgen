@@ -352,6 +352,8 @@ class EngineCheckOptions(pydantic.BaseModel):
     stock_fire: bool = False
     # Add the movement run (``ec.movement_run``), whose weapons are fixed.
     movement: bool = False
+    # Add the bot-fire run (``ec.bot_fire_run``), whose gun and difficulty are fixed.
+    bot_fire: bool = False
 
     @pydantic.field_validator("damage_armour")
     @classmethod
@@ -810,8 +812,8 @@ async def _post_engine_check(request: web.Request) -> web.Response:
     if options.light_rounds is not None:
         stored["light_rounds"] = options.light_rounds
     # The options that a request holds only when they ask for something.
-    held = ("cache", "burst", "ammo", "stock_fire", "movement", "measure_steps", "measure_grenades", "measure_weapons")
-    for name in (*held, "measure_armour"):
+    held = ("cache", "burst", "ammo", "stock_fire", "movement", "bot_fire", "measure_steps")
+    for name in (*held, "measure_grenades", "measure_weapons", "measure_armour"):
         if getattr(options, name):
             stored[name] = getattr(options, name)
     (folder / REQUEST_FILE).write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")
@@ -839,6 +841,7 @@ async def _post_engine_check(request: web.Request) -> web.Response:
         measure_armour=options.measure_armour,
         stock_fire=options.stock_fire,
         movement=options.movement,
+        bot_fire=options.bot_fire,
         option_keys=sorted(options.model_fields_set),
         gateway_builder_tag=builder_tag(os.environ),
     )

@@ -776,7 +776,7 @@ rows:
   - id: w11.magazines
     rule: "A gun has a clip with a chambered round and a list of carried magazines with the rounds in each."
     source: theater
-    value: "theater clip size and defaults. The magazine choice is measured."
+    value: "theater clip size and defaults. The magazine choice is measured. A held trigger fires a full gun dry in 30 rounds (uzi, m16a1, mp5), 75 (rpk) and 20 (scar). m590 has 8 rounds, 1 chambered and 40 spare, toz 6, 1 and 30, m1014 4, 1 and 26 (`ammo_dry.*` and `ammo_spares.*` in the golden values)."
     implemented_at: [mapgen.sim.jaxguns.gun_state]
     engine_check: none
     parity_case: magazines
@@ -794,7 +794,7 @@ rows:
   - id: w13.reload_time
     rule: "A reload is empty or tactical, each with its own measured time, and the magazine swaps at its end."
     source: placeholder
-    value: "table of 104 weapons read from their view models, at 1/64 s. A value the models do not give takes a stand-in weapon of its class (see `weapon_stats.INTERIM_STAND_INS`). 28 measured weapons have an empty reload equal to the tactical one. Underbarrel launchers have a reload and draw per host rifle. The reload times of the M4A1, M16A4, AKM and Enfield launchers match the engine. Only the kit vector reads these times. A played launcher keeps the reload of the launcher table."
+    value: "table of 104 weapons read from their view models, at 1/64 s. A value the models do not give takes a stand-in weapon of its class (see `weapon_stats.INTERIM_STAND_INS`). 28 measured weapons have an empty reload equal to the tactical one. Underbarrel launchers have a reload and draw per host rifle. The reload times of the M4A1, M16A4, AKM and Enfield launchers match the engine. Only the kit vector reads these times. A played launcher keeps the reload of the launcher table. The empty reloads of uzi, m16a1, rpk, mp5 and scar are measured (`ammo_reload.*` in the golden values)."
     implemented_at: [mapgen.sim.jaxguns.GunTables]
     engine_check: none
     parity_case: reload_time
@@ -812,7 +812,7 @@ rows:
   - id: w15.round_by_round_reload
     rule: "A tube or bolt gun loads a first round, then one round per interval, then a chamber time. A fire press ends the load after an interrupt time."
     source: measured
-    value: "measured in the game for the shotguns and bolt rifles. Unmeasured ones are left out of the level 0 draw."
+    value: "measured in the game for the shotguns and bolt rifles. Unmeasured ones are left out of the level 0 draw. With the trigger held from the end of the load, m590 fires 0.953 s and m40a1 1.515 s after the last round. With the trigger held from the start, m590 loads one round and fires, and m40a1 loads none and does not fire (`ammo_hold.*` in the golden values)."
     implemented_at: [mapgen.sim.jaxguns.gun_tick]
     engine_check: tests/sim/test_engine_value_checks.py::test_a_round_by_round_gun_loads_its_rounds_at_the_measured_times
     parity_case: round_by_round_reload
@@ -1334,7 +1334,7 @@ rows:
   - id: w61.pickup_rule
     rule: "A firearm pickup puts the item's gun in hand and drops the held one. The agent has only the rounds in the item. The gun is in the inventory after 0.0312 s, and is then drawn before it can fire. It is not racked again. A reload stops. A grenade pickup adds one grenade."
     source: measured
-    value: "0.0312 s plus the draw time of the picked-up gun. Ammo boxes and ammo-only pickups are not simulated. No level reaches the rule yet: none presses use, so level 1's pickup head may only choose none (`level1heads.PICKUPS_PLAYED`)."
+    value: "0.0312 s plus the draw time of the picked-up gun. Carried mk18 magazines load into a picked-up m4a1. Carried m249 magazines do not, and sterling magazines do not load into an mp5 (`ammo_pickup.*` in the golden values). Ammo boxes and ammo-only pickups are not simulated. No level reaches the rule yet: none presses use, so level 1's pickup head may only choose none (`level1heads.PICKUPS_PLAYED`)."
     implemented_at: [mapgen.sim.jaxdrops.pickup_tick]
     engine_check: tests/sim/test_engine_value_checks.py::test_a_picked_up_gun_fires_the_measured_time_after_it_is_drawn_and_is_not_racked_again
     parity_case: unguarded

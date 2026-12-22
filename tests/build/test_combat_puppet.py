@@ -199,3 +199,10 @@ def test_every_end_of_a_combat_try_puts_bot_damage_back() -> None:
     assert back.search(body(COMBAT, "CombatCleanup"))
     for source, name in ((COMBAT, "CombatEnd"), (MEASURE, "MeasureFail"), (MEASURE, "MeasureReset")):
         assert "CombatCleanup();" in body(source, name), name
+
+
+def test_the_victim_of_a_stock_bot_keeps_its_health_between_two_tries() -> None:
+    # With 100 health put back, the bot, which goes on shooting, killed the puppet 0.3 s into the next try.
+    clean = COMBAT.split("\nvoid CombatCleanup()")[1].split("\n}\n")[0]
+    assert "CombatHealth(g_botDamageVictim, BOT_DAMAGE_HEALTH);" in clean
+    assert "CombatHealth(g_botDamageVictim, 100);" not in clean

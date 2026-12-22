@@ -1241,6 +1241,11 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     {
         return Plugin_Changed;
     }
+    // A bot-fire try holds the game's own bot in place.
+    if (g_roundLive && Measuring() && BotFireRunCmd(client, buttons, vel))
+    {
+        return Plugin_Changed;
+    }
     if (!g_roundLive || !IsPuppet(client) || !IsPlayerAlive(client))
     {
         return Plugin_Continue;

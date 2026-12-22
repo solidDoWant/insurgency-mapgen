@@ -52,6 +52,8 @@ SERVER = """
         run = "ammo"
     elif 'mapgen_puppet_measure_steps "movement"' in cfg:
         run = "movement"
+    elif 'mapgen_puppet_measure_steps "bot_fire"' in cfg:
+        run = "bot-fire"
     elif 'mapgen_puppet_measure_steps "underbarrel_reload"' in cfg:
         run = "underbarrel"
     elif 'mapgen_puppet_measure_steps "hit_slow"' in cfg:
