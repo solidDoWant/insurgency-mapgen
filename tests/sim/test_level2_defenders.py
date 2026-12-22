@@ -18,9 +18,7 @@ from mapgen.sim.level2env import Level2Config, Level2Env
 from mapgen.sim.level2stage import Level2Environment, scripted_defend_commander
 from mapgen.sim.ordercontract import GOAL_HOLD, GOAL_TAKE
 from mapgen.sim.routes import DEFAULT_PARAMS
-from tests.sim.support import load_world
 from tests.sim.test_level2_sightings import CONFIG, SEED, _sim
-from tests.sim.test_level2env import BSP
 from tests.sim.test_level2stage import _config
 
 
@@ -68,7 +66,7 @@ def test_a_learned_attacker_trains_against_the_scripted_defenders_of_the_exam(
     stage = Level2Environment(_config(tmp_path), tmp_path, 1)
     monkeypatch.setattr(Level2Environment, "_kind", lambda *_: "scripted")
     monkeypatch.setattr(level2stage, "MID_SHARE", 0.0)
-    env, opponent = stage._episode(load_world(BSP), "attack", 3, stage.start(None), 0, 0)
+    env, opponent = stage._episode(_sim(), "attack", 3, stage.start(None), 0, 0)
     assert opponent is None
     assert not env.config.opponent_commanded
     assert not env.config.stock_defenders
