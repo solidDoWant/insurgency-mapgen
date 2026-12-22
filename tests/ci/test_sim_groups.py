@@ -103,8 +103,19 @@ def test_files_are_placed_longest_first_on_the_least_loaded_group(tmp_path: Path
 def test_a_file_with_no_measured_time_costs_its_test_count_times_the_estimate(tmp_path: Path) -> None:
     files = {"tests/sim/test_big.py": 10, "tests/sim/test_small.py": 1, "tests/sim/test_timed.py": 1}
     root = _tree(tmp_path, files, {"tests/sim/test_timed.py": 30})
-    # big costs 65 s, timed 30 s, small 6.5 s: big alone, timed and small together.
-    assert sg.shard(root, 2) == [["tests/sim/test_big.py"], ["tests/sim/test_small.py", "tests/sim/test_timed.py"]]
+    # The timed file goes first (30 s), then big (65 s) to the empty group, and small (6.5 s) beside timed.
+    assert sg.shard(root, 2) == [["tests/sim/test_small.py", "tests/sim/test_timed.py"], ["tests/sim/test_big.py"]]
+
+
+def test_a_new_file_moves_no_measured_file(tmp_path: Path) -> None:
+    files = {f"tests/sim/test_{n}.py": 1 for n in "abcd"}
+    root = _tree(tmp_path, files, {f: 40 - 5 * i for i, f in enumerate(files)})
+    before = sg.shard(root, 3)
+    # With 65 s it is the longest file, but it has no measured time, so it comes last.
+    (root / "tests/sim/test_new.py").write_text("".join(f"def test_{i}() -> None: ...\n" for i in range(10)))
+    after = sg.shard(root, 3)
+    assert [[f for f in group if f in files] for group in after] == before
+    assert [f for group in after for f in group].count("tests/sim/test_new.py") == 1
 
 
 def test_the_shards_are_the_same_on_every_run_and_from_the_command_line() -> None:
