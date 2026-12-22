@@ -27,5 +27,5 @@ RULES: dict[str, tuple[Callable[[str], float | np.ndarray[Any, Any]], float | No
 }
 NO_LEVEL_0: tuple[str, ...] = ()
 NO_LEVEL_2: dict[str, str] = {
-    "sights_distance": "no order of level 2 raises the sights: its bots follow a rule, which test_sights_hook.py plays"
+    "sights_distance": "no order of level 2 raises the sights: its bots follow a rule. test_parity_sights2.py holds it"
 }

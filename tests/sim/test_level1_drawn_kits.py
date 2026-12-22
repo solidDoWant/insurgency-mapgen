@@ -5,20 +5,32 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import kit_table, level1exam, level1guns, weapon_stats
+from mapgen.sim import kit_table, level1exam, level1guns, weapon_stats, weaponlights
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import ALL_KINDS, GONE_OFF
 from mapgen.sim.kit_draw import EXAM_BUDGETS, Pool, kit_cost
 from mapgen.sim.level0loadout import ARMOUR_CLASSES
 from mapgen.sim.level1cache import cache_round, cache_sites
-from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env, Level1EnvError
+from mapgen.sim.level1env import (
+    LEARNER_TEAM,
+    OPPONENT_TEAM,
+    Action,
+    Level1Config,
+    Level1Env,
+    Level1EnvError,
+    no_action,
+)
 from mapgen.sim.level1exam import Task
+from mapgen.sim.level1heads import head_masks, orders_from_choices
 from mapgen.sim.level1run import settings_of
 from mapgen.sim.policy import ENGAGEMENT_CLASSES
+from mapgen.sim.weaponlights import OWN_FIELDS
 from tests.sim.test_level1_combat import _tables
+from tests.sim.test_level1_heads import _choices
 from tests.sim.test_level1env import _region_map
 
 STAGE = next(s.stage for s in LEVEL1 if s.stage.features.teammates)
@@ -95,6 +107,37 @@ def test_a_kit_report_names_the_first_gun_and_the_armour_of_the_life() -> None:
     assert (classes.sum(axis=-1) == (env._gun_classes[first] >= 0)).all()
     armour = sent[..., -len(ARMOUR_CLASSES) :].argmax(axis=-1)
     assert (armour == kit_table.armour_classes(dealt)[rows]).all()
+
+
+def test_a_bought_light_and_bought_goggles_go_on_by_an_order_and_no_other_does() -> None:
+    """The kits of this configuration really carry lights, lasers and goggles: the heads open for their bearers
+    alone, and an order to everybody switches on theirs alone."""
+    env = _env(contract=True, heads=True, area_rows=4, rounds=16)
+    env.play(None, seconds=0.1)
+    obs = env.observation()
+    shape = np.asarray(obs.alive).shape
+    masks = head_masks(obs)
+    may = {name: np.asarray(masks[name])[..., 1] for name in ("siderail", "night_vision")}
+    state = env.batch.state
+    mine = np.flatnonzero(env.batch.team == LEARNER_TEAM)
+    kinds = np.asarray(state["siderail_kind"])[:, mine]
+    assert {weaponlights.LASER, weaponlights.FLASHLIGHT} <= set(np.unique(kinds).tolist())
+    np.testing.assert_array_equal(may["siderail"], kinds > 0)
+    np.testing.assert_array_equal(may["night_vision"], np.asarray(state["night_vision_gear"])[:, mine])
+    for bearers in may.values():
+        assert 0.0 < bearers.mean() < 1.0
+    assert not np.asarray(state["siderail_on"]).any()
+    ones = jnp.ones(shape, jnp.int32)
+    asked = _choices(shape)._replace(siderail=ones, night_vision=ones)
+    still = no_action(env.learners)
+    action = Action(*(jnp.broadcast_to(x, (env.config.rounds, *x.shape)) for x in still if x is not None))
+    env.step(action._replace(orders=orders_from_choices(obs, asked, jnp.zeros(shape, jnp.int32))))
+    env.step()
+    own = np.asarray(env.observation().own_lights)
+    alive = np.asarray(env.batch.state["alive"])[:, mine]
+    assert alive.any()
+    for name, head in (("siderail_on", "siderail"), ("goggles_on", "night_vision")):
+        np.testing.assert_array_equal(own[..., OWN_FIELDS.index(name)][alive] > 0.0, may[head][alive])
 
 
 def test_two_environments_of_one_seed_play_the_same_kits_and_another_seed_shares_their_step() -> None:

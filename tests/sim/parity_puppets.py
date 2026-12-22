@@ -319,13 +319,13 @@ def _puppet(params: Any, told: Told, own: Any, order: Any) -> tuple[Any, Any]:
     return intents, told
 
 
-def level1_puppets(told: Told, *, rounds: int, water: float = 0.0) -> Any:
+def level1_puppets(told: Told, *, rounds: int, water: float = 0.0, level0: Any = _puppet) -> Any:
     """Level 1's world with one learner in each round doing what its row of `told` says, looking at an enemy it sees."""
     source = _yard(water)
     env = world.level1_env(
         source,
         world.FLOOR_START,
-        _puppet,
+        level0,
         switches=Level0Switches(lean=True),
         carry=jax.tree.map(lambda leaf: leaf[0], told),
         rounds=rounds,
