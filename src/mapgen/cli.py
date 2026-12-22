@@ -1773,6 +1773,29 @@ def _train_curriculum(config: Path, run_dir: Path) -> str | None:
     return f"{run.stopped or 'every stage ran'}; step {run.step} in {run_dir}"
 
 
+def _sim_preflight(arguments: argparse.Namespace) -> int:
+    from mapgen.sim import preflight  # noqa: PLC0415
+
+    passed = preflight.run(arguments.run_dir)
+    print(f"the checks {'passed' if passed else 'did not pass'}: {arguments.run_dir / preflight.RECORD_NAME}")
+    return 0 if passed else 1
+
+
+def _require_checks(run_dir: Path, curriculum: str | None) -> None:
+    """Raises `TrainerError` when the run may not start. Names the guessed values that a run on a device trains with."""
+    import jax  # noqa: PLC0415
+
+    from mapgen.sim import preflight, trainer  # noqa: PLC0415
+
+    backend = jax.default_backend()
+    reason = preflight.refusal(run_dir, backend)
+    if reason is not None:
+        raise trainer.TrainerError(reason)
+    if backend != "cpu":
+        for line in preflight.placeholders(curriculum):
+            print(f"placeholder {line}")
+
+
 def _sim_train(arguments: argparse.Namespace) -> int:
     from mapgen.sim import curriculum_trainer, trainer  # noqa: PLC0415
 
@@ -1788,6 +1811,7 @@ def _sim_train(arguments: argparse.Namespace) -> int:
         return USAGE_ERROR
     run_dir = arguments.run_dir if arguments.run_dir is not None else arguments.config.parent
     try:
+        _require_checks(run_dir, trainer.read_config(arguments.config).curriculum)
         message = _train_curriculum(arguments.config, run_dir)
         if message is not None:
             print(message)
@@ -2533,6 +2557,16 @@ def _add_measure_parsers(sim_commands: "argparse._SubParsersAction[argparse.Argu
     _add_bench_parser(sim_commands)
     _add_infer_bench_parser(sim_commands)
     _add_train_parser(sim_commands)
+    preflight = sim_commands.add_parser(
+        "preflight",
+        help="play the simulator's checks on the CPU and record the result in a run folder",
+        description=(
+            "Plays the checks that a training run needs and writes checks.json into the run folder. "
+            "`mapgen sim train` refuses a device other than the CPU without a pass at the same commit."
+        ),
+    )
+    preflight.add_argument("--run-dir", type=Path, required=True, help="the run folder")
+    preflight.set_defaults(handler=_sim_preflight)
     _add_pause_parser(sim_commands)
     _add_train_profile_parser(sim_commands)
     _add_net_latency_parser(sim_commands)
