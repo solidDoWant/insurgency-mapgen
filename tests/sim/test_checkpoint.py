@@ -288,11 +288,15 @@ def test_the_dead_wait_for_the_end_of_a_counterattack() -> None:
 
 def test_an_attack_team_that_dies_out_as_a_counterattack_ends_loses() -> None:
     settings = _counter(counterattack_delay=12.0, counterattack_duration=20.0)
-    # One attacker takes the zone at 30 s, so the counterattack ends at 62 s, the moment it dies.
-    batch, rules = _play(_map(), _agents(1, 1), settings, hooks=(_kill_at(61.9, 0),), limit=80.0)
+    batch, rules = _play(_map(), _agents(1, 1), settings, limit=80.0)
+    taken: Any = _outcome(batch, rules)["stages_done"]
+    # The attacker dies in the very tick in which the counterattack ends and the stage moves on.
+    end = taken[0] + 12.0 + 20.0
+    batch, rules = _play(_map(), _agents(1, 1), settings, hooks=(_kill_at(end, 0),), limit=80.0)
     result = _outcome(batch, rules)
+    assert result["stage"] == 1
+    assert result["ended_at"] == pytest.approx(end)
     assert result["outcome"] == "defenders_win"
-    assert result["ended_at"] == pytest.approx(62.0, abs=2 * TICK)
 
 
 def test_the_last_capture_brings_nobody_back() -> None:

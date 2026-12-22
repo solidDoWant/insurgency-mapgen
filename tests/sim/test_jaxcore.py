@@ -156,3 +156,18 @@ def test_the_ported_round_clock_resets_at_each_capture() -> None:
     assert np.allclose(results.ended_at[on_time], last_capture[on_time] + 25.0, atol=0.15)
     # Some of them took an objective, so they ran past one round time.
     assert (results.ended_at[on_time] > 25.0 + 0.15).any()
+
+
+def test_a_capture_brings_back_the_dead_and_a_wiped_attack_team_loses_the_ported_round() -> None:
+    settings = replace(ROUND_SERVER, round_time=120.0)
+    on = play_jax(objective_scenario(corridor_map(), 4, 3, settings=settings), seed=3, rounds=64)
+    without = replace(settings, capture_respawns=False)
+    off = play_jax(objective_scenario(corridor_map(), 4, 3, settings=without), seed=3, rounds=64)
+    first, last = (slice(None), 0), (slice(None), -1)
+    # Nothing differs up to the first capture; then the side that got its dead back takes more last stages.
+    assert np.array_equal(on.stage_done[first], off.stage_done[first], equal_nan=True)
+    assert np.isfinite(on.stage_done[last]).sum() != np.isfinite(off.stage_done[last]).sum()
+    # A lost round ends when the last attacker dies, not when the clock runs out.
+    lost = off.outcome == 2
+    assert lost.any()
+    assert (off.ended_at[lost] < 120.0).any()
