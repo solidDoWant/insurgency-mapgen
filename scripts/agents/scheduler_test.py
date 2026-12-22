@@ -1334,7 +1334,9 @@ FAKE_CLAUDE = textwrap.dedent("""\
     import json, os, sys, time
     args = sys.argv[1:]
     with open(os.environ["FAKE_CLAUDE_CALLS"], "a") as f:
-        f.write(json.dumps({"argv": args, "cwd": os.getcwd(), "tmpdir": os.environ.get("TMPDIR")}) + "\\n")
+        f.write(json.dumps({"argv": args, "cwd": os.getcwd(), "tmpdir": os.environ.get("TMPDIR"),
+                            "box": os.environ.get("MAPGEN_TIME_BOX"), "times": os.environ.get("MAPGEN_RUN_TIMES")})
+                + "\\n")
     if os.environ.get("TMPDIR"):
         open(os.path.join(os.environ["TMPDIR"], "scratch.txt"), "w").write("x")
     mode = os.environ.get("FAKE_CLAUDE_MODE", "ok")
@@ -1697,6 +1699,13 @@ class SchedulerTest(unittest.TestCase):
         call = self.calls_made()[0]
         self.assertEqual(Path(call["tmpdir"]).parent, self.scratch)
         self.assertTrue(Path(call["tmpdir"]).name.startswith("job-"))
+        # A worker gets its time box, and a file for its runs that goes away with the job. The planner runs at the
+        # same time and can be the first call.
+        call = next(c for c in self.calls_made() if Path(c["cwd"]).name == "issue-1")
+        start, minutes = map(int, call["box"].split())
+        self.assertLess(abs(time.time() - start), 60)
+        self.assertEqual(minutes, 45)
+        self.assertEqual(Path(call["times"]).parent, Path(call["tmpdir"]))
         self.assertEqual(list(self.scratch.iterdir()), [])
 
     def test_sweep_removes_only_old_unowned_scratch(self):
@@ -2297,7 +2306,7 @@ class SchedulerTest(unittest.TestCase):
     def test_queue_waits_that_overlap_count_once(self):
         waits = Path(self.tmp.name) / "waits"
         waits.write_text(f"1 100\n2 105\n1 100 110\n2 105 120\n{os.getpid()} 200\n")
-        self.assertEqual(s.queue_wait_s(waits, 230), 50)
+        self.assertEqual(s.spans_s(waits, 230), 50)
 
     def test_a_restart_during_a_precheck_runs_it_again_and_keeps_the_exit_code(self):
         self.start_slow_precheck()

@@ -39,7 +39,7 @@ exec 3<&0 </dev/null
 ) >/dev/null 2>&1 &
 watcher=$!
 exec 3<&-
-trap 'pkill -P "$watcher" 2>/dev/null; kill "$watcher" 2>/dev/null' EXIT
+trap 'pkill -P "$watcher" 2>/dev/null; kill "$watcher" 2>/dev/null; rm -f "$queue"/*."$$"' EXIT
 trap 'exit 143' TERM INT HUP
 
 find "$HOME/wt" -mindepth 1 -maxdepth 1 -type d -mmin +1440 -print0 2>/dev/null |

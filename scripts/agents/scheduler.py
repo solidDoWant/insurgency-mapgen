@@ -82,6 +82,7 @@ except ImportError:  # pragma: no cover - python < 3.9
 SCRIPT = Path(__file__).resolve()
 GUARD_SCRIPT = SCRIPT.with_name("master_guard.py")
 WATCH_SCRIPT = SCRIPT.with_name("stage_watch.py")
+TIME_BOX_SCRIPT = SCRIPT.with_name("time-box.py")
 DEFAULT_REPO_DIR = SCRIPT.parents[2]
 
 # Exit code asking scheduler-loop.sh to restart at once (the script changed).
@@ -1715,14 +1716,19 @@ def fresh_prompt(job: Job, wt: Path, branch_note: str, sess: dict | None, why: s
 LONG_BOX_TITLE = re.compile(r"^design\b", re.I)
 
 
+def time_box_minutes(title: str = "") -> int:
+    return 90 if LONG_BOX_TITLE.match(title) else 45
+
+
 def time_box_note(job: Job, now: dt.datetime, title: str = "") -> str:
     """An absolute deadline for this run. Resumed sessions see their earlier
     runs' turns and otherwise count that time against the time box."""
-    minutes = 90 if LONG_BOX_TITLE.match(title) else 45
+    minutes = time_box_minutes(title)
     end = now + dt.timedelta(minutes=minutes)
     return (f"Time box: this run started at {now:%H:%M} UTC and its ~{minutes}-minute time box ends at "
-            f"{end:%H:%M} UTC (check with `date -u`). Time spent in earlier runs does not count; hand back "
-            "`incomplete` only after that time.")
+            f"{end:%H:%M} UTC at the earliest. Time in which a run of pytest-capped.sh or run-capped.sh waits or goes "
+            f"does not count, up to {minutes} minutes: `{TIME_BOX_SCRIPT}` prints the time you have left. Time spent "
+            "in earlier runs does not count; hand back `incomplete` only after the time box is over.")
 
 
 COMMENT_PROMPT_CHARS = 1500
@@ -2521,12 +2527,12 @@ class Scheduler:
         began = time.time()
         try:
             while True:
-                left = began + limit + queue_wait_s(waits, time.time()) - time.time()
+                left = began + limit + spans_s(waits, time.time()) - time.time()
                 try:
                     out, errors = proc.communicate(timeout=max(left, 0.1))
                     break
                 except subprocess.TimeoutExpired as err:
-                    if time.time() - began - queue_wait_s(waits, time.time()) >= limit:
+                    if time.time() - began - spans_s(waits, time.time()) >= limit:
                         raise subprocess.TimeoutExpired(err.cmd, limit) from None
         except subprocess.TimeoutExpired as err:
             end_groups([proc.pid], own=proc)
@@ -2717,9 +2723,13 @@ class Scheduler:
         # Record before spawning: a crash in between is recovered by marker.
         self.state["running"][job_id] = run
         self.save_state()
+        env = self.child_env(job_id)
+        if job.role == "issue-worker":  # for time-box.py
+            env["MAPGEN_TIME_BOX"] = f"{int(now.timestamp())} {time_box_minutes(issue.title if issue else '')}"
+            env["MAPGEN_RUN_TIMES"] = str(self.scratch_dir(job_id) / "run-times")
         with open(log, "w") as out, open(log.with_suffix(".stderr"), "w") as err:
-            proc = subprocess.Popen(cmd, cwd=wt, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                    env=self.child_env(job_id), start_new_session=True)
+            proc = subprocess.Popen(cmd, cwd=wt, stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=env,
+                                    start_new_session=True)
         run["pid"] = proc.pid
         self.procs[job_id] = proc
         self.event("launch", job=job_id, key=job.key, role=job.role, issue=job.issue, pr=job.pr, mode=mode,
@@ -3585,9 +3595,10 @@ def launch_test(sched: Scheduler) -> int:
 CAPPED_SCOPE_RE = re.compile(r"^(?:pytest|run)-capped-(\d+)\.scope$")
 
 
-def queue_wait_s(path: Path, now: float) -> float:
-    """Seconds that the runs named in a RUN_QUEUE_WAITS file (run-queue.sh) waited for a run slot, up to `now`.
-    Waits that overlap count once. A wait without an end lasts until now while its process lives."""
+def spans_s(path: Path, now: float) -> float:
+    """Seconds covered by the spans in a file of `PID START` and `PID START END` lines, up to `now`: the waits for
+    a run slot in a RUN_QUEUE_WAITS file (run-queue.sh) or the runs in a MAPGEN_RUN_TIMES file (time-box.py).
+    Spans that overlap count once. A span without an end lasts until now while its process lives."""
     spans: dict = {}
     for line in path.read_text().splitlines():
         pid, start, *end = map(int, line.split())

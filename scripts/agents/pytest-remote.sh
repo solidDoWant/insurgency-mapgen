@@ -79,6 +79,11 @@ for setting in PYTEST_ADDOPTS XLA_FLAGS JAX_PLATFORMS HYPOTHESIS_PROFILE RUN_CAP
 done
 command+=$(printf ' %q' "$@")
 
+# Start and end of the run, its wait included, for time-box.py.
+times=${MAPGEN_RUN_TIMES:-/dev/null}
+began=$(date +%s)
+echo "$$ $began" >>"$times"
+
 # The runner stops the run when its input ends. tail ends with this script, so a
 # killed run never goes on there. Neither may hold the lock.
 ssh_pid=
@@ -95,6 +100,7 @@ while kill -0 "$ssh_pid" 2>/dev/null; do
 	wait "$ssh_pid"
 	status=$?
 done
+echo "$$ $began $(date +%s)" >>"$times"
 [[ -n $stopped ]] && exit 143
 ((status == 255)) && local_instead "the connection to the runner was lost"
 exit "$status"
