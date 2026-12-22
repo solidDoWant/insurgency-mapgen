@@ -57,8 +57,8 @@ def _kind(kind: Any) -> Any:
     return jax.nn.one_hot(kind, KINDS, dtype=jnp.float32)
 
 
-# The fields of an observation with one row per teammate and with one row per enemy, on their third axis.
-TEAM_ROWS: Final = (
+# The fields of an observation with one row per teammate, on their third axis.
+MATE_ROWS: Final = (
     "ally_position",
     "ally_in_sight",
     "ally_place_known",
@@ -72,6 +72,9 @@ TEAM_ROWS: Final = (
     "ally_known",
     "ally_report_age",
     "ally_next_waypoint",
+)
+# Those with one row per enemy, the newest sighting first.
+ENEMY_ROWS: Final = (
     "enemy_position",
     "enemy_seen_ago",
     "enemy_known",
@@ -85,22 +88,39 @@ TEAM_ROWS: Final = (
 )
 
 
+def _over_rows(rows: Any, value: Any) -> Any:
+    """`rows` (R x L x K) with as many axes as `value` has."""
+    return rows.reshape(*rows.shape, *(1,) * (value.ndim - 3))
+
+
 def with_player_slots(obs: Observation) -> Observation:
-    """`obs` with as many rows of teammates and of enemies as `Observation.player_slots` is wide (none: as it is). An
-    added row is all 0, as the row of a player nothing is known of."""
+    """`obs` with K rows of teammates and K of enemies, K the width of `Observation.player_slots` (none: as it is).
+
+    The enemies are the K seen last. The teammates are the K nearest by the place the bot knows of them: first the
+    living ones, those with a known place before the others, and never the bot itself. Rows that no player fills are
+    all 0, as the row of a player nothing is known of."""
     if obs.player_slots is None:
         return obs
     slots = obs.player_slots.shape[-1]
 
-    def widened(name: str) -> Any:
-        value = jnp.asarray(getattr(obs, name))
-        missing = slots - value.shape[2]
-        if missing < 0:
-            raise ValueError(f"{name} has rows for {value.shape[2]} players and the network input for {slots}")
-        room = [(0, 0), (0, 0), (0, missing)] + [(0, 0)] * (value.ndim - 3)
-        return jnp.pad(value, room)
+    def widened(value: Any) -> Any:
+        missing = max(slots - value.shape[2], 0)
+        return jnp.pad(value, [(0, 0), (0, 0), (0, missing)] + [(0, 0)] * (value.ndim - 3))
 
-    return obs._replace(**{name: widened(name) for name in TEAM_ROWS if getattr(obs, name) is not None})
+    distance = jnp.linalg.norm(jnp.asarray(obs.ally_position, jnp.float32), axis=-1)
+    order = jnp.lexsort((distance, ~jnp.asarray(obs.ally_place_known), ~jnp.asarray(obs.ally_alive), ~obs.ally_mask))
+    order = order[..., :slots]
+    real = jnp.take_along_axis(jnp.asarray(obs.ally_mask), order, axis=2)
+
+    def mates(value: Any) -> Any:
+        picked = jnp.take_along_axis(value, _over_rows(order, value), axis=2)
+        return widened(jnp.where(_over_rows(real, value), picked, jnp.zeros_like(picked)))
+
+    changed = {n: mates(jnp.asarray(getattr(obs, n))) for n in MATE_ROWS if getattr(obs, n) is not None}
+    for name in ENEMY_ROWS:
+        if getattr(obs, name) is not None:
+            changed[name] = widened(jnp.asarray(getattr(obs, name))[:, :, :slots])
+    return obs._replace(**changed)
 
 
 def flat_input(obs: Observation) -> Any:  # noqa: PLR0912, PLR0915

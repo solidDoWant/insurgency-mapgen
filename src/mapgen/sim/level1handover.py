@@ -128,7 +128,7 @@ def check_chain(configs: list[Level1Config]) -> None:
     for before, after in itertools.pairwise(configs):
         why = refusal(fingerprint.level1_fingerprint(before), fingerprint.level1_fingerprint(after))
         if why is not None:
-            hint = "; set player_slots to the largest team of the chain" if "team_sizes" in why else ""
+            hint = "; set player_slots" if "team_sizes" in why else ""
             raise HandoverError(f"the stage {after.stage.name} cannot follow {before.stage.name}: {why}{hint}")
 
 

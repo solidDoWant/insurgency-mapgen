@@ -15,9 +15,9 @@ import pytest
 
 from mapgen.sim import fingerprint, level1handover, level1run, level1trainer
 from mapgen.sim.curriculum import LEVEL1
-from mapgen.sim.level1env import Level1Config, Level1Env, Level1EnvError
+from mapgen.sim.level1env import Level1Config, Level1Env
 from mapgen.sim.level1handover import STAGE_NAMES, HandoverError
-from mapgen.sim.level1learned import network_input
+from mapgen.sim.level1learned import MATE_ROWS, network_input, with_player_slots
 from mapgen.sim.level1trainer import RESUME_FILE, START_FILE, load_params, save_params
 from mapgen.sim.settings import HealthNoise, PositionNoise
 from mapgen.sim.trainer import TrainerError
@@ -162,7 +162,7 @@ def test_a_checkpoint_with_other_layers_is_refused_though_its_fingerprint_fits(t
 
 
 @functools.cache
-def _switched(index: int, slots: int = 3) -> Level1Env:
+def _switched(index: int) -> Level1Env:
     """A stage of the curriculum with every switch of the input that a run can turn on."""
     config = Level1Config(
         stage=LEVEL1[index].stage,
@@ -180,7 +180,7 @@ def _switched(index: int, slots: int = 3) -> Level1Env:
         respawn_lives=True,
         health_noise=HealthNoise(),
         position_noise=PositionNoise(),
-        player_slots=slots,
+        player_slots=3,
     )
     return Level1Env(_region_map(), config, 3, explosive_tables=_tables())
 
@@ -191,19 +191,35 @@ def test_every_stage_reads_an_input_of_one_width_with_every_switch_on() -> None:
     level1handover.check_chain([_switched(i).config for i in range(len(LEVEL1))])
 
 
-def test_a_player_row_without_a_player_adds_only_zeros() -> None:
-    for index in (0, 1):
-        with_slots, without = (np.asarray(network_input(_switched(index, slots).observation())) for slots in (3, 0))
-        assert with_slots.shape[-1] > without.shape[-1]
-        for full, short in zip(
-            with_slots.reshape(-1, with_slots.shape[-1]), without.reshape(-1, without.shape[-1]), strict=True
-        ):
-            np.testing.assert_array_equal(full[full != 0.0], short[short != 0.0])
+def _team(slots: int) -> Any:
+    """What the first of five learners knows of its four teammates and of five enemies, as the network reads it."""
+    config = Level1Config(stage=LEVEL1[1].stage, learners=5, opponents_count=5, rounds=1, player_slots=slots)
+    obs = Level1Env(_region_map(), config, 3, explosive_tables=_tables()).observation()
+    away = np.zeros((1, 5, 5, 3), np.float32)
+    away[0, 0, :, 0] = [0.0, 400.0, 300.0, 100.0, 200.0]
+    known, alive = np.ones((1, 5, 5), bool), np.ones((1, 5, 5), bool)
+    known[0, 0, 3] = False  # the nearest one's place is not known
+    alive[0, 0, 4] = False  # the next one is dead
+    seen = np.broadcast_to(np.arange(1.0, 6.0, dtype=np.float32), (1, 5, 5))
+    obs = obs._replace(ally_position=away, ally_place_known=known, ally_alive=alive, enemy_seen_ago=seen)
+    return with_player_slots(obs)
 
 
-def test_a_stage_with_more_players_than_rows_is_refused() -> None:
-    with pytest.raises(Level1EnvError, match="player_slots"):
-        Level1Config(stage=LEVEL1[1].stage, learners=2, opponents_count=3, player_slots=2)
+def test_a_large_team_gives_its_nearest_known_teammates_and_the_enemies_seen_last() -> None:
+    read = _team(2)
+    assert np.asarray(read.ally_position)[0, 0, :, 0].tolist() == [300.0, 400.0]
+    assert np.asarray(read.enemy_seen_ago)[0, 0].tolist() == [1.0, 2.0]
+
+
+def test_the_rows_past_the_players_are_empty_and_the_bot_itself_has_none() -> None:
+    read = _team(6)
+    assert np.asarray(read.ally_mask)[0, 0].tolist() == [True] * 4 + [False] * 2
+    # The living ones first, a known place before an unknown one, then the dead one.
+    assert np.asarray(read.ally_position)[0, 0, :, 0].tolist() == [300.0, 400.0, 100.0, 200.0, 0.0, 0.0]
+    assert np.asarray(read.enemy_seen_ago)[0, 0].tolist() == [1.0, 2.0, 3.0, 4.0, 5.0, 0.0]
+    for name in MATE_ROWS:
+        value = getattr(read, name)
+        assert value is None or not np.asarray(value)[:, :, 4:].any(), name
 
 
 def test_an_entry_of_the_chain_goes_over_the_shared_keys() -> None:

@@ -337,9 +337,9 @@ class Level1Config:
     # The fire-rows switch: the observation gets the fires the learner sees and the ones it hears
     # (`Observation.flame_seen_*`, `flame_heard_*`), all 0 in a stage without fire. Off: they are None.
     fire_rows: bool = False
-    # How many players of each team the network input has rows for, so that stages with teams of other sizes read an
-    # input of one width: a row without a player reads as a teammate or an enemy nothing is known of
-    # (`level1learned.flat_input`). 0: as many rows as the stage has players.
+    # How many teammates and how many enemies the network input has rows for, so that stages with teams of other sizes
+    # read an input of one width (`level1learned.with_player_slots`): the nearest teammates and the enemies seen last
+    # in a larger team, and rows of 0 in a smaller one. 0: as many rows as the stage has players.
     player_slots: int = 0
     # With fire on in the stage: the first opponent throws a molotov and later an incendiary at the nearest enemy,
     # because the heads of a learner do not throw fire. The kit gets both kinds. With drawn kits nobody gets one: the
@@ -422,8 +422,8 @@ class Level1Config:
             raise Level1EnvError(f"opponents must be 'passive', 'shooting' or 'goals', not {self.opponents!r}")
 
     def _check_player_slots(self) -> None:
-        if self.player_slots < 0 or 0 < self.player_slots < max(self.team_sizes()):
-            raise Level1EnvError(f"player_slots {self.player_slots} is fewer than the players of a team")
+        if self.player_slots < 0:
+            raise Level1EnvError(f"player_slots must be at least 0, not {self.player_slots}")
 
     def _check_second_gun(self) -> None:
         if self.secondary_gun and not self.combat:
