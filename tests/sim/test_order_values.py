@@ -37,9 +37,8 @@ SPRINT: Final = 3  # as `level0orderinput.speed_class` counts
 ONE_SIDED: Final[dict[tuple[str, Any, str], str]] = {
     # The network's features do not hold it: level 0 passes the swap on to the gun.
     ("weapon_switch", True, HEADS): "#3932",
-    # The grenade stage throws frag and smoke only. The launcher is off in every level-1 stage.
-    ("throw_kind", KINDS.index("flash"), HEADS): "#3949",
-    ("throw_kind", KINDS.index("launcher"), HEADS): "#3949",
+    # Open: no level-0 stage practises an ordered launcher round yet. It is a shot, not a throw of the grenade stage.
+    ("throw_kind", KINDS.index("launcher"), HEADS): "#50",
     # No head orders a crawl.
     ("prone", True, TRAINING): "#3933",
     # Level 1 orders the weapon's own mode instead, which is this one for each gun that has it.

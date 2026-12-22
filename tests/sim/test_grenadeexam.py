@@ -8,17 +8,21 @@ from typing import Any
 
 import jax
 import numpy as np
+import pytest
 from flax import serialization
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import curriculum, grenadeenv, grenadeexam, grenadestage
+from mapgen.sim.flash import FLASH_RADIUS, FLASH_SECONDS, flash_duration
 from mapgen.sim.grenadeenv import OPEN, OVER, Action, Episode, aimed, cooking, cover_blind
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.regions import Region, RegionSource
 from mapgen.sim.trainer import TrainConfig
 from tests.sim.test_regions import _line
 
-FRAG, SMOKE = grenadeenv.GRENADES.index("frag"), grenadeenv.GRENADES.index("smoke")
+# A flash over cover goes off in the air, so no thrower succeeds and only its distance gates.
+THROW_RULES = {f"{n}_{k}" for n in ("success", "error") for k in curriculum.THROW_KINDS} - {"success_flash_over"}
+FRAG, SMOKE, FLASH = (grenadeenv.GRENADES.index(kind) for kind in ("frag", "smoke", "flash"))
 
 
 def _box(low: tuple[float, float, float], high: tuple[float, float, float]) -> tuple[np.ndarray, np.ndarray]:
@@ -165,7 +169,7 @@ def test_the_exam_rules_match_the_declared_pass_rule() -> None:
     assert {f"{n}_{g}" for n in ("success", "error", "dwell") for g in curriculum.THROW_KINDS} <= names
     assert {r.metric for r in curriculum.LEVEL0_GRENADES.rules} >= {f"error_{g}" for g in curriculum.THROW_KINDS}
     assert curriculum.LEVEL0_GRENADES.starts_from == curriculum.LEVEL0_POSITIONAL.name
-    assert set(curriculum.THROW_KINDS) == {"frag_open", "frag_over", "smoke_open", "smoke_over"}
+    assert set(curriculum.THROW_KINDS) == {f"{g}_{c}" for g in ("frag", "smoke", "flash") for c in ("open", "over")}
 
 
 def _environment(hidden: int = 8) -> grenadestage.GrenadeEnvironment:
@@ -263,6 +267,46 @@ def test_a_frag_behind_a_wall_does_not_reach_a_target_inside_its_radius() -> Non
     assert float(grenadeenv.blast_share(ep, blast, ran, {0: _mesh(FLOOR, low_wall)})[0]) == float(open_ground[0])
 
 
+def test_a_flash_blinds_less_far_away_and_not_at_all_behind_a_wall() -> None:
+    ep = _episode(_config(FLOOR), OPEN, 0, 1, FLASH)
+    blast = ep.target + np.array([[150.0, 0.0, -8.0]])
+    wall = _box((440.0, -400.0, 0.0), (460.0, 400.0, 260.0))
+
+    def seconds(ran: float, *boxes: tuple[np.ndarray, np.ndarray]) -> float:
+        share = grenadeenv.flash_share(ep, blast, np.full(1, ran), {0: _mesh(FLOOR, *boxes)})
+        return FLASH_SECONDS * float(share[0])
+
+    # The eye is 66 units above the flash, which lies on the floor.
+    for ran in (0.0, 300.0):
+        assert seconds(ran) == pytest.approx(flash_duration(float(np.hypot(150.0 + ran, 66.0)), 0.0, True))
+    assert seconds(FLASH_RADIUS) == 0.0
+    assert seconds(0.0, wall) == 0.0
+
+
+def test_a_flash_thrown_over_cover_goes_off_in_the_air_and_still_blinds() -> None:
+    config = _config(FLOOR, WALL)
+    ep = _episode(config, OVER, 0, 2, FLASH)
+    out = grenadeenv.throw(ep, grenadestage.reference_thrower(ep, 0), config)
+    assert float(out.dwell[0]) == 0.0
+    assert not bool(out.success[0])
+    assert float(out.reward[0]) > 0.5
+    rules = {r.metric for r in curriculum.LEVEL0_GRENADES.rules}
+    assert "error_flash_over" in rules
+    assert "success_flash_over" not in rules
+
+
+def test_a_flash_throw_succeeds_when_it_blinds_the_target() -> None:
+    config = _config(FLOOR, WALL)
+    ep = _episode(config, OPEN, 0, 1, FLASH)
+    aimed_well = grenadeenv.throw(ep, cooking(aimed)(ep, 0), config)
+    assert bool(aimed_well.success[0])
+    assert float(aimed_well.reward[0]) > 0.9
+    away = grenadeenv.throw(ep, _action(0.7, yaw=float(np.pi)), config)
+    assert float(away.reward[0]) < float(aimed_well.reward[0])
+    behind = grenadeenv.throw(_episode(config, OVER, 0, 2, FLASH), _action(0.0), config)
+    assert not bool(behind.success[0])  # it lands before the wall
+
+
 def test_a_smoke_scores_by_where_it_is_and_not_by_cover() -> None:
     config = _config(FLOOR, WALL)
     ep = _episode(config, OPEN, 0, 1, SMOKE)
@@ -303,7 +347,7 @@ def _off_by(yaw: float) -> grenadeenv.Policy:
 def test_the_stage_passes_the_reference_and_fails_a_thrower_that_misses() -> None:
     assert _failed(_stage_exam(grenadestage.reference_thrower)) == set()
     failed = _failed(_stage_exam(_off_by(1.5)))
-    assert {f"{n}_{k}" for n in ("success", "error") for k in curriculum.THROW_KINDS} <= failed
+    assert failed >= THROW_RULES
 
 
 def test_a_kind_thrown_wrong_fails_only_the_rules_of_that_kind() -> None:
@@ -322,7 +366,7 @@ def test_a_stage_with_too_few_throws_of_a_kind_does_not_pass() -> None:
 
 def test_the_seconds_on_the_ground_gate_nothing() -> None:
     gating = {r.metric for r in curriculum.LEVEL0_GRENADES.rules if r.gate}
-    assert gating == {f"{n}_{k}" for n in ("success", "error") for k in curriculum.THROW_KINDS} | {"return"}
+    assert gating == THROW_RULES | {"return"}
 
 
 def test_the_exam_gives_the_error_of_the_difference_on_the_same_throws() -> None:

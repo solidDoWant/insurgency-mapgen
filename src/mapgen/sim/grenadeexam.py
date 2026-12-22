@@ -1,8 +1,8 @@
 """The exam of the grenade sub-stage of level 0: throws of each geometry on the hold-out maps.
 
-A policy throws one grenade at each episode of `mapgen.sim.grenadeenv`, for each thrown kind (frag, smoke) and each
-geometry (open, over cover). The exam reports, for each of the four, the share of throws that go off within
-`SUCCESS_RADIUS` of the target, the mean distance of the blast to the target (units), the mean seconds the grenade
+A policy throws one grenade at each episode of `mapgen.sim.grenadeenv`, for each thrown kind (frag, smoke, flash) and
+each geometry (open, over cover). The exam reports, for each of the six, the share of throws that succeed
+(`grenadeenv.throw`), the mean distance of the blast to the target (units), the mean seconds the grenade
 lay on the ground before it went off and the mean return. The seconds on the ground gate nothing: a target that has the
 time runs off, which the landing error already counts. The stage passes when all of these hold:
 
