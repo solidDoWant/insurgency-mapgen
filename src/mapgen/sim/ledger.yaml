@@ -1964,7 +1964,7 @@ rows:
   - id: kit.supply_points
     rule: "Each weapon, upgrade and gear item costs supply points. A kit costs no more than the points of the round."
     source: theater
-    value: "`weapon_cost`, `upgrade_cost` and `gear_cost` of the live theater. The points of a round are a named setting, 2 to 200, equal for both sides. A captured objective gives a player 1 more point in the game; the simulator keeps the points of a round fixed, because the most expensive drawn kit costs about 54 and checkpoint gives 120. The exam plays 2, 35 and 120 points apart."
+    value: "`weapon_cost`, `upgrade_cost` and `gear_cost` of the live theater. The points of a round are a named setting, 2 to 200, equal for both sides. A captured objective gives a player 1 more point in the game; the simulator keeps the points of a round fixed, because the most expensive drawn kit costs about 54 and checkpoint gives 120. The exam plays 2, 35 and 120 points apart. In a round about a cache one bot of the attackers holds an explosive or a fire that destroys one, in all its lives (model choice); fewer points than that costs are raised for both sides. The server's bots keep their kits."
     implemented_at: [mapgen.sim.kit_draw.problems]
     engine_check: none
     parity_case: unguarded

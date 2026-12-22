@@ -69,6 +69,13 @@ def cache_reach(sim: SimMap, tables: ExplosiveTables, on: Sequence[bool]) -> np.
     return out[:, order]
 
 
+def cache_needs(sim: SimMap, on: Sequence[bool]) -> frozenset[str]:
+    """The kinds of explosives of which the attackers of `sim` must have one in every round: those that destroy a cache
+    and are switched on (`ExplosiveFeatures.enabled`). Empty on a map with no cache."""
+    cache = any(s.objective is not None and s.objective.kind == "cache" for s in sim.stages)
+    return frozenset(REPORTED_KINDS[k] for k in CACHE_KINDS if cache and k < len(on) and on[k])
+
+
 def cache_plan(held: Any, reach: Any, alive: Any, waits: Any, known: Any = True) -> CachePlan:
     """What the bots of one side do at a stage with a cache. For each bot (... x P): the kinds it has left (`held`,
     ... x P x len(REPORTED_KINDS)), the kinds that take the cache from where it stands (`reach`, the same shape: a row
@@ -81,4 +88,12 @@ def cache_plan(held: Any, reach: Any, alive: Any, waits: Any, known: Any = True)
     return CachePlan(throws, kinds[jnp.argmax(can, axis=-1)], throws | waits, known & ~left & ~waits)
 
 
-__all__ = ["CACHE_KINDS", "NEAREST_CACHE_THROW", "CachePlan", "cache_plan", "cache_reach", "resupply_areas"]
+__all__ = [
+    "CACHE_KINDS",
+    "NEAREST_CACHE_THROW",
+    "CachePlan",
+    "cache_needs",
+    "cache_plan",
+    "cache_reach",
+    "resupply_areas",
+]

@@ -13,7 +13,9 @@ from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import ALL_KINDS
 from mapgen.sim.kit_draw import EXAM_BUDGETS, Pool, kit_cost
 from mapgen.sim.level0loadout import ARMOUR_CLASSES
+from mapgen.sim.level1cache import cache_round, cache_sites
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env, Level1EnvError
+from mapgen.sim.level1exam import Task
 from mapgen.sim.level1run import settings_of
 from mapgen.sim.policy import ENGAGEMENT_CLASSES
 from tests.sim.test_level1_combat import _tables
@@ -205,3 +207,18 @@ def test_a_combat_run_of_the_trainer_plays_drawn_kits() -> None:
     assert settings_of({"kit_stats": True})[0].drawn_kits
     assert settings_of({"kit_stats": True, "stage": FIRE_STAGE.name})[0].drawn_kits
     assert not settings_of({"combat": False})[0].drawn_kits
+
+
+@pytest.mark.parametrize("attacks", [LEARNER_TEAM, OPPONENT_TEAM])
+def test_the_team_that_must_destroy_a_cache_always_has_an_explosive_for_it(attacks: int) -> None:
+    region = _region_map()
+    site = cache_sites(region)[-1]
+    tasks = Task("take", site, 0.5, cache=True), Task("hold", site, 0.5, cache=True)
+    config = replace(CONFIG, heads=True, contract=True, area_rows=6, rounds=16, kit_budget=2)
+    sim, config = cache_round(region, config, tasks if attacks == LEARNER_TEAM else tasks[::-1])
+    env = Level1Env(sim, config, 3, explosive_tables=_tables())
+    assert env.kits is not None
+    kinds = [ALL_KINDS.index(k) for k in ("frag", "launcher")]
+    held = env.kits.explosives[env.kits.lives][..., kinds].any(axis=-1).all(axis=2)
+    assert held[:, env.batch.team == attacks].any(axis=1).all()
+    assert not held[:, env.batch.team != attacks].any(axis=1).all()

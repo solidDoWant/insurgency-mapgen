@@ -12,7 +12,7 @@ import pytest
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import bullet_damage, explosives, kit_draw, weapon_stats, weightmotion
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.explosive_use import ExplosiveFeatures
+from mapgen.sim.explosive_use import ALL_KINDS, ExplosiveFeatures
 from mapgen.sim.guns import GUNS as GUN_STATS
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from mapgen.sim.jaxexplosives import JaxExplosives
@@ -130,18 +130,19 @@ def test_the_rounds_follow_the_gun_of_the_life_and_an_empty_hand_fires_none() ->
     assert np.asarray(batch.state["health"])[0, 1] < bullet_damage.FULL_HEALTH
 
 
-def _damage(own: str, held: str) -> list[float]:
-    """What the attacker of each round takes in 2 s from a defender that outlives it, with `held` in hand, when its own
-    gun is `own`. Without the kit table: with drops on, the attacker's gun state says that it picked `held` up. The
-    guns have no cone: its draws depend on the most pellets of the two guns."""
+def _damage(own: str, other: str, *, takes: bool) -> list[float]:
+    """What the attacker of each round deals in 2 s to a defender that outlives it. The attacker has `own` and the
+    defender `other`; with `takes` the attacker has picked `other` up. Without the kit table: with drops on, the gun
+    state says which gun of the batch is in hand. The guns have no cone. The hit draws depend on the guns of the batch
+    (the most pellets, the rounds of one tick), so only batches with the same two guns compare."""
     sim = corridor_map()
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((3,),))]
-    names = [own, held]
+    names = [own, other]
     guns = [replace(g, spread=0.0) for g in kit_guns(names)]
     engage = JaxEngagement(["rifle"] * 2, reactions=[0.1, 99.0], guns=guns, bullet_weapons=names, drops=True)
     batch = JaxBatch(sim, agents, seed=3, rounds=8, time_limit=60.0, hooks=(engage,), ends_on_arrival=False)
-    batch.hook_state[0]["gun_kit"][:, 0] = 1
-    batch.hook_state[0]["gun_clip"][:, 0] = guns[1].magazine
+    batch.hook_state[0]["gun_kit"][:, 0] = int(takes)
+    batch.hook_state[0]["gun_clip"][:, 0] = guns[int(takes)].magazine
     # A gun from the ground needs no rack.
     batch.hook_state[0]["gun_racked"][:, 0] = True
     batch.hook_state[0]["gun_wait"][:, 0] = 0.0
@@ -153,13 +154,13 @@ def _damage(own: str, held: str) -> list[float]:
 
 
 def test_a_gun_picked_up_does_its_own_damage_with_all_its_pellets() -> None:
-    shotgun = _damage("weapon_m590", "weapon_m590")
-    rifle = _damage("weapon_m4a1", "weapon_m4a1")
+    shotgun = _damage("weapon_m590", "weapon_m4a1", takes=False)
+    rifle = _damage("weapon_m4a1", "weapon_m590", takes=False)
     assert max(shotgun) > 0
     assert max(rifle) > 0
     assert shotgun != rifle
-    assert _damage("weapon_m4a1", "weapon_m590") == shotgun
-    assert _damage("weapon_m590", "weapon_m4a1") == rifle
+    assert _damage("weapon_m4a1", "weapon_m590", takes=True) == shotgun
+    assert _damage("weapon_m590", "weapon_m4a1", takes=True) == rifle
 
 
 @pytest.mark.parametrize("group", ["head", "chest", "leftleg"])
@@ -220,6 +221,50 @@ def test_a_plan_is_the_same_again_and_no_kit_costs_more_than_its_round_gives() -
     assert (fixed.budgets == [35, 0]).all()
     assert all(k in {kit_draw.stock_kit(POOL, c) for c in kit_draw.stock_classes(POOL)} for k in fixed.kits[:8])
     assert (fixed.lives[:, 1] < 8).all()
+
+
+def _holds(kits: KitTable, kinds: set[str]) -> np.ndarray[Any, Any]:
+    """R x A x L: whether each kit holds an explosive of `kinds`."""
+    held = kits.explosives[:, [ALL_KINDS.index(k) for k in sorted(kinds)]].any(axis=1)
+    out: np.ndarray[Any, Any] = held[kits.lives]
+    return out
+
+
+@pytest.mark.parametrize("budget", [2, None])
+def test_one_bot_of_a_side_that_needs_an_explosive_holds_one_in_all_its_lives(budget: int | None) -> None:
+    kinds, sides = {"frag", "launcher"}, [0, 0, 1, 1]
+    free = plan(POOL, 7, 40, sides, budget=budget)
+    bound = plan(POOL, 7, 40, sides, budget=budget, needs={0: kinds})
+    lacking = ~_holds(free, kinds)[:, :2].all(axis=2).any(axis=1)
+    assert lacking.any()
+    assert _holds(bound, kinds)[:, :2].all(axis=2).any(axis=1).all()
+    for r in range(40):
+        kits = [[[t.kits[k] for k in t.lives[r, i]] for i in range(4)] for t in (free, bound)]
+        changed = [i for i in range(4) if kits[0][i] != kits[1][i]]
+        assert len(changed) == lacking[r]
+        assert all(i < 2 for i in changed)
+        for i in range(4):
+            for kit in kits[1][i]:
+                assert kit_draw.problems(POOL, kit, int(bound.budgets[r, i])) == []
+
+
+def test_a_round_with_too_few_points_for_the_explosive_gives_both_sides_enough() -> None:
+    settings = kit_draw.DrawSettings(budgets=((0, 0), (0, 0)))
+    kits = plan(POOL, 7, 2, [0, 1], settings=settings, needs={0: {"frag"}})
+    assert (kits.budgets == 2).all()
+    assert (plan(POOL, 7, 2, [0, 1], settings=settings, needs={0: {"frag"}}, stock_sides=[1]).budgets == [2, 0]).all()
+    with pytest.raises(kit_draw.KitDrawError, match="the lowest is 2"):
+        plan(POOL, 7, 2, [0, 1], budget=1, needs={0: {"frag"}})
+
+
+def test_a_medic_holds_a_grenade_only_with_the_carrier_that_gives_it_a_place() -> None:
+    who = ("security", "template_combat_medic")
+    assert kit_draw.holding_cost(POOL, *who, ["weapon_m67"]) == 5
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        kit = kit_draw.draw_kit(POOL, *who, 5 + seed, rng, measured=bool(seed % 2), needs=["weapon_m67"])
+        assert "weapon_m67" in dict(kit.explosives)
+        assert kit_draw.problems(POOL, kit, 5 + seed) == []
 
 
 def test_every_gun_the_draw_can_give_has_its_values() -> None:
