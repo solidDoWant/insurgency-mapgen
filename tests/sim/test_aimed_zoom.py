@@ -11,9 +11,9 @@ import numpy as np
 import pytest
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import loadout
+from mapgen.sim import loadout, weapon_stats
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.aimed_zoom import ZOOM_FILE, AimedZoomError, aimed_fov, document, load, zoom_factor
+from mapgen.sim.aimed_zoom import ZOOM_FILE, AimedZoomError, aimed_fov, document, load, magnifies, zoom_factor
 from mapgen.sim.features import Features
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
@@ -66,6 +66,16 @@ def test_the_committed_values_hold_the_stock_scopes() -> None:
     assert scopes["optic_elcan"]["value"] == 14
     assert "optic_aimpoint" not in scopes
     assert zoom_factor("weapon_m4a1", optic="optic_elcan") > 4 * zoom_factor("weapon_m4a1")
+
+
+def test_a_magnified_optic_of_the_servers_theater_magnifies() -> None:
+    """The kits of the server hold optics that the stock theater does not have."""
+    upgrades: Any = weapon_stats.load()["upgrades"]
+    scoped = {name for name, row in upgrades.items() if row["values"].get("optics_fov_override/fov_wpn_scope", 0) > 0}
+    stock: Any = load()["scopes"]
+    assert "optic_acog" in scoped - set(stock)
+    assert {name for name in upgrades if magnifies(name)} == scoped
+    assert zoom_factor("weapon_m4a1", optic="optic_acog") == zoom_factor("weapon_m4a1", optic="optic_elcan")
 
 
 def test_a_weapon_without_the_key_has_no_zoom() -> None:
@@ -144,7 +154,7 @@ def test_played_rounds_with_the_switch_off_have_no_zoom_and_the_same_bytes() -> 
     def run(**extra: Any) -> Played:
         played = prepare(
             sim,
-            lambda agents: scripted_policies(sim, attackers=1, defenders=1),
+            lambda agents: scripted_policies(sim, attackers=ATTACK, defenders=DEFEND),
             attackers=1,
             defenders=1,
             seed=1,
@@ -170,7 +180,7 @@ def test_a_played_magnified_optic_zooms_more_than_iron_sights() -> None:
     kits = [scoped, loadout.kit("template_fighter_insurgent")]
     played = prepare(
         sim,
-        lambda agents: scripted_policies(sim, attackers=1, defenders=1),
+        lambda agents: scripted_policies(sim, attackers=ATTACK, defenders=DEFEND),
         attackers=1,
         defenders=1,
         seed=1,

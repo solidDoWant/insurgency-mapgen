@@ -24,7 +24,7 @@ import sys
 from collections.abc import Mapping
 from functools import cache
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 from mapgen.analyze.output import dumps
 
@@ -104,13 +104,28 @@ def aimed_fov(base: float, delta: float) -> float:
     return base + scale * delta
 
 
+def scope_fov(optic: str, values: Mapping[str, object] | None = None) -> float:
+    """The scope FOV of `optic`, 0 for iron sights and red dots. Without `values`, an optic that the stock theater does
+    not have takes the value of the server's theater (`mapgen.sim.weapon_stats`)."""
+    scopes = (_committed() if values is None else values)["scopes"]
+    scope = scopes.get(optic) if isinstance(scopes, Mapping) else None
+    if scope is not None:
+        return float(scope["value"])
+    return 0.0 if values is not None else _server_scopes().get(optic, 0.0)
+
+
+@cache
+def _server_scopes() -> Mapping[str, float]:
+    from mapgen.sim import weapon_stats  # noqa: PLC0415 - it imports this module
+
+    upgrades: Any = weapon_stats.load()["upgrades"]
+    return {name: float(row["values"][SCOPE_KEY]) for name, row in upgrades.items() if SCOPE_KEY in row["values"]}
+
+
 def magnifies(optic: str, values: Mapping[str, object] | None = None) -> bool:
     """Whether `optic` is a magnified optic: its theater scope FOV is above 0. Iron sights ("none") and red dots are
     not."""
-    values = _committed() if values is None else values
-    scopes = values["scopes"]
-    scope = scopes.get(optic) if isinstance(scopes, Mapping) else None
-    return scope is not None and float(scope["value"]) > 0
+    return scope_fov(optic, values) > 0
 
 
 def zoom_factor(
@@ -122,12 +137,11 @@ def zoom_factor(
     """How many times longer the half distance is while `weapon` is aimed: tan(base / 2) / tan(aimed / 2).
     A magnified `optic` sets the aimed FOV to its scope FOV. Otherwise a weapon the theater gives no
     ``fov_plr_ironsight`` (grenades, knives) has factor 1."""
-    values = _committed() if values is None else values
-    scopes, weapons = values["scopes"], values["weapons"]
-    scope = scopes.get(optic) if isinstance(scopes, Mapping) else None
+    scope = scope_fov(optic, values)
+    weapons = (_committed() if values is None else values)["weapons"]
     cell = weapons.get(weapon) if isinstance(weapons, Mapping) else None
-    if scope is not None and float(scope["value"]) > 0:
-        aimed = float(scope["value"])
+    if scope > 0:
+        aimed = scope
     elif cell is None:
         return 1.0
     else:
