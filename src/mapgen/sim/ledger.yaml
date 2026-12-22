@@ -1460,7 +1460,7 @@ rows:
   - id: c4.times
     rule: "A charge leaves the hand a set time after the press, and its trigger needs time to be taken in hand."
     source: measured
-    value: "Release 0.94 s after the press. The trigger takes a press 1.24 s after the release (C4); the IED 1.36 s, and it uses the value of the C4 here. The charge goes off 0.52 s after the press. From a pistol the press comes 1.14 s after the switch starts. A rifle takes 0.10 s longer to put away (from the view models), so 1.24 s is played for every gun."
+    value: "Release 0.94 s after the press. The trigger takes a press 1.24 s after the release (C4); the IED 1.36 s, and it uses the value of the C4 here. The charge goes off 0.52 s after the press. From a pistol the press comes 1.14 s after the switch starts. A rifle takes 0.10 s longer to put away (from the view models), so 1.24 s is played for every gun. An order that comes before the trigger is ready after the throw is carried out when it is ready. After the press the gun takes its draw time; the time to put the trigger away is left out."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
     parity_case: unguarded
@@ -1484,10 +1484,19 @@ rows:
     parity_case: unguarded
     used_by: [level1, level2]
     owner: "#3916"
+  - id: c4.set_off_by_blast
+    rule: "The blast of an enemy or of the owner that reaches a lying charge sets it off. The blast of a teammate does not."
+    source: measured
+    value: "it goes off 0.72 s after an enemy's blast and 0.75 s after the owner's, 0.73 s here; one try each, with 200 damage given straight to the charge. A teammate's does nothing (one try). Static read of `CGrenadeRemoteBase::OnTakeDamage`: any damage above 0 is enough, and the charge stays on its owner's list, so it goes with an owner who dies first. The blast must reach the charge by the line of blast and the penetration radius of a player. A fire and a flash do nothing to it here; what they do in the game is not measured. A grenade that lies is not set off."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: none
+    parity_case: unguarded
+    used_by: [level1, level2]
+    owner: "none"
   - id: explosives.set_off
-    rule: "Damage from a bullet or a blast can set off a grenade or a charge that lies in the world."
+    rule: "A bullet can set off a grenade that lies in the world."
     source: not_modelled
-    value: "nothing sets an explosive off early. A teammate can do it in the game only with `mp_friendlyfire_explosives` 1, which our servers set. Static read."
+    value: "nothing plays it. A bullet does nothing to a C4 or an IED in the game either (measured, `ReactBullets` 0). The blast that sets off a charge is `c4.set_off_by_blast`. A teammate can set a grenade off in the game only with `mp_friendlyfire_explosives` 1, which our servers set. Static read."
     implemented_at: []
     engine_check: none
     parity_case: none

@@ -62,7 +62,7 @@ def test_without_the_switch_none_of_the_reserved_fields_exist_and_the_input_keep
     own = learners * (3 + 1 + 1 + 3) + 3 + 5
     # One item slot: known, place, age, in sight, kind (gun or grenade), the gun's class, fill, grenade kind, count
     # and "not found".
-    item = 1 + 3 + 1 + 1 + 2 + level1items.CLASS_WIDTH + 1 + 3 + 1 + 1
+    item = 1 + 3 + 1 + 1 + 2 + level1items.CLASS_WIDTH + 1 + len(level1items.GRENADE_KINDS) + 1 + 1
     assert flat_input(on).shape[-1] - flat_input(off).shape[-1] == own + level1items.SLOTS * item
 
 
