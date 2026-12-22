@@ -1,7 +1,8 @@
 """The ``bounce`` lines of an engine measurement run: where a thrown grenade goes after it touches a pad or a wall.
 
 For each try the plugin logs one line per tick (``tick``, from 0) with the origin of the thrown ``item``. ``surface``
-is the station of the try: ``concrete``, ``dirt``, ``wood`` or ``metal`` (a floor pad of that material) or ``wall``.
+is the station of the try: ``concrete``, ``dirt``, ``wood`` or ``metal`` (a floor pad of that material), ``wall``, or
+``moving``: a throw along x onto the concrete pad while the thrower moves along y.
 ``settled`` is 1 on the last line of a try whose grenade came to rest. Each ``try`` runs the same throw again, and
 ``try`` numbers them from 0.
 
@@ -11,6 +12,9 @@ A try is reduced to numbers that a person can check against the log:
   slowed sideways by more than 1 unit per tick, or turned upward by more than 1 unit per tick. In free flight the
   speed changes by less.
 - ``x_travel``: the distance along x from the first logged origin to the last.
+- ``side_travel``: the distance along y from the first logged origin to the first contact, or to the last origin
+  when the grenade touches nothing. A thrower that stands still gives about 0, and ``moving`` gives the thrower's
+  speed for the time of the flight.
 - ``rebound``: for a floor pad, the height between the lowest and the highest origin after the first contact.
 - ``wall_speed_kept``: for the wall, the sideways speed on the tick after the first contact, over the sideways speed
   just before it. A grenade that is thrown back gives a negative number.
@@ -29,7 +33,7 @@ from dataclasses import dataclass, field
 from itertools import pairwise
 
 KIND = "bounce"
-SURFACES = ("concrete", "dirt", "wood", "metal", "wall")
+SURFACES = ("concrete", "dirt", "wood", "metal", "wall", "moving")
 FIELDS = frozenset({"map", "uid", "item", "surface", "try", "tick", "x", "y", "z", "settled"})
 MAX_COORD = 32768.0
 MAX_TRY = 1000
@@ -96,6 +100,7 @@ def _summary(track: _Track, surface: str) -> dict[str, object]:
     row: dict[str, object] = {
         "first_contact": contact,
         "x_travel": _travel(track),
+        "side_travel": round(path[-1 if contact is None else contact][1] - path[0][1], 2),
         "ticks": len(path) - 1,
         "settled": "yes" if track.settled else "no",
         "rebound": None,

@@ -2236,11 +2236,12 @@ void DropRemoveItem()
     }
 }
 
-// Holds the puppet at the point it settled, moving at the try's speed along its view.
+// Holds the puppet at the point it settled, moving at the try's speed along its view, or to its left
+// in a throw on the move.
 void DropHold(int client, float speed)
 {
     float velocity[3];
-    float yaw = DegToRad(DropYaw());
+    float yaw = DegToRad(DropYaw() + BounceMoveTurn(g_measureTry));
     velocity[0] = speed * Cosine(yaw);
     velocity[1] = speed * Sine(yaw);
     velocity[2] = 0.0;

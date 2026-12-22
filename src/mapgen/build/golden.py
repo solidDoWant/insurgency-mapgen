@@ -100,7 +100,11 @@ _LISTS = (
     ("door", ("door", "input"), ("opened", "open_seconds", "pass_seconds", "closes", "close_seconds")),
     ("door_shot", ("door",), ("bullets_pass",)),
     ("breakable", ("target", "cause"), ("broke", "health", "damage")),
-    ("grenade_bounce", ("item", "surface"), ("first_contact", "x_travel", "rebound", "wall_speed_kept", "settled")),
+    (
+        "grenade_bounce",
+        ("item", "surface"),
+        ("first_contact", "x_travel", "side_travel", "rebound", "wall_speed_kept", "settled"),
+    ),
     ("lean", ("stance", "lean"), ("ticks", "moved")),
     ("stance_ticks", ("weapon", "from", "to"), ("ticks",)),
     (
@@ -181,7 +185,7 @@ def flatten(document: Mapping[str, object]) -> dict[str, Value]:
     ``rack.WEAPON.SOURCE.VARIANT.ready|shot|first_shot``; ``rack_extra.WEAPON.SOURCE.draw_seconds|fire_seconds``;
     ``rack_kit.SOURCE.KIT.weapons|seconds``; ``grenade.WEAPON.MODE.COOK.from_pin|from_release|distance``;
     ``grenade_fuse.WEAPON.MODE.fuse_seconds|fuse_start``; ``grenade_cancel.WEAPON.INPUT.detonated|kept|seconds``;
-    ``grenade_bounce.ITEM.SURFACE.first_contact|x_travel|rebound|wall_speed_kept|settled``;
+    ``grenade_bounce.ITEM.SURFACE.first_contact|x_travel|side_travel|rebound|wall_speed_kept|settled``;
     ``grenade_death.WEAPON.dropped|offset|detonate|from_pin|fire|teammate_damage``;
     ``door.DOOR.INPUT.opened|open_seconds|pass_seconds|closes|close_seconds``; ``door_shot.DOOR.bullets_pass``;
     ``breakable.TARGET.CAUSE.broke|health|damage``;
