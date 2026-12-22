@@ -19,7 +19,7 @@ from mapgen.sim.level1blast import BlastTally
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env
 from mapgen.sim.teamchannels import CHANNELS
 from tests.sim.test_level1env import _config, _region_map, _tables
-from tests.sim.test_live_grenades import _facing, _stand, _throw
+from tests.sim.test_live_grenades import _facing, _listen, _stand, _throw
 
 OLD = int(RECENT_SECONDS / TICK) + 20
 CALLOUT_TICKS = round(CHANNELS.sighting_delay / TICK)
@@ -52,6 +52,7 @@ def _scene(
     # With no one in the area, the learners have no enemy to turn toward.
     _stand(env, 3, spot if crowd else np.asarray(spot) + np.array([3000.0, 500.0, 0.0]), 0.0, 0 if crowd else 1)
     _stand(env, 2, np.asarray(spot) + np.array([3000.0, 0.0, 0.0]), 0.0, 1)
+    _listen(env, landed_ago)
     return env
 
 
