@@ -57,7 +57,11 @@ def played() -> dict[str, Any]:
 
 
 def test_a_learner_standing_in_the_targets_sight_takes_damage(played: dict[str, Any]) -> None:
-    assert played["exposed"].all()
+    # The steps after the learner has died count nothing.
+    over = np.zeros_like(played["done"])
+    over[1:] = np.logical_or.accumulate(played["done"], axis=0)[:-1]
+    assert played["exposed"][~over].all()
+    assert not played["exposed"][over].any()
     total = played["taken"].sum(axis=0)
     assert (total > 0).any()
     # The health the learner reads is a full health less what it took.
@@ -133,26 +137,36 @@ def test_each_bots_rounds_land_on_the_side_the_other_shows() -> None:
     state, _ = level0env.reset(jax.random.key(3), replace(CONFIG, target_health=True))
     seen: dict[str, Any] = {}
 
-    def spy(*args: Any, hits: Any = None, **kwargs: Any) -> Any:
+    def spy(shooter: Any, away: Any, foe: Any, hits: Any, *args: Any, **kwargs: Any) -> Any:
         seen.setdefault("facing", []).append(hits.facing)
-        return motor_step(*args, hits=hits, **kwargs)
+        return land_rounds(shooter, away, foe, hits, *args, **kwargs)
 
     def facings(one: Any, action: Any) -> Any:
         seen.clear()
-        level0env._motor_phase(one, action)
-        return tuple(seen["facing"])
+        motion = level0env._motor_phase(one, action)
+        level0env._met(one, motion, motion.learner, motion.target)
+        return *seen["facing"], motion.learner.yaw
 
-    motor_step = level0env.motor_step
+    land_rounds = level0env.land_rounds
     yaws, body = np.linspace(-170.0, 170.0, BATCH, dtype=np.float32), np.linspace(10.0, 170.0, BATCH, dtype=np.float32)
     # Half of the targets have made no step yet.
     body[::2] = np.nan
     motors = state.motors._replace(yaw=state.motors.yaw.at[:, LEARNER].set(yaws).at[:, TARGET].set(5.0))
+    # The targets stand and aim at nothing.
+    here = motors.position[:, TARGET][:, None]
+    state = state._replace(
+        motors=motors,
+        target_body=jnp.asarray(body),
+        target_route=jnp.broadcast_to(here, state.target_route.shape),
+        target_sees=jnp.zeros(BATCH, bool),
+    )
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(level0env, "motor_step", spy)
+        patch.setattr(level0env, "land_rounds", spy)
         play = jax.vmap(facings, in_axes=(level0env.EPISODE_AXES, 0))
-        target, learner = play(state._replace(motors=motors, target_body=jnp.asarray(body)), idle_intents(BATCH))
-    # The learner's body is where it looks. The target's is where its last step left it, at first where it looks.
-    np.testing.assert_allclose(np.asarray(learner), yaws)
+        target, learner, looks = play(state, idle_intents(BATCH))
+    # The learner's body is where the motor leaves its view. The target's stays as it was, at first where it looks.
+    np.testing.assert_array_equal(np.asarray(learner), np.asarray(looks))
+    np.testing.assert_allclose(np.cos(np.radians(np.asarray(looks) - yaws)), 1.0, atol=1e-5)
     np.testing.assert_allclose(np.asarray(target), np.where(np.isnan(body), 5.0, body))
 
 

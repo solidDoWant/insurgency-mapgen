@@ -1205,6 +1205,61 @@ def _takes_off(state: MotorState, intent: IntentArrays, now: Any, *, on_ground: 
     return result
 
 
+class RoundsAway(NamedTuple):
+    """The rounds that a bot sends off in a step, before anybody asks what they meet. `motor_step` gives them as the
+    `landing` of a bot whose rounds land later (`lands_later`), and `land_rounds` lands them."""
+
+    view: Any  # 2: the yaw and pitch of the view, with the aim error of a bot that turns its own view
+    directions: Any  # S x 2: the same for each pellet, with its spread and the kicks before it
+    pellets: Any  # R x S: which pellets each round fires
+    trigger: Any  # whether the bot holds the trigger
+    reacted: Any  # whether it has had its reaction time on this target
+    shooting: Any  # whether it can fire at the target: no slide, no sprint, no ladder
+
+
+def land_rounds(  # noqa: PLR0917 - the pieces of one round
+    shooter: MotorState,
+    away: RoundsAway,
+    foe: Any,
+    hits: HitModel | None = None,
+    melee: Any = None,
+    through: Callable[[MotorState, Any, Any], Any] | None = None,
+) -> tuple[jax.Array, jax.Array]:
+    """Which of the R rounds `away` meet the bot at `foe`, and the hit group and damage (R x 2) of each. `shooter` is
+    the bot that fires, at the place that the rounds leave from. A swing is one round. `hits`, `melee` and `through`
+    are those of `motor_step`."""
+    distance = jnp.linalg.norm(foe - shooter.position)
+    yaw_t, pitch_t = look_at(shooter.position, foe)
+    # Without a hit model no damage is asked for, and a round hits by the same shape.
+    shape = plain_shape() if hits is None else hits
+    off_target = jnp.stack([_wrap(away.view[0] - yaw_t), away.view[1] - pitch_t])
+    # The share of a round's damage that the walls on its way leave (0: a wall stops it).
+    passed: Any = None
+    if through is not None:
+        end = foe + _beside(off_target, yaw_t, distance) + jnp.array([0.0, 0.0, 1.0]) * shape.aim_height
+        passed = through(shooter, end, away.trigger)
+    missed = jnp.array([-1.0, 0.0])
+    if melee is not None:
+        from mapgen.sim import bullet_damage  # noqa: PLC0415
+
+        touched = melee_hits(off_target[0], off_target[1], distance, melee[0])
+        if passed is not None:
+            touched = touched & (passed > 0.0)
+        chest = jnp.float32(bullet_damage.HIT_GROUPS.index("chest"))
+        landed = jnp.where(touched, jnp.stack([chest, jnp.asarray(melee[1], jnp.float32)]), missed)[None]
+        return (away.reacted & touched)[None], jnp.where(away.shooting, landed, missed).astype(jnp.float32)
+    if passed is not None:
+        before = shape.damage_factor
+        shape = shape._replace(damage_factor=passed if before is None else before * passed)
+    yaw_off, pitch_off = _wrap(away.directions[:, 0] - yaw_t), away.directions[:, 1] - pitch_t
+    each = jax.vmap(lambda y, p: landing_damage(shape, y, p, distance, yaw_t))(yaw_off, pitch_off)
+    landed = jax.vmap(pellet_sum, in_axes=(None, 0))(each, away.pellets)
+    if passed is not None:
+        landed = jnp.where(passed > 0.0, landed, missed)
+    # A round hits when it lands on a silhouette cell, the same shape that pays the damage.
+    return away.reacted & (landed[:, 0] >= 0), jnp.where(away.shooting, landed, missed)
+
+
 def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     state: MotorState,
     intent: IntentArrays,
@@ -1228,7 +1283,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     body_fits: Any = None,
     lean_blocked: Any = False,
     through: Callable[[MotorState, Any, Any], Any] | None = None,
-    foe: Any = None,
+    lands_later: bool = False,
     grounded: Any = True,
     water: Any = None,
     sights_seconds: Any = (0.0, 0.0),
@@ -1259,8 +1314,9 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     fires in a sprint (unless `sprint_shoot`), in a change into or out of prone, or once it has crawled for
     `CRAWL_LOWER_SECONDS`. A prone bot that holds the trigger does not move, so it can fire.
 
-    `foe` is where the opponent of the bot really is, for a bot whose `agents` hold what it knows: its rounds are
-    tested against `foe`, not against the place it aims at.
+    Its rounds are tested against the place that it aims at. With `lands_later` they are not tested: the caller moves
+    all bots to where the world lets them go and then lands the rounds with `land_rounds`. Until then `fired` only says
+    whether the bot can fire, and `landing` holds the `RoundsAway`.
 
     `through` gives the share of its damage that a round of the bot (its state after the move) keeps on the way to a
     point, for the walls between; 0 stops the round. It also gets whether the bot holds the trigger: without a round
@@ -1609,7 +1665,6 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     pellets_fired = _pellets_fired(turns, hits)
     if intent.view_change is None:
         yaw_l, pitch_l = look_at(new, lagged_point(track_times, track_points, now - state.tracking_lag))
-        yaw_t, pitch_t = look_at(new, target)
         dyaw = jnp.clip(_wrap(yaw_l + error[0] - state.yaw), -limit[0], limit[0])
         dpitch = jnp.clip(pitch_l + error[1] - state.pitch, -limit[1], limit[1])
         yaw = jnp.where(turning, state.yaw + turned(dyaw), state.yaw)
@@ -1624,7 +1679,6 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     else:
         # The bot turns its own view, within the turn limit of its state; it holds still while it reacts to a
         # new target. The target's error goes on the bullets, not on the view.
-        yaw_t, pitch_t = look_at(new, target)
         change = jnp.clip(jnp.asarray(intent.view_change, jnp.float32), -limit, limit)
         reacting = (kind != AIM_NONE) & ~turning
         change = jnp.where(reacting, 0.0, change)
@@ -1659,56 +1713,24 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     eye = (
         None if state.eye is None else next_eye(state.eye, intent.crouch | sliding, dt, prone, change_left, sights=lift)
     )
-    if foe is not None:
-        # The bot aims at where it believes the other one is; its rounds meet the one that is there.
-        target, distance = foe, jnp.linalg.norm(foe - new)
-        yaw_t, pitch_t = look_at(new, foe)
-    # Without a hit model no damage is asked for, and a round hits by the same shape.
-    shape = plain_shape() if hits is None else hits
-    # The share of a round's damage that the walls on its way leave (0: a wall stops it).
-    passed: Any = None
-    if through is not None:
-        shot_error = error if intent.view_change is not None else jnp.zeros(2, jnp.float32)
-        shooter = state._replace(position=new, yaw=yaw, lean_offsets=lean_offsets, eye=eye)
-        off_target = jnp.stack([_wrap(yaw + shot_error[0] - yaw_t), pitch + shot_error[1] - pitch_t])
-        aimed_at = shape.aim_height
-        end = target + _beside(off_target, yaw_t, distance) + jnp.array([0.0, 0.0, 1.0]) * aimed_at
-        passed = through(shooter, end, intent.fire)
     if prone_yaw is not None:
         prone_yaw = jnp.where(body_held, prone_yaw, yaw)
-    landing = None
-    if melee is not None:
-        from mapgen.sim import bullet_damage  # noqa: PLC0415
-
-        shot_error = error if intent.view_change is not None else jnp.zeros(2, jnp.float32)
-        touched = melee_hits(_wrap(yaw + shot_error[0] - yaw_t), pitch + shot_error[1] - pitch_t, distance, melee[0])
-        if passed is not None:
-            touched = touched & (passed > 0.0)
-        on_target = (turning & touched)[None]
-        swinging = intent.fire & ~sliding & ~banned & ~jnp.asarray(climbing, jnp.bool_) & (kind != AIM_NONE)
-        chest = jnp.float32(bullet_damage.HIT_GROUPS.index("chest"))
-        landed = jnp.stack([jnp.where(touched, chest, -1.0), jnp.where(touched, melee[1], 0.0)])[None]
-        landing = jnp.where(swinging, landed, jnp.array([float(-1), 0.0])).astype(jnp.float32)
-    else:
-        # Where the round lands, relative to the aim point: the view, the target's aim error and the bullets' turn.
-        shot_error = error if intent.view_change is not None else jnp.zeros(2, jnp.float32)
-        yaw_off = _wrap(yaw + shot_error[0] + turns.turn[:, 0] - yaw_t)
-        pitch_off = pitch + shot_error[1] + turns.turn[:, 1] - pitch_t
-        if passed is not None:
-            before = shape.damage_factor
-            shape = shape._replace(damage_factor=passed if before is None else before * passed)
-        each = jax.vmap(lambda y, p: landing_damage(shape, y, p, distance, yaw_t))(yaw_off, pitch_off)
-        landed = jax.vmap(pellet_sum, in_axes=(None, 0))(each, pellets_fired)
-        if passed is not None:
-            landed = jnp.where(passed > 0.0, landed, jnp.array([float(-1), 0.0]))
-        # A round hits when it lands on a silhouette cell, the same shape that pays the damage.
-        on_target = turning & (landed[:, 0] >= 0)
-        shooting = intent.fire & ~sliding & ~banned & ~jnp.asarray(climbing, jnp.bool_) & (kind != AIM_NONE)
-        landing = None if hits is None else jnp.where(shooting, landed, jnp.array([float(-1), 0.0]))
-    if one_round:
-        # No axis of rounds.
-        on_target = on_target[0]
-        landing = None if landing is None else landing[0]
+    # Where the rounds go: the view, the aim error of a bot that turns its own view, and the turn of each bullet.
+    view = jnp.stack([yaw, pitch]) + (error if intent.view_change is not None else jnp.zeros(2, jnp.float32))
+    free = ~sliding & ~banned & ~jnp.asarray(climbing, jnp.bool_)
+    away = RoundsAway(
+        view, view + turns.turn, pellets_fired, intent.fire, turning, intent.fire & free & (kind != AIM_NONE)
+    )
+    on_target: Any = jnp.bool_(True)
+    landing: Any = away
+    if not lands_later:
+        shooter = state._replace(position=new, yaw=yaw, lean_offsets=lean_offsets, eye=eye)
+        on_target, landing = land_rounds(shooter, away, target, hits, melee, through)
+        landing = landing if melee is not None or hits is not None else None
+        if one_round:
+            # No axis of rounds.
+            on_target = on_target[0]
+            landing = None if landing is None else landing[0]
     ready_at, wall_blocked, wall_check_at = state.weapon_ready_at, state.wall_blocked, state.wall_check_at
     can_fire: Any = True
     if ready_at is not None:
@@ -1739,7 +1761,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         primitive_since=since,
         primitive_hold=hold,
         origin=origin,
-        fired=intent.fire & on_target & ~sliding & ~banned & ~jnp.asarray(climbing, jnp.bool_) & can_fire,
+        fired=intent.fire & on_target & free & can_fire,
         track_times=track_times,
         track_points=track_points,
         reaction_time=state.reaction_time,

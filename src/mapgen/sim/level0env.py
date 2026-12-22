@@ -107,6 +107,7 @@ from mapgen.sim.jaxmotor import (
     idle_intents,
     is_behind,
     lagged_point,
+    land_rounds,
     limit_speed,
     look_at,
     motor_state,
@@ -3050,6 +3051,25 @@ def _through(state: Level0State, model: Any) -> dict[str, Any]:
     return {"through": passed}
 
 
+def _met(state: Level0State, motion: _Motion, learner: MotorState, target: MotorState) -> tuple[MotorState, MotorState]:
+    """`learner` and `target` with the rounds of the step landed. All players move first, and then each round meets the
+    other bot where the step has put it, in the stance and with the body it has there. The shooters turned their views
+    before that, towards the place that they knew."""
+    model = _episode_hits(state)
+    if model is not None:
+        before = jax.tree.map(lambda a: a[TARGET], state.motors)
+        model = model._replace(facing=body_yaw(target, before, state.target_body))
+    met, landing = land_rounds(
+        learner, learner.landing, target.position, model, _melee_of(state), **_through(state, model)
+    )
+    learner = learner._replace(fired=learner.fired & met, landing=landing)
+    theirs = None
+    if state.target_gun is not None:
+        theirs = _target_hits(state, body_stance(learner, motion.applied.crouch), aimed_body_yaw(learner))
+    met, landing = land_rounds(target, target.landing, learner.position, theirs, **_through(state, theirs))
+    return learner, target._replace(fired=target.fired & met, landing=landing)
+
+
 class _TargetRounds(NamedTuple):
     """What the target's gun does in a step: its state after it, the rounds it fires, and for each round that may leave
     (R) the health it takes from the learner and the pitch it sets the learner's view punch to (NaN: none). A shell
@@ -3159,10 +3179,6 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         applied = level0order.held_by_bipod(applied, before.bipod_stance, lowering["bipod_surface"])
     lowering |= _sights_fields(state)
     model = _episode_hits(state)
-    if model is not None:
-        model = model._replace(
-            facing=jnp.where(jnp.isnan(state.target_body), aimed_body_yaw(target), state.target_body)
-        )
     if state.recoil is not None and _melee_of(state) is None:
         # This step's bullets leave off the view by the weapon's spread, each with its own draw. The learner stands for
         # a puppet, whose bullets do not follow the aim punch.
@@ -3204,14 +3220,12 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         # An ordered peek holds for the order's hold; without orders it holds for the motor's default.
         peek_hold=None if state.order is None else resolved_order(state)[0].primitive_hold,
         climbing=False if state.climb_link is None else state.climb_link[LEARNER] >= 0,
-        melee=_melee_of(state),
         body_fits=_body_fits(state, before),
         grounded=True if state.fall_speed is None else state.fall_speed[LEARNER] == 0.0,
         water=water.depth(jnp, state.water[state.map_id], agents[LEARNER]),
+        lands_later=True,
         **lowering,
-        **_through(state, model),
         **_lean_room(state, before, applied),
-        foe=target.position,
     )
     walk = learner.walk
     learner = learner._replace(tracking_lag=before.tracking_lag, walk=None, motion=None)
@@ -3247,8 +3261,8 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         hits=target_hits,
         turns=target_turns,
         body_fits=_body_fits(state, target),
-        **_through(state, target_hits),
         water=water.depth(jnp, state.water[state.map_id], agents[TARGET]),
+        lands_later=True,
     )
     return _Motion(key, history, applied, lag, before, learner, target, crouch, style, walk)
 
@@ -3667,6 +3681,7 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
     learner_wanted, target_wanted = learner.position, target.position
     learner = learner._replace(position=positions[0])
     target = target._replace(position=positions[1])
+    learner, target = _met(state, motion, learner, target)
     velocity = (learner.position - before.position) / state.dt
     view_rate = jnp.stack([_wrap(learner.yaw - before.yaw), learner.pitch - before.pitch]) / state.dt
     last = state.route.shape[0] - 1
