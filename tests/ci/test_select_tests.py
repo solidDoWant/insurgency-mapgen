@@ -186,6 +186,44 @@ def test_a_sim_file_belongs_to_its_own_stage_only() -> None:
             assert st.master_selection(stage, changed) == []
 
 
+def test_a_file_that_moved_into_a_stage_since_its_last_pass_runs_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def git(*args: str) -> str:
+        identity = ["-c", "user.name=t", "-c", "user.email=t@t"]
+        return subprocess.run(
+            ["git", *identity, *args], cwd=tmp_path, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    sim, ci = tmp_path / "tests" / "sim", tmp_path / "tests" / "ci"
+    sim.mkdir(parents=True)
+    ci.mkdir()
+    (tmp_path / "Makefile").write_text("")
+    (ci / "file_seconds.json").write_text(
+        '{"tests/sim/test_a.py": 9, "tests/sim/test_b.py": 8, "tests/sim/test_c.py": 99}'
+    )
+    for name in "ab":
+        (sim / f"test_{name}.py").write_text("def test_x(): ...\n")
+    git("init", "-q")
+    git("add", ".")
+    git("commit", "-q", "-m", "base")
+    base = git("rev-parse", "HEAD")
+    # The longest file is new: it takes group 1, and pushes a and b one group on.
+    added = "tests/sim/test_c.py"
+    (tmp_path / added).write_text("def test_x(): ...\n")
+    groups = sg.shard(tmp_path)
+    assert groups[:3] == [["tests/sim/test_c.py"], ["tests/sim/test_a.py"], ["tests/sim/test_b.py"]]
+    monkeypatch.setattr(sc, "ROOT", tmp_path)
+    monkeypatch.setattr(st, "stage_tests", lambda stage: frozenset(groups[int(stage.partition("-")[2] or 1) - 1]))
+    monkeypatch.setattr(st, "reached_tests", lambda changed: {added})
+    assert st.master_selection("sim", [added], base) == [added]
+    assert st.master_selection("sim-2", [added], base) == ["tests/sim/test_a.py"]
+    assert st.master_selection("sim-3", [added], base) == ["tests/sim/test_b.py"]
+    assert st.master_selection("sim-4", [added], base) == []
+    # No test file of the shards changed, so none can have moved.
+    assert st.master_selection("sim-2", ["src/mapgen/sim/core.py"], base) == []
+
+
 @pytest.mark.parametrize(
     "file",
     [
