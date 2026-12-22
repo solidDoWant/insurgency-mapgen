@@ -36,7 +36,6 @@ def _first_shot_seconds(gun: Gun, fire_from: float) -> float:
     """Seconds from the reload press to the first round, with the trigger held from `fire_from` seconds on."""
     tables, g = _episode(gun)
     key = jax.random.PRNGKey(0)
-    sees = jnp.bool_(True)
     for step in range(int(10.0 / TICK)):
         now = step * TICK
         g, shots = level0guns.tick(
@@ -45,7 +44,6 @@ def _first_shot_seconds(gun: Gun, fire_from: float) -> float:
             unlimited=False,
             firing=jnp.bool_(now >= fire_from),
             reload=jnp.bool_(step == 0),
-            sees=sees,
             key=key,
         )
         if int(shots) > 0:
@@ -82,13 +80,11 @@ def _cancelled(cancel_at: float) -> tuple[Any, Any]:
             g,
             alive=one,
             aiming=~one,
-            sees=~one,
             live=one,
             tick=jnp.int32(1),
             target=jnp.zeros(1, jnp.int32),
             key=key,
             reload_request=jnp.asarray([step == 0]),
-            auto_reload=~one,
             cancel_reload=jnp.asarray([now >= cancel_at]),
         )
         kinds.append(int(g["kind"][0]))
@@ -146,7 +142,7 @@ def test_a_gun_fired_empty_with_the_trigger_held_does_not_reload_by_itself() -> 
     for step in range(100):
         # The trigger is down until three seconds after the last round, then nothing is pressed for three seconds.
         g, shots = level0guns.tick(
-            tables, g, unlimited=False, firing=jnp.bool_(step < 70), reload=jnp.bool_(False), sees=jnp.bool_(True),
+            tables, g, unlimited=False, firing=jnp.bool_(step < 70), reload=jnp.bool_(False),
             key=jax.random.PRNGKey(0),
         )  # fmt: skip
         fired += int(shots)

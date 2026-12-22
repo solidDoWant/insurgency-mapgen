@@ -22,8 +22,8 @@ from tests.sim.jax_support import ATTACK, DEFEND
 from tests.sim.support import with_rays_like_nav
 from tests.sim.test_level1env import _region_map, _tables
 
-RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty=3.0)
-PISTOL = Gun(cycle=0.2, magazine=8, spares=2, chamber=True, tactical=1.5, empty=2.0)
+RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty=3.0, rack=0.0)
+PISTOL = Gun(cycle=0.2, magazine=8, spares=2, chamber=True, tactical=1.5, empty=2.0, rack=0.0)
 # Areas 40 units long, so the agents at the centres of areas 1 and 2 stand 40 units apart.
 WIDTH = 40.0
 

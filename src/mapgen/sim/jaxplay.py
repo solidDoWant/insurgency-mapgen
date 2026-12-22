@@ -36,10 +36,11 @@ from mapgen.sim.guns import stock_spreads
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, run_together
 from mapgen.sim.jaxresupply import JaxResupply
 from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns, missing_racks
+from mapgen.sim.level0hook import ORDER_LATENCY, Level0Hook, latency_steps
 from mapgen.sim.loadout import Loadout, fixed, played_classes, sample
 from mapgen.sim.map import SimMap
 from mapgen.sim.sanity import DEFAULT_SANITY, JaxSanity, RoundFlags, SanitySettings
-from mapgen.sim.settings import EngagementParams
+from mapgen.sim.settings import DEFAULT_KNOBS, EngagementParams
 
 State = dict[str, Any]
 
@@ -148,7 +149,6 @@ def play(
     rate_scales: Mapping[int, float] | None = None,
     loadout_variety: bool = False,
     loadouts: Sequence[Loadout] | None = None,
-    racking: bool = False,
     weapon_spread: bool = False,
     armour: bool = False,
     aimed_zoom: bool = False,
@@ -158,8 +158,8 @@ def play(
 
     `reactions` (seconds) and `rate_scales` (kill-rate multipliers), by team, give a side its own values in
     the engagement model; a team they leave out keeps the shared reaction time and a multiplier of 1.
-    `loadout_variety` and `loadouts` choose each agent's kit; `racking`, `weapon_spread`, `armour` and
-    `aimed_zoom` turn on their features."""
+    `loadout_variety` and `loadouts` choose each agent's kit; `weapon_spread`, `armour` and `aimed_zoom`
+    turn on their features."""
     played = prepare(
         sim,
         policies,
@@ -176,7 +176,6 @@ def play(
         rate_scales=rate_scales,
         loadout_variety=loadout_variety,
         loadouts=loadouts,
-        racking=racking,
         weapon_spread=weapon_spread,
         armour=armour,
         aimed_zoom=aimed_zoom,
@@ -211,7 +210,6 @@ def prepare(
     bucket: Callable[[int], int] | None = None,
     loadout_variety: bool = False,
     loadouts: Sequence[Loadout] | None = None,
-    racking: bool = False,
     weapon_spread: bool = False,
     armour: bool = False,
     aimed_zoom: bool = False,
@@ -224,10 +222,10 @@ def prepare(
     `sampled_loadouts` draws for `seed`; otherwise the fixed kits of the engine baselines. The engagement model
     takes each agent's weapon and optic from its kit, and the agent observes the kit.
 
-    `racking` (the curriculum's racking switch) makes each gun wait its measured rack time after a spawn or
-    a resupply, and the scripted agents wait for it before they move out. A weapon with no measured rack
-    time plays with its class stand-in's (`mapgen.sim.kits.rack_stand_ins`); a weapon with neither refuses
-    the run (`JaxPlayError`, naming the weapons).
+    Every bot moves through the motor under the scripted level 0 (`mapgen.sim.level0hook.Level0Hook`), as in the
+    environments of levels 1 and 2, and holds level 0's gun: it waits its measured rack time after a spawn or a
+    resupply, and reloads only on an order. A weapon with no measured rack time plays with its class stand-in's
+    (`mapgen.sim.kits.rack_stand_ins`); a weapon with neither refuses the run (`JaxPlayError`, naming the weapons).
 
     `weapon_spread` (off by default) gives the measured weapons their spread cone and pellets
     (`mapgen.sim.guns.stock_spreads`): the played rounds stand for recordings of the stock
@@ -250,8 +248,8 @@ def prepare(
             raise JaxPlayError("the played round needs one loadout for each agent")
         weapons = [kit.primary for kit in loadouts]
         views = [kit.view() for kit in loadouts]
-    if racking and (missing := missing_racks(weapons)):
-        raise JaxPlayError(f"racking is on, but these weapons have no measured rack time: {', '.join(missing)}")
+    if missing := missing_racks(weapons):
+        raise JaxPlayError(f"these weapons have no measured rack time: {', '.join(missing)}")
     agents = [
         replace(spec, loadout=view) for spec, view in zip(spawn_agents(sim, attackers, defenders), views, strict=True)
     ]
@@ -269,7 +267,6 @@ def prepare(
         rate_scales=None if rate_scales is None else [rate_scales.get(t, 1.0) for t in teams],
         guns=kit_guns(weapons, stock_spreads(weapon_spread)),
         optics=[view.optic for view in views],
-        racking=racking,
         armour_rounds=np.broadcast_to(
             np.asarray([[group_factor(view.armour, g) for g in HIT_GROUPS] for view in views], np.float32),
             (rounds, len(views), len(HIT_GROUPS)),
@@ -280,6 +277,19 @@ def prepare(
         aimed_zoom=zoom if aimed_zoom or any(scoped) else None,
     )
     rules = JaxCheckpointRules(sim)
+    knobs = [
+        DEFAULT_KNOBS if reactions is None or t not in reactions else replace(DEFAULT_KNOBS, reaction_time=reactions[t])
+        for t in teams
+    ]
+    motor = Level0Hook(
+        hook,
+        ATTACK,
+        None,
+        (),
+        scripted_teams=sorted(set(teams)),
+        latency=latency_steps(ORDER_LATENCY, TICK),
+        knobs=knobs,
+    )
     watch = JaxSanity(sanity)
     batch = JaxBatch(
         sim,
@@ -288,7 +298,7 @@ def prepare(
         rounds=rounds,
         first_round=first_round,
         time_limit=rules.time_limit if time_limit is None else time_limit,
-        hooks=(hook, JaxResupply(), engage, rules, *probes, watch),
+        hooks=(motor, JaxResupply(), engage, rules, *probes, watch),
         ends_on_arrival=False,
         bucket=bucket,
     )

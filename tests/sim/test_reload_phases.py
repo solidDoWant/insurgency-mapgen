@@ -62,15 +62,12 @@ def _loop(tables: Any, state: Any, fire: Any, press: Any, key: Any) -> Any:
             g,
             alive=yes,
             aiming=held,
-            sees=yes,
             live=yes,
             tick=jnp.int32(1),
             target=jnp.zeros(count, jnp.int32),
             key=k,
             noise=QUIET,
             reload_request=asked,
-            auto_reload=False,
-            dry_reload=False,
         )
         return g, {name: g[name] for name in ("clip", "kind", "shots", "shot_at", "estimate", "mags")}
 
@@ -84,7 +81,7 @@ def _play(
     held where `fire(time)` says so. ``shot_time`` is each round's time from the press, NaN with none."""
     ticks = round(seconds / TICK)
     tables = gun_tables(played)
-    state = {k: jnp.asarray(v[0]) for k, v in gun_state(played, tables, 1, bursting=True).items()}
+    state = {k: jnp.asarray(v[0]) for k, v in gun_state(played, tables, 1).items()}
     state |= {"clip": jnp.asarray(clips, jnp.int32), "estimate": jnp.asarray(clips, jnp.float32)}
     times = np.arange(ticks) * TICK
     held = np.zeros((ticks, len(played)), bool) if fire is None else np.stack([[fire(t)] * len(played) for t in times])
@@ -246,7 +243,7 @@ def test_one_press_gives_one_reload_for_every_gun_with_the_trigger_held(gap: boo
     # The order's reload stays on until the reload is over (`mapgen.sim.level0order`).
     ticks = round(30.0 / TICK)
     tables = gun_tables(played)
-    state = {k: jnp.asarray(v[0]) for k, v in gun_state(played, tables, 1, bursting=True).items()}
+    state = {k: jnp.asarray(v[0]) for k, v in gun_state(played, tables, 1).items()}
     state |= {"clip": jnp.asarray(clips, jnp.int32), "estimate": jnp.asarray(clips, jnp.float32)}
     count = len(played)
 
@@ -259,15 +256,12 @@ def test_one_press_gives_one_reload_for_every_gun_with_the_trigger_held(gap: boo
             g,
             alive=yes,
             aiming=yes,
-            sees=yes,
             live=yes,
             tick=jnp.int32(1),
             target=jnp.zeros(count, jnp.int32),
             key=jax.random.key(0),
             noise=QUIET,
             reload_request=(tick == 0) | (before != NONE),
-            auto_reload=False,
-            dry_reload=False,
         )
         # A magazine reload only counts down, so more time left is a new one that began in the tick the old one ended.
         again = (g["kind"] != NONE) & ((before == NONE) | (~tables.by_round & (g["reload"] > left)))
@@ -281,7 +275,7 @@ def test_one_press_gives_one_reload_for_every_gun_with_the_trigger_held(gap: boo
 
 
 def test_a_bots_round_count_is_wrong_but_never_below_none() -> None:
-    gun = replace(_gun("weapon_m4a1"), spares=0)
+    gun = replace(_gun("weapon_m4a1"), spares=0, rack=0.0)
     count = 64
     tables = gun_tables([gun] * count)
     state = {k: jnp.asarray(v[0]) for k, v in gun_state([gun] * count, tables, 1).items()}
@@ -293,7 +287,6 @@ def test_a_bots_round_count_is_wrong_but_never_below_none() -> None:
             g,
             alive=yes,
             aiming=yes,
-            sees=yes,
             live=yes,
             tick=jnp.int32(1),
             target=jnp.zeros(count, jnp.int32),
@@ -331,7 +324,7 @@ def test_the_magazine_holds_what_the_game_gives(weapon: str, rounds: int) -> Non
 def test_a_semi_only_gun_fires_at_its_cycle_while_fire_is_on() -> None:
     weapons = sorted(w for w, g in guns.GUNS.items() if g.semi_only and not g.round_by_round)
     assert weapons
-    played = [replace(_gun(w), magazine=200, spares=0) for w in weapons]
+    played = [replace(_gun(w), magazine=200, spares=0, rack=0.0) for w in weapons]
     seen = _play(played, [200] * len(weapons), 5.0, fire=_always, press_at=99.0)
     for i, gun in enumerate(played):
         assert gun.played_cycle is not None

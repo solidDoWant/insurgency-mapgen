@@ -51,7 +51,6 @@ def _play(gun: Gun, trigger: Trigger, *, burst: bool) -> list[tuple[float, int]]
             unlimited=jnp.bool_(True),
             firing=firing,
             reload=jnp.bool_(False),
-            sees=jnp.bool_(True),
             key=key,
             burst=jnp.bool_(burst),
         )

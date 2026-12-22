@@ -18,7 +18,7 @@ from mapgen.sim.level1env import Action, Level1Config, Level1Env, Observation
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.test_level1env import _goto, _region_map, _tables
 
-RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty=3.0)
+RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty=3.0, rack=0.0)
 
 # How a run was played: where everyone ended, who is hurt and when the round ended, from the batch's state; the kills
 # and the ammunition, from the engagement's.

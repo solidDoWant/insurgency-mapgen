@@ -1,8 +1,7 @@
-"""The engagement model plays level 0's gun when asked: its racking, its bursts, no reload that starts by itself."""
+"""The engagement model plays level 0's gun in every level: its racking, its bursts, no reload that starts by itself."""
 
 from __future__ import annotations
 
-import functools
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -13,8 +12,6 @@ from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
 from mapgen.sim.guns import TICK_RATE, Gun
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
-from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env
-from mapgen.sim.screen import load_sim_map
 from mapgen.sim.settings import DEFAULT_AMMO_NOISE
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 
@@ -25,12 +22,10 @@ RIFLE = Gun(cycle=0.08, magazine=5, spares=3, chamber=True, tactical=2.0, empty=
 BURSTER = replace(RIFLE, magazine=30, cycle=0.1, burst_rounds=3, burst_delay=0.5, burst_only=True)
 
 
-def _duel(gun: Gun, *, level0: bool) -> JaxBatch:
+def _duel(gun: Gun) -> JaxBatch:
     """An attacker with a defender in sight; nobody dies (the rate scale is 0)."""
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))]
-    engagement = JaxEngagement(
-        ["rifle", "rifle"], reactions=[0.1] * 2, rate_scales=[0.0] * 2, guns=[gun, gun], level0_guns=level0
-    )
+    engagement = JaxEngagement(["rifle", "rifle"], reactions=[0.1] * 2, rate_scales=[0.0] * 2, guns=[gun, gun])
     return JaxBatch(
         corridor_map(), agents, seed=3, rounds=1, time_limit=60.0, hooks=(engagement,), ends_on_arrival=False
     )
@@ -46,20 +41,15 @@ def _steps(batch: JaxBatch, ticks: int) -> list[dict[str, Any]]:
 
 
 def test_a_dry_gun_stays_dry_without_a_reload_request() -> None:
-    states = _steps(_duel(RIFLE, level0=True), 400)
+    states = _steps(_duel(RIFLE), 400)
     assert states[-1]["clip"][0] == 0
     assert int(states[-1]["shots"][0]) == 0
     assert all(int(s["kind"][0]) == 0 for s in states)
     assert sum(int(s["shots"][0]) for s in states) == RIFLE.magazine
 
 
-def test_the_default_engagement_still_reloads_a_dry_gun_by_itself() -> None:
-    states = _steps(_duel(RIFLE, level0=False), 400)
-    assert any(int(s["kind"][0]) != 0 for s in states)
-
-
 def test_a_reload_request_on_a_dry_gun_takes_the_empty_reload_time() -> None:
-    batch = _duel(RIFLE, level0=True)
+    batch = _duel(RIFLE)
     states = _steps(batch, 400)
     assert states[-1]["clip"][0] == 0
     batch.state["reload_request"] = np.ones((1, 2), bool)
@@ -71,36 +61,22 @@ def test_a_reload_request_on_a_dry_gun_takes_the_empty_reload_time() -> None:
 
 
 def test_the_first_shot_waits_for_the_rack() -> None:
-    states = _steps(_duel(RIFLE, level0=True), 200)
+    states = _steps(_duel(RIFLE), 200)
     first = next(float(s["shot_at"][0]) for s in states if s["shots"][0] > 0)
     assert first >= RACK - TICK
 
 
 def test_a_burst_only_gun_fires_one_burst_for_a_held_trigger() -> None:
-    states = _steps(_duel(BURSTER, level0=True), 400)
+    states = _steps(_duel(BURSTER), 400)
     assert sum(int(s["shots"][0]) for s in states) == BURSTER.burst_rounds
-    plain = _steps(_duel(replace(BURSTER, burst_only=False, burst_rounds=0), level0=True), 400)
+    plain = _steps(_duel(replace(BURSTER, burst_only=False, burst_rounds=0)), 400)
     assert sum(int(s["shots"][0]) for s in plain) == BURSTER.magazine
 
 
 def test_the_count_error_has_no_under_fire_term() -> None:
-    on = JaxEngagement(["rifle"], guns=[RIFLE], level0_guns=True)
+    on = JaxEngagement(["rifle"], guns=[RIFLE])
     assert on.ammo_noise.under_fire == 0.0
     assert on.ammo_noise.shot == DEFAULT_AMMO_NOISE.shot
-    assert on.racking
-
-
-@functools.cache
-def _level2() -> Level2Env:
-    config = Level2Config(stage=LEVEL2_STAGES[1], attackers=3, defenders=3, rounds=2)
-    return Level2Env(load_sim_map(BSP), config, 5)
-
-
-def test_level2_bots_play_level0_guns() -> None:
-    env = _level2()
-    engagement = next(h for h in env.batch.hooks if isinstance(h, JaxEngagement))
-    assert engagement.level0_guns
-    assert engagement.racking
 
 
 def test_a_weapon_switch_ends_a_burst_under_way() -> None:
@@ -110,7 +86,7 @@ def test_a_weapon_switch_ends_a_burst_under_way() -> None:
 
     guns = [BURSTER, RIFLE]
     catalogue = gun_tables(guns)
-    state = {k: jnp.asarray(v)[0, :1] for k, v in gun_state(guns, catalogue, 1, bursting=True).items()}
+    state = {k: jnp.asarray(v)[0, :1] for k, v in gun_state(guns, catalogue, 1).items()}
     state = {
         **state,
         "queue": jnp.asarray([2], jnp.int32),
@@ -121,16 +97,16 @@ def test_a_weapon_switch_ends_a_burst_under_way() -> None:
         "stash_estimate": state["estimate"],
         "stash_racked": jnp.asarray([True]),
     }
-    kept = switch_guns(catalogue, state, jnp.asarray([False]), racking=True)
+    kept = switch_guns(catalogue, state, jnp.asarray([False]))
     assert int(kept["queue"][0]) == 2
     assert bool(kept["held"][0])
-    after = switch_guns(catalogue, state, jnp.asarray([True]), racking=True)
+    after = switch_guns(catalogue, state, jnp.asarray([True]))
     assert int(after["queue"][0]) == 0
     assert not bool(after["held"][0])
 
 
 def _fired_with(gun: Gun, **asks: bool) -> int:
-    batch = _duel(gun, level0=True)
+    batch = _duel(gun)
     for name, on in asks.items():
         batch.state[name] = np.array([[on, False]])
     return sum(int(s["shots"][0]) for s in _steps(batch, 40))

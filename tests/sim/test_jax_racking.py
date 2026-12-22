@@ -14,7 +14,6 @@ import pytest
 from mapgen.sim import loadout
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
-from mapgen.sim.features import Features
 from mapgen.sim.guns import GUNS, Gun
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from mapgen.sim.jaxplay import JaxPlayError, prepare
@@ -52,12 +51,10 @@ REACTION = 0.1
 DELAY_TICKS = round(15.0 / TICK)
 
 
-def _duel(*, racking: bool, resupply: bool = False, gun: Gun = RIFLE) -> JaxBatch:
+def _duel(*, resupply: bool = False, gun: Gun = RIFLE) -> JaxBatch:
     """An attacker in its spawn zone (area 1) and a defender in sight at area 10; nobody dies."""
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))]
-    engagement = JaxEngagement(
-        ["rifle", "rifle"], reactions=[REACTION] * 2, rate_scales=[0.0] * 2, guns=[gun, gun], racking=racking
-    )
+    engagement = JaxEngagement(["rifle", "rifle"], reactions=[REACTION] * 2, rate_scales=[0.0] * 2, guns=[gun, gun])
     hooks: tuple[Any, ...] = (JaxResupply(), engagement) if resupply else (engagement,)
     return JaxBatch(corridor_map(), agents, seed=3, rounds=1, time_limit=40.0, hooks=hooks, ends_on_arrival=False)
 
@@ -79,18 +76,18 @@ def _first_shot(states: list[dict[str, Any]], agent: int, after: int = 0) -> flo
     return next(float(s["shot_at"][agent]) for s in states[after:] if s["shots"][agent] > 0)
 
 
-def test_with_racking_the_first_shot_after_the_spawn_waits_for_the_rack_and_not_longer() -> None:
-    first = _first_shot(_steps(_duel(racking=True), 200), 0)
+def test_the_first_shot_after_the_spawn_waits_for_the_rack_and_not_longer() -> None:
+    first = _first_shot(_steps(_duel(), 200), 0)
     assert RACK - 1e-4 <= first <= RACK + TICK
 
 
-def test_without_racking_the_first_shot_comes_after_the_reaction_time_only() -> None:
-    first = _first_shot(_steps(_duel(racking=False), 200), 0)
+def test_a_gun_with_no_rack_time_to_wait_fires_after_the_reaction_time_only() -> None:
+    first = _first_shot(_steps(_duel(gun=replace(RIFLE, rack=0.0)), 200), 0)
     assert first < REACTION + 2 * TICK
 
 
 def test_the_end_of_the_first_draw_marks_the_gun_racked_and_the_agent_stops_waiting() -> None:
-    states = _steps(_duel(racking=True), 200)
+    states = _steps(_duel(), 200)
     shot = next(i for i, s in enumerate(states) if s["shots"][0] > 0)
     racked = next(i for i, s in enumerate(states) if s["racked"][0])
     assert racked in (shot - 1, shot)
@@ -101,7 +98,7 @@ def test_the_end_of_the_first_draw_marks_the_gun_racked_and_the_agent_stops_wait
 
 
 def test_a_resupply_unracks_the_gun_and_the_next_shot_waits_for_the_rack_again() -> None:
-    states = _steps(_duel(racking=True, resupply=True), DELAY_TICKS + 200)
+    states = _steps(_duel(resupply=True), DELAY_TICKS + 200)
     # The first resupply comes in the first tick, the next one DELAY_TICKS later.
     again = DELAY_TICKS
     assert states[again - 1]["racked"][0]
@@ -114,7 +111,7 @@ def test_a_resupply_unracks_the_gun_and_the_next_shot_waits_for_the_rack_again()
 
 
 def test_a_respawn_unracks_the_gun() -> None:
-    batch = _duel(racking=True)
+    batch = _duel()
     states = _steps(batch, 100)
     assert states[-1]["racked"][0]
     # It died and came back since the last tick: a respawn.
@@ -125,27 +122,26 @@ def test_a_respawn_unracks_the_gun() -> None:
     assert after["shots"][0] == 0
 
 
-def test_racking_refuses_a_gun_with_no_measured_rack_time() -> None:
+def test_the_engagement_refuses_a_gun_with_no_measured_rack_time() -> None:
     with pytest.raises(ValueError, match="rack"):
-        _duel(racking=True, gun=replace(RIFLE, rack=None))
-    _duel(racking=False, gun=replace(RIFLE, rack=None))
+        _duel(gun=replace(RIFLE, rack=None))
 
 
 def test_racked_rounds_give_the_same_bytes_for_the_same_seed() -> None:
     runs = []
     for _ in range(2):
-        states = _steps(_duel(racking=True, resupply=True), 400)
+        states = _steps(_duel(resupply=True), 400)
         runs.append(b"".join(s[k].tobytes() for s in states for k in sorted(s)))
     assert runs[0] == runs[1]
 
 
-def test_racking_with_a_weapon_that_has_no_rack_time_and_no_stand_in_refuses_the_run_and_names_it(
+def test_a_weapon_that_has_no_rack_time_and_no_stand_in_refuses_the_run_and_names_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     kits = [loadout.kit("template_sniper_insurgent")]
     monkeypatch.setitem(GUNS, kits[0].primary, replace(GUNS[kits[0].primary], rack=None))
     with pytest.raises(JaxPlayError, match=kits[0].primary):
-        prepare(corridor_map(), None, attackers=0, defenders=1, seed=0, rounds=1, racking=True, loadouts=kits)
+        prepare(corridor_map(), None, attackers=0, defenders=1, seed=0, rounds=1, loadouts=kits)
 
 
 def test_every_played_weapon_has_a_rack_time_measured_or_from_its_class_stand_in() -> None:
@@ -226,14 +222,8 @@ def test_the_rack_times_of_the_golden_weapons_are_their_measured_ready_times_aft
         assert GUNS[weapon].rack == values[f"rack.{weapon}.resupply.wait.ready"]
         # The gun also plays that time: its first shot after the spawn comes no sooner, and at most a tick later.
         ready = float(values[f"rack.{weapon}.give.wait.ready"])
-        first = _first_shot(_steps(_duel(racking=True, gun=GUNS[weapon]), round(ready / TICK) + 20), 0)
+        first = _first_shot(_steps(_duel(gun=GUNS[weapon]), round(ready / TICK) + 20), 0)
         assert ready - 1e-4 <= first <= ready + TICK, weapon
-
-
-def test_the_racking_switch_is_off_by_default_and_leaves_the_scenario_as_it_is() -> None:
-    assert Features().racking is False
-    scenario: Any = object()
-    assert Features(racking=True).apply(scenario) is scenario
 
 
 def _orders(fn: Any, state: Any, racking: bool) -> Any:

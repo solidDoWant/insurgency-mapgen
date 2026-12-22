@@ -15,7 +15,7 @@ from mapgen.sim import explosives
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import KINDS, ExplosiveCommand, ExplosiveFeatures
-from mapgen.sim.grenadeenv import RELEASE
+from mapgen.sim.grenadeenv import MOLOTOV_RELEASE, RELEASE
 from mapgen.sim.guns import GUNS
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from mapgen.sim.jaxexplosives import JaxExplosives
@@ -28,7 +28,7 @@ WEAPON = "weapon_m4a1"
 # The rifle was ready this long after a player took it in the hand (engine check, `rack.<weapon>.pickup.wait.ready`).
 GOLDEN = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text(encoding="utf-8"))
 DRAW = float(next(v["expected"] for v in GOLDEN["values"] if v["name"] == f"rack.{WEAPON}.pickup.wait.ready"))
-THROW_TICK = 12
+THROW_TICK = 40  # after the rack at the spawn
 
 
 def _shots(kind: str | None, *, held: int = 1, until: int = 150) -> list[int]:
@@ -56,14 +56,15 @@ def test_a_thrower_with_the_trigger_held_fires_only_once_its_gun_is_drawn(kind: 
     assert sum(shots[THROW_TICK - 3 : THROW_TICK - 1]) > 0
     fired = [i + 1 for i, n in enumerate(shots) if n > 0 and i + 1 > THROW_TICK]
     # The step that ends at `first * TICK` holds the first round.
-    ready = THROW_TICK * TICK + RELEASE[0] + DRAW
+    release = MOLOTOV_RELEASE if kind == "fire" else RELEASE[0]
+    ready = THROW_TICK * TICK + release + DRAW
     assert fired[0] * TICK >= ready - TICK / 2
     if kind != "flash":  # its own flash blinds the thrower for longer than that
         assert fired[0] * TICK <= ready + 2 * TICK
 
 
 def test_a_refused_throw_costs_no_gun_time() -> None:
-    assert _shots("frag", held=0, until=30) == _shots(None, until=30)
+    assert _shots("frag", held=0, until=60) == _shots(None, until=60)
 
 
 def _fires_and_throws(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:

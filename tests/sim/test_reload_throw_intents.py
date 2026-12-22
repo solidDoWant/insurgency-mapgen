@@ -24,7 +24,7 @@ from mapgen.sim.policy import PolicyFormatError
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.support import BACKENDS, new_batch
 
-RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty=3.0)
+RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty=3.0, rack=0.0)
 # The stock fuse of a frag (grenade_m67), in ticks.
 FRAG_FUSE = 40
 
@@ -130,7 +130,6 @@ class _Gun:
             self.state,
             alive=yes,
             aiming=no,
-            sees=no,
             live=yes,
             tick=self.tick,
             target=jnp.zeros(1, jnp.int32),
@@ -151,7 +150,7 @@ class _Gun:
 
 def test_a_reload_intent_reloads_with_the_guns_tactical_time() -> None:
     gun = _Gun(RIFLE, 12)
-    gun.step(reload_request=jnp.ones(1, jnp.bool_), auto_reload=jnp.zeros(1, jnp.bool_))
+    gun.step(reload_request=jnp.ones(1, jnp.bool_))
     assert int(gun.state["kind"][0]) == TACTICAL
     ticks = gun.ticks_to_finish() + 1
     assert abs((ticks - 1) * TICK - float(RIFLE.tactical or 0)) <= TICK / 2  # starts at the end of the asking tick
@@ -160,7 +159,7 @@ def test_a_reload_intent_reloads_with_the_guns_tactical_time() -> None:
 
 def test_a_reload_intent_on_a_dry_gun_takes_the_empty_time() -> None:
     gun = _Gun(RIFLE, 0, believed=5)
-    gun.step(reload_request=jnp.ones(1, jnp.bool_), auto_reload=jnp.zeros(1, jnp.bool_))
+    gun.step(reload_request=jnp.ones(1, jnp.bool_))
     assert int(gun.state["kind"][0]) == EMPTY
     ticks = gun.ticks_to_finish() + 1
     assert abs((ticks - 1) * TICK - float(RIFLE.empty or 0)) <= TICK / 2
@@ -169,7 +168,7 @@ def test_a_reload_intent_on_a_dry_gun_takes_the_empty_time() -> None:
 def test_a_reload_intent_is_masked_when_the_magazine_and_the_chamber_are_full() -> None:
     gun = _Gun(RIFLE, 31)
     for _ in range(5):
-        gun.step(reload_request=jnp.ones(1, jnp.bool_), auto_reload=jnp.zeros(1, jnp.bool_))
+        gun.step(reload_request=jnp.ones(1, jnp.bool_))
         assert int(gun.state["kind"][0]) == NONE
 
 
@@ -177,15 +176,12 @@ def test_a_reload_intent_is_masked_when_no_spare_magazine_is_left() -> None:
     gun = _Gun(RIFLE, 12)
     gun.state["mags"] = jnp.zeros_like(gun.state["mags"])
     for _ in range(5):
-        gun.step(reload_request=jnp.ones(1, jnp.bool_), auto_reload=jnp.zeros(1, jnp.bool_))
+        gun.step(reload_request=jnp.ones(1, jnp.bool_))
         assert int(gun.state["kind"][0]) == NONE
 
 
-def test_the_automatic_tactical_reload_runs_only_for_a_bot_that_allows_it() -> None:
-    scripted = _Gun(RIFLE, 12)
-    scripted.step()
-    assert int(scripted.state["kind"][0]) == TACTICAL
-    learned = _Gun(RIFLE, 12)
+def test_no_reload_starts_without_a_reload_intent() -> None:
+    gun = _Gun(RIFLE, 12)
     for _ in range(5):
-        learned.step(auto_reload=jnp.zeros(1, jnp.bool_))
-        assert int(learned.state["kind"][0]) == NONE
+        gun.step()
+        assert int(gun.state["kind"][0]) == NONE

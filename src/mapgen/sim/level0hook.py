@@ -44,6 +44,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax.core import Tracer
 
+from mapgen.model.navgraph import JUMP_HEIGHT, STEP_HEIGHT
 from mapgen.sim import bipod, kit_values, level0recoil, viewpunch, weightmotion
 from mapgen.sim import rays as ray_ring
 from mapgen.sim.constants import TICK
@@ -1246,18 +1247,16 @@ class Level0Hook:
         """Where each bot ends up moving from `start` toward `target` against the map; `toward` is the index of
         the area its route goes to (-1: none)."""
         if self.field is None:
-            # No collision mesh: the bot stays on the nav area under it, or between it and the area its route goes
-            # to, so it crosses an edge between two areas that do not touch.
-            xy = target[:, :2]
-            rect = batch._rects[batch.area_at(target)]
-            here = batch._rects[batch.area_at(start)]
-            ahead = batch._rects[jnp.maximum(toward, 0)]
-            joined = jnp.concatenate(
-                [jnp.minimum(here[:, :2], ahead[:, :2]), jnp.maximum(here[:, 2:], ahead[:, 2:])], axis=-1
-            )
-            rect = jnp.where((toward >= 0)[:, None], joined, rect)
-            xy = jnp.clip(xy, rect[:, :2], rect[:, 2:])
+            # No collision mesh: the bot stays on the nav areas (`on_nav`).
+            under = batch._rects[jnp.where(toward >= 0, batch.area_at(start), batch.area_at(target))]
+            ahead = jnp.where((toward >= 0)[:, None], batch._rects[jnp.maximum(toward, 0)], under)
+            xy = on_nav(target[:, :2], under, ahead)
             area = batch.area_at(jnp.concatenate([xy, target[:, 2:]], axis=-1))
+            # Nothing plays a jump here: a bot that reaches the edge of a higher area on its route stands on it, up
+            # to the height a player jumps. The nav has no edge up to a higher one but a ladder.
+            inside = ((xy >= ahead[:, :2]) & (xy <= ahead[:, 2:])).all(axis=-1) & (toward >= 0)
+            rise = batch._height_at(jnp.maximum(toward, 0), xy) - start[:, 2]
+            area = jnp.where(inside & (rise > STEP_HEIGHT) & (rise <= JUMP_HEIGHT), toward, area)
             return jnp.concatenate([xy, batch._height_at(area, xy)[:, None]], axis=-1)
         # The hull moves against the collision mesh, as in level 0's own environment: it stops at a wall, climbs at
         # most a stair step and falls down a drop.
@@ -1391,7 +1390,6 @@ class Level0Hook:
             "fire_semi": core["fire_semi"].at[p].set(semi & live),
             "reload_request": core["reload_request"].at[p].set(decide & reload),
             "reload_cancel": core["reload_cancel"].at[p].set(decide & (kind >= 0)),
-            "auto_reload": core["auto_reload"].at[p].set(False),
             "throw_request_kind": core["throw_request_kind"].at[p].set(jnp.where(decide, kind, -1)),
             "throw_request_area": core["throw_request_area"].at[p].set(jnp.where(decide, area, -1)),
         }
@@ -1446,6 +1444,19 @@ def _ladder_tables(batch: JaxBatch) -> EpisodeLadders | None:
         jnp.int32(areas),
         jnp.float32(TICK),
     )
+
+
+def on_nav(xy: Any, here: Any, ahead: Any) -> Any:
+    """The point nearest to `xy` (... x 2) that a bot with no collision mesh can stand on: in the area it is in
+    (`here`, a rectangle ... x 4), in the area its route goes to (`ahead`), or in the strip between the two, which
+    joins areas that do not touch. A bot that heads for the middle of `ahead` slides along its area's border to the
+    strip and never stops short of it."""
+    low, high = jnp.maximum(here[..., :2], ahead[..., :2]), jnp.minimum(here[..., 2:], ahead[..., 2:])
+    strip = jnp.concatenate([jnp.minimum(low, high), jnp.maximum(low, high)], axis=-1)
+    rects = jnp.stack([here, strip, ahead], axis=-2)
+    points = jnp.clip(xy[..., None, :], rects[..., :2], rects[..., 2:])
+    best = jnp.argmin(((points - xy[..., None, :]) ** 2).sum(axis=-1), axis=-1)
+    return jnp.take_along_axis(points, best[..., None, None], axis=-2)[..., 0, :]
 
 
 def _joined(first: IntentArrays, second: IntentArrays) -> IntentArrays:

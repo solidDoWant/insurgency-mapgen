@@ -3247,7 +3247,6 @@ def _target_round(state: Level0State, target: MotorState, key: jax.Array, expose
         unlimited=jnp.bool_(True),
         firing=state.target_sees & state.has_target,
         reload=jnp.bool_(False),
-        sees=exposed,
         key=jax.random.fold_in(key, 11),
     )
     reach = state.target_gun_table.cutoff[gun["kit"][0]]
@@ -3308,7 +3307,6 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
             firing=applied.fire if ready_at is None else applied.fire & (ready_at <= now + state.dt + SLACK),
             # The reload is the order's (a scripted test policy may still ask with its intent).
             reload=reload,
-            sees=visible & state.has_target,
             key=k_gun,
             switch=applied.switch,
             burst=burst,

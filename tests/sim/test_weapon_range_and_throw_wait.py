@@ -40,7 +40,7 @@ NO_ERROR = {
     "tracking_lag": (0.0, 0.0),
     "decision_noise": (0.0, 0.0),
 }
-GUN = guns.Gun(cycle=0.1, magazine=30, spares=2, chamber=False, tactical=1.0, empty=1.0)
+GUN = guns.Gun(cycle=0.1, magazine=30, spares=2, chamber=False, tactical=1.0, empty=1.0, rack=0.0)
 
 
 def test_each_gun_takes_its_own_range_from_the_theater() -> None:

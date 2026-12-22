@@ -735,11 +735,11 @@ class TeamObservations(NamedTuple):
     ammo_estimate: Any = None
     magazines: Any = None
     # P each: the rounds a full magazine of the gun in hand holds, and whether a reload is under way, for the rule by
-    # which a scripted bot orders its reloads (`mapgen.sim.jaxmotor.scripted_reload`); None where guns reload by
-    # themselves.
+    # which a scripted bot orders its reloads (`mapgen.sim.jaxmotor.scripted_reload`);
+    # None where the simulator has no guns.
     magazine_size: Any = None
     reloading: Any = None
-    # P: the player waits for its gun's rack after a spawn or a resupply; None where racking is off.
+    # P: the player waits for its gun's rack after a spawn or a resupply; None: nobody does.
     racking: Any = None
     # P: each player's own suppression level, 0 to 100; None where suppression is off.
     suppression: Any = None
@@ -785,12 +785,11 @@ def new_lives(observations: TeamObservations) -> Any:
 
 
 class TeamOrders(NamedTuple):
-    """`TeamCommands` for one round, P each: a `PathToArea` area id or -1 for "stop", a `STANCES` index,
-    the aimed agent or -1, and fire. `reload` (bool), `throw_kind` (an index into
-    `mapgen.sim.explosive_use.KINDS` or -1) and `throw_area` (a nav area id or -1) are the optional requests
-    of a learned policy. A policy that leaves `reload` `None` has guns that reload on their own, where the guns do that;
-    where they do not, a scripted policy orders its reloads (`mapgen.sim.jaxmotor.scripted_reload`). With no throw its
-    throws come from the explosive command table. `aim_group` (an index into
+    """`TeamCommands` for one round, P each: a `PathToArea` area id or -1 for "stop", a `STANCES` index, the aimed
+    agent or -1, and fire. `reload` (bool), `throw_kind` (an index into `mapgen.sim.explosive_use.KINDS` or -1)
+    and `throw_area` (a nav area id or -1) are the optional requests of a learned policy. Where a policy leaves
+    `reload` `None`, `JaxPolicies` orders the reloads of a scripted bot (`mapgen.sim.jaxmotor.scripted_reload`).
+    With no throw its throws come from the explosive command table. `aim_group` (an index into
     `mapgen.sim.bullet_damage.HIT_GROUPS`) is the part of the target a learned policy aims at; with the
     bullet-damage switch on, `None` keeps the chest. `weapon_switch` (bool) asks to swap the primary and the
     secondary (`mapgen.sim.jaxbatch.JaxEngagement`); `None` asks for no swap. `hurry_over` is the distance to its goal

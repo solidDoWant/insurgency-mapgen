@@ -13,12 +13,12 @@ from mapgen.sim.guns import Gun
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement, JaxPolicies, JaxTeam
 from mapgen.sim.policy import TeamObservations, TeamOrders
 from mapgen.sim.settings import AmmoNoise
-from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
+from tests.sim.jax_support import ATTACK, DEFEND, ReloadOrders, corridor_map
 
 # A gun that never has to reload inside the test, so only the shots move the count.
-DEEP = Gun(cycle=0.1, magazine=500, spares=0, chamber=False, tactical=2.0, empty=3.0)
+DEEP = Gun(cycle=0.1, magazine=500, spares=0, chamber=False, tactical=2.0, empty=3.0, rack=0.0)
 # A gun with ten rounds and no spare magazine.
-SMALL = Gun(cycle=0.1, magazine=10, spares=0, chamber=False, tactical=2.0, empty=3.0)
+SMALL = Gun(cycle=0.1, magazine=10, spares=0, chamber=False, tactical=2.0, empty=3.0, rack=0.0)
 
 
 def _duel(gun: Gun, noise: AmmoNoise, *, rounds: int, seconds: float = 20.0, hooks: tuple[Any, ...] = ()) -> JaxBatch:
@@ -32,7 +32,7 @@ def _duel(gun: Gun, noise: AmmoNoise, *, rounds: int, seconds: float = 20.0, hoo
         seed=7,
         rounds=rounds,
         time_limit=seconds,
-        hooks=(*hooks, engagement),
+        hooks=(*hooks, engagement) if hooks else (ReloadOrders(), engagement),
         ends_on_arrival=False,
     )
 
@@ -83,7 +83,7 @@ def test_a_gun_can_run_dry_while_the_agent_still_believes_it_has_rounds() -> Non
 
 
 def test_the_estimate_is_set_to_the_true_count_by_a_reload() -> None:
-    rifle = Gun(cycle=0.1, magazine=30, spares=3, chamber=False, tactical=2.0, empty=3.0)
+    rifle = Gun(cycle=0.1, magazine=30, spares=3, chamber=False, tactical=2.0, empty=3.0, rack=0.0)
     batch = _duel(rifle, AmmoNoise(1.0, 0.0, 0.0), rounds=1, seconds=60.0)
     seen = False
     for _ in range(400):
@@ -123,7 +123,7 @@ def test_policies_observe_the_estimate_and_the_magazines_not_the_true_count() ->
         )
         return orders, jnp.stack([obs.ammo_estimate, obs.magazines.astype(jnp.float32)])
 
-    rifle = Gun(cycle=0.1, magazine=30, spares=3, chamber=False, tactical=2.0, empty=3.0)
+    rifle = Gun(cycle=0.1, magazine=30, spares=3, chamber=False, tactical=2.0, empty=3.0, rack=0.0)
     teams = {ATTACK: JaxTeam(watch, lambda players: jnp.zeros((2, players)), jnp.float32(0))}
     batch = _duel(
         rifle, AmmoNoise(1.0, 0.0, 0.0), rounds=2, seconds=6.0, hooks=(JaxPolicies(corridor_map(), teams, [1]),)
@@ -152,7 +152,7 @@ def test_rounds_with_a_noisy_estimate_give_the_same_bytes_for_the_same_seed() ->
 
 def test_the_error_grows_with_time_without_shots_and_a_default_noise_has_no_time_term() -> None:
     assert AmmoNoise().per_second == 0.0
-    idle = Gun(cycle=0.1, magazine=500, spares=0, chamber=False, tactical=2.0, empty=3.0)
+    idle = Gun(cycle=0.1, magazine=500, spares=0, chamber=False, tactical=2.0, empty=3.0, rack=0.0)
 
     def spread(per_second: float, seconds: float) -> float:
         batch = _duel(idle, AmmoNoise(0.0, 0.0, 0.0, per_second), rounds=64, seconds=seconds)

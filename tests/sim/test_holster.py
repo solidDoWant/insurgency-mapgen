@@ -15,9 +15,7 @@ from mapgen.sim.jaxguns import agent_tables, gun_tables, switch_seconds
 def _switch(out: Gun, new: Gun) -> float:
     catalogue = gun_tables([out, new])
     return float(
-        switch_seconds(
-            agent_tables(catalogue, np.array([0])), agent_tables(catalogue, np.array([1])), racked=True, racking=False
-        )[0]
+        switch_seconds(agent_tables(catalogue, np.array([0])), agent_tables(catalogue, np.array([1])), racked=True)[0]
     )
 
 

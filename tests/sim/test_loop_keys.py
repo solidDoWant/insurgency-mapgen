@@ -140,9 +140,7 @@ def _all_hooks() -> JaxBatch:
     weapons = ["weapon_m4a1", "weapon_m590", "weapon_m4a1"]
     hooks = (
         JaxExplosives(tables, [{"frag": 1, "smoke": 1}] * 3, features=ExplosiveFeatures(frag=True, smoke=True)),
-        JaxEngagement(
-            ["rifle"] * 3, guns=kit_guns(weapons), bullet_weapons=weapons, racking=True, suppression=True, drops=True
-        ),
+        JaxEngagement(["rifle"] * 3, guns=kit_guns(weapons), bullet_weapons=weapons, suppression=True, drops=True),
         JaxSightMemory(3),
         JaxResupply(),
         JaxSpawnProtection(ROUND_SERVER),

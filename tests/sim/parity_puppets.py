@@ -300,7 +300,7 @@ def level1() -> Puppets:
     mine = kit[:, 0]
     # The world gave every gun its state at the spawn, and it stays: a rule reads it. A puppet's own gun gets the state
     # that a spawn gives that gun. Only a puppet that starts with its gun ready skips the rack.
-    own = jaxguns.gun_state([p.gun for p in PUPPETS.values() if p.gun is not None], custom, 1, racking=True)
+    own = jaxguns.gun_state([p.gun for p in PUPPETS.values() if p.gun is not None], custom, 1)
     mags = np.pad(np.asarray(held["gun_mags"]), ((0, 0), (0, 0), (0, slots - held["gun_mags"].shape[2])))
     mags[rows, 0] = np.pad(own["mags"][0], ((0, 0), (0, slots - own["mags"].shape[2])))
     held |= {"gun_kit": kit, "gun_mags": mags}

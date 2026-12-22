@@ -110,7 +110,7 @@ def _stage(obs: TeamObservations) -> jax.Array:
 
 
 def _racking(obs: TeamObservations) -> jax.Array:
-    """P: who waits for its gun's rack (none where the batch has racking off)."""
+    """P: who waits for its gun's rack (none where the observation does not say)."""
     if obs.racking is None:
         return jnp.zeros(obs.alive.shape, bool)
     return jnp.asarray(obs.racking)
