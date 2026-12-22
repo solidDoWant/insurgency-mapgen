@@ -179,8 +179,8 @@ def test_the_scripted_commander_destroys_the_cache_also_after_its_team_used_up_i
 
 
 def test_the_scripted_commander_destroys_the_cache_with_charges_alone(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Every area of the fixture is in the blast, so the bots do not wait here until they are out of it. The switch is off
-    # before the environment is built: a compiled step is kept under the settings that its hooks have then.
+    # Every area of the fixture is in the blast, so the bots do not wait here until they are out of it. The switch is
+    # off before the environment is built: a compiled step is kept under the settings that its hooks have then.
     monkeypatch.setattr(JaxExplosives, "charge_hold", property(lambda _: False, lambda *_: None), raising=False)
     env = _env(seconds=60.0, floor=True, kit=(("c4", 1),))
     env.play(scripted_commander(env.sim_map, tables=env.tables), seconds=60.0)
