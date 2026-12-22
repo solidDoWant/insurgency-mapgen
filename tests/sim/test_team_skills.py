@@ -12,6 +12,7 @@ import pytest
 
 from mapgen.sim import ledger
 from mapgen.sim.healthbit import HURT, UNHURT
+from mapgen.sim.jaxsightmemory import NEVER
 from mapgen.sim.level1env import LEARNER_TEAM, Level1Env
 from mapgen.sim.settings import HealthNoise, SettingsError
 from mapgen.sim.skillknobs import KNOB_BY_NAME, TeamSkills
@@ -186,3 +187,49 @@ def test_a_held_sighting_is_not_drawn_again_while_it_lasts() -> None:
         seen.append(np.asarray(env.observation().ally_sees_enemy)[:, 1, 0])
     assert all(np.array_equal(row, seen[0]) for row in seen)
     assert int(np.stack([np.asarray(env.observation().ally_sees_enemy)[:, (j + 1) % 4, j] for j in range(4)]).sum()) > 0
+
+
+def _slot_filled_after(skills: TeamSkills) -> tuple[np.ndarray, np.ndarray, list[float]]:
+    """Learner 0 alone sees one enemy, for one tick. R: the ticks until the enemy slot of learner 1 holds it (-1 for
+    never) and until the callout is heard, and the ages that the slot then gives."""
+    env = _env(MANY, team_skills=skills)
+    team = np.asarray(env.batch.team)
+    speaker, enemy = int(np.flatnonzero(team == LEARNER_TEAM)[0]), int(np.flatnonzero(team != LEARNER_TEAM)[0])
+    memory = env.batch.hook_state[env.batch.hooks.index(env._memory)]
+    look = np.full_like(np.asarray(memory["last_tick"]), NEVER)
+
+    def record() -> None:
+        # The players of this stage may see each other: the memory holds the one look only.
+        kept = env.batch.hook_state[env.batch.hooks.index(env._memory)]
+        env.batch.hook_state[env.batch.hooks.index(env._memory)] = {**kept, "last_tick": look.copy()}
+        real()
+
+    real, env._record = env._record, record  # type: ignore[method-assign]
+    env.step(None)
+    seen_at = int(env.batch.tick) + 1
+    look[:, speaker, enemy] = seen_at
+    filled, heard = (np.full(env.config.rounds, -1) for _ in range(2))
+    ages: list[float] = []
+    for after in range(35):
+        env.step(None)
+        obs = env.observation()
+        known = np.asarray(obs.enemy_known)[:, 1].any(axis=-1)
+        ages += [round(float(age), 3) for age in np.asarray(obs.enemy_seen_ago)[known & (filled < 0), 1].max(axis=-1)]
+        filled = np.where(known & (filled < 0), after, filled)
+        told = np.asarray(obs.ally_sees_enemy)[:, 1, 0]
+        heard = np.where(told & (heard < 0), after, heard)
+    return filled, heard, ages
+
+
+def test_a_missed_callout_does_not_fill_a_teammates_enemy_slot() -> None:
+    filled, heard, ages = _slot_filled_after(TeamSkills(callout_chance=0.0))
+    assert (filled == -1).all()
+    assert (heard == -1).all()
+    assert not ages
+
+
+def test_a_callout_fills_the_enemy_slot_when_it_arrives_with_the_age_of_the_look() -> None:
+    filled, heard, ages = _slot_filled_after(TeamSkills(callout_chance=1.0, callout_delay=1.5, callout_jitter=1.0))
+    assert np.array_equal(filled, heard)
+    assert (filled >= 5).all()
+    assert ages == pytest.approx(sorted(filled * 0.1), abs=0.01)

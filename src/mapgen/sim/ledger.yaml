@@ -875,7 +875,7 @@ rows:
   - id: perception.callout_habits
     rule: "A teammate's sighting is not always called out, a call takes a varying time, and a marked place is not exact."
     source: model_choice
-    value: "Not measured: a recorded round has no voice or radio events. `team.callout_chance` 0.5. `team.callout_delay` 1.5 s with `team.callout_jitter` 1.5 s, so a call arrives after 0 to 3 s. Chance and delay are drawn once for each sighting. A sighting starts with the first enemy in sight and ends with the last. `team.mark_noise` 128 units on each coordinate. A chance of 1 with a jitter of 0 gives the exact channel."
+    value: "Not measured: a recorded round has no voice or radio events. `team.callout_chance` 0.5. `team.callout_delay` 1.5 s with `team.callout_jitter` 1.5 s, so a call arrives after 0 to 3 s. Chance and delay are drawn once for each sighting. A sighting starts with the first enemy in sight and ends with the last. The same callout fills the enemy slots of the teammates: a missed one fills none, and a late one fills them when it arrives, with the time and place of the look. `team.mark_noise` 128 units on each coordinate. A chance of 1 with a jitter of 0 gives the exact channel."
     implemented_at: [mapgen.sim.skillknobs.TeamSkills]
     engine_check: none
     parity_case: none

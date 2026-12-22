@@ -328,6 +328,7 @@ def _forget(env: Level1Env) -> None:
         state[f"{name}_position"][:] = 0.0
         state[f"{name}_tick"][:] = -1
     env.batch.hook_state[env.batch.hooks.index(env._memory)] = state
+    env._told_tick[:] = -1
 
 
 def _look(
@@ -338,6 +339,8 @@ def _look(
     state = _memory_state(env)
     for name in ("last", "arrived") if arrived else ("last",):
         state[f"{name}_position"][:, looker, seen], state[f"{name}_tick"][:, looker, seen] = position, tick
+    if arrived:
+        env._told_position[:, looker, seen], env._told_tick[:, looker, seen] = position, tick
     env.batch.hook_state[env.batch.hooks.index(env._memory)] = state
 
 

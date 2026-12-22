@@ -1534,7 +1534,16 @@ class Level1Env:
         # reaches its team at tick `t`. Any other value in a slot is an old one.
         skills = config.team_skills
         longest = round((skills.callout_delay + skills.callout_jitter) / TICK)
-        self._callouts = np.full((longest + 1, *np.asarray(self.batch.state["alive"]).shape), -1, np.int64)
+        shape = np.asarray(self.batch.state["alive"]).shape
+        self._callouts = np.full((longest + 1, *shape), -1, np.int64)
+        # The same ring, for what a callout tells: the tick of the look it tells of (D x R x P). For each of the last D
+        # ticks, it also holds which agents each agent saw (D x R x P x P) and where all agents stood.
+        self._called_look = np.full_like(self._callouts, NEVER)
+        self._looks = np.zeros((*self._callouts.shape, shape[1]), np.bool_)
+        self._places = np.zeros((*self._callouts.shape, 3), np.float32)
+        # R x P x P and R x P x P x 3: the newest look at each agent that each agent's callouts have told its team.
+        self._told_tick = np.full((*shape, shape[1]), NEVER, np.int32)
+        self._told_position = np.zeros((*shape, shape[1], 3), np.float32)
         # R x P: how often each player has died since the env began, also when a respawn followed.
         self.death_counts = np.zeros(np.asarray(self.batch.state["alive"]).shape, np.int32)
         # R x P: who killed each player that died in the last step, -1 for none (set by `step`).
@@ -1907,8 +1916,12 @@ class Level1Env:
         if self._history:
             last = self._history[-1]
             call = np.where(last.sees & last.alive, last.call, call)
+        slot = tick % len(self._callouts)
+        self._looks[slot] = np.asarray(memory["last_tick"]) == tick
+        self._places[slot] = np.asarray(state["positions"])
         self._call_out(tick, sees & np.asarray(state["alive"]), call)
         self._watch_mates(tick, sees, sees_mate)
+        self._hear_callouts(tick)
         grenade = None
         if self.config.live_grenades:
             world, in_sight = self._grenade_sight()
@@ -2042,6 +2055,18 @@ class Level1Env:
         delays = skills.callout_delay + skills.callout_jitter * (2.0 * call[1, rounds, players] - 1.0)
         due = tick + np.rint(delays / TICK).astype(np.int64)
         self._callouts[due % len(self._callouts), rounds, players] = due
+        self._called_look[due % len(self._callouts), rounds, players] = tick
+
+    def _hear_callouts(self, tick: int) -> None:
+        """Give each team what the callouts that arrive at `tick` tell: who the caller saw at its look, and where."""
+        rounds, players = np.nonzero(self._callouts[tick % len(self._callouts)] == tick)
+        look = self._called_look[tick % len(self._callouts), rounds, players]
+        slot = look % len(self._callouts)
+        newer = self._looks[slot, rounds, players] & (look[:, None] > self._told_tick[rounds, players])
+        self._told_tick[rounds, players] = np.where(newer, look[:, None], self._told_tick[rounds, players])
+        self._told_position[rounds, players] = np.where(
+            newer[..., None], self._places[slot, rounds], self._told_position[rounds, players]
+        )
 
     def _called_sightings(self, players: np.ndarray[Any, Any], now: int) -> np.ndarray[Any, Any]:
         """R x L: whether a sighting that each teammate called out reaches the others now."""
@@ -2607,7 +2632,7 @@ class Level1Env:
     def _remembered(self, players: np.ndarray[Any, Any], opponents: np.ndarray[Any, Any]) -> dict[str, Any]:
         """The enemy slots of each of `players`, newest sighting first (ties by agent number).
 
-        A sighting is the player's own, or a teammate's newest one that is at least `SHARE_DELAY` old.
+        A sighting is the player's own, or the newest one that a teammate's callout told (`_hear_callouts`).
         `enemy_in_sight` is true for an enemy the player itself sees now."""
         memory = self.batch.hook_state[self.batch.hooks.index(self._memory)]
         enemies = np.flatnonzero(opponents)
@@ -2615,10 +2640,10 @@ class Level1Env:
         where = np.asarray(memory["last_position"])[:, players][:, :, enemies]
         now = int(self.batch.tick)
         count = len(players)
-        told = np.asarray(memory["arrived_tick"])[:, players][:, :, enemies]  # what a teammate may pass on
-        told_where = np.asarray(memory["arrived_position"])[:, players][:, :, enemies]
+        told = self._told_tick[:, players][:, :, enemies]
+        told_where = self._told_position[:, players][:, :, enemies]
         own = np.eye(count, dtype=bool)[None, :, :, None]
-        # R x P (hearer) x P (teller) x E: the hearer's own sighting, or a teammate's that has had time to arrive.
+        # R x P (hearer) x P (teller) x E: the hearer's own sighting, or one that a teammate called out.
         heard = np.where(own, tick[:, None, :, :], told[:, None, :, :])
         teller = np.argmax(heard, axis=2)  # the first teller on a tie
         last = np.take_along_axis(heard, teller[:, :, None, :], axis=2)[:, :, 0]
