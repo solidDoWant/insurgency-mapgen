@@ -178,7 +178,9 @@ def _field_with_doors(
     )
     gates = gates_of(sim, (*box[:2], span[0]), (*box[2:], span[1]))
     if gates is None:
-        return breakage.with_breakables(built, breakage.breakables_of(sim, mesh, triangles, built, span), breakage.places_of(sim))
+        return breakage.with_breakables(
+            built, breakage.breakables_of(sim, mesh, triangles, built, span), breakage.places_of(sim)
+        )
     bare = hullroutes.without_doors(sim, mesh)
     open_mesh = hullfield.mesh_triangles(bare, materials=bare.face_materials)
     if cover is not None:

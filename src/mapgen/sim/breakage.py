@@ -39,9 +39,9 @@ import numpy.typing as npt
 
 from mapgen.analyze.doors import GLASS_SURFACE_CLASSES, read_items
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.model.bsp_entities import read_bsp_entities
+from mapgen.model.bsp_entities import merge_script_entities, read_bsp_entities
 from mapgen.model.bsp_file import open_bsp
-from mapgen.model.mapscript import merge_script_entities, read_map_script
+from mapgen.model.mapscript import read_map_script
 from mapgen.model.nav import read_nav
 from mapgen.model.objectives import build_objective_graph
 from mapgen.sim import hullfield, jumping
@@ -552,8 +552,8 @@ def fallen_at(
 ) -> npt.NDArray[np.bool_]:
     """S x 2 x D: which walls the objectives have broken in each of the `played` stages, before its own objective is
     taken and after. `falls` are the stages of the map that break them (D, `Breakables.falls`) and `places` the
-    objectives of those stages (`places_of`). A round may play a part of them: a stage that it leaves out counts as taken
-    once a later one is played."""
+    objectives of those stages (`places_of`). A round may play a part of them: a stage that it leaves out counts as
+    taken once a later one is played."""
     out = np.zeros((len(played), 2, len(falls)), np.bool_)
     for i, stage in enumerate(played):
         own = _place(stage)
@@ -880,9 +880,9 @@ def breakables_in(field: HullField | None) -> Breakables | None:
 
 __all__ = [
     "BLASTED",
-    "BY_OBJECTIVE",
     "BREAK_DB",
     "BREAK_VOLUME",
+    "BY_OBJECTIVE",
     "FACTORS",
     "FAR",
     "GRENADE_DAMAGE",

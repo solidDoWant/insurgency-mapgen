@@ -1198,7 +1198,7 @@ class JaxBatch:
         self._clear_solids = False
         # What breaks on the map (`mapgen.sim.breakage`), None when nothing does.
         self._breaking = jax.tree.map(jnp.asarray, breakage.of_field(hull_field))
-        self.places: tuple[Any, ...] = getattr(hull_field, "places", ())
+        self._places_of_map: tuple[Any, ...] = getattr(hull_field, "places", ())
         whole = self._breaking is None
         self._blast_grid = None if hull_field is None else blast_grid_of(hull_field, panes=whole)
         if hull_field is not None:
@@ -1685,6 +1685,12 @@ class JaxBatch:
     def breaking(self) -> breakage.Breakables | None:
         """What breaks on the map (`mapgen.sim.breakage`), None when nothing does."""
         return self._breaking
+
+    def falling(self, stages: Sequence[Any]) -> Any:
+        """`breakage.fallen_at` of the map for a round of these `stages`; None when nothing on the map breaks."""
+        if self._breaking is None:
+            return None
+        return jnp.asarray(breakage.fallen_at(np.asarray(self._breaking.falls[0]), self._places_of_map, stages))
 
     def broken(self, s: State) -> Any:
         """D: which breakables of the map are broken in the round; None when nothing on it breaks."""
@@ -2648,7 +2654,7 @@ class JaxCheckpointRules:
                     table[i, j, : len(side)] = [g.index[p.area] for p in side]
                     points[i, j, : len(side)] = [p.point for p in side]
                 sizes[i, j] = len(side)
-        self._attacks = jnp.asarray(attacks)
+        self._attacks, self._fallen = jnp.asarray(attacks), batch.falling(self.stages)
         # Padded areas are in no zone; padded places lie past each stage's count and are never read.
         self._zone = jnp.asarray(batch.padded(zone, False, (1,)))
         self._places, self._sizes = jnp.asarray(batch.padded(table, 0, (2,))), jnp.asarray(sizes)
@@ -2661,9 +2667,6 @@ class JaxCheckpointRules:
                 for st in self.stages
             ]
         )
-        if batch.breaking is not None:
-            falls = np.asarray(batch.breaking.falls[0])
-            self._fallen = jnp.asarray(breakage.fallen_at(falls, batch.places, self.stages))
         i32 = jnp.int32
         self._last = jnp.asarray(count - 1, i32)
         # Ticks from the capture to each wave of a counterattack (an ordinary stage has one, the last stage two), to
@@ -2780,6 +2783,15 @@ class JaxCheckpointRules:
             "log_count": np.zeros(rounds, dtype=np.int32),
         }
 
+    def _walls_fall(self, core: State, own: State) -> State:
+        """The damage of what breaks on the map (`breaking_taken`) once the walls are gone that the map itself breaks
+        when an objective is taken (`breakage.fallen_at`). Empty when nothing on it breaks."""
+        if "breaking_taken" not in core:
+            return {}
+        stage = own["stage"]
+        gone = self._fallen[stage, (own["stage_done"][stage] >= 0).astype(jnp.int32)]
+        return {"breaking_taken": jnp.where(gone, jnp.inf, core["breaking_taken"])}
+
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
         stage, phase, progress = own["stage"], own["phase"], own["progress"]
         live = ~core["round_over"]
@@ -2847,11 +2859,8 @@ class JaxCheckpointRules:
             "counterattack": own["phase"] == _COUNTER,
             "objective_progress": own["progress"],
             "stages_done": (stage_done >= 0).sum().astype(jnp.int32),
+            **self._walls_fall(core, own),
         }
-        if "breaking_taken" in core:
-            # The walls that the map breaks when an objective is taken.
-            gone = self._fallen[own["stage"], (stage_done[own["stage"]] >= 0).astype(jnp.int32)]
-            core = {**core, "breaking_taken": jnp.where(gone, jnp.inf, core["breaking_taken"])}
         # A stage that moves on brings back all the dead, a wave of a counterattack a part of the dead defenders.
         wave = countering & ~held & ~retaken & (elapsed == self._wave_ticks[at]).any()
         defending = self._defending(own)
