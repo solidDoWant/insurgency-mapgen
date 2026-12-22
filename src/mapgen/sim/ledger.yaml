@@ -1668,10 +1668,10 @@ rows:
     owner: "#4029"
   - id: w43.explosive_counts
     rule: "Each agent carries a count per kind of explosive. A use takes one. With none it cannot use one."
-    source: model_choice
+    source: theater
     value: "level 2 kit: frag 1, smoke 1, launcher 1. A drawn kit brings its own counts (`mapgen.sim.kit_table`): one for each place that it fills, up to the theater `carry`. Levels 1 and 2 play the drawn kits."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
-    engine_check: none
+    engine_check: tests/sim/test_kit_draw.py::test_every_drawn_kit_keeps_the_prices_the_access_and_the_counts_of_the_theater
     parity_case: explosives_used
     used_by: [level1, level2]
     owner: "#4354, #4355"
@@ -2112,19 +2112,19 @@ rows:
     owner: "#3921"
   - id: w65.class_kits
     rule: "A player carries a class kit. A new gun asked for is held until the next respawn or resupply, then replaces the old one with a full kit."
-    source: model_choice
-    value: "stock class kits (22 classes, 25 weapons). With drawn kits (`mapgen.sim.jaxkits`) each life has a new kit: guns, ammunition, explosives, armour, weight and night vision goggles. Levels 1 and 2 play them, in training and in the exam. The live bot supply budget and the kit-change timing are interim. Level 0 reads only the weights of the kit table. The vest of a fixed class kit is one for each side or class (row `w11.magazines`); a drawn kit has the vest it bought."
+    source: theater
+    value: "stock class kits (22 classes, 25 weapons). With drawn kits (`mapgen.sim.jaxkits`) each life has a new kit: guns, ammunition, explosives, armour, weight and night vision goggles. Levels 1 and 2 play them, in training and in the exam. The moment of a kit change, at the next spawn or resupply, is the owner's decision on #50 and is not tested against the game. Level 0 reads only the weights of the kit table. The vest of a fixed class kit is one for each side or class (row `w11.magazines`); a drawn kit has the vest it bought."
     implemented_at: [mapgen.sim.kit_values.load]
-    engine_check: none
+    engine_check: tests/sim/test_kit_draw.py::test_every_drawn_kit_keeps_the_prices_the_access_and_the_counts_of_the_theater
     parity_case: unguarded
     used_by: [level0, level1, level2]
-    owner: "#50: signed as a model choice"
+    owner: "#50, #4346"
   - id: kit.supply_points
     rule: "Each weapon, upgrade and gear item costs supply points. A kit costs no more than the points of the round."
     source: theater
     value: "`weapon_cost`, `upgrade_cost` and `gear_cost` of the live theater. The points of a round are a named setting, 2 to 200, equal for both sides. A captured objective gives a player 1 more point in the game; the simulator keeps the points of a round fixed, because the most expensive drawn kit costs about 54 and checkpoint gives 120. The exam plays 2, 35 and 120 points apart. In a round about a cache one bot of the attackers holds an explosive or a fire that destroys one, in all its lives (model choice); fewer points than that costs are raised for both sides. The server's bots keep their kits."
     implemented_at: [mapgen.sim.kit_draw.problems]
-    engine_check: none
+    engine_check: tests/sim/test_kit_draw.py::test_every_drawn_kit_keeps_the_prices_the_access_and_the_counts_of_the_theater
     parity_case: kit_supply_points
     used_by: [level1, level2]
     owner: "#4346"
@@ -2133,7 +2133,7 @@ rows:
     source: theater
     value: "The live theater. Security classes can buy 44 primaries, the support class 52. The server's bots take their measured kits and pass no class rule."
     implemented_at: [mapgen.sim.live_classes.may_buy]
-    engine_check: none
+    engine_check: tests/sim/test_kit_draw.py::test_every_drawn_kit_keeps_the_prices_the_access_and_the_counts_of_the_theater
     parity_case: kit_class_access
     used_by: [level1, level2]
     owner: "#4346"
@@ -2149,9 +2149,9 @@ rows:
   - id: respawn.new_kit
     rule: "A respawn gives the whole kit again: a full gun with its magazines, the second gun, every grenade and a gun to rack. A reload, a burst and the reaction to an enemy start over. A death ends a flash. This holds also when the wave comes in the tick of the death."
     source: engine
-    value: "static read of the server library: `Spawn` calls `GiveDefaultItems`, which removes every item and gives the player's kit again. Every change of the player's state calls `ClearFlashbangScreenFade`. The batch marks a new life once each tick (`respawned`), from its respawn count."
+    value: "Static read of the server library, with no measured number: `Spawn` calls `GiveDefaultItems`, which removes every item and gives the player's kit again. Every change of the player's state calls `ClearFlashbangScreenFade`. The batch marks a new life once each tick (`respawned`), from its respawn count."
     implemented_at: [mapgen.sim.jaxbatch.JaxBatch]
-    engine_check: none
+    engine_check: tests/sim/test_new_life.py::test_a_respawned_bot_has_the_kit_and_the_eyes_of_a_bot_that_starts_the_round
     parity_case: unguarded
     used_by: [level1, level2]
     owner: "#4411"

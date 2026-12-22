@@ -54,6 +54,7 @@ tests/sim/test_motor_side_back_speed.py::test_straight_forward_side_and_back_wal
 tests/sim/test_motor_stamina.py::test_a_long_sprint_empties_the_bar_and_goes_on: "static read: `CINSPlayer::CanSprint` does not read the stamina"
 tests/sim/test_pellets.py::test_an_episode_fires_the_pellets_of_its_drawn_weapon: "the `bulletcount` of 4 buckshot in the TUG theater, 25, stated in the test"
 tests/sim/test_perception_reads.py::test_no_stock_map_turns_night_lighting_on: "the key `nightlighting` in the text files of the 13 stock maps"
+tests/sim/test_new_life.py::test_a_respawned_bot_has_the_kit_and_the_eyes_of_a_bot_that_starts_the_round: "static read of `Spawn` and `GiveDefaultItems`: every item is removed and the kit is given again"
 tests/sim/test_second_gun.py::test_a_switch_takes_the_measured_holster_and_draw_of_the_two_guns: "operator engine check of the weapon switch: holster and draw of four guns, stated in the test"
 tests/sim/test_spawn_points.py::test_players_start_at_random_spawn_points_and_never_two_at_one: "static read of `CSpawnSystem_Default::GetNextSpawnPoint` and `CINSRules::IsSpawnPointValid`: a random point, and none where a player's box does not fit"
 tests/sim/test_spawn_protection.py::test_a_shot_hurts_only_after_the_thirty_seconds: "static read of the default of `mp_spawnprotectontime`: 30, and a recorded round prints 30 s"
