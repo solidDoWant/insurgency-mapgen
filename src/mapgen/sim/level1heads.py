@@ -72,6 +72,9 @@ HEAD_SIZES: Final = {
     "switch": 2,
 }
 PICKUP_NONE: Final = 0  # the index of "none" in the pickup head; slot k is choice 1 + k
+# Whether a pickup order can take an item. No level presses use yet, so an ordered bot walks to the item and gets
+# nothing; until one does, the head may only choose "none", or a policy would learn that pickups are worth nothing.
+PICKUPS_PLAYED: bool = False
 RUN: Final = 1  # the index of "run" in the speed head
 SPRINT: Final = 2  # the index of "sprint" in the speed head
 _REL = FEATURES.index("rel_x")
@@ -202,8 +205,9 @@ def pickup_mask(item_known: Any, item_not_found: Any = None) -> Any:
 
 
 def _pickup_head_mask(obs: Observation, shape: tuple[int, ...]) -> Any:
-    """R x L x (1 + items): the pickup head's mask; with no known items in the observation, only "none"."""
-    if obs.item_known is None:
+    """R x L x (1 + items): the pickup head's mask; only "none" with no known items in the observation, and while no
+    level takes the item (`PICKUPS_PLAYED`)."""
+    if obs.item_known is None or not PICKUPS_PLAYED:
         return jnp.broadcast_to(jnp.arange(HEAD_SIZES["pickup"]) == PICKUP_NONE, (*shape, HEAD_SIZES["pickup"]))
     return pickup_mask(obs.item_known, obs.item_not_found)
 

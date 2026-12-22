@@ -10,7 +10,7 @@ Every part of this contract is behind `Level2Config.contract` and `Level1Config.
 
 The contract replaces these behaviours:
 
-- `goals_of` in `level2env.py` turns a posture into a scripted level-1 goal. Aggressive is `FOLLOW_ROUTE`. Cautious is `CLEAR_ROOM`. Hold and overwatch are `HOLD_ANGLE` with a 600-unit spread, nearest first. An overwatch watches the goal of its synced group, else the goal of the nearest other group. That fallback is a scripted choice.
+- The posture path of level 2 is gone. `Level1Config.contract` and `Level2Config.contract` are on by default, and level 2 has no other order encoding.
 - Nothing from level 2 sets the urgency of level 1.
 - `sees_enemy` is a latch. `seen_enemy` is set at the first sight in the round and never cleared. It holds no position.
 - `_allowed_utility` checks the true item count of each bot.
@@ -62,7 +62,7 @@ The order is one goal-like row in the observation of level 1: the kind (one-hot)
 
 ### 1.5 Postures go
 
-The posture table of level 2 becomes: aggressive is urgency 1. Cautious is urgency 0. Hold is the goal "hold X". Overwatch is "hold X" with the watch head set. Room clearing, "engage every enemy", the 600-unit spread, "nearest first" and the "nearest other group" watch fallback are removed.
+The posture table of level 2 is deleted. Room clearing, "engage every enemy", the 600-unit spread, "nearest first" and the "nearest other group" watch fallback are removed.
 
 ## 2. Status up: level 1 to level 2
 

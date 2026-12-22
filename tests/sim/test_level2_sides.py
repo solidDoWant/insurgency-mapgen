@@ -16,8 +16,6 @@ from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.level2env import (
     LEVEL2_STAGES,
     MAX_GROUPS,
-    POSTURE_AGGRESSIVE,
-    POSTURE_HOLD,
     CommanderObs,
     Level2Config,
     Level2Env,
@@ -31,6 +29,7 @@ from mapgen.sim.level2env import (
     start_time,
 )
 from mapgen.sim.map import SimMap
+from mapgen.sim.ordercontract import GOAL_HOLD, GOAL_TAKE
 from mapgen.sim.screen import load_sim_map
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
@@ -51,7 +50,7 @@ def _holder(env: Level2Env) -> Any:
     def policy(obs: CommanderObs) -> Orders:
         rounds, players = obs.alive.shape
         base = no_orders(players)
-        one = base._replace(area=jnp.full(players, zone, jnp.int32), posture=jnp.full(players, POSTURE_HOLD, jnp.int32))
+        one = base._replace(area=jnp.full(players, zone, jnp.int32), goal_kind=jnp.full(players, GOAL_HOLD, jnp.int32))
         orders: Orders = jax.tree.map(lambda x: jnp.broadcast_to(x, (rounds, *x.shape)), one)
         return orders
 
@@ -176,7 +175,7 @@ def test_team_spirit_blends_the_team_reward_with_the_groups_own_credit() -> None
 
 def _orders_in_groups(groups: list[int]) -> Orders:
     base = no_orders(3)
-    one = base._replace(group=jnp.asarray(groups, jnp.int32), posture=jnp.full(3, POSTURE_AGGRESSIVE, jnp.int32))
+    one = base._replace(group=jnp.asarray(groups, jnp.int32), goal_kind=jnp.full(3, GOAL_TAKE, jnp.int32))
     orders: Orders = jax.tree.map(lambda x: jnp.broadcast_to(x, (2, *x.shape)), one)
     return orders
 

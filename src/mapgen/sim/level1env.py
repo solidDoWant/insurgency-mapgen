@@ -324,7 +324,7 @@ class Level1Config:
     # Off: the fields are None and nothing changes. With it on, each bot also holds the order of level 2 or of the
     # task (`mapgen.sim.level1order`, given by `Level1Env.set_order`), and the observation gets its goal and utility
     # rows. The urgency is then the order's, an input of level 1 only, so the urgency switch must be off.
-    contract: bool = False
+    contract: bool = True
     # With the contract on: the chance that a teammate's `kit` report is lost on the team channel
     # (`mapgen.sim.kitreport`). The draw is the one a level-2 environment of the same seed makes for the same side.
     report_drop: float = 0.0

@@ -174,7 +174,7 @@ def test_the_run_writes_the_peak_memory_read_after_the_update(tmp_path: Path, mo
 
 
 def test_a_config_can_turn_the_heads_on() -> None:
-    level1, _ = level1run.settings_of({"kit_stats": True, "heads": True, "urgency": True})
+    level1, _ = level1run.settings_of({"kit_stats": True, "heads": True, "urgency": True, "contract": False})
     assert level1.heads
     assert level1.urgency
 

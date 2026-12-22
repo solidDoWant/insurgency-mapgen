@@ -66,7 +66,7 @@ The commander gives orders to groups. It never picks a named tactic (item 10). O
 
 **Candidate areas.** The goal and utility areas are picked from a list of at most 64 nav areas, made fresh at each decision by a fixed rule: the areas of the active objective, the hold candidates of the stock-defender rule (within `HOLD_MAX` of the objective, the 24 nearest), the waypoints of each considered route, the last known positions of enemies, and the team's spawn areas. The list is sorted by area id. The model points at one entry. The list is a primitive: it names places, not plans.
 
-**What level 2 tells level 1.** Level 2 gives each bot an order with these fields: a goal kind (none, move, take, hold or leave), a goal area, an urgency (0, 0.5 or 1), a route and an optional watch. The field tables are in [`level-contract.md`](level-contract.md). The old posture names map onto them: aggressive is urgency 1, cautious is urgency 0, hold is the goal "hold *X*", and overwatch is "hold *X*" with the watch set. No order names a room-clearing tactic, and no watch default exists. Level 1 reports a goal status and sighting events back to level 2 (see the contract page).
+**What level 2 tells level 1.** Level 2 gives each bot an order with these fields: a goal kind (none, move, take, hold or leave), a goal area, an urgency (0, 0.5 or 1), a route and an optional watch. The field tables are in [`level-contract.md`](level-contract.md). No order names a room-clearing tactic, and no watch default exists. Level 1 reports a goal status and sighting events back to level 2 (see the contract page).
 
 **Masks.** The knobs limit what the commander can say. A commander with `max_groups` 1 and no `sync` cannot split the team, so it cannot flank. "Fewer tactics" at a low tier follows from these limits, as item 10 says.
 
@@ -146,7 +146,7 @@ Rewards are outcomes only. The two sides are zero-sum: each term that one side g
 | An enemy life taken | +0.05 | all |
 | An own life lost, from any cause | −0.05 | all |
 
-In L2-a there is no objective, so the life terms are the whole reward. A friendly kill is an own life lost and nothing more: friendly fire is normal play (`phase-4.md`, Friendly fire). No term rewards an order, a route, a posture, a formation or a time spent anywhere. The discount is 0.995 per game second, so an outcome that comes sooner is worth more. Training uses PPO in JAX on the GPU, as Part 10 item 2 says.
+In L2-a there is no objective, so the life terms are the whole reward. A friendly kill is an own life lost and nothing more: friendly fire is normal play (`phase-4.md`, Friendly fire). No term rewards an order, a route, a formation or a time spent anywhere. The discount is 0.995 per game second, so an outcome that comes sooner is worth more. Training uses PPO in JAX on the GPU, as Part 10 item 2 says.
 
 **Team spirit.** A single commander already gets the team's reward. So the ramp of OpenAI Five applies to the credit of each group. Each group's heads learn from a blend: τ times the team reward plus (1 − τ) times the reward of the group's own members (their lives taken and lost, and an objective that one of them takes). τ starts at 0.2 at the start of L2-a, rises in a straight line to 1.0 at the end of L2-b, and stays at 1.0 after that.
 

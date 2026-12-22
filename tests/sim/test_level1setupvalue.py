@@ -21,7 +21,7 @@ from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.level1areanet import AreaNet
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env, Level1Episode
 from mapgen.sim.level1exam import ExamError, scripted_benchmark, skill_knobs
-from mapgen.sim.level1learned import flat_input
+from mapgen.sim.level1learned import network_input
 from mapgen.sim.level1trainer import policy_factory
 from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
@@ -50,7 +50,7 @@ def _env_obs() -> Any:
 @functools.cache
 def _params() -> Any:
     obs = _env_obs()
-    return AreaNet().init(jax.random.PRNGKey(0), obs.area_features, obs.area_mask, flat_input(obs))
+    return AreaNet().init(jax.random.PRNGKey(0), obs.area_features, obs.area_mask, network_input(obs))
 
 
 def _regions() -> list[SimMap]:
@@ -81,7 +81,7 @@ def test_step_zero_value_is_the_mean_value_of_the_live_learners() -> None:
     obs = _env_obs()
     moved = jnp.asarray(obs.position).at[1].add(900.0)
     obs = obs._replace(position=moved)
-    _, value = AreaNet().apply(_params(), obs.area_features, obs.area_mask, flat_input(obs))
+    _, value = AreaNet().apply(_params(), obs.area_features, obs.area_mask, network_input(obs))
     alive = np.asarray(obs.alive)
     expect = float(np.asarray(value)[alive].mean())
     assert alive.any()

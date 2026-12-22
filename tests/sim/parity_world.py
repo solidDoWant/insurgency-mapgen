@@ -259,13 +259,13 @@ def level2_env(source: RegionSource, start: Point, goal: Point, side: str = "att
     """Level 2's world with one bot of `side` spawned in the area of `start`, ordered aggressively to the area of `goal`
     by its commander. The enemy stands in the far corner."""
     from mapgen.sim.level2env import (  # noqa: PLC0415
-        POSTURE_AGGRESSIVE,
         UTILITY_NONE,
         Level2Config,
         Level2Env,
         Orders,
     )
     from mapgen.sim.map import SimObjective, SimStage, SimZone  # noqa: PLC0415
+    from mapgen.sim.ordercontract import GOAL_TAKE  # noqa: PLC0415
     from tests.sim.test_level2env import ONE  # noqa: PLC0415
 
     nav = source.sim
@@ -296,10 +296,13 @@ def level2_env(source: RegionSource, start: Point, goal: Point, side: str = "att
             one(0, jnp.int32),
             one(target, jnp.int32),
             one(-1, jnp.int32),
-            one(POSTURE_AGGRESSIVE, jnp.int32),
             one(0.0, jnp.float32),
             one(-1, jnp.int32),
             one(UTILITY_NONE, jnp.int32),
+            one(-1, jnp.int32),
+            one(GOAL_TAKE, jnp.int32),
+            one(1.0, jnp.float32),
+            one(-1, jnp.int32),
             one(-1, jnp.int32),
         ),
         side=side,  # ty: ignore[invalid-argument-type]

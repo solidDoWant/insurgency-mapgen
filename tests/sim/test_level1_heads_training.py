@@ -25,7 +25,8 @@ from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
-LEVEL1 = Level1Config(stage=LEVEL1_1V1.stage, rounds=2, episode_seconds=1.0, area_rows=6)
+# Contract off: with it on the order sets the urgency, and these tests train the urgency head.
+LEVEL1 = Level1Config(stage=LEVEL1_1V1.stage, rounds=2, episode_seconds=1.0, area_rows=6, contract=False)
 CONFIG = Level1TrainConfig(
     seed=5,
     iterations=1,

@@ -432,7 +432,7 @@ def run(
     config = replace(config or Level2Config(stage=LEVEL2_STAGES[stage_index]), rounds=rounds, time_limit=seconds)
     default_benchmark = benchmark is None
     if benchmark is None:
-        benchmark = functools.partial(scripted_commander, contract=config.contract)
+        benchmark = scripted_commander
     # The diagnostic needs the sighting events, so it runs only under the level contract.
     deaths = DeathLog() if config.contract else None
 

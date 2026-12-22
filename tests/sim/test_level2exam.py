@@ -310,17 +310,16 @@ def _two_maps() -> dict[str, SimMap]:
 
 
 def test_two_maps_with_a_death_log_play_in_workers_with_the_serial_bytes() -> None:
-    contract = dataclasses.replace(CONFIG, contract=True)
     reports = [
         level2exam.report_bytes(
             level2exam.run(
                 None,
-                policy_for=functools.partial(scripted_commander, contract=True),
+                policy_for=scripted_commander,
                 maps=_two_maps(),
                 inference_p99_ms=BUDGET_OK,
                 rounds=1,
                 seconds=12.0,
-                config=contract,
+                config=CONFIG,
                 workers=workers,
             )
         )
@@ -331,7 +330,7 @@ def test_two_maps_with_a_death_log_play_in_workers_with_the_serial_bytes() -> No
 
 
 def test_the_defend_exam_played_in_workers_has_the_serial_bytes() -> None:
-    scripted = functools.partial(scripted_commander, contract=False)
+    scripted = scripted_commander
     reports = [
         level2exam.report_bytes(
             level2exam.run_defend(

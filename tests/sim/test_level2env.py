@@ -8,7 +8,6 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-import jax
 import jax.numpy as jnp
 import networkx as nx
 import numpy as np
@@ -18,32 +17,24 @@ from mapgen.sim import bullet_damage, fingerprint, theater_values, weapon_stats
 from mapgen.sim.armour import HIT_GROUPS
 from mapgen.sim.features import FeaturesError
 from mapgen.sim.jaxbatch import JaxEngagement, clear_loop_cache, step_traces
-from mapgen.sim.jaxskills import CLEAR_ROOM, FOLLOW_ROUTE, HOLD_ANGLE, MOVE_TO, NO_GOAL, Goals
 from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns
 from mapgen.sim.level2env import (
-    HOLD_SPREAD,
     KNOB_NAMES,
     LEVEL2_STAGES,
-    POSTURE_AGGRESSIVE,
-    POSTURE_CAUTIOUS,
-    POSTURE_HOLD,
-    POSTURE_NONE,
-    POSTURE_OVERWATCH,
     UTILITY_NONE,
     CommanderKnobs,
     CommanderObs,
     Level2Config,
     Level2Env,
     Orders,
-    area_centers,
     depart_times,
-    goals_of,
     order_fields,
     sample_episode,
     scripted_commander,
 )
-from mapgen.sim.level2policy import TOKEN, features
+from mapgen.sim.level2policy import features, token_width
 from mapgen.sim.map import SimMap
+from mapgen.sim.ordercontract import GOAL_NONE, GOAL_TAKE
 from mapgen.sim.screen import load_sim_map
 from mapgen.sim.settings import SETTING_RANGES
 
@@ -141,16 +132,19 @@ def _full(value: float, dtype: Any) -> Any:
 
 
 def _orders(
-    posture: int, *, area: int = -1, route: int = -1, group: int = 0, sync: int = -1, delay: float = 0.0
+    goal: int, *, area: int = -1, route: int = -1, group: int = 0, sync: int = -1, delay: float = 0.0
 ) -> Orders:
     return Orders(
         jnp.broadcast_to(jnp.asarray(group, jnp.int32), (2, 3)),
         _full(area, jnp.int32),
         _full(route, jnp.int32),
-        _full(posture, jnp.int32),
         _full(delay, jnp.float32),
         _full(sync, jnp.int32),
         _full(UTILITY_NONE, jnp.int32),
+        _full(-1, jnp.int32),
+        _full(goal, jnp.int32),
+        _full(1.0, jnp.float32),
+        _full(-1, jnp.int32),
         _full(-1, jnp.int32),
     )
 
@@ -159,10 +153,10 @@ def test_a_changed_order_changes_the_bots_goals_at_the_next_level_one_step() -> 
     env = Level2Env(_sim(), CONFIG, 4)
     env.tick()
     areas = sorted(a.id for a in env.sim_map.areas)
-    env.set_orders(_orders(POSTURE_AGGRESSIVE, area=areas[-1]))
+    env.set_orders(_orders(GOAL_TAKE, area=areas[-1]))
     env.tick()
     toward_far = env.move_areas()
-    env.set_orders(_orders(POSTURE_AGGRESSIVE, area=areas[0]))
+    env.set_orders(_orders(GOAL_TAKE, area=areas[0]))
     env.tick()
     toward_near = env.move_areas()
     assert (toward_far != toward_near).any()
@@ -172,54 +166,13 @@ def test_a_changed_order_changes_the_bots_goals_at_the_next_level_one_step() -> 
 
 def test_with_no_order_the_bots_stay_put_and_with_a_route_they_walk() -> None:
     env = Level2Env(_sim(), CONFIG, 4)
-    env.set_orders(_orders(POSTURE_NONE))
+    env.set_orders(_orders(GOAL_NONE))
     env.tick()
     # No goal: each bot stays in the area it is in.
     assert (env.move_areas() == env.batch.area_ids[:, :3]).all()
-    env.set_orders(_orders(POSTURE_AGGRESSIVE, route=0))
+    env.set_orders(_orders(GOAL_TAKE, route=0))
     env.tick()
     assert (env.move_areas() != env.batch.area_ids[:, :3]).any()
-
-
-def _goals(orders: Orders, depart: float = 0.0) -> tuple[Goals, Level2Env]:
-    env = Level2Env(_sim(), CONFIG, 4)
-    one = jax.tree.map(lambda v: v[0], orders)
-    width = env.tables.waypoints.shape[2]
-    looks = jnp.asarray([[1.0, 2.0, 3.0]] * len(env.sim_map.stages), jnp.float32)
-    return goals_of(one, jnp.full(3, depart), env.tables, looks, area_centers(env.sim_map), 0, width), env
-
-
-def test_each_posture_maps_to_its_level_one_goal() -> None:
-    area = sorted(a.id for a in _sim().areas)[1]
-    cases = {
-        POSTURE_AGGRESSIVE: FOLLOW_ROUTE,
-        POSTURE_CAUTIOUS: CLEAR_ROOM,
-        POSTURE_HOLD: HOLD_ANGLE,
-        POSTURE_OVERWATCH: HOLD_ANGLE,
-        POSTURE_NONE: NO_GOAL,
-    }
-    for posture, kind in cases.items():
-        goals, _ = _goals(_orders(posture, area=area, route=0))
-        assert int(goals.kind[0]) == kind, posture
-    # With no route the walking postures go to the area.
-    goals, _ = _goals(_orders(POSTURE_AGGRESSIVE, area=area))
-    assert int(goals.kind[0]) == MOVE_TO
-    assert int(goals.area[0]) == area
-
-
-def test_an_overwatch_watches_the_goal_of_the_group_it_names() -> None:
-    sim = _sim()
-    ids = sorted(a.id for a in sim.areas)
-    base = _orders(POSTURE_OVERWATCH, area=ids[0], group=0, sync=1)
-    area = jnp.asarray([[ids[0], ids[3], ids[5]]] * 2, jnp.int32)
-    group = jnp.asarray([[0, 1, 2]] * 2, jnp.int32)
-    orders = base._replace(area=area, group=group)
-    goals, _ = _goals(orders)
-    centers = {a.id: a.center for a in sim.areas}
-    assert np.allclose(np.asarray(goals.point[0]), centers[ids[3]])
-    other = orders._replace(sync_with=jnp.full((2, 3), 2, jnp.int32))
-    goals, _ = _goals(other)
-    assert np.allclose(np.asarray(goals.point[0]), centers[ids[5]])
 
 
 def test_a_synced_group_leaves_so_that_it_arrives_with_the_group_it_names() -> None:
@@ -227,10 +180,13 @@ def test_a_synced_group_leaves_so_that_it_arrives_with_the_group_it_names() -> N
         np.array([0, 1]),
         np.array([5, 6]),
         np.array([-1, -1]),
-        np.array([POSTURE_AGGRESSIVE] * 2),
         np.array([10.0, 0.0]),
         np.array([-1, 0]),
         np.array([0, 0]),
+        np.array([-1, -1]),
+        np.array([GOAL_TAKE] * 2),
+        np.array([1.0, 1.0]),
+        np.array([-1, -1]),
         np.array([-1, -1]),
     )
     # Group 0 leaves at 100 + 10 and walks 2 s: it arrives at 112. Group 1 walks 1 s, so it leaves at 111.
@@ -257,46 +213,26 @@ def test_the_walk_time_of_a_bot_to_its_goal_area_is_the_walk_tables() -> None:
         assert got[b] == pytest.approx(expected)
 
 
-def test_a_hold_spreads_a_group_over_the_nearest_areas_to_its_goal() -> None:
-    sim = _sim()
-    centers = {a.id: np.asarray(a.center) for a in sim.areas}
-    near = {
-        x: sorted(
-            (i for i in centers if np.linalg.norm(centers[i] - centers[x]) <= HOLD_SPREAD),
-            key=lambda i: (np.linalg.norm(centers[i] - centers[x]), i),
-        )
-        for x in centers
-    }
-    goal = max(near, key=lambda x: len(near[x]))
-    assert len(near[goal]) >= 3
-    goals, _ = _goals(_orders(POSTURE_HOLD, area=goal))
-    assert [int(a) for a in goals.area] == near[goal][:3]
-    # Another group holding the same area starts again from the nearest.
-    mixed = _orders(POSTURE_HOLD, area=goal)._replace(group=jnp.asarray([[0, 1, 0]] * 2, jnp.int32))
-    goals, _ = _goals(mixed)
-    assert [int(a) for a in goals.area] == [near[goal][0], near[goal][0], near[goal][1]]
-
-
 def test_the_utility_order_is_masked_off() -> None:
     env = Level2Env(_sim(), CONFIG, 4)
-    on = _orders(POSTURE_AGGRESSIVE, route=0)._replace(utility=_full(3, jnp.int32))
+    on = _orders(GOAL_TAKE, route=0)._replace(utility=_full(3, jnp.int32))
     env.set_orders(on)
     assert (np.asarray(env.standing_orders().utility) == UTILITY_NONE).all()
 
 
 def test_an_unchanged_order_keeps_its_start_time_and_a_changed_one_gets_a_new_one() -> None:
     env = Level2Env(_sim(), CONFIG, 4)
-    env.set_orders(_orders(POSTURE_AGGRESSIVE, route=0, delay=5.0))
+    env.set_orders(_orders(GOAL_TAKE, route=0, delay=5.0))
     first = np.asarray(
         env.batch.hook_state[0][f"state.{env.attack_team}.{len(order_fields(env.standing_orders()))}"]
     ).copy()
     assert np.allclose(first, 5.0)
     for _ in range(10):
         env.tick()
-    env.set_orders(_orders(POSTURE_AGGRESSIVE, route=0, delay=5.0))
+    env.set_orders(_orders(GOAL_TAKE, route=0, delay=5.0))
     kept = np.asarray(env.batch.hook_state[0][f"state.{env.attack_team}.{len(order_fields(env.standing_orders()))}"])
     assert np.allclose(kept, 5.0)
-    env.set_orders(_orders(POSTURE_AGGRESSIVE, route=0, delay=7.0))
+    env.set_orders(_orders(GOAL_TAKE, route=0, delay=7.0))
     moved = np.asarray(env.batch.hook_state[0][f"state.{env.attack_team}.{len(order_fields(env.standing_orders()))}"])
     assert np.allclose(moved, env.time + 7.0)
 
@@ -360,7 +296,7 @@ def _pinned(**knobs: float) -> Level2Config:
 
 
 def _walker(obs: Any) -> Orders:
-    return _orders(POSTURE_AGGRESSIVE, route=0)
+    return _orders(GOAL_TAKE, route=0)
 
 
 def _first_order(env: Level2Env, seconds: int) -> float:
@@ -393,7 +329,7 @@ def _reports(config: Level2Config, seconds: int) -> list[tuple[float, Any, Any]]
 
     def commander(obs: CommanderObs) -> Orders:
         seen.append((float(obs.time[0]), np.asarray(obs.sees_enemy), np.asarray(obs.alive)))
-        return _orders(POSTURE_AGGRESSIVE, route=0)
+        return _orders(GOAL_TAKE, route=0)
 
     env = Level2Env(_sim(), config, 1)
     env.play(commander, seconds=seconds)
@@ -710,7 +646,7 @@ def test_the_kit_columns_follow_the_bot_to_the_network_token() -> None:
     on = Level2Env(_sim(), replace(CONFIG, kit_stats=True), 3).observation()
     off = Level2Env(_sim(), CONFIG, 3).observation()
     assert features(on, 100.0)[0].shape[-1] == features(off, 100.0)[0].shape[-1] + weapon_stats.KIT_WIDTH
-    assert features(off, 100.0)[0].shape[-1] == TOKEN
+    assert features(off, 100.0)[0].shape[-1] == token_width(kit_stats=False)
 
 
 def test_a_checkpoint_without_the_kit_columns_reads_retrain() -> None:
