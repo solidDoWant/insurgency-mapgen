@@ -10,8 +10,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import level0loadout, trainer
-from mapgen.sim.armour import HIT_GROUPS, group_factor
+from mapgen.sim import level0loadout, theater_values, trainer
+from mapgen.sim.bullet_damage import HIT_GROUPS, health_lost
 from mapgen.sim.jaxmotor import idle_intents
 from mapgen.sim.level0env import Level0Config, reset, step
 from mapgen.sim.trainer import TrainConfig
@@ -35,25 +35,34 @@ def _first_hits(config: Level0Config, classes: np.ndarray) -> np.ndarray:
     return first
 
 
+def _lost_over_range(item: str | None, group: str) -> np.ndarray:
+    """The health a round of the target's gun takes in `group` at each distance up to 3000 units."""
+    values = theater_values.load()
+    return np.asarray([health_lost(values, CONFIG.weapon, group, float(d), armour=item) for d in range(0, 3000, 25)])
+
+
 @pytest.fixture(scope="module")
 def per_class() -> dict[str, np.ndarray]:
     return {name: _first_hits(CONFIG, np.full(BATCH, i)) for i, name in enumerate(level0loadout.ARMOUR_ITEMS)}
 
 
 @pytest.mark.parametrize("item", ["ins_light_armor", "ins_heavy_armor"])
-def test_a_round_takes_the_theater_factor_of_the_armour_worn(per_class: dict[str, np.ndarray], item: str) -> None:
+def test_a_round_takes_the_health_of_its_hit_group_in_the_armour_worn(
+    per_class: dict[str, np.ndarray], item: str
+) -> None:
     bare = per_class["none"]
     worn = per_class[item]
     landed = bare > 0
     assert landed.any()
-    # The round's hit group varies with the aim error, so each episode's ratio is the factor of one hit group; the
-    # head is bare in the stock theater, the chest and stomach are not.
-    factors = {group_factor(item, g) for g in HIT_GROUPS}
-    ratios = worn[landed] / bare[landed]
-    for ratio in ratios:
-        assert min(abs(ratio - f) for f in factors) < 1e-3
-    assert (ratios < 0.999).any()
-    assert group_factor(item, "chest") < 1.0
+    # The target stands a few hundred units away; the armour factor comes before the cap at full health, so the loss is
+    # that of one hit group at one distance and not a share of the capped bare loss.
+    pairs = {
+        (int(b), int(w))
+        for g in HIT_GROUPS
+        for b, w in zip(_lost_over_range(None, g), _lost_over_range(item, g), strict=True)
+    }
+    assert {(round(float(b)), round(float(w))) for b, w in zip(bare[landed], worn[landed], strict=True)} <= pairs
+    assert (worn[landed] < bare[landed]).any()
 
 
 def test_each_episode_draws_a_class_from_its_key_and_the_input_shows_it() -> None:

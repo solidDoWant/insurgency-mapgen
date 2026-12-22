@@ -258,9 +258,8 @@ class BulletHits:
                 aim_height=aim,
                 yaw_error=yaw_error,
                 pitch_error=pitch_error,
+                armour=None if armour is None else armour[target],
             )
-            if armour is not None:
-                health = health * armour[target, jnp.maximum(group, 0)]
             taken = jnp.zeros(agents, jnp.float32).at[target].add(jnp.where(fired, health, 0.0))
         else:
             taken, group = self._through_bodies(
@@ -334,16 +333,14 @@ class BulletHits:
         hit group of the round at its target (A). `weapon_rows` (A) is the damage row of each shooter's gun."""
         pick, reach, lift, turn_yaw, turn_pitch, opponent = line_up
         count, keep = pick.shape
-        group, health = bullet_hits.jax_round_damage(
+        shooter = jnp.repeat(weapon_rows, keep)
+        group = bullet_hits.jax_hit_group(
             self.cells,
             max_ranges=self.max_ranges,
             left=self.left,
             bottom=self.bottom,
             step=self.step,
-            distances=self.distances,
-            damages=self.damages,
-            factors=self.factors,
-            shooter=jnp.repeat(weapon_rows, keep),
+            shooter=shooter,
             stance=stance[pick].reshape(-1),
             distance=reach.reshape(-1),
             aim_height=lift.reshape(-1),
@@ -351,7 +348,6 @@ class BulletHits:
             pitch_error=(pitch_error[:, None] + turn_pitch).reshape(-1),
         )
         group = group.reshape(count, keep)
-        health = health.reshape(count, keep)
         struck = (group != bullet_hits.MISS) & opponent & fired[:, None]
         factor = bullet_pierce.chain_factors(
             power_x=jnp.asarray(self.pierce.power_x, jnp.float32)[weapon_rows],
@@ -361,9 +357,16 @@ class BulletHits:
             distance=reach,
             hit=struck,
         )
-        taken = health * factor
-        if armour is not None:
-            taken = taken * armour[pick, jnp.maximum(group, 0)]
+        taken = bullet_hits.jax_health_taken(
+            group.reshape(-1),
+            distances=self.distances,
+            damages=self.damages,
+            factors=self.factors,
+            shooter=shooter,
+            distance=reach.reshape(-1),
+            damage_factor=factor.reshape(-1),
+            armour=None if armour is None else armour[pick.reshape(-1)],
+        ).reshape(count, keep)
         lost = jnp.zeros(agents, jnp.float32).at[pick.reshape(-1)].add(jnp.where(struck, taken, 0.0).reshape(-1))
         # The target is the first body tested.
         return lost, group[:, 0]

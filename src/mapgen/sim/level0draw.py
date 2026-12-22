@@ -21,8 +21,9 @@ Ammo swaps and underbarrel attachments are not drawn. An upgraded form keeps its
 `jax.jit` and `jax.vmap`. `draw_pair` gives the learner and the target their own key streams.
 
 The factors have the layout `FACTOR_NAMES`: the first scales every damage sample of the weapon together (the damage
-curve keeps its shape; `scale_damage`), and each other one scales the `mapgen.sim.weapon_stats.CONTINUOUS` value of
-that name (`factor_name`: the two ends of a recoil range share one). Each is uniform in `DrawConfig.perturbation`.
+curve keeps its shape; the cap at full health comes after it), and each other one scales the
+`mapgen.sim.weapon_stats.CONTINUOUS` value of that name (`factor_name`: the two ends of a recoil range share one).
+Each is uniform in `DrawConfig.perturbation`.
 `apply_factors` is the form the simulator and the network input share: multiply the raw continuous value
 (`mapgen.sim.weapon_stats.raw_values`) by its factor, round the counts of `COUNTS` to whole numbers, then scale.
 """
@@ -38,7 +39,6 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import weapon_stats
-from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.guns import MEASURED
 from mapgen.sim.weapon_stats import CONTINUOUS
 
@@ -264,8 +264,3 @@ def apply_factors(raw: Mapping[str, float], factors: np.ndarray) -> dict[str, fl
         scaled = value * by_name[factor_name(name)]
         out[name] = float(max(1, round(scaled)) if value > 0 else 0) if name in COUNTS else scaled
     return out
-
-
-def scale_damage(lost: Any, factor: Any) -> Any:
-    """Health lost by one hit after the damage factor, capped at full health (the cap comes after the factor)."""
-    return jnp.minimum(jnp.asarray(lost) * factor, FULL_HEALTH)

@@ -215,12 +215,6 @@ def test_recoil_range_ends_share_one_factor() -> None:
     assert "recoil_vertical_lo" not in d.FACTOR_NAMES
 
 
-def test_damage_factor_scales_before_the_full_health_cap() -> None:
-    assert float(d.scale_damage(40.0, 1.1)) == pytest.approx(44.0)
-    assert float(d.scale_damage(95.0, 1.1)) == 100.0
-    assert float(d.scale_damage(95.0, 0.9)) == pytest.approx(85.5)
-
-
 def test_held_out_set_has_a_weapon_of_every_drawn_class() -> None:
     held = d.DrawConfig().held_out
     classes = {DOC["weapons"][w]["class"] for w in held}

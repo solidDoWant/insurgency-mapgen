@@ -1082,7 +1082,7 @@ rows:
   - id: w31.bullet_damage_model
     rule: "With `combat` on, level 1 plays each round with an aim error and a spread, and takes health by the hit group. Level 2 always does."
     source: model_choice
-    value: "same TUG hit-group map and damage function as level 0. Disc spread and pellets as level 0, an optional heavy-tailed human aim error. A shooter that stands for a puppet has no aim punch on its bullets (row `w8.recoil_aim_punch`)."
+    value: "same TUG hit-group map and damage function as level 0: every factor (distance, bodies, hit group, armour) before the cap at full health, then one rounding for each bullet. Disc spread and pellets as level 0, an optional heavy-tailed human aim error. A shooter that stands for a puppet has no aim punch on its bullets (row `w8.recoil_aim_punch`)."
     implemented_at: [mapgen.sim.jaxbullets.BulletHits, mapgen.sim.jaxmotor.landing_damage]
     engine_check: none
     parity_case: shot_damage_no_armour
@@ -1125,18 +1125,18 @@ rows:
     used_by: [level0, level1, level2]
     owner: "#3921"
   - id: w36.armour
-    rule: "A hit does the damage times the armour factor of the hit group."
+    rule: "Armour multiplies a bullet's damage by its factor of the hit group, before the cap at full health and the one rounding."
     source: theater
-    value: "light: chest 0.4, stomach 0.4, other groups 1. Heavy: chest 0.1, stomach 0.1. Level 2 has no armour. The calibration path uses the mean (light 0.8286, heavy 0.7429)."
-    implemented_at: [mapgen.sim.jaxmotor.hit_model, mapgen.sim.jaxbullets.BulletHits]
-    engine_check: none
+    value: "light: chest 0.4, stomach 0.4, other groups 1. Heavy: chest 0.1, stomach 0.1. Order from the server library (`TraceBullet`, `CINSPlayer::TraceAttack`, `CINSPlayer::OnTakeDamage`). The seven armoured hits measured in the game agree at every level. Bullets only: a blast ignores armour. The calibration path uses the mean (light 0.8286, heavy 0.7429)."
+    implemented_at: [mapgen.sim.bullet_hits.jax_health_taken, mapgen.sim.bullet_damage.health_taken]
+    engine_check: tests/sim/test_armoured_rounds.py::test_level_0_takes_the_measured_health_in_armour
     parity_case: shot_damage_with_armour
-    used_by: [level0, level1]
+    used_by: [level0, level1, level2]
     owner: "#3928"
   - id: w37.penetration
     rule: "A round goes through thin walls and bodies and loses damage."
     source: engine
-    value: "bodies only, level 1 bullet model: a round along a line hits every opponent on it, nearest first. Each hit takes the ammo penetration power at its distance minus the penetration value P. At 0 or less the round stops. Damage is scaled by the ammo penetration-damage curve read at P. A body adds its cost 35 (TUG 3.9) times its thickness 16 (an assumed width) to P. Level 0 has one opposing body, so a round has nothing behind it. `mapgen.sim.wall_penetration` plays the wall rule for a list of surfaces. Level 0 and level 1 do not call it yet. So a wall stops every round there (walls: #4058). The engine confirms the wall rule: 10 bullets each of 5.45 and 7.62x51 behind no wall, 4.06 and 12.08 units of wall took 244/0/0 and 478/48/48, as the rule gives at 50 a unit. In the running game every brush face and displacement has the default surface property (447 traced points, all index 0: walls, wood, glass, grate, sand, displacement), so its cost is 50 and never halved, whatever the texture's file says. The trace read the index, not the name, and no static prop. Rule: the bullet-penetration page of the developer docs."
+    value: "bodies only, level 1 bullet model: a round along a line hits every opponent on it, nearest first. Each hit takes the ammo penetration power at its distance minus the penetration value P. At 0 or less the round stops. Damage is scaled by the ammo penetration-damage curve read at P, before the cap at full health and the rounding. A body adds its cost 35 (TUG 3.9) times its thickness 16 (an assumed width) to P. Level 0 has one opposing body, so a round has nothing behind it. `mapgen.sim.wall_penetration` plays the wall rule for a list of surfaces. Level 0 and level 1 do not call it yet. So a wall stops every round there (walls: #4058). The engine confirms the wall rule: 10 bullets each of 5.45 and 7.62x51 behind no wall, 4.06 and 12.08 units of wall took 244/0/0 and 478/48/48, as the rule gives at 50 a unit. In the running game every brush face and displacement has the default surface property (447 traced points, all index 0: walls, wood, glass, grate, sand, displacement), so its cost is 50 and never halved, whatever the texture's file says. The trace read the index, not the name, and no static prop. Rule: the bullet-penetration page of the developer docs."
     implemented_at: [mapgen.sim.bullet_pierce.chain_factors]
     engine_check: "tests/sim/test_wall_penetration.py::test_a_target_behind_a_brush_wall_loses_what_the_engine_measured"
     parity_case: unguarded
@@ -1577,7 +1577,7 @@ rows:
   - id: armour.blasts
     rule: "Armour can change damage from a blast."
     source: measured
-    value: "no effect. The game does multiply blast damage by the `explosive_damage_frac` of each worn gear, but no gear of the theater sets that key, so it is 1. A theater that sets it would need the rule."
+    value: "no effect. The game does multiply blast damage by the `explosive_damage_frac` of each worn gear, but no gear of the theater sets that key, so it is 1. A theater that sets it would need the rule. The round of a level 0 launcher ignores armour too, in the hit and in the learner's input."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: tests/sim/test_blast_suppression.py::test_an_armoured_and_an_unarmoured_agent_take_the_same_blast_damage
     parity_case: unguarded

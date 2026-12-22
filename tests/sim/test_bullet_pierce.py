@@ -9,7 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import bullet_pierce
+from mapgen.sim import bullet_damage, bullet_hits, bullet_pierce
 from mapgen.sim.jaxbullets import BulletHits
 
 pytestmark = pytest.mark.xdist_group("heavy-sim-files")
@@ -95,9 +95,13 @@ def test_the_bullet_model_gives_the_factors_of_the_shared_chain_for_two_bodies()
         )
     )[0]
     lost = _fire(STRONG, switch=True)
-    # Both bodies are the same silhouette cell, so the damage of the second is the first's times its factor.
     assert factors[0] == 1.0
-    assert lost[2] == pytest.approx(lost[1] * factors[1], abs=1.0)
+    # Both bodies are hit in the chest. The factor scales the whole damage of the round, before the cap at full health.
+    table = bullet_hits.damage_table([STRONG])
+    chest = table.factors[0, bullet_damage.HIT_GROUPS.index("chest")]
+    whole = np.interp(200.0, table.distances[0], table.damages[0]) * chest
+    assert lost[1] == 100.0 < whole
+    assert lost[2] == bullet_damage.health_taken(whole * factors[1])
 
 
 def test_a_batch_lets_a_round_reach_only_living_opponents() -> None:
