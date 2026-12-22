@@ -185,7 +185,8 @@ def _centre_losses(
     state["health"] = np.full_like(np.asarray(state["health"]), 1000.0)
     for _ in range(6):
         positions, areas = np.array(env.batch.state["positions"]), np.array(env.batch.state["area_index"])
-        # On two sides of the grenade: a player in the way takes a part of the blast.
+        # On two sides of the grenade, and the thrower off both lines: a player in the way takes a part of the blast.
+        positions[:, thrower] = spot + np.array([0.0, 300.0, 0.0])
         for agent, side in zip(others, (OFFSET, -OFFSET), strict=True):
             positions[:, agent], areas[:, agent] = spot + np.array([side, 0.0, 0.0]), area
         env.batch.state["positions"], env.batch.state["area_index"] = positions, areas
