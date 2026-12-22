@@ -1,6 +1,6 @@
 """Shows master's push runs to the master guard without their simulator stages.
 
-Most push runs skip these stages (tests/ci/sim_refill.py), so a failure in one that runs them can come from any merge of
+Most push runs skip these stages (tests/ci/sim_due.py), so a failure in one that runs them can come from any merge of
 the hours before. The guard (master_guard.py) would blame one of them without a search. The scheduler files an issue for
 such a failure instead.
 """
@@ -32,6 +32,8 @@ class PushRuns:
         for i, push in enumerate(shown):
             if push["name"] != master_guard.PUSH_CHECK or push.get("status") != "completed" or not failed(push):
                 continue
+            if master_guard.looks_unfinished(push):
+                continue  # it still runs: more stages can fail
             name = master_guard.run_name(push)
             stages = [
                 r

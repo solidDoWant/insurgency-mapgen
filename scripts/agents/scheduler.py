@@ -90,6 +90,9 @@ DEFAULT_REPO_DIR = SCRIPT.parents[2]
 # Exit code asking scheduler-loop.sh to restart at once (the script changed).
 EXIT_RESTART = 75
 
+# How often and how far back the scheduler looks for simulator failures of master's push runs.
+SIM_SCAN_S, SIM_SCAN_COMMITS = 900, 60
+
 DEFAULT_CONFIG = {
     "repo": "solidDoWant/insurgency-mapgen",
     "slots": 5,
@@ -3079,6 +3082,14 @@ class Scheduler:
             guard.step()
         except Exception as err:  # noqa: BLE001 - GitHub or git hiccup: the next poll tries again
             self.event("github_error", op="master_guard", error=str(err)[:500])
+        # The guard stops reading at the newest green run, and reads nothing while it is stopped. So look further back too.
+        if not dry and time.time() - state.get("sim_scan", 0) >= SIM_SCAN_S:
+            state["sim_scan"] = time.time()
+            try:
+                for sha in port.master_commits(SIM_SCAN_COMMITS):
+                    push.commit_check_runs(sha)
+            except Exception as err:  # noqa: BLE001 - the next scan tries again
+                self.event("github_error", op="master_guard", error=str(err)[:500])
         reported = state.setdefault("sim_reported", [])
         for run, text in push.reports.items():
             if run in reported or dry:

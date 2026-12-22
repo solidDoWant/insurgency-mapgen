@@ -11,8 +11,8 @@
 #   - On a push, a `skip` line for each split stage whose test files are all paused
 #     (tests/paused_model_tests.txt), so it starts no container either. On a pull request the plan
 #     already leaves such a stage empty.
-#   - On a push, a `skip` line for each simulator stage except in about one run every 6.5 hours
-#     (tests/ci/sim_refill.py, off without SIM_STAGES_PERIODIC=1).
+#   - On a push, a `skip` line for each simulator stage unless they last ended over 5 hours ago
+#     (tests/ci/sim_due.py, off without SIM_STAGES_PERIODIC=1).
 # The two run side by side. A part that fails leaves nothing behind, and the stages then do it themselves
 # as before; the command always exits 0.
 #
@@ -96,7 +96,7 @@ paused() {
 periodic_sim() {
   local lines
   # The lines are added only when the command succeeds, so a failure leaves every stage to run.
-  lines=$(python3 -m tests.ci.sim_refill "$(uv cache dir)") || {
+  lines=$(python3 -m tests.ci.sim_due) || {
     echo "prepare: cannot tell whether the simulator stages are due; the simulator stages run" >&2
     return 0
   }

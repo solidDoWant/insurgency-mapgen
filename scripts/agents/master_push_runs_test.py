@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """Tests for master_push_runs.py with the real master guard. Run: python3 scripts/agents/master_push_runs_test.py"""
 
-import json
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
@@ -54,6 +52,11 @@ class PushRunsTest(unittest.TestCase):
         marker = marker if isinstance(marker, str) else marker[0]
         verdict, _ = self.judge(("sim", "failure"), ("lint", "success"), text=marker)
         self.assertEqual(verdict["kind"], "infra")
+
+    def test_a_run_that_is_still_going_is_not_reported_yet(self):
+        verdict, reports = self.judge(("sim", "failure", f"FAILED {TEST} - x"), text="CI has Started")
+        self.assertEqual(reports, {})
+        self.assertNotEqual(verdict["kind"], "success")
 
     def test_a_run_without_a_failed_simulator_stage_is_unchanged(self):
         for push, stage, kind in (("success", "success", "success"), ("success", "skipped", "success")):

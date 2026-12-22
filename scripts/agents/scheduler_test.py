@@ -5110,6 +5110,27 @@ class SchedulerMasterGuardTest(unittest.TestCase):
                 self.sched.guard_master()
         self.assertEqual(filed, [(s.master_push_runs.TITLE, "text")] * 2)
 
+    def test_a_simulator_failure_below_what_the_guard_reads_is_still_reported(self):
+        read = []
+
+        class Port:
+            def master_commits(self, count):
+                return ["new", "old"][:count]
+
+            def commit_check_runs(self, sha):
+                read.append(sha)
+                return []
+
+        self.sched.once = True
+        with (
+            mock.patch.object(s, "GuardPort", lambda *_: Port()),
+            mock.patch.object(s.master_guard, "MasterGuard", mock.Mock()),
+        ):
+            self.sched.guard_master()
+            self.assertEqual(read, ["new", "old"])
+            self.sched.guard_master()
+            self.assertEqual(read, ["new", "old"])  # not again before SIM_SCAN_S
+
     def test_a_stopped_guard_stays_stopped_without_the_resume_file(self):
         stopped = {"revert_pr": 5, "run": "r1"}
         self.sched.state["master_guard"] = {"stopped": stopped}

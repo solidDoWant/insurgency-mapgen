@@ -36,10 +36,10 @@ case "$*" in
       [ -z "$file" ] || echo "$file" >"$4/$stage"
     done ;;
   *"select_tests --empty-stages"*) printf '%s\n' $FAKE_EMPTY ;;
-  *"tests.ci.sim_refill"*)
+  *"tests.ci.sim_due"*)
     [ "$SIM_STAGES_PERIODIC" = 1 ] || exit 0
-    echo "sim left to $3"
-    [ -z "$FAKE_REFILL_FAIL" ] ;;
+    echo "sim not due"
+    [ -z "$FAKE_DUE_FAIL" ] ;;
   *) exec {PYTHON} "$@" ;;
 esac
 """
@@ -74,7 +74,7 @@ def run_in(root: pathlib.Path, event: str, **fakes: str) -> tuple[subprocess.Com
         "FAKE_UV_FAIL": "",
         "FAKE_PLAN_FAIL": "",
         "FAKE_EMPTY": "",
-        "FAKE_REFILL_FAIL": "",
+        "FAKE_DUE_FAIL": "",
         "SIM_STAGES_PERIODIC": "",
         **fakes,
     }
@@ -123,10 +123,10 @@ class Prepare(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             lines = (shared / "skip").read_text().splitlines()
             self.assertEqual([line.split(" ", 1)[0] for line in lines], ["sim-slow-2", "sim"])
-            self.assertEqual(lines[1], f"sim left to {pathlib.Path(tmp.name) / 'cache'}")
+            self.assertEqual(lines[1], "sim not due")
 
     def test_a_push_runs_the_simulator_stages_when_the_check_fails(self) -> None:
-        result, shared, tmp = run("push", SIM_STAGES_PERIODIC="1", FAKE_REFILL_FAIL="1")
+        result, shared, tmp = run("push", SIM_STAGES_PERIODIC="1", FAKE_DUE_FAIL="1")
         with tmp:
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertFalse((shared / "skip").exists())

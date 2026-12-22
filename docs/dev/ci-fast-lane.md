@@ -75,15 +75,13 @@ A docs or dashboard merge therefore runs no JAX stage, unless it changes a page 
 
 ## Simulator stages of master runs
 
-The simulator stages (`sim` to `sim-15`, `sim-slow` to `sim-slow-3` and `sim-pipeline`) take over an hour, and `master` has one push slot. So most push runs skip them, and about every 6.5 hours one push run runs them. Each skipped stage is reported as `skipped`, never as passed, so it is no base for a later run and the next run of the stages covers every merge since the last one. A failure that a pull request did not find can therefore stay on `master` for some hours. `SIM_STAGES_PERIODIC` in `ci.yaml` turns this on; set it to `"0"` to run them on every push.
+The simulator stages (`sim` to `sim-15`, `sim-slow` to `sim-slow-3` and `sim-pipeline`) take over an hour, and `master` has one push slot. So a push run skips them when they last ended less than 5 hours ago. On a busy `master`, one push run runs them about every 6.5 hours. That run also refills the saved JAX compiles in the golden cache, which pull requests start from.
 
-That run also refills the saved JAX compiles in the golden cache, which pull requests start from. `tests/ci/sim_refill.py` decides it, before any stage starts:
+`tests/ci/sim_due.py` decides it before any stage starts, from the check runs of the newest 60 commits. If GitHub does not answer, the stages run.
 
-- Each stage of a push run stamps its end on the cache volume (`sim-refill/` in uv's cache folder).
-- If the oldest stamp of the simulator stages is over 4.5 hours old and the golden cache is 2 to 3 hours old, they run. The cluster replaces the golden cache at most every 3 hours, so it never keeps a refill that ends sooner. The run after a refill still starts from the old golden cache, which is then over 3 hours old, so it does not refill again. After quiet hours, a golden cache over 6 hours old also allows a refill.
-- If a stamp is missing or unreadable, they also run.
+Each skipped stage is reported as `skipped`, never as passed. So it is no base for a later run. The next run of the stages covers every merge since the last one. A failure that a pull request did not find can stay on `master` for about 8 hours, and longer when nothing is merged.
 
-If the promotion interval in the cluster changes, change `PROMOTE_INTERVAL_S` too.
+`SIM_STAGES_PERIODIC` in `ci.yaml` turns this on. To run the stages on every push, set it to `"0"`.
 
 ## Memory on master
 

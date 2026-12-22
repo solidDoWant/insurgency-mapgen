@@ -10,8 +10,6 @@ import threading
 import unittest
 
 SCRIPT = pathlib.Path(__file__).resolve().parent / "stage-memory.sh"
-# Inherited from a push run, it would make these runs stamp the real cache volume.
-os.environ.pop("CI_EVENT", None)
 
 
 def run(cgroup: pathlib.Path, *command: str, poll: str = "2") -> subprocess.CompletedProcess[str]:
@@ -171,31 +169,6 @@ class StageMemory(unittest.TestCase):
                 **(extra or {}),
             }
             return subprocess.run([str(SCRIPT), "sim", *command], env=env, capture_output=True, text=True)
-
-    def test_a_push_run_stamps_the_end_of_a_stage_on_the_cache_volume(self) -> None:
-        def stamped(event: str, label: str, command: str) -> list[str]:
-            with tempfile.TemporaryDirectory() as tmp:
-                uv = pathlib.Path(tmp) / "uv"
-                uv.write_text(f"#!/bin/sh\necho {tmp}/cache\n")
-                uv.chmod(0o755)
-                env = {
-                    **os.environ,
-                    "PATH": f"{tmp}:{os.environ['PATH']}",
-                    "MEMORY_CGROUP_DIR": str(self.cgroup),
-                    "MEMORY_SAMPLE_EVERY": "0",
-                    "MEMORY_GATE_SETTLE": "0",
-                    "MEMORY_GATE_DIR": str(self.cgroup / "gate"),
-                    "STAGE_TABLE_FILE": str(self.cgroup / "table.txt"),
-                    "CI_EVENT": event,
-                }
-                result = subprocess.run([str(SCRIPT), label, command], env=env, capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0 if command == "true" else 1)
-                return sorted(p.name for p in (pathlib.Path(tmp) / "cache").glob("sim-refill/*"))
-
-        self.assertEqual(stamped("push", "sim-3", "true"), ["any", "sim-3"])
-        self.assertEqual(stamped("push", "sim-3", "false"), ["any", "sim-3"])
-        self.assertEqual(stamped("push", "unit", "true"), ["any"])
-        self.assertEqual(stamped("pull_request", "sim-3", "true"), [])
 
     def test_a_stage_over_its_memory_budget_fails_and_names_the_running_test(self) -> None:
         command = ["sh", "-c", 'echo "tests/sim/test_x.py::test_big" > "$MAPGEN_CURRENT_TEST_FILE"; sleep 3']
