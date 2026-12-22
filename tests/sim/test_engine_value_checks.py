@@ -25,7 +25,7 @@ from tests.sim.test_crouch import DT as CROUCH_DT
 from tests.sim.test_crouch import _eye_after
 from tests.sim.test_drops_engine import _aim_and_use, _batch, _held_gun, _items, _kill_agent_1, _micro_map
 from tests.sim.test_grenade_fuse_timing import _run
-from tests.sim.test_jax_guns import _agent_out_of_sight_with, _steps
+from tests.sim.test_jax_guns import _agent_out_of_sight_with, _ordered
 from tests.sim.test_lean import _leaning
 from tests.sim.test_slide import HEAVY, LIGHT, _slid_at, _slides_on, _sprint, _step
 
@@ -112,7 +112,7 @@ def test_a_round_by_round_gun_loads_its_rounds_at_the_measured_times(weapon: str
     # the tube and one in the chamber.
     chambered = 2 * int(gun.start_loads)
     batch, _ = _agent_out_of_sight_with(chambered, gun)
-    states = _steps(batch, int((first + per_round * magazine) / TICK) + 10)
+    states = _ordered(batch, int((first + per_round * magazine) / TICK) + 10)  # from the order to reload on
     clips = [int(s["clip"][0]) for s in states]
     # Only a gun that starts with a round in the chamber ends one above its tube.
     full = magazine + int(chambered > 0)
