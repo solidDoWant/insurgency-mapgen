@@ -16,7 +16,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import level0draw, level0env, level0weapons
+from mapgen.sim import jaxguns, level0draw, level0env, level0weapons
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxguns import GunTables, gun_tables
 from mapgen.sim.kits import attacker_weapons
@@ -185,7 +185,10 @@ def _level0_start() -> tuple[Any, Any]:
             for leaf, new in zip(state.drawn_gun_table, custom, strict=True)
         )
     )
-    gun = jax.vmap(level0weapons.gun_start)(tables)
+    # The reset gave every gun its state at the spawn; only a puppet's own gun starts anew.
+    mine = jnp.asarray(rows)
+    fresh = jax.vmap(level0weapons.gun_start)(tables)
+    gun = {name: leaf.at[mine].set(fresh[name][mine]) for name, leaf in state.gun.items()}
     ready = jnp.asarray([p.racked for p in PUPPETS.values()])[:, None]
     gun |= {"wait": jnp.where(ready, 0.0, gun["wait"]), "racked": gun["racked"] | ready}
     state = state._replace(
@@ -295,19 +298,19 @@ def level1() -> Puppets:
     kit = np.asarray(held["gun_kit"]).copy()
     kit[rows, 0] = np.arange(len(rows)) + first.magazine.shape[0]
     mine = kit[:, 0]
-    ready = np.asarray([p.racked for p in PUPPETS.values()])
+    # The world gave every gun its state at the spawn, and it stays: a rule reads it. A puppet's own gun gets the state
+    # that a spawn gives that gun. Only a puppet that starts with its gun ready skips the rack.
+    own = jaxguns.gun_state([p.gun for p in PUPPETS.values() if p.gun is not None], custom, 1, racking=True)
     mags = np.pad(np.asarray(held["gun_mags"]), ((0, 0), (0, 0), (0, slots - held["gun_mags"].shape[2])))
-    mags[:, 0] = np.asarray(tables.start_mags)[mine]
+    mags[rows, 0] = np.pad(own["mags"][0], ((0, 0), (0, slots - own["mags"].shape[2])))
     held |= {"gun_kit": kit, "gun_mags": mags}
-    for name, value in {
-        "gun_clip": np.asarray(tables.magazine)[mine],
-        "gun_estimate": np.asarray(tables.magazine)[mine],
-        "gun_wait": np.where(ready, 0.0, np.asarray(tables.rack)[mine]),
-        "gun_racked": ready,
-    }.items():
-        column = np.asarray(held[name]).copy()
-        column[:, 0] = value
-        held[name] = column
+    ready = np.flatnonzero([p.racked for p in PUPPETS.values()])
+    for name, skipped in {"clip": None, "estimate": None, "wait": 0.0, "racked": True}.items():
+        column = np.asarray(held[f"gun_{name}"]).copy()
+        column[rows, 0] = own[name][0]
+        if skipped is not None:
+            column[ready, 0] = skipped
+        held[f"gun_{name}"] = column
 
     hook = env.batch.hooks[0]
 
