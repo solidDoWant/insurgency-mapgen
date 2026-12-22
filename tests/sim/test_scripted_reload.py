@@ -85,7 +85,8 @@ def _rounds_from_empty(env: Any, seconds: float, commander: Any = None) -> tuple
 def test_every_dry_gun_of_a_level2_round_is_full_after_one_reload(stock: bool) -> None:
     config = Level2Config(stage=LEVEL2_STAGES[1], attackers=2, defenders=2, rounds=1, stock_defenders=stock)
     env = Level2Env(load_sim_map(BSP), config, 5)
-    most, began = _rounds_from_empty(env, 4.0, scripted_commander(env.sim_map))
+    most, began = _rounds_from_empty(env, 7.0, scripted_commander(env.sim_map))
+    # The slowest gun here, with a magazine of 75, takes more than 4 s.
     # A bot in a fight may fire a round in the tick in which its reload ends. A second reload would then be a waste.
     size = np.asarray(env.batch.state["magazine_size"])[0]
     assert (np.asarray(most) >= size - 1).all()
