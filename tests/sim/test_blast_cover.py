@@ -329,7 +329,7 @@ def test_a_second_flash_adds_the_time_that_is_left_of_the_first() -> None:
 
 @pytest.mark.parametrize("marks", [{}, {"glass": True}, {"grate": True}])
 def test_a_wall_a_pane_and_a_fence_stop_a_grenade_that_its_runner_carries(marks: dict[str, bool]) -> None:
-    batch, _, _ = _started((), 1, ENEMY, glass=False)
+    batch, _, _ = _started((), 1, ENEMY, glass=False, rocket=False)
     hook: Any = batch.hooks[0]
     point, way = jnp.asarray([100.0, 0.0, 8.0]), jnp.asarray([300.0, 0.0])
     free, _ = hook._shift(batch, point, 0, way)
