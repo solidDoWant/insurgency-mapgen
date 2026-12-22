@@ -53,6 +53,7 @@ from mapgen.sim import (
     bipod,
     bullet_damage,
     bullet_pierce,
+    drowning,
     hullfield,
     jaxcache,
     jaxdrops,
@@ -1053,6 +1054,9 @@ class Level0State(NamedTuple):
     # (`_carries_out`), and whether the bot has carried the order out.
     watched: Any = None
     carried_out: Any = None
+    # With `falling` (else None): the seconds since the eyes of each bot (learner, target) went under water, 0 out of it
+    # (`mapgen.sim.drowning`).
+    under_water: Any = None
     # The water boxes of each map (`mapgen.sim.water.boxes`; shared).
     water: Any = None
 
@@ -2700,6 +2704,11 @@ def _with_switch_history(past: IntentArrays, config: Level0Config) -> IntentArra
     return past if not config.has_launcher_inputs else past._replace(switch=jnp.ones(past.fire.shape, jnp.bool_))
 
 
+def _can_fire(state: Level0State) -> jax.Array:
+    """Whether each bot (learner, target) has its eyes out of the water: under it nobody fires."""
+    return jnp.ones(2, jnp.bool_) if state.under_water is None else state.under_water == 0.0
+
+
 def _applied(state: Level0State, action: IntentArrays, key: jax.Array) -> tuple[IntentArrays, IntentArrays, Any]:
     """The new intent history, the intent applied this step (held back by the decision noise) and its lag.
 
@@ -2729,6 +2738,7 @@ def _applied(state: Level0State, action: IntentArrays, key: jax.Array) -> tuple[
     drawn = jax.random.randint(key, (), 0, most + 1)
     lag = jnp.minimum(drawn, state.lag + 1)
     applied = _taught(jax.tree.map(lambda past: past[lag], history), state.primitives, state.slides)
+    applied = applied._replace(fire=applied.fire & _can_fire(state)[LEARNER])
     return history, applied._replace(view_change=None) if scripted else applied, lag
 
 
@@ -3118,7 +3128,9 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         # The target aims at the learner while it had a clear line to it, and holds the trigger: a new sighting is a
         # new aim target, so the motor holds its aim for the reaction time and draws one aim error.
         sees = state.target_sees & state.has_target
-        target_intent = target_intent._replace(aim_at=jnp.where(sees, LEARNER, -1).astype(jnp.int32), fire=sees)
+        target_intent = target_intent._replace(
+            aim_at=jnp.where(sees, LEARNER, -1).astype(jnp.int32), fire=sees & _can_fire(state)[TARGET]
+        )
         target_hits = _target_hits(state, body_stance(learner, applied.crouch), before.yaw)
         # The target's rounds leave by the spread of its weapon. It has no recoil.
         target_turns = level0recoil.rounds_off(
@@ -3819,6 +3831,20 @@ def _falls(
     return positions.at[..., 2].set(held), (speed, state.fall_lost + hullfield.fall_damage(landed)), landed
 
 
+def _under_water(state: Level0State, motion: _Motion, positions: jax.Array) -> tuple[jax.Array, jax.Array]:
+    """The seconds that the eyes of each bot (batch x 2) are under water after this step, and the health it costs."""
+
+    def eyes(motor: MotorState, at: jax.Array) -> jax.Array:
+        head = leaned_points(motor._replace(position=at))[1]
+        return head + jnp.array([0.0, 0.0, 1.0]) * eye_height(motor)
+
+    bots = ((LEARNER, motion.learner), (TARGET, motion.target))
+    heads = jnp.stack([jax.vmap(eyes)(motor, positions[:, i]) for i, motor in bots], axis=1)
+    below = jax.vmap(lambda one, at: drowning.submerged(jnp, state.water[one], at))(state.map_id, heads)
+    under, lost = drowning.step(jnp, state.under_water, below, state.dt[:, None])
+    return under.astype(jnp.float32), lost.astype(jnp.float32)
+
+
 @jax.jit
 def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
     motion = jax.vmap(_motor_phase, in_axes=(EPISODE_AXES, 0))(state, action)
@@ -3879,6 +3905,8 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
     if state.fall_speed is not None:
         positions, fall, landings = _falls(state, motion, positions, floors, climbs)
         landed = landings[:, LEARNER]
+        under, drowned = _under_water(state, motion, positions)
+        fall = (fall[0], fall[1] + drowned)
         fall_health = fall[1][:, LEARNER] - state.fall_lost[:, LEARNER]
     else:
         # The bot lands in the tick it leaves the ledge: the health is what a fall from rest over that drop costs.
@@ -3902,7 +3930,7 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
         new = new._replace(route_at=jnp.where(_over(state), state.route_at, new.route_at))
     if fall is not None:
         lost = fall[1] if info.taken is None else fall[1].at[:, LEARNER].add(info.taken)
-        new = new._replace(fall_speed=fall[0], fall_lost=lost)
+        new = new._replace(fall_speed=fall[0], fall_lost=lost, under_water=under)
         # The learner's own health follows its falls and the target's rounds, and losing all of it ends the episode.
         obs = obs._replace(health=_health(lost))
         done = done | _dead(lost)
@@ -4496,6 +4524,7 @@ def _draw(
         if t.passage is None
         else jnp.full((batch, t.passage.gates.opens.shape[1]), -jnp.inf, jnp.float32),
         fall_lost=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
+        under_water=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
         view_punch=viewpunch.initial((batch,)) if config.falling else None,
         bot_scale=jnp.full(batch, config.skills.bot_scale, jnp.float32) if config.falling else None,
         picked=jnp.zeros(batch, jnp.bool_) if config.orders else None,

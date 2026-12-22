@@ -51,6 +51,7 @@ from mapgen.sim import (
     bullet_damage,
     bullet_pierce,
     deafness,
+    drowning,
     firesight,
     kit_values,
     theater_values,
@@ -754,6 +755,9 @@ class Observation(NamedTuple):
     flame_heard_distance: Any = None
     flame_heard_known: Any = None
     own_flames: Any = None
+    # With `Level1Config.fire_rows` (else None): R x L, how much of its air the learner has used with its eyes under
+    # water, 0 (out of it) to 1 (it drowns: `mapgen.sim.drowning`). It sees that it is under water and for how long.
+    own_air_used: Any = None
     # R x L: no other player can hurt the learner now (`mapgen.sim.jaxprotection`). The screen does not show it, but a
     # player knows the rule. Never true on a region: it has no real spawn zone.
     own_protected: Any = None
@@ -882,6 +886,9 @@ class OwnState(NamedTuple):
     conflict_rows: Any = None
     # With `Level1Config.fire_rows` (else None): R x L, how many flames burn on the learner itself, which it feels.
     own_flames: Any = None
+    # With `Level1Config.fire_rows` (else None): R x L, how much of its air the learner has used with its eyes under
+    # water, 0 (out of it) to 1 (it drowns). It sees that it is under water and for how long.
+    own_air_used: Any = None
     # With `Level1Config.live_grenades` (else None): R x L, how deaf the learner is now, which it notices.
     own_deaf: Any = None
     # With `Level1Config.contract` (else None): the reserved resupply and kit columns of `Observation`.
@@ -1079,6 +1086,7 @@ def observe(knowledge: Knowledge) -> Observation:
         flame_heard_distance=seen.flame_heard_distance,
         flame_heard_known=seen.flame_heard_known,
         own_flames=own.own_flames,
+        own_air_used=own.own_air_used,
         own_deaf=own.own_deaf,
         ally_mask=known.ally_mask,
         enemy_position=memory.enemy_position,
@@ -1863,6 +1871,9 @@ class Level1Env:
         items = self._item_reading(team, position) if self.config.contract else {}
         item_sight = {"item_in_sight": items.pop("item_in_sight")} if items else {}
         own_flames = {"own_flames": fire.pop("own_flames")} if fire else {}
+        if own_flames:
+            under = np.asarray(self.batch.state["under_water"])[:, players]
+            own_flames["own_air_used"] = to_device(drowning.air_used(np, under).astype(np.float32))
         return Knowledge(
             own=OwnState(
                 alive=to_device(alive),

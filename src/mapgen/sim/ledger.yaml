@@ -755,12 +755,12 @@ rows:
     owner: "#4505"
   - id: move.drowning
     rule: "A player with the eyes under water cannot fire, and drowns when the air runs out."
-    source: not_modelled
-    value: "no drowning yet: it follows as its own change. Static read: after 12 s with the eyes under water without a break a player loses 2 health a second, and up to 5 later. On the 13 checkpoint maps a standing player's eyes are under water in 2 nav areas, both on heights. A crouched player's are in 46 areas of buhriz, heights and market."
-    implemented_at: []
-    engine_check: none
-    parity_case: not_modelled
-    used_by: [level0]
+    source: engine
+    value: "Static read of `CBasePlayer::WaterMove`, and the engine check held one player under water for 22 s: the first hit came after 12.0 s with the eyes under water without a break, then one every 65 engine ticks. The hits are 3, 4 and then always 5 health (10 hits, 47 health in all), so a full health lasts about 32 s. Out of the water the air and the first hit are back at once. No health comes back (23 s watched). On the 13 checkpoint maps a standing player's eyes are under water in 2 nav areas, both on heights. A crouched player's are in 46 areas of buhriz, heights and market. The learner of level 1 knows how much of its air it has used (`own_air_used`, with the fire rows). Level 0 only sees that it is hurt."
+    implemented_at: [mapgen.sim.drowning.step]
+    engine_check: tests/sim/test_drowning.py::test_the_health_lost_is_that_of_the_player_held_under_water_in_the_game
+    parity_case: drowning_health
+    used_by: [level0, level1, level2]
     owner: "#4505: the owner wants it played (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   # Death, objectives and round flow.
   - id: round.cache_destroy
