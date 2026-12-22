@@ -7,8 +7,7 @@ game: the 99th percentile of the faster view axis in human traces (`settings.MEA
 `turn_limit` gives the limit of one state: the cap times the theater fraction of that state. A state with no
 fraction in the theater (standing, crouching, prone and still) gets fraction 1, so it gets the cap itself.
 The prone yaw range (``prone_yaw_limit_amount``, ``prone_yaw_limit_approach`` and ``frac_turn_prone_limit``)
-is exposed raw by `prone_limit`. What the engine does with these three numbers is not known, and the
-simulator does not apply them here.
+is exposed raw by `prone_limit`. `mapgen.sim.jaxmotor.prone_yaw_change` plays it.
 """
 
 from __future__ import annotations

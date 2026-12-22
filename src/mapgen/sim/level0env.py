@@ -2603,6 +2603,7 @@ def _with_crouch(motors: MotorState, crouch: bool) -> MotorState:
         stance_from=jnp.zeros(motors.yaw.shape, jnp.int32),
         prone_ready_at=jnp.full(motors.yaw.shape, NEVER, jnp.float32),
         crawl_time=jnp.zeros(motors.yaw.shape, jnp.float32),
+        prone_yaw=motors.yaw,
     )
 
 

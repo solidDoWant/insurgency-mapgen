@@ -67,6 +67,7 @@ from mapgen.sim.jaxmotor import (
     STAND_EYE_HEIGHT,
     IntentArrays,
     MotorState,
+    aimed_body_yaw,
     body_stance,
     body_yaw,
     clamp_view,
@@ -955,8 +956,8 @@ class Level0Hook:
         shot, head = jax.vmap(leaned_points)(moved)
         head_from = positions.at[p].set(head)
         view = core["view"].at[p].set(jnp.stack([moved.yaw, moved.pitch], axis=-1))
-        # A learner turns its own view, so its body is where it looks.
-        faces = jnp.where(jnp.arange(p.shape[0]) < count, moved.yaw, jax.vmap(body_yaw)(moved))
+        # A learner turns its own view, so its body is where it looks, unless it is prone.
+        faces = jnp.where(jnp.arange(p.shape[0]) < count, aimed_body_yaw(moved), jax.vmap(body_yaw)(moved))
         core = {
             **self._land(core, landed, live),
             "positions": positions.at[p].set(climbed),
