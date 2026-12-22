@@ -31,7 +31,7 @@ Level 2 gives one order to each bot.
 | `class` | the stats of what the class allows | The class-mix head in the last stage. Before it, `scripted_mix`. | It applies at the next spawn of the bot (section 3.1). |
 | `order_age` | seconds | The time since the order reached level 1. | A value in the goal row. |
 
-The start time and the sync stay in level 2 (`depart_times`). Level 1 gets an order at its start time, after the `latency` knob.
+The start time and the sync stay in level 2 (`depart_times`). Level 1 gets an order at its start time, after the `latency` knob. This holds for each goal kind and for the utility of the order. Until then the bot goes on with its last order, or stays if it has none, and it fights what it sees.
 
 ### 1.1 Ally rows in the observation of level 1
 

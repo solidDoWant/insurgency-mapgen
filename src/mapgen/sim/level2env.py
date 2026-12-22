@@ -50,6 +50,7 @@ from scipy.sparse.csgraph import dijkstra
 from mapgen.sim import kit_values, weapon_stats
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
+from mapgen.sim.doors import DoorFeatures
 from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage, Features
@@ -82,7 +83,7 @@ from mapgen.sim.jaxskills import (
     skill_state,
     skills,
 )
-from mapgen.sim.jaxstock import stock_defenders, stock_params, stock_state, stock_tables
+from mapgen.sim.jaxstock import STOCK_VALUES, StockValues, stock_defenders, stock_state, stock_tables
 from mapgen.sim.kitreport import COMMANDER, KitReports, kit_stats, reported_counts
 from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD
@@ -124,26 +125,29 @@ from mapgen.sim.weapon_stats import KIT_WIDTH
 DEFAULT_KIT: Final = (("frag", 1), ("smoke", 1), ("launcher", 1))
 
 # The level-2 stages of the curriculum. Each turns on only what it teaches.
+# Doors and glass as level 1 has them: no route goes through a pane or a door that no player opens, and a door that a
+# player opens costs its measured time.
+_DOORS: Final = DoorFeatures(doors=True, glass_blocks=True)
 LEVEL2_STAGES: Final = (
     CurriculumStage(
         "level2-many-v-many-respawns",
-        Features(respawns=True, counterattacks=False, objectives="none", drops=True),
+        Features(respawns=True, counterattacks=False, objectives="none", drops=True, doors=_DOORS),
     ),
     CurriculumStage(
         "level2-one-checkpoint",
-        Features(respawns=True, counterattacks=False, objectives="capture", stages=1, drops=True),
+        Features(respawns=True, counterattacks=False, objectives="capture", stages=1, drops=True, doors=_DOORS),
     ),
     CurriculumStage(
         "level2-several-checkpoints",
-        Features(respawns=True, counterattacks=False, objectives="capture", drops=True),
+        Features(respawns=True, counterattacks=False, objectives="capture", drops=True, doors=_DOORS),
     ),
     CurriculumStage(
         "level2-caches",
-        Features(respawns=True, counterattacks=False, objectives="cache", drops=True),
+        Features(respawns=True, counterattacks=False, objectives="cache", drops=True, doors=_DOORS),
     ),
     CurriculumStage(
         "level2-counterattacks",
-        Features(respawns=True, counterattacks=True, objectives="all", drops=True),
+        Features(respawns=True, counterattacks=True, objectives="all", drops=True, doors=_DOORS),
     ),
 )
 
@@ -286,9 +290,10 @@ class Level2Config:
     # (and `opponent_commanded` off) the defenders are the scripted layered policy.
     learner: Side = "attack"
     opponent_commanded: bool = False
-    # The uncommanded defenders are the stock-defender policy at its calibration values, not the layered
-    # scripted defenders. Only for an attack learner against defenders no commander leads.
+    # The uncommanded defenders are the stock-defender policy at `stock_values`, not the layered scripted defenders.
+    # Only for an attack learner against defenders no commander leads.
     stock_defenders: bool = False
+    stock_values: StockValues = STOCK_VALUES
     # The commander also sees the recent fire its bots perceived, per area (`CommanderObs.recent_fire`). Off
     # leaves the observation and every output as they were.
     recent_fire: bool = False
@@ -1053,6 +1058,7 @@ class Level2Env:
         self._kills_seen = np.zeros((config.rounds, agents_total), np.int64)
         self._zones = self.rules.zones()
         self._before = self._where_now()
+        self._note_stage()
         self._snapshot()
 
     def _where_now(self) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
@@ -1291,7 +1297,7 @@ class Level2Env:
             layered_defenders(defend, looks), defend_init, layered_params(config.scripted, SkillParams())
         )
         if self.config.stock_defenders:
-            scripted = JaxTeam(stock_defenders(stock_tables(sim)), stock_state, stock_params())
+            scripted = JaxTeam(stock_defenders(stock_tables(sim)), stock_state, self.config.stock_values.params())
         teams = {self.attack_team: commanded, self.defend_team: commanded if self._defenders_commanded else scripted}
         return JaxPolicies(
             sim, teams, sorted({int(a) for a in named if a >= 0}), fire_perception=True, recent_fire=config.recent_fire
@@ -1321,9 +1327,6 @@ class Level2Env:
         state = batch.state
         players = self._players(side)
         stage = np.asarray(state["stage"], np.int32)
-        changed = stage != self._last_stage
-        self._stage_began = np.where(changed, np.float32(self.time), self._stage_began)
-        self._last_stage = stage
         skill = np.asarray(self.episode.skill, np.float32)
         alive, sees, area, position, *statuses = self._reports(side)
         goal_status, utility_status = (jnp.asarray(s) for s in statuses) if statuses else (None, None)
@@ -1557,8 +1560,15 @@ class Level2Env:
         counter = np.asarray(state["counterattack"]).copy()
         respawns = np.asarray(state["respawns"]).copy()
         self.batch.step()
+        self._note_stage()
         self._snapshot()
         self.score_outcomes(alive, done, counter, respawns)
+
+    def _note_stage(self) -> None:
+        """Keep the game second at which each round's stage began."""
+        stage = np.asarray(self.batch.state["stage"], np.int32)
+        self._stage_began = np.where(stage != self._last_stage, np.float32(self.time), self._stage_began)
+        self._last_stage = stage.copy()
 
     def _give_due_orders(self) -> None:
         """Give the orders whose latency has passed."""

@@ -46,7 +46,7 @@ from mapgen.sim import fingerprint, level2exam, startup
 from mapgen.sim.curriculum import ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.inferbench import LEVEL_RATES, TICK_RATE
-from mapgen.sim.jaxscripted import AttackTables
+from mapgen.sim.jaxscripted import AttackTables, DefendTables, defend_tables
 from mapgen.sim.level2env import (
     GOAL_HOLD,
     GOAL_NONE,
@@ -64,6 +64,8 @@ from mapgen.sim.level2env import (
 )
 from mapgen.sim.level2policy import (
     CONTEXT,
+    ENEMY_TOKEN,
+    Inputs,
     Masks,
     Net,
     advantages,
@@ -79,6 +81,8 @@ from mapgen.sim.level2policy import (
 )
 from mapgen.sim.map import SimMap
 from mapgen.sim.reach import stages_without_route
+from mapgen.sim.routes import DEFAULT_PARAMS, ScriptedParams
+from mapgen.sim.sightings import KNOWN_ENEMY_SLOTS
 from mapgen.sim.trainer import TrainConfig, TrainerError
 
 DISCOUNT_PER_SECOND: Final = 0.995
@@ -124,6 +128,7 @@ class _Rollout:
 
     tokens: Any
     context: Any
+    enemies: Any
     alive: Any
     mask_area: Any
     mask_route: Any
@@ -138,43 +143,62 @@ class _Rollout:
 
 
 @jax.jit
-def _defend_orders(tables: AttackTables, obs: CommanderObs) -> Orders:
+def _defend_orders(tables: DefendTables, obs: CommanderObs, rotate_seconds: Any) -> Orders:
     """The orders of `scripted_defend_commander`: one compiled program for every map."""
     rounds, players = obs.alive.shape
 
     def full(value: float, dtype: Any) -> Any:
         return jnp.full((rounds, players), value, dtype)
 
-    objective = jnp.where(tables.zone_counts[obs.stage] > 0, tables.zone[obs.stage, 0], -1)
-    # Hold X with urgency 0.5; in a counterattack, take X with urgency 1. No watch.
-    counter = jnp.broadcast_to(obs.counterattack[:, None], (rounds, players))
-    has = jnp.broadcast_to((objective >= 0)[:, None], (rounds, players))
+    # The picks are a function of the round, the bot and its turn. The knobs and settings are drawn per episode, so
+    # their bits make each episode's picks its own.
+    episode = jnp.concatenate([obs.knobs, obs.settings], axis=-1).astype(jnp.float32).view(jnp.int32).sum(axis=-1)
+
+    def places(round_: Any, bits: Any, time: Any, stage: Any) -> Any:
+        key = jax.random.fold_in(jax.random.fold_in(jax.random.key(0), round_), bits)
+        phase = jax.random.uniform(key, (players,))
+        turn = jnp.floor(time / rotate_seconds + phase).astype(jnp.int32)
+        keys = jax.vmap(lambda b, t: jax.random.fold_in(jax.random.fold_in(jax.random.fold_in(key, stage), b), t))(
+            jnp.arange(players), turn
+        )
+        count = tables.counts[stage]
+        index = jnp.floor(jax.vmap(jax.random.uniform)(keys) * count).astype(jnp.int32)
+        return jnp.where(count > 0, tables.holds[stage, jnp.clip(index, 0, jnp.maximum(count, 1) - 1)], -1)
+
+    held = jax.vmap(places)(jnp.arange(rounds), episode, obs.time, obs.stage)
+    objective = jnp.broadcast_to(tables.objective[obs.stage][:, None], (rounds, players))
+    # Hold a place with urgency 0.5; in a counterattack, take the objective with urgency 1. No watch.
+    counter = jnp.broadcast_to(obs.counterattack[:, None], (rounds, players)) & (objective >= 0)
+    area = jnp.where(counter, objective, held)
     return Orders(
         full(0, jnp.int32),
-        jnp.broadcast_to(objective[:, None], (rounds, players)).astype(jnp.int32),
+        area.astype(jnp.int32),
         full(-1, jnp.int32),
         full(0.0, jnp.float32),
         full(-1, jnp.int32),
         full(UTILITY_NONE, jnp.int32),
         full(-1, jnp.int32),
-        jnp.where(has, jnp.where(counter, GOAL_TAKE, GOAL_HOLD), GOAL_NONE).astype(jnp.int32),
+        jnp.where(area >= 0, jnp.where(counter, GOAL_TAKE, GOAL_HOLD), GOAL_NONE).astype(jnp.int32),
         jnp.where(counter, 1.0, 0.5).astype(jnp.float32),
         full(-1, jnp.int32),
         full(-1, jnp.int32),
     )
 
 
-def scripted_defend_commander(tables: AttackTables) -> Any:
-    """The scripted defenders' commander: "hold X" with urgency 0.5, and "take X" with urgency 1 in a
-    counterattack, with no watch."""
-    return lambda obs: _defend_orders(tables, obs)
+def scripted_defend_commander(sim: SimMap, params: ScriptedParams = DEFAULT_PARAMS) -> Any:
+    """The scripted defenders' commander, by the rule of the scripted defenders the exam plays
+    (`jaxscripted.defend_commander`): each bot holds a place within `hold_radius` of the objective and takes another
+    every `rotate_seconds`, each bot at its own time; in a counterattack all take the objective."""
+    tables = defend_tables(sim, params)
+    return lambda obs: _defend_orders(tables, obs, params.rotate_seconds)
 
 
 def scripted_of(side: Side, sim: SimMap, tables: AttackTables) -> Any:
-    """The scripted commander of `side`: the benchmark and the opponent of some training rounds."""
+    """The scripted commander of `side`: the benchmark and the opponent of some training rounds. `sim` is the map the
+    environment plays (`Level2Env.sim_map`)."""
     if side == "attack":
         return scripted_commander(sim, tables=tables)
-    return scripted_defend_commander(tables)
+    return scripted_defend_commander(sim)
 
 
 def _load(paths: tuple[str, ...]) -> dict[str, SimMap]:
@@ -222,18 +246,17 @@ def _stock_paths(corpus: Path) -> tuple[tuple[str, ...], tuple[str, ...]]:
 
 def _decide(  # noqa: PLR0917
     net: Net, params: Any, tables: AttackTables, limit: float, obs: CommanderObs, key: Any, explore: bool
-) -> tuple[Orders, Any, Any, Any, Any, Any, Masks]:
-    tokens, context = features(obs, limit)
+) -> tuple[Orders, Any, Any, Any, Inputs, Masks]:
+    inputs = features(obs, limit)
     masks = masks_of(tables, obs.stage)
-    logits, value = net.apply(params, tokens, context, obs.alive, masks)
+    logits, value = net.apply(params, inputs, obs.alive, masks)
     actions = sample(key, logits) if explore else greedy(logits)
     return (
         decode_orders(actions, tables, obs.stage),
         actions,
         log_prob(logits, actions),
         value,
-        tokens,
-        context,
+        inputs,
         masks,
     )
 
@@ -263,11 +286,12 @@ class _ExamCommanders:
     limit: float = 0.0
 
     def __call__(self, sim: SimMap) -> Any:
-        tables = Level2Env(sim, self.env, 0).tables
+        env = Level2Env(sim, self.env, 0)
+        tables = env.tables
         if self.kind == "learned":
             return commander_of(self.net, self.params, tables, self.limit)
         if self.kind == "scripted_defend":
-            return scripted_of("defend", sim, tables)
+            return scripted_of("defend", env.sim_map, tables)
         return scripted_commander(sim, tables=tables)
 
 
@@ -286,8 +310,8 @@ class _Recorder:
     def __call__(self, obs: CommanderObs) -> Orders:
         key = jax.random.fold_in(self.key, len(self.calls))
         orders: Orders
-        orders, actions, logp, value, tokens, context, masks = _decide_jit(*self.args, obs, key, self.explore)
-        self.calls.append((tokens, context, masks.area, masks.route, actions, logp, value))
+        orders, actions, logp, value, inputs, masks = _decide_jit(*self.args, obs, key, self.explore)
+        self.calls.append((*inputs, masks.area, masks.route, actions, logp, value))
         self.stages.append(obs.stage)
         self.alive.append(obs.alive)
         return orders
@@ -350,8 +374,8 @@ def _play(
     if not env.done and count:
         # The cut is not the end of the round: the last state is valued by the network.
         final = np.asarray(_decide_jit(*recorder.args, env.observation(side), recorder.key, False)[3])
-    stack = [np.stack([np.asarray(c[k]) for c in recorder.calls]) for k in range(7)]
-    tokens, context, mask_area, mask_route, actions, logp, value = stack
+    stack = [np.stack([np.asarray(c[k]) for c in recorder.calls]) for k in range(8)]
+    tokens, context, enemies, mask_area, mask_route, actions, logp, value = stack
     blend = np.stack(team)
     done = np.asarray(env.batch.state["stages_done"], np.float64)
     objectives = max(env._objectives, 1)
@@ -359,6 +383,7 @@ def _play(
     return _Rollout(
         tokens,
         context,
+        enemies,
         np.stack([np.asarray(a) for a in recorder.alive]),
         mask_area,
         mask_route,
@@ -425,8 +450,11 @@ class Level2Environment:
         masks = Masks(jnp.ones((1, 9), bool), jnp.ones((1, 9), bool))
         return self.net.init(
             jax.random.key(self.config.seed),
-            jnp.zeros((1, 2, token_width(kit_stats=self.env.kit_stats))),
-            jnp.zeros((1, CONTEXT)),
+            Inputs(
+                jnp.zeros((1, 2, token_width(kit_stats=self.env.kit_stats))),
+                jnp.zeros((1, CONTEXT)),
+                jnp.zeros((1, KNOWN_ENEMY_SLOTS, ENEMY_TOKEN)),
+            ),
             jnp.ones((1, 2), bool),
             masks,
         )
@@ -486,7 +514,7 @@ class Level2Environment:
     def _kind(self, state: _State, step: int, i: int, side: Side) -> str:
         """Who leads the other side, drawn from the mix by the seed: the current model (self-play), a checkpoint
         of the hall of fame, or a fixed benchmark. The attackers' benchmark is the scripted defenders or the
-        stock-defender policy, half each; the defenders' is the scripted attack commander."""
+        stock-defender policy, half each, as the exam plays them; the defenders' is the scripted attack commander."""
         draw = self._draw(step, i, 7)
         if draw < SELF_SHARE:
             return "model"
@@ -500,21 +528,22 @@ class Level2Environment:
         self, sim: SimMap, side: Side, seed: int, state: _State, step: int, i: int
     ) -> tuple[Level2Env, Any]:
         """The environment of one rollout (a fresh round, or `MID_SHARE` of the time a scripted round of the
-        training map, saved some seconds in) and the opponent's commander (none for the stock defenders)."""
+        training map, saved some seconds in) and the opponent's commander (none for the benchmark defenders)."""
         other: Side = "defend" if side == "attack" else "attack"
         kind = self._kind(state, step, i, side)
-        stock = kind == "stock"
-        config = replace(self.env, learner=side, opponent_commanded=not stock, stock_defenders=stock)
+        # The attackers' benchmark opponents are policies of their own, the ones the exam plays.
+        alone = side == "attack" and kind in ("scripted", "stock")
+        config = replace(self.env, learner=side, opponent_commanded=not alone, stock_defenders=kind == "stock")
         probe = Level2Env(sim, config, seed)
         limit = float(self.env.time_limit or 0.0)
         env = probe
         if self._draw(step, i, 9) < MID_SHARE and limit > 2.0:
-            scripted = scripted_of(side, sim, probe.tables)
-            foe = None if stock else scripted_of(other, sim, probe.tables)
+            scripted = scripted_of(side, probe.sim_map, probe.tables)
+            foe = None if alone else scripted_of(other, probe.sim_map, probe.tables)
             while probe.time < min(start_time(seed, limit), limit) - 1e-6 and not probe.done:
                 probe.step(scripted, foe)
             env = Level2Env.from_state(sim, config, probe.save())
-        if stock:
+        if alone:
             return env, None
         if kind == "model":
             return env, commander_of(self.net, state.params, env.tables, limit)
@@ -523,7 +552,7 @@ class Level2Environment:
                 np.random.default_rng(np.random.SeedSequence([self.config.seed, step, i, 8])).integers(len(state.hall))
             )
             return env, commander_of(self.net, state.hall[pick], env.tables, limit)
-        return env, scripted_of(other, sim, env.tables)
+        return env, scripted_of(other, env.sim_map, env.tables)
 
     def _rollout(
         self, state: _State, step: int, i: int, spirit: float
@@ -551,6 +580,7 @@ class Level2Environment:
         rows_of = {
             "tokens": roll.tokens.reshape(rows, *roll.tokens.shape[2:]),
             "context": roll.context.reshape(rows, -1),
+            "enemies": roll.enemies.reshape(rows, *roll.enemies.shape[2:]),
             "alive": roll.alive.reshape(rows, -1),
             "mask_area": roll.mask_area.reshape(rows, -1),
             "mask_route": roll.mask_route.reshape(rows, -1),

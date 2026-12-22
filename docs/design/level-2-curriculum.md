@@ -44,7 +44,7 @@ Every stage has `teammates` on. `doors` and `climbs` stay at their defaults (off
 - **Opponents.** In each episode the other side is one of these, with the stated share:
   - 50%: the current model, on the other side (self-play).
   - 20%: a past checkpoint from the hall of fame (as `mapgen.sim.evolve` does with `HALL_SHARE`). A checkpoint joins the hall of fame every 50 updates.
-  - 30%: a fixed benchmark. For the attackers' opponent: the scripted defenders or the stock-defender policy at its fitted values, half each. For the defenders' opponent: the scripted attack commander.
+  - 30%: a fixed benchmark. For the attackers' opponent: the scripted defenders or the stock-defender policy, half each. The values of the stock-defender policy are placeholders until a measurement sets them. Training reads them from one place, `jaxstock.STOCK_VALUES`. For the defenders' opponent: the scripted attack commander.
 
   The benchmarks of the exam are in the training mix, but never on the exam's maps.
 - **Knobs and settings.** Every episode samples the skill knobs per agent, the team skill composition (item 10), the commander knobs of each side and the server settings (item 11). All of them are model inputs.
@@ -95,13 +95,13 @@ The sources are in code, in `mapgen.sim.observation_sources`. `tests/sim/test_ob
 The commander sees only what its bots report (item 10, information knobs). One decision reads:
 
 - **Its own bots,** one token each: position, nav area, health, alive or dead, the time to respawn, the current group and order, the skill knobs of the bot (the level-0 knobs and the level-1 inputs), the kit block of its gun (only the columns the simulator plays; `Level2Config.kit_stats`), the ammo estimate and the number of magazines (the bot's own estimate, never the true count).
-- **Known enemies,** one token each: the last reported position and the time since that report. A report arrives after the `report_delay` knob, and is lost with the chance `report_drop`.
+- **Known enemies,** one token each: the last reported position and the time since that report. A report arrives after the `report_delay` knob, and is lost with the chance `report_drop`. The network reads the place, the offset from the reporting bot and the age (`level2policy.ENEMY_TOKEN`).
 - **The objective:** the active stage, its kind, the capture progress, whether a counterattack runs, the time left on the clock, and the stages left.
 - **Counts:** own bots alive, and the number of enemies reported in the last 10 seconds. The true enemy count is not an input, because a player does not see it.
 - **The candidate areas,** one token each: position relative to the objective, walk time from each group's center, light level, and whether the area sees the objective.
 - **The routes,** one token each: the length and the walk time.
 - **Kits** (behind `Level2Config.kit_stats`, off by default): the kit block of each of the commander's own bots, added to its token. Each bot plays a gun of its own (attackers by slot, defenders by their share of kills) with that gun's cycle, magazine and reloads, and its rounds hit by hit group. The block holds only the columns the simulator plays (the cycle, magazine, spare magazines, both reloads, the chambered round and the drop-partial flag; a round-by-round gun's spares stay 0), and every other column is 0. The level-2 fingerprint records the token width and the played columns, so an older checkpoint reads `retrain`.
-- **Recent fire,** one number per nav area (behind the `recent_fire` switch, off by default): the gunfire the team's own bots perceived, counted at the area where it was heard (the noisy bearing and distance), seen (the impact point) or seen to hit a teammate (the teammate's area). Each count fades out over 5 game seconds. Fire that none of the bots perceived is not in it, and nothing here is a rule or a reward about avoiding fire.
+- **Recent fire,** one number per nav area (behind the `recent_fire` switch, off by default): the gunfire the team's own bots perceived, counted at the area where it was heard (the noisy bearing and distance), seen (the impact point) or seen to hit a teammate (the teammate's area). Each count fades out over 5 game seconds. Fire that none of the bots perceived is not in it, and nothing here is a rule or a reward about avoiding fire. The network does not read it yet.
 - **The rolling event history,** one token per event, the newest `history_window` events: sightings, contacts (shots given or taken), own losses, enemy losses, objective events (capture started, objective taken, cache destroyed, counterattack started) and the team's own orders. Each token holds the event type, the time since it, its position and its group. With the `adapts` knob off, the history keeps only the events of the current stage.
 - **Inputs that are not state:** the side, the commander knobs, the server settings (item 11) and the team skill composition.
 
@@ -160,7 +160,7 @@ Each stage has one exam. It runs with the stage's switches (item A) on the 4 hel
 
 **The benchmarks.**
 
-- Attack: the checkpoint and the scripted attack commander each play against the scripted defenders and against the stock-defender policy at its fitted values.
+- Attack: the checkpoint and the scripted attack commander each play against the scripted defenders and against the stock-defender policy at its placeholder values. The exam does not play the stock-defender policy yet.
 - Defend: the checkpoint and the scripted defend commander each play against the scripted attack commander.
 
 Both benchmarks and the checkpoint use the same frozen levels 0 and 1.
