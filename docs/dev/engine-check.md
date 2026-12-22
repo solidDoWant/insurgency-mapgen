@@ -184,6 +184,7 @@ Each entry of `weapons` in `view_kick.json` is for one weapon:
 - `total_climb`: the mean turn up of a full try. `returned` is how far the view came down again before the end of the try. If the view does not come back, `returned` is 0.
 - `ratio_to_vertical`: `climb_per_round` divided by `vertical_mean`. `vertical_mean` is the mean of `recoil_vertical_range` in the theater that the server plays.
 - `ratio_to_kick`: `climb_per_round` divided by `kick_mean`. `kick_mean` is the part of `vertical_mean` that turns the view. The other part is the aim punch, which turns only bullets.
+- `states`: each stance and each set of fitted upgrades (slot and number) that the tries had when they fired. If the log has no state lines, the list is empty.
 - `fake_client`: if the game had the flag `FL_FAKECLIENT` set on the puppet in any tick, the value is `true`.
 
 `missing` lists the weapons without a finished try. If the server has no theater, the two means and the two ratios are `null`.
@@ -195,6 +196,15 @@ The table gives the ratios for a puppet that keeps the full kick. They come from
 | `weapon_m4a1` | 6 | 1.73 | 0.78 |
 | `weapon_m249` | 5 | 1.44 | 0.36 |
 | `weapon_ump45` | 7 | 1.85 | 0.83 |
+
+## A result of "no effect"
+
+A part, a stance or a flag can be lost before the shot. For example, a try takes the gun away and gives a new one, so an upgrade that was fitted before that is gone. The bare gun then looks like an upgrade without effect. So a result of "no effect" counts only if both points are true:
+
+1. The log shows that the condition was on in the tick of each measured event. For the shots of the wall tries, the plugin writes the `measure_state` line (see [`puppet-protocol.md`](puppet-protocol.md), "Measured state line"). A new step logs the state that it depends on in the same way.
+2. The same run has a control that changes the result, measured with the same method.
+
+If one of the two is missing, the ledger row says "not measured".
 
 ## The bot flag of the puppets
 

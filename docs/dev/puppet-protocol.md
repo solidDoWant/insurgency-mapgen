@@ -232,6 +232,16 @@ mapgen_puppet view_kick_end weapon=W try=T samples=S rounds=N
 
 If a round end stops a try, the try has no end line. It starts again in the next round with line 0. `mapgen.build.view_kick` leaves out a try with no end line. It stops with an error at a malformed line and at a line that does not follow the line before it. It also stops at an end line that does not fit its try.
 
+## Measured state line
+
+For each shot of a wall try, in the tick in which the plugin counts the round:
+
+```text
+mapgen_puppet measure_state try=T tick=K rounds=N weapon=W entity=E held=H stance=S flags=F slots=A,B,...
+```
+
+`N` is the number of rounds that left the gun, this one included. `E` is the gun that the try measures, and `H` is the gun in the hands. `S` is `m_iCurrentStance` (0 stand, 1 crouch, 2 prone), and `F` is `m_iPlayerFlags`. `slots` holds the upgrade in each slot of `m_upgradeSlots`: 255 is an empty slot, and `-` is an entity without slots. `mapgen.build.measured_state` stops with an error if the gun is not in the hands or if the gun, the stance or an upgrade changes between two rounds of a try.
+
 ## Aim range line
 
 With `mapgen_puppet_measure_aim_range 1`, the plugin does only the aim-distance test. It reads the offsets from `addons/sourcemod/data/mapgen_aim_range.txt`, one `distance yaw pitch` line for each shot, and writes `mapgen_puppet measure_aim_range walls=N shots=S file=read` (`file=none` without the file). It does one try for each wall and mode, with the first weapon of `mapgen_puppet_measure_weapons`, and fires one shot for each offset of that wall. The tries of all walls and modes take longer than one round. If a round ends during a try, the next round starts again at that try, not at the first try of the test. The shots that the cut try logged stay in the log, so a few offsets of that try are fired twice. A mode is a stance, a speed, the iron sights and, if chosen, a held suppression level (see `images/builder/sourcemod/README.md` for the settings that choose them). The plugin writes one line for each bullet that strikes the wall of the running try (see the [wall line](#bullet-lines)):

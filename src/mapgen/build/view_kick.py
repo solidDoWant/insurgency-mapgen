@@ -25,7 +25,8 @@ after it to the first sample after the next round. Per weapon the document gives
   ``ratio_to_kick``, the climb per round over it. This is the ratio that the engine's kick rule gives a number for.
 
 Without the theater, or without a key in it, the last four are null. ``fake_client`` says whether any sample had the
-flag. ``missing`` names the weapons of the run without a finished try.
+flag. ``states`` lists the stances and fitted upgrades of the tries (``mapgen.build.measured_state``); it is empty for a
+log without state lines, and such a log shows no "no effect" of an upgrade or a stance. ``missing`` names the weapons of the run without a finished try.
 
 The log is untrusted input: a malformed line, a sample out of order or an end line that does not fit its samples stops
 the read with ``ViewKickError`` naming the line. The output is sorted and rounded, so the same log gives the same bytes.
@@ -42,6 +43,7 @@ from typing import NamedTuple
 
 from mapgen.analyze.output import dumps
 from mapgen.build.aim import _wrap
+from mapgen.build.measured_state import MeasuredState, MeasuredStateError, read_states
 from mapgen.build.theater import Record, Sourced
 
 SCHEMA_VERSION = 1
@@ -157,7 +159,9 @@ def _ratio(value: float, of: float | None) -> float | None:
     return None if of is None or math.isclose(of, 0.0, abs_tol=1e-9) else value / of
 
 
-def _entry(weapon: str, found: _Weapon, record: Record | None) -> dict[str, object]:
+def _entry(
+    weapon: str, found: _Weapon, record: Record | None, states: Mapping[tuple[str, int], MeasuredState]
+) -> dict[str, object]:
     climbs: list[float] = []
     sides: list[float] = []
     gaps: list[int] = []
@@ -198,6 +202,7 @@ def _entry(weapon: str, found: _Weapon, record: Record | None) -> dict[str, obje
         "ratio_to_vertical": _rounded(_ratio(climb, vertical)),
         "kick_mean": _rounded(kick),
         "ratio_to_kick": _rounded(_ratio(climb, kick)),
+        "states": [state.document() for state in sorted({states[k] for one in found.tries if (k := (weapon, one.number)) in states})],
         "fake_client": any(sample.fake for one in found.tries for sample in one.samples),
     }
 
@@ -207,12 +212,17 @@ def read_view_kick(
 ) -> dict[str, object]:
     """The view kick document of a run of the weapons `planned`; `records` are the weapon records of the theater the
     server plays, or None when it has none."""
+    lines = list(lines)
     found = _tries(lines)
+    try:
+        states = read_states(lines)
+    except MeasuredStateError as exc:
+        raise ViewKickError(str(exc)) from exc
     by_name = {record.name: record for record in records or ()}
     return {
         "schema_version": SCHEMA_VERSION,
         "weapons": [
-            _entry(weapon, tries, by_name.get(weapon.lower())) for weapon, tries in sorted(found.items()) if tries.tries
+            _entry(weapon, tries, by_name.get(weapon.lower()), states) for weapon, tries in sorted(found.items()) if tries.tries
         ],
         "missing": sorted(name for name in set(planned) if name not in found or not found[name].tries),
     }
