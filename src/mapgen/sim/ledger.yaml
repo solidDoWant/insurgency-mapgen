@@ -927,12 +927,12 @@ rows:
     used_by: [level0, level1]
     owner: "#3921"
   - id: w27.hit_silhouette
-    rule: "With a hit model, view, aim error and spread must land on a cell of the target's hit-group silhouette for a hit. The same cell sets the damage."
+    rule: "With a hit model, view, aim error and spread must land on a cell of the target's hit-group silhouette for a hit. The same cell sets the damage. A shooter within 45 degrees of the front or the back of the target's body meets the measured front view. Any other shooter meets the side view."
     source: model_choice
-    value: "level 0 and levels 1 and 2 (same disc spread and pellets). No shooter that stands for a puppet has an aim punch on its bullets (row `w8.recoil_aim_punch`). No simulated stock bot has recoil yet."
-    implemented_at: [mapgen.sim.jaxmotor.landing_damage, mapgen.sim.jaxbullets.BulletHits]
+    value: "level 0 and levels 1 and 2 (same disc spread and pellets). No shooter that stands for a puppet has an aim punch on its bullets (row `w8.recoil_aim_punch`). No simulated stock bot has recoil yet. The left and the right side share one map. The body faces the aim, or the last move of a bot that aims at nothing."
+    implemented_at: [mapgen.sim.bullet_hits.seen_view, mapgen.sim.jaxmotor.landing_damage, mapgen.sim.jaxbullets.BulletHits]
     engine_check: none
-    parity_case: shot_damage_off_chest
+    parity_case: shot_damage_from_the_side
     used_by: [level0, level1]
     owner: "#3928"
   - id: w28.hit_disc

@@ -337,6 +337,25 @@ def shot_level0(armour: str, yaw_degrees: float = SHOT_YAW_DEGREES, distance: fl
     return float(landing_damage(model, yaw_degrees, 0.0, distance)[1])
 
 
+def side_shot_level0(yaw_degrees: float, armour: str) -> float:
+    """The health a learner's round takes from a standing target in `armour`, turned a quarter turn, in level 0:
+    `yaw_degrees` off the aim point. The shooter looks along +x and the target along +y."""
+    from mapgen.sim.jaxmotor import hit_model, landing_damage  # noqa: PLC0415
+
+    model = hit_model(WEAPON, armour=armour)._replace(facing=jnp.float32(90.0))
+    return float(landing_damage(model, yaw_degrees, 0.0, SHOT_DISTANCE, 0.0)[1])
+
+
+def side_shot_level1(yaw_degrees: float, armour: str) -> float:
+    """The same round in level 1's world: the target's motor publishes its facing."""
+    return _shot_in(level1_env(yard(), FLOOR_START), armour, yaw_degrees, SHOT_DISTANCE, target_yaw=90.0)
+
+
+def side_shot_level2(yaw_degrees: float, armour: str) -> float:
+    """The same round in level 2's world."""
+    return _shot_in(level2_env(yard(), FLOOR_START, FLOOR_START), armour, yaw_degrees, SHOT_DISTANCE, target_yaw=90.0)
+
+
 def disc_level0(yaw_degrees: float, distance: float) -> float:
     """1.0 when a round `yaw_degrees` to the side of the aim point hits in level 0 with no hit model: the round
     lands inside the disc that the hit box makes at `distance`."""
@@ -362,11 +381,12 @@ def shot_level2(armour: str, yaw_degrees: float = SHOT_YAW_DEGREES, distance: fl
     return _shot_in(level2_env(yard(), FLOOR_START, FLOOR_START), armour, yaw_degrees, distance)
 
 
-def _shot_in(env: Any, armour: str, yaw_degrees: float, distance: float) -> float:
+def _shot_in(env: Any, armour: str, yaw_degrees: float, distance: float, target_yaw: float | None = None) -> float:
     """The health agent 0's round takes from agent 1 in `env`'s engagement: the shooter's view is `yaw_degrees` off the
     line to the target, as a motor-driven shooter's view carries its aim, and the target's armour factor is the one
-    its engagement gives it. Only the inputs of the hit are fixed: who fires, the distance and the (zero) weapon
-    spread."""
+    its engagement gives it. With `target_yaw` the target's body faces that way (degrees); without it the round reads
+    the front map on its own axes, as `shot_level0` does. Only the inputs of the hit are fixed: who fires, the distance
+    and the (zero) weapon spread."""
     from types import SimpleNamespace  # noqa: PLC0415
 
     from mapgen.sim import bullet_damage  # noqa: PLC0415
@@ -391,9 +411,15 @@ def _shot_in(env: Any, armour: str, yaw_degrees: float, distance: float) -> floa
             jnp.float32,
         ),
     }
+    facing = None
+    if target_yaw is not None:
+        core["body_yaw"] = jnp.asarray([0.0, target_yaw], jnp.float32)
+        turned = {"facing": jnp.zeros(2, jnp.float32), "facing_from": core["positions"]}
+        facing = engagement._facing(core, {**own, **turned}, jnp.zeros((2, 2), jnp.bool_))
     after, *_ = engagement._bullet_hits(
         core,
         own,
+        facing=facing,
         key=jax.random.key(0),
         guns={"shots": jnp.asarray([1, 0], jnp.int32)},
         tables=SimpleNamespace(spread_tan=jnp.zeros(2, jnp.float32), pellets=jnp.ones(2, jnp.int32)),

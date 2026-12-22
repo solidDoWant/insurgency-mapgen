@@ -32,7 +32,8 @@ play at the same time (a lane plays its runs one after the other):
   weapon=ammo pairs go, longest first, into the fewest runs of at most ``DAMAGE_PAIRS_PER_RUN`` pairs whose
   planned time stays within ``DAMAGE_RUN_SECONDS``, each run on the lane with the least planned time so far;
   ``theater_compare.json`` then holds the comparison with the theater. With ``walls`` these runs fire at the
-  fixture's wall stations instead, and ``measure.json`` holds ``damage_walls``.
+  fixture's wall stations and at a prone target seen from its side instead, and ``measure.json`` holds
+  ``damage_walls`` and ``damage_sides``.
 - ``magazine``: only when the check asks for it (``MagazineSequence``). One weapon plays a pattern of shots
   and reloads, once with no upgrade and once with each named upgrade; the run goes on the lane with the least
   planned time.
@@ -329,6 +330,8 @@ DAMAGE_LINE = "mapgen_puppet measure damage "
 DAMAGE_SHOT_LINE = "mapgen_puppet measure damage_shot "
 # The line of one bullet of a wall try, which writes neither of the two above.
 DAMAGE_WALL_LINE = "mapgen_puppet measure damage_wall "
+# The line of one bullet of a try at a prone target seen from its side.
+DAMAGE_SIDE_LINE = "mapgen_puppet measure damage_side "
 # The line of one light try; a light step of many rounds runs longer than STEP_SECONDS.
 LIGHT_LINE = "mapgen_puppet measure light "
 # The lines of the stock_fire step, which has 60 tries and runs longer than STEP_SECONDS.
@@ -542,7 +545,15 @@ class RunProgress:
         if self.first_at is None:
             self.first_at = now
         if STEP_END not in line:
-            kinds = (DAMAGE_LINE, DAMAGE_SHOT_LINE, DAMAGE_WALL_LINE, LIGHT_LINE, LAUNCHER_LINE, SPRINT_THROW_LINE)
+            kinds = (
+                DAMAGE_LINE,
+                DAMAGE_SHOT_LINE,
+                DAMAGE_WALL_LINE,
+                DAMAGE_SIDE_LINE,
+                LIGHT_LINE,
+                LAUNCHER_LINE,
+                SPRINT_THROW_LINE,
+            )
             return any(kind in line for kind in (*kinds, *COMBAT_LINES, STOCK_FIRE_LINE))
         self.last_step_at = now
         fields = dict(part.split("=", 1) for part in line.split(STEP_END, 1)[1].split() if "=" in part)
@@ -600,7 +611,8 @@ class DamageWork:
     distances: tuple[int, ...] = ()
     # The shots at the chest of each try; none tries each hit group until it is hit.
     shots: int | None = None
-    # Fire at the fixture's wall stations (an open lane and wood walls of two thicknesses) in place of the
+    # Fire at the fixture's wall stations (an open lane and wood walls of two thicknesses), and at a prone target
+    # seen from its side, in place of the
     # tries at the distances and with the armour.
     walls: bool = False
 

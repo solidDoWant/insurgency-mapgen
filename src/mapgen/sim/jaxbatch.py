@@ -2440,8 +2440,7 @@ class JaxEngagement:
             )
             own.update(self._stash_state(rounds))
         if self._bullets is not None:
-            # The hit group each shooter aims at (`mapgen.sim.bullet_damage.HIT_GROUPS`); a policy may write it.
-            own["aim_group"] = self._bullets.initial_aim(rounds, count)
+            own |= self._first_aim(self._bullets, rounds, count)
             if self.suppression:
                 # Published for the policies: each agent's level, 0 to 100.
                 batch.state["suppression"] = np.zeros((rounds, count), dtype=np.float32)
@@ -2664,8 +2663,19 @@ class JaxEngagement:
             core = {**core, "shots_fired": jnp.where(has & ~core["round_over"], guns["shots"], 0).astype(jnp.int32)}
         landed = shot.astype(jnp.int32)
         if self._bullets is not None:
+            facing = self._facing(core, own, sight)
+            after["facing"], after["facing_from"] = facing, core["positions"]
             core, hits, direct, gained, landed = self._bullet_hits(
-                core, own, key=key, guns=guns, tables=tables, has=has, target=nearest, distance=d, blind=blind
+                core,
+                own,
+                key=key,
+                guns=guns,
+                tables=tables,
+                has=has,
+                target=nearest,
+                distance=d,
+                blind=blind,
+                facing=facing,
             )
             after["aim_group"] = own["aim_group"]
             if gained is not None:
@@ -2748,6 +2758,26 @@ class JaxEngagement:
             "rounds_hit": own["rounds_hit"] + landed.astype(jnp.int32),
         }
 
+    @staticmethod
+    def _first_aim(bullets: BulletHits, rounds: int, count: int) -> dict[str, Any]:
+        """What the bullets keep of each agent, before the first tick: the hit group it aims at
+        (`mapgen.sim.bullet_damage.HIT_GROUPS`; a policy may write it), which way it faces with no motor (radians) and
+        where it stood last tick (`_facing`)."""
+        return {
+            "aim_group": bullets.initial_aim(rounds, count),
+            "facing": np.zeros((rounds, count), dtype=np.float32),
+            "facing_from": np.full((rounds, count, 3), np.nan, dtype=np.float32),
+        }
+
+    @staticmethod
+    def _facing(core: State, own: State, sight: Any) -> Any:
+        """The yaw (A, radians) each agent's body faces. A bot its own motor drives publishes it (``body_yaw``). Any
+        other faces the nearest enemy it sees, else the way it last moved."""
+        stand_in = stand_in_yaw(jnp, own["facing"], own["facing_from"], core["positions"], sight)
+        if "body_yaw" not in core:
+            return stand_in
+        return jnp.where(jnp.isnan(core["body_yaw"]), stand_in, jnp.radians(core["body_yaw"]))
+
     def _bullet_hits(
         self,
         core: State,
@@ -2760,10 +2790,12 @@ class JaxEngagement:
         target: Any,
         distance: Any,
         blind: Any = None,
+        facing: Any = None,
     ) -> tuple[State, Any, Any, Any, Any]:
         """The switch's direct hits: each round fired at the nearest target takes read health; a target at 0
-        dies. Gives the core with the new health, who died (A), which shooter reached which agent (A x A), the
-        suppression gained and how many of each shooter's rounds hit (A)."""
+        dies. `facing` (A, radians) is the way each agent's body faces. Gives the core with the new health, who died
+        (A), which shooter reached which agent (A x A), the suppression gained and how many of each shooter's rounds hit
+        (A)."""
         assert self._bullets is not None
         count = len(self.weapons)
         fired = has & ~core["round_over"]
@@ -2787,6 +2819,7 @@ class JaxEngagement:
             armour=own.get("armour_groups"),
             positions=core["positions"],
             bodies=self._opponents(core),
+            facing=facing,
             # A bot with its secondary in hand fires the secondary's rounds.
             weapon_rows=None if self.secondaries is None else guns["kit"],
         )

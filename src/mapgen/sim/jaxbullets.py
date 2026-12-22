@@ -1,7 +1,8 @@
 """The bullet-damage switch of the JAX engagement model (`mapgen.sim.jaxbatch.JaxEngagement`).
 
 With the switch on, each round a shooter's gun fires this tick (``shots`` of `mapgen.sim.jaxguns`) is one
-hit test on its target (`mapgen.sim.bullet_hits`): the round goes to the shooter's aim point, the middle of
+hit test on its target (`mapgen.sim.bullet_hits`), with the shape the target has from the shooter's side
+(`mapgen.sim.bullet_hits.seen_view`): the round goes to the shooter's aim point, the middle of
 the hit group it aims at (``aim_group``, an index into `mapgen.sim.bullet_damage.HIT_GROUPS`, chest at
 first; a policy may write it) on the target's stance, plus a normal aim error of standard deviation
 `mapgen.sim.jaxmotor.aim_spread_at` of the distance and the gun's spread, in yaw and in pitch. A round
@@ -76,13 +77,17 @@ class BulletHits:
         self.damages = jnp.asarray(table.damages, f)
         self.factors = jnp.asarray(table.factors, f)
         self.max_ranges = jnp.asarray(table.max_ranges, jnp.float32)
-        # The middle height of each hit group in each stance (S x G), NaN where a stance has none of it.
-        middles = np.full((len(bullet_hits.STANCES), len(bullet_damage.HIT_GROUPS)), np.nan)
-        for s, stance in enumerate(bullet_hits.STANCES):
-            for g, group in enumerate(bullet_damage.HIT_GROUPS):
-                if (hit_map.cells[s] == g).any():
-                    middles[s, g] = hit_map.middle(stance, group)
-        self.middles = jnp.asarray(np.where(np.isnan(middles), middles[:, [1]], middles), f)
+        # The aim point of each hit group in each stance of each view (V * S x G x 2: across and up), NaN where a
+        # stance has none of it: a shooter then aims at the chest.
+        points = np.full((len(hit_map.cells), len(bullet_damage.HIT_GROUPS), 2), np.nan)
+        for view in bullet_hits.VIEWS:
+            for stance in bullet_hits.STANCES:
+                shape = hit_map.shape_index(stance, view)
+                for g, group in enumerate(bullet_damage.HIT_GROUPS):
+                    if (hit_map.cells[shape] == g).any():
+                        points[shape, g] = hit_map.aim_point(stance, group, view)
+        points = np.where(np.isnan(points), points[:, [bullet_damage.HIT_GROUPS.index(DEFAULT_AIM)]], points)
+        self.across, self.middles = jnp.asarray(points[..., 0], f), jnp.asarray(points[..., 1], f)
         # The suppression switch: the eye of each stance is the middle of its head group, as the hit map has it.
         self.suppression: jaxsuppression.Suppression | None = None
         if suppression:
@@ -116,6 +121,7 @@ class BulletHits:
         bodies: Any = None,
         weapon_rows: Any = None,
         pellets: Any = None,
+        facing: Any = None,
     ) -> tuple[Any, Any, Any]:
         """The health each agent loses this tick (A), how many of each shooter's rounds hit (A), and the
         suppression each agent gains (A; None with the switch off). `armour` (A x G, or None for none) is the damage
@@ -128,6 +134,9 @@ class BulletHits:
         its line through every body of `bodies` that the line hits, nearest first, with the power left after each
         (`mapgen.sim.bullet_pierce`). Each body takes its own hit group's damage times the factor of the round at
         that body. A round counts as landed (the second output) when it hits `target`.
+
+        `facing` (A, radians; it needs `positions`) is the yaw of each agent's body, which picks the shape each shooter
+        sees of it. Without it, every round reads the front map on its own axes.
 
         `weapon_rows` (A, or None for each agent's own row) is the damage row of the gun each shooter holds.
 
@@ -167,7 +176,9 @@ class BulletHits:
             draws = draws.at[:, :2].set(heavy)
         ps = jnp.asarray(self.pair_shooter)
         disc = self._spread_disc(key, spread[ps])
-        aim = self.middles[stance[target], aim_group]
+        aim, aim_turn = self._aim_point(
+            stance=stance, aim_group=aim_group, distance=distance, positions=positions, target=target, facing=facing
+        )
         lost = jnp.zeros(count, jnp.float32)
         landed = jnp.zeros(count, jnp.int32)
         gained = None if self.suppression is None else jnp.zeros(count, jnp.float32)
@@ -177,11 +188,17 @@ class BulletHits:
         if positions is not None:
             # The line geometry does not change between the rounds of a tick, only the errors do.
             line_up = self._line_up(
-                target=target, distance=distance, stance=stance, aim_group=aim_group, positions=positions, bodies=bodies
+                target=target,
+                distance=distance,
+                stance=stance,
+                aim_group=aim_group,
+                positions=positions,
+                bodies=bodies,
+                facing=facing,
             )
-            line_up = tuple(part[ps] for part in line_up)
+            line_up = tuple(None if part is None else part[ps] for part in line_up)
         for k in range(self.rounds):
-            aim_yaw = aim_error(draws[k, 0], sigma, radians=True) + offset[:, 0]
+            aim_yaw = aim_error(draws[k, 0], sigma, radians=True) + offset[:, 0] + aim_turn
             aim_pitch = aim_error(draws[k, 1], sigma_pitch, radians=True) + offset[:, 1]
             round_fired = shots > k
             if blind is not None:
@@ -214,6 +231,26 @@ class BulletHits:
         if gained is not None:
             gained = jnp.minimum(gained, jaxsuppression.MAX_LEVEL)
         return lost, landed, gained
+
+    def _aim_point(
+        self, *, stance: Any, aim_group: Any, distance: Any, positions: Any, target: Any, facing: Any
+    ) -> tuple[Any, Any]:
+        """The height of each shooter's aim point on its target, and the angle (radians) that its rounds leave the line
+        to the target's origin by to reach it."""
+        stance = stance[target]
+        if facing is None:
+            return self.middles[stance, aim_group], jnp.zeros(stance.shape, jnp.float32)
+        assert positions is not None
+        view, sign = bullet_hits.seen_view(self._seen_from(positions, positions[target], facing[target]), jnp)
+        shape = stance + len(bullet_hits.STANCES) * view
+        return self.middles[shape, aim_group], jnp.arctan2(sign * self.across[shape, aim_group], distance)
+
+    @staticmethod
+    def _seen_from(shooters: Any, targets: Any, facing: Any) -> Any:
+        """Where each of `shooters` (... x 3) is about the body of its target at `targets` that faces `facing`
+        (radians): `mapgen.sim.bullet_hits.seen_view`'s ``seen_from``."""
+        line = shooters - targets
+        return jnp.arctan2(line[..., 1], line[..., 0]) - facing
 
     def _spread_disc(self, key: Any, spread: Any) -> Any:
         """The yaw and pitch (radians) each pellet slot of each round turns by inside the gun's spread disc
@@ -272,11 +309,11 @@ class BulletHits:
         return taken, fired & (group != bullet_hits.MISS)
 
     def _line_up(
-        self, *, target: Any, distance: Any, stance: Any, aim_group: Any, positions: Any, bodies: Any
+        self, *, target: Any, distance: Any, stance: Any, aim_group: Any, positions: Any, bodies: Any, facing: Any
     ) -> tuple[Any, ...]:
         """What every round of a tick shares when it goes through bodies: the bodies each shooter's round tests (the
         target first, then the ones nearest to its line) and, for each, the turn from the line to the target, the
-        distance and the aim height.
+        distance, the aim height, and where the shooter is about its body (None without `facing`).
 
         The round's line is the one that reaches the aim point of `target`. For each other agent, the line is turned
         by the angles between the two bearings from the shooter, and the same hit test reads that agent's silhouette
@@ -284,7 +321,6 @@ class BulletHits:
         assert bodies is not None
         count = target.shape[0]
         shooter = jnp.arange(count)
-        lift = self.middles[stance, aim_group[:, None]]  # A x A: the aim height of shooter i on agent j
         # The round flies level with the aim point of its target, so the bearings are those of the origins: a
         # body at another height is on the line when the origins' slope differs, not by its aim height.
         line = positions[None, :, :] - positions[:, None, :]  # A x A x 3, from shooter i to agent j
@@ -305,13 +341,18 @@ class BulletHits:
         keep = min(MAX_BODIES, count)
         _, pick = jax.lax.top_k(-off_line, keep)  # A x K agent indices
         pair = jnp.take_along_axis
+        seen, shape = None, stance[pick]
+        if facing is not None:
+            seen = self._seen_from(positions[:, None, :], positions[pick], facing[pick])
+            shape = shape + len(bullet_hits.STANCES) * bullet_hits.seen_view(seen, jnp)[0]
         return (
             pick,
             pair(reach, pick, axis=1),
-            pair(lift, pick, axis=1),
+            self.middles[shape, aim_group[:, None]],  # the aim height of each shooter on each body
             pair(turn_yaw, pick, axis=1),
             pair(turn_pitch, pick, axis=1),
             pair(bodies, pick, axis=1),
+            seen,
         )
 
     def _through_bodies(
@@ -328,7 +369,7 @@ class BulletHits:
     ) -> tuple[Any, Any]:
         """The health each agent loses (A) to one round of every shooter, when the round goes through bodies, and the
         hit group of the round at its target (A). `weapon_rows` (A) is the damage row of each shooter's gun."""
-        pick, reach, lift, turn_yaw, turn_pitch, opponent = line_up
+        pick, reach, lift, turn_yaw, turn_pitch, opponent, seen = line_up
         count, keep = pick.shape
         group, health = bullet_hits.jax_round_damage(
             self.cells,
@@ -345,6 +386,7 @@ class BulletHits:
             aim_height=lift.reshape(-1),
             yaw_error=(yaw_error[:, None] + turn_yaw).reshape(-1),
             pitch_error=(pitch_error[:, None] + turn_pitch).reshape(-1),
+            seen_from=None if seen is None else seen.reshape(-1),
         )
         group = group.reshape(count, keep)
         health = health.reshape(count, keep)

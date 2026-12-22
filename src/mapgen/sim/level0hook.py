@@ -65,6 +65,7 @@ from mapgen.sim.jaxmotor import (
     STAND_EYE_HEIGHT,
     IntentArrays,
     MotorState,
+    body_yaw,
     clamp_view,
     command,
     idle_intents,
@@ -618,6 +619,8 @@ class Level0Hook:
         batch.state["fire_burst"] = np.zeros(batch.alive.shape, bool)
         batch.state["fire_semi"] = np.zeros(batch.alive.shape, bool)
         batch.state["view"] = np.full((*batch.alive.shape, 2), np.nan, np.float32)
+        # The way each bot's body faces (degrees), which picks the shape a bullet meets; NaN for a bot no motor drives.
+        batch.state["body_yaw"] = np.full(batch.alive.shape, np.nan, np.float32)
         # The stance level 0 carries out, which the bullets read for the learners.
         batch.state["crouched"] = np.zeros(batch.alive.shape, bool)
         knobs = [self.knobs[i] if i < len(self.knobs) else DEFAULT_KNOBS for i in players]
@@ -851,6 +854,8 @@ class Level0Hook:
         shot, head = jax.vmap(leaned_points)(moved)
         head_from = positions.at[p].set(head)
         view = core["view"].at[p].set(jnp.stack([moved.yaw, moved.pitch], axis=-1))
+        # A learner turns its own view, so its body is where it looks.
+        faces = jnp.where(jnp.arange(p.shape[0]) < count, moved.yaw, jax.vmap(body_yaw)(moved))
         core = {
             **self._land(core, landed, live),
             "positions": positions.at[p].set(climbed),
@@ -858,6 +863,7 @@ class Level0Hook:
             "shot_from": positions.at[p].set(shot),
             "fire_hold": hold,
             "view": view,
+            "body_yaw": core["body_yaw"].at[p].set(faces),
             "crouched": core["crouched"].at[p].set(crouched & live),
             "eye_offset": self._eye_offset(positions.at[p].set(climbed), head_from, moved),
         }

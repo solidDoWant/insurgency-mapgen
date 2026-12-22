@@ -1097,3 +1097,13 @@ def test_the_rounds_of_a_burst_held_in_level_1_land_as_without_recoil_when_the_v
     assert len(burst) >= 10
     assert (burst > 0.0).all()
     assert still.lost.tolist() == none.lost.tolist()
+
+
+def test_the_batch_knows_which_way_each_bodys_motor_faces() -> None:
+    env = _play(Level0Plug(scripted_level0), ticks=2)
+    learners = env.learners
+    alive = np.asarray(env.batch.alive)[:, :learners]
+    assert alive.any()
+    body, view = np.asarray(env.batch.state["body_yaw"]), np.asarray(env.batch.state["view"])
+    np.testing.assert_array_equal(body[:, :learners][alive], view[:, :learners, 0][alive])
+    assert np.isfinite(body[:, :learners][alive]).all()

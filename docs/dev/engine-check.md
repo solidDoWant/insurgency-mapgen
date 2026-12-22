@@ -112,6 +112,15 @@ Replace `NAME` with the name of the theater, and `WEAPON` with a weapon of that 
 
 To get the share of the damage that comes through a wall, divide its `lost` by the `lost` of the row with `wall` 0. If that row has misses, the aim was bad and the other two rows do not show what the wall does. The target is a teammate of the shooter. If the `measure_damage_setup` line in the server log does not have `ff_through_walls=1`, the rows are not valid. The theater comparison does not use these rows, and the golden file has no value for them.
 
+Each weapon then has one more try, at the station with no wall. It measures the shape of a player that a shooter sees from the side. The target lies prone with its left side toward the shooter, and each shot goes at its lower left leg. The body covers this point only in the side view. In the front view, the point is 40 units to the side of the body. Read the row in `damage_sides`:
+
+- `turned` is the angle between the body of the target and the line to the shooter. It must be about 90.
+- `hits` counts the shots that hit the target. If `hits` is 0, the side shape of the simulator is wrong or the aim was bad.
+- `mismatches` counts the hits on another part of the body than the left leg.
+- `lost` is the median health lost, as in `damage_walls`.
+
+If the target does not lie down in 8 game seconds, the try fails with the reason `target_stance`.
+
 To make the hit-group map that the sim loads, run the reader on the `measure.json` of a check with the `hitgroup` step:
 
 ```text

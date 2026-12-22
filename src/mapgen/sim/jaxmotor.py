@@ -392,7 +392,7 @@ class HitModel(NamedTuple):
     `bullet_hits.HitGroupMap` and of a one-weapon `bullet_hits.DamageTable`, as device arrays), for a target in one
     stance wearing one armour."""
 
-    cells: Any  # S x H x W hit group indices
+    cells: Any  # (V * S) x H x W hit group indices
     left: float
     bottom: float
     step: float
@@ -416,6 +416,18 @@ class HitModel(NamedTuple):
     pellet_mask: Any = None
     # W: the distance past which each weapon row's round misses (inf without one); None: no row has a limit.
     max_ranges: Any = None
+    # 2: where the bot aims on a target it sees from the side, across (on the side map's axis) and up from its origin.
+    side_aim: Any = None
+    # The yaw of the target's body in degrees (`body_yaw`), which picks the map its shooter sees; None for the front
+    # map on its own axes.
+    facing: Any = None
+
+
+def body_yaw(state: MotorState) -> Any:
+    """The yaw (degrees) a bot's body faces: its view while it aims at something, else the way it last moved, because
+    the motor does not turn the view of a bot with no aim along its path."""
+    path = jnp.degrees(jnp.arctan2(state.heading[1], state.heading[0]))
+    return jnp.where(state.aim_kind != AIM_NONE, state.yaw, path)
 
 
 def hit_model(
@@ -453,15 +465,28 @@ def hit_model(
         else jnp.asarray(
             [[armour_values.group_factor(a, g) for g in bullet_damage.HIT_GROUPS] for a in armours], jnp.float32
         ),
+        side_aim=jnp.asarray(hit_map.aim_point(stance, aim_group, "side"), jnp.float32),
     )
 
 
-def landing_damage(model: HitModel, yaw_offset: Any, pitch_offset: Any, distance: Any) -> jax.Array:
+def landing_damage(
+    model: HitModel, yaw_offset: Any, pitch_offset: Any, distance: Any, bearing: Any = None
+) -> jax.Array:
     """The hit group and damage (2 floats) of a round that lands `yaw_offset` and `pitch_offset` degrees off the
-    bot's aim point on a target `distance` away: the group of the front-view map cell, and its health lost times
-    the armour factor."""
+    bot's aim point on a target `distance` away: the group of the map cell, and its health lost times the armour
+    factor. `bearing` is the yaw (degrees) from the shooter to the target; with the model's `facing` it picks the
+    view of the target that the shooter has. Without them the round reads the front map."""
     from mapgen.sim import bullet_hits  # noqa: PLC0415
 
+    yaw_error = jnp.radians(jnp.asarray(yaw_offset, jnp.float32))
+    distance = jnp.asarray(distance, jnp.float32)
+    aim_height, seen_from = model.aim_height, None
+    if bearing is not None and model.facing is not None:
+        seen_from = jnp.radians(jnp.asarray(bearing + 180.0 - model.facing, jnp.float32))
+        view, sign = bullet_hits.seen_view(seen_from, jnp)
+        aim_height = jnp.where(view == 1, model.side_aim[1], aim_height)
+        yaw_error = yaw_error + jnp.where(view == 1, jnp.arctan2(sign * model.side_aim[0], distance), 0.0)
+        seen_from = seen_from[None]
     group, lost = bullet_hits.jax_round_damage(
         model.cells,
         left=model.left,
@@ -472,12 +497,13 @@ def landing_damage(model: HitModel, yaw_offset: Any, pitch_offset: Any, distance
         factors=model.factors,
         shooter=jnp.zeros(1, jnp.int32) if model.shooter is None else model.shooter[None],
         stance=model.stance[None],
-        distance=jnp.asarray(distance, jnp.float32)[None],
-        aim_height=model.aim_height[None],
-        yaw_error=jnp.radians(jnp.asarray(yaw_offset, jnp.float32))[None],
+        distance=distance[None],
+        aim_height=aim_height[None],
+        yaw_error=yaw_error[None],
         pitch_error=jnp.radians(jnp.asarray(pitch_offset, jnp.float32))[None],
         damage_factor=None if model.damage_factor is None else model.damage_factor[None],
         max_ranges=model.max_ranges,
+        seen_from=seen_from,
     )
     return jnp.stack([group[0].astype(jnp.float32), lost[0] * model.armour[jnp.maximum(group[0], 0)]])
 
@@ -1056,11 +1082,11 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         if pellet_punch is None or hits.pellet_mask is None:
             yaw_off = _wrap(yaw + shot_error[0] + bullets[0] - yaw_t)
             pitch_off = pitch + shot_error[1] + bullets[1] - pitch_t
-            landed = landing_damage(hits, yaw_off, pitch_off, distance)
+            landed = landing_damage(hits, yaw_off, pitch_off, distance, yaw_t)
         else:
             yaw_off = _wrap(yaw + shot_error[0] + pellet_punch[:, 0] - yaw_t)
             pitch_off = pitch + shot_error[1] + pellet_punch[:, 1] - pitch_t
-            each = jax.vmap(lambda y, p: landing_damage(hits, y, p, distance))(yaw_off, pitch_off)
+            each = jax.vmap(lambda y, p: landing_damage(hits, y, p, distance, yaw_t))(yaw_off, pitch_off)
             landed = pellet_sum(each, hits.pellet_mask)
         # With a hit model, a round hits when it lands on a silhouette cell, the same shape that pays the damage.
         on_target = turning & (landed[0] >= 0)

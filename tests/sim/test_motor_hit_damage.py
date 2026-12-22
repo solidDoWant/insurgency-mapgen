@@ -145,3 +145,21 @@ def test_a_round_inside_the_hit_disc_but_off_the_silhouette_is_not_a_hit() -> No
         out = _step(hit_model(WEAPON), (point[0], point[1]))
         assert bool(out.fired) is expect
         assert (int(np.asarray(out.landing)[0]) >= 0) is expect
+
+
+def off_the_chest_to_the_leg() -> tuple[float, float]:
+    """The turn (degrees) from the chest of a prone target with its left side to the shooter to its lower left leg, 40
+    units behind the target's origin."""
+    across, up = bullet_hits.committed_map().aim_point("prone", "chest", "side")
+    return math.degrees(math.atan2(-40.0 - across, DISTANCE)), _pitch_to(3.0, up)
+
+
+@pytest.mark.parametrize(("facing", "group"), [(90.0, "leftleg"), (0.0, None), (180.0, None), (-90.0, "leftarm")])
+def test_a_round_beside_a_prone_target_hits_its_leg_only_when_the_leg_lies_there(
+    facing: float, group: str | None
+) -> None:
+    # The shooter looks along +x, so a target that faces +y has its legs on the shooter's right. One that faces -y has
+    # its arms there, and both sides share the measured left one.
+    model = hit_model(WEAPON, stance="prone")._replace(facing=jnp.float32(facing))
+    landing = np.asarray(_step(model, off_the_chest_to_the_leg()).landing)
+    assert int(landing[0]) == (bullet_hits.MISS if group is None else bullet_damage.HIT_GROUPS.index(group))

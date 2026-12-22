@@ -87,6 +87,7 @@ from mapgen.sim.jaxmotor import (
     STAND_EYE_HEIGHT,
     IntentArrays,
     MotorState,
+    body_yaw,
     clamp_view,
     hit_model,
     idle_intents,
@@ -2607,9 +2608,10 @@ class _Motion(NamedTuple):
     style: Any  # the target's movement style
 
 
-def _target_hits(state: Level0State, learner_crouched: Any) -> Any:
+def _target_hits(state: Level0State, learner_crouched: Any, learner_yaw: Any) -> Any:
     """The hit model of the target's rounds against the learner: the shared model, with the drawn target weapon's row
-    and damage factor when the episode drew one (one bullet a round), and the learner's stance."""
+    and damage factor when the episode drew one (one bullet a round), and the learner's stance and body, which faces
+    where it looks."""
     model = state.target_hit_model
     if state.target_weapon is not None:
         model = model._replace(
@@ -2619,7 +2621,7 @@ def _target_hits(state: Level0State, learner_crouched: Any) -> Any:
     if state.own_armour_class is not None and model.armours is not None:
         model = model._replace(armour=model.armours[state.own_armour_class])
     stance = jnp.where(learner_crouched, bullet_hits.STANCES.index("crouch"), bullet_hits.STANCES.index("stand"))
-    return model._replace(stance=stance.astype(jnp.int32))
+    return model._replace(stance=stance.astype(jnp.int32), facing=learner_yaw)
 
 
 def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
@@ -2672,6 +2674,8 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
     if before.bipod_stance is not None:
         lowering["bipod_surface"] = _bipod_surface(state, before, applied.prone)
     model = _episode_hits(state)
+    if model is not None:
+        model = model._replace(facing=body_yaw(target))
     if model is not None and model.pellet_counts is not None and state.recoil is not None:
         # Each pellet slot has its own spread draw from the step's key; the first is the one the single bullet had.
         lowering["pellet_punch"] = level0recoil.pellets_off(
@@ -2705,7 +2709,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         # new aim target, so the motor holds its aim for the reaction time and draws one aim error.
         sees = state.target_sees & state.has_target
         target_intent = target_intent._replace(aim_at=jnp.where(sees, LEARNER, -1).astype(jnp.int32), fire=sees)
-        target_hits = _target_hits(state, applied.crouch)
+        target_hits = _target_hits(state, applied.crouch, before.yaw)
     target = motor_step(
         target, target_intent, now, state.dt, agents, present, nowhere, no_walk, k_target, hits=target_hits
     )
