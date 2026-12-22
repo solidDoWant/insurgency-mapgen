@@ -413,7 +413,7 @@ rows:
   - id: sight.glare
     rule: A bright light that shines at a viewer hides what is near it in the viewer's view. It is close to blinding at short range. It is weaker with distance and with the angle between the beam and the viewer. A lit flashlight makes its bearer easier to see in the dark. It never hides its bearer.
     source: placeholder
-    value: "Strength 1 at point-blank range and a half at 400 units. The beam cosine is raised to the 4th power. The viewer must look inside a 90 degree cone. A target within 25 degrees of the light in the view is hidden, and the hiding falls to 0 at that edge. A lit flashlight adds 0.5 of the full-light level to its bearer's light. The theater has no blind or flash value for a flashlight, and the recorded rounds have only 43 sightings of a lit flashlight that faces the player, too few. The weapon lights that an order turns on are row `sight.flashlight`. Off by default. A level-1 run turns it on with `position_noise.glare` in its `level1:` mapping."
+    value: "Strength 1 at point-blank range and a half at 400 units. The beam cosine is raised to the 4th power. The viewer must look inside a 90 degree cone, by the view its motor turns. A target within 25 degrees of the light in the view is hidden, and the hiding falls to 0 at that edge. A lit flashlight adds 0.5 of the full-light level to its bearer's light. The theater has no blind or flash value for a flashlight, and the recorded rounds have only 43 sightings of a lit flashlight that faces the player, too few. The weapon lights that an order turns on are row `sight.flashlight`. Off by default. A level-1 run turns it on with `position_noise.glare` in its `level1:` mapping."
     implemented_at: [mapgen.sim.settings.Glare]
     engine_check: none
     parity_case: none
@@ -722,7 +722,7 @@ rows:
   - id: perception.hit_flash
     rule: A player that is hit sees a full-screen colour flash. It starts within 40 ms, fades in about 0.5 s and is the same size for 5 to 50 damage.
     source: measured
-    value: "40 ms start, 0.5 s fade. The level-1 curriculum page still says this line is pending. Off by default. A level-1 run turns it on with `health_noise` in its `level1:` mapping. The same setting gives a gunfire hit its direction mark. Without it, only a blast has one."
+    value: "40 ms start, 0.5 s fade. The level-1 curriculum page still says this line is pending. Off by default. A level-1 run turns it on with `health_noise` in its `level1:` mapping. The same setting gives a gunfire hit its direction mark. Without it, only a blast has one. The side is off the view that the bot's motor turns."
     implemented_at: [mapgen.sim.settings.HealthNoise]
     engine_check: none
     parity_case: none
@@ -1343,7 +1343,7 @@ rows:
   - id: w50.flashbang
     rule: "A flashbang blinds each living player that its line reaches, by distance and side of the view. It does no damage."
     source: engine
-    value: "8.57 s times one minus distance over 3000 units, up to 1500 units. In front (below 60 degrees off the view) all of it, beside 0.75, behind (above 120 degrees) 0.6. A second flash adds the time that is left of the first and keeps the stronger strength. Its theater damage of 6 takes no health (`grenade_death.weapon_m84.teammate_damage` is 0). The shape of the fade is not known: a straight line from the strength to 0. It needs a capture of the screen of a client. The yaw of a viewer without a view of its own is a stand-in."
+    value: "8.57 s times one minus distance over 3000 units, up to 1500 units. In front (below 60 degrees off the view) all of it, beside 0.75, behind (above 120 degrees) 0.6. A second flash adds the time that is left of the first and keeps the stronger strength. Its theater damage of 6 takes no health (`grenade_death.weapon_m84.teammate_damage` is 0). The shape of the fade is not known: a straight line from the strength to 0. It needs a capture of the screen of a client. The angle is off the view that the bot's motor turns. Only a bot without a motor has a stand-in view."
     implemented_at: [mapgen.sim.explosive_use.flash_blinds]
     engine_check: tests/sim/test_blast_cover.py::test_a_flash_blinds_as_measured_in_the_game
     parity_case: none

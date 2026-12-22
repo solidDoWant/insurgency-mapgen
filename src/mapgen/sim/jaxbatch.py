@@ -107,6 +107,7 @@ from mapgen.sim.explosive_use import (
     EYE_HEIGHT,
     VIEW_MEMORY,
     blind_strength,
+    driven_yaw,
     remembered_view_point,
     stand_in_yaw,
     turned_view,
@@ -3174,8 +3175,8 @@ class JaxPolicies:
     With `fire_perception` on, each player also perceives the gunfire the engagement model publishes
     (``fired_at`` in the core state), every tick, in the fields of `mapgen.sim.fireperception`: heard within
     the hearing range of the shot (shorter for a gun with a silencer), and seen when the round's
-    end, at its target, is in the player's view and its area sees the target's area. The view is the flash's
-    stand-in (`mapgen.sim.explosive_use.stand_in_yaw`), as the batch has no view direction of its own.
+    end, at its target, is in the player's view and its area sees the target's area. The view is the one the
+    bot's motor turns, and for a bot without a motor the flash's stand-in (`mapgen.sim.explosive_use.stand_in_yaw`).
 
     With the engagement model's suppression on, each player also sees the suppression level of the teammates
     it sees and, every tick, takes in the hits they take (`teammate_suppression` and `teammate_hit_time`).
@@ -3679,6 +3680,7 @@ class JaxPolicies:
             )
         else:
             yaw = stand_in_yaw(jnp, own[f"{_FIRE}view_yaw"], own[f"{_FIRE}view_from"], positions, sight)
+        yaw = driven_yaw(jnp, core.get("view"), yaw)
         level = jnp.where(core["shot_silenced"], fireperception.SILENCED_DB, fireperception.UNSILENCED_DB)
         shots = fireperception.shots_of(core["fired_at"], positions, level)
         area = core["area_index"]
