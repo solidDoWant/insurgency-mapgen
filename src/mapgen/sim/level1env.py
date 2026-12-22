@@ -1709,13 +1709,12 @@ class Level1Env:
         self._seen_fired: dict[int, np.ndarray[Any, Any]] = {}
         self._memory = JaxSightMemory(publish_view=config.position_noise is not None)
         hooks.append(self._memory)
-        if config.respawn_lives and not features.respawns:
-            raise Level1EnvError("respawn_lives needs a stage with respawns")
+        plays_lives = config.respawn_lives and features.respawns
         if features.respawns or cache_round:
             if not cache_round:
                 self.sim_map = self._with_spawn_zones(self.sim_map)
             rule_settings = features.game_settings(self.episode.settings)
-            if config.respawn_lives:
+            if plays_lives:
                 rule_settings = replace(rule_settings, respawn_mode="lives")
             waves = self.episode.waves if features.training_waves else None
             self.rules: JaxCheckpointRules | None = JaxCheckpointRules(self.sim_map, rule_settings, waves=waves)
@@ -1723,8 +1722,7 @@ class Level1Env:
         else:
             self.rules = None
         self._shows_hints = config.respawn_lives and config.team_counts
-        plays_lives = self._shows_hints and self.rules is not None
-        self._hints = EnemyHints(config.rounds, self.learners) if plays_lives else None
+        self._hints = EnemyHints(config.rounds, self.learners) if self._shows_hints and plays_lives else None
         objective = self.sim_map.stages[0].objective if self.sim_map.stages else None
         self._cache = objective if objective is not None and objective.kind == "cache" else None
         # Only explosives damage it. The hook reads the loss of the tick, so it comes after the explosives.

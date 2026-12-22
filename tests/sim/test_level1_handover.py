@@ -192,6 +192,11 @@ def test_every_stage_reads_an_input_of_one_width_with_every_switch_on() -> None:
     level1handover.check_chain([_switched(i).config for i in range(len(LEVEL1))])
 
 
+def test_a_fingerprint_with_every_switch_on_equals_the_one_read_back_from_its_file() -> None:
+    now = fingerprint.level1_fingerprint(_switched(0).config)
+    assert json.loads(json.dumps(now)) == now
+
+
 def _team(slots: int) -> Any:
     """What the first of five learners knows of its four teammates and of five enemies, as the network reads it."""
     config = Level1Config(stage=LEVEL1[1].stage, learners=5, opponents_count=5, rounds=1, player_slots=slots)
