@@ -115,6 +115,9 @@ class Gun:
     burst_delay: float = 0.0
     burst_only: bool = False
     no_interrupt: bool = False
+    # A melee weapon (else None): the reach of a swing from the eye in units, and the health it takes.
+    melee_range: float | None = None
+    melee_damage: float | None = None
     # The weapon has a semi-automatic mode (one round per press), and semi is its only mode.
     has_semi: bool = False
     semi_only: bool = False
@@ -442,6 +445,10 @@ TABLE_FILE: Final = Path(__file__).with_name("weapon_stats.json")
 _TIMINGS: Final = weapon_timings.load()
 
 
+# The theater ``weapon_class`` of the knives.
+MELEE_CLASS: Final = "melee"
+
+
 # The engine's defaults of the weapon keys ``bursts`` and ``burst_delay`` (`weaponDefinition_t::InitFromKV`).
 ENGINE_BURSTS: Final = 2
 ENGINE_BURST_DELAY: Final = 0.1
@@ -458,6 +465,18 @@ def table_row(
     the measured row load the weapon in different ways."""
     timing_table = _TIMINGS if timing_table is None else timing_table
     values = doc["weapons"][weapon]["values"]
+    if doc["weapons"][weapon].get("class") == MELEE_CLASS:
+        # A knife has no ammunition and no reload: one swing each cycle, the cycle being the theater's idle time.
+        return Gun(
+            cycle=float(values["melee/meleeweaponidletime"]),
+            magazine=1,
+            spares=0,
+            chamber=False,
+            tactical=0.0,
+            empty=0.0,
+            melee_range=float(values["melee/meleerange"]),
+            melee_damage=float(values["melee/meleedamage"]),
+        )
     rpm = float(values.get("rounds_per_minute", 0.0))
     own = MEASURED.get(weapon) or PISTOLS.get(weapon) or Gun(cycle=None, magazine=None, spares=None)
     feed = bool(values.get("ballistics/singlereload", 0.0))

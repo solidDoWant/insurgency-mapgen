@@ -29,9 +29,11 @@ RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty
 # the bots aiming at an enemy move less, the drops-off rules do not.
 # The engine digest was re-pinned when the engagement began to write recoil punch back to the view:
 # the shooters aim differently, the drops-off rules do not.
+# The contract digest was re-pinned when the weapon stat vector gained the melee class, reach and damage: each
+# enemy kit block is wider by those columns, which are zero in this run. Every other value is unchanged.
 ENGINE_DIGEST = "8001268d1c4152a55cecde0423d4418152db6ace5c685280d87e2d2e40e18518"
 LEVEL1_DIGEST = "61a1cc682477cc68664407d8e2c992a6d4d3e8946b257509e26bf50aa3adcf80"
-LEVEL1_CONTRACT_DIGEST = "d5294b5487c165296d5a63a597cfce69710bb7e63fd1d1c3eb11c2223e9af6dc"
+LEVEL1_CONTRACT_DIGEST = "a1adbba1a038583b22004fa6d5ff20c85c92ab64ada32aa248c9791d1aa695c9"
 
 
 def _digest(leaves: list[Any]) -> str:

@@ -384,6 +384,7 @@ LAYOUT = (
     "class_shotgun",
     "class_pistol",
     "class_launcher",
+    "class_melee",
     "damage_chest_none_10",
     "damage_chest_none_500",
     "damage_chest_none_1000",
@@ -428,6 +429,8 @@ LAYOUT = (
     "rack",
     "cycling_burst_count",
     "cycling_burst_delay",
+    "melee_range",
+    "melee_damage",
     "fire_semi",
     "fire_full",
     "chamber",
@@ -812,8 +815,9 @@ def test_every_vector_of_the_committed_table_is_within_bounds() -> None:
         count += 1
     for item in [None, *sorted(doc["gear"])]:
         assert np.all(np.abs(ws.armour_vector(doc, item)) <= 1.5)
-    # The firearms of the TUG theater: grenades, melee, explosives, the healthkit and the defibrillator are not.
-    assert len(doc["weapons"]) == 110
+    # The firearms of the TUG theater, the two knives and the defibrillator, which the theater classes as melee:
+    # grenades, explosives and the healthkit are not.
+    assert len(doc["weapons"]) == 113
     assert {w["class"] for w in doc["weapons"].values()} == set(ws.CLASSES)
     assert count > 2 * len(doc["weapons"])
 
