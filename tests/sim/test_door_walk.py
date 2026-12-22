@@ -1,4 +1,4 @@
-"""Bots of levels 1 and 2 walk through a door that a player opens: it takes its measured opening time, it stops no
+"""Bots of every level walk through a door that a player opens: it takes its measured opening time, it stops no
 bullet, and it hides what is behind it."""
 
 from __future__ import annotations
@@ -14,9 +14,10 @@ import numpy as np
 import pytest
 
 import tests.sim.parity_world as world
-from mapgen.sim import hullfield, hullroutes
-from mapgen.sim.doors import DOOR_TIMES, gates_of, walk_through
+from mapgen.sim import hullfield, hullroutes, level0tables
+from mapgen.sim.doors import DOOR_TIMES, DoorGates, gates_of, walk_through
 from mapgen.sim.hullfield import HullField
+from mapgen.sim.level0env import Level0Config
 from mapgen.sim.level0tables import map_world, region_hull_field
 from mapgen.sim.map import SimDoor
 from mapgen.sim.regions import Region, RegionSource
@@ -88,19 +89,40 @@ def _arrival(level: int, monkeypatch: pytest.MonkeyPatch, *doors: SimDoor) -> fl
     """The seconds until the bot of `level` stands behind the wall, inf for never."""
     field = _field(*doors) if level == 1 else _map_field(*doors)
     monkeypatch.setattr(world, "field_of", lambda _: field)
-    run = world.run_level1 if level == 1 else world.run_level2
+    run = (world.run_level0, world.run_level1, world.run_level2)[level]
     x = run(_source(*doors), START, GOAL, STEPS).positions[:, 0]
     past = np.flatnonzero(x > WALL + 24.0)
     return float(past[0]) * world.TICK if len(past) else float("inf")
 
 
-@pytest.mark.parametrize("level", [1, 2])
+@pytest.mark.parametrize("level", [0, 1, 2])
 def test_a_bot_walks_through_a_door_after_its_opening_time(level: int, monkeypatch: pytest.MonkeyPatch) -> None:
     empty = _arrival(level, monkeypatch)
     assert np.isfinite(empty)
     # It stops in front of the door, so it also has to speed up again.
     assert _arrival(level, monkeypatch, DOOR) - empty == pytest.approx(DOOR_TIMES["touch"].open, abs=0.35)
     assert _arrival(level, monkeypatch, replace(DOOR, locked=True)) == float("inf")
+
+
+def _routes(*doors: SimDoor) -> level0tables.MapTables:
+    """The tables of a level-0 stage on the yard and on a second map without a door."""
+    sources = {"door_coop": _source(*doors), "plain_coop": _source()}
+    config = Level0Config(batch=2, region_sources=sources, region_count=2, held_out=())
+    return level0tables.map_tables(config)
+
+
+def test_a_level_0_route_goes_through_a_door_that_a_player_opens() -> None:
+    def ways(tables: level0tables.MapTables) -> int:
+        """The links of the yard's routes that cross the wall."""
+        x, routes = np.asarray(tables.centers)[0, :, 0], np.asarray(tables.routes)[0]
+        return int(((routes >= 0) & ((x[:, None] < WALL) != (x[routes] < WALL))).sum())
+
+    empty, door, locked = _routes(), _routes(DOOR), _routes(replace(DOOR, locked=True))
+    assert ways(empty) == ways(door) > 0
+    assert ways(locked) == 0
+    # Only a stage with such a door holds the second field, and a map without one has a door that nobody touches.
+    assert empty.passage is locked.passage is None
+    assert np.isfinite(np.asarray(door.passage.gates.low)).all(axis=(1, 2)).tolist() == [True, False]
 
 
 def test_a_closed_door_stops_the_eye_line_and_not_the_way_through() -> None:
@@ -178,3 +200,18 @@ def test_a_bullet_meets_no_wall_at_a_closed_door() -> None:
         int(hullfield.walls_on_line((f.floors, f.free, f.origin), None, *line).held) for f in (field, field.passage)
     ]
     assert walls == [1, 0]
+
+
+@pytest.mark.parametrize("step", [(17.0, 0.0, 0.0), (-17.0, 0.0, 0.0), (14.0, 9.0, 0.0)])
+def test_a_bot_waits_against_the_closed_door(step: tuple[float, float, float]) -> None:
+    gates = DoorGates(*(jnp.asarray([v], jnp.float32) for v in ([100.0, 0.0, 0.0], [108.0, 64.0, 96.0], 1.2, 3.6)))
+    way = jnp.asarray([step], jnp.float32)
+    # A step of 17 units from 10 units in front of the face, where the half width of a player ends.
+    at = jnp.asarray([[74.0 if step[0] > 0 else 134.0, 32.0, 0.0]], jnp.float32)
+    open_from = jnp.full(1, -jnp.inf, jnp.float32)
+    places = []
+    for tick in range(4):
+        at, open_from = walk_through(gates, open_from, at, at + way, jnp.array([True]), jnp.float32(0.1 * tick))
+        places.append(float(at[0, 0]))
+    assert places == pytest.approx([84.0 if step[0] > 0 else 124.0] * 4, abs=0.4)
+    assert float(open_from[0]) == pytest.approx(1.2)

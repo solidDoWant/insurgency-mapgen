@@ -75,6 +75,7 @@ from mapgen.sim import (
 from mapgen.sim import sight as sightrule
 from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL0_MOVEMENT, LEVEL0_STAGE, TACTIC_TERMS, TERRAIN_KINDS
+from mapgen.sim.doors import walk_through
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.guns import Gun
 from mapgen.sim.healthbit import UNHURT, health_bit
@@ -961,6 +962,10 @@ class Level0State(NamedTuple):
     # With `falling` (else None): the downward speed of each bot (learner, target) in the air, units a second, and
     # the health its falls have cost it so far.
     fall_speed: Any = None
+    # The way through the doors that a player opens (`level0tables.Passage`, shared) and D: the time from which each
+    # door of the episode's map stands open; None when no map has such a door.
+    passage: Any = None
+    doors_open: Any = None
     fall_lost: Any = None
     # The skill knobs `w42.armour_misread` (with `armour_seen`) and `damage.bot_scale` (with `falling`), one per
     # episode (`mapgen.sim.skillknobs`).
@@ -1026,6 +1031,7 @@ SHARED_FIELDS: Final = (
     "hit_model",
     "ladder_ends",
     "launcher_arming",
+    "passage",
 )
 # The `in_axes` / `out_axes` of a `jax.vmap` over the episodes of a `Level0State`.
 EPISODE_AXES: Final[Any] = Level0State._make(None if name in SHARED_FIELDS else 0 for name in Level0State._fields)
@@ -2851,12 +2857,16 @@ def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> 
     stances = jnp.stack(_body_stances(motion)[:bots], axis=1).reshape(-1)
     heights = jnp.asarray(hullfield.STANCE_HEIGHTS, jnp.float32)[stances]
 
+    heights_table, origin = state.hull_heights, state.hull_origin
+    if state.passage is not None:
+        heights_table, origin = state.passage.heights, state.passage.origin[state.map_id]
+
     def world(starts: jax.Array, ends: jax.Array) -> jax.Array:
         hull = hullfield.hull_moves(
-            state.hull_heights,
+            heights_table,
             None,
             jnp.repeat(state.map_id, bots),
-            jnp.repeat(state.hull_origin, bots, axis=0),
+            jnp.repeat(origin, bots, axis=0),
             starts.reshape(-1, 3),
             ends.reshape(-1, 3),
             heights,
@@ -3338,6 +3348,21 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
     )
 
 
+def _at_doors(state: Level0State, motion: _Motion) -> tuple[_Motion, jax.Array]:
+    """`motion` with the bots that walk into a closed door held in front of it, and from when each door is open
+    (`mapgen.sim.doors.walk_through`)."""
+    starts = jnp.stack([motion.before.position, state.motors.position[:, TARGET]], axis=1)
+    ends = jnp.stack([motion.learner.position, motion.target.position], axis=1)
+    live = jnp.stack([jnp.ones_like(state.has_target), state.has_target], axis=1) & ~_over(state)[:, None]
+    gates = jax.tree.map(lambda a: a[state.map_id], state.passage.gates)
+    held, doors_open = jax.vmap(walk_through)(
+        gates, state.doors_open, starts, ends, live & state.has_hull[:, None], state.time
+    )
+    learner = motion.learner._replace(position=held[:, LEARNER])
+    target = motion.target._replace(position=held[:, TARGET])
+    return motion._replace(learner=learner, target=target), doors_open
+
+
 def _grounded(state: Level0State, climbs: tuple[jax.Array, jax.Array] | None) -> jax.Array:
     """The bots (batch x 2) that cannot be in the air: a bot with no hull field, a parked target, a bot of an
     ended episode and a bot on a ladder last step or (with `climbs`) this step."""
@@ -3379,6 +3404,9 @@ def _falls(
 @jax.jit
 def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
     motion = jax.vmap(_motor_phase, in_axes=(EPISODE_AXES, 0))(state, action)
+    if state.passage is not None:
+        motion, doors_open = _at_doors(state, motion)
+        state = state._replace(doors_open=doors_open)
 
     # A parked target (no target in the episode) never moves and is never seen. When no episode of the batch
     # has a target, its hull moves and the eye lines to it, a third of the step's memory traffic, are skipped.
@@ -3535,6 +3563,7 @@ TABLE_FIELDS: Final = {
     "hull_heights": "hull_heights",
     "sight_solid": "sight_solid",
     "ladder_ends": "ladder_ends",
+    "passage": "passage",
 }
 
 
@@ -4031,6 +4060,10 @@ def _draw(
         urgency=_episode_urgency(config, key, batch, fixed_urgency),
         bot_collision=jnp.ones(batch, jnp.bool_) if config.bot_collision else None,
         fall_speed=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
+        passage=t.passage,
+        doors_open=None
+        if t.passage is None
+        else jnp.full((batch, t.passage.gates.opens.shape[1]), -jnp.inf, jnp.float32),
         fall_lost=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
         view_punch=viewpunch.initial((batch,)) if config.falling else None,
         bot_scale=jnp.full(batch, config.skills.bot_scale, jnp.float32) if config.falling else None,

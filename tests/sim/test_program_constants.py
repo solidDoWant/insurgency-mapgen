@@ -36,7 +36,7 @@ def _constants(traced: Any) -> list[Any]:
 
 def _assert_holds_no_table(traced: Any, tables: MapTables) -> None:
     constants = _constants(traced)
-    table_kinds = {(tuple(t.shape), t.dtype) for t in tables if t.ndim >= 3}
+    table_kinds = {(tuple(t.shape), t.dtype) for t in jax.tree.leaves(tables) if t.ndim >= 3}
     held = sorted(f"{c.dtype}{tuple(c.shape)}" for c in constants if (tuple(c.shape), c.dtype) in table_kinds)
     assert held == []
     assert sum(int(c.nbytes) for c in constants) <= MAX_CONSTANT_BYTES
@@ -117,8 +117,12 @@ def test_the_stage_resets_hold_no_map_table(make: Any, tmp_path: Path) -> None:
 
 def _shares_the_tables(state: level0env.Level0State, tables: MapTables) -> bool:
     return all(
-        getattr(state, name).unsafe_buffer_pointer() == getattr(tables, table).unsafe_buffer_pointer()
+        mine.unsafe_buffer_pointer() == kept.unsafe_buffer_pointer()
         for name, table in level0env.TABLE_FIELDS.items()
+        # A table can be a pytree, or None on maps that need none.
+        for mine, kept in zip(
+            jax.tree.leaves(getattr(state, name)), jax.tree.leaves(getattr(tables, table)), strict=True
+        )
     )
 
 
