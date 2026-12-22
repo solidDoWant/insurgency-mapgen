@@ -937,7 +937,8 @@ class JaxBatch:
             for i, h in enumerate(self.hooks)
             if isinstance(h, JaxHook)
         }
-        # A hook that `joins_next` plays in the call of the hook after it: a call costs time for every entry of the state.
+        # A hook that `joins_next` plays in the call of the hook after it: every call costs time for each entry of the
+        # state.
         self._jit_joined = {
             i: self._tick_fn(("joined", i), functools.partial(self._joined_fn, i), (0, 0, 0, 0, None))
             for i, (h, after) in enumerate(itertools.pairwise(self.hooks))

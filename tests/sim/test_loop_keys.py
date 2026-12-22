@@ -175,6 +175,7 @@ ALLOWED: dict[str, str] = {
     "BulletHits.pair_pellet": "follows from the pellet slots",
     "BulletHits.first_pair": "follows from the pellet slots",
     "JaxBatch._area_grid": "an input, whose name is in the key; read as None without one",
+    "JaxBatch._blast_grid": "an input, whose name is in the key; read as None without one",
     "JaxBatch._hull_grid": "an input, whose name is in the key; read as None without one",
     "JaxBatch._sight_grid": "an input, whose name is in the key; read as None without one",
     "JaxBatch.smoke_life_ticks": "the explosives set it from a value of their key",
