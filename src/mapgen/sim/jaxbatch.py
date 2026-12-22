@@ -3189,7 +3189,12 @@ class JaxEngagement:
             *(("drops",) if self.drops else ()),
             *(("armour_rounds",) if self.armour_rounds is not None else ()),
             *(() if self.secondaries is None else (self._secondary_rows,)),
+            *(() if self._bullets is None else ("bullets", *self._bullets.trace_key())),
         )
+
+    def inner_owners(self) -> tuple[object, ...]:
+        """The bullets, whose tables (damage, range, pierce, suppression) are inputs of the loop."""
+        return () if self._bullets is None else self._bullets.inner_owners()
 
 
 def _clear_eyes(s: State, mask: Any) -> State:

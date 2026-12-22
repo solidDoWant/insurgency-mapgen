@@ -65,6 +65,7 @@ class BulletHits:
         # One entry for each pellet slot of each agent: a rifle has one, a shotgun as many as it fires, so the hit
         # test runs once per pellet that can be fired and not once per agent for the most pellets of any gun.
         self.pair_shooter = np.repeat(np.arange(len(slots)), slots)
+        self.pellet_slots = tuple(slots)
         self.pair_pellet = np.concatenate([np.arange(n) for n in slots]) if slots else np.zeros(0, np.int64)
         self.first_pair = np.cumsum([0, *slots[:-1]]).astype(np.int64)
         rows = [*weapons, *spare_weapons]
@@ -95,11 +96,23 @@ class BulletHits:
             self.suppression = jaxsuppression.Suppression(rows, theater)
             self.eyes = jnp.asarray([hit_map.middle(stance, "head") for stance in bullet_hits.STANCES], f)
         # A round goes on through the bodies it hits (`mapgen.sim.bullet_pierce`).
-        self.pierce = bullet_pierce.pierce_table(rows, theater)
+        pierce = bullet_pierce.pierce_table(rows, theater)
+        self.pierce = {k: jnp.asarray(getattr(pierce, k), f) for k in ("power_x", "power_y", "scale_x", "scale_y")}
         spreads = [AIM_ERROR_DEG] * len(weapons) if aim_spread is None else list(aim_spread)
         self.aim_spread = jnp.asarray(spreads, f)
         # A gun fires at most every cycle that starts inside a tick.
         self.rounds = math.floor(TICK / min([*cycles, *spare_cycles])) + 1
+
+    def inner_owners(self) -> tuple[object, ...]:
+        """The objects whose device arrays are inputs of the compiled loop: the tables of the guns, and those of the
+        suppression."""
+        return (self,) if self.suppression is None else (self, self.suppression)
+
+    def trace_key(self) -> tuple[Any, ...]:
+        """What the hit test reads as Python values: the rounds a gun can fire in one tick, the pellet slots of each
+        agent, the grid of the hit map and the player's resistance to suppression."""
+        resistance = None if self.suppression is None else self.suppression.resistance
+        return (self.rounds, self.pellet_slots, self.left, self.bottom, self.step, resistance)
 
     def initial_aim(self, rounds: int, count: int) -> np.ndarray[Any, np.dtype[np.int32]]:
         return np.full((rounds, count), bullet_damage.HIT_GROUPS.index(DEFAULT_AIM), np.int32)
@@ -405,10 +418,7 @@ class BulletHits:
         group = group.reshape(count, keep)
         struck = (group != bullet_hits.MISS) & opponent & fired[:, None]
         factor = bullet_pierce.chain_factors(
-            power_x=jnp.asarray(self.pierce.power_x, jnp.float32)[weapon_rows],
-            power_y=jnp.asarray(self.pierce.power_y, jnp.float32)[weapon_rows],
-            scale_x=jnp.asarray(self.pierce.scale_x, jnp.float32)[weapon_rows],
-            scale_y=jnp.asarray(self.pierce.scale_y, jnp.float32)[weapon_rows],
+            **{name: curve[weapon_rows] for name, curve in self.pierce.items()},
             distance=reach,
             hit=struck,
         )
