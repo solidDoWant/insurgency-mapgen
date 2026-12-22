@@ -670,9 +670,11 @@ class TeamObservations(NamedTuple):
     # magazines it carries; None where the simulator has no guns.
     ammo_estimate: Any = None
     magazines: Any = None
-    # P: the rounds a full magazine of the gun in hand holds, for the rule by which a scripted bot orders its reloads
-    # (`mapgen.sim.jaxmotor.scripted_reload`); None where guns reload by themselves.
+    # P each: the rounds a full magazine of the gun in hand holds, and whether a reload is under way, for the rule by
+    # which a scripted bot orders its reloads (`mapgen.sim.jaxmotor.scripted_reload`); None where guns reload by
+    # themselves.
     magazine_size: Any = None
+    reloading: Any = None
     # P: the player waits for its gun's rack after a spawn or a resupply; None where racking is off.
     racking: Any = None
     # P: each player's own suppression level, 0 to 100; None where suppression is off.
