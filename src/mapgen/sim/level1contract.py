@@ -2,7 +2,7 @@
 
 With `Level1Config.contract` on, the observation holds these fields at their final width, all 0 until the
 parts that fill them exist (the ally known flag and report age are filled from the `kit` report events,
-see `mapgen.sim.kitreport`).
+see `mapgen.sim.kitreport`; the resupply zone and the seconds to the next resupply in a round with a weapon cache).
 With it off, none of them exist. The widths are fixed here so that a network built
 for them keeps its input shape when the values arrive.
 """

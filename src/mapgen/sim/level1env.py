@@ -100,6 +100,7 @@ from mapgen.sim.jaxdrops import FREE, ITEM, ItemTables, items_in_sight
 from mapgen.sim.jaxexplosives import CACHE_MIDDLE, NO_CHARGE, JaxExplosives
 from mapgen.sim.jaxguns import agent_tables, capacity, spare_loads
 from mapgen.sim.jaxmotor import FIRE_WEAPON, PEEK_HOLD, IntentArrays, command, idle_intents, scripted_command
+from mapgen.sim.jaxresupply import JaxResupply
 from mapgen.sim.jaxsightmemory import NEVER, JaxSightMemory
 from mapgen.sim.jaxskills import (
     NO_GOAL,
@@ -219,6 +220,8 @@ def smoked_fire_seen_chance(distance: Any) -> Any:
 
 
 DEFAULT_KIT: Final = (("frag", 1), ("smoke", 1))
+# What the attackers of a round with a weapon cache carry beside the kit of the config: the items that destroy one.
+CACHE_KIT: Final = (("launcher", 1),)
 # The level-0 knobs a bot may have, as (lowest, highest) by field of `Level0Knobs`: the reaction time of
 # 150 to 600 ms is the owner's range; the others are interim until calibration fits them.
 # With the human-limits switch on for a part, the aim spread has the range of people, and the upper bound of the turn
@@ -1420,8 +1423,14 @@ class Level1Env:
         self.sim_map = features.play_map(sim_map)
         self.learners, opponents = config.team_sizes()
         ids = [a.id for a in self.sim_map.areas]
-        agents = [AgentSpec(LEARNER_TEAM, tuple((i,) for i in ids)) for _ in range(self.learners)] + [
-            AgentSpec(OPPONENT_TEAM, tuple((i,) for i in ids)) for _ in range(opponents)
+        cache_round = features.objectives == "cache"
+        starts = {LEARNER_TEAM: ids, OPPONENT_TEAM: ids}
+        if cache_round:
+            # Each side starts in its spawn zone, where it also gets its new kits.
+            zones = (self.sim_map.stages[0].attacker_spawn, self.sim_map.stages[0].defender_spawn)
+            starts |= {zone.team: list(zone.nav_areas) for zone in zones if zone is not None}
+        agents = [AgentSpec(LEARNER_TEAM, tuple((i,) for i in starts[LEARNER_TEAM])) for _ in range(self.learners)] + [
+            AgentSpec(OPPONENT_TEAM, tuple((i,) for i in starts[OPPONENT_TEAM])) for _ in range(opponents)
         ]
         self.explosives = replace(features.explosives, flash=features.flash)
         throws = any(self.explosives.enabled())
@@ -1476,6 +1485,8 @@ class Level1Env:
             ]
             hooks = cast("list[Any]", hooks)
         self._explosives: JaxExplosives | None = None
+        # Only a round with a weapon cache has it.
+        self._resupply: JaxResupply | None = None
         self._flame_memory: dict[int, tuple[Any, Any]] = {}
         if config.fire_rows and not features.explosives.fire:
             raise Level1EnvError("the fire rows need the fire switch of the explosives")
@@ -1492,7 +1503,10 @@ class Level1Env:
                 ]
             self._explosives = JaxExplosives(
                 explosive_tables,
-                [kit] * len(agents),
+                [
+                    dict(CACHE_KIT) | kit if cache_round and a.team == self.sim_map.attacking_team else kit
+                    for a in agents
+                ],
                 fire_commands,
                 features=self.explosives,
                 policy_throws=True,
@@ -1503,9 +1517,12 @@ class Level1Env:
                 aim_spread=[k.aim_spread for k in self.episode.knobs[: len(agents)]],
                 game_settings=self.episode.settings,
                 # The respawn stage makes every area a spawn zone, only to say where the bots may appear.
-                spawn_areas=not features.respawns,
+                spawn_areas=cache_round or not features.respawns,
             )
             hooks.append(self._explosives)
+            if cache_round:
+                self._resupply = JaxResupply(when_missing=True)
+                hooks.append(self._resupply)
         # Both sides carry the security kits' guns, so they wear the security vest.
         vests = [SECURITY_VEST] * len(weapons)
         guns = kit_guns(weapons, vests=vests) if config.combat else None
@@ -1555,6 +1572,7 @@ class Level1Env:
         )
         hooks.append(self._engagement)
         self._areas = area_features(self.sim_map) if config.area_rows > 0 else None
+        self.explosive_tables = explosive_tables
         self._throw_tables = explosive_tables if throws and config.heads else None
         self._area_order = [int(a.id) for a in self.sim_map.areas]
         self._area_row = {a: k for k, a in enumerate(self._area_order)}
@@ -1583,8 +1601,11 @@ class Level1Env:
         self._seen_fired: dict[int, np.ndarray[Any, Any]] = {}
         self._memory = JaxSightMemory(publish_view=config.position_noise is not None)
         hooks.append(self._memory)
-        if features.respawns:
-            self.sim_map = self._with_spawn_zones(self.sim_map)
+        if config.respawn_lives and not features.respawns:
+            raise Level1EnvError("respawn_lives needs a stage with respawns")
+        if features.respawns or cache_round:
+            if not cache_round:
+                self.sim_map = self._with_spawn_zones(self.sim_map)
             rule_settings = features.game_settings(self.episode.settings)
             if config.respawn_lives:
                 rule_settings = replace(rule_settings, respawn_mode="lives")
@@ -1592,8 +1613,6 @@ class Level1Env:
             self.rules: JaxCheckpointRules | None = JaxCheckpointRules(self.sim_map, rule_settings, waves=waves)
             hooks.append(self.rules)
         else:
-            if config.respawn_lives:
-                raise Level1EnvError("respawn_lives needs a stage with respawns")
             self.rules = None
         self._hints = EnemyHints(config.rounds, self.learners) if config.respawn_lives and config.team_counts else None
         objective = self.sim_map.stages[0].objective if self.sim_map.stages else None
@@ -1902,7 +1921,7 @@ class Level1Env:
                 ),
                 **own_flames,
                 **(self._own_deaf(players) if self.config.live_grenades else {}),
-                **{n: reserved[n] for n in OWN_RESERVED if n in reserved},
+                **{n: reserved[n] for n in OWN_RESERVED if n in reserved} | self._resupply_reading(players),
                 **(self._order_reading(team, players, position) if self.config.contract else {}),
             ),
             perception=Perception(
@@ -1993,7 +2012,7 @@ class Level1Env:
 
     def _send_kit_reports(self) -> None:
         """Queue the `kit` report events of this tick: each spawn, each resupply and each pickup that changed a kit.
-        The stage has no resupply, so a kit changes by a spawn or a throw."""
+        Only a round with a weapon cache has a resupply; elsewhere a kit changes by a spawn or a throw."""
         state = self.batch.state
         respawns = np.asarray(state["respawns"])
         spawned = respawns > self._kit_respawns
@@ -2762,6 +2781,7 @@ class Level1Env:
             known_ids = set(cache.ids)
             held = self._held.get(team) if self.config.contract else None
             plans = self._ally_goals(team, players) if self.config.contract else None
+            resupply = self._resupply_zone(team)
             rows_of = np.ix_(np.arange(rounds), players, players)
             # The areas of the places each bot knows of its living teammates (the scoreboard shows who lives).
             mate_known = (self._mates.tick[rows_of] >= 0) & alive[:, None, :]
@@ -2794,7 +2814,24 @@ class Level1Env:
                         features[r, i, :, len(FEATURES) + AREA_COLUMNS.index("ally_goal_here")] = np.isin(
                             view.ids, list(mates_goal)
                         )
+                        features[r, i, :, len(FEATURES) + AREA_COLUMNS.index("resupply_zone")] = np.isin(
+                            view.ids, list(resupply)
+                        )
         return {"area_ids": to_device(ids), "area_features": to_device(features), "area_mask": to_device(mask)}
+
+    def _resupply_zone(self, team: int) -> tuple[int, ...]:
+        """The areas where a bot of `team` gets a new kit; none in a round without a resupply."""
+        if self._resupply is None:
+            return ()
+        stage = self.sim_map.stages[0]
+        return next((z.nav_areas for z in (stage.attacker_spawn, stage.defender_spawn) if z and z.team == team), ())
+
+    def _resupply_reading(self, players: np.ndarray[Any, Any]) -> dict[str, Any]:
+        """The seconds until each of `players` can get a new kit again; nothing in a round without a resupply."""
+        if self._resupply is None or not self.config.contract:
+            return {}
+        due = np.asarray(self.batch.hook_state[self.batch.hooks.index(self._resupply)]["next_tick"])[:, players]
+        return {"resupply_in": to_device((np.maximum(due - self.batch.tick, 0) * TICK).astype(np.float32))}
 
     def _order_waypoints(self, held: HeldOrder | None, position: Any, bot_area: int) -> tuple[int, ...]:
         """The goal area X followed by the next waypoints of a held order with a goal; empty with none."""

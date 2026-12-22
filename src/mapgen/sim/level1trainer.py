@@ -47,6 +47,7 @@ from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.league import INITIAL_POLICY_NAME as INITIAL_NAME
 from mapgen.sim.league import League, LeagueConfig
 from mapgen.sim.level1areanet import AreaNet, head_on
+from mapgen.sim.level1cache import attacks_cache, cache_round
 from mapgen.sim.level1concentration import Concentration
 from mapgen.sim.level1env import (
     LEARNER_TEAM,
@@ -65,11 +66,11 @@ from mapgen.sim.level1exam import (
     Task,
     _no_tables,
     give_orders,
-    goal_done,
     group_inputs,
     live_arguments,
     scripted_benchmark,
     skill_knobs,
+    task_done,
 )
 from mapgen.sim.level1heads import (
     HEAD_NAMES,
@@ -187,6 +188,9 @@ class Level1TrainConfig:
     # entropy)` keeps the head from collapsing onto "none".
     throw_entropy_floor: float = 0.1
     throw_entropy_weight: float = 1.0
+    # The share of the setups whose goal is a weapon cache instead of an area (`mapgen.sim.level1cache`), in a run with
+    # the heads and frags on. A model choice.
+    cache_share: float = 0.25
     rewards: Rewards = field(default_factory=Rewards)
     league: LeagueConfig = field(default_factory=LeagueConfig)
 
@@ -199,6 +203,8 @@ class Level1TrainConfig:
             )
         if not 0.0 <= self.gamma <= 1.0 or not 0.0 <= self.gae_lambda <= 1.0:
             raise Level1InputError("gamma and gae_lambda must be in [0, 1]")
+        if not 0.0 <= self.cache_share <= 1.0:
+            raise Level1InputError("cache_share must be in [0, 1]")
 
 
 class Step(NamedTuple):
@@ -334,7 +340,7 @@ class Demonstrator(_Recorder):
 
     def __init__(self, env: Level1Env, task: Task) -> None:
         super().__init__(env, task)
-        self._script = ScriptedLevel1Policy(env, task.area)
+        self._script = ScriptedLevel1Policy(env, task.area, attacks_cache=attacks_cache(task))
 
     def __call__(self, obs: Observation) -> Action:
         opening = self._first(obs)
@@ -465,8 +471,10 @@ def play_recorded(  # noqa: PLR0917
     With `Level1Config.contract`, each bot pays the time weight of its order's urgency, a death with the goal
     undone adds the death time charge (`death_time_charge`, discounted by `gamma`), and a bot gets `utility_done`
     once, at the step its utility order is done."""
-    config = replace(config, opponents="goals")
-    env = Level1Env(sim_map, config, seed, episode=episode, explosive_tables=tables, **live_arguments(level0, sim_map))
+    round_map, config = cache_round(sim_map, replace(config, opponents="goals"), tasks)
+    env = Level1Env(
+        round_map, config, seed, episode=episode, explosive_tables=tables, **live_arguments(level0, sim_map)
+    )
     give_orders(env, tasks, seed)
     seat = OPPONENT_TEAM if swapped else LEARNER_TEAM
     if swapped:
@@ -547,10 +555,7 @@ def _goal_done_now(env: Level1Env, task: Task, team: int) -> np.ndarray[Any, Any
     """R: whether the goal of `task` is done now for `team`. A hold is never done: it lasts while the bot lives."""
     if task.kind == "hold":
         return np.zeros(env.config.rounds, np.bool_)
-    batch = env.batch
-    return goal_done(
-        task.kind, task.area, np.asarray(batch.area_ids), np.asarray(batch.state["alive"]), batch.team == team
-    )
+    return task_done(env, task, env.batch.team == team)
 
 
 def _per_learner(reward: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
@@ -1177,6 +1182,7 @@ def train(
             after_iteration=lambda iteration, held: _finish(trainer, league, iteration, held, after_update),
             stop=stop,
             play_pairs=trainer.play_pairs if pool is not None else None,
+            cache_share=config.cache_share if level1.heads and level1.stage.features.explosives.frag else 0.0,
         )
     finally:
         if pool is not None:
