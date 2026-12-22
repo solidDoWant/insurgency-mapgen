@@ -288,12 +288,14 @@ IDLE_CONE: Final = 150.0
 
 def in_cone(yaw: Any, cone: Any, eyes: Any) -> jax.Array:
     """A x A: whether the row looks toward the column's eye: within half of its `cone` (A, degrees) to each side of its
-    `yaw` (A, degrees), at any height. A bot without a view (a NaN yaw) looks to all sides."""
+    `yaw` (A, degrees), at any height. A cone is at most 180 degrees wide. A bot without a view (a NaN yaw) looks to
+    all sides."""
     gap = eyes[None, :, :2] - eyes[:, None, :2]
     turned = jnp.radians(yaw)
     ahead = gap[..., 0] * jnp.cos(turned)[:, None] + gap[..., 1] * jnp.sin(turned)[:, None]
-    edge = jnp.linalg.norm(gap, axis=-1) * jnp.cos(jnp.radians(cone) / 2)[:, None]
-    return (ahead >= edge) | ~jnp.isfinite(yaw)[:, None]
+    # Squares, because the play loop takes no root of every pair.
+    edge = (gap**2).sum(-1) * (jnp.cos(jnp.radians(cone) / 2) ** 2)[:, None]
+    return ((ahead >= 0.0) & (ahead**2 >= edge)) | ~jnp.isfinite(yaw)[:, None]
 
 
 def pair_sight(  # noqa: PLR0917

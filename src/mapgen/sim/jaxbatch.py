@@ -114,6 +114,11 @@ from mapgen.sim.engagement import DEFAULT_PARAMS
 from mapgen.sim.explosive_use import (
     DEFAULT_SMOKE_LIFE_TICKS,
     EYE_HEIGHT,
+    TURN_FIGHT,
+    TURN_HIT,
+    TURN_LOST,
+    TURN_RANGE,
+    TURN_SHOT,
     VIEW_MEMORY,
     blind_strength,
     driven_yaw,
@@ -910,6 +915,7 @@ class JaxBatch:
             "reached": np.zeros((rounds, count, count), dtype=bool),
             # The tick each agent last saw an enemy at in this life, or -1, and the view cone that gives it, in degrees.
             "enemy_tick": np.full((rounds, count), -1, dtype=np.int32),
+            "own_shot_tick": np.full((rounds, count), -1, dtype=np.int32),
             "view_cone": np.full((rounds, count), IDLE_CONE, dtype=np.float32),
             **({"sight": np.zeros((rounds, count, count), dtype=bool)} if pair_sight else {}),
         }
@@ -1613,9 +1619,10 @@ class JaxBatch:
         return np.asarray(self._floor_lines(eyes, jnp.asarray(points, jnp.float32)))
 
     def _sight(self, s: State, tick: Any) -> tuple[State, Any]:
-        # A bot is in an attack while it remembers an enemy it saw, and its cone is narrower then.
-        attacks = (s["enemy_tick"] >= 0) & (tick - s["enemy_tick"] <= round(VIEW_MEMORY / TICK))
+        # A bot is in an attack while its gun fires (the shots of the last tick), and its cone is narrower then.
+        attacks = s["fired_at"] >= 0
         s = {**s, "view_cone": jnp.where(attacks, jnp.float32(ATTACK_CONE), jnp.float32(IDLE_CONE))}
+        s["own_shot_tick"] = jnp.where(s["alive"], jnp.where(attacks, tick, s["own_shot_tick"]), -1).astype(jnp.int32)
         line, sight = self._lines_of_sight(s, tick)
         sight = sight & self._enemies
         enemy_tick = jnp.where(sight.any(axis=1), tick, s["enemy_tick"])
@@ -1628,7 +1635,50 @@ class JaxBatch:
             s["sight"] = sight
         if "open_line" in s:
             s["open_line"] = line
+        if "turn_point" in s:
+            s = {**s, **self._turns(s, line, sight, tick)}
         return s, sight
+
+    def _turns(self, s: State, line: Any, sight: Any, tick: Any) -> State:
+        """Where the head of each bot turns when its order gives it no aim (``turn_point``, A x 3 on the floor), and
+        the last tick of that (``turn_until``). The reasons, a later one before an earlier one: an enemy's shot it hears
+        with no wall between, unless it fights; the enemy it lost, whom it follows while they are near and in the open;
+        the enemy whose round hit it; the nearest enemy it sees. `line` and `sight` are those of `_lines_of_sight`."""
+        rows, positions, foes = jnp.arange(sight.shape[0]), s["positions"], self._enemies
+        # Squares, because the play loop takes no root of every pair.
+        away = ((positions[:, None] - positions[None]) ** 2).sum(axis=-1)
+
+        def nearest(which: Any) -> tuple[Any, Any]:
+            return which.any(axis=1), jnp.where(which, away, jnp.inf).argmin(axis=1).astype(jnp.int32)
+
+        point, until, last = s["turn_point"], s["turn_until"], s["turn_enemy"]
+        level = jnp.broadcast_to(s["shot_db"], away.shape)
+        share = deafness.hearing(jnp, s, tick)
+        loud = fireperception.gunshot_range(level, 1.0 if share is None else share[:, None])
+        shots, shooter = nearest(foes & line & (s["fired_at"] >= 0)[None, :] & (away <= loud**2))
+        shots &= (s["own_shot_tick"] < 0) | (tick - s["own_shot_tick"] > round(TURN_FIGHT / TICK))
+        point = jnp.where(shots[:, None], positions[shooter], point)
+        until = jnp.where(shots, tick + round(TURN_SHOT / TICK), until)
+
+        lost = (s["enemy_tick"] >= 0) & (tick - s["enemy_tick"] < round(TURN_LOST / TICK)) & (last >= 0)
+        lost &= (away[rows, last] <= TURN_RANGE**2) & line[rows, last]
+        point = jnp.where(lost[:, None], positions[last], point)
+        until = jnp.where(lost, jnp.maximum(until, tick), until)
+
+        struck, attacker = nearest(s["reached"].T & foes)
+        point = jnp.where(struck[:, None], positions[attacker], point)
+        until = jnp.where(struck, tick + round(TURN_HIT / TICK), until)
+        last = jnp.where(struck, attacker, last)
+
+        sees, target = nearest(sight)
+        point = jnp.where(sees[:, None], positions[target], point)
+        until = jnp.where(sees, tick + round(VIEW_MEMORY / TICK), until)
+        lives = s["alive"] & ~s["respawned"]
+        return {
+            "turn_point": point.astype(jnp.float32),
+            "turn_until": jnp.where(lives | (s["alive"] & sees), until, -1).astype(jnp.int32),
+            "turn_enemy": jnp.where(sees, target, jnp.where(lives, last, -1)).astype(jnp.int32),
+        }
 
     def _sense(self, s: State, tick: Any, passes: int | None = None) -> tuple[State, Any, Any]:
         """Mark the new lives, move (see `_move` for `passes` and the flag it returns), then look."""
