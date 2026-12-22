@@ -261,10 +261,12 @@ done
 [ -z "${MEMORY_GATE_WAITED_FILE:-}" ] || echo "$((SECONDS - started))" >"$MEMORY_GATE_WAITED_FILE" 2>/dev/null || true
 echo "::: memory plan of $label: expected $mine MiB, budget $budget MiB, running ${running:-0} MiB, waited $((SECONDS - started)) s, planned run $mysecs s" >&2
 
-# The stage's own limit. ci-stages names the container `stage-LABEL` and sets STAGE_TABLE_FILE, so a gate that runs
-# anywhere else touches no container. A pull request keeps its budget check in stage-memory.sh.
+# The stage's own limit. ci-stages names the container `stage-LABEL` and sets STAGE_TABLE_FILE to a file `LABEL.table`,
+# so a gate that runs anywhere else touches no container. The name must match: every stage reaches the same dockerd, and
+# the gate's own tests start fake stages called `sim` or `unit`, which would limit the real containers of those names. A pull request keeps its budget check in stage-memory.sh.
 own_limit=
-if [ -n "${STAGE_TABLE_FILE:-}" ] && [ "${MEMORY_GATE_PLAN:-}" != pull-request ]; then
+stage_table=${STAGE_TABLE_FILE:-}
+if [ "${stage_table##*/}" = "$label.table" ] && [ "${MEMORY_GATE_PLAN:-}" != pull-request ]; then
 	own_limit=$((mine + ${MEMORY_STAGE_HEADROOM_MIB:-1024}))
 	if timeout 20 docker update --memory "${own_limit}m" --memory-swap "${own_limit}m" "stage-$label" >/dev/null 2>&1; then
 		echo "::: memory limit of $label: $own_limit MiB" >&2
@@ -294,5 +296,10 @@ status=$?
 killed=$(awk '$1 == "oom_kill" { print $2 }' "${MEMORY_CGROUP_DIR:-/sys/fs/cgroup}/memory.events" 2>/dev/null)
 if [ "$status" -ne 0 ] && [ -n "$own_limit" ] && [ "${killed:-0}" -gt 0 ]; then
 	echo "::: memory limit of $label: a process was killed or crashed, out of memory at the stage's own limit of $own_limit MiB" >&2
+	limit_now=$(cat "${MEMORY_CGROUP_DIR:-/sys/fs/cgroup}/memory.max" 2>/dev/null)
+	case $limit_now in
+	'' | *[!0-9]*) ;;
+	*) [ $((limit_now / 1048576)) -eq "$own_limit" ] || echo "::: memory limit of $label: something else changed it to $((limit_now / 1048576)) MiB" >&2 ;;
+	esac
 fi
 exit "$status"

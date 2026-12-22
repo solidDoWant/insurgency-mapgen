@@ -490,7 +490,7 @@ class MemoryGate(unittest.TestCase):
             "MEMORY_CGROUP_DIR": str(self.dir),
             "MEMORY_EXPECTED_MIB": "1000",
             "MEMORY_GATE_SETTLE": "0",
-            "STAGE_TABLE_FILE": str(self.dir / "table"),
+            "STAGE_TABLE_FILE": str(self.dir / "sim-3.table"),
             **extra,
         }
         if not env["STAGE_TABLE_FILE"]:
@@ -513,6 +513,19 @@ class MemoryGate(unittest.TestCase):
         result, _ = self.limited("exit 1", kills=1)
         self.assertEqual(result.returncode, 1)
         self.assertIn("killed or crashed, out of memory at the stage's own limit of 2024 MiB", result.stderr)
+
+    def test_a_gate_inside_another_stage_limits_no_container(self) -> None:
+        # The `scripts` stage runs these tests with its own table file and the pod's dockerd in the environment. Their
+        # fake `sim` and `sim-2` once set the real containers of those names to 1,224 MiB, and both were killed.
+        self.assertEqual(self.limited("true", STAGE_TABLE_FILE=str(self.dir / "scripts.table"))[1], "")
+
+    def test_a_kill_at_a_limit_that_something_else_set_names_that_limit(self) -> None:
+        (self.dir / "memory.max").write_text(f"{1224 << 20}\n")
+        self.assertIn("something else changed it to 1224 MiB", self.limited("exit 1", kills=1)[0].stderr)
+
+    def test_a_kill_at_the_planned_limit_names_no_other_limit(self) -> None:
+        (self.dir / "memory.max").write_text(f"{2024 << 20}\n")
+        self.assertNotIn("something else", self.limited("exit 1", kills=1)[0].stderr)
 
     def test_a_failure_without_a_memory_kill_does_not_blame_memory(self) -> None:
         self.assertNotIn("out of memory", self.limited("exit 1")[0].stderr)
