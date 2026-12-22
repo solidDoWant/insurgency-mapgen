@@ -97,6 +97,7 @@ from mapgen.sim.jaxmotor import (
     STAND_EYE_HEIGHT,
     IntentArrays,
     MotorState,
+    aimed_body_yaw,
     body_stance,
     body_yaw,
     clamp_view,
@@ -933,6 +934,7 @@ class Level0State(NamedTuple):
     sight_origin: Any  # 4: the corner, the bottom and the cell size of the episode's map's sight field
     has_hull: Any  # the episode's map has a field: the hull moves against the mesh, else on the nav ground
     has_target: Any  # the episode has a target (else it is parked, unseen and unhittable)
+    target_body: Any  # the yaw (degrees) the target's body faces (`jaxmotor.body_yaw`), NaN before the first step
     ray_dist: Any  # N: the ring's last values (`mapgen.sim.rays`), N = 0 without a ring
     ray_floor: Any  # N
     ray_low: Any  # N
@@ -3147,7 +3149,9 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
     lowering |= _sights_fields(state)
     model = _episode_hits(state)
     if model is not None:
-        model = model._replace(facing=body_yaw(target))
+        model = model._replace(
+            facing=jnp.where(jnp.isnan(state.target_body), aimed_body_yaw(target), state.target_body)
+        )
     if state.recoil is not None and _melee_of(state) is None:
         # This step's bullets leave off the view by the weapon's spread, each with its own draw. The learner stands for
         # a puppet, whose bullets do not follow the aim punch.
@@ -3811,6 +3815,7 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
         recoil=recoil if gun is not None else None,
         target_health=target_health,
         has_target=has_target,
+        target_body=body_yaw(target, jax.tree.map(lambda a: a[TARGET], state.motors), state.target_body),
         target_gun=None if enemy is None else enemy.gun,
         # A gun that reaches no distance is a passive target's (`passive_target`).
         target_sees=None
@@ -4679,6 +4684,7 @@ def _draw(
         sight_origin=t.sight_origin[map_id],
         has_hull=has_hull[map_id],
         has_target=jnp.full(batch, config.with_target, jnp.bool_),
+        target_body=jnp.full(batch, jnp.nan, jnp.float32),
         ray_dist=jnp.zeros((batch, config.rays), jnp.float32),
         ray_floor=jnp.zeros((batch, config.rays), jnp.float32),
         ray_low=jnp.zeros((batch, config.rays), jnp.float32),

@@ -530,17 +530,18 @@ class HitModel(NamedTuple):
     pierce: Any = None
 
 
-def body_yaw(state: MotorState, before: MotorState | None = None) -> Any:
-    """The yaw (degrees) a bot's body faces: where it looks, or the way it lies while prone (`aimed_body_yaw`). A bot
-    that walks with no aim faces its way instead, because the motor does not turn its view along the path. With its
-    state `before` the step, it does so only from the second step without an aim: one whose target died still looks
-    there. Such a bot also faces where it looks while it stands."""
+def body_yaw(state: MotorState, before: MotorState, body: Any) -> Any:
+    """The yaw (degrees) a bot's body faces after a step from `before` to `state`, when it faced `body` before it (NaN:
+    the way it looked). It faces where the bot looks, or the way it lies while prone (`aimed_body_yaw`), as long as it
+    aims at something and for one step more: a bot whose target died still looks there. The motor does not turn the
+    view of a bot with no aim along its path, so such a bot faces its way while it walks, and stays as it is while it
+    stands."""
     path = jnp.degrees(jnp.arctan2(state.heading[1], state.heading[0]))
-    looks = state.aim_kind != AIM_NONE
-    if before is not None:
-        stood = jnp.all(state.position[:2] == before.position[:2])
-        looks = looks | (before.aim_kind != AIM_NONE) | stood
-    return jnp.where(looks, aimed_body_yaw(state), path)
+    stood = jnp.all(state.position[:2] == before.position[:2])
+    lies = jnp.bool_(False) if state.stance is None else state.stance == _PRONE
+    aims = (state.aim_kind != AIM_NONE) | (before.aim_kind != AIM_NONE) | (stood & lies)
+    kept = jnp.where(jnp.isnan(body), before.yaw, body)
+    return jnp.where(aims, aimed_body_yaw(state), jnp.where(stood, kept, path))
 
 
 def aimed_body_yaw(state: MotorState) -> Any:

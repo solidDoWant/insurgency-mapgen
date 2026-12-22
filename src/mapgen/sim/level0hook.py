@@ -1209,7 +1209,11 @@ class Level0Hook:
         head_from = positions.at[p].set(head)
         view = core["view"].at[p].set(jnp.stack([moved.yaw, moved.pitch], axis=-1))
         # A learner turns its own view, so its body is where it looks, unless it is prone.
-        faces = jnp.where(jnp.arange(p.shape[0]) < count, aimed_body_yaw(moved), jax.vmap(body_yaw)(moved, motors))
+        # A new life has no body direction from the old one.
+        faced = jnp.where(core["respawned"][p], jnp.nan, core["body_yaw"][p])
+        faces = jnp.where(
+            jnp.arange(p.shape[0]) < count, aimed_body_yaw(moved), jax.vmap(body_yaw)(moved, motors, faced)
+        )
         core = {
             **self._land(core, landed, live),
             "positions": positions.at[p].set(climbed),

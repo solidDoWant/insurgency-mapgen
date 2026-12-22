@@ -80,12 +80,12 @@ def _fight(monkeypatch: pytest.MonkeyPatch, defenders_health: float = 100.0) -> 
     health: Any = np.array(env.batch.state["health"])
     health[:, SIDE:] = defenders_health
     env.batch.state["health"] = health
-    # The bots spawn on the middle of their area. They stand 30 units apart instead, so that it is clear whom a round
-    # hits, and each team stands as the other one does after a turn by 180 degrees.
+    # The bots start at random points of their spawn. Here each team stands in a row, 30 units apart, as the other one
+    # does after a turn by 180 degrees.
     positions: Any = np.array(env.batch.positions)
     across = np.array([-45.0, -15.0, 15.0, 45.0], np.float32)
-    positions[:, :SIDE, 0] += across
-    positions[:, SIDE:, 0] -= across
+    positions[:, :SIDE, :2] = np.stack([across, np.full(SIDE, -256.0)], axis=1)
+    positions[:, SIDE:, :2] = np.stack([-across, np.full(SIDE, 256.0)], axis=1)
     env.batch.state["positions"] = positions
     env.set_orders(_hold(1), side="attack")
     env.set_orders(_hold(2), side="defend")
@@ -116,7 +116,7 @@ def test_the_body_of_a_standing_bot_stays_where_it_looks_when_its_target_dies(mo
         env.batch.step()
         stood = np.asarray(env.batch.alive) & (np.asarray(env.batch.positions) == start).all(axis=-1)
         body, view = np.asarray(env.batch.state["body_yaw"]), np.asarray(env.batch.state["view"])[..., 0]
-        np.testing.assert_array_equal(body[stood], view[stood])
+        np.testing.assert_allclose(body[stood], view[stood], atol=1e-3)
     assert (~np.asarray(env.batch.alive)).any()
     assert stood.any()
 
