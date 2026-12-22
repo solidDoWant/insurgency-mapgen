@@ -48,7 +48,6 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         "one launcher for a whole run, which excludes the mix": ("launcher",),
         "open: rockets and grenade launchers": ("launcher_mix", "launcher_share"),
         "the positional stage turns it on for itself": ("target_fires",),
-        "open: the lean": ("lean",),
         "the settings of another level": (
             *("level2_train_maps", "level2_holdout_maps", "level2_routeless_stages", "level1", "level2"),
         ),
@@ -80,7 +79,7 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         ),
         "one launcher for a whole run, which excludes the mix": ("launcher",),
         "open: rockets and grenade launchers": ("launcher_mix", "launcher_share"),
-        "open: the lean and the slide": ("lean", "stage.features.slide"),
+        "open: the slide": ("stage.features.slide",),
         "open: TUG allows a reload in a sprint": ("allow_reload_sprint",),
     },
     "level1": {

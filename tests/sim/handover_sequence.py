@@ -188,6 +188,11 @@ class HandOver:
         """The records of the stages that have a stage before them."""
         return [r for r in records if r["previous"] is not None]
 
+    def test_the_learner_can_lean_in_every_stage(self, records: list[dict[str, Any]]) -> None:
+        for record in records:
+            assert record["env"].episode_config().lean, record["name"]
+            assert record["env"].trainer.config.lean, record["name"]
+
     def test_each_stage_keeps_the_actor_it_loads_while_the_critic_warms(self, taken_over: list[dict[str, Any]]) -> None:
         for record in taken_over:
             for name in ("at_load", "after_warm_up"):
