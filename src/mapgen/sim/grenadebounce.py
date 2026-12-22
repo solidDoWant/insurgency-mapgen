@@ -87,9 +87,11 @@ def settle(  # noqa: PLR0917
     seconds: Floats,
     shape: Any,
     gravity: Any,
+    met: list[tuple[Any, Floats, Floats]] | None = None,
 ) -> Floats:
     """Where N grenades are `seconds` after they were at `points` (N x 3) with `velocity`, each on the mesh of its key.
-    A point lies in the open, just before a contact. `shape` is `ROUND` or `LONG` and `gravity` the fall of each."""
+    A point lies in the open, just before a contact. `shape` is `ROUND` or `LONG` and `gravity` the fall of each. The
+    panes that they fly into go to `met`: the grenades, the points on the glass and the seconds until then."""
     at, speed = np.array(points, np.float64), np.array(velocity, np.float64)
     left = np.array(seconds, np.float64)
     shape, gravity, keys = np.asarray(shape), np.broadcast_to(gravity, left.shape), np.asarray(keys)
@@ -144,6 +146,9 @@ def settle(  # noqa: PLR0917
         aside = np.where(pane, -OFF, OFF)[:, None]
         at[rows], speed[rows] = np.where(hit[:, None], place + normal * aside, end), v
         left[rows] -= used
+        enters = np.flatnonzero(hit & pane & ~inside)
+        if met is not None and len(enters):
+            met.append((rows[enters], place[enters], np.asarray(seconds)[rows[enters]] - left[rows[enters]]))
         ground = hit & ~pane & (normal[:, 2] >= FLOOR_NORMAL)
         slide[rows[ground]] = slowing[shape[rows[ground]], FLOOR_OF[code[ground]]]
         # A grenade on the floor follows it, over a new material too, and falls where it ends.

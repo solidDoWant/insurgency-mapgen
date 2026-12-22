@@ -2225,11 +2225,14 @@ class Level1Env:
         area = self._cache.nav_areas[0]
         middle = np.asarray(self._cache.position, np.float32) + np.asarray((0.0, 0.0, CACHE_MIDDLE), np.float32)
         bot_areas = self.batch.area_ids[:, players]
-        reaches = {int(a): area in self._throw_reach(int(a)) for a in np.unique(bot_areas)}
+        reaches = {
+            (r, int(a)): area in self._throw_reach(int(a), r) for r in range(shape[0]) for a in np.unique(bot_areas[r])
+        }
+        reach = [[reaches[r, int(bot_areas[r, i])] for i in range(shape[1])] for r in range(shape[0])]
         return {
             "cache_position": to_device((middle - position).astype(np.float32)),
             "cache_area": jnp.full(shape[0], area, jnp.int32),
-            "cache_reach": to_device(np.vectorize(reaches.__getitem__, otypes=[bool])(bot_areas)),
+            "cache_reach": to_device(np.asarray(reach, np.bool_).reshape(shape)),
         }
 
     def _team_truth(self, players: np.ndarray[Any, Any], opponents: np.ndarray[Any, Any]) -> TeamTruth:
@@ -3086,7 +3089,7 @@ class Level1Env:
                     situation = Situation(
                         enemy_last_seen=frozenset(seen),
                         mates=frozenset(int(a) for a in mate_area[r, i][mate_known[r, i]]),
-                        throw_reach=self._throw_reach(int(area[r, i])),
+                        throw_reach=self._throw_reach(int(area[r, i]), r),
                     )
                     if ordered:
                         # With an order, its goal area X and its next waypoints join the nearest areas.
@@ -3130,8 +3133,9 @@ class Level1Env:
         ahead = next_waypoints(held, np.asarray(position, np.float64), bot_area, self._area_centers, path)
         return (held.order.area, *ahead)
 
-    def _throw_reach(self, area: int) -> frozenset[int]:
-        """The ids of the areas a throw from `area` reaches, by the throw table of the map (none without one)."""
+    def _throw_reach(self, area: int, r: int = 0) -> frozenset[int]:
+        """The ids of the areas a throw from `area` reaches in round `r`, by the throw table of the map (none without
+        one). A throw through a window that is far from its target counts once the window is gone."""
         tables = self._throw_tables
         if tables is None:
             return frozenset()
@@ -3139,7 +3143,17 @@ class Level1Env:
         if area not in self._area_row:
             return frozenset()
         bits = np.unpackbits(np.asarray(tables.throw[self._area_row[area]]), bitorder="big")[: len(order)]
-        return frozenset(order[j] for j in np.flatnonzero(bits))
+        reached = np.flatnonzero(bits)
+        windows = self._grenade_hook()[0].window_throws
+        table = self.batch._breaking
+        if windows is not None and table is not None:
+            here, there, panes = windows
+            rows = np.flatnonzero(here == self._area_row[area])
+            if len(rows):
+                gone = np.asarray(self.batch.state["breaking_taken"])[r] >= np.asarray(table.health[0])
+                rows = rows[(gone[: panes.shape[1]] | ~panes[rows]).all(axis=1)]
+                reached = np.concatenate([reached, there[rows]])
+        return frozenset(order[j] for j in reached)
 
     def _team_of(self, players: np.ndarray[Any, Any]) -> int:
         return int(self.batch.team[players[0]])

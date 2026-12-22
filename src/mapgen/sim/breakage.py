@@ -305,16 +305,9 @@ def _box_of(corners: npt.NDArray[np.float64]) -> tuple[npt.NDArray[np.float64], 
     return (low + high) / 2 @ axes, axes, np.maximum((high - low) / 2, _THIN / 2)
 
 
-def fixed_panes(sim: SimMap, mesh: CollisionMesh) -> CollisionMesh:
-    """`mesh` with the glass that never breaks (health 0, a car's windows) taken out of its `pane_faces`: every round
-    pays for it."""
-    never = [d for d in sim.doors if d.kind != "door" and d.glass and _fact(mesh, d).health is None]
-    if not never:
-        return mesh
-    pane = np.array(mesh.pane_faces, np.bool_)
-    for door in never:
-        pane &= ~_faces_of(mesh, door)
-    out = CollisionMesh(
+def _marked(mesh: CollisionMesh, pane: npt.NDArray[np.bool_]) -> CollisionMesh:
+    """`mesh` with these `pane_faces`."""
+    return CollisionMesh(
         mesh.vertices,
         mesh.faces,
         mesh.prop_faces,
@@ -326,6 +319,18 @@ def fixed_panes(sim: SimMap, mesh: CollisionMesh) -> CollisionMesh:
         pane_faces=pane,
         face_materials=mesh.face_materials,
     )
+
+
+def fixed_panes(sim: SimMap, mesh: CollisionMesh) -> CollisionMesh:
+    """`mesh` with the glass that never breaks (health 0, a car's windows) taken out of its `pane_faces`: every round
+    pays for it."""
+    never = [d for d in sim.doors if d.kind != "door" and d.glass and _fact(mesh, d).health is None]
+    if not never:
+        return mesh
+    pane = np.array(mesh.pane_faces, np.bool_)
+    for door in never:
+        pane &= ~_faces_of(mesh, door)
+    out = _marked(mesh, pane)
     known = _FACTS.get(mesh)
     if known is not None:
         _FACTS[out] = known
@@ -432,6 +437,31 @@ def breakables_of(  # noqa: PLR0915
         free=np.concatenate(free or [nothing]),
         boards=np.flatnonzero(~np.array(glass, np.bool_)).astype(np.int32),
     )
+
+
+def rows_at(table: Breakables, points: npt.NDArray[Any]) -> npt.NDArray[np.int32]:
+    """The breakable of the only map of `table` that each of `points` (..., 3) lies on: -1 for none, and for NaN."""
+    axes, half, centre, health = (
+        np.asarray(a[0], np.float64) for a in (table.axes, table.half, table.centre, table.health)
+    )
+    flat = np.asarray(points, np.float64).reshape(-1, 1, 3) - centre
+    out = (np.abs(np.einsum("dij,pdj->pdi", axes, flat)) - half).max(axis=-1)
+    out = np.where(np.isfinite(health) & np.isfinite(out), out, np.inf)
+    row = np.where(out.min(axis=1) <= _SLACK, out.argmin(axis=1), -1)
+    return row.reshape(np.shape(points)[:-1]).astype(np.int32)
+
+
+def breaking_panes(mesh: CollisionMesh, table: Breakables | None) -> CollisionMesh:
+    """`mesh` with only the panes of `table` (one map) marked as such: glass that nothing breaks is a wall."""
+    middles = np.asarray(mesh.vertices, np.float64)[mesh.faces[mesh.pane_faces]].mean(axis=1)
+    stays = np.zeros(len(middles), np.bool_)
+    if table is not None and len(middles):
+        stays = rows_at(jax.tree.map(lambda a: np.asarray(a)[None], table), middles) >= 0
+    if stays.all():
+        return mesh
+    pane = np.array(mesh.pane_faces, np.bool_)
+    pane[np.flatnonzero(pane)[~stays]] = False
+    return _marked(mesh, pane)
 
 
 def of_field(field: HullField | None) -> Breakables | None:
@@ -905,6 +935,7 @@ __all__ = [
     "break_range",
     "breakables_in",
     "breakables_of",
+    "breaking_panes",
     "broken",
     "crossed",
     "facts_key",

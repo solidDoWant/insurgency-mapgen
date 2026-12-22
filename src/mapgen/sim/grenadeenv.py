@@ -461,9 +461,15 @@ def one_hand(grenade: Any, underhand: Any) -> npt.NDArray[np.bool_]:
     return np.asarray(np.asarray(underhand, np.bool_) & ~molotov)
 
 
-def fly(ep: Episode, action: Action, meshes: Mapping[Any, CollisionMesh]) -> Flight:
+def fly(  # noqa: PLR0915
+    ep: Episode,
+    action: Action,
+    meshes: Mapping[Any, CollisionMesh],
+    met: list[tuple[Any, Floats, Floats]] | None = None,
+) -> Flight:
     """Fly every throw of a batch through the mesh of its map: to its first contact, and from there along the floor
-    (`mapgen.sim.grenadebounce`) until it goes off. An impact explosive goes off at the contact."""
+    (`mapgen.sim.grenadebounce`) until it goes off. An impact explosive goes off at the contact. The panes that the
+    throws fly into go to `met`: the throws, the points on the glass and the seconds from the release."""
     count = len(ep.grenade)
     under = one_hand(ep.grenade, action.underhand)
     action = action._replace(underhand=under)
@@ -505,6 +511,13 @@ def fly(ep: Episode, action: Action, meshes: Mapping[Any, CollisionMesh]) -> Fli
     # An impact explosive goes off at its first contact, so it never lies on the ground.
     impact = np.asarray(IMPACT)[np.asarray(ep.grenade)]
     flight = np.where(impact, air, flight)
+    if met is not None:
+        # What goes off at its first contact may do so at a pane, which it breaks.
+        for key in sorted(set(ep.map_id[touched & impact].tolist())):
+            rows = np.flatnonzero(touched & impact & (ep.map_id == key))
+            found = meshes[key].first_hits(np.stack([first[rows], last[rows]], axis=1))
+            glass = np.flatnonzero(found.hit & found.pane)
+            met.append((rows[glass], found.points[glass], air[rows[glass]]))
     rolls = np.flatnonzero(touched & ~impact & (flight > air))
     if len(rolls):
         fall = _gravity(ep.grenade)[rolls]
@@ -514,6 +527,7 @@ def fly(ep: Episode, action: Action, meshes: Mapping[Any, CollisionMesh]) -> Fli
         moving[:, 2] -= fall * since
         begin = points[rolls, 0] + leaves[rolls] * since[:, None]
         begin[:, 2] -= 0.5 * fall * since**2
+        later: list[tuple[Any, Floats, Floats]] = []
         blast[rolls] = settle(
             meshes,
             np.asarray(ep.map_id)[rolls],
@@ -522,7 +536,10 @@ def fly(ep: Episode, action: Action, meshes: Mapping[Any, CollisionMesh]) -> Fli
             flight[rolls] - since,
             np.asarray(SHAPES)[np.asarray(ep.grenade)[rolls]],
             fall,
+            later,
         )
+        if met is not None:
+            met += [(rolls[rows], place, since[rows] + seconds) for rows, place, seconds in later]
     # A charge has no timer: it comes to lie, and its flight ends, when it lands.
     flight = np.where(np.asarray(ep.grenade) == CHARGE, air, flight)
     return Flight(blast, touch, hit, flight, air, steps)
