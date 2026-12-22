@@ -351,6 +351,7 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
     `kit_stats`, the kit layout and the columns the simulator plays, so a checkpoint without them reads `retrain`.
     With the saved `params`, it also records the token width the network really has."""
     from mapgen.sim import level2policy, weapon_stats  # noqa: PLC0415
+    from mapgen.sim.level2env import SETTING_NAMES  # noqa: PLC0415
 
     kit = (
         {
@@ -366,7 +367,7 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
             "token": level2policy.token_width(kit_stats=config.kit_stats, contract=config.contract),
             "kit_stats": kit,
             # The server settings the commander reads, so a checkpoint with other ones reads `retrain`.
-            "settings": list(level2policy.SETTING_NAMES),
+            "settings": list(SETTING_NAMES),
         },
     }
     # The contract's heads replace the posture head, so a checkpoint of the other encoding reads `retrain`. The key
