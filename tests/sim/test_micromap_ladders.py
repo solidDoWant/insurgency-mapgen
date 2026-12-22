@@ -9,7 +9,7 @@ from mapgen.sim.curriculum import LEVEL0_MOVEMENT, LEVEL0_STAGE, TERRAIN_KINDS
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.level0tables import map_tables
-from mapgen.sim.micromaps import LADDER_RISE, is_holdout, micro_map, micro_maps, split
+from mapgen.sim.micromaps import LADDER_RISE, LADDER_SIZES, is_holdout, micro_map, micro_maps, split
 from mapgen.sim.regions import RegionSource
 from mapgen.sim.terrain import edge_terrain
 from mapgen.sim.trainer import TrainConfig, Trainer
@@ -41,6 +41,17 @@ def test_the_same_name_gives_the_same_ladder_map() -> None:
     a, b = micro_map("ladder", 4, 2), micro_map("ladder", 4, 2)
     assert a.centers.tobytes() == b.centers.tobytes()
     assert a.edge_kinds == b.edge_kinds
+
+
+def test_the_ladders_of_two_seeds_and_sizes_face_the_four_ways() -> None:
+    # Else a bot that sees nothing climbs every ladder by walking one fixed way.
+    ways = set()
+    for size, seed in itertools.product(LADDER_SIZES, range(2)):
+        m = micro_map("ladder", size, seed)
+        foot, top = next(p for p in m.edge_kinds if m.centers[p[1]][2] > m.centers[p[0]][2])
+        x, y = m.centers[top][:2] - m.centers[foot][:2]
+        ways.add(round(np.degrees(np.arctan2(y, x)) / 90.0) % 4)
+    assert ways == {0, 1, 2, 3}
 
 
 def test_ladder_training_puts_ladder_maps_in_training_and_in_the_holdout() -> None:
