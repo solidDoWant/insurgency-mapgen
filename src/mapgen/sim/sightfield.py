@@ -117,22 +117,6 @@ def lines_clear(grid: tuple[Any, ...], eye: Any, ends: Any) -> jax.Array:
     return clear
 
 
-def boxes_solid(grid: tuple[Any, ...], points: Any) -> jax.Array:
-    """Whether the box of the field `grid` (as `lines_clear` takes it, for one map) at each of `points` (..., 3) is
-    solid."""
-    solid, origin = grid
-    nx, ny, words = solid.shape
-    at = jnp.round((points[..., :2] - origin[:2]) / origin[3]).astype(jnp.int32)
-    level = jnp.floor((points[..., 2] - origin[2]) / RISE).astype(jnp.int32)
-    place = jnp.concatenate([at, level[..., None]], axis=-1)
-    top = jnp.asarray([nx, ny, words * _WORD]) - 1
-    inside = jnp.all((place >= 0) & (place <= top), axis=-1)
-    i, j, level = jnp.moveaxis(jnp.clip(place, 0, top), -1, 0)
-    hit = (solid[i, j, level // _WORD] >> (level % _WORD).astype(jnp.uint32)) & 1
-    result: jax.Array = (hit == 1) & inside
-    return result
-
-
 def grid_of(field: HullField) -> tuple[jax.Array, jax.Array]:
     """The `grid` of `lines_clear` for the sight field that comes with the hull field `field`."""
     if field.sight is None:
@@ -146,14 +130,4 @@ def line_clear(grid: tuple[Any, ...], eye: Any, other: Any) -> jax.Array:
     return result
 
 
-__all__ = [
-    "CELL",
-    "RISE",
-    "SightField",
-    "SightFieldError",
-    "boxes_solid",
-    "build_sight_field",
-    "grid_of",
-    "line_clear",
-    "lines_clear",
-]
+__all__ = ["CELL", "RISE", "SightField", "SightFieldError", "build_sight_field", "grid_of", "line_clear", "lines_clear"]

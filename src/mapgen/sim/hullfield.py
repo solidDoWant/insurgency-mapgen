@@ -1481,6 +1481,24 @@ def hull_sights(grid: tuple[Any, ...], eye: Any, ends: Any) -> jax.Array:
     return clear
 
 
+def _boxes_solid(grid: tuple[Any, ...], points: Any) -> jax.Array:
+    """Whether the box of the sight field `grid` (as `sightfield.lines_clear` takes it, for one map) at each of `points`
+    (..., 3) is solid."""
+    from mapgen.sim.sightfield import _WORD, RISE  # noqa: PLC0415
+
+    solid, origin = grid
+    nx, ny, words = solid.shape
+    at = jnp.round((points[..., :2] - origin[:2]) / origin[3]).astype(jnp.int32)
+    level = jnp.floor((points[..., 2] - origin[2]) / RISE).astype(jnp.int32)
+    place = jnp.concatenate([at, level[..., None]], axis=-1)
+    top = jnp.asarray([nx, ny, words * _WORD]) - 1
+    inside = jnp.all((place >= 0) & (place <= top), axis=-1)
+    i, j, level = jnp.moveaxis(jnp.clip(place, 0, top), -1, 0)
+    hit = (solid[i, j, level // _WORD] >> (level % _WORD).astype(jnp.uint32)) & 1
+    result: jax.Array = (hit == 1) & inside
+    return result
+
+
 def blast_lines(grid: tuple[Any, ...], view: Any, start: Any, ends: Any, reach: float) -> jax.Array:
     """Whether the line from a blast at `start` to each of `ends` (points, (k, 3)) meets no wall. A line longer than
     `reach` counts as closed.
@@ -1490,7 +1508,7 @@ def blast_lines(grid: tuple[Any, ...], view: Any, start: Any, ends: Any, reach: 
     alone takes the ground under a flat line for a wall. A blast lies on the floor, and a cell of the field holds one
     height for `CELL` units of ground. So the line starts above the floor of its own cell, and a floor blocks it only
     when it rises more than half a cell above it: a slope is no cover, and all real cover is higher."""
-    from mapgen.sim.sightfield import RISE, boxes_solid  # noqa: PLC0415
+    from mapgen.sim.sightfield import RISE  # noqa: PLC0415
 
     floors, free, origin = grid[:3]
     nx, ny = _extent(floors)
@@ -1514,7 +1532,7 @@ def blast_lines(grid: tuple[Any, ...], view: Any, start: Any, ends: Any, reach: 
     open_here = jnp.any((f - CELL / 2 <= z) & (z <= f + room), axis=-1)
     solid = ~open_here & jnp.any(jnp.isfinite(f), axis=-1) & inside
     # A box of the sight field can stand up to half its height out of a flat floor: read it from one box up.
-    solid &= boxes_solid(view, points.at[..., 2].max(start[2] + RISE))
+    solid &= _boxes_solid(view, points.at[..., 2].max(start[2] + RISE))
     return (length <= reach) & ~jnp.any(solid, axis=1)
 
 
