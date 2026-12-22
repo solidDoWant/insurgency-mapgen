@@ -12,7 +12,7 @@ import pytest
 from mapgen.cli import main
 from mapgen.geometry.collision import CollisionMesh, load_collision_mesh
 from mapgen.sim import export_check
-from mapgen.sim.export_check import check_export, failures
+from mapgen.sim.export_check import check_export, failures, processor_name
 from mapgen.sim.map import SimArea, SimMap, visibility_matrix
 from mapgen.sim.regions import CHECK_SUFFIX, export_sources
 
@@ -180,6 +180,7 @@ def test_every_export_writes_the_check_report(tmp_path: Path, corpus: Path) -> N
     report = json.loads(path.read_text(encoding="utf-8"))
     assert report["map"] == NAME
     assert report["areas"] > 0
+    assert report["built_on"] == processor_name() != ""
     assert failures(report) == []
 
 
