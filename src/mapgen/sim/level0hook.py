@@ -1569,7 +1569,7 @@ class Level0Hook:
         s = self._players[self._learners :]
         here = batch.area_at(core["positions"][s])
         walk = core["walk"][s]
-        hop = batch._next_edge[jnp.maximum(walk, 0), here]
+        hop = batch.next_edge(jnp.maximum(walk, 0), here)
         # On a route: the first edge of it that leaves the area the bot stands in.
         edges = core["route_edges"][s]
         on_route = jnp.arange(edges.shape[-1])[None, :] < core["route_length"][s][:, None]

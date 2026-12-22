@@ -13,12 +13,15 @@ import numpy as np
 import pytest
 
 from mapgen.sim import level2exam, level2stage
-from mapgen.sim.jaxstock import stock_params
-from mapgen.sim.level2env import Level2Config, Level2Env
+from mapgen.sim.jaxscripted import defend_tables
+from mapgen.sim.jaxstock import GUARD, StockState, named_areas, stock_params, stock_tables
+from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env
 from mapgen.sim.level2stage import Level2Environment, scripted_defend_commander
+from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.ordercontract import GOAL_HOLD, GOAL_TAKE
 from mapgen.sim.routes import DEFAULT_PARAMS
-from tests.sim.support import load_world
+from tests.sim.jax_support import ATTACK, DEFEND
+from tests.sim.support import load_world, with_rays_like_nav
 from tests.sim.test_level2_sightings import CONFIG, SEED, _sim
 from tests.sim.test_level2env import BSP
 from tests.sim.test_level2stage import _config
@@ -43,6 +46,7 @@ def test_six_scripted_defenders_hold_several_places_near_the_objective_and_chang
     assert len(set(first.tolist())) > 1
     later = np.stack([_areas(float(t))[0] for t in range(61)])
     assert (later != first).any(axis=0).all()
+    assert set(later.ravel().tolist()) <= set(env.policies.targets)
     objective = env.sim_map.stages[0].objective
     assert objective is not None
     centers = {a.id: np.asarray(a.center) for a in env.sim_map.areas}
@@ -97,7 +101,7 @@ def test_the_attack_exam_plays_the_stock_bots_with_our_servers_and_the_games_set
         # The policy beats the benchmark, but not against the stock bots of our servers.
         ours = config.stock_defenders and config.stock_settings == "server"
         value = 0.4 if commander == "policy" and ours else 0.8 if commander == "policy" else 0.5
-        return {"objective_success": value, "win_rate": 0.0, "lives_ratio": 0.0, "measure": value}
+        return {"objective_success": value, "win_rate": 0.0, "lives_ratio": 0.0, "measure": value, "ignored_goals": 0.0}
 
     monkeypatch.setattr(level2exam, "play_cell", cell)
     run: Any = level2exam.run
@@ -129,3 +133,77 @@ def test_stock_defenders_turn_to_an_enemy_that_is_suddenly_behind_them() -> None
     assert off[9] < 20.0, off
     assert off[10] > 60.0, off
     assert off[-1] < 20.0, off
+
+
+def _far_spawns() -> SimMap:
+    """A row of areas, 200 units each, with the objective in area 2 at one end. The defenders' spawn points are in the
+    areas 7 and 10, beyond the places that the scripted defenders hold, and the attackers are far away in area 1. No
+    area sees another."""
+    at = {1: -3000.0} | {i: (i - 2) * 200.0 for i in range(2, 11)}
+    areas = tuple(
+        SimArea(
+            i, (x, 0.0, 0.0), 0, ((x - 100, -100, 0), (x + 100, -100, 0), (x + 100, 100, 0), (x - 100, 100, 0)), None
+        )
+        for i, x in at.items()
+    )
+    ways = [(i, i + 1, at[i + 1] - at[i]) for i in range(1, 10)]
+    edges = tuple(SimEdge(a, b, d, d / 220.0, "walk") for s, t, d in ways for a, b in ((s, t), (t, s)))
+    stage = SimStage(
+        0,
+        SimObjective("capture_zone", (0.0, 0.0, 0.0), (2,)),
+        SimZone("a", ATTACK, ((at[1], 0.0, 0.0),), (1,)),
+        SimZone("d", DEFEND, ((at[7], 0.0, 0.0), (at[10], 0.0, 0.0)), (7, 10)),
+    )
+    sees = visibility_matrix(list(at), {i: [] for i in at})
+    return with_rays_like_nav(SimMap("far_spawns", ATTACK, areas, edges, sees, (stage,)))
+
+
+def test_a_stock_defender_of_level_2_walks_to_the_place_it_chose() -> None:
+    config = replace(CONFIG, attackers=1, defenders=6, rounds=4, stock_defenders=True)
+    env = Level2Env(_far_spawns(), config, SEED)
+    own = next(i for i, state in enumerate(env.batch.hook_state) if f"state.{env.defend_team}.0" in state)
+
+    def kept(name: str) -> np.ndarray[Any, Any]:
+        field = f"state.{env.defend_team}.{StockState._fields.index(name)}"
+        return np.asarray(env.batch.hook_state[own][field]).reshape(4, 6)
+
+    ids = np.array([area.id for area in env.sim_map.areas])
+    away = np.zeros((4, 6), bool)
+    arrived = np.zeros((4, 6), bool)
+    # The attacker has no orders and stays in its spawn.
+    for _ in range(400):
+        env.tick()
+        guards = kept("mode") == GUARD
+        there = ids[np.asarray(env.batch.state["area_index"])[:, 1:]] == kept("area")
+        arrived |= away & guards & there
+        away |= guards & ~there
+    assert away.sum() >= 6
+    assert arrived[away].mean() > 0.8
+    assert env.ignored_goals == {"attack": 0, "defend": 0}
+
+
+def test_every_place_a_bot_of_an_exam_cell_or_a_training_round_can_choose_has_a_walk(tmp_path: Path) -> None:
+    # The map has no cache, and one level-2 stage plays caches only.
+    sim = _sim()
+    first = sim.stages[0]
+    assert first.objective is not None
+    cached = replace(sim, stages=(replace(first, objective=replace(first.objective, kind="cache")), *sim.stages[1:]))
+    sides: list[dict[str, Any]] = [{}, {"learner": "defend"}, {"opponent_commanded": True}]
+    for index in range(len(LEVEL2_STAGES)):
+        config = replace(Level2Environment(_config(tmp_path), tmp_path, index)._exam_config(), rounds=1)
+        cells = [level2exam.cell_config(config, name) for name in level2exam.cells(config)]
+        assert any(cell.stock_defenders for cell in cells)
+        # The supply points of a cell change no place.
+        played: list[Level2Config] = []
+        for cell in [replace(c, kit_budget=config.kit_budget) for c in cells] + [replace(config, **s) for s in sides]:
+            if cell not in played:
+                played.append(cell)
+        for cell in played:
+            env = Level2Env(cached if cell.stage.features.objectives == "cache" else sim, cell, SEED)
+            goals = set(env.policies.targets)
+            routes, holds = env.tables, defend_tables(env.sim_map, cell.scripted)
+            named = [routes.waypoints, routes.zone, holds.holds, holds.objective]
+            named += [] if routes.resupply is None else [routes.resupply]
+            assert {int(a) for t in named for a in np.asarray(t).ravel() if a >= 0} <= goals
+            if cell.stock_defenders:
+                assert set(named_areas(stock_tables(env.sim_map))) <= goals
