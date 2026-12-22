@@ -12,8 +12,8 @@ conflict flag and row to level 0's own.
 reaches them, and keeps the carry.
 
 Orders reach level 0 late, as they do live: `latency_steps` turns `Level1Config.order_latency` into level-0 steps
-(an order takes effect at the first step at or after the delay), and `delayed_order` keeps the orders still on
-their way in a queue the caller holds.
+(each bot waits the whole steps below or above, `waits_less`, so the mean delay is right), and `delayed_order` keeps the
+orders still on their way in a queue the caller holds.
 
 `Level0Hook` moves the bots of a `mapgen.sim.jaxbatch.JaxBatch` through the motor. It wraps the batch's policy
 hook. After the policies decide, it reads each learner's order from its team state (the `order` field the team
@@ -64,6 +64,8 @@ from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies, State
 from mapgen.sim.jaxdrops import PICKUP_RANGE
 from mapgen.sim.jaxmotor import (
     CROUCH_EYE_HEIGHT,
+    NO_PRIMITIVE,
+    PEEK_HOLD,
     STAND_EYE_HEIGHT,
     IntentArrays,
     MotorState,
@@ -203,7 +205,7 @@ def under_order_rules(level0: Level0, *, allow_reload_sprint: bool = False) -> L
     A throw is pressed at the step whose applied order throws while none is under way, and released one level-0
     step later (the batch throws it on its request); fire comes back `Level0Input.draw_seconds` after the release.
     The pickup's state (`pickup_progress`) is level 0's report to level 1: the carry keeps it. The order level 0 sees
-    keeps level 1's `pickup_status`, as level 0's own trainer shows it.
+    holds the same status, as in its own trainer (`mapgen.sim.level0env.resolved_order`).
     `allow_reload_sprint` is the theater's key of that name (`mapgen.sim.level0order.OrderContext`).
 
     Two results for the same `level0` and `allow_reload_sprint` are equal, so their batches share compiled steps
@@ -240,7 +242,7 @@ class _Ruled:
         )
         status, since = pickup_progress(carry, order, own)
         applied, flag, row = resolve(order, ctx)
-        intents, net = self.level0(params, carry.net, own, applied)
+        intents, net = self.level0(params, carry.net, own, applied._replace(pickup_status=status))
         released = carry.throwing
         pressed = ~carry.throwing & (applied.throw_kind >= 0)
         restart = ~same_primitive(applied, carry.last_order)
@@ -340,22 +342,32 @@ def _leaf_key(leaf: Any) -> Hashable:
     return type(leaf), getattr(leaf, "weak_type", False), value.dtype, value.shape, digest
 
 
-# The seconds an order of level 1 takes to reach level 0: the measured live delay.
-ORDER_LATENCY: Final = 0.0625
 # The random stream a learner's recoil draws from, apart from the motor's.
 RECOIL_STREAM: Final = 0x5EC0
 # The stream of the motors. The policies split the key of the tick itself.
 MOTOR_STREAM: Final = 0x5EC8
 # The random stream of the sideways part of a landing's view punch.
 PUNCH_STREAM: Final = 0x5EC1
+# The random stream that decides which bots wait one step less for their orders (`waits_less`).
+LATENCY_STREAM: Final = 0x1A7E
 
 
-def latency_steps(latency: float, step: float) -> int:
-    """How many level-0 steps of `step` seconds an order waits: it takes effect at the first step at or after
-    `latency` seconds. A step that ends within a millionth of a step of the delay counts as at it."""
+def latency_steps(latency: float, step: float) -> float:
+    """How many level-0 steps of `step` seconds an order waits on average for a delay of `latency` seconds. A bot
+    plays whole steps, so `waits_less` gives each bot the steps below or above. A share within a millionth of a whole
+    step counts as whole."""
     if latency < 0 or step <= 0:
         raise ValueError("the latency must be at least 0 and the step above 0")
-    return math.ceil(latency / step - 1e-6)
+    steps = latency / step
+    return float(round(steps)) if abs(steps - round(steps)) <= 1e-6 * max(steps, 1.0) else steps
+
+
+def waits_less(seed: int, shape: tuple[int, ...], steps: float) -> np.ndarray[Any, Any]:
+    """Which bots of `shape` wait one step less than `steps` rounded up, so that the mean over the bots is `steps`.
+    Drawn once for each bot and round: with one delay for all its orders, no order overtakes or skips another."""
+    share = math.ceil(steps) - steps
+    draws = np.random.default_rng(np.random.SeedSequence([seed, LATENCY_STREAM])).random(shape)
+    return np.asarray(draws < share)
 
 
 def order_queue(order: Order, steps: int) -> Any:
@@ -363,14 +375,14 @@ def order_queue(order: Order, steps: int) -> Any:
     return jax.tree.map(lambda leaf: jnp.stack([jnp.asarray(leaf)] * steps), order) if steps else ()
 
 
-def delayed_order[Queued](queue: Any, order: Queued) -> tuple[Queued, Any]:
+def delayed_order[Queued](queue: Any, order: Queued, early: Any = False) -> tuple[Queued, Any]:
     """The order that takes effect this step and the queue after it: `order` goes in at the back, and the oldest
-    comes out. With an empty queue (no latency) `order` takes effect at once."""
+    comes out, or with `early` the one after it. With an empty queue (no latency) `order` takes effect at once."""
     if not jax.tree.leaves(queue):
         return order, ()
-    out = jax.tree.map(lambda leaf: leaf[0], queue)
-    rest = jax.tree.map(lambda leaf, new: jnp.concatenate([leaf[1:], jnp.asarray(new)[None]]), queue, order)
-    return out, rest
+    line = jax.tree.map(lambda leaf, new: jnp.concatenate([leaf, jnp.asarray(new)[None]]), queue, order)
+    out = jax.tree.map(lambda leaf: jnp.where(early, leaf[1], leaf[0]), line)
+    return out, jax.tree.map(lambda leaf: leaf[1:], line)
 
 
 def own_rays(
@@ -496,11 +508,11 @@ def learner_input(
 
 
 def _order_of(intents: IntentArrays, pickup: tuple[Any, Any, Any] | None = None) -> Order:
-    """The order of one bot from the intents level 1 gave it: no primitive hold, and no pickup unless `pickup` (the
-    bot's `has_pickup`, `pickup_point` and `pickup_kind` leaves) gives one. With `pickup` given the order carries
-    a `pickup_kind` leaf (-1 with no pickup); without, it has none. The order always carries a `move_next` leaf
-    (-1 when level 1 names no area after `move_to`), a `weapon_switch` leaf and a `bipod` leaf (false when level 1
-    asks none)."""
+    """The order of one bot from the intents level 1 gave it: a hold of 0 without a primitive, and no pickup unless
+    `pickup` (the bot's `has_pickup`, `pickup_point` and `pickup_kind` leaves) gives one. With `pickup` given the
+    order carries a `pickup_kind` leaf (-1 with no pickup); without, it has none. The order always carries a
+    `move_next` leaf (-1 when level 1 names no area after `move_to`), a `weapon_switch` leaf and a `bipod` leaf (false
+    when level 1 asks none)."""
     has, point, kind = pickup if pickup is not None else (jnp.bool_(False), jnp.zeros(3, jnp.float32), None)
     after = jnp.int32(-1) if intents.move_next is None else jnp.asarray(intents.move_next, jnp.int32)
     switch = (
@@ -515,7 +527,11 @@ def _order_of(intents: IntentArrays, pickup: tuple[Any, Any, Any] | None = None)
     )
     order = order_from_intents(
         intents._replace(urgency=None, move_next=after, weapon_switch=switch, bipod=bipod_down),
-        primitive_hold=jnp.float32(0.0),
+        primitive_hold=jnp.where(
+            intents.primitive == NO_PRIMITIVE,
+            jnp.float32(0.0),
+            jnp.float32(PEEK_HOLD if intents.primitive_hold is None else intents.primitive_hold),
+        ),
         has_pickup=jnp.asarray(has, jnp.bool_),
         pickup_point=jnp.asarray(point, jnp.float32),
         pickup_status=jnp.int32(PICKUP_NONE),
@@ -577,9 +593,9 @@ class Level0Hook:
     `scripted_teams`: each goes to the next area of the walk its policy chose (`route_intents`). With `level0` None
     no team is learned. Enemies block each other as the engine's players do (`hullfield.players_move`).
 
-    `carry` is one bot's carry before the first step; `latency` the level-0 steps a learner's order waits
-    (`latency_steps`); `knobs` the level-0 knobs of each agent of the batch, by agent index (reaction, aim
-    spread, tracking lag and turn rate of its motor); `rays` the slots of the ray ring in the input, cast on
+    `carry` is one bot's carry before the first step; `latency` the level-0 steps a learner's order waits on average
+    (`latency_steps`, `waits_less`); `knobs` the level-0 knobs of each agent of the batch, by agent index (reaction,
+    aim spread, tracking lag and turn rate of its motor); `rays` the slots of the ray ring in the input, cast on
     `field` (the hull field of the map; without one the ring reads open space, see `own_rays`). `switches` are the
     switches of level 0's own environment it was trained with (`Level0Switches`): its motor leans, has an eye that
     follows its stance and lowers its weapon as there; `slides` lets its slide intent through (the stage's `slide`
@@ -593,7 +609,7 @@ class Level0Hook:
         carry: Any,
         *,
         scripted_teams: Sequence[int] = (),
-        latency: int,
+        latency: float,
         knobs: Sequence[Level0Knobs] = (),
         rays: int = 0,
         field: HullField | None = None,
@@ -703,7 +719,7 @@ class Level0Hook:
             jax.tree.map(lambda leaf: leaf[0], idle_intents(1)),
             (jnp.bool_(False), jnp.zeros(3, jnp.float32), jnp.int32(-1)) if self.pickups else None,
         )
-        one_queue = order_queue(idle, self.latency)
+        one_queue = order_queue(idle, math.ceil(self.latency))
         self._ladders = _ladder_tables(batch)
         # What a respawned bot starts from again: a fresh motor (at its new place), carry and order queue.
         # On the device, so they are inputs of the tick and not constants of its trace.
@@ -718,6 +734,7 @@ class Level0Hook:
             "queue": _stack(one_queue, rounds, learned),
             # The scripted bots' intents on their way: they wait the learners' order latency too.
             "script_queue": _stack(self._script_queue(), rounds, len(players) - learned),
+            "early": waits_less(batch.seed, (rounds, len(players)), self.latency),
             "velocity": np.zeros((rounds, len(players), 3), np.float32),
             # The scripted bots' stuck guards (`mapgen.sim.stuckguard`).
             "guard": jax.tree.map(np.asarray, guard_state(rounds, len(players) - learned)),
@@ -753,7 +770,14 @@ class Level0Hook:
 
     def _script_queue(self) -> Any:
         """One scripted bot's queue of intents on their way before the first step: idle ones."""
-        return order_queue(jax.tree.map(lambda leaf: leaf[0], idle_intents(1)), self.latency)
+        return order_queue(jax.tree.map(lambda leaf: leaf[0], idle_intents(1)), math.ceil(self.latency))
+
+    def learners_now(self, own: State) -> dict[str, Any]:
+        """What the hook's state `own` holds of the learners' bodies and level 0 (R x L leaves): their `motor`, the
+        `carry` under the order rules and the `velocity` of the last step."""
+        mine, count = jax.tree_util.tree_unflatten(self._tree, [own[n] for n in self._names]), self._learners
+        cut = jax.tree.map(lambda leaf: np.asarray(leaf)[:, :count], {k: mine[k] for k in ("motor", "velocity")})
+        return {**cut, "carry": mine["carry"]}
 
     def pickup_status(self, own: State) -> np.ndarray[Any, Any]:
         """R x L `pickup_status` (`mapgen.sim.level0order` PICKUP_*) that level 0 keeps in its carry, in the hook's
@@ -812,14 +836,14 @@ class Level0Hook:
         sightings = (mine["sighted"], mine["seen_times"], mine["seen_points"])
         script_queue = mine["script_queue"]
         if jax.tree.leaves(script_queue):
-            intents, script_queue = jax.vmap(delayed_order)(script_queue, intents)
+            intents, script_queue = jax.vmap(delayed_order)(script_queue, intents, mine["early"][count:])
         if count:
             team_tree = self.policies._tree[self.team]
             state = jax.tree_util.tree_unflatten(
                 team_tree, [rest[f"state.{self.team}.{k}"] for k in range(team_tree.num_leaves)]
             )
             orders = self._with_move_points(batch, self._orders(state, own))
-            orders, queue = jax.vmap(delayed_order)(mine["queue"], orders)
+            orders, queue = jax.vmap(delayed_order)(mine["queue"], orders, mine["early"][:count])
             mine_motors = jax.tree.map(lambda leaf: leaf[:count], motors)
             ammo = core["ammo_estimate"][learners] if "ammo_estimate" in core else jnp.zeros(count, jnp.float32)
             measured = core["draw_seconds"][learners] if "draw_seconds" in core else jnp.zeros(count, jnp.float32)
@@ -979,6 +1003,7 @@ class Level0Hook:
             "carry": carry,
             "queue": queue,
             "script_queue": script_queue,
+            "early": mine["early"],
             "velocity": velocity,
             "guard": guard,
             "climb_link": climb_link,
@@ -1549,4 +1574,5 @@ __all__ = [
     "pickup_progress",
     "scripted_level0",
     "under_order_rules",
+    "waits_less",
 ]

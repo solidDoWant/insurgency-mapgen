@@ -830,11 +830,11 @@ rows:
   - id: latency.order
     rule: An order of level 1 reaches level 0 after a delay.
     source: placeholder
-    value: "0.0625 s, which is four ticks of the 64 Hz server. The files give the tick and command rates, not the delay. People get no orders in the recorded rounds."
-    implemented_at: [mapgen.sim.level1env.Level1Env]
+    value: "0.0625 s on average, which is four ticks of the 64 Hz server: the delay of a benchmark with levels 1 and 2 on a second thread. The files give the tick and command rates, not the delay. People get no orders in the recorded rounds. A bot acts in steps of 0.1 s, so each bot waits none or one step for all its orders of a round, drawn so that the mean is the delay. The scripted bots of levels 1 and 2 wait the same way, and so does a changed order in level 0's training. The live level 0 has no decision noise, so levels 1 and 2 play none: 0 is inside the range that level 0 trains with."
+    implemented_at: [mapgen.sim.level0hook.waits_less]
     engine_check: none
-    parity_case: none
-    used_by: [level1]
+    parity_case: unguarded
+    used_by: [level0, level1, level2]
     owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
   - id: perception.hit_flash
     rule: A player that is hit sees a full-screen colour flash. It starts within 40 ms, fades in about 0.5 s and is the same size for 5 to 50 damage.

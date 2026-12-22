@@ -51,12 +51,22 @@ from mapgen.sim.level0hook import (
     own_rays,
     scripted_level0,
     under_order_rules,
+    waits_less,
 )
 from mapgen.sim.level0io import GAUSSIAN, lookahead_input
 from mapgen.sim.level0order import CHANGED, DRAW_SECONDS, PICKUP_NONE, ROW_WIDTH, Order, order_from_intents, to_intents
 from mapgen.sim.level0orderinput import with_area_move_point
 from mapgen.sim.level0tables import region_hull_field
-from mapgen.sim.level1env import OPPONENT_TEAM, Level0Plug, Level1Config, Level1Env, Level1EnvError, level1_envs
+from mapgen.sim.level1env import (
+    OPPONENT_TEAM,
+    Level0Plug,
+    Level1Config,
+    Level1Env,
+    Level1EnvError,
+    level1_envs,
+    no_action,
+)
+from mapgen.sim.level1own import PRIMITIVE_DONE, PRIMITIVE_NONE, PRIMITIVE_UNDER_WAY
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED, WALK_SPEED
 from mapgen.sim.rays import RANGE, reach_samples, stance_heights
 from mapgen.sim.regions import Region, RegionSource
@@ -195,11 +205,19 @@ def test_a_write_to_the_callers_params_changes_neither_a_frozen_level0_nor_what_
     assert frozen != frozen_level0(_toy_level0, params)
 
 
-@pytest.mark.parametrize(
-    ("latency", "steps"), [(0.0, 0), (0.0625, 1), (0.1, 1), (0.1000001, 1), (0.10001, 2), (0.25, 3)]
-)
-def test_an_order_waits_for_the_first_level0_step_at_or_after_the_latency(latency: float, steps: int) -> None:
-    assert latency_steps(latency, 0.1) == steps
+@pytest.mark.parametrize("latency", [0.0, 0.03, 0.0625, 0.1, 0.10000001, 0.25])
+def test_an_order_reaches_the_motor_after_the_latency_on_average(latency: float) -> None:
+    bots, steps = 4000, latency_steps(latency, 0.1)
+    most = math.ceil(steps)
+    early = jnp.asarray(waits_less(1, (bots,), steps))
+    queue: Any = jnp.zeros((bots, most), jnp.int32) if most else ()
+    waited = np.full(bots, np.inf)
+    for step in range(most + 1):
+        # A new order at each step, so an order that is skipped or played twice shows.
+        out, queue = jax.vmap(delayed_order)(queue, jnp.full(bots, step + 1), early)
+        assert (np.asarray(out) == np.maximum(step + 1 - most + np.asarray(early), 0)).all()
+        waited = np.where((np.asarray(out) > 0) & np.isinf(waited), step * 0.1, waited)
+    assert waited.mean() == pytest.approx(latency, abs=0.003)
 
 
 def test_an_order_takes_effect_after_the_queued_steps() -> None:
@@ -474,17 +492,42 @@ def test_the_level0_hook_in_level1env_keeps_the_order_rules_carry_of_each_learne
     assert (np.asarray(carry.net.output)[..., GAUSSIAN] > 0.5).all()
 
 
-def test_the_own_level0_state_is_refused_with_a_plugged_level0() -> None:
-    config = _config(1, heads=True, level0_state=True)
-    with pytest.raises(Level1EnvError, match="level0_state"):
-        Level1Env(
-            _region_map(),
-            config,
-            3,
-            explosive_tables=_tables(),
-            level0=Level0Plug(scripted_level0),
-            hull_field=_fixture_field(),
-        )
+def test_level_1_reads_the_state_of_the_plugged_level0_and_its_motor() -> None:
+    # A level 0 that crouches whatever level 1 orders: a copy played from the orders would say it stands.
+    env = _env_of(_plug("crouches", LEAN_AND_CROUCH), heads=True, level0_state=True, order_latency=0.0)
+    action = _no_orders(env)
+    env.step(action)
+    seen = env.observation()
+    motor, carry = _hook_part(env, "motor"), _hook_part(env, "carry")
+    count = np.shape(seen.own_speed)[1]
+    assert np.array_equal(np.asarray(seen.primitive_kind), np.asarray(motor.primitive)[:, :count])
+    assert np.array_equal(np.asarray(seen.conflict_flag), np.asarray(carry.flag))
+    assert np.array_equal(np.asarray(seen.conflict_rows), np.asarray(carry.row))
+    for _ in range(6):
+        env.step(action)
+    assert np.asarray(env.observation().own_crouch).all()
+
+
+def test_the_hold_level_1_reads_is_what_the_motor_has_left_of_it() -> None:
+    env = _env_of(_plug("scripted"), heads=True, level0_state=True, order_latency=0.0)
+    action = _peeks(env, 1.0)
+    states, left = [], []
+    for _ in range(18):
+        env.step(action)
+        seen = env.observation()
+        states.append(np.asarray(seen.primitive_state)[0, 0])
+        left.append(float(np.asarray(seen.hold_left)[0, 0]))
+    assert states[0] == PRIMITIVE_UNDER_WAY
+    assert states[-1] == PRIMITIVE_DONE
+    # The bot needs a moment to step out, and only then the hold runs down.
+    assert left[0] == pytest.approx(1.0)
+    done = states.index(PRIMITIVE_DONE)
+    assert done * 0.1 > 1.0
+    assert (np.diff(left[:done]) <= 1e-5).all()
+    assert left[done] == 0.0
+    # A bot that came back to life since then has a new body with nothing under way.
+    env.batch.state["respawns"] = np.asarray(env.batch.state["respawns"]) + 1
+    assert (np.asarray(env.observation().primitive_state) == PRIMITIVE_NONE).all()
 
 
 def test_a_level0_without_combat_is_refused() -> None:
@@ -811,20 +854,64 @@ def test_a_passive_opponent_with_no_walk_stays_where_it_stands() -> None:
     assert np.allclose(end[..., :2], start[..., :2], atol=1e-3)
 
 
-def _first_move(latency: float) -> int:
+def _first_moves(latency: float) -> tuple[np.ndarray[Any, Any], Level1Env]:
+    """R x L: the step at which each learner first moves (-1: never), and the env."""
     env = _env_of(_plug("east when ordered"), order_latency=latency)
     start = _learner_xy(env)
-    for step in range(8):
+    first = np.full(start.shape[:-1], -1)
+    for step in range(6):
         env.step(no_action_batch(env))
-        if (np.abs(_learner_xy(env) - start) > 1.0).any():
-            return step
-    return -1
+        moved = (np.abs(_learner_xy(env) - start) > 1.0).any(axis=-1)
+        first = np.where((first < 0) & moved, step, first)
+    return first, env
 
 
-@pytest.mark.parametrize(("latency", "steps"), [(0.0, 0), (0.0625, 1), (0.1, 1), (0.25, 3)])
-def test_an_order_first_moves_the_learner_after_the_order_latency(latency: float, steps: int) -> None:
-    assert latency_steps(latency, 0.1) == steps
-    assert _first_move(latency) == steps
+def _no_orders(env: Level1Env) -> Any:
+    """The action of an env with heads whose learners get no order."""
+    rounds = env.config.rounds
+    return jax.tree.map(lambda x: jnp.broadcast_to(x, (rounds, *x.shape)), no_action(env.learners, heads=True))
+
+
+def _peeks(env: Level1Env, hold: Any) -> Any:
+    """An action that orders every learner to peek for `hold` seconds."""
+    action = _no_orders(env)
+    assert action.orders is not None
+    shape = np.shape(action.orders.active)
+    orders = action.orders._replace(
+        active=np.ones(shape, bool),
+        primitive=np.full(shape, PEEK),
+        primitive_side=np.ones(shape, np.int32),
+        primitive_hold=np.broadcast_to(np.asarray(hold, np.float32), shape),
+        aim_point=np.asarray(env.batch.positions)[:, : shape[1]] + np.array([100.0, 0.0, 0.0]),
+        has_aim_point=np.ones(shape, bool),
+    )
+    return action._replace(orders=orders)
+
+
+def _hook_part(env: Level1Env, name: str) -> Any:
+    hook, own = env._level0_hook, env.batch.hook_state[0]
+    assert hook is not None
+    return jax.tree_util.tree_unflatten(hook._tree, [own[n] for n in hook._names])[name]
+
+
+@pytest.mark.parametrize("latency", [0.0, 0.0625, 0.1, 0.25])
+def test_an_order_first_moves_the_learner_after_the_order_latency(latency: float) -> None:
+    moved, env = _first_moves(latency)
+    steps = latency_steps(latency, 0.1)
+    early = waits_less(env.batch.seed, (moved.shape[0], len(env.batch.team)), steps)[:, : moved.shape[1]]
+    assert np.array_equal(moved, math.ceil(steps) - early)
+    if latency == 0.0625:
+        assert set(moved.ravel().tolist()) == {0, 1}
+
+
+def test_the_hold_that_level_1_orders_is_the_hold_that_the_motor_plays() -> None:
+    env = _env_of(_plug("scripted"), heads=True, order_latency=0.0)
+    learners = _learner_xy(env).shape[1]
+    holds = np.where(np.arange(learners) % 2 == 0, 2.0, 0.4)
+    env.step(_peeks(env, holds))
+    motor = _hook_part(env, "motor")
+    played = np.asarray(motor.primitive_hold)[:, :learners]
+    np.testing.assert_allclose(played, np.broadcast_to(holds, played.shape))
 
 
 def test_a_learner_whose_weapon_meets_a_wall_fires_no_rounds_with_weapon_lowering() -> None:

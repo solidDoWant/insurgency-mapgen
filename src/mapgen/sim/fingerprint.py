@@ -42,7 +42,8 @@ SIDECAR_SUFFIX: Final = ".fingerprint.json"
 # 14: the throw input has one more kind, the charge with a remote trigger.
 # 15: the input says whether the order asks for prone, whether the bot lies down and whether the next link needs a jump
 # (reserved), the output has a reserved jump choice, and the orders of a movement episode also ask for a sprint.
-ORDER_INTERFACE_VERSION: Final = 15
+# 16: a changed order arrives late (`Level0Config.order_latency`), and the pickup status is level 0's own.
+ORDER_INTERFACE_VERSION: Final = 16
 # The way level 0's environment casts the ray ring; a checkpoint with a ring of another version reads other values.
 RAY_CAST_VERSION: Final = 2
 
@@ -349,6 +350,8 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
         "exam": level1exam.SCHEMA_VERSION,
         "level0": level0 if level0 is not None else "scripted",
         "order_latency": config.order_latency,
+        # How an order arrives: with the asked delay on average, and with its primitive's hold.
+        "order_delivery": "mean_delay_and_hold",
         # How much noise and which sounds the bots learnt with: the values fill the same inputs, whatever they are.
         # Always recorded, so a later change of a default shows.
         "perception": perceptionsettings.perception_document(config),

@@ -40,6 +40,8 @@ KEPT, CHANGED, DROPPED = 0, 1, 2
 # reload under way. Row 36 is a crouch or a crawl with a ladder ahead.
 ROWS: Final = 36
 ROW_WIDTH: Final = ROWS + 1
+# The mean seconds an order of level 1 takes to reach level 0: the delay of a benchmark with level 1 on a second thread.
+ORDER_LATENCY: Final = 0.0625
 # The pickup's state, as level 0 reports it.
 PICKUP_NONE, PICKUP_UNDER_WAY, PICKUP_DONE, PICKUP_NOT_FOUND = 0, 1, 2, 3
 # A throw is refused until this long after the sprint key is released (the engine refused a press after 0.109 s and
@@ -248,7 +250,7 @@ def fire_flags(fire_mode: Any) -> tuple[Any, Any]:
 
 
 def to_intents(order: Order) -> IntentArrays:
-    """The order's `IntentArrays` fields; the hold and the pickup are not intents of the motor."""
+    """The order's `IntentArrays` fields; the pickup is not an intent of the motor."""
     return IntentArrays(
         move_to=order.move_to,
         crouch=order.crouch,
@@ -262,6 +264,7 @@ def to_intents(order: Order) -> IntentArrays:
         primitive=order.primitive,
         primitive_point=order.primitive_point,
         primitive_side=order.primitive_side,
+        primitive_hold=order.primitive_hold,
         reload=order.reload,
         throw_kind=order.throw_kind,
         throw_area=order.throw_area,

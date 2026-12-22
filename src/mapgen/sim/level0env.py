@@ -139,6 +139,8 @@ FOLLOW_STREAM = 0x5C
 RELOAD_STREAM = 0x5D
 # The stream of an episode's key that draws whether it starts easy (`Level0Config.easy_share`).
 EASY_STREAM = 0x5E
+# Folded into a reset key to draw which episodes play a changed order one step late (`Level0Config.order_latency`).
+LATENCY_STREAM = 0x5F
 
 jaxcache.configure()
 
@@ -477,6 +479,9 @@ class Level0Config:
     # The theater's `allow_reload_sprint` for the conflict rows: False is the stock engine default (a reload pressed
     # in a sprint is dropped), True is TUG's (it runs, at a capped speed).
     allow_reload_sprint: bool = False
+    # With `orders`: the mean seconds a changed order takes to reach the bot, as under level 1
+    # (`mapgen.sim.level0order.ORDER_LATENCY`). Each episode waits no step or one, so at most one step of `dt`.
+    order_latency: float = level0order.ORDER_LATENCY
     # With `orders` and the movement order stage: the share of episodes that get a follow-up order on the same route
     # (half on arrival at a nearer first goal, half at a drawn time before it). Each leg's `time` term is graded
     # against its own `ideal_seconds`, and only the last goal ends the episode. 0: every episode has one order.
@@ -962,6 +967,10 @@ class Level0State(NamedTuple):
     urgency: Any = None
     # With `orders` (else None): each episode's order (a `mapgen.sim.level0order.Order`), fixed for the episode.
     order: Any = None
+    # With `orders` (else None): the order of the step before, and whether the bot still plays it when the order
+    # changes (`order_in_force`). Drawn once for each episode.
+    order_before: Any = None
+    order_late: Any = None
     # With `orders` (else None): the pie corner (True) or peek an exam placed each episode as, and the side (+1 or -1)
     # it placed it on. A scenario setup that draws them (`positionalexam.with_kinds`) overwrites the defaults.
     placed_corner: Any = None
@@ -1873,6 +1882,14 @@ class HostView(NamedTuple):
     target_visible: Any
 
 
+def order_in_force(state: Level0State) -> Any:
+    """The order that has reached one episode's bot: `state.order`, or the one before it while the new one is on its
+    way (`order_late`). The rewards grade `state.order`, the order as given."""
+    if state.order_late is None:
+        return state.order
+    return jax.tree.map(lambda old, new: jnp.where(state.order_late, old, new), state.order_before, state.order)
+
+
 def resolved_order(state: Level0State) -> tuple[Any, Any, Any]:
     """One episode's order after the conflict rows (`level0order.resolve`), its flag and its row one-hot: what the
     net is shown and the motor plays. `state.order` stays the order as drawn. The bot's gun and motor give the state
@@ -1907,7 +1924,16 @@ def resolved_order(state: Level0State) -> tuple[Any, Any, Any]:
     )
     # A practice reload comes without fire, as level 1 orders it: fire would interrupt a round-by-round reload.
     practice = practice_reload(state)
-    order = state.order._replace(reload=state.order.reload | practice, fire=state.order.fire & ~practice)
+    order = order_in_force(state)
+    order = order._replace(reload=order.reload | practice, fire=order.fire & ~practice)
+    if state.picked is not None:
+        # What level 0 reports of the pickup, as the hook under level 1 keeps it (`level0hook.pickup_progress`).
+        over = jnp.where(
+            state.time > state.pickup_search + SLACK, level0order.PICKUP_NOT_FOUND, level0order.PICKUP_UNDER_WAY
+        )
+        status = jnp.where(state.picked, level0order.PICKUP_DONE, over)
+        status = jnp.where(order.has_pickup, status, level0order.PICKUP_NONE).astype(jnp.int32)
+        order = order._replace(pickup_status=status)
     return level0order.resolve(order, context)
 
 
@@ -2008,7 +2034,7 @@ def _lookahead(state: Level0State) -> jax.Array:
     position = state.motors.position[LEARNER]
     if state.route_order is None or state.route_at is None:
         return level0io.lookahead_input(position, position, jnp.bool_(False))
-    centers, count, move_point = episode_centers(state), state.area_count, state.order.move_point
+    centers, count, move_point = episode_centers(state), state.area_count, order_in_force(state).move_point
     at, point = _route_ahead_at(centers, count, state.route, state.route_at, move_point)
     has_next = _area_of(centers, count, point) != _area_of(centers, count, move_point)
     # The order ends at the end of the goal's route segment (`_short_of_goal`), or at the goal itself in the goal's
@@ -3526,6 +3552,7 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
             route_at,
             learner.position,
         ),
+        order_before=None if state.order_late is None else state.order,
         route_at=route_at,
         target_next=target_next,
         history=history,
@@ -4481,7 +4508,10 @@ def with_orders(state: Level0State, config: Level0Config, key: jax.Array) -> Lev
     drawn = jax.random.uniform(jax.random.fold_in(key, RELOAD_STREAM), (state.step.shape[0],))
     below = jnp.where(drawn < TACTICAL_RELOAD_SHARE, TACTICAL_RELOAD_BELOW, 0.0).astype(jnp.float32)
     state = state._replace(tactical_reload_below=below)
-    return state._replace(order=_ordered_now(state))
+    order = _ordered_now(state)
+    # The bot has its first order when the episode starts; only the changes after it are on their way.
+    waits = jax.random.uniform(jax.random.fold_in(key, LATENCY_STREAM), (state.step.shape[0],))
+    return state._replace(order=order, order_before=order, order_late=waits * state.dt < config.order_latency)
 
 
 def _with_follow_ups(state: Level0State, config: Level0Config, key: jax.Array) -> Level0State:

@@ -88,8 +88,9 @@ from mapgen.sim.jaxstock import STOCK_VALUES, StockValues, stock_defenders, stoc
 from mapgen.sim.kitreport import COMMANDER, KitReports, kit_stats, reported_counts
 from mapgen.sim.kits import SECURITY_VEST, attacker_weapons, defender_weapons, insurgent_vest, kit_guns
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD
-from mapgen.sim.level0hook import ORDER_LATENCY, Level0Hook, latency_steps
+from mapgen.sim.level0hook import Level0Hook, latency_steps
 from mapgen.sim.level0loadout import ARMOUR_CLASSES, ARMOUR_ITEMS
+from mapgen.sim.level0order import ORDER_LATENCY
 from mapgen.sim.level1env import ARMOUR_FACTORS, carry_out_throw
 from mapgen.sim.loadout import ENGAGEMENT_CLASS
 from mapgen.sim.map import SimMap

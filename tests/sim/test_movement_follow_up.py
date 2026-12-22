@@ -158,3 +158,21 @@ def test_a_bot_that_goes_past_its_first_goal_out_of_reach_gets_the_follow_up_and
     np.testing.assert_array_equal(np.array([e["reached"] for e in episodes]), reached)
     times = np.array([e["time"] for e in episodes])
     np.testing.assert_allclose(times[reached], (arrived - given)[reached], atol=1e-4)
+
+
+def test_a_changed_order_reaches_the_bot_late_by_the_order_latency_on_average() -> None:
+    config = _followed()
+    state, obs = level0env.reset(jax.random.key(4), config)
+    late = np.asarray(state.order_late)
+    assert 0.35 < late.mean() < 0.9  # 0.0625 s in steps of 0.1 s
+    changed = 0
+    for key in jax.random.split(jax.random.key(5), 12):
+        before = np.asarray(state.order.move_point)
+        result = level0env.step(state, _straight_to_the_order(obs, key))
+        state, obs = result.state, result.observation
+        given, played = np.asarray(state.order.move_point), np.asarray(obs.order.move_point)
+        np.testing.assert_array_equal(played, np.where(late[:, None], before, given))
+        changed += int((before != given).any(axis=-1)[late].sum())
+    assert changed > 0
+    prompt, _ = level0env.reset(jax.random.key(4), replace(config, order_latency=0.0))
+    assert not np.asarray(prompt.order_late).any()

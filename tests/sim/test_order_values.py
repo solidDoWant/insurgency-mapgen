@@ -30,7 +30,7 @@ from mapgen.sim.jaxmotor import (
     idle_intents,
 )
 from mapgen.sim.level0order import Order
-from mapgen.sim.level0orderinput import PRIMITIVE_HOLDS, Placed, sample_orders, speed_class
+from mapgen.sim.level0orderinput import Placed, sample_orders, speed_class
 
 Values = dict[str, set[Any]]
 HEADS, TRAINING = "level 1 only", "level 0 only"
@@ -42,9 +42,6 @@ ONE_SIDED: Final[dict[tuple[str, Any, str], str]] = {
     # The grenade stage throws frag and smoke only. The launcher is off in every level-1 stage.
     ("throw_kind", KINDS.index("flash"), HEADS): "#3949",
     ("throw_kind", KINDS.index("launcher"), HEADS): "#3949",
-    # The hold that level 1 picks does not reach level 0, which then reads a hold of 0.
-    ("primitive_hold", 0.0, HEADS): "#3936",
-    **{("primitive_hold", hold, TRAINING): "#3936" for hold in PRIMITIVE_HOLDS},
     # No head orders a crawl.
     ("prone", True, TRAINING): "#3933",
     # No head picks the fire mode.

@@ -38,7 +38,8 @@ from mapgen.sim.hullroutes import with_hull_links
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies
 from mapgen.sim.jaxscripted import scripted_policies
 from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns
-from mapgen.sim.level0hook import ORDER_LATENCY, Level0Hook, latency_steps
+from mapgen.sim.level0hook import Level0Hook, latency_steps
+from mapgen.sim.level0order import ORDER_LATENCY
 from mapgen.sim.map import SimMap
 from mapgen.sim.record import ANGLE_STEPS, RECORD_SCHEMA, RECORD_VERSION, record_path, write_npz
 from mapgen.sim.regions import MESH_SUFFIX, area_bounds, read_mesh, refuse_stale_export

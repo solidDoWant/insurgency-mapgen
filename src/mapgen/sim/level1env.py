@@ -87,7 +87,7 @@ from mapgen.sim.jaxbatch import (
 from mapgen.sim.jaxdrops import FREE, ITEM, ItemTables, items_in_sight
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxguns import agent_tables, capacity, spare_loads
-from mapgen.sim.jaxmotor import IntentArrays, command, idle_intents, scripted_command
+from mapgen.sim.jaxmotor import PEEK_HOLD, IntentArrays, command, idle_intents, scripted_command
 from mapgen.sim.jaxsightmemory import NEVER, JaxSightMemory
 from mapgen.sim.jaxskills import (
     NO_GOAL,
@@ -104,7 +104,6 @@ from mapgen.sim.kits import SECURITY_VEST, attacker_weapons, kit_guns, secondary
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD, area_grid, area_under
 from mapgen.sim.level0env import MIN_START_SEPARATION
 from mapgen.sim.level0hook import (
-    ORDER_LATENCY,
     PICKUP_HAS,
     PICKUP_KIND,
     PICKUP_POINT,
@@ -119,7 +118,7 @@ from mapgen.sim.level0hook import (
     under_order_rules,
 )
 from mapgen.sim.level0loadout import ARMOUR_CLASSES, ARMOUR_ITEMS, MISREAD_CURVE
-from mapgen.sim.level0order import PICKUP_DONE, PICKUP_NOT_FOUND
+from mapgen.sim.level0order import ORDER_LATENCY, PICKUP_DONE, PICKUP_NOT_FOUND
 from mapgen.sim.level0tables import region_world
 from mapgen.sim.level1contract import AREA_COLUMNS, OWN_RESERVED, TEAM_RESERVED, reserved_columns
 from mapgen.sim.level1glances import EnemyGlances
@@ -137,7 +136,7 @@ from mapgen.sim.level1order import (
     order_rows,
     shortest_path,
 )
-from mapgen.sim.level1own import LEVEL0_OWN_FIELDS, OwnLevel0, OwnTrack
+from mapgen.sim.level1own import LEVEL0_OWN_FIELDS, OwnLevel0, OwnTrack, read_level0
 from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.loadout import ENGAGEMENT_CLASS
 from mapgen.sim.map import SimMap, SimStage, SimZone
@@ -325,8 +324,8 @@ class Level1Config:
     # changes. A secondary whose weapon has no damage curve or no penetration power in the theater values is refused,
     # as a round of it could not hit by hit group.
     secondary_gun: bool = False
-    # The seconds an order of level 1 takes to reach level 0 (the measured live delay). It takes effect at the
-    # first level-0 step at or after the delay (`mapgen.sim.level0hook.latency_steps`): one step at the default.
+    # The mean seconds an order of level 1 takes to reach level 0 (the measured live delay). Each bot waits whole
+    # level-0 steps (`mapgen.sim.level0hook.waits_less`): none or one at the default.
     order_latency: float = ORDER_LATENCY
     # The contract switch: the observation holds the input columns that the level-2 order and the loadout inputs fill
     # later (`mapgen.sim.level1contract`: the ally rows, the resupply and kit inputs), at their final width and all 0.
@@ -1139,6 +1138,9 @@ def _with_orders(intents: IntentArrays, o: HeadOrders) -> IntentArrays:
         primitive=pick(o.primitive, intents.primitive),
         primitive_point=pick(o.aim_point, intents.primitive_point),
         primitive_side=pick(o.primitive_side, intents.primitive_side),
+        primitive_hold=intents.primitive_hold
+        if o.primitive_hold is None
+        else pick(o.primitive_hold, PEEK_HOLD if intents.primitive_hold is None else intents.primitive_hold),
         reload=pick(o.reload, intents.reload),
         throw_kind=pick_throw(o.throw_kind, intents.throw_kind),
         throw_area=pick_throw(o.throw_area, intents.throw_area),
@@ -1152,7 +1154,11 @@ def carry_out_throw(intents: IntentArrays, kind: Any, area: Any, asked: Any) -> 
     into `mapgen.sim.explosive_use.KINDS`) at nav area `area`, and every other bot keeps the throw intent of its
     skills. The throw is level 1's, so level 2's utility orders reach level 0 through here."""
     held = no_orders(asked.shape[0])._replace(
-        throw_kind=kind.astype(jnp.int32), throw_area=area.astype(jnp.int32), throw_only=asked, bipod=None
+        throw_kind=kind.astype(jnp.int32),
+        throw_area=area.astype(jnp.int32),
+        throw_only=asked,
+        bipod=None,
+        primitive_hold=None,
     )
     return _with_orders(intents, held)
 
@@ -1246,10 +1252,6 @@ def _check_plugged_level0(config: Level1Config, hull_field: HullField | None) ->
     if not config.combat:
         # A level 0's rounds leave along the motor's view, which only the bullet hook reads.
         raise Level1EnvError("a level 0 needs combat on")
-    if config.level0_state:
-        # The own level-0 state plays level 0's timers from level 1's orders (`level1own.OwnTrack`), not from what
-        # the plugged level 0 and its motor did, so level 1 would read a copy that can differ.
-        raise Level1EnvError("level0_state cannot be used with a plugged level 0 yet")
     if hull_field is None:
         # The motor moves the learners against the region's collision mesh.
         raise Level1EnvError("a level 0 needs the region's hull_field")
@@ -1602,10 +1604,11 @@ class Level1Env:
             action = no_action(players, self.config.urgency, self.config.heads)
             order = idle_skill_intents(players) if level0 is None else None
             if order is not None and self.config.heads:
-                # The heads' orders carry a weapon switch and a bipod order (`_with_orders`): the held intents do from
-                # the start.
+                # The heads' orders carry a weapon switch, a bipod order and a hold (`_with_orders`): the
+                # held intents do from the start.
                 off = jnp.zeros(players, jnp.bool_)
-                order = order._replace(weapon_switch=off, bipod=off)
+                hold = jnp.full(players, PEEK_HOLD, jnp.float32)
+                order = order._replace(weapon_switch=off, bipod=off, primitive_hold=hold)
             return LearnerState(GoalState(*action), skill_state(players, agents, ROUTE_WIDTH), order)
 
         def goal_init(players: int) -> LearnerState:
@@ -1670,7 +1673,8 @@ class Level1Env:
         return {"skill_intent": last, "skill_aim_slot": to_device(slot)}
 
     def _own_level0(self, players: np.ndarray[Any, Any], position: np.ndarray[Any, Any]) -> OwnLevel0:
-        """The learners' own level-0 state now: the timers of `OwnTrack` and the reload under way."""
+        """The learners' own level-0 state now: from the plugged level 0 and its motor, else the timers of `OwnTrack`;
+        and the reload under way."""
         left = np.zeros(position.shape[:2], np.float32)
         by_round = np.zeros(position.shape[:2], bool)
         if self.config.combat:
@@ -1681,6 +1685,16 @@ class Level1Env:
             assert tables is not None
             by_round = np.asarray(tables.by_round)[np.asarray(gun["gun_kit"])[:, players]]
         in_play = ~np.asarray(self.batch.round_over)[:, None] & np.ones(position.shape[:2], bool)
+        if self._level0_hook is not None:
+            return read_level0(
+                self._level0_hook.learners_now(self.batch.hook_state[0]),
+                crouched=np.asarray(self.batch.state["crouched"])[:, players],
+                # The next tick marks these lives as new (`JaxBatch._mark_new_lives`).
+                fresh=np.asarray(self.batch.state["respawns"] != self.batch.state["lives"])[:, players],
+                now=self.time,
+                reload_left=left,
+                in_play=in_play,
+            )
         return self._track.read(self.time, position, left, in_play, by_round)
 
     def knowledge(self, team: int = LEARNER_TEAM) -> Knowledge:

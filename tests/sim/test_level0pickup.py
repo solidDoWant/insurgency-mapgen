@@ -108,6 +108,19 @@ def test_an_item_of_the_ordered_kind_at_the_point_is_picked_up_and_the_order_is_
     assert int(carry.pickup_status) == PICKUP_DONE
 
 
+def test_level_0_reads_its_own_pickup_status_in_the_order() -> None:
+    def tells(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[Any, Any]:
+        del params, carry, own
+        return None, order.pickup_status
+
+    order, here = _order(GRENADE), (0.0, 0.0, 0.0)
+    ruled, view = under_order_rules(tells), _aim(here, POINT)
+    _, carry = ruled(None, level0_carry(jnp.int32(0)), _own(here, view, 0.0, -1), order)
+    assert int(carry.net) == PICKUP_UNDER_WAY
+    _, carry = ruled(None, carry, _own(here, view, TICK, GRENADE), order)
+    assert int(carry.net) == PICKUP_DONE
+
+
 def test_an_item_of_the_ordered_kind_off_the_point_is_done_once_the_bot_aims_at_it() -> None:
     order, item = _order(GRENADE), (30.0, 50.0, 0.0)
     items = _items((GRENADE, item))
