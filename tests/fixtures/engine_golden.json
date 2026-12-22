@@ -1154,9 +1154,9 @@
       "status": "measured"
     },
     {
-      "expected": 1464.22,
+      "expected": 1480.24,
       "name": "grenade_bounce.weapon_m18.concrete.x_travel",
-      "reason": "operator re-run of the grenade_bounce step on fixture_measure with stock pad materials, 2 identical tries each; first touch from the tick-by-tick origins; x_travel is the x distance from the first logged origin to the last logged one (the end of the watch when the grenade did not settle)",
+      "reason": "engine check build-01MAE53EP6HDKFTA7ZNMGYDPPM of the grenade_bounce step on fixture_measure at its fixed outer size with stock pad materials, 2 identical tries each; first touch from the tick-by-tick origins; x_travel is the x distance from the first logged origin to the last logged one (the end of the watch when the grenade did not settle)",
       "status": "measured",
       "tolerance": 5
     },
@@ -1181,9 +1181,9 @@
       "status": "measured"
     },
     {
-      "expected": 1634.83,
+      "expected": 1677.15,
       "name": "grenade_bounce.weapon_m18.dirt.x_travel",
-      "reason": "operator re-run of the grenade_bounce step on fixture_measure with stock pad materials, 2 identical tries each; first touch from the tick-by-tick origins; x_travel is the x distance from the first logged origin to the last logged one (the end of the watch when the grenade did not settle)",
+      "reason": "engine check build-01MAE53EP6HDKFTA7ZNMGYDPPM of the grenade_bounce step on fixture_measure at its fixed outer size with stock pad materials, 2 identical tries each; first touch from the tick-by-tick origins; x_travel is the x distance from the first logged origin to the last logged one (the end of the watch when the grenade did not settle)",
       "status": "measured",
       "tolerance": 5
     },
@@ -1208,9 +1208,9 @@
       "status": "measured"
     },
     {
-      "expected": 1594.87,
+      "expected": 1576.75,
       "name": "grenade_bounce.weapon_m18.metal.x_travel",
-      "reason": "operator re-run of the grenade_bounce step on fixture_measure with stock pad materials, 2 identical tries each; first touch from the tick-by-tick origins; x_travel is the x distance from the first logged origin to the last logged one (the end of the watch when the grenade did not settle)",
+      "reason": "engine check build-01MAE53EP6HDKFTA7ZNMGYDPPM of the grenade_bounce step on fixture_measure at its fixed outer size with stock pad materials, 2 identical tries each; first touch from the tick-by-tick origins; x_travel is the x distance from the first logged origin to the last logged one (the end of the watch when the grenade did not settle)",
       "status": "measured",
       "tolerance": 5
     },
@@ -1262,9 +1262,9 @@
       "status": "measured"
     },
     {
-      "expected": 1544.5,
+      "expected": 1490.41,
       "name": "grenade_bounce.weapon_m18.wood.x_travel",
-      "reason": "operator re-run of the grenade_bounce step on fixture_measure with stock pad materials, 2 identical tries each; first touch from the tick-by-tick origins; x_travel is the x distance from the first logged origin to the last logged one (the end of the watch when the grenade did not settle)",
+      "reason": "engine check build-01MAE53EP6HDKFTA7ZNMGYDPPM of the grenade_bounce step on fixture_measure at its fixed outer size with stock pad materials, 2 identical tries each; first touch from the tick-by-tick origins; x_travel is the x distance from the first logged origin to the last logged one (the end of the watch when the grenade did not settle)",
       "status": "measured",
       "tolerance": 5
     },
@@ -1276,9 +1276,9 @@
       "tolerance": 1
     },
     {
-      "expected": 5.79,
+      "expected": 3.02,
       "name": "grenade_bounce.weapon_m67.concrete.rebound",
-      "reason": "operator re-run of the grenade_bounce step on fixture_measure with stock pad materials, 2 identical tries each; derived from the tick-by-tick origins of the grenade",
+      "reason": "engine check build-01MAE53EP6HDKFTA7ZNMGYDPPM of the grenade_bounce step on fixture_measure at its fixed outer size with stock pad materials, 2 identical tries each; derived from the tick-by-tick origins of the grenade",
       "status": "measured",
       "tolerance": 1.5
     },
@@ -1289,9 +1289,9 @@
       "status": "measured"
     },
     {
-      "expected": 1308.51,
+      "expected": 1294.82,
       "name": "grenade_bounce.weapon_m67.concrete.x_travel",
-      "reason": "operator re-run of the grenade_bounce step on fixture_measure with stock pad materials, 2 identical tries each; first touch from the tick-by-tick origins; x_travel is the x distance from the first logged origin to the last logged one (the end of the watch when the grenade did not settle)",
+      "reason": "engine check build-01MAE53EP6HDKFTA7ZNMGYDPPM of the grenade_bounce step on fixture_measure at its fixed outer size with stock pad materials, 2 identical tries each; first touch from the tick-by-tick origins; x_travel is the x distance from the first logged origin to the last logged one (the end of the watch when the grenade did not settle)",
       "status": "measured",
       "tolerance": 5
     },
@@ -1316,9 +1316,9 @@
       "status": "measured"
     },
     {
-      "expected": 1372.77,
+      "expected": 1454.79,
       "name": "grenade_bounce.weapon_m67.dirt.x_travel",
-      "reason": "operator re-run of the grenade_bounce step on fixture_measure with stock pad materials, 2 identical tries each; first touch from the tick-by-tick origins; x_travel is the x distance from the first logged origin to the last logged one (the end of the watch when the grenade did not settle)",
+      "reason": "engine check build-01MAE53EP6HDKFTA7ZNMGYDPPM of the grenade_bounce step on fixture_measure at its fixed outer size with stock pad materials, 2 identical tries each; first touch from the tick-by-tick origins; x_travel is the x distance from the first logged origin to the last logged one (the end of the watch when the grenade did not settle)",
       "status": "measured",
       "tolerance": 5
     },
@@ -1330,9 +1330,9 @@
       "tolerance": 1
     },
     {
-      "expected": 4.91,
+      "expected": 2.36,
       "name": "grenade_bounce.weapon_m67.metal.rebound",
-      "reason": "operator re-run of the grenade_bounce step on fixture_measure with stock pad materials, 2 identical tries each; derived from the tick-by-tick origins of the grenade",
+      "reason": "engine check build-01MAE53EP6HDKFTA7ZNMGYDPPM of the grenade_bounce step on fixture_measure at its fixed outer size with stock pad materials, 2 identical tries each; derived from the tick-by-tick origins of the grenade",
       "status": "measured",
       "tolerance": 1.5
     },
@@ -1343,9 +1343,9 @@
       "status": "measured"
     },
     {
-      "expected": 1267.26,
+      "expected": 1225.86,
       "name": "grenade_bounce.weapon_m67.metal.x_travel",
-      "reason": "operator re-run of the grenade_bounce step on fixture_measure with stock pad materials, 2 identical tries each; first touch from the tick-by-tick origins; x_travel is the x distance from the first logged origin to the last logged one (the end of the watch when the grenade did not settle)",
+      "reason": "engine check build-01MAE53EP6HDKFTA7ZNMGYDPPM of the grenade_bounce step on fixture_measure at its fixed outer size with stock pad materials, 2 identical tries each; first touch from the tick-by-tick origins; x_travel is the x distance from the first logged origin to the last logged one (the end of the watch when the grenade did not settle)",
       "status": "measured",
       "tolerance": 5
     },
@@ -1357,9 +1357,9 @@
       "tolerance": 1
     },
     {
-      "expected": "yes",
+      "expected": "no",
       "name": "grenade_bounce.weapon_m67.wall.settled",
-      "reason": "operator re-run of the grenade_bounce step on fixture_measure with stock pad materials, 2 identical tries each; derived from the tick-by-tick origins of the grenade",
+      "reason": "engine check build-01MAE53EP6HDKFTA7ZNMGYDPPM of the grenade_bounce step on fixture_measure at its fixed outer size with stock pad materials, 2 identical tries each; derived from the tick-by-tick origins of the grenade",
       "status": "measured"
     },
     {
@@ -1370,9 +1370,9 @@
       "tolerance": 0.05
     },
     {
-      "expected": 200.36,
+      "expected": 217.37,
       "name": "grenade_bounce.weapon_m67.wall.x_travel",
-      "reason": "operator re-run of the grenade_bounce step on fixture_measure with stock pad materials, 2 identical tries each; first touch from the tick-by-tick origins; x_travel is the x distance from the first logged origin to the last logged one (the end of the watch when the grenade did not settle)",
+      "reason": "engine check build-01MAE53EP6HDKFTA7ZNMGYDPPM of the grenade_bounce step on fixture_measure at its fixed outer size with stock pad materials, 2 identical tries each; first touch from the tick-by-tick origins; x_travel is the x distance from the first logged origin to the last logged one (the end of the watch when the grenade did not settle)",
       "status": "measured",
       "tolerance": 5
     },
@@ -1397,9 +1397,9 @@
       "status": "measured"
     },
     {
-      "expected": 1346.03,
+      "expected": 1364.16,
       "name": "grenade_bounce.weapon_m67.wood.x_travel",
-      "reason": "operator re-run of the grenade_bounce step on fixture_measure with stock pad materials, 2 identical tries each; first touch from the tick-by-tick origins; x_travel is the x distance from the first logged origin to the last logged one (the end of the watch when the grenade did not settle)",
+      "reason": "engine check build-01MAE53EP6HDKFTA7ZNMGYDPPM of the grenade_bounce step on fixture_measure at its fixed outer size with stock pad materials, 2 identical tries each; first touch from the tick-by-tick origins; x_travel is the x distance from the first logged origin to the last logged one (the end of the watch when the grenade did not settle)",
       "status": "measured",
       "tolerance": 5
     },

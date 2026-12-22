@@ -311,6 +311,34 @@ def test_measure_fixture_has_a_clear_slide_lane_and_a_ramp_to_slide_up_and_down(
     assert down.get_origin().z == 16 + 160 + 8
 
 
+def test_measure_fixture_keeps_the_outer_size_that_the_golden_throw_distances_were_measured_in() -> None:
+    """The engine rounds contacts relative to the centre of the map's outer box, so a grenade that bounces and
+    rolls stops elsewhere in every lane when the box changes."""
+    boxes = [b.get_bbox() for b in load_vmf("fixture_measure").brushes]
+    low = tuple(min(b[0][i] for b in boxes) for i in range(3))
+    high = tuple(max(b[1][i] for b in boxes) for i in range(3))
+    assert (low, high) == ((-2064, -1264, -16), (784, 9140, 416))
+
+
+@pytest.mark.parametrize("surface", ["concrete", "dirt", "wood", "metal"])
+def test_measure_fixture_has_a_clear_pad_longer_than_the_longest_roll_for_each_bounce_surface(surface: str) -> None:
+    vmf = load_vmf("fixture_measure")
+    origin = _station(vmf, f"measure_bounce_{surface}")
+    # The farthest grenade of the golden bounce rows travels 1677 units along x.
+    end = origin.x + 1700
+    solids = [*vmf.brushes, *(s for e in vmf.entities for s in e.solids)]
+    near = [
+        (low, high)
+        for low, high in (s.get_bbox() for s in solids)
+        if low.x < end and high.x > origin.x - 16 and low.y < origin.y + 80 and high.y > origin.y - 80
+    ]
+    pads = [(low, high) for low, high in near if high.z == origin.z - 8]
+    assert len(pads) == 1
+    assert pads[0][0].x <= origin.x - 16
+    assert pads[0][1].x >= end
+    assert [low.z for low, high in near if high.z > origin.z] == [MEASURE_CEILING]
+
+
 def _slope_degrees(side: Side) -> float:
     normal = side.normal()
     return math.degrees(math.acos(abs(normal.z) / normal.mag()))
