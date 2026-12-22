@@ -87,7 +87,7 @@ from mapgen.sim.jaxbatch import (
 from mapgen.sim.jaxdrops import FREE, ITEM, ItemTables, items_in_sight
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxguns import agent_tables, capacity, spare_loads
-from mapgen.sim.jaxmotor import PEEK_HOLD, IntentArrays, command, idle_intents, scripted_command
+from mapgen.sim.jaxmotor import FIRE_WEAPON, PEEK_HOLD, IntentArrays, command, idle_intents, scripted_command
 from mapgen.sim.jaxsightmemory import NEVER, JaxSightMemory
 from mapgen.sim.jaxskills import (
     NO_GOAL,
@@ -466,6 +466,8 @@ class HeadOrders(NamedTuple):
     # true: deploy the bipod, and keep it down (`mapgen.sim.bipod`); false folds it. Only a bot with a bipod weapon
     # at a surface of the right height deploys.
     bipod: Any = None
+    # The fire mode asked (`mapgen.sim.jaxmotor.FIRE_WEAPON`, `FIRE_SEMI` or `FIRE_BURST`).
+    fire_mode: Any = None
 
 
 def no_orders(players: int) -> HeadOrders:
@@ -489,6 +491,7 @@ def no_orders(players: int) -> HeadOrders:
         jnp.zeros(players, jnp.bool_),
         weapon_switch=jnp.zeros(players, jnp.bool_),
         bipod=jnp.zeros(players, jnp.bool_),
+        fire_mode=jnp.full(players, FIRE_WEAPON, jnp.int32),
     )
 
 
@@ -608,6 +611,10 @@ class Observation(NamedTuple):
     magazine_capacity: Any = None
     area_offset: Any = None
     has_secondary: Any = None
+    # With `Level1Config.heads` and `contract` (else None): see `OwnState`.
+    gun_modes: Any = None
+    has_bipod: Any = None
+    own_bipod_down: Any = None
     skill_intent: Any = None
     skill_aim_slot: Any = None
     # With `Level1Config.team_critic` (else None), for the host only: the true `TeamTruth` of the learners' team and
@@ -783,6 +790,12 @@ class OwnState(NamedTuple):
     magazine_capacity: Any = None
     area_offset: Any = None
     has_secondary: Any = None
+    # With `Level1Config.heads` and `contract` (else None), of the gun in hand: `gun_modes` R x L x
+    # len(`level1heads.ORDERED_FIRE_MODES`), whether an order can ask for that fire mode, `has_bipod` R x L, whether it
+    # has a bipod that an order can put down, and `own_bipod_down` R x L, whether the bipod is down.
+    gun_modes: Any = None
+    has_bipod: Any = None
+    own_bipod_down: Any = None
     own_kit: Any = None  # with `Level1Config.kit_stats`, else None
     own_armour: Any = None  # with `Level1Config.armour_classes`, else None
     own_protected: Any = None
@@ -995,6 +1008,9 @@ def observe(knowledge: Knowledge) -> Observation:
         magazine_capacity=own.magazine_capacity,
         area_offset=own.area_offset,
         has_secondary=own.has_secondary,
+        gun_modes=own.gun_modes,
+        has_bipod=own.has_bipod,
+        own_bipod_down=own.own_bipod_down,
         skill_intent=knowledge.skill_intent,
         skill_aim_slot=knowledge.skill_aim_slot,
         team_truth=knowledge.team_truth,
@@ -1146,6 +1162,9 @@ def _with_orders(intents: IntentArrays, o: HeadOrders) -> IntentArrays:
         throw_area=pick_throw(o.throw_area, intents.throw_area),
         weapon_switch=None if o.weapon_switch is None else o.active & o.weapon_switch,
         bipod=intents.bipod if o.bipod is None else o.active & o.bipod,
+        fire_mode=intents.fire_mode
+        if o.fire_mode is None
+        else pick(o.fire_mode, FIRE_WEAPON if intents.fire_mode is None else intents.fire_mode),
     )
 
 
@@ -1158,6 +1177,7 @@ def carry_out_throw(intents: IntentArrays, kind: Any, area: Any, asked: Any) -> 
         throw_area=area.astype(jnp.int32),
         throw_only=asked,
         bipod=None,
+        fire_mode=None,
         primitive_hold=None,
     )
     return _with_orders(intents, held)
@@ -1604,11 +1624,12 @@ class Level1Env:
             action = no_action(players, self.config.urgency, self.config.heads)
             order = idle_skill_intents(players) if level0 is None else None
             if order is not None and self.config.heads:
-                # The heads' orders carry a weapon switch, a bipod order and a hold (`_with_orders`): the
-                # held intents do from the start.
+                # The heads' orders carry a weapon switch, a bipod order, a fire mode and a hold
+                # (`_with_orders`): the held intents do from the start.
                 off = jnp.zeros(players, jnp.bool_)
                 hold = jnp.full(players, PEEK_HOLD, jnp.float32)
-                order = order._replace(weapon_switch=off, bipod=off, primitive_hold=hold)
+                mode = jnp.full(players, FIRE_WEAPON, jnp.int32)
+                order = order._replace(weapon_switch=off, bipod=off, primitive_hold=hold, fire_mode=mode)
             return LearnerState(GoalState(*action), skill_state(players, agents, ROUTE_WIDTH), order)
 
         def goal_init(players: int) -> LearnerState:
@@ -1725,6 +1746,8 @@ class Level1Env:
             }
             if self.config.secondary_gun:
                 heads["has_secondary"] = to_device(self.has_secondary(team))
+            if self.config.contract:
+                heads.update(self.gun_choices(team))
         mapped: dict[str, Any] = {}
         if self.config.heads and team == LEARNER_TEAM:
             # The fire mask reads the round in play, so it is there with the heads on.
@@ -3047,9 +3070,12 @@ class Level1Env:
 
     def _resolve_slots(self, orders: HeadOrders, team: int) -> HeadOrders:
         """`orders` with `aim_agent` the agent in each `aim_slot`, as the enemy slots of the learners stand now, and
-        a bipod order (no bot's where it gives none), which the batch's state always holds."""
+        a bipod order (no bot's where it gives none) and a fire mode (the weapon's own), which the batch's state
+        always holds."""
         if orders.bipod is None:
             orders = orders._replace(bipod=np.zeros(np.shape(orders.fire), bool))
+        if orders.fire_mode is None:
+            orders = orders._replace(fire_mode=np.full(np.shape(orders.fire), FIRE_WEAPON, np.int32))
         players = self._team_players(team)
         opponents = self.batch.team == (OPPONENT_TEAM if team == LEARNER_TEAM else LEARNER_TEAM)
         remembered = self._remembered(players, opponents)
@@ -3396,6 +3422,34 @@ class Level1Env:
             return np.zeros((self.config.rounds, len(players)), bool)
         gun = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
         return np.asarray(gun["gun_stash_kit"])[:, players] >= 0
+
+    def gun_choices(self, team: int = LEARNER_TEAM) -> dict[str, Any]:
+        """The `gun_modes`, `has_bipod` and `own_bipod_down` of `OwnState` for the players of `team`. Only a level 0
+        carries out a fire mode or a bipod order, so without one plugged in only the weapon's own mode is open."""
+        players = self._team_players(team)
+        shape = (self.config.rounds, len(players))
+        modes = np.zeros((*shape, 3), bool)
+        modes[..., 0] = True
+        held = down = np.zeros(shape, bool)
+        hook = self._level0_hook if team == LEARNER_TEAM else None
+        if hook is not None and self.config.combat:
+            tables = self._engagement._guns
+            assert tables is not None
+            gun = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
+            kit = np.asarray(gun["gun_kit"])[:, players]
+            modes[..., 1] = (np.asarray(tables.has_semi) & ~np.asarray(tables.semi_only))[kit]
+            modes[..., 2] = ((np.asarray(tables.burst_rounds) > 0) & ~np.asarray(tables.burst_only))[kit]
+            stance = hook.learners_now(self.batch.hook_state[0])["motor"].bipod_stance
+            if stance is not None and hook.recoil_tables is not None:
+                held = np.broadcast_to(np.asarray(hook.recoil_tables.has_bipod), shape)
+                if "secondary_active" in self.batch.state:
+                    held = held & ~np.asarray(self.batch.state["secondary_active"])[:, players]
+                down = np.asarray(stance) >= 0
+        return {
+            "gun_modes": to_device(modes),
+            "has_bipod": to_device(held),
+            "own_bipod_down": to_device(down),
+        }
 
     def step(
         self, action: Action | None = None, opponent_action: Action | None = None, report: int = LEARNER_TEAM

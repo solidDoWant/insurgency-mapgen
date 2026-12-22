@@ -102,8 +102,8 @@ def test_the_order_input_drops_the_route_the_knobs_and_the_targets_velocity() ->
     assert np.asarray(features(obs, False)).tobytes() == np.asarray(features(shifted, False)).tobytes()
 
 
-# The columns of the ordered target: after the velocity, the view, the three flags and the ammunition estimate.
-TARGET_COLUMNS = slice(10, 10 + TARGET_FEATURES)
+# The columns of the ordered target: after the velocity, the view, the five flags and the ammunition estimate.
+TARGET_COLUMNS = slice(11, 11 + TARGET_FEATURES)
 AIM_COLUMNS = slice(TARGET_COLUMNS.stop, TARGET_COLUMNS.stop + VIEW_ERROR_FEATURES)
 
 

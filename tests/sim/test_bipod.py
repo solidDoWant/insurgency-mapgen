@@ -323,18 +323,21 @@ def test_a_bot_ordered_at_a_ledge_deploys_and_sways_less_only_at_the_right_heigh
     assert float(bipod.sway_radius_factor(after.bipod_stance >= 0)) == sway
 
 
-def _level_one(monkeypatch: pytest.MonkeyPatch, *, ordered: bool, prone: bool) -> Level1Env:
+def _level_one(monkeypatch: pytest.MonkeyPatch, *, ordered: bool, prone: bool, steps: bool = False) -> Level1Env:
     """A level-1 world of one learner with an M249 and one enemy it sees, whose level 0 stays where it stands, holds
-    the trigger and passes on a bipod order when `ordered`."""
+    the trigger and passes on a bipod order when `ordered`. With `steps` it steps aside at every tick, as a learned
+    level 0 does."""
     monkeypatch.setattr("mapgen.sim.level1env.attacker_weapons", lambda count: ["weapon_m249"] * count)
 
     def hold(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
-        del params, own
+        del params
+        position = own.position
         intents = level0order.to_intents(order)._replace(
             fire=jnp.bool_(True),
             view_change=jnp.zeros(2, jnp.float32),
             move_to=jnp.int32(-1),
-            has_move_point=jnp.bool_(False),
+            has_move_point=jnp.bool_(steps),
+            move_point=position + jnp.array([0.0, 5.0, 0.0]),
             bipod=jnp.bool_(ordered),
             prone=jnp.bool_(prone),
             crouch=jnp.bool_(False),
@@ -377,6 +380,31 @@ def test_a_standing_learner_in_level_one_deploys_on_the_ledge_ahead_of_it(
     hook.field = build_field(mesh, np.asarray([0.0, -200.0, 400.0, 200.0]), (-100.0, 300.0))
     _ticks(env, 2)
     assert _down(env) is deploys
+
+
+def _at_a_ledge(env: Level1Env) -> Level1Env:
+    """`env` with a ledge of the right height ahead of the learner's start."""
+    hook = env._level0_hook
+    assert hook is not None
+    x = parity_world.FLOOR_START[0]
+    mesh = _boxes((-200.0, -200.0, -20.0, 600.0, 600.0, 0.0), (x + 16.0, -100.0, 0.0, x + 40.0, 100.0, 40.0))
+    hook.field = build_field(mesh, np.asarray([0.0, -200.0, 400.0, 200.0]), (-100.0, 300.0))
+    return env
+
+
+@pytest.mark.parametrize("ordered", [True, False])
+def test_a_bipod_order_holds_a_bot_whose_level_0_steps_at_every_tick(
+    monkeypatch: pytest.MonkeyPatch, ordered: bool
+) -> None:
+    env = _at_a_ledge(_level_one(monkeypatch, ordered=ordered, prone=False, steps=True))
+    start = np.asarray(env.batch.positions)[0, 0].copy()
+    _ticks(env, 3)
+    walked = float(np.linalg.norm(np.asarray(env.batch.positions)[0, 0, :2] - start[:2]))
+    assert _down(env) is ordered
+    assert (walked < 1e-3) is ordered
+    choices = env.gun_choices()
+    assert np.asarray(choices["has_bipod"]).all()
+    assert bool(np.asarray(choices["own_bipod_down"])[0, 0]) is ordered
 
 
 def test_a_deployed_bipod_in_level_one_takes_the_kick_down(monkeypatch: pytest.MonkeyPatch) -> None:

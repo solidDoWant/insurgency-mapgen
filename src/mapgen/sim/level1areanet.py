@@ -36,15 +36,18 @@ def critic_width_of(params: Any) -> int:
     return int(layers["value"]["kernel"].shape[0]) - HIDDEN
 
 
-def head_on(name: str, *, urgency: bool, pickup: bool, switch: bool = False) -> bool:
+def head_on(name: str, *, urgency: bool, pickup: bool, switch: bool = False, gun_orders: bool = False) -> bool:
     """Whether a net with action heads has the head `name`: the urgency head only with `urgency`, the pickup head
-    only with `pickup`, the weapon-switch head only with `switch`, every other head always."""
+    only with `pickup`, the weapon-switch head only with `switch`, the fire-mode and bipod heads only with
+    `gun_orders`, every other head always."""
     if name == "urgency":
         return urgency
     if name == "pickup":
         return pickup
     if name == "switch":
         return switch
+    if name in {"fire_mode", "bipod"}:
+        return gun_orders
     return True
 
 
@@ -63,6 +66,8 @@ class AreaNet(nn.Module):
     pickup: bool = False
     # With `action_heads`: adds the weapon-switch head of `mapgen.sim.level1heads` (`Level1Config.secondary_gun`).
     switch: bool = False
+    # With `action_heads`: adds the fire-mode and bipod heads of `mapgen.sim.level1heads` (`Level1Config.contract`).
+    gun_orders: bool = False
     # The width of the critic's team input (0: none). The value head then reads it next to the hidden layer, so the
     # value head has more input rows; the policy heads read the hidden layer only.
     critic_width: int = 0
@@ -89,7 +94,8 @@ class AreaNet(nn.Module):
             value = nn.Dense(1, name="value")(h)[..., 0]
         scored = jnp.where(mask, scores, MASKED)
         if self.action_heads:
-            names = [n for n in HEAD_SIZES if head_on(n, urgency=self.urgency, pickup=self.pickup, switch=self.switch)]
+            on = {"urgency": self.urgency, "pickup": self.pickup, "switch": self.switch, "gun_orders": self.gun_orders}
+            names = [n for n in HEAD_SIZES if head_on(n, **on)]
             return scored, value, {n: nn.Dense(HEAD_SIZES[n], name=f"head_{n}")(h) for n in names}
         if self.urgency:
             return scored, value, nn.Dense(URGENCY_CHOICES, name="urgency")(h)

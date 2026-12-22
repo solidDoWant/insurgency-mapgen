@@ -241,6 +241,22 @@ def may_walk(order: Order) -> Any:
     )
 
 
+def held_by_bipod(intents: IntentArrays, bipod_stance: Any, surface: Any) -> IntentArrays:
+    """The intents of bots whose order wants the bipod down (`IntentArrays.bipod`): where it is down (`bipod_stance`,
+    the motor's), or can go down (`surface`), the bot stays, because a step folds it. A network whose order gives it
+    somewhere to go moves with each output, however small. A prone bot crawls on with its bipod down. The one rule for
+    level 0's own environment and the level-1 hook."""
+    if intents.bipod is None or bipod_stance is None:
+        return intents
+    prone = jnp.bool_(False) if intents.prone is None else jnp.asarray(intents.prone, jnp.bool_)
+    stays = jnp.asarray(intents.bipod, jnp.bool_) & ~prone & ((jnp.asarray(bipod_stance) >= 0) | surface)
+    return intents._replace(
+        has_move_point=intents.has_move_point & ~stays,
+        move_to=jnp.where(stays, -1, intents.move_to),
+        primitive=jnp.where(stays, NO_PRIMITIVE, intents.primitive),
+    )
+
+
 def fire_flags(fire_mode: Any) -> tuple[Any, Any]:
     """The burst and semi asks of the gun for an intent's `fire_mode` (None: neither)."""
     if fire_mode is None:

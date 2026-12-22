@@ -57,7 +57,7 @@ def _kind(kind: Any) -> Any:
     return jax.nn.one_hot(kind, KINDS, dtype=jnp.float32)
 
 
-def flat_input(obs: Observation) -> Any:  # noqa: PLR0915
+def flat_input(obs: Observation) -> Any:  # noqa: PLR0912, PLR0915
     """R x L x D: the self, teammate, enemy, health, sound, hit and objective parts of `obs`, side by side."""
     f = jnp.float32
     rounds, learners = obs.alive.shape
@@ -203,6 +203,8 @@ def flat_input(obs: Observation) -> Any:  # noqa: PLR0915
         if tuple(scale) != fields:
             raise ValueError(f"flat_input scales {tuple(scale)} do not match the contract fields {fields}")
         parts += [scale[name](getattr(obs, name)) for name in fields]
+    if obs.gun_modes is not None:
+        parts += [own(obs.gun_modes), own(obs.has_bipod), own(obs.own_bipod_down)]
     if obs.own_speed is not None:
         # Only with the level-0 state switch on, so the input keeps its width with it off.
         parts += [

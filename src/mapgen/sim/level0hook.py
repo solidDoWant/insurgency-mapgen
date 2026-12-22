@@ -64,6 +64,7 @@ from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies, State
 from mapgen.sim.jaxdrops import PICKUP_RANGE
 from mapgen.sim.jaxmotor import (
     CROUCH_EYE_HEIGHT,
+    FIRE_WEAPON,
     NO_PRIMITIVE,
     PEEK_HOLD,
     STAND_EYE_HEIGHT,
@@ -111,6 +112,7 @@ from mapgen.sim.level0order import (
     PICKUP_UNDER_WAY,
     Order,
     fire_flags,
+    held_by_bipod,
     may_walk,
     order_context,
     order_from_intents,
@@ -503,6 +505,7 @@ def learner_input(
         draw_seconds=jnp.where(draw > 0, draw, jnp.float32(DRAW_SECONDS)),
         picked_kind=picked_kind,
         own_weapon=own_weapon,
+        bipod_down=None if motors.bipod_stance is None else motors.bipod_stance >= 0,
         lookahead=lookahead_input(motors.position, motors.position, jnp.zeros(batch, jnp.bool_)),
     )
 
@@ -512,7 +515,7 @@ def _order_of(intents: IntentArrays, pickup: tuple[Any, Any, Any] | None = None)
     `pickup` (the bot's `has_pickup`, `pickup_point` and `pickup_kind` leaves) gives one. With `pickup` given the
     order carries a `pickup_kind` leaf (-1 with no pickup); without, it has none. The order always carries a
     `move_next` leaf (-1 when level 1 names no area after `move_to`), a `weapon_switch` leaf and a `bipod` leaf (false
-    when level 1 asks none)."""
+    when level 1 asks none), and a `fire_mode` leaf (the weapon's own when level 1 names none)."""
     has, point, kind = pickup if pickup is not None else (jnp.bool_(False), jnp.zeros(3, jnp.float32), None)
     after = jnp.int32(-1) if intents.move_next is None else jnp.asarray(intents.move_next, jnp.int32)
     switch = (
@@ -525,8 +528,9 @@ def _order_of(intents: IntentArrays, pickup: tuple[Any, Any, Any] | None = None)
         if intents.bipod is None
         else jnp.asarray(intents.bipod, jnp.bool_)
     )
+    mode = jnp.int32(FIRE_WEAPON) if intents.fire_mode is None else jnp.asarray(intents.fire_mode, jnp.int32)
     order = order_from_intents(
-        intents._replace(urgency=None, move_next=after, weapon_switch=switch, bipod=bipod_down),
+        intents._replace(urgency=None, move_next=after, weapon_switch=switch, bipod=bipod_down, fire_mode=mode),
         primitive_hold=jnp.where(
             intents.primitive == NO_PRIMITIVE,
             jnp.float32(0.0),
@@ -896,6 +900,8 @@ class Level0Hook:
         wall = self._wall_ahead(motors, core["gun_length"][p])
         intents = self._bipod_in_hand(core, intents)
         surface = self._bipod_surface(motors, intents)
+        intents = held_by_bipod(intents, motors.bipod_stance, surface)
+        has_walk = has_walk & (intents.move_to >= 0)
         step = jax.vmap(
             lambda m, i, w, h, k, a, c, s, f, b: motor_step(
                 m,
