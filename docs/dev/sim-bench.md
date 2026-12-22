@@ -24,7 +24,7 @@ Run `mapgen sim bench MAP.simmap.json --backend jax|jax-gpu`. Without `--backend
 The JSON has the schema `sim_bench`, version 7. It holds `backend`, `device`, `threads`, `versions`, `batch_size`, `rounds`, `seconds`, `rounds_per_minute`, `sweep` with one entry per batch size, and `explosives`. Without `--explosives`, `explosives` is null. With it, `explosives` holds `rounds`, `batch_size`, `rounds_per_minute_without`, `rounds_per_minute_with` and `speed_cost`, the share of speed that explosives cost (1 minus the ratio of the two rates). The main run and every sweep entry carry the same checks of the run:
 
 - `summary`: `objectives_per_round` and `seconds_per_objective` (null when no objective was taken). Compare them across batch sizes and backends. If a large batch gives fewer objectives than a small one, the batch is wrong.
-- `flags`: the sanity flags of the rounds, as in [Sanity flags](#sanity-flags).  The bench scenario has defenders that stand where they spawn, so the bench counts them as holding.
+- `flags`: the sanity flags of the rounds, as in [Sanity flags](#sanity-flags).
 - `live_round_ticks`: the total of the ticks in which a round had not yet ended, over all rounds. It comes from the end time of each round.
 - `loop_ticks`: the ticks the batch loop ran, summed over batches. The loop runs until the longest round of a batch ends.
 - `agent_updates_per_second`: `live_round_ticks` times the agents in a round, over `seconds`.

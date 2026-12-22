@@ -58,7 +58,7 @@ def test_the_gpu_backend_refuses_to_run_without_a_cuda_device() -> None:
 
 def test_small_sweep_batches_play_at_most_sixteen_batches() -> None:
     document = json.loads(
-        benchmark_bytes(corridor_scenario(time_limit=10.0), "jax", seed=1, rounds=20, batch_size=20, sweep=[1, 2, 40])
+        benchmark_bytes(corridor_scenario(time_limit=10.0), "jax", seed=1, rounds=40, batch_size=40, sweep=[1, 2, 40])
     )
     assert [run["rounds"] for run in document["sweep"]] == [16, 32, 40]
 
