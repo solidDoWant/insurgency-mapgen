@@ -97,12 +97,16 @@ def test_a_player_facing_the_target_hears_the_hidden_shooter_and_sees_the_impact
 
 def test_a_player_sees_an_impact_in_its_own_area() -> None:
     batch = _batch(perceive=True, observer=TARGET)
+    batch.step()
+    # The observer stands beside the target, in the same area, and looks at it. The route follower puts both on the
+    # center of the area, so the observer is marked as an agent that keeps the place it was given.
+    positions = np.asarray(batch.state["positions"]).copy()
+    positions[:, 1] = positions[:, 0] - np.array([40.0, 0.0, 0.0], np.float32)
+    batch.state["positions"] = positions
+    batch.state["motor_driven"] = np.broadcast_to(np.arange(3) == 1, (2, 3)).copy()
     for _ in range(40):
-        # The observer stands beside the target, in the same area, and looks at it.
-        positions = np.asarray(batch.state["positions"]).copy()
-        positions[:, 1] = positions[:, 0] - np.array([40.0, 0.0, 0.0], np.float32)
-        batch.state["positions"] = positions
         batch.step()
+    assert np.array_equal(np.asarray(batch.state["positions"])[:, 1], positions[:, 1])
     assert np.all(np.asarray(batch.state["area_index"])[:, 0] == np.asarray(batch.state["area_index"])[:, 1])
     assert np.all(np.asarray(batch.state["fired_at"])[:, 2] == 0)  # the shooter fires at the target
     # Its teammate's own rounds land on the shooter, four areas away, so the place of the impact tells them apart.
