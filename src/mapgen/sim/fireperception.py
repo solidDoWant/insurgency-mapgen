@@ -8,7 +8,7 @@ it. The fields are optional on `mapgen.sim.policy.TeamObservations`, so the leve
 * **Heard fire.** The server sends a shot to every player, however far, so the player's own game decides how loud
   it is. A shot is heard inside `gunshot_range` of its sound level: where the game's gain is above `HEARD_GAIN`.
   The level is `UNSILENCED_DB` or, for a silenced weapon, `SILENCED_DB`; a silenced shot is quieter only through
-  its lower level. Other sounds have the engine's rule for which players a networked sound reaches
+  its lower level, and one behind a wall by `WALL_DB`. Other sounds have the engine's rule for which players a networked sound reaches
   (`hearing_range`; `docs/design/game-mechanics.md`, sound table). The bot gets a noisy bearing and
   a noisy distance; the nearer the shot, the smaller the noise. It never gets the shooter's id.
 * **Seen fire.** An impact, near miss or hit is seen when it is inside the view cone and the caller's line of
@@ -38,6 +38,8 @@ SOUND_NORMAL_CLIP_DIST: Final = 1000.0
 # silenced weapon (sound scripts). The scripts also hold `.SingleDistant` sounds, but no weapon names one.
 UNSILENCED_DB: Final = 94.0
 SILENCED_DB: Final = 90.0
+# What a wall between the ear and the gun takes from a shot, dB (the client's default).
+WALL_DB: Final = 2.7
 # The client's gain rule (`SND_GetGain` in the client's engine library) with its default settings: the level of
 # full gain at `_REF_DISTANCE`, and the dB that the air takes per `_AIR_UNITS` (`snd_refdb`, `snd_refdist`,
 # `snd_foliage_db_loss`).
@@ -75,7 +77,7 @@ def hearing_range(level_db: Any) -> Any:
 def gunshot_gain(level_db: Any, distance: Any) -> Any:
     """The gain (1 is full) at which the client plays a shot of `level_db` at `distance` units: the reference distance
     of the level over the distance, less the loss in the air. It leaves out what the client does to a gain above
-    0.5 or below `HEARD_GAIN`, and the 2.7 dB that it takes from a sound behind a wall."""
+    0.5 or below `HEARD_GAIN`, and the `WALL_DB` that it takes from a sound behind a wall."""
     near = _REF_DISTANCE * 10.0 ** ((jnp.asarray(level_db, jnp.float32) - _REF_DB) / 20.0)
     air = 10.0 ** (-_AIR_DB * distance / (_AIR_UNITS * 20.0))
     return near * air / jnp.maximum(distance, 1.0)
@@ -163,6 +165,7 @@ def observe_fire(
     alive: Any,
     impact_visible: Any,
     origin_visible: Any,
+    walled: Any | None = None,
     key: Any,
     noise: PositionNoise | None = None,
 ) -> FireBuffers:
@@ -170,7 +173,7 @@ def observe_fire(
 
     `players` is the P agent ids; `positions` is A x 3 (every agent); `yaw` and `alive` are P. The line of
     sight from each player to each shot's impact point and origin is `impact_visible` and `origin_visible`
-    (P x S)."""
+    (P x S). `walled` (P x S) tells where a wall is between the player and the shooter; None is no walls."""
     now = jnp.asarray(now, jnp.float32)
     eyes = positions[players]
     live = shots.live[None, :] & alive[:, None] & (shots.shooter[None, :] != players[:, None])
@@ -180,6 +183,8 @@ def observe_fire(
     distance = jnp.linalg.norm(to_shooter, axis=-1)
     reach = gunshot_range(shots.level_db)
     heard = live & (distance <= reach[None, :])
+    if walled is not None:
+        heard = heard & (~walled | (distance <= gunshot_range(shots.level_db - WALL_DB)[None, :]))
     nearest = jnp.argmin(jnp.where(heard, distance, jnp.inf), axis=1)
     rows = jnp.arange(players.shape[0])
     take_heard = heard[rows, nearest]
