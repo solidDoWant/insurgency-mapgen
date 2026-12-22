@@ -13,6 +13,7 @@ import pytest
 
 from mapgen.report import site
 from mapgen.report.headless_browser import Browser, Page, find_browser, launch
+from mapgen.sim.jaxmotor import STAND_EYE_HEIGHT
 
 pytestmark = pytest.mark.browser
 
@@ -101,7 +102,7 @@ def test_the_3d_view_follows_the_scrubbed_frame_and_colours_the_sight_line(
             state = page.evaluate("window.view3dState")
             assert state["frame"] == frame
             assert state["eyes"][0][0] == BOT_X[frame]
-            assert state["eyes"][0][2] == 64.0  # standing: eye 64 units above the floor
+            assert state["eyes"][0][2] == STAND_EYE_HEIGHT  # the floor is at 0
             assert state["sight"] == ("blocked" if BOT_X[frame] < 150 else "visible")
             assert state["hit"] == (frame == SIGHT_TICKS - 1)
         _scrub_to(page, 1)  # scrubbing back returns to the earlier picture
@@ -156,13 +157,13 @@ def test_the_control_bar_stays_in_view_when_the_page_scrolls(browser: Browser, p
         assert 0 <= bar["y"] < 120
 
 
-def test_space_plays_and_the_arrow_keys_step_a_frame(browser: Browser, player_with_3d: str) -> None:
+def test_space_plays_and_the_comma_and_period_keys_step_a_frame(browser: Browser, player_with_3d: str) -> None:
     with browser.open(player_with_3d, 1440, 900) as page:
         page.settle(1000)
         key = "document.dispatchEvent(new KeyboardEvent('keydown', {key: '%s', bubbles: true}))"
-        page.evaluate(key % "ArrowRight")
+        page.evaluate(key % ".")
         assert page.evaluate("document.getElementById('scrub').value") == "1"
-        page.evaluate(key % "ArrowLeft")
+        page.evaluate(key % ",")
         assert page.evaluate("document.getElementById('scrub').value") == "0"
         page.evaluate(key % " ")
         assert page.text("#play") == "Pause"
