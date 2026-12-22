@@ -407,9 +407,9 @@ def test_a_still_crouched_stock_bot_hits_far_more_than_a_moving_one_with_the_cur
 
 def test_level0_plays_the_curves_at_the_kit_weight() -> None:
     state, _ = reset(jax.random.key(3), CONFIG)
-    # The m4a1 is the demolitions class's primary, a kit of 387 (light armour 64, carrier 128, knife 1, M9 64, m4a1
-    # 130): move 1.6 - 0.2 x 327 / 580.
-    assert float(state.recoil_table.by_weight.move) == pytest.approx(1.6 - 0.2 * 327 / 580)
+    # The m4a1 is the demolitions class's primary, a kit that the checkpoint theater gives no weight: move is the
+    # curve's first point.
+    assert float(state.recoil_table.by_weight.move) == pytest.approx(1.6)
     # A drawn weapon has its own curves, at the weight of its class's kit or, with no class, of the default kit.
     drawn = level0weapons.catalogue().recoil.by_weight
     assert drawn is not None

@@ -26,12 +26,17 @@ def test_the_heaviest_kit_is_the_theaters_maximum_weight() -> None:
 
 
 @pytest.mark.parametrize(
-    ("curve", "index"),
-    [("speed/AccelerationByWeight", 0), ("speed/DecelerationByWeight", 1), ("speed/FrictionByWeight", 2)],
+    ("curve", "points"),
+    [
+        ("speed/AccelerationByWeight", weightmotion.ACCELERATION),
+        ("speed/DecelerationByWeight", weightmotion.DECELERATION),
+        ("speed/FrictionByWeight", weightmotion.FRICTION),
+    ],
 )
-def test_weight_motion_curves_match_the_theater_at_every_point(curve: str, index: int) -> None:
-    for weight, value in _points(curve):
-        assert weightmotion.curves_at(weight)[index] == pytest.approx(value)
+def test_weight_motion_curves_match_the_theater_at_every_point(
+    curve: str, points: tuple[tuple[float, float], ...]
+) -> None:
+    assert list(points) == _points(curve)
 
 
 def test_every_melee_weapon_has_range_and_damage_with_a_source() -> None:

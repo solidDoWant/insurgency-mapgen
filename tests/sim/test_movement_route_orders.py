@@ -5,6 +5,7 @@ the goal."""
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import jax
 import jax.numpy as jnp
@@ -79,8 +80,8 @@ def test_the_movement_order_points_into_the_next_area_at_every_step_and_the_goal
     assert (np.linalg.norm(goal - np.asarray(first.move_point), axis=-1) > 1.0).all()
 
 
-def test_a_bot_that_walks_straight_to_the_movement_order_keeps_its_speed_through_the_corners() -> None:
-    config = _config()
+def _speeds_en_route(config: Level0Config) -> dict[int, np.ndarray]:
+    """The speed of each step to the goal, for every episode ordered to run that takes more than one step."""
     state, obs = level0env.reset(jax.random.key(3), config)
     assert obs.order is not None
     # A walk or crouch gait is slow enough that the straight line to the next area's centre clips the bend's inner wall,
@@ -95,17 +96,28 @@ def test_a_bot_that_walks_straight_to_the_movement_order_keeps_its_speed_through
         arrived.append(np.asarray(state.reached))
         state, obs = result.state, result.observation
     assert np.asarray(state.reached).all()
-    # From the second step (the motor's first step may start from rest) to the goal, no bot slows for a waypoint:
-    # each run keeps the speed it holds most of the way.
+    # From the second step: the motor's first step may start from rest.
     speed, en_route = np.array(speeds)[1:], ~np.array(arrived)[1:]
     walking = [episode for episode in range(speed.shape[1]) if runs[episode] and en_route[:, episode].sum() > 1]
     assert len(walking) > runs.sum() // 2
-    slowed = [
-        episode
-        for episode in walking
-        if speed[en_route[:, episode], episode].min() < 0.95 * np.median(speed[en_route[:, episode], episode])
-    ]
-    assert slowed == []
+    return {episode: speed[en_route[:, episode], episode] for episode in walking}
+
+
+def test_a_bot_that_walks_straight_to_the_movement_order_keeps_its_speed_through_the_corners() -> None:
+    # Without the weight's friction and acceleration a bot turns at no cost, so any slower step comes from the order:
+    # to the goal, no bot slows for a waypoint, and each run keeps the speed it holds most of the way.
+    speeds = _speeds_en_route(replace(_config(), weight_motion=False))
+    assert [episode for episode, speed in speeds.items() if speed.min() < 0.95 * np.median(speed)] == []
+
+
+def test_a_bot_that_walks_by_its_weight_never_stops_at_a_waypoint() -> None:
+    # A bot speeds up from rest, and loses speed where its route turns, as in the game: a turn around costs most of it.
+    # No waypoint brings a moving bot to rest, and a run round the bend keeps nine tenths of its speed.
+    speeds = {episode: speed[5:] for episode, speed in _speeds_en_route(_config()).items() if len(speed) > 5}
+    assert all(speed.min() > 0.0 for speed in speeds.values())
+    steady = [episode for episode, speed in speeds.items() if speed.min() >= 0.9 * RUN_SPEED]
+    # One route of these episodes turns the bot around at its first area.
+    assert len(speeds) - len(steady) == 1
 
 
 def test_an_aim_order_still_points_at_the_goal() -> None:

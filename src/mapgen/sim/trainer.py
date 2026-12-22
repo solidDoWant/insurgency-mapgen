@@ -511,7 +511,7 @@ class TrainConfig(BaseModel):
     # class one-hot. Refused with `orders` (`ORDER_REFUSED_SWITCHES`). Off by default.
     own_armour: bool = False
     # The bot's carried weight (the kit weight of its weapon) sets its acceleration, deceleration and friction
-    # (`Level0Config.weight_motion`); the input grows by `OWN_WEIGHT_FEATURES`, the weight over the heaviest kit.
+    # (`Level0Config.own_weight`); the input grows by `OWN_WEIGHT_FEATURES`, the weight over the maximum.
     # Refused with `orders` (`ORDER_REFUSED_SWITCHES`). Off by default.
     own_weight: bool = False
     # With `episode_loadout` and a gun: each episode plays a weapon drawn from the pool of `mapgen.sim.level0draw`,
@@ -1508,7 +1508,7 @@ class Trainer:
             episode_loadout=c.episode_loadout,
             armour_seen=c.armour_seen,
             own_armour=c.own_armour,
-            weight_motion=c.own_weight,
+            own_weight=c.own_weight,
             target_health=c.episode_loadout,
             weapon_draw=c.weapon_draw,
             urgency=c.urgency,

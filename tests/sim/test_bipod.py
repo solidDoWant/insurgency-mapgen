@@ -66,6 +66,7 @@ def _motor() -> MotorState:
         eye=jnp.float32(STAND_EYE_HEIGHT),
         stance=jnp.int32(0),
         stance_until=jnp.float32(NEVER),
+        stance_from=jnp.int32(0),
         bipod_stance=jnp.int32(FOLDED),
     )
 

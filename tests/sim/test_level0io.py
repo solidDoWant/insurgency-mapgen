@@ -300,9 +300,10 @@ def _digest(*arrays: Any) -> str:
 
 
 # What the trainer reads and decodes without orders. The input gained the "aim punch has settled" feature (790ac96d7),
-# so the digest was refreshed. Refreshed again when a bot that owns its view began to walk slower to the side and back:
-# the moving bots' positions and speeds change, the input's layout and the decode do not.
-PLAIN_DIGEST = "3c40aa65957ac91a1f5e97461b6416db18e459cf8b8c94ddfaa5a4f678da6e3b"
+# so the digest was refreshed. Refreshed again when a bot that owns its view began to walk slower to the side and back,
+# and when a bot began to speed up by the weight it carries: the moving bots' positions and speeds change, the input's
+# layout and the decode do not.
+PLAIN_DIGEST = "fdc06b09b0766a10e2a7da5bd03636fbf2047039d3a06c26909e6ae16361370b"
 
 
 def test_without_orders_the_trainer_input_and_decode_are_unchanged() -> None:

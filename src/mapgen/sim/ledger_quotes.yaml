@@ -25,7 +25,7 @@ tests/sim/test_level0_recoil.py::test_held_fire_climbs_as_far_as_the_client_meas
 tests/sim/test_level_bullets.py::test_the_spread_of_the_m4a1_is_the_one_measured_on_a_wall: "`aim_range_suppressed` rows of the golden file: 0.089 degrees on each axis"
 tests/sim/test_melee.py::test_the_motor_hits_up_to_the_reach_and_not_past_it: "the theater knife range 75 and damage 60, and the read swing box"
 tests/sim/test_motor_prone.py::test_a_prone_bot_cannot_get_up_before_the_game_lets_it: "static read of `UTIL_ProneThreshold`: 1.35 s from standing, 0.85 s from crouched"
-tests/sim/test_motor_prone.py::test_going_prone_holds_the_bot_and_lowers_the_eye_over_the_measured_ticks: "measured: 30 ticks from standing, 17 from crouched"
+tests/sim/test_motor_prone.py::test_going_prone_lowers_the_eye_over_the_measured_ticks: "measured: 30 ticks from standing, 17 from crouched"
 tests/sim/test_motor_prone.py::test_the_prone_eye_is_the_engine_view_height_and_the_eye_goes_down_to_it: "measured: 16 units"
 tests/sim/test_motor_side_back_speed.py::test_straight_forward_side_and_back_walk_at_the_measured_speeds: "the measured speeds, stated in the test"
 tests/sim/test_second_gun.py::test_a_switch_takes_the_measured_holster_and_draw_of_the_two_guns: "operator engine check of the weapon switch: holster and draw of four guns, stated in the test"

@@ -987,21 +987,39 @@ def test_a_respawned_learner_starts_level0_over() -> None:
     pytest.fail("no learner came back to life")
 
 
-def test_an_order_through_a_wall_stops_the_learner_at_the_wall() -> None:
-    # The fixture's floor with a wall 30 units east of the first learner's spawn (512.5, 0); the second is clear.
+@functools.cache
+def _run_east_at_a_wall() -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+    """The learners' places (steps + 1 x R x L x 2) while they run east for six steps, and their velocities after the
+    last one. A wall stands 30 units east of the first learner's spawn in the first round (512.5, 0); every other way is
+    clear."""
     ground = (-800.0, -300.0, -20.0, 800.0, 300.0, 0.0)
     wall = (545.0, -300.0, 0.0, 565.0, 300.0, 200.0)
     field = build_field(_boxes(ground, wall), np.array([-780.0, -280.0, 780.0, 280.0]), (-100.0, 300.0))
     config = _config(1)
     plug = _plug("east when ordered")
     env = Level1Env(_region_map(), config, 3, explosive_tables=_tables(), level0=plug, hull_field=field)
-    start = _learner_xy(env).copy()
-    for _ in range(4):
+    places = [_learner_xy(env).copy()]
+    for _ in range(6):
         env.step(no_action_batch(env))
-    moved = _learner_xy(env)[..., 0] - start[..., 0]
-    # Three steps at run speed: 51 units east in the open, stopped by the wall's west face.
+        places.append(_learner_xy(env).copy())
+    return np.stack(places), np.asarray(_motor(env).walk.velocity)[:, : env.learners]
+
+
+def test_an_order_through_a_wall_stops_the_learner_at_the_wall() -> None:
+    places, _ = _run_east_at_a_wall()
+    start, moved = places[0], places[-1][..., 0] - places[0][..., 0]
+    # Five steps from a stand: about 66 units east in the open, stopped by the wall's west face.
     assert (moved[:, 1] > 45.0).all(), moved
     assert (start[:, 0, 0] + moved[:, 0] < 545.0 - 10.0).all(), moved
+
+
+def test_a_learner_that_a_wall_stops_in_level_1_keeps_only_the_speed_it_made() -> None:
+    places, velocity = _run_east_at_a_wall()
+    np.testing.assert_allclose(velocity, (places[-1] - places[-2]) / TICK, atol=0.5)
+    # Only the first learner of the first round meets the wall, head-on: no speed is left toward it.
+    toward_wall = velocity[..., 0].ravel()
+    assert abs(toward_wall[0]) < 1.0, velocity
+    assert toward_wall[1:].tolist() == pytest.approx([RUN_SPEED] * (toward_wall.size - 1), rel=0.01)
 
 
 def test_level1_envs_casts_the_learners_ray_ring_on_the_region_hull_field() -> None:
