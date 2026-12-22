@@ -88,7 +88,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.constants import TICK
-from mapgen.sim.guns import DRAW_SECONDS, TICK_RATE, Gun
+from mapgen.sim.guns import DRAW_SECONDS, TICK_RATE, Gun, takes_magazines_of
 from mapgen.sim.settings import DEFAULT_AMMO_NOISE, AmmoNoise
 
 NONE: Final = 0
@@ -153,6 +153,7 @@ class GunTables(NamedTuple):
     # G x 2: each gun's melee reach and damage (0 for a firearm); None without a melee gun, so a batch of
     # firearms compiles the bullet path only.
     melee: Any = None
+    fits: Any = None  # G x G: whether the spares carried for the second gun load into the first
 
 
 def gun_tables(guns: Sequence[Gun]) -> GunTables:
@@ -209,6 +210,7 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         semi_only=jnp.asarray([g.semi_only for g in guns]),
         next_draw_rate=floats("next_draw_rate"),
         previous_holster_rate=floats("previous_holster_rate"),
+        fits=jnp.asarray([[takes_magazines_of(g, other) for other in guns] for g in guns]),
         silenced=jnp.asarray([g.silenced for g in guns]),
         flashlight=jnp.asarray([g.flashlight for g in guns]),
         laser=jnp.asarray([g.laser for g in guns]),
@@ -656,6 +658,13 @@ def magazines_carried(t: GunTables, g: dict[str, Any]) -> Any:
     return jnp.where(t.by_round, g["mags"][:, 0], (g["mags"] > 0).sum(axis=1)).astype(jnp.int32)
 
 
+def spare_loads(t: GunTables, g: dict[str, Any]) -> Any:
+    """`magazines_carried` in full loads of the gun, so that one scale fits every gun: the magazines that hold rounds,
+    or the loose rounds of a round-by-round weapon as a share of its tube (24 shells for a tube of 8 are 3)."""
+    carried = magazines_carried(t, g).astype(jnp.float32)
+    return jnp.where(t.by_round, carried / jnp.maximum(t.magazine, 1), carried)
+
+
 __all__ = [
     "BODY_RADIUS",
     "EMPTY",
@@ -676,6 +685,7 @@ __all__ = [
     "magazines_carried",
     "racking_now",
     "restock_secondary",
+    "spare_loads",
     "stray_chances",
     "switch_guns",
     "switch_seconds",

@@ -86,7 +86,7 @@ from mapgen.sim.jaxbatch import (
 )
 from mapgen.sim.jaxdrops import FREE, ITEM, ItemTables, items_in_sight
 from mapgen.sim.jaxexplosives import JaxExplosives
-from mapgen.sim.jaxguns import capacity
+from mapgen.sim.jaxguns import agent_tables, capacity, spare_loads
 from mapgen.sim.jaxmotor import IntentArrays, command, idle_intents, scripted_command
 from mapgen.sim.jaxsightmemory import NEVER, JaxSightMemory
 from mapgen.sim.jaxskills import (
@@ -537,7 +537,7 @@ class Observation(NamedTuple):
     goal_kind: Any  # R x L: the standing goal's kind
     goal_area: Any  # R x L: the standing goal's area
     ammo: Any  # R x L: the rounds each learner believes are in its gun, a noisy estimate (0 without combat)
-    magazines: Any  # R x L: spare magazines each learner carries
+    magazines: Any  # R x L: the spares each learner carries, in full loads of its gun (`jaxguns.spare_loads`)
     knobs: Any  # L x len(KNOB_NAMES): each learner's level-0 knobs, sampled for the episode
     settings: Any  # len(SETTING_NAMES): the episode's server settings
     # R x L x L: what learner i knows of teammate j, as the HUD and callouts give it; row i = j is the learner
@@ -1254,6 +1254,12 @@ def _check_plugged_level0(config: Level1Config, hull_field: HullField | None) ->
         raise Level1EnvError("a level 0 needs the region's hull_field")
 
 
+@jax.jit
+def _round_spares(guns: Any, held: dict[str, Any]) -> Any:
+    """R x A: `spare_loads` of the gun each agent of each round holds (`held`: its row of `guns` and its magazines)."""
+    return jax.vmap(lambda g: spare_loads(agent_tables(guns, g["kit"]), g))(held)
+
+
 @on_sim_device
 class Level1Env:
     """A batch of level-1 rounds on one region: build one, then `step` it with goals."""
@@ -1666,11 +1672,11 @@ class Level1Env:
         rounds = self.config.rounds
         opponents = batch.team == (OPPONENT_TEAM if team == LEARNER_TEAM else LEARNER_TEAM)
         ammo = np.zeros((rounds, len(players)), np.float32)
-        magazines = np.zeros((rounds, len(players)), np.int32)
+        magazines = np.zeros((rounds, len(players)), np.float32)
         if self.config.combat:
             gun = batch.hook_state[batch.hooks.index(self._engagement)]
             ammo = np.asarray(gun["gun_estimate"])[:, players].astype(np.float32)
-            magazines = (np.asarray(gun["gun_mags"])[:, players] > 0).sum(axis=-1).astype(np.int32)
+            magazines = self.spare_loads(team)
         alive = np.asarray(state["alive"])[:, players]
         position = np.asarray(state["positions"])[:, players]
         count = len(players)
@@ -3290,6 +3296,13 @@ class Level1Env:
         if "explosive_count" not in state:
             return np.zeros((self.config.rounds, len(players), len(self.explosives.kinds())), np.int32)
         return np.asarray(state["explosive_count"])[:, players].astype(np.int32)
+
+    def spare_loads(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
+        """R x L: the spares of the gun each player of `team` holds, in full loads (`jaxguns.spare_loads`)."""
+        hook = self._engagement
+        gun = self.batch.hook_state[self.batch.hooks.index(hook)]
+        held = {n: jnp.asarray(gun["gun_" + n]) for n in ("kit", "mags")}
+        return np.asarray(_round_spares(hook._guns, held))[:, self._team_players(team)]
 
     def magazine_capacity(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
         """R x L: the rounds a full gun holds for each player of `team` (0 without combat)."""

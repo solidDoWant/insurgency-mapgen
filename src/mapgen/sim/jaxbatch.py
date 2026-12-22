@@ -2740,6 +2740,7 @@ class JaxEngagement:
             area=core["area_index"],
             want=core["use_press"],
             draw=self._guns.draw,
+            fits=self._guns.fits,
             sees_area=batch._vis,
         )
         tables = agent_tables(self._guns, g["kit"])

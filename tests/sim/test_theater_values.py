@@ -199,6 +199,8 @@ GUN_DIFFERENCES_FROM_STOCK: set[tuple[str, str, object, object]] = {
     ),
     ("weapon_m249", "spares", 3, 1),
     ("weapon_rpk", "spares", 3, 1),
+    # The magazine-fed ammunition of the TUG Galil holds 35 rounds, and its size wins over the clip size of 30.
+    ("weapon_galil_sar", "magazine", 35, 30),
 }
 
 

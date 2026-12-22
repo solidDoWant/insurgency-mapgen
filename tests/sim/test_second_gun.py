@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -81,6 +83,30 @@ def test_a_switch_takes_the_measured_holster_and_draw_of_the_two_guns(
     shot = next(i for i in range(SWITCH_TICK, len(states)) if states[i]["shots"][0] > 0)
     waited = float(states[shot]["shot_at"][0]) - SWITCH_TICK * TICK
     assert seconds - 1e-4 <= waited <= seconds + TICK
+
+
+def test_a_first_draw_that_a_switch_breaks_off_counts_as_the_rack_and_the_pistol_racks_in_a_spawn_zone() -> None:
+    golden = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text(encoding="utf-8"))
+    ticks = {r["name"]: r["expected"] for r in golden["values"] if r["name"].startswith("switch_first_draw.")}
+    rifle, pistol = kits.kit_guns(["weapon_m4a1", "weapon_m9"], {**GUNS, "weapon_m9": stat_row("weapon_m9")})
+    batch = _duel([pistol, None], racking=True, primary=rifle)
+    batch.state["in_spawn_zone"] = np.ones((1, 2), bool)
+    waits = [_run(batch, 1, switch_at=-1)[0]["wait"][0] + TICK]
+    _run(batch, 2, switch_at=-1)
+    for _ in range(4):
+        # The wait after the tick of a switch runs from the start of that tick until the new gun can fire.
+        waits.append(_run(batch, 1, switch_at=0)[0]["wait"][0] + TICK)
+        _run(batch, 20, switch_at=-1)
+    away, back = ticks["switch_first_draw.m4a1_holster_ticks"], ticks["switch_first_draw.m9_holster_ticks"]
+    measured = [
+        ticks["switch_first_draw.m4a1_rack_ticks"],
+        away + ticks["switch_first_draw.m9_rack_ticks"],
+        back + ticks["switch_first_draw.m4a1_return_ticks"],
+        away + ticks["switch_first_draw.m9_return_ticks"],
+        back + ticks["switch_first_draw.m4a1_return_ticks"],
+    ]
+    # Each measured part is whole ticks, so a sum of two is up to three ticks off.
+    np.testing.assert_allclose(np.asarray(waits) * 64, measured, atol=3.0)
 
 
 def test_after_the_switch_the_pistol_fires_at_its_own_cycle_from_its_own_magazine() -> None:

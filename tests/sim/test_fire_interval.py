@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 from collections.abc import Callable
 from dataclasses import replace
@@ -120,6 +121,41 @@ def test_the_burst_delay_replaces_the_cycle_after_the_last_round_and_is_whole_ti
         rounds += shots
     assert len(starts) > 10
     np.testing.assert_allclose(np.diff(starts), ticks * GAME_TICK, atol=1e-3)
+
+
+def _golden(name: str) -> tuple[float, float]:
+    """The expected value and the tolerance of a row of the golden file, both in ticks."""
+    row = next(row for row in GOLDEN["values"] if row["name"] == name)
+    return float(row["expected"]), float(row["tolerance"])
+
+
+@pytest.mark.parametrize("name", ["m9", "sks", "m4a1", "m249", "ump45", "m590", "m40a1"])
+def test_a_held_fire_order_fires_each_kind_of_gun_at_the_engines_interval(name: str) -> None:
+    ticks, tolerance = _golden(f"fire_order.weapon_{name}.interval_ticks")
+    gun = table_row(weapon_stats.load(), f"weapon_{name}")
+    assert gun.semi_only == (name in {"m9", "sks", "m590", "m40a1"})
+    interval = _mean_interval(_play(gun, lambda _: True, burst=False))
+    assert interval == pytest.approx(ticks * GAME_TICK, abs=tolerance * GAME_TICK + 1e-4)
+
+
+@pytest.mark.parametrize("weapon", ["weapon_m16a4", "weapon_mp5"])
+def test_a_burst_has_the_rounds_and_the_interval_that_the_engine_gives(weapon: str) -> None:
+    measured = {row["name"]: row.get("expected") for row in GOLDEN["values"]}
+    size, apart = (measured[f"held_trigger.{weapon}.burst.{n}"] for n in ("rounds", "interval_ticks"))
+    press = itertools.chain([True], itertools.repeat(False))
+    fired = _play(table_row(weapon_stats.load(), weapon), lambda _: next(press), burst=True)
+    assert sum(shots for _, shots in fired) == size
+    before = 0
+    for at, shots in fired:
+        assert at - fired[0][0] == pytest.approx(before * apart * GAME_TICK, abs=1e-4)
+        before += shots
+
+
+def test_the_next_burst_of_a_held_fire_order_starts_when_the_engine_starts_it() -> None:
+    gun = table_row(weapon_stats.load(), "weapon_m16a4")
+    assert gun.burst_rounds == _golden("fire_order.weapon_m16a4.burst_rounds")[0]
+    assert gun.played_cycle == _golden("fire_order.weapon_m16a4.interval_ticks")[0] * GAME_TICK
+    assert gun.played_burst_delay == _golden("fire_order.weapon_m16a4.burst_gap_ticks")[0] * GAME_TICK
 
 
 @pytest.mark.parametrize(

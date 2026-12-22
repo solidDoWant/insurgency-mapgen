@@ -156,6 +156,7 @@ class Gun:
     drop_partial: bool = False
     burst_rounds: int = 0
     burst_delay: float = 0.0
+    ammo: str = ""  # the theater's ammunition type: two guns of one type share their magazines (`takes_magazines_of`)
     burst_only: bool = False
     no_interrupt: bool = False
     # A melee weapon (else None): the reach of a swing from the eye in units, and the health it takes.
@@ -762,11 +763,13 @@ def table_row(
             interrupt=rounds["interrupt"],
         )
     yaw, pitch = spread_angles(values.get("ballistics/spread"))
-    ammo = doc.get("ammo", {}).get(doc["weapons"][weapon].get("ammo"), {})
+    ammo_type = str(doc["weapons"][weapon].get("ammo") or "")
+    ammo = doc.get("ammo", {}).get(ammo_type, {})
     return replace(
         own,
         spread=math.radians(yaw),
         spread_pitch=pitch,
+        ammo=ammo_type,
         pellets=int(ammo.get("bulletcount", 1)),
         tactical=timings["tactical"],
         empty=timings["empty"],
@@ -792,6 +795,14 @@ def table_row(
         semi_only=modes == ["semi"],
         drop_partial=bool(values.get("ammo_clip/lose_rounds_reload", 0.0)),
     )
+
+
+def takes_magazines_of(gun: Gun, other: Gun) -> bool:
+    """Whether the spares carried for `other` load into `gun`: both take the same ammunition type in the same form
+    (magazines or loose rounds), and a magazine of `other` holds no more than one of `gun`."""
+    if not gun.ammo or gun.ammo != other.ammo or gun.round_by_round != other.round_by_round:
+        return False
+    return gun.round_by_round or (other.magazine or 0) <= (gun.magazine or 0)
 
 
 def _carry_limits(values: Mapping[str, object]) -> dict[str, int]:
@@ -884,6 +895,7 @@ __all__ = [
     "stat_table",
     "stock_spreads",
     "table_row",
+    "takes_magazines_of",
     "theater_cycle",
     "theater_spread",
     "tick_count",
