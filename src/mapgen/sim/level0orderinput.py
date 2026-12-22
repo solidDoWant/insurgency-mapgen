@@ -22,7 +22,7 @@ import jax.numpy as jnp
 from mapgen.sim.explosive_use import FIRE_KINDS
 from mapgen.sim.explosive_use import KINDS as THROW_KINDS
 from mapgen.sim.jaxmotor import FIRE_MODES, FIRE_WEAPON, NO_PRIMITIVE, PEEK, PIE_CORNER
-from mapgen.sim.level0order import PICKUP_NONE, Order, OrderContext, resolve
+from mapgen.sim.level0order import PICKUP_NONE, RELOAD_IN_SPRINT, Order, OrderContext, resolve
 from mapgen.sim.micromaps import SPACING
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED, WALK_SPEED
 
@@ -342,7 +342,7 @@ def _resolved(order: Order, p: Placed) -> Order:
         throw_kind=jnp.int32(-1),
         throw_area=jnp.int32(-1),
         reloading=jnp.bool_(False),
-        allow_reload_sprint=jnp.bool_(False),
+        allow_reload_sprint=jnp.bool_(RELOAD_IN_SPRINT),
         sprint_released=jnp.bool_(False),
     )
     return resolve(order, context)[0]

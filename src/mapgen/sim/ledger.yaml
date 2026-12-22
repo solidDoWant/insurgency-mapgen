@@ -203,6 +203,24 @@ rows:
     parity_case: low_ceiling_distance
     used_by: [movement, level0, level1, level2]
     owner: "#4246"
+  - id: move.reload_slowdown
+    rule: A reload lowers the top speed of every gait and stance.
+    source: measured
+    value: "x 0.75 (the engine's default of `speed/frac_speed_reload`; TUG does not set the key). Measured: 127.5 units/s at a run and 216 in a sprint. It multiplies with the other factors, and it does not slow a slide."
+    implemented_at: [mapgen.sim.speedfactors.RELOAD_FACTOR]
+    engine_check: tests/sim/test_speed_factors.py::test_the_measured_run_speeds_with_a_reload_and_with_sights_up
+    parity_case: reload_distance
+    used_by: [level0, level1, level2]
+    owner: "#4249"
+  - id: move.hit_slowdown
+    rule: A bullet hit lowers the top speed of a player that stands on the ground, by the hit group. The last hit counts, and the speed grows back with each move on the ground.
+    source: measured
+    value: "chest and stomach x 0.60, legs x 0.20, others x 1 (TUG `damage/VelocityHitgroups`). It grows by 1/3 a second. Measured at a run: 34 units/s after a leg hit and full speed after 2.4 s, 102 after a chest hit and full speed after 1.2 s. A hit that armour stops slows too, and a crouched, prone or falling player keeps its speed (static reads). Melee, blasts, fire and falls slow nobody. Bots that no motor moves (`JaxBatch` without `Level0Hook`) are not slowed."
+    implemented_at: [mapgen.sim.speedfactors.after_hit]
+    engine_check: tests/sim/test_speed_factors.py::test_a_hit_slows_a_run_to_the_measured_speed_for_the_measured_time
+    parity_case: hit_slowdown_distance
+    used_by: [level0, level1, level2]
+    owner: "#4254"
   - id: move.stamina
     rule: A sprint takes stamina and everything else gives it back, up to the maximum of the carried weight.
     source: theater
@@ -1331,13 +1349,13 @@ rows:
     used_by: [level0, level1, level2]
     owner: "#4024, #3703"
   - id: w20.reload_in_sprint
-    rule: "A reload pressed in a sprint is dropped and the sprint goes on, unless the game setting allows reload in a sprint."
-    source: engine
-    value: "`allow_reload_sprint` is off, the engine default. No stock theater has the key. The module docstring says TUG allows it. This is unverified."
-    implemented_at: [mapgen.sim.level0order.RELOAD_SPRINT_SPEED]
-    engine_check: none
-    parity_case: none
-    used_by: [level0]
+    rule: "A reload pressed in a sprint runs, and the player sprints on at the speed of a reload."
+    source: measured
+    value: "TUG sets `allow_reload_sprint 1` for its weapons. Measured: the reload runs in its normal time, at 216 units/s. The stock theater has no such key, so a reload pressed in a sprint is dropped there. The simulator plays TUG."
+    implemented_at: [mapgen.sim.level0order.RELOAD_IN_SPRINT]
+    engine_check: tests/sim/test_speed_factors.py::test_a_reload_in_a_sprint_goes_at_the_measured_speed
+    parity_case: reload_in_sprint_distance
+    used_by: [level0, level1]
     owner: "#3921"
   - id: w21.order_conflicts
     rule: "Fire and throw: the throw wins. Sprint and throw: refused. Pickup and fire: the pickup wins within reach. Pickup and throw: the throw wins. Crouch and a ladder as the next link: the bot stands up."

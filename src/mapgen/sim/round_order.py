@@ -54,4 +54,16 @@ def last_health_taken(*, leaves: Any, tick: Any, takes: Any, health: Any, key: A
     return jnp.where(dead[-1] & (health > 0.0), first, -1)
 
 
-__all__ = ["last_health_taken", "rounds_that_count"]
+def last_of(order: Any, hits: Any) -> jax.Array:
+    """The last round of `order` (S indices) that hits each agent (`hits`, S x A), -1 for an agent that none hits."""
+    found = jnp.asarray(hits, jnp.bool_)[order][::-1]
+    return jnp.where(found.any(axis=0), order[::-1][jnp.argmax(found, axis=0)], -1)
+
+
+def last_round_that_hits(*, leaves: Any, hits: Any, tick: Any, key: Any) -> jax.Array:
+    """The last round in time that hits each agent (A, an index into the S rounds; -1: none). `hits` (S x A) says whom
+    each round hits if it leaves; `leaves`, `tick` and `key` are those of `last_health_taken`, so all use one order."""
+    return last_of(_order(tick, key), jnp.asarray(leaves)[:, None] & hits)
+
+
+__all__ = ["last_health_taken", "last_of", "last_round_that_hits", "rounds_that_count"]

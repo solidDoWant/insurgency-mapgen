@@ -54,6 +54,7 @@ from mapgen.sim import (
     leaning,
     level0launcher,
     level0recoil,
+    speedfactors,
     viewpunch,
     water,
     weightmotion,
@@ -137,6 +138,7 @@ from mapgen.sim.level0order import (
     PICKUP_NONE,
     PICKUP_NOT_FOUND,
     PICKUP_UNDER_WAY,
+    RELOAD_IN_SPRINT,
     Order,
     fire_flags,
     held_by_bipod,
@@ -243,7 +245,7 @@ def level0_carry(net: Any = (), *, pickups: bool = False, sights: bool = False) 
     )
 
 
-def under_order_rules(level0: Level0, *, allow_reload_sprint: bool = False) -> Level0:
+def under_order_rules(level0: Level0, *, allow_reload_sprint: bool = RELOAD_IN_SPRINT) -> Level0:
     """`level0` behind the conflict rules (`mapgen.sim.level0order.resolve`): the order is resolved against the
     bot's state and the actions under way before `level0` sees it, and the carry (`Level0Carry`) records the
     applied order, the primitive's start, the throw under way and the flag and row.
@@ -951,8 +953,12 @@ class Level0Hook:
         batch.state.update({k: np.full(batch.alive.shape, np.nan, np.float32) for k in ("bullet_punch", "blast_punch")})
         # The way each bot's body faces (degrees), which picks the shape a bullet meets; NaN for a bot no motor drives.
         batch.state["body_yaw"] = np.full(batch.alive.shape, np.nan, np.float32)
-        # The stance level 0 carries out, which the bullets read for the learners.
-        batch.state.update({name: np.zeros(batch.alive.shape, bool) for name in ("crouched", "prone")})
+        # The stance level 0 carries out, which the bullets read for the learners, and what a bullet hit left of each
+        # bot's top speed (`mapgen.sim.speedfactors`), which the engagement sets.
+        batch.state.update(
+            {name: np.zeros(batch.alive.shape, bool) for name in ("crouched", "prone")},
+            slowed=np.ones(batch.alive.shape, np.float32),
+        )
         knobs = [self.knobs[i] if i < len(self.knobs) else DEFAULT_KNOBS for i in players]
         positions = np.asarray(batch.state["positions"])[:, players]
         self._stock_mates = self._mates_of_stock_bots(batch, players)
@@ -1234,8 +1240,15 @@ class Level0Hook:
         motors, drawn, sights_ready = self._sights_ready(core, mine, motors, now)
         intents = held_by_bipod(intents, motors.bipod_stance, surface)
         has_walk = has_walk & (intents.move_to >= 0)
+        climbs = mine["climb_link"] >= 0
+        slowed = jnp.where(core["respawned"][p], 1.0, core["slowed"][p])
+        slows = {
+            "reloading": core["reloading"][p],
+            "slowed": slowed,
+            "grounded": climbs | (mine["fall_speed"] == 0.0),
+        }
         step = jax.vmap(
-            lambda m, i, w, h, k, a, c, s, e, f, b, g, n, d, t, r: motor_step(
+            lambda m, i, w, h, k, a, c, s, e, f, b, n, d, t, r, slow: motor_step(
                 m,
                 i,
                 now,
@@ -1251,14 +1264,13 @@ class Level0Hook:
                 bipod_eye=e,
                 body_fits=f,
                 bipod_seconds=b,
-                grounded=g,
                 lean_blocked=n,
                 water=d,
                 sights_seconds=t,
                 sights_ready=r,
+                **slow,
             )
         )
-        climbs = mine["climb_link"] >= 0
         bots = (
             motors,
             intents,
@@ -1271,11 +1283,11 @@ class Level0Hook:
             over,
             self._body_fits(batch, motors, gone),
             self._bipod_seconds(core),
-            climbs | (mine["fall_speed"] == 0.0),
             self._lean_blocked(motors, intents),
             water.depth(jnp, self._water, positions[p]),
             core["sights_seconds"][p] if self.sights else None,
             sights_ready,
+            slows,
         )
         if intents.view_change is None or count == p.shape[0]:
             moved = step(*bots)
@@ -1357,6 +1369,9 @@ class Level0Hook:
             "prone": core["prone"].at[p].set((body == STANCES.index("prone")) & live),
             **({"airborne": core["airborne"].at[p].set(fall_speed != 0.0)} if self.jumping else {}),
             "eye_offset": self._eye_offset(positions.at[p].set(climbed), head_from, moved),
+            "slowed": core["slowed"]
+            .at[p]
+            .set(speedfactors.recovered(slowed, live & (climb_link < 0) & (fall_speed == 0.0), TICK)),
         }
         core |= {"sights": core["sights"].at[p].set(jnp.where(live, moved.sights, 0.0))} if self.sights else {}
         if count:

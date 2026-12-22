@@ -39,6 +39,9 @@ the stock theater also lacks, were spliced in the same way from the stock report
 The damage and hit group rows of `weapon_m9` and `weapon_makarov` (`PISTOL_WEAPONS`) were added by hand from the stock
 report, with a ``not_read`` TUG cell. Regenerate the file from fresh reports to replace them.
 
+The rows of ``damage/velocityhitgroups``, ``speed/frac_speed_reload``, ``speed/frac_speed_sights`` and
+``slide/post_sprint_grace`` were added by hand from the TUG theater, with a ``not_read`` stock cell.
+
 ``python -m mapgen.sim.theater_values <page>`` rewrites the table in ``<page>`` from the committed
 `VALUES_FILE`; ``make docs-check`` runs it and fails when the page changes.
 """
@@ -281,12 +284,16 @@ KEYS: Final = (
             "speed/speed_sprint",
             "speed/frac_side_move",
             "speed/frac_back_move",
+            "speed/frac_speed_reload",
+            "speed/frac_speed_sights",
+            "slide/post_sprint_grace",
             "stamina/*",
             "stamina/staminamaxbyweight/*",
             "turning/*",
             "suppression/suppression_resistance",
             "suppression/suppression_recovery_rate",
             "damage/damagehitgroups/*",
+            "damage/velocityhitgroups/*",
             "damage/default_penetration_power",
             "damage/max_penetration_distance",
             "damage/bulletpenetrationpower/*",
@@ -343,6 +350,18 @@ ENGINE_DEFAULTS: Final[Mapping[tuple[str, str], EngineDefault]] = {
         "gearDefinition_t::Clear()",
         0x2C7355,
         "Clear sets it to 0. The cost per inch of a body hit is the larger of this and the cost of the surface.",
+    ),
+    ("player", "speed/frac_speed_reload"): EngineDefault(
+        0.75,
+        "CTheaterPlayerSettings::Clear()",
+        0x2C8B81,
+        "Clear sets 0.75; InitFromKV reads frac_speed_reload with the current value as its default.",
+    ),
+    ("player", "speed/frac_speed_sights"): EngineDefault(
+        0.6,
+        "CTheaterPlayerSettings::Clear()",
+        0x2C8B88,
+        "Clear sets 0.6; InitFromKV reads frac_speed_sights with the current value as its default.",
     ),
     ("player", "damage/default_penetration_power"): EngineDefault(
         10,
@@ -553,6 +572,17 @@ def stock_value(values: Mapping[str, object], section: str, definition: str, key
         if (row["section"], row["definition"], row["key"]) == (section, definition, key):
             cell = row["stock"]
             return cell.get("value") if cell.get("state") == "set" else None
+    raise KeyError((section, definition, key))
+
+
+def tug_or_default(values: Mapping[str, object], section: str, definition: str, key: str) -> object:
+    """The TUG 3.9 value of one key, or the engine default when that theater does not set it."""
+    rows = values["rows"]
+    assert isinstance(rows, list)
+    for row in rows:
+        if (row["section"], row["definition"], row["key"]) == (section, definition, key):
+            cell = row["tug"]
+            return cell["value"] if cell.get("state") == "set" else row.get("engine_default", {}).get("value")
     raise KeyError((section, definition, key))
 
 
