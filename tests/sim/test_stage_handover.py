@@ -19,6 +19,7 @@ from mapgen.sim.rehearsal import stopped_rising, warm_pending_critic
 from mapgen.sim.skillsources import LEVEL0_SOURCES, starts_group
 from mapgen.sim.trainer import TrainConfig, _is_critic_leaf, _unseen_explained
 from tests.sim.level0_shared import quick_compiles
+from tests.sim.test_stage_critic import _value_layer
 
 CONFIG = TrainConfig(
     hidden=8,
@@ -39,6 +40,9 @@ def handed_over() -> Iterator[dict[str, Any]]:
         env = AimEnvironment(CONFIG)
         params = env.trainer._initial().params
         noisy = {**params["params"], "log_std": jnp.full_like(params["params"]["log_std"], NOISE)}
+        # No episode of this tiny batch need pay anything. A critic that expects hits has something to unlearn.
+        head = _value_layer(params)
+        noisy[head] = {**noisy[head], "bias": jnp.full_like(noisy[head]["bias"], 0.5)}
         saved = env.trainer._initial()
         checkpoint = trainer_module.stage_checkpoint("movement", type(saved)({"params": noisy}, saved.opt_state, 5))
         start = env.start(checkpoint)
