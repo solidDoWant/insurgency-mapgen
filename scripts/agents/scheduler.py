@@ -72,6 +72,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import master_guard  # noqa: E402
+import master_push_runs  # noqa: E402
 import stage_watch  # noqa: E402
 
 try:
@@ -3071,11 +3072,23 @@ class Scheduler:
                 self.say(f"{kind}: " + (fields.get("line") or json.dumps(fields, sort_keys=True)))
 
         port = GuardPort(self.github, self.open_revert_pr, self.test_inputs)
-        guard = master_guard.MasterGuard(port, self.state.setdefault("master_guard", {}), cfg, log, dry_run=dry)
+        state = self.state.setdefault("master_guard", {})
+        push = master_push_runs.PushRuns(port)
+        guard = master_guard.MasterGuard(push, state, cfg, log, dry_run=dry)
         try:
             guard.step()
         except Exception as err:  # noqa: BLE001 - GitHub or git hiccup: the next poll tries again
             self.event("github_error", op="master_guard", error=str(err)[:500])
+        reported = state.setdefault("sim_reported", [])
+        for run, text in push.reports.items():
+            if run in reported or dry:
+                continue
+            try:
+                port.file_or_update_issue(master_push_runs.TITLE, text, ["bug"])
+            except Exception as err:  # noqa: BLE001 - the next poll tries again
+                self.event("github_error", op="master_guard", error=str(err)[:500])
+                continue
+            state["sim_reported"] = reported = [*reported, run][-50:]
 
     def watch_stages(self, snap) -> None:
         """Reports master's slow CI stages in one `ci-health` issue (stage_watch.py). Reports only."""

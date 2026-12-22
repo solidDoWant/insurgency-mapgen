@@ -305,6 +305,7 @@ perf: ## Time each sim path on a small fixed workload and print the rates (CI `p
 # Every script test, in one list: `make test-scripts` runs all of them, and a pull request those that its change reaches
 # (script_tests in tests/ci/select_tests.py). tests/ci fails when a scripts/**/*_test.* file is missing here.
 SCRIPT_TESTS := scripts/acceptance-scoreboard_test.py
+SCRIPT_TESTS += scripts/agents/master_push_runs_test.py
 SCRIPT_TESTS += scripts/agents/master-sim-run_test.py
 SCRIPT_TESTS += scripts/agents/master-sim_test.py
 SCRIPT_TESTS += scripts/agents/pytest-capped_test.sh
