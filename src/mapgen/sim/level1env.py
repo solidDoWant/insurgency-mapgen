@@ -518,6 +518,8 @@ def _draws(*parts: int) -> np.random.Generator:
     return np.random.default_rng(np.random.SeedSequence(parts))
 
 
+# A bot is at most this far from what it dropped in the same tick, in units.
+DROP_REACH: Final = 64.0
 # The streams of the draws that decide whether a bot sees a thing past smoke (`mapgen.sim.sight.held_draws`). Each kind
 # of thing has its own, so a look at one tells nothing about the look at another. Players have `sight.LOOK_SEED`.
 FIRE_LOOK_STREAM: Final = 0x10_000D
@@ -1864,6 +1866,9 @@ class Level1Env:
         if play_seed is not None:
             self.batch.rekey(round_keys(play_seed, first_round, config.rounds))
             self.seed = play_seed
+        if self._feeds_items:
+            # Who sees whom, teammates too, for the shots each bot saw (`_feed_items`).
+            self.batch.state["pair_sight"] = np.zeros((*np.shape(self.batch.state["alive"]), len(agents)), bool)
         self._ticks = max(1, round(DECISION_STEP / TICK))
         # Teammate sight per round, compiled once: built fresh each step it costs about as much as the step itself.
         self.mate_sight = jax.jit(jax.vmap(self.batch.teammate_sight, in_axes=(0, None)))
@@ -2710,7 +2715,8 @@ class Level1Env:
         area_sees = sight[area[:, :, None], world["target"][:, None, :]] | (
             area[:, :, None] == world["target"][:, None, :]
         )
-        clear = self.batch.eyes_to_floor(world["where"])
+        live = np.asarray(world["live"])[:, None, :] & np.asarray(state["alive"])[:, :, None]
+        clear = self.batch.eyes_to_floor(world["where"], live)
         area_sees = area_sees if clear is None else clear
         yaw = np.degrees(np.asarray(self.batch.hook_state[0]["perceived.view_yaw"], np.float64))
         seen = grenades.visible(
@@ -2721,12 +2727,15 @@ class Level1Env:
             yaw=yaw,
             area_sees=area_sees,
         )
-        return seen & self._clear_of_smoke_and_flash(world["where"], stream)
+        # A round in flight and its impact make their own light.
+        area = None if stream == LAUNCHER_LOOK_STREAM else world["target"]
+        return seen & self._clear_of_smoke_and_flash(world["where"], stream, area)
 
-    def _clear_of_smoke_and_flash(self, where: Any, stream: int) -> Any:
+    def _clear_of_smoke_and_flash(self, where: Any, stream: int, area: Any = None) -> Any:
         """R x A x C: the observer's eye can see the grenade through the smoke clouds up and its flash blindness, by
         the rules our bots see each other by (`mapgen.sim.sight`): a chance that falls with the depth of the line in a
-        cloud, against a draw of `stream` that holds for a time.
+        cloud, against a draw of `stream` that holds for a time. In the dark the chance is lower, as it is for a player
+        in `area` (R x C, `Darkness`); None for what makes its own light.
         For a fire or a dropped item (by its `stream`), a cloud that holds the point itself (its centre is within the
         smoke radius of the point) does not hide it: a fire is seen under the cloud that lands on it, because the
         visible smoke rises off the ground. A cloud between the eye and the fire hides it with the chance
@@ -2734,17 +2743,23 @@ class Level1Env:
         state, tick = self.batch.state, int(self.batch.tick)
         clear = np.ones((*np.asarray(state["alive"]).shape, where.shape[1]), bool)
         radius, keys = self.batch.smoke_radius, jnp.asarray(state["sight_key"])
+        chance: Any = None if area is None else self._chance_in_the_dark(where, area)
         if radius is not None and "smoke_center" in state:
+            in_dark = 1.0 if chance is None else chance
             eyes, life = self.batch.eyes(), self.batch.smoke_life_ticks
             centers, until = np.asarray(state["smoke_center"]), np.asarray(state["smoke_until"])
+            dust = np.asarray(state.get("dust", np.zeros(until.shape, np.int32)))
             if stream in {FIRE_LOOK_STREAM, ITEM_LOOK_STREAM}:
-                chance = self._fire_chance_past_smoke(eyes, where, centers, until, radius=radius, tick=tick, life=life)
+                radii = smoke_radii(np, until, peak=radius, tick=tick, life=life, dust=dust)
+                chance = self._fire_chance_past_smoke(eyes, where, centers, np.where(until > tick, radii, -1.0))
             else:
                 noise = self.config.position_noise
                 cover = (noise.concealment if noise is not None else None) or DEFAULT_COVER
-                chance = jax.vmap(lambda e, w, c, u: cover_chance(e, w, tick, Smoke(c, u, radius, life), cover=cover))(
-                    *(jnp.asarray(x, jnp.float32) for x in (eyes, where, centers)), jnp.asarray(until)
-                )
+                chance = jax.vmap(
+                    lambda e, w, c, u, d: cover_chance(e, w, tick, Smoke(c, u, radius, life, d), cover=cover)
+                )(*(jnp.asarray(x, jnp.float32) for x in (eyes, where, centers)), jnp.asarray(until), jnp.asarray(dust))
+            chance = in_dark * chance
+        if chance is not None:
             shape = clear.shape[1:]
             draws = jax.vmap(lambda key: held_draws(key, stream, shape, tick))(keys)
             clear &= np.asarray(draws < chance)
@@ -2753,22 +2768,43 @@ class Level1Env:
             clear &= np.asarray(jax.vmap(lambda f, key: flash_passes(f, tick, key))(flash, keys))[..., None]
         return clear
 
-    def _fire_chance_past_smoke(
-        self, eyes: Any, where: Any, centers: Any, until: Any, *, radius: float, tick: int, life: int
-    ) -> np.ndarray[Any, Any]:
+    def _chance_in_the_dark(self, where: Any, area: Any) -> np.ndarray[Any, Any] | None:
+        """R x A x C: the chance that each agent makes out a thing that lies at `where` (R x C x 3) in `area` (R x C),
+        as for a player who stands there (`Darkness`): the agent's own flashlight and night vision help. None where
+        darkness is not played."""
+        dark, state = self.batch.low_light, self.batch.state
+        if dark is None:
+            return None
+        light = np.array([a.light for a in self.batch.sim_map.areas], np.float32)
+        level = light[np.asarray(area)][:, None, :]
+        lit = np.asarray(state["siderail_on"]) & (np.asarray(state["siderail_kind"]) == weaponlights.FLASHLIGHT)
+        if lit.any():
+            yaw = np.degrees(np.asarray(self.batch.hook_state[0]["perceived.view_yaw"]))
+            pitch = np.zeros_like(yaw)
+            if "view" in state:
+                view = np.asarray(state["view"])
+                looks = np.isfinite(view).all(axis=-1)
+                yaw, pitch = np.where(looks, view[..., 0], yaw), np.where(looks, view[..., 1], pitch)
+            beam = weaponlights.own_beam_light(self.batch.eyes(), yaw, pitch, lit=lit, points=jnp.asarray(where))
+            level = level + dark.full_light * np.asarray(beam)
+        goggles = np.asarray(state["night_vision_order"]) & np.asarray(state["night_vision_gear"])
+        share = weaponlights.dark_share(level, dark.full_light, False, goggles, np)
+        strength = np.asarray(state["low_light_strength"])[:, None, None]
+        return np.asarray(1.0 - strength * dark.miss_dark * share)
+
+    def _fire_chance_past_smoke(self, eyes: Any, where: Any, centers: Any, radii: Any) -> np.ndarray[Any, Any]:
         """R x A x C: the chance that each eye sees each fire (`where`, R x C x 3) past the clouds (`centers`
-        R x K x 3, `until` R x K) up at `tick`. A cloud holding a fire does not count for it; any other cloud on the
-        sight line leaves the chance `smoked_fire_seen_chance(range)`."""
-        now = smoke_radii(np, until, peak=radius, tick=tick, life=life)  # R x K
-        up = (until > tick)[:, None, :] & ~(
-            ((centers[:, None] - where[:, :, None]) ** 2).sum(-1) <= now[:, None, :] ** 2
+        R x K x 3, `radii` R x K, below 0 for one that is not up). A cloud holding a fire does not count for it; any
+        other cloud on the sight line leaves the chance `smoked_fire_seen_chance(range)`."""
+        up = (radii >= 0.0)[:, None, :] & ~(
+            ((centers[:, None] - where[:, :, None]) ** 2).sum(-1) <= radii[:, None, :] ** 2
         )
         start = eyes[:, :, None, None, :]  # R x A x 1 x 1 x 3
         line = where[:, None, :, None, :] - start  # R x A x C x 1 x 3
         length = np.maximum((line**2).sum(-1), 1e-6)
         along = np.clip(((centers[:, None, None] - start) * line).sum(-1) / length, 0.0, 1.0)  # R x A x C x K
         nearest = start + along[..., None] * line
-        near = ((nearest - centers[:, None, None]) ** 2).sum(-1) <= now[:, None, None, :] ** 2
+        near = ((nearest - centers[:, None, None]) ** 2).sum(-1) <= radii[:, None, None, :] ** 2
         through = (near & up[:, None]).any(-1)  # R x A x C
         return np.asarray(np.where(through, smoked_fire_seen_chance(np.sqrt(length[..., 0])), 1.0))
 
@@ -2921,21 +2957,35 @@ class Level1Env:
         }
 
     def _sees_fires(self, players: np.ndarray[Any, Any], centre: Any, fire_area: Any, start: Any, kind: Any) -> Any:
-        """R x P x F: which of `players` see each fire: any of its flame points (`firesight.FLAME_POINTS`, spread over
-        the radius it has now) is in the sight of the player's area. A point in an area the nav mesh has under it is
-        judged by that area, so a wall or closed door hides a point behind it though the burning area reaches the player
-        through a door; a point over no area is judged by the fire's own."""
+        """R x P x F: which of `players` see each fire: the exact line from the eye to any of its flame points
+        (`firesight.FLAME_POINTS`, spread over the radius it has now, at the heights `FLAME_ENDS`) is clear, and that
+        point is in the view. Without the sight grid the areas decide: a point is judged by the area under it, or by
+        the fire's own where there is none."""
         hook, _ = self._grenade_hook()
         tick = int(self.batch.tick)
         table = [
             np.asarray(getattr(hook, name))
             for name in ("_fire_ticks", "_fire_spread", "_fire_start_radius", "_fire_radius")
         ]
-        _, radius = firesight.fire_extent(np, tick, start, kind, *table)  # R x F
+        burning, radius = firesight.fire_extent(np, tick, start, kind, *table)  # R x F
         rounds, fires = start.shape
         offsets = firesight.flame_offsets()
         points = np.broadcast_to(centre[:, :, None, :], (rounds, fires, len(offsets), 3)).copy()
         points[..., :2] += radius[:, :, None, None] * offsets[None, None]
+        # Smoke and flash judge the fire as a whole, by its centre.
+        passes = self._clear_of_smoke_and_flash(np.asarray(centre), FIRE_LOOK_STREAM)[:, players]
+        rises = np.asarray(firesight.FLAME_ENDS)
+        ends = np.repeat(points[:, :, :, None, :], len(rises), axis=3)
+        ends[..., 2] += rises
+        ends = ends.reshape(rounds, -1, 3)  # R x F * E x 3, E ends to a fire
+        inside = self._in_view(ends)[:, players].reshape(rounds, len(players), fires, -1)
+        passes = passes[..., None] & inside
+        wanted = np.zeros((rounds, len(self.batch.team), ends.shape[1]), bool)
+        wanted[:, players] = (passes & burning[:, None, :, None]).reshape(rounds, len(players), -1)
+        wanted &= np.asarray(self.batch.state["alive"])[:, :, None]
+        clear = self.batch.eyes_to_floor(ends, wanted, above=0.0)
+        if clear is not None:
+            return clear[:, players].reshape(inside.shape).any(-1)
         rects, heights, grid = self._area_lookup()
         under, covered, _ = area_under(np, points.reshape(-1, 3).astype(np.float64), rects, heights, grid)
         areas = np.where(
@@ -2946,8 +2996,7 @@ class Level1Env:
         mine = np.asarray(self.batch.state["area_index"])[:, players]  # R x P
         theirs = areas.reshape(rounds, 1, fires, len(offsets))
         in_sight = sight[mine[:, :, None, None], theirs] | (mine[:, :, None, None] == theirs)
-        # Smoke and flash judge the fire as a whole, by its centre, as before.
-        return in_sight.any(-1) & self._clear_of_smoke_and_flash(np.asarray(centre), FIRE_LOOK_STREAM)[:, players]
+        return (in_sight & passes[..., :: len(rises)]).any(-1)
 
     def _area_lookup(self) -> tuple[Any, Any, Any]:
         """The area rectangles, floor heights and cell grid that find the nav area under a point (`area_under`)."""
@@ -2960,17 +3009,31 @@ class Level1Env:
             )
         return self._area_tables
 
-    def _sees_points(self, players: np.ndarray[Any, Any], points: Any, point_area: Any) -> Any:
-        """R x P x K: which of `players` see each of `points` (in the areas `point_area`) now: the area table of the
-        explosives hook, and the eye's line through the smoke up and past the flash blindness
-        (`_clear_of_smoke_and_flash`), the one rule grenades are seen by as well."""
-        hook, _ = self._grenade_hook()
-        sight = self._grenade_tables(hook)["sight"]
-        area = np.asarray(self.batch.state["area_index"])[:, players]
-        target = np.asarray(point_area)
-        area_sees = sight[area[:, :, None], target[:, None, :]] | (area[:, :, None] == target[:, None, :])
-        clear = self._clear_of_smoke_and_flash(np.asarray(points), ITEM_LOOK_STREAM)[:, players]
-        return area_sees & clear
+    def _in_view(self, where: Any) -> np.ndarray[Any, Any]:
+        """R x A x C: which agent has each of the points `where` (R x C x 3) in its field of view, as grenades are seen
+        (`grenadeperception.in_view`). All of them without the fight, which keeps the views."""
+        own, positions = self.batch.hook_state[0], np.asarray(self.batch.state["positions"])
+        if "perceived.view_yaw" not in own:
+            return np.ones((*positions.shape[:2], where.shape[1]), bool)
+        return grenades.in_view(where, positions, np.degrees(np.asarray(own["perceived.view_yaw"], np.float64)))
+
+    def _sees_points(self, players: np.ndarray[Any, Any], points: Any, point_area: Any, lies: Any) -> Any:
+        """R x P x K: which of `players` see each of `points` (in the areas `point_area`) where a thing `lies` (R x K)
+        now: inside its view and by the exact line from the eye when the batch has the sight grid, else by the areas,
+        and past the dark, the smoke up and the flash blindness (`_clear_of_smoke_and_flash`), as grenades are
+        seen."""
+        throws = self._throws_hook()
+        wanted = np.zeros((*np.shape(self.batch.state["alive"]), np.shape(points)[1]), bool)
+        area, alive = np.asarray(self.batch.state["area_index"]), np.asarray(self.batch.state["alive"])
+        inside = self._in_view(np.asarray(points))
+        wanted[:, players] = (alive[:, :, None] & lies[:, None, :] & inside)[:, players]
+        clear = self.batch.eyes_to_floor(points, wanted)
+        if clear is None:
+            table = self._grenade_tables(self._grenade_hook()[0])["sight"] if throws else np.asarray(self.batch._vis)
+            clear = np.asarray(items_in_sight(table, area, np.asarray(point_area))) & inside
+        if throws or self.batch.low_light is not None:
+            clear = clear & self._clear_of_smoke_and_flash(np.asarray(points), ITEM_LOOK_STREAM, np.asarray(point_area))
+        return clear[:, players]
 
     def _fire_memory(self, team: int, looking: Any, start: Any, burning: Any, tick: int) -> tuple[Any, Any]:
         """R x P x F ticks and bools: when each player first saw or was told of each fire, and whether it knows it
@@ -3374,6 +3437,7 @@ class Level1Env:
                 smoke_radius=self.batch.smoke_radius,
                 smoke_life=self.batch.smoke_life_ticks,
                 smoke_density=cover.smoke_density,
+                dust=None if "dust" not in state else np.asarray(state["dust"])[r],
                 tick=now,
             )
             count, slots = where.shape[1:3]
@@ -3454,6 +3518,7 @@ class Level1Env:
                 smoke_radius=self.batch.smoke_radius,
                 smoke_life=self.batch.smoke_life_ticks,
                 smoke_density=cover.smoke_density,
+                dust=None if "dust" not in state else np.asarray(state["dust"])[r],
                 tick=tick,
             )
             depth[r] = depth_through(
@@ -3790,30 +3855,32 @@ class Level1Env:
     def _feed_items(self, before: dict[str, np.ndarray[Any, Any]]) -> None:
         """Each team's item memory after one tick of drops: a bot that sees where an agent dropped items this tick
         (a death or a swap) gets them as a drop it saw (its own when it swapped), then every living bot sees the
-        items in sight of its eye (`mapgen.sim.jaxdrops.items_in_sight`). Each bot counts the rounds it saw each agent
-        fire since it last saw that agent reload, by the same sight test, for the fill of a gun it saw dropped."""
+        items in sight of its eye (`_sees_points`). Each bot counts the rounds it saw each agent fire since it last saw
+        that agent reload, by the sight between players, for the fill of a gun it saw dropped."""
         after = self._world_items()
         items = ItemTables(*(after[ITEM + name] for name in ItemTables._fields))
         state = self.batch.state
         area, alive = np.asarray(state["area_index"]), np.asarray(state["alive"], bool)
         positions = np.asarray(state["positions"], np.float64)
-        vis = np.asarray(self.batch._vis)
-        if self._throws_hook():
-            sees = self._sees_points(np.arange(area.shape[1]), after[ITEM + "pos"], after[ITEM + "area"])
-        else:
-            sees = np.asarray(items_in_sight(vis, area, after[ITEM + "area"]))
-        watches = np.asarray(items_in_sight(vis, area, area))
+        lies = after[ITEM + "kind"] != FREE
+        sees = self._sees_points(np.arange(area.shape[1]), after[ITEM + "pos"], after[ITEM + "area"], lies)
+        # A bot sees the shots of the players it sees, and its own.
+        watches = np.asarray(state["pair_sight"]) | np.eye(area.shape[1], dtype=bool)
         own = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
         shots = np.asarray(own["gun_shots"], np.int64) if "gun_shots" in own else np.zeros(area.shape, np.int64)
         reloading = np.asarray(state["reloading"], bool) if "reloading" in state else np.zeros(area.shape, bool)
         fresh = (after[ITEM + "kind"] != FREE) & (
             (before[ITEM + "kind"] == FREE) | (after[ITEM + "pos"] != before[ITEM + "pos"]).any(axis=-1)
         )
-        # The agent that dropped each new item stood at its position.
+        # The agent that dropped each new item stood at its position. One that came back to life elsewhere in this tick
+        # is no longer near, and then no other one is taken for its owner.
         drops: dict[tuple[int, int], list[int]] = {}
+        near: set[tuple[int, int]] = set()
         for r, n in np.argwhere(fresh).tolist():
             gap = ((positions[r] - after[ITEM + "pos"][r, n]) ** 2).sum(axis=-1)
             drops.setdefault((r, int(np.argmin(gap))), []).append(n)
+            if gap.min() <= DROP_REACH**2:
+                near.add((r, int(np.argmin(gap))))
         for team in (LEARNER_TEAM, OPPONENT_TEAM):
             players = self._team_players(team)
             if players.size == 0:
@@ -3826,7 +3893,9 @@ class Level1Env:
             fired[watch & reloading[:, None, :]] = 0
             for (r, dropper), dropped in sorted(drops.items()):
                 for i, p in enumerate(players.tolist()):
-                    if visible[r, i, dropped[0]]:
+                    # A bot knows what it dropped itself, wherever it looks.
+                    own_drop = p == dropper and (r, dropper) in near
+                    if visible[r, i, dropped[0]] or (own_drop and alive[r, p]):
                         where = after[ITEM + "pos"][r, dropped[0]]
                         memory.see_drop(
                             r,
@@ -3836,7 +3905,7 @@ class Level1Env:
                             where=where,
                             now=self.time,
                             here=positions[r, p],
-                            own=p == dropper,
+                            own=own_drop,
                             rounds_seen_fired=int(fired[r, i, dropper]),
                         )
             memory.see_items(items, visible, positions[:, players], self.time)

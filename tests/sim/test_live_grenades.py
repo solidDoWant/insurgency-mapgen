@@ -14,11 +14,12 @@ from mapgen.sim.explosive_use import C4, EYE_HEIGHT, FLASH, FRAG, GONE_OFF, KIND
 from mapgen.sim.fireperception import RECENT_SECONDS, hearing_range
 from mapgen.sim.hullfield import build_field
 from mapgen.sim.jaxexplosives import LYING, JaxExplosives
-from mapgen.sim.level1env import Level1Env, Level1EnvError, Observation
+from mapgen.sim.level1env import GRENADE_LOOK_STREAM, LAUNCHER_LOOK_STREAM, Level1Env, Level1EnvError, Observation
 from mapgen.sim.level1learned import flat_input
-from mapgen.sim.settings import Concealment, PositionNoise
+from mapgen.sim.settings import Concealment, Darkness, PositionNoise
 from mapgen.sim.sightfield import grid_of
 from mapgen.sim.teamchannels import CHANNELS
+from mapgen.sim.weaponlights import CONE_FULL, FLASHLIGHT
 from tests.sim.test_hull_clip import _box_mesh
 from tests.sim.test_level1env import _config, _region_map, _tables
 
@@ -188,7 +189,7 @@ def _callouts(env: Level1Env, steps: int) -> list[tuple[float, bool]]:
 
 
 def test_a_teammates_callout_arrives_after_the_share_delay() -> None:
-    env = _env()
+    env = _env(low_light=None)  # in the dark a bot can miss the grenade
     _throw(env, thrower=2, target=3)  # in front of both learners
     called = _callouts(env, 12)
     first = min(t for t, heard in called if heard)
@@ -431,3 +432,63 @@ def test_a_teammate_calls_out_a_lying_charge() -> None:
     spot = np.asarray(next(h for h in env.batch.hooks if isinstance(h, JaxExplosives))._centers)[3]
     _charge(env, 2, spot, 3)  # in front of both learners
     assert any(heard for _, heard in _callouts(env, 12))
+
+
+def _in_light(light: float, miss: float = 1.0) -> Level1Env:
+    """Two rounds in areas of this light, where a target in total darkness is missed with the chance `miss`."""
+    areas = tuple(replace(a, light=light) for a in _region_map().areas)
+    config = _charge_env().config
+    config = replace(config, low_light=Darkness(miss_dark=miss))
+    env = Level1Env(replace(_region_map(), areas=areas), config, 3, explosive_tables=_tables())
+    env.batch.state["low_light_strength"] = np.ones_like(np.asarray(env.batch.state["low_light_strength"]))
+    return env
+
+
+def _chance_with_flashlight(yaw: float) -> float:
+    """The chance that a bot with a lit flashlight makes out a thing 160 units ahead of it when it looks to `yaw`."""
+    env = _in_light(1e-3)
+    spot = np.asarray(next(h for h in env.batch.hooks if isinstance(h, JaxExplosives))._centers)[0]
+    # Nearer, the thing on the floor is below the cone of a level lamp.
+    _stand(env, 0, _offset(spot, -160.0), yaw, 0)
+    if "view" in env.batch.state:
+        _set_state(env, "view", {0: (yaw, 0.0)})
+    _set_state(env, "siderail_on", {0: True})
+    _set_state(env, "siderail_kind", {0: FLASHLIGHT})
+    chance = env._chance_in_the_dark(np.broadcast_to(spot, (2, 1, 3)), np.zeros((2, 1), np.int32))
+    assert chance is not None
+    return float(chance[0, 0, 0])
+
+
+@pytest.mark.parametrize("thing", ["grenade", "charge"])
+def test_a_thing_that_lies_in_the_dark_is_missed_unless_a_flashlight_or_night_vision_shows_it(thing: str) -> None:
+    def seen(light: float, **state: Any) -> bool:
+        env = _in_light(light)
+        spot = np.asarray(next(h for h in env.batch.hooks if isinstance(h, JaxExplosives))._centers)[0]
+        if thing == "grenade":
+            _throw(env, thrower=2, target=0)
+        else:
+            _charge(env, 2, spot, 0)
+        _facing(env, 0, spot, area=0)
+        for key, value in state.items():
+            _set_state(env, key, {0: value})
+        known = np.asarray(env.observation().grenade_known)[:, 0].any(axis=-1)
+        assert known.all() == known.any()
+        return bool(known.all())
+
+    # Hardly any light: a map where no area has light plays no darkness.
+    dark = 1e-3
+    assert seen(300.0)
+    assert not seen(dark)
+    assert seen(dark, night_vision_order=True, night_vision_gear=True)
+    # The own flashlight gives most of the full light there.
+    assert _chance_with_flashlight(0.0) == pytest.approx(CONE_FULL / np.hypot(160.0, EYE_HEIGHT), abs=0.01)
+    assert _chance_with_flashlight(120.0) < 0.01, "the lamp shines the other way"
+
+
+def test_a_round_in_flight_is_as_easy_to_see_in_the_dark() -> None:
+    env = _in_light(1e-3)
+    where, area = np.zeros((2, 1, 3), np.float32), np.zeros((2, 1), np.int32)
+    world = {"where": where, "target": area, "live": np.ones((2, 1), bool)}
+    _facing(env, 0, where[0, 0], area=0)
+    assert np.asarray(env._seen_in(world, LAUNCHER_LOOK_STREAM))[:, 0].all()
+    assert not np.asarray(env._seen_in(world, GRENADE_LOOK_STREAM))[:, 0].any()

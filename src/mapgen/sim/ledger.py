@@ -77,6 +77,10 @@ IMPORTED_NOT_PLAYED: Final[dict[tuple[str, str], str]] = {
     ("round.capture_heal", "level1"): "every level 1 map has one stage, and its objective is None",
     ("sight.flashlight", "level2"): "darkness hides nobody there: level 2 has no position noise",
     ("sight.night_vision", "level2"): "darkness hides nobody there: level 2 has no position noise",
+    (
+        "sight.things_on_the_floor",
+        "level2",
+    ): "only level 1 calls it: the commander reads neither fires nor dropped items",
     ("w45.grenade_bounce", "level1"): "a throw is cooked to go off as it lands",
     ("w45.grenade_bounce", "level2"): "a throw is cooked to go off as it lands",
     ("w37.penetration", "level0"): "level 0 has one opposing body, so a round meets nobody behind it",

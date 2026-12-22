@@ -64,7 +64,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 import numpy as np
 
@@ -114,6 +114,28 @@ SMOKE_GROW_SECONDS: Final = 5.0
 SMOKE_EXPIRE_SECONDS: Final = 20.0
 DEFAULT_SMOKE_SECONDS: Final = SMOKE_EXPIRE_SECONDS + SMOKE_GROW_SECONDS
 DEFAULT_SMOKE_LIFE_TICKS: Final = round(DEFAULT_SMOKE_SECONDS / TICK)
+
+
+class Dust(NamedTuple):
+    """The sphere that blocks sight after an explosion: `radius` units for its first seconds, then over the last
+    `shrink` of its `seconds` in a straight line down to `end`, and then gone."""
+
+    radius: float
+    seconds: float
+    end: float
+    shrink: float
+
+
+# Static read of `CVisibilityBlockers::FireGameEvent` and `UpdateGrenadePositions` in the server library. It is the
+# engine's list of smoke clouds. The engine moves the radius every 0.25 s, the simulator at every tick.
+DUST: Final = {
+    "rocket": Dust(90.0, 4.0, 22.5, 3.5),
+    "frag": Dust(135.0, 5.0, 33.75, 4.0),
+    "c4": Dust(270.0, 4.0, 67.5, 3.0),
+    "fire": Dust(135.0, 25.0, 90.0, 3.0),
+}
+# A cloud's row says what it is. Row 0 is smoke.
+DUST_ROWS: Final = (Dust(0.0, 0.0, 0.0, 1.0), *DUST.values())
 DEFAULT_LAUNCHER_RANGE: Final = float(MAX_RANGE)
 # Height of a standing player's eye over the surface its sight starts from.
 # A command's state: not yet due; refused, or spent with no effect; used and waiting for its fuse; gone off.
@@ -176,31 +198,58 @@ def ticks(seconds: float) -> int:
     return round(seconds / TICK)
 
 
-def smoke_radii(xp: Any, until: Any, *, peak: float, tick: Any, life: int = DEFAULT_SMOKE_LIFE_TICKS) -> Any:
+def dust_of(kind: str, definition: str) -> int:
+    """The row of `DUST_ROWS` that an explosive of `kind` with this theater `definition` raises, 0 for none. A 40 mm
+    grenade raises the dust of a frag, and an incendiary grenade that of a molotov."""
+    if kind == "launcher":
+        kind = "rocket" if definition.startswith("rocket_") else "frag"
+    kind = "fire" if kind == "incendiary" else kind
+    return 1 + list(DUST).index(kind) if kind in DUST else 0
+
+
+def smoke_radii(
+    xp: Any, until: Any, *, peak: float, tick: Any, life: int = DEFAULT_SMOKE_LIFE_TICKS, dust: Any = None
+) -> Any:
     """C: the radius of each cloud at `tick`. A cloud grows in a straight line from `SMOKE_START_RADIUS` to `peak`
     over the first `SMOKE_GROW_SECONDS`, holds `peak`, and shrinks back over the last `SMOKE_GROW_SECONDS` of its
     `life` ticks. `until` is the tick the cloud ends at (the detonation tick plus `life` plus 1), so it started
-    `life + 1` ticks before it."""
+    `life + 1` ticks before it. `dust` (C) is each cloud's row of `DUST_ROWS`, 0 for
+    smoke."""
     ramp = max(ticks(SMOKE_GROW_SECONDS), 1)
     age = tick - (until - life - 1)
     left = until - tick
     share = xp.clip(xp.minimum(age, left) / ramp, 0.0, 1.0)
-    return SMOKE_START_RADIUS + (peak - SMOKE_START_RADIUS) * share
+    smoke = SMOKE_START_RADIUS + (peak - SMOKE_START_RADIUS) * share
+    if dust is None:
+        return smoke
+    full, _, end, shrink = xp.moveaxis(xp.asarray(DUST_ROWS, xp.float32)[dust], -1, 0)
+    shrunk = xp.clip(1.0 - (left - 1) * TICK / shrink, 0.0, 1.0)
+    return xp.where(dust > 0, full + (end - full) * shrunk, smoke)
 
 
 def smoke_blocks(
-    xp: Any, eyes: Any, centers: Any, until: Any, *, radius: float, tick: Any, life: int = DEFAULT_SMOKE_LIFE_TICKS
+    xp: Any,
+    eyes: Any,
+    centers: Any,
+    until: Any,
+    *,
+    radius: float,
+    tick: Any,
+    life: int = DEFAULT_SMOKE_LIFE_TICKS,
+    dust: Any = None,
 ) -> Any:
     """A x A: whether the line between two agents' eyes passes within a cloud still up at `tick`
-    (`tick < until`), the cloud being the sphere of `smoke_radii` with `radius` as its peak. `xp` is `numpy` or
-    `jax.numpy`; `eyes` is A x 3, `centers` C x 3 and `until` C."""
-    start = eyes[:, None, None, :]
-    line = eyes[None, :, None, :] - start
-    length = xp.maximum((line**2).sum(-1), 1e-6)
-    t = xp.clip(((centers[None, None, :, :] - start) * line).sum(-1) / length, 0.0, 1.0)
-    nearest = start + t[..., None] * line
-    now = smoke_radii(xp, until, peak=radius, tick=tick, life=life)
-    inside = ((nearest - centers[None, None, :, :]) ** 2).sum(-1) <= (now**2)[None, None, :]
+    (`tick < until`), the cloud being the sphere of `smoke_radii` with `radius` as its peak and its row of `dust`. `xp`
+    is `numpy` or `jax.numpy`; `eyes` is A x 3, `centers` C x 3 and `until` C."""
+    line = eyes[None] - eyes[:, None]  # A x A x 3
+    to_cloud = centers[None] - eyes[:, None]  # A x C x 3
+    length = xp.maximum((line**2).sum(-1), 1e-6)[..., None]
+    along = xp.einsum("abx,acx->abc", line, to_cloud)
+    t = xp.clip(along / length, 0.0, 1.0)
+    # The squared distance from each cloud's centre to the nearest point of the line, without that point itself.
+    apart = (to_cloud**2).sum(-1)[:, None, :] - t * (2.0 * along - t * length)
+    now = smoke_radii(xp, until, peak=radius, tick=tick, life=life, dust=dust)
+    inside = apart <= (now**2)[None, None, :]
     return (inside & (tick < until)[None, None, :]).any(-1)
 
 
@@ -416,6 +465,7 @@ class ExplosiveSettings:
         self.smoke_seconds, self.smoke_radius, self.launcher_range = smoke_seconds, smoke_radius, launcher_range
         definitions = {**DEFAULT_DEFINITIONS, **definitions}
         fact = [known[definitions[kind]] for kind in self.kinds]
+        self.dust = tuple(dust_of(kind, definitions[kind]) for kind in self.kinds)
         # A launcher round flies (`mapgen.sim.launcher_flight`): its values come from the launcher table, and the
         # launcher's own spread has no default, since the game's spread is not measured yet.
         # The shooter's aim error knob (degrees), one per agent (`mapgen.sim.jaxmotor.Level0Knobs.aim_spread`).
@@ -600,6 +650,7 @@ __all__ = [
     "ExplosiveCommand",
     "ExplosiveFeatures",
     "ExplosiveSettings",
+    "dust_of",
     "smoke_blocks",
     "smoke_radii",
 ]

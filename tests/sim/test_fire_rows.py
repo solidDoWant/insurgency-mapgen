@@ -81,7 +81,7 @@ def _light(
     env: Level1Env, offset: tuple[float, float, float], *, since: int = 0, elsewhere: bool = False, kind: int = FIRE
 ) -> None:
     """Start a fire `offset` from the first learner of every round `since` ticks ago, in the learner's area or
-    (`elsewhere`) in the next one."""
+    (`elsewhere`) in the next one. The learner looks at it."""
     state = env.batch.state
     position = np.asarray(state["positions"])[:, 0]
     area = np.asarray(state["area_index"])[:, 0]
@@ -94,6 +94,14 @@ def _light(
     areas[:, 0, 0] = (area + 1) % len(env.batch.geometry.ids) if elsewhere else area
     state["fire_center"], state["fire_start"], state["fire_area"] = (jnp.asarray(v) for v in (centre, start, areas))
     state["fire_kind"] = jnp.full_like(state["fire_kind"], kind)
+    yaw = float(np.arctan2(offset[1], offset[0]))
+    own = env.batch.hook_state[0]
+    own["perceived.view_yaw"] = np.array(own["perceived.view_yaw"])
+    own["perceived.view_yaw"][:, 0] = yaw
+    if "view" in state:
+        view = np.asarray(state["view"]).copy()
+        view[:, 0] = (np.degrees(yaw), 0.0)
+        state["view"] = jnp.asarray(view)
 
 
 def test_the_rows_are_absent_unless_switched_on_and_the_input_width_follows() -> None:

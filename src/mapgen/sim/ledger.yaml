@@ -471,7 +471,7 @@ rows:
   - id: sight.area_matrix
     rule: A wall, a crate, a vehicle or another solid prop blocks sight.
     source: model_choice
-    value: "One answer for each pair of nav areas up to 4,096 units apart: they see each other if one of 25 lines between five eye points of each is clear on the collision mesh, static props included. The coarse sight step, rocket flight, flash, seen impacts, seen fire and seen items read it. A map with solid props whose models are not found is refused."
+    value: "One answer for each pair of nav areas up to 4,096 units apart: they see each other if one of 25 lines between five eye points of each is clear on the collision mesh, static props included. With a sight field nothing that a bot sees reads it. Without one, players, grenades, fires and dropped items do. The spot of a flashlight (`bot.notices_light`) and the place from which a scripted bot shoots at a cache always do. A map with solid props whose models are not found is refused."
     implemented_at: [mapgen.sim.map.SimMap.with_ray_visibility]
     engine_check: none
     parity_case: unguarded
@@ -480,7 +480,7 @@ rows:
   - id: sight.walls
     rule: If no wall, floor or cover is on the line between their eyes, two players see each other. The nav area they stand in does not matter.
     source: model_choice
-    value: "The line runs from eye to eye, each at the height of its stance, through the sight field of the collision mesh: 8-unit cells, each a column of 4-unit boxes that are solid or open. Player clip is not in it, and terrain that only the mover walks through is. The line is the same in both directions. A solid taller than the field and an upright terrain wall block it too (`collision.walls`). No table decides. A solid thinner than a cell fills the boxes that its middle passes through, also at an angle to the grid, and a solid with one side missing is closed. Known difference from the mesh, measured with rays on about 6,000 random lines a map. Lines under 800 units: on ministry_coop 0.20% of the lines through real walls are open (1.44% before thin walls were filled) and 2.85% of the clear lines are shut (2.55%); on market_coop 0.44% (1.00%) and 4.21% (3.70%). Lines of 800 to 2,500 units: ministry_coop 0.04% open and 9.41% shut (7.43%), market_coop 0.18% and 9.09% (8.00%). A real wall still blocks when the line moves 8 units aside and 4 up or down. A gap of 16 units in a thin wall at 15 to 45 degrees to the grid is open for 0.78 to 0.94 of the lines. At a doorway of 32 to 64 units in a wall of 2 or 4 units at such an angle, 5.0% to 8.7% of the clear lines are shut (1.0% to 3.2% before). Not measured again since: standing pairs in 78 random regions of 13 stock maps, where the field showed 5.8% of the hidden pairs and missed 2.0% of the visible ones."
+    value: "The line runs from eye to eye, each at the height of its stance, through the sight field of the collision mesh: 8-unit cells, each a column of 4-unit boxes that are solid or open. Player clip is not in it, and terrain that only the mover walks through is. The line is the same in both directions. A solid taller than the field and an upright terrain wall block it too (`collision.walls`). No table decides. A solid thinner than a cell fills the boxes that its middle passes through, also at an angle to the grid, and a solid with one side missing is closed. Known difference from the mesh, measured with rays on about 6,000 random lines a map. Lines under 800 units: on ministry_coop 0.20% of the lines through real walls are open (1.44% before thin walls were filled) and 2.85% of the clear lines are shut (2.55%); on market_coop 0.44% (1.00%) and 4.21% (3.70%). Lines of 800 to 2,500 units: ministry_coop 0.04% open and 9.41% shut (7.43%), market_coop 0.18% and 9.09% (8.00%). A real wall still blocks when the line moves 8 units aside and 4 up or down. A gap of 16 units in a thin wall at 15 to 45 degrees to the grid is open for 0.78 to 0.94 of the lines. At a doorway of 32 to 64 units in a wall of 2 or 4 units at such an angle, 5.0% to 8.7% of the clear lines are shut (1.0% to 3.2% before). Not measured again since: standing pairs in 78 random regions of 13 stock maps, where the field showed 5.8% of the hidden pairs and missed 2.0% of the visible ones. On 830 recorded bullet hits by stock bots on people (60 maps, line from the bullet's start to the victim's eye), also before thin walls were filled, it disagreed with the mesh on 73: it blocked 58 of the 729 lines that are clear in the mesh (8.0%) and opened 15 of the 101 that are not. That field had no doors, and why it blocked the 58 was not looked at."
     implemented_at: [mapgen.sim.sightfield.lines_clear]
     engine_check: none
     parity_case: sight_same_area
@@ -523,6 +523,15 @@ rows:
     used_by: [level1]
     switch: {level1: position_noise.concealment}
     owner: "#50: measured from the recorded rounds, as the owner chose (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds the two parts that are not."
+  - id: sight.things_on_the_floor
+    rule: A bot sees a fire or a dropped item inside its field of view when no wall or cover is on the line from its eye. It has seen the shots of the players it saw.
+    source: model_choice
+    value: "The line runs through the sight field (`sight.walls`) and ends a cell before the thing: 4 units over the floor for an item, a grenade or a charge. A fire has 13 flame points over its burn radius, each with two ends, 36 and 66 units over the floor (the flames are 72 units tall), and one clear line to any of them is enough, so a waist-high wall rarely hides a fire. A closed door hides the points behind it. The field of view is 90 degrees to all of these. A bot knows what it dropped itself wherever it looks. It hears a fire from all sides. For the rounds left in a dropped gun a bot counts the shots of the players it saw at that tick, with its view cone and smoke. Only level 1 plays this, so there is no second level to compare: level 2's commander reads neither fires nor dropped items, and its code sees none by itself. Not measured in the game."
+    implemented_at: [mapgen.sim.jaxbatch.JaxBatch.eyes_to_floor]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    owner: "#4270"
   - id: sight.position_noise
     rule: A player's idea of where a seen enemy or a seen shot is has an error that grows with the range. A seen shot's time is also off a little.
     source: model_choice
@@ -547,7 +556,7 @@ rows:
     source: engine
     value: "The cone is 90 degrees wide in an attack and 150 degrees at rest, to both sides of the view that level 0 turns. Height does not count. Source: the cvars `bot_vis_fov_attack_base` and `bot_vis_fov_idle_base` in the game library. The game has factors for easy (0.95), hard (1.05) and impossible (1.1). Our servers set difficulty 1, which is taken to be normal: it has no factor. In the game the narrow cone holds while `CINSWeapon::IsAttacking` is true: from a shot until a time that the weapon keeps, taken to be that of its next possible shot (static read; the name of that field is not confirmed). Here it holds in the tick after a shot, so a slow gun gets the wide cone back sooner than in the game. A bot that no motor drives looks to all sides. Level 0 plays no cone: its target comes from the order. A scripted bot starts a life with its view to the side of its living enemies (a choice of the model: a spawn point faces the map). Where it turns with nobody in sight is row `sight.turns`."
     implemented_at: [mapgen.sim.jaxbatch.JaxBatch._sight]
-    engine_check: none
+    engine_check: tests/sim/test_view_cone.py::test_the_cones_are_the_ones_read_from_the_game
     parity_case: unguarded
     used_by: [level1, level2]
     owner: "#4205"
@@ -573,7 +582,7 @@ rows:
   - id: sight.darkness
     rule: A target in a dark area is missed more often and seen with a larger position error. The effect is zero at full light. The game's own bots do not see worse in the dark, but aim worse (row `stock_bot.aim`).
     source: placeholder
-    value: "Not measured. Full light at level 300. In total darkness a 0.5 miss chance and, with `position_noise` on, 20 units of position error, both times the round's strength: training draws it from 0 to 1 for each round, an exam plays 0.5. Level 0 has no position error, and no lights yet. A missed target is not known, not remembered and not shot at. The draw holds for 2 s (`mapgen.sim.sight.LOOK_SECONDS`). On by default (`low_light`); a map where no area has light plays without. All 13 stock maps have light data (`mapgen.sim.lighting`: lights, sun and sky, without bounced light and texture lights, so rooms can be too dark). The recorded rounds give no value for the strength and do not show that darkness has no effect. A fit over 13,140 sightings gives a factor of 1.07 (95% range 0.95 to 1.18) on the rate of first shots in total darkness against full light, and the middle sideways miss is 24.4 units against 24.3. But that light is the level of the nav area nearest to the enemy, which hardly says how dark a place looks: a flashlight is on in 19% of the sightings in the darkest areas and in 13% in full light. How many sightings were in the dark is not counted."
+    value: "Not measured. Full light at level 300. In total darkness a 0.5 miss chance and, with `position_noise` on, 20 units of position error, both times the round's strength: training draws it from 0 to 1 for each round, an exam plays 0.5. Level 0 has no position error, and no lights yet. A missed target is not known, not remembered and not shot at. The draw holds for 2 s (`mapgen.sim.sight.LOOK_SECONDS`). At level 1 the same chance holds for a lying grenade, a charge and a dropped item in the area's light. There only the viewer's own flashlight adds light. Not for a fire, a round in flight or its impact: they make their own light. On by default (`low_light`); a map where no area has light plays without. All 13 stock maps have light data (`mapgen.sim.lighting`: lights, sun and sky, without bounced light and texture lights, so rooms can be too dark). The recorded rounds give no value for the strength and do not show that darkness has no effect. A fit over 13,140 sightings gives a factor of 1.07 (95% range 0.95 to 1.18) on the rate of first shots in total darkness against full light, and the middle sideways miss is 24.4 units against 24.3. But that light is the level of the nav area nearest to the enemy, which hardly says how dark a place looks: a flashlight is on in 19% of the sightings in the darkest areas and in 13% in full light. How many sightings were in the dark is not counted."
     implemented_at: [mapgen.sim.settings.Darkness]
     engine_check: none
     parity_case: sight_in_darkness
@@ -1803,7 +1812,7 @@ rows:
   - id: c4.seen
     rule: "A bot of either team sees a charge that lies in its view, and a teammate calls it out."
     source: model_choice
-    value: "level 1, with `live_grenades`: a seen row of kind `c4`, by the sight test of a lying grenade (walls on the line from the eye, field of view, smoke, flash). Darkness and distance do not count, as for a grenade. The age stays 0 and the row does not name the owner, because a player can tell neither. The landing is heard like that of a grenade. Level 0 has no rows for grenades or charges: level 1 orders it away. A scripted bot flees neither a grenade nor a charge. The game's own bots do: one that catches sight of a grenade or a charge within its damage radius runs to cover for at most 15 s (static read of `CINSBotTacticalMonitor::OnSight`). That is not played here yet."
+    value: "level 1, with `live_grenades`: a seen row of kind `c4`, by the sight test of a lying grenade (walls on the line from the eye, field of view, smoke, flash, darkness by row `sight.darkness`). Distance does not count, as for a grenade. The age stays 0 and the row does not name the owner, because a player can tell neither. The landing is heard like that of a grenade. Level 0 has no rows for grenades or charges: level 1 orders it away. A scripted bot flees neither a grenade nor a charge. The game's own bots do: one that catches sight of a grenade or a charge within its damage radius runs to cover for at most 15 s (static read of `CINSBotTacticalMonitor::OnSight`). That is not played here yet."
     implemented_at: [mapgen.sim.level1env.Level1Env.charges_seen]
     engine_check: none
     parity_case: none
@@ -1914,6 +1923,15 @@ rows:
     used_by: [level1]
     switch: {level1: stage.features.explosives.smoke}
     owner: "#4025"
+  - id: w49.explosion_dust
+    rule: "An explosion raises dust that hides players for a few seconds, by the rules of smoke: stock bots see nothing through it, our bots see less the deeper it is."
+    source: engine
+    value: "A sphere around the blast, gone at the end of its life. Rocket: 90 units, 4 s, over the last 3.5 s down to 22.5. Frag and 40 mm grenade: 135 units, 5 s, over the last 4 s down to 33.75. C4 and IED: 270 units, 4 s, over the last 3 s down to 67.5. Molotov and incendiary: 135 units, 25 s, over the last 3 s down to 90. Static read of the list of sight blockers (`CVisibilityBlockers`). Between two standing players with the blast on the floor halfway, a rocket hides for 1.6 s here. In the game a stock bot saw again 1.70 to 1.97 s after an AT4 (8 tries), and it never lost sight with the blast 200 units beside the line (4 tries). The game moves the radius only every 0.25 s. A frag hides for 3.6 s here. In the game the bot saw again after a median of 3.79 s (8 tries): 6 of them 0.06 to 0.28 s later than this rule, 2 of them 0.63 and 1.11 s later. The other rows are a prediction, not measured: on the same line a C4 hides for 4 s. How deep a person sees into this dust is not measured, so our bots use the value of smoke. A round holds at least 8 dust clouds at once, and a new one takes the place of the oldest. In play wherever the smoke switch is on."
+    implemented_at: [mapgen.sim.explosive_use.dust_of]
+    engine_check: tests/sim/test_dust.py::test_an_at4_hides_a_standing_target_for_as_long_as_in_the_game
+    parity_case: unguarded
+    used_by: [level1, level2]
+    owner: "#4345"
   - id: perception.smoke_concealment
     rule: "Our bots perceive smoke by depth, as players do: they partly see into and out of it. The engine blocker has the same life, and it is hard for stock bots only."
     source: human_trace

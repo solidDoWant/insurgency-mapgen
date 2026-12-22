@@ -12,7 +12,7 @@ import pytest
 from mapgen.sim import explosives, grenadeenv
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
-from mapgen.sim.explosive_use import C4, NOTHING, ExplosiveFeatures, ticks
+from mapgen.sim.explosive_use import C4, DUST, DUST_ROWS, NOTHING, ExplosiveFeatures, ticks
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import DeviceState, JaxBatch, device_tree
 from mapgen.sim.jaxexplosives import BODY_SHARE, HIT, LYING, NO_CHARGE, SET_OFF, JaxExplosives
@@ -33,7 +33,7 @@ WALL = (100.0, -100.0, 0.0, 116.0, 100.0, 200.0)
 
 @functools.cache
 def _started(
-    boxes: tuple[tuple[float, ...], ...] = (), hold: bool = False
+    boxes: tuple[tuple[float, ...], ...] = (), hold: bool = False, smoke: bool = False
 ) -> tuple[JaxBatch, dict[str, Any], dict[str, Any]]:
     """The owner of one C4, a mate and an enemy on the strip of nav areas, after the first tick."""
     sim: SimMap = _strip()
@@ -42,7 +42,7 @@ def _started(
         explosives.build_tables(sim, _box_mesh([FLOOR])),
         [{"c4": 1, "frag": 1}, {}, {}],
         [],
-        features=ExplosiveFeatures(frag=True, c4=True, fuse_timing=True),
+        features=ExplosiveFeatures(frag=True, c4=True, fuse_timing=True, smoke=smoke),
         policy_throws=True,
         charge_hold=hold,
     )
@@ -63,9 +63,13 @@ class World:
     """One round from its first tick on, with the players held where the test puts them."""
 
     def __init__(
-        self, places: dict[int, float] | None = None, boxes: tuple[tuple[float, ...], ...] = (), hold: bool = False
+        self,
+        places: dict[int, float] | None = None,
+        boxes: tuple[tuple[float, ...], ...] = (),
+        hold: bool = False,
+        smoke: bool = False,
     ) -> None:
-        self.batch, began, own = _started(boxes, hold)
+        self.batch, began, own = _started(boxes, hold, smoke)
         self.batch.tick, self.batch.state, self.batch.hook_state[0] = (
             1,
             DeviceState(dict(began)),
@@ -294,6 +298,25 @@ def test_a_thrown_charge_lands_near_its_target_and_leaves_the_hand_free() -> Non
     world.batch.state["throw_request_kind"] = jnp.asarray([[0, -1, -1]])
     world.step()
     assert int(np.asarray(world.own["count"])[0, OWNER, 0]) == 0
+
+
+def test_a_charge_raises_dust_when_it_goes_off_and_not_when_it_lands() -> None:
+    world = World({OWNER: float(_strip().areas[0].center[0])}, smoke=True)
+    world.batch.state["throw_request_kind"] = jnp.asarray([[C4, -1, -1]])
+    world.batch.state["throw_request_area"] = jnp.asarray([[_strip().areas[0].id, -1, -1]])
+    world.step(ticks(grenadeenv.CHARGE_RELEASE) + ticks(2.0))
+    assert world.charge() == LYING
+    assert not np.asarray(world.batch.state["dust"]).any()
+    where = np.asarray(world.own["charge_at"])[0, OWNER]
+    world.trigger()
+    world.step(DRAW_TICKS + FUSE_TICKS + 1)
+    seconds = DUST["c4"].seconds
+    dust = np.asarray(world.batch.state["dust"])[0]
+    assert [DUST_ROWS[row] for row in dust[dust > 0]] == [DUST["c4"]]
+    np.testing.assert_allclose(np.asarray(world.batch.state["smoke_center"])[0][dust > 0], [where], atol=1e-3)
+    assert (
+        abs(int(np.asarray(world.batch.state["smoke_until"])[0][dust > 0][0]) - world.batch.tick - ticks(seconds)) <= 1
+    )
 
 
 def test_a_press_ordered_right_after_the_throw_waits_for_the_trigger_only() -> None:

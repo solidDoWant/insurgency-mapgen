@@ -82,12 +82,14 @@ def require_walls(sim_map: SimMap, hull_field: Any = None) -> None:
 
 class Smoke(NamedTuple):
     """The smoke clouds in play: centres (C x 3), the tick each clears (`until`, C), the peak radius and the life of
-    a cloud in ticks (`mapgen.sim.explosive_use.smoke_radii`)."""
+    a cloud in ticks (`mapgen.sim.explosive_use.smoke_radii`), and which clouds are dust (`dust`, C rows of
+    `mapgen.sim.explosive_use.DUST_ROWS`; None with no dust in play)."""
 
     centers: Any
     until: Any
     radius: float
     life: int
+    dust: Any = None
 
 
 class Fire(NamedTuple):
@@ -158,7 +160,9 @@ def held_draws(key: Any, stream: int, shape: tuple[int, ...], tick: Any) -> jax.
 def smoke_hides(xp: Any, eyes: Any, smoke: Smoke, tick: Any) -> Any:
     """N x N: whether a smoke cloud up at `tick` lies on the line between two of the points `eyes` (N x 3).
     `xp` is `numpy` or `jax.numpy`."""
-    return smoke_blocks(xp, eyes, smoke.centers, smoke.until, radius=smoke.radius, tick=tick, life=smoke.life)
+    return smoke_blocks(
+        xp, eyes, smoke.centers, smoke.until, radius=smoke.radius, tick=tick, life=smoke.life, dust=smoke.dust
+    )
 
 
 def flash_passes(flash: Flash, tick: Any, key: Any) -> jax.Array:
@@ -182,6 +186,7 @@ def cover_chance(
         smoke_radius=None if smoke is None else smoke.radius,
         smoke_life=1 if smoke is None else smoke.life,
         smoke_density=cover.smoke_density,
+        dust=None if smoke is None else smoke.dust,
         tick=tick,
     )
     return jnp.exp(-cover.miss_per_depth * hidden * depth_through(jnp, eyes, targets, **volumes))

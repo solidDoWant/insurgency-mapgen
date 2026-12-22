@@ -101,11 +101,16 @@ def visible(
 ) -> np.ndarray[Any, np.dtype[np.bool_]]:
     """R x A x C: agent `a` sees live grenade `c`. `where` is R x C x 3, `positions` R x A x 3, `yaw` R x A (degrees,
     the view), `area_sees` R x A x C (the observer's area is in sight of the grenade's area, or the same)."""
+    return np.asarray(live[:, None, :] & alive[:, :, None] & area_sees & in_view(where, positions, yaw))
+
+
+def in_view(where: Any, positions: Any, yaw: Any) -> np.ndarray[Any, np.dtype[np.bool_]]:
+    """R x A x C: the thing at `where` (R x C x 3) is inside the field of view of each agent at `positions` (R x A x 3)
+    that looks along `yaw` (R x A, degrees), or right under it."""
     delta = where[:, None, :, :2] - positions[:, :, None, :2]
     bearing = np.degrees(np.arctan2(delta[..., 1], delta[..., 0]))
     off = np.abs((bearing - yaw[:, :, None] + 180.0) % 360.0 - 180.0)
-    inside = (off <= FIELD_OF_VIEW / 2) | (np.linalg.norm(delta, axis=-1) == 0.0)
-    return np.asarray(live[:, None, :] & alive[:, :, None] & area_sees & inside)
+    return np.asarray((off <= FIELD_OF_VIEW / 2) | (np.linalg.norm(delta, axis=-1) == 0.0))
 
 
 def _first(order_key: Any, mask: Any) -> tuple[Any, Any]:
