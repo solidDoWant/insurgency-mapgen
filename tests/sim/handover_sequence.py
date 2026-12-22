@@ -39,8 +39,9 @@ EXPLAINED = 0.1
 GATE_CONFIG = Path(__file__).parents[2] / "trainer" / "config.yaml"
 TINY = {
     "hidden": 8,
-    # Enough that each earlier stage of a mix has five episodes at the gate's rehearsal share.
-    "rollout_episodes": 64,
+    # Enough that each earlier stage of a mix has 32 episodes: some skills pay for hits alone, and with 8 episodes an
+    # untrained bot may hit nothing in all of them. Then they all pay the same, and there is nothing to explain.
+    "rollout_episodes": 256,
     "exam_episodes": 4,
     "episode_seconds": 3.0,
     "critic_warmup_iterations": 2,
