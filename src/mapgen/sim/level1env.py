@@ -251,7 +251,7 @@ class Level1Config:
     # When set, the observation has the seconds since the last hit too (`HealthNoise`). The health is one bit anyway.
     health_noise: HealthNoise | None = None
     # The skill knobs of what teammates tell each other: the noise on a marked position, and whether and how late a
-    # sighting is called out (`mapgen.sim.skillknobs.TeamSkills`). The default plays as before.
+    # sighting is called out (`mapgen.sim.skillknobs.TeamSkills`). By default some sightings are never called out.
     team_skills: TeamSkills = DEFAULT_TEAM_SKILLS
     # When set, the enemy positions the bots observe carry an error (`mapgen.sim.settings.PositionNoise`) that
     # also grows with the seconds since the enemy was last seen; off, the last seen position is exact.
@@ -521,7 +521,8 @@ class Observation(NamedTuple):
     # `CHANNELS.position_period`, after `CHANNELS.position_delay`, with noise), 0 before the first callout.
     ally_position: Any  # x 3
     ally_alive: Any
-    ally_sees_enemy: Any  # a sighting that reached the learner `CHANNELS.sighting_delay` ago; false for a dead teammate
+    # A teammate's sighting that was called out, as late as the call (`TeamSkills`); false for a dead teammate.
+    ally_sees_enemy: Any
     ally_mask: Any
     # R x L x E (E opponents): what learner i last saw of the enemies, newest sighting first. The position is
     # relative to learner i and zero in an empty slot; `enemy_seen_ago` is game seconds and 0 in an empty slot.
@@ -714,6 +715,8 @@ class _Snapshot(NamedTuple):
     sees: Any
     sees_grenade: Any = None  # R x P: the agent sees a live grenade
     deaths: Any = None  # R x P: how often each player has died by this tick
+    # 2 x R x P: the draws of the sighting under way, for whether it is called out and how late.
+    call: Any = None
 
 
 class OwnState(NamedTuple):
@@ -1432,6 +1435,11 @@ class Level1Env:
         if config.voice_lines:
             self._voice = VoiceLog(*np.asarray(self.batch.state["alive"]).shape)
         self._history: list[_Snapshot] = []
+        # D x R x P, a ring over the ticks a callout can still take: slot `t % D` holds `t` for a player whose sighting
+        # reaches its team at tick `t`. Any other value in a slot is an old one.
+        skills = config.team_skills
+        longest = round((skills.callout_delay + skills.callout_jitter) / TICK)
+        self._callouts = np.full((longest + 1, *np.asarray(self.batch.state["alive"]).shape), -1, np.int64)
         # R x P: how often each player has died since the env began, also when a respawn followed.
         self.death_counts = np.zeros(np.asarray(self.batch.state["alive"]).shape, np.int32)
         # R x P: who killed each player that died in the last step, -1 for none (set by `step`).
@@ -1789,8 +1797,13 @@ class Level1Env:
         state, tick = self.batch.state, int(self.batch.tick)
         memory = self.batch.hook_state[self.batch.hooks.index(self._memory)]
         team = np.asarray(self.batch.team)
-        seen = np.asarray(memory["last_tick"]) == tick  # R x P x P: player i sees player j now
-        sees = (seen & (team[:, None] != team[None, :])[None]).any(axis=-1)
+        sees = self._sighted(np.asarray(memory["last_tick"]), team, tick)
+        # A sighting keeps the draws of the tick it began on for as long as it lasts.
+        call = np.random.default_rng(np.random.SeedSequence([self.seed, 5, tick])).random((2, *sees.shape))
+        if self._history:
+            last = self._history[-1]
+            call = np.where(last.sees & last.alive, last.call, call)
+        self._call_out(tick, sees & np.asarray(state["alive"]), call)
         grenade = None
         if self.config.live_grenades:
             grenade = self._grenade_sight()[1].any(axis=-1)
@@ -1806,17 +1819,23 @@ class Level1Env:
                 sees,
                 grenade,
                 self.death_counts.copy(),
+                call,
             )
         )
         if self._hints is not None:
             self._take_hints(tick)
         reach = max(
             CHANNELS.position_period + CHANNELS.position_delay,
-            self.config.team_skills.callout_delay + self.config.team_skills.callout_jitter,
+            CHANNELS.sighting_delay,
             CHANNELS.kill_feed_delay,
         )
         keep = tick - round((reach + 1.0) / TICK)
         self._history = [h for h in self._history if h.tick >= keep or h is self._history[-1]]
+
+    def _sighted(self, last_seen: np.ndarray[Any, Any], team: np.ndarray[Any, Any], tick: int) -> np.ndarray[Any, Any]:
+        """R x P: whether each player sees an enemy now, from the tick each player last saw each other player."""
+        seen = last_seen == tick  # R x P x P: player i sees player j now
+        return np.asarray((seen & (team[:, None] != team[None, :])[None]).any(axis=-1))
 
     def _feed_deaths(self, tick: int) -> np.ndarray[Any, Any]:
         """R: the enemy deaths the kill feed shows at `tick`: those up to `kill_feed_delay` before."""
@@ -1856,7 +1875,7 @@ class Level1Env:
         now = int(self.batch.tick)
         rounds, count = alive.shape
         skills = self.config.team_skills
-        sees_enemy = np.broadcast_to(self._called_sightings(team, players, now)[:, None, :], ally.shape) & ally
+        sees_enemy = np.broadcast_to(self._called_sightings(players, now)[:, None, :], ally.shape) & ally
         # The place each teammate called out last: sampled every `position_period`, there after `position_delay`.
         call = int(np.floor((now * TICK - CHANNELS.position_delay) / CHANNELS.position_period + 1e-9))
         relative = np.zeros((rounds, count, count, 3), np.float32)
@@ -1871,29 +1890,19 @@ class Level1Env:
             "ally_sees_enemy": jnp.asarray(sees_enemy),
         }
 
-    def _called_sightings(self, team: int, players: np.ndarray[Any, Any], now: int) -> np.ndarray[Any, Any]:
-        """R x L: whether each teammate's sighting has been called out and has reached the others. A sighting is
-        told with the chance `callout_chance` and arrives after the teammate's delay, `callout_delay` plus or
-        minus `callout_jitter`. Both are drawn once per call window and teammate."""
+    def _call_out(self, tick: int, sees: np.ndarray[Any, Any], call: np.ndarray[Any, Any]) -> None:
+        """Note when each sighting of this tick (R x P) reaches the team. A sighting, from when an enemy comes into
+        sight until none is in sight, is told with the chance `callout_chance`, and each of its moments arrives
+        `callout_delay` plus or minus `callout_jitter` later. `call` (2 x R x P) holds the sighting's two draws."""
         skills = self.config.team_skills
-        if skills.callout_chance >= 1.0 and skills.callout_jitter == 0.0:
-            told = self._snapshot_at(now - round(skills.callout_delay / TICK)) or self._history[0]
-            return np.asarray(told.sees[:, players] & told.alive[:, players])
-        rounds = self._history[0].alive.shape[0]
-        # One draw of the delay offsets and the call chances per call window, shared by every tick of it, so a held
-        # sighting neither flickers nor changes its delay inside a window.
-        window = int(now * TICK / CHANNELS.position_period)
-        draw = np.random.default_rng(np.random.SeedSequence([self.seed, 5, team, window]))
-        shape = (rounds, len(players))
-        delays = skills.callout_delay + skills.callout_jitter * (2.0 * draw.random(shape) - 1.0)
-        gate = draw.random(shape) < skills.callout_chance
-        ticks = np.asarray([h.tick for h in self._history])
-        # The newest snapshot at or before each cell's tick, the first one when none is old enough.
-        want = now - np.rint(delays / TICK).astype(np.int64)
-        index = np.maximum(np.searchsorted(ticks, want, side="right") - 1, 0)
-        sees = np.stack([np.asarray(h.sees)[:, players] & np.asarray(h.alive)[:, players] for h in self._history])
-        heard = sees[index, np.arange(rounds)[:, None], np.arange(len(players))[None, :]]
-        return np.asarray(heard & gate)
+        rounds, players = np.nonzero(sees & (call[0] < skills.callout_chance))
+        delays = skills.callout_delay + skills.callout_jitter * (2.0 * call[1, rounds, players] - 1.0)
+        due = tick + np.rint(delays / TICK).astype(np.int64)
+        self._callouts[due % len(self._callouts), rounds, players] = due
+
+    def _called_sightings(self, players: np.ndarray[Any, Any], now: int) -> np.ndarray[Any, Any]:
+        """R x L: whether a sighting that each teammate called out reaches the others now."""
+        return np.asarray(self._callouts[now % len(self._callouts)][:, players] == now)
 
     def _throws_hook(self) -> bool:
         """Whether the stage has the explosives hook, whose sight table, smoke and flash the item sight test uses."""

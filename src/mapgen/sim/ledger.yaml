@@ -322,13 +322,13 @@ rows:
     owner: "#4026"
   - id: sight.position_noise
     rule: A player's idea of where a seen enemy or a seen shot is has an error that grows with the range. A seen shot's time is also off a little.
-    source: placeholder
-    value: "Standard deviation 4 units plus 0.02 units per unit of range. A seen shot's time is off by 0.1 s. Add 20 units per second since the enemy was last seen. No source exists yet. The human traces hold no mark or sight events. So the noise on a marked position and the time error of a seen shot cannot be taken from them. Do not read these numbers as measured. Geometry: about 0.09 degrees per pixel at the screen centre at 1,280 px, with an assumed 90 degree field of view. Off by default. A level-1 run turns it on with `position_noise` in its `level1:` mapping."
+    source: model_choice
+    value: "Operator picks, not measurements, and free to change. Standard deviation 4 units plus 0.02 units per unit of range. A seen shot's time is off by 0.1 s. Add 20 units per second since the enemy was last seen. Geometry: about 0.09 degrees per pixel at the screen centre at 1,280 px, with an assumed 90 degree field of view. Off by default. A level-1 run turns it on with `position_noise` in its `level1:` mapping."
     implemented_at: [mapgen.sim.settings.PositionNoise]
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#4026, #4029"
+    owner: "#4209: signed as a model choice"
   - id: sight.enemy_memory
     rule: A bot remembers where it last saw an enemy for a limited time, then forgets it.
     source: model_choice
@@ -569,7 +569,7 @@ rows:
   - id: sound.callout_ranges
     rule: "A teammate's callout carries by voice or by radio, and an enemy can hear a voice."
     source: placeholder
-    value: "Operator report. A friendly voice carries 1,300 units, at 0.8 volume with no line of sight. Radio carries 6,000 units. An enemy hears 550 units, at 0.1 volume with no line of sight. Bots relay by radio at 1,500 units. None of this is played yet. The knobs `team.callout_chance`, `team.callout_delay` and `team.callout_jitter` stay placeholders. No source exists yet. The human traces hold no callout events. The delay is a person's reaction plus the speech."
+    value: "Operator report. A friendly voice carries 1,300 units, at 0.8 volume with no line of sight. Radio carries 6,000 units. An enemy hears 550 units, at 0.1 volume with no line of sight. Bots relay by radio at 1,500 units. None of this is played yet. The row `perception.callout_habits` holds how often and how late a sighting is called out."
     implemented_at: [mapgen.sim.skillknobs.TeamSkills]
     engine_check: none
     parity_case: none
@@ -584,10 +584,19 @@ rows:
     parity_case: none
     used_by: [level1]
     owner: "#50: signed as one bit, unhurt or hurt (row `perception.own_health_bit`)"
+  - id: perception.callout_habits
+    rule: "A teammate's sighting is not always called out, a call takes a varying time, and a marked place is not exact."
+    source: model_choice
+    value: "Operator picks, not measurements, and free to change. `team.callout_chance` 0.5. `team.callout_delay` 1.5 s with `team.callout_jitter` 1.5 s, so a call arrives after 0 to 3 s. Chance and delay are drawn once for each sighting. A sighting starts with the first enemy in sight and ends with the last. `team.mark_noise` 128 units on each coordinate. A chance of 1 with a jitter of 0 gives the exact channel."
+    implemented_at: [mapgen.sim.skillknobs.TeamSkills]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    owner: "#4209: signed as a model choice"
   - id: perception.team_channels
     rule: A player learns of teammates only through channels, each with its own refresh, delay and noise.
     source: placeholder
-    value: "values in `CHANNELS`. The knobs `team.mark_noise` (the noise on a marked position, default `position_sigma`) and `team.callout_delay` (default `sighting_delay`) change them per run. The owner session will measure both. The server files give no refresh or delay for the HUD channels. All are interim. Unmeasured: the shooter's hit cue, the kill feed, the wave counter, a seen reload and teammate markers. Method: a server plugin logs `player_hurt` with the hitgroup. A second client tests `mp_friendlyfire`. Audio goes through a PulseAudio null sink. First re-apply the client pod from `spikes/k8s/client-pod.yaml`. On by default, with these values. A level-1 run changes the knobs with `team_skills` in its `level1:` mapping."
+    value: "values in `CHANNELS`. The row `perception.callout_habits` holds the knobs for marked places and sighting calls. The server files give no refresh or delay for the HUD channels. All are interim. Unmeasured: the shooter's hit cue, the kill feed, the wave counter, a seen reload and teammate markers. Method: a server plugin logs `player_hurt` with the hitgroup. A second client tests `mp_friendlyfire`. Audio goes through a PulseAudio null sink. First re-apply the client pod from `spikes/k8s/client-pod.yaml`. On by default, with these values. A level-1 run changes the knobs with `team_skills` in its `level1:` mapping."
     implemented_at: [mapgen.sim.teamchannels.CHANNELS]
     engine_check: none
     parity_case: none

@@ -200,7 +200,7 @@ The event history is a list of the bot's last 16 events, newest first, padded wi
 
 The fields of the goal, utility, kit and item rows are in [`level-contract.md`](level-contract.md).
 
-A teammate's sighting reaches the bot after `SHARE_DELAY`, as in the scripted level-1 policy.
+A teammate's sighting reaches the bot after `SHARE_DELAY` in the scripted level-1 policy. In the environment it is a callout that can be missed (`Teammates`, below).
 
 The model reads the event rows with one attention layer (64 wide, 4 heads) and pools them. A two-layer MLP of 128 units reads the pooled history and the other parts. The size is about 150,000 parameters. That is inside "a few million parameters at most" (item 2).
 
@@ -222,7 +222,7 @@ Both sets are padded and masked. Rows are sorted by path length from the bot, ti
 
 **Enemies.** Each enemy slot holds the last-seen position, the time since it was seen and whether it is in sight now. A slot is filled only after the bot or a teammate saw that enemy (a teammate's report arrives after `SHARE_DELAY`). The position is the last seen, never the true one. The slots keep the agent order out of the input: they sort by time since last seen, newest first. The game shows no enemy count on the HUD or the scoreboard, so the observation has none.
 
-**Teammates.** Each ally slot holds the relative position, alive, and whether it sees an enemy. The game has no channel for a teammate's goal, so the slot has none. The position is the last callout (every 2 s, arriving `SHARE_DELAY` later, with 128 units of noise); the sighting arrives after `SHARE_DELAY`; The values are interim, in one table (`CHANNELS` in `mapgen.sim.teamchannels`), until the in-game check replaces them. An ally's health shows as one of three bands (full, hurt, down), as the squad HUD does, not the number.
+**Teammates.** Each ally slot holds the relative position, alive, and whether it sees an enemy. The game has no channel for a teammate's goal, so the slot has none. The position is the last callout (every 2 s, arriving `SHARE_DELAY` later, with 128 units of noise); the sighting is called out with a chance of 0.5 and arrives after 0 to 3 s (`TeamSkills` in `mapgen.sim.skillknobs`, operator picks). The other values are interim, in one table (`CHANNELS` in `mapgen.sim.teamchannels`), until the in-game check replaces them. An ally's health shows as one of three bands (full, hurt, down), as the squad HUD does, not the number.
 
 **Health.** The game shows no health, so the bot does not read it (see "Health reading" below). It knows that each life starts at full health. A hit gives it one flash, the same for every size of hit. The input holds the health (`Observation.health`, full while alive) and the seconds since the last hit while the flash lasts (`Observation.health_age`). The engagement hook keeps the true health of the last tick and the seconds since the last hit (`health_prev` and `health_age`).
 

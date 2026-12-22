@@ -13,6 +13,8 @@ from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from mapgen.sim.level1env import Level1Config, Level1Env
+from mapgen.sim.skillknobs import TeamSkills
+from mapgen.sim.teamchannels import CHANNELS
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.test_level1env import _goto, _region_map, _tables
 
@@ -36,6 +38,9 @@ RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty
 ENGINE_DIGEST = "9f3aef70efa77b5c795544ad4dd059fc6582c0c8454d602b638916bd0e88abb7"
 LEVEL1_DIGEST = "61a1cc682477cc68664407d8e2c992a6d4d3e8946b257509e26bf50aa3adcf80"
 LEVEL1_CONTRACT_DIGEST = "a1adbba1a038583b22004fa6d5ff20c85c92ab64ada32aa248c9791d1aa695c9"
+
+# The exact callout channel these digests were taken with: every sighting is called out, after one fixed delay.
+EXACT_CALLOUTS = TeamSkills(callout_chance=1.0, callout_delay=CHANNELS.sighting_delay, callout_jitter=0.0)
 
 
 def _digest(leaves: list[Any]) -> str:
@@ -71,6 +76,7 @@ def _level1_run(*, contract: bool) -> str:
         episode_seconds=3.0,
         contract=contract,
         area_rows=6,
+        team_skills=EXACT_CALLOUTS,
     )
     env = Level1Env(_region_map(), config, 3, explosive_tables=_tables())
     target = max(a.id for a in env.sim_map.areas)

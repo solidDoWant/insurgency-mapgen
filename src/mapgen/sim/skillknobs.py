@@ -1,7 +1,7 @@
 """The skill knobs: every rule of the simulator that adds noise or models human behaviour has one name here.
 
 A knob has one name, a default and the ledger row (`mapgen.sim.ledger`) that says where the default comes from. The
-defaults read the constants the rules already use, so a run that sets no knob plays as before. Training always uses
+defaults read the constants the rules use, except the callout habits, which are picked here. Training always uses
 the default of `damage.bot_scale`, 1: bots learn one damage model, so they play the same against bots and against
 players. The server's own bot damage scale is never read into training.
 """
@@ -17,6 +17,12 @@ from mapgen.sim.settings import DEFAULT_AMMO_NOISE, DEFAULT_KNOBS, Concealment, 
 from mapgen.sim.teamchannels import CHANNELS
 
 DEFAULT_CONCEALMENT = Concealment()
+
+# Operator picks, not measurements (the ledger row `perception.callout_habits`): half of the callouts are never made,
+# and one that is made takes from no time to 3 s.
+CALLOUT_CHANCE: Final = 0.5
+CALLOUT_DELAY: Final = 1.5
+CALLOUT_JITTER: Final = 1.5
 
 
 @dataclass(frozen=True)
@@ -47,10 +53,10 @@ SKILL_KNOBS: Final[tuple[SkillKnob, ...]] = (
         "perception.smoke_concealment",
     ),
     SkillKnob("damage.bot_scale", 1.0, "factor", "damage.bot_scale"),
-    SkillKnob("team.mark_noise", CHANNELS.position_sigma, "units", "perception.team_channels"),
-    SkillKnob("team.callout_chance", 1.0, "chance", "perception.team_channels"),
-    SkillKnob("team.callout_delay", CHANNELS.sighting_delay, "seconds", "perception.team_channels"),
-    SkillKnob("team.callout_jitter", 0.0, "seconds", "perception.team_channels"),
+    SkillKnob("team.mark_noise", CHANNELS.position_sigma, "units", "perception.callout_habits"),
+    SkillKnob("team.callout_chance", CALLOUT_CHANCE, "chance", "perception.callout_habits"),
+    SkillKnob("team.callout_delay", CALLOUT_DELAY, "seconds", "perception.callout_habits"),
+    SkillKnob("team.callout_jitter", CALLOUT_JITTER, "seconds", "perception.callout_habits"),
 )
 KNOB_BY_NAME: Final = {k.name: k for k in SKILL_KNOBS}
 
@@ -78,14 +84,14 @@ class TeamSkills:
 
     `mark_noise` is the standard deviation, in units, of the error on a position a bot marks for a teammate.
     `callout_chance` is the chance that a sighting is called out at all. A called sighting reaches the others after
-    `callout_delay` seconds, give or take up to `callout_jitter` (uniform). The defaults are the values the channels
-    used before; none is measured yet.
+    `callout_delay` seconds, give or take up to `callout_jitter` (uniform). The defaults are picked, not measured. A
+    chance of 1 with a jitter of 0 is the exact channel: every sighting arrives after exactly the delay.
     """
 
     mark_noise: float = CHANNELS.position_sigma
-    callout_chance: float = 1.0
-    callout_delay: float = CHANNELS.sighting_delay
-    callout_jitter: float = 0.0
+    callout_chance: float = CALLOUT_CHANCE
+    callout_delay: float = CALLOUT_DELAY
+    callout_jitter: float = CALLOUT_JITTER
 
     def __post_init__(self) -> None:
         if not (math.isfinite(self.mark_noise) and self.mark_noise >= 0.0):
