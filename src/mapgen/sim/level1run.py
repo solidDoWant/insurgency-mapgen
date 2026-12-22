@@ -158,6 +158,7 @@ ENVIRONMENT_KEYS: Final = frozenset(
         "charge_hold",
         "fire_rows",
         "footsteps",
+        "sights",
         "kit_stats",
         "armour_classes",
         "drawn_kits",

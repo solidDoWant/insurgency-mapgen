@@ -91,6 +91,14 @@ def test_the_switches_of_a_level2_run_reach_every_stage(index: int, tmp_path: Pa
     assert (old.armour_classes, old.drawn_kits) == (True, False)
 
 
+def test_the_bots_of_every_level1_and_level2_stage_raise_their_sights(tmp_path: Path) -> None:
+    level1 = [settings_of(m)[0] for m in stage_mappings(read_config(TRAINER / "level1.yaml").level1)]
+    maps = {"level2_train_maps": ("a.bsp",), "level2_holdout_maps": ("b.bsp",)}
+    config = read_config(TRAINER / "level2.yaml").model_copy(update=maps)
+    level2 = [Level2Environment(config, tmp_path, index).env for index in range(len(LEVEL2))]
+    assert [c.sights for c in (*level1, *level2)] == [True] * (len(LEVEL1) + len(LEVEL2))
+
+
 @pytest.mark.parametrize("level2", [{"kit_stats": "yes"}, {"kit_stats": 1}, {"kit_stat": True}])
 def test_a_wrong_level2_switch_is_refused(level2: dict[str, Any]) -> None:
     with pytest.raises(Level2PinError, match="kit_stat"):
