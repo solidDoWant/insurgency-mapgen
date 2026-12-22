@@ -8,10 +8,9 @@ file can never be left out of every stage. Files a stage must keep (the slow and
 own worker counts and memory plans, and the light files that run in `unit`) stay in their hand-kept Makefile lists
 and are left out here, and so are the paused files of tests/paused_model_tests.txt, which no stage runs. The rest
 are placed longest first on the group with the least time so far, by the seconds in tests/ci/file_seconds.json
-(each file's time from the `test file times` of the master stage logs: the slower of the time already recorded
-and its median over the master runs of 2026-12-09 to 2026-12-16), else the number of test functions times a
-per-test estimate. No group may plan more than MAX_GROUP_SECONDS, 70% of the 1,800 s hang guard of its stage in
-ci.yaml.
+(from the `test file times` of the master stage logs; `make refresh-stage-tables` brings it up to date). The files
+with no time there come after those, by the number of test functions times a per-test estimate. No group may plan
+more than MAX_GROUP_SECONDS, 70% of the 1,800 s hang guard of its stage in ci.yaml.
 
 This module reads only the standard library, so the Makefile can run it before the venv exists.
 """
@@ -82,7 +81,8 @@ def shard(root: Path = ROOT, groups: int = GROUPS) -> list[list[str]]:
     costs = {f: cost(root, f, table) for f in files}
     loads = [0.0] * groups
     bins: list[list[str]] = [[] for _ in range(groups)]
-    for f in sorted(files, key=lambda f: (-costs[f], f)):
+    # Files with a measured time go first, so a new file joins the groups without moving any of them.
+    for f in sorted(files, key=lambda f: (f not in table, -costs[f], f)):
         i = min(range(groups), key=lambda g: (loads[g], g))
         loads[i] += costs[f]
         bins[i].append(f)
