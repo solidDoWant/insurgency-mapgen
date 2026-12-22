@@ -31,7 +31,7 @@ from mapgen.sim.level0env import Level0Config, reset, step, with_order
 from mapgen.sim.level0hook import Level0Hook, _order_of, gun_recoils
 from mapgen.sim.level1env import Level1Env, _with_orders, carry_out_throw, no_orders
 from mapgen.sim.settings import DEFAULT_KNOBS
-from mapgen.sim.sightfield import grid_of, line_clear
+from mapgen.sim.sightfield import CELL, grid_of, line_clear
 from tests.sim import parity_world
 from tests.sim.test_hullfield import _boxes, _field
 
@@ -100,10 +100,17 @@ def _by_lines(grid: Any, feet: Any) -> tuple[Any, Any]:
 def test_the_search_for_the_ledge_reads_few_points_and_finds_what_whole_lines_find(top: float) -> None:
     solid, origin = _ledge(top)
     rises = jnp.arange(-14.0, 14.0, 0.7)
-    feet = jnp.stack([jnp.zeros_like(rises), jnp.zeros_like(rises), rises], axis=-1)
+    # In the middle, and across the rim of the field on both sides: outside it nothing is solid.
+    ends = np.asarray(origin)[1] + np.array([0.0, solid.shape[1] - 1.0]) * CELL
+    sides = np.array([0.0, *(end + off for end in ends for off in (-12.0, -3.0, 3.0, 12.0))])
+    y, z = (jnp.asarray(leaf.ravel(), jnp.float32) for leaf in np.meshgrid(sides, np.asarray(rises)))
+    feet = jnp.stack([jnp.zeros_like(y), y, z], axis=-1)
     can, eye = jax.vmap(lambda at: _by_lines((solid, origin), at))(feet)
     assert bool(can.any())
     assert not bool(can.all())
+    inside = np.asarray((y >= ends[0] - CELL / 2) & (y <= ends[1] + CELL / 2))
+    assert not np.asarray(can)[~inside].any()
+    assert np.asarray(can)[inside & np.asarray(y != 0.0)].any()
     # The second form is the field of several maps with the map's index, as level 0 passes it.
     for grid in ((solid, origin), (jnp.stack([jnp.zeros_like(solid), solid]), jnp.stack([origin, origin]), 1)):
         found, height = jax.vmap(lambda at, grid=grid: bipod.deploy(grid, at, 0.0, False))(feet)
