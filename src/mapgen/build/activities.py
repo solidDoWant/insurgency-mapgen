@@ -1730,6 +1730,7 @@ class BuildActivities:
                 request.damage_weapons,
                 request.damage_distances,
                 request.damage_shots,
+                walls=request.damage_walls,
             )
         magazine = None
         if request.magazine_weapon is not None:

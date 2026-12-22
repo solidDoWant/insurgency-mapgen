@@ -550,6 +550,7 @@ ENGINE_CHECK_OPTION_KEYS: Final = frozenset(
         "damage_weapons",
         "damage_distances",
         "damage_shots",
+        "damage_walls",
         "magazine_sequence",
         "light_rounds",
         "cache",
@@ -580,6 +581,8 @@ class EngineCheckInput:
     damage_weapons: list[str] = field(default_factory=list)
     damage_distances: list[int] = field(default_factory=list)
     damage_shots: int | None = None
+    # Fire through the fixture's wood walls, and past them in the open, in place of the tries at the distances.
+    damage_walls: bool = False
     # Add the magazine run (``mapgen.build.engine_check.MagazineSequence``): the weapon, the theater upgrade
     # names it plays the pattern with (once with none, then once with each) and the pattern; no weapon, no run.
     magazine_weapon: str | None = None

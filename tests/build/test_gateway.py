@@ -1449,3 +1449,35 @@ def test_an_engine_check_upload_reads_the_damage_weapons_distances_and_shots() -
     for bad in refused:
         with pytest.raises(UploadError):
             read_engine_check_upload(make_tar(engine_check_files(**bad)))
+
+
+def test_an_engine_check_upload_reads_the_wall_option_and_refuses_it_with_armour_or_distances() -> None:
+    options, _, _ = read_engine_check_upload(make_tar(engine_check_files(damage=True, damage_walls=True)))
+    assert options.damage_walls is True
+    plain, _, _ = read_engine_check_upload(make_tar(engine_check_files(damage=True)))
+    assert plain.damage_walls is False
+    refused: list[dict[str, Any]] = [
+        {"damage_walls": True},
+        {"damage": True, "damage_walls": True, "damage_armour": ["sec_light_armor"]},
+        {"damage": True, "damage_walls": True, "damage_distances": [300]},
+    ]
+    for bad in refused:
+        with pytest.raises(UploadError):
+            read_engine_check_upload(make_tar(engine_check_files(**bad)))
+
+
+def test_the_wall_option_reaches_the_request_record_and_the_worker_s_input(tmp_path: Path) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path, worker=False) as (http, client):
+            files = engine_check_files(damage=True, damage_walls=True, damage_weapons=["weapon_ak74=545x39"])
+            resp = await http.post("/engine-checks", data=make_tar(files), headers=AUTH)
+            assert resp.status == 202, await resp.text()
+            build_id = (await resp.json())["build_id"]
+            stored = json.loads((tmp_path / build_id / "request.json").read_text())
+            assert (stored["damage"], stored["damage_walls"]) == (True, True)
+            history = await client.get_workflow_handle(build_id).fetch_history()
+            started = history.events[0].workflow_execution_started_event_attributes
+            given = json.loads(started.input.payloads[0].data)
+            assert (given["damage_walls"], given["damage_weapons"]) == (True, ["weapon_ak74=545x39"])
+
+    asyncio.run(go())
