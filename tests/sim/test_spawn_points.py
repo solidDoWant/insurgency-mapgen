@@ -70,7 +70,7 @@ def test_the_dead_come_back_at_free_points(batch: JaxBatch) -> None:
     core = {**core, "positions": standing, "alive": jax.numpy.asarray([True, False, False, True, True, True])}
     seen = set()
     for seed in range(12):
-        back = rules._respawn_dead(batch, core, 1, True, 0, jax.random.key(seed))
+        back = rules._respawn_dead(batch, core, 1, True, 0, ~rules._attacks, jax.random.key(seed))
         at = [tuple(p) for p in np.asarray(back["positions"])[:3].tolist()]
         assert np.asarray(back["alive"]).all()
         assert at[0] == POINTS[2]

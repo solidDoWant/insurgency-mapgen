@@ -667,10 +667,12 @@ class TrainConfig(BaseModel):
     # of a training or hold-out map stops the run.
     level2_routeless_stages: dict[str, tuple[int, ...]] = Field(default_factory=dict)
     level2_attackers: int = Field(default=6, ge=1)
-    level2_defenders: int = Field(default=6, ge=1)
-    # The most bots a level-2 team may have. 16 is the team of the inference budget; the owner's servers run up
-    # to 25, which needs the budget to hold for 25 bots (`mapgen sim infer-bench --team-size 25`).
-    max_team_bots: int = Field(default=16, ge=1, le=25)
+    # The defenders of the exam, and the fewest and the most a training round draws. The engine plays 15 stock bots
+    # against six players and 5 against one; the owner's servers go up to 24.
+    level2_defenders: int = Field(default=15, ge=1)
+    level2_defender_range: tuple[int, int] = (5, 24)
+    # The most bots a level-2 team may have; measure a larger team with `mapgen sim infer-bench --team-size`.
+    max_team_bots: int = Field(default=24, ge=1, le=25)
     level2_rounds: int = Field(default=4, ge=1)
     level2_seconds: float = Field(default=60.0, gt=0)
     level2_exam_rounds: int = Field(default=4, ge=1)
@@ -726,8 +728,14 @@ class TrainConfig(BaseModel):
             raise ValueError("extra_region_maps must name maps outside the stock maps")
         refuse_generated_maps(self.region_maps, "region_maps")
         refuse_generated_maps(self.extra_region_maps, "extra_region_maps")
-        if max(self.level2_attackers, self.level2_defenders) > self.max_team_bots:
-            raise ValueError(f"level2_attackers and level2_defenders are at most max_team_bots ({self.max_team_bots})")
+        fewest, most = self.level2_defender_range
+        if not 1 <= fewest <= most:
+            raise ValueError("level2_defender_range must be (fewest, most), with at least 1 defender")
+        if max(self.level2_attackers, self.level2_defenders, most) > self.max_team_bots:
+            raise ValueError(
+                f"level2_attackers, level2_defenders and level2_defender_range are at most max_team_bots "
+                f"({self.max_team_bots})"
+            )
         if self.level2 and self.curriculum != "level2":
             raise ValueError("the level2 settings need curriculum: level2")
         if self.level2:

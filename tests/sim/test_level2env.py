@@ -27,8 +27,10 @@ from mapgen.sim.level2env import (
     CommanderObs,
     Level2Config,
     Level2Env,
+    Level2EnvError,
     Orders,
     depart_times,
+    draw_defenders,
     order_fields,
     sample_episode,
     scripted_commander,
@@ -555,7 +557,8 @@ def test_each_bot_fires_its_own_guns_cycle_and_magazine() -> None:
         env.tick()
     fired = np.asarray(env.batch.hook_state[env._engage]["gun_clip"])
     assert (fired < clip).any()
-    assert (fired <= clip).all()
+    # A reload of a gun with a round in the chamber leaves the magazine plus that round.
+    assert (fired <= clip + np.array([int(g.chamber) for g in guns])).all()
 
 
 def test_a_round_takes_health_by_hit_group_so_a_hit_bot_can_live_on_wounded() -> None:
@@ -757,3 +760,53 @@ def test_a_checkpoint_trained_with_armour_reads_retrain_without_it() -> None:
     worn = fingerprint.level2_fingerprint(replace(CONFIG, armour_classes=True))
     assert plain != worn
     assert fingerprint.level2_fingerprint(CONFIG) == plain
+
+
+def _down(env: Level2Env, agents: list[int]) -> None:
+    alive, health = np.array(env.batch.state["alive"]), np.array(env.batch.state["health"])
+    alive[:, agents], health[:, agents] = False, 0.0
+    env.batch.state["alive"], env.batch.state["health"] = alive, health
+
+
+def _full_zone(env: Level2Env) -> None:
+    env.batch.hook_state[env.batch.hooks.index(env.rules)]["progress"] = np.full(2, 0.9999, np.float32)
+
+
+@pytest.mark.parametrize(("fewest", "most"), [(15, 15), (2, 9)])
+def test_every_capture_gives_a_round_its_own_number_of_defenders_again(fewest: int, most: int) -> None:
+    config = replace(CONFIG, stage=LEVEL2_STAGES[2], attackers=6, defenders=15, defender_range=(fewest, most))
+    env = Level2Env(_sim(), config, 3)
+    count = np.array(draw_defenders(config, 3))
+    assert ((count >= fewest) & (count <= most)).all()
+    present = np.array(env.batch.state["alive"])
+    assert present[:, :6].all()
+    assert present[:, 6:].sum(axis=1).tolist() == count.tolist()
+    objective = env.sim_map.stages[0].objective
+    assert objective is not None
+    env.batch.place(np.array([[True] + [False] * 20] * 2), np.full((2, 21), objective.nav_areas[0]))
+    # Every defender is down but the ones that never came; the point falls.
+    _down(env, list(range(6, 21)))
+    env.tick()
+    assert not np.asarray(env.batch.state["alive"])[:, 6:].any()
+    _full_zone(env)
+    env.tick()
+    assert (np.asarray(env.batch.state["stage"]) == 1).all()
+    assert (np.asarray(env.batch.state["alive"]) == present).all()
+
+
+def test_all_21_bots_of_an_exam_round_play() -> None:
+    config = replace(CONFIG, attackers=6, defenders=15, opponent_commanded=True)
+    env = Level2Env(_sim(), config, 5)
+    env.play(scripted_commander(env.sim_map), seconds=1.0)
+    assert np.asarray(env.batch.state["motor_driven"]).all()
+    assert env.observation("defend").alive.shape == (2, 15)
+
+
+def test_the_count_of_defenders_is_drawn_for_each_round_over_the_whole_range() -> None:
+    config = replace(CONFIG, defenders=24, defender_range=(5, 24), rounds=400)
+    counts = draw_defenders(config, 1)
+    assert counts is not None
+    assert set(counts) == set(range(5, 25))
+    assert counts != draw_defenders(config, 2)
+    with pytest.raises(Level2EnvError, match="defender_range"):
+        replace(CONFIG, defenders=3, defender_range=(2, 4))

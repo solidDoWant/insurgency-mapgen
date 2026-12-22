@@ -350,6 +350,23 @@ def _play_job(job: tuple[_State, int, int, float]) -> tuple[dict[str, Any] | Non
     return _WORKER._rollout(state, step, i, spirit)
 
 
+# The arrays of a rollout with an axis of bots, the second one.
+_PER_BOT: Final = ("tokens", "alive", "actions", "logp", "value", "advantage", "target")
+
+
+def _one_batch(rows: list[dict[str, Any]]) -> dict[str, np.ndarray[Any, Any]]:
+    """The rows of several rollouts as one batch. The two sides have teams of other sizes, so the smaller team is
+    filled up with bots that are not alive, which the network and the loss leave out."""
+    most = max(f["alive"].shape[1] for f in rows)
+
+    def filled(name: str, values: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+        if name not in _PER_BOT:
+            return values
+        return np.pad(values, [(0, 0), (0, most - values.shape[1]), *[(0, 0)] * (values.ndim - 2)])
+
+    return {k: np.concatenate([filled(k, f[k]) for f in rows]) for k in rows[0]}
+
+
 def _spirit(stage: int, fraction: float) -> float:
     """The weight of the team's reward: 0.2 to 1.0 over the first two stages, then 1.0."""
     if stage >= 2:
@@ -388,12 +405,16 @@ def _play(
     if not env.done and count:
         # The cut is not the end of the round: the last state is valued by the network.
         final = np.asarray(_decide_jit(*recorder.args, env.observation(side), recorder.key, False)[3])
-    stack = [np.stack([np.asarray(c[k]) for c in recorder.calls]) for k in range(8)]
-    tokens, context, enemies, mask_area, mask_route, actions, logp, value = stack
-    blend = np.stack(team)
     done = np.asarray(env.batch.state["stages_done"], np.float64)
     objectives = max(env._objectives, 1)
     won = float(np.mean(done >= objectives)) if env._objectives else 0.0
+    if not count:
+        # A saved round that was over before the learner's first decision: it has outcomes and no rows.
+        outcomes = {"return": 0.0, "objectives": float(done.mean()), "win_rate": won}
+        return _Rollout(*[np.zeros(0)] * 13, outcomes)
+    stack = [np.stack([np.asarray(c[k]) for c in recorder.calls]) for k in range(8)]
+    tokens, context, enemies, mask_area, mask_route, actions, logp, value = stack
+    blend = np.stack(team)
     return _Rollout(
         tokens,
         context,
@@ -435,8 +456,6 @@ class Level2Environment:
         names = {Path(p).stem for p in train} & {Path(p).stem for p in hold}
         if names:
             raise TrainerError(f"a hold-out map is also a training map: {sorted(names)}")
-        if config.level2_attackers != config.level2_defenders:
-            raise TrainerError("one model plays both sides: level2_attackers and level2_defenders must be equal")
         self._paths = (train, hold)
         self._maps: tuple[dict[str, SimMap], dict[str, SimMap]] | None = None
         self.stage = LEVEL2_STAGES[index]
@@ -444,7 +463,8 @@ class Level2Environment:
         self.env = Level2Config(
             stage=self.stage,
             attackers=config.level2_attackers,
-            defenders=config.level2_defenders,
+            defenders=config.level2_defender_range[1],
+            defender_range=config.level2_defender_range,
             rounds=config.level2_rounds,
             time_limit=config.level2_seconds,
             **switches,
@@ -680,8 +700,11 @@ class Level2Environment:
         returns = [r for f, r in results if f is not None]
         if not flat:
             return _State(state.params, state.opt_state, state.step + 1, state.hall)
-        batch = {k: jnp.asarray(np.concatenate([f[k] for f in flat])) for k in flat[0]}
-        mean, std = batch["advantage"].mean(), batch["advantage"].std()
+        batch = {k: jnp.asarray(v) for k, v in _one_batch(flat).items()}
+        # The mean and the spread over the bots that played: the slots of absent and dead bots would shrink both.
+        lives = np.asarray(batch["alive"], bool)
+        played = np.asarray(batch["advantage"])[lives]
+        mean, std = (played.mean(), played.std()) if len(played) else (0.0, 0.0)
         batch["advantage"] = (batch["advantage"] - mean) / (std + 1e-6)
         params, opt_state, stats = state.params, state.opt_state, {}
         epochs = 0
@@ -706,7 +729,7 @@ class Level2Environment:
                 "grad_norm": round(float(stats["grad_norm"]), 6),
                 "epochs": epochs,
                 "defend_share": round(float(np.mean([r["side"] for r in returns])), 6),
-                **head_shares(batch["actions"]),
+                **head_shares(batch["actions"], lives),
             }
         )
         hall = state.hall
@@ -737,6 +760,10 @@ class Level2Environment:
             samples.append((time.perf_counter() - start) * 1000.0)
         return float(np.percentile(samples, 99)) * LEVEL_RATES["L2"] / TICK_RATE
 
+    def _exam_config(self) -> Level2Config:
+        """The environment of the exams: the training one, with the exam's number of defenders in every round."""
+        return replace(self.env, defenders=self.config.level2_defenders, defender_range=None)
+
     def _defend_exam(self, params: Any, hold: dict[str, SimMap]) -> None:
         """The policy's defenders against the scripted attackers, next to the scripted defenders."""
         c = self.config
@@ -752,7 +779,7 @@ class Level2Environment:
             rounds=c.level2_exam_rounds,
             seconds=c.level2_exam_seconds,
             seed=c.exam_seed,
-            config=replace(self.env, attackers=c.level2_attackers, defenders=c.level2_defenders),
+            config=self._exam_config(),
             workers=startup.auto_workers(),
         )
         level2exam.write_defend(report, self.run_dir)
@@ -771,7 +798,7 @@ class Level2Environment:
             rounds=c.level2_exam_rounds,
             seconds=c.level2_exam_seconds,
             seed=c.exam_seed,
-            config=replace(self.env, attackers=c.level2_attackers, defenders=c.level2_defenders),
+            config=self._exam_config(),
             reference=self._scripted,
             workers=startup.auto_workers(),
         )
