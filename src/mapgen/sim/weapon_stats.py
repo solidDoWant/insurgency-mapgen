@@ -876,11 +876,11 @@ def vector(doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str] = ()) ->
     out["chamber"] = _flag(played.chamber is True)
     out["drop_partial"] = _flag(played.drop_partial)
     out["cycling_burst"] = _flag("burst" in modes)
-    out.update(_abilities(played))
+    out.update(_ability_columns(played))
     return np.asarray([out.get(name, 0.0) for name in LAYOUT], dtype=np.float32)
 
 
-def _abilities(played: Gun) -> dict[str, float]:
+def _ability_columns(played: Gun) -> dict[str, float]:
     """The ability columns of a gun: 1 for an accessory that is on it, 0 for one that is not, so that a bare gun reads
     as it did before the simulator played them."""
     return {
@@ -1050,7 +1050,7 @@ def played_vector(
     out = {name: _scaled(doc["scales"][name], value) for name, value in raw.items()}
     out["chamber"] = _flag(played.chamber is True)
     out["drop_partial"] = _flag(played.drop_partial)
-    out.update(_abilities(played))
+    out.update(_ability_columns(played))
     if bullet_damage:
         out["projectile_pellets"] = pellet_descriptor(played.pellets)
         values = theater_values.load()

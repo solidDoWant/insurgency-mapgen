@@ -15,7 +15,7 @@ import pytest
 
 from mapgen.sim import level0draw, level0weapons
 from mapgen.sim import weapon_stats as ws
-from mapgen.sim.guns import GUNS
+from mapgen.sim.guns import GUNS, Gun
 from mapgen.sim.jaxguns import GunTables, gun_tables, switch_seconds
 
 DOC = ws.load()
@@ -48,10 +48,16 @@ def test_a_choke_narrows_the_spread_of_a_drawn_gun_by_its_fraction(upgrade: str,
     np.testing.assert_allclose(fitted.vertical, bare.vertical, rtol=1e-6)
 
 
-@pytest.mark.parametrize("ability", ["silencer", "flashlight", "laser"])
-def test_the_kit_block_shows_an_accessory_of_the_played_gun(ability: str) -> None:
+@pytest.mark.parametrize(
+    ("ability", "fitted"),
+    [
+        ("silencer", replace(GUNS["weapon_m4a1"], silenced=True)),
+        ("flashlight", replace(GUNS["weapon_m4a1"], flashlight=True)),
+        ("laser", replace(GUNS["weapon_m4a1"], laser=True)),
+    ],
+)
+def test_the_kit_block_shows_an_accessory_of_the_played_gun(ability: str, fitted: Gun) -> None:
     doc, bare = ws.load(), GUNS["weapon_m4a1"]
-    fitted = replace(bare, **{"silenced" if ability == "silencer" else ability: True})
     plain, shown = (ws.played_vector(doc, "weapon_m4a1", g, bullet_damage=True) for g in (bare, fitted))
     assert [n for n, a, b in zip(ws.LAYOUT, plain, shown, strict=True) if a != b] == [f"ability_{ability}"]
     column = ws.LAYOUT.index(f"ability_{ability}")
