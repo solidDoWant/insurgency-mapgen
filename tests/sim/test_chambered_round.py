@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import guns, level0guns, level0weapons, weapon_stats
+from mapgen.sim import guns, level0draw, level0guns, level0weapons, weapon_stats
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
@@ -101,7 +101,7 @@ class _Range:
 
     @property
     def mags(self) -> list[int]:
-        return np.asarray(self.g["mags"][0]).tolist()
+        return [int(m) for m in self.g["mags"][0]]
 
     def play(self, *, fire: bool = False, reload: bool = False) -> int:
         self.g, shots = self._tick(self.g, jnp.bool_(fire), jnp.bool_(reload), jax.random.key(self.ticks))
@@ -231,7 +231,7 @@ def test_only_the_shotguns_that_load_round_by_round_spawn_with_a_round_above_the
 
 def test_a_drawn_level_0_gun_starts_with_its_chambered_round() -> None:
     names = level0weapons.pool().weapons
-    ones = jnp.ones(len(level0weapons.level0draw.FACTOR_NAMES), jnp.float32)
+    ones = jnp.ones(len(level0draw.FACTOR_NAMES), jnp.float32)
     for weapon, rounds in {"weapon_toz": 7, "weapon_m4a1": 30, "weapon_mosin": 5}.items():
         start = level0weapons.gun_start(level0weapons.episode_guns(names.index(weapon), ones))
         assert (int(start["clip"][0]), float(start["estimate"][0])) == (rounds, rounds), weapon

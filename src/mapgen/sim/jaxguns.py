@@ -394,6 +394,43 @@ def _ready_after(t: GunTables, g: dict[str, Any], aiming: Any, reload: Any) -> A
     return jnp.maximum(g["wait"], TICK + reload + gap)
 
 
+def _start_reloads(
+    t: GunTables, g: dict[str, Any], asks: tuple[Any, Any, Any], *, ready: Any, sees: Any
+) -> dict[str, Any]:
+    """The state after the reloads that start at the end of a tick. `asks`: the ``reload_request``, ``auto_reload`` and
+    ``dry_reload`` of `gun_tick`; `ready`: the agent lives and the round is not over."""
+    reload_request, auto_reload, dry_reload = asks
+    # Start reloads: an empty gun always (with `dry_reload`), a gun that is not full when no enemy is in sight.
+    loose = g["mags"][:, 0]
+    best = g["mags"].max(axis=1)
+    has_spare = jnp.where(t.by_round, loose > 0, best > 0)
+    believed = jnp.round(g["estimate"]).astype(jnp.int32)
+    adds = jnp.where(t.by_round, loose > 0, best > believed)
+    idle = ready & (g["kind"] == NONE)
+    gives_up = (g["clip"] == 0) & has_spare & (believed <= 0)
+    # An agent reloads on its own when that adds rounds. A request needs only a spare, as in the game: it may top up
+    # a chambered gun, or load a magazine with fewer rounds. Neither works on a gun that holds all it can.
+    wants = (believed < t.magazine) & adds & (g["clip"] < capacity(t))
+    asked = (believed < capacity(t)) & has_spare & (g["clip"] < capacity(t))
+    # Without `dry_reload` a request on a dry gun starts the empty reload whenever a spare can load it.
+    start = idle & (
+        (jnp.asarray(dry_reload) & gives_up)
+        | (auto_reload & ~sees & wants)
+        | (reload_request & (asked | (~jnp.asarray(dry_reload) & (g["clip"] == 0) & has_spare)))
+    )
+    dry = g["clip"] == 0
+    by_round = jnp.where(t.chamber & ~dry, TOP_UP, ROUNDS)
+    kind = jnp.where(t.by_round, by_round, jnp.where(dry, EMPTY, TACTICAL))
+    seconds = jnp.where(
+        t.by_round, t.first_round + jnp.where(dry, t.chamber_time, 0.0), jnp.where(dry, t.empty, t.tactical)
+    )
+    return {
+        **g,
+        "kind": jnp.where(start, kind, g["kind"]),
+        "reload": jnp.where(start, seconds, g["reload"]),
+    }
+
+
 def gun_tick(
     catalogue: GunTables,
     g: dict[str, Any],
@@ -431,9 +468,9 @@ def gun_tick(
 
     `reload_request` (per agent) asks for a reload: it starts when the gun is idle, neither the agent's estimate nor
     the true count is at the gun's `capacity` and a spare magazine (or a loose round) holds rounds, and it takes the
-    gun's tactical or empty time. `auto_reload` (per agent) lets the agent start a tactical reload on its own when no enemy
-    is in sight, as the scripted policies do; a learned policy asks with `reload_request` instead. With `dry_reload`
-    (per agent, the default) a gun that runs dry reloads either way. Without it a dry gun stays dry until a
+    gun's tactical or empty time. `auto_reload` (per agent) lets the agent start a tactical reload on its own when no
+    enemy is in sight, as the scripted policies do; a learned policy asks with `reload_request` instead. With
+    `dry_reload` (per agent, the default) a gun that runs dry reloads either way. Without it a dry gun stays dry until a
     `reload_request`, which then starts the empty reload whenever a spare can load, whatever the estimate says: the
     game reloads only when the player presses reload (level 0 plays it so, `mapgen.sim.level0guns`).
 
@@ -530,36 +567,8 @@ def gun_tick(
         "racked": g["racked"] | (shots > 0),
         **burst_state,
     }
-    # Start reloads: an empty gun always (with `dry_reload`), a gun that is not full when no enemy is in sight.
-    loose = g["mags"][:, 0]
-    best = g["mags"].max(axis=1)
-    has_spare = jnp.where(t.by_round, loose > 0, best > 0)
-    believed = jnp.round(g["estimate"]).astype(jnp.int32)
-    adds = jnp.where(t.by_round, loose > 0, best > believed)
-    idle = alive & live & (g["kind"] == NONE)
-    gives_up = (clip == 0) & has_spare & (believed <= 0)
-    # An agent reloads on its own when that adds rounds. A request needs only a spare, as in the game: it may top up
-    # a chambered gun, or load a magazine with fewer rounds. Neither works on a gun that holds all it can.
-    wants = (believed < t.magazine) & adds & (clip < capacity(t))
-    asked = (believed < capacity(t)) & has_spare & (clip < capacity(t))
-    # Without `dry_reload` a request on a dry gun starts the empty reload whenever a spare can load it.
-    start = idle & (
-        (jnp.asarray(dry_reload) & gives_up)
-        | (auto_reload & ~sees & wants)
-        | (reload_request & (asked | (~jnp.asarray(dry_reload) & (clip == 0) & has_spare)))
-    )
-    dry = clip == 0
-    by_round = jnp.where(t.chamber & ~dry, TOP_UP, ROUNDS)
-    kind = jnp.where(t.by_round, by_round, jnp.where(dry, EMPTY, TACTICAL))
-    seconds = jnp.where(
-        t.by_round, t.first_round + jnp.where(dry, t.chamber_time, 0.0), jnp.where(dry, t.empty, t.tactical)
-    )
-    return {
-        **g,
-        "kind": jnp.where(start, kind, g["kind"]),
-        "reload": jnp.where(start, seconds, g["reload"]),
-        "alive": alive,
-    }
+    asks = (reload_request, auto_reload, dry_reload)
+    return {**_start_reloads(t, g, asks, ready=alive & live, sees=sees), "alive": alive}
 
 
 def targeted_by(shots: Any, target: Any) -> Any:

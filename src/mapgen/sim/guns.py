@@ -475,8 +475,8 @@ _HOLSTERS: Final[Mapping[str, float]] = {
     **dict.fromkeys(("weapon_m9", "weapon_makarov"), 0.4571),
 }
 # The pistols of the class kits, measured with the engine check (``/workspace/ops-logs/3810/measure-pistols.json``):
-# the magazine reloads, the rack on give and the redraw. The
-# measured values win over the derived timing table's (`mapgen.sim.weapon_timings.MEASURED_CELLS`).
+# the magazine reloads, the rack on give and the redraw. The measured
+# values win over the derived timing table's (`mapgen.sim.weapon_timings.MEASURED_CELLS`).
 PISTOLS: Final[Mapping[str, Gun]] = {
     "weapon_m9": _measured(tactical=1.968, empty=1.968, rack=0.4843, draw=0.4999),
     "weapon_makarov": _measured(tactical=2.140, empty=2.140, rack=0.4531, draw=0.4687),
@@ -513,10 +513,10 @@ def table_row(
     doc: Mapping[str, Any], weapon: str, timing_table: Mapping[str, Mapping[str, float | None]] | None = None
 ) -> Gun:
     """The row of `weapon` from the stat table `doc`: the fire cycle, magazine, spares and kind of reload
-    (``ballistics/singlereload``) and the chamber from the table's theater, the timing columns from `timing_table` (default the
-    committed derived table; `mapgen.sim.weapon_timings.apply`), and the engine-measured fields of `MEASURED`. A pump or
-    bolt weapon with no ``rounds_per_minute`` and no measured cycle keeps ``None``, and so do the reloads and racks
-    it lacks (`mapgen.sim.weapon_stats.gun` fills them from a stand-in). Raises ValueError when the theater and
+    (``ballistics/singlereload``) and the chamber from the table's theater, the timing columns from `timing_table`
+    (default the committed derived table; `mapgen.sim.weapon_timings.apply`), and the engine-measured fields of
+    `MEASURED`. A pump or bolt weapon with no ``rounds_per_minute`` and no measured cycle keeps ``None``, and so do the
+    reloads and racks it lacks (`mapgen.sim.weapon_stats.gun` fills them from a stand-in). Raises ValueError when the theater and
     the measured row load the weapon in different ways."""
     timing_table = _TIMINGS if timing_table is None else timing_table
     values = doc["weapons"][weapon]["values"]
