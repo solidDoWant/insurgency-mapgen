@@ -401,6 +401,7 @@ REMOVED_KEYS: Final = frozenset(
     }
 )
 WARM_START_REMOVED: Final = "the warm start was removed; training starts from the initialized policy"
+CONTRACT_REMOVED: Final = "level-2 orders always follow the level contract; delete the key"
 
 
 class TrainConfig(BaseModel):
@@ -657,8 +658,6 @@ class TrainConfig(BaseModel):
     # to 25, which needs the budget to hold for 25 bots (`mapgen sim infer-bench --team-size 25`).
     max_team_bots: int = Field(default=16, ge=1, le=25)
     level2_rounds: int = Field(default=4, ge=1)
-    # The level-2 orders follow the level contract (`Level2Config.contract`), which has no off state.
-    level2_contract: bool = True
     level2_seconds: float = Field(default=60.0, gt=0)
     level2_exam_rounds: int = Field(default=4, ge=1)
     level2_exam_seconds: float = Field(default=60.0, gt=0)
@@ -675,6 +674,7 @@ class TrainConfig(BaseModel):
     def _no_removed_keys(cls, data: Any) -> Any:
         if isinstance(data, dict):
             reject_removed_keys(data, REMOVED_KEYS, WARM_START_REMOVED, ValueError)
+            reject_removed_keys(data, {"level2_contract"}, CONTRACT_REMOVED, ValueError)
         return data
 
     @model_validator(mode="after")

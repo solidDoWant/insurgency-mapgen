@@ -412,8 +412,8 @@ def run(
 ) -> dict[str, Any]:
     """Sit `policy` on every cell of the hold-out `maps` and compare it with the benchmark commander.
 
-    The benchmark builds its commander for each map; by default it is the scripted commander, giving orders in
-    the config's encoding (`Level2Config.contract`).
+    The benchmark builds its commander for each map; by default it is the scripted commander, giving orders of
+    the level contract.
 
     A policy that reads map tables (a learned commander) is given as `policy_for`, which builds it for each map.
 
@@ -433,12 +433,9 @@ def run(
     default_benchmark = benchmark is None
     if benchmark is None:
         benchmark = scripted_commander
-    # The diagnostic needs the sighting events, so it runs only under the level contract.
-    deaths = DeathLog() if config.contract else None
+    deaths = DeathLog()
 
-    context = _exam_context(
-        maps, config, seed, {"policy": build, "benchmark": benchmark}, cells(config), deaths=deaths is not None
-    )
+    context = _exam_context(maps, config, seed, {"policy": build, "benchmark": benchmark}, cells(config), deaths=True)
     key = context_digest(sorted(maps), rounds, seconds, seed, config) if default_benchmark else None
     with _Jobs(context, workers) as jobs:
 
@@ -466,8 +463,7 @@ def run(
         },
         "passed": all(rules.values()),
     }
-    if deaths is not None:
-        report["deaths"] = deaths.classify()
+    report["deaths"] = deaths.classify()
     return report
 
 
