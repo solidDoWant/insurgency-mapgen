@@ -620,7 +620,7 @@ def test_an_enemy_kit_is_known_only_to_the_learner_that_saw_that_enemy() -> None
     kits = np.asarray(obs.enemy_kit)
     known = np.asarray(obs.enemy_known)
     seen_slot = int(np.flatnonzero(known[0, 0])[0])
-    expected = _played_kits(env, weapons)[enemy]
+    expected = _played_kits(weapons)[enemy]
     assert np.array_equal(kits[:, 0, seen_slot], np.broadcast_to(expected, kits[:, 0, seen_slot].shape))
     # The teammate was told where the enemy is, which does not show it the enemy's weapon.
     told_slot = int(np.flatnonzero(known[0, 1])[0])
@@ -628,15 +628,13 @@ def test_an_enemy_kit_is_known_only_to_the_learner_that_saw_that_enemy() -> None
     assert (np.delete(kits[:, 0], seen_slot, axis=1) == unknown).all()
 
 
-def _played_kits(env: Level1Env, weapons: list[str]) -> np.ndarray:
-    config = env.config
-    guns = kit_guns(weapons, weapon_spread=config.weapon_spread)
+def _played_kits(weapons: list[str]) -> np.ndarray:
+    guns = kit_guns(weapons)
     return weapon_stats.played_kit_vectors(
         weapon_stats.load(),
         weapons,
         guns,
         bullet_damage=True,
-        weapon_spread=config.weapon_spread,
         secondaries=[secondary_of(w) for w in weapons],
     )
 
@@ -666,21 +664,20 @@ def test_a_learner_whose_primary_has_no_secondary_gets_the_none_row(monkeypatch:
     assert (own[:, :, at + 1 :] == 0.0).all()
 
 
-@pytest.mark.parametrize("switches", [{}, {"weapon_spread": True}])
-def test_each_learner_reads_the_block_of_the_gun_it_plays(switches: dict[str, bool]) -> None:
-    env = _env(MANY, kit_stats=True, **switches)
+def test_each_learner_reads_the_block_of_the_gun_it_plays() -> None:
+    env = _env(MANY, kit_stats=True)
     weapons = attacker_weapons(len(env.batch.team))
-    expected = _played_kits(env, weapons)
+    expected = _played_kits(weapons)
     own = np.asarray(env.observation().own_kit)
     learners = np.flatnonzero(env.batch.team == LEARNER_TEAM)
     for column, agent in enumerate(learners):
         assert np.array_equal(own[:, column], np.broadcast_to(expected[agent], own[:, column].shape))
-    # Every round hits by hit group, so the damage columns are always filled; the spread only with its switch.
+    # Every round hits by hit group, so the damage columns are always filled, and so is the spread.
     damage = 1 + weapon_stats.LAYOUT.index("damage_chest_none_10")
     spread = 1 + weapon_stats.LAYOUT.index("spread")
     rifle = weapons.index("weapon_mk18")
     assert expected[rifle, damage] != 0
-    assert (expected[rifle, spread] != 0) == bool(switches)
+    assert expected[rifle, spread] != 0
 
 
 def test_the_kit_blocks_need_combat() -> None:

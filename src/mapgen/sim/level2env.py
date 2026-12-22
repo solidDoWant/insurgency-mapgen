@@ -986,9 +986,7 @@ class Level2Env:
         self.weapons = [*attacker_weapons(config.attackers), *defender_weapons(config.defenders)]
         guns = kit_guns(self.weapons)
         self._kits = (
-            weapon_stats.played_kit_vectors(
-                weapon_stats.load(), self.weapons, guns, bullet_damage=True, weapon_spread=False
-            )
+            weapon_stats.played_kit_vectors(weapon_stats.load(), self.weapons, guns, bullet_damage=True)
             if config.kit_stats
             else None
         )

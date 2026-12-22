@@ -136,7 +136,6 @@ ENVIRONMENT_KEYS: Final = frozenset(
         "episode_seconds",
         "opponents",
         "combat",
-        "weapon_spread",
         "area_rows",
         "urgency",
         "heads",

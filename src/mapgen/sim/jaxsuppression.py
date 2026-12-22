@@ -92,7 +92,7 @@ def _stance_fractions(values: Any, weapon: str, theater: str) -> list[float]:
     return [found[key] for key in SWAY_STANCE_KEYS] + [PRONE_SWAY_FRACTION]
 
 
-def sway_degrees(weapons: Sequence[str], theater: str = "stock") -> Any:
+def sway_degrees(weapons: Sequence[str], theater: str = "tug") -> Any:
     """The sway radius in degrees at level 0 of each weapon (W) in each stance (S), W x S."""
     values = theater_values.load()
     per_fraction = measured_sway_degrees() / _stance_fractions(values, SWAY_WEAPON, theater)[0]
@@ -104,7 +104,7 @@ def sway_degrees(weapons: Sequence[str], theater: str = "stock") -> Any:
 class Suppression:
     """The suppression values of one batch: each agent's ammo increment (A) and the player's resistance."""
 
-    def __init__(self, weapons: Sequence[str], theater: str = "stock") -> None:
+    def __init__(self, weapons: Sequence[str], theater: str = "tug") -> None:
         values = theater_values.load()
         self.increment = jnp.asarray(
             [_cells(values, "weapon_ammo", w, theater).get("suppressionincrement", 0.0) for w in weapons],

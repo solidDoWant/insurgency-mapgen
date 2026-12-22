@@ -57,7 +57,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import kit_values, theater_reads
-from mapgen.sim.guns import GUNS, TICK_RATE, whole_ticks
+from mapgen.sim.guns import GUNS, TICK_RATE, spread_angles, whole_ticks
 
 # The turn that a kick gives the view over the 0.1 s it lasts at 64 ticks a second: a full kick, and a kick that the
 # next round (6 ticks later) replaces.
@@ -141,11 +141,12 @@ class RecoilTable(NamedTuple):
     rest_max_shots: Any  # 0 or less for no limit
     rest_delay: Any
     reset_time: Any
-    spread: Any  # half-angle of the cone, degrees (`ballistics/spread`)
+    spread: Any  # how far a bullet leaves to the side at most, degrees (the second angle of `ballistics/spread`)
     cycle: Any = DEFAULT_CYCLE  # seconds from a round to the next one with the trigger held, in whole ticks
     by_weight: WeightFactors | None = None  # the recoil curves at the carried weight; None: every factor is 1
     bipod: Any = 1.0  # what a deployed bipod multiplies the kick by
     has_bipod: Any = False  # the weapon has a built-in bipod
+    spread_pitch: Any = 1.0  # how far it leaves up or down, as a share of `spread` (`mapgen.sim.guns.spread_angles`)
 
 
 class RecoilState(NamedTuple):
@@ -212,7 +213,7 @@ def table_of(
         raise ValueError(f"no recoil values for {weapon!r}")
     values = weapons[weapon]
     spread = values.get("ballistics/spread")
-    cone = float(spread["value"][0]) if spread is not None else 0.0
+    cone, tall = spread_angles(None if spread is None else spread["value"])
     f = jnp.float32
     return RecoilTable(
         vertical=jnp.asarray(_range(values, "recoil/recoil_vertical_range"), f),
@@ -230,6 +231,7 @@ def table_of(
         by_weight=None if weight is None else weight_factors(values, weight),
         bipod=f(curve_at(values, "recoil/recoilbipodfracbyweight", weight or 0.0) if has_bipod(weapon) else 1.0),
         has_bipod=jnp.asarray(has_bipod(weapon)),
+        spread_pitch=f(tall),
     )
 
 
@@ -271,21 +273,22 @@ def spread_factor(crouched: Any, speed: Any, shots: Any) -> Any:
     return jnp.ones_like(jnp.asarray(speed, jnp.float32))
 
 
-def spread_disc(key: Any, size: Any) -> Any:
+def spread_disc(key: Any, size: Any, pitch: Any = 1.0) -> Any:
     """The yaw and pitch, in the unit of `size`, that bullets leave off the line they were aimed along (`size`'s shape
-    plus a last axis of 2): r uniform in [-s, s] and a uniform in [0, 360), yaw r cos a and pitch r sin a. Every shooter
-    that spreads its bullets, a level 0 learner or a scripted bot, draws through this one function."""
+    plus a last axis of 2): r uniform in [-s, s] and a uniform in [0, 360), yaw r cos a and pitch r `pitch` sin a, where
+    `pitch` is the weapon's share (`mapgen.sim.guns.spread_angles`). Every shooter that spreads its bullets, a level 0
+    learner or a scripted bot, draws through this one function."""
     size = jnp.asarray(size, jnp.float32)
     k_r, k_a = jax.random.split(key)
     r = jax.random.uniform(k_r, size.shape, minval=-1.0, maxval=1.0) * size
     angle = jax.random.uniform(k_a, size.shape, minval=0.0, maxval=2.0 * jnp.pi)
-    return jnp.stack([r * jnp.cos(angle), r * jnp.sin(angle)], axis=-1).astype(jnp.float32)
+    return jnp.stack([r * jnp.cos(angle), r * pitch * jnp.sin(angle)], axis=-1).astype(jnp.float32)
 
 
 def spread_offset(table: RecoilTable, key: Any, factor: Any) -> Any:
     """The yaw and pitch, in degrees, that a bullet leaves off the line it was aimed along (`spread_disc` of the
     weapon's spread times `factor`)."""
-    return spread_disc(key, table.spread * factor)
+    return spread_disc(key, table.spread * factor, table.spread_pitch)
 
 
 def settled(table: RecoilTable, st: RecoilState) -> Any:

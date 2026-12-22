@@ -421,7 +421,7 @@ class HitModel(NamedTuple):
 def hit_model(
     weapon: str,
     *,
-    theater: str = "stock",
+    theater: str = "tug",
     stance: str = "stand",
     aim_group: str = "chest",
     armour: str = "none",

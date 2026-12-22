@@ -636,8 +636,8 @@ def test_a_reload_speed_the_simulator_does_not_play_changes_nothing(doc: dict[st
 
 def test_spread_and_recoil_come_from_the_simulator_recoil_table(doc: dict[str, Any]) -> None:
     rifle = _raw(doc, "weapon_testrifle")
-    # The first of the three spread angles, as the simulator reads it.
-    assert rifle["spread"] == pytest.approx(0.2)
+    # The second of the three spread angles, the one to the side, as the simulator reads it.
+    assert rifle["spread"] == pytest.approx(0.3)
     got = [rifle[f"recoil_{n}_{e}"] for n in ("vertical", "lateral", "aim_punch") for e in ("lo", "hi")]
     assert got == pytest.approx([2.0, 4.0, -1.0, 1.5, 0.4, 0.6])
     # The rest rate the theater sets, and the engine's defaults for the rest.
@@ -871,9 +871,7 @@ def test_a_played_kit_carries_the_secondary_of_each_weapon() -> None:
     table = ws.load()
     weapons = ["weapon_m16a4", "weapon_mk18"]
     guns = kits.kit_guns(weapons)
-    blocks = ws.played_kit_vectors(
-        table, weapons, guns, bullet_damage=False, weapon_spread=False, secondaries=["weapon_m9", None]
-    )
+    blocks = ws.played_kit_vectors(table, weapons, guns, bullet_damage=False, secondaries=["weapon_m9", None])
     at = ws.KIT_LAYOUT.index("secondary_none")
     assert np.array_equal(blocks[0, at + 1 :], ws.vector(table, "weapon_m9"))
     assert blocks[1, at] == 1.0
@@ -906,15 +904,15 @@ def _played_scaled(scale: dict[str, Any], value: float | None) -> float:
     return 2.0 * (math.log1p(value) - lo) / (hi - lo) - 1.0
 
 
-@pytest.mark.parametrize(("damage", "spread"), [(False, False), (True, False), (False, True), (True, True)])
-def test_a_played_kit_block_fills_only_the_columns_the_simulator_plays(damage: bool, spread: bool) -> None:
+@pytest.mark.parametrize("damage", [False, True])
+def test_a_played_kit_block_fills_only_the_columns_the_simulator_plays(damage: bool) -> None:
     table = ws.load()
     weapons = list(kits.ATTACKER_KITS)
-    guns = kits.kit_guns(weapons, weapon_spread=spread)
-    blocks = ws.played_kit_vectors(table, weapons, guns, bullet_damage=damage, weapon_spread=spread)
-    played = ws.played_columns(bullet_damage=damage, weapon_spread=spread)
+    guns = kits.kit_guns(weapons)
+    blocks = ws.played_kit_vectors(table, weapons, guns, bullet_damage=damage)
+    played = ws.played_columns(bullet_damage=damage)
     assert ("damage_chest_none_10" in played) == damage
-    assert ("spread" in played) == spread
+    assert ("spread" in played) == damage
     assert not set(played) & {"rack", "aimed_zoom", "recoil_vertical_lo", "class_smg", "damage_chest_light_10"}
     width = len(ws.LAYOUT)
     for weapon, gun, block in zip(weapons, guns, blocks, strict=True):
@@ -940,23 +938,22 @@ def test_a_played_kit_block_fills_only_the_columns_the_simulator_plays(damage: b
             assert host["reload_tactical"] == pytest.approx(
                 _played_scaled(scales["reload_tactical"], gun.tactical), abs=1e-6
             )
-        shotgun = weapon == "weapon_m590"
-        if damage and not shotgun:
-            lost = bullet_damage.health_lost(theater_values.load(), weapon, "chest", 10, "stock")
+        if damage:
+            lost = bullet_damage.health_lost(theater_values.load(), weapon, "chest", 10, "tug")
             assert host["damage_chest_none_10"] == pytest.approx(lost / 50 - 1, abs=1e-6)
-            lost = bullet_damage.health_lost(theater_values.load(), weapon, "head", 4000, "stock")
+            lost = bullet_damage.health_lost(theater_values.load(), weapon, "head", 4000, "tug")
+            lost = lost if gun.cutoff is None or gun.cutoff >= 4000 else 0
             assert host["damage_head_4000"] == pytest.approx(lost / 50 - 1, abs=1e-6)
-        if spread and not shotgun:
             want = _played_scaled(scales["spread"], math.degrees(gun.spread))
             assert host["spread"] == pytest.approx(want, abs=1e-6)
-        if shotgun:
-            assert all(host[name] == 0.0 for name in (*ws.PLAYED_DAMAGE, "spread", "projectile_pellets"))
+            assert host["projectile_pellets"] == pytest.approx(ws.pellet_descriptor(gun.pellets))
+            assert (host["projectile_pellets"] > 0.0) == (weapon == "weapon_m590")
 
 
 def test_the_played_spares_are_the_played_gun_not_the_table() -> None:
     table = ws.load()
     (gun,) = kits.kit_guns(["weapon_m16a4"])
-    block = ws.played_vector(table, "weapon_m16a4", gun, bullet_damage=False, weapon_spread=False)
+    block = ws.played_vector(table, "weapon_m16a4", gun, bullet_damage=False)
     spares = block[ws.LAYOUT.index("spare_magazines")]
     assert spares == pytest.approx(_played_scaled(table["scales"]["spare_magazines"], gun.spares), abs=1e-6)
 
@@ -970,7 +967,7 @@ def test_a_round_by_round_gun_reads_the_time_it_takes_to_load_its_whole_tube(cha
     assert gun.first_round is not None
     assert gun.per_round is not None
     assert gun.magazine is not None
-    block = ws.played_vector(table, "weapon_m590", gun, bullet_damage=False, weapon_spread=False)
+    block = ws.played_vector(table, "weapon_m590", gun, bullet_damage=False)
     host = dict(zip(ws.LAYOUT, block.tolist(), strict=True))
     assert gun.finish is not None
     dry = (gun.chamber_time or 0.0) + gun.first_round + gun.per_round * (gun.magazine - 1) + gun.finish

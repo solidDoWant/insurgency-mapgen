@@ -866,7 +866,7 @@ def unknown_kit() -> np.ndarray:
 # The columns of `LAYOUT` that `played_vector` fills from what the simulator plays, by the switch that plays them.
 # The engagement model plays the fire cycle, the magazine, the spare magazines, the reloads, the chambered round
 # and whether a reload drops the old magazine for every gun; the bullet-damage switch plays the unarmoured damage
-# curve (no armour is worn); the weapon-spread switch plays the spread cone. Recoil, the aimed zoom, the fire modes,
+# curve (no armour is worn), the spread cone and the pellets. Recoil, the aimed zoom, the fire modes,
 # the class, the armoured damage, the rack (no racking) and the mechanic descriptors are not played.
 PLAYED_ALWAYS: Final = (
     "fire_cycle",
@@ -878,7 +878,7 @@ PLAYED_ALWAYS: Final = (
     "drop_partial",
 )
 PLAYED_DAMAGE: Final = (*(f"damage_chest_none_{d}" for d in DAMAGE_RANGES), *(f"damage_head_{d}" for d in HEAD_RANGES))
-PLAYED_SPREAD: Final = ("spread",)
+PLAYED_SPREAD: Final = ("spread", "projectile_pellets")
 # Pellets of one round, as the ammo's ``bulletcount`` reads (1 when the ammo sets none). The column holds
 # log1p(pellets - 1) / log1p(MAX_PELLETS - 1), so a single bullet reads 0 as before the simulator played pellets.
 MAX_PELLETS: Final = 64
@@ -898,17 +898,11 @@ def pellet_descriptor(pellets: int) -> float:
     return math.log1p(pellets - 1) / math.log1p(MAX_PELLETS - 1)
 
 
-# The class whose damage and spread stay 0: the simulator plays one bullet where a shotgun fires pellets.
-_PELLET_CLASSES: Final = frozenset({"shotgun"})
-
-
-def played_columns(*, bullet_damage: bool, weapon_spread: bool) -> tuple[str, ...]:
-    """The `LAYOUT` names that `played_vector` fills under these switches, in layout order."""
+def played_columns(*, bullet_damage: bool) -> tuple[str, ...]:
+    """The `LAYOUT` names that `played_vector` fills, in layout order; `bullet_damage`: every round is a bullet."""
     chosen = set(PLAYED_ALWAYS)
     if bullet_damage:
-        chosen.update(PLAYED_DAMAGE)
-    if weapon_spread:
-        chosen.update(PLAYED_SPREAD)
+        chosen.update(PLAYED_DAMAGE, PLAYED_SPREAD)
     return tuple(name for name in LAYOUT if name in chosen)
 
 
@@ -918,17 +912,15 @@ def played_vector(
     played: Gun,
     *,
     bullet_damage: bool,
-    weapon_spread: bool,
-    theater: str = "stock",
+    theater: str = "tug",
 ) -> np.ndarray:
     """The stat vector of the gun the simulator plays for `weapon`, in `LAYOUT` order, as float32: the
     `played_columns` from `played` (its `mapgen.sim.kits.kit_guns` row), scaled as `vector` scales them, the damage
-    from the hit model of the bullet-damage switch (`mapgen.sim.bullet_damage.health_lost` of `theater`), and every
-    other column 0. A shotgun's damage and spread stay 0. A round-by-round gun's spares are loose rounds, not
-    magazines, so its ``spare_magazines`` stays 0."""
+    (of one pellet) from the hit model (`mapgen.sim.bullet_damage.health_lost` of `theater`; nothing past the weapon's
+    `maxrange`), and every other column 0. A round-by-round gun's spares are loose rounds, not magazines, so its
+    ``spare_magazines`` stays 0."""
     if weapon not in doc["weapons"]:
         raise WeaponStatsError(f"the table has no weapon {weapon!r}")
-    pellets = doc["weapons"][weapon]["class"] in _PELLET_CLASSES
     empty, tactical = _reloads(played)
     raw = {
         "fire_cycle": float(played.cycle or 0.0),
@@ -938,18 +930,20 @@ def played_vector(
     }
     if not played.round_by_round:
         raw["spare_magazines"] = float(played.spares or 0)
-    if weapon_spread and not pellets:
+    if bullet_damage:
         raw["spread"] = math.degrees(played.spread)
     out = {name: _scaled(doc["scales"][name], value) for name, value in raw.items()}
     out["chamber"] = _flag(played.chamber is True)
     out["drop_partial"] = _flag(played.drop_partial)
-    if bullet_damage and not pellets:
+    if bullet_damage:
+        out["projectile_pellets"] = pellet_descriptor(played.pellets)
         values = theater_values.load()
+        reach = max_range(weapon) or math.inf
         for distance in DAMAGE_RANGES:
-            lost = health_lost(values, weapon, "chest", distance, theater)
+            lost = health_lost(values, weapon, "chest", distance, theater) if distance <= reach else 0
             out[f"damage_chest_none_{distance}"] = min(lost, FULL_HEALTH) / FULL_HEALTH * 2 - 1
         for distance in HEAD_RANGES:
-            lost = health_lost(values, weapon, "head", distance, theater)
+            lost = health_lost(values, weapon, "head", distance, theater) if distance <= reach else 0
             out[f"damage_head_{distance}"] = min(lost, FULL_HEALTH) / FULL_HEALTH * 2 - 1
     return np.asarray([out.get(name, 0.0) for name in LAYOUT], dtype=np.float32)
 
@@ -960,8 +954,7 @@ def played_kit_vectors(
     guns: Sequence[Gun],
     *,
     bullet_damage: bool,
-    weapon_spread: bool,
-    theater: str = "stock",
+    theater: str = "tug",
     secondaries: Sequence[str | None] | None = None,
 ) -> np.ndarray:
     """len(weapons) x `KIT_WIDTH`: the kit block of each weapon with the gun the simulator plays for it (`guns`,
@@ -975,7 +968,7 @@ def played_kit_vectors(
     sides = [None] * len(weapons) if secondaries is None else list(secondaries)
     blocks = [
         _kit_block(
-            played_vector(doc, weapon, gun, bullet_damage=bullet_damage, weapon_spread=weapon_spread, theater=theater),
+            played_vector(doc, weapon, gun, bullet_damage=bullet_damage, theater=theater),
             None,
             None if side is None else vector(doc, side),
         )

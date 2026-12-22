@@ -249,8 +249,6 @@ class Level1Config:
     # learned agent aims at the hit group its level-0 output names (`mapgen.sim.jaxmotor.IntentArrays.aim_group`); a
     # scripted bot keeps the chest.
     combat: bool = True
-    # With combat, the measured weapons get their spread cone and pellets (`mapgen.sim.guns.measured_spreads`).
-    weapon_spread: bool = False
     settings: GameSettings = ROUND_SERVER
     # When set, the observation has the seconds since the last hit too (`HealthNoise`). The health is one bit anyway.
     health_noise: HealthNoise | None = None
@@ -1185,7 +1183,7 @@ def _check_secondary_damage(seconds: Sequence[str | None] | None) -> None:
         {
             w
             for w in seconds or ()
-            if w is not None and not (bullet_damage.ammo_curve(values, w) and bullet_pierce.has_power(values, w))
+            if w is not None and not (bullet_damage.ammo_curve(values, w, "tug") and bullet_pierce.has_power(values, w))
         }
     )
     if missing:
@@ -1333,7 +1331,7 @@ class Level1Env:
             hooks.append(self._explosives)
         weapons = attacker_weapons(len(agents))
         self._weapons = weapons
-        guns = kit_guns(weapons, weapon_spread=config.weapon_spread) if config.combat else None
+        guns = kit_guns(weapons) if config.combat else None
         # The stage tables turn drops on for the respawn stage; only the contract plays them.
         drops = features.drops and config.contract
         if drops and guns is None:
@@ -1346,7 +1344,6 @@ class Level1Env:
                 weapons,
                 guns,
                 bullet_damage=True,
-                weapon_spread=config.weapon_spread,
                 secondaries=[secondary_of(w, kit_doc) for w in weapons],
             )
             if config.kit_stats and guns is not None

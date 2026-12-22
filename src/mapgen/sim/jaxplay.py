@@ -32,6 +32,7 @@ from mapgen.sim.aimed_zoom import DEFAULT_FOV, magnifies, zoom_factor
 from mapgen.sim.armour import HIT_GROUPS, group_factor
 from mapgen.sim.constants import TICK
 from mapgen.sim.engagement import DEFAULT_PARAMS as ENGAGEMENT_DEFAULTS
+from mapgen.sim.guns import stock_spreads
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, run_together
 from mapgen.sim.jaxresupply import JaxResupply
 from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns, missing_racks
@@ -229,7 +230,8 @@ def prepare(
     the run (`JaxPlayError`, naming the weapons).
 
     `weapon_spread` (off by default) gives the measured weapons their spread cone and pellets
-    (`mapgen.sim.guns.measured_spreads`).
+    (`mapgen.sim.guns.stock_spreads`): the played rounds stand for recordings of the stock
+    theater.
 
     `armour` (off by default) scales the kill rate of the shots at each agent by the damage factor of the armour
     in its kit for the hit group the shooter aims at (`mapgen.sim.armour.group_factor`).
@@ -265,7 +267,7 @@ def prepare(
         engagement,
         reactions=None if reactions is None else [reactions.get(t, engagement.reaction_time) for t in teams],
         rate_scales=None if rate_scales is None else [rate_scales.get(t, 1.0) for t in teams],
-        guns=kit_guns(weapons, weapon_spread=weapon_spread),
+        guns=kit_guns(weapons, stock_spreads(weapon_spread)),
         optics=[view.optic for view in views],
         racking=racking,
         armour_rounds=np.broadcast_to(

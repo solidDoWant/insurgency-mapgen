@@ -34,14 +34,13 @@ Sources of the filled values:
   weapon with neither refuses the run (`mapgen.sim.kits.missing_racks`).
 
 Spread, pellets, the range cutoff and the friendly-fire factor (`Gun.spread`, `Gun.pellets`, `Gun.cutoff`,
-`Gun.friendly`) shape where a round goes besides the target (`mapgen.sim.jaxguns.stray_chances`). The table
-keeps them at their defaults; `measured_spreads` gives the table with the spread and pellet count of the
-weapons the operator measured (a run's ``weapon_spread`` setting, off by default, selects it). For those
-weapons the spread is the theater ``ballistics/spread`` in degrees, as radians, with a spread factor of 1:
+`Gun.friendly`) shape where a round goes. The spread is the theater ``ballistics/spread`` with a spread factor of 1:
 the wall test showed the same cone in every stance, speed and sights state, and a per-axis standard deviation
-of about 0.41 times the theater value, which is two uniform draws on a range of one, times the value. The
-theater value is the cone's edge. Weapons with no measurement (every weapon not in `MEASURED_SPREAD_WEAPONS`)
-keep 0. The pellet count is the ammunition's ``bulletcount``, which the values file does not hold: the
+of about 0.41 times the theater value, which is the engine's draw (`mapgen.sim.level0recoil.spread_disc`). The
+theater value is the cone's edge. The pellet count is the ammunition's ``bulletcount``.
+
+`stock_spreads` gives the same table for a calibration against recordings of the stock theater: no spread and one
+pellet, or the stock values of the weapons the operator measured (`MEASURED_SPREAD_WEAPONS`). The stock
 ``weapon_m590`` fires 12 pellets for each round, counted from its wall-test log (12 ``aim_range_fire`` lines
 for each ``fire_tick`` in 1,490 of 1,640 rounds; the other rounds lost pellets).
 The range cutoff is the weapon's ``ballistics/maxrange`` in the stat table's theater (`max_range`): a bullet past
@@ -104,7 +103,8 @@ class Gun:
     seconds a switch spends putting this gun away; `None` is not measured, and a switch then holsters for the gun's
     `draw` (`mapgen.sim.jaxguns.switch_seconds`).
 
-    Each round fires `pellets` pellets in a cone of half-angle `spread` (radians). A round reaches no
+    Each round fires `pellets` pellets, each up to `spread` (radians) to the side and up to `spread_pitch` times that
+    up or down. A round reaches no
     target beyond `cutoff` units (`None`: no cutoff). `friendly` scales the chance that a round hits a
     teammate near the line of fire.
 
@@ -143,6 +143,7 @@ class Gun:
     start_loads: bool = False
     choice: Choice = "fullest"
     spread: float = 0.0
+    spread_pitch: float = 1.0
     pellets: int = 1
     cutoff: float | None = None
     friendly: float = 0.0
@@ -657,6 +658,16 @@ MELEE_CLASS: Final = "melee"
 SHOTGUN_CLASS: Final = "shotgun"
 
 
+def spread_angles(value: Any) -> tuple[float, float]:
+    """A theater ``ballistics/spread`` (pitch, yaw and an unused roll angle; None: unset) as the yaw angle in degrees
+    and the pitch angle as a share of it. The engine (`FireGenericBullets`) spreads nothing when the yaw angle is 0,
+    and takes a share of 1 when the pitch angle is 0."""
+    if value is None:
+        return 0.0, 1.0
+    pitch, yaw = float(value[0]), float(value[1])
+    return yaw, pitch / yaw if pitch > 0.0 and yaw > 0.0 else 1.0
+
+
 # The engine's defaults of the weapon keys ``bursts`` and ``burst_delay`` (`weaponDefinition_t::InitFromKV`).
 ENGINE_BURSTS: Final = 2
 ENGINE_BURST_DELAY: Final = 0.1
@@ -711,8 +722,13 @@ def table_row(
     if feed and own.chamber_time is None:
         # Only a gun with ``tacticalreload`` has a longer start when it is empty, and each of those is measured.
         own = replace(own, chamber_time=0.0)
+    yaw, pitch = spread_angles(values.get("ballistics/spread"))
+    ammo = doc.get("ammo", {}).get(doc["weapons"][weapon].get("ammo"), {})
     return replace(
         own,
+        spread=math.radians(yaw),
+        spread_pitch=pitch,
+        pellets=int(ammo.get("bulletcount", 1)),
         tactical=timings["tactical"],
         empty=timings["empty"],
         reload_fire_gap=gaps[0],
@@ -742,6 +758,11 @@ _TABLE: Final = json.loads(TABLE_FILE.read_text(encoding="utf-8"))
 GUNS: Final[dict[str, Gun]] = {weapon: table_row(_TABLE, weapon) for weapon in MEASURED}
 
 
+def stat_table() -> Mapping[str, Any]:
+    """The committed TUG stat table (``weapon_stats.json``)."""
+    return _TABLE  # type: ignore[no-any-return]
+
+
 def stat_row(weapon: str) -> Gun:
     """The row of any weapon of the stat table that `GUNS` does not hold (for example a pistol): the theater's values,
     with the timing columns the derived table and the measurement lack still `None`."""
@@ -751,8 +772,8 @@ def stat_row(weapon: str) -> Gun:
 TABLE_SHA256: Final = hashlib.sha256(TABLE_FILE.read_bytes()).hexdigest()
 
 
-# The weapons whose spread cone the wall test measured, and the pellets for each round of those that fire
-# several (counted from the weapon's wall-test log).
+# The weapons whose spread cone the wall test measured under the stock theater, and the pellets for each round of
+# those that fire several (counted from the weapon's wall-test log).
 MEASURED_SPREAD_WEAPONS: Final = frozenset(
     {"weapon_m4a1", "weapon_akm", "weapon_m249", "weapon_ump45", "weapon_m40a1", "weapon_m590"}
 )
@@ -768,14 +789,14 @@ def theater_spread(weapon: str, values: Mapping[str, object] = _VALUES) -> float
     return math.radians(max(float(value[0]), float(value[1])))
 
 
-def measured_spreads(table: Mapping[str, Gun] | None = None) -> dict[str, Gun]:
-    """`table` (default `GUNS`) with the measured spread (and pellet count) on each weapon of
-    `MEASURED_SPREAD_WEAPONS`."""
+def stock_spreads(measured: bool, table: Mapping[str, Gun] | None = None) -> dict[str, Gun]:
+    """`table` (default `GUNS`) for a calibration against the stock theater: no spread and one pellet, and with
+    `measured` the measured stock spread and pellet count on each weapon of `MEASURED_SPREAD_WEAPONS`."""
     table = GUNS if table is None else table
     return {
-        weapon: replace(gun, spread=theater_spread(weapon), pellets=MEASURED_PELLETS.get(weapon, gun.pellets))
-        if weapon in MEASURED_SPREAD_WEAPONS
-        else gun
+        weapon: replace(gun, spread=theater_spread(weapon), spread_pitch=1.0, pellets=MEASURED_PELLETS.get(weapon, 1))
+        if measured and weapon in MEASURED_SPREAD_WEAPONS
+        else replace(gun, spread=0.0, spread_pitch=1.0, pellets=1)
         for weapon, gun in table.items()
     }
 
@@ -792,8 +813,10 @@ __all__ = [
     "TUG_TIMES",
     "Choice",
     "Gun",
-    "measured_spreads",
+    "spread_angles",
     "stat_row",
+    "stat_table",
+    "stock_spreads",
     "table_row",
     "theater_cycle",
     "theater_spread",

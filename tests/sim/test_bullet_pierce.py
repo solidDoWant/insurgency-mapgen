@@ -150,7 +150,9 @@ def test_a_batch_round_hits_two_opponents_in_line() -> None:
         own,
         key=jax.random.key(0),
         guns={"shots": jnp.asarray([1, 0, 0], jnp.int32)},
-        tables=cast(Any, SimpleNamespace(spread_tan=jnp.zeros(3, jnp.float32), pellets=jnp.ones(3, jnp.int32))),
+        tables=cast(
+            Any, SimpleNamespace(spread_tan=jnp.zeros(3, jnp.float32), spread_pitch=1.0, pellets=jnp.ones(3, jnp.int32))
+        ),
         has=jnp.asarray([True, False, False]),
         target=jnp.asarray([1, 0, 0], jnp.int32),
         distance=jnp.full(3, 100.0, jnp.float32),

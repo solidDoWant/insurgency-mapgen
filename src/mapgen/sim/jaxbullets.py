@@ -49,7 +49,7 @@ class BulletHits:
         weapons: Sequence[str],
         cycles: Sequence[float],
         *,
-        theater: str = "stock",
+        theater: str = "tug",
         aim_spread: Sequence[float] | None = None,
         suppression: bool = False,
         spare_weapons: Sequence[str] = (),
@@ -67,6 +67,7 @@ class BulletHits:
         self.pair_pellet = np.concatenate([np.arange(n) for n in slots]) if slots else np.zeros(0, np.int64)
         self.first_pair = np.cumsum([0, *slots[:-1]]).astype(np.int64)
         rows = [*weapons, *spare_weapons]
+        self.weapons = tuple(rows)  # the weapon of each damage row
         hit_map = bullet_hits.committed_map(theater)
         table = bullet_hits.damage_table(rows, theater)
         f = jnp.float32
@@ -116,6 +117,7 @@ class BulletHits:
         bodies: Any = None,
         weapon_rows: Any = None,
         pellets: Any = None,
+        spread_pitch: Any = 1.0,
     ) -> tuple[Any, Any, Any]:
         """The health each agent loses this tick (A), how many of each shooter's rounds hit (A), and the
         suppression each agent gains (A; None with the switch off). `armour` (A x G, or None for none) is the damage
@@ -131,7 +133,8 @@ class BulletHits:
 
         `weapon_rows` (A, or None for each agent's own row) is the damage row of the gun each shooter holds.
 
-        `spread_tan` (A) is the tangent of the gun's spread. Each bullet leaves by a uniform disc of that spread
+        `spread_tan` (A) is the tangent of the gun's spread and `spread_pitch` (A) its pitch share. Each
+        bullet leaves by a uniform disc of that spread
         (`mapgen.sim.level0recoil.spread_disc`, the draw a level 0 learner's bullets use). `pellets` (A, or None for
         one) is how many bullets a round of each shooter's gun fires, each with its own spread draw; the round takes
         the sum of their damage, as level 0 does (`mapgen.sim.jaxmotor.pellet_sum`), and counts as landed when any
@@ -166,7 +169,7 @@ class BulletHits:
             heavy = aim_noise(jax.random.fold_in(jax.random.fold_in(key, STREAM), 1), (self.rounds, 2, count))
             draws = draws.at[:, :2].set(heavy)
         ps = jnp.asarray(self.pair_shooter)
-        disc = self._spread_disc(key, spread[ps])
+        disc = self._spread_disc(key, spread[ps], jnp.broadcast_to(jnp.asarray(spread_pitch), (count,))[ps])
         aim = self.middles[stance[target], aim_group]
         lost = jnp.zeros(count, jnp.float32)
         landed = jnp.zeros(count, jnp.int32)
@@ -215,11 +218,12 @@ class BulletHits:
             gained = jnp.minimum(gained, jaxsuppression.MAX_LEVEL)
         return lost, landed, gained
 
-    def _spread_disc(self, key: Any, spread: Any) -> Any:
+    def _spread_disc(self, key: Any, spread: Any, pitch: Any) -> Any:
         """The yaw and pitch (radians) each pellet slot of each round turns by inside the gun's spread disc
-        (rounds x slots x 2), from a stream of its own. `spread` (slots) is the disc's radius in degrees."""
+        (rounds x slots x 2), from a stream of its own. `spread` (slots) is the disc's radius in degrees, `pitch`
+        (slots) its pitch share."""
         size = jnp.broadcast_to(spread, (self.rounds, spread.shape[0]))
-        return jnp.radians(level0recoil.spread_disc(jax.random.fold_in(key, SPREAD_STREAM), size))
+        return jnp.radians(level0recoil.spread_disc(jax.random.fold_in(key, SPREAD_STREAM), size, pitch))
 
     def _bullets_of_round(
         self,

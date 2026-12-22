@@ -24,7 +24,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
-from mapgen.sim import theater_values
+from mapgen.sim import guns, theater_values
 
 HIT_GROUPS: Final = ("head", "chest", "stomach", "leftarm", "rightarm", "leftleg", "rightleg")
 _CURVE: Final = "damage/"
@@ -61,6 +61,8 @@ def curve_damage(points: Sequence[tuple[float, float]], distance: float) -> floa
 
 
 def _cells(values: Mapping[str, object], section: str, definition: str, theater: str) -> dict[str, float]:
+    """The set keys of one definition. The TUG ammo of a weapon the values file has no row for (the pistols) comes from
+    the stat table, which the same theater gave."""
     rows = values["rows"]
     assert isinstance(rows, list)
     out: dict[str, float] = {}
@@ -69,6 +71,10 @@ def _cells(values: Mapping[str, object], section: str, definition: str, theater:
             cell = row[theater]
             if cell.get("state") == "set":
                 out[str(row["key"])] = float(cell["value"])
+    if not out and section == "weapon_ammo" and theater == "tug":
+        table = guns.stat_table()
+        ammo = table["weapons"].get(definition, {}).get("ammo")
+        out = {str(k): float(v) for k, v in table["ammo"].get(ammo, {}).items()}
     return out
 
 

@@ -653,17 +653,24 @@ def test_the_commanders_kit_columns_are_the_scaled_played_gun_rows_and_nothing_e
     kit = np.asarray(env.observation(side).kit)  # type: ignore[arg-type]
     assert kit.shape == (CONFIG.rounds, 3, weapon_stats.KIT_WIDTH)
     weapons = attacker_weapons(3) if side == "attack" else defender_weapons(3)
-    played = set(weapon_stats.played_columns(bullet_damage=True, weapon_spread=False))
+    played = set(weapon_stats.played_columns(bullet_damage=True))
     width = len(weapon_stats.LAYOUT)
     theater = theater_values.load()
     for bot, (weapon, gun) in enumerate(zip(weapons, kit_guns(weapons), strict=True)):
         want = _expected_host(table, gun)
         # The rounds hit by hit group, so the damage columns are played: the health lost, scaled to -1 to 1.
-        shotgun = weapon == "weapon_m590"
         for name in weapon_stats.PLAYED_DAMAGE:
             group, distance = name.split("_")[1], int(name.rsplit("_", 1)[1])
-            lost = bullet_damage.health_lost(theater, weapon, group, distance, "stock")
-            want[name] = 0.0 if shotgun else lost / 50 - 1
+            lost = (
+                bullet_damage.health_lost(theater, weapon, group, distance, "tug")
+                if distance <= (gun.cutoff or math.inf)
+                else 0
+            )
+            want[name] = lost / 50 - 1
+        spread, scale = math.log1p(math.degrees(gun.spread)), table["scales"]["spread"]
+        low, high = math.log1p(scale["lo"]), math.log1p(scale["hi"])
+        want["spread"] = 2.0 * (spread - low) / (high - low) - 1.0
+        want["projectile_pellets"] = weapon_stats.pellet_descriptor(gun.pellets)
         assert set(want) == played
         for block in kit[:, bot]:
             assert block[0] == 1.0

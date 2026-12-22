@@ -128,13 +128,20 @@ def test_every_guard_case_a_row_names_is_a_case_of_the_guard() -> None:
     assert {r["parity_case"] for r in ledger.load()} - {"none", "unguarded", "not_modelled"} <= set(cases)
 
 
-def test_the_guard_disagreements_are_read_with_their_reasons() -> None:
-    found = ledger.guard_disagreements(ROOT)
-    assert ("shot_damage_far", "level1", "at 3000 units level 1 takes 39.6 health where level 0 takes 40") in found
-    assert ("shot_damage_far", "level2", "at 3000 units level 2 takes 39.6 health where level 0 takes 40") in found
+def _guard_that_disagrees(root: Path) -> None:
+    """Writes a guard with one disagreement in `root`: the real guard has none."""
+    path = root / ledger.PARITY_GUARD
+    path.parent.mkdir(parents=True)
+    path.write_text('WHY = "level 1 takes less"\nDISAGREE = {("far", "level1"): WHY, ("far", "level2"): "too"}\n')
 
 
-def test_the_page_lists_the_rows_that_have_no_engine_check_and_the_guard_disagreements() -> None:
+def test_the_guard_disagreements_are_read_with_their_reasons(tmp_path: Path) -> None:
+    _guard_that_disagrees(tmp_path)
+    assert ledger.guard_disagreements(tmp_path) == [("far", "level1", "level 1 takes less"), ("far", "level2", "too")]
+
+
+def test_the_page_lists_the_rows_that_have_no_engine_check_and_the_guard_disagreements(tmp_path: Path) -> None:
+    _guard_that_disagrees(tmp_path)
     rows = [
         _row(id="a.b", source="measured"),
         _row(
@@ -144,9 +151,9 @@ def test_the_page_lists_the_rows_that_have_no_engine_check_and_the_guard_disagre
         ),
     ]
     assert ledger.unchecked(rows) == ["a.b"]
-    page = ledger.render(rows, ROOT)
+    page = ledger.render(rows, tmp_path)
     assert "1 rows come from the engine or a measurement and have no engine check:\n\n- `a.b`\n" in page
-    assert "- `shot_damage_far`, level2:" in page
+    assert "- `far`, level2: too" in page
 
 
 def test_the_measured_rows_of_level_zero_that_the_golden_file_covers_have_an_engine_check() -> None:

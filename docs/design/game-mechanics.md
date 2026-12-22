@@ -3783,9 +3783,9 @@ A kit that the bot did not see is all 0, with `kit_known` at -1 (`weapon_stats.u
 A network reads only the columns that the simulator plays for that bot under the current configuration. Every other column is 0. Level 1 builds its blocks with `weapon_stats.played_kit_vectors` from the gun that each bot plays (`kits.kit_guns`). `weapon_stats.played_columns` lists the filled columns:
 
 - With combat on, always: `fire_cycle`, `magazine`, `spare_magazines`, `reload_empty`, `reload_tactical`, `chamber` and `drop_partial`. A round-by-round gun carries loose rounds, not magazines, so its `spare_magazines` is 0.
-- With combat on, also: the damage columns without armour (`damage_chest_none_*` and `damage_head_*`), from the hit model that level 1 plays (`bullet_damage.health_lost`, stock theater). No bot wears armour, so the armoured columns are 0.
-- With `weapon_spread` on: `spread`, from the spread cone of the played gun.
+- With combat on, also: the damage columns without armour (`damage_chest_none_*` and `damage_head_*`), from the hit model that level 1 plays (`bullet_damage.health_lost`, TUG theater; for a shotgun, of one pellet). No bot wears armour, so the armoured columns are 0.
+- With combat on, also: `spread` and `projectile_pellets`, from the played gun.
 
-Recoil, `aimed_zoom`, the class one-hot, the fire modes, `rack` (level 1 does not play racking) and the mechanic descriptors are 0. The shotgun (`weapon_m590`) keeps its damage and spread columns at 0, because the simulator plays one bullet where the gun fires pellets. Level 1 has no underbarrels, so the underbarrel part is 0.
+Recoil, `aimed_zoom`, the class one-hot, the fire modes, `rack` (level 1 does not play racking) and the mechanic descriptors are 0. Level 1 has no underbarrels, so the underbarrel part is 0.
 
 The level-1 fingerprint holds `observation.kit_stats` when the switch is on: `kit` (`weapon_stats.kit_fingerprint`, a hash of the kit layout and the stat table) and `played` (the filled columns). When a later change plays more columns, a checkpoint with the old list must be retrained. At level 2, each bot always plays the gun its block describes. The level-2 fingerprint records the token width and the played columns the same way.

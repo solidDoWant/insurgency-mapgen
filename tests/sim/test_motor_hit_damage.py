@@ -39,7 +39,7 @@ def _pitch_to(up: float, aim: float) -> float:
 
 
 def _expected(group: str, armour_name: str) -> float:
-    lost = bullet_damage.health_lost(theater_values.load(), WEAPON, group, DISTANCE)
+    lost = bullet_damage.health_lost(theater_values.load(), WEAPON, group, DISTANCE, "tug")
     return lost * armour.group_factor(armour_name, group)
 
 

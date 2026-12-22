@@ -181,12 +181,12 @@ def level1_env(
     level0: Any = scripted_level0,
     *,
     switches: Level0Switches | None = None,
-    weapon_spread: bool = False,
     carry: Any = (),
     rounds: int = 1,
+    field: HullField | None = None,
 ) -> Level1Env:
     """A level-1 world of one learner and one standing opponent on `source`, the learner moved to `start`. `carry` is
-    what one bot's `level0` starts with."""
+    what one bot's `level0` starts with, and `field` the hull field of `source`, built here unless given."""
     nav = source.sim
     ids = tuple(a.id for a in nav.areas)
     region = Region(
@@ -200,7 +200,6 @@ def level1_env(
         opponents_count=1,
         rounds=rounds,
         episode_seconds=60.0,
-        weapon_spread=weapon_spread,
     )
     env = Level1Env(
         sim_map,
@@ -379,7 +378,8 @@ def run_level2_across(source: RegionSource, start: Point, goal: Point, steps: in
     return Trace(np.asarray(positions), np.asarray(lost))
 
 
-WEAPON = "weapon_m4a1"
+# The gun of the shot cases: the one that level 1's learner and level 2's attacker hold (`held_weapon`).
+SHOT_WEAPON = "weapon_mp5"
 SHOT_DISTANCE = 400.0
 SHOT_YAW_DEGREES = 0.6
 FLOOR_START: Point = (192.0, 0.0, 0.0)
@@ -390,16 +390,16 @@ def shot_level0(armour: str, yaw_degrees: float = SHOT_YAW_DEGREES, distance: fl
     `yaw_degrees` to the side of the chest, at `distance` units."""
     from mapgen.sim.jaxmotor import hit_model, landing_damage  # noqa: PLC0415
 
-    model = hit_model(WEAPON, armour=armour)
+    model = hit_model(SHOT_WEAPON, armour=armour)
     return float(landing_damage(model, yaw_degrees, 0.0, distance)[1])
 
 
-def disc_level0(yaw_degrees: float, distance: float) -> float:
-    """1.0 when a round `yaw_degrees` to the side of the aim point hits in level 0 with no hit model: the round
-    lands inside the disc that the hit box makes at `distance`."""
-    from mapgen.sim.jaxmotor import hit_box_offset  # noqa: PLC0415
+def held_weapon(env: Any) -> str:
+    """The gun whose damage agent 0 of `env` deals: the row of its engagement's bullets."""
+    from mapgen.sim.jaxbatch import JaxEngagement  # noqa: PLC0415
 
-    return float(hit_box_offset(yaw_degrees, 0.0, distance) <= 1.0)
+    engagement: Any = next(h for h in env.batch.hooks if isinstance(h, JaxEngagement))
+    return str(engagement._bullets.weapons[0])
 
 
 def level1_engagement(env: Level1Env) -> Any:
@@ -411,18 +411,29 @@ def level1_engagement(env: Level1Env) -> Any:
 
 def shot_level1(armour: str, yaw_degrees: float = SHOT_YAW_DEGREES, distance: float = SHOT_DISTANCE) -> float:
     """The same round in level 1's world, by the world's own `JaxEngagement._bullet_hits`."""
-    return _shot_in(level1_env(yard(), FLOOR_START), armour, yaw_degrees, distance)
+    return _shot_in("level 1", _shot_env1(), armour, yaw_degrees, distance)
 
 
 def shot_level2(armour: str, yaw_degrees: float = SHOT_YAW_DEGREES, distance: float = SHOT_DISTANCE) -> float:
     """The same round in level 2's world (the attacker shoots the defender), by its own engagement."""
-    return _shot_in(level2_env(yard(), FLOOR_START, FLOOR_START), armour, yaw_degrees, distance)
+    return _shot_in("level 2", _shot_env2(), armour, yaw_degrees, distance)
 
 
-def _shot_in(env: Any, armour: str, yaw_degrees: float, distance: float) -> float:
+@functools.cache
+def _shot_env1() -> Level1Env:
+    return level1_env(yard(), FLOOR_START)
+
+
+@functools.cache
+def _shot_env2() -> Any:
+    return level2_env(yard(), FLOOR_START, FLOOR_START)
+
+
+def _shot_in(level: str, env: Any, armour: str, yaw_degrees: float, distance: float) -> float:
     """The health agent 0's round takes from agent 1 in `env`'s engagement: the shooter's view is `yaw_degrees` off the
     line to the target, as a motor-driven shooter's view carries its aim, and the target's armour factor is the one
-    its engagement gives it. Only the inputs of the hit are fixed: who fires, the distance and the (zero) weapon
+    its engagement gives it. The bot must hold the gun of level 0's round.
+    Only the inputs of the hit are fixed: who fires, the distance and the (zero) weapon
     spread."""
     from types import SimpleNamespace  # noqa: PLC0415
 
@@ -430,6 +441,8 @@ def _shot_in(env: Any, armour: str, yaw_degrees: float, distance: float) -> floa
     from mapgen.sim.armour import group_factor  # noqa: PLC0415
     from mapgen.sim.jaxbatch import JaxEngagement  # noqa: PLC0415
 
+    held = held_weapon(env)
+    assert held == SHOT_WEAPON, f"the bot of {level} fires a {held}, level 0's fires a {SHOT_WEAPON}"
     engagement: Any = next(h for h in env.batch.hooks if isinstance(h, JaxEngagement))
     core = {name: leaf[0] for name, leaf in env.batch.state.items()}
     positions = np.asarray(core["positions"]).copy()
@@ -453,7 +466,7 @@ def _shot_in(env: Any, armour: str, yaw_degrees: float, distance: float) -> floa
         own,
         key=jax.random.key(0),
         guns={"shots": jnp.asarray([1, 0], jnp.int32)},
-        tables=SimpleNamespace(spread_tan=jnp.zeros(2, jnp.float32), pellets=jnp.ones(2, jnp.int32)),
+        tables=SimpleNamespace(spread_tan=jnp.zeros(2, jnp.float32), spread_pitch=1.0, pellets=jnp.ones(2, jnp.int32)),
         has=jnp.asarray([True, False]),
         target=jnp.asarray([1, 0], jnp.int32),
         distance=jnp.full(2, distance, jnp.float32),
@@ -1151,7 +1164,7 @@ def rounds_level0(case: RoundCase) -> np.ndarray[Any, Any]:
 
 def rounds_level1(case: RoundCase) -> np.ndarray[Any, Any]:
     """The health each of `SEEDED_ROUNDS` rounds takes in level 1's world, by its engagement. The bots hold
-    `case.weapon` and the guns have their spread (`Level1Config.weapon_spread`). With an aim error the shooter is a
+    `case.weapon`. With an aim error the shooter is a
     scripted bot, which draws the error for each round. Without one it is a learner looking straight at its target."""
     from unittest import mock  # noqa: PLC0415
 
@@ -1159,7 +1172,7 @@ def rounds_level1(case: RoundCase) -> np.ndarray[Any, Any]:
     from mapgen.sim.jaxguns import agent_tables  # noqa: PLC0415
 
     with mock.patch.object(level1module, "attacker_weapons", lambda count: [case.weapon] * count):
-        env = level1_env(yard(), FLOOR_START, weapon_spread=True)
+        env = level1_env(yard(), FLOOR_START)
     engagement: Any = level1_engagement(env)
     engagement._bullets.aim_spread = jnp.full(2, case.aim_spread, jnp.float32)
     tables = agent_tables(engagement._guns, jnp.arange(2))
