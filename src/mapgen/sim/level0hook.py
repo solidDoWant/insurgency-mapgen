@@ -812,6 +812,7 @@ class Level0Hook:
             jnp.asarray, (one_round, _stack(self.carry, 1, learned), _stack(one_queue, 1, learned))
         )
         self._fresh_script = jax.tree.map(jnp.asarray, _stack(self._script_queue(), 1, len(players) - learned))
+        orders, search = self._pickup_state(rounds, learned, len(players))
         tree = {
             "motor": motors,
             "carry": _stack(self.carry, rounds, learned),
@@ -832,18 +833,16 @@ class Level0Hook:
             "sighted": np.full((rounds, learned), -1, np.int32),
             "seen_times": np.full((rounds, learned, SIGHTINGS), np.nan, np.float32),
             "seen_points": np.zeros((rounds, learned, SIGHTINGS, 3), np.float32),
+            **search,
         }
         if self.field is not None and self.field.gates is not None:
             # The time from which each door stands open (`mapgen.sim.doors.walk_through`).
             tree["doors"] = np.full((rounds, len(self.field.gates.opens)), -np.inf, np.float32)
-        orders, search = self._pickup_state(rounds, learned, len(players))
-        tree.update(search)
         if self.recoil_tables is not None:
             tree["recoil"] = jax.tree.map(np.asarray, _stack(_one_recoil(), rounds, learned))
         leaves, self._tree = jax.tree_util.tree_flatten(tree)
         self._names = [f"level0.{k}" for k in range(len(leaves))]
-        own.update({f"level0.{k}": np.asarray(leaf) for k, leaf in enumerate(leaves)})
-        own.update(orders)
+        own.update({f"level0.{k}": np.asarray(leaf) for k, leaf in enumerate(leaves)} | orders)
         return own
 
     def _first_view(self, batch: JaxBatch, positions: Any, alive: Any) -> Any:
