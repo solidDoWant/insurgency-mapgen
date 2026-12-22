@@ -1376,6 +1376,24 @@ rows:
     parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#50: signed as a model choice"
+  - id: kit.supply_points
+    rule: "Each weapon, upgrade and gear item costs supply points. A kit costs no more than the points of the round."
+    source: theater
+    value: "`weapon_cost`, `upgrade_cost` and `gear_cost` of the live theater. The points of a round are a named setting, 2 to 200, equal for both sides. No level plays the drawn kits yet."
+    implemented_at: [mapgen.sim.kit_draw.problems]
+    engine_check: none
+    parity_case: none
+    used_by: []
+    owner: "#4346"
+  - id: kit.class_access
+    rule: "A class may buy an item when its team has access (`team_access`) and the item is not restricted (`class_restricted`) or the class lists it (`allowed_items`)."
+    source: theater
+    value: "The live theater. Security classes can buy 44 primaries, the support class 52. The server's bots take their measured kits and pass no class rule. No level plays the drawn kits yet."
+    implemented_at: [mapgen.sim.live_classes.may_buy]
+    engine_check: none
+    parity_case: none
+    used_by: []
+    owner: "#4346"
   - id: weapon.slots
     rule: "The theater puts each weapon in a slot. A slot holds one weapon plus the `weapon_slots` numbers of all worn gear, also negative ones. The vest's extra ammunition follows the slot of the weapon, not its class."
     source: theater
