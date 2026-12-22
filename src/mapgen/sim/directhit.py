@@ -29,7 +29,9 @@ def contact(  # noqa: PLR0917 - the pieces of a throw
 ) -> tuple[Any, Any, Any]:
     """The first of the players of `there` (A, bool; `feet` A x 3 and `heights` A) that a grenade touches from `since`
     to `until` seconds after it left `start`, on its way to `end` in `air` seconds: A, bool, at most one true. Then
-    its speed there, and where it falls down (x, y and the height of the player's feet)."""
+    its speed there, and where it falls down (x, y and the height of the player's feet). It touches nobody whose hull
+    overlaps the thrower's: teammates walk through each other, and such a grenade would fall at the thrower's feet."""
+    there = there & (jnp.abs(feet[:, :2] - start[:2]).max(axis=-1) >= 2 * HULL_HALF_WIDTH)
     air = jnp.maximum(air, 1e-3)
     down = jnp.asarray([0.0, 0.0, gravity], jnp.float32)
     leaves = (end - start) / air + 0.5 * down * air
