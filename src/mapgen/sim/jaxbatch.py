@@ -2550,6 +2550,7 @@ class JaxEngagement:
             live=~core["round_over"],
             area=core["area_index"],
             want=core["use_press"],
+            draw=self._guns.draw,
             sees_area=batch._vis,
         )
         tables = agent_tables(self._guns, g["kit"])
@@ -2558,6 +2559,7 @@ class JaxEngagement:
             "picked_kind": taken,
             "ammo_estimate": g["estimate"],
             "magazines": magazines_carried(tables, g),
+            "racking": racking_now(g),
             "round_by_round": jnp.asarray(tables.by_round, jnp.bool_),
             "draw_seconds": tables.draw,
         }
