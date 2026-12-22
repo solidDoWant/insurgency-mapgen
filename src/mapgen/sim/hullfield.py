@@ -29,7 +29,6 @@ from __future__ import annotations
 import collections
 import functools
 import math
-import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
@@ -93,17 +92,6 @@ _SLIVER_SPAN: Final = 0.01
 _FLAT_NZ: Final = 0.999
 
 
-# The environment variable that turns on honouring no-hull displacements everywhere a hull walk is built (the
-# training fields and the route links, which a worker process inherits): "1" is on, anything else or unset is off.
-HONOUR_NO_HULL_ENV: Final = "MAPGEN_HONOUR_NO_HULL"
-
-
-def honour_no_hull_setting() -> bool:
-    """Whether the hull walk lets a player through displacements flagged "no hull collision" (the switch is off
-    unless `HONOUR_NO_HULL_ENV` is "1")."""
-    return os.environ.get(HONOUR_NO_HULL_ENV, "") == "1"
-
-
 @dataclass(frozen=True)
 class HullField:
     """`floors` (nx x ny x LAYERS, -inf where no floor) and `free` (the same shape) over the grid whose cell
@@ -149,12 +137,10 @@ def sight_triangles(triangles: MeshTriangles) -> MeshTriangles:
     return triangles if triangles.sight is None else triangles.sight
 
 
-def mesh_triangles(
-    mesh: CollisionMesh, *, honour_no_hull: bool = False, materials: npt.ArrayLike | None = None
-) -> MeshTriangles:
-    """The triangles of `mesh` and their bounds, for `build_field`. With `honour_no_hull`, the faces a player falls
-    through (`CollisionMesh.no_floor_faces`, the displacements flagged "no hull collision") are left out, so
-    the hull walks through them; by default they count as solid ground. `materials` holds one material code
+def mesh_triangles(mesh: CollisionMesh, *, materials: npt.ArrayLike | None = None) -> MeshTriangles:
+    """The triangles of `mesh` and their bounds, for `build_field`. The faces a player falls
+    through (`CollisionMesh.no_floor_faces`, the displacements flagged "no hull collision") are left out: a
+    hull walks through them. `materials` holds one material code
     per face of the mesh."""
     codes = None if materials is None else np.asarray(materials, np.uint8)
     if codes is not None and codes.shape != (len(mesh.faces),):
@@ -168,7 +154,7 @@ def mesh_triangles(
         )
 
     sight = taken(~np.asarray(mesh.clip_faces | mesh.see_through_faces, np.bool_), clip=False)
-    keep = ~np.asarray(mesh.no_floor_faces, np.bool_) if honour_no_hull else np.ones(len(mesh.faces), np.bool_)
+    keep = ~np.asarray(mesh.no_floor_faces, np.bool_)
     return taken(keep, sight=sight)
 
 

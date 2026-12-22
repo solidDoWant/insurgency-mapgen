@@ -198,7 +198,7 @@ def test_faces_the_hull_falls_through_leave_the_other_faces_their_own_codes() ->
     falls_through = (40.0, -100.0, 0.0, 48.0, 100.0, 128.0)
     mesh = _boxes(GROUND, falls_through, NEAR)
     mesh = CollisionMesh(mesh.vertices, mesh.faces, no_floor_faces=np.repeat([False, True, False], 12))
-    triangles = mesh_triangles(mesh, honour_no_hull=True, materials=np.repeat([EARTH, BRICK, WOOD], 12))
+    triangles = mesh_triangles(mesh, materials=np.repeat([EARTH, BRICK, WOOD], 12))
 
     found = _walls(build_field(triangles, BOX, SPAN))
 

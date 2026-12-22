@@ -33,6 +33,7 @@ BUILDER_MODULES: Final = (
     "mapgen.model.navgraph",
     "mapgen.model.objectives",
     "mapgen.model.spawnsafety",
+    "mapgen.sim.boxwalk",
     "mapgen.sim.breaks",
     "mapgen.sim.doors",
     "mapgen.sim.fog",

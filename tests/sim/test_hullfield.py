@@ -503,18 +503,10 @@ def _link_over(triangles: object) -> bool:
     return _link(field, [0.0, 0.0, 0.0], [100.0, 0.0, 0.0])
 
 
-def test_a_surface_a_player_falls_through_blocks_the_hull_unless_asked_to_honour_it() -> None:
+def test_a_surface_a_player_falls_through_does_not_block_the_hull() -> None:
     mesh = _wall_the_player_falls_through()
-    assert not _link_over(mesh_triangles(mesh))
-    assert not _link_over(mesh_triangles(mesh, honour_no_hull=False))
-    assert _link_over(mesh_triangles(mesh, honour_no_hull=True))
-
-
-def test_honouring_no_hull_leaves_a_mesh_without_such_faces_as_it_was() -> None:
-    mesh = _boxes(GROUND, (40.0, -20.0, 0.0, 60.0, 20.0, 120.0))
-    plain, honoured = mesh_triangles(mesh), mesh_triangles(mesh, honour_no_hull=True)
-    assert plain.tri.tobytes() == honoured.tri.tobytes()
-    assert not _link_over(honoured)
+    assert _link_over(mesh_triangles(mesh))
+    assert not _link_over(mesh_triangles(CollisionMesh(mesh.vertices, mesh.faces)))
 
 
 def test_building_a_field_compiles_no_program_to_move_its_inputs_to_the_device() -> None:
@@ -608,8 +600,9 @@ def test_a_tiles_blocks_come_to_the_host_together(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(hullfield, "_hits_block", counted_kernel)
     monkeypatch.setattr(jax, "device_get", counted_fetch)
     build_field(_many_box_mesh(), BOX, (-100.0, 300.0))
-    assert len(blocks) > 1
-    assert fetches == [len(blocks)]
+    # One fetch for the blocks of the mover's field and one for those of the sight field.
+    assert len(blocks) > 2
+    assert fetches == [len(blocks) // 2] * 2
 
 
 @pytest.mark.parametrize(

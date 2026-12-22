@@ -381,10 +381,6 @@ class Level0Config:
     # With `guns` full: the share of episodes (0 to 1) whose gun starts with a clip drawn uniformly from 1 to the
     # magazine size (the bot's estimate starts right), so a bot meets an empty gun early in an episode.
     start_rounds: float = 0.0
-    # Let the hull walk through a displacement flagged "no hull collision" (a player falls through it), as the game
-    # does. Off: such a displacement counts as solid ground, as it always did. The default follows
-    # `hullfield.HONOUR_NO_HULL_ENV`, so the training fields and the route links switch together.
-    honour_no_hull: bool = field(default_factory=hullfield.honour_no_hull_setting)
     # Let the learner lean (the Q and E keys, `IntentArrays.lean`). Off: no bot has a lean state and a lean intent
     # changes nothing. On: the target's view of the learner and the learner's shots and sight start from the leaned
     # head and shot start (`mapgen.sim.jaxmotor.lean_shot_offset`).

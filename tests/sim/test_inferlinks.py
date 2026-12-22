@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import hullroutes
 from mapgen.sim.inferlinks import with_inferred_walk_links
 from mapgen.sim.map import SimArea, SimEdge, SimMap, build_sim_map, sim_map_document, visibility_matrix
 from tests.sim.test_hull_clip import _box_mesh
@@ -44,6 +45,16 @@ def test_touching_areas_get_a_walk_link_each_way() -> None:
 
 
 def test_a_wall_between_touching_areas_leaves_them_unlinked() -> None:
+    sim = with_inferred_walk_links(_map(_area(1, 0), _area(2, 100)), _mesh(WALL))
+    assert _links(sim) == set()
+
+
+def test_the_search_for_links_does_not_make_the_slow_exact_walk(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A big map has thousands of touching areas with a wall between them.
+    def slow(*_: object) -> frozenset[tuple[int, int]]:
+        raise AssertionError("the exact walk ran")
+
+    monkeypatch.setattr(hullroutes, "_walked_exactly", slow)
     sim = with_inferred_walk_links(_map(_area(1, 0), _area(2, 100)), _mesh(WALL))
     assert _links(sim) == set()
 

@@ -25,8 +25,8 @@ def _mesh(*boxes: tuple[float, ...], quads: Any = None, clip: int = 0, no_hull: 
     return _with(list(boxes), quads, clip=clip, no_hull=no_hull)
 
 
-def _field(mesh: CollisionMesh, *, no_hull: bool = False) -> HullField:
-    return build_field(mesh_triangles(mesh, honour_no_hull=no_hull), BOX, SPAN)
+def _field(mesh: CollisionMesh) -> HullField:
+    return build_field(mesh_triangles(mesh), BOX, SPAN)
 
 
 def _sees(field: HullField, a: float = STANDING, b: float = STANDING, y: float = 0.0) -> bool:
@@ -95,7 +95,7 @@ def test_a_terrain_sheet_stops_a_line_from_above_it_to_below_it(offset: float) -
 
 def test_terrain_without_a_hull_stops_a_view_and_not_a_walk() -> None:
     wall = [[0.0, -200.0, 0.0], [0.0, 200.0, 0.0], [0.0, 200.0, 200.0], [0.0, -200.0, 200.0]]
-    field = _field(_mesh(quads=[wall], no_hull=True), no_hull=True)
+    field = _field(_mesh(quads=[wall], no_hull=True))
     assert not _sees(field)
     assert _walks_across(field)
 

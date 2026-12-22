@@ -77,9 +77,7 @@ def table_shape(config: Level0Config) -> tuple[int, int]:
 
 def hull_cells(config: Level0Config) -> tuple[int, int]:
     """The cells along x and y each map's hull field of the configuration is padded to."""
-    floors = _hull_arrays(
-        config.maps(), config.region_sources, config.honour_no_hull, config.min_hull_cells, config.low_cover
-    )[0]
+    floors = _hull_arrays(config.maps(), config.region_sources, config.min_hull_cells, config.low_cover)[0]
     return floors.shape[1], floors.shape[2]
 
 
@@ -147,16 +145,15 @@ def _covered_sight(m: Region, source: RegionSource) -> tuple[np.ndarray, np.ndar
 # The hull fields built in this process, by region name: a field depends only on the region and its mesh.
 _FIELDS: dict[tuple[Any, ...], hullfield.HullField] = {}
 # The gathered triangles of the last mesh of each stock map, with the mesh they were gathered from.
-_TRIANGLES: dict[tuple[str, bool], tuple[object, hullfield.MeshTriangles]] = {}
+_TRIANGLES: dict[str, tuple[object, hullfield.MeshTriangles]] = {}
 
 
-def _triangles(map_name: str, mesh: CollisionMesh, honour_no_hull: bool = False) -> hullfield.MeshTriangles:
+def _triangles(map_name: str, mesh: CollisionMesh) -> hullfield.MeshTriangles:
     """The triangles of `mesh`, gathered once for all the regions cut from its map."""
-    key = (map_name, honour_no_hull)
-    kept = _TRIANGLES.get(key)
+    kept = _TRIANGLES.get(map_name)
     if kept is None or kept[0] is not mesh:
-        kept = (mesh, hullfield.mesh_triangles(mesh, honour_no_hull=honour_no_hull))
-        _TRIANGLES[key] = kept
+        kept = (mesh, hullfield.mesh_triangles(mesh))
+        _TRIANGLES[map_name] = kept
     return kept[1]
 
 
@@ -167,7 +164,6 @@ def _field_with_doors(
     *,
     box: np.ndarray,
     span: tuple[float, float],
-    honour_no_hull: bool,
     cover: np.ndarray | None = None,
 ) -> hullfield.HullField:
     """The field of `triangles` (those of `mesh` and of `cover`) over `box`. Where a door of `sim` that a player opens
@@ -176,14 +172,14 @@ def _field_with_doors(
     gates = gates_of(sim, (*box[:2], span[0]), (*box[2:], span[1]))
     if gates is None:
         return built
-    open_mesh = hullfield.mesh_triangles(hullroutes.without_doors(sim, mesh), honour_no_hull=honour_no_hull)
+    open_mesh = hullfield.mesh_triangles(hullroutes.without_doors(sim, mesh))
     if cover is not None:
         open_mesh = lowcover.with_cover(open_mesh, cover)
     return replace(built, passage=hullfield.build_field(open_mesh, box, span), gates=gates)
 
 
 def region_hull_field(
-    region: Region, source: RegionSource | None, honour_no_hull: bool = False, low_cover: bool = False
+    region: Region, source: RegionSource | None, low_cover: bool = False
 ) -> hullfield.HullField | None:
     """The hull field of `region`, cut from its source's collision mesh over the region's bounds and kept for the
     next call; None when the source has no mesh or the region no bounds. Level 0's tables and level 1's ray ring
@@ -193,7 +189,7 @@ def region_hull_field(
     if mesh is None or bounds is None:
         return None
     assert source is not None
-    key: tuple[Any, ...] = (m.name, m.area_ids, honour_no_hull, source.digest, source.sim.doors)
+    key: tuple[Any, ...] = (m.name, m.area_ids, source.digest, source.sim.doors)
     if low_cover:
         key += ("cover",)
     if key not in _FIELDS:
@@ -203,13 +199,11 @@ def region_hull_field(
         # The field depends only on the region and its mesh, so it is built on the host even when the
         # caller is being traced.
         with jax.ensure_compile_time_eval():
-            triangles = _triangles(m.map_name, mesh, honour_no_hull)
+            triangles = _triangles(m.map_name, mesh)
             if low_cover:
                 triangles = lowcover.with_cover(triangles, lowcover.cover_boxes(m))
             cover = lowcover.cover_boxes(m) if low_cover else None
-            _FIELDS[key] = _field_with_doors(
-                source.sim, mesh, triangles, box=box, span=span, honour_no_hull=honour_no_hull, cover=cover
-            )
+            _FIELDS[key] = _field_with_doors(source.sim, mesh, triangles, box=box, span=span, cover=cover)
     return _FIELDS[key]
 
 
@@ -227,9 +221,8 @@ def map_world(sim: SimMap, mesh: CollisionMesh) -> SimMap:
     pad = hullfield.PAD
     box = np.concatenate([corners[:, :2].min(axis=0) - pad, corners[:, :2].max(axis=0) + pad])
     span = (float(corners[:, 2].min()) - pad * 4, float(corners[:, 2].max()) + pad * 4)
-    no_hull = hullfield.honour_no_hull_setting()
-    triangles = hullfield.mesh_triangles(mesh, honour_no_hull=no_hull)
-    field = _field_with_doors(sim, mesh, triangles, box=box, span=span, honour_no_hull=no_hull)
+    triangles = hullfield.mesh_triangles(mesh)
+    field = _field_with_doors(sim, mesh, triangles, box=box, span=span)
     return replace(sim, hull_field=field)
 
 
@@ -241,7 +234,6 @@ SIGHT_WORDS: Final = 8
 def _hull_arrays(
     maps: tuple[MicroMap | Region, ...],
     sources: Mapping[str, RegionSource] | None,
-    honour_no_hull: bool = False,
     min_cells: tuple[int, int] | None = None,
     low_cover: bool = False,
     *,
@@ -252,7 +244,7 @@ def _hull_arrays(
     with open space to the same cells and to a multiple of `SIGHT_WORDS` words, and that field's origin. With
     `through_doors` the fields are those without the doors that a player opens (`HullField.passage`)."""
     fields = [
-        region_hull_field(m, None if sources is None else sources[m.map_name], honour_no_hull, low_cover)
+        region_hull_field(m, None if sources is None else sources[m.map_name], low_cover)
         if isinstance(m, Region)
         else None
         for m in maps
@@ -466,7 +458,6 @@ def map_tables(config: Level0Config) -> MapTables:
         _maps_fingerprint(maps, config.region_sources),
         shape,
         config.region_sources is None,
-        config.honour_no_hull,
         config.min_hull_cells,
         config.ladder_training,
         config.low_cover,
@@ -478,9 +469,7 @@ def map_tables(config: Level0Config) -> MapTables:
         return kept
     with jax.ensure_compile_time_eval():
         arrays = _map_arrays(maps, *shape, config.region_sources, config.low_cover)
-        hulls = _hull_arrays(
-            maps, config.region_sources, config.honour_no_hull, config.min_hull_cells, config.low_cover
-        )
+        hulls = _hull_arrays(maps, config.region_sources, config.min_hull_cells, config.low_cover)
         hull_heights, hull_origin = hullfield.pack_fields(*hulls[:3])
         gates = _map_gates(maps, config.region_sources)
         passage = None
@@ -489,7 +478,6 @@ def map_tables(config: Level0Config) -> MapTables:
             hulls = _hull_arrays(
                 maps,
                 config.region_sources,
-                config.honour_no_hull,
                 config.min_hull_cells,
                 config.low_cover,
                 through_doors=True,

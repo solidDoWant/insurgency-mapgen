@@ -178,7 +178,7 @@ def test_every_row_that_needs_an_owner_names_the_decision_or_the_issue_that_sett
         # The hull field of every level holds the collision mesh, and the features of every level hold the doors.
         ("mapgen.geometry.collision.SOLID_BRUSH_ENTITIES", {"level0", "level1", "level2"}),
         ("mapgen.geometry.collision.DOOR_BRUSH_ENTITIES", {"level0", "level1", "level2"}),
-        ("mapgen.sim.hullfield.honour_no_hull_setting", {"level0", "level1", "level2"}),
+        ("mapgen.sim.hullfield.mesh_triangles", {"level0", "level1", "level2"}),
         ("mapgen.sim.doors.DOOR_TIMES", {"level0", "level1", "level2"}),
         # Every environment imports something else from this module.
         ("mapgen.sim.jaxmotor.PRONE_EYE_HEIGHT", set()),

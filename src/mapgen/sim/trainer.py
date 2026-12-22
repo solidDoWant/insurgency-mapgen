@@ -45,7 +45,6 @@ the wall clock and the machine. Everything else depends on the seed and config o
 from __future__ import annotations
 
 import contextlib
-import ctypes
 import gc
 import hashlib
 import json
@@ -143,6 +142,7 @@ from mapgen.sim.removedkeys import reject_removed_keys
 from mapgen.sim.settings import DEFAULT_KNOBS, HUMAN_AIM, HUMAN_LIMITS_VERSION_OFFSET, HUMAN_TURN
 from mapgen.sim.skillsources import starts_group
 from mapgen.sim.walls import outside_areas, wall_slices
+from mapgen.workerpool import trim_heap
 
 CHECKPOINT_DIR: Final = "checkpoints"
 REPLAY_DIR: Final = "replays"
@@ -311,14 +311,6 @@ def release_compiled_memory() -> None:
     gc.collect()
     jax.clear_caches()
     trim_heap()
-
-
-def trim_heap() -> None:
-    """Returns the allocator's free pages to the system. A compile leaves gigabytes of freed memory in glibc's
-    arenas, which count as used until trimmed."""
-    gc.collect()
-    with contextlib.suppress(OSError, AttributeError):  # not glibc: nothing to return
-        ctypes.CDLL("libc.so.6").malloc_trim(0)
 
 
 WRITER_THREAD: Final = "replay-writer"

@@ -19,7 +19,7 @@ import pytest
 from jax.extend import core as jcore
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import level0env, level0tables, target_styles
+from mapgen.sim import level0tables, target_styles
 from mapgen.sim.level0env import Level0Config, reset
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.regions import RegionSource
@@ -98,7 +98,3 @@ def test_a_jitted_reset_builds_the_hull_field_of_a_region_it_has_not_seen() -> N
     state, _ = jax.jit(lambda k: reset(k, CONFIG))(jax.random.key(0))
     assert len(level0tables._FIELDS) == 1
     assert state.map_id.shape == (CONFIG.batch,)
-
-
-def test_the_hull_walk_does_not_honour_no_hull_displacements_by_default() -> None:
-    assert level0env.Level0Config().honour_no_hull is False

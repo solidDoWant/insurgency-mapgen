@@ -39,17 +39,17 @@ import numpy.typing as npt
 
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import hullfield, setuptiming
+from mapgen.sim import boxwalk, hullfield, setuptiming
 from mapgen.sim.doors import player_can_open
 from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.map import SimArea, SimMap, SimMapError
 from mapgen.sim.startup import Ticker
-from mapgen.workerpool import worker_pool
+from mapgen.workerpool import trim_heap, worker_pool
 
 logger = logging.getLogger(__name__)
 
 SCHEMA_NAME: Final = "mapgen.sim.hull-links"
-SCHEMA_VERSION: Final = 11
+SCHEMA_VERSION: Final = 12
 _SUFFIX: Final = ".simhull.json"
 # How far outside a door's box a face may reach and still count as the door's own (units).
 _DOOR_BOX_SLACK: Final = 0.5
@@ -490,7 +490,7 @@ def hull_links_path(folder: Path, map_name: str) -> Path:
     return folder / f"{map_name}{_SUFFIX}"
 
 
-def _stamp(sim: SimMap, mesh: CollisionMesh, honour_no_hull: bool = False) -> dict[str, object]:
+def _stamp(sim: SimMap, mesh: CollisionMesh) -> dict[str, object]:
     edges = hashlib.sha256()
     for area in sim.areas:
         edges.update(repr((area.id, [float(x) for x in area.center])).encode())
@@ -500,7 +500,8 @@ def _stamp(sim: SimMap, mesh: CollisionMesh, honour_no_hull: bool = False) -> di
     faces.update(np.ascontiguousarray(mesh.vertices, dtype="<f8").tobytes())
     faces.update(np.ascontiguousarray(mesh.faces, dtype="<i8").tobytes())
     faces.update(np.ascontiguousarray(mesh.sheet_faces, dtype=np.bool_).tobytes())
-    stamp: dict[str, object] = {
+    faces.update(np.ascontiguousarray(mesh.no_floor_faces, dtype=np.bool_).tobytes())
+    return {
         "schema": SCHEMA_NAME,
         "version": SCHEMA_VERSION,
         "map": sim.map_name,
@@ -508,11 +509,6 @@ def _stamp(sim: SimMap, mesh: CollisionMesh, honour_no_hull: bool = False) -> di
         "edges_sha256": edges.hexdigest(),
         "mesh_sha256": faces.hexdigest(),
     }
-    if honour_no_hull:  # only when on, so the stamp (and every stored file) of the default is as it was
-        stamp["honour_no_hull"] = True
-        faces.update(np.ascontiguousarray(mesh.no_floor_faces, dtype=np.bool_).tobytes())
-        stamp["mesh_sha256"] = faces.hexdigest()
-    return stamp
 
 
 # Shifts of the field grid (units) a failed link is walked on again.
@@ -572,7 +568,7 @@ def _box_key(box: npt.NDArray[np.float64]) -> tuple[float, float, float, float]:
 
 
 def _walk_tiles(
-    tiles: Sequence[_Tile],
+    tiles: list[_Tile],
     triangles: hullfield.MeshTriangles,
     *,
     starts: npt.NDArray[np.float32],
@@ -582,7 +578,8 @@ def _walk_tiles(
     passes: npt.NDArray[np.bool_],
 ) -> None:
     """Set `passes` of the links of `tiles`: walked on each tile's field, then the failed ones on shifted grids
-    and through the borders of their areas, each round over all the tiles at once."""
+    and through the borders of their areas, each round over all the tiles at once. It empties
+    `tiles`, and gives their memory back to the system."""
     for tile, result in zip(
         tiles, _walk_jobs([(t.grid, starts[t.members], ends[t.members], t.strides) for t in tiles]), strict=True
     ):
@@ -653,6 +650,8 @@ def _walk_tiles(
             out = walked[2 * n] | ~standing[n]
             passes[ids] |= out & walked[2 * n + 1]
         failed = [[k for k in missed if not passes[k]] for missed in failed]
+    tiles.clear()
+    trim_heap()  # else the freed fields and compiler memory of the groups add up to gigabytes
 
 
 def _tile_plan(
@@ -698,10 +697,10 @@ def _run_of_tiles(
     return end, run
 
 
-def blocked_links(sim: SimMap, mesh: CollisionMesh, *, honour_no_hull: bool = False) -> frozenset[tuple[int, int]]:
+def blocked_links(sim: SimMap, mesh: CollisionMesh, *, exact: bool = True) -> frozenset[tuple[int, int]]:
     """The links (source, target area ids) of `sim` a standing hull does not pass (`hullfield.link_passable`),
-    on fields over tiles of the map. With `honour_no_hull`, a displacement a player falls through is not ground
-    (see `hullfield.mesh_triangles`)."""
+    on fields over tiles of the map. With `exact`, a link that fails on the field is walked again with the player's
+    exact box (`_walked_exactly`), which takes about half a second for each."""
     # A ladder is climbed, not walked: the hull walk would always fail it, so its cost stays the measured
     # climb time on the edge and only the walk, jump and drop links are checked.
     pairs = sorted({(e.source, e.target) for e in sim.edges if e.kind != "ladder"})
@@ -724,7 +723,7 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh, *, honour_no_hull: bool = Fa
         tiles.setdefault(key, []).append(k)
     passes = np.zeros(len(pairs), np.bool_)
     sources, targets = [areas[a] for a, _ in pairs], [areas[b] for _, b in pairs]
-    triangles = hullfield.mesh_triangles(mesh, honour_no_hull=honour_no_hull)
+    triangles = hullfield.mesh_triangles(mesh)
     filling: list[tuple[list[int], int, float, hullfield.FieldHits]] = []
     pending: list[_Tile] = []
     held = 0
@@ -760,7 +759,6 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh, *, honour_no_hull: bool = Fa
                 _walk_tiles(
                     pending, triangles, starts=starts, ends=ends, sources=sources, targets=targets, passes=passes
                 )
-                pending.clear()
                 held = 0
         at = end
     fill()
@@ -770,7 +768,53 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh, *, honour_no_hull: bool = Fa
     # its target is there: an objective down a drop the hull cannot climb back up stays reachable. So no
     # strongly connected rule here.
     blocked = frozenset(pair for pair, good in zip(pairs, passes, strict=True) if not good)
-    return _passable_through_doors(sim, mesh, blocked, honour_no_hull)
+    if exact:
+        blocked -= _walked_exactly(triangles, areas, sorted(blocked))
+    return _passable_through_doors(sim, mesh, blocked, exact=exact)
+
+
+# How near (units) the mover must come to the centre of the far area on the second try of a blocked link. A bot turns
+# to its next waypoint from `MOVER_REACH` away, but many areas are smaller than that.
+_EXACT_REACH: Final = 16.0
+
+
+def _walked_exactly(
+    triangles: hullfield.MeshTriangles, areas: Mapping[int, SimArea], blocked: Sequence[tuple[int, int]]
+) -> frozenset[tuple[int, int]]:
+    """The links of `blocked` that a player walks after all: the player's exact box does (`boxwalk.box_walks`), and so
+    does the step mover, straight at the far centre, on the field at each place of its grid. The mover starts from the
+    near centre and from `START_SHARE` of the way to each corner of the area, and must get there from each of them
+    where a hull stands, for a bot begins a leg at any of them. A link that only the box walks stays blocked: a bot
+    sent over it would stand still."""
+    if not blocked:
+        return frozenset()
+    centers = np.array([[areas[a].center, areas[b].center] for a, b in blocked], np.float32)
+    corners = np.array([areas[a].corners for a, _ in blocked], np.float32)
+    starts = np.concatenate([centers[:, :1], centers[:, :1] + START_SHARE * (corners - centers[:, :1])], axis=1)
+    good = np.ones(len(blocked), np.bool_)
+    for shift in ((0.0, 0.0), *_GRID_SHIFTS):
+        left = np.flatnonzero(good)
+        if len(left) == 0:
+            break
+        ends = np.concatenate([starts[left], centers[left, 1:]], axis=1).astype(np.float64)
+        low, high = ends.min(axis=1), ends.max(axis=1)
+        around = np.concatenate([low[:, :2] - hullfield.PAD, high[:, :2] + hullfield.PAD], axis=1) + np.tile(shift, 2)
+        spans = np.stack([low[:, 2] - hullfield.PAD * 4, high[:, 2] + hullfield.PAD * 1.5], axis=1)
+        requests = [(box, (float(a), float(b))) for box, (a, b) in zip(around, spans.tolist(), strict=True)]
+        for k, field in zip(left, _fields(hullfield.field_hits_many(triangles, requests)), strict=True):
+            grid = (field.floors, field.free, field.origin)
+            stands = _standing(grid, starts[k])
+            end = np.repeat(centers[k, 1:], len(starts[k]), axis=0)
+            moved = mover_passes(grid, starts[k], end, step=RUN_SPEED * MOVER_DT, reach=_EXACT_REACH)
+            good[k] = stands.any() and bool((moved | ~stands).all())
+    return frozenset(
+        (a, b)
+        for (a, b), moved in zip(blocked, good, strict=True)
+        if moved
+        and boxwalk.box_walks(
+            triangles.tri, np.asarray(areas[a].corners, np.float64), np.asarray(areas[b].corners, np.float64)
+        )
+    )
 
 
 def _stored_links(
@@ -855,7 +899,7 @@ def without_doors(sim: SimMap, mesh: CollisionMesh, *, breakables: bool = False)
 
 
 def _passable_through_doors(
-    sim: SimMap, mesh: CollisionMesh, blocked: frozenset[tuple[int, int]], honour_no_hull: bool
+    sim: SimMap, mesh: CollisionMesh, blocked: frozenset[tuple[int, int]], *, exact: bool
 ) -> frozenset[tuple[int, int]]:
     """`blocked` less the links that fail only because of an openable door or a breakable: those links are walked
     again on `mesh` without them, and stay blocked when they still fail."""
@@ -864,7 +908,7 @@ def _passable_through_doors(
         return blocked
     edges = tuple(e for e in sim.edges if (e.source, e.target) in doored)
     open_mesh = without_doors(sim, mesh, breakables=True)
-    still = blocked_links(replace(sim, edges=edges, doors=()), open_mesh, honour_no_hull=honour_no_hull)
+    still = blocked_links(replace(sim, edges=edges, doors=()), open_mesh, exact=exact)
     return (blocked - doored) | still
 
 
@@ -891,22 +935,17 @@ def _apply_links(sim: SimMap, blocked: frozenset[tuple[int, int]]) -> SimMap:
     return checked
 
 
-def with_hull_links(
-    sim: SimMap, mesh: CollisionMesh, cache: Path | None = None, honour_no_hull: bool | None = None
-) -> SimMap:
+def with_hull_links(sim: SimMap, mesh: CollisionMesh, cache: Path | None = None) -> SimMap:
     """`sim` with the links its hull cannot pass left out of every route (`SimMap.blocked_links`).
 
     With `cache`, the links are read from `hull_links_path` when its stamp matches the map and the mesh, and
     otherwise built and written there (a folder that cannot be written is only logged). A stamp that does not
-    match is logged as one line naming what differs. `honour_no_hull` (default: `hullfield.honour_no_hull_setting`)
-    lets the hull through displacements a player falls through; links built that way are kept apart (the stamp
-    differs)."""
-    honour = hullfield.honour_no_hull_setting() if honour_no_hull is None else honour_no_hull
-    stamp = _stamp(sim, mesh, honour)
+    match is logged as one line naming what differs."""
+    stamp = _stamp(sim, mesh)
     path = None if cache is None else hull_links_path(cache, sim.map_name)
     blocked = _stored_links(sim, mesh, path, stamp)
     if blocked is None:
-        blocked = blocked_links(sim, mesh, honour_no_hull=honour)
+        blocked = blocked_links(sim, mesh)
         _store_links(sim, path, stamp, blocked)
     return _apply_links(sim, blocked)
 
@@ -914,7 +953,6 @@ def with_hull_links(
 def _build_links(
     sim: SimMap | tuple[Callable[..., tuple[SimMap, CollisionMesh]], Path, Path],
     mesh: CollisionMesh | None = None,
-    honour_no_hull: bool = False,
 ) -> tuple[frozenset[tuple[int, int]], float]:
     """`blocked_links` in a worker process, and the seconds it took there. A worker given a loader and two file
     paths reads its own map and mesh, so no parsed map is pickled across."""
@@ -923,16 +961,14 @@ def _build_links(
         load, map_path, mesh_path = sim
         sim, mesh = load(map_path, mesh_path)
     assert mesh is not None
-    return _blocked_links_and_clear(sim, mesh, honour_no_hull), time.monotonic() - began
+    return _blocked_links_and_clear(sim, mesh), time.monotonic() - began
 
 
-def _blocked_links_and_clear(
-    sim: SimMap, mesh: CollisionMesh, honour_no_hull: bool = False
-) -> frozenset[tuple[int, int]]:
+def _blocked_links_and_clear(sim: SimMap, mesh: CollisionMesh) -> frozenset[tuple[int, int]]:
     """`blocked_links`, then JAX's compiled functions dropped: each map's tiles give new block shapes, and the
     programs compiled for one map would otherwise stay in memory while the next map is built."""
     try:
-        return blocked_links(sim, mesh, honour_no_hull=honour_no_hull)
+        return blocked_links(sim, mesh)
     finally:
         jax.clear_caches()
 
@@ -1143,8 +1179,7 @@ def with_hull_links_many(
     """`with_hull_links` of every map in `sources` (name -> (map, mesh)): the maps whose stored links are stale
     or missing are built in separate processes (`processes`, default `worker_count`, and on an accelerator no more
     than `_DEVICE_BUILD_BYTES` of its memory holds), the rest are read."""
-    honour = hullfield.honour_no_hull_setting()
-    stamps = {name: _stamp(sim, mesh, honour) for name, (sim, mesh) in sources.items()}
+    stamps = {name: _stamp(sim, mesh) for name, (sim, mesh) in sources.items()}
     paths = {
         name: None if cache is None else hull_links_path(cache, sim.map_name) for name, (sim, _) in sources.items()
     }
@@ -1181,9 +1216,7 @@ def with_hull_links_many(
         ):
             # The biggest meshes first, so one big map does not start last and set the total.
             order = sorted(missing, key=lambda n: (-len(sources[n][1].faces), n))
-            futures = {
-                pool.submit(functools.partial(_build_links, honour_no_hull=honour), *_job(name)): name for name in order
-            }
+            futures = {pool.submit(_build_links, *_job(name)): name for name in order}
             failure: BaseException | None = None
             out_of_memory: list[str] = []
             # Each map is kept as soon as it is built, so a run that fails or is stopped keeps the finished ones.
@@ -1205,12 +1238,12 @@ def with_hull_links_many(
         for name in sorted(out_of_memory):
             logger.warning("the worker for %s ran out of device memory; building it in this process", name)
             with setuptiming.timed("hull_links_build", name):
-                blocked[name] = _blocked_links_and_clear(*sources[name], honour)
+                blocked[name] = _blocked_links_and_clear(*sources[name])
             _store_links(sources[name][0], paths[name], stamps[name], blocked[name])
     else:
         for name in missing:
             with setuptiming.timed("hull_links_build", name):
-                blocked[name] = _blocked_links_and_clear(*sources[name], honour)
+                blocked[name] = _blocked_links_and_clear(*sources[name])
             _store_links(sources[name][0], paths[name], stamps[name], blocked[name])
     return {name: _apply_links(sources[name][0], blocked[name]) for name in sorted(sources)}
 

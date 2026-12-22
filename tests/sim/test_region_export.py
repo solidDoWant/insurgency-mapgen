@@ -348,6 +348,7 @@ NOT_BUILDER = {
     "mapgen.sim.regions": "only the type of a region, which is cut from a finished map",
     "mapgen.sim.settings": "game settings",
     "mapgen.sim.setuptiming": "timings",
+    "mapgen.sim.sightfield": "the field of a view; the stored links read the mover's field",
     "mapgen.sim.startup": "progress lines",
     "mapgen.sim.theater_values": "the speeds taken from it are in the hash",
     "mapgen.sim.walks": "walk tables of a finished map",
