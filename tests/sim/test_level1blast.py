@@ -15,6 +15,7 @@ from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import FIRE, FRAG, INCENDIARY, SMOKE, ExplosiveFeatures
 from mapgen.sim.fire import FireValues
 from mapgen.sim.fireperception import RECENT_SECONDS
+from mapgen.sim.jaxexplosives import SET_OFF
 from mapgen.sim.level1blast import BlastTally
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env
 from mapgen.sim.teamchannels import CHANNELS
@@ -25,9 +26,9 @@ OLD = int(RECENT_SECONDS / TICK) + 20
 CALLOUT_TICKS = round(CHANNELS.sighting_delay / TICK)
 
 
-def _env(*, fuse_timing: bool = False) -> Level1Env:
+def _env(*, fuse_timing: bool = False, c4: bool = False) -> Level1Env:
     stage = LEVEL1[1].stage
-    explosives = ExplosiveFeatures(frag=True, smoke=True, fire=True, fuse_timing=fuse_timing)
+    explosives = ExplosiveFeatures(frag=True, smoke=True, fire=True, fuse_timing=fuse_timing, c4=c4)
     features = replace(stage.features, explosives=explosives)
     config = _config(1, live_grenades=True)
     config = replace(config, stage=replace(stage, features=features))
@@ -66,6 +67,30 @@ def _play(env: Level1Env, team: int, steps: int) -> dict[str, float | int | None
 
 def _lost(env: Level1Env, agent: int) -> float:
     return float((100.0 - np.asarray(env.batch.state["health"])[:, agent]).sum())
+
+
+def test_the_blast_of_a_charge_is_split_by_whether_the_bot_had_seen_it() -> None:
+    env = _env(c4=True)
+    hook, own = env._grenade_hook()
+    spot = np.asarray(hook._centers)[0]
+    for key, value in (
+        ("charge_state", SET_OFF),
+        ("charge_at", spot),
+        ("charge_area", 0),
+        ("charge_tick", int(env.batch.tick) + 2),
+    ):
+        own[key][:, 2] = value
+    # The charge of opponent 2: learner 0 looks at it, learner 1 has its back to it.
+    _facing(env, 0, spot, area=0, back=40.0)
+    _facing(env, 1, spot, area=0, back=-30.0)
+    for opponent in (2, 3):
+        _stand(env, opponent, np.asarray(spot) + np.array([3000.0, 500.0 * opponent, 0.0]), 0.0, 1)
+    report = _play(env, LEARNER_TEAM, 3)
+    seen_loss, unseen_loss = _lost(env, 0), _lost(env, 1)
+    assert seen_loss > 0.0
+    assert unseen_loss > 0.0
+    assert report["damage_from_perceived_grenades"] == pytest.approx(seen_loss, abs=0.01)
+    assert report["damage_from_unperceived_grenades"] == pytest.approx(unseen_loss, abs=0.01)
 
 
 def test_blast_damage_is_split_by_whether_the_bot_was_told_of_the_grenade_at_an_earlier_decision() -> None:
@@ -142,12 +167,21 @@ def test_the_blasts_of_the_other_team_are_no_friendly_damage() -> None:
     assert _play(_scene(landed_ago=2), LEARNER_TEAM, 3)["friendly_damage"] == 0.0
 
 
-@pytest.mark.parametrize("kind", [SMOKE, FIRE, INCENDIARY])
-def test_smoke_and_fire_throws_are_no_blast_throws(kind: int) -> None:
-    report = _play(_scene(landed_ago=2, kind=kind), OPPONENT_TEAM, 3)
+def test_a_smoke_throw_is_no_blast_throw() -> None:
+    report = _play(_scene(landed_ago=2, kind=SMOKE), OPPONENT_TEAM, 3)
     assert report["throws"] == 0
     assert report["friendly_damage"] == 0.0
     assert report["friendly_damage_per_throw"] is None
+
+
+@pytest.mark.parametrize("kind", [FIRE, INCENDIARY])
+def test_a_fire_throw_is_a_blast_throw_by_the_hit_it_does_as_it_goes_off(kind: int) -> None:
+    env = _scene(landed_ago=2, kind=kind)
+    report = _play(env, OPPONENT_TEAM, 3)
+    assert report["throws"] == env.config.rounds
+    # Opponent 3 stands on it. The fire that burns after the hit is no friendly damage.
+    assert report["friendly_damage"] is not None
+    assert 0.0 < report["friendly_damage"] <= _lost(env, 3) + 1e-2
 
 
 def _burn_scene(

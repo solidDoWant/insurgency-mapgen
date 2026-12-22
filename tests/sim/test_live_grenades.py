@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -9,10 +10,10 @@ import pytest
 
 from mapgen.sim import grenadeperception
 from mapgen.sim.constants import TICK
-from mapgen.sim.explosive_use import EYE_HEIGHT, FLASH, FRAG, GONE_OFF, KINDS, PENDING
+from mapgen.sim.explosive_use import C4, EYE_HEIGHT, FLASH, FRAG, GONE_OFF, KINDS, PENDING
 from mapgen.sim.fireperception import RECENT_SECONDS, hearing_range
 from mapgen.sim.hullfield import build_field
-from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.jaxexplosives import LYING, JaxExplosives
 from mapgen.sim.level1env import Level1Env, Level1EnvError, Observation
 from mapgen.sim.level1learned import flat_input
 from mapgen.sim.sightfield import grid_of
@@ -390,3 +391,38 @@ def test_the_kind_and_thrower_of_an_unseen_grenade_change_neither_the_heard_rows
         return b"".join(np.asarray(getattr(obs, f))[:, 0].tobytes() for f in fields)
 
     assert view(FRAG, 2) == view(FLASH, 3)
+
+
+def _charge(env: Level1Env, owner: int, spot: Any, area: int) -> None:
+    own = _own(env)
+    for key, value in (("charge_state", LYING), ("charge_at", spot), ("charge_area", area)):
+        own[key][:, owner] = value
+
+
+def _charge_env() -> Level1Env:
+    config = _config(1, live_grenades=True)
+    features = replace(config.stage.features, explosives=replace(config.stage.features.explosives, c4=True))
+    config = replace(config, stage=replace(config.stage, features=features))
+    return Level1Env(_region_map(), config, 3, explosive_tables=_tables())
+
+
+@pytest.mark.parametrize("owner", [1, 2])
+def test_a_lying_charge_of_either_team_is_seen_like_a_grenade_with_no_age(owner: int) -> None:
+    env = _charge_env()
+    spot = np.asarray(next(h for h in env.batch.hooks if isinstance(h, JaxExplosives))._centers)[0]
+    _charge(env, owner, spot, 0)
+    _facing(env, 0, spot, area=0)
+    obs = env.observation()
+    assert np.asarray(obs.grenade_known)[:, 0].tolist() == [[True, False, False, False]] * 2
+    np.testing.assert_allclose(np.asarray(obs.grenade_position)[:, 0, 0], [[100.0, 0.0, 0.0]] * 2, atol=1e-3)
+    assert np.asarray(obs.grenade_kind)[0, 0].tolist() == [C4, -1, -1, -1]
+    assert np.asarray(obs.grenade_landed_ago)[:, 0, 0].tolist() == [0.0, 0.0]
+    _stand(env, 0, _offset(spot, -100.0), 180.0, 0)
+    assert not np.asarray(env.observation().grenade_known)[:, 0].any(), "it lies behind the bot"
+
+
+def test_a_teammate_calls_out_a_lying_charge() -> None:
+    env = _charge_env()
+    spot = np.asarray(next(h for h in env.batch.hooks if isinstance(h, JaxExplosives))._centers)[3]
+    _charge(env, 2, spot, 3)  # in front of both learners
+    assert any(heard for _, heard in _callouts(env, 12))

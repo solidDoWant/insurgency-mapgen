@@ -185,6 +185,11 @@ class JaxExplosives(ExplosiveSettings):
         # the move; the sight memory hook must publish the view (`JaxSightMemory(publish_view=True)`).
         self.view_turns = view_turns
 
+    @property
+    def charge_slot(self) -> int:
+        """The command slot that plays the charge which goes off in a tick (with the kind `c4` on)."""
+        return self._static_slots - 1
+
     def _landing_arrays(self, batch: JaxBatch) -> None:
         """The players' throw table on the device: where a throw from an area to an area ends, whether the scripted
         thrower can make it, and the ticks from the press to the release and to the blast (the cook is the thrower's,
@@ -315,7 +320,7 @@ class JaxExplosives(ExplosiveSettings):
         press = jnp.where(tick < when, when, tick + self._trigger_draw)
         state, when = jnp.where(pulls, SET_OFF, state), jnp.where(pulls, press + fuse, when)
         due = live & ((state == SET_OFF) | (state == HIT)) & (when <= tick)
-        first, slot = jnp.argmax(due), self._static_slots - 1
+        first, slot = jnp.argmax(due), self.charge_slot
         goes = due.any()
         out = {
             **own,
@@ -899,7 +904,7 @@ class JaxExplosives(ExplosiveSettings):
         going = live & (state == PENDING) & (blast_tick == tick)
         bursts = going & (blasting(jnp, kinds, self._radius) | (kinds == FLASH))
         if charges:
-            bursts = bursts.at[self._static_slots - 1].set(going[self._static_slots - 1])
+            bursts = bursts.at[self.charge_slot].set(going[self.charge_slot])
         caches = slice(alive.shape[0], alive.shape[0] + (self._is_cache.shape[0] if self.has_cache else 0))
         if fire["fire_start"] is None:
             shares = self._shares(batch, bursts, spots, kinds, sources, core, charge)
@@ -1039,7 +1044,7 @@ class JaxExplosives(ExplosiveSettings):
                 launch_speed = launch_speed.at[i].set(jnp.where(fires, speed, launch_speed[i]))
             blast_tick = blast_tick.at[i].set(jnp.where(lands, jnp.maximum(fuse_at, tick + 1), blast_tick[i]))
 
-            goes_off = charges and i == self._static_slots - 1
+            goes_off = charges and i == self.charge_slot
             if charges and not goes_off:
                 # The charge of a thrower who died is gone, in the hand or in the air.
                 gone = (state[i] == PENDING) & (kind == C4) & (lost[agent] | ~alive[agent])
