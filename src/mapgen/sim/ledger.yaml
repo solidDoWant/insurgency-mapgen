@@ -1288,10 +1288,10 @@ rows:
   - id: w12.ammo_count_noise
     rule: "A player sees an estimate of its round count, not the true clip. Each round fired adds a random error, and a reload gives the true count. The estimate is never below 0."
     source: placeholder
-    value: "shot 0.1, under fire 0.2, per burst round 0.01. The recorded rounds do not give them: 29 to 44% of the people who stop with the last round pull the trigger again, and the share depends on which pull counts as a mistake. The knobs are `w12.ammo_count_noise.shot`, `.under_fire` and `.per_burst_round`. Every level sets the under-fire part to 0. Open: no planted fault has shown yet that the case `ammo_count_after_reload` notices a level that breaks the rule."
+    value: "shot 0.1, under fire 0.2, per burst round 0.01. The recorded rounds do not give them: 29 to 44% of the people who stop with the last round pull the trigger again, and the share depends on which pull counts as a mistake. The knobs are `w12.ammo_count_noise.shot`, `.under_fire` and `.per_burst_round`. Every level sets the under-fire part to 0."
     implemented_at: [mapgen.sim.jaxguns._estimate_after, mapgen.sim.level0guns._NOISE]
     engine_check: none
-    parity_case: unguarded
+    parity_case: ammo_count_after_reload
     used_by: [level0, level1, level2]
     owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
   - id: w13.reload_time
@@ -2169,12 +2169,12 @@ rows:
   - id: w55.launcher_order
     rule: "A player takes the launcher out, waits until it is up, aims it, fires, and reloads it or puts it away."
     source: placeholder
-    value: "Under level 1 a learned level 0 does it, with the measured times of the launcher table (`mapgen.sim.level0launcher`). The network aims and presses fire, and the round leaves along its view. Not so for the scripted bots, the opponents and level 2's own bots: the explosives code fires their round at the middle of a nav area with an aim error, at once and out of any hand. Two more parts are simpler than the game: the network's own choice to switch is not read under level 1, because the order says it, and level 1 does not see that a launcher is on its way out."
+    value: "Under level 1 a learned level 0 does it, with the measured times of the launcher table (`mapgen.sim.level0launcher`). The network aims and presses fire, and the round leaves along its view. Not so for the scripted bots, the opponents and level 2's own bots: the explosives code fires their round at the middle of a nav area with an aim error, at once and out of any hand. So level 2 does not play this rule, which is a gap (#3962). Two more parts are simpler than the game: the network's own choice to switch is not read under level 1, because the order says it, and level 1 does not see that a launcher is on its way out."
     implemented_at: [mapgen.sim.level0launcher.step, mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
-    parity_case: unguarded
-    used_by: [level1, level2]
-    switch: {level1: stage.features.explosives.launcher, level2: stage.features.explosives.launcher}
+    parity_case: none
+    used_by: [level1]
+    switch: {level1: stage.features.explosives.launcher}
     owner: "#3962"
   - id: w55.launcher_rounds
     rule: "Each launcher fires its own round: the RPG-7 and the AT4 a rocket each, the M203 and the GP-25 an HE or a smoke round."
@@ -2192,7 +2192,7 @@ rows:
     value: "200 health for each new cache (`ins_cache_health`). A blast takes its damage times one minus distance over radius, with the distance to the middle of the cache's box, 17.3 units above its origin: six losses to an m67 and an RPG-7, logged with the place of the explosion, fit without a remainder (run `ar`, build-01MAF7NHMBREZ19J32R76N2BEY). A fire counts to a point 24.7 units on the near side, and the first hit of a fire grenade takes nothing. This is a fit to the four fire losses, and the engine code of it is not read. Cover counts as for a player. Bullets and the defenders do nothing to it, and no damage counts in a counterattack."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: tests/sim/test_explosive_use.py::test_a_blast_is_measured_to_the_middle_of_the_cache
-    parity_case: unguarded
+    parity_case: cache_health
     used_by: [level1, level2]
     switch: {level1: stage.features.explosives.frag, level2: stage.features.explosives.frag}
     owner: "#4025"
@@ -2284,7 +2284,7 @@ rows:
     value: "Static read of `CINSPlayer::GetResupplyDelay`, `CINSPlayer::CanResupplyNow` and `CINSPlayer::Resupply`. The owner's server config sets the delay base and maximum to 15 s and the penalty to 0. The grace times of 15 s and 30 s are defaults that it does not set. The last resupply counts across a death, so the first one of the round works at once. A kit change that waits comes with it, it costs no supply points and the player may move. Only the client commands `inventory_resupply` and `inventory_confirm` call it, so the game's own bots get none: in the calibration path only the attackers have it, at level 2 only the bots of a commander, at level 1 every bot of a round with a weapon cache or a supply place (`mapgen.sim.level1supply`; the other rounds have no spawn zone). When a player asks is a model choice: with no enemy in sight, while it misses health that a resupply gives, an explosive of its kit or as many rounds as a magazine holds, or while a chosen kit waits (row `kit.commander_choice`). The rule was not watched in a running game. Not modelled: the ammo cache (`resupply.ammo_caches`)."
     implemented_at: [mapgen.sim.jaxresupply.JaxResupply]
     engine_check: tests/sim/test_jax_resupply.py::test_the_times_of_a_resupply_are_the_games
-    parity_case: unguarded
+    parity_case: resupply
     used_by: [level1, level2]
     owner: "#3921"
   - id: w65.class_kits

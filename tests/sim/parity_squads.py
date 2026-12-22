@@ -403,6 +403,7 @@ def _asked(step: int = 0) -> Asked:
 def _env_level1() -> Level1Env:
     source, asked = _squad_yard(), _asked()
     features = Features(respawns=True, counterattacks=False, objectives="none", drops=True, explosives=SWITCHES)
+    # The opponents are the passive ones: they have no orders and stand upright, but throw a molotov that they hold.
     env = Level1Env(
         source.sim,
         Level1Config(

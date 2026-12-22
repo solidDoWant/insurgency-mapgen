@@ -85,7 +85,7 @@ CARRIED_BY: Final[dict[str, str]] = {
 # A rule whose code a level imports but can never play, with the reason. `used_by` then leaves the level out.
 IMPORTED_NOT_PLAYED: Final[dict[tuple[str, str], str]] = {
     ("round.cache_destroy", "level1"): "every level 1 map has one stage, and its objective is None",
-    ("w56.cache_by_explosive", "level1"): "every level 1 map has one stage, and its objective is None",
+    ("w55.launcher_order", "level2"): "level 2 gives its bots no launcher to take in hand: the round is fired at once",
     ("round.counterattack", "level1"): "every level 1 map has one stage, and its objective is None",
     ("round.capture_progress", "level1"): "every level 1 map has one stage, and its objective is None",
     ("round.capture_respawn", "level1"): "every level 1 map has one stage, and its objective is None",

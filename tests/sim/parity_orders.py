@@ -14,7 +14,7 @@ import jax
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import level0env, level2stage, regions
+from mapgen.sim import breakage, foliage, level0env, level2stage, regions
 from mapgen.sim.level0tables import region_world
 from mapgen.sim.map import SIM_CACHE_ENV, SimMap
 from tests.sim import parity_world as world
@@ -67,7 +67,7 @@ def _order_wait_level0() -> np.ndarray[Any, Any]:
     waiting = []
     for _ in range(3):
         assert (state.order.crouch == wanted).all(), "the order changed again"
-        waiting.append(np.asarray(jax.vmap(level0env.order_in_force)(state).crouch != wanted))
+        waiting.append(np.asarray(level0env.map_episodes(level0env.order_in_force, state).crouch != wanted))
         result = level0env.step(state, level0env.walking_policy(seen, jax.random.key(0)))
         state, seen = result.state, result.observation
     assert not waiting[-1].any(), "a bot never gets its order"
@@ -92,6 +92,9 @@ def route_links(level: str) -> float:
         mock.patch.object(regions, "_corpus_source", return_value=(sim, mesh)),
         mock.patch("mapgen.sim.screen.load_sim_map", return_value=sim),
         mock.patch.object(SimMap, "collision_mesh", return_value=mesh),
+        # The map has no file to read its breakable brushes and its plants from, and has none of them.
+        mock.patch.object(breakage, "facts_of_bsp", return_value={}),
+        mock.patch.object(foliage, "attach_compiled"),
     ):
         if level == "level2":
             played = level2stage._load(("parity_coop.json",))["parity_coop"]
