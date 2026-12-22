@@ -168,16 +168,20 @@ def _sim() -> SimMap:
     return load_world(BSP)
 
 
+# Every round is a fight of its own, and in some of them one side loses nobody.
+ROUNDS = 16
+
+
 def _level2(commanded: bool) -> Level2Env:
     stage = CurriculumStage("fire", Features(respawns=False, counterattacks=True, objectives="capture", stages=1))
-    config = Level2Config(stage=stage, attackers=3, defenders=3, rounds=2, opponent_commanded=commanded)
+    config = Level2Config(stage=stage, attackers=3, defenders=3, rounds=ROUNDS, opponent_commanded=commanded)
     return Level2Env(_sim(), config, 3)
 
 
 def _ordered(env: Level2Env, goal: int) -> Orders:
     zone = int(np.asarray(env.tables.zone)[0, 0])
     one = no_level2_orders(3)._replace(area=jnp.full(3, zone, jnp.int32), goal_kind=jnp.full(3, goal, jnp.int32))
-    orders: Orders = jax.tree.map(lambda x: jnp.broadcast_to(x, (2, *x.shape)), one)
+    orders: Orders = jax.tree.map(lambda x: jnp.broadcast_to(x, (ROUNDS, *x.shape)), one)
     return orders
 
 
