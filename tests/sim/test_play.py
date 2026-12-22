@@ -296,11 +296,6 @@ def test_bench_with_the_scripted_policies_plays_the_rounds_play_plays() -> None:
     assert walk["summary"] != record["summary"]
 
 
-def test_bench_refuses_the_policies_on_the_numpy_core() -> None:
-    with pytest.raises(WorkloadError, match="JAX"):
-        measure(_scenario(), "numpy", seed=SEED, rounds=2, batch_size=2, policies="scripted")
-
-
 def test_play_rounds_plays_the_rounds_from_its_first_round_as_play_does() -> None:
     # On this map with three agents a side, rounds 0 and 1 end apart from rounds 2 and 3.
     scenario = objective_scenario(load_sim_map(FIXTURE_BSP), 3, 3, time_limit=60.0)

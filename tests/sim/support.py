@@ -9,9 +9,6 @@ from typing import Any
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.checkpoint import CheckpointRules
-from mapgen.sim.core import Batch
-from mapgen.sim.engagement import Engagement
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement
 from mapgen.sim.map import SimMap
 from mapgen.sim.settings import GameSettings
@@ -25,15 +22,14 @@ def with_rays_like_nav(sim: SimMap) -> SimMap:
     return replace(sim, ray_visibility=sim.visibility.copy())
 
 
-# The simulator cores the core and rule tests run on.
-BACKENDS = ("numpy", "jax")
+# The simulator cores the core and rule tests run on: the JAX core is the only one.
+BACKENDS = ("jax",)
 
 
 def new_batch(backend: str, sim: SimMap, agents: Sequence[AgentSpec], **settings: Any) -> Any:
-    """A batch of the backend; the NumPy core casts its rays in open air, the JAX core uses the ray matrix."""
-    if backend == "jax":
-        return JaxBatch(sim, agents, **settings)
-    return Batch(sim, agents, mesh=OPEN_AIR, **settings)
+    """A batch of the backend (`BACKENDS`)."""
+    assert backend == "jax"
+    return JaxBatch(sim, agents, **settings)
 
 
 def batch_bytes(backend: str, sim: SimMap, agents: Sequence[AgentSpec], **settings: Any) -> bytes:
@@ -43,8 +39,10 @@ def batch_bytes(backend: str, sim: SimMap, agents: Sequence[AgentSpec], **settin
 
 
 def checkpoint_rules(backend: str, sim: SimMap, settings: GameSettings) -> Any:
-    return JaxCheckpointRules(sim, settings) if backend == "jax" else CheckpointRules(sim, settings)
+    assert backend == "jax"
+    return JaxCheckpointRules(sim, settings)
 
 
 def engagement(backend: str, weapons: Sequence[str]) -> Any:
-    return JaxEngagement(weapons) if backend == "jax" else Engagement(weapons)
+    assert backend == "jax"
+    return JaxEngagement(weapons)

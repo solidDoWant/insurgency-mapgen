@@ -11,7 +11,7 @@ from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.explosive_use import KINDS, ExplosiveCommand, ExplosiveFeatures, Explosives, blind_strength
+from mapgen.sim.explosive_use import KINDS, ExplosiveCommand, ExplosiveFeatures, blind_strength
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD as NO_SPREAD
 from mapgen.sim.map import SimMap
@@ -45,15 +45,15 @@ def _blind_after(
     document."""
     tables = explosives.build_tables(sim, NO_WALL)
     counts = [{"flash": 1}] * len(agents)
-    hook: Any = (JaxExplosives if backend == "jax" else Explosives)(
+    hook: Any = JaxExplosives(
         tables, counts, commands, features=features, launcher_spread=NO_SPREAD if features.launcher else None
     )
     batch = new_batch(backend, sim, agents, seed=1, rounds=1, time_limit=30.0, hooks=(hook,), ends_on_arrival=False)
     for _ in range(ticks):
         batch.step()
-    state = batch.state if backend == "jax" else hook.state
+    state = batch.state
     blind = {k: np.asarray(state[k])[0] for k in ("blind_peak", "blind_ticks") if k in state}
-    own = batch.hook_state[0] if backend == "jax" else hook.state
+    own = batch.hook_state[0]
     blind["flashbangs"] = np.asarray(own["count"])[0, :, KINDS.index("flash")]
     return blind, dumps(batch.document())
 

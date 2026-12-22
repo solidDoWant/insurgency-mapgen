@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
@@ -13,8 +14,7 @@ import pytest
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.checkpoint import CheckpointRules, capture_seconds
 from mapgen.sim.constants import TICK
-from mapgen.sim.core import Batch, TickHook
-from mapgen.sim.engagement import Engagement
+from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.settings import OWNER_SERVER, ROUND_SERVER, GameSettings, SettingsError, profile
 from tests.sim.support import BACKENDS, checkpoint_rules, new_batch, with_rays_like_nav
@@ -58,12 +58,12 @@ def _play(
     sim: SimMap,
     agents: list[AgentSpec],
     settings: GameSettings = ROUND_SERVER,
-    hooks: tuple[TickHook, ...] = (),
+    hooks: tuple[Any, ...] = (),
     *,
     rounds: int = 1,
     limit: float | None = None,
     seed: int = 1,
-    backend: str = "numpy",
+    backend: str = "jax",
 ) -> tuple[Any, Any]:
     rules = checkpoint_rules(backend, sim, settings)
     batch = new_batch(
@@ -80,8 +80,8 @@ def _play(
     return batch, rules
 
 
-def _kill_at(time: float, agent: int) -> TickHook:
-    def hook(batch: Batch, sight: object) -> None:
+def _kill_at(time: float, agent: int) -> Callable[..., None]:
+    def hook(batch: Any, sight: object) -> None:
         if abs(batch.time - time) < TICK / 2:
             batch.alive[:, agent] = False
 
@@ -119,7 +119,7 @@ def test_a_defender_in_the_zone_blocks_the_capture_and_the_round_runs_to_the_tim
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_the_capture_progress_holds_while_no_attacker_is_in_the_zone(backend: str) -> None:
-    def leave_and_return(batch: Batch, sight: object) -> None:
+    def leave_and_return(batch: Any, sight: object) -> None:
         # At 20 s the only attacker steps out of the zone for 5 s.
         if abs(batch.time - 20.0) < TICK / 2:
             batch.place(np.array([[True, False]]), np.array([[2, 0]]))
@@ -282,16 +282,16 @@ def test_a_counterattack_waits_for_its_delay_before_the_defenders_can_retake_the
     assert result["ended_at"] == pytest.approx(30.0 + 12.0 + 15.0, abs=2 * TICK)
 
 
-def _place_attacker(time: float, area: int) -> TickHook:
-    def hook(batch: Batch, sight: object) -> None:
+def _place_attacker(time: float, area: int) -> Callable[..., None]:
+    def hook(batch: Any, sight: object) -> None:
         if abs(batch.time - time) < TICK / 2:
             batch.place(np.array([[True, False]]), np.array([[area, 0]]))
 
     return hook
 
 
-def _place_defender(time: float, area: int) -> TickHook:
-    def hook(batch: Batch, sight: object) -> None:
+def _place_defender(time: float, area: int) -> Callable[..., None]:
+    def hook(batch: Any, sight: object) -> None:
         if abs(batch.time - time) < TICK / 2:
             batch.place(np.array([[False, True]]), np.array([[0, area]]))
 
@@ -403,7 +403,7 @@ def test_rule_results_are_the_same_bytes_on_every_run() -> None:
     def run() -> bytes:
         sim = _map(sees_all=True)
         agents = _agents(3, 3, attack_at=3, defend_at=4)
-        engagement = Engagement(["rifle"] * 6)
+        engagement = JaxEngagement(["rifle"] * 6)
         batch, rules = _play(
             sim, agents, replace(ROUND_SERVER, wave_dpr_attackers=0.3), (engagement,), rounds=6, limit=60.0, seed=5
         )

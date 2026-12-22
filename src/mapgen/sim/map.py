@@ -491,15 +491,17 @@ class SimMap:
         row = np.unpackbits(self.visibility[self._index[source]], count=len(self.areas)).astype(bool)
         return tuple(sorted(self.areas[i].id for i in np.flatnonzero(row)))
 
-    def collision_mesh(self, models_root: Path | None = None, *, player_clip: bool = False) -> CollisionMesh:
+    def collision_mesh(
+        self, models_root: Path | None = None, *, player_clip: bool = False, game_dir: Path | None = None
+    ) -> CollisionMesh:
         """The BSP's sight-blocking geometry, for exact ray checks.
 
         `models_root` is the folder that holds the `models/` tree of static props (the props' model names start
         with `models/`); without it props are left out. `player_clip` adds the player clip a player stands on
-        (`load_collision_mesh`)."""
+        (`load_collision_mesh`). `game_dir` is the game install the faces' material codes are read from."""
         if self.bsp_path is None:
             raise SimMapError(f"simulator map {self.map_name!r} was not built from a BSP")
-        return load_collision_mesh(self.bsp_path, models_root, player_clip=player_clip)
+        return load_collision_mesh(self.bsp_path, models_root, player_clip=player_clip, game_dir=game_dir)
 
     def ray_sees(self, mesh: CollisionMesh, source: int, target: int) -> bool:
         """Whether a ray links the two areas: some sample eye of `source` sees a sample point of `target`."""

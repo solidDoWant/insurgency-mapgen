@@ -554,7 +554,7 @@ rows:
     value: "Unhurt reads 100 (level 0: 1). Hurt reads 50 (level 0: 0.5). Dead reads 0. The model learns anything finer from the hits it sees. The medic plugin cues are not built."
     implemented_at: [mapgen.sim.healthbit.health_bit]
     engine_check: none
-    parity_case: unguarded
+    parity_case: own_health_one_point_hurt
     used_by: [level0, level1, level2]
     owner: "#4055"
   - id: sound.callout_ranges
@@ -975,7 +975,7 @@ rows:
     rule: "Each agent carries a count per kind of explosive. A use takes one. With none it cannot use one."
     source: model_choice
     value: "level 2 kit: frag 1, smoke 1, launcher 1."
-    implemented_at: [mapgen.sim.explosive_use.Explosives]
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
     parity_case: unguarded
     used_by: [level1, level2]
@@ -1038,7 +1038,7 @@ rows:
     rule: "A blast does its damage times one minus distance over radius, to living agents in areas the blast table reaches."
     source: model_choice
     value: "m67: damage 160, radius 750 units. The linear falloff shape is the simulator's model. Two code comments disagree whether it is the engine's. A blast is decided per area, not per line."
-    implemented_at: [mapgen.sim.explosive_use.Explosives]
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
     parity_case: unguarded
     used_by: [level0, level1, level2]
@@ -1128,7 +1128,7 @@ rows:
     rule: "An attacker's launcher round that stops on the active cache destroys it at once."
     source: placeholder
     value: "no cache health. Frags, fire and C4 do nothing. The game's `ins_cache_health` is 200. This is the library default and the measured `cache_health`. The measured `cache.attacker.*` values give the damage of each explosive. The simulator does not play health."
-    implemented_at: [mapgen.sim.explosive_use.Explosives]
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
     parity_case: unguarded
     used_by: [level1, level2]
@@ -1270,10 +1270,10 @@ rows:
     owner: "#4034"
   - id: gun.melee
     rule: "A player can attack with a knife or a bayonet."
-    source: not_modelled
-    value: "no melee."
-    implemented_at: []
-    engine_check: none
+    source: theater
+    value: "Knife range 75, damage 60 (chest, no armour), one swing each 2 s (`meleeweaponidletime`, not measured as the swing time in game). The hit test is the engine's: an 8 unit box swept from the eye along the view to the range (static read of `server_srv.so`), against a standing player's hull. The damage from behind (200), the bayonet of a firearm and a change between gun and knife in one episode are not modelled. Only level 0 with `weapon` set to a knife and `guns` aim or full plays it. Level 0 refuses a knife with `guns` off."
+    implemented_at: [mapgen.sim.jaxmotor.melee_hits]
+    engine_check: tests/sim/test_melee.py::test_the_motor_hits_up_to_the_reach_and_not_past_it
     parity_case: none
     used_by: [level0]
     owner: "#4028"

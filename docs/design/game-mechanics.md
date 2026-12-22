@@ -2802,6 +2802,7 @@ class_sniper_rifle
 class_shotgun
 class_pistol
 class_launcher
+class_melee
 damage_chest_none_10
 damage_chest_none_500
 damage_chest_none_1000
@@ -2843,6 +2844,8 @@ recoil_crouch_at_640
 aimed_zoom
 cycling_burst_count
 cycling_burst_delay
+melee_range
+melee_damage
 fire_semi
 fire_full
 chamber
@@ -3631,7 +3634,7 @@ A nav area's WALK attribute does not slow a simulated player. The stock defender
 
 A network reads a weapon as a list of numbers, the stat vector. `mapgen.sim.weapon_stats` makes it. The vector is the only path from the theater to a network input.
 
-The stat table is `src/mapgen/sim/weapon_stats.json`. It holds the firearms, the ammo that a firearm or an upgrade uses, every weapon upgrade, the armour and the chest, stomach and head factors of the player. A firearm is a weapon of one of the 8 classes of the class one-hot. Grenades, melee weapons, C4, the healthkit and the defibrillator are not in the table, and the vector refuses them. The table holds only numbers, names and the hash of the merged theater. The same theater gives the same bytes, also when its definitions are in another order.
+The stat table is `src/mapgen/sim/weapon_stats.json`. It holds the firearms, the ammo that a firearm or an upgrade uses, every weapon upgrade, the armour and the chest, stomach and head factors of the player. A weapon of the table has one of the 9 classes of the class one-hot: 8 firearm classes and `melee`. Grenades, C4 and the healthkit are not in the table, and the vector refuses them. The defibrillator is in the table, because the theater gives it the class `melee`. A melee weapon has only the fire cycle (`meleeweaponidletime`), `melee_range` and `melee_damage`. Its other values are 0, and they do not set the ranges of the scales. A firearm has 0 for `melee_range` and `melee_damage`. The table holds only numbers, names and the hash of the merged theater. The same theater gives the same bytes, also when its definitions are in another order.
 
 | Source | Merged sha256 | Command | Commit |
 |---|---|---|---|
@@ -3693,7 +3696,7 @@ Pellets in level 0: the stat table keeps the ammo's `bulletcount` (`weapon_stats
 | `drop_partial` | the `Gun` `drop_partial`: the reload throws the old magazine away | flag |
 | `projectile_*` (4), `payload_*` (10), `carriage_*` (7), `cycling_*` (the other 7, not the burst ones) | mechanic descriptors | 0 until the simulator plays the mechanic. `projectile_pellets` is played in level 0 as `log1p(n - 1) / log1p(63)` (0 for one bullet), and a pellet weapon's damage columns are per pellet |
 
-The order is `weapon_stats.LAYOUT`. It has 84 values.
+The order is `weapon_stats.LAYOUT`. It has 87 values.
 
 The armour vector has 3 values: the chest, stomach and head factors of the gear's `damagehitgroups/*`, 0 to 1 as -1 to 1, and 1 when unset. No armour gives factors of 1.
 

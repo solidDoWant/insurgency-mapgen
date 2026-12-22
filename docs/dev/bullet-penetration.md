@@ -65,7 +65,14 @@ What these give, for a round at the near distance and an unarmoured, uncovered p
 
 ## What a wall needs
 
-The rule needs two inputs for a wall. One is the **material** of the surface (`CHAR_TEX_*`). The other is the **thickness** between the entry and the exit point. The collision mesh (`mapgen.geometry.collision`) has neither. The material comes from the texture of the brush face and the surface property of a prop. The thickness can be computed from a second ray cast from the other side. Nothing is built here.
+The rule needs two inputs for a wall. One is the **material** of the surface (`CHAR_TEX_*`). The other is the **thickness** between the entry and the exit point. The levels test walls on the hull field (`mapgen.sim.hullfield`), a grid of 8-unit cells made from the collision mesh. The field can keep a material code for the solid under each floor. The code comes from the face that makes that floor, which is the top of the solid. Code 0 means unknown. The collision mesh (`mapgen.geometry.collision`) holds a code for each triangle. No level puts these codes into a field yet.
+
+For a brush face or a displacement, the material comes from the `$surfaceprop` of the face's material file. For a static prop, it comes from the surface property of the model. The `gamematerial` of that surface property gives the `CHAR_TEX_*` code (`mapgen.geometry.materials`). A material file without `$surfaceprop` gives "unknown", as does a file that cannot be read. The mesh build reads the game files and stores only the codes. `mapgen sim export-regions --game-dir` turns this on.
+
+`mapgen.sim.hullfield.walls_on_line` gives the walls on a line from a shooter to a target. For each wall it gives the material code, the distance to the entry and the thickness. It gives at most 4 walls. It also gives the distance where the bullet stops: the first wall of unknown material, or the fifth wall. No level calls it yet.
+
+- The cells set the accuracy. A wall thinner than a cell reads as at least 8 units thick.
+- Two materials that touch make one wall. It has the material at its entry. If one part of it is unknown, the whole wall is unknown.
 
 ## One case for each rule, for an operator run
 

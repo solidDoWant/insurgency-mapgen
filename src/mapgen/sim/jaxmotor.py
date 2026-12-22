@@ -491,6 +491,25 @@ def _any_pellet_on_target(box: Any, bullets: Any, pellet_punch: Any, hits: HitMo
     return jnp.any(hits.pellet_mask & jax.vmap(box)(pellet_punch))
 
 
+# Half the side of the box the engine sweeps along the view for a melee swing, from the eye to the weapon's reach:
+# mins -4 and maxs 4 in `CINSWeapon::TestMeleeSwingCollision` of `server_srv.so` (sha256 5d7fa5415321...).
+MELEE_BOX_HALF: Final = 4.0
+# Half the height of a standing player's hull.
+_HULL_HALF_HEIGHT: Final = 36.0
+
+
+def melee_hits(yaw_offset: Any, pitch_offset: Any, distance: Any, reach: Any) -> jax.Array:
+    """Whether a swing whose view is `yaw_offset` and `pitch_offset` degrees off a target `distance`
+    away touches it: the swept box meets the target's hull, so the range is `reach` plus both half widths, and the
+    cone is the angle those widths subtend at `distance`."""
+    width = BODY_RADIUS + MELEE_BOX_HALF
+    in_range = distance <= reach + width
+    across = jnp.abs(yaw_offset) <= jnp.degrees(jnp.arctan2(width, distance))
+    up = jnp.abs(pitch_offset) <= jnp.degrees(jnp.arctan2(_HULL_HALF_HEIGHT + MELEE_BOX_HALF, distance))
+    result: jax.Array = in_range & across & up
+    return result
+
+
 def next_eye(eye: Any, crouched: Any, dt: Any, prone: Any = False, remaining: Any = 0.0) -> jax.Array:
     """The eye height after a step of `dt` seconds toward the prone, crouched or standing height. A change into or out
     of prone takes `PRONE_DOWN_SECONDS` or `PRONE_UP_SECONDS` (instant while they are unmeasured). `remaining` is the
@@ -781,12 +800,17 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     pellet_punch: Any = None,
     climbing: Any = False,
     bipod_surface: Any = False,
+    melee: Any = None,
 ) -> MotorState:
     """Move and turn one bot for the step that ends at `now + dt`.
 
     With `pellet_punch` (P x 2: the yaw and pitch turn of each pellet slot of a `hits` model with pellets) the round
     is P pellets, each leaving by its own turn; `hits.pellet_mask` says which slots the weapon fires. The round
     is on target when any fired pellet is, and its damage is the sum of the pellets' damage.
+
+    With `melee` (2: a melee weapon's reach and damage) the shot is a swing: the box test of `melee_hits` replaces
+    the bullet and hit-box tests (`hits` and `pellet_punch` are not read), and `landing` holds the chest group and the
+    damage.
 
     A bot with `climbing` set is on a ladder and fires no round, as in the game.
 
@@ -988,7 +1012,17 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
             hits,
         )
     landing = None
-    if hits is not None:
+    if melee is not None:
+        from mapgen.sim import bullet_damage  # noqa: PLC0415
+
+        shot_error = error if intent.view_change is not None else jnp.zeros(2, jnp.float32)
+        touched = melee_hits(_wrap(yaw + shot_error[0] - yaw_t), pitch + shot_error[1] - pitch_t, distance, melee[0])
+        on_target = turning & touched
+        swinging = intent.fire & ~sliding & ~jnp.asarray(climbing, jnp.bool_) & (kind != AIM_NONE)
+        chest = jnp.float32(bullet_damage.HIT_GROUPS.index("chest"))
+        landed = jnp.stack([jnp.where(touched, chest, -1.0), jnp.where(touched, melee[1], 0.0)])
+        landing = jnp.where(swinging, landed, jnp.array([float(-1), 0.0])).astype(jnp.float32)
+    elif hits is not None:
         # Where the round lands, relative to the aim point: the view, the target's aim error and the bullets' turn.
         shot_error = error if intent.view_change is not None else jnp.zeros(2, jnp.float32)
         if pellet_punch is None or hits.pellet_mask is None:

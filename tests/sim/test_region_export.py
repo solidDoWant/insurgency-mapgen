@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import re
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 
 import jax
+import numpy as np
 import pytest
+from srctools.bsp import BSP
 
 from mapgen.cli import main
 from mapgen.sim import hullroutes
@@ -232,3 +235,50 @@ def test_an_export_worker_may_take_a_share_of_the_device_big_enough_for_the_bigg
 
     with hullroutes.pool_environment(24 * 1024**3):
         assert os.environ["XLA_PYTHON_CLIENT_MEM_FRACTION"] == "0.0625"
+
+
+def test_an_export_with_the_game_files_holds_each_faces_material(tmp_path: Path, corpus: Path) -> None:
+    content = tmp_path / "install" / "insurgency"
+    (content / "scripts").mkdir(parents=True)
+    (content / "materials" / "dev").mkdir(parents=True)
+    (content / "scripts" / "surfaceproperties_manifest.txt").write_text(
+        '"surfaceproperties_manifest" { "file" "scripts/surfaceproperties.txt" }'
+    )
+    (content / "scripts" / "surfaceproperties.txt").write_text('"brick"\n{\n"gamematerial" "R"\n}\n')
+    for texture in BSP(corpus / NAME / f"{NAME}.bsp").textures:
+        path = content / "materials" / f"{texture.lower()}.vmt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('"LightmappedGeneric"\n{\n"$surfaceprop" "brick"\n}\n')
+    args = ["sim", "export-regions", "--corpus", str(corpus), "--maps", NAME, "--no-hull-links"]
+    args += ["--game-dir", str(tmp_path / "install")]
+    for out in ("first", "second"):
+        assert main([*args, "--out", str(tmp_path / out)]) == 0
+    mesh = load_exported_sources(tmp_path / "first", [NAME])[NAME].mesh
+    assert mesh is not None
+    assert set(mesh.face_materials[~mesh.clip_faces].tolist()) == {ord("R")}
+    first, second = (tmp_path / out / f"{NAME}.simmesh.npz" for out in ("first", "second"))
+    assert first.read_bytes() == second.read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("spoil", "message"),
+    [
+        (lambda codes: codes[:-1], "face materials have the wrong shape or type"),
+        (lambda codes: codes.astype(np.int64), "face materials have the wrong shape or type"),
+        (lambda codes: np.full_like(codes, 200), "names no material"),
+    ],
+    ids=["shape", "dtype", "unknown code"],
+)
+def test_bad_face_materials_in_an_export_are_refused(
+    tmp_path: Path, corpus: Path, spoil: Callable[[np.ndarray], np.ndarray], message: str
+) -> None:
+    out = tmp_path / "export"
+    args = ["sim", "export-regions", "--corpus", str(corpus), "--maps", NAME, "--no-hull-links"]
+    assert main([*args, "--out", str(out)]) == 0
+    path = out / f"{NAME}.simmesh.npz"
+    with np.load(path) as stored:
+        arrays = dict(stored)
+    arrays["face_materials"] = spoil(arrays["face_materials"])
+    np.savez(path, **arrays)
+    with pytest.raises(RegionError, match=message):
+        load_exported_sources(out, [NAME])

@@ -12,7 +12,7 @@ from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.explosive_use import ExplosiveCommand, ExplosiveFeatures, Explosives
+from mapgen.sim.explosive_use import ExplosiveCommand, ExplosiveFeatures
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.map import SimMap, SimObjective
 from mapgen.sim.settings import ROUND_SERVER
@@ -39,12 +39,12 @@ def _hook(backend: str, *args: Any, **settings: Any) -> Any:
         settings.setdefault("launcher_spread", NO_SPREAD)
         # No aim error of the shooter, so a round goes where it is aimed.
         settings.setdefault("aim_spread", 0.0)
-    return JaxExplosives(*args, **settings) if backend == "jax" else Explosives(*args, **settings)
+    return JaxExplosives(*args, **settings)
 
 
 def _own(backend: str, batch: Any, hook: Any) -> dict[str, Any]:
     """The hook's state of round 0."""
-    state = batch.hook_state[batch.hooks.index(hook)] if backend == "jax" else hook.state
+    state = batch.hook_state[batch.hooks.index(hook)]
     return {k: np.asarray(v)[0] for k, v in state.items()}
 
 
@@ -202,7 +202,7 @@ def _cache_taken(
     for _ in range(5):
         batch.step()
     assert np.asarray(batch.alive)[0].all()
-    done = np.asarray(batch.hook_state[1]["stage_done"]) if backend == "jax" else batch.hooks[1].stage_done
+    done = np.asarray(batch.hook_state[1]["stage_done"])
     return bool(np.isfinite(done[0, 0]) and done[0, 0] >= 0)
 
 

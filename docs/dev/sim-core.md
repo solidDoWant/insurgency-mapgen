@@ -2,7 +2,7 @@
 
 For: developers of the simulator.
 
-`mapgen.sim.core` plays many rounds on one simulator map (`mapgen.sim.map.SimMap`). A batch holds R rounds of the same agents in NumPy arrays and moves all of them one tick at a time. A tick is 0.1 game seconds (`TICK`). The code reads no wall clock.
+`mapgen.sim.jaxbatch.JaxBatch` plays many rounds on one simulator map (`mapgen.sim.map.SimMap`). A batch holds R rounds of the same agents in arrays and moves all of them one tick at a time. The NumPy core it was ported from is gone: each rule exists once. A tick is 0.1 game seconds (`TICK`). The code reads no wall clock.
 
 ## Seeds
 
@@ -52,7 +52,7 @@ A round ends when all its agents arrived (unless the batch has `ends_on_arrival=
 
 ## Results
 
-`run_batch(...)` plays a batch to the end and returns JSON bytes from the shared deterministic writer. Keys are sorted and floats are rounded to six places. The document has these fields:
+`JaxBatch.run()` plays a batch to the end, and `document()` gives the results. `mapgen.analyze.output.dumps` writes them as JSON bytes with the shared deterministic writer. Keys are sorted and floats are rounded to six places. The document has these fields:
 
 - `schema`: `{"name": "sim_rounds", "version": 1}`.
 - `map`, `nav_sha256`, `seed`, `tick` and `time_limit` (game seconds).

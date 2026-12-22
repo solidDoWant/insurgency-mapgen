@@ -11,12 +11,9 @@ from mapgen.sim import bullet_damage as bd
 from mapgen.sim import bullet_hits as bh
 from mapgen.sim import theater_values as tv
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.core import Batch
-from mapgen.sim.engagement import Engagement
 from mapgen.sim.guns import GUNS, TUG_TIMES
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
-from tests.sim.support import OPEN_AIR
 
 
 @pytest.mark.parametrize("theater", ["stock", "tug"])
@@ -155,37 +152,6 @@ def test_with_the_switch_on_rounds_lower_health_and_a_target_dies_at_zero() -> N
 
 def test_with_the_switch_on_the_same_seed_gives_the_same_bytes() -> None:
     assert _bullet_duel(5) == _bullet_duel(5)
-
-
-def _numpy_duel(seed: int) -> list[bytes]:
-    """The NumPy core's duel of `_bullet_duel`, with the switch on and the kill rate at 0."""
-
-    cycle = GUNS["weapon_m4a1"].cycle
-    assert cycle is not None
-    engagement = Engagement(["rifle", "rifle"], bullet_weapons=["weapon_m4a1"] * 2, cycles=[cycle, cycle])
-    agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))]
-    batch = Batch(
-        corridor_map(),
-        agents,
-        seed=seed,
-        rounds=2,
-        time_limit=20.0,
-        hooks=(engagement,),
-        ends_on_arrival=False,
-        mesh=OPEN_AIR,
-    )
-    seen = []
-    for _ in range(60):
-        batch.step()
-        seen.append(batch.health[0].tobytes())
-    return seen
-
-
-def test_the_numpy_core_with_the_switch_on_takes_read_health_and_kills_at_zero() -> None:
-    seen = [np.frombuffer(h) for h in _numpy_duel(3)]
-    assert all(((h >= 0) & (h <= 100)).all() for h in seen)
-    assert any((h == 0).any() for h in seen)
-    assert _numpy_duel(4) == _numpy_duel(4)
 
 
 _TUG_ONLY_BOLT_AND_PUMP = (

@@ -447,7 +447,7 @@ def stock_policies(
 
 @stock_bot_policy
 class StockDefenderFactory:
-    """The stock defenders for the NumPy core's `PolicyDriver`, batch form only; tables are built once per map."""
+    """The stock defenders batch form only; tables are built once per map."""
 
     def __init__(self, params: StockParams | None = None) -> None:
         self.params = params if params is not None else stock_params()

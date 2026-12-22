@@ -20,13 +20,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.checkpoint import CheckpointRules
-from mapgen.sim.core import Batch
-from mapgen.sim.drive import PolicyDriver
-from mapgen.sim.engagement import Engagement
-from mapgen.sim.map import SimMap, build_sim_map
-from mapgen.sim.scripted import BatchAttackers, ScriptedAttackerFactory, ScriptedDefenderFactory, stage_routes
+from mapgen.sim.jaxplay import DefenderTally, play, ray_map
+from mapgen.sim.jaxscripted import scripted_policies
+from mapgen.sim.map import build_sim_map
+from mapgen.sim.scripted import stage_routes
 from tests.corpus.passes import run_per_map
 
 pytestmark = pytest.mark.corpus
@@ -41,78 +38,38 @@ HOLD_SHARE = 0.60
 ATTACK, DEFEND = 2, 3
 
 
-class _Alive:
-    """Counts, per defender, the ticks it is alive and the ticks it is near the objective."""
-
-    def __init__(self, sim: SimMap, rules: CheckpointRules) -> None:
-        self.sim = sim
-        self.rules = rules
-        self.alive = 0
-        self.near = 0
-
-    def __call__(self, batch: Batch, sight: object) -> None:
-        stage = self.rules.stage
-        for r in range(batch.alive.shape[0]):
-            if batch.round_over[r]:
-                continue
-            objective = self.sim.stages[int(stage[r])].objective
-            if objective is None:
-                continue
-            for a in range(SIDE, 2 * SIDE):
-                if batch.alive[r, a]:
-                    self.alive += 1
-                    self.near += int(np.linalg.norm(batch.positions[r, a] - np.array(objective.position)) <= NEAR)
-
-
-def _play(sim: SimMap, seed: int = 1) -> tuple[Batch, PolicyDriver, CheckpointRules, _Alive]:
-    zone = sim.stages[0].attacker_spawn
-    defend = sim.stages[0].defender_spawn
-    assert zone is not None
-    assert defend is not None
-    attack_areas = zone.nav_areas
-    defend_areas = defend.nav_areas
-    agents = [AgentSpec(ATTACK, ((attack_areas[i % len(attack_areas)],),)) for i in range(SIDE)] + [
-        AgentSpec(DEFEND, ((defend_areas[i % len(defend_areas)],),)) for i in range(SIDE)
-    ]
-    rules = CheckpointRules(sim)
-    driver = PolicyDriver(sim, {ATTACK: ScriptedAttackerFactory(), DEFEND: ScriptedDefenderFactory()}, rules)
-    tally = _Alive(sim, rules)
-    engagement = Engagement(["rifle"] * (2 * SIDE))
-    batch = Batch(
-        sim,
-        agents,
-        seed=seed,
-        rounds=ROUNDS,
-        time_limit=TIME_LIMIT,
-        hooks=(driver, engagement, rules, tally),
-        ends_on_arrival=False,
-    )
-    batch.run()
-    return batch, driver, rules, tally
-
-
 def check_policies(corpus_dir: Path, name: str) -> str:
     """The problems of the scripted policies on one map, joined; empty when there are none."""
     sim = build_sim_map(corpus_dir / name / f"{name}.bsp")
-    sim = sim.with_ray_visibility(sim.collision_mesh())
-    _, driver, rules, tally = _play(sim)
+    sim = ray_map(sim, sim.collision_mesh())
+    tally = DefenderTally(sim, SIDE, NEAR)
+    played = play(
+        sim,
+        lambda agents: scripted_policies(sim, attackers=ATTACK, defenders=DEFEND),
+        attackers=SIDE,
+        defenders=SIDE,
+        seed=1,
+        rounds=ROUNDS,
+        time_limit=TIME_LIMIT,
+        probes=(tally,),
+    )
+    tallied = played.own(tally)
     routes = stage_routes(sim, 0)
     problems = []
     if len(routes) >= 2:
         per_route = np.zeros(len(routes), dtype=int)
-        attackers = driver.team_policies[ATTACK]
-        assert isinstance(attackers, BatchAttackers)
+        # The attack policy keeps the route of each (stage, group); the first stage's row says which were chosen.
+        group_routes = played.team_state(ATTACK).group_route[:, 0, :]
         for r in range(ROUNDS):
-            chosen = {attackers.route_choice(r, a, 0) for a in range(SIDE)} - {None}
-            for c in chosen:
+            for c in {int(c) for c in group_routes[r] if c >= 0}:
                 per_route[c] += 1
         used = int((per_route >= ROUTE_SHARE * ROUNDS).sum())
         if used < 2:
             problems.append(f"routes used per round counts {per_route.tolist()}")
-    first = int(np.count_nonzero(~np.isnan(rules.stage_done[:, 0])))
+    first = sum(1 for r in range(ROUNDS) if played.rounds[r]["stages_done"][0] is not None)
     if first < FIRST_OBJECTIVE_SHARE * ROUNDS:
         problems.append(f"first objective taken in {first} of {ROUNDS} rounds")
-    share = tally.near / max(tally.alive, 1)
+    share = int(tallied["near"].sum()) / max(int(tallied["alive"].sum()), 1)
     if share < HOLD_SHARE:
         problems.append(f"defenders near the objective {share:.2f} of alive time")
     return "; ".join(problems)

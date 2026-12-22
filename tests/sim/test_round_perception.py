@@ -90,16 +90,6 @@ def test_both_cores_keep_the_same_round_state(backend: str) -> None:
     assert point[0] > origin[0] + 300.0
 
 
-def test_the_cores_agree_on_where_a_round_starts_and_stops() -> None:
-    from tests.sim.test_explosive_use import _own  # noqa: PLC0415
-
-    states = [_own(b, *_fired(b, 6)) for b in BACKENDS]
-    for key in ("command_tick", "blast_tick", "command_state", "command_target"):
-        assert np.asarray(states[0][key]).tolist() == np.asarray(states[1][key]).tolist()
-    for key in ("launch_origin", "launch_point"):
-        np.testing.assert_allclose(np.asarray(states[0][key]), np.asarray(states[1][key]), rtol=1e-6, atol=1e-3)
-
-
 def test_a_round_in_flight_in_view_shows_where_it_is_now_and_not_its_aim_point() -> None:
     env = _env()
     spot = np.asarray(_hook_tables(env)["centers"])[0]

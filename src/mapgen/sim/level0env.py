@@ -585,6 +585,18 @@ class Level0Config:
             # Only the drawn weapons' hit model has rows to hold the launchers' rounds beside the guns'.
             raise Level0EnvError("a launcher mix plays with target_health only with weapon_draw")
 
+    def _check_melee(self) -> None:
+        if not self.plays_melee:
+            return
+        if self.guns == "off":
+            # Without a gun table the motor has no swing to read and would fire a bullet.
+            raise Level0EnvError("a melee weapon needs guns aim or full")
+        # A weapon draw needs `episode_loadout`, so refusing that refuses the draw.
+        if self.episode_loadout or self.launcher_mix or self.target_fires:
+            raise Level0EnvError(
+                "a melee weapon plays without episode_loadout, a weapon draw, launchers or target_fires"
+            )
+
     def _check_gun(self) -> None:
         if self.aim_group not in bullet_damage.HIT_GROUPS:
             raise Level0EnvError(f"aim_group must be one of {list(bullet_damage.HIT_GROUPS)}, not {self.aim_group!r}")
@@ -597,6 +609,7 @@ class Level0Config:
         if self.launcher is not None and self.guns == "off":
             raise Level0EnvError("a launcher needs a gun: set guns to aim or full")
         self._check_launcher_mix()
+        self._check_melee()
         if self.launcher is not None and self.target_health:
             # The damage and the weapon columns of the hit model are the weapon's, not the launcher's. A launcher mix
             # with `weapon_draw` has its own rows for them (`launcher_hit_rows`); a single launcher has not.
@@ -614,6 +627,11 @@ class Level0Config:
                     level0guns.learner_gun(self.weapon, self.gun)
             except ValueError as error:
                 raise Level0EnvError(str(error)) from error
+
+    @property
+    def plays_melee(self) -> bool:
+        """The learner holds a melee weapon (`weapon` names one and no gun or launcher overrides it)."""
+        return self.gun is None and self.launcher is None and level0guns.melee_gun(self.weapon) is not None
 
     @property
     def played_seconds(self) -> float:
@@ -2025,6 +2043,13 @@ def _gun_table(state: Level0State) -> Any:
     return state.gun_table if state.drawn_gun_table is None else state.drawn_gun_table
 
 
+def _melee_of(state: Level0State) -> Any:
+    """The reach and damage of the learner's melee weapon (2); None when its gun table holds only firearms."""
+    if state.gun is None or _gun_table(state).melee is None:
+        return None
+    return _gun_table(state).melee[state.gun["kit"][0]]
+
+
 def _recoil_table_of(state: Level0State) -> Any:
     """The recoil table one episode plays: its drawn table with `weapon_draw`, else the shared one."""
     return state.recoil_table if state.drawn_recoil_table is None else state.drawn_recoil_table
@@ -2188,7 +2213,9 @@ def _weight_fields(config: Level0Config, batch: int) -> dict[str, Any]:
     """The learner's motion curves and weight input at its kit's weight (`Level0Config.weight_motion`)."""
     if not config.weight_motion:
         return {}
-    weight = kit_values.weapon_kit_weight(kit_values.load(), config.weapon)
+    # A knife is carried besides the kit: its bot weighs what the default primary's class carries.
+    carried = level0guns.DEFAULT_WEAPON if config.plays_melee else config.weapon
+    weight = kit_values.weapon_kit_weight(kit_values.load(), carried)
     return {
         "weight_motion": jnp.broadcast_to(jnp.asarray(weightmotion.curves_at(weight), jnp.float32), (batch, 3)),
         "weight_input": jnp.broadcast_to(weightmotion.weight_input(weight), (batch,)),
@@ -2196,6 +2223,16 @@ def _weight_fields(config: Level0Config, batch: int) -> dict[str, Any]:
 
 
 def _recoil_table(config: Level0Config, played: Gun) -> level0recoil.RecoilTable:
+    if played.melee_range is not None:
+        # A swing has no kick, punch or spread cone.
+        base = level0recoil.table_of(level0guns.DEFAULT_WEAPON)
+        zero = jnp.zeros_like(base.vertical)
+        return base._replace(
+            vertical=zero,
+            lateral=jnp.zeros_like(base.lateral),
+            aim_punch=jnp.zeros_like(base.aim_punch),
+            spread=jnp.float32(0.0),
+        )
     table = level0recoil.table_of(
         config.weapon,
         cycle=played.cycle,
@@ -2215,6 +2252,9 @@ def _health_fields(
     fields: dict[str, Any] = {"target_health": jnp.full(config.batch, bullet_damage.FULL_HEALTH, jnp.float32)}
     if drawn is not None:
         return {**fields, **_drawn_health_fields(config, key, drawn, launcher_kind)}
+    if config.plays_melee:
+        # The motor takes a swing's damage from the gun table, not from a bullet hit model.
+        return fields
     if not config.episode_loadout:
         return {
             "hit_model": hit_model(config.weapon, aim_group=config.aim_group, armour=config.target_armour),
@@ -2643,6 +2683,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         # An ordered peek holds for the order's hold; without orders it holds for the motor's default.
         peek_hold=None if state.order is None else resolved_order(state)[0].primitive_hold,
         climbing=False if state.climb_link is None else state.climb_link[LEARNER] >= 0,
+        melee=_melee_of(state),
         **lowering,
     )._replace(tracking_lag=before.tracking_lag, ground_speed=None, motion=None)
     target_hits = None
