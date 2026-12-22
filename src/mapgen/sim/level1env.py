@@ -72,12 +72,14 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.enemyevents import EnemyEvents
 from mapgen.sim.explosive_use import (
+    ALL_KINDS,
     C4,
     DEFAULT_DEFINITIONS,
     EYE_HEIGHT,
     FIRE,
     FIRE_KINDS,
     GONE_OFF,
+    INCENDIARY,
     NEAREST_ENEMY,
     PENDING,
     ExplosiveCommand,
@@ -387,8 +389,9 @@ class Level1Config:
     # in a larger team, and rows of 0 in a smaller one. 0: as many rows as the stage has players.
     player_slots: int = 0
     # With fire on in the stage: the first opponent throws a molotov and later an incendiary at the nearest enemy,
-    # because the heads of a learner do not throw fire. The kit gets both kinds. With drawn kits nobody gets one: the
-    # first opponent whose own kit holds the kind throws it, and in a round where none does there is no such fire.
+    # so that a learner meets fire in every round, also before its own policy throws any. The kit gets both kinds. With
+    # drawn kits nobody gets one: the first opponent whose own kit holds the kind throws it, and in a round where none
+    # does there is no such fire.
     scripted_fire: bool = True
     # With launchers and fire on in the stage: in each round, the first opponent whose kit of its first life holds a
     # launcher fires it once, at the nearest enemy, with its own aim error. Where none holds one, nobody does.
@@ -827,6 +830,10 @@ class Observation(NamedTuple):
     own_plant: Any = None
     own_plant_position: Any = None
     charge_reach: Any = None
+    # With `Level1Config.heads` and fire on (else None): `charge_reach` for a molotov and for an AN-M14, which fly at
+    # their own speeds.
+    molotov_reach: Any = None
+    incendiary_reach: Any = None
     can_prone: Any = None
     skill_intent: Any = None
     skill_aim_slot: Any = None
@@ -959,7 +966,7 @@ class Observation(NamedTuple):
     # With `Level1Config.contract` (else None), the bot's own order (`mapgen.sim.level1order`), positions relative to
     # the bot in units. The goal row, R x L: the kind (x 4, one-hot over `level1order.GOALS`, all 0 with no goal), the
     # centre of X (x 3), the urgency, the next 3 waypoints (x 3 x 3), the watch point (x 3, 0 with no watch), its
-    # flag and the seconds since the order arrived. The utility row: the kind (x 3, one-hot over
+    # flag and the seconds since the order arrived. The utility row: the kind (one-hot over
     # `level1order.UTILITY_KINDS`), the centre of Y (x 3) and the order's age; all 0 with no utility order.
     order_kind: Any = None
     order_center: Any = None
@@ -975,7 +982,7 @@ class Observation(NamedTuple):
     # dropped items the bot itself saw (`mapgen.sim.level1items`). A used-slot flag; where it last saw the item
     # relative to the bot over `level1items.POSITION_SCALE` (x 3; for an item it saw fall, where the owner fell); the
     # seconds since; whether it sees the item now; the kind (x 2: firearm, grenade); a firearm's class row
-    # (x `level1items.CLASS_WIDTH`) and believed fill; a grenade's kind (x 3, one-hot over frag, smoke, flash) and
+    # (x `level1items.CLASS_WIDTH`) and believed fill; a grenade's kind (one-hot over `level1items.GRENADE_KINDS`) and
     # count; and the `not found` mark of level 0's pickup. Empty slots are all 0. With `Features.drops` off, no drop is
     # played, so every slot stays empty.
     item_known: Any = None
@@ -1054,6 +1061,10 @@ class OwnState(NamedTuple):
     own_plant: Any = None
     own_plant_position: Any = None
     charge_reach: Any = None
+    # With `Level1Config.heads` and fire on (else None): `charge_reach` for a molotov and for an AN-M14, which fly at
+    # their own speeds.
+    molotov_reach: Any = None
+    incendiary_reach: Any = None
     can_prone: Any = None
     own_armour: Any = None  # with `Level1Config.armour_classes`, else None
     own_protected: Any = None
@@ -1307,6 +1318,8 @@ def observe(knowledge: Knowledge) -> Observation:
         own_lights=own.own_lights,
         own_charge=own.own_charge,
         own_charge_position=own.own_charge_position,
+        molotov_reach=own.molotov_reach,
+        incendiary_reach=own.incendiary_reach,
         own_plant=own.own_plant,
         own_plant_position=own.own_plant_position,
         charge_reach=own.charge_reach,
@@ -1489,7 +1502,7 @@ def _with_orders(intents: IntentArrays, o: HeadOrders) -> IntentArrays:
 
 def carry_out_throw(intents: IntentArrays, kind: Any, area: Any, asked: Any) -> IntentArrays:
     """`intents` with a one-shot utility throw of level 1: each bot where `asked` throws an item of `kind` (an index
-    into `mapgen.sim.explosive_use.KINDS`) at nav area `area`, and every other bot keeps the throw intent of its
+    into `mapgen.sim.explosive_use.ALL_KINDS`) at nav area `area`, and every other bot keeps the throw intent of its
     skills. The throw is level 1's, so level 2's utility orders reach level 0 through here."""
     held = no_orders(asked.shape[0])._replace(
         throw_kind=kind.astype(jnp.int32),
@@ -2322,6 +2335,9 @@ class Level1Env:
                 heads.update(self.gun_choices(team))
             if self.explosives.c4:
                 heads.update(self.charge_choices(team, np.asarray(rows["area_ids"])))
+            if self.explosives.fire:
+                heads["molotov_reach"] = self._reaches(team, np.asarray(rows["area_ids"]), FIRE)
+                heads["incendiary_reach"] = self._reaches(team, np.asarray(rows["area_ids"]), INCENDIARY)
         mapped: dict[str, Any] = {}
         if self.config.heads:
             # The fire mask reads the round in play, so it is there with the heads on.
@@ -3922,9 +3938,13 @@ class Level1Env:
         for r, row in enumerate(grid):
             for i, one in enumerate(row):
                 if one is not None and one.utility_kind is not None:
-                    kind[r, i], target[r, i] = EXPLOSIVE_KINDS.index(one.utility_kind), one.utility_area
-        carried = np.take_along_axis(self.held_explosives(team), np.maximum(kind, 0)[..., None], axis=2)[..., 0] > 0
-        on = np.asarray(self.explosives.enabled())[np.maximum(kind, 0)]
+                    kind[r, i], target[r, i] = ALL_KINDS.index(one.utility_kind), one.utility_area
+        # A stage without fire holds no counts of the fire kinds: such an order fails like one for any kind that is off.
+        held = self.held_explosives(team)
+        off = len(ALL_KINDS) - held.shape[-1]
+        held = np.pad(held, [(0, 0), (0, 0), (0, off)])
+        carried = np.take_along_axis(held, np.maximum(kind, 0)[..., None], axis=2)[..., 0] > 0
+        on = np.pad(np.asarray(self.explosives.enabled()), (0, off))[np.maximum(kind, 0)]
         failed = np.where((kind < 0) | (on & carried), UTILITY_NOT_FAILED, UTILITY_NO_KIT).astype(np.int8)
         new = (kind, target, np.full(shape, int(self.batch.tick), np.int64), np.full(shape, -1, np.int64), failed)
         old = self._utility.pop(team, None)
@@ -4304,15 +4324,26 @@ class Level1Env:
         """The `own_charge`, `own_plant`, their positions and the `charge_reach` of `OwnState` for the players of
         `team`, whose area rows are `area_ids` (R x L x rows, -1 for none)."""
         players = self._team_players(team)
-        hook, own = self._grenade_hook()
+        own = self._grenade_hook()[1]
         state = self.batch.state
         lies = np.asarray(own["charge_state"])[:, players] == LYING
         at = np.asarray(state["positions"])[:, players]
         gap = np.asarray(own["charge_at"])[:, players] - at
         plants = np.asarray(state["can_plant"])[:, players]
         surface = np.asarray(state["plant_point"])[:, players] - at
-        # `[lying, from, to]`: the reach of a standing and of a prone thrower.
-        reach = hook.charge_reach
+        return {
+            "own_charge": to_device(lies),
+            "own_charge_position": to_device(np.where(lies[..., None], gap, 0.0).astype(np.float32)),
+            "own_plant": to_device(plants),
+            "own_plant_position": to_device(np.where(plants[..., None], surface, 0.0).astype(np.float32)),
+            "charge_reach": self._reaches(team, area_ids, C4),
+        }
+
+    def _reaches(self, team: int, area_ids: np.ndarray[Any, Any], kind: int) -> Any:
+        """R x L x (rows + 1): whether a throw of `kind` by each player of `team` reaches the area of each of its rows
+        and, last, the weapon cache of the stage."""
+        players = self._team_players(team)
+        hook, state = self._grenade_hook()[0], self.batch.state
         prone = np.asarray(state["prone"]).astype(np.int64) if "prone" in state else 0 * np.asarray(state["area_index"])
         lookup = np.asarray(hook.area_index)
         # Behind the area rows: the weapon cache of the stage.
@@ -4321,13 +4352,7 @@ class Level1Env:
         targets = lookup[np.clip(area_ids, 0, lookup.shape[0] - 1)]
         known = (area_ids >= 0) & (area_ids < lookup.shape[0]) & (targets >= 0)
         here = np.asarray(state["area_index"])[:, players]
-        return {
-            "own_charge": to_device(lies),
-            "own_charge_position": to_device(np.where(lies[..., None], gap, 0.0).astype(np.float32)),
-            "own_plant": to_device(plants),
-            "own_plant_position": to_device(np.where(plants[..., None], surface, 0.0).astype(np.float32)),
-            "charge_reach": to_device(reach[prone[:, players][..., None], here[..., None], targets] & known),
-        }
+        return to_device(hook.reaches(kind, prone[:, players][..., None], here[..., None], targets) & known)
 
     def step(
         self, action: Action | None = None, opponent_action: Action | None = None, report: int = LEARNER_TEAM

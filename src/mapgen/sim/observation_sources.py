@@ -167,6 +167,8 @@ LEVEL1: Final[dict[str, Source]] = {
     "own_plant": OWN,
     "own_plant_position": OWN,
     "charge_reach": OWN,
+    "molotov_reach": OWN,
+    "incendiary_reach": OWN,
     "can_prone": OWN,
     "skill_intent": H,  # a cloning label: agent ids and world points
     "skill_aim_slot": H,

@@ -9,11 +9,12 @@ from typing import Any
 
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives
 from mapgen.sim.constants import TICK
-from mapgen.sim.explosive_use import C4, FRAG, KINDS, LAUNCHER, SMOKE, ExplosiveFeatures
+from mapgen.sim.explosive_use import ALL_KINDS, C4, FIRE, FRAG, INCENDIARY, KINDS, LAUNCHER, SMOKE, ExplosiveFeatures
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.jaxexplosives import LYING, SET_OFF, JaxExplosives
@@ -189,6 +190,24 @@ def test_a_grenade_that_is_not_cooked_lies_there_for_the_rest_of_its_fuse() -> N
     assert (np.abs(lies[1:]) <= 1.0).all()
 
 
+@pytest.mark.parametrize("kind", [FIRE, INCENDIARY])
+def test_an_order_for_a_fire_grenade_makes_each_bot_throw_its_own_and_it_burns_there(kind: int) -> None:
+    config = _config(ExplosiveFeatures(fire=True, fuse_timing=True), ((ALL_KINDS[kind], 1),))
+    env = Level2Env(_sim(), config, 4, explosive_tables=_tables_with_a_floor())
+    without_resupply(env)
+    area = _reachable_area(env)
+    env.set_orders(_utility_orders(env, kind + 1, area))
+    for _ in range(12):
+        _play_a_decision(env)
+    assert (_count(env, kind) == 0).all()
+    burns = np.asarray(env.batch.state["fire_start"]) >= 0
+    assert burns.any(axis=(1, 2)).all()
+    assert (np.asarray(env.batch.state["fire_kind"])[burns] == kind).all()
+    center = np.asarray(next(a.center for a in env.sim_map.areas if a.id == area))
+    gaps = np.linalg.norm(np.asarray(env.batch.state["fire_center"])[burns][:, :2] - center[:2], axis=-1)
+    assert gaps.min() < 150.0
+
+
 def test_a_launcher_order_in_a_stage_with_launchers_fires_a_round_that_flies() -> None:
     env = _env(ExplosiveFeatures(frag=True, smoke=True, launcher=True), kit=(("launcher", 1),))
     without_resupply(env)
@@ -215,7 +234,7 @@ def test_an_order_for_a_charge_lays_it_and_sets_it_off_once_the_bot_is_out_of_it
     here = [ids.index(int(a)) for a in env.batch.area_ids[0, :3]]
     hook = env.batch.hooks[1]
     assert isinstance(hook, JaxExplosives)
-    reach = np.asarray(hook.charge_reach)[0]
+    reach = np.asarray(hook.throw_reach(C4))[0]
     area = next(a for i, a in enumerate(ids) if all(reach[h, i] for h in here))
     # The enemies shoot, and the charge of a dead bot is gone.
     env.batch.state["health"] = np.full_like(np.asarray(env.batch.state["health"]), 10000.0)

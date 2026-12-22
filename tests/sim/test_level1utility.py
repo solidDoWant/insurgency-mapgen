@@ -362,8 +362,10 @@ def test_an_order_for_a_kind_the_stage_has_off_fails_at_once() -> None:
     )
     env = Level1Env(_region_map(), config, 3, explosive_tables=_tables())
     start = int(np.asarray(env.observation().area)[0, 0])
-    env.set_order(GoalOrder("hold", start, utility_kind="smoke", utility_area=_throw_area(env, start)))
-    assert (env.utility_failed() == UTILITY_NO_KIT).all()
+    assert not env.explosives.fire
+    for kind in ("smoke", "fire"):
+        env.set_order(GoalOrder("hold", start, utility_kind=kind, utility_area=_throw_area(env, start)))
+        assert (env.utility_failed() == UTILITY_NO_KIT).all()
 
 
 @pytest.mark.parametrize("ticks_past", [0, 1])

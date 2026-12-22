@@ -12,6 +12,7 @@ import pytest
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import level2lower
+from mapgen.sim.explosive_use import C4, FIRE, INCENDIARY
 from mapgen.sim.explosives import build_tables
 from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.jaxexplosives import CACHE_MIDDLE, JaxExplosives
@@ -25,8 +26,9 @@ from mapgen.sim.level2pin import LowerLevels
 from mapgen.sim.settings import Darkness
 from tests.sim.lower_levels import level0_checkpoint, level1_checkpoint
 from tests.sim.parity_world import CarriesOutOrders
+from tests.sim.test_hull_clip import _box_mesh
 from tests.sim.test_level0hook import _fixture_field
-from tests.sim.test_level2_cache import CACHE_STAGE
+from tests.sim.test_level2_cache import CACHE, CACHE_STAGE, SPAWN
 from tests.sim.test_level2_cache import _sim as cache_sim
 from tests.sim.test_level2env import CONFIG, _sim
 
@@ -210,6 +212,45 @@ def test_a_learned_level_1_reads_the_cache_of_the_stage_its_round_plays(level1: 
     assert [tuple(z) for z in env.level1._resupply_zones(env.attack_team)] == expected
     resupply = next(hook for hook in env.batch.hooks if isinstance(hook, JaxResupply))
     assert resupply.who == tuple(int(t) == env.attack_team for t in env.batch.team)
+
+
+def test_a_learned_level_1_has_the_kinds_and_the_reaches_of_the_stages_throws(level1: Level0Spec) -> None:
+    sim = cache_sim()
+    ids = [a.id for a in sim.areas]
+    low = min(a.center[2] for a in sim.areas)
+    ground = _box_mesh([(-9000.0, -9000.0, low - 20.0, 9000.0, 9000.0, low)])
+    config = replace(CONFIG, stage=CACHE_STAGE, lower=LowerLevels(level1=level1))
+    # A whole map has a table of the areas that an order can name, with a column for each of them.
+    named = np.asarray([ids.index(SPAWN), ids.index(CACHE)], np.int64)
+    others = np.setdiff1d(np.arange(len(ids)), named)
+    reach = []
+    for targets in (None, named):
+        tables = build_tables(sim, ground, targets=targets)
+        env = Level2Env(sim, config, 5, hull_field=_fixture_field(), explosive_tables=tables)
+        level = env.level1
+        assert level is not None
+        rows = np.broadcast_to(np.asarray(ids), (CONFIG.rounds, CONFIG.attackers, len(ids)))
+        reach.append([np.asarray(level._reaches(env.attack_team, rows, k)) for k in (C4, FIRE, INCENDIARY)])
+    for every, some in zip(*reach, strict=True):
+        assert every[..., named].any()
+        np.testing.assert_array_equal(some[..., named], every[..., named])
+        assert not some[..., others].any()
+    # Level 2 names a throw by its number, and level 1 holds an order of the same kind.
+    kinds = np.asarray([[C4, FIRE, INCENDIARY]] * CONFIG.rounds)
+    nowhere = np.full(kinds.shape, -1)
+    orders = level2lower.goal_orders(
+        kind=np.zeros(kinds.shape, np.int32),
+        area=nowhere,
+        urgency=np.zeros(kinds.shape),
+        routes=nowhere[..., None],
+        watch=np.zeros((*kinds.shape, 3)),
+        has_watch=np.zeros(kinds.shape, bool),
+        throw=kinds + 1,
+        throw_area=np.full(kinds.shape, CACHE),
+        known=set(ids),
+    )
+    level.set_order(orders, env.attack_team)
+    np.testing.assert_array_equal(level._utility[env.attack_team][0], kinds)
 
 
 def test_a_checkpoint_that_cannot_be_played_says_why(tmp_path: Path, level1: Level0Spec) -> None:

@@ -232,13 +232,21 @@ class JaxExplosives(ExplosiveSettings):
         # the move; the sight memory hook must publish the view (`JaxSightMemory(publish_view=True)`).
         self.view_turns = view_turns
 
-    @property
-    def charge_reach(self) -> Any:
-        """2 x areas x areas, on the host: whether a standing, then a prone player in an area can throw a charge at an
-        area. It is copied from the device once: level 1 reads a few rows of it at every decision."""
-        if self._charge_reach is None:
-            self._charge_reach = np.asarray(self._land_valid[..., self._land_kind[C4]])
-        return self._charge_reach
+    def throw_reach(self, kind: int) -> np.ndarray[Any, Any]:
+        """2 x areas x targets, on the host: whether a standing, then a prone player in an area can throw a `kind` at a
+        target of the landing table (every area, or its `targets`). It is copied from the device once a kind: level 1
+        reads a few rows of it at every decision."""
+        if kind not in self._throw_reach:
+            self._throw_reach[kind] = np.asarray(self._land_valid[..., self._land_kind[kind]])
+        return self._throw_reach[kind]
+
+    def reaches(self, kind: int, lying: Any, here: Any, there: Any) -> np.ndarray[Any, Any]:
+        """Whether a throw of `kind` gets from the area index `here` to `there`, on the host, by a standing (`lying` 0)
+        or a prone (1) thrower. A table of some targets has a column for each of them, and the table of a round
+        without throws has one row for all: an index past its end reads the last one, as on the device."""
+        reach = self.throw_reach(kind)
+        column = np.asarray(self._land_target)[there]
+        return np.asarray(reach[lying, np.minimum(here, reach.shape[1] - 1), np.minimum(column, reach.shape[2] - 1)])
 
     @property
     def area_index(self) -> Any:
@@ -285,7 +293,7 @@ class JaxExplosives(ExplosiveSettings):
             return press_seconds(np.arange(len(ENTITIES)), np.zeros(len(ENTITIES), np.int64), t.cook)
 
         self._land_valid = both(lambda t: t.valid, bool)
-        self._charge_reach: np.ndarray[Any, Any] | None = None
+        self._throw_reach: dict[int, np.ndarray[Any, Any]] = {}
         self._land_point = both(lambda t: t.landing, jnp.float32)
         self._land_gravity = jnp.asarray(GRAVITIES, jnp.float32)
         self._land_air = both(lambda t: t.air, jnp.float32)

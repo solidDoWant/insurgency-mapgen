@@ -49,9 +49,9 @@ def _orders(goal: list[int], area: list[int], utility: list[int], utility_area: 
 
 def test_one_utility_list_serves_both_levels_in_the_numbers_level_2_writes() -> None:
     assert UTILITY_NAMES[UTILITY_NONE] == "none"
-    assert UTILITY_NAMES[1:] == explosive_use.KINDS
+    assert UTILITY_NAMES[1:] == explosive_use.ALL_KINDS
     assert (UTILITY_FRAG, UTILITY_SMOKE, UTILITY_LAUNCHER, UTILITY_FLASH) == (1, 2, 3, 4)
-    assert UTILITY_KINDS == explosive_use.KINDS
+    assert UTILITY_KINDS == explosive_use.ALL_KINDS
 
 
 def _env_and_centres() -> tuple[Level1Env, AreaCenters]:
