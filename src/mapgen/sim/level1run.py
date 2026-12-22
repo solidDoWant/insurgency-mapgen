@@ -165,6 +165,7 @@ ENVIRONMENT_KEYS: Final = frozenset(
         "armour_misread",
         "weapon_misread",
         "scripted_fire",
+        "scripted_launcher",
         "team_counts",
         "team_critic",
         "respawn_lives",

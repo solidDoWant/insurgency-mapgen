@@ -199,7 +199,12 @@ def test_a_launcher_shot_needs_a_round_and_a_target_but_no_throw_table() -> None
     features = np.asarray(obs.area_features).copy()
     features[..., FEATURES.index("throw_reach")] = 0.0  # no hand throw reaches anywhere
     known = jnp.zeros(np.asarray(obs.enemy_known).shape, jnp.bool_)
-    probe = obs._replace(explosives_held=jnp.asarray(held), area_features=jnp.asarray(features), enemy_known=known)
+    probe = obs._replace(
+        explosives_held=jnp.asarray(held),
+        may_order_launcher=jnp.ones(shape, jnp.bool_),
+        area_features=jnp.asarray(features),
+        enemy_known=known,
+    )
     mask = np.asarray(head_masks(probe)["throw"])[..., 1:].reshape(*shape, len(THROW_KINDS), THROW_TARGETS)
     shot = mask[..., LAUNCHER_KIND_INDEX, :]
     assert not mask[..., :LAUNCHER_KIND_INDEX, :].any()

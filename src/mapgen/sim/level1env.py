@@ -207,6 +207,8 @@ UTILITY_NOT_FAILED, UTILITY_NO_KIT, UTILITY_LATE = 0, 1, 2
 ROUTE_WIDTH: Final = 4
 # The seconds into a round and the kind of each fire the scripted thrower of the fire stage throws.
 SCRIPTED_FIRE: Final = ((4.0, "fire"), (12.0, "incendiary"))
+# When a scripted opponent fires its launcher (`Level1Config.scripted_launcher`): between the two fires.
+SCRIPTED_LAUNCH: Final = ((8.0, "launcher"),)
 # The fires of each kind a learner keeps in its observation.
 FIRE_SLOTS: Final = 2
 
@@ -354,6 +356,13 @@ class Level1Config:
     # because the heads of a learner do not throw fire. The kit gets both kinds. With drawn kits nobody gets one: the
     # first opponent whose own kit holds the kind throws it, and in a round where none does there is no such fire.
     scripted_fire: bool = True
+    # With launchers and fire on in the stage: in each round, the first opponent whose kit of its first life holds a
+    # launcher fires it once, at the nearest enemy, with its own aim error. Where none holds one, nobody does.
+    scripted_launcher: bool = True
+    # Whether a learner's throw head may order a launcher shot (`Observation.may_order_launcher`). Off while the
+    # explosives carry out that shot and level 0 does not: level 1 would learn an order that its level 0 never had.
+    # A round with a weapon cache allows it all the same, because each attacker there has a launcher round for it.
+    launcher_orders: bool = False
     # The kit-stats switch (needs `combat`): the observation gets a row for each gun that the learner carries
     # (`Observation.gun_rows`) and the gun last seen in the hand of each enemy slot (`enemy_gun`), both as
     # `mapgen.sim.level1guns` lays them out: only the stats that the simulator plays under this config are filled, the
@@ -726,6 +735,7 @@ class Observation(NamedTuple):
     # With `Level1Config.heads` (else None): see `OwnState` (`explosives_held`, `magazine_capacity`, `area_offset`) and
     # `Knowledge` (`skill_intent`, `skill_aim_slot`, host only).
     explosives_held: Any = None
+    may_order_launcher: Any = None
     # The weapon cache of the stage: its middle relative to the bot (R x L x 3), its nav area (R, -1 without a cache),
     # whether a throw from the bot's area reaches that area (R x L), and whether it stands (R). The HUD marks the
     # objective and shows when it is lost. It does not show the health, so that is not here.
@@ -937,6 +947,7 @@ class OwnState(NamedTuple):
     # len(`explosive_use.KINDS`), `magazine_capacity` R x L (the rounds a full gun holds), `area_offset` R x L x 3
     # (the bot's position minus the centre of its own area, the origin of the `rel_*` area columns).
     explosives_held: Any = None
+    may_order_launcher: Any = None  # R x L: `Level1Config.launcher_orders`
     magazine_capacity: Any = None
     area_offset: Any = None
     # With `Level1Config.heads` and `contract` (else None), of the gun in hand: `gun_modes` R x L x
@@ -1196,6 +1207,7 @@ def observe(knowledge: Knowledge) -> Observation:
         health_age=own.health_age,
         area_ids=knowledge.area_ids,
         explosives_held=own.explosives_held,
+        may_order_launcher=own.may_order_launcher,
         magazine_capacity=own.magazine_capacity,
         area_offset=own.area_offset,
         gun_modes=own.gun_modes,
@@ -1542,6 +1554,7 @@ class Level1Env:
             AgentSpec(OPPONENT_TEAM, tuple((i,) for i in starts[OPPONENT_TEAM])) for _ in range(opponents)
         ]
         self.explosives = replace(features.explosives, flash=features.flash)
+        self._may_order_launcher = config.launcher_orders or features.objectives == "cache"
         throws = any(self.explosives.enabled())
         if throws and explosive_tables is None:
             raise Level1EnvError("a stage with explosives on needs the explosive tables of the map")
@@ -1625,13 +1638,17 @@ class Level1Env:
         if throws and explosive_tables is not None:
             kit = dict(config.kit)
             fire_commands: list[ExplosiveCommand] = []
-            if self.explosives.fire and config.scripted_fire:
-                kit.setdefault("fire", 1)
-                kit.setdefault("incendiary", 1)
+            scripted = SCRIPTED_FIRE if config.scripted_fire else ()
+            # A fixed kit holds a launcher only when the config gives it one.
+            if self.explosives.launcher and config.scripted_launcher and (self.kits is not None or "launcher" in kit):
+                scripted = (*scripted, *SCRIPTED_LAUNCH)
+            if self.explosives.fire:
+                for _, name in scripted:
+                    kit.setdefault(name, 1)
                 opponents = range(self.learners, len(agents))
                 fire_commands = [
                     ExplosiveCommand(r, ticks(seconds), thrower, name, NEAREST_ENEMY)
-                    for seconds, name in SCRIPTED_FIRE
+                    for seconds, name in scripted
                     for r, thrower in enumerate(
                         [self.learners] * config.rounds
                         if self.kits is None
@@ -2033,6 +2050,7 @@ class Level1Env:
         if self.config.heads:
             heads = {
                 "explosives_held": to_device(self._held_input(team)),
+                "may_order_launcher": to_device(np.full(position.shape[:2], self._may_order_launcher)),
                 "magazine_capacity": to_device(self.magazine_capacity(team)),
                 "area_offset": self._area_offset(rows, position),
             }

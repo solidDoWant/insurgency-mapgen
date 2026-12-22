@@ -19,9 +19,9 @@ pytestmark = pytest.mark.xdist_group("level1trainer")
 LAUNCHER = KINDS.index("launcher")
 
 
-def _env(launcher: bool) -> Level1Env:
+def _env(launcher: bool, orders: bool = True) -> Level1Env:
     kit = (*DEFAULT_KIT, ("launcher", 1)) if launcher else DEFAULT_KIT
-    config = _config(0, contract=True, heads=True, area_rows=6, kit=kit)
+    config = _config(0, contract=True, heads=True, area_rows=6, kit=kit, launcher_orders=orders)
     features = replace(config.stage.features, explosives=ExplosiveFeatures(frag=True, smoke=True, launcher=launcher))
     stage = replace(config.stage, features=features)
     env = Level1Env(_region_map(), replace(config, stage=stage, episode_seconds=6.0), 3, explosive_tables=_tables())
@@ -48,3 +48,10 @@ def test_the_throw_head_offers_no_launcher_shot_with_the_launcher_switch_off() -
     mask = np.asarray(head_masks(obs)["throw"])[..., 1:]
     per_kind = mask.reshape(*mask.shape[:-1], 4, -1)
     assert not per_kind[..., 3, :].any()
+
+
+def test_a_bot_that_may_not_order_the_shot_still_knows_that_it_holds_a_launcher() -> None:
+    obs = _env(launcher=True, orders=False).observation()
+    assert (np.asarray(obs.explosives_held)[..., LAUNCHER] == 1).all()
+    mask = np.asarray(head_masks(obs)["throw"])[..., 1:]
+    assert not mask.reshape(*mask.shape[:-1], 4, -1)[..., 3, :].any()

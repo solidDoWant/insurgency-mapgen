@@ -87,7 +87,7 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         "level 2 teaches objectives and counterattacks": (
             *("stage.features.counterattacks", "stage.features.objectives", "stage.features.stages"),
         ),
-        "open: rockets and grenade launchers": ("stage.features.explosives.launcher",),
+        "open: level 0 does not carry out the order of a launcher shot yet": ("launcher_orders",),
         "a rule of a server plugin, not of the game": ("stage.features.explosives.player_burn",),
         "`Features.flash` turns the flash on": ("stage.features.explosives.flash",),
         "the old kill-rate path, which only the calibration plays": ("stage.features.armour",),

@@ -117,6 +117,7 @@ def _open_observation() -> Any:
         enemy_known=there,
         enemy_in_sight=there & (np.arange(SLOTS) > 0),
         explosives_held=np.ones((*one, len(KINDS)), np.int32),
+        may_order_launcher=np.ones(one, np.bool_),  # as in a round with a weapon cache
         ammo=np.full(one, 5),
         magazine_capacity=np.full(one, 30),
         magazines=np.full(one, 3),
