@@ -341,7 +341,7 @@ rows:
   - id: sight.walls
     rule: If no wall, floor or cover is on the line between their eyes, two players see each other. The nav area they stand in does not matter.
     source: model_choice
-    value: "The line runs from eye to eye, each at the height of its stance, through the hull field (8-unit cells) of the collision mesh. Levels 0 and 1 also read a table cast from the centre of the viewer's area to 5 x 5 points of the target's area. Level 2 has no table."
+    value: "The line runs from eye to eye, each at the height of its stance, through the hull field (8-unit cells) of the collision mesh. Levels 0 and 1 also read a table cast from the centre of the viewer's area to 5 x 5 points of the target's area. Level 2 has no table. A solid taller than the field and an upright terrain wall block the line too (`collision.walls`)."
     implemented_at: [mapgen.sim.sight.pair_sight]
     engine_check: none
     parity_case: sight_same_area
@@ -510,6 +510,15 @@ rows:
     parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#50"
+  - id: collision.walls
+    rule: A wall stops players, bullets and sight, however tall it is, and whether it is a brush, a prop or terrain.
+    source: model_choice
+    value: "The hull field marks a cell as solid when the line down through it starts inside a solid (a wall taller than the field), and over the height of each terrain face too steep to stand on that crosses the cell (terrain is an open sheet, so nothing else marks it). In a walk straight at each upright terrain wall of five stock maps, the mover went through 1 of 198."
+    implemented_at: [mapgen.sim.hullfield.build_field]
+    engine_check: none
+    parity_case: unguarded
+    used_by: [level0, level1, level2]
+    owner: "#4420"
   - id: collision.clip
     rule: A `func_clip_vphysics` lets players and bullets through. A player clip blocks players and lets bullets through.
     source: measured

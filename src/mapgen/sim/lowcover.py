@@ -154,7 +154,7 @@ def with_cover(triangles: MeshTriangles, boxes: npt.NDArray[np.float64]) -> Mesh
     material = triangles.material
     if material is not None:
         material = np.concatenate([material, np.full(len(tri) - len(material), UNKNOWN_MATERIAL, np.uint8)])
-    return MeshTriangles(tri, tri.min(axis=1), tri.max(axis=1), sheet, material)
+    return MeshTriangles(tri, tri.min(axis=1), tri.max(axis=1), sheet, material, triangles.mesh)
 
 
 def mesh_with_cover(mesh: CollisionMesh, boxes: npt.NDArray[np.float64]) -> CollisionMesh:

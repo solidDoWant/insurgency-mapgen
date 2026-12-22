@@ -3,8 +3,10 @@
 A bot moves as a box (the player hull) that may not end a tick inside solid space. The field is built once per
 region from the collision mesh (world brushes, displacements, solid static props and player clip) with vertical
 lines on a square grid (numpy): each cell keeps up to `LAYERS` walkable floors, lowest first, and the free height above
-each up to the next surface. A move reads only the cells under the hull's footprint, so it costs the same for
-every bot and fuses into the jitted step.
+each up to the next surface. A solid that rises past the field's height window (a tall wall) is found by a point
+test at the top of each line, and a displacement face too upright for the lines stands as a wall in every cell it
+crosses. A cell that is solid from top to bottom holds one floor at infinity. A move reads only the cells under the
+hull's footprint, so it costs the same for every bot and fuses into the jitted step.
 
 The move rule follows the engine's ground movement: the hull may step up at most `STEP_HEIGHT` and falls down
 any drop, it stands on the highest floor under its footprint that it can reach, and it fits only where every
@@ -101,7 +103,9 @@ def honour_no_hull_setting() -> bool:
 class HullField:
     """`floors` (nx x ny x LAYERS, -inf where no floor) and `free` (the same shape) over the grid whose cell
     (0, 0) is at `origin` (x, y). `materials` (the same shape) holds, for each floor, the material code of the
-    solid under it (`UNKNOWN_MATERIAL` where there is no floor), and is None for a field built without codes.
+    solid under it (`UNKNOWN_MATERIAL` where there is no floor), and is None for a field built without codes. A
+    cell that is solid over the whole height window has one floor, at inf, with no free height: a cell with
+    no floor at all is one where nothing is known.
 
     With doors that a player opens, `gates` holds them (`mapgen.sim.doors.DoorGates`) and `passage` is the field without
     them, which a hull moves against. The field itself keeps them closed, for sight. Without such doors both
@@ -119,13 +123,15 @@ class HullField:
 class MeshTriangles:
     """A mesh's triangles (faces x 3 x 3), their bounds, which are displacement sheets and, when they are
     known, their material codes: gathered once, so the many fields over one mesh do not each gather and bound
-    every face of it."""
+    every face of it. `mesh` answers whether a point is inside one of its solids; without it no line starts inside
+    one."""
 
     tri: npt.NDArray[np.float64]
     lo: npt.NDArray[np.float64]
     hi: npt.NDArray[np.float64]
     sheet: npt.NDArray[np.bool_]
     material: npt.NDArray[np.uint8] | None = None
+    mesh: CollisionMesh | None = None
 
 
 def mesh_triangles(
@@ -145,7 +151,17 @@ def mesh_triangles(
         faces, sheets = faces[keep], sheets[keep]
         codes = None if codes is None else codes[keep]
     tri = np.asarray(mesh.vertices, np.float64)[faces]
-    return MeshTriangles(tri, tri.min(axis=1), tri.max(axis=1), sheets, codes)
+    return MeshTriangles(tri, tri.min(axis=1), tri.max(axis=1), sheets, codes, mesh)
+
+
+class SheetWalls(NamedTuple):
+    """The upright displacement faces over a grid (`_upright_walls`): each wall's grid point (flat index), the
+    heights it spans there and one of its triangles (a row of the mesh's triangles)."""
+
+    rays: npt.NDArray[np.int64]
+    low: npt.NDArray[np.float64]
+    high: npt.NDArray[np.float64]
+    triangle: npt.NDArray[np.int64]
 
 
 @dataclass(frozen=True)
@@ -164,6 +180,8 @@ class TileHits:
     rays: npt.NDArray[np.int64]
     faces: npt.NDArray[np.int64]  # indices into `ids`
     heights: npt.NDArray[np.float64]
+    inner: npt.NDArray[np.bool_]  # the hits well inside their face, not on its edge
+    walls: SheetWalls
 
 
 def _shadow_width(tri: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
@@ -183,6 +201,95 @@ def _is_wall(tri: npt.NDArray[np.float64], nz: npt.NDArray[np.float64]) -> npt.N
     floor below it."""
     walls: npt.NDArray[np.bool_] = (np.abs(nz) < _WALL_NZ) | (_shadow_width(tri) < _SLIVER_SPAN)
     return walls
+
+
+# Triangle x cell pairs clipped in one block (`_upright_walls`).
+_CLIP_BLOCK: Final = 1 << 18
+# A wall's ends lie this far (units) outside its faces, so they never tie with a face of a solid at the same height.
+_WALL_EDGE: Final = 0.002
+
+
+def _upright_walls(triangles: MeshTriangles, box: npt.NDArray[np.float64], cell: float) -> SheetWalls:
+    """The displacement faces over the grid of `box` that its vertical lines can miss: too steep to stand on, and
+    either upright or with a shadow narrower than a cell. A displacement is an open sheet, so no other face marks
+    such a wall. Each stands in every cell of the grid its shadow crosses, over the heights it has in that cell; the
+    ones that meet or overlap in a cell are one wall."""
+    lo, hi = triangles.lo, triangles.hi
+    corner, nx, ny = _grid(box, cell)
+    half = cell / 2
+    near = triangles.sheet & (hi[:, 0] >= box[0] - half) & (lo[:, 0] <= box[2] + half)
+    ids = np.flatnonzero(near & (hi[:, 1] >= box[1] - half) & (lo[:, 1] <= box[3] + half))
+    tri = triangles.tri[ids]
+    normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    nz = np.abs(normals[:, 2]) / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
+    keep = _is_wall(tri, nz) | ((nz < WALKABLE_NZ) & (_shadow_width(tri) < cell))
+    ids, tri = ids[keep], tri[keep]
+    first = np.maximum(np.ceil((lo[ids, :2] - half - corner) / cell).astype(np.int64), 0)
+    last = np.minimum(np.floor((hi[ids, :2] + half - corner) / cell).astype(np.int64), [nx - 1, ny - 1])
+    size = np.maximum(last - first + 1, 0)
+    count = size[:, 0] * size[:, 1]
+    owner = np.repeat(np.arange(len(ids)), count)
+    offset = np.arange(len(owner)) - np.repeat(np.cumsum(count) - count, count)
+    i = first[owner, 0] + offset // np.maximum(size[owner, 1], 1)
+    j = first[owner, 1] + offset % np.maximum(size[owner, 1], 1)
+    low, high = np.full(len(owner), np.inf), np.full(len(owner), -np.inf)
+    for start in range(0, len(owner), _CLIP_BLOCK):
+        part = slice(start, start + _CLIP_BLOCK)
+        middle = corner + np.stack([i[part], j[part]], axis=1) * cell
+        low[part], high[part] = _heights_in_cells(tri[owner[part]], middle, half)
+    cut = high >= low
+    return _joined_walls(SheetWalls((i * ny + j)[cut], low[cut], high[cut], ids[owner[cut]]))
+
+
+def _heights_in_cells(
+    tri: npt.NDArray[np.float64], middle: npt.NDArray[np.float64], half: float
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+    """The lowest and highest point of each triangle inside the square column of half width `half` about its
+    `middle` (inf and -inf when it does not cross the column). They lie at a corner of the triangle, where one of its
+    edges crosses a side of the column, or where an upright edge of the column crosses the triangle."""
+    low, high = np.full(len(tri), np.inf), np.full(len(tri), -np.inf)
+    reach = half + 1e-6
+
+    def take(xy: npt.NDArray[np.float64], z: npt.NDArray[np.float64], real: npt.NDArray[np.bool_]) -> None:
+        ok = real & (np.abs(xy - middle) <= reach).all(axis=1)
+        np.minimum(low, np.where(ok, z, np.inf), out=low)
+        np.maximum(high, np.where(ok, z, -np.inf), out=high)
+
+    for k in range(3):
+        a, b = tri[:, k], tri[:, (k + 1) % 3]
+        take(a[:, :2], a[:, 2], np.ones(len(tri), np.bool_))
+        for axis, side in ((0, -half), (0, half), (1, -half), (1, half)):
+            run = b[:, axis] - a[:, axis]
+            real = np.abs(run) > 1e-9
+            share = (middle[:, axis] + side - a[:, axis]) / np.where(real, run, 1.0)
+            at = a + (b - a) * share[:, None]
+            take(at[:, :2], at[:, 2], real & (share >= 0.0) & (share <= 1.0))
+    u, v = tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]
+    area = u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]
+    real = np.abs(area) > 1e-9
+    for dx, dy in ((-half, -half), (-half, half), (half, -half), (half, half)):
+        xy = middle + np.array([dx, dy])
+        w = xy - tri[:, 0, :2]
+        s = (w[:, 0] * v[:, 1] - w[:, 1] * v[:, 0]) / np.where(real, area, 1.0)
+        t = (u[:, 0] * w[:, 1] - u[:, 1] * w[:, 0]) / np.where(real, area, 1.0)
+        take(xy, tri[:, 0, 2] + s * u[:, 2] + t * v[:, 2], real & (s >= 0.0) & (t >= 0.0) & (s + t <= 1.0))
+    return low, high
+
+
+def _joined_walls(walls: SheetWalls) -> SheetWalls:
+    """`walls` with the ones that meet or overlap in a cell joined into one, sorted by cell and then by height."""
+    if len(walls.rays) == 0:
+        return walls
+    order = np.lexsort((walls.triangle, walls.low, walls.rays))
+    rays, triangle = walls.rays[order], walls.triangle[order]
+    low, high = walls.low[order], walls.high[order]
+    # The highest top so far in the same cell: each cell's heights are lifted clear of the cell before it.
+    lift = rays * (float(high.max() - low.min()) + 2.0 * _SAME)
+    top = np.maximum.accumulate(high + lift) - lift
+    fresh = np.ones(len(rays), np.bool_)
+    fresh[1:] = (rays[1:] != rays[:-1]) | (low[1:] > top[:-1] + _SAME)
+    at = np.flatnonzero(fresh)
+    return SheetWalls(rays[at], low[at], np.maximum.reduceat(high, at), triangle[at])
 
 
 def _grid(box: npt.NDArray[np.float64], cell: float) -> tuple[npt.NDArray[np.float64], int, int]:
@@ -216,11 +323,12 @@ def tile_hits_many(
         prepared.append((box, corner, nx, ny, ids, nz))
         items.append((tri, grid_box, nx, ny, np.abs(nz) > _FLAT_NZ))
     out = []
-    for (box, corner, nx, ny, ids, nz), (rays, faces, heights) in zip(
+    for (box, corner, nx, ny, ids, nz), (rays, faces, heights, inner) in zip(
         prepared, _vertical_hits_many(items, cell), strict=True
     ):
         key = (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
-        out.append(TileHits(key, cell, corner.astype(np.float32), nx, ny, ids, nz, rays, faces, heights))
+        walls = _upright_walls(triangles, box, cell)
+        out.append(TileHits(key, cell, corner.astype(np.float32), nx, ny, ids, nz, rays, faces, heights, inner, walls))
     return out
 
 
@@ -228,7 +336,9 @@ def tile_hits_many(
 class FieldHits:
     """The hits of one field before its layers are filled (`fields_from_hits` fills many fields in few device
     calls): each hit's grid point (flat index), face and height, and each face's crossing step and whether it
-    is walkable."""
+    is walkable. `full` marks the grid points whose line starts inside a solid that stops a view, with the material
+    code of that solid (`full_material`). `inner` marks the hits well inside their face; without it every hit counts
+    as one on an edge."""
 
     origin: npt.NDArray[np.float32]
     nx: int
@@ -239,6 +349,116 @@ class FieldHits:
     crossing: npt.NDArray[np.int64]
     walkable: npt.NDArray[np.bool_]
     material: npt.NDArray[np.uint8] | None = None
+    full: npt.NDArray[np.int64] | None = None
+    full_material: npt.NDArray[np.uint8] | None = None
+    inner: npt.NDArray[np.bool_] | None = None
+
+
+def _open_undersides(
+    hits: FieldHits, mesh: CollisionMesh, start: npt.NDArray[np.int64], cell: float
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64]]:
+    """The exits that the export left out: for each, its grid point, its height and its step. The export drops some
+    sides of brushes (sky), and a solid without its underside would fill the whole line below it. Such a line leaves
+    fewer solids than it enters (`start` holds the solids each line starts in). On those lines alone, the middle of
+    every stretch counted as solid is tested, and one that lies in the open ends the solids above it."""
+    steps = hits.crossing[hits.faces]
+    count = hits.nx * hits.ny
+    left = start + np.bincount(hits.rays, weights=steps, minlength=count).astype(np.int64)
+    some = np.flatnonzero(left[hits.rays] > 0)
+    some = some[_hit_order(hits.rays[some], hits.faces[some], steps[some], hits.heights[some])]
+    rays, z, step = hits.rays[some], hits.heights[some], steps[some].copy()
+    none = np.zeros(0, np.int64), np.zeros(0, np.float64), np.zeros(0, np.int64)
+    if len(rays) < 2:
+        return none
+    step[_repeats(rays, z, step, None if hits.inner is None else hits.inner[some])] = 0
+    first = np.flatnonzero(np.concatenate([[True], rays[1:] != rays[:-1]]))
+    size = np.diff(np.concatenate([first, [len(rays)]]))
+    # The solids each stretch lies in: the sum so far, never under zero (as `_scan_layers` counts).
+    total = np.cumsum(step)
+    total = total - np.repeat(total[first] - step[first], size) + start[rays]
+    lift = np.repeat(np.arange(len(first)), size) * (2 * int(np.abs(total).max()) + 2)
+    lowest = np.minimum.accumulate(np.minimum(total, 0) - lift) + lift
+    depth = total - lowest
+    solid = (rays[1:] == rays[:-1]) & (depth[:-1] > 0) & (z[:-1] - z[1:] > _SAME)
+    at = np.flatnonzero(solid)
+    ground = hits.origin.astype(np.float64) + np.stack(np.divmod(rays[at], hits.ny), axis=1) * cell
+    inside = mesh.solid_faces(np.column_stack([ground, (z[at] + z[at + 1]) / 2]))
+    at = at[(inside[0] < 0) & (inside[1] < 0)]
+    return rays[at], z[at] - _WALL_EDGE, -depth[at]
+
+
+def _with_solids(
+    hits: FieldHits,
+    triangles: MeshTriangles,
+    walls: SheetWalls,
+    z_span: tuple[float, float],
+    cell: float,
+) -> FieldHits:
+    """`hits` with what its faces do not tell. A solid that rises past the top of `z_span` has no face there that a line
+    enters it by: a line that starts inside one gets that entry at the top. And each of `walls` gets a top, which a
+    bot can stand on, and an underside."""
+    count = hits.nx * hits.ny
+    top = float(z_span[1])
+    over = hits.heights > top
+    rays: list[npt.NDArray[np.int64]] = []
+    heights: list[npt.NDArray[np.float64]] = []
+    steps: list[npt.NDArray[np.int64]] = []
+    codes: list[npt.NDArray[np.uint8]] = []
+    known = triangles.material is not None
+    full = np.zeros(0, np.int64)
+    full_code = np.zeros(0, np.uint8)
+    if triangles.mesh is not None:
+        point = np.arange(count)
+        # The field's own corner is rounded to 32 bits, exactly at these half units.
+        xy = hits.origin.astype(np.float64) + np.stack(np.divmod(point, hits.ny), axis=1) * cell
+        inside = triangles.mesh.solid_faces(np.column_stack([xy, np.full(count, top)]))
+        # A solid entered through a face above the window is counted already.
+        entered = np.zeros(count, np.int64)
+        np.add.at(entered, hits.rays[over], hits.crossing[hits.faces[over]])
+        for k, face in enumerate(inside):
+            at = np.flatnonzero((face >= 0) & (entered <= k))
+            rays.append(at)
+            heights.append(np.full(len(at), top - k * 2 * _WALL_EDGE))
+            steps.append(np.ones(len(at), np.int64))
+            codes.append(triangles.mesh.face_materials[face[at]] if known else np.zeros(len(at), np.uint8))
+        # Player clip stops a player and no view: a cell it fills has no floor, which stops the mover and not sight.
+        full, full_code = rays[0], codes[0]
+        started = np.bincount(np.concatenate(rays), minlength=count)
+        ray, height, step = _open_undersides(hits, triangles.mesh, started, cell)
+        rays.append(ray)
+        heights.append(height)
+        steps.append(step)
+        codes.append(np.zeros(len(ray), np.uint8))
+    starts = sum(len(part) for part in rays)
+    keep = (walls.high >= z_span[0]) & (walls.low <= z_span[1])
+    code = np.zeros(int(keep.sum()), np.uint8)
+    if triangles.material is not None:
+        code = triangles.material[walls.triangle[keep]]
+    for z, step in ((walls.high[keep] + _WALL_EDGE, 1), (walls.low[keep] - _WALL_EDGE, -1)):
+        rays.append(walls.rays[keep])
+        heights.append(z)
+        steps.append(np.full(len(z), step, np.int64))
+        codes.append(code)
+    more = np.concatenate(rays)
+    if len(more) == 0:
+        return hits
+    step = np.concatenate(steps)
+    # Only the top of an upright displacement is a floor.
+    walkable = np.concatenate([np.zeros(starts, np.bool_), step[starts:] > 0])
+    return FieldHits(
+        hits.origin,
+        hits.nx,
+        hits.ny,
+        np.concatenate([hits.rays, more]),
+        np.concatenate([hits.faces, len(hits.crossing) + np.arange(len(more))]),
+        np.concatenate([hits.heights, np.concatenate(heights)]),
+        np.concatenate([hits.crossing, step]),
+        np.concatenate([hits.walkable, walkable]),
+        None if hits.material is None else np.concatenate([hits.material, np.concatenate(codes)]),
+        full,
+        full_code,
+        None if hits.inner is None else np.concatenate([hits.inner, np.ones(len(more), np.bool_)]),
+    )
 
 
 def _no_hits(triangles: MeshTriangles, origin: npt.NDArray[np.float32], nx: int, ny: int) -> FieldHits:
@@ -261,14 +481,27 @@ def hits_over(triangles: MeshTriangles, tile: TileHits, z_span: tuple[float, flo
     """The hits of `field_over(triangles, tile, z_span)`."""
     take = (triangles.hi[tile.ids, 2] >= z_span[0]) & (triangles.lo[tile.ids, 2] <= z_span[1])
     if not take.any():
-        return _no_hits(triangles, tile.origin, tile.nx, tile.ny)
+        none = _no_hits(triangles, tile.origin, tile.nx, tile.ny)
+        return _with_solids(none, triangles, tile.walls, z_span, tile.cell)
     crossing, walkable = _faces(triangles.sheet[tile.ids][take], tile.nz[take])
     renumber = np.cumsum(take) - 1
     chosen = take[tile.faces]
     faces = renumber[tile.faces[chosen]]
     material = None if triangles.material is None else triangles.material[tile.ids][take]
     heights = tile.heights[chosen]
-    return FieldHits(tile.origin, tile.nx, tile.ny, tile.rays[chosen], faces, heights, crossing, walkable, material)
+    found = FieldHits(
+        tile.origin,
+        tile.nx,
+        tile.ny,
+        tile.rays[chosen],
+        faces,
+        heights,
+        crossing,
+        walkable,
+        material,
+        inner=tile.inner[chosen],
+    )
+    return _with_solids(found, triangles, tile.walls, z_span, tile.cell)
 
 
 def field_over(triangles: MeshTriangles, tile: TileHits, z_span: tuple[float, float]) -> HullField:
@@ -338,11 +571,15 @@ def field_hits_many(
         crossing, walkable = _faces(sheet, nz)
         items.append((tri, grid_box, nx, ny, np.abs(nz) > _FLAT_NZ))
         pending.append((k, origin, nx, ny, crossing, walkable, material))
-    for (k, origin, nx, ny, crossing, walkable, material), (rays, faces, heights) in zip(
+    for (k, origin, nx, ny, crossing, walkable, material), (rays, faces, heights, inner) in zip(
         pending, _vertical_hits_many(items, cell), strict=True
     ):
-        out[k] = FieldHits(origin, nx, ny, rays, faces, heights, crossing, walkable, material)
-    return [hits for hits in out if hits is not None]
+        out[k] = FieldHits(origin, nx, ny, rays, faces, heights, crossing, walkable, material, inner=inner)
+    return [
+        _with_solids(hits, triangles, _upright_walls(triangles, box, cell), z_span, cell)
+        for hits, (box, z_span) in zip(out, requests, strict=True)
+        if hits is not None
+    ]
 
 
 def fields_from_hits(parts: Sequence[FieldHits]) -> list[HullField]:
@@ -360,6 +597,7 @@ def fields_from_hits(parts: Sequence[FieldHits]) -> list[HullField]:
         heights = np.concatenate([p.heights for p in parts])
         crossing = np.concatenate([p.crossing for p in parts])
         walkable = np.concatenate([p.walkable for p in parts])
+        inner = np.concatenate([np.zeros(len(p.rays), np.bool_) if p.inner is None else p.inner for p in parts])
         # Highest hit first; at one height, the faces that leave a solid before those that enter one.
         order = _hit_order(rays, faces, crossing[faces], heights)
         _fill_layers(
@@ -371,12 +609,21 @@ def fields_from_hits(parts: Sequence[FieldHits]) -> list[HullField]:
             crossing=crossing,
             walkable=walkable,
             ny=1,
+            inner=inner[order],
         )
     out = []
     for p, b in zip(parts, ray_base, strict=True):
         own = floors[b : b + p.nx * p.ny, 0].reshape(p.nx, p.ny, LAYERS)
         room = free[b : b + p.nx * p.ny, 0].reshape(p.nx, p.ny, LAYERS)
-        out.append(HullField(p.origin, own, room, _floor_materials(p, own)))
+        materials = _floor_materials(p, own)
+        if p.full is not None and len(p.full):
+            # A line that starts inside a solid and meets no floor below it is solid all the way.
+            i, j = np.divmod(p.full, p.ny)
+            closed = ~np.isfinite(own[i, j]).any(axis=1)
+            own[i[closed], j[closed], 0] = np.inf
+            if materials is not None and p.full_material is not None:
+                materials[i[closed], j[closed], 0] = p.full_material[closed]
+        out.append(HullField(p.origin, own, room, materials))
     return out
 
 
@@ -396,7 +643,7 @@ def _floor_materials(hits: FieldHits, floors: npt.NDArray[np.float32]) -> npt.ND
     return out.reshape(hits.nx, hits.ny, LAYERS)
 
 
-_Hits = tuple[npt.NDArray[np.int64], npt.NDArray[np.int64], npt.NDArray[np.float64]]
+_Hits = tuple[npt.NDArray[np.int64], npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.bool_]]
 
 
 def _vertical_hits(
@@ -409,8 +656,8 @@ def _vertical_hits(
     flat: npt.NDArray[np.bool_],
 ) -> _Hits:
     """Every crossing of the vertical line through each grid point with a triangle: the point's flat index,
-    the triangle and the height. Unlike a ray cast that steps past each hit, it keeps two faces at one height
-    (a brush's top under another brush's bottom), which the inside count needs."""
+    the triangle, the height, and whether it is well inside the triangle. Unlike a ray cast that steps past each hit,
+    it keeps two faces at one height (a brush's top under another brush's bottom), which the inside count needs."""
     return _vertical_hits_many([(tri, box, nx, ny, flat)], cell)[0]
 
 
@@ -418,6 +665,7 @@ def _split_hits(
     cells: npt.NDArray[np.int64],
     owners: npt.NDArray[np.int64],
     heights: npt.NDArray[np.float64],
+    inner: npt.NDArray[np.bool_],
     tris: Sequence[npt.NDArray[np.float64]],
 ) -> list[_Hits]:
     """The hits of each item, whose triangles are `tris` in the order the hits number them, with the
@@ -427,7 +675,7 @@ def _split_hits(
     out: list[_Hits] = []
     for k in range(len(tris)):
         take = np.flatnonzero(which == k)
-        out.append((cells[take], owners[take] - (ends[k] - len(tris[k])), heights[take]))
+        out.append((cells[take], owners[take] - (ends[k] - len(tris[k])), heights[take], inner[take]))
     return out
 
 
@@ -477,19 +725,21 @@ def _vertical_hits_many(
     cells: list[npt.NDArray[np.int64]] = []
     owners: list[npt.NDArray[np.int64]] = []
     heights: list[npt.NDArray[np.float64]] = []
+    inner: list[npt.NDArray[np.bool_]] = []
     # Triangles go to the device in buckets by how many grid points they cover (a power of four), so each
     # bucket is a dense block of triangles x points and the kernel compiles for few shapes.
     bucket = np.where(counts > 0, np.ceil(np.log2(np.maximum(counts, 1)) / 2), -1).astype(np.int64)
-    waiting: list[tuple[npt.NDArray[np.int64], jax.Array, jax.Array, jax.Array]] = []
+    waiting: list[tuple[npt.NDArray[np.int64], *tuple[jax.Array, ...]]] = []
     waiting_bytes = 0
 
-    def collect(blocks: list[tuple[npt.NDArray[np.int64], jax.Array, jax.Array, jax.Array]]) -> None:
+    def collect(blocks: list[tuple[npt.NDArray[np.int64], *tuple[jax.Array, ...]]]) -> None:
         fetched = jax.device_get([block[1:] for block in blocks])
-        for block, (hit_host, index_host, z_host) in zip(blocks, fetched, strict=True):
+        for block, (hit_host, index_host, z_host, inner_host) in zip(blocks, fetched, strict=True):
             part = block[0]
             row, column = np.nonzero(hit_host)
             cells.append(index_host[row, column].astype(np.int64))
             owners.append(part[row].astype(np.int64))
+            inner.append(inner_host[row, column])
             # Rounded to a millionth of a unit: devices round the last bit of a product or a quotient
             # differently, and the field must not depend on the device it was built on.
             heights.append(np.round(z_host[row, column].astype(np.float64), _HEIGHT_DIGITS))
@@ -524,18 +774,23 @@ def _vertical_hits_many(
                         np.pad(thin_face[part], (0, pad)),
                     )
                 )
-                hit, cell_index, z = _hits_block(*put, cell=float(cell), points=points)
+                hit, cell_index, z, within = _hits_block(*put, cell=float(cell), points=points)
                 # The device runs on while the next block is sent; the results come to the host together, so
                 # a block does not wait for its own transfer.
-                waiting.append((part, hit, cell_index, z))
-                waiting_bytes += hit.size * (hit.dtype.itemsize + cell_index.dtype.itemsize + z.dtype.itemsize)
+                waiting.append((part, hit, cell_index, z, within))
+                waiting_bytes += hit.size * (2 * hit.dtype.itemsize + cell_index.dtype.itemsize + z.dtype.itemsize)
                 if waiting_bytes >= _WAITING_BYTES:
                     collect(waiting)
                     waiting, waiting_bytes = [], 0
         collect(waiting)
     if not cells:
-        return [(np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float64)) for _ in items]
-    return _split_hits(np.concatenate(cells), np.concatenate(owners), np.concatenate(heights), tris)
+        return [
+            (np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float64), np.zeros(0, np.bool_))
+            for _ in items
+        ]
+    return _split_hits(
+        np.concatenate(cells), np.concatenate(owners), np.concatenate(heights), np.concatenate(inner), tris
+    )
 
 
 # Triangle x grid point pairs per device call, and the fewest triangle rows a call is padded to.
@@ -559,6 +814,8 @@ def _padded_rows(count: int) -> int:
 
 
 _HEIGHT_DIGITS: Final = 6
+# A hit this near an edge of its triangle (as a share of the triangle) is on the edge.
+_EDGE: Final = 1e-6
 
 
 @functools.partial(jax.jit, static_argnames=("cell", "points"))
@@ -569,10 +826,11 @@ def _hits_block(
     *,
     cell: float,
     points: int,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
     """For each triangle (a row of `geometry`: corners, xy bounds, thin margin, first grid point, row width,
     grid corner and rows) and each of its first `points` grid points: whether the vertical line there crosses
-    it, the point's flat index and the height. Rows past a triangle's `counts` are no hit. Runs with 64-bit floats."""
+    it, the point's flat index, the height, and whether it is well inside the triangle (never for a widened face, whose
+    two halves both reach past their edge). Rows past a triangle's `counts` are no hit. Runs with 64-bit floats."""
     a, b, c = geometry[:, 0:3], geometry[:, 3:6], geometry[:, 6:9]
     low, high, around = geometry[:, 9:11], geometry[:, 11:13], geometry[:, 13:15]
     lo = geometry[:, 15:17].astype(jnp.int64)
@@ -596,11 +854,12 @@ def _hits_block(
     u = (v2x * v1y - v1x * v2y) / den
     v = (v0x * v2y - v2x * v0y) / den
     hit = ok & (u >= -1e-9) & (v >= -1e-9) & (u + v <= 1 + 1e-9)
+    within = ok & ~thin_face[:, None] & (u > _EDGE) & (v > _EDGE) & (u + v < 1 - _EDGE)
     inside = (px >= col(low, 0) - col(around, 0)) & (px <= col(high, 0) + col(around, 0))
     inside &= (py >= col(low, 1) - col(around, 1)) & (py <= col(high, 1) + col(around, 1))
     hit |= ok & thin_face[:, None] & inside
     z = col(a, 2) + u * (col(c, 2) - col(a, 2)) + v * (col(b, 2) - col(a, 2))
-    return hit & valid, i * ny[:, None] + j, z
+    return hit & valid, i * ny[:, None] + j, z, within & valid
 
 
 def _hit_order(
@@ -620,6 +879,23 @@ def _hit_order(
     return np.lexsort((faces, steps, depth, rays)).astype(np.int64)
 
 
+def _repeats(
+    rays: npt.NDArray[np.int64],
+    heights: npt.NDArray[np.float64],
+    steps: npt.NDArray[np.int64],
+    inner: npt.NDArray[np.bool_] | None,
+) -> npt.NDArray[np.bool_]:
+    """Which hits (sorted by ray, then highest first) are the second half of a side that the hit before them met: a ray
+    down the edge the two halves share meets both. A hit inside its face has no other half, so a second one at its
+    height belongs to another solid."""
+    rounded = np.round(heights, 3)
+    repeat = np.zeros(len(rays), np.bool_)
+    repeat[1:] = (rays[1:] == rays[:-1]) & (rounded[1:] == rounded[:-1]) & (steps[1:] == steps[:-1]) & (steps[1:] != 0)
+    if inner is not None:
+        repeat[1:] &= ~(inner[1:] | inner[:-1])
+    return repeat
+
+
 def _fill_layers(
     *,
     floors: npt.NDArray[np.float32],
@@ -630,11 +906,13 @@ def _fill_layers(
     crossing: npt.NDArray[np.int64],
     walkable: npt.NDArray[np.bool_],
     ny: int,
+    inner: npt.NDArray[np.bool_] | None = None,
 ) -> int:
     """Fill `floors` and `free` from the hits of every ray (sorted by ray, then highest first). Along one ray
     a walkable face reached from open space is a floor, with the free height up to the surface that closes
     that space above it; the highest `LAYERS` floors are kept, lowest first. All rays advance together, one
-    hit per step, so the work is a few array operations per hit rank instead of a loop per ray. Returns the
+    hit per step, so the work is a few array operations per hit rank instead of a loop per ray. The two hits of a
+    ray down the edge of two halves of one side count once (`inner`, `_repeats`). Returns the
     number of steps, the most hits on one ray."""
     if len(rays) == 0:
         return 0
@@ -647,8 +925,7 @@ def _fill_layers(
     kept_z = np.zeros((count, LAYERS))
     kept_room = np.zeros((count, LAYERS))
     steps = crossing[faces]
-    # Hits of one surface are adjacent (the sort puts equal rounded heights and equal steps together).
-    rounded = np.round(heights, 3)
+    repeat = _repeats(rays, heights, steps, inner)
     walk = walkable[faces]
     # Rays go to the device in buckets by their number of hits (a power of two), each as a block of hit rank x
     # ray padded to powers of two, so the scan compiles for few shapes and a deep ray does not pad every other.
@@ -676,7 +953,7 @@ def _fill_layers(
                 at = position + (first[part] - starts)[row]
                 block_step = np.zeros((width, height), np.int64)
                 block_z = np.zeros((width, height), np.float64)
-                block_rounded = np.full((width, height), np.nan, np.float64)
+                block_repeat = np.zeros((width, height), np.bool_)
                 block_walk = np.zeros((width, height), np.bool_)
                 block_valid = np.zeros((width, height), np.bool_)
                 # One flat index shared by the five blocks: a scatter by a single integer index is much cheaper
@@ -684,12 +961,12 @@ def _fill_layers(
                 cell = rank * height + row
                 block_step.ravel()[cell] = steps[at]
                 block_z.ravel()[cell] = heights[at]
-                block_rounded.ravel()[cell] = rounded[at]
+                block_repeat.ravel()[cell] = repeat[at]
                 block_walk.ravel()[cell] = walk[at]
                 block_valid.ravel()[cell] = True
                 # The scan runs on the device while the host builds the next block: a result is read back only
                 # once `_SCANS_IN_FLIGHT` newer scans are queued behind it, which also bounds the device memory.
-                out = _scan_layers(*jax.device_put((block_step, block_z, block_rounded, block_walk, block_valid)))
+                out = _scan_layers(*jax.device_put((block_step, block_z, block_repeat, block_walk, block_valid)))
                 queued.append((part, out))
                 if len(queued) > _SCANS_IN_FLIGHT:
                     collect(*queued.popleft())
@@ -722,20 +999,18 @@ def _store_kept(
 
 @jax.jit
 def _scan_layers(
-    step: jax.Array, z: jax.Array, rounded: jax.Array, walk: jax.Array, valid: jax.Array
+    step: jax.Array, z: jax.Array, repeat: jax.Array, walk: jax.Array, valid: jax.Array
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """`_fill_layers` along every ray at once: the hits (rank x ray, highest first) are taken one rank per
     step. Returns each ray's floor count and its kept floors and free heights, highest first."""
     rays = step.shape[1]
-    previous_rounded = jnp.concatenate([jnp.full((1, rays), jnp.nan), rounded[:-1]])
-    previous_step = jnp.concatenate([jnp.zeros((1, rays), step.dtype), step[:-1]])
     slots = jnp.arange(LAYERS)
 
     def advance(state: Any, hit: Any) -> tuple[Any, None]:
         depth, ceiling, found, last, kept_z, kept_room = state
-        s, h, r, w, live, r_before, s_before = hit
+        s, h, again, w, live = hit
         # A ray down a shared edge hits both triangles of one side: count that side once.
-        live = live & ~((r == r_before) & (s == s_before) & (s != 0))
+        live = live & ~again
         room = jnp.minimum(ceiling - h, OPEN)
         # A floor with less room than the lowest stance holds no bot: keeping it could push a real floor
         # below it out of the cell's `LAYERS` (a stack of thin beams over a walkway). A cell with no floor
@@ -759,9 +1034,7 @@ def _scan_layers(
         jnp.zeros((rays, LAYERS)),
         jnp.zeros((rays, LAYERS)),
     )
-    (_, _, found, _, kept_z, kept_room), _ = jax.lax.scan(
-        advance, start, (step, z, rounded, walk, valid, previous_rounded, previous_step)
-    )
+    (_, _, found, _, kept_z, kept_room), _ = jax.lax.scan(advance, start, (step, z, repeat, walk, valid))
     return found, kept_z, kept_room
 
 
@@ -776,6 +1049,7 @@ def pack_fields(
     floors, so a floor on the step's grid is kept exactly; any other height is at most half a step off. Raises
     `ValueError` when a map's floors span more than the codes hold."""
     has = np.isfinite(floors)
+    solid = np.isposinf(floors)
     bases = np.zeros(len(floors), np.float64)
     for m in range(len(floors)):
         if has[m].any():
@@ -787,6 +1061,8 @@ def pack_fields(
     floor_codes = np.where(has, np.round((np.where(has, floors, 0.0) - base) / HEIGHT_STEP), _NO_FLOOR)
     roofs = np.where(has, floors.astype(np.float64) + free, 0.0)
     roof_codes = np.where(has, np.clip(np.round((roofs - base) / HEIGHT_STEP), _NO_FLOOR + 1, _TOP), _NO_FLOOR)
+    # A solid cell's floor at infinity is packed as the highest code, above every bot.
+    floor_codes, roof_codes = np.where(solid, _TOP, floor_codes), np.where(solid, _TOP, roof_codes)
     corners = np.concatenate([origins.astype(np.float32), bases.astype(np.float32)[:, None]], axis=1)
     return np.stack([floor_codes, roof_codes], axis=-1).astype(np.int16), corners
 
@@ -1141,7 +1417,7 @@ def hull_sights(grid: tuple[Any, ...], eye: Any, ends: Any) -> jax.Array:
     f, room = _heights(floors, free, at, origin)
     z = (eye[2] + (ends[:, 2:3] - eye[2]) * t[None, :])[..., None]
     open_here = jnp.any((f <= z) & (z <= f + room), axis=-1)
-    known = jnp.any(jnp.isfinite(f), axis=-1)
+    known = jnp.any(f > -jnp.inf, axis=-1)
     clear: jax.Array = jnp.all(open_here | ~known | ~inside, axis=-1)
     return clear
 
@@ -1191,7 +1467,7 @@ def walls_on_line(
     at = (i, j) if len(grid) == 3 else (grid[3], i, j)
     f, room = _heights(floors, free, at, origin)
     codes = jnp.zeros(f.shape, jnp.uint8) if materials is None else materials[at]
-    has = jnp.isfinite(f)
+    has = f > -jnp.inf
     # The solid spans of a cell, lowest first: under each floor, and above the last one (of unknown material).
     edge = jnp.full((len(first), 1), jnp.inf)
     low = jnp.concatenate([-edge, jnp.where(has, f + room, jnp.inf)], axis=1)

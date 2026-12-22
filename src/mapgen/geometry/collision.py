@@ -1036,7 +1036,7 @@ class CollisionMesh:
         self._mesh = trimesh.Trimesh(self.vertices, self._sight_faces, process=False, validate=False)
         self._intersector = trimesh.ray.ray_pyembree.RayMeshIntersector(self._mesh) if len(self._sight_faces) else None
         self._ground_intersector = self._intersector
-        self._inside_intersector: Any = None
+        self._inside_casters: dict[bool, tuple[Any, NDArray[np.int64], NDArray[np.float64]]] = {}
         ground_faces = self.faces[~self.no_floor_faces]
         if (self.clip_faces.any() or self.no_floor_faces.any()) and len(ground_faces):
             ground = trimesh.Trimesh(self.vertices, ground_faces, process=False, validate=False)
@@ -1062,31 +1062,35 @@ class CollisionMesh:
         from behind, -1 for a point that is not inside."""
         return self._inside_hits(points)[1]
 
-    def _inside_hits(self, points: ArrayLike) -> tuple[NDArray[np.bool_], NDArray[np.int64]]:
-        # Displacements are open sheets wound either way, so they say nothing of which side is inside.
-        faces = np.flatnonzero(~self.clip_faces & ~self.sheet_faces)
+    def solid_faces(self, points: ArrayLike) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
+        """What stops a player at each of N points: `inside_solid_faces`, and the same for the closed solids of
+        player clip alone (`clip_faces`)."""
+        return self._inside_hits(points)[1], self._inside_hits(points, clip=True)[1]
+
+    def _inside_hits(self, points: ArrayLike, *, clip: bool = False) -> tuple[NDArray[np.bool_], NDArray[np.int64]]:
         pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
-        result = np.ones(len(pts), dtype=np.bool_)
         first = np.full(len(pts), -1, dtype=np.int64)
-        if len(faces) == 0 or len(pts) == 0:
-            return np.zeros(len(pts), dtype=np.bool_), first
-        if self._inside_intersector is None:
-            mesh = trimesh.Trimesh(self.vertices, self.faces[faces], process=False, validate=False)
-            self._inside_intersector = trimesh.ray.ray_pyembree.RayMeshIntersector(mesh)
-        v = self.vertices[self.faces[faces]]
-        normals = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
+        if clip not in self._inside_casters:
+            # Displacements are open sheets wound either way, so they say nothing of which side is inside.
+            faces = np.flatnonzero((self.clip_faces if clip else ~self.clip_faces) & ~self.sheet_faces)
+            v = self.vertices[self.faces[faces]]
+            normals = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
+            solid = trimesh.Trimesh(self.vertices, self.faces[faces], process=False, validate=False)
+            caster = trimesh.ray.ray_pyembree.RayMeshIntersector(solid) if len(faces) else None
+            self._inside_casters[clip] = (caster, faces, normals)
+        caster, faces, normals = self._inside_casters[clip]
+        left = np.arange(len(pts))
         for n, direction in enumerate(_INSIDE_DIRECTIONS):
-            dirs = np.broadcast_to(direction, pts.shape)
-            tris, rays, _ = self._inside_intersector.intersects_id(
-                pts, dirs, multiple_hits=False, return_locations=True
-            )
-            behind = np.zeros(len(pts), dtype=np.bool_)
-            behind[rays] = normals[tris] @ direction > 0
-            result &= behind
+            if caster is None or len(left) == 0:
+                break
+            met = caster.intersects_first(pts[left], np.broadcast_to(direction, (len(left), 3)))
+            behind = (met >= 0) & (normals[met] @ direction > 0)
             if n == 0:
-                first[rays] = faces[tris]
-        first[~result] = -1
-        return result, first
+                first[left[behind]] = faces[met[behind]]
+            else:
+                first[left[~behind]] = -1
+            left = left[behind]
+        return first >= 0, first
 
     def floor_below(self, points: ArrayLike) -> NDArray[np.float64]:
         """For an array of N points, the height of the first surface straight below each (the point's own height

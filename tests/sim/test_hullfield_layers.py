@@ -77,6 +77,10 @@ def _fill_layers_by_pairs(
     kept_room = np.zeros((count, LAYERS))
     steps = crossing[faces]
     rounded = np.round(heights, 3)
+    # A ray down the edge that two halves of one side share meets both.
+    repeat = np.zeros(len(rays), np.bool_)
+    for k in range(1, len(rays)):
+        repeat[k] = rays[k] == rays[k - 1] and rounded[k] == rounded[k - 1] and steps[k] == steps[k - 1] != 0
     walk = walkable[faces]
     bucket = np.ceil(np.log2(sizes)).astype(np.int64)
     with jax.enable_x64(True):
@@ -92,18 +96,18 @@ def _fill_layers_by_pairs(
                 at = first[part][row] + rank
                 block_step = np.zeros((width, height), np.int64)
                 block_z = np.zeros((width, height), np.float64)
-                block_rounded = np.full((width, height), np.nan, np.float64)
+                block_repeat = np.zeros((width, height), np.bool_)
                 block_walk = np.zeros((width, height), np.bool_)
                 block_valid = np.zeros((width, height), np.bool_)
                 block_step[rank, row] = steps[at]
                 block_z[rank, row] = heights[at]
-                block_rounded[rank, row] = rounded[at]
+                block_repeat[rank, row] = repeat[at]
                 block_walk[rank, row] = walk[at]
                 block_valid[rank, row] = True
                 out = _scan_layers(
                     jax.device_put(block_step),
                     jax.device_put(block_z),
-                    jax.device_put(block_rounded),
+                    jax.device_put(block_repeat),
                     jax.device_put(block_walk),
                     jax.device_put(block_valid),
                 )
