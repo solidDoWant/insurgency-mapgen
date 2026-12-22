@@ -60,7 +60,7 @@ def _started(
         [],
         features=ON,
         policy_throws=True,
-        **({"definitions": {"frag": "rocket_rpg7"}} if rocket else {}),
+        definitions={"frag": "rocket_rpg7"} if rocket else {},
     )
     field = _field(list(boxes), glass=glass)
     batch = JaxBatch(
