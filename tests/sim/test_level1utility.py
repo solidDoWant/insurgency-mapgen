@@ -3,9 +3,11 @@ the exam."""
 
 from __future__ import annotations
 
+import copy
+import functools
 import json
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from typing import Any
 
@@ -13,7 +15,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import level1env, level1exam, level1progress, level1route
+from mapgen.sim import level1env, level1exam, level1progress, level1route, level1utility
 from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.level1env import (
@@ -107,13 +109,19 @@ def test_an_item_of_another_kind_does_not_do_the_order() -> None:
     assert np.isnan(env.utility_done_seconds()).all()
 
 
+@functools.cache
+def _landing() -> tuple[int, int]:
+    """The tick at which a smoke thrown at the ordered area lands under the default deadline, and that area."""
+    probe, _, y = _ordered()
+    probe.play(_thrower(probe, SMOKE, y), seconds=5.0)
+    return _blast_tick(probe), y
+
+
 @pytest.mark.parametrize("ticks_short", [0, 1])
 def test_an_item_that_goes_off_after_the_deadline_does_not_do_the_order(
     ticks_short: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    probe, _, y = _ordered()
-    probe.play(_thrower(probe, SMOKE, y), seconds=5.0)
-    landed = _blast_tick(probe)  # the order arrived at tick 0
+    landed, y = _landing()  # the order arrived at tick 0
     # The deadline is a starting value; setting it to the landing tick, or one tick less, tests the boundary.
     monkeypatch.setattr(level1env, "UTILITY_DEADLINE", (landed - ticks_short) * 0.1)
     env, _, _ = _ordered()
@@ -163,8 +171,25 @@ def _report(config: Any = CONTRACT, policy: Any = scripted_benchmark) -> dict[st
     )
 
 
+@functools.cache
+def _kept_report() -> dict[str, Any]:
+    return _report()
+
+
+def _scripted_report() -> dict[str, Any]:
+    """`_report()`, played once (about 5 s) for the tests that only read it."""
+    return copy.deepcopy(_kept_report())
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _forget_kept() -> Iterator[None]:
+    yield
+    _kept_report.cache_clear()
+    _landing.cache_clear()
+
+
 def test_the_exam_reports_the_share_of_utility_orders_done_and_the_time_to_done() -> None:
-    report = _report()
+    report = _scripted_report()
     assert report["orders"] == 4
     assert report["done"] == 4
     assert report["share_done"] == 1.0
@@ -246,6 +271,8 @@ def test_the_exam_reports_utility_orders_only_with_the_contract_switch(monkeypat
 def test_the_exam_carries_the_route_rules_with_the_contract_switch_and_fails_on_one_that_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # The utility orders of this exam are `_report()`'s; the test above plays them inside the exam.
+    monkeypatch.setattr(level1utility, "utility_orders", lambda *a, **k: _scripted_report())
     on = _exam(CONTRACT, monkeypatch)
     assert {k: on["rules"][k] for k in _ROUTE_RULES} == _ROUTE_RULES
     assert level1exam.ROUTE_KEY in on
@@ -311,7 +338,7 @@ def test_the_exam_counts_failed_orders_by_why() -> None:
         scripted = ScriptedLevel1Policy(env, task.area)
         return lambda obs: scripted(obs._replace(utility_kind=jnp.zeros_like(obs.utility_kind)))
 
-    assert _report()["failed"] == {"no_kit": 0, "late": 0}
+    assert _scripted_report()["failed"] == {"no_kit": 0, "late": 0}
     # The deadline is a starting value; a short one passes inside the exam's rounds.
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(level1env, "UTILITY_DEADLINE", 2.0)
