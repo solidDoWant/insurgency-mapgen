@@ -85,9 +85,9 @@ def test_an_old_single_value_becomes_the_goal_terms_value() -> None:
     old = {"params": {"Dense_6": {"kernel": np.ones((3, 1), np.float32), "bias": np.full(1, 2.0, np.float32)}}}
     wide = with_term_values(old, goal_weight=2.0)["params"]["Dense_6"]
     assert np.shape(wide["kernel"]) == (3, len(level0env.REWARD_TERMS))
-    assert np.allclose(wide["kernel"][:, GOAL], 0.5)
+    assert np.allclose(wide["kernel"][:, GOAL], 5.0)
     assert np.allclose(np.delete(wide["kernel"], GOAL, axis=1), 0.0)
-    assert np.allclose(wide["bias"], np.eye(len(level0env.REWARD_TERMS))[GOAL])
+    assert np.allclose(wide["bias"], 10.0 * np.eye(len(level0env.REWARD_TERMS))[GOAL])
     assert with_term_values(with_term_values(old, 2.0), 2.0)["params"]["Dense_6"]["kernel"].shape[1] > 1
 
 

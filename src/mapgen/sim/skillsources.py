@@ -109,3 +109,24 @@ def rehearsed_sources(
     return tuple(
         s.name for s in sources if s.name != current and s.name in finished and (s.kind != "skill" or s.group == group)
     )
+
+
+# The source each PPO stage of `trainer.stage_start` trains, by the stage's short name.
+TRAINER_STAGE_SOURCES: Final = {
+    "movement": "movement",
+    "aim": "aim",
+    "shoot": "move-and-shoot",
+    "positional": "positional",
+}
+
+
+def starts_group(previous: str | None, stage: str, sources: Sequence[SkillSource] = LEVEL0_SOURCES) -> bool:
+    """Whether the stage `stage` is the first of its group after the stage `previous` (both by the short names of
+    `TRAINER_STAGE_SOURCES`; None: no earlier stage is known). The noise of the policy resets at such a stage and
+    is carried inside a group."""
+    if previous is None or previous not in TRAINER_STAGE_SOURCES:
+        return True
+    return (
+        source_named(TRAINER_STAGE_SOURCES[previous], sources).group
+        != source_named(TRAINER_STAGE_SOURCES[stage], sources).group
+    )

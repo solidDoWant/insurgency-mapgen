@@ -56,6 +56,10 @@ class Rehearsing:
     # curriculum trainer moves after each per-class exam (`level0draw.adapted_shares`). None: the pool's own shares.
     # The exams never read them.
     draw_shares: tuple[float, ...] | None = None
+    # The stage started from another stage's checkpoint and its critic has not warmed yet (`warm_pending_critic`).
+    carried: bool = False
+    # The explained variance of each source at each iteration of the last warm-up (`warm_critic_on_mix`).
+    warm_history: Sequence[Sequence[float]] = ()
 
     def shares_argument(self) -> jax.Array | None:
         """`draw_shares` as the traced argument of the stage's compiled reset."""
@@ -117,7 +121,15 @@ class _PPOTrainer(Protocol):
 
 
 def ppo_on_mix(
-    stage: Any, trainer: _PPOTrainer, params: Any, opt_state: Any, key: jax.Array, *, iteration: int, skill: Any = None
+    stage: Any,
+    trainer: _PPOTrainer,
+    params: Any,
+    opt_state: Any,
+    key: jax.Array,
+    *,
+    iteration: int,
+    skill: Any = None,
+    critic_only: bool = False,
 ) -> tuple[Any, Any, Any]:
     """One PPO iteration of `trainer` on a batch that `mix_episodes` draws for `stage` (a `Rehearsing`
     `EpisodeSource`) with its rehearsal: the new parameters, optimiser state and logged values. `key` is the
@@ -141,10 +153,53 @@ def ppo_on_mix(
         parts=parts,
         own_episodes=own,
         sources=(own, *counts),
+        critic_only=critic_only,  # always given: a call without it would compile a second program
         # Only the aim stage passes its estimate; the other stages call as before.
         **({} if skill is None else {"skill": skill}),
     )
     return result
+
+
+def stopped_rising(history: Sequence[float], min_gain: float, patience: int) -> bool:
+    """Whether the best of the last `patience` values is less than `min_gain` above the best one before them. Each
+    iteration plays new episodes, so one value can dip while the critic still learns: a single dip is no stop."""
+    if len(history) <= patience:
+        return False
+    return max(history[-patience:]) - max(history[:-patience]) < min_gain
+
+
+def warm_critic_on_mix(stage: Any, trainer: Any, params: Any, key: jax.Array) -> tuple[Any, list[list[float]]]:
+    """`params` with the critic trained alone on rollouts of the actor in `params`, on the batches `stage` draws
+    (its own episodes and its rehearsal): the new parameters and, for each source of the mix, the explained variance
+    at each iteration, on episodes the critic has not trained on yet (`unseen_explained_<i>`). The actor does not
+    move. It stops when no source's explained variance rises any more (`stopped_rising`), or after
+    `critic_warmup_iterations`. One number for the whole mix would hide a source that pays little behind one that
+    pays much."""
+    c = trainer.config
+    opt_state = trainer.ppo_optimizer.init(params)
+    count = 1 + len(stage.episode_counts(stage.episode_config().batch))
+    history: list[list[float]] = [[] for _ in range(count)]
+    for iteration in range(c.critic_warmup_iterations):
+        params, opt_state, logged = ppo_on_mix(
+            stage, trainer, params, opt_state, jax.random.fold_in(key, iteration), iteration=0, critic_only=True
+        )
+        for i, values in enumerate(history):
+            values.append(float(logged[f"unseen_explained_{i}"]))
+        if all(stopped_rising(values, c.critic_warmup_min_gain, c.critic_warmup_patience) for values in history):
+            break
+    return params, history
+
+
+def warm_pending_critic(stage: Any, state: Any, key: jax.Array) -> Any:
+    """`state` after the critic warm-up, when `stage` started from a carried checkpoint and has not warmed yet (the
+    stage's `start` sets `carried`); the same state otherwise. The optimiser state is new."""
+    if not getattr(stage, "carried", False) or state.step != 0:
+        return state
+    stage.carried = False
+    params, stage.warm_history = warm_critic_on_mix(
+        stage, stage.trainer, state.params, jax.random.fold_in(key, 1 << 20)
+    )
+    return replace(state, params=params, opt_state=stage.trainer.ppo_optimizer.init(params))
 
 
 def _stack(parts: Sequence[Any]) -> Any:

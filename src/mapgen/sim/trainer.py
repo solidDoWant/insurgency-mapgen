@@ -141,6 +141,7 @@ from mapgen.sim.regions import (
 )
 from mapgen.sim.removedkeys import reject_removed_keys
 from mapgen.sim.settings import DEFAULT_KNOBS, HUMAN_AIM, HUMAN_LIMITS_VERSION_OFFSET, HUMAN_TURN
+from mapgen.sim.skillsources import starts_group
 from mapgen.sim.walls import outside_areas, wall_slices
 
 CHECKPOINT_DIR: Final = "checkpoints"
@@ -208,6 +209,12 @@ SHOT_WAIT_CAP: Final = 4.0
 
 # The stream of the run's key the minibatch shuffles come from.
 SHUFFLE_STREAM = 1
+# The value of a state is this times the value head's output. Adam's step has a fixed size whatever the return is. A
+# head that gave the scaled return itself (`TrainConfig.return_scale`) overshot the small returns of the stages that
+# pay for hits alone, and explained less of them than a value of 0 does.
+VALUE_GAIN: Final = 0.1
+# Returns with less variance than this are all the same but for rounding (one hit in a million steps gives more).
+NO_VARIANCE: Final = 1e-7
 # The stream of the rollout key that a sliced rollout's slice keys come from (apart from the shuffle's).
 SLICE_STREAM = 2
 
@@ -447,7 +454,14 @@ class TrainConfig(BaseModel):
     # The critic also reads the share of the episode left and the goal relative to the bot (`critic_context`); the
     # actor does not. The movement stage turns it on.
     critic_context: bool = False
-    # The value head predicts returns times this, so that its loss does not swamp the policy's gradient.
+    # A stage that starts from another stage's checkpoint first trains the critic alone, on rollouts of the carried
+    # actor, until the best explained variance of the last `critic_warmup_patience` iterations is less than
+    # `critic_warmup_min_gain` above the best one before them (at most `critic_warmup_iterations`; 0: no warm-up). Only
+    # then does the actor update. Each source of a mix has its own explained variance, and all must have stopped.
+    critic_warmup_iterations: int = Field(default=30, ge=0)
+    critic_warmup_min_gain: float = Field(default=0.01, gt=0)
+    critic_warmup_patience: int = Field(default=5, ge=1)
+    # The value predicts returns times this, so that its loss does not swamp the policy's gradient.
     return_scale: float = Field(default=0.02, gt=0)
     entropy_coef: float = Field(default=0.0, ge=0)
     # PPO stability. The learning rate falls linearly from `ppo_learning_rate` to `ppo_lr_final_fraction` of it
@@ -1104,6 +1118,35 @@ def _standardise_by_source(advantages: Any, valid: Any, sources: tuple[int, ...]
     return jnp.concatenate(parts, axis=1).reshape(-1)
 
 
+def _unseen_explained(
+    rewards: Any, discounts: Any, values: Any, valid: Any, sources: tuple[int, ...] | None
+) -> dict[str, Any]:
+    """`unseen_explained_<i>`: how much of the variance of source i's returns the critic explains on this batch before
+    it trains on it (source 0 is the stage's own episodes, then the rehearsed ones in order; steps by episodes).
+
+    The returns are the ones the episodes paid, without the critic's own estimate. A source whose episodes all paid the
+    same has no variance to explain, so its value is 0, not the 1 or the large negative number of a division by
+    nothing."""
+
+    def back(later: Any, step: Any) -> tuple[Any, Any]:
+        total = step[0] + step[1] * later
+        return total, total
+
+    _, returns = jax.lax.scan(back, jnp.zeros_like(rewards[0]), (rewards, discounts), reverse=True)
+    out = {}
+    start = 0
+    for i, count in enumerate(sources or (rewards.shape[1],)):
+        block = slice(start, start + count)
+        start += count
+        weight = valid[:, block].reshape(-1).astype(jnp.float32)
+        paid = returns[:, block].reshape(-1)
+        variance = _weighted_variance(paid, weight)
+        left = _weighted_variance(paid - values[:, block].reshape(-1), weight)
+        some = variance > NO_VARIANCE
+        out[f"unseen_explained_{i}"] = jnp.where(some, 1.0 - left / jnp.where(some, variance, 1.0), 0.0)
+    return out
+
+
 def _policy_loss(ratio: Any, advantage: Any, epsilon: float, weight: Any | None) -> Any:
     """The clipped surrogate policy loss, over the samples whose `weight` is 1 when given."""
     if weight is None:
@@ -1201,6 +1244,26 @@ def _fit_critic_context(want: Any, got: Any) -> Any:
     return got
 
 
+def _is_critic_leaf(path: Any, depth: int) -> bool:
+    """Whether the parameter at `path` (in a `Level0Net`) belongs to the critic alone. The modules number in the
+    order the network creates them: the actor's `depth` dense layers, the mean and logits heads, then the critic's
+    `depth` dense layers and the value head. Layer norms count apart: the actor's first, then the critic's."""
+    names = [getattr(k, "key", None) for k in path]
+    module = next((n for n in names if isinstance(n, str) and "_" in n), "")
+    kind, _, number = module.rpartition("_")
+    if not number.isdigit():
+        return False
+    return (kind == "Dense" and int(number) >= depth + 2) or (kind == "LayerNorm" and int(number) >= depth)
+
+
+def _critic_part(before: Any, after: Any, depth: int) -> Any:
+    """`after` for the critic's parameters and `before` for every other one (the actor's, the ring encoder's and
+    `log_std`)."""
+    return jax.tree_util.tree_map_with_path(
+        lambda path, old, new: new if _is_critic_leaf(path, depth) else old, before, after
+    )
+
+
 def level0_checkpoint(data: bytes) -> bytes:
     """The `{"params": ...}` checkpoint of the level-0 network inside any stage checkpoint.
 
@@ -1233,12 +1296,18 @@ def stage_checkpoint(stage: str, state: _State) -> bytes:
     return bytes(serialization.to_bytes({"params": state.params, "resume": resume}))
 
 
-def stage_start(
-    trainer: Trainer, stage: str, checkpoint: bytes | None, prepare: Callable[[Any], Any] | None = None
-) -> _State:
+def reset_log_std(params: Any, value: float) -> Any:
+    """`params` with the noise of every Gaussian head (the move and the view) at `value`. Without a reset the noise
+    a stage's PPO left in them reaches the next group's first stage: a view head noisy enough to turn at the limit
+    every tick never finds the target."""
+    log_std = params["params"]["log_std"]
+    return {**params, "params": {**params["params"], "log_std": jnp.full_like(log_std, value)}}
+
+
+def stage_start(trainer: Trainer, stage: str, checkpoint: bytes | None) -> _State:
     """The state a PPO stage starts from. A checkpoint this stage saved resumes where it stopped; any other
-    (the previous stage's, or none) gives its weights (passed through `prepare`, when given), a new optimiser
-    and iteration 0."""
+    (the previous stage's, or none) gives its weights, a new optimiser and iteration 0. The noise (`log_std`) is
+    reset at the first stage of each skill-source group and carried inside it (`starts_group`)."""
     params = trainer._initial().params if checkpoint is None else trainer.params_from_bytes(checkpoint)
     saved = None
     if checkpoint is not None:
@@ -1255,8 +1324,9 @@ def stage_start(
         resume = loaded["resume"]
         skill = jnp.float32(resume["aim_skill"]) if "aim_skill" in resume else None
         return _State(loaded["params"], resume["opt_state"], int(resume["iteration"]), skill)
-    if prepare is not None:
-        params = prepare(params)
+    previous = saved.get("stage") if isinstance(saved, dict) else None
+    if starts_group(previous if isinstance(previous, str) else None, stage):
+        params = reset_log_std(params, trainer.config.initial_log_std)
     return _State(params, trainer.ppo_optimizer.init(params), 0)
 
 
@@ -1360,8 +1430,8 @@ def value_input(x: Any, c: TrainConfig, state: level0env.Level0State, obs: Obser
 def with_term_values(params: Any, goal_weight: float) -> Any:
     """The level-0 `params` (`{"params": ...}`) of a network with one value output, as a network with one value
     per reward term. That value was mostly the movement return, so it becomes the goal term's value over
-    `goal_weight`: an episode paid the movement reward is valued as before, and one paid only for other terms
-    (hits) at 0. Other parameters are returned as they are."""
+    `goal_weight` and `VALUE_GAIN`: an episode paid the movement reward is valued as before, and one paid only for
+    other terms (hits) at 0. Other parameters are returned as they are."""
     inner = params.get("params") if isinstance(params, dict) else None
     if not isinstance(inner, dict):
         return params
@@ -1374,9 +1444,9 @@ def with_term_values(params: Any, goal_weight: float) -> Any:
         goal = level0env.REWARD_TERMS.index("goal")
         terms = len(level0env.REWARD_TERMS)
         wide = np.zeros((np.shape(kernel)[0], terms), np.float32)
-        wide[:, goal] = np.asarray(kernel, np.float32)[:, 0] / goal_weight
+        wide[:, goal] = np.asarray(kernel, np.float32)[:, 0] / (goal_weight * VALUE_GAIN)
         bias = np.zeros(terms, np.float32)
-        bias[goal] = float(np.asarray(layer["bias"]).reshape(-1)[0]) / goal_weight
+        bias[goal] = float(np.asarray(layer["bias"]).reshape(-1)[0]) / (goal_weight * VALUE_GAIN)
         return {**params, "params": {**inner, name: {**layer, "kernel": wide, "bias": bias}}}
     return params
 
@@ -1447,6 +1517,7 @@ class Trainer:
                 }
         self.env = self._env(c.rollout_episodes)
         self.stop = threading.Event()
+        # `critic_only` is traced, so the critic's warm-up and the training after it share one program.
         self._ppo_step = jax.jit(self._ppo, static_argnames=("steps", "parts", "own_episodes", "sources"))
         self._ppo_steps = jax.jit(self._ppo_loop)
         self._act = jax.jit(lambda params, obs: _greedy(*self._apply(params, features(obs, self.config.senses))[:2]))
@@ -1537,7 +1608,11 @@ class Trainer:
             # Acting has no goal or limit to give: the value is not read there.
             x = jnp.concatenate([x, jnp.zeros((*x.shape[:-1], self.net.critic_inputs), x.dtype)], axis=-1)
         mean, logits, log_std, values = self.net.apply(params, x)  # ty: ignore[invalid-assignment]
-        value = jnp.zeros(values.shape[:-1], values.dtype) if weights is None else jnp.sum(values * weights, axis=-1)
+        value = (
+            jnp.zeros(values.shape[:-1], values.dtype)
+            if weights is None
+            else VALUE_GAIN * jnp.sum(values * weights, axis=-1)
+        )
         move_floor, view_floor = self.config.min_log_std, self.config.min_log_std_view
         if move_floor is not None or view_floor is not None:
             # The move and view heads have floors of their own: a floor sized for the move noise would keep the aim
@@ -1646,8 +1721,10 @@ class Trainer:
         own_episodes: int | None = None,
         sources: tuple[int, ...] | None = None,
         skill: Any = None,
+        critic_only: bool = False,
     ) -> tuple[Any, Any, Any]:
-        """One PPO iteration; `iteration` counts the stage's PPO iterations from 0 and sets the learning rate.
+        """One PPO iteration (with `critic_only`, the critic alone: `_update`); `iteration` counts the stage's PPO
+        iterations from 0 and sets the learning rate.
 
         `steps` is set for a batch that mixes episodes of different lengths: the rollout runs that many steps, and
         each episode counts only its own `env_state.steps` first ones (nothing after its end is rewarded,
@@ -1674,6 +1751,7 @@ class Trainer:
             shuffle_key=jax.random.fold_in(key, SHUFFLE_STREAM) if self.config.ppo_minibatches > 1 else None,
             own_episodes=own_episodes,
             sources=sources,
+            critic_only=critic_only,
         )
         if skill is not None:
             logged = {
@@ -1700,10 +1778,14 @@ class Trainer:
         shuffle_key: Any = None,
         own_episodes: int | None = None,
         sources: tuple[int, ...] | None = None,
+        critic_only: bool = False,
     ) -> tuple[Any, Any, Any]:
         """The PPO epochs on a collected `rollout` (features, actions, log-probs, values and rewards, each with
-        the step axis first and the episode axis second); `lengths` is each episode's step count."""
+        the step axis first and the episode axis second); `lengths` is each episode's step count. With
+        `critic_only` the advantages are zero, so the policy loss has no gradient, and the actor's parameters (and
+        the ring encoder the two share) are put back to the ones the call got: only the critic learns."""
         c = self.config
+        start_params = params
         x, actions, old_logp, values, rewards, *extra = rollout
         old_values = values.reshape(-1)
         valid, rewards, discounts = _episode_ends(lengths, rewards, c.gamma, steps)
@@ -1716,6 +1798,7 @@ class Trainer:
             flat_adv = _standardise_by_source(advantages, valid.astype(jnp.float32), sources, steps is not None)
         else:
             flat_adv = _standardise(advantages.reshape(-1), None if steps is None else weight)
+        flat_adv = jnp.where(critic_only, 0.0, flat_adv)
         x, actions = x.reshape(-1, x.shape[-1]), actions.reshape(-1, actions.shape[-1])
         old_logp, targets = old_logp.reshape(-1), targets.reshape(-1) * c.return_scale
         data = (x, actions, old_logp, targets, flat_adv, old_values, weight)
@@ -1732,6 +1815,8 @@ class Trainer:
             epoch = self._epoch(grad_terms, learning_rate)
             start = (params, opt_state, jnp.asarray(False))
             (params, opt_state, _), terms = jax.lax.scan(epoch, start, None, length=c.ppo_epochs)
+        critic_alone = _critic_part(start_params, params, self.net.depth)
+        params = jax.tree.map(lambda alone, new: jnp.where(critic_only, alone, new), critic_alone, params)
         logged = {name: value[-1] for name, value in terms.items() if name != "updated"}
         logged |= {
             "epochs": jnp.sum(terms["updated"]),
@@ -1739,6 +1824,7 @@ class Trainer:
             # The stage's own episodes only: the exam's reward, without the rehearsed episodes' other rewards.
             "own_return": jnp.mean(jnp.sum(rewards[:, :own_episodes], axis=0)),
             "learning_rate": jnp.asarray(learning_rate),
+            **_unseen_explained(rewards, discounts, values, valid, sources),
             # The reward the hit term paid and the rounds missed in sight, summed over the counted steps.
             "aim_paid": stats[0],
             "aim_missed": stats[1],
