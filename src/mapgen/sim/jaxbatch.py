@@ -596,6 +596,11 @@ class DeviceState(dict[str, Any]):
         """Entry `name` as it is held: a host array, a device array or a `_Row`, copying nothing."""
         return super().__getitem__(name)
 
+    def peek(self, name: str) -> np.ndarray[Any, Any]:
+        """Entry `name` for reading only: it stays on the device, so the next tick does not upload it again."""
+        value = self.raw(name)
+        return to_host(value) if isinstance(value, jax.Array) else np.asarray(self[name])
+
     def on_device(self) -> list[str]:
         """The names of the entries not copied to the host, sorted."""
         return sorted(name for name in self._names() if _held_on_device(self.raw(name)))
@@ -633,6 +638,11 @@ def _device_value(value: Any) -> Any:
 def device_tree(state: Mapping[str, Any]) -> State:
     """`state` as a plain dict a jitted step takes, without copying device entries to the host."""
     return state.device_tree() if isinstance(state, DeviceState) else dict(state)
+
+
+def peek(state: Mapping[str, Any], name: str) -> np.ndarray[Any, Any]:
+    """Entry `name` of `state` for reading only (`DeviceState.peek`)."""
+    return state.peek(name) if isinstance(state, DeviceState) else np.asarray(state[name])
 
 
 def _spec(state: Mapping[str, Any]) -> State:
@@ -926,6 +936,13 @@ class JaxBatch:
             i: self._tick_fn(("hook", i), functools.partial(self._hook_fn, i), (0, 0, 0, 0, None))
             for i, h in enumerate(self.hooks)
             if isinstance(h, JaxHook)
+        }
+        # A hook that `joins_next` plays in the call of the hook after it: every call costs time for each entry of the
+        # state.
+        self._jit_joined = {
+            i: self._tick_fn(("joined", i), functools.partial(self._joined_fn, i), (0, 0, 0, 0, None))
+            for i, (h, after) in enumerate(itertools.pairwise(self.hooks))
+            if getattr(h, "joins_next", False) and isinstance(after, JaxHook)
         }
         self._jit_finish = self._tick_fn("finish", lambda: self._finish, (0, None))
         self.state = DeviceState(self._jit_place(self.state))
@@ -1703,6 +1720,17 @@ class JaxBatch:
 
         return run
 
+    def _joined_fn(self, i: int) -> Callable[..., tuple[State, list[State]]]:
+        """Hook `i` and the one after it, in one step."""
+        first, second = self._hook_fn(i), self._hook_fn(i + 1)
+
+        def run(core: State, owns: list[State], sight: Any, key: Any, tick: Any) -> tuple[State, list[State]]:
+            core, one = first(core, owns[0], sight, key, tick)
+            core, two = second(core, owns[1], sight, key, tick)
+            return core, [one, two]
+
+        return run
+
     def _finish(self, s: State, tick: Any) -> State:
         arrived = jnp.all(s["arrived_tick"] >= 0) & self.ends_on_arrival
         done = ~s["round_over"] & (arrived | (tick >= self._limit))
@@ -1755,7 +1783,13 @@ class JaxBatch:
         state, sight, _ = self._jit_sense(device_tree(self.state), self.tick)
         self.sight = sight
         for i, hook in enumerate(self.hooks):
-            if isinstance(hook, JaxHook):
+            if i in self._jit_joined:
+                owns = [device_tree(own) for own in self.hook_state[i : i + 2]]
+                state, owns = self._jit_joined[i](state, owns, sight, keys, self.tick)
+                self.hook_state[i : i + 2] = [DeviceState(own) for own in owns]
+            elif i - 1 in self._jit_joined:
+                continue
+            elif isinstance(hook, JaxHook):
                 state, own = self._jit_hooks[i](state, device_tree(self.hook_state[i]), sight, keys, self.tick)
                 self.hook_state[i] = DeviceState(own)
             else:
@@ -1861,6 +1895,7 @@ class JaxBatch:
             self._fog,
             self._noise,
             self.low_light,
+            self._clear_solids,
             tuple(np.asarray(self._stock_viewers).tolist()),
             tuple(statics),
             recorded,
@@ -4593,7 +4628,9 @@ class JaxPolicies:
         fire = self._perceive_fire(batch, core, own, sight=sight, key=key, tick=tick) if self.fire_perception else {}
         mates = self._watch_mates(batch, core, own, tick=tick) if self._mates_under_fire else {}
         shots = self._stock_shots(core, own, tick) if self._stock_teams else {}
-        own = {**own, **fire, **mates, **shots}
+        # The sight is for this tick alone: kept, it would change the shape of the state after the first tick.
+        hits = {name: value for name, value in mates.items() if name != "sight"}
+        own = {**own, **fire, **hits, **shots}
         if self._lights:
             core = {**core, **self._shine(batch, core, own, sight=sight, tick=tick)}
         area_fire = self._summarise_fire(batch, core, own, tick=tick) if self.recent_fire else {}
@@ -4814,6 +4851,7 @@ __all__ = [
     "clear_loop_cache",
     "loop_traces",
     "next_power_of_two",
+    "peek",
     "round_keys",
     "run_jax_batch",
     "shared_table",

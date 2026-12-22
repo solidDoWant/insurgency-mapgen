@@ -96,6 +96,7 @@ from mapgen.sim.jaxbatch import (
     JaxPolicies,
     JaxTeam,
     next_power_of_two,
+    peek,
     round_keys,
 )
 from mapgen.sim.jaxdrops import FREE, ITEM, ItemTables, items_in_sight
@@ -3193,7 +3194,7 @@ class Level1Env:
         """R x A: the armour class each agent wears in its life now; None when no armour is played."""
         if self.kits is None:
             return self.armour_class
-        return np.asarray(self._kit_armour[np.asarray(self.batch.state["kit_row"])])
+        return np.asarray(self._kit_armour[peek(self.batch.state, "kit_row")])
 
     def _own_guns(self, players: np.ndarray[Any, Any]) -> dict[str, Any]:
         """The gun rows of each of `players` (`mapgen.sim.level1guns`); nothing without `Level1Config.sees_guns`."""

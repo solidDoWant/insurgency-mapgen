@@ -14,7 +14,7 @@ from mapgen.sim import bullet_damage, explosives, kit_draw, weapon_stats, weight
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import ALL_KINDS, ExplosiveFeatures
 from mapgen.sim.guns import GUNS as GUN_STATS
-from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
+from mapgen.sim.jaxbatch import DeviceState, JaxBatch, JaxEngagement, peek
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxkits import JaxKits
 from mapgen.sim.kit_draw import DrawnGun, DrawnKit, Pool
@@ -99,6 +99,26 @@ def test_a_bot_keeps_its_kit_until_its_next_life_and_then_has_the_next_one() -> 
         "shown": [0, 2, 0, 0, 0],
         "chest": 1.0,
     }
+
+
+def test_the_kits_play_the_same_in_the_call_of_the_next_hook_and_stay_on_the_device() -> None:
+    kits = _table([[NOTHING, NOTHING], [RIFLE, SHOTGUN]])
+    joined, alone = _batch(kits), _batch(kits)
+    assert list(joined._jit_joined) == [KITS]
+    alone._jit_joined = {}
+    for batch in (joined, alone):
+        batch.step()
+        batch.state["respawns"][0, 1] += 1
+        batch.step()
+        batch.step()
+    row = peek(joined.state, "kit_row")
+    assert row.tolist() == [[0, 3]]
+    assert isinstance(joined.state, DeviceState)
+    assert "kit_row" in joined.state.on_device()
+    for one, other in zip((joined.state, *joined.hook_state), (alone.state, *alone.hook_state), strict=True):
+        assert one.keys() == other.keys()
+        for name in one:
+            np.testing.assert_array_equal(np.asarray(one[name]), np.asarray(other[name]), err_msg=name)
 
 
 def test_each_life_has_the_weight_and_the_goggles_of_its_kit() -> None:

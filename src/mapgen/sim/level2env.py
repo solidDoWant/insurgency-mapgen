@@ -58,7 +58,7 @@ from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.guns import Gun
 from mapgen.sim.hullfield import HullField
-from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, JaxTeam
+from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, JaxTeam, peek
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxkits import JaxKits
 from mapgen.sim.jaxlayered import (
@@ -1320,7 +1320,7 @@ class Level2Env:
         assert self._kit_armour is not None
         first = level1guns.first_gun(self.batch.hook_state[self._engage])
         guns = np.where(first < 0, -1, self._engagement[np.maximum(first, 0)])
-        return guns, self._kit_armour[np.asarray(self.batch.state["kit_row"])]
+        return guns, self._kit_armour[peek(self.batch.state, "kit_row")]
 
     def _explosive_state(self) -> Mapping[str, Any]:
         """The state of the explosives hook."""

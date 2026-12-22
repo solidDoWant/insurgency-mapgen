@@ -440,8 +440,10 @@ def pickup_taking(
     names, g = tuple(g), _listed(g)
     sees = jnp.ones((agents, items.kind.shape[0]), bool) if blocked is None else ~blocked
 
-    def one_agent(world: ItemTables, a: Any) -> tuple[ItemTables, Any]:
-        take, slot = use_pick(world, eyes[a], views[a], sees[a] & want[a] & alive[a])
+    def one_agent(loop: tuple[Any, ...]) -> tuple[Any, ...]:
+        left, world, g, held, taken = loop
+        a = jnp.argmax(left)
+        take, slot = use_pick(world, eyes[a], views[a], sees[a])
         kind = world.kind[slot]
         mine = {k: v[a] for k, v in g.items()}
         gun_item, nade_item = take & (kind == FIREARM), take & (kind == GRENADE)
@@ -450,11 +452,14 @@ def pickup_taking(
         world, nades, nade = _take_nade(
             world, held[a], slot, nade_item, pos=here, limit=rules.explosives[a], most=rules.most
         )
-        return world, (mine, nades, jnp.where(gun | nade, kind, -1))
+        g = {k: v.at[a].set(mine[k]) for k, v in g.items()}
+        return left.at[a].set(False), world, g, held.at[a].set(nades), taken.at[a].set(jnp.where(gun | nade, kind, -1))
 
-    # The agents go one after the other: an item goes to the lowest agent that wants it.
-    items, (g, held, taken) = jax.lax.scan(one_agent, items, jnp.arange(agents))
-    return items, {k: g[k] for k in names}, held[:, 0] if flat else held, taken.astype(jnp.int32)
+    # The agents go one after the other: an item goes to the lowest agent that wants it. Only the agents that use take
+    # a pass: in most ticks nobody does, so they cost none.
+    start = (want & alive, items, g, held, jnp.full(agents, -1, jnp.int32))
+    _, items, g, held, taken = jax.lax.while_loop(lambda loop: loop[0].any(), one_agent, start)
+    return items, {k: g[k] for k in names}, held[:, 0] if flat else held, taken
 
 
 # The prefix of the item state an engine hook keeps for the drops (`initial_items`, `play_tick`).
