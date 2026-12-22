@@ -365,10 +365,6 @@ class Level0Config:
     # With `guns` full: the share of episodes (0 to 1) whose gun starts with a clip drawn uniformly from 1 to the
     # magazine size (the bot's estimate starts right), so a bot meets an empty gun early in an episode.
     start_rounds: float = 0.0
-    # With `guns` aim or full: scale each round's kick by the weapon's `Recoil*FracByWeight` curves at the carried
-    # weight of the first stock class with `weapon` as its primary (`level0recoil.recoil_scale`: the base, movement,
-    # stance and max curves). Off: every recoil factor is 1 and the compiled programs are as they were.
-    recoil_by_weight: bool = False
     # Let the hull walk through a displacement flagged "no hull collision" (a player falls through it), as the game
     # does. Off: such a displacement counts as solid ground, as it always did. The default follows
     # `hullfield.HONOUR_NO_HULL_ENV`, so the training fields and the route links switch together.
@@ -580,8 +576,8 @@ class Level0Config:
             raise Level0EnvError("launcher_mix and launcher are exclusive: a mix draws its launcher per episode")
         if self.launcher_share > 0.0 and not self.launcher_mix:
             raise Level0EnvError("a launcher_share needs launcher_mix rows to draw from")
-        if self.mixes_launcher and (self.recoil_by_weight or self.target_fires):
-            raise Level0EnvError("a launcher mix does not play with recoil_by_weight or target_fires yet")
+        if self.mixes_launcher and self.target_fires:
+            raise Level0EnvError("a launcher mix does not play with target_fires yet")
         if self.mixes_launcher and self.target_health and not self.weapon_draw:
             # Only the drawn weapons' hit model has rows to hold the launchers' rounds beside the guns'.
             raise Level0EnvError("a launcher mix plays with target_health only with weapon_draw")
@@ -1616,6 +1612,14 @@ def is_crouched(motor: MotorState) -> jax.Array:
     return low
 
 
+def is_prone(motor: MotorState) -> jax.Array:
+    """Whether the stance a bot last asked for is prone; never for a motor without prone."""
+    if motor.stance is None:
+        return jnp.bool_(False)
+    prone: jax.Array = motor.stance == bullet_hits.STANCES.index("prone")
+    return prone
+
+
 def eye_height(motor: MotorState) -> jax.Array:
     """The height of a bot's eye above its origin: its stance's, or the standing one without an eye state."""
     return jnp.float32(EYE_HEIGHT) if motor.eye is None else motor.eye
@@ -2268,11 +2272,7 @@ def _recoil_table(config: Level0Config, played: Gun) -> level0recoil.RecoilTable
             aim_punch=jnp.zeros_like(base.aim_punch),
             spread=jnp.float32(0.0),
         )
-    table = level0recoil.table_of(
-        config.weapon,
-        cycle=played.cycle,
-        weight=kit_values.weapon_kit_weight(kit_values.load(), config.weapon) if config.recoil_by_weight else None,
-    )
+    table = level0recoil.table_of(config.weapon, cycle=played.cycle)
     return table if config.launcher is None else level0guns.launcher_recoil(table, config.launcher)
 
 
@@ -3085,6 +3085,7 @@ def _play_step(  # noqa: PLR0915
             jax.random.fold_in(k_gun, 7),
             state.dt,
             crouched=applied.crouch,
+            prone=is_prone(learner),
             # The engine reads the length of the 3D velocity the player has when the round leaves.
             speed=jnp.linalg.norm(velocity, axis=-1),
             lean=0.0 if learner.lean is None else learner.lean,

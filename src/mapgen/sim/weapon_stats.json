@@ -7117,7 +7117,16 @@
           1.55,
           2.6
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "reload_speed": 1.6,
         "rounds_per_minute": 600.0
       }
@@ -7157,7 +7166,16 @@
           1.2,
           1.5
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 800.0
       }
     },
@@ -7196,7 +7214,16 @@
           1.5,
           1.8
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 680.0
       }
     },
@@ -7235,7 +7262,16 @@
           2.2,
           2.6
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 650.0
       }
     },
@@ -7274,7 +7310,16 @@
           2.775,
           3.225
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -7313,7 +7358,16 @@
           1.875,
           2.325
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 700.0
       }
     },
@@ -7352,7 +7406,16 @@
           2.0,
           2.2
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 900.0
       }
     },
@@ -7382,7 +7445,16 @@
           4.0,
           6.0
         ],
-        "recoil/recoilcrouchfracbyweight/0": 0.75
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
+        "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_beretta93r": {
@@ -7420,7 +7492,16 @@
           1.275,
           1.875
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 1100.0
       }
     },
@@ -7460,7 +7541,16 @@
           1.8,
           2.4
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 1000.0
       }
     },
@@ -7499,7 +7589,16 @@
           2.325,
           2.625
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 750.0
       }
     },
@@ -7538,7 +7637,16 @@
           2.55,
           2.85
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 665.0
       }
     },
@@ -7578,7 +7686,16 @@
           1.2,
           2.8
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 380.0
       }
     },
@@ -7618,7 +7735,16 @@
           1.0,
           1.25
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 900.0
       }
     },
@@ -7656,7 +7782,16 @@
           2.0,
           3.8
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 800.0
       }
     },
@@ -7694,7 +7829,16 @@
           3.25,
           4.75
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -7744,7 +7888,16 @@
           8.75,
           9.5
         ],
-        "recoil/recoilcrouchfracbyweight/0": 0.75
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
+        "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_dragunovsvu": {
@@ -7781,7 +7934,16 @@
           2.325,
           2.625
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -7820,7 +7982,16 @@
           5.5,
           6.4
         ],
-        "recoil/recoilcrouchfracbyweight/0": 0.75
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
+        "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_f2000": {
@@ -7858,7 +8029,16 @@
           2.0,
           2.3
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 850.0
       }
     },
@@ -7897,7 +8077,16 @@
           3.225,
           3.6
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.36,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 620.0
       }
     },
@@ -7937,7 +8126,16 @@
           2.7,
           2.9
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 1000.0
       }
     },
@@ -7975,7 +8173,16 @@
           2.0,
           3.0
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -8014,7 +8221,16 @@
           3.225,
           3.6
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.36,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -8054,7 +8270,16 @@
           2.55,
           2.85
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 750.0
       }
     },
@@ -8093,7 +8318,16 @@
           2.5,
           3.2
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 650.0
       }
     },
@@ -8131,7 +8365,16 @@
           2.55,
           3.6
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -8170,7 +8413,16 @@
           2.55,
           3.6
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 1200.0
       }
     },
@@ -8208,7 +8460,16 @@
           2.55,
           3.6
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -8246,7 +8507,16 @@
           3.0,
           4.0
         ],
-        "recoil/recoilcrouchfracbyweight/0": 0.75
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
+        "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_gp25_he": {
@@ -8275,7 +8545,16 @@
           4.0,
           6.0
         ],
-        "recoil/recoilcrouchfracbyweight/0": 0.75
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
+        "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_gp25_smoke": {
@@ -8304,7 +8583,16 @@
           4.0,
           6.0
         ],
-        "recoil/recoilcrouchfracbyweight/0": 0.75
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
+        "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_gurkha": {
@@ -8354,7 +8642,16 @@
           1.5,
           1.8
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -8392,7 +8689,16 @@
           2.55,
           3.6
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -8431,7 +8737,16 @@
           1.8,
           1.6
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 800.0
       }
     },
@@ -8480,7 +8795,16 @@
           3.5,
           4.4
         ],
-        "recoil/recoilcrouchfracbyweight/0": 0.75
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
+        "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_krissvector": {
@@ -8519,7 +8843,16 @@
           1.225,
           1.45
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 1200.0
       }
     },
@@ -8558,7 +8891,16 @@
           10.0,
           10.75
         ],
-        "recoil/recoilcrouchfracbyweight/0": 0.75
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
+        "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_l1a1": {
@@ -8595,7 +8937,16 @@
           3.225,
           3.6
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.36,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 620.0
       }
     },
@@ -8634,7 +8985,16 @@
           1.6,
           2.2
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.9,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 675.0
       }
     },
@@ -8664,7 +9024,16 @@
           4.0,
           6.0
         ],
-        "recoil/recoilcrouchfracbyweight/0": 0.75
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
+        "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_m1014": {
@@ -8702,7 +9071,16 @@
           9.75,
           10.5
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 280.0
       }
     },
@@ -8740,7 +9118,16 @@
           8.5,
           9.4
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.4,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 450.0
       }
     },
@@ -8779,7 +9166,16 @@
           3.6,
           4.4
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.4,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 710.0
       }
     },
@@ -8818,7 +9214,16 @@
           2.0,
           2.3
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 700.0
       }
     },
@@ -8858,7 +9263,16 @@
           1.875,
           2.175
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 780.0
       }
     },
@@ -8896,7 +9310,16 @@
           1.5,
           2.5
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "reload_speed": 1.5,
         "rounds_per_minute": 600.0
       }
@@ -8936,7 +9359,16 @@
           1.6,
           1.9
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.7,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.5,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 650.0
       }
     },
@@ -8974,7 +9406,16 @@
           2.325,
           2.625
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -9012,7 +9453,16 @@
           1.8,
           2.3
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 800.0
       }
     },
@@ -9051,7 +9501,16 @@
           2.0,
           2.2
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 500.0
       }
     },
@@ -9081,7 +9540,16 @@
           4.0,
           6.0
         ],
-        "recoil/recoilcrouchfracbyweight/0": 0.75
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
+        "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_m203_incid": {
@@ -9110,7 +9578,16 @@
           4.0,
           6.0
         ],
-        "recoil/recoilcrouchfracbyweight/0": 0.75
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
+        "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_m203_smoke": {
@@ -9139,7 +9616,16 @@
           4.0,
           6.0
         ],
-        "recoil/recoilcrouchfracbyweight/0": 0.75
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
+        "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_m240": {
@@ -9177,7 +9663,16 @@
           2.6,
           4.2
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.2,
         "recoil/recoilcrouchfracbyweight/0": 0.9,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 650.0
       }
     },
@@ -9216,7 +9711,16 @@
           2.6,
           4.2
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.2,
         "recoil/recoilcrouchfracbyweight/0": 0.9,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 775.0
       }
     },
@@ -9254,7 +9758,16 @@
           5.5,
           6.4
         ],
-        "recoil/recoilcrouchfracbyweight/0": 0.75
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
+        "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_m45seriespistol": {
@@ -9291,7 +9804,16 @@
           1.5,
           2.5
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "reload_speed": 1.5,
         "rounds_per_minute": 600.0
       }
@@ -9331,7 +9853,16 @@
           2.55,
           2.85
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 740.0
       }
     },
@@ -9370,7 +9901,16 @@
           1.55,
           1.85
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 840.0
       }
     },
@@ -9409,7 +9949,16 @@
           6.75,
           8.5
         ],
-        "recoil/recoilcrouchfracbyweight/0": 0.75
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
+        "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_m590": {
@@ -9447,7 +9996,16 @@
           9.75,
           10.5
         ],
-        "recoil/recoilcrouchfracbyweight/0": 0.75
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
+        "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_m60": {
@@ -9485,7 +10043,16 @@
           3.0,
           3.8
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.2,
         "recoil/recoilcrouchfracbyweight/0": 0.9,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 550.0
       }
     },
@@ -9517,7 +10084,16 @@
           4.0,
           6.0
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 780.0
       }
     },
@@ -9549,7 +10125,16 @@
           4.0,
           6.0
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 780.0
       }
     },
@@ -9581,7 +10166,16 @@
           4.0,
           6.0
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 780.0
       }
     },
@@ -9619,7 +10213,16 @@
           2.55,
           3.6
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -9658,7 +10261,16 @@
           1.675,
           2.275
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 1250.0
       }
     },
@@ -9696,7 +10308,16 @@
           1.8,
           2.5
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 700.0
       }
     },
@@ -9735,7 +10356,16 @@
           2.2,
           2.7
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.175,
         "recoil/recoilcrouchfracbyweight/0": 0.25,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.18,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 1200.0
       }
     },
@@ -9775,7 +10405,16 @@
           2.7,
           2.9
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 720.0
       }
     },
@@ -9814,7 +10453,16 @@
           2.55,
           2.85
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 740.0
       }
     },
@@ -9853,7 +10501,16 @@
           1.3,
           1.7
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 800.0
       }
     },
@@ -9892,7 +10549,16 @@
           2.0,
           3.6
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.1,
         "recoil/recoilcrouchfracbyweight/0": 0.6,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 730.0
       }
     },
@@ -9930,7 +10596,16 @@
           5.5,
           6.4
         ],
-        "recoil/recoilcrouchfracbyweight/0": 0.75
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
+        "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_mp40": {
@@ -9968,7 +10643,16 @@
           1.675,
           2.275
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 500.0
       }
     },
@@ -10006,7 +10690,16 @@
           1.3,
           2.0
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 700.0
       }
     },
@@ -10046,7 +10739,16 @@
           1.725,
           1.95
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 900.0
       }
     },
@@ -10086,7 +10788,16 @@
           1.725,
           1.95
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "reload_speed": 1.8,
         "rounds_per_minute": 800.0
       }
@@ -10127,7 +10838,16 @@
           1.725,
           1.95
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 950.0
       }
     },
@@ -10166,7 +10886,16 @@
           9.75,
           10.5
         ],
-        "recoil/recoilcrouchfracbyweight/0": 0.75
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
+        "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_ots33": {
@@ -10204,7 +10933,16 @@
           1.2,
           1.8
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 800.0
       }
     },
@@ -10243,7 +10981,16 @@
           1.525,
           1.75
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 900.0
       }
     },
@@ -10282,7 +11029,16 @@
           2.6,
           4.2
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.2,
         "recoil/recoilcrouchfracbyweight/0": 0.9,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -10322,7 +11078,16 @@
           1.95,
           2.99
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 1000.0
       }
     },
@@ -10360,7 +11125,16 @@
           3.0,
           4.0
         ],
-        "recoil/recoilcrouchfracbyweight/0": 0.75
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
+        "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_rifle_grenade": {
@@ -10389,7 +11163,16 @@
           4.0,
           6.0
         ],
-        "recoil/recoilcrouchfracbyweight/0": 0.75
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
+        "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_rpg7": {
@@ -10418,7 +11201,16 @@
           4.0,
           6.0
         ],
-        "recoil/recoilcrouchfracbyweight/0": 0.75
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
+        "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_rpk": {
@@ -10456,7 +11248,16 @@
           2.925,
           3.375
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.35,
         "recoil/recoilcrouchfracbyweight/0": 0.8,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -10496,7 +11297,16 @@
           7.75,
           8.5
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 350.0
       }
     },
@@ -10534,7 +11344,16 @@
           3.6,
           4.4
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.4,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 730.0
       }
     },
@@ -10573,7 +11392,16 @@
           2.55,
           2.85
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 855.0
       }
     },
@@ -10612,7 +11440,16 @@
           3.0,
           3.8
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.4,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 625.0
       }
     },
@@ -10651,7 +11488,16 @@
           1.2,
           1.55
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -10691,7 +11537,16 @@
           2.55,
           2.85
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 700.0
       }
     },
@@ -10729,7 +11584,16 @@
           1.55,
           2.6
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -10767,7 +11631,16 @@
           1.55,
           2.6
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -10805,7 +11678,16 @@
           3.15,
           3.45
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -10844,7 +11726,16 @@
           9.75,
           10.5
         ],
-        "recoil/recoilcrouchfracbyweight/0": 0.75
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
+        "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_spectre": {
@@ -10882,7 +11773,16 @@
           1.225,
           1.6
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 850.0
       }
     },
@@ -10920,7 +11820,16 @@
           2.6,
           3.4
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.4,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 710.0
       }
     },
@@ -10960,7 +11869,16 @@
           1.8,
           2.3
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 550.0
       }
     },
@@ -10999,7 +11917,16 @@
           1.875,
           2.475
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -11038,7 +11965,16 @@
           1.2,
           1.4
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 750.0
       }
     },
@@ -11077,7 +12013,16 @@
           3.225,
           3.6
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.36,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 550.0
       }
     },
@@ -11115,7 +12060,16 @@
           3.15,
           3.45
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -11155,7 +12109,16 @@
           2.0,
           2.5
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 700.0
       }
     },
@@ -11194,7 +12157,16 @@
           9.75,
           10.5
         ],
-        "recoil/recoilcrouchfracbyweight/0": 0.75
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
+        "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_ump45": {
@@ -11234,7 +12206,16 @@
           1.725,
           2.175
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -11274,7 +12255,16 @@
           0.975,
           1.475
         ],
+        "recoil/recoilbasefracbyweight/60": 1.01,
+        "recoil/recoilbasefracbyweight/640": 0.97,
+        "recoil/recoilbipodfracbyweight/0": 0.3,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "recoil/recoilmaxfracbyweight/60": 2.0,
+        "recoil/recoilmaxfracbyweight/640": 2.0,
+        "recoil/recoilmovefracbyweight/60": 1.6,
+        "recoil/recoilmovefracbyweight/640": 1.4,
+        "recoil/recoilpronefracbyweight/0": 0.4,
+        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     }

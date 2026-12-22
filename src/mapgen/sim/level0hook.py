@@ -83,6 +83,7 @@ from mapgen.sim.level0env import (
     climb_on_ladders,
     eye_height,
     is_crouched,
+    is_prone,
     leaned_points,
 )
 from mapgen.sim.level0io import (
@@ -626,6 +627,8 @@ class Level0Hook:
         batch.state["view"] = np.full((*batch.alive.shape, 2), np.nan, np.float32)
         # The stance level 0 carries out, which the bullets read for the learners.
         batch.state["crouched"] = np.zeros(batch.alive.shape, bool)
+        # Whether the bot lies, which its recoil reads.
+        batch.state["prone"] = np.zeros(batch.alive.shape, bool)
         knobs = [self.knobs[i] if i < len(self.knobs) else DEFAULT_KNOBS for i in players]
         positions = np.asarray(batch.state["positions"])[:, players]
         switches = self.switches
@@ -880,6 +883,7 @@ class Level0Hook:
             "view": view,
             "kick_ahead": ahead,
             "crouched": core["crouched"].at[p].set(crouched & live),
+            "prone": core["prone"].at[p].set(_prone(moved, intents) & live),
             "eye_offset": self._eye_offset(positions.at[p].set(climbed), head_from, moved),
         }
         if count:
@@ -919,8 +923,18 @@ class Level0Hook:
         back = core["respawns"][learners] != mine["respawns"][:count]
         shots = jnp.where(live[:count] & ~back, core["shots_fired"][learners], 0)
         recoil, kick = jax.vmap(
-            lambda table, state, n, k, down, fast, rest, at: level0recoil.after_shots(
-                table, state, n, k, TICK, crouched=down, speed=fast, deployed=rest, first=at
+            lambda table, state, n, k, down, flat, fast, side, rest, at: level0recoil.after_shots(
+                table,
+                state,
+                n,
+                k,
+                TICK,
+                crouched=down,
+                prone=flat,
+                speed=fast,
+                lean=0.0 if side is None else side,
+                deployed=rest,
+                first=at,
             )
         )(
             self.recoil_tables,
@@ -928,7 +942,9 @@ class Level0Hook:
             shots,
             jax.random.split(jax.random.fold_in(key, RECOIL_STREAM), count),
             core["crouched"][learners],
+            core["prone"][learners],
             jnp.linalg.norm(mine["velocity"][:count], axis=-1),
+            None if motor.lean is None else motor.lean[:count],
             None if motor.bipod_stance is None else motor.bipod_stance[:count] >= 0,
             core["shot_offset"][learners],
         )
@@ -1362,6 +1378,13 @@ def _crouched(moved: MotorState, intents: IntentArrays) -> Any:
     if moved.eye is None:
         return intents.crouch
     return moved.eye < jnp.float32((STAND_EYE_HEIGHT + CROUCH_EYE_HEIGHT) / 2)
+
+
+def _prone(moved: MotorState, intents: IntentArrays) -> Any:
+    """Whether each bot lies: the stance its motor holds; without a stance state the intent's."""
+    if moved.stance is not None:
+        return is_prone(moved)
+    return jnp.zeros_like(intents.crouch) if intents.prone is None else intents.prone
 
 
 def _one_recoil() -> Any:

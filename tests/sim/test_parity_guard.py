@@ -81,6 +81,15 @@ def _recoil_corrected(ticks: int, level: str) -> float:
     return float(np.abs(off[1:9]).mean())
 
 
+def _recoil_crouched(level: str) -> float:
+    """The kick of a round fired crouched, as a share of the same round's standing."""
+    return world.kick_share(level, "crouch")
+
+
+def _recoil_prone(level: str) -> float:
+    return world.kick_share(level, "prone")
+
+
 def _first_step(mask: np.ndarray) -> float:
     return float(np.argmax(mask)) if mask.any() else float(len(mask))
 
@@ -360,6 +369,8 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "recoil_view_climb": (recoil_climb, None),
     "recoil_corrected_6_ticks": (functools.partial(_recoil_corrected, 6), 0.05),
     "recoil_corrected_13_ticks": (functools.partial(_recoil_corrected, 13), 0.05),
+    "recoil_crouched": (_recoil_crouched, 0.001),
+    "recoil_prone": (_recoil_prone, 0.001),
     "recoil_aim_punch": (_recoil_punch, 0.0),
     "lean_shot_start_standing": (_lean_standing, 0.01),
     "lean_shot_start_crouched": (_lean_crouched, 0.01),
@@ -394,6 +405,8 @@ NO_LEVEL_2 = (
     "recoil_view_climb",
     "recoil_corrected_6_ticks",
     "recoil_corrected_13_ticks",
+    "recoil_crouched",
+    "recoil_prone",
     "recoil_aim_punch",
     "lean_shot_start_standing",
     "lean_shot_start_crouched",
@@ -432,6 +445,8 @@ PUPPET_RULES = (
     *GUN_RULES,
     "spawn_rack_wait",
     "recoil_view_climb",
+    "recoil_crouched",
+    "recoil_prone",
     "recoil_aim_punch",
     "lean_shot_start_standing",
     "lean_shot_start_crouched",
