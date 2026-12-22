@@ -172,7 +172,9 @@ expect started 1 6 tests/sim
 mkdir -p "$work/scopes/mapgen-pytest-1.scope"
 echo $$ >"$work/scopes/mapgen-pytest-1.scope/cgroup.procs"
 expect waited 3 5 tests/sim
-bash -c 'exec -a "import sys;exec(eval(sys.stdin.readline()))" sleep 60' &
+# The fake worker is bash: in the CI image sleep is part of one coreutils program, which goes by its name.
+mkfifo "$work/idle"
+bash -c 'exec -a "import sys;exec(eval(sys.stdin.readline()))" bash -c "read -rt 60 <>\"$FAKE/idle\""' &
 worker=$!
 echo "$worker" >>"$work/scopes/mapgen-pytest-1.scope/cgroup.procs"
 sleep 0.2
