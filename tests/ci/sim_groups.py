@@ -66,15 +66,17 @@ def candidates(root: Path, pinned: set[str]) -> list[str]:
 
 
 def simulator_files(root: Path = ROOT) -> list[str]:
-    """Every simulator test file that CI runs, in the groups or in a pinned stage, without the paused files and the
-    ones of the `unit` stage. scripts/agents/master-sim-run.py runs them."""
+    """Every simulator test file that CI runs, in the groups or in a pinned stage (with the smoke tests, which are not
+    under tests/sim), without the paused files and the ones of the `unit` stage. scripts/agents/master-sim-run.py runs
+    them."""
     in_unit = {
         path
         for name, line in PINNED.findall((root / "Makefile").read_text())
         if name == "UNIT_TESTS_IN_SPLIT_DIRS"
         for path in line.split()
     }
-    return candidates(root, in_unit)
+    smoke = {p.relative_to(root).as_posix() for p in (root / "tests" / "smoke").glob("test_*.py")}
+    return sorted({*candidates(root, in_unit), *smoke - paused(root)})
 
 
 def cost(root: Path, path: str, table: dict[str, float]) -> float:

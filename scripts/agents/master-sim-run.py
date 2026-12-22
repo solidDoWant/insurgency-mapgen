@@ -7,7 +7,7 @@ DIR (default: the checkout of this script) is a clean checkout of COMMIT. With -
 decides which files are proven and what is saved, so the tested commit cannot change that.
 
 Without FILE it runs the simulator test files of CI: tests/sim and the few files outside it that play the simulator,
-without the paused ones. The longest start first.
+and the smoke tests, without the paused ones. The longest start first.
 
 - A file that passed before with the same inputs is skipped (the key of tests/ci/result_cache.py). A pass is saved as
   soon as the file ends, so a run that was stopped goes on where it was. A pass counts for a day, so every file really
@@ -24,6 +24,9 @@ All files are in ~/.cache/master-sim (MASTER_SIM_DIR):
   tests) or `error` (files without a result). `partial` is true when only given files ran.
 - logs/COMMIT/, the output of the files that did not pass
 - passed/ (the keys), seconds.json and flaky.tsv
+- jax/, the compiled programs of the runs without --tree. The entries are code that later runs execute, so only these
+  runs of master's code write there. At their end the new entries are copied to ~/.cache/jax-tests, which every other
+  run uses.
 """
 
 import argparse
@@ -49,6 +52,9 @@ ENV = {
     "MAPGEN_HULL_LINK_WORKERS": "1",
     "MALLOC_ARENA_MAX": "2",
     "MALLOC_TRIM_THRESHOLD_": "131072",
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
     "JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS": "0",
     "JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES": "0",
 }
@@ -204,6 +210,7 @@ class File:
         return {
             "state": state,
             "seconds": round(seconds, 1),
+            "cpu_seconds": round(usage.ru_utime + usage.ru_stime, 1),
             "peak_mib": usage.ru_maxrss // 1024,
             **({"tests": sorted(set(failed))} if failed else {}),
             **({"reason": reason} if reason else {}),
@@ -322,9 +329,20 @@ class Run:
 
 def prune(home):
     old = time.time() - KEEP_DAYS * 86400
-    for path in [*home.glob("passed/*"), *home.glob("results/*"), *home.glob("logs/*")]:
+    for path in [p for folder in ("passed", "results", "logs", "jax") for p in home.glob(f"{folder}/*")]:
         if path.stat().st_mtime < old:
             shutil.rmtree(path) if path.is_dir() else path.unlink()
+
+
+def share_programs(source, target):
+    """Copies the compiled programs that the target does not have. Under another name first: a run may read there."""
+    target.mkdir(parents=True, exist_ok=True)
+    present = set(os.listdir(target))
+    for path in source.iterdir():
+        if path.is_file() and path.name not in present and not path.name.startswith("."):
+            temporary = target / f".new-{os.getpid()}"
+            shutil.copyfile(path, temporary)
+            temporary.replace(target / path.name)
 
 
 def main():
@@ -350,7 +368,10 @@ def main():
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(number, lambda number, _: sys.exit(128 + number))
     os.environ.update(ENV)
-    os.environ.setdefault("JAX_COMPILATION_CACHE_DIR", str(Path.home() / ".cache" / "jax-tests"))
+    shared = Path.home() / ".cache" / "jax-tests"
+    programs = home / "jax" if tree == ROOT else shared
+    programs.mkdir(parents=True, exist_ok=True)
+    os.environ["JAX_COMPILATION_CACHE_DIR"] = str(programs)
     subprocess.run(["uv", "sync", "--locked", "-q"], cwd=tree, check=True)
     sys.path.insert(0, str(ROOT))
     os.chdir(tree)
@@ -385,6 +406,8 @@ def main():
         )()
     finally:
         queue.close()
+    if programs != shared:
+        share_programs(programs, shared)
     print(f"master-sim-run: {args.commit[:12]} {state}")
     return 0 if state == "success" else 1
 

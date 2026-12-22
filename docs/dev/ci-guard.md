@@ -83,6 +83,30 @@ Every stage prints `::: peak memory of <stage>: N MiB` at its end. The watcher r
 
 A master push run whose report shows `SidecarOOM` counts as a failure, even when no test failed. The watcher files or comments once on an open issue titled `ci: master push run killed by SidecarOOM` that names the commit and the run.
 
+# Master's simulator tests on the test runner
+
+The test runner can run all of master's simulator tests. It has more CPUs and memory than a CI pod. The run is off by default. To turn it on, set `master_sim.enabled` to `true` in `.pm/scheduler.json`. The push run keeps its `sim` stages, and the guard does not read the new result yet.
+
+- `scripts/agents/master-sim-run.py` runs on the test runner. It runs the simulator test files of one commit, one pytest process per file. It writes the result to `~/.cache/master-sim/results/<commit>.json` there. The rules are at the top of the script.
+- `scripts/agents/master-sim.py` runs on the agents' machine. The scheduler starts it about once a minute. When no run goes on, it starts one on master's newest commit. A newer merge never stops a run. It posts the result as the commit status `master-sim`, because the test runner has no GitHub token.
+
+The status has four states:
+
+- `pending`: the run goes on.
+- `failure`: at least one file failed twice. The run can still go on.
+- `success`: every file passed.
+- `error`: the run gave no result.
+
+Only the newest commit gets a run, so many commits have no status. The result of a newer commit covers them.
+
+`.pm/master-sim/results/` has a copy of each result, with every failed test. In a red one, `merges` lists the merges since the last green result. The scheduler log has a `master_sim` line for each step that did something. To see what the next step will do, run `python3 scripts/agents/master-sim.py --dry-run`.
+
+To run some files of a commit by hand, make a clean checkout of the commit on the test runner and start this there. It refuses to start beside another run:
+
+```
+nix develop -c python3 scripts/agents/master-sim-run.py "$(git rev-parse HEAD)" tests/sim/test_fire.py
+```
+
 # Memory budget of the stages
 
 All stages of a push run start at once in one pod, and the dind sidecar that runs them has an 8 GiB limit and a 4 CPU request (it had 12 GiB and 8 CPUs; at that size a master pod waited up to 4 hours for a node). Do not raise any memory limit in `.tekton/`.
