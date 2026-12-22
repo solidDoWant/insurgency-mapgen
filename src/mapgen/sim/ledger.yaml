@@ -465,13 +465,13 @@ rows:
     used_by: [level1]
     owner: "#50: signed as a model choice"
   - id: sight.enemy_fov
-    rule: Sight of an enemy has no field of view. If the line is clear, a bot sees an enemy behind it.
-    source: not_modelled
-    value: "the game's bots have a view cone: 90 degrees in an attack and 150 degrees at rest. A factor sets it by difficulty: 0.95 easy, 1.05 hard, 1.1 impossible. Source: the cvars `bot_vis_fov_attack_base` and `bot_vis_fov_idle_base` in the game library. The simulator does not play the cone."
-    implemented_at: []
+    rule: A bot sees another player only inside its view cone. The cone is narrower while the bot remembers an enemy it saw.
+    source: engine
+    value: "The cone is 90 degrees wide in an attack and 150 degrees at rest, to both sides of the view that level 0 turns. Height does not count. Source: the cvars `bot_vis_fov_attack_base` and `bot_vis_fov_idle_base` in the game library. The game has factors for easy (0.95), hard (1.05) and impossible (1.1). Our servers set difficulty 1, which is taken to be normal: it has no factor. Not read from the game, and a choice: a bot is in an attack for 10 seconds after it last saw an enemy (`VIEW_MEMORY`). A bot that no motor drives looks to all sides. Level 0 plays no cone: its target comes from the order."
+    implemented_at: [mapgen.sim.jaxbatch.JaxBatch._sight]
     engine_check: none
-    parity_case: none
-    used_by: [level1]
+    parity_case: unguarded
+    used_by: [level1, level2]
     owner: "#4205"
   - id: sight.glare
     rule: A bright light that shines at a viewer hides what is near it in the viewer's view. It is close to blinding at short range. It is weaker with distance and with the angle between the beam and the viewer. A lit flashlight makes its bearer easier to see in the dark. It never hides its bearer.
