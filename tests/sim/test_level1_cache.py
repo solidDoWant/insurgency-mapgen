@@ -10,7 +10,7 @@ import pytest
 
 from mapgen.sim import level1env
 from mapgen.sim.explosive_use import KINDS
-from mapgen.sim.jaxexplosives import CACHE_HEIGHT
+from mapgen.sim.jaxexplosives import CACHE_MIDDLE
 from mapgen.sim.level1env import LEARNER_TEAM, Level1Env
 from mapgen.sim.level1heads import (
     AIM_CACHE,
@@ -86,7 +86,7 @@ def test_an_order_at_the_cache_names_its_area_and_its_middle() -> None:
     shape = np.asarray(obs.alive).shape
     orders = orders_from_choices(obs, _choices(shape, aim=AIM_CACHE, throw=FRAG_AT_CACHE), jnp.zeros(shape, jnp.int32))
     assert np.asarray(orders.has_aim_point).all()
-    middle = np.asarray(cache.position) + np.asarray([0.0, 0.0, CACHE_HEIGHT])
+    middle = np.asarray(cache.position) + np.asarray([0.0, 0.0, CACHE_MIDDLE])
     np.testing.assert_allclose(np.asarray(orders.aim_point), np.broadcast_to(middle, (*shape, 3)), atol=0.01)
     assert (np.asarray(orders.throw_kind) == FRAG).all()
     assert (np.asarray(orders.throw_area) == cache.nav_areas[0]).all()

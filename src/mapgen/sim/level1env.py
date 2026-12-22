@@ -97,7 +97,7 @@ from mapgen.sim.jaxbatch import (
     round_keys,
 )
 from mapgen.sim.jaxdrops import FREE, ITEM, ItemTables, items_in_sight
-from mapgen.sim.jaxexplosives import CACHE_HEIGHT, NO_CHARGE, JaxExplosives
+from mapgen.sim.jaxexplosives import CACHE_MIDDLE, NO_CHARGE, JaxExplosives
 from mapgen.sim.jaxguns import agent_tables, capacity, spare_loads
 from mapgen.sim.jaxmotor import FIRE_WEAPON, PEEK_HOLD, IntentArrays, command, idle_intents, scripted_command
 from mapgen.sim.jaxsightmemory import NEVER, JaxSightMemory
@@ -1970,7 +1970,7 @@ class Level1Env:
                 "cache_reach": jnp.zeros(shape, jnp.bool_),
             }
         area = self._cache.nav_areas[0]
-        middle = np.asarray(self._cache.position, np.float32) + np.asarray((0.0, 0.0, CACHE_HEIGHT), np.float32)
+        middle = np.asarray(self._cache.position, np.float32) + np.asarray((0.0, 0.0, CACHE_MIDDLE), np.float32)
         bot_areas = self.batch.area_ids[:, players]
         reaches = {int(a): area in self._throw_reach(int(a)) for a in np.unique(bot_areas)}
         return {

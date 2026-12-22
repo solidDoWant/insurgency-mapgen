@@ -419,6 +419,7 @@ class JaxExplosives(ExplosiveSettings):
             start, players = points[i] + self._rise[kinds[i]], alive.shape[0]
             line = (start, eyes, feet[:players], heights[:players], alive)
             if grid is None:
+                assert self._blast is not None
                 share = self._blast[kinds[i], sources[i]][area[:players]] & ~players_on_line(*line)
             else:
                 share = flash_shares(grid, batch._sight_grid, *line, self._line_reach)
