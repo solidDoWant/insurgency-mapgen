@@ -95,5 +95,5 @@ def level2_stage(name: str, run_dir: Path, patch: pytest.MonkeyPatch) -> Any:
             for s in sim.stages
         ]
         sim = dataclasses.replace(sim, stages=tuple(caches))
-    patch.setattr(level2stage, "_load", lambda paths, *_: {Path(p).stem: sim for p in paths})
+    patch.setattr(level2stage, "_load", lambda paths, *_, **__: {Path(p).stem: sim for p in paths})
     return env

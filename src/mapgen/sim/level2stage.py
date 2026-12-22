@@ -450,10 +450,25 @@ def _play(
     )
 
 
-class Level2Environment:
-    """A `StageEnvironment` for one level-2 stage."""
+class LoadedMaps:
+    """The maps of a run, each list of names loaded once, for all of its stages. The compiled programs belong to the
+    objects of a map (`Level0Hook.trace_key`), so a stage that loaded its own copy would compile every one again."""
 
-    def __init__(self, config: TrainConfig, run_dir: Path, index: int) -> None:
+    def __init__(self) -> None:
+        self._loaded: dict[Any, dict[str, SimMap]] = {}
+
+    def get(self, maps: tuple[str, ...], exported: Path | None, *, jumping: bool) -> dict[str, SimMap]:
+        key = (tuple(maps), exported, jumping)
+        if key not in self._loaded:
+            self._loaded[key] = _load(maps, exported, jumping=jumping)
+        return self._loaded[key]
+
+
+class Level2Environment:
+    """A `StageEnvironment` for one level-2 stage. The stages of a run share `loaded`."""
+
+    def __init__(self, config: TrainConfig, run_dir: Path, index: int, loaded: LoadedMaps | None = None) -> None:
+        self._loaded = loaded or LoadedMaps()
         self._scripted = ScriptedReference()
         self.config, self.run_dir, self.index = config, run_dir, index
         self._exported = None if config.region_files is None else Path(config.region_files)
@@ -499,7 +514,8 @@ class Level2Environment:
 
     def maps(self) -> tuple[dict[str, SimMap], dict[str, SimMap]]:
         if self._maps is None:
-            train, hold = (_load(paths, self._exported, jumping=self.env.jumping) for paths in self._paths)
+            jumping = self.env.jumping
+            train, hold = (self._loaded.get(paths, self._exported, jumping=jumping) for paths in self._paths)
             # The links as the stage plays them, without those through glass or a door that no player opens. Every
             # objective stays in, so the message numbers the stages of the map.
             whole = replace(self.stage.features, objectives="all", stages=None)
@@ -844,4 +860,4 @@ class Level2Environment:
         }
 
 
-__all__ = ["LEVEL2", "Level2Environment", "commander_of"]
+__all__ = ["LEVEL2", "Level2Environment", "LoadedMaps", "commander_of"]

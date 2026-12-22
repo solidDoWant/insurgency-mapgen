@@ -36,7 +36,7 @@ from mapgen.sim.curriculum import (
 from mapgen.sim.curriculum_trainer import CurriculumRun, CurriculumTrainer, StageEnvironment
 from mapgen.sim.grenadestage import GrenadeEnvironment
 from mapgen.sim.heartbeat import FINISHED, Heartbeat
-from mapgen.sim.level2stage import LEVEL2, Level2Environment
+from mapgen.sim.level2stage import LEVEL2, Level2Environment, LoadedMaps
 from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.positionalstage import PositionalEnvironment
 from mapgen.sim.shootstage import MoveAndShootEnvironment
@@ -103,7 +103,8 @@ def shared_region_cache(run_dir: Path) -> Path:
 def environments(config: TrainConfig, run_dir: Path) -> dict[str, StageEnvironment]:
     """The stage environments that exist, by stage name."""
     if config.curriculum == "level2":
-        return {s.name: Level2Environment(config, run_dir, i) for i, s in enumerate(LEVEL2)}
+        loaded = LoadedMaps()
+        return {s.name: Level2Environment(config, run_dir, i, loaded) for i, s in enumerate(LEVEL2)}
     if config.region_cache is None:  # one folder under the runs' parent folder, shared by every run there
         config = config.model_copy(update={"region_cache": str(shared_region_cache(run_dir))})
     skills = skill_stages() if config.orders else {}
