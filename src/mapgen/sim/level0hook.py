@@ -1309,7 +1309,7 @@ class Level0Hook:
         climbs = mine["climb_link"] >= 0
         slowed = jnp.where(core["respawned"][p], 1.0, core["slowed"][p])
         slows = {
-            "reloading": core["reloading"][p],
+            "reloading": self._reloads(core, hands),
             "slowed": slowed,
             "grounded": climbs | (mine["fall_speed"] == 0.0),
         }
@@ -1962,6 +1962,13 @@ class Level0Hook:
         place = jax.vmap(lagged_point)(times, points, inputs.now - lag)
         place = jnp.where(seen[:, None], place, inputs.position)
         return inputs._replace(target_in_sight=seen, target_seen=place), (aim_at.astype(jnp.int32), times, points)
+
+    def _reloads(self, core: State, hands: Any) -> Any:
+        """Which bots reload: the gun of the engagement, or a learner its launcher (`mapgen.sim.level0launcher`)."""
+        reloading = core["reloading"][self._players]
+        if hands is None:
+            return reloading
+        return reloading.at[: self._learners].set(reloading[: self._learners] | hands.reloading)
 
     def _hands(self, core: State, hands: Any, orders: Order, live: Any, now: Any) -> tuple[Any, Order, Any]:
         """The learners' launchers at this step, their orders as level 0 reads them, and the area of each launcher
