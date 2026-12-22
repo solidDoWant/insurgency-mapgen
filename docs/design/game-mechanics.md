@@ -3728,6 +3728,7 @@ Pellets in level 0: the stat table keeps the ammo's `bulletcount` (`weapon_stats
 | `cycling_burst_count`, `cycling_burst_delay` | rounds of a burst (1 + `bursts`, engine default 2) and seconds after its last round (`burst_delay`, engine default 0.1); 0 for a weapon with no burst mode. See [Burst fire](#burst-fire) | linear |
 | `chamber` | the `Gun` `chamber`, from the theater key `closed_bolt`: a reload with a round in the chamber gives magazine + 1 | flag |
 | `drop_partial` | the `Gun` `drop_partial`: the reload throws the old magazine away | flag |
+| `ability_silencer`, `ability_flashlight`, `ability_laser` | the accessories of the `Gun`, from the `weapon_abilities` of the fitted upgrades. Levels 1 and 2 play them, level 0 does not | 1 with it, 0 without it |
 | `projectile_*` (4), `payload_*` (10), `carriage_*` (7), `cycling_*` (the other 7, not the burst ones) | mechanic descriptors | 0 until the simulator plays the mechanic. `projectile_pellets` is played in level 0 as `log1p(n - 1) / log1p(63)` (0 for one bullet), and a pellet weapon's damage columns are per pellet |
 
 The order is `weapon_stats.LAYOUT`. It has 87 values.
@@ -3788,7 +3789,7 @@ A kit that the bot did not see is all 0, with `kit_known` at -1 (`weapon_stats.u
 
 A network reads only the columns that the simulator plays for that bot under the current configuration. Every other column is 0. Level 1 builds its blocks with `weapon_stats.played_kit_vectors` from the gun that each bot plays (`kits.kit_guns`). `weapon_stats.played_columns` lists the filled columns:
 
-- With combat on, always: `fire_cycle`, `magazine`, `spare_magazines`, `reload_empty`, `reload_tactical`, `chamber` and `drop_partial`. A round-by-round gun carries loose rounds, not magazines, so its `spare_magazines` is 0.
+- With combat on, always: `fire_cycle`, `magazine`, `spare_magazines`, `reload_empty`, `reload_tactical`, `chamber`, `drop_partial` and the three `ability_*` columns. A round-by-round gun carries loose rounds, not magazines, so its `spare_magazines` is 0.
 - With combat on, also: the damage columns without armour (`damage_chest_none_*` and `damage_head_*`), from the hit model that level 1 plays (`bullet_damage.health_lost`, TUG theater; for a shotgun, of one pellet). No bot wears armour, so the armoured columns are 0.
 - With combat on, also: `spread` and `projectile_pellets`, from the played gun.
 
