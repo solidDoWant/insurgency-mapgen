@@ -12,8 +12,8 @@ import pytest
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
 from mapgen.sim.features import CurriculumStage, Exam, Features, FeaturesError
-from mapgen.sim.jaxcore import JaxSimulator
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
+from mapgen.sim.play import play_rounds
 from mapgen.sim.settings import ROUND_SERVER, GameSettings
 from mapgen.sim.workload import Scenario, objective_scenario
 from tests.sim.jax_support import corridor_map
@@ -159,13 +159,13 @@ def _scenario() -> Scenario:
 def test_with_teammates_off_each_team_has_one_agent_in_the_run() -> None:
     scenario = Features(teammates=False).apply(_scenario())
     assert sorted(scenario.teams) == [ATTACK, DEFEND]
-    results = JaxSimulator(scenario).play(seed=5, rounds=2)
+    results = play_rounds(scenario, seed=5, rounds=2, first_round=0)
     assert results.stage_done.shape == (2, 3)
     assert len(scenario.spawns) == len(scenario.weapons) == 2
 
 
 def _bytes(scenario: Scenario) -> bytes:
-    results = JaxSimulator(scenario).play(seed=5, rounds=2)
+    results = play_rounds(scenario, seed=5, rounds=2, first_round=0)
     return results.outcome.tobytes() + results.ended_at.tobytes() + results.stage_done.tobytes()
 
 
