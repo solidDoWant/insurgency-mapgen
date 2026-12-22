@@ -571,24 +571,25 @@ class Level0Hook:
         switches = self.switches
         # A bot carries a bipod state when a learner's own weapon has a bipod.
         bipods = self.recoil_tables is not None and bool(np.any(np.asarray(self.recoil_tables.has_bipod)))
-        motors = [
-            _with_crouch(
-                _with_lean(
-                    _with_weapon_lowering(
-                        jax.tree.map(
-                            lambda *xs: jnp.stack(xs),
-                            *(motor_state(positions[r, i], knobs=k) for i, k in enumerate(knobs)),
-                        ),
-                        switches.weapon_lowering,
+        # One round's motors are built bot by bot; every other round has the same ones at its own places.
+        one_round = _with_crouch(
+            _with_lean(
+                _with_weapon_lowering(
+                    jax.tree.map(
+                        lambda *xs: jnp.stack(xs),
+                        *(motor_state(positions[0, i], knobs=k) for i, k in enumerate(knobs)),
                     ),
-                    switches.lean,
+                    switches.weapon_lowering,
                 ),
-                switches.crouch,
-            )
-            for r in range(rounds)
-        ]
+                switches.lean,
+            ),
+            switches.crouch,
+        )
         if bipods:
-            motors = [m._replace(bipod_stance=jnp.full(len(players), -1, jnp.int32)) for m in motors]
+            one_round = one_round._replace(bipod_stance=jnp.full(len(players), -1, jnp.int32))
+        placed_at = jnp.asarray(positions, jnp.float32)
+        motors = jax.tree.map(lambda leaf: jnp.broadcast_to(leaf, (rounds, *leaf.shape)), one_round)
+        motors = motors._replace(position=placed_at, origin=placed_at, slide_origin=placed_at)
         # Where each agent's rounds start: its position, or a learner's leaned shot start.
         batch.state["shot_from"] = np.asarray(batch.state["positions"]).copy()
         # Where each agent's eye is from where it stands, which the batch's sight looks from (`mapgen.sim.sight`):
@@ -607,11 +608,11 @@ class Level0Hook:
         # On the device, so they are inputs of the tick and not constants of its trace.
         learned = self._learners
         self._fresh = jax.tree.map(
-            jnp.asarray, (motors[0], _stack(self.carry, 1, learned), _stack(one_queue, 1, learned))
+            jnp.asarray, (one_round, _stack(self.carry, 1, learned), _stack(one_queue, 1, learned))
         )
         self._fresh_script = jax.tree.map(jnp.asarray, _stack(self._script_queue(), 1, len(players) - learned))
         tree = {
-            "motor": jax.tree.map(lambda *xs: jnp.stack(xs), *motors),
+            "motor": motors,
             "carry": _stack(self.carry, rounds, learned),
             "queue": _stack(one_queue, rounds, learned),
             # The scripted bots' intents on their way: they wait the learners' order latency too.

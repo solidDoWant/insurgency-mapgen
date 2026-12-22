@@ -43,6 +43,7 @@ from mapgen.sim import hullfield, setuptiming
 from mapgen.sim.doors import player_can_open
 from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.map import SimArea, SimMap, SimMapError
+from mapgen.sim.startup import Ticker
 from mapgen.workerpool import worker_pool
 
 logger = logging.getLogger(__name__)
@@ -737,7 +738,9 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh, *, honour_no_hull: bool = Fa
 
     plan = _tile_plan(starts, ends, tiles)
     at = 0
+    progress = Ticker(f"hull links of {sim.map_name}, tiles")
     while at < len(plan):
+        progress(at, len(plan))
         # The hits over the boxes of a run of tiles are found together, so the device gets few large calls. A
         # run holds about `_stack_bytes` of fields. Tiles of one xy cell with several height bands share a box,
         # so the mesh is rasterised once per box.

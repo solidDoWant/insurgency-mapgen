@@ -1178,7 +1178,8 @@ def export_sources(
     return sorted(written)
 
 
-def _read_mesh(path: Path) -> CollisionMesh:
+def read_mesh(path: Path) -> CollisionMesh:
+    """The collision mesh of a file `write_mesh` wrote, checked."""
     try:
         with np.load(path, allow_pickle=False) as loaded:
             arrays = {key: loaded[key] for key in loaded.files}
@@ -1231,7 +1232,7 @@ def _read_exported(map_path: Path, mesh_path: Path) -> tuple[SimMap, CollisionMe
         sim = read_sim_map(map_path)
     except SimMapError as error:
         raise RegionError(str(error)) from error
-    mesh = _read_mesh(mesh_path)
+    mesh = read_mesh(mesh_path)
     return apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), mesh
 
 
@@ -1279,6 +1280,7 @@ __all__ = [
     "ladder_edge_held_out",
     "load_exported_sources",
     "load_sources",
+    "read_mesh",
     "sample_long_regions",
     "sample_regions",
     "shared_sources",

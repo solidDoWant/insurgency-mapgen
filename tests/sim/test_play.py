@@ -133,7 +133,7 @@ def test_play_costs_a_bounded_multiple_of_the_bench_time_and_reports_the_bench_s
     assert document["summary"]["seconds_per_objective"] == summary_block(summarize(results))["seconds_per_objective"]
     wins = int((arrays["outcome"] == OUTCOMES.index("attackers_win")).sum())
     assert document["summary"]["attackers_win_rate"] == wins / rounds
-    assert document["schema"] == {"name": "sim_play", "version": 5}
+    assert document["schema"] == {"name": "sim_play", "version": 6}
     assert document["rounds"] == rounds
 
 
@@ -216,7 +216,7 @@ def test_the_command_writes_summary_and_replay(tmp_path: Path, capsys: pytest.Ca
         ]
     )
     assert code == 0
-    assert json.loads(out.read_bytes())["schema"] == {"name": "sim_play", "version": 5}
+    assert json.loads(out.read_bytes())["schema"] == {"name": "sim_play", "version": 6}
     assert (tmp_path / "summary.npz").stat().st_size > 0
     assert (tmp_path / "summary.round-0.npz").stat().st_size > 0
     assert gif.stat().st_size > 0
@@ -335,9 +335,13 @@ def test_a_suspect_batch_says_so_lists_its_rounds_and_records_the_first_flagged_
     flagged = document["flags"]["stall"]["round_ids"]
     assert len(flagged) >= 3
     assert flagged == sorted(flagged)
-    assert document["record_files"] == [f"out.round-{r}.npz" for r in flagged[:2]]
-    record = records.read_record(tmp_path / f"out.round-{flagged[1]}.npz")
-    assert record["flags"].tolist() == [True, False, False, False]
+    with np.load(tmp_path / "out.npz") as loaded:
+        flags = loaded["flags"]
+    first = np.flatnonzero(flags.any(axis=1))[:2].tolist()
+    assert document["record_files"] == [f"out.round-{r}.npz" for r in first]
+    record = records.read_record(tmp_path / f"out.round-{first[1]}.npz")
+    assert record["flags"].any()
+    assert record["flags"].tolist() == flags[first[1]].tolist()
     plain = play.run(_scenario(), seed=SEED, rounds=6, rounds_file=tmp_path / "p.npz", sanity=STRICT)
     assert json.loads(plain)["outcomes"] == document["outcomes"]
     assert (tmp_path / "p.npz").read_bytes() == (tmp_path / "out.npz").read_bytes()
@@ -350,8 +354,9 @@ def test_flagged_rounds_are_not_recorded_when_the_cap_is_zero(tmp_path: Path) ->
 
 
 def test_the_replay_caption_names_the_flags_of_the_round(tmp_path: Path) -> None:
-    _, _, records = play.play(_scenario(), seed=SEED, rounds=1, record=(0,), sanity=STRICT)
-    assert records[0]["flags"].tolist() == [True, False, False, False]
+    _, arrays, records = play.play(_scenario(), seed=SEED, rounds=1, record=(0,), sanity=STRICT)
+    assert records[0]["flags"][0]
+    assert records[0]["flags"].tolist() == arrays["flags"][0].tolist()
 
 
 def _play_command(folder: Path, *seed: str) -> tuple[bytes, bytes, str]:
