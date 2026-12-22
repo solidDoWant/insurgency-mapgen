@@ -639,7 +639,7 @@ rows:
   - id: collision.grate
     rule: Sight and bullets pass a fence or a grate, and a player does not.
     source: engine
-    value: "a brush whose contents are grate and neither solid nor opaque: 241 on 11 of the 13 stock maps. The stock bots' sight ray (`CINSBotVision::IsLineOfSightClear`, static read) passes them, and people see through them."
+    value: "a brush whose contents are grate and neither solid nor opaque: 241 on 11 of the 13 stock maps. The stock bots' sight ray (`CINSBotVision::IsLineOfSightClear`, static read) passes them, and people see through them. The engine's shot mask has no grate flag, so bullets pass too. Not played: a blast passes a grate in the game and stops at it in the simulator."
     implemented_at: [mapgen.geometry.collision.brush_planes]
     engine_check: none
     parity_case: unguarded

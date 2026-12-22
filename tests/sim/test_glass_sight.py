@@ -41,15 +41,11 @@ def test_the_eye_line_passes_a_pane_and_the_hull_does_not(glass: bool) -> None:
     )
     field = map_world(replace(source.sim, areas=flat), mesh).hull_field
     assert field is not None
-    assert (
-        bool(sightfield.line_clear(sightfield.grid_of(field), jnp.asarray(here + eye), jnp.asarray(there + eye)))
-        is glass
-    )
-    end = np.asarray(
-        hullfield.hull_move_substeps(
-            (field.floors, field.free, field.origin), jnp.asarray(here), jnp.asarray(there), 72.0
-        )
-    )
+    start, goal = jnp.asarray(here, jnp.float32), jnp.asarray(there, jnp.float32)
+    clear = sightfield.line_clear(sightfield.grid_of(field), start + jnp.asarray(eye), goal + jnp.asarray(eye))
+    assert bool(clear) is glass
+    walls = tuple(jnp.asarray(a) for a in (field.floors, field.free, field.origin))
+    end = np.asarray(hullfield.hull_move_substeps(walls, start, goal, 72.0))
     assert end[0] < MIDDLE
 
 
