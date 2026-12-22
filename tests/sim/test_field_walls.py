@@ -124,6 +124,25 @@ def test_the_floor_under_two_solids_that_end_at_one_height_is_kept(clip: int) ->
 
 
 @pytest.mark.parametrize("x", [0.0, 1.5, 3.5, 6.0])
+def test_the_floor_under_a_thin_plate_with_a_slanted_underside_is_kept() -> None:
+    # A lamp on a ceiling: its flat top is a triangle thinner than a cell, which counts as a cell wide, and a wide one,
+    # so a line near the edge they share meets both. The ceiling goes on past the height window with no side to enter
+    # it by, as the export leaves out sky.
+    ceiling = _with([(-200.0, -200.0, 200.0, 200.0, 200.0, 400.0)])
+    steep = 0.45
+    top = [[0.0, 0.0, 180.0], [30.0, 0.0, 180.0], [30.0, 6.0, 180.0], [0.0, 30.0, 180.0]]
+    under = [[x, y, 150.0 + steep * x] for x, y, _ in top]
+    plate = [[0, 1, 2], [0, 2, 3], [4, 6, 5], [4, 7, 6]]
+    sides = [[a, a + 4, b + 4] for a, b in ((0, 1), (1, 2), (2, 3), (3, 0))]
+    sides += [[a, b + 4, b] for a, b in ((0, 1), (1, 2), (2, 3), (3, 0))]
+    level = np.ptp(ceiling.vertices[ceiling.faces][:, :, 2], axis=1) == 0.0
+    ground = ceiling.vertices[ceiling.faces][:, :, 2].max(axis=1) <= 0.0
+    faces = np.concatenate([ceiling.faces[level | ground], np.array(plate + sides) + len(ceiling.vertices)])
+    mesh = CollisionMesh(np.concatenate([ceiling.vertices, np.array(top + under)]), faces)
+    field = build_field(mesh, BOX, SPAN)
+    assert np.isclose(field.floors, 0.0).any(axis=-1).all()
+
+
 @pytest.mark.parametrize("lean", [0.0, 5.0])
 def test_an_upright_displacement_stops_a_view_a_round_and_a_walk_wherever_the_grid_lies(x: float, lean: float) -> None:
     _assert_wall(build_field(_with([], [_upright(x, 160.0, lean=lean)]), BOX, SPAN))
