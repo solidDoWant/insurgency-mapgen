@@ -480,6 +480,22 @@ def _round_hits(case: world.RoundCase, level: str) -> Samples:
     return (_round_damage(case, level) > 0.0).astype(np.float64)
 
 
+def _duel(first_ready: float, second_ready: float, level: str) -> Samples:
+    """Who wins each of many duels: 1 the first gun, -1 the second one. A round leaves only while its shooter lives, so
+    one of the two always dies and never both."""
+    play = world.duel_level0 if level == "level0" else world.duel_level1
+    alone = play(first_ready, world.NEVER), play(world.NEVER, second_ready)
+    assert (alone[0] == 1.0).all(), "the first gun misses, so the duel says nothing"
+    assert (alone[1] == -1.0).all(), "the second gun misses, so the duel says nothing"
+    won = play(first_ready, second_ready)
+    assert set(np.unique(won)) <= {-1.0, 1.0}
+    return won
+
+
+def _duel_decided(first_ready: float, second_ready: float, level: str) -> float:
+    return float(_duel(first_ready, second_ready, level).mean())
+
+
 def _pickup_search(level: str) -> float:
     """Which of the items around a bot that looks along +x its use takes, one bit for each place."""
     found = world.pickup_level0 if level == "level0" else world.pickup_level1
@@ -734,6 +750,9 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "recoil_crouched": (_recoil_crouched, 0.001),
     "recoil_prone": (_recoil_prone, 0.001),
     "recoil_sights": (_recoil_sights, 0.001),
+    "duel_first_gun_earlier": (functools.partial(_duel_decided, 0.0, 0.05), 0.0),
+    "duel_second_gun_earlier": (functools.partial(_duel_decided, 0.05, 0.0), 0.0),
+    "duel_same_moment": (functools.partial(_duel, 0.0, 0.0), None),
     "recoil_aim_punch": (_recoil_punch, 0.0),
     "lean_shot_start_standing": (_lean_standing, 0.01),
     "lean_shot_start_crouched": (_lean_crouched, 0.01),
@@ -807,7 +826,8 @@ GUN_RULES = (
     "ammo_count_after_reload",
 )
 # Level 2 fires through level 1's engagement (`JaxEngagement`), so its cases would play the same code again.
-ROUND_RULES = ("spread_cone", "aim_error", "rounds_in_one_step", "shotgun_pellets")
+DUEL_RULES = ("duel_first_gun_earlier", "duel_second_gun_earlier", "duel_same_moment")
+ROUND_RULES = ("spread_cone", "aim_error", "rounds_in_one_step", "shotgun_pellets", *DUEL_RULES)
 # Level 2's bots get no sprint and no prone order from their skills.
 GAIT_RULES = (
     "sprint_distance",

@@ -18,7 +18,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import explosives, level0env, level0guns, level0weapons, roundfield
+from mapgen.sim import explosives, hullfield, level0env, level0guns, level0weapons, roundfield
 from mapgen.sim import sight as sightrule
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import DEFAULT_SMOKE_LIFE_TICKS
@@ -759,8 +759,13 @@ def _shot_in(
         own,
         facing=facing,
         key=jax.random.key(0),
-        guns={"shots": jnp.asarray([1, 0], jnp.int32), "kit": jnp.arange(2)},
-        tables=SimpleNamespace(spread_tan=jnp.zeros(2, jnp.float32), spread_pitch=1.0, pellets=jnp.ones(2, jnp.int32)),
+        guns={"shots": jnp.asarray([1, 0], jnp.int32), "shot_at": jnp.zeros(2), "kit": jnp.arange(2)},
+        tables=SimpleNamespace(
+            spread_tan=jnp.zeros(2, jnp.float32),
+            spread_pitch=1.0,
+            pellets=jnp.ones(2, jnp.int32),
+            cycle=jnp.full(2, 0.1),
+        ),
         has=jnp.asarray([True, False]),
         target=jnp.asarray([1, 0], jnp.int32),
         distance=jnp.full(2, distance, jnp.float32),
@@ -1862,6 +1867,120 @@ def rounds_level0(case: RoundCase) -> np.ndarray[Any, Any]:
     return UNHURT - np.asarray(result.state.target_health)
 
 
+DUELS = 256
+DUEL_DISTANCE = 100.0
+DUEL_HEALTH = 5.0  # less than a round of any gun takes
+NEVER = 4.0  # seconds until a gun is ready, longer than a step
+
+
+def _winners(first_died: Any, second_died: Any) -> np.ndarray[Any, Any]:
+    """1 for each duel that the first gun wins, -1 for each that the second wins, 0 where nobody dies and 9 where both
+    do."""
+    first, second = np.asarray(first_died, np.bool_), np.asarray(second_died, np.bool_)
+    return np.where(first & second, 9.0, second.astype(np.float64) - first.astype(np.float64))
+
+
+@functools.cache
+def _duel_batch() -> tuple[Any, Any, Any]:
+    """`DUELS` episodes of level 0 whose target fires back, and the compiled step."""
+    config = level0env.Level0Config(
+        batch=DUELS,
+        knob_ranges=GUN_NO_ERROR,
+        guns="full",
+        weapon="weapon_m4a1",
+        target_health=True,
+        target_fires=True,
+        falling=True,
+        region_count=1,
+        held_out=(),
+        region_sources={"parity_coop": yard(sees=True)},
+    )
+    state, obs = level0env.reset(jax.random.key(3), config)
+    return state, level0env.scripted_policy(obs, jax.random.key(0)), jax.jit(level0env.step)
+
+
+def duel_level0(first_ready: float, second_ready: float) -> np.ndarray[Any, Any]:
+    """Who wins `DUELS` duels of one step in level 0 (`_winners`): the learner and the target look straight at each
+    other, their guns are ready that many seconds into the step, and one round kills."""
+    state, action, stepper = _duel_batch()
+    here = jnp.asarray(FLOOR_START, jnp.float32)
+    there = here + jnp.asarray((DUEL_DISTANCE, 0.0, 0.0), jnp.float32)
+    motors = state.motors._replace(
+        position=state.motors.position.at[:, 0].set(here).at[:, 1].set(there),
+        yaw=state.motors.yaw.at[:, 0].set(0.0).at[:, 1].set(180.0),
+        pitch=jnp.zeros_like(state.motors.pitch),
+        # The target is ready to fire too: the knobs of the config are the learner's.
+        reaction_time=jnp.zeros_like(state.motors.reaction_time),
+        aim_spread=jnp.zeros_like(state.motors.aim_spread),
+    )
+
+    def ready(gun: dict[str, Any], wait: float) -> dict[str, Any]:
+        return {**gun, "wait": jnp.full_like(gun["wait"], wait), "racked": jnp.ones_like(gun["racked"])}
+
+    still = jax.tree.map(jnp.zeros_like, (state.recoil_table, state.target_recoil_table))
+    state = state._replace(
+        motors=motors,
+        gun=ready(state.gun, first_ready),
+        target_gun=ready(state.target_gun, second_ready),
+        recoil_table=still[0],
+        target_recoil_table=still[1],
+        has_target=jnp.ones_like(state.has_target),
+        target_route=jnp.broadcast_to(there, state.target_route.shape),
+        target_sees=jnp.ones_like(state.target_sees),
+        target_health=jnp.full_like(state.target_health, DUEL_HEALTH),
+        fall_lost=state.fall_lost.at[:, 0].set(hullfield.FALL_FULL_HEALTH - DUEL_HEALTH),
+        seen_times=state.seen_times.at[:, 0].set(state.time),
+        seen_points=state.seen_points.at[:, 0].set(there),
+    )
+    action = action._replace(
+        aim_at=jnp.ones_like(action.aim_at),
+        fire=jnp.ones_like(action.fire),
+        has_move_point=jnp.zeros_like(action.has_move_point),
+        move_to=jnp.full_like(action.move_to, -1),
+        view_change=jnp.zeros((DUELS, 2), jnp.float32),
+    )
+    result = stepper(state, action)
+    return _winners(result.info.taken >= DUEL_HEALTH, result.state.target_health <= 0.0)
+
+
+def duel_level1(first_ready: float, second_ready: float) -> np.ndarray[Any, Any]:
+    """`duel_level0` in level 1's world, by its engagement."""
+    from mapgen.sim.jaxguns import agent_tables  # noqa: PLC0415
+
+    env = level1_env(yard(), FLOOR_START)
+    engagement: Any = level1_engagement(env)
+    tables = agent_tables(engagement._guns, jnp.arange(2))
+    tables = tables._replace(spread_tan=jnp.zeros_like(tables.spread_tan))
+    core = {name: leaf[0] for name, leaf in env.batch.state.items()}
+    places = jnp.asarray([FLOOR_START, (FLOOR_START[0] + DUEL_DISTANCE, *FLOOR_START[1:])], jnp.float32)
+    core |= {
+        "positions": places,
+        "shot_from": places,
+        "view": jnp.asarray([[0.0, 0.0], [180.0, 0.0]], jnp.float32),
+        "health": jnp.full(2, DUEL_HEALTH, jnp.float32),
+        "alive": jnp.ones(2, jnp.bool_),
+        "round_over": jnp.zeros((), jnp.bool_),
+    }
+    at = np.asarray([first_ready, second_ready], np.float32)
+
+    def dies(key: Any) -> Any:
+        _, died, *_ = engagement._bullet_hits(
+            core,
+            {},
+            key=key,
+            guns={"shots": jnp.asarray(at < NEVER, jnp.int32), "shot_at": jnp.asarray(at)},
+            tables=tables,
+            has=jnp.ones(2, jnp.bool_),
+            target=jnp.asarray([1, 0], jnp.int32),
+            distance=jnp.full(2, DUEL_DISTANCE, jnp.float32),
+            walls=jnp.where(jnp.eye(2, dtype=jnp.bool_), jnp.inf, 0.0),
+        )
+        return died
+
+    died = np.asarray(jax.jit(jax.vmap(dies))(jax.random.split(jax.random.key(5), DUELS)))
+    return _winners(died[:, 0], died[:, 1])
+
+
 def rounds_level1(case: RoundCase) -> np.ndarray[Any, Any]:
     """The health `case.rounds` rounds take, `SEEDED_ROUNDS` times, in level 1's world, by its engagement. The bots hold
     `case.weapon`. With an aim error the shooter is a
@@ -1900,7 +2019,7 @@ def rounds_level1(case: RoundCase) -> np.ndarray[Any, Any]:
             {**core, "kick_between": jnp.asarray(core["kick_between"]).at[0].set(kicks)},
             {},
             key=key,
-            guns={"shots": jnp.asarray([case.rounds, 0], jnp.int32), "kit": jnp.arange(2)},
+            guns={"shots": jnp.asarray([case.rounds, 0], jnp.int32), "shot_at": jnp.zeros(2), "kit": jnp.arange(2)},
             tables=tables,
             has=jnp.asarray([True, False]),
             target=jnp.asarray([1, 0], jnp.int32),

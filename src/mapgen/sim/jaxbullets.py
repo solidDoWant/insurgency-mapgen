@@ -24,9 +24,11 @@ import numpy as np
 
 from mapgen.sim import bullet_damage, bullet_hits, bullet_pierce, jaxsuppression, level0recoil, settings, viewpunch
 from mapgen.sim.constants import TICK
+from mapgen.sim.guns import tick_count
 from mapgen.sim.jaxguns import BODY_RADIUS
 from mapgen.sim.jaxmotor import aim_error, aim_noise, aim_pitch_at, aim_spread_at
 from mapgen.sim.limits import AIM_ERROR_DEG
+from mapgen.sim.round_order import last_health_taken, rounds_that_count
 
 # The random stream of the hit errors (`jax.random.fold_in` of the tick's key).
 STREAM: Final = 3
@@ -34,6 +36,10 @@ STREAM: Final = 3
 BLIND_STREAM: Final = 4
 # The random stream of the gun's spread.
 SPREAD_STREAM: Final = 5
+ORDER_STREAM: Final = 6
+# How many deaths of shooters in one tick `mapgen.sim.round_order` is sure to get in order. More are rare, and then a
+# dead shooter's round may still count.
+ORDER_PASSES: Final = 4
 DEFAULT_AIM: Final = "chest"
 # The most bodies one round is tested against: the target and the bodies nearest to its line.
 MAX_BODIES: Final = 4
@@ -51,14 +57,17 @@ class BulletRows:
 class Hits(NamedTuple):
     """What the rounds of one tick did: the health each agent loses (A), how many of each shooter's rounds hit an
     enemy (A), the suppression each agent gains (A, None with the switch off), the health each shooter's rounds take
-    from each agent (A x A) and the pitch the hits set each agent's view punch to (A, the strongest of the tick, NaN for
-    none, `mapgen.sim.viewpunch`)."""
+    from each agent (A x A), the pitch the hits set each agent's view punch to (A, the strongest of the tick, NaN for
+    none, `mapgen.sim.viewpunch`), and with the times of the rounds how many left each gun before its shooter died (A)
+    and who took the last health of each agent (A, -1 for one that lives; both None without the times)."""
 
     lost: Any
     landed: Any
     gained: Any
     dealt: Any
     punch: Any
+    fired: Any = None
+    killer: Any = None
 
 
 class BulletHits:
@@ -143,7 +152,7 @@ class BulletHits:
     def initial_aim(self, rounds: int, count: int) -> np.ndarray[Any, np.dtype[np.int32]]:
         return np.full((rounds, count), bullet_damage.HIT_GROUPS.index(DEFAULT_AIM), np.int32)
 
-    def tick(
+    def tick(  # noqa: PLR0915 - the parts of one tick
         self,
         *,
         key: Any,
@@ -167,6 +176,9 @@ class BulletHits:
         walls: Any = None,
         facing: Any = None,
         kicks: Any = None,
+        health: Any = None,
+        first_at: Any = None,
+        cycle: Any = None,
     ) -> Hits:
         """The `Hits` of this tick's rounds. `armour` (A x G, or None for none) is the damage
         factor each agent's armour has for each hit group: a round takes the factor of the group it hits, as level 0's
@@ -188,6 +200,11 @@ class BulletHits:
 
         `facing` (A, radians; it needs `positions`) is the yaw of each agent's body, which picks the shape each shooter
         sees of it. Without it, every round reads the front map on its own axes.
+
+        `health` (A) is what each agent has before the tick, `first_at` (A, seconds) when the first round of each
+        shooter leaves and `cycle` (A, seconds) the time between its rounds. With them the rounds play in the order of
+        their server ticks, and a shooter that an earlier round killed fires no more
+        (`mapgen.sim.round_order`, the rule of level 0). Without them every round leaves.
 
         `weapon_rows` (A, or None for each agent's own row) is the damage row of the gun each shooter holds.
 
@@ -234,10 +251,8 @@ class BulletHits:
         aim, aim_turn = self._aim_point(
             stance=stance, aim_group=aim_group, distance=distance, positions=positions, target=target, facing=facing
         )
-        dealt = jnp.zeros((count, count), jnp.float32)
-        landed = jnp.zeros(count, jnp.int32)
-        punch = jnp.full(count, jnp.nan, jnp.float32)
         gained = None if self.suppression is None else jnp.zeros(count, jnp.float32)
+        taken_by, hit_by, pitch_by, errors, unblinded = [], [], [], [], []
         if blind is not None:
             misses = jax.random.uniform(jax.random.fold_in(key, BLIND_STREAM), (self.rounds, count)) < blind[None, :]
         line_up = None
@@ -279,13 +294,22 @@ class BulletHits:
                 line_up=line_up,
                 agents=count,
             )
-            dealt = dealt + taken
-            punch = viewpunch.strongest(punch, struck)
-            hit_any = jnp.zeros(count, jnp.bool_).at[ps].max(hit)
-            landed = landed + hit_any.astype(jnp.int32)
-            if gained is not None:
-                # The suppression of a round is that of its first pellet.
-                first = jnp.asarray(self.first_pair)
+            taken_by.append(taken)
+            hit_by.append(jnp.zeros(count, jnp.bool_).at[ps].max(hit))
+            pitch_by.append(struck)
+            errors.append((aim_yaw, aim_pitch))
+            unblinded.append(round_fired)
+        takes, hits, pitches = jnp.stack(taken_by), jnp.stack(hit_by), jnp.stack(pitch_by)
+        leaves, killer = self._in_order(key, shots, takes, health=health, first_at=first_at, cycle=cycle)
+        dealt = jnp.where(leaves[:, :, None], takes, 0.0).sum(axis=0)
+        most = jnp.where(leaves[:, :, None], pitches, -1.0).max(axis=(0, 1))
+        punch = jnp.where(most >= 0.0, most, jnp.nan)
+        landed = (hits & leaves).sum(axis=0).astype(jnp.int32)
+        if gained is not None:
+            # The suppression of a round is that of its first pellet.
+            first = jnp.asarray(self.first_pair)
+            for k, (aim_yaw, aim_pitch) in enumerate(errors):
+                round_fired = unblinded[k] & leaves[k]
                 gained = gained + self._passed_by(
                     shooter=shooter,
                     target=target,
@@ -298,9 +322,28 @@ class BulletHits:
                     fired=round_fired if blocked is None else round_fired & (~blocked | (positions is not None)),
                     enemies=enemies,
                 )
-        if gained is not None:
             gained = jnp.minimum(gained, jaxsuppression.MAX_LEVEL)
-        return Hits(dealt.sum(axis=0), landed, gained, dealt, punch)
+        fired = None if killer is None else leaves.sum(axis=0).astype(jnp.int32)
+        return Hits(dealt.sum(axis=0), landed, gained, dealt, punch, fired, killer)
+
+    def _in_order(self, key: Any, shots: Any, takes: Any, *, health: Any, first_at: Any, cycle: Any) -> tuple[Any, Any]:
+        """Which rounds leave their gun (rounds x A) and who took the last health of each agent (A, -1: nobody; None
+        without `health`). `takes` (rounds x A x A) is what each round takes from each agent if it leaves."""
+        count = shots.shape[0]
+        number = jnp.arange(self.rounds)[:, None]
+        fired = shots[None, :] > number
+        if health is None:
+            return fired, None
+        rounds = {
+            "tick": tick_count(first_at[None, :] + number * cycle[None, :]).astype(jnp.int32).reshape(-1),
+            "takes": takes.reshape(-1, count),
+            "health": health,
+            "key": jax.random.fold_in(key, ORDER_STREAM),
+        }
+        shooter = jnp.tile(jnp.arange(count), self.rounds)
+        leaves = rounds_that_count(fired=fired.reshape(-1), shooter=shooter, passes=min(ORDER_PASSES, count), **rounds)
+        last = last_health_taken(leaves=leaves, **rounds)
+        return leaves.reshape(self.rounds, count), jnp.where(last >= 0, shooter[last], -1)
 
     def _aim_point(
         self, *, stance: Any, aim_group: Any, distance: Any, positions: Any, target: Any, facing: Any
@@ -346,7 +389,7 @@ class BulletHits:
     ) -> tuple[Any, Any, Any]:
         """The health one bullet of every pellet slot takes from each of `agents` (by shooter: agents x agents),
         whether each bullet (one per slot) hit a player who is no teammate (bool), and the pitch the bullets set each
-        agent's view punch to (NaN: none).
+        agent's view punch to (by shooter: agents x agents, -1: none).
         With `line_up` (None without body positions) the bullet goes through bodies."""
         if line_up is None:
             group, health = bullet_hits.jax_round_damage(
@@ -369,7 +412,8 @@ class BulletHits:
             taken = jnp.zeros((agents, agents), jnp.float32)
             taken = taken.at[jnp.asarray(self.pair_shooter), target].add(jnp.where(fired, health, 0.0))
             hit = fired & (group != bullet_hits.MISS)
-            punch = _punch_of(agents, target, group, jnp.where(fired, health, 0.0))
+            by = jnp.asarray(self.pair_shooter)
+            punch = _punch_of(agents, by, target, group, jnp.where(fired, health, 0.0))
         else:
             taken, hit, punch = self._through_bodies(
                 line_up,
@@ -492,8 +536,7 @@ class BulletHits:
     ) -> tuple[Any, Any, Any]:
         """The health one bullet of every pellet slot takes from each agent, by shooter (A x A), when it goes through
         bodies, whether it hit a player who is no teammate (one per slot), and the pitch it sets each agent's view
-        punch to (A). `weapon_rows` (A)
-        is the damage row of each shooter's gun."""
+        punch to, by shooter (A x A, -1: none). `weapon_rows` (A) is the damage row of each shooter's gun."""
         pick, reach, lift, turn_yaw, turn_pitch, reachable, friendly, mate, walls, seen = line_up
         count, keep = pick.shape
         shooter = jnp.repeat(weapon_rows, keep)
@@ -536,16 +579,15 @@ class BulletHits:
         taken = jnp.where(struck & (factor > 0.0), taken, 0.0)
         by = jnp.asarray(self.pair_shooter)[:, None]
         dealt = jnp.zeros((agents, agents), jnp.float32).at[by, pick].add(taken)
-        punch = _punch_of(agents, pick.reshape(-1), group.reshape(-1), taken.reshape(-1))
+        punch = _punch_of(agents, by, pick, group, taken)
         return dealt, (struck & (factor * friendly > 0.0) & ~mate).any(axis=1), punch
 
 
-def _punch_of(agents: int, victim: Any, group: Any, damage: Any) -> Any:
-    """The pitch the bullets set the view punch of each of `agents` to: the strongest of those that hit it (`victim`,
-    `group` and `damage`, one entry per bullet and body), NaN for none."""
+def _punch_of(agents: int, shooter: Any, victim: Any, group: Any, damage: Any) -> Any:
+    """The pitch the bullets of each shooter set the view punch of each of `agents` to (agents x agents, -1: none): the
+    strongest of those that hit it (`shooter`, `victim`, `group` and `damage`, one entry per bullet and body)."""
     pitch = jnp.nan_to_num(viewpunch.hit_pitch(group, damage), nan=-1.0)
-    most = jnp.full(agents, -1.0, jnp.float32).at[victim].max(pitch)
-    return jnp.where(most >= 0.0, most, jnp.nan)
+    return jnp.full((agents, agents), -1.0, jnp.float32).at[shooter, victim].max(pitch)
 
 
 def _bearings(positions: Any) -> tuple[Any, Any, Any, Any]:

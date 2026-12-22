@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any, cast
 
 import jax
@@ -142,9 +144,15 @@ def test_a_batch_round_hits_two_opponents_in_line() -> None:
         core,
         own,
         key=jax.random.key(0),
-        guns={"shots": jnp.asarray([1, 0, 0], jnp.int32), "kit": jnp.arange(3)},
+        guns={"shots": jnp.asarray([1, 0, 0], jnp.int32), "shot_at": jnp.zeros(3), "kit": jnp.arange(3)},
         tables=cast(
-            Any, SimpleNamespace(spread_tan=jnp.zeros(3, jnp.float32), spread_pitch=1.0, pellets=jnp.ones(3, jnp.int32))
+            Any,
+            SimpleNamespace(
+                spread_tan=jnp.zeros(3, jnp.float32),
+                spread_pitch=1.0,
+                pellets=jnp.ones(3, jnp.int32),
+                cycle=jnp.full(3, 0.1),
+            ),
         ),
         has=jnp.asarray([True, False, False]),
         target=jnp.asarray([1, 0, 0], jnp.int32),
@@ -155,3 +163,48 @@ def test_a_batch_round_hits_two_opponents_in_line() -> None:
     assert health[0] == 100.0
     assert health[1] < 100.0
     assert health[2] < 100.0
+
+
+GOLDEN = {
+    row["name"]: row
+    for row in json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text(encoding="utf-8"))[
+        "values"
+    ]
+}
+
+
+@pytest.mark.parametrize(
+    ("name", "group"),
+    [
+        ("body_share.arm", "leftarm"),
+        ("body_share.weapon_ak74.chest", "chest"),
+        ("body_share.weapon_fal.chest", "chest"),
+        ("body_share.weapon_m4a1.chest", "chest"),
+        ("body_share.weapon_m9.chest", "chest"),
+    ],
+)
+def test_a_body_seen_from_its_side_leaves_the_share_the_engine_measured(name: str, group: str) -> None:
+    index = bullet_damage.HIT_GROUPS.index(group)
+    share = float(bullet_pierce.body_share(jnp.int32(index), jnp.bool_(True)))
+    assert share == pytest.approx(GOLDEN[name]["expected"], abs=GOLDEN[name]["tolerance"])
+
+
+@pytest.mark.parametrize(("name", "through"), [("body_share.weapon_ak74.front", 9), ("body_share.weapon_m9.front", 14)])
+def test_a_body_seen_from_the_front_leaves_the_mean_share_of_all_rounds_that_hit_it(name: str, through: int) -> None:
+    """The measured share is the mean of the rounds that came through, `through` of 30. The simulator plays no round
+    that stops: each keeps the mean of all 30."""
+    index = bullet_damage.HIT_GROUPS.index("chest")
+    share = float(bullet_pierce.body_share(jnp.int32(index), jnp.bool_(False)))
+    of_all = through / 30
+    assert share == pytest.approx(GOLDEN[name]["expected"] * of_all, abs=GOLDEN[name]["tolerance"] * of_all)
+
+
+@pytest.mark.parametrize("stance", bullet_hits.STANCES)
+def test_the_head_of_the_silhouette_is_at_the_height_of_the_head_bone(stance: str) -> None:
+    shapes = bullet_hits.committed_map()
+    height = GOLDEN[f"bone_height.{stance}.hitbox_11"]["expected"]
+    cells = shapes.cells[shapes.shape_index(stance)]
+    rows = np.flatnonzero((cells == bullet_damage.HIT_GROUPS.index("head")).any(axis=1))
+    # A cell reaches half a step above and below its ray.
+    low, high = (shapes.bottom + shapes.step * (row + half) for row, half in ((rows.min(), -0.5), (rows.max(), 0.5)))
+    assert low <= height <= high

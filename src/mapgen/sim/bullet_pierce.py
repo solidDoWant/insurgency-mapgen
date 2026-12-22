@@ -36,8 +36,8 @@ from mapgen.sim.bullet_hits import interp
 from mapgen.sim.hullfield import _GRAZE, CELL, UNKNOWN_MATERIAL, Walls, _extent, _heights
 
 # The share of a round's damage that a body leaves to the players behind it, measured: through the front or the back
-# (the mean of 60 rounds up the chest, 0 for the 37 that stop in the body: 0.13 for an AK-74 and 0.12 for an M9), through
-# a side, and through an arm first.
+# (the mean of 60 rounds up the chest, 0 for the 37 that stop in the body: 0.13 for an AK-74, 0.12 for an M9), through a
+# side, and through an arm first.
 BODY_SHARE_FRONT: Final = 0.13
 BODY_SHARE_SIDE: Final = 0.7
 BODY_SHARE_ARM: Final = 0.9
@@ -157,9 +157,9 @@ def chain_factors(
     `power_x`, `power_y`, `scale_x` and `scale_y` are the curves of the round's weapon (each R x P, one row for each
     round). `distance` and `hit` (R x K) are the distance of each of the K bodies from the shooter and whether the
     round hits it, in any order: the bodies are taken nearest first. `share` (one number or R x K) is the part of
-    the damage that each one leaves to those behind it (`body_share`), and `use` the power it takes: 0 for a body, that of
-    `wall_hits` for a wall. `walls` (one number or R x K) is the power that walls which are not in the K take before each
-    one (`wall_use`), inf where they stop the round. Gives R x K, in the order given."""
+    the damage that each one leaves to those behind it (`body_share`), and `use` the power it takes: 0 for a body, the
+    one of `wall_hits` for a wall. `walls` (one number or R x K) is the power that walls which are not in the K take
+    before each one (`wall_use`), inf where they stop the round. Gives R x K, in the order given."""
     order = jnp.argsort(distance, axis=-1)
     near = jnp.take_along_axis(distance, order, axis=-1)
     struck = jnp.take_along_axis(hit, order, axis=-1)
