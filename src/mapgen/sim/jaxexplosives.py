@@ -613,7 +613,8 @@ class JaxExplosives(ExplosiveSettings):
         objectives = [stage.objective for stage in batch.sim_map.stages]
         caches = [o if o is not None and o.kind == "cache" else None for o in objectives]
         # Smoke and flash do nothing to a cache: with only these on, a stage has no explosive that destroys one.
-        self.has_cache = any(caches) and (self.features.frag or self.features.launcher or self.features.fire)
+        on = self.features
+        self.has_cache = any(caches) and (on.frag or on.launcher or on.fire or on.c4)
         if self.has_cache:
             self._is_cache = jnp.asarray([o is not None for o in caches])
             self._cache_at = jnp.asarray([(0.0, 0.0, 0.0) if o is None else o.position for o in caches], f)
