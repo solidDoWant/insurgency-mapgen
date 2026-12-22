@@ -55,7 +55,9 @@ def read_states(lines: Iterable[str]) -> dict[tuple[str, int], MeasuredState]:
         key = match["weapon"], int(match["number"])
         rounds, entity = int(match["rounds"]), int(match["entity"])
         if int(match["held"]) != entity:
-            raise MeasuredStateError(f"line {line_number}: try {key[1]} of {key[0]} fired with another gun in the hands")
+            raise MeasuredStateError(
+                f"line {line_number}: try {key[1]} of {key[0]} fired with another gun in the hands"
+            )
         slots = [] if match["slots"] == "-" else [int(slot) for slot in match["slots"].split(",")]
         state = MeasuredState(
             int(match["stance"]), tuple((slot, upgrade) for slot, upgrade in enumerate(slots) if upgrade != EMPTY_SLOT)

@@ -25,8 +25,9 @@ after it to the first sample after the next round. Per weapon the document gives
   ``ratio_to_kick``, the climb per round over it. This is the ratio that the engine's kick rule gives a number for.
 
 Without the theater, or without a key in it, the last four are null. ``fake_client`` says whether any sample had the
-flag. ``states`` lists the stances and fitted upgrades of the tries (``mapgen.build.measured_state``); it is empty for a
-log without state lines, and such a log shows no "no effect" of an upgrade or a stance. ``missing`` names the weapons of the run without a finished try.
+flag. ``states`` lists the stances and fitted upgrades of the tries (``mapgen.build.measured_state``). It is empty for a
+log without state lines, and such a log shows no "no effect" of an upgrade or a stance. ``missing`` names the weapons of
+the run without a finished try.
 
 The log is untrusted input: a malformed line, a sample out of order or an end line that does not fit its samples stops
 the read with ``ViewKickError`` naming the line. The output is sorted and rounded, so the same log gives the same bytes.
@@ -187,6 +188,7 @@ def _entry(
     vertical, punch = _mean_of_range(values, VERTICAL_KEY), _mean_of_range(values, PUNCH_KEY)
     kick = None if vertical is None or punch is None else vertical * (1.0 - punch)
     climb = statistics.fmean(climbs)
+    seen = {states[weapon, one.number] for one in found.tries if (weapon, one.number) in states}
     return {
         "weapon": weapon,
         "tries": len(found.tries),
@@ -202,7 +204,7 @@ def _entry(
         "ratio_to_vertical": _rounded(_ratio(climb, vertical)),
         "kick_mean": _rounded(kick),
         "ratio_to_kick": _rounded(_ratio(climb, kick)),
-        "states": [state.document() for state in sorted({states[k] for one in found.tries if (k := (weapon, one.number)) in states})],
+        "states": [state.document() for state in sorted(seen)],
         "fake_client": any(sample.fake for one in found.tries for sample in one.samples),
     }
 
@@ -222,7 +224,9 @@ def read_view_kick(
     return {
         "schema_version": SCHEMA_VERSION,
         "weapons": [
-            _entry(weapon, tries, by_name.get(weapon.lower()), states) for weapon, tries in sorted(found.items()) if tries.tries
+            _entry(weapon, tries, by_name.get(weapon.lower()), states)
+            for weapon, tries in sorted(found.items())
+            if tries.tries
         ],
         "missing": sorted(name for name in set(planned) if name not in found or not found[name].tries),
     }

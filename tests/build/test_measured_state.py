@@ -10,7 +10,9 @@ BARE = ",".join(["255"] * 10)
 GRIP = "255,255,255,255,255,255,201,255,255,255"
 
 
-def _line(rounds: int, slots: str = GRIP, *, number: int = 2, entity: int = 197, held: int = 197, stance: int = 0) -> str:
+def _line(
+    rounds: int, slots: str = GRIP, *, number: int = 2, entity: int = 197, held: int = 197, stance: int = 0
+) -> str:
     return (
         f"L 12/22/2026 - 08:00:51: mapgen_puppet measure_state try={number} tick={900 + rounds} rounds={rounds}"
         f" weapon=weapon_m4a1 entity={entity} held={held} stance={stance} flags=4352 slots={slots}"
