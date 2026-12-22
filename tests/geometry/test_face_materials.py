@@ -40,7 +40,7 @@ WALLS = {
     (1, 0, 0): ("Test/Crate", "char_tex_wood"),
     (-1, 0, 0): ("test/patched", "char_tex_plaster"),
     (0, 1, 0): ("test/missing", "unknown"),
-    (0, -1, 0): ("test/bare", "unknown"),
+    (0, -1, 0): ("test/bare", "char_tex_concrete"),
     (0, 0, 1): ("test/packed", "char_tex_sand"),
     (0, 0, -1): ("test/oddity", "unknown"),
 }
@@ -102,6 +102,28 @@ def test_each_brush_face_triangle_holds_the_material_of_its_side(tmp_path: Path,
     expected = [WALLS[_direction(normal)][1] for normal in normals]
     assert set(expected) == {name for _, name in WALLS.values()}
     assert _names(mesh) == expected
+
+
+def test_a_hidden_side_holds_the_material_that_covers_most_of_its_brush(tmp_path: Path, game: Path) -> None:
+    (game / "insurgency" / "materials" / "tools").mkdir()
+    (game / "insurgency" / "materials" / "tools" / "toolsnodraw.vmt").write_text(_vmt(None))
+
+    def names(seen: dict[tuple[int, int, int], str]) -> set[str]:
+        bsp = BSP(BOX)
+        for side in (side for brush in bsp.brushes for side in brush.sides):
+            side.texinfo = bsp.create_texinfo(
+                seen.get(_direction(side.plane.normal), "TOOLS/TOOLSNODRAW"),
+                copy_from=side.texinfo,
+                reflectivity=(0, 0, 0),
+                width=64,
+                height=64,
+            )
+        bsp.save(str(tmp_path / "hidden.bsp"))
+        return set(_names(load_collision_mesh(tmp_path / "hidden.bsp", game_dir=game)))
+
+    assert names({(1, 0, 0): "test/crate"}) == {"char_tex_wood"}
+    # A brush with hidden sides only has the material that the game gives a material file without a surface.
+    assert names({}) == {"char_tex_concrete"}
 
 
 def test_loose_game_files_are_found_whatever_the_case_of_their_names(tmp_path: Path, game: Path) -> None:

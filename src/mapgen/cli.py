@@ -137,7 +137,6 @@ from mapgen.sim.exploit import ExploitSearch, read_archive
 from mapgen.sim.explosives import ExplosiveTables, build_tables, read_tables, tables_path, write_tables
 from mapgen.sim.human_limits import measure as measure_human_limits
 from mapgen.sim.human_limits import theater_weapon_classes
-from mapgen.sim.inferlinks import inference_enabled
 from mapgen.sim.map import SIM_CACHE_ENV, SimMap, SimMapError, build_sim_map, read_sim_map, sim_cache_dir, write_sim_map
 from mapgen.sim.screen import SCREEN_ROUNDS, ScreenError, SimScreen, read_thresholds, thresholds_from_corpus
 from mapgen.sim.trace import HumanTrace, TraceError, convert_trace, load_trace
@@ -1132,8 +1131,7 @@ def _sim_map(arguments: argparse.Namespace) -> int:
     except (SimMapError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
-    if inference_enabled():
-        print(f"mapgen: {sim.map_name}: {sim.inferred_link_count} inferred walk links", file=sys.stderr)
+    print(f"mapgen: {sim.map_name}: {sim.inferred_link_count} inferred walk links", file=sys.stderr)
     print(target)
     return 0
 
@@ -1150,9 +1148,9 @@ def _bench_tables(map_path: Path, sim: SimMap, bsp: Path | None) -> ExplosiveTab
     return tables
 
 
-def _on_mesh(scenario: Scenario, map_path: Path, bsp: Path | None) -> Scenario:
+def _on_mesh(scenario: Scenario, map_path: Path, bsp: Path | None, *, allow_stale: bool = False) -> Scenario:
     """The scenario on the map's collision mesh, or as it is, with a warning, when there is no mesh."""
-    mesh = sim_play.played_mesh(scenario.sim_map, map_path, bsp)
+    mesh = sim_play.played_mesh(scenario.sim_map, map_path, bsp, allow_stale=allow_stale)
     if mesh is None:
         print(
             f"mapgen: warning: {scenario.sim_map.map_name} has no collision mesh, so walls do not stop the bots and "
@@ -1178,7 +1176,7 @@ def _sim_bench(arguments: argparse.Namespace) -> int:
             write_sim_map(sim, arguments.sim_map.parent)
         scenario = objective_scenario(sim, arguments.agents, arguments.agents, time_limit=arguments.time_limit)
         if arguments.policies != "none":
-            scenario = _on_mesh(scenario, arguments.sim_map, arguments.bsp)
+            scenario = _on_mesh(scenario, arguments.sim_map, arguments.bsp, allow_stale=arguments.allow_stale_export)
         data = benchmark_bytes(
             scenario,
             arguments.backend,
@@ -1213,7 +1211,7 @@ def _sim_play(arguments: argparse.Namespace) -> int:
             sim = sim.with_ray_visibility(sim.collision_mesh())
             write_sim_map(sim, arguments.sim_map.parent)
         scenario = objective_scenario(sim, arguments.agents, arguments.agents, time_limit=arguments.time_limit)
-        scenario = _on_mesh(scenario, arguments.sim_map, arguments.bsp)
+        scenario = _on_mesh(scenario, arguments.sim_map, arguments.bsp, allow_stale=arguments.allow_stale_export)
         data = sim_play.run(
             scenario,
             seed=sim_play.draw_seed() if arguments.seed is None else arguments.seed,
@@ -1516,6 +1514,14 @@ def _sim_thresholds(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _add_allow_stale_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--allow-stale-export",
+        action="store_true",
+        help="read exported map files that other code wrote (for a measurement; training and exams refuse them)",
+    )
+
+
 def _sim_export_regions(arguments: argparse.Namespace) -> int:
     corpus = arguments.corpus if arguments.corpus is not None else default_corpus_dir()
     outside = arguments.map or []
@@ -1634,6 +1640,7 @@ def _add_bench_parser(sim_commands: "argparse._SubParsersAction[argparse.Argumen
         ),
     )
     bench.add_argument("sim_map", type=Path, help="the DIR/<name>.simmap.json of `mapgen sim map`")
+    _add_allow_stale_argument(bench)
     bench.add_argument(
         "--bsp",
         type=Path,
@@ -2256,7 +2263,9 @@ def _sim_map3d(arguments: argparse.Namespace) -> int:
 
     try:
         regions = [map3d.parse_region(text) for text in arguments.region]
-        for path in map3d.write_viewer(arguments.export_dir, arguments.out, regions):
+        for path in map3d.write_viewer(
+            arguments.export_dir, arguments.out, regions, allow_stale=arguments.allow_stale_export
+        ):
             print(path)
     except (RegionError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
@@ -2283,6 +2292,7 @@ def _add_map3d_parser(sim_commands: "argparse._SubParsersAction[argparse.Argumen
         metavar="[LEVEL:]MAP@ANCHOR",
         help="outline the region of an episode, with its anchor, on its map (LEVEL 0 or 1; repeat for more)",
     )
+    _add_allow_stale_argument(parser)
     parser.set_defaults(handler=_sim_map3d)
 
 
@@ -2381,6 +2391,7 @@ def _add_play_parser(sim_commands: "argparse._SubParsersAction[argparse.Argument
         default=None,
         help="the compiled .bsp: its walls stop the bots and its falls cost health; it also gives a missing ray matrix",
     )
+    _add_allow_stale_argument(play)
     play.add_argument("--rounds", type=int, default=100, help="rounds to play")
     play.add_argument("--replay", type=Path, default=None, help="the replay file, .mp4 or .gif")
     play.add_argument("--record-rounds", default=None, help="comma list of the round numbers to record (default: none)")

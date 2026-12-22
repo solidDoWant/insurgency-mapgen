@@ -40,7 +40,7 @@ from mapgen.sim.jaxscripted import scripted_policies
 from mapgen.sim.level0hook import ORDER_LATENCY, Level0Hook, latency_steps
 from mapgen.sim.map import SimMap
 from mapgen.sim.record import ANGLE_STEPS, RECORD_SCHEMA, RECORD_VERSION, record_path, write_npz
-from mapgen.sim.regions import MESH_SUFFIX, area_bounds, read_mesh
+from mapgen.sim.regions import MESH_SUFFIX, area_bounds, read_mesh, refuse_stale_export
 from mapgen.sim.sanity import (
     DEFAULT_RECORD_FLAGGED_MAX,
     DEFAULT_SANITY,
@@ -71,15 +71,19 @@ def check_seed(seed: int) -> None:
         raise WorkloadError(f"the seed must be from 0 to {2**SEED_BITS - 1}, not {seed}")
 
 
-def played_mesh(sim: SimMap, map_path: Path, bsp: Path | None) -> CollisionMesh | None:
-    """The collision mesh the bots of the map file `map_path` move against: from the BSP `bsp` when given (with the
-    static props when its folder sits beside a `models/` folder, as in the corpus), else the mesh that
-    `mapgen sim export-regions` saved beside the map file, else None."""
+def played_mesh(sim: SimMap, map_path: Path, bsp: Path | None, *, allow_stale: bool = False) -> CollisionMesh | None:
+    """The collision mesh the bots of the map file `map_path` move against: from the BSP `bsp` when given (with its
+    static props), else the mesh that
+    `mapgen sim export-regions` saved beside the map file, else None.
+    An export that other code wrote is refused, unless `allow_stale`."""
     if bsp is not None:
-        models = bsp.parent.parent
-        return sim.collision_mesh(models if (models / "models").is_dir() else None, player_clip=True)
+        return sim.collision_mesh(player_clip=True)
     saved = map_path.with_name(f"{sim.map_name}{MESH_SUFFIX}")
-    return read_mesh(saved) if saved.is_file() else None
+    if not saved.is_file():
+        return None
+    if not allow_stale:
+        refuse_stale_export(map_path.parent, [sim.map_name])
+    return read_mesh(saved)
 
 
 def with_mesh(scenario: Scenario, mesh: CollisionMesh, cache: Path | None = None) -> Scenario:

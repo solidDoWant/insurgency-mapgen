@@ -531,7 +531,7 @@ class LiveServer(ThreadingHTTPServer):
         self.viewer_folder = Path(self._viewer_files.name) if self._viewer_files is not None else None
         if maps_dir is not None and self.viewer_folder is not None:
             try:
-                map3d.write_viewer(maps_dir, self.viewer_folder, dashboard=True)
+                map3d.write_viewer(maps_dir, self.viewer_folder, dashboard=True, allow_stale=True)
             except BaseException:
                 self.server_close()
                 raise

@@ -68,7 +68,7 @@ import zipfile
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import numpy as np
 import trimesh
@@ -656,6 +656,14 @@ def _brush_mesh(brushes: Iterable[BrushPlanes]) -> tuple[CollisionMesh, list[tup
     return CollisionMesh(vertices, faces), sides
 
 
+def _triangle_areas(mesh: CollisionMesh) -> NDArray[np.float64]:
+    """The area of each triangle of `mesh`."""
+    corners = mesh.vertices[mesh.faces]
+    crossed = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    areas: NDArray[np.float64] = np.linalg.norm(crossed, axis=1) / 2
+    return areas
+
+
 def mesh_from_brushes(brushes: Iterable[BrushPlanes]) -> CollisionMesh:
     """A collision mesh made of the faces of the given brushes, in their order."""
     return _brush_mesh(brushes)[0]
@@ -830,6 +838,16 @@ def static_prop_models(bsp: BSP, models_root: Path) -> list[Path]:
     return sorted(found)
 
 
+def _solid_props(bsp: BSP, sky: SkyAreas) -> Iterator[StaticProp]:
+    """The props of a map that stop players and rays, without those of its 3D skybox."""
+    return (p for p in [*bsp.props, *dynamic_props(bsp)] if p.solidity and not sky.holds_point(p.origin))
+
+
+def solid_prop_count(bsp: BSP) -> int:
+    """How many solid props a map has, whether or not their models can be found."""
+    return sum(1 for _ in _solid_props(bsp, sky_areas(bsp)))
+
+
 def static_prop_pieces(
     bsp: BSP, models_root: Path | None, models: list[str] | None = None
 ) -> Iterator[tuple[NDArray[np.float64], NDArray[np.int64]]]:
@@ -840,9 +858,7 @@ def static_prop_pieces(
     given, gets the model name of each piece as it is yielded."""
     shapes: dict[tuple[str, bool], list[ConvexPiece]] = {}
     sky = sky_areas(bsp)
-    for prop in [*bsp.props, *dynamic_props(bsp)]:
-        if not prop.solidity or sky.holds_point(prop.origin):
-            continue
+    for prop in _solid_props(bsp, sky):
         key = (prop.model, prop.solidity == SOLID_BBOX)
         if key not in shapes:
             shapes[key] = (
@@ -867,6 +883,34 @@ def _split_displacements(bsp: BSP, sky: SkyAreas) -> tuple[list[Displacement], l
     return sight, ground
 
 
+# The texture of the sides nobody sees: the map compiler draws nothing there.
+HIDDEN_SIDE: Final = "tools/toolsnodraw"
+
+
+def _brush_codes(
+    reader: MaterialReader,
+    brushes: list[tuple[str, BrushPlanes]],
+    brush_sides: list[tuple[int, int]],
+    areas: NDArray[np.float64],
+) -> list[int]:
+    """The material code of each brush triangle (`brush_sides`), of the area `areas`. A mapper puts the real texture
+    on the sides that players see only, so a hidden side takes the code of the texture that covers most of its brush."""
+    textures = [brushes[brush][1].textures[side] for brush, side in brush_sides]
+    covered: dict[int, dict[int, float]] = {}
+    for (brush, _), texture, area in zip(brush_sides, textures, areas, strict=True):
+        if texture.replace("\\", "/").casefold() != HIDDEN_SIDE:
+            codes = covered.setdefault(brush, {})
+            code = reader.texture_code(texture)
+            codes[code] = codes.get(code, 0.0) + float(area)
+    most = {brush: max(sorted(codes), key=codes.__getitem__) for brush, codes in covered.items()}
+    return [
+        most[brush]
+        if brush in most and texture.replace("\\", "/").casefold() == HIDDEN_SIDE
+        else reader.texture_code(texture)
+        for (brush, _), texture in zip(brush_sides, textures, strict=True)
+    ]
+
+
 def _sight_materials(
     reader: MaterialReader,
     *,
@@ -876,11 +920,12 @@ def _sight_materials(
     brush_sides: list[tuple[int, int]],
     displacements: list[Displacement],
     props: list[tuple[str, tuple[NDArray[np.float64], NDArray[np.int64]]]],
+    areas: NDArray[np.float64],
     count: int,
 ) -> NDArray[np.uint8]:
     """The material code of each of `count` faces of a mesh: those that stop sight, in the order they are merged
     (brushes, displacements, props, each prop with its model's name), then unknown."""
-    codes = [reader.texture_code(brushes[brush][1].textures[side]) for brush, side in brush_sides]
+    codes = _brush_codes(reader, brushes, brush_sides, areas)
     for disp in displacements:
         texinfo = bsp.faces[disp.face].texinfo
         code = UNKNOWN if texinfo is None else reader.texture_code(texinfo.mat)
@@ -965,6 +1010,7 @@ def load_collision_mesh(
             models_root=models_root,
             brushes=labelled,
             brush_sides=brush_sides,
+            areas=_triangle_areas(brushes),
             displacements=sight_disps,
             props=list(zip(prop_models, props, strict=True)),
             count=count,

@@ -13,6 +13,9 @@ and nothing stands in for it: no capture is faked.
 
 Reachable means reachable on the walk graph (`SimMap.graph`) from the stage's attacker spawn, without the
 stage's `broken_areas`.
+
+A map is played with more links gone than it was built with (the hull check of `mapgen.sim.hullroutes`), so a
+loader does not trust the flag: `stages_without_route` walks the graph of the map it is given.
 """
 
 from __future__ import annotations
@@ -68,4 +71,18 @@ def with_reachable_objectives(sim: SimMap, mesh: CollisionMesh) -> SimMap:
     return replace(sim, stages=tuple(_stage_reach(sim, s, graph, mesh) for s in sim.stages))
 
 
-__all__ = ["CHARGE_RADIUS", "reachable_areas", "with_reachable_objectives"]
+def stages_without_route(sim: SimMap) -> tuple[int, ...]:
+    """The indexes of the stages with an objective that no attacker can walk to from the stage's spawn, over the
+    links of `sim` as it is played; a stand-in area counts as the objective."""
+    graph = sim.graph()
+    cut = []
+    for stage in sim.stages:
+        if stage.objective is None:
+            continue
+        starts = [] if stage.attacker_spawn is None else sorted(stage.attacker_spawn.nav_areas)
+        if not reachable_areas(graph, starts, frozenset(stage.broken_areas)) & set(stage.objective_areas):
+            cut.append(stage.index)
+    return tuple(cut)
+
+
+__all__ = ["CHARGE_RADIUS", "reachable_areas", "stages_without_route", "with_reachable_objectives"]

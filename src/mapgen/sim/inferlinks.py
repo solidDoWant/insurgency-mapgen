@@ -10,7 +10,6 @@ replace a link the nav mesh has.
 
 from __future__ import annotations
 
-import os
 from dataclasses import replace
 from typing import Final
 
@@ -22,15 +21,8 @@ from mapgen.sim.hullroutes import _plane_height, blocked_links
 from mapgen.sim.map import SimArea, SimEdge, SimMap
 from mapgen.sim.movement import RUN_SPEED
 
-# Environment variable that turns the inference on when it is "1".
-INFER_ENV: Final = "MAPGEN_INFER_WALK_LINKS"
 # Largest horizontal gap (units) between two edges that still counts as touching.
 TOUCH_GAP: Final = 32.0
-
-
-def inference_enabled() -> bool:
-    """Whether the environment asks for inferred walk links (off unless `MAPGEN_INFER_WALK_LINKS` is `1`)."""
-    return os.environ.get(INFER_ENV) == "1"
 
 
 def _touching_height_gap(source: SimArea, target: SimArea) -> tuple[float, float] | None:
@@ -87,4 +79,4 @@ def with_inferred_walk_links(sim: SimMap, mesh: CollisionMesh) -> SimMap:
     return replace(sim, edges=(*sim.edges, *kept)) if kept else sim
 
 
-__all__ = ["INFER_ENV", "TOUCH_GAP", "inference_enabled", "with_inferred_walk_links"]
+__all__ = ["TOUCH_GAP", "with_inferred_walk_links"]

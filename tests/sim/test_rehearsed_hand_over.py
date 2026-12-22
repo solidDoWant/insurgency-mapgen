@@ -23,6 +23,7 @@ from mapgen.sim.regions import RegionSource
 from mapgen.sim.rehearsal import mix_episodes
 from mapgen.sim.trainer import TrainConfig
 from tests.conftest import trim_heap
+from tests.sim.support import stamp_export
 from tests.sim.test_curriculum_run import CONFIG, _release_compiled_programs  # noqa: F401  (autouse fixture)
 from tests.sim.test_rehearsal import AIM_WEIGHTS, MOVEMENT_WEIGHTS, Source, _config
 
@@ -97,6 +98,7 @@ def hand_over_run(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
         assert source.mesh is not None
         write_sim_map(source.sim, files)
         write_mesh(files / f"{name}.simmesh.npz", source.mesh)
+        stamp_export(files, name)
     run = tmp_path / "run"
     run.mkdir()
     (run / "source.yaml").write_text(

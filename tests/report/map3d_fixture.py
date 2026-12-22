@@ -10,6 +10,7 @@ import numpy as np
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix, write_sim_map
 from mapgen.sim.regions import MESH_SUFFIX, write_mesh
+from tests.sim.support import stamp_export
 
 NAME = "synthetic_map"
 PROP_FACES = [False, False, False, True]  # the second half of the wall is a prop
@@ -61,3 +62,4 @@ def write_export(folder: Path, roof: bool = False) -> None:
         faces += [[8, 9, 10], [8, 10, 11]]
         flags += [False, False]
     write_mesh(folder / f"{NAME}{MESH_SUFFIX}", CollisionMesh(vertices, np.array(faces, np.int64), flags))
+    stamp_export(folder, NAME)

@@ -18,6 +18,7 @@ from mapgen.sim.map import SimEdge, SimMap, visibility_matrix, write_sim_map
 from mapgen.sim.regions import MESH_SUFFIX, write_mesh
 from tests.report import map3d_fixture
 from tests.report.map3d_fixture import synthetic_map, write_export
+from tests.sim.support import stamp_export
 
 pytestmark = pytest.mark.browser
 
@@ -165,6 +166,7 @@ def two_map_viewer(tmp_path_factory: pytest.TempPathFactory) -> Path:
     write_export(root / "export")
     second = replace(synthetic_map(), map_name="second_map")
     write_sim_map(second, root / "export")
+    stamp_export(root / "export", second.map_name)
     write_mesh(
         root / "export" / f"second_map{MESH_SUFFIX}",
         CollisionMesh(

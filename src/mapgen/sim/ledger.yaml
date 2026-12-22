@@ -329,6 +329,15 @@ rows:
     used_by: [level0, level1]
     owner: "#4029, #2995"
   # Sight, visibility and sound.
+  - id: sight.area_matrix
+    rule: A wall, a crate, a vehicle or another solid prop blocks sight.
+    source: model_choice
+    value: "One answer for each pair of nav areas up to 4,096 units apart: they see each other if one of 25 lines between five eye points of each is clear on the collision mesh, static props included. The coarse sight step, rocket flight, flash, seen impacts, seen fire and seen items read it. A map with solid props whose models are not found is refused."
+    implemented_at: [mapgen.sim.map.SimMap.with_ray_visibility]
+    engine_check: none
+    parity_case: unguarded
+    used_by: [level1, level2]
+    owner: "#4422"
   - id: sight.fog
     rule: The chance to see a target falls with the fog on the line of sight, and a target at the fog end is never seen. The game's own bots ignore fog.
     source: model_choice
@@ -492,6 +501,24 @@ rows:
     parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#3921"
+  - id: collision.nav_ground
+    rule: A player walks over a floor with gaps, such as a stair with open steps. A nav area is walkable if enough of it has a floor.
+    source: model_choice
+    value: "A 5 x 5 grid of rays in each area. The area loses its links if fewer than a third of the rays find a floor within 128 units below the area (within 40 units if the ray of the centre finds none). The centre takes the height of the floor the grid finds if its own ray finds none, or one more than 18 units lower. The game has no such test: it moves the hull over the map."
+    implemented_at: [mapgen.sim.ground.snap_to_ground]
+    engine_check: none
+    parity_case: unguarded
+    used_by: [level0, level1, level2]
+    owner: "#4419"
+  - id: collision.inferred_links
+    rule: A player walks between two nav areas that touch, even if the nav mesh has no connection there. The game's own bots walk only the connections of the nav mesh.
+    source: model_choice
+    value: "Operator decision: on for every map. Two areas get a walk link each way if their edges are at most 32 units apart, their heights differ by at most 18 units at the shared edge, and a standing hull passes on the mesh with props and player clip. Stock-bot opponents never take such a link."
+    implemented_at: [mapgen.sim.inferlinks.with_inferred_walk_links]
+    engine_check: none
+    parity_case: unguarded
+    used_by: [level0, level1, level2]
+    owner: "#4417"
   - id: collision.glass
     rule: Intact glass is see-through in the game, and breaking it is loud. The simulator blocks movement and shots with intact glass at every level, because the collision mesh holds it.
     source: measured

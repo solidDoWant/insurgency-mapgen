@@ -213,19 +213,24 @@ def page_html(maps: Sequence[str], dashboard: bool = False) -> str:
 
 
 def write_viewer(
-    export_dir: Path, out: Path, regions: Sequence[RegionRequest] = (), dashboard: bool = False
+    export_dir: Path,
+    out: Path,
+    regions: Sequence[RegionRequest] = (),
+    dashboard: bool = False,
+    allow_stale: bool = False,
 ) -> list[Path]:
     """Write the viewer for every exported map of `export_dir` into `out`; return the files written, sorted.
 
     Each of `regions` is outlined, with its anchor, on its map. A region of a map that was not exported is an error.
-    `dashboard` adds a link back to the dashboard page `index.html` beside it."""
+    `dashboard` adds a link back to the dashboard page `index.html` beside it.
+    `allow_stale` draws an export that other code wrote too."""
     names = exported_maps(export_dir)
     if not names:
         raise RegionError(f"{export_dir}: no exported maps ({MAP_SUFFIX} files)")
     unknown = sorted({r.map_name for r in regions} - set(names))
     if unknown:
         raise RegionError(f"{export_dir}: no exported map {', '.join(unknown)} for the regions asked")
-    sources = load_exported_sources(export_dir, names)
+    sources = load_exported_sources(export_dir, names, allow_stale=allow_stale)
     (out / DATA_FOLDER).mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
     for name in names:

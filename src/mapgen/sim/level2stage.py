@@ -31,6 +31,7 @@ import json
 import multiprocessing
 import time
 import weakref
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final, Literal
@@ -77,6 +78,7 @@ from mapgen.sim.level2policy import (
     token_width,
 )
 from mapgen.sim.map import SimMap
+from mapgen.sim.reach import stages_without_route
 from mapgen.sim.trainer import TrainConfig, TrainerError
 
 DISCOUNT_PER_SECOND: Final = 0.995
@@ -183,11 +185,26 @@ def _load(paths: tuple[str, ...]) -> dict[str, SimMap]:
     maps: dict[str, SimMap] = {}
     for p in paths:
         sim = load_sim_map(Path(p))
-        # A corpus folder holds `models/`, so the props block the hull; player clip blocks it too.
-        models = Path(p).parent.parent
-        mesh = sim.collision_mesh(models if (models / "models").is_dir() else None, player_clip=True)
+        # Props and player clip block the hull.
+        mesh = sim.collision_mesh(player_clip=True)
         maps[Path(p).stem] = with_hull_links(sim, mesh, sim_cache_dir())
     return maps
+
+
+def refuse_routeless_stages(maps: Mapping[str, SimMap], accepted: Mapping[str, Collection[int]]) -> None:
+    """Refuse maps with a stage whose objective no attacker can walk to, unless `accepted` names the stage: nobody
+    can take that objective, so every round that gets there stalls and the exam's full score is out of reach."""
+    cut = {
+        name: missing
+        for name, sim in sorted(maps.items())
+        if (missing := [k for k in stages_without_route(sim) if k not in accepted.get(name, ())])
+    }
+    if cut:
+        listed = "; ".join(f"{name} stage {', '.join(map(str, stages))}" for name, stages in cut.items())
+        raise TrainerError(
+            f"no route from the attackers' spawn to the objective (stages count from 0): {listed}. Fix the map, or "
+            f"name the stages this run accepts in level2_routeless_stages, for example {cut}"
+        )
 
 
 def _stock_paths(corpus: Path) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -399,7 +416,9 @@ class Level2Environment:
 
     def maps(self) -> tuple[dict[str, SimMap], dict[str, SimMap]]:
         if self._maps is None:
-            self._maps = (_load(self._paths[0]), _load(self._paths[1]))
+            train, hold = _load(self._paths[0]), _load(self._paths[1])
+            refuse_routeless_stages({**train, **hold}, self.config.level2_routeless_stages)
+            self._maps = (train, hold)
         return self._maps
 
     def _init(self) -> Any:

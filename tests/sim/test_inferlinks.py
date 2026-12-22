@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim.inferlinks import INFER_ENV, inference_enabled, with_inferred_walk_links
-from mapgen.sim.map import SimArea, SimEdge, SimMap, sim_map_document, visibility_matrix
+from mapgen.sim.inferlinks import with_inferred_walk_links
+from mapgen.sim.map import SimArea, SimEdge, SimMap, build_sim_map, sim_map_document, visibility_matrix
 from tests.sim.test_hull_clip import _box_mesh
 
+FIXTURES = Path(__file__).parents[1] / "fixtures"
 GROUND = (-400.0, -400.0, -20.0, 600.0, 400.0, 0.0)
 WALL = (45.0, -300.0, 0.0, 55.0, 300.0, 120.0)
 
@@ -85,9 +86,15 @@ def test_a_map_without_inferred_links_writes_no_inferred_field() -> None:
     assert "inferred" not in sim_map_document(sim)["edges"][0]  # ty: ignore[not-subscriptable]
 
 
-def test_inference_is_off_unless_the_environment_asks(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(INFER_ENV, raising=False)
-    assert not inference_enabled()
-    monkeypatch.setenv(INFER_ENV, "1")
-    assert inference_enabled()
-    assert replace(_map(_area(1, 0)), edges=()).inferred_link_count == 0
+def test_a_built_map_has_the_links_between_touching_areas() -> None:
+    sim = build_sim_map(FIXTURES / "fixture_checkpoint" / "fixture_checkpoint.bsp")
+    # Areas 1 and 2, and 1 and 3, touch on an open floor and have no nav connection.
+    assert _links(sim) == {(1, 2), (2, 1), (1, 3), (3, 1)}
+
+
+@pytest.mark.parametrize("kind", ["prop_faces", "clip_faces"])
+def test_a_prop_or_player_clip_between_touching_areas_leaves_them_unlinked(kind: str) -> None:
+    solid = _mesh(WALL)
+    marks = {kind: (solid.vertices[solid.faces][:, :, 2] > 0).any(axis=1)}
+    mesh = CollisionMesh(solid.vertices, solid.faces, **marks)
+    assert _links(with_inferred_walk_links(_map(_area(1, 0), _area(2, 100)), mesh)) == set()

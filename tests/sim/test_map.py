@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -14,8 +15,17 @@ from mapgen.analyze.output import dumps
 from mapgen.cli import main
 from mapgen.model.bsp_entities import merge_script_entities, read_bsp_entities
 from mapgen.model.mapscript import read_map_script
-from mapgen.model.nav import VISIBLE_AREA_DTYPE, Direction, NavArea, NavMesh, load_nav
-from mapgen.model.objectives import build_objective_graph
+from mapgen.model.nav import (
+    VISIBLE_AREA_DTYPE,
+    Direction,
+    HidingSpot,
+    HidingSpotFlag,
+    NavArea,
+    NavMesh,
+    load_nav,
+    with_light_intensity,
+)
+from mapgen.model.objectives import ObjectiveGraph, build_objective_graph
 from mapgen.sim.map import (
     SimArea,
     SimEdge,
@@ -28,6 +38,7 @@ from mapgen.sim.map import (
     read_sim_map,
     resolve_visibility,
     sim_map_document,
+    sim_map_from_parts,
     visibility_matrix,
     visibility_path,
     write_sim_map,
@@ -42,8 +53,10 @@ def test_every_nav_area_is_listed_with_connections_costs_and_visibility() -> Non
     sim = build_sim_map(BSP)
     assert [a.id for a in sim.areas] == sorted(a.id for a in nav.areas)
     expected_links = {(a.id, other) for a in nav.areas for d in Direction for other in a.connections[d]}
-    walked = {(e.source, e.target) for e in sim.edges}
+    walked = {(e.source, e.target) for e in sim.edges if not e.inferred}
     assert walked
+    # An inferred link joins areas the nav does not.
+    assert not {(e.source, e.target) for e in sim.edges if e.inferred} & expected_links
     assert walked <= expected_links
     assert all(e.distance > 0 and e.seconds > 0 for e in sim.edges)
     assert any(sim.visible_from(a.id) for a in nav.areas), "the fixture nav carries visibility"
@@ -176,7 +189,7 @@ def test_same_input_twice_writes_identical_bytes(tmp_path: Path) -> None:
     assert first.read_bytes() == second.read_bytes()
     assert visibility_path(first).read_bytes() == visibility_path(second).read_bytes()
     document = json.loads(first.read_bytes())
-    assert document["schema"] == {"name": "sim_map", "version": 13}
+    assert document["schema"] == {"name": "sim_map", "version": 14}
     assert "visibility" not in document
     nav_hash = hashlib.sha256((FIXTURE / "fixture_checkpoint.nav").read_bytes()).hexdigest()
     assert document["nav_sha256"] == nav_hash
@@ -249,3 +262,24 @@ def test_map_can_be_built_in_code() -> None:
     assert sim.graph()[1][2]["time"] == 0.3
     assert sim.sees(1, 2)
     assert not sim.sees(2, 1)
+
+
+def test_a_map_file_keeps_the_hiding_spots_and_the_corner_light_of_the_nav(tmp_path: Path) -> None:
+    nav = load_nav(BSP.with_suffix(".nav"))
+    lights = {nav.areas[0].id: (0.1, 0.2, 0.3, 0.4)}
+    spot = HidingSpot(1, (10.0, 20.0, 5.0), HidingSpotFlag.EXPOSED, None)
+    lit = with_light_intensity(nav, lights)
+    lit = replace(lit, areas=(replace(lit.areas[0], hiding_spots=(spot,)), *lit.areas[1:]))
+    sim = sim_map_from_parts("spots", lit, ObjectiveGraph("spots", None, (), ()))
+    back = read_sim_map(write_sim_map(replace(sim, nav_sha256="ab" * 32), tmp_path))
+    first = next(a for a in back.areas if a.id == nav.areas[0].id)
+    assert first.hiding_spots == ((10.0, 20.0, 5.0),)
+    assert first.hiding_spot_flags == (HidingSpotFlag.EXPOSED,)
+    assert first.corner_light == pytest.approx((0.1, 0.2, 0.3, 0.4))
+    # The other areas keep what the nav holds.
+    held = {a.id: a for a in nav.areas}
+    for area in (a for a in back.areas if a.id != nav.areas[0].id):
+        spots = [s.position for s in held[area.id].hiding_spots]
+        assert np.asarray(area.hiding_spots).reshape(-1, 3) == pytest.approx(np.asarray(spots).reshape(-1, 3), abs=1e-5)
+        assert area.hiding_spot_flags == tuple(s.flags for s in held[area.id].hiding_spots)
+        assert area.corner_light == pytest.approx(held[area.id].light_intensity, abs=1e-5)

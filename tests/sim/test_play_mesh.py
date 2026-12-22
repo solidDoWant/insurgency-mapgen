@@ -16,7 +16,7 @@ from mapgen.sim.regions import write_mesh
 from mapgen.sim.screen import load_sim_map
 from mapgen.sim.settings import Level0Knobs
 from mapgen.sim.workload import Scenario, objective_scenario
-from tests.sim.support import with_rays_like_nav
+from tests.sim.support import stamp_export, with_rays_like_nav
 from tests.sim.test_hullfield import _boxes
 
 FIXTURE_BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
@@ -100,6 +100,11 @@ def test_the_command_plays_on_the_mesh_saved_beside_the_map_and_warns_without_on
     assert WARNING in capsys.readouterr().err
     assert not links.exists()
     write_mesh(tmp_path / "ledge_map.simmesh.npz", LEDGE_MESH)
+    stamp_export(tmp_path, "ledge_map", "other code")
+    assert _command(target)[0] == 1
+    assert "other code built the export of ledge_map" in capsys.readouterr().err
+    assert _command(target, "--allow-stale-export")[0] == 0
+    stamp_export(tmp_path, "ledge_map")
     first = _command(target)
     assert first[0] == 0
     assert WARNING not in capsys.readouterr().err

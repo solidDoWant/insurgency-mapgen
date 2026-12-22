@@ -4,14 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.builderhash import running_builder
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies
 from mapgen.sim.level0hook import Level0Hook
-from mapgen.sim.map import SimMap
+from mapgen.sim.map import SimMap, source_stamp_path
 from mapgen.sim.settings import GameSettings, TrainingWaves
 
 # A world with nothing in it: no ray is ever blocked.
@@ -25,6 +27,12 @@ def with_rays_like_nav(sim: SimMap) -> SimMap:
 
 # The simulator cores the core and rule tests run on: the JAX core is the only one.
 BACKENDS = ("jax",)
+
+
+def stamp_export(folder: Path, name: str, builder: str | None = None) -> None:
+    """Mark the hand-made export of map `name` in `folder` as written by this code (or by the code `builder`)."""
+    stamp = {"builder": running_builder() if builder is None else builder}
+    source_stamp_path(folder / f"{name}.simmap.json").write_bytes(dumps(stamp))
 
 
 def new_batch(backend: str, sim: SimMap, agents: Sequence[AgentSpec], **settings: Any) -> Any:

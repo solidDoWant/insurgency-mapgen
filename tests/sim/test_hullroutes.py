@@ -40,6 +40,7 @@ from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, load_exported_sources, write_mesh
 from tests.model.test_navgraph import area as nav_area
 from tests.model.test_navgraph import mesh as nav_mesh
+from tests.sim.support import stamp_export
 from tests.sim.test_hull_clip import _box_mesh, _yard
 from tests.sim.test_hullfield import _field
 
@@ -122,6 +123,7 @@ def test_exported_region_sources_route_only_over_links_the_hull_passes(tmp_path:
     assert source.mesh is not None
     write_sim_map(source.sim, tmp_path)
     write_mesh(tmp_path / "yard_coop.simmesh.npz", source.mesh)
+    stamp_export(tmp_path, "yard_coop")
     sim = load_exported_sources(tmp_path, ["yard_coop"])["yard_coop"].sim
     assert set(THROUGH_CRATE) <= sim.blocked_links
     assert not sim.graph("human").has_edge(0, 5)

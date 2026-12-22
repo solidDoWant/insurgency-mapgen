@@ -275,3 +275,49 @@ def test_the_engagement_correction_scales_every_kill_rate_and_leaves_the_half_di
     base = EngagementParams()
     assert inputs.engagement.base_rate == tuple((w, v * correction) for w, v in base.base_rate)
     assert inputs.engagement.half_distance == base.half_distance
+
+
+def _shortcut_map(*, stock_bots: bool) -> SimMap:
+    """The defenders spawn in area 1. The nav leads to area 3 through area 2; an inferred link goes there directly."""
+    spots = {1: (0.0, 0.0), 2: (0.0, 600.0), 3: (600.0, 0.0), 4: (3000.0, 0.0)}
+    areas = tuple(
+        SimArea(
+            i,
+            (x, y, 0.0),
+            0,
+            ((x - 40, y - 40, 0), (x + 40, y - 40, 0), (x + 40, y + 40, 0), (x - 40, y + 40, 0)),
+            None,
+        )
+        for i, (x, y) in spots.items()
+    )
+    lengths = {(1, 2): 600.0, (2, 3): 849.0, (3, 4): 2400.0}
+    nav = [SimEdge(a, b, d, d / 220, "walk") for (s, t), d in lengths.items() for a, b in ((s, t), (t, s))]
+    added = [SimEdge(a, b, 600.0, 600 / 220, "walk", stock_bots, True) for a, b in ((1, 3), (3, 1))]
+    stage = SimStage(
+        0,
+        SimObjective("capture_zone", (600.0, 0.0, 0.0), (3,)),
+        SimZone("a", ATTACK, ((3000.0, 0.0, 0.0),), (4,)),
+        SimZone("d", DEFEND, ((0.0, 0.0, 0.0),), (1,)),
+    )
+    sees: dict[int, list[int]] = {i: [] for i in spots}
+    return with_rays_like_nav(
+        SimMap("shortcut", ATTACK, areas, (*nav, *added), visibility_matrix(list(spots), sees), (stage,))
+    )
+
+
+@pytest.mark.parametrize("stock_bots", [False, True])
+def test_a_stock_bot_walks_the_nav_way_round_and_never_an_inferred_link(stock_bots: bool) -> None:
+    # The second case is the control: the same link opened to stock bots is the way they take.
+    sim = _shortcut_map(stock_bots=stock_bots)
+    agents = [AgentSpec(ATTACK, ((4,),)), *(AgentSpec(DEFEND, ((1,),)) for _ in range(3))]
+    policies = stock_policies(sim, attackers=ATTACK, defenders=DEFEND)
+    batch = JaxBatch(sim, agents, seed=3, rounds=4, time_limit=20.0, hooks=(policies,), ends_on_arrival=False)
+    steps = set()
+    before = batch.area_ids[:, 1:]
+    for _ in range(100):
+        batch.step()
+        now = batch.area_ids[:, 1:]
+        steps |= set(zip(before.ravel().tolist(), now.ravel().tolist(), strict=True))
+        before = now
+    assert ((1, 3) in steps) is stock_bots
+    assert ((1, 2) in steps and (2, 3) in steps) or stock_bots

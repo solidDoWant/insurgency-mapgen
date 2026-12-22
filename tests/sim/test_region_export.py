@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ast
+import json
 import re
 import shutil
 from collections.abc import Callable
@@ -13,7 +15,12 @@ import pytest
 from srctools.bsp import BSP
 
 from mapgen.cli import main
+from mapgen.hashing import file_sha256
 from mapgen.sim import hullroutes
+from mapgen.sim import map as sim_map_module
+from mapgen.sim import regions as regions_module
+from mapgen.sim.builderhash import BUILDER_MODULES, builder_hash, module_text
+from mapgen.sim.map import SimMap, build_sim_map, cached_sim_map, sim_cache_dir, source_stamp_path
 from mapgen.sim.regions import Region, RegionError, export_sources, load_exported_sources, load_sources, sample_regions
 
 FIXTURES = Path(__file__).parents[1] / "fixtures"
@@ -282,3 +289,90 @@ def test_bad_face_materials_in_an_export_are_refused(
     np.savez(path, **arrays)
     with pytest.raises(RegionError, match=message):
         load_exported_sources(out, [NAME])
+
+
+def _other_text(module: str) -> bytes:
+    """The builder's code with one constant changed."""
+    text = module_text(module)
+    if module != "mapgen.sim.ground":
+        return text
+    assert b"SNAP_LIMIT: Final = 128.0" in text
+    return text.replace(b"SNAP_LIMIT: Final = 128.0", b"SNAP_LIMIT: Final = 129.0")
+
+
+def test_a_changed_constant_of_the_builder_changes_the_stamp_and_builds_a_kept_map_again(
+    corpus: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bsp = corpus / NAME / f"{NAME}.bsp"
+    built: list[Path] = []
+
+    def build(path: Path) -> SimMap:
+        built.append(path)
+        return build_sim_map(path)
+
+    first = cached_sim_map(bsp, sim_cache_dir(), build)
+    again = cached_sim_map(bsp, sim_cache_dir(), build)
+    assert (first[1], again[1], len(built)) == (False, True, 1)
+    changed = builder_hash(_other_text)
+    assert changed != builder_hash()
+    monkeypatch.setattr(sim_map_module, "running_builder", lambda: changed)
+    assert not cached_sim_map(bsp, sim_cache_dir(), build)[1]
+    assert len(built) == 2
+
+
+def test_an_export_of_other_code_is_refused_unless_a_measurement_allows_it(
+    tmp_path: Path, corpus: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "out"
+    export_sources(corpus, out, [NAME])
+    stamp = source_stamp_path(out / f"{NAME}.simmap.json")
+    held = json.loads(stamp.read_text(encoding="utf-8"))
+    assert held["bsp_sha256"] == file_sha256(corpus / NAME / f"{NAME}.bsp")
+    load_exported_sources(out, [NAME])
+    monkeypatch.setattr(regions_module, "running_builder", lambda: "other code")
+    with pytest.raises(RegionError, match="export-regions"):
+        load_exported_sources(out, [NAME])
+    assert NAME in load_exported_sources(out, [NAME], allow_stale=True)
+    monkeypatch.undo()
+    stamp.unlink()  # an export from before the stamp
+    with pytest.raises(RegionError, match=f"built the export of {NAME}"):
+        load_exported_sources(out, [NAME])
+
+
+# The modules the builder imports that decide nothing in a map file, its mesh or its hull links.
+NOT_BUILDER = {
+    "mapgen.analyze": "the analyzer registry",
+    "mapgen.analyze.output": "the JSON writer: the file formats have versions",
+    "mapgen.atomic": "writes files",
+    "mapgen.corpus": "the name of the corpus folder",
+    "mapgen.hashing": "hashes files",
+    "mapgen.memory": "memory limits",
+    "mapgen.sim": "the package",
+    "mapgen.sim.builderhash": "the hash itself",
+    "mapgen.sim.limits": "constants of the motor; `RUN_SPEED` is in the hash",
+    "mapgen.sim.settings": "game settings",
+    "mapgen.sim.setuptiming": "timings",
+    "mapgen.sim.startup": "progress lines",
+    "mapgen.sim.theater_values": "the speeds taken from it are in the hash",
+    "mapgen.sim.walks": "walk tables of a finished map",
+    "mapgen.workerpool": "processes",
+}
+
+
+def test_every_module_a_builder_module_imports_is_in_the_hash_or_named_as_no_part_of_it() -> None:
+    found = set()
+    for module in BUILDER_MODULES:
+        for node in ast.walk(ast.parse(module_text(module))):
+            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("mapgen"):
+                found |= {name for a in node.names if resolves(name := f"{node.module}.{a.name}")} or {node.module}
+            elif isinstance(node, ast.Import):
+                found |= {a.name for a in node.names if a.name.startswith("mapgen.")}
+    assert found - set(BUILDER_MODULES) - set(NOT_BUILDER) == set()
+
+
+def resolves(module: str) -> bool:
+    try:
+        module_text(module)
+    except OSError:
+        return False
+    return True
