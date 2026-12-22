@@ -18,7 +18,7 @@ import pytest
 
 import tests.sim.parity_world as world
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import breakage, hullfield, jumping
+from mapgen.sim import breakage, hullfield, jumping, roundfield
 from mapgen.sim.breakage import Breakables, Fact
 from mapgen.sim.constants import TICK
 from mapgen.sim.hullfield import HullField
@@ -288,6 +288,29 @@ def test_an_exported_map_without_its_file_plays_with_whole_windows_and_says_so_o
         assert field is not None
         assert breakage.breakables_in(field) is None
     assert caplog.text.count("nothing on this map breaks") == 1
+
+
+def _of_health(health: float | None) -> HullField:
+    """The field of the yard with a window of `health` (None: nothing breaks it)."""
+    source = _source(WINDOW)
+    assert source.mesh is not None
+    marks = {"glass_faces": source.mesh.glass_faces, "pane_faces": source.mesh.pane_faces}
+    mesh = CollisionMesh(source.mesh.vertices, source.mesh.faces, **marks)
+    mesh = breakage.with_facts(source.sim, mesh, {WINDOW.entity: Fact(health, True)})
+    field = map_world(source.sim, mesh).hull_field
+    assert field is not None
+    return field
+
+
+def test_the_field_for_rounds_and_the_breakables_agree_on_which_glass_breaks() -> None:
+    breaks, never = _of_health(5.0), _of_health(None)
+    # Glass that never breaks takes power from every round. A pane that breaks is in the table of breakables instead.
+    assert breakage.breakables_in(breaks) is not None
+    assert breakage.breakables_in(never) is None
+    for field, clear in ((breaks, False), (never, True)):
+        rounds = roundfield.solids_of(field)
+        assert rounds is not field, "the field for rounds is lost"
+        assert roundfield.has_clear(rounds) is clear
 
 
 def test_the_file_of_a_map_belongs_to_one_mesh(tmp_path: Path) -> None:
