@@ -2108,6 +2108,7 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     angles[1] = 0.0;
     angles[2] = 0.0;
     DamageTargetView(client, angles);
+    DamageTargetButtons(client, buttons);
     SuppressionTargetView(client, angles);
     CombatOtherCmd(client, buttons, vel, angles);
     if (client == g_measureClient && g_measureState != MEASURE_DONE && CombatKind(g_tryKind[g_measureTry]))

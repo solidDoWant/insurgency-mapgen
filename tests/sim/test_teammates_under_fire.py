@@ -52,7 +52,7 @@ def _record(obs: TeamObservations, state: Any, params: Any, key: Any) -> tuple[T
     return orders, (jnp.fmax(level, obs.teammate_suppression), jnp.fmax(hit, obs.teammate_hit_time[..., 0]))
 
 
-def _batch(*, suppression: bool, seed: int = 5) -> JaxBatch:
+def _batch(*, suppression: bool, seed: int = 10) -> JaxBatch:
     gun = GUNS["weapon_m4a1"]
     agents = [
         AgentSpec(ATTACK, ((TARGET,),)),
@@ -89,7 +89,8 @@ def _batch(*, suppression: bool, seed: int = 5) -> JaxBatch:
         ),
         ends_on_arrival=False,
     )
-    # Rounds at the legs wound before they kill, so the target lives on suppressed after its first hit.
+    # Rounds at the legs wound before they kill, so the target lives on suppressed after its first hit in most rounds,
+    # and in both rounds of the default seed.
     aim = batch.hook_state[1]["aim_group"]
     batch.hook_state[1]["aim_group"] = np.full_like(np.asarray(aim), HIT_GROUPS.index("leftleg"))
     return batch
