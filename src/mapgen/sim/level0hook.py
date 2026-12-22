@@ -95,6 +95,7 @@ from mapgen.sim.level0env import (
     eye_height,
     is_crouched,
     is_prone,
+    ladder_face_directions,
     leaned_points,
 )
 from mapgen.sim.level0io import (
@@ -133,6 +134,7 @@ from mapgen.sim.level0order import (
     with_use,
 )
 from mapgen.sim.level0orderinput import with_area_move_point
+from mapgen.sim.map import LADDER_REACH
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
 from mapgen.sim.policy import STANCES, TeamOrders
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
@@ -806,7 +808,7 @@ class Level0Hook:
             (jnp.bool_(False), jnp.zeros(3, jnp.float32), jnp.int32(-1)) if self.pickups else None,
         )
         one_queue = order_queue(idle, math.ceil(self.latency))
-        self._ladders = _ladder_tables(batch)
+        self._ladders, self._ladder_aims = _ladder_tables(batch)
         # On the device, so it is an input of the tick like the ladder tables.
         self._water = jnp.asarray(water.batch_table(batch.sim_map.water))
         # What a respawned bot starts from again: a fresh motor (at its new place), carry and order queue.
@@ -1308,6 +1310,15 @@ class Level0Hook:
             )
             eyes = point[s] + jnp.asarray([0.0, 0.0, STAND_EYE_HEIGHT], jnp.float32)
             idles = idles._replace(has_aim_point=remembered[s], aim_point=eyes)
+        if self._ladders is not None:
+            # A straight walk to the area at the other end of a ladder may pass the ladder by: it walks to the foot.
+            rows = (self._ladders.areas == here[:, None]) & (self._ladders.links[:, 0] == area[:, None])
+            # At the other end it walks on to the area.
+            rise = core["positions"][s][:, None, 2] - self._ladders.ends[:, 0, 0, 2]
+            rows = rows & (area >= 0)[:, None] & (jnp.abs(rise) <= STEP_HEIGHT)
+            foot = self._ladder_aims[jnp.argmax(rows, axis=-1)]
+            takes = rows.any(axis=-1)
+            idles = idles._replace(has_move_point=takes, move_point=jnp.where(takes[:, None], foot, 0.0))
         return idles._replace(
             speed=jnp.where(fast, SPRINT_SPEED, idles.speed),
             # No area is -1, which as an index would read the last row.
@@ -1675,29 +1686,38 @@ class _Same:
         return id(self.held)
 
 
-def _ladder_tables(batch: JaxBatch) -> EpisodeLadders | None:
-    """The batch's ladder edges as level 0 reads them (`EpisodeLadders`): per area, a slot for each ladder edge
-    that starts there, with the edge's foot and top and the area at its other end. `None` on a map with no ladder."""
+def _ladder_tables(batch: JaxBatch) -> tuple[EpisodeLadders | None, Any]:
+    """The batch's ladder edges as level 0 reads them (`EpisodeLadders`): one row for each, with the edge's foot and
+    top, the area it starts in and the area at its other end; and the `_ladder_aims` of the rows. `None` for both on a
+    map with no ladder."""
     ladder = np.asarray(batch._ladder)
     if not ladder.any():
-        return None
-    source, target = np.asarray(batch._source)[ladder], np.asarray(batch._target)[ladder]
-    points = np.asarray(batch._points)[ladder][:, 1:3]
-    areas = np.asarray(batch._centers).shape[0]
-    order = np.argsort(source, kind="stable")
-    source, target, points = source[order], target[order], points[order]
-    slot = np.arange(len(source)) - np.searchsorted(source, source)
-    ends = np.full((areas, int(slot.max()) + 1, 2, 3), np.nan, np.float32)
-    links = np.full(ends.shape[:2], -1, np.int32)
-    ends[source, slot], links[source, slot] = points, target
-    return EpisodeLadders(
+        return None, None
+    count = int(ladder.sum())
+    ends = np.full((batch.size(count), 1, 2, 3), np.nan, np.float32)
+    links, areas = np.full(ends.shape[:2], -1, np.int32), np.zeros(len(ends), np.int32)
+    ends[:count, 0] = np.asarray(batch._points)[ladder][:, 1:3]
+    links[:count, 0], areas[:count] = np.asarray(batch._target)[ladder], np.asarray(batch._source)[ladder]
+    ladders = EpisodeLadders(
         jnp.asarray(ends),
         jnp.asarray(links),
+        jnp.asarray(areas),
         jnp.asarray(batch._rects),
         jnp.asarray(batch._centers),
-        jnp.int32(areas),
+        jnp.int32(np.asarray(batch._centers).shape[0]),
         jnp.float32(TICK),
     )
+    return ladders, _ladder_aims(ladders)
+
+
+def _ladder_aims(ladders: EpisodeLadders) -> Any:
+    """R x 3: where a scripted bot walks to take each ladder of `ladders`, `LADDER_REACH` past its foot into its face.
+    A bot that comes from any side then moves into the face when it reaches the foot."""
+    rows = jnp.arange(ladders.areas.shape[0])
+    faces = jax.vmap(
+        lambda k: ladder_face_directions(ladders.bounds, ladders.areas[k], ladders.links[k], ladders.centers)[0]
+    )(rows)
+    return ladders.ends[:, 0, 0].at[:, :2].add(LADDER_REACH * faces)
 
 
 def on_nav(xy: Any, here: Any, ahead: Any) -> Any:

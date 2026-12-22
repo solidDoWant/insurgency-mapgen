@@ -4813,12 +4813,13 @@ def ladder_face_directions(bounds: jax.Array, here: jax.Array, far: jax.Array, c
 
 
 class EpisodeLadders(NamedTuple):
-    """The ladders of one map as `climb_on_ladders` reads them: `ends` A x D x 2 x 3 (each area's ladder slots:
-    foot and top, NaN for an unused slot), `links` A x D (the area at each slot's other end), `bounds` A x 4,
-    `centers` A x 3, `area_count` (the areas in use) and `dt` (the step in seconds)."""
+    """The ladders of one map as `climb_on_ladders` reads them: `ends` R x D x 2 x 3 (each row is one area's ladder
+    slots: foot and top, NaN for an unused slot), `links` R x D (the area at each slot's other end), `areas` R (each
+    row's area), `bounds` A x 4, `centers` A x 3, `area_count` (the areas in use) and `dt` (the step in seconds)."""
 
     ends: jax.Array
     links: jax.Array
+    areas: jax.Array
     bounds: jax.Array
     centers: jax.Array
     area_count: jax.Array
@@ -4837,6 +4838,7 @@ def climb_ladders(  # noqa: PLR0917 - mapped over the bots by position
     ladders = EpisodeLadders(
         state.ladder_ends[state.map_id],
         state.links[state.map_id],
+        jnp.arange(state.links.shape[1]),
         state.bounds[state.map_id],
         episode_centers(state),
         state.area_count,
@@ -4858,19 +4860,19 @@ def climb_on_ladders(  # noqa: PLR0917 - mapped over the bots by position
     """The bots (N x 3 `positions`, where the mover put them this step) with the ladders of one map (`state`)
     applied, and their new `climb_link` and `climb_time`.
 
-    A bot not on a ladder mounts a ladder link of its area when it is within `LADDER_REACH` of the link's foot (in
-    x and y, and less than a stair step above or below it), its route takes it (`ahead`, the point of its route
-    it heads for) to the area at the link's other end, and it moves (`going`, toward `heading`) within
-    `MOUNT_COSINE` of the ladder's face (`ladder_faces`), from the near side of the foot or within the hull's
-    half width past it (its hull still touches the ladder), and only standing (`crouched` False). It then
+    A bot not on a ladder mounts a ladder link when it is within `LADDER_REACH` of the link's foot (in x and y, and
+    less than a stair step above or below it; the nearest such foot counts), its route takes it
+    (`ahead`, the point of its route it heads for) to the area at the link's other end, and it moves (`going`,
+    toward `heading`) within `MOUNT_COSINE` of the ladder's face (`ladder_faces`), from the near side of the foot or
+    within the hull's half width past it (its hull still touches the ladder), and only standing (`crouched` False). It
+    then
     stands at the foot for the mount time, moves straight up or down at `LADDER_SPEED`, stands at the far end
     for the dismount time, and steps off there: the next step the motor moves it from the far end. The step it
     steps off counts the time it has been on the ladder."""
-    ends = state.ends  # A x D x 2 x 3
-    links = state.links
-    degree = links.shape[1]
+    links = state.links.reshape(-1)
+    degree = state.links.shape[1]
     centers, count = state.centers, state.area_count
-    flat_ends = ends.reshape(-1, 2, 3)
+    flat_ends = state.ends.reshape(-1, 2, 3)
 
     def one(  # noqa: PLR0917 - mapped over the bots by position
         position: jax.Array,
@@ -4881,28 +4883,28 @@ def climb_on_ladders(  # noqa: PLR0917 - mapped over the bots by position
         route_point: jax.Array,
         crouch: jax.Array,
     ) -> Any:
-        here = _area_of(centers, count, position)
-        foot = ends[here, :, 0]
-        offset = position - foot
-        near = (jnp.linalg.norm(offset[:, :2], axis=-1) <= LADDER_REACH) & (jnp.abs(offset[:, 2]) <= STEP_HEIGHT)
-        # The ladder's far area: its route takes it there and it moves into the ladder, on the near side of the
-        # foot, as the game mounts it. Where the move point's nearest area lies does not matter.
-        far = links[here]
-        face = ladder_face_directions(state.bounds, here, far, centers)
+        # The ladder whose foot the bot is at and whose far area its route goes to. The bot's own area does not count:
+        # at the edge of a large area the nearest centre is that of a small area beside it.
+        offsets = position - flat_ends[:, 0]
+        reach = jnp.linalg.norm(offsets[:, :2], axis=-1)
+        near = (reach <= LADDER_REACH) & (jnp.abs(offsets[:, 2]) <= STEP_HEIGHT)  # False for a NaN foot
+        takes = (links >= 0) & (links == _area_of(centers, count, route_point))
+        found = near & takes
+        slot = jnp.argmin(jnp.where(found, reach, jnp.inf))
+        # It moves into the ladder, on the near side of the foot, as the game mounts it. Where the move point's nearest
+        # area lies does not matter.
+        face = ladder_face_directions(state.bounds, state.areas[slot // degree], links[slot][None], centers)[0]
         heading_xy = (point - position)[:2]
-        along = face @ heading_xy
-        facing = along >= MOUNT_COSINE * jnp.linalg.norm(heading_xy)
-        facing = facing & (jnp.linalg.norm(heading_xy) > 0.0) & (far >= 0) & ~crouch
-        approaching = jnp.sum(offset[:, :2] * face, axis=-1) <= hullfield.HULL_HALF_WIDTH
-        takes = far == _area_of(centers, count, route_point)
-        mounts = near & facing & takes & approaching & ~jnp.isnan(foot[:, 0]) & wants & (link < 0)
-        slot = jnp.argmax(mounts)
-        link = jnp.where(jnp.any(mounts), here * degree + slot, link)
+        facing = face @ heading_xy >= MOUNT_COSINE * jnp.linalg.norm(heading_xy)
+        facing = facing & (jnp.linalg.norm(heading_xy) > 0.0) & ~crouch
+        approaching = offsets[slot, :2] @ face <= hullfield.HULL_HALF_WIDTH
+        mounts = found[slot] & facing & approaching & wants & (link < 0)
+        link = jnp.where(mounts, slot, link)
         on = link >= 0
         bottom, top = flat_ends[jnp.maximum(link, 0), 0], flat_ends[jnp.maximum(link, 0), 1]
         # The step it mounts starts its time on the ladder; each later step adds one step's time.
         # Steps are counted whole, so the step it leaves on is `ladder_steps`, the count `_timed_arc` allows.
-        steps = jnp.where(on & jnp.any(mounts), 0, jnp.where(on, time + 1, 0)).astype(jnp.int32)
+        steps = jnp.where(on & mounts, 0, jnp.where(on, time + 1, 0)).astype(jnp.int32)
         mount, climb, _ = ladder_seconds(bottom, top)
         share = jnp.clip((steps * state.dt - mount) / jnp.maximum(climb, 1e-6), 0.0, 1.0)
         at = bottom + (top - bottom) * share
