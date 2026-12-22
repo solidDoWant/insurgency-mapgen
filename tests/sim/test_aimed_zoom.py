@@ -13,7 +13,7 @@ import pytest
 from mapgen.analyze.output import dumps
 from mapgen.sim import loadout
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.aimed_zoom import AimedZoomError, aimed_fov, document, load, zoom_factor
+from mapgen.sim.aimed_zoom import ZOOM_FILE, AimedZoomError, aimed_fov, document, load, zoom_factor
 from mapgen.sim.features import Features
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
@@ -185,11 +185,11 @@ def test_a_played_magnified_optic_zooms_more_than_iron_sights() -> None:
     assert zoom[0] > 4 * zoom_factor(plain.primary)
 
 
-def _played(optic: str, **extra: Any) -> Played:
-    """Three marksmen with `optic` against three insurgents with iron sights, on the fixture map."""
+def _prepared(optic: str, **extra: Any) -> Played:
+    """Three marksmen with `optic` against three insurgents with iron sights, on the fixture map, not yet played."""
     sim = load_sim_map(BSP)
     marksman = replace(loadout.kit("template_designated_marksman_security"), optic=optic)
-    played = prepare(
+    return prepare(
         sim,
         lambda agents: scripted_policies(sim, attackers=ATTACK, defenders=DEFEND),
         attackers=3,
@@ -200,6 +200,10 @@ def _played(optic: str, **extra: Any) -> Played:
         loadouts=[marksman] * 3 + [loadout.kit("template_fighter_insurgent")] * 3,
         **extra,
     )
+
+
+def _played(optic: str, **extra: Any) -> Played:
+    played = _prepared(optic, **extra)
     played.batch.run()
     return played
 
@@ -214,6 +218,25 @@ def test_only_a_magnified_optic_gets_the_zoom_by_default() -> None:
     assert _engagement(_played("optic_elcan")).aimed_zoom == (scoped,) * 3 + (1.0,) * 3
     assert _engagement(_played("optic_eotech")).aimed_zoom is None
     assert _engagement(_played("none")).aimed_zoom is None
+
+
+def test_preparing_rounds_reads_the_zoom_file_at_most_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    reads: list[Path] = []
+    read_text = Path.read_text
+
+    def counted(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path == ZOOM_FILE:
+            reads.append(path)
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counted)
+    load()
+    assert len(reads) == 1  # the counter sees a read of the file
+    reads.clear()
+    for _ in range(2):
+        assert _engagement(_prepared("optic_elcan", aimed_zoom=True)).aimed_zoom is not None
+    # None when an earlier test in this process already read it.
+    assert len(reads) <= 1
 
 
 def test_a_magnified_optic_changes_the_played_round_and_a_red_dot_does_not() -> None:

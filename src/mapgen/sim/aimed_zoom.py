@@ -22,6 +22,7 @@ import json
 import math
 import sys
 from collections.abc import Mapping
+from functools import cache
 from pathlib import Path
 from typing import Final
 
@@ -90,6 +91,12 @@ def load(path: Path = ZOOM_FILE) -> dict[str, object]:
     return loaded
 
 
+@cache
+def _committed() -> Mapping[str, object]:
+    """The values of `ZOOM_FILE`, read once in a process: a round asks for them for each agent. Do not change them."""
+    return load()
+
+
 def aimed_fov(base: float, delta: float) -> float:
     """The player's FOV with the sights fully up: `base` plus `delta` (``fov_plr_ironsight``) scaled by
     base / 90 when `base` is below 90."""
@@ -100,7 +107,7 @@ def aimed_fov(base: float, delta: float) -> float:
 def magnifies(optic: str, values: Mapping[str, object] | None = None) -> bool:
     """Whether `optic` is a magnified optic: its theater scope FOV is above 0. Iron sights ("none") and red dots are
     not."""
-    values = load() if values is None else values
+    values = _committed() if values is None else values
     scopes = values["scopes"]
     scope = scopes.get(optic) if isinstance(scopes, Mapping) else None
     return scope is not None and float(scope["value"]) > 0
@@ -115,7 +122,7 @@ def zoom_factor(
     """How many times longer the half distance is while `weapon` is aimed: tan(base / 2) / tan(aimed / 2).
     A magnified `optic` sets the aimed FOV to its scope FOV. Otherwise a weapon the theater gives no
     ``fov_plr_ironsight`` (grenades, knives) has factor 1."""
-    values = load() if values is None else values
+    values = _committed() if values is None else values
     scopes, weapons = values["scopes"], values["weapons"]
     scope = scopes.get(optic) if isinstance(scopes, Mapping) else None
     cell = weapons.get(weapon) if isinstance(weapons, Mapping) else None
