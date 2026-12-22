@@ -288,6 +288,15 @@ def test_the_game_s_other_bots_are_killed_before_and_during_the_watch() -> None:
         assert "BotFireHold(bot)" in _function(source, held)
 
 
+def test_a_gun_that_stays_empty_is_filled_after_the_wait_and_not_during_a_reload() -> None:
+    source = _source()
+    assert re.search(r"^#define BOT_FIRE_DRY 4\.0$", source, re.M)
+    fill = _function(source, "BotFireSample")
+    # The clock starts again with each round in the magazine and with each reload.
+    assert _in_order(fill, "InReload(gun)", "g_botFireDryAt = -1.0;", "g_botFireDryAt = now;", "BOT_FIRE_DRY)")
+    assert _in_order(fill.partition("BOT_FIRE_DRY)")[2], "AmmoLoad(bot, gun);", "MeasureMaxClip(gun)")
+
+
 def test_shots_and_hits_are_counted_from_the_bot_alone() -> None:
     source = _source()
     assert "client != g_botFireClient" in _function(source, "BotFireWeaponFire")

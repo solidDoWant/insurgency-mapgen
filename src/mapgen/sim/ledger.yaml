@@ -88,7 +88,7 @@ rows:
   - id: move.weight
     rule: Kit weight changes acceleration and friction a little.
     source: placeholder
-    value: "weight tables of the theater, played only behind the `weight_motion` switch, which is off"
+    value: "weight tables of the theater, played only behind the `weight_motion` switch, which is off. Measured: a stop from a full run takes 0.44 s and 29.5 units with the m4a1, 0.39 s and 27.0 units with the m1014 (`movement.*.stop.release` in `tests/fixtures/engine_golden.json`)."
     implemented_at: []
     engine_check: none
     parity_case: none
@@ -767,7 +767,7 @@ rows:
   - id: w4.weapon_lowering
     rule: "The weapon is lowered while sprinting, sliding or with a wall within reach, and it cannot fire until it is raised."
     source: measured
-    value: "raise time 0.2 s. The game also lowers it on a jump, a prone change and a crawl. The simulator does not."
+    value: "raise time 0.2 s. The game also lowers it on a jump, a prone change and a crawl. The simulator does not. Measured: a player who holds fire while crawling stops at once, and the first round leaves after 0.22 s (`movement.weapon_m4a1.crawl_fire`)."
     implemented_at: [mapgen.sim.jaxmotor.motor_step]
     engine_check: none
     parity_case: none
@@ -1496,7 +1496,7 @@ rows:
   - id: gun.sights_up
     rule: "Sights up is an action: it takes time to raise, slows movement and changes spread and recoil."
     source: not_modelled
-    value: "not an action. Only the zoom factor of the calibration path exists. In the engine, a sideways step with the sights up is measured at 0.6 of its hip speed in each gait: run 61.2, crouched run 38.8, walk 28.8, crouched walk 16.5 (`sights_speed.side` in `tests/fixtures/engine_golden.json`)."
+    value: "not an action. Only the zoom factor of the calibration path exists. In the engine, a sideways step with the sights up is measured at 0.6 of its hip speed in each gait: run 61.2, crouched run 38.8, walk 28.8, crouched walk 16.5 (`sights_speed.side` in `tests/fixtures/engine_golden.json`). A run forward is measured at 102 (`movement.weapon_m4a1.sights`)."
     implemented_at: []
     engine_check: none
     parity_case: none

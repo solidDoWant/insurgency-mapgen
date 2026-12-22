@@ -476,7 +476,7 @@ The bot-fire tries measure how suppression changes the fire of a stock Insurgent
 
 1. The plugin gives the bot the gun and the difficulty of the run and puts it in the dark light room, out of sight of the puppet. The bot waits there for 32 game seconds. A bot forgets an enemy after 30 seconds, so it must find the puppet again.
 2. The plugin fills the magazines, puts the bot on the damage lane south of the puppet, turned to it, and starts the clock. Nothing stands between them.
-3. For 60 game seconds, the plugin writes the level of the bot at each tick and removes its movement input. The bot chooses its aim, its shots and its stance. After each reload, the plugin fills the magazines again.
+3. For 60 game seconds, the plugin writes the level of the bot at each tick and removes its movement input. The bot chooses its aim, its shots and its stance. After each reload, the plugin fills the magazines again. A held bot mostly does not reload, so the plugin also fills a gun that is empty for 4 game seconds.
 4. The `bot_fire` line gives the shots, the hits, the first shot and the stances. Each shot also has a `bot_shot` line.
 
 The game adds more Insurgent bots to each run. The plugin kills them during the rest and the watch, so that only one bot fights.

@@ -381,6 +381,76 @@
       "tolerance": 8
     },
     {
+      "expected": 14.0,
+      "name": "bot_fire.burst_rounds",
+      "reason": "operator run build-01MAES290FSDFNR9VHEB2358JC of the bot-fire step (weapon_akm, difficulty 1): the median rounds of a burst, 13 to 15 at each distance and suppression level; the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 1.0
+    },
+    {
+      "expected": 2.203,
+      "name": "bot_fire.level_0.first_shot",
+      "reason": "operator runs build-01MAEQXZ5GZ451XBM225QQ8P2P, build-01MAEQY7XXB4KSW8342M0GFT01 and build-01MAES290FSDFNR9VHEB2358JC of the bot-fire step (weapon_akm, difficulty 1, 6 tries at each of 500, 1000 and 2000 units): the median of the seconds to the first shot, with a try without a shot as the longest. Random: single tries go from 1.3 s to none at all, so the tolerance is half of the value; the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 1.101
+    },
+    {
+      "expected": 0.091,
+      "name": "bot_fire.level_0.hits_per_shot",
+      "reason": "operator runs build-01MAEQXZ5GZ451XBM225QQ8P2P, build-01MAEQY7XXB4KSW8342M0GFT01 and build-01MAES290FSDFNR9VHEB2358JC of the bot-fire step (weapon_akm, difficulty 1, 6 tries at each of 500, 1000 and 2000 units): the hits for each shot over all tries. Random: the tolerance is a quarter of the value, because the shares of single tries differ more than their shots alone explain; the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 0.0227
+    },
+    {
+      "expected": 0.167,
+      "name": "bot_fire.level_0.standing_tries",
+      "reason": "operator runs build-01MAEQXZ5GZ451XBM225QQ8P2P, build-01MAEQY7XXB4KSW8342M0GFT01 and build-01MAES290FSDFNR9VHEB2358JC of the bot-fire step (weapon_akm, difficulty 1, 6 tries at each of 500, 1000 and 2000 units): the share of the tries in which the bot stood for most of the 60 s. Random: the tolerance is two standard errors, and at least one try; the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 0.176
+    },
+    {
+      "expected": 6.226,
+      "name": "bot_fire.level_100.first_shot",
+      "reason": "operator runs build-01MAEQXZ5GZ451XBM225QQ8P2P, build-01MAEQY7XXB4KSW8342M0GFT01 and build-01MAES290FSDFNR9VHEB2358JC of the bot-fire step (weapon_akm, difficulty 1, 6 tries at each of 500, 1000 and 2000 units): the median of the seconds to the first shot, with a try without a shot as the longest. Random: single tries go from 1.3 s to none at all, so the tolerance is half of the value; the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 3.113
+    },
+    {
+      "expected": 0.0884,
+      "name": "bot_fire.level_100.hits_per_shot",
+      "reason": "operator runs build-01MAEQXZ5GZ451XBM225QQ8P2P, build-01MAEQY7XXB4KSW8342M0GFT01 and build-01MAES290FSDFNR9VHEB2358JC of the bot-fire step (weapon_akm, difficulty 1, 6 tries at each of 500, 1000 and 2000 units): the hits for each shot over all tries. Random: the tolerance is a quarter of the value, because the shares of single tries differ more than their shots alone explain; the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 0.0221
+    },
+    {
+      "expected": 1.0,
+      "name": "bot_fire.level_100.standing_tries",
+      "reason": "operator runs build-01MAEQXZ5GZ451XBM225QQ8P2P, build-01MAEQY7XXB4KSW8342M0GFT01 and build-01MAES290FSDFNR9VHEB2358JC of the bot-fire step (weapon_akm, difficulty 1, 6 tries at each of 500, 1000 and 2000 units): the share of the tries in which the bot stood for most of the 60 s. Random: the tolerance is two standard errors, and at least one try; the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 0.056
+    },
+    {
+      "expected": 3.64,
+      "name": "bot_fire.level_50.first_shot",
+      "reason": "operator runs build-01MAEQXZ5GZ451XBM225QQ8P2P, build-01MAEQY7XXB4KSW8342M0GFT01 and build-01MAES290FSDFNR9VHEB2358JC of the bot-fire step (weapon_akm, difficulty 1, 6 tries at each of 500, 1000 and 2000 units): the median of the seconds to the first shot, with a try without a shot as the longest. Random: single tries go from 1.3 s to none at all, so the tolerance is half of the value; the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 1.82
+    },
+    {
+      "expected": 0.0742,
+      "name": "bot_fire.level_50.hits_per_shot",
+      "reason": "operator runs build-01MAEQXZ5GZ451XBM225QQ8P2P, build-01MAEQY7XXB4KSW8342M0GFT01 and build-01MAES290FSDFNR9VHEB2358JC of the bot-fire step (weapon_akm, difficulty 1, 6 tries at each of 500, 1000 and 2000 units): the hits for each shot over all tries. Random: the tolerance is a quarter of the value, because the shares of single tries differ more than their shots alone explain; the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 0.0186
+    },
+    {
+      "expected": 0.222,
+      "name": "bot_fire.level_50.standing_tries",
+      "reason": "operator runs build-01MAEQXZ5GZ451XBM225QQ8P2P, build-01MAEQY7XXB4KSW8342M0GFT01 and build-01MAES290FSDFNR9VHEB2358JC of the bot-fire step (weapon_akm, difficulty 1, 6 tries at each of 500, 1000 and 2000 units): the share of the tries in which the bot stood for most of the 60 s. Random: the tolerance is two standard errors, and at least one try; the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 0.196
+    },
+    {
       "expected": "yes",
       "name": "breakable.breakable_crate.bullet.broke",
       "status": "measured"
@@ -602,6 +672,48 @@
       "name": "crouch_gap.1.lowest_passed",
       "status": "measured",
       "tolerance": 0
+    },
+    {
+      "expected": 133.0,
+      "name": "damage_shots.weapon_ak74.rightarm.300.lost",
+      "reason": "operator run build-01MAER6TEV942FTY0KWJQS9SWM of the damage runs (theater_tug_39_default_checkpoint, no armour): the damage of one shot before the game limits it to the health (each body armour gives the same); the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 1.0
+    },
+    {
+      "expected": 116.0,
+      "name": "damage_shots.weapon_ak74.rightarm.3000.lost",
+      "reason": "operator run build-01MAER6TEV942FTY0KWJQS9SWM of the damage runs (theater_tug_39_default_checkpoint, no armour): the damage of one shot before the game limits it to the health (each body armour gives the same); the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 1.0
+    },
+    {
+      "expected": 1333.0,
+      "name": "damage_shots.weapon_m590.chest.300.lost",
+      "reason": "operator run build-01MAER6TEV942FTY0KWJQS9SWM of the damage runs (theater_tug_39_default_checkpoint, no armour): the damage of one shot before the game limits it to the health, aimed at the chest, all 23 pellets on the target. Random: the pellets spread over the body, so the tolerance is a tenth; the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 133.3
+    },
+    {
+      "expected": 58.0,
+      "name": "damage_shots.weapon_m590.chest.3000.lost",
+      "reason": "operator run build-01MAER6TEV942FTY0KWJQS9SWM of the damage runs (theater_tug_39_default_checkpoint, no armour): the damage of one shot before the game limits it to the health, aimed at the chest, 1 pellet on the target in each of 8 shots; the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 1.0
+    },
+    {
+      "expected": 126.0,
+      "name": "damage_shots.weapon_m9.rightarm.300.lost",
+      "reason": "operator run build-01MAER6TEV942FTY0KWJQS9SWM of the damage runs (theater_tug_39_default_checkpoint, no armour): the damage of one shot before the game limits it to the health; the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 1.0
+    },
+    {
+      "expected": 93.0,
+      "name": "damage_shots.weapon_m9.rightarm.3000.lost",
+      "reason": "operator run build-01MAER6TEV942FTY0KWJQS9SWM of the damage runs (theater_tug_39_default_checkpoint, no armour): the damage of one shot before the game limits it to the health; the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 1.0
     },
     {
       "expected": 3.9062,
@@ -1067,6 +1179,20 @@
       "tolerance": 0
     },
     {
+      "expected": 7,
+      "name": "fire_order.weapon_m9.interval_ticks",
+      "reason": "operator run build-01MAETC8CS2HE9M4AJ7M6ZJKZZ with a plugin sent for this question (theater_tug_39_default_checkpoint): the ticks between two rounds of a puppet with the order to fire, until the magazine is empty, 2 tries; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 7,
+      "name": "fire_order.weapon_sks.interval_ticks",
+      "reason": "operator run build-01MAETC8CS2HE9M4AJ7M6ZJKZZ with a plugin sent for this question (theater_tug_39_default_checkpoint): the ticks between two rounds of a puppet with the order to fire, until the magazine is empty, 2 tries; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
       "expected": 0.0,
       "name": "flash.blocked.1200.0.0.0.alpha",
       "status": "measured",
@@ -1353,6 +1479,13 @@
       "name": "flash.clear.600.0.90.0.duration",
       "status": "measured",
       "tolerance": 0.05
+    },
+    {
+      "expected": 0.25,
+      "name": "friendly_fire.blast.share",
+      "reason": "operator run build-01MAETC8CS2HE9M4AJ7M6ZJKZZ with a plugin sent for this question (theater_tug_39_default_checkpoint): the share of the damage of an m67 or a molotov that a teammate loses (mp_friendlyfire 1, mp_friendlyfire_damage 0.25); the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.02
     },
     {
       "expected": 1087.7,
@@ -1933,6 +2066,34 @@
       "tolerance": 0.016
     },
     {
+      "expected": 21.3,
+      "name": "grenade_contact.weapon_m18.damage",
+      "reason": "operator run build-01MAETC8CS2HE9M4AJ7M6ZJKZZ with a plugin sent for this question (theater_tug_39_default_checkpoint): a standing puppet threw it at a standing enemy; the damage of the contact at about 1000 units a second (damage type 1), 4 contacts at 200 and 300 units; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.3
+    },
+    {
+      "expected": 21.3,
+      "name": "grenade_contact.weapon_m67.damage",
+      "reason": "operator run build-01MAETC8CS2HE9M4AJ7M6ZJKZZ with a plugin sent for this question (theater_tug_39_default_checkpoint): a standing puppet threw it at a standing enemy; the damage of the contact at about 1000 units a second (damage type 1), 2 contacts at 300 units; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.3
+    },
+    {
+      "expected": 0,
+      "name": "grenade_contact.weapon_molotov.damage",
+      "reason": "operator run build-01MAETC8CS2HE9M4AJ7M6ZJKZZ with a plugin sent for this question (theater_tug_39_default_checkpoint): a standing puppet threw it at a standing enemy; the damage of the contact at about 1000 units a second, 9 throws. The bottle flies through an enemy and a teammate, and breaks on the ground behind; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 0.4375,
+      "name": "grenade_contact.weapon_molotov.fire_tick_seconds",
+      "reason": "operator run build-01MAETC8CS2HE9M4AJ7M6ZJKZZ with a plugin sent for this question (theater_tug_39_default_checkpoint): the time between two damage ticks of the fire on one player; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.016
+    },
+    {
       "expected": 1.7968,
       "name": "grenade_death.weapon_anm14.detonate",
       "status": "measured",
@@ -2180,6 +2341,62 @@
       "expected": "release",
       "name": "grenade_fuse.weapon_molotov.overhand.fuse_start",
       "status": "measured"
+    },
+    {
+      "expected": 5,
+      "name": "held_trigger.weapon_m16a4.burst.interval_ticks",
+      "reason": "operator run build-01MAERV27MEXSZPRGPF3YJ904H with a plugin sent for this question (theater_tug_39_default_checkpoint): the ticks between two rounds of a burst; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 3,
+      "name": "held_trigger.weapon_m16a4.burst.rounds",
+      "reason": "operator run build-01MAERV27MEXSZPRGPF3YJ904H with a plugin sent for this question (theater_tug_39_default_checkpoint): the rounds of one press of 1.5 s in burst fire; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 1,
+      "name": "held_trigger.weapon_m16a4.single.rounds",
+      "reason": "operator run build-01MAERV27MEXSZPRGPF3YJ904H with a plugin sent for this question (theater_tug_39_default_checkpoint): the rounds of one press of 1.5 s in single fire; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 1,
+      "name": "held_trigger.weapon_m9.single.rounds",
+      "reason": "operator run build-01MAERV27MEXSZPRGPF3YJ904H with a plugin sent for this question (theater_tug_39_default_checkpoint): the rounds of one press of 1.5 s in single fire; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 5,
+      "name": "held_trigger.weapon_mp5.burst.interval_ticks",
+      "reason": "operator run build-01MAERV27MEXSZPRGPF3YJ904H with a plugin sent for this question (theater_tug_39_default_checkpoint): the ticks between two rounds of a burst; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 3,
+      "name": "held_trigger.weapon_mp5.burst.rounds",
+      "reason": "operator run build-01MAERV27MEXSZPRGPF3YJ904H with a plugin sent for this question (theater_tug_39_default_checkpoint): the rounds of one press of 1.5 s in burst fire; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 1,
+      "name": "held_trigger.weapon_mp5.single.rounds",
+      "reason": "operator run build-01MAERV27MEXSZPRGPF3YJ904H with a plugin sent for this question (theater_tug_39_default_checkpoint): the rounds of one press of 1.5 s in single fire; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 1,
+      "name": "held_trigger.weapon_sks.single.rounds",
+      "reason": "operator run build-01MAERV27MEXSZPRGPF3YJ904H with a plugin sent for this question (theater_tug_39_default_checkpoint): the rounds of one press of 1.5 s in single fire; the engine check does not play it",
+      "status": "pending",
+      "tolerance": 0.0
     },
     {
       "expected": 1.0,
@@ -2650,6 +2867,167 @@
       "reason": "0 of 60 shots hit at 1600 units, under the TUG theater (maxrange 1500), one shotgun tested; operator run of builder image sha-1af3048f3a88; the standard engine check has no step for it",
       "status": "pending",
       "tolerance": 0.0
+    },
+    {
+      "expected": 26.98,
+      "name": "movement.weapon_m1014.stop.release.distance",
+      "reason": "operator run build-01MAEQXZ5GZ451XBM225QQ8P2P of the movement step (theater_tug_39_default_checkpoint, 3 tries that agree); the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 1.0
+    },
+    {
+      "expected": 0.3907,
+      "name": "movement.weapon_m1014.stop.release.seconds",
+      "reason": "operator run build-01MAEQXZ5GZ451XBM225QQ8P2P of the movement step (theater_tug_39_default_checkpoint, 3 tries that agree); the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 0.0,
+      "name": "movement.weapon_m4a1.crawl_fire.fire.end_speed",
+      "reason": "operator run build-01MAEQXZ5GZ451XBM225QQ8P2P of the movement step (theater_tug_39_default_checkpoint, 3 tries that agree); the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 0.2188,
+      "name": "movement.weapon_m4a1.crawl_fire.fire.shot_seconds",
+      "reason": "operator run build-01MAEQXZ5GZ451XBM225QQ8P2P of the movement step (theater_tug_39_default_checkpoint, 3 tries that agree); the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 102.0,
+      "name": "movement.weapon_m4a1.hit.chest.low_speed",
+      "reason": "operator run build-01MAEQXZ5GZ451XBM225QQ8P2P of the movement step (theater_tug_39_default_checkpoint, 3 tries that agree); the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 1.2031,
+      "name": "movement.weapon_m4a1.hit.chest.seconds",
+      "reason": "operator run build-01MAEQXZ5GZ451XBM225QQ8P2P of the movement step (theater_tug_39_default_checkpoint, 3 tries that agree); the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 34.0,
+      "name": "movement.weapon_m4a1.hit.leg.low_speed",
+      "reason": "operator run build-01MAEQXZ5GZ451XBM225QQ8P2P of the movement step (theater_tug_39_default_checkpoint, 3 tries that agree); the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 2.4063,
+      "name": "movement.weapon_m4a1.hit.leg.seconds",
+      "reason": "operator run build-01MAEQXZ5GZ451XBM225QQ8P2P of the movement step (theater_tug_39_default_checkpoint, 3 tries that agree); the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 44.04,
+      "name": "movement.weapon_m4a1.prone.prone.distance",
+      "reason": "operator run build-01MAEQXZ5GZ451XBM225QQ8P2P of the movement step (theater_tug_39_default_checkpoint, 3 tries that agree); the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 1.0
+    },
+    {
+      "expected": 54.0,
+      "name": "movement.weapon_m4a1.prone.prone.end_speed",
+      "reason": "operator run build-01MAEQXZ5GZ451XBM225QQ8P2P of the movement step (theater_tug_39_default_checkpoint, 3 tries that agree); the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 0.2188,
+      "name": "movement.weapon_m4a1.prone.prone.prone_seconds",
+      "reason": "operator run build-01MAEQXZ5GZ451XBM225QQ8P2P of the movement step (theater_tug_39_default_checkpoint, 3 tries that agree); the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 0.4844,
+      "name": "movement.weapon_m4a1.prone.prone.seconds",
+      "reason": "operator run build-01MAEQXZ5GZ451XBM225QQ8P2P of the movement step (theater_tug_39_default_checkpoint, 3 tries that agree); the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 127.5,
+      "name": "movement.weapon_m4a1.reload.reload.end_speed",
+      "reason": "operator run build-01MAEQXZ5GZ451XBM225QQ8P2P of the movement step (theater_tug_39_default_checkpoint, 3 tries that agree); the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 0.2188,
+      "name": "movement.weapon_m4a1.reversal.right.seconds",
+      "reason": "operator run build-01MAEQXZ5GZ451XBM225QQ8P2P of the movement step (theater_tug_39_default_checkpoint, 3 tries that agree); the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 0.0782,
+      "name": "movement.weapon_m4a1.reversal.right.turn_seconds",
+      "reason": "operator run build-01MAEQXZ5GZ451XBM225QQ8P2P of the movement step (theater_tug_39_default_checkpoint, 3 tries that agree); the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 102.0,
+      "name": "movement.weapon_m4a1.sights.sights.end_speed",
+      "reason": "operator run build-01MAEQXZ5GZ451XBM225QQ8P2P of the movement step (theater_tug_39_default_checkpoint, 3 tries that agree); the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 110.5,
+      "name": "movement.weapon_m4a1.sprint_back.sprint_back.end_speed",
+      "reason": "operator run build-01MAEQXZ5GZ451XBM225QQ8P2P of the movement step (theater_tug_39_default_checkpoint, 3 tries that agree); the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 170.0,
+      "name": "movement.weapon_m4a1.sprint_release.run.end_speed",
+      "reason": "operator run build-01MAEQXZ5GZ451XBM225QQ8P2P of the movement step (theater_tug_39_default_checkpoint, 3 tries that agree); the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 0.4063,
+      "name": "movement.weapon_m4a1.sprint_release.run.seconds",
+      "reason": "operator run build-01MAEQXZ5GZ451XBM225QQ8P2P of the movement step (theater_tug_39_default_checkpoint, 3 tries that agree); the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 0.032
+    },
+    {
+      "expected": 287.24,
+      "name": "movement.weapon_m4a1.sprint_release.sprint.end_speed",
+      "reason": "operator run build-01MAEQXZ5GZ451XBM225QQ8P2P of the movement step (theater_tug_39_default_checkpoint, 3 tries that agree); the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 102.0,
+      "name": "movement.weapon_m4a1.sprint_side.sprint_side.end_speed",
+      "reason": "operator run build-01MAEQXZ5GZ451XBM225QQ8P2P of the movement step (theater_tug_39_default_checkpoint, 3 tries that agree); the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 0.5
+    },
+    {
+      "expected": 29.48,
+      "name": "movement.weapon_m4a1.stop.release.distance",
+      "reason": "operator run build-01MAEQXZ5GZ451XBM225QQ8P2P of the movement step (theater_tug_39_default_checkpoint, 3 tries that agree); the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 1.0
+    },
+    {
+      "expected": 0.4375,
+      "name": "movement.weapon_m4a1.stop.release.seconds",
+      "reason": "operator run build-01MAEQXZ5GZ451XBM225QQ8P2P of the movement step (theater_tug_39_default_checkpoint, 3 tries that agree); the engine check plays it only when asked",
+      "status": "pending",
+      "tolerance": 0.032
     },
     {
       "expected": "yes",
