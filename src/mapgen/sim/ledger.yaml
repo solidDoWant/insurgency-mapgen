@@ -677,7 +677,7 @@ rows:
     source: model_choice
     value: "The map build walks each link on the 8-unit hull field. It walks a link that fails there again with the player's exact box on the mesh, and the link stays in the routes if that box and the bot's mover both get over. The mover plays on the 8-unit field, so a link that only the exact box walks stays out. Such links exist: the field misses some narrow ways."
     implemented_at: [mapgen.sim.hullroutes.with_hull_links]
-    engine_check: none
+    engine_check: tests/sim/test_boxwalk.py::test_a_ledge_is_walked_up_only_if_it_is_a_step
     parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#4421"
