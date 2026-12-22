@@ -386,9 +386,11 @@ def with_jump_links(
 def build_jump_links(folder: Path, name: str) -> str:
     """Build the jump links of the map `name` of an export and keep them beside it, where a training run with the jump
     on reads them. A file that is there and fits is kept; a stale one is built again. Gives one line about them."""
-    from mapgen.sim.regions import load_exported_sources  # noqa: PLC0415 - it loads this module for a run that jumps
+    from mapgen.sim.regions import RegionError, load_exported_sources  # noqa: PLC0415 - it loads this module for a run that jumps
 
     source = load_exported_sources(folder, [name])[name]
+    if source.mesh is None:
+        raise RegionError(f"{name} in {folder} has no collision mesh, so its jump links need no file")
     path, stamp = jump_links_path(folder, name), _stamp(source.sim, source.mesh)
     there = _stored(path, stamp) is not None
     if not there:
