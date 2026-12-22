@@ -35,6 +35,8 @@ CHECKS: Final = (
     "tests/sim/test_learnability_turn.py",
     "tests/sim/test_learnability_static_fire.py",
     "tests/sim/test_learnability_track.py",
+    "tests/sim/test_stage_handover_movement.py",
+    "tests/sim/test_stage_handover_aim.py",
     "tests/sim/test_stage_handover_sequence.py",
 )
 # The levels whose rules a run plays, by the `curriculum` of its config (None: the single level-0 stage). A bot of

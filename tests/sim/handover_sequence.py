@@ -1,0 +1,228 @@
+"""The hand-over over the PPO stages of the level-0 curriculum, with the switches of the gate run's config
+(`trainer/config.yaml`) and tiny sizes: each stage loads the checkpoint of the one before it, warms its critic, takes
+one PPO step, runs its exam and saves.
+
+A hand-over needs only the checkpoint of the stage before it. So the sequence is played in parts, one per test file
+(`HandOver`), and the parts can run side by side."""
+
+from __future__ import annotations
+
+import gc
+from collections.abc import Iterator
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, ClassVar
+
+import jax
+import numpy as np
+import pytest
+
+from mapgen.sim import curriculum_run, skillexam
+from mapgen.sim.rehearsal import ppo_on_mix, warm_pending_critic
+from mapgen.sim.skillsources import rehearsed_sources, source_named
+from mapgen.sim.skillstage import SkillEnvironment
+from mapgen.sim.trainer import TrainConfig, features, level0_checkpoint, read_config
+from tests.conftest import trim_heap
+from tests.sim.level0_shared import quick_compiles
+
+# The PPO stages in the order of the gate run, by the names of their skill sources.
+SEQUENCE = ("walk", "ladders", "movement", "turn", "static-fire", "track", "aim", "move-and-shoot", "positional")
+# Those that start a group, and so start with the initial noise. Every other stage keeps the noise it loads.
+NEW_NOISE = {"walk", "turn", "move-and-shoot", "positional"}
+# The rounds of the critic on one batch, and the least share of each source's variance it explains after them.
+ROUNDS = 20
+EXPLAINED = 0.1
+GATE_CONFIG = Path(__file__).parents[2] / "trainer" / "config.yaml"
+TINY = {
+    "hidden": 8,
+    # Enough that each earlier stage of a mix has five episodes at the gate's rehearsal share.
+    "rollout_episodes": 64,
+    "exam_episodes": 4,
+    "episode_seconds": 3.0,
+    "critic_warmup_iterations": 2,
+    # An untrained bot hits nothing. These make it earn something in every source of so small a batch: more episodes of
+    # each earlier stage, and pay for the goal and the time as well as for hits.
+    "rehearsal_share": 0.5,
+    "exam_rewards": True,
+    "ppo_learning_rate": 3e-3,
+    "ppo_iterations": 2,
+    "skill_iterations": 2,
+    "aim_iterations": 2,
+    "shoot_iterations": 2,
+    "positional_iterations": 2,
+}
+
+
+def gate_config() -> TrainConfig:
+    """The gate run's config with sizes small enough for CPU JAX; every switch is the gate's."""
+    return read_config(GATE_CONFIG).model_copy(update=TINY)
+
+
+def _free_programs() -> None:
+    """Drop the programs a stage compiled. Kept over the whole sequence they fill a CI pod's memory."""
+    jax.clear_caches()  # type: ignore[no-untyped-call]
+    gc.collect()
+    trim_heap()
+
+
+def _leave_out_the_scripted_bots(env: Any, params: Any) -> None:
+    """Give the exam of `env` the learner's own scores in the place of the scripted bots'. Those bots read nothing that
+    a hand-over passes on, and compiling their games takes most of an exam's time here."""
+    if isinstance(env, SkillEnvironment):
+
+        def own_table(_split: str, _reference: Any, holdout: bool, seed: int, **_context: Any) -> dict[str, Any]:
+            played = skillexam.play(env.skill, env._exam_config(holdout), seed, env._act, params)
+            return dict(zip(("numbers", "groups"), played, strict=True))
+
+        env._scripted = SimpleNamespace(get=own_table)  # type: ignore[assignment]
+        return
+    if not hasattr(env, "_score"):  # the movement stage's exam belongs to its trainer
+        return
+    scores: dict[bool, Any] = {}
+    score = env._score
+
+    def scored(policy: Any, holdout: bool, seed: int) -> Any:
+        result = score(policy, holdout, seed)
+        scores.setdefault(holdout, result)
+        return result
+
+    env._score = scored
+    env._scripted = SimpleNamespace(get=lambda split, *_args, **_context: scores[split == "holdout"])
+
+
+def _actor_outputs(env: Any, params: Any, obs: Any) -> tuple[np.ndarray, np.ndarray]:
+    mean, logits, _, _ = env.trainer._apply(params, features(obs, env.trainer.config.senses))
+    return np.asarray(mean), np.asarray(logits)
+
+
+def _explained_by_source(env: Any, params: Any, key: Any) -> list[list[float]]:
+    """How much of each source's variance the critic explains while it trains alone on one batch of the stage's mix, at
+    every tenth round. The batch stays the same: at this size, new episodes pay too seldom to tell a critic that learns
+    from one that does not. A critic that cannot tell the sources apart, or that a hand-over left with the values of
+    another stage, stays at or below 0 for one of them."""
+    opt_state = env.trainer.ppo_optimizer.init(params)
+    history = []
+    for iteration in range(ROUNDS + 1):
+        params, opt_state, logged = ppo_on_mix(env, env.trainer, params, opt_state, key, iteration=0, critic_only=True)
+        if iteration % 10 == 0:
+            history.append([float(logged[f"unseen_explained_{i}"]) for i in range(1 + len(env.rehearsed))])
+    return history
+
+
+def _critic_moved(before: Any, after: Any) -> bool:
+    """Whether a parameter differs. The warm-up leaves the actor's alone, which the actor's outputs show."""
+    pairs = zip(jax.tree.leaves(before), jax.tree.leaves(after), strict=True)
+    return any(not np.array_equal(a, b) for a, b in pairs)
+
+
+def _log_std(params: Any) -> np.ndarray:
+    return np.asarray(params["params"]["log_std"])
+
+
+def _hand_over(folder: Path, names: tuple[str, ...]) -> list[dict[str, Any]]:
+    """What each hand-over to the stages `names` did. The stage before the first of them only trains one step."""
+    config = gate_config()
+    by_stage = curriculum_run.environments(config, folder)
+    envs: dict[str, Any] = {name: by_stage[str(source_named(name).stage)] for name in SEQUENCE}
+    first = SEQUENCE.index(names[0])
+    saved = None
+    records = []
+    if first:
+        before_it = envs[SEQUENCE[first - 1]]
+        saved = before_it.save(before_it.step(before_it.start(None), 0))
+        _free_programs()
+    for name in names:
+        env, position = envs[name], SEQUENCE.index(name)
+        drawn = rehearsed_sources(name, SEQUENCE[:position])
+        env.rehearse_with(config.rehearsal_share, [envs[n] for n in drawn])
+        # Every rehearsed stage is a source of the mix, or the critic is not tested on it.
+        counts = env.episode_counts(config.rollout_episodes)
+        assert len(counts) == len(drawn)
+        assert not counts or min(counts) >= 1
+        record: dict[str, Any] = {"name": name, "env": env, "previous": saved, "sources": 1 + len(drawn)}
+        state = env.start(saved)
+        assert state.step == 0
+        key = jax.random.key(7)
+        if saved is None:  # the first stage of the run takes over nothing
+            stepped = env.step(state, 0)
+        else:
+            obs = env.draw_episodes(key, env.episode_config())[1]
+            # What the stage before computes with its own network, so a load that changes the actor shows.
+            giver = envs[SEQUENCE[position - 1]]
+            carried = giver.trainer.params_from_bytes(level0_checkpoint(saved))
+            record |= {
+                "before": _actor_outputs(giver, carried, obs),
+                "at_load": _actor_outputs(env, state.params, obs),
+                "carried_log_std": _log_std(carried),
+                "start_log_std": _log_std(state.params),
+            }
+            warmed = warm_pending_critic(env, state, key)
+            record |= {
+                "warm_history": env.warm_history,
+                "critic_moved": _critic_moved(state.params, warmed.params),
+                "explained": _explained_by_source(env, state.params, key),
+                "after_warm_up": _actor_outputs(env, warmed.params, obs),
+            }
+            stepped = env.step(warmed, 0)
+            record["after_step"] = _actor_outputs(env, stepped.params, obs)
+        _leave_out_the_scripted_bots(env, stepped.params)
+        record["exam"] = env.exam(stepped)
+        record["saved"] = saved = env.save(stepped)
+        records.append(record)
+        _free_programs()
+    return records
+
+
+class HandOver:
+    """The checks of the hand-overs to the stages `NAMES`, one part of `SEQUENCE`."""
+
+    NAMES: ClassVar[tuple[str, ...]]
+
+    @pytest.fixture(scope="class")
+    def records(self, tmp_path_factory: pytest.TempPathFactory) -> Iterator[list[dict[str, Any]]]:
+        with quick_compiles():
+            yield _hand_over(tmp_path_factory.mktemp("movement"), self.NAMES)
+
+    @pytest.fixture(scope="class")
+    def taken_over(self, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The records of the stages that have a stage before them."""
+        return [r for r in records if r["previous"] is not None]
+
+    def test_each_stage_keeps_the_actor_it_loads_while_the_critic_warms(self, taken_over: list[dict[str, Any]]) -> None:
+        for record in taken_over:
+            for name in ("at_load", "after_warm_up"):
+                for want, got in zip(record["before"], record[name], strict=True):
+                    np.testing.assert_array_equal(got, want, err_msg=record["name"])
+
+    def test_each_stage_warms_its_critic_on_every_source(self, taken_over: list[dict[str, Any]]) -> None:
+        for record in taken_over:
+            assert len(record["warm_history"]) == record["sources"], record["name"]
+            assert all(len(source) > 0 for source in record["warm_history"]), record["name"]
+            assert record["critic_moved"], record["name"]
+
+    def test_each_stage_trains_the_actor_after_the_warm_up(self, taken_over: list[dict[str, Any]]) -> None:
+        for record in taken_over:
+            assert not np.array_equal(record["after_step"][0], record["after_warm_up"][0]), record["name"]
+
+    def test_the_noise_starts_anew_with_a_group_and_is_kept_inside_it(self, taken_over: list[dict[str, Any]]) -> None:
+        initial = gate_config().initial_log_std
+        for record in taken_over:
+            assert not np.allclose(record["carried_log_std"], initial, atol=1e-6), record["name"]
+            want = initial if record["name"] in NEW_NOISE else record["carried_log_std"]
+            np.testing.assert_allclose(record["start_log_std"], want, err_msg=record["name"])
+
+    def test_the_critic_explains_variance_on_every_source(self, taken_over: list[dict[str, Any]]) -> None:
+        explained = {r["name"]: r["explained"] for r in taken_over}
+        for record in taken_over:
+            # The stage's own episodes and those of every stage it rehearses. A source whose episodes all paid the same
+            # stays at 0 and fails here too.
+            assert len(record["explained"][-1]) == record["sources"]
+        low = {name: history for name, history in explained.items() if min(history[-1]) <= EXPLAINED}
+        assert not low, explained
+
+    def test_each_stage_runs_its_exam_and_saves_a_checkpoint_the_next_stage_loads(
+        self, records: list[dict[str, Any]]
+    ) -> None:
+        for record in records:
+            assert set(record["exam"]) >= {"training", "holdout"}, record["name"]
+            assert record["saved"] != record["previous"], record["name"]
