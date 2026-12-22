@@ -540,13 +540,15 @@ class ExplosiveSettings:
         geometry: tuple[Any, Any, Any, Any, Any],
         wobble: Any = None,
         solid: Any = None,
+        passed: Any = None,
     ) -> tuple[Any, Any, Any, Any, Any]:
         """Fire a launcher round from a player at `position` (feet) at `aim_point`, with the aim error knob
         `aim_spread` (degrees): the stop tick of its flight, point, area, armed flag and speed
         (`mapgen.sim.launcher_flight.fly`). `draws` holds four standard draws: the shooter's aim error in yaw and
         pitch (`aim_noise` on the JAX core) and the launcher spread in yaw and pitch (normal). `wobble` (`wobbles` x
         2) holds the even draws in -1..1 of a rocket's turns. `geometry` is (area rectangles, corner heights, sight
-        matrix, flight times, area grid), and `solid` the field whose walls stop the round (JAX only)."""
+        matrix, flight times, area grid), and `solid` the field whose walls stop the round (JAX only), but for
+        the places that are open by `passed`."""
         rects, heights, sight, times, grid = geometry
         eye = position + xp.asarray([0.0, 0.0, EYE_HEIGHT], dtype=position.dtype)
         line = aim_point - eye
@@ -566,7 +568,7 @@ class ExplosiveSettings:
         if wobble is not None and self.wobbles():
             assert self.round is not None
             turns = wobble_turns(xp, times, values, self.round.wobble, self.round.wobble_interval, wobble)
-        return fly(xp, eye, turned_line, values, launch_area, rects, heights, sight, times, grid, turns, solid)
+        return fly(xp, eye, turned_line, values, launch_area, rects, heights, sight, times, grid, turns, solid, passed)
 
     def blast_matrices(self, areas: int) -> np.ndarray[Any, np.dtype[np.bool_]]:
         """K x N x N: whether a blast of each kind's radius in area i reaches area j (none for smoke). A fire kind

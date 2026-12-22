@@ -1198,6 +1198,7 @@ class JaxBatch:
         self._clear_solids = False
         # What breaks on the map (`mapgen.sim.breakage`), None when nothing does.
         self._breaking = jax.tree.map(jnp.asarray, breakage.of_field(hull_field))
+        self._places_of_map: tuple[Any, ...] = getattr(hull_field, "places", ())
         whole = self._breaking is None
         self._blast_grid = None if hull_field is None else blast_grid_of(hull_field, panes=whole)
         if hull_field is not None:
@@ -1476,7 +1477,7 @@ class JaxBatch:
         feet = jnp.concatenate([s["positions"][:, :2], s["eye_z"][:, None]], axis=-1)
         eyes = self._eyes(s)
         line = pair_sight(self._sight_table, self._sight_grid, area, s["positions"], eyes)
-        line = line & living & ~s["round_over"]
+        line = (line | self._past_boards(s, eyes, eyes, self._sight_grid)) & living & ~s["round_over"]
         seen = line & clear_of(feet, s["positions"], tick, self._obscurants(s, tick), eyes)
         if "view" in s:
             seen = seen & in_cone(s["view"][:, 0], s["view_cone"], eyes)
@@ -1581,15 +1582,17 @@ class JaxBatch:
         area = s["area_index"]
         if "motor_driven" in s:
             area = jnp.where(s["motor_driven"], self.area_at(s["positions"]), area)
-        lines = pair_sight(self._sight_table, self._sight_grid, area, s["positions"], self._eyes(s))
+        eyes = self._eyes(s)
+        lines = pair_sight(self._sight_table, self._sight_grid, area, s["positions"], eyes)
+        lines = lines | self._past_boards(s, eyes, eyes, self._sight_grid)
         apart = ~jnp.eye(area.shape[0], dtype=jnp.bool_)
         return lines & apart & s["alive"][:, None] & s["alive"][None, :]
 
     def shot_walls(self, s: State, lines: Any, off: Any) -> Any:
         """A x A: the power the walls between two agents take from a round (`mapgen.sim.wall_penetration`), inf where no
         round gets through. `off` (A x A, degrees) is how far each agent is off the line of a round that leaves this
-        tick, inf for the agents that fire none. On an open line (`lines`: `shot_lines`) only glass that does not break
-        takes any.
+        tick, inf for the agents that fire none. On an open line (`lines`: `shot_lines`) only glass takes any: what does
+        not break, and a whole pane, from the rounds of the tick that breaks it.
 
         Reading the walls of a line costs much more than a sight test. So one tick reads at most `WALL_LINES` shut lines
         and, on a map with such glass, as many open ones: those of the agents nearest to a line of fire. Every other
@@ -1598,7 +1601,22 @@ class JaxBatch:
         if self._wall_materials is None or self._wall_grid is None:
             return power
         power = self._solids_read(s, power, off, ~lines, shut=True)
-        return self._solids_read(s, power, off, lines, shut=False) if self._clear_solids else power
+        if self._clear_solids:
+            power = self._solids_read(s, power, off, lines, shut=False)
+        return power if self._breaking is None else self._panes_read(s, power, off)
+
+    def _panes_read(self, s: State, power: Any, off: Any) -> Any:
+        """`power` (A x A) with what the whole panes take from the round that breaks them (`breakage.pane_use`), on the
+        `WALL_LINES` lines nearest to a line of fire (`off`) that a round gets along."""
+        table, taken = self._breaking, s["breaking_taken"]
+        assert table is not None
+        count, eyes = off.shape[0], self._eyes(s)
+        near = jnp.where(jnp.isfinite(power) & (off < WALL_ANGLE), off, jnp.inf).reshape(-1)
+        found, pick = jax.lax.top_k(-near, min(WALL_LINES, near.shape[0]))
+        pays = jax.vmap(lambda a, b: breakage.pane_use(table, 0, taken, a, b, self._wall_costs[0]))(
+            eyes[pick // count], eyes[pick % count]
+        )
+        return power.reshape(-1).at[pick].add(jnp.where(jnp.isfinite(found), pays, 0.0)).reshape(count, count)
 
     def _solids_read(self, s: State, power: Any, off: Any, asked: Any, *, shut: bool) -> Any:
         """`power` (A x A) with what the solids take on the `WALL_LINES` lines of `asked` (A x A) nearest to a line of
@@ -1663,6 +1681,17 @@ class JaxBatch:
             return {}
         return {"breaking_taken": np.zeros((rounds, self._breaking.health.shape[1]), dtype=np.float32)}
 
+    @property
+    def breaking(self) -> breakage.Breakables | None:
+        """What breaks on the map (`mapgen.sim.breakage`), None when nothing does."""
+        return self._breaking
+
+    def falling(self, stages: Sequence[Any]) -> Any:
+        """`breakage.fallen_at` of the map for a round of these `stages`; None when nothing on the map breaks."""
+        if self._breaking is None:
+            return None
+        return jnp.asarray(breakage.fallen_at(np.asarray(self._breaking.falls[0]), self._places_of_map, stages))
+
     def broken(self, s: State) -> Any:
         """D: which breakables of the map are broken in the round; None when nothing on it breaks."""
         return None if self._breaking is None else breakage.broken(self._breaking, 0, s["breaking_taken"])
@@ -1684,6 +1713,18 @@ class JaxBatch:
         lost = hit.sum(axis=0) * breakage.ONE_ROUND
         return {**s, "breaking_taken": breakage.hurt(table, 0, taken, lost, "bullet")}
 
+    def _past_boards(self, s: State, eyes: Any, points: Any, grid: Any) -> Any:
+        """A x S: the line from each of `eyes` to each of `points` is open in the field `grid` because a board on it
+        broke (`breakage.past_boards`)."""
+        if self._breaking is None or grid is None:
+            return jnp.zeros((), jnp.bool_)
+        table, taken = self._breaking, s["breaking_taken"]
+
+        def past(eye: Any, point: Any) -> Any:
+            return breakage.past_boards(table, 0, taken, eye, point, grid)
+
+        return jax.vmap(lambda eye: jax.vmap(lambda point: past(eye, point))(points))(eyes)
+
     def muffled(self, s: State, points: Any, areas: Any) -> Any:
         """A x S: a wall or a pane is between the eyes of each agent and each of `points`, which makes a sound from
         there quieter. A fence or a grate does not."""
@@ -1697,6 +1738,7 @@ class JaxBatch:
         grid = self._blast_grid if glass else self._sight_grid
         if grid is not None:
             clear = jax.vmap(lambda eye: jax.vmap(lambda point: eye_line_clear(grid, eye, point))(points))(eyes)
+            clear |= self._past_boards(s, eyes, points, grid)
             if glass and self._breaking is not None:
                 # The grid holds only the glass that never breaks. The rest counts as long as it is whole.
                 table, taken = self._breaking, s["breaking_taken"]
@@ -2612,7 +2654,7 @@ class JaxCheckpointRules:
                     table[i, j, : len(side)] = [g.index[p.area] for p in side]
                     points[i, j, : len(side)] = [p.point for p in side]
                 sizes[i, j] = len(side)
-        self._attacks = jnp.asarray(attacks)
+        self._attacks, self._fallen = jnp.asarray(attacks), batch.falling(self.stages)
         # Padded areas are in no zone; padded places lie past each stage's count and are never read.
         self._zone = jnp.asarray(batch.padded(zone, False, (1,)))
         self._places, self._sizes = jnp.asarray(batch.padded(table, 0, (2,))), jnp.asarray(sizes)
@@ -2741,6 +2783,15 @@ class JaxCheckpointRules:
             "log_count": np.zeros(rounds, dtype=np.int32),
         }
 
+    def _walls_fall(self, core: State, own: State) -> State:
+        """The damage of what breaks on the map (`breaking_taken`) once the walls are gone that the map itself breaks
+        when an objective is taken (`breakage.fallen_at`). Empty when nothing on it breaks."""
+        if "breaking_taken" not in core:
+            return {}
+        stage = own["stage"]
+        gone = self._fallen[stage, (own["stage_done"][stage] >= 0).astype(jnp.int32)]
+        return {"breaking_taken": jnp.where(gone, jnp.inf, core["breaking_taken"])}
+
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
         stage, phase, progress = own["stage"], own["phase"], own["progress"]
         live = ~core["round_over"]
@@ -2808,6 +2859,7 @@ class JaxCheckpointRules:
             "counterattack": own["phase"] == _COUNTER,
             "objective_progress": own["progress"],
             "stages_done": (stage_done >= 0).sum().astype(jnp.int32),
+            **self._walls_fall(core, own),
         }
         # A stage that moves on brings back all the dead, a wave of a counterattack a part of the dead defenders.
         wave = countering & ~held & ~retaken & (elapsed == self._wave_ticks[at]).any()

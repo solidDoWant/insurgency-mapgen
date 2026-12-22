@@ -64,6 +64,7 @@ from mapgen.sim import grenadeperception as grenades
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.areafeatures import FEATURES, Situation, area_features
 from mapgen.sim.armour import HIT_GROUPS, group_factor
+from mapgen.sim.breakage import BREAK_DB, Breakables, break_range
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.cacheattack import cache_needs
 from mapgen.sim.concealment import cover_volumes, depth_through
@@ -1860,6 +1861,8 @@ class Level1Env:
         # (R x A x C; a command's next landing replaces its entry).
         self._sounds: grenades.SoundLog | None = None
         self._landing_heard: np.ndarray[Any, Any] | None = None
+        # R x D: what was broken when the sounds were last read (`_breaking_sounds`).
+        self._broken: np.ndarray[Any, Any] | None = None
         if config.live_grenades:
             count, agents = np.asarray(self.batch.state["alive"]).shape
             self._sounds = grenades.SoundLog(count, agents, jax.random.fold_in(jax.random.PRNGKey(self.seed), 5))
@@ -3794,7 +3797,7 @@ class Level1Env:
 
     def _hear(self, tick: int, world: dict[str, Any]) -> None:
         """Log who hears the sounds made in this tick: the landings of `world` (`_grenade_world`), the firings and
-        impacts of launcher rounds, the shouts and the deaths."""
+        impacts of launcher rounds, the shouts, the deaths and the windows that broke."""
         assert self._sounds is not None
         assert self._landing_heard is not None
         landing = world["landed"] & (world["landed_tick"] == tick)
@@ -3818,6 +3821,8 @@ class Level1Env:
                 back = np.asarray(self.batch.state["alive"])[..., None]
                 fell = np.where(back, last.positions, np.asarray(self.batch.state["positions"]))
                 blocks.append(death_sounds(self.death_counts > last.deaths, fell))
+        if self.batch.breaking is not None:
+            blocks.append(self._breaking_sounds(self.batch.breaking))
         state = self.batch.state
         heard = self._sounds.hear(
             grenades.joined(blocks),
@@ -3827,6 +3832,21 @@ class Level1Env:
             hearing=deafness.hearing(np, state, tick),
         )
         self._landing_heard = np.where(landing[:, None, :], heard[..., : landing.shape[1]], self._landing_heard)
+
+    def _breaking_sounds(self, table: Breakables) -> grenades.Sounds:
+        """The windows that broke since the last call (`breakage.BREAK_DB`). Nobody is their maker: who breaks one hears
+        it too. They are heard as far as footsteps are (`breakage.break_range`)."""
+        now = np.asarray(self.batch.state["breaking_taken"]) >= np.asarray(table.health[0])
+        before = self._broken if self._broken is not None else np.zeros_like(now)
+        self._broken = now
+        shape = now.shape
+        return grenades.Sounds(
+            made=now & ~before & np.asarray(table.window[0] & table.glass[0]),
+            where=np.broadcast_to(np.asarray(table.centre[0]), (*shape, 3)),
+            maker=np.full(shape, -1),
+            level_db=np.full(shape, BREAK_DB, np.float32),
+            reach=np.full(shape, break_range()),
+        )
 
     def landings_heard(self, world: dict[str, Any]) -> np.ndarray[Any, Any]:
         """R x A x C: which living agent has a heard row of the landing of each grenade of `world`

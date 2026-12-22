@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import functools
 import itertools
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any, NamedTuple
 
@@ -559,9 +560,10 @@ WALL_SHOT_AT = 251.0
 
 
 @functools.cache
-def walled_yard(thick: float, *, glass: bool = False) -> RegionSource:
+def walled_yard(thick: float, *, glass: bool = False, breaks: bool = False) -> RegionSource:
     """The yard with a wall `thick` units thick between the ends of `WALL_SHOT`, of the material of every brush. With
-    `glass` it is glass that no round breaks. A thickness of 0 gives an upright sheet of terrain."""
+    `glass` it is glass that no round breaks, and with `breaks` too a window that the first one does. A thickness of 0
+    gives an upright sheet of terrain."""
     from mapgen.geometry.materials import NAMES  # noqa: PLC0415
     from mapgen.sim.wall_penetration import BRUSH_MATERIAL  # noqa: PLC0415
 
@@ -577,8 +579,14 @@ def walled_yard(thick: float, *, glass: bool = False) -> RegionSource:
         face_materials=np.full(len(faces), code, np.uint8),
         sheet_faces=(np.arange(len(faces)) >= len(ground.faces)) & (thick == 0.0),
         glass_faces=(np.arange(len(faces)) >= len(ground.faces)) & glass,
+        pane_faces=(np.arange(len(faces)) >= len(ground.faces)) & breaks,
     )
-    return RegionSource(open_yard.sim, mesh)
+    if not breaks:
+        return RegionSource(open_yard.sim, mesh)
+    low, high = (WALL_SHOT_AT, -60.0, 0.0), (WALL_SHOT_AT + thick, 60.0, 130.0)
+    source = RegionSource(replace(open_yard.sim, doors=(replace(WINDOW, mins=low, maxs=high),)), mesh)
+    _fields[id(source)] = (source, _field_with_breakables(source))
+    return source
 
 
 def wall_factor_level0(source: RegionSource) -> float:
@@ -595,7 +603,8 @@ def wall_factor_level0(source: RegionSource) -> float:
     )
     state, _ = level0env.reset(jax.random.key(3), config)
     assert np.asarray(state.has_hull)[0]
-    own = ("round_origin", "round_clear", "map_id", "sight_origin", "has_target", "has_hull")
+    own = ["round_origin", "round_clear", "map_id", "sight_origin", "has_target", "has_hull"]
+    own += [] if state.breaking is None else ["breaking_taken"]
     one = state._replace(**{name: getattr(state, name)[0] for name in own})._replace(has_target=jnp.bool_(True))
     shooter = jax.tree.map(lambda leaf: leaf[0, 0], state.motors)
     start, end = (jnp.asarray(p, jnp.float32) for p in WALL_SHOT)
@@ -1138,22 +1147,33 @@ def window_yard(*doors: SimDoor) -> RegionSource:
 @functools.cache
 def window_field(*doors: SimDoor) -> HullField:
     """The field of `window_yard` as level 2 builds it, with its breakables."""
+    return _field_with_breakables(window_yard(*doors))
+
+
+def _field_with_breakables(source: RegionSource) -> HullField:
     from mapgen.sim.level0tables import map_world  # noqa: PLC0415
 
-    source = window_yard(*doors)
     assert source.mesh is not None
     built = map_world(source.sim, source.mesh).hull_field
     assert built is not None
     return built
 
 
-def window_walk(level: str, *, broken: bool, steps: int = 60) -> float:
-    """The furthest x that a bot of `level` reaches when it walks at a window in the only doorway of a wall."""
+def pane_factor(level: str, *, broken: bool) -> float:
+    """The share of its damage that a round keeps at `level` behind a window 4 units thick."""
+    source = walled_yard(4.0, glass=True, breaks=True)
+    with _breakables(broken=broken):
+        read = {"level0": wall_factor_level0, "level1": wall_factor_level1, "level2": wall_factor_level2}[level]
+        return read(source)
+
+
+@contextmanager
+def _breakables(*, broken: bool) -> Generator[None]:
+    """The worlds built inside start with all that breaks broken, or with all of it whole."""
     from unittest import mock  # noqa: PLC0415
 
-    source, taken = window_yard(WINDOW), np.float32(np.inf if broken else 0.0)
-    start, goal = (SPACING, _WINDOW_ROW, 0.0), (4.0 * SPACING, _WINDOW_ROW, 0.0)
-    real_reset, real1, real2 = level0env.reset, level1_env, level2_env
+    taken = np.float32(np.inf if broken else 0.0)
+    real_reset = level0env.reset
 
     def reset(*args: Any, **more: Any) -> Any:
         state, obs = real_reset(*args, **more)
@@ -1168,12 +1188,42 @@ def window_walk(level: str, *, broken: bool, steps: int = 60) -> float:
 
         return made
 
-    # Level 0 cuts its own field from the source.
-    _fields[id(source)] = (source, window_field(WINDOW))
-    names = {"level1_env": with_damage(real1), "level2_env": with_damage(real2)}
+    names = {name: with_damage(globals()[name]) for name in ("level1_env", "level2_env", "_level1_sight_env")}
     with mock.patch.object(level0env, "reset", reset), mock.patch.dict(globals(), names):
+        yield
+
+
+def window_walk(level: str, *, broken: bool, steps: int = 60) -> float:
+    """The furthest x that a bot of `level` reaches when it walks at a window in the only doorway of a wall."""
+    return doorway_walk(level, window_yard(WINDOW), window_field(WINDOW), broken=broken, steps=steps)
+
+
+def doorway_walk(level: str, source: RegionSource, field: HullField, *, broken: bool, steps: int = 60) -> float:
+    """`window_walk` in the yard `source`, whose hull field is `field`."""
+    start, goal = (SPACING, _WINDOW_ROW, 0.0), (4.0 * SPACING, _WINDOW_ROW, 0.0)
+    # Level 0 cuts its own field from the source.
+    _fields[id(source)] = (source, field)
+    with _breakables(broken=broken):
         run = {"level0": run_level0, "level1": run_level1, "level2": run_level2}[level]
         return float(run(source, start, goal, steps).positions[:, 0].max())
+
+
+# A board where the window of `window_yard` is, and two pairs of bots: one with the board between them, one with the
+# wall beside it.
+BOARD = replace(WINDOW, glass=False)
+BOARD_PAIRS: tuple[tuple[Point, Point], ...] = (
+    ((_WINDOW_WALL - 48.0, _WINDOW_ROW, 0.0), (_WINDOW_WALL + 48.0, _WINDOW_ROW, 0.0)),
+    ((_WINDOW_WALL - 48.0, _WINDOW_ROW + 80.0, 0.0), (_WINDOW_WALL + 48.0, _WINDOW_ROW + 80.0, 0.0)),
+)
+
+
+def board_sight(level: str, *, broken: bool) -> float:
+    """The sight code of `BOARD_PAIRS` at `level`."""
+    source = window_yard(BOARD)
+    _fields[id(source)] = (source, window_field(BOARD))
+    with _breakables(broken=broken):
+        see = {"level0": sight_level0, "level1": sight_level1, "level2": sight_level2}[level]
+        return see(source, BOARD_PAIRS)
 
 
 # Two bots 60 units apart in one area, in the open.

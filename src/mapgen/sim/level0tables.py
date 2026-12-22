@@ -178,7 +178,9 @@ def _field_with_doors(
     )
     gates = gates_of(sim, (*box[:2], span[0]), (*box[2:], span[1]))
     if gates is None:
-        return breakage.with_breakables(built, breakage.breakables_of(sim, mesh, triangles, built, span))
+        return breakage.with_breakables(
+            built, breakage.breakables_of(sim, mesh, triangles, built, span), breakage.places_of(sim)
+        )
     bare = hullroutes.without_doors(sim, mesh)
     open_mesh = hullfield.mesh_triangles(bare, materials=bare.face_materials)
     if cover is not None:
@@ -186,7 +188,7 @@ def _field_with_doors(
     passage = hullfield.build_field(open_mesh, box, span)
     # The bots walk on the field without the doors, so what is open behind a broken window is read there too.
     table = breakage.breakables_of(sim, mesh, open_mesh, passage, span)
-    return breakage.with_breakables(replace(built, passage=passage, gates=gates), table)
+    return breakage.with_breakables(replace(built, passage=passage, gates=gates), table, breakage.places_of(sim))
 
 
 def region_hull_field(
@@ -234,7 +236,7 @@ def map_world(sim: SimMap, mesh: CollisionMesh) -> SimMap:
     span = (float(corners[:, 2].min()) - pad * 4, float(corners[:, 2].max()) + pad * 4)
     triangles = hullfield.mesh_triangles(mesh, materials=mesh.face_materials)
     field = _field_with_doors(sim, mesh, triangles, box=box, span=span)
-    return replace(sim, hull_field=field)
+    return replace(breakage.with_objective_walls(sim, mesh), hull_field=field)
 
 
 # The words of a column of the shared sight field are a multiple of this (1024 units), so that the maps of two draws

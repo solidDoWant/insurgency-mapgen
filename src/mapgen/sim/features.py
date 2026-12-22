@@ -55,6 +55,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Final
 
+from mapgen.sim.breakage import BY_OBJECTIVE
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs
 from mapgen.sim.doors import DoorFeatures, apply_doors
 from mapgen.sim.explosive_use import ExplosiveFeatures
@@ -108,7 +109,10 @@ class Features:
 
     def play_map(self, sim: SimMap) -> SimMap:
         """The map with the objectives the switch keeps, and the switched-on doors and climbs."""
-        sim = apply_climbs(apply_doors(sim, self.doors), self.climbs)
+        # A wall that an objective breaks is on the way to a later one, so it takes no link away.
+        blocking = tuple(d for d in sim.doors if d.opening_mode != BY_OBJECTIVE)
+        doors, sim = sim.doors, apply_doors(replace(sim, doors=blocking), self.doors)
+        sim = apply_climbs(replace(sim, doors=doors), self.climbs)
         if self.objectives == "none":
             stages = tuple(replace(s, objective=None, stand_in_area=None, unreachable=False) for s in sim.stages)
             sim = replace(sim, stages=stages)

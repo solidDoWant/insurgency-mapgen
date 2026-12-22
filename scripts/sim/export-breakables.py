@@ -27,7 +27,9 @@ def main(argv: list[str] | None = None) -> int:
         name = mesh.name.removesuffix(MESH)
         facts = breakage.facts_of_corpus(args.corpus, name)
         breakage.write_facts(facts, mesh, out / f"{name}{breakage.SUFFIX}")
-        print(f"{name}: {len(facts)} breakables, {sum(f.health is None for f in facts.values())} of them never break")
+        walls = sum(f.falls is not None for f in facts.values())
+        never = sum(f.health is None for f in facts.values()) - walls
+        print(f"{name}: {len(facts)} breakables, {never} of them never break, {walls} break with an objective")
     return 0
 
 

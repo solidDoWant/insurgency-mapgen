@@ -134,6 +134,11 @@ def _window_walk(level: str) -> float:
     return whole + 1000.0 * round(through / (4 * CELL))
 
 
+def _sight_board(level: str) -> float:
+    """Who sees whom past a whole board and past the wall beside it, plus 100 times the same with the board broken."""
+    return world.board_sight(level, broken=False) + 100.0 * world.board_sight(level, broken=True)
+
+
 def _wade(depth: int, level: str) -> float:
     """The flat distance walked in one second on a flat floor under `depth` units of water."""
     trace = _trace(f"flooded_{depth}", level, FLAT_START, FLAT_GOAL, 12)
@@ -261,6 +266,14 @@ def _shot_through(level: str, *, glass: bool = False) -> float:
     kept = WALL_FACTOR[level](world.walled_yard(4.0, glass=glass))
     assert 0.0 < kept < 1.0
     return kept
+
+
+def _shot_through_pane(level: str) -> float:
+    """The same share behind a window as thick, for the round that breaks it, plus 10 times that of a later one."""
+    first, later = (world.pane_factor(level, broken=broken) for broken in (False, True))
+    assert 0.0 < first < 1.0
+    assert later == 1.0
+    return first + 10.0 * later
 
 
 def _shot_off_chest(level: str) -> float:
@@ -654,6 +667,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "flat_walk_distance": (_flat_walk, 1.0),
     "wall_walk_distance": (_wall_walk, 1.0),
     "window_walk": (_window_walk, 1.0),
+    "sight_board": (_sight_board, 0.0),
     "side_walk_distance": (_side_walk, 1.0),
     "sprint_distance": (functools.partial(_gait, "sprint", 10), 1.0),
     "crawl_distance": (functools.partial(_gait, "crawl", 15), 1.0),
@@ -676,6 +690,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "shot_damage_far": (_shot_far, 0.01),
     "shot_damage_through_wall": (_shot_through, 0.001),
     "shot_damage_through_glass": (functools.partial(_shot_through, glass=True), 0.001),
+    "shot_damage_through_pane": (_shot_through_pane, 0.001),
     "shot_damage_through_terrain_sheet": (_shot_through_sheet, 0.0),
     "hit_off_aim": (_hit_two_degrees_off, 0.0),
     "shot_damage_off_chest": (_shot_off_chest, 0.01),
@@ -895,7 +910,7 @@ SQUAD_RULES = (
 )
 PICKUP_RULES = ("pickup_search", "ordered_pickup")
 OTHER_FILES: dict[str, tuple[str, ...]] = {
-    "test_breakage.py": ("window_walk",),
+    "test_breakage.py": ("window_walk", "sight_board", "shot_damage_through_pane"),
     "test_parity_squads.py": SQUAD_RULES,
     "test_parity_moves.py": MOVE_RULES,
     "test_parity_pickup.py": PICKUP_RULES,

@@ -267,13 +267,15 @@ def sees(  # noqa: PLR0917
     *,
     feet: Any = None,
     tick: Any = 0,
+    opened: Any = False,
 ) -> jax.Array:
     """The sight test of one pair: with a sight field (`grid`, and `has_hull` true), a clear eye line from `from_eye`
     to `to_eye`, else the coarse step's answer (`coarse`); then, with `obscurants`, what they let through at `tick`
-    for the viewer and the target standing at `feet` (2 x 3, the viewer first)."""
+    for the viewer and the target standing at `feet` (2 x 3, the viewer first). `opened` says
+    that something broke which the field still holds on the line (`breakage.past_boards`)."""
     result: jax.Array = jnp.asarray(coarse)
     if grid is not None:
-        result = jnp.where(jnp.asarray(has_hull), eye_line_clear(grid, from_eye, to_eye), result)
+        result = jnp.where(jnp.asarray(has_hull), eye_line_clear(grid, from_eye, to_eye) | opened, result)
     if obscurants is not None:
         result = result & clear_of(feet, feet, tick, obscurants)[0, 1]
     return result

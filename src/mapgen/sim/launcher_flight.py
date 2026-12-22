@@ -31,7 +31,7 @@ in pitch. The turns add up. Each game tick adds the acceleration along the nose,
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -222,15 +222,19 @@ def area_under(xp: Any, points: Any, rects: Any, heights: Any, grid: tuple[Any, 
     return area, covered, under
 
 
-def _open_share(solid: tuple[Any, ...], starts: Any, ends: Any) -> Any:
-    """How much of each step from `starts` to `ends` (N x 3) comes before its first solid place (1: all of it)."""
+def _open_share(solid: tuple[Any, ...], starts: Any, ends: Any, passed: Callable[[Any], Any] | None = None) -> Any:
+    """How much of each step from `starts` to `ends` (N x 3) comes before its first solid place (1: all of it).
+    `passed` says which places (..., 3) are open whatever the field holds there."""
     import jax.numpy as jnp  # noqa: PLC0415
 
     from mapgen.sim.sightfield import solid_at  # noqa: PLC0415
 
     parts = (jnp.arange(STEP_PARTS, dtype=jnp.float32) + 1.0) / STEP_PARTS
     places = starts[:, None] + (ends - starts)[:, None] * parts[None, :, None]
-    clear = jnp.cumprod(~solid_at(solid, places), axis=1).sum(axis=1)
+    held = solid_at(solid, places)
+    if passed is not None:
+        held &= ~passed(places)
+    clear = jnp.cumprod(~held, axis=1).sum(axis=1)
     return clear / STEP_PARTS
 
 
@@ -247,6 +251,7 @@ def fly(  # noqa: PLR0917
     grid: tuple[Any, Any, Any],
     turns: Any = None,
     solid: tuple[Any, ...] | None = None,
+    passed: Callable[[Any], Any] | None = None,
 ) -> tuple[Any, Any, Any, Any, Any]:
     """Where one round stops: (the tick of the flight it stops in, from 1; its point; its area index; whether it
     was armed; its speed there). `values` is (start speed, acceleration, top speed, gravity, arm delay, drag,
@@ -254,8 +259,8 @@ def fly(  # noqa: PLR0917
     `turns` (`wobble_turns`) is how far a rocket has turned off `direction` at each time.
 
     With the field `solid` (`sightfield.solid_grid_of`, JAX only) the round stops at the first solid place on its way:
-    a wall, a pane, a fence. Without a field it stops where no nav area is under it, or one that the launch area does
-    not see."""
+    a wall, a pane, a fence. `passed` says which places are open all the same, because what stood there broke.
+    Without a field it stops where no nav area is under it, or one that the launch area does not see."""
     start, accel, top, gravity, arm, drag, appear = (values[i] for i in range(7))
     times = xp.maximum(times - appear, 0.0)
     to_top = xp.where(accel > 0, (top - start) / xp.where(accel > 0, accel, 1.0), 0.0)
@@ -279,7 +284,7 @@ def fly(  # noqa: PLR0917
     share = None
     if solid is not None:
         starts = xp.concatenate([origin[None], points[:-1]])
-        share = _open_share(solid, starts, points)
+        share = _open_share(solid, starts, points, passed)
         wall, seen = share < 1.0, True
     landed = covered & seen & (points[:, 2] <= under)
     stop = wall | landed
