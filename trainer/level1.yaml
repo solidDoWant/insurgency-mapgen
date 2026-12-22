@@ -10,7 +10,8 @@ level1:
   stage: level1-4-many-v-many-fire
   area_rows: 6
   kit_stats: true
-  # Bots wear armour. A bot knows its own and reads an enemy's off its model.
+  # Every life of a bot has a kit drawn from the live theater (`drawn_kits`, on in a combat run), with the armour in it. A
+  # bot knows its own armour and reads an enemy's off its model.
   armour_classes: true
   # The bot orders everything a player can: gait, stance, aim, fire, reload, throw, bipod and peek, not only where to go.
   # `level0_state`, what its level 0 is doing, stays out for now: it is refused over a trained level 0, and a policy that

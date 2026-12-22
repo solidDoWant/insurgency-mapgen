@@ -50,7 +50,7 @@ NONE: Final = "none"
 _ALL: Final = "all"
 # What the theater calls the class of each weapon, as the measured types. The sniper rifles and the marksman rifles are
 # one type, and the theater has no class for the second kind.
-_MARKSMAN: Final = frozenset(
+MARKSMAN: Final = frozenset(
     f"weapon_{n}" for n in ("m107", "m14", "sr25", "svd", "dragunovsvu", "sks", "mini14", "sandstorm_m110")
 )
 _TYPES: Final = {
@@ -184,7 +184,7 @@ class Pool:
 
     def type_of(self, weapon: str) -> str:
         """The measured type of a gun."""
-        if weapon in _MARKSMAN:
+        if weapon in MARKSMAN:
             return "marksman"
         return _TYPES[str(self.stats["weapons"][weapon]["class"])]
 

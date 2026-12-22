@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import jax
@@ -31,6 +33,7 @@ RIFLE, AKM, SMG, PISTOL, SHOTGUN, CARBINE, OPEN_BOLT = range(len(NAMES))
 GUNS = [stat_row(n) for n in NAMES]
 TABLES = gun_tables(GUNS)
 HERE = jnp.zeros((1, 3), jnp.float32)
+GOLDEN = Path(__file__).parents[1] / "fixtures" / "engine_golden.json"
 
 
 def _rules(capacity: tuple[int, int] = (1, 1), *, kinds: int = NO_LIMIT, keeps: bool = False) -> CarryRules:
@@ -200,3 +203,30 @@ def test_a_grenade_of_a_new_kind_needs_room_in_the_explosive_slot() -> None:
     # A kind that it holds needs no new place.
     _, _, nades, _ = _use(_item(GRENADE, count=1, nade=1), guns, held, _rules(kinds=2))
     assert nades.tolist() == [[2, 2, 0]]
+
+
+def test_the_drops_and_the_pickups_are_those_measured_in_the_game() -> None:
+    none = jnp.zeros((1, 2), jnp.int32)
+
+    def dead(rows: list[int], hand: int, clips: list[int]) -> list[tuple[int, int]]:
+        gone = jnp.ones(1, bool)
+        return _lying(drop_on_death(no_items(), _guns(rows, hand, clips), none, HERE, gone, rules=_rules())[0])
+
+    rifle = _item(FIREARM, gun=AKM, rounds=9)
+    empty, secondary, stowed = dead([RIFLE], 0, [0]), dead([SMG], 0, [30]), dead([RIFLE, PISTOL], 1, [12, 15])
+    swapped = _lying(_use(rifle, _guns([RIFLE, PISTOL], 1, [12, 15]), none, _rules())[0])
+    both = _after(_use(rifle, _guns([PISTOL, SMG], 0, [15, 30]), none, _rules((0, 2)))[1])
+    assert set(both) == {AKM, PISTOL, SMG}
+    played = {
+        "kit_drop.death_empty_primary.items": len(empty),
+        "kit_drop.death_full_secondary_in_hand.items": len(secondary),
+        "kit_drop.death_primary_put_away.items": len(stowed),
+        "kit_drop.death_primary_put_away.clip": stowed[0][1],
+        "kit_drop.pickup_primary_slot_full.items": len(swapped),
+        "kit_drop.pickup_primary_slot_full.clip": swapped[0][1],
+        "kit_pickup.two_secondaries_and_sling.primary_taken": int(AKM in both),
+    }
+    measured = {v["name"]: v for v in json.loads(GOLDEN.read_text())["values"]}
+    assert {n for n in measured if n.startswith(("kit_drop.", "kit_pickup."))} == set(played)
+    for name, value in played.items():
+        assert abs(value - measured[name]["expected"]) <= measured[name]["tolerance"], name

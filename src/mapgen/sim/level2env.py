@@ -47,7 +47,7 @@ import numpy as np
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import dijkstra
 
-from mapgen.sim import kit_values, weapon_stats
+from mapgen.sim import kit_table, kit_values, level1guns, weapon_stats
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.cacheattack import cache_plan, cache_reach, resupply_areas
 from mapgen.sim.constants import TICK
@@ -55,9 +55,11 @@ from mapgen.sim.doors import DoorFeatures
 from mapgen.sim.explosive_use import GONE_OFF, KINDS, LAUNCHER, PENDING, ExplosiveFeatures
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage, Features
+from mapgen.sim.guns import Gun
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, JaxTeam
 from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.jaxkits import JaxKits
 from mapgen.sim.jaxlayered import (
     LayeredParams,
     LayeredState,
@@ -87,6 +89,8 @@ from mapgen.sim.jaxskills import (
     skills,
 )
 from mapgen.sim.jaxstock import SettingsChoice, stock_defenders, stock_params, stock_state, stock_tables
+from mapgen.sim.kit_draw import Pool
+from mapgen.sim.kit_table import KitTable
 from mapgen.sim.kitreport import COMMANDER, REPORTED_KINDS, KitReports, kit_stats, reported_counts
 from mapgen.sim.kits import SECURITY_VEST, attacker_weapons, defender_weapons, insurgent_vest, kit_guns
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD
@@ -100,7 +104,7 @@ from mapgen.sim.level0hook import (
 from mapgen.sim.level0loadout import ARMOUR_CLASSES, ARMOUR_ITEMS
 from mapgen.sim.level0order import ORDER_LATENCY
 from mapgen.sim.level1env import ARMOUR_FACTORS, carry_out_throw
-from mapgen.sim.loadout import ENGAGEMENT_CLASS
+from mapgen.sim.loadout import engagement_class
 from mapgen.sim.map import SimMap, sim_cache_dir
 from mapgen.sim.ordercontract import (
     GOAL_HOLD,
@@ -335,6 +339,12 @@ class Level2Config:
     # stock classes whose primary is the bot's weapon (`weapon_armour_classes`). The class scales the damage the bot
     # takes and fills the armour of its `kit` report. Off, no bot wears armour.
     armour_classes: bool = False
+    # On: every life of every bot plays a kit drawn from the live theater's classes (`mapgen.sim.kit_table.plan`), with
+    # its guns, explosives and armour, in place of the fixed guns, `kit` and `armour_classes`. Both teams draw from one
+    # pool with the same supply points. Stock defenders have the measured kits of the server's own bots.
+    drawn_kits: bool = False
+    # The supply points of both teams in every round, as an exam fixes them. None: each round draws its own.
+    kit_budget: int | None = None
 
     def __post_init__(self) -> None:
         if self.learner not in SIDES:
@@ -343,6 +353,10 @@ class Level2Config:
             raise Level2EnvError("stock defenders are an uncommanded opponent of the attack learner")
         if self.attackers < 1 or self.defenders < 1 or self.rounds < 1:
             raise Level2EnvError("attackers, defenders and rounds must each be at least 1")
+        if self.drawn_kits and self.armour_classes:
+            raise Level2EnvError("a drawn kit has its own armour: turn armour_classes off")
+        if self.kit_budget is not None and (not self.drawn_kits or self.kit_budget < 0):
+            raise Level2EnvError("kit_budget needs the drawn kits and must be at least 0")
         if sorted(self.knob_ranges) != sorted(KNOB_NAMES):
             raise Level2EnvError(f"knob_ranges must name exactly {list(KNOB_NAMES)}")
 
@@ -1072,12 +1086,7 @@ class Level2Env:
         # Each bot plays a gun of its own (the attackers' slot weapons, the defenders' by their share of kills) with
         # that gun's cycle, magazine and reloads; a shot can hit a teammate.
         self.weapons = [*attacker_weapons(config.attackers), *defender_weapons(config.defenders)]
-        guns = kit_guns(self.weapons, vests=_vests(self.weapons, config.attackers))
-        self._kits = (
-            weapon_stats.played_kit_vectors(weapon_stats.load(), self.weapons, guns, bullet_damage=True)
-            if config.kit_stats
-            else None
-        )
+        guns = self._arm(agents)
         # R x A: the armour class (an index into `ARMOUR_CLASSES`) each bot wears in each episode.
         self.armour_class: np.ndarray[Any, Any] | None = (
             draw_armour_classes(self.weapons, seed, config.rounds) if config.armour_classes else None
@@ -1087,7 +1096,8 @@ class Level2Env:
             reactions=[reaction_of(s) for s in self.episode.skill],
             guns=guns,
             # Every round is a bullet: it hits by hit group and takes health as level 0's do (`mapgen.sim.jaxbullets`).
-            bullet_weapons=self.weapons,
+            bullet_weapons=self.weapons if self.kits is None else None,
+            kit_table=self.kits,
             team_kill_credit=True,
             drops=features.drops,
             aim_punch=[False] * config.attackers + [config.stock_defenders] * config.defenders,
@@ -1102,6 +1112,8 @@ class Level2Env:
             time_limit=self.rules.time_limit if config.time_limit is None else config.time_limit,
             hooks=(
                 self._motor(hull_field),
+                # The explosives and the engagement read the kit of the life that begins in this tick.
+                *(() if self.kits is None else (JaxKits(self.kits),)),
                 *self._explosive_hooks(explosive_tables, [a.team for a in agents]),
                 engage,
                 self.rules,
@@ -1210,10 +1222,12 @@ class Level2Env:
         for name, side in self._sides.items():
             if side.commanded:
                 side.kit_reports = KitReports(self.seed, int(name == "defend"), config.rounds, len(side.players))
-        self._engagement = [ENGAGEMENT_CLASSES.index(ENGAGEMENT_CLASS[w]) for w in self.weapons]
-        self._armour: Any = (
-            [ARMOUR_CLASSES.index("none")] * len(self.weapons) if self.armour_class is None else self.armour_class
+        names = self.weapons if self.kits is None else [gun.weapon for gun in self.kits.names]
+        # The class of each bot's gun, or of each row of the drawn guns; -1 for a gun with none.
+        self._engagement = np.asarray(
+            [ENGAGEMENT_CLASSES.index(c) if (c := engagement_class(w)) else -1 for w in names]
         )
+        self._kit_armour = None if self.kits is None else kit_table.armour_classes(self.kits)
         self._kit_respawns = np.asarray(self.batch.state["respawns"]).copy()
 
     def _send_kit_reports(self) -> None:
@@ -1225,9 +1239,10 @@ class Level2Env:
         resupplied = np.asarray(state.get("resupplied", np.zeros_like(spawned)), bool)
         rounds = self.config.rounds
         if self._throws:
-            counts = np.asarray(self.batch.hook_state[1]["count"])
+            counts = np.asarray(self._explosive_state()["count"])
         else:
             counts = np.zeros((rounds, len(self.weapons), len(KINDS)), np.int32)
+        guns, armour = self._kit_classes()
         for side in self._sides.values():
             full = (spawned | resupplied)[:, side.players]
             st = side.status
@@ -1236,10 +1251,51 @@ class Level2Env:
             if side.kit_reports is None:
                 continue
             p = side.players
-            armour = [self._armour[i] for i in p] if self.armour_class is None else self.armour_class[:, p]
             goggles = np.asarray(state["night_vision_gear"])[:, p]
-            stats = kit_stats(counts[:, p], [self._engagement[i] for i in p], armour, goggles)
+            stats = kit_stats(counts[:, p], guns[..., p], armour[..., p], goggles)
             side.kit_reports.send(self.time, stats, spawned[:, p], resupplied[:, p], self.episode.knobs.report_drop)
+
+    def _arm(self, agents: Sequence[AgentSpec]) -> Sequence[Gun] | None:
+        """Deal the drawn kits, and build the kit blocks that the commander reads. Returns the fixed gun of each bot, or
+        None with drawn kits."""
+        config, seed = self.config, self.seed
+        # The kits of every life, dealt by the seed alone, so two exams of one seed play the same ones.
+        self.kits: KitTable | None = None
+        if config.drawn_kits:
+            self.kits = kit_table.plan(
+                Pool.live(),
+                seed,
+                config.rounds,
+                [int(a.team == self.defend_team) for a in agents],
+                budget=config.kit_budget,
+                stock_sides=(1,) if config.stock_defenders else (),
+            )
+        vests = _vests(self.weapons, config.attackers)
+        guns = kit_guns(self.weapons, vests=vests) if self.kits is None else None
+        # The kit block of each bot, or of each row of the kit table.
+        self._kits = (
+            kit_table.kit_blocks(self.kits)
+            if self.kits is not None and config.kit_stats
+            else weapon_stats.played_kit_vectors(weapon_stats.load(), self.weapons, guns, bullet_damage=True)
+            if guns is not None and config.kit_stats
+            else None
+        )
+        return guns
+
+    def _kit_classes(self) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+        """The engagement class and the armour class of each bot (A, or R x A), as its kit report tells them. The gun is
+        the first one of its list, so a switch of guns changes no kit."""
+        if self.kits is None:
+            bare = np.full(len(self.weapons), ARMOUR_CLASSES.index("none"))
+            return self._engagement, bare if self.armour_class is None else self.armour_class
+        assert self._kit_armour is not None
+        first = level1guns.first_gun(self.batch.hook_state[self._engage])
+        guns = np.where(first < 0, -1, self._engagement[np.maximum(first, 0)])
+        return guns, self._kit_armour[np.asarray(self.batch.state["kit_row"])]
+
+    def _explosive_state(self) -> Mapping[str, Any]:
+        """The state of the explosives hook."""
+        return self.batch.hook_state[next(i for i, h in enumerate(self.batch.hooks) if isinstance(h, JaxExplosives))]
 
     def _kit_view(self, side: Side) -> Any:
         """R x P: the commander's view of its bots' kits, from the `kit` reports delivered by now."""
@@ -1285,7 +1341,7 @@ class Level2Env:
         pending = st["utility_status"] == UTILITY_STATUS_PENDING
         if self._throws and pending.any():
             went_off, blast = ordered_item_went_off(
-                self.batch.hook_state[1],
+                self._explosive_state(),
                 np.asarray(self.batch.geometry.ids),
                 len(self.batch.team),
                 side.players,
@@ -1308,7 +1364,7 @@ class Level2Env:
         """R x P: `CommanderObs.thrown` now. A bot calls out the item of its last utility order when it throws it."""
         st = side.status
         if self._throws:
-            own = self.batch.hook_state[1]
+            own = self._explosive_state()
             slots = np.asarray(own["command_state"]).shape[1] - len(self.batch.team) + side.players
             state = np.asarray(own["command_state"])[:, slots]
             kind = np.asarray(own["command_kind"])[:, slots]
@@ -1492,6 +1548,8 @@ class Level2Env:
                     ),
                     kit=None
                     if self._kits is None
+                    else jnp.asarray(self._kits[np.asarray(state["kit_row"])[:, players]])
+                    if self.kits is not None
                     else jnp.broadcast_to(jnp.asarray(self._kits[players]), (rounds, len(players), KIT_WIDTH)),
                 ),
                 perception=CommanderPerception(recent_fire=self._recent_fire(side)),

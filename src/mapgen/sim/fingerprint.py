@@ -247,6 +247,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
         level0order,
         level1contract,
         level1exam,
+        level1guns,
         level1heads,
         level1hints,
         level1items,
@@ -259,11 +260,11 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
     from mapgen.sim.level1env import KNOB_NAMES, ROUTE_WIDTH, SETTING_NAMES, URGENCIES  # noqa: PLC0415
 
     # Only the heads that are on exist: the urgency head with `urgency`, the pickup, fire-mode, bipod and light heads
-    # with `heads` and `contract`, the weapon-switch head with `heads` and `secondary_gun`, the others with `heads`.
+    # with `heads` and `contract`, the weapon-switch head with `heads` and more than one gun, the others with `heads`.
     on = {
         "urgency": config.urgency,
         "pickup": config.heads and config.contract,
-        "switch": config.heads and config.secondary_gun,
+        "switch": config.heads and config.switches_guns,
         "fire_mode": config.heads and config.contract,
         "bipod": config.heads and config.contract,
         "siderail": config.heads and config.contract,
@@ -290,14 +291,18 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
             "respawn_lives": config.respawn_lives,
             # The armour one-hots join the input with the switch on.
             **({"armour_classes": True} if config.armour_classes else {}),
+            # Whose kits the bots play. A checkpoint trained on the fixed kits of the slots is retrained.
+            **({"kits": "drawn"} if config.drawn_kits else {}),
             # What the bot reads off an enemy it saw can be wrong; a checkpoint trained on the truth is retrained.
             **({"enemy_model": "misread"} if config.armour_classes or config.kit_stats else {}),
-            # Which kit-block columns the simulator plays: per-weapon work that plays more of them changes this.
+            # Which gun stats the simulator plays: per-weapon work that plays more of them changes this.
             "kit_stats": {
-                "kit": weapon_stats.kit_fingerprint(weapon_stats.load()),
+                "table": weapon_stats.fingerprint(weapon_stats.load()),
+                "guns": level1guns.LAYOUT,
+                "enemy_gun": config.kit_stats,
                 "played": list(weapon_stats.played_columns(bullet_damage=True)),
             }
-            if config.kit_stats
+            if config.sees_guns
             else None,
             "level0_state": config.level0_state,
             # The width of the conflict-row one-hot the own-state input holds when `level0_state` is on.
@@ -404,6 +409,9 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
     # Likewise absent with the switch off: armour changes the damage the bots take.
     if config.armour_classes:
         layout["armour_classes"] = True
+    # Whose kits the bots play: a checkpoint trained on the fixed guns is retrained.
+    if config.drawn_kits:
+        layout["kits"] = "drawn"
     if params is not None:
         layout["input_width"] = _rows(_network(params), "Dense_1")
     # The bots play every rule of the simulator, so a change to any of them means re-examining the checkpoint.

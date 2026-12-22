@@ -127,3 +127,12 @@ def test_a_sling_speeds_up_both_halves_of_a_switch_in_both_directions() -> None:
     for out, new, bare_out, bare_new in ((slung, pistol, rifle, pistol), (pistol, slung, pistol, rifle)):
         plain = float(switch_seconds(bare_out, bare_new, racked=racked))
         assert float(switch_seconds(out, new, racked=racked)) == pytest.approx(plain / 1.5, rel=1e-5)
+
+
+def test_every_upgrade_slot_that_a_draw_can_fill_is_known() -> None:
+    """A new slot of the theater fails here: then check that the tables play what its upgrades do to the gun."""
+    slot = {name: row["upgrade_slot"] for name, row in DOC["upgrades"].items()}
+    level0 = {slot[name] for form in level0weapons.catalogue_upgrades() for name in form}
+    assert level0 == {"aesthetic", "ammo", "barrel", "magazine", "optics", "stock", "underbarrel"}
+    # A drawn kit also buys what goes on a side rail: lasers and flashlights.
+    assert set(slot.values()) == level0 | {"siderail"}

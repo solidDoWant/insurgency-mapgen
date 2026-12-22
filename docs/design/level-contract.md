@@ -130,8 +130,10 @@ The kit head is a separate head of the level-1 policy. It has a shared encoder a
 
 - **Asked at:** the first spawn of the round. The death of the bot, for its next life (held in `KitState`, applied at the respawn). A ready resupply in the zone of the team (applied at that resupply). It is asked at most once for each event.
 - **Sees:** its goal row and the stage. The distance from the spawn to X. The allowed-item rows of its class and its budget. Its own kit as `LoadoutView` stats, with the ammo and magazines left. The class and the reported kit summary of its teammates, from the `kit` report event. The server settings and its own skill knobs. It never sees the kit of an enemy beyond its own observation events.
-- **Output:** a pointer over candidate item rows, for one slot kind at a time (primary, secondary, explosives, gear, upgrades). Each row holds the stats of the item and its cost, never an item id. The rows are sorted by slot kind, then cost, then stats.
-- **Masks:** items that the class does not allow, and items that cost more than the budget left. `fit_kit` stays the gate behind the mask.
+- **Slots:** one row for each weapon slot of the theater, with its capacity and how many places are filled (`mapgen.sim.kit_head`). No input says "primary" or "secondary". Gear changes the capacities, so a kit can have no primary slot, or two.
+- **Budget:** the supply points of the round and the points left. The budget differs from round to round.
+- **Output:** a pointer over item rows, or "done". Each row holds the kind of the item, its cost, its stats and the slot row that it fills, never an item id. The first choices are the gear that changes slots. After "done" the capacities are fixed, and the head fills them with guns, explosives, other gear and upgrades. A second "done" ends the kit. The rows are sorted by kind, then cost.
+- **Masks:** items that the class does not allow, items that find no free place in their slot, and items that cost more than the budget left. `fit_kit` stays the gate behind the mask.
 - **Stand-in:** `scripted_kit`. It is the only implementation yet.
 
 ### 3.4 Resupply, rewards and reserved inputs

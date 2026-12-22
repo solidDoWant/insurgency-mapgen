@@ -13,6 +13,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from mapgen.sim import level1guns
 from mapgen.sim.areafeatures import FEATURES
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import KINDS
@@ -59,7 +60,6 @@ from mapgen.sim.level1heads import (
     primitive_mask,
     row_points,
     scripted_choices,
-    switch_mask,
 )
 from mapgen.sim.level1learned import LearnedLevel1Policy, flat_input
 from mapgen.sim.level1policy import ScriptedLevel1Policy
@@ -109,7 +109,7 @@ def test_head_sizes_match_the_design_table() -> None:
         "throw": 1 + 4 * 13,
         "urgency": 3,
         "pickup": 5,
-        "switch": 2,
+        "switch": 1 + level1guns.ROWS,
         "fire_mode": 3,
         "bipod": 2,
         "siderail": 2,
@@ -308,8 +308,8 @@ def test_a_sampled_sprint_never_fires(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_the_net_has_a_head_for_each_choice_and_none_with_the_switch_off() -> None:
     obs = _obs()
-    flat = flat_input(obs)
-    net = AreaNet(action_heads=True, urgency=True, pickup=True, switch=True, gun_orders=True)
+    flat = jnp.concatenate([flat_input(obs), jnp.zeros((*np.shape(obs.alive), level1guns.TAIL))], axis=-1)
+    net = AreaNet(action_heads=True, urgency=True, pickup=True, switch=True, guns=True, gun_orders=True)
     params = net.init(jax.random.PRNGKey(0), obs.area_features, obs.area_mask, flat)
     out: Any = net.apply(params, obs.area_features, obs.area_mask, flat)
     logits = out[2]
@@ -562,9 +562,11 @@ def test_a_switch_order_puts_the_secondary_in_hand_and_holds_fire_for_the_switch
     shape = np.asarray(obs.alive).shape
     learners = np.flatnonzero(env.batch.team == LEARNER_TEAM)
     asked = np.zeros(shape, np.int32)
-    asked[:, 0] = 1
+    # The row that shows the second place of the learner's gun list.
+    asked[:, 0] = 1 + (np.asarray(obs.gun_place)[:, 0] == 1).argmax(axis=-1)
     choices = _choices(shape)._replace(switch=jnp.asarray(asked))
     orders = orders_from_choices(obs, choices, jnp.zeros(shape, jnp.int32))
+    assert np.asarray(orders.switch_to).tolist() == [[1, *[-1] * (shape[1] - 1)]] * shape[0]
     hook = _engagement(env)
     tables = hook._guns
     assert tables is not None
@@ -596,14 +598,15 @@ def test_a_switch_order_puts_the_secondary_in_hand_and_holds_fire_for_the_switch
     assert (after["shots"][:, learners[0]] == 0).all()
 
 
-def test_the_switch_mask_removes_the_switch_of_a_bot_with_no_second_gun(monkeypatch: pytest.MonkeyPatch) -> None:
-    without = head_masks(_first_observation())["switch"]
+def test_the_switch_mask_leaves_only_the_guns_that_are_put_away(monkeypatch: pytest.MonkeyPatch) -> None:
+    without = np.asarray(head_masks(_first_observation())["switch"])
     assert without[..., 0].all()
-    assert not without[..., 1].any()
-    carried = head_masks(_obs(_second_gun_env(monkeypatch)))["switch"]
-    assert carried.all()
-    mixed = switch_mask(jnp.asarray([[True, False]]))
-    assert mixed.tolist() == [[[True, True], [True, False]]]
+    assert not without[..., 1:].any()
+    obs = _obs(_second_gun_env(monkeypatch))
+    mask = np.asarray(head_masks(obs)["switch"])
+    assert mask[..., 0].all()
+    # The class kit has two guns, and the first one is in hand.
+    assert (mask[..., 1:] == (np.asarray(obs.gun_place) == 1)).all()
 
 
 def test_the_fire_mode_and_the_bipod_are_ordered_only_with_a_gun_that_has_them() -> None:

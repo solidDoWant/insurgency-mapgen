@@ -100,7 +100,9 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         "the order gives the urgency, drawn for each task": ("urgency", "task_urgency"),
         "level 2 draws the chance of a lost report": ("report_drop",),
         "open: the slide": ("stage.features.slide",),
-        "open: drawn kits bring the second gun": ("secondary_gun",),
+        "a drawn kit brings its own second gun": ("secondary_gun",),
+        "off means that each round draws its supply points from the range": ("kit_budget",),
+        "the exam sets it for its games against the server's own bots": ("stock_team",),
         "players whose flashlight is always on; a bot switches its own on by order": ("position_noise.glare.lit",),
         "open: the C4 and the IED": ("stage.features.explosives.c4",),
         "open: the state of the bot's level 0, once the bots in the second seat of a league game have it": (
@@ -108,6 +110,8 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         ),
     },
     "level2": {
+        "a drawn kit brings its own armour": ("armour_classes",),
+        "off means that each round draws its supply points from the range": ("kit_budget",),
         "level 1 trains with it": ("stage.features.training_waves",),
         "every checkpoint of the map is played": ("stage.features.stages",),
         "a rule of a server plugin, not of the game": ("stage.features.explosives.player_burn",),

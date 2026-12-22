@@ -3924,7 +3924,7 @@ class JaxPolicies:
         batch.state["reload_request"] = np.zeros((rounds, agents), dtype=bool)
         batch.state["throw_request_kind"] = np.full((rounds, agents), -1, dtype=np.int32)
         batch.state["throw_request_area"] = np.full((rounds, agents), -1, dtype=np.int32)
-        batch.state["switch_weapon"] = np.zeros((rounds, agents), dtype=bool)
+        batch.state["switch_to"] = np.full((rounds, agents), -1, dtype=np.int32)
         if any(isinstance(h, JaxEngagement) and h._bullets is not None for h in batch.hooks):
             # The hit group each learned agent aims at, -1 for a scripted one (the engagement keeps its own).
             batch.state["aim_request"] = np.full((rounds, agents), -1, dtype=np.int32)
@@ -4259,7 +4259,7 @@ class JaxPolicies:
         throw_kinds = jnp.full(agents, -1, jnp.int32)
         throw_areas = jnp.full(agents, -1, jnp.int32)
         aims = jnp.full(agents, -1, jnp.int32)
-        switches = jnp.zeros(agents, jnp.bool_)
+        switches = jnp.full(agents, -1, jnp.int32)
         hurries = jnp.full(agents, jnp.inf, jnp.float32)
         squared = agent_squared_distances(core["positions"])
         seen_mates = (mates["sight"] if mates else batch.teammate_sight(core, tick)) if self._stock_teams else None
@@ -4295,11 +4295,11 @@ class JaxPolicies:
             for field in TeamOrders._fields:
                 value = getattr(orders, field)
                 # A weapon switch is a request of one tick: it lives in the core state only.
-                if value is not None and field not in ("weapon_switch", "hurry_over"):
+                if value is not None and field not in ("switch_to", "hurry_over"):
                     new_own[f"{field}.{team}"] = value.astype(own[f"{field}.{team}"].dtype)
             players = jnp.asarray(self._players[team])
-            if orders.weapon_switch is not None:
-                switches = switches.at[players].set(orders.weapon_switch & observed.alive)
+            if orders.switch_to is not None:
+                switches = switches.at[players].set(jnp.where(observed.alive, orders.switch_to, -1).astype(jnp.int32))
             hurries = hurries if orders.hurry_over is None else hurries.at[players].set(orders.hurry_over)
             reload = scripted_reload(observed) if orders.reload is None else orders.reload
             if reload is not None:
@@ -4324,7 +4324,7 @@ class JaxPolicies:
             "reload_request": decide & reloads,
             "throw_request_kind": jnp.where(decide, throw_kinds, -1),
             "throw_request_area": jnp.where(decide, throw_areas, -1),
-            "switch_weapon": decide & switches,
+            "switch_to": jnp.where(decide, switches, -1),
             **({"hurry_over": jnp.where(decide, hurries, core["hurry_over"])} if "hurry_over" in core else {}),
         }
         if "aim_request" in core:

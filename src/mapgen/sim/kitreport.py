@@ -12,7 +12,6 @@ armour class one-hot.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -37,17 +36,18 @@ COMMANDER: Final = "commander"
 ALLIES: Final = "allies"
 
 
-def kit_stats(counts: Any, engagement: Sequence[int], armour: Any, night_vision: Any = False) -> np.ndarray[Any, Any]:
+def kit_stats(counts: Any, engagement: Any, armour: Any, night_vision: Any = False) -> np.ndarray[Any, Any]:
     """R x P x `KIT_REPORT_WIDTH` float32: the kit stats of each bot. `counts` is R x P x K explosives held, by
     the first K of `REPORTED_KINDS` (a batch without fire counts no fire kinds, which then read 0);
-    `engagement` is one index per bot into `ENGAGEMENT_CLASSES`; `armour` is one index per bot, or R x P for a class
-    that changes each round, into `ARMOUR_CLASSES`; `night_vision` (one flag per bot, or R x P): the bot has goggles."""
+    `engagement` is one index per bot into `ENGAGEMENT_CLASSES`, -1 for a gun with no class, `armour` one into
+    `ARMOUR_CLASSES`, and `night_vision` says whether the bot has goggles; each can be R x P for a kit that changes."""
     held = np.asarray(counts)
     rounds, players = held.shape[:2]
     stats = np.zeros((rounds, players, KIT_REPORT_WIDTH), np.float32)
     stats[..., : held.shape[-1]] = held
     bots = np.arange(players)
-    stats[:, bots, _CLASS_AT + np.asarray(engagement, np.int64)] = 1.0
+    guns = np.broadcast_to(np.asarray(engagement, np.int64), (rounds, players))
+    stats[..., _CLASS_AT:NIGHT_VISION_AT] = guns[..., None] == np.arange(len(ENGAGEMENT_CLASSES))
     stats[..., NIGHT_VISION_AT] = night_vision
     worn = np.broadcast_to(np.asarray(armour, np.int64), (rounds, players))
     stats[np.arange(rounds)[:, None], bots[None, :], _ARMOUR_AT + worn] = 1.0

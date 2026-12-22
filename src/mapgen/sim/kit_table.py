@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
+from functools import cache
 from typing import Any, Final
 
 import numpy as np
@@ -40,6 +41,7 @@ from mapgen.sim.jaxbullets import BulletRows
 from mapgen.sim.jaxdrops import GUN_SLOTS
 from mapgen.sim.kit_draw import DrawnGun, DrawnKit, DrawSettings, Pool
 from mapgen.sim.kits import with_extra
+from mapgen.sim.level0loadout import ARMOUR_ITEMS
 
 # The simulator's kind of each explosive. The grenades of one kind play alike.
 KIND_OF: Final[Mapping[str, str]] = {
@@ -61,6 +63,9 @@ KIND_OF: Final[Mapping[str, str]] = {
 EMPTY_HAND: Final = Gun(cycle=1.0, magazine=0, spares=0, chamber=False, tactical=1.0, empty=1.0, rack=0.0, draw=0.0)
 _ANY_GUN: Final = "weapon_m4a1"
 NIGHT_VISION: Final = frozenset({"sec_nightvision", "ins_nightvision"})
+# The most magazines a drawn gun carries, with the largest vest. A filler row holds as many, so every padded table has
+# arrays of the same shape.
+MOST_MAGAZINES: Final = 24
 LIVES: Final = 8
 CELL_KITS: Final = 8
 
@@ -83,10 +88,14 @@ class KitTable:
     capacity: np.ndarray[Any, Any]  # K x (`jaxdrops.GUN_SLOTS` and the explosive slot): what the worn gear lets it hold
     lives: np.ndarray[Any, Any]  # R x A x L kit rows
     budgets: np.ndarray[Any, Any]  # R x A supply points; 0 for a bot of the server
+    padded: bool = False
 
     def pellet_slots(self) -> tuple[int, ...]:
         """For each bot, the most bullets that one shot of any gun it can get fires. A gun it picks up counts too, so
-        with drops every bot needs `most_pellets`."""
+        with drops every bot needs `most_pellets`. In a padded table every bot has `most_pellets`, so that the kits of
+        another seed need no new compile."""
+        if self.padded:
+            return (self.most_pellets(),) * self.lives.shape[1]
         pellets = np.asarray([g.pellets for g in self.guns])
         rows = self.kit_guns[self.lives]  # R x A x L x MAX_GUNS
         most = np.where(rows >= 0, pellets[np.maximum(rows, 0)], 1).max(axis=(0, 2, 3))
@@ -96,14 +105,101 @@ class KitTable:
         return max(g.pellets for g in self.guns)
 
 
+def padded(t: KitTable, pellets: int) -> KitTable:
+    """`t` with its catalogue and its kits filled up to a power of two. No life has a filler row. A step compiles for
+    the shapes of its inputs, so the tables of most seeds then share one compiled step. `pellets` is the most bullets of
+    one shot in the theater."""
+    guns, kits = _filler(len(t.guns) + 1), _filler(len(t.kit_guns))
+    carried = max((g.spares or 0 for g in t.guns if not g.round_by_round), default=0)
+    if carried > MOST_MAGAZINES or t.most_pellets() > pellets:
+        raise kit_draw.KitDrawError(f"a drawn gun has {carried} magazines and up to {t.most_pellets()} pellets")
+    # The first filler gun has the largest counts; the others are empty hands.
+    largest = replace(EMPTY_HAND, magazine=1, spares=MOST_MAGAZINES, pellets=pellets)
+    more = (largest, *([EMPTY_HAND] * guns))
+
+    def rows(values: Any, count: int) -> np.ndarray[Any, Any]:
+        table = np.asarray(values)
+        return np.concatenate([table, np.repeat(table[:1], count, axis=0)])
+
+    bullets = t.bullets
+    return replace(
+        t,
+        guns=(*t.guns, *more),
+        names=(*t.names, *([DrawnGun("none")] * len(more))),
+        ammo=(*t.ammo, *([t.ammo[0]] * len(more))),
+        bullets=replace(
+            bullets,
+            damage=DamageTable(*(rows(getattr(bullets.damage, f.name), len(more)) for f in fields(DamageTable))),
+            pierce=PierceTable(*(rows(getattr(bullets.pierce, f.name), len(more)) for f in fields(PierceTable))),
+            suppression=(*bullets.suppression, *([bullets.suppression[0]] * len(more))),
+        ),
+        slots=rows(t.slots, len(more)),
+        kit_guns=rows(t.kit_guns, kits),
+        explosives=rows(t.explosives, kits),
+        armour=rows(t.armour, kits),
+        capacity=rows(t.capacity, kits),
+        padded=True,
+    )
+
+
+def _filler(count: int) -> int:
+    """How many rows take `count` to the next power of two."""
+    return int(2 ** math.ceil(math.log2(max(count, 1)))) - count
+
+
+@cache
+def _stats_of(gun: DrawnGun) -> np.ndarray[Any, Any]:
+    doc = Pool.live().stats
+    if gun.weapon not in doc["weapons"]:
+        return np.zeros(len(weapon_stats.LAYOUT), np.float32)
+    played = weapon_stats.played_columns(bullet_damage=True)
+    values = weapon_stats.vector(doc, gun.weapon, gun.upgrades)
+    return np.where(np.isin(np.asarray(weapon_stats.LAYOUT), played), values, 0.0).astype(np.float32)
+
+
+def gun_stats(t: KitTable) -> np.ndarray[Any, Any]:
+    """C x len(`weapon_stats.LAYOUT`): the played stats of each catalogue row, with the upgrades of the gun; all 0 for
+    the empty hand."""
+    return np.stack([_stats_of(gun) for gun in t.names])
+
+
+def kit_blocks(t: KitTable) -> np.ndarray[Any, Any]:
+    """K x `weapon_stats.KIT_WIDTH`: the kit block of each kit, with its first gun as the host weapon and its second one
+    in the last part. An empty hand is a known kit with no stats."""
+    stats = gun_stats(t)
+    return np.stack(
+        [weapon_stats.kit_block(stats[row[0]], None, stats[row[1]] if row[1] >= 0 else None) for row in t.kit_guns]
+    )
+
+
+def armour_classes(t: KitTable) -> np.ndarray[Any, Any]:
+    """The armour class of each kit, an index into `level0loadout.ARMOUR_CLASSES`: the class whose factor on the chest
+    is the nearest to that of the worn gear."""
+    chest = bullet_damage.HIT_GROUPS.index("chest")
+    stats = weapon_stats.load()["gear"]
+    factors = [
+        1.0 if item == "none" else float(stats[item].get("damagehitgroups/hitgroup_chest", 1.0))
+        for item in ARMOUR_ITEMS
+    ]
+    return np.abs(t.armour[:, chest, None] - np.asarray(factors)).argmin(axis=1).astype(np.int32)
+
+
+def holders(t: KitTable, kind: str, players: Sequence[int]) -> list[int]:
+    """For each round, the first of `players` whose first life holds an explosive of `kind`; the first player when none
+    does, and that one has nothing to throw."""
+    held = t.explosives[t.lives[:, list(players), 0], ALL_KINDS.index(kind)] > 0  # R x P
+    return [int(players[i]) for i in held.argmax(axis=1)]
+
+
 def _played(pool: Pool, gun: DrawnGun, extra: int) -> tuple[Gun, str]:
     """The gun that the simulator plays for a drawn one, with the `extra` magazines of the worn vest."""
     configured = weapon_stats.configure(pool.stats, gun.weapon, gun.upgrades)
     played = with_extra(weapon_stats.gun(pool.stats, configured, kit_gear=False), gun.weapon, extra)
     if configured.ammo is None:
         raise kit_draw.KitDrawError(f"{gun.weapon} has no ammunition in the stat table")
-    # The cone's edge, as `mapgen.sim.guns.theater_spread` reads it, and the pellets of the ammunition it loads.
-    cone = pool.stats["weapons"][gun.weapon]["values"].get("ballistics/spread", [0.0, 0.0])
+    # The cone's edge, as `mapgen.sim.guns.theater_spread` reads it, with the spread factor of the upgrades (a choke),
+    # and the pellets of the ammunition it loads.
+    cone = weapon_stats.fitted_values(pool.stats, configured).get("ballistics/spread", [0.0, 0.0])
     spread = math.radians(max(float(cone[0]), float(cone[1])))
     pellets = weapon_stats.pellets_of(pool.stats, configured.ammo)
     # The magazines hold the ammunition that the upgrades load, so a gun with another one cannot take them.
@@ -115,9 +211,10 @@ def _curve(cells: Mapping[str, Any], prefix: str) -> list[tuple[float, float]]:
     return sorted((float(k), v) for k, v in points.items() if k.isdigit())
 
 
-def _padded(curves: Sequence[list[tuple[float, float]]]) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
-    """The curves as arrays of one length: the last point repeats, which keeps a curve flat after it."""
-    longest = max(len(c) for c in curves)
+def _padded(
+    curves: Sequence[list[tuple[float, float]]], longest: int
+) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+    """The curves as arrays of `longest` points: the last point repeats, which keeps a curve flat after it."""
     padded = np.asarray([c + [c[-1]] * (longest - len(c)) for c in curves], float)
     return padded[..., 0], padded[..., 1]
 
@@ -138,10 +235,15 @@ def bullet_rows(stats: Mapping[str, Any], ammo: Sequence[str], cutoffs: Sequence
         own = [float(cells.get(f"damagehitgroups/hitgroup_{g}", 1.0)) for g in groups]
         factors.append([a * b for a, b in zip(own, player, strict=True)])
         rise.append(float(cells.get("suppressionincrement", 0.0)))
+    # The longest curves of the whole theater, so that the arrays of all kits have one width.
+    points = {
+        kind: max(1, *(len(_curve(cells, kind)) for cells in stats["ammo"].values()))
+        for kind in ("damage/", "penetrationpower/", "penetrationdamage/")
+    }
     far = np.asarray([np.inf if c is None else c for c in cutoffs], float)
     return BulletRows(
-        damage=DamageTable(*_padded(damage), np.asarray(factors), far),
-        pierce=PierceTable(*_padded(power), *_padded(scale)),
+        damage=DamageTable(*_padded(damage, points["damage/"]), np.asarray(factors), far),
+        pierce=PierceTable(*_padded(power, points["penetrationpower/"]), *_padded(scale, points["penetrationdamage/"])),
         suppression=tuple(rise),
     )
 
@@ -278,7 +380,8 @@ def plan(
                 start, size = cell(points[side], team, template)
                 out[r, i] = start + rng.integers(size, size=lives)
                 budgets[r, i] = points[side]
-    return table(pool, kits, out, budgets)
+    most_pellets = max(weapon_stats.pellets_of(pool.stats, name) for name in pool.stats["ammo"])
+    return padded(table(pool, kits, out, budgets), most_pellets)
 
 
 __all__ = [
@@ -286,8 +389,13 @@ __all__ = [
     "KIND_OF",
     "LIVES",
     "KitTable",
+    "armour_classes",
     "armour_factors",
+    "gun_stats",
+    "holders",
+    "kit_blocks",
     "kit_weight",
+    "padded",
     "plan",
     "table",
 ]

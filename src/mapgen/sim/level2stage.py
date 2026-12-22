@@ -440,13 +440,14 @@ class Level2Environment:
         self._paths = (train, hold)
         self._maps: tuple[dict[str, SimMap], dict[str, SimMap]] | None = None
         self.stage = LEVEL2_STAGES[index]
+        switches: dict[str, Any] = {"drawn_kits": True, **environment_of(config.level2)}
         self.env = Level2Config(
             stage=self.stage,
             attackers=config.level2_attackers,
             defenders=config.level2_defenders,
             rounds=config.level2_rounds,
             time_limit=config.level2_seconds,
-            **environment_of(config.level2),
+            **switches,
         )
         self.net = Net(width=config.hidden)
         self.base = jax.random.key(config.seed + 3)

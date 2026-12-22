@@ -957,7 +957,7 @@ KIT_LAYOUT: Final[tuple[str, ...]] = (
 KIT_WIDTH: Final = len(KIT_LAYOUT)
 
 
-def _kit_block(host: np.ndarray, under: np.ndarray | None, secondary: np.ndarray | None = None) -> np.ndarray:
+def kit_block(host: np.ndarray, under: np.ndarray | None, secondary: np.ndarray | None = None) -> np.ndarray:
     """A kit block from the host's vector, the underbarrel's (``None``: no underbarrel) and the secondary's
     (``None``: no secondary, the none row: the flag at 1 and the vector 0)."""
     side = np.zeros(len(LAYOUT), np.float32) if secondary is None else secondary.astype(np.float32)
@@ -983,7 +983,7 @@ def kit_vector(
     ``None``."""
     configured = configure(doc, weapon, upgrades)
     under = None if configured.underbarrel is None else _underbarrel_vector(doc, weapon, configured.underbarrel)
-    return _kit_block(vector(doc, weapon, upgrades), under, None if secondary is None else vector(doc, secondary))
+    return kit_block(vector(doc, weapon, upgrades), under, None if secondary is None else vector(doc, secondary))
 
 
 def _underbarrel_vector(doc: Mapping[str, Any], host: str, launcher: str) -> np.ndarray:
@@ -1112,7 +1112,7 @@ def played_kit_vectors(
         raise WeaponStatsError("need one secondary per weapon")
     sides = [None] * len(weapons) if secondaries is None else list(secondaries)
     blocks = [
-        _kit_block(
+        kit_block(
             played_vector(doc, weapon, gun, bullet_damage=bullet_damage, theater=theater),
             None,
             None if side is None else vector(doc, side),

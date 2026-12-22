@@ -43,7 +43,7 @@ import numpy as np
 from mapgen.sim.jaxdrops import FIREARM, FREE, GRENADE, PICKUP_RANGE
 from mapgen.sim.ordercontract import UTILITY_FRAG, UTILITY_NAMES
 from mapgen.sim.policy import ENGAGEMENT_CLASSES
-from mapgen.sim.weapon_stats import KIT_WIDTH
+from mapgen.sim.weapon_stats import LAYOUT as GUN_STATS
 
 SLOTS: Final = 4
 # Positions in the observation are relative to the bot and divided by this, in units.
@@ -52,9 +52,9 @@ POSITION_SCALE: Final = 128.0
 ITEM_KINDS: Final = ("firearm", "grenade")
 # The grenade kinds a slot can show: the utility kinds of the shared order schema that are thrown, not fired.
 GRENADE_KINDS: Final = tuple(k for k in UTILITY_NAMES[UTILITY_FRAG:] if k != "launcher")
-# A firearm's class row: its engagement class (one-hot over `policy.ENGAGEMENT_CLASSES`), then its kit block
-# (`weapon_stats.KIT_LAYOUT`).
-CLASS_WIDTH: Final = len(ENGAGEMENT_CLASSES) + KIT_WIDTH
+# A firearm's class row: its engagement class (one-hot over `policy.ENGAGEMENT_CLASSES`), then its played stats
+# (`weapon_stats.LAYOUT`).
+CLASS_WIDTH: Final = len(ENGAGEMENT_CLASSES) + len(GUN_STATS)
 # Units between the remembered and the seen place of a world index beyond which it is taken for another item. An item
 # moves only when an agent swaps a gun into its index at the swapper's place, within the pickup range of the old one.
 REUSE_DISTANCE: Final = PICKUP_RANGE

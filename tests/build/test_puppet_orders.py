@@ -58,7 +58,7 @@ def _command(**orders: float | bool | jax.Array) -> WireCommand:
 
 
 def test_the_brain_sends_the_orders_of_the_policy_in_the_intent() -> None:
-    command = _command(prone=True, crouch=True, lean=LEAN_LEFT, fire_mode=FIRE_BURST, weapon_switch=True, switch=True)
+    command = _command(prone=True, crouch=True, lean=LEAN_LEFT, fire_mode=FIRE_BURST, switch_to=1, switch=True)
     assert command.stance == "prone"
     assert command.intent is not None
     assert (command.intent.lean, command.intent.fire_mode) == (-1, "burst")

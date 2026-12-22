@@ -811,9 +811,10 @@ class TeamOrders(NamedTuple):
     `reload` `None`, `JaxPolicies` orders the reloads of a scripted bot (`mapgen.sim.jaxmotor.scripted_reload`).
     With no throw its throws come from the explosive command table. `aim_group` (an index into
     `mapgen.sim.bullet_damage.HIT_GROUPS`) is the part of the target a learned policy aims at; with the
-    bullet-damage switch on, `None` keeps the chest. `weapon_switch` (bool) asks to swap the primary and the
-    secondary (`mapgen.sim.jaxbatch.JaxEngagement`); `None` asks for no swap. `hurry_over` is the distance to its goal
-    in units beyond which an agent sprints there; `None` asks for no sprint. Only a stock-bot policy sets it."""
+    bullet-damage switch on, `None` keeps the chest. `switch_to` is the place in its gun list of
+    the gun it asks for (`mapgen.sim.jaxbatch.JaxEngagement`); -1 and `None` keep the gun in hand. `hurry_over` is
+    the distance to its goal in units beyond which an agent sprints there; `None` asks for no sprint. Only a stock-bot
+    policy sets it."""
 
     move_area: Any
     stance: Any
@@ -826,7 +827,7 @@ class TeamOrders(NamedTuple):
     # P x 2: how many degrees (yaw, pitch) the aim is off, where the policy decides that (a stock bot's); `None` leaves
     # it to the motor's own draw.
     aim_error: Any = None
-    weapon_switch: Any = None
+    switch_to: Any = None
     hurry_over: Any = None
 
 

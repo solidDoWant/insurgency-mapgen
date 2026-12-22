@@ -574,7 +574,7 @@ def measure_run(
     if not regions or region_count < 1:
         raise ExamError("the run gives no region, or region_count is below 1")
     regions = regions[:region_count]
-    net = AreaNet(urgency=level1.urgency, critic_width=level1.critic_width())
+    net = AreaNet(urgency=level1.urgency, guns=level1.sees_guns, critic_width=level1.critic_width())
     params = load_params(path)
     try:
         stored = fingerprint.read_sidecar(path)

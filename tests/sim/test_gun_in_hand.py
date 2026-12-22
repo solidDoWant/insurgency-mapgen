@@ -9,7 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import level0order, weapon_stats
+from mapgen.sim import level0order, level0recoil, weapon_stats
 from mapgen.sim.level0hook import Level0Switches
 from mapgen.sim.level1env import no_action
 from tests.sim import parity_world
@@ -59,8 +59,8 @@ def _played(monkeypatch: pytest.MonkeyPatch, guns: tuple[str, str], *, switch: b
     hook: Any = env.batch.hooks[0]
     weapon, pitch = None, []
     for k in range(FIRES_AT + 6):
-        asks = jnp.full((1, 1), switch and k == 0)
-        env.step(stay._replace(orders=orders._replace(active=jnp.ones((1, 1), bool), weapon_switch=asks)))
+        asks = jnp.full((1, 1), 1 if switch and k == 0 else -1, jnp.int32)
+        env.step(stay._replace(orders=orders._replace(active=jnp.ones((1, 1), bool), switch_to=asks)))
         if k == FIRES_AT:
             own = env.batch.hook_state[0]
             tree = jax.tree.unflatten(hook._tree, [own[name] for name in hook._names])
@@ -82,3 +82,19 @@ def test_after_a_switch_the_weapon_input_and_the_recoil_are_those_of_the_gun_in_
     assert switched.tolist() != kept.tolist()
     assert climb != kept_climb
     assert climb[-1] != climb[0]
+
+
+def test_the_gun_of_a_class_kit_kicks_with_the_grip_that_its_class_buys(monkeypatch: pytest.MonkeyPatch) -> None:
+    source = parity_world.yard(sees=True)
+
+    def climb(weapon: str) -> Any:
+        monkeypatch.setattr("mapgen.sim.level1env.attacker_weapons", lambda count: [weapon] * count)
+        carry = Seen(jnp.int32(0), jnp.zeros(len(weapon_stats.LAYOUT), jnp.float32))
+        env = parity_world.level1_env(source, parity_world.FLOOR_START, _hold, carry=carry)
+        hook: Any = env.batch.hooks[0]
+        bare = level0recoil.table_of(weapon)
+        return np.asarray(hook.recoil_tables.vertical)[0] / np.asarray(bare.vertical)
+
+    # The specialist's rifle has a foregrip, the marksman's has none. The theater's fraction for the climb is 0.70.
+    np.testing.assert_allclose(climb("weapon_mk18"), 0.70, rtol=1e-5)
+    np.testing.assert_allclose(climb("weapon_m14"), 1.0, rtol=1e-5)

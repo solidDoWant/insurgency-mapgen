@@ -12,13 +12,13 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import turning, weapon_stats
+from mapgen.sim import level1guns, turning, weapon_stats
 from mapgen.sim.areafeatures import FEATURES
 from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.healthbit import HURT
 from mapgen.sim.jaxbatch import DeviceState
-from mapgen.sim.kits import SECURITY_VEST, attacker_weapons, kit_guns, secondary_of
+from mapgen.sim.kits import SECURITY_VEST, attacker_weapons, kit_guns
 from mapgen.sim.level1env import (
     KNOB_NAMES,
     KNOB_RANGES,
@@ -684,89 +684,72 @@ def test_a_player_that_comes_back_to_life_has_no_mark_of_its_last_life() -> None
     assert (_mark(env) == 0.0).all()
 
 
-def test_an_enemy_kit_is_known_only_to_the_learner_that_saw_that_enemy() -> None:
+def test_an_enemy_gun_is_known_only_to_the_learner_that_saw_it_and_stays_the_last_one_seen() -> None:
     env = _env(MANY, kit_stats=True, weapon_misread=0.0)
-    weapons = attacker_weapons(len(env.batch.team))
     enemy = int(np.flatnonzero(env.batch.team != LEARNER_TEAM)[0])
-    obs = env.observation()
-    unknown = weapon_stats.unknown_kit()
-    assert (np.asarray(obs.enemy_kit) == unknown).all()  # nobody has seen an enemy yet
+    assert not np.asarray(env.observation().enemy_gun).any()  # nobody has seen an enemy yet
     env.play(None, seconds=2.0)
     _forget(env)
-    _look(env, 0, enemy, (10.0, 20.0, 30.0), tick=env.batch.tick - 5, arrived=True)
+    env._glances.in_sight[:] = False
+    _look(env, 0, enemy, (10.0, 20.0, 30.0), tick=env.batch.tick, arrived=True)
+    env._record()
     obs = env.observation()
-    kits = np.asarray(obs.enemy_kit)
     known = np.asarray(obs.enemy_known)
-    seen_slot = int(np.flatnonzero(known[0, 0])[0])
-    expected = _played_kits(weapons)[enemy]
-    assert np.array_equal(kits[:, 0, seen_slot], np.broadcast_to(expected, kits[:, 0, seen_slot].shape))
+    seen_slot, told_slot = (int(np.flatnonzero(known[0, k])[0]) for k in (0, 1))
+    guns = np.asarray(obs.enemy_gun)
+    expected = np.append(_played_stats(env)[enemy], 1.0).astype(np.float32)
+    assert (guns[:, 0, seen_slot] == expected).all()
     # The teammate was told where the enemy is, which does not show it the enemy's weapon.
-    told_slot = int(np.flatnonzero(known[0, 1])[0])
-    assert (kits[:, 1, told_slot] == unknown).all()
-    assert (np.delete(kits[:, 0], seen_slot, axis=1) == unknown).all()
+    assert not guns[:, 1, told_slot].any()
+    assert not np.delete(guns[:, 0], seen_slot, axis=1).any()
+    # The enemy takes another gun, first out of sight and then in sight.
+    other = 1 if enemy != 1 else 0
+    state = env.batch.hook_state[env.batch.hooks.index(env._engagement)]
+    state["gun_kit"] = np.array(state["gun_kit"])
+    state["gun_kit"][:, enemy] = other
+    _look(env, 0, enemy, (10.0, 20.0, 30.0), tick=env.batch.tick - 5, arrived=True)
+    env._record()
+    assert (np.asarray(env.observation().enemy_gun)[:, 0, seen_slot] == expected).all()
+    _look(env, 0, enemy, (10.0, 20.0, 30.0), tick=env.batch.tick, arrived=True)
+    env._record()
+    now = np.append(_played_stats(env)[other], 1.0).astype(np.float32)
+    assert (now != expected).any()
+    assert (np.asarray(env.observation().enemy_gun)[:, 0, seen_slot] == now).all()
 
 
-def _played_kits(weapons: list[str]) -> np.ndarray:
-    guns = kit_guns(weapons, vests=[SECURITY_VEST] * len(weapons))  # the vest adds spare magazines
-    return weapon_stats.played_kit_vectors(
-        weapon_stats.load(),
-        weapons,
-        guns,
-        bullet_damage=True,
-        secondaries=[secondary_of(w) for w in weapons],
-    )
+def _played_stats(env: Level1Env) -> np.ndarray:
+    weapons = attacker_weapons(len(env.batch.team))
+    # The vest adds spare magazines.
+    return level1guns.vectors(weapons, kit_guns(weapons, vests=[SECURITY_VEST] * len(weapons)))
 
 
-def test_each_learner_kit_ends_with_the_secondary_of_its_class_kit() -> None:
+def test_each_learner_reads_the_stats_of_the_gun_it_plays() -> None:
     env = _env(MANY, kit_stats=True)
     weapons = attacker_weapons(len(env.batch.team))
-    table = weapon_stats.load()
-    at = weapon_stats.KIT_LAYOUT.index("secondary_none")
-    own = np.asarray(env.observation().own_kit)
-    learners = np.flatnonzero(env.batch.team == LEARNER_TEAM)
-    for column, agent in enumerate(learners):
-        assert (own[:, column, at] == -1.0).all()
-        secondary = secondary_of(weapons[agent])
-        assert secondary is not None
-        pistol = weapon_stats.vector(table, secondary)
-        assert (own[:, column, at + 1 :] == pistol).all(), weapons[agent]
-
-
-def test_a_learner_whose_primary_has_no_secondary_gets_the_none_row(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("mapgen.sim.level1env.attacker_weapons", lambda count: ["weapon_m249"] * count)
-    assert secondary_of("weapon_m249") is None
-    env = _env(MANY, kit_stats=True)
-    at = weapon_stats.KIT_LAYOUT.index("secondary_none")
-    own = np.asarray(env.observation().own_kit)
-    assert (own[:, :, at] == 1.0).all()
-    assert (own[:, :, at + 1 :] == 0.0).all()
-
-
-def test_each_learner_reads_the_block_of_the_gun_it_plays() -> None:
-    env = _env(MANY, kit_stats=True)
-    weapons = attacker_weapons(len(env.batch.team))
-    expected = _played_kits(weapons)
-    own = np.asarray(env.observation().own_kit)
-    learners = np.flatnonzero(env.batch.team == LEARNER_TEAM)
-    for column, agent in enumerate(learners):
-        assert np.array_equal(own[:, column], np.broadcast_to(expected[agent], own[:, column].shape))
+    expected = _played_stats(env).astype(np.float32)
+    obs = env.observation()
+    rows, mask = np.asarray(obs.gun_rows), np.asarray(obs.gun_mask)
+    assert (mask.sum(axis=-1) == 1).all()  # one gun without the second-gun switch
+    held = rows[mask].reshape(*mask.shape[:2], -1)
+    assert (held[..., level1guns.FIELDS.index("in_hand")] == 1.0).all()
+    for column, agent in enumerate(np.flatnonzero(env.batch.team == LEARNER_TEAM)):
+        assert (held[:, column, : len(weapon_stats.LAYOUT)] == expected[agent]).all()
     # Every round hits by hit group, so the damage columns are always filled, and so is the spread.
-    damage = 1 + weapon_stats.LAYOUT.index("damage_chest_none_10")
-    spread = 1 + weapon_stats.LAYOUT.index("spread")
+    damage, spread = (weapon_stats.LAYOUT.index(n) for n in ("damage_chest_none_10", "spread"))
     rifle = weapons.index("weapon_mk18")
     assert expected[rifle, damage] != 0
     assert expected[rifle, spread] != 0
 
 
-def test_the_kit_blocks_need_combat() -> None:
+def test_the_gun_rows_need_combat() -> None:
     with pytest.raises(Level1EnvError, match="combat"):
         _env(MANY, kit_stats=True, combat=False)
 
 
 def test_the_kit_switch_off_leaves_the_kit_fields_empty() -> None:
     obs = _env(MANY).observation()
-    assert obs.own_kit is None
-    assert obs.enemy_kit is None
+    assert obs.gun_rows is None
+    assert obs.enemy_gun is None
 
 
 def test_a_bot_reads_the_hurt_bit_and_the_flash_of_a_hit_with_the_default_settings() -> None:

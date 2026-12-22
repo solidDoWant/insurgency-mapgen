@@ -47,9 +47,12 @@ def test_the_switches_of_a_level2_run_reach_every_stage(index: int, tmp_path: Pa
         update={"level2_train_maps": ("a.bsp",), "level2_holdout_maps": ("b.bsp",)}
     )
     env = Level2Environment(config, tmp_path, index).env
-    assert (env.kit_stats, env.armour_classes) == (True, True)
+    assert (env.kit_stats, env.drawn_kits) == (True, True)
     plain = Level2Environment(config.model_copy(update={"level2": {}}), tmp_path, index).env
-    assert (plain.kit_stats, plain.armour_classes) == (False, False)
+    assert (plain.kit_stats, plain.drawn_kits) == (False, True)
+    fixed = config.model_copy(update={"level2": {"drawn_kits": False, "armour_classes": True}})
+    old = Level2Environment(fixed, tmp_path, index).env
+    assert (old.armour_classes, old.drawn_kits) == (True, False)
 
 
 @pytest.mark.parametrize("level2", [{"kit_stats": "yes"}, {"kit_stats": 1}, {"kit_stat": True}])

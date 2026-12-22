@@ -37,6 +37,7 @@ import hashlib
 import math
 from collections.abc import Callable, Hashable, Sequence
 from dataclasses import dataclass
+from functools import cache
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
 import jax
@@ -572,14 +573,15 @@ def _order_of(intents: IntentArrays, pickup: tuple[Any, Any, Any] | None = None)
     """The order of one bot from the intents level 1 gave it: a hold of 0 without a primitive, and no pickup unless
     `pickup` (the bot's `has_pickup`, `pickup_point` and `pickup_kind` leaves) gives one. With `pickup` given the
     order carries a `pickup_kind` leaf (-1 with no pickup); without, it has none. The order always carries a
-    `move_next` leaf (-1 when level 1 names no area after `move_to`), a `weapon_switch` leaf and a `bipod` leaf (false
-    when level 1 asks none), and a `fire_mode` leaf (the weapon's own when level 1 names none)."""
+    `move_next` leaf (-1 when level 1 names no area after `move_to`), a `switch_to` leaf (-1 when level 1 asks
+    for no other gun), a `bipod` leaf (false when level 1 asks none), and a `fire_mode` leaf (the weapon's own when
+    level 1 names none)."""
     has, point, kind = pickup if pickup is not None else (jnp.bool_(False), jnp.zeros(3, jnp.float32), None)
     after = jnp.int32(-1) if intents.move_next is None else jnp.asarray(intents.move_next, jnp.int32)
     switch = (
-        jnp.zeros(jnp.shape(intents.fire), jnp.bool_)
-        if intents.weapon_switch is None
-        else jnp.asarray(intents.weapon_switch, jnp.bool_)
+        jnp.full(jnp.shape(intents.fire), -1, jnp.int32)
+        if intents.switch_to is None
+        else jnp.asarray(intents.switch_to, jnp.int32)
     )
     bipod_down = (
         jnp.zeros(jnp.shape(intents.fire), jnp.bool_)
@@ -588,7 +590,7 @@ def _order_of(intents: IntentArrays, pickup: tuple[Any, Any, Any] | None = None)
     )
     mode = jnp.int32(FIRE_WEAPON) if intents.fire_mode is None else jnp.asarray(intents.fire_mode, jnp.int32)
     order = order_from_intents(
-        intents._replace(urgency=None, move_next=after, weapon_switch=switch, bipod=bipod_down, fire_mode=mode),
+        intents._replace(urgency=None, move_next=after, switch_to=switch, bipod=bipod_down, fire_mode=mode),
         primitive_hold=jnp.where(
             intents.primitive == NO_PRIMITIVE,
             jnp.float32(0.0),
@@ -642,36 +644,47 @@ def gun_vectors(catalogue: Sequence[str | DrawnGun], guns: str, bursts: bool) ->
     (`level0loadout.weapon_vectors`), else the gun's own row of the stat table, with the same columns played."""
     from mapgen.sim import level0loadout, weapon_stats  # noqa: PLC0415
 
-    doc, ammo = weapon_stats.load(), level0loadout.ammo_types()
+    ammo = level0loadout.ammo_types()
     played = np.isin(np.asarray(list(weapon_stats.LAYOUT)), level0loadout.played_columns(guns, bursts=bursts))
     rows: dict[str | DrawnGun, np.ndarray] = {}
     for gun in dict.fromkeys(catalogue):
         if isinstance(gun, str) and gun in ammo:
             rows[gun] = level0loadout.weapon_vectors(gun, None, guns, bursts)[ammo.index(gun)]
         else:
-            name, upgrades = (gun, ()) if isinstance(gun, str) else (gun.weapon, gun.upgrades)
-            values = weapon_stats.vector(doc, name, upgrades) if name in doc["weapons"] else np.zeros(len(played))
-            rows[gun] = np.where(played, values, 0.0).astype(np.float32)
+            rows[gun] = np.where(played, _stat_vector(gun), 0.0).astype(np.float32)
     return np.stack([rows[gun] for gun in catalogue])
+
+
+@cache
+def _stat_vector(gun: str | DrawnGun) -> np.ndarray:
+    """The whole stat vector of a gun, all 0 for an empty hand. Every batch deals the same guns, so it is kept."""
+    from mapgen.sim import weapon_stats  # noqa: PLC0415
+
+    doc = weapon_stats.load()
+    name, upgrades = (gun, ()) if isinstance(gun, str) else (gun.weapon, gun.upgrades)
+    return weapon_stats.vector(doc, name, upgrades) if name in doc["weapons"] else np.zeros(len(weapon_stats.LAYOUT))
+
+
+@cache
+def _recoil_of(gun: str | DrawnGun) -> level0recoil.RecoilTable:
+    """The recoil of one gun, on the host. An empty hand gets that of a gun, which never plays."""
+    from mapgen.sim import weapon_stats  # noqa: PLC0415
+
+    if isinstance(gun, str) and gun in GUNS and gun in cast("dict[str, Any]", kit_values.load()["weapons"]):
+        return jax.device_get(level0recoil.table_of(gun, cycle=GUNS[gun].cycle))
+    doc = weapon_stats.load()
+    name, upgrades = (gun, ()) if isinstance(gun, str) else (gun.weapon, gun.upgrades)
+    if name not in doc["weapons"]:
+        name, upgrades = min(doc["weapons"]), ()
+    configured = weapon_stats.configure(doc, name, upgrades)
+    values = {k: {"value": v} for k, v in weapon_stats.fitted_values(doc, configured).items()}
+    cycle = weapon_stats.gun(doc, configured).cycle
+    return jax.device_get(level0recoil.table_of(name, {"weapons": {name: values}}, cycle=cycle))
 
 
 def gun_recoils(catalogue: Sequence[str | DrawnGun]) -> level0recoil.RecoilTable:
     """The recoil of each gun of `catalogue`, one row each. An empty hand fires nothing, so its row never plays."""
-    from mapgen.sim import weapon_stats  # noqa: PLC0415
-
-    doc, stock = weapon_stats.load(), cast("dict[str, Any]", kit_values.load()["weapons"])
-    rows: dict[str | DrawnGun, level0recoil.RecoilTable] = {}
-    for gun in dict.fromkeys(catalogue):
-        if isinstance(gun, str) and gun in GUNS and gun in stock:
-            rows[gun] = level0recoil.table_of(gun, cycle=GUNS[gun].cycle)
-            continue
-        name = gun if isinstance(gun, str) else gun.weapon
-        if name not in doc["weapons"]:
-            name = min(doc["weapons"])
-        values = {k: {"value": v} for k, v in doc["weapons"][name]["values"].items()}
-        cycle = weapon_stats.gun(doc, weapon_stats.configure(doc, name)).cycle
-        rows[gun] = level0recoil.table_of(name, {"weapons": {name: values}}, cycle=cycle)
-    return jax.tree.map(lambda *leaves: jnp.stack(leaves), *(rows[gun] for gun in catalogue))
+    return jax.tree.map(lambda *leaves: jnp.asarray(np.stack(leaves)), *(_recoil_of(gun) for gun in catalogue))
 
 
 class Level0Hook:
@@ -1658,8 +1671,8 @@ class Level0Hook:
         if intents.use is not None and "use_press" in core:
             # The engagement takes the item in the tick of the press (`mapgen.sim.jaxdrops.play_tick`).
             core["use_press"] = core["use_press"].at[p].set(intents.use & live)
-        if orders.weapon_switch is not None:
-            core["switch_weapon"] = core["switch_weapon"].at[p].set(decide & orders.weapon_switch & live)
+        if orders.switch_to is not None:
+            core["switch_to"] = core["switch_to"].at[p].set(jnp.where(decide & live, orders.switch_to, -1))
         if "aim_request" in core and orders.aim_group is not None:
             aim = jnp.where(decide, orders.aim_group.astype(jnp.int32), core["aim_request"][p])
             core["aim_request"] = core["aim_request"].at[p].set(aim)

@@ -11,6 +11,10 @@ urgency of the order.
 
 The layer is permutation-equivariant: the scores follow the rows when they are reordered, because nothing in the
 input names an area.
+
+With `guns` on, the end of the flat input holds one row for each gun the bot carries (`mapgen.sim.level1guns`). Every
+row goes through the same layer, the mean of the rows joins the flat part, and the switch head scores each row, so the
+order of the guns changes nothing either.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ from typing import Any, Final
 import flax.linen as nn
 import jax.numpy as jnp
 
+from mapgen.sim import level1guns
 from mapgen.sim.level1heads import HEAD_SIZES
 
 WIDTH: Final = 64
@@ -34,6 +39,11 @@ def critic_width_of(params: Any) -> int:
     hidden layer (0 for a net without the team critic)."""
     layers = params.get("params", params)
     return int(layers["value"]["kernel"].shape[0]) - HIDDEN
+
+
+def reads_guns(params: Any) -> bool:
+    """Whether the saved `params` are those of a net with `AreaNet.guns`."""
+    return "gun_row" in params.get("params", params)
 
 
 def head_on(name: str, *, urgency: bool, pickup: bool, switch: bool = False, gun_orders: bool = False) -> bool:
@@ -69,6 +79,8 @@ class AreaNet(nn.Module):
     # With `action_heads`: adds the fire-mode, bipod and light heads of `mapgen.sim.level1heads`
     # (`Level1Config.contract`).
     gun_orders: bool = False
+    # The end of the flat input holds the rows of the bot's guns (`Level1Config.sees_guns`). The switch head needs them.
+    guns: bool = False
     # The width of the critic's team input (0: none). The value head then reads it next to the hidden layer, so the
     # value head has more input rows; the policy heads read the hidden layer only.
     critic_width: int = 0
@@ -84,7 +96,14 @@ class AreaNet(nn.Module):
         x = nn.LayerNorm()(x + nn.relu(nn.Dense(self.width)(x)))
         weight = mask[..., None].astype(x.dtype)
         pooled = (x * weight).sum(axis=-2) / jnp.maximum(weight.sum(axis=-2), 1.0)
-        h = nn.relu(nn.Dense(self.hidden)(jnp.concatenate([pooled, flat], axis=-1)))
+        read = [pooled, flat]
+        carried = None
+        if self.guns:
+            rest, gun_rows, gun_mask = level1guns.split_tail(flat)
+            carried = nn.relu(nn.Dense(self.width, name="gun_row")(gun_rows))
+            real = gun_mask[..., None].astype(carried.dtype)
+            read = [pooled, rest, (carried * real).sum(axis=-2) / jnp.maximum(real.sum(axis=-2), 1.0)]
+        h = nn.relu(nn.Dense(self.hidden)(jnp.concatenate(read, axis=-1)))
         h = nn.relu(nn.Dense(self.hidden)(h))
         row = nn.Dense(self.width)(h)[..., None, :] + x
         scores = nn.Dense(1, name="slot")(nn.relu(row))[..., 0]
@@ -97,10 +116,29 @@ class AreaNet(nn.Module):
         if self.action_heads:
             on = {"urgency": self.urgency, "pickup": self.pickup, "switch": self.switch, "gun_orders": self.gun_orders}
             names = [n for n in HEAD_SIZES if head_on(n, **on)]
-            return scored, value, {n: nn.Dense(HEAD_SIZES[n], name=f"head_{n}")(h) for n in names}
+            sizes = {n: 1 if n == "switch" else HEAD_SIZES[n] for n in names}
+            logits = {n: nn.Dense(size, name=f"head_{n}")(h) for n, size in sizes.items()}
+            if self.switch:
+                if carried is None:
+                    raise ValueError("the switch head points at the gun rows: turn AreaNet.guns on")
+                # "Keep" is a score of its own; every row gets one from the same layer.
+                asked = nn.relu(nn.Dense(self.width, name="switch_query")(h)[..., None, :] + carried)
+                points = nn.Dense(1, name="switch_row")(asked)[..., 0]
+                logits["switch"] = jnp.concatenate([logits["switch"], points], axis=-1)
+            return scored, value, logits
         if self.urgency:
             return scored, value, nn.Dense(URGENCY_CHOICES, name="urgency")(h)
         return scored, value
 
 
-__all__ = ["HEADS", "HIDDEN", "MASKED", "URGENCY_CHOICES", "WIDTH", "AreaNet", "critic_width_of", "head_on"]
+__all__ = [
+    "HEADS",
+    "HIDDEN",
+    "MASKED",
+    "URGENCY_CHOICES",
+    "WIDTH",
+    "AreaNet",
+    "critic_width_of",
+    "head_on",
+    "reads_guns",
+]

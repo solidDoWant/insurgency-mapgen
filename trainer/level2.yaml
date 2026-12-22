@@ -13,6 +13,7 @@ level2_exam_seconds: 300
 level2_iterations: 1000
 checkpoint_every: 50
 level2:
-  # The commander reads the gun and the armour of each of its bots, and bots wear armour.
+  # The commander reads the guns and the armour of each of its bots. Every life of a bot has a kit drawn from the live
+  # theater, with the armour in it, so `armour_classes` stays off.
   kit_stats: true
-  armour_classes: true
+  drawn_kits: true

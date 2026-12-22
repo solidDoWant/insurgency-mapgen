@@ -814,6 +814,7 @@ class _Trainer:
             "fire_rows": self.level1.fire_rows,
             "kit_stats": self.level1.kit_stats,
             "armour_classes": self.level1.armour_classes,
+            "drawn_kits": self.level1.drawn_kits,
             "level0_state": self.level1.level0_state,
             "conflict_rows": level0order.ROW_WIDTH,
             "team_counts": self.level1.team_counts,
@@ -844,6 +845,7 @@ class _Trainer:
             "fire_rows",
             "kit_stats",
             "armour_classes",
+            "drawn_kits",
             "level0_state",
             "team_counts",
             "respawn_lives",
@@ -1058,8 +1060,9 @@ def default_net(level1: Level1Config) -> AreaNet:
         urgency=level1.urgency,
         action_heads=level1.heads,
         pickup=level1.heads and level1.contract,
-        switch=level1.heads and level1.secondary_gun,
+        switch=level1.heads and level1.switches_guns,
         gun_orders=level1.heads and level1.contract,
+        guns=level1.sees_guns,
         critic_width=level1.critic_width(),
     )
 

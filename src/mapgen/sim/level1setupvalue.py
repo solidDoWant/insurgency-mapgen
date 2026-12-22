@@ -155,7 +155,8 @@ def play_pairs(  # noqa: PLR0917
     """`setups` setups of the learner against `other` with every bot in `kit`; setup `g` is on region `g` modulo the
     number of regions. Each setup is played with the seats both ways, `replicates` times with the same starts and a
     different play seed."""
-    config = replace(config, kit=kit)
+    # Every bot has this one kit, so no life draws another. The network keeps its inputs.
+    config = replace(config, kit=kit, drawn_kits=False, kit_budget=None, stock_team=None)
     learners, opponents = config.team_sizes()
     pairs = []
     for group in range(setups):
@@ -384,7 +385,7 @@ def measure(
         raise ExamError(f"setups_per_region must be at least {MIN_PAIRS}, or a region has no correlation")
     if replicates < 1:
         raise ExamError("replicates must be at least 1")
-    net = net or AreaNet(urgency=config.urgency, critic_width=config.critic_width())
+    net = net or AreaNet(urgency=config.urgency, guns=config.sees_guns, critic_width=config.critic_width())
     kits = list(kits) if kits else [config.kit]
     factory = policy_factory(params, net)
     pairs: list[Pair] = []

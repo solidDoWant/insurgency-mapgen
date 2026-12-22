@@ -287,9 +287,9 @@ class IntentArrays(NamedTuple):
     # reads it; a learned level 0 reads it as its lookahead (`mapgen.sim.level0io.lookahead_input`). `None` (no
     # leaves): no further area, the same compiled code as before.
     move_next: Any = None
-    # The bot asks to swap its primary and its secondary (`mapgen.sim.jaxbatch.JaxEngagement`, ``switch_weapon``);
-    # `None` (no leaves): no swap asked, the same compiled code as before.
-    weapon_switch: Any = None
+    # The place in its gun list of the gun that the bot asks for (`mapgen.sim.jaxbatch.JaxEngagement`, ``switch_to``; -1
+    # keeps the gun in hand); `None` (no leaves): no switch asked, the same compiled code as before.
+    switch_to: Any = None
     # The bot asks to lie prone (it overrides `crouch`); `None` (no leaves): no prone asked, the same compiled code as
     # before. Prone has no lean, no slide and no sprint.
     prone: Any = None
@@ -346,7 +346,7 @@ def command(intents: IntentArrays, *, requests: bool = False) -> TeamOrders:
             "reload": intents.reload,
             "throw_kind": intents.throw_kind,
             "throw_area": intents.throw_area,
-            "weapon_switch": intents.weapon_switch,
+            "switch_to": intents.switch_to,
         }
         if requests
         else {}

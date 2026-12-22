@@ -33,6 +33,7 @@ HOST_ONLY = {
     "goal_area",
     "area_ids",
     "area_offset",
+    "gun_place",
     "skill_intent",
     "skill_aim_slot",
     "team_truth",
@@ -92,7 +93,6 @@ def test_every_field_that_the_bot_knows_reaches_the_network_or_a_mask() -> None:
     assert unread == set()
     # Only what no stage of this set-up has is left out, so a new field cannot slip past this test.
     assert {n for n in Observation._fields if getattr(obs, n) is None} == {
-        "has_secondary",
         "own_suppression",
         "stamina",
     }

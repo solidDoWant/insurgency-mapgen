@@ -189,6 +189,13 @@ def test_a_shotgun_fires_the_pellets_and_the_cone_of_its_loaded_ammunition() -> 
     assert kits.pellet_slots() == (shot.pellets,)
 
 
+def test_a_choke_makes_the_cone_of_a_drawn_shotgun_smaller() -> None:
+    choke = DrawnKit(RIFLEMAN, "security", guns=(DrawnGun("weapon_toz", ("shotgun_choke_full",)),))
+    kits = _table([[SHOTGUN, choke]])
+    bare, choked = (kits.guns[r].spread for r in kits.kit_guns[:, 0])
+    assert choked == pytest.approx(0.55 * bare)
+
+
 def test_the_vest_of_the_kit_gives_the_magazines() -> None:
     bare = DrawnKit(RIFLEMAN, "security", guns=(DrawnGun("weapon_m4a1"),))
     worn = DrawnKit(RIFLEMAN, "security", guns=(DrawnGun("weapon_m4a1"),), gear=("sec_tactical_carrier",))
@@ -231,3 +238,9 @@ def test_every_gun_of_the_simulator_has_its_recoil() -> None:
     kicks = dict(zip(sorted(GUN_STATS), np.asarray(jax.tree.leaves(recoils)[0]).tolist(), strict=True))
     assert min(min(kick) for kick in kicks.values()) > 0
     assert kicks["weapon_sterling"] != kicks["weapon_m4a1"]
+
+
+def test_a_grip_lowers_the_kick_of_a_drawn_gun() -> None:
+    bare, grip = (DrawnGun("weapon_m4a1", fitted) for fitted in ((), ("underbarrel_foregrip_sec1",)))
+    bare_kick, grip_kick = np.asarray(gun_recoils([bare, grip]).vertical)
+    np.testing.assert_allclose(grip_kick, 0.7 * bare_kick, rtol=1e-5)
