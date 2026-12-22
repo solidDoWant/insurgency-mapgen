@@ -74,7 +74,10 @@ def test_more_places_change_no_result_of_the_route_part() -> None:
 
 def _env(team: int, enemies: int) -> Level1Env:
     return Level1Env(
-        _sim(), replace(CONFIG, learners=team, opponents_count=enemies, opponents="goals"), 3, explosive_tables=_tables()
+        _sim(),
+        replace(CONFIG, learners=team, opponents_count=enemies, opponents="goals"),
+        3,
+        explosive_tables=_tables(),
     )
 
 
