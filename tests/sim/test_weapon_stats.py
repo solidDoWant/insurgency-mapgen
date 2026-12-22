@@ -552,7 +552,7 @@ def test_a_weapon_without_its_own_reloads_takes_the_class_stand_in(doc: dict[str
     # The smg is in no stand-in list: the interim table gives it the measured ump45's reloads and rack.
     assert ws.stand_in(doc, "weapon_testsmg") == ws.INTERIM_STAND_INS["smg"] == "weapon_ump45"
     smg = _raw(doc, "weapon_testsmg")
-    assert (smg["reload_empty"], smg["reload_tactical"], smg["rack"]) == (2.546, 2.546, 0.6562)
+    assert (smg["reload_empty"], smg["reload_tactical"], smg["rack"]) == (3.3437, 2.5468, 1.1718)
     assert smg["spare_magazines"] == 3
 
 
@@ -562,18 +562,19 @@ def test_the_kit_stand_in_comes_before_the_class_one(doc: dict[str, Any]) -> Non
     m1a1 = _raw(doc, "weapon_m1a1")
     # Within a tick of the measured times: the gun plays the derived ones.
     assert (m1a1["reload_empty"], m1a1["reload_tactical"], m1a1["rack"]) == pytest.approx(
-        (2.468, 2.468, 1.5), abs=_TICK
+        (4.078, 2.468, 1.5), abs=_TICK
     )
 
 
 def test_a_stand_in_fills_only_the_fields_a_weapon_lacks(doc: dict[str, Any]) -> None:
-    # The testsmg has no measurement, so it takes every reload field and the rack from the ump45.
+    # The testsmg has no measurement, so it takes the reload times and the rack from the ump45. The theater gives
+    # the chamber: a closed bolt when the key is unset.
     played = ws.gun(doc, ws.configure(doc, "weapon_testsmg"))
-    assert (played.empty, played.tactical, played.chamber, played.rack) == (2.546, 2.546, False, 0.6562)
+    assert (played.empty, played.tactical, played.chamber, played.rack) == (3.3437, 2.5468, True, 1.1718)
     # The m14 has all its own times (the TUG measurement) and takes nothing from the m4a1.
     m14 = _raw(doc, "weapon_m14")
     assert (m14["reload_empty"], m14["reload_tactical"], m14["rack"]) == pytest.approx((3.015, 3.015, 1.5), abs=_TICK)
-    assert _at(ws.vector(doc, "weapon_m14"), "chamber") == -1.0
+    assert _at(ws.vector(doc, "weapon_m14"), "chamber") == 1.0
 
 
 def test_the_theater_gives_cycle_magazine_and_spares_and_the_measured_row_the_reloads(doc: dict[str, Any]) -> None:
@@ -598,7 +599,7 @@ def test_a_magazine_fed_shotgun_reloads_by_magazine(doc: dict[str, Any]) -> None
     played = ws.gun(doc, ws.configure(doc, "weapon_testauto"))
     assert (played.round_by_round, played.magazine, played.spares) == (False, 8, 5)
     auto = _raw(doc, "weapon_testauto")
-    assert (auto["reload_empty"], auto["reload_tactical"], auto["spare_magazines"]) == (2.843, 2.843, 5.0)
+    assert (auto["reload_empty"], auto["reload_tactical"], auto["spare_magazines"]) == (2.8437, 2.8437, 5.0)
     assert auto["fire_cycle"] == pytest.approx(60 / 300)
 
 
@@ -606,8 +607,9 @@ def test_a_round_by_round_weapon_takes_the_stand_in_cycle_and_loading_times(doc:
     # The pump has no rounds_per_minute: the m590's measured cycle, loading times and rack.
     pump = _raw(doc, "weapon_testpump")
     assert pump["fire_cycle"] == 0.9201
-    assert pump["reload_empty"] == pytest.approx(1.125 + 0.7343 * 5)
-    assert pump["reload_tactical"] == pytest.approx(1.125 + 0.7343 * 5)
+    # Six rounds and the end phase. Only a gun with the theater's `tacticalreload` has a longer start when it is dry.
+    assert pump["reload_empty"] == pytest.approx(1.125 + 0.7343 * 5 + 0.328)
+    assert pump["reload_tactical"] == pytest.approx(1.125 + 0.7343 * 5 + 0.328)
     assert pump["rack"] == 2.1718
     # Its 24 spares are loose rounds, not magazines.
     assert pump["spare_magazines"] == 0.0
@@ -618,8 +620,8 @@ def test_a_round_by_round_weapon_takes_the_stand_in_cycle_and_loading_times(doc:
 def test_reload_upgrades_divide_the_reloads_and_speed_reload_drops_the_magazine(doc: dict[str, Any]) -> None:
     quick = _raw(doc, "weapon_testsmg", ["perk_quick_reload"])
     speed = _raw(doc, "weapon_testsmg", ["weapon_mod_speed_reload"])
-    assert (quick["reload_empty"], quick["reload_tactical"]) == (2.546 / 1.5, 2.546 / 1.5)
-    assert (speed["reload_empty"], speed["reload_tactical"]) == (2.546 / 2, 2.546 / 2)
+    assert (quick["reload_empty"], quick["reload_tactical"]) == pytest.approx((3.3437 / 1.5, 2.5468 / 1.5))
+    assert (speed["reload_empty"], speed["reload_tactical"]) == pytest.approx((3.3437 / 2, 2.5468 / 2))
     assert _at(ws.vector(doc, "weapon_testsmg", ["perk_quick_reload"]), "drop_partial") == -1.0
     assert _at(ws.vector(doc, "weapon_testsmg", ["weapon_mod_speed_reload"]), "drop_partial") == 1.0
 
@@ -970,22 +972,25 @@ def test_a_round_by_round_gun_reads_the_time_it_takes_to_load_its_whole_tube(cha
     assert gun.magazine is not None
     block = ws.played_vector(table, "weapon_m590", gun, bullet_damage=False, weapon_spread=False)
     host = dict(zip(ws.LAYOUT, block.tolist(), strict=True))
-    loads = gun.first_round + gun.per_round * (gun.magazine - 1)
-    extra = gun.chamber_time or 0.0
+    assert gun.finish is not None
+    dry = (gun.chamber_time or 0.0) + gun.first_round + gun.per_round * (gun.magazine - 1) + gun.finish
+    # With a round in the chamber the start loads the first round, as the engine timed it: 5.859 s for 8 rounds.
+    chambered = gun.first_round + gun.per_round * (gun.magazine - 2) + gun.finish
+    assert chambered == pytest.approx(5.859, abs=0.01)
     scales = table["scales"]
-    assert host["reload_tactical"] == pytest.approx(_played_scaled(scales["reload_tactical"], loads), abs=1e-6)
-    assert host["reload_empty"] == pytest.approx(_played_scaled(scales["reload_empty"], loads + extra), abs=1e-6)
+    assert host["reload_tactical"] == pytest.approx(_played_scaled(scales["reload_tactical"], chambered), abs=1e-6)
+    assert host["reload_empty"] == pytest.approx(_played_scaled(scales["reload_empty"], dry), abs=1e-6)
     assert host["spare_magazines"] == 0.0
 
 
 def test_every_gun_row_is_the_stat_table_row_before_the_stand_ins_fill_it() -> None:
-    from mapgen.sim.guns import GUNS, MEASURED  # noqa: PLC0415
+    from mapgen.sim.guns import GUNS, MAGAZINE_SIZES, MEASURED  # noqa: PLC0415
 
     doc = ws.load()
     assert set(GUNS) == set(MEASURED)
     for weapon, row in GUNS.items():
         values = doc["weapons"][weapon]["values"]
-        assert row.magazine == int(values["ammo_clip/clip_max_rounds"]), weapon
+        assert row.magazine == MAGAZINE_SIZES.get(weapon, int(values["ammo_clip/clip_max_rounds"])), weapon
         assert row.spares == int(values["ammo_clip/clip_default"]), weapon
         assert row.round_by_round == bool(values.get("ballistics/singlereload", 0.0)), weapon
         if "rounds_per_minute" in values and not row.round_by_round:
@@ -997,12 +1002,10 @@ def test_every_gun_row_is_the_stat_table_row_before_the_stand_ins_fill_it() -> N
         # and the rack the models give are within a tick of it.
         for field in ("first_round", "per_round", "interrupt"):
             assert getattr(row, field) == getattr(MEASURED[weapon], field), (weapon, field)
-        for field in ("rack", "tactical", "empty"):
-            measured = getattr(MEASURED[weapon], field)
-            assert getattr(row, field) == (measured if measured is None else pytest.approx(measured, abs=_TICK)), (
-                weapon,
-                field,
-            )
+        # (`test_weapon_timings` compares the empty reloads and the racks: an old run timed the tactical reload or the
+        # redraw of some weapons.)
+        tactical = MEASURED[weapon].tactical
+        assert row.tactical == (tactical if tactical is None else pytest.approx(tactical, abs=_TICK)), weapon
 
 
 def test_every_gun_row_plays_as_the_stat_table_gun_once_its_stand_in_fills_it() -> None:

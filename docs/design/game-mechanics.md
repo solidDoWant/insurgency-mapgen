@@ -2781,14 +2781,13 @@ The library gives the formula for the arm time and the explosion time. It does n
 |---|---|---|
 | Tactical reload | The time of animation event 46 in the `ACT_VM_RELOAD` sequence, divided by `reload_speed`. The weapon can fire from this event on, before the sequence ends. | All 64 measured weapons, within one tick. |
 | Draw | The length of the `ACT_VM_DRAW` sequence, divided by `draw_speed`. | 71 of 78 weapons. For c96carbine, enfield, m1918bar, m1garand and sten, the models give a draw about 1.5 times longer than the measured draw. No theater rate explains the difference. For m1014 and doi2ins_m1897, the derived draw is 2 ticks from the measured one. |
-| Empty reload | The same event in `ACT_VM_RELOADEMPTY`. | 36 of 64 weapons. For the other 28 weapons, the measured empty reload equals the measured tactical reload, but the event comes later. The library does not say which event ends an empty reload. |
-| Rack | The length of the `ACT_VM_READY` sequence, divided by `draw_speed`. | 50 of 78 weapons. Under TUG, the SMGs and the pump shotguns do not rack, and their measured rack is the redraw. The library does not say which sequence gives that time. |
+| Empty reload | The same event in `ACT_VM_RELOADEMPTY`. | All five weapons that the engine reloaded with a dry chamber (uzi, m16a1, rpk, mp5 and scar), and 36 of 64 older runs. The other 28 older runs left a round in the chamber, so they timed the tactical reload. |
+| Rack | The length of the `ACT_VM_READY` sequence, divided by `draw_speed`. | 50 of 78 weapons. For the others, the measured rack is the redraw: a gun of the secondary slot racks only when its first draw is in a spawn zone, and the measurement gave the gun elsewhere. |
+| Gap after a reload | The end of the reload sequence less event 46, rounded up to a tick, plus one tick. | All eight measured gaps, within about one tick (three tactical, five with a dry chamber). Without the extra tick each of them is one to two ticks too short. |
 
-`mapgen.sim.guns` builds the tactical reload, empty reload, rack and draw of each weapon from this table. The cells of `mapgen.sim.weapon_timings.MEASURED_CELLS` are the exception: the rules above do not settle them, so they keep the measured value. These cells are the 28 empty reloads, the 28 racks and the 7 draws above. They are also the rack and draw of m1014 and doi2ins_m1897. Every column of the two class-kit pistols (m9 and makarov) is one too. A new theater uses the derived value wherever the models give one. The other measured values stay in `mapgen.sim.guns.MEASURED` as the check of the derivation. A test makes sure that each derived value is within one tick of them. Each time is cut to 4 decimals, as in the measured tables (a tick of 0.71875 s is 0.7187).
+`mapgen.sim.guns` builds the tactical reload, empty reload, rack and draw of each weapon from this table. The cells of `mapgen.sim.weapon_timings.MEASURED_CELLS` are the exception: the rules above do not settle them, so they keep the measured value. These cells are the 7 draws above and the draw of m1014 and doi2ins_m1897. The c96carbine and the sten have no rack sequence, so they keep the measured redraw as their rack. The tactical reload and the draw of the two class-kit pistols (m9 and makarov) are cells too. A new theater uses the derived value wherever the models give one. The other measured values stay in `mapgen.sim.guns.MEASURED` as the check of the derivation. A test makes sure that each derived value is within one tick of them. Each time is cut to 4 decimals, as in the measured tables (a tick of 0.71875 s is 0.7187).
 
 The six underbarrel launchers have no reload or draw in their own models. The host rifle's view model holds them, so the table has one row for each launcher and host rifle. The reload is animation event 46 in `ACT_VM_RELOADEMPTY_GLSETUP`. The draw is the length of `ACT_VM_DRAW_GLSETUP`. Both use rate 1. An engine check gave the same reload times for the M4A1 and M16A4 (2.843 s), the AKM (1.656 s) and the Enfield (4.156 s). Only the underbarrel part of a kit vector uses the reload. A played launcher still uses the reload time of the launcher table.
-
-The operator measures the empty reload again with no round in the chamber for acr, mp7 and scar. If that measurement shows that the earlier one was a tactical reload, the derived empty reload replaces those cells.
 
 ### Audit of the weapon stat-vector columns
 
@@ -2865,7 +2864,7 @@ carriage_underbarrel
 cycling_burst
 ```
 
-Status: derived. `reload_tactical` is derived for every weapon with a view model. `reload_empty` and `rack` are derived for the weapons whose model gives a value: 36 of 64 empty reloads and 50 of 78 racks.
+Status: derived. `reload_tactical` is derived for every weapon with a view model. `reload_empty` and `rack` are derived for the weapons whose model gives a value.
 
 ```text
 reload_tactical
@@ -2873,7 +2872,7 @@ reload_empty
 rack
 ```
 
-Status: measured (interim). `reload_empty` and `rack` take the measured value for the cells of `MEASURED_CELLS`. The list of those cells is on the open issue for the measured table. The same two columns, and the other columns a stand-in weapon fills, are also measured (interim) for each weapon that `INTERIM_STAND_INS` names.
+Status: measured (interim). `rack` takes the measured value for the cells of `MEASURED_CELLS`. The columns `reload_empty` and `rack`, and the other columns a stand-in weapon fills, are also measured (interim) for each weapon that `INTERIM_STAND_INS` names.
 
 ```text
 reload_empty
@@ -3334,7 +3333,7 @@ The switches of the curriculum stages come from the rows above. Each stage turns
 
 The measurement puppet measured these values in the running game on the map `fixture_measure`. They come from the operator run `measure12` (builder `sha-8e2485e`) for the fire cycle, the reload times and the round-by-round values, and from the run `measure14` (builder `sha-807b311`) for the magazine layout and the choice rule. The logs are `measure.json` and `game.log` in `/workspace/ops-logs/measure12/` and `/workspace/ops-logs/measure14/` on the VM. They are not in git. The `measure14` run gives the same times as `measure12` for every value below that both runs measured. The values are the measurement only. The simulator does not use them yet.
 
-| Weapon | Fire cycle (s) | Magazine (rounds) | Empty reload (s) | Tactical reload (s) | Chambered +1 after a tactical reload |
+| Weapon | Fire cycle (s) | Magazine (rounds) | Empty reload (s) | Tactical reload (s) | Clip above the magazine size after a tactical reload |
 |---|---|---|---|---|---|
 | `weapon_m4a1` | 0.0937 | 30 | 2.843 | 2.843 | no |
 | `weapon_ump45` | 0.1093 | 25 | 2.546 | 2.546 | no |
@@ -3343,8 +3342,20 @@ The measurement puppet measured these values in the running game on the map `fix
 | `weapon_m40a1` | 1.7677 | 5 | 4.953 | 3.328 | round by round, see below |
 
 - The m4a1 and the ump45 have a tactical reload time that equals the empty reload time to the millisecond, in both runs. We record it as measured. The `measure14` run shows that the tactical try did start with rounds in the clip (17 for the m4a1, 12 for the ump45, 188 for the m249), so the two times are not one span that the plugin timed twice. The game does not reload these two weapons faster when the clip is not empty. The m249 reload is faster when the clip is not empty.
-- A tactical reload gives no chambered +1 for the m4a1, the ump45 and the m249: the clip after the reload is the magazine size (30, 25 and 200), not the magazine size plus 1. The `measure14` run shows `chambered_round` is `no` for these three weapons.
+- The clip after a tactical reload is the magazine size (30, 25 and 200), and `chambered_round` is `no` for the three weapons. This does not mean that the gun lost the round in its chamber. The `measure14` run read only the clip, and the clip does not count the chamber. See [The round in the chamber](#the-round-in-the-chamber).
 - The first try of each magazine weapon fails in `measure14` with the reason `no_loaded_magazine`; the later tries give the values above.
+
+### The round in the chamber
+
+A closed-bolt weapon holds one round in its chamber, apart from the magazine. The theater key `closed_bolt` sets this. The key is on when the theater does not set it. An open-bolt weapon and a revolver set it to 0.
+
+- A tactical reload puts in a full magazine and keeps the round in the chamber. An m4a1 then has 31 rounds. The engine check in `/workspace/ops-logs/2073/` shows it: fire 5, reload, fire 10, reload. The magazines that came back held 24 and 20 rounds for the m4a1, and 9 and 5 for the m9. Without the extra round, the first magazine to come back would hold 25 rounds for the m4a1 and 10 for the m9.
+- After the first draw or an empty reload, the gun takes the chambered round from the magazine (29 + 1 for the m4a1). The game permits a reload when the clip is below its full size. So a reload at 29 + 1 gives 30 + 1, and a magazine of 29 comes back.
+- A closed-bolt weapon that loads round by round fills its tube. If a round was in the chamber at the start of the load, the gun then holds the tube plus 1. A dry pump or semi-automatic tube shotgun (theater key `tacticalreload`) chambers one round in the start of its load, so it also ends at the tube plus 1: the engine loaded 9 rounds in the `weapon_m590`. A dry bolt rifle moves one round from the magazine to the chamber at the end. So it holds the magazine size (5 rounds in the `weapon_m40a1`), and a second load adds the last round.
+- Eight shotguns spawn with a full tube and a round in the chamber: `weapon_m590`, `weapon_toz`, `weapon_doi2ins_m1897`, `weapon_m1014`, `weapon_m500`, `weapon_nova`, `weapon_ksg` and `weapon_spas12`. The engine check counted 9 rounds in the `weapon_m590`, 7 in the `weapon_toz` and 5 in the `weapon_m1014`. The others are a static read of the server library.
+- These weapons of the TUG theater get no extra round: `weapon_mp40`, `weapon_sterling`, `weapon_sten`, `weapon_uzi`, `weapon_mac10`, `weapon_thompson`, `weapon_ppsh41`, `weapon_ots33`, `weapon_beretta93r`, `weapon_m1918bar`, `weapon_m1garand`, `weapon_m249`, `weapon_m240`, `weapon_m60`, `weapon_mk46`, `weapon_mg42`, `weapon_pecheneg`, `weapon_enfield` and `weapon_cobra`. Launchers and knives have no chamber.
+
+The simulator plays these rules at levels 0, 1 and 2 (`guns.Gun.chamber`, `guns.Gun.start_chambered` and `jaxguns.gun_tick`).
 
 ### Round-by-round weapons
 
@@ -3354,6 +3365,10 @@ The m590 and the m40a1 load one round at a time. Their ammo has no magazine obje
 |---|---|---|---|---|
 | `weapon_m590` | 1.125 | 0.7343 | 0.953 (3 of 3 tries stopped) | no value: the measured time was negative |
 | `weapon_m40a1` | 1.25 | 0.8125 | 1.515 (3 of 3 tries stopped) | 0.0 s |
+
+A load has three phases: a start, the rounds, and an end. The first round is in after the start and one round time. A dry `weapon_m590` has a longer start (2.578 s), which chambers one round. The end takes 0.328 s for the `weapon_m590` and 0.453 s for the `weapon_m40a1`.
+
+A fire press stops the load after the round under way. With a dry gun, only a new press stops it, not a trigger held since before the load. Pressed at the start of a dry load, the `weapon_m590` held 1 round, ended at 2.906 s and fired at 3.531 s. The `weapon_m40a1` held no round, ended at 0.890 s and fired no shot.
 
 The interrupt time is how long after the fire press the shot comes, when the press stops a reload. The source is the `round_by_round` entry in `measure.json` of `measure14` (the same numbers are in `measure12`).
 
@@ -3540,9 +3555,9 @@ The engagement model (`mapgen.sim.settings.EngagementParams`) does not read the 
 
 The theater has no field with these names. One fitted `engagement_correction` multiplies every `base_rate`. Switching the simulator to the per-weapon values in the table above is the loadout work.
 
-The gun table (`mapgen.sim.guns.GUNS`) is built by `weapon_stats.row` from the stat table of the TUG theater (`weapon_stats.json`): the time between shots, the magazine size, the spare magazines and the kind of reload. The tactical reload, empty reload, rack and draw come from the derived timing table (see "What the model data shows"). The derivation does not settle some cells. Those cells and the other engine-measured fields come from `guns.MEASURED`. The table holds the five measured weapons and the weapons of the engine-baseline kits. Against the stock theater, the TUG theater changes only the spare magazines: one more for each rifle and submachine gun (4, not 3), and two more for the `weapon_m249` and the `weapon_rpk` (3, not 1). The fire cycle and magazine size of every weapon of the table are the same in both theaters, so the measured fire cycles, magazines and reloads of "Measured weapon values" still hold. The kit rows of `kit_values.json` take the same values from the stat table (`python -m mapgen.sim.weapon_stats --kit-values`); only the ammunition of the `weapon_m590` and the `weapon_toz` differs (`4buckshot`, not `buckshot`).
+The gun table (`mapgen.sim.guns.GUNS`) is built by `weapon_stats.row` from the stat table of the TUG theater (`weapon_stats.json`): the time between shots, the magazine size, the spare magazines and the kind of reload. The tactical reload, empty reload, rack and draw come from the derived timing table (see "What the model data shows"). The magazine size of seven weapons is that of their magazine-fed ammunition, which wins in the game over the clip size (`guns.MAGAZINE_SIZES`). The derivation does not settle some cells. Those cells and the other engine-measured fields come from `guns.MEASURED`. The table holds the five measured weapons and the weapons of the engine-baseline kits. Against the stock theater, the TUG theater changes only the spare magazines: one more for each rifle and submachine gun (4, not 3), and two more for the `weapon_m249` and the `weapon_rpk` (3, not 1). The fire cycle and magazine size of every weapon of the table are the same in both theaters, so the measured fire cycles, magazines and reloads of "Measured weapon values" still hold. The kit rows of `kit_values.json` take the same values from the stat table (`python -m mapgen.sim.weapon_stats --kit-values`); only the ammunition of the `weapon_m590` and the `weapon_toz` differs (`4buckshot`, not `buckshot`).
 
-With the `racking` switch on, a gun fires no sooner than its rack time (`Gun.rack`) after a spawn, a respawn or a resupply. The rack time is the "ready" time after a give. The scripted agents of both sides stay where they are until that time ends. A policy sees the wait in its observation. The first shot marks the gun racked. The simulator gives each agent one gun, so it has no redraw time, except the draw after a level-0 throw (`Gun.draw`).
+With the `racking` switch on, a gun fires no sooner than its rack time (`Gun.rack`) after a spawn, a respawn or a resupply. The rack time is the "ready" time after a give. The scripted agents of both sides stay where they are until that time ends. A policy sees the wait in its observation. A gun racks once: the end of its first draw, or a switch that breaks that draw off, marks it racked, and each later draw takes the redraw time (`Gun.draw`). A gun of the secondary slot racks only when its first draw is in a spawn zone (`Gun.rack_in_zone`). Both are static reads of `CINSWeapon::DefaultDeploy`. The puppets of the measurements drew and racked at the normal rate, so the simulator gives them no faster rate for co-op bots.
 
 | Weapon | Rack time (s) | Source |
 |---|---|---|
@@ -3655,7 +3670,8 @@ The stat table is `src/mapgen/sim/weapon_stats.json`. It holds the firearms, the
 The vector describes the gun that the simulator plays. The simulator's own code builds it:
 
 - The fire cycle, the magazine, the spare magazines and the kind of reload come from the theater for every weapon. The played gun's spares also hold the gear's `extra_ammo`. The server's kit hand-out (`CPlayerInventory::GiveItemsFromTemplate`, static read) adds the count for the weapon's slot to `clip_default`. The theater sets that slot ([Weapon slots](#weapon-slots)), so an SMG in the secondary slot gets the `secondary` count. The M79 is in the explosive slot, so it does not get the `primary` count. A weapon with magazine ammo gets that many more magazines. A weapon with loose-round ammo gets that count times its magazine capacity, a tube of rounds for each count. A drawn `weapon_ksg` has `clip_default` 0, so only the gear gives it loose rounds: 2 tubes of 14 with the default kit gear. Level 0 equips no gear on its shooter, so it plays `weapon_stats.KIT_GEAR` (`sec_chest_rig`, the least ammo a security vest carries). A table without that item changes nothing. `mapgen.sim.guns.GUNS` keeps the theater's own spares, as the engine baselines played them. The kind of reload is `ballistics/singleReload`: 1 loads round by round, else the weapon loads by magazine.
-- The measured fields (the reloads, the rack time, `chamber`) come from the weapon's row in `guns.MEASURED`. A weapon whose row loads the other way than the theater stops the script with an error. `kits.kit_guns` fills each field that the weapon does not have from a stand-in, one field at a time.
+- The `chamber` value comes from the theater key `closed_bolt`.
+- The measured fields (the reloads and the rack time) come from the weapon's row in `guns.MEASURED`. A weapon whose row loads the other way than the theater stops the script with an error. `kits.kit_guns` fills each field that the weapon does not have from a stand-in, one field at a time.
 - The reload upgrades go through `guns.with_upgrade`. They divide only magazine reloads, and speed reload sets `drop_partial`.
 - The recoil and the spread come from `level0recoil.table_of` and `level0recoil.weight_factors`.
 
@@ -3704,7 +3720,7 @@ Pellets in level 0: the stat table keeps the ammo's `bulletcount` (`weapon_stats
 | `rack`: seconds | the `Gun` rack | log |
 | `fire_semi`, `fire_full`, `cycling_burst` | `ballistics/firemodes` | flag |
 | `cycling_burst_count`, `cycling_burst_delay` | rounds of a burst (1 + `bursts`, engine default 2) and seconds after its last round (`burst_delay`, engine default 0.1); 0 for a weapon with no burst mode. See [Burst fire](#burst-fire) | linear |
-| `chamber` | the `Gun` `chamber`: a tactical reload gives magazine + 1 | flag |
+| `chamber` | the `Gun` `chamber`, from the theater key `closed_bolt`: a reload with a round in the chamber gives magazine + 1 | flag |
 | `drop_partial` | the `Gun` `drop_partial`: the reload throws the old magazine away | flag |
 | `projectile_*` (4), `payload_*` (10), `carriage_*` (7), `cycling_*` (the other 7, not the burst ones) | mechanic descriptors | 0 until the simulator plays the mechanic. `projectile_pellets` is played in level 0 as `log1p(n - 1) / log1p(63)` (0 for one bullet), and a pellet weapon's damage columns are per pellet |
 

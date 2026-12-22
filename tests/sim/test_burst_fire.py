@@ -121,17 +121,18 @@ def _semi_shots(gun: Gun, trigger: list[bool], semi: bool) -> list[int]:
     return out
 
 
-def test_a_held_trigger_fires_one_round_in_semi_mode_and_a_release_and_press_fires_the_next() -> None:
+def test_a_bot_that_keeps_firing_in_semi_mode_taps_at_the_guns_cycle() -> None:
     gun = _gun(has_semi=True)
-    assert sum(_semi_shots(gun, [True] * 30, semi=True)) == 1
+    held = sum(_semi_shots(gun, [True] * 30, semi=True))
+    assert held > 5
+    assert held == sum(_semi_shots(gun, [True] * 30, semi=False))
     # Press, release, press: a second round once the fire cycle's wait of the first has passed (3 ticks of 0.1 s).
     assert sum(_semi_shots(gun, [True, False, True] + [False] * 27, semi=True)) == 2
-    # Holding on after the second press adds no round.
-    assert sum(_semi_shots(gun, [True, False] + [True] * 28, semi=True)) == 2
     pressed_twice = [True] + [False] * 14 + [True] + [False] * 14
     assert sum(_semi_shots(gun, pressed_twice, semi=True)) == 2
-    assert sum(_semi_shots(gun, [True] * 30, semi=False)) > 5
-    assert sum(_semi_shots(_gun(), [True] * 30, semi=True)) > 5
+    # A press and a release take a server tick each, so a faster cycle than that does not play.
+    fast = _gun(has_semi=True, cycle=1 / 64, magazine=90)
+    assert sum(_semi_shots(fast, [True] * 10, semi=True)) == pytest.approx(32, abs=1)
 
 
 def test_the_burst_values_come_from_the_theater_with_the_engine_defaults() -> None:
@@ -237,19 +238,19 @@ def test_a_burst_order_fires_bursts_and_an_automatic_order_fires_every_cycle() -
     assert _fired(config, FIRE_WEAPON) == _fired(config, FIRE_AUTO)
 
 
-def test_a_semi_order_fires_one_round_per_press_when_the_weapon_has_a_semi_mode() -> None:
+def test_a_semi_order_fires_at_the_cycle_and_one_round_per_short_press() -> None:
     config = _config(gun=_gun(has_semi=True))
-    assert _fired(config, FIRE_SEMI) == 1
+    assert _fired(config, FIRE_SEMI) == _fired(config, FIRE_AUTO)
     # Four presses (fire set in steps 0, 5, 10 and 15 only) give four rounds: each press is a new round.
     assert _fired(config, FIRE_SEMI, trigger=lambda i: i % 5 == 0) == 4
     # A gun with no semi mode ignores the order and fires on in its own mode.
     assert _fired(_config(), FIRE_SEMI) == _fired(_config(), FIRE_AUTO)
 
 
-def test_holding_fire_on_a_semi_only_gun_gives_one_round_whatever_the_order_says() -> None:
+def test_holding_fire_on_a_semi_only_gun_fires_at_its_cycle_whatever_the_order_says() -> None:
     config = _config(gun=_gun(has_semi=True, semi_only=True, burst_rounds=0))
     for mode in (FIRE_WEAPON, FIRE_AUTO, FIRE_SEMI):
-        assert _fired(config, mode) == 1, mode
+        assert _fired(config, mode) == _fired(_config(), FIRE_AUTO), mode
     assert _fired(config, FIRE_AUTO, trigger=lambda i: i % 5 == 0) == 4
 
 

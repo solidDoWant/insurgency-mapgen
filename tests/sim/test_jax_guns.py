@@ -12,6 +12,7 @@ from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
 from mapgen.sim.guns import GUNS, Choice, Gun, with_upgrade
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
+from mapgen.sim.jaxguns import FINISH
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 
 RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty=3.0)
@@ -24,6 +25,7 @@ BOLT = Gun(
     per_round=0.8,
     chamber_time=0.4,
     interrupt=0.5,
+    finish=0.3,
 )
 PUMP = Gun(
     cycle=0.9,
@@ -34,6 +36,7 @@ PUMP = Gun(
     per_round=0.7,
     chamber_time=0.0,
     interrupt=0.9,
+    finish=0.3,
 )
 
 
@@ -161,7 +164,8 @@ def test_a_round_by_round_reload_can_be_interrupted_to_fire() -> None:
     # With an enemy in sight, the rifle fires as soon as one round is in, long before the magazine is full.
     clips_at_shots = [int(s["clip"][0]) + int(s["shots"][0]) for s in states if s["shots"][0] > 0]
     assert 1 in clips_at_shots[BOLT.magazine :]
-    interrupted = next(i for i in loading if states[i + 1]["kind"][0] == 0 and states[i + 1]["clip"][0] < 5)
+    # The press ends the load: its end phase follows the round under way.
+    interrupted = next(i for i in loading if states[i + 1]["kind"][0] == FINISH and states[i + 1]["clip"][0] < 5)
     assert states[interrupted + 1]["shots"][0] == 0  # the interrupt costs its time before the shot
     later = next(i for i in range(interrupted + 1, len(states)) if states[i]["shots"][0] > 0)
     assert later > interrupted
@@ -179,7 +183,16 @@ def test_rounds_with_guns_give_the_same_bytes_for_the_same_seed() -> None:
 
 def test_the_weapon_table_marks_what_is_not_measured_yet() -> None:
     bare = Gun(cycle=None, magazine=None, spares=None, round_by_round=True)
-    assert bare.missing() == ("cycle", "magazine", "spares", "first_round", "per_round", "chamber_time", "interrupt")
+    assert bare.missing() == (
+        "cycle",
+        "magazine",
+        "spares",
+        "first_round",
+        "per_round",
+        "chamber_time",
+        "interrupt",
+        "finish",
+    )
     assert GUNS["weapon_toz"].missing() == ()
     assert GUNS["weapon_m4a1"].missing() == ()
 
@@ -248,6 +261,6 @@ def test_a_load_that_a_fire_press_cannot_stop_runs_to_a_full_magazine() -> None:
     states = _steps(_duel([replace(BOLT, no_interrupt=True), BOLT], seconds=60.0), 400)
     loading = [i for i, s in enumerate(states) if s["kind"][0] == 3]
     assert loading
-    ends = [i for i in loading if states[i + 1]["kind"][0] == 0]
+    ends = [i for i in loading if states[i + 1]["kind"][0] == FINISH]
     assert ends
     assert all(states[i + 1]["clip"][0] == BOLT.magazine for i in ends)

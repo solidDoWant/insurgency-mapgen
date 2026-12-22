@@ -2570,9 +2570,9 @@ class JaxEngagement:
         stash = agent_tables(self._guns, np.maximum(row, 0))
         return {
             _GUN + "stash_kit": np.tile(row, (rounds, 1)),
-            _GUN + "stash_clip": np.tile(np.asarray(stash.magazine), (rounds, 1)),
+            _GUN + "stash_clip": np.tile(np.asarray(stash.start_rounds), (rounds, 1)),
             _GUN + "stash_mags": np.tile(np.asarray(stash.start_mags), (rounds, 1, 1)),
-            _GUN + "stash_estimate": np.tile(np.asarray(stash.magazine, np.float32), (rounds, 1)),
+            _GUN + "stash_estimate": np.tile(np.asarray(stash.start_rounds, np.float32), (rounds, 1)),
             _GUN + "stash_racked": np.full((rounds, len(row)), not self.racking, bool),
         }
 
@@ -2593,7 +2593,8 @@ class JaxEngagement:
         row = jnp.asarray(self._secondary_rows, jnp.int32)
         g = restock_secondary(self._guns, g, fresh, row, racking=self.racking)
         request = jnp.asarray(core.get("switch_weapon", False)) & alive & ~core["round_over"] & ~fresh
-        return switch_guns(self._guns, g, request & (row >= 0), racking=self.racking)
+        in_zone = core.get("in_spawn_zone", jnp.asarray(False))
+        return switch_guns(self._guns, g, request & (row >= 0), racking=self.racking, in_zone=in_zone)
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
         core, after = self._fight(batch, core, own, sight=sight, key=key, tick=tick)
@@ -2702,7 +2703,8 @@ class JaxEngagement:
                 # The error stream is its own, so the kill rolls do not change with the noise.
                 key=jax.random.fold_in(key, 2),
                 noise=self.ammo_noise,
-                reload_request=core.get("reload_request", False),
+                # A switch ends the old gun's reload in this tick: the press was not for the new gun.
+                reload_request=jnp.asarray(core.get("reload_request", False)) & (held["kind"] == NO_RELOAD),
                 auto_reload=False if self.level0_guns else core.get("auto_reload", True),
                 dry_reload=not self.level0_guns,
                 burst=core.get("fire_burst", False),

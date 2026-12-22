@@ -52,6 +52,7 @@ TUBE_GUN = Gun(
     per_round=0.3,
     chamber_time=0.4,
     interrupt=0.2,
+    finish=0.2,
     no_interrupt=True,
 )
 GAP_GUN = Gun(cycle=0.25, magazine=5, spares=2, chamber=False, tactical=1.0, empty=1.5, reload_fire_gap=0.5)

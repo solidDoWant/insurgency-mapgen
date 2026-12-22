@@ -89,13 +89,15 @@ def test_without_racking_the_first_shot_comes_after_the_reaction_time_only() -> 
     assert first < REACTION + 2 * TICK
 
 
-def test_the_first_shot_marks_the_gun_racked_and_the_agent_stops_waiting() -> None:
+def test_the_end_of_the_first_draw_marks_the_gun_racked_and_the_agent_stops_waiting() -> None:
     states = _steps(_duel(racking=True), 200)
     shot = next(i for i, s in enumerate(states) if s["shots"][0] > 0)
-    assert not states[shot - 1]["racked"][0]
-    assert states[shot - 2]["racking"][0]
+    racked = next(i for i, s in enumerate(states) if s["racked"][0])
+    assert racked in (shot - 1, shot)
+    assert racked == round(RACK / TICK) - 1
+    assert all(s["racking"][0] for s in states[:racked])
     assert states[shot]["racked"][0]
-    assert not any(s["racking"][0] for s in states[shot:])
+    assert not any(s["racking"][0] for s in states[racked:])
 
 
 def test_a_resupply_unracks_the_gun_and_the_next_shot_waits_for_the_rack_again() -> None:
@@ -204,7 +206,12 @@ def test_the_measured_tug_weapons_play_with_their_measured_reloads_and_racks() -
     played = kit_guns(weapons)
     # Within one tick and the 3 decimals the measurement is cut to: the gun plays the time the models give.
     for weapon, gun in zip(weapons, played, strict=True):
-        assert (gun.empty, gun.tactical, gun.rack) == pytest.approx(TUG_MEASURED[weapon], abs=1 / 64 + 1e-3), weapon
+        empty, tactical, rack = TUG_MEASURED[weapon]
+        # The runs gave the gun outside a spawn zone, where a gun of the secondary slot takes its redraw.
+        draw = gun.draw if gun.rack_in_zone else gun.rack
+        assert (gun.tactical, draw) == pytest.approx((tactical, rack), abs=1 / 64 + 1e-3), weapon
+        # An empty reload that took the tactical time had a round left in the chamber.
+        assert empty in (pytest.approx(gun.empty, abs=1 / 64 + 1e-3), pytest.approx(gun.tactical, abs=1 / 64 + 1e-3))
     racks = report_block()["racks"]
     assert isinstance(racks, dict)
     assert not set(weapons) & set(racks)
@@ -214,9 +221,7 @@ def test_the_rack_times_of_the_golden_weapons_are_their_measured_ready_times_aft
     values = {v["name"]: v.get("expected") for v in json.loads(GOLDEN.read_text())["values"]}
     weapons = sorted({name.split(".")[1] for name in values if name.startswith("rack.")})
     assert weapons == ["weapon_m249", "weapon_m40a1", "weapon_m4a1", "weapon_m590", "weapon_ump45"]
-    # The golden values are the stock theater's. Under TUG the ump45 does not rack: its rack is its redraw.
-    assert GUNS["weapon_ump45"].rack == values["rack.weapon_ump45.pickup.wait.ready"]
-    for weapon in [w for w in weapons if w != "weapon_ump45"]:
+    for weapon in weapons:
         assert GUNS[weapon].rack == values[f"rack.{weapon}.give.wait.ready"]
         assert GUNS[weapon].rack == values[f"rack.{weapon}.resupply.wait.ready"]
         # The gun also plays that time: its first shot after the spawn comes no sooner, and at most a tick later.

@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "tick": 0.015625,
   "underbarrel": {
     "weapon_gp25_he": {
@@ -107,625 +107,833 @@
     "weapon_9mmsidearm": {
       "draw": 0.4687,
       "empty": 1.2343,
+      "empty_fire_gap": null,
       "rack": 1.2812,
+      "reload_fire_gap": null,
       "tactical": 1.2343
     },
     "weapon_acr": {
       "draw": 0.6093,
       "empty": 2.5468,
+      "empty_fire_gap": 2.2187,
       "rack": 2.1406,
+      "reload_fire_gap": 1.5625,
       "tactical": 2.3125
     },
     "weapon_ak12u": {
       "draw": 0.7187,
       "empty": 2.0468,
+      "empty_fire_gap": 2.4531,
       "rack": 1.9687,
+      "reload_fire_gap": 1.5156,
       "tactical": 2.0468
     },
     "weapon_ak74": {
       "draw": 0.7187,
       "empty": 2.2812,
+      "empty_fire_gap": 2.2187,
       "rack": 2.1875,
+      "reload_fire_gap": 0.9218,
       "tactical": 2.2812
     },
     "weapon_akm": {
       "draw": 0.7187,
       "empty": 2.1718,
+      "empty_fire_gap": 2.3281,
       "rack": 2.0468,
+      "reload_fire_gap": 1.0156,
       "tactical": 2.1718
     },
     "weapon_aks74u": {
       "draw": 0.7187,
       "empty": 2.2812,
+      "empty_fire_gap": 2.2187,
       "rack": 2.0468,
+      "reload_fire_gap": 0.9218,
       "tactical": 2.2812
     },
     "weapon_asval": {
       "draw": 0.7187,
       "empty": 2.1718,
+      "empty_fire_gap": null,
       "rack": 1.8125,
+      "reload_fire_gap": null,
       "tactical": 2.1718
     },
     "weapon_at4": {
       "draw": 0.9687,
       "empty": null,
+      "empty_fire_gap": null,
       "rack": 3.3906,
+      "reload_fire_gap": null,
       "tactical": null
     },
     "weapon_beretta93r": {
       "draw": 0.7343,
       "empty": 3.2187,
+      "empty_fire_gap": null,
       "rack": 1.6718,
+      "reload_fire_gap": null,
       "tactical": 2.4375
     },
     "weapon_c96carbine": {
       "draw": 1.5,
       "empty": 2.2656,
+      "empty_fire_gap": 2.9218,
       "rack": 1.5,
+      "reload_fire_gap": 1.5312,
       "tactical": 2.2656
     },
     "weapon_car15": {
       "draw": 0.7343,
       "empty": 2.8437,
+      "empty_fire_gap": 1.7968,
       "rack": 1.5468,
+      "reload_fire_gap": 0.8281,
       "tactical": 2.2812
     },
     "weapon_cm901": {
       "draw": 0.7187,
       "empty": 2.875,
+      "empty_fire_gap": 1.6875,
       "rack": 2.25,
+      "reload_fire_gap": 1.1562,
       "tactical": 2.7031
     },
     "weapon_cobra": {
       "draw": 0.4687,
       "empty": null,
+      "empty_fire_gap": null,
       "rack": 2.5468,
+      "reload_fire_gap": null,
       "tactical": null
     },
     "weapon_colt9mm": {
       "draw": 0.7187,
       "empty": 2.875,
+      "empty_fire_gap": 1.6875,
       "rack": 2.25,
+      "reload_fire_gap": 1.1562,
       "tactical": 2.7031
     },
     "weapon_combatcommander": {
       "draw": 0.4375,
       "empty": 1.5468,
+      "empty_fire_gap": null,
       "rack": 1.2812,
+      "reload_fire_gap": null,
       "tactical": 1.7812
     },
     "weapon_deagle": {
       "draw": 0.4687,
       "empty": 1.9375,
+      "empty_fire_gap": null,
       "rack": 1.2812,
+      "reload_fire_gap": null,
       "tactical": 1.9375
     },
     "weapon_doi2ins_m1897": {
       "draw": 0.7187,
       "empty": 2.2343,
+      "empty_fire_gap": null,
       "rack": 2.1718,
+      "reload_fire_gap": null,
       "tactical": null
     },
     "weapon_dragunovsvu": {
       "draw": 0.7343,
       "empty": 2.9062,
+      "empty_fire_gap": 2.625,
       "rack": 2.2812,
+      "reload_fire_gap": 1.3593,
       "tactical": 2.3437
     },
     "weapon_enfield": {
       "draw": 1.3593,
       "empty": 2.5,
+      "empty_fire_gap": 5.75,
       "rack": 4.5156,
+      "reload_fire_gap": 2.8906,
       "tactical": 2.5
     },
     "weapon_f2000": {
       "draw": 0.7187,
       "empty": 2.9062,
+      "empty_fire_gap": 1.6562,
       "rack": 2.25,
+      "reload_fire_gap": 0.9531,
       "tactical": 2.9062
     },
     "weapon_fal": {
       "draw": 0.7187,
       "empty": 2.2812,
+      "empty_fire_gap": 2.0937,
       "rack": 1.8125,
+      "reload_fire_gap": 0.8281,
       "tactical": 2.2812
     },
     "weapon_famas": {
       "draw": 0.7187,
       "empty": 2.4375,
+      "empty_fire_gap": 2.2031,
       "rack": 1.8281,
+      "reload_fire_gap": 1.1562,
       "tactical": 2.0
     },
     "weapon_fiveseven": {
       "draw": 0.5,
       "empty": 1.9687,
+      "empty_fire_gap": null,
       "rack": 1.2812,
+      "reload_fire_gap": null,
       "tactical": 1.9375
     },
     "weapon_g33": {
       "draw": 0.7187,
       "empty": 2.2343,
+      "empty_fire_gap": 2.125,
       "rack": 1.8125,
+      "reload_fire_gap": 0.8593,
       "tactical": 2.2343
     },
     "weapon_g36c": {
       "draw": 0.6093,
       "empty": 2.5468,
+      "empty_fire_gap": 2.2187,
       "rack": 2.1406,
+      "reload_fire_gap": 1.5625,
       "tactical": 2.3125
     },
     "weapon_galil_sar": {
       "draw": 0.7187,
       "empty": 2.1875,
+      "empty_fire_gap": 2.875,
       "rack": 2.6093,
+      "reload_fire_gap": 1.3906,
       "tactical": 2.1875
     },
     "weapon_glock17": {
       "draw": 0.7187,
       "empty": 1.9375,
+      "empty_fire_gap": null,
       "rack": 1.5781,
+      "reload_fire_gap": null,
       "tactical": 1.9375
     },
     "weapon_glock18": {
       "draw": 0.7187,
       "empty": 1.9375,
+      "empty_fire_gap": null,
       "rack": 1.5781,
+      "reload_fire_gap": null,
       "tactical": 1.9375
     },
     "weapon_glock33": {
       "draw": 0.5,
       "empty": 1.9687,
+      "empty_fire_gap": null,
       "rack": 1.2812,
+      "reload_fire_gap": null,
       "tactical": 1.9375
     },
     "weapon_gol": {
       "draw": 0.7187,
       "empty": null,
+      "empty_fire_gap": null,
       "rack": 2.9687,
+      "reload_fire_gap": null,
       "tactical": null
     },
     "weapon_hk417": {
       "draw": 0.7187,
       "empty": 2.8437,
+      "empty_fire_gap": 1.7187,
       "rack": 2.25,
+      "reload_fire_gap": 1.1562,
       "tactical": 2.7031
     },
     "weapon_hkusp": {
       "draw": 0.5,
       "empty": 1.7343,
+      "empty_fire_gap": null,
       "rack": 1.875,
+      "reload_fire_gap": null,
       "tactical": 1.8437
     },
     "weapon_honeybadger": {
       "draw": 0.7187,
       "empty": 2.875,
+      "empty_fire_gap": 1.6875,
       "rack": 2.25,
+      "reload_fire_gap": 1.1562,
       "tactical": 2.7031
     },
     "weapon_kar98": {
       "draw": 0.7343,
       "empty": null,
+      "empty_fire_gap": null,
       "rack": 2.9687,
+      "reload_fire_gap": null,
       "tactical": null
     },
     "weapon_krissvector": {
       "draw": 0.625,
       "empty": 2.5781,
+      "empty_fire_gap": 1.9531,
       "rack": 2.2812,
+      "reload_fire_gap": 1.0937,
       "tactical": 2.1093
     },
     "weapon_ksg": {
       "draw": 0.7187,
       "empty": null,
+      "empty_fire_gap": null,
       "rack": 2.1718,
+      "reload_fire_gap": null,
       "tactical": null
     },
     "weapon_l1a1": {
       "draw": 0.7187,
       "empty": 2.2812,
+      "empty_fire_gap": 2.0937,
       "rack": 1.8125,
+      "reload_fire_gap": 0.8281,
       "tactical": 2.2812
     },
     "weapon_l85a2": {
       "draw": 0.7187,
       "empty": 2.5781,
+      "empty_fire_gap": 1.9843,
       "rack": 2.25,
+      "reload_fire_gap": 1.0156,
       "tactical": 2.8437
     },
     "weapon_law": {
       "draw": 1.0468,
       "empty": null,
+      "empty_fire_gap": null,
       "rack": 3.3906,
+      "reload_fire_gap": null,
       "tactical": null
     },
     "weapon_m1014": {
       "draw": 0.7343,
       "empty": 2.6093,
+      "empty_fire_gap": null,
       "rack": 2.2031,
+      "reload_fire_gap": null,
       "tactical": null
     },
     "weapon_m107": {
       "draw": 0.7187,
       "empty": 2.7343,
+      "empty_fire_gap": 2.2968,
       "rack": 1.5,
+      "reload_fire_gap": 0.7968,
       "tactical": 2.7343
     },
     "weapon_m14": {
       "draw": 0.7187,
       "empty": 3.0156,
+      "empty_fire_gap": 2.0156,
       "rack": 1.5,
+      "reload_fire_gap": 0.5156,
       "tactical": 3.0156
     },
     "weapon_m16a1": {
       "draw": 0.7343,
       "empty": 2.8437,
+      "empty_fire_gap": 1.7968,
       "rack": 1.5468,
+      "reload_fire_gap": 0.8281,
       "tactical": 2.2812
     },
     "weapon_m16a4": {
       "draw": 0.7187,
       "empty": 2.8437,
+      "empty_fire_gap": 1.7187,
       "rack": 2.25,
+      "reload_fire_gap": 1.0156,
       "tactical": 2.8437
     },
     "weapon_m1911seriespistol": {
       "draw": 0.4687,
       "empty": 1.2968,
+      "empty_fire_gap": null,
       "rack": 1.2812,
+      "reload_fire_gap": null,
       "tactical": 1.2968
     },
     "weapon_m1918bar": {
       "draw": 1.5625,
       "empty": 4.9218,
+      "empty_fire_gap": 1.5156,
       "rack": 3.2343,
+      "reload_fire_gap": 1.5156,
       "tactical": 3.5468
     },
     "weapon_m1a1": {
       "draw": 0.7343,
       "empty": 4.0781,
+      "empty_fire_gap": 0.5625,
       "rack": 1.5,
+      "reload_fire_gap": 0.625,
       "tactical": 2.4687
     },
     "weapon_m1asocom16": {
       "draw": 0.7343,
       "empty": 2.1718,
+      "empty_fire_gap": 2.4531,
       "rack": 1.5,
+      "reload_fire_gap": 1.0156,
       "tactical": 2.1406
     },
     "weapon_m1garand": {
       "draw": 1.8437,
       "empty": 2.1718,
+      "empty_fire_gap": 2.2812,
       "rack": 2.7031,
+      "reload_fire_gap": 2.2812,
       "tactical": 3.5937
     },
     "weapon_m240": {
       "draw": 0.9062,
       "empty": 9.2812,
+      "empty_fire_gap": 1.8281,
       "rack": 2.6093,
+      "reload_fire_gap": 1.8906,
       "tactical": 7.1875
     },
     "weapon_m249": {
       "draw": 0.9062,
       "empty": 9.2812,
+      "empty_fire_gap": 1.8281,
       "rack": 2.6093,
+      "reload_fire_gap": 1.8906,
       "tactical": 7.1875
     },
     "weapon_m40a1": {
       "draw": 0.7187,
       "empty": null,
+      "empty_fire_gap": null,
       "rack": 2.9687,
+      "reload_fire_gap": null,
       "tactical": null
     },
     "weapon_m45seriespistol": {
       "draw": 0.4687,
       "empty": 1.2968,
+      "empty_fire_gap": null,
       "rack": 1.2812,
+      "reload_fire_gap": null,
       "tactical": 1.2968
     },
     "weapon_m4a1": {
       "draw": 0.7187,
       "empty": 2.8437,
+      "empty_fire_gap": 1.7187,
       "rack": 2.25,
+      "reload_fire_gap": 1.0156,
       "tactical": 2.8437
     },
     "weapon_m4a1sopmod": {
       "draw": 0.7187,
       "empty": 2.8437,
+      "empty_fire_gap": 1.7187,
       "rack": 2.25,
+      "reload_fire_gap": 1.1562,
       "tactical": 2.7031
     },
     "weapon_m500": {
       "draw": 0.7187,
       "empty": 2.2343,
+      "empty_fire_gap": 0.6875,
       "rack": 2.1718,
+      "reload_fire_gap": null,
       "tactical": null
     },
     "weapon_m590": {
       "draw": 0.7187,
       "empty": 2.2343,
+      "empty_fire_gap": 0.6875,
       "rack": 2.1718,
+      "reload_fire_gap": null,
       "tactical": null
     },
     "weapon_m60": {
       "draw": 0.9062,
       "empty": 9.2812,
+      "empty_fire_gap": 1.8281,
       "rack": 2.6093,
+      "reload_fire_gap": 1.8906,
       "tactical": 7.1875
     },
     "weapon_m79": {
       "draw": 1.0,
       "empty": null,
+      "empty_fire_gap": null,
       "rack": 1.6093,
+      "reload_fire_gap": null,
       "tactical": 3.875
     },
     "weapon_m79_napalm": {
       "draw": 1.0,
       "empty": null,
+      "empty_fire_gap": null,
       "rack": 1.6093,
+      "reload_fire_gap": null,
       "tactical": 3.875
     },
     "weapon_m79_smoke": {
       "draw": 1.0,
       "empty": null,
+      "empty_fire_gap": null,
       "rack": 1.6093,
+      "reload_fire_gap": null,
       "tactical": 3.875
     },
     "weapon_m9": {
       "draw": 0.4687,
       "empty": 1.9687,
+      "empty_fire_gap": null,
       "rack": 1.2812,
+      "reload_fire_gap": null,
       "tactical": 1.9687
     },
     "weapon_mac10": {
       "draw": 0.75,
       "empty": 4.2031,
+      "empty_fire_gap": 1.5156,
       "rack": 2.9218,
+      "reload_fire_gap": 1.2031,
       "tactical": 2.4375
     },
     "weapon_makarov": {
       "draw": 0.4375,
       "empty": 2.5156,
+      "empty_fire_gap": null,
       "rack": 1.2812,
+      "reload_fire_gap": null,
       "tactical": 2.1406
     },
     "weapon_mg42": {
       "draw": 0.9062,
       "empty": 6.9062,
+      "empty_fire_gap": 2.0781,
       "rack": 3.1406,
+      "reload_fire_gap": 2.0781,
       "tactical": 6.1562
     },
     "weapon_mini14": {
       "draw": 0.7187,
       "empty": 2.1718,
+      "empty_fire_gap": 2.4531,
       "rack": 1.5,
+      "reload_fire_gap": 0.9843,
       "tactical": 2.1718
     },
     "weapon_mk18": {
       "draw": 0.7187,
       "empty": 2.8437,
+      "empty_fire_gap": 1.7187,
       "rack": 2.25,
+      "reload_fire_gap": 1.0156,
       "tactical": 2.8437
     },
     "weapon_mk18_m0": {
       "draw": 0.7187,
       "empty": 2.875,
+      "empty_fire_gap": null,
       "rack": 2.25,
+      "reload_fire_gap": null,
       "tactical": 2.7031
     },
     "weapon_mk46": {
       "draw": 0.9062,
       "empty": 4.7656,
+      "empty_fire_gap": 6.3437,
       "rack": 2.6093,
+      "reload_fire_gap": 3.1718,
       "tactical": 5.9062
     },
     "weapon_mosin": {
       "draw": 0.7343,
       "empty": null,
+      "empty_fire_gap": null,
       "rack": 2.9687,
+      "reload_fire_gap": null,
       "tactical": null
     },
     "weapon_mp40": {
       "draw": 0.7031,
       "empty": 3.2343,
+      "empty_fire_gap": 1.4218,
       "rack": 1.7343,
+      "reload_fire_gap": 0.8281,
       "tactical": 2.2031
     },
     "weapon_mp443": {
       "draw": 0.7031,
       "empty": 1.9375,
+      "empty_fire_gap": null,
       "rack": 1.2031,
+      "reload_fire_gap": null,
       "tactical": 1.9375
     },
     "weapon_mp5": {
       "draw": 0.6562,
       "empty": 3.1406,
+      "empty_fire_gap": 1.3906,
       "rack": 1.1718,
+      "reload_fire_gap": 0.8593,
       "tactical": 2.3437
     },
     "weapon_mp5a4": {
       "draw": 0.5468,
       "empty": 1.75,
+      "empty_fire_gap": 0.7812,
       "rack": 1.1718,
+      "reload_fire_gap": 0.4843,
       "tactical": 1.2968
     },
     "weapon_mp7": {
       "draw": 0.8437,
       "empty": 3.6406,
+      "empty_fire_gap": 1.0468,
       "rack": 1.6093,
+      "reload_fire_gap": 1.1875,
       "tactical": 2.0
     },
     "weapon_nova": {
       "draw": 0.7187,
       "empty": 2.2968,
+      "empty_fire_gap": 0.7031,
       "rack": 2.2031,
+      "reload_fire_gap": null,
       "tactical": null
     },
     "weapon_ots33": {
       "draw": 0.7343,
       "empty": 3.2187,
+      "empty_fire_gap": 1.0156,
       "rack": 1.6718,
+      "reload_fire_gap": 0.625,
       "tactical": 2.4375
     },
     "weapon_p90": {
       "draw": 0.6562,
       "empty": 3.1406,
+      "empty_fire_gap": 1.5156,
       "rack": 1.2343,
+      "reload_fire_gap": 0.8593,
       "tactical": 2.3437
     },
     "weapon_pecheneg": {
       "draw": 0.9062,
       "empty": 9.2812,
+      "empty_fire_gap": 1.8281,
       "rack": 2.6093,
+      "reload_fire_gap": 1.8906,
       "tactical": 7.1875
     },
     "weapon_ppsh41": {
       "draw": 0.6875,
       "empty": 4.1718,
+      "empty_fire_gap": 1.0625,
       "rack": 1.5781,
+      "reload_fire_gap": 0.8906,
       "tactical": 3.0781
     },
     "weapon_remingtonmsr": {
       "draw": 0.6562,
       "empty": null,
+      "empty_fire_gap": null,
       "rack": 3.0937,
+      "reload_fire_gap": null,
       "tactical": null
     },
     "weapon_rpg7": {
       "draw": 1.1562,
       "empty": null,
+      "empty_fire_gap": null,
       "rack": 4.7187,
+      "reload_fire_gap": null,
       "tactical": 2.7812
     },
     "weapon_rpk": {
       "draw": 0.9375,
       "empty": 5.3125,
+      "empty_fire_gap": 0.7187,
       "rack": 2.1875,
+      "reload_fire_gap": 1.0937,
       "tactical": 3.5468
     },
     "weapon_saiga12auto": {
       "draw": 0.7187,
       "empty": 2.1718,
+      "empty_fire_gap": null,
       "rack": 2.0468,
+      "reload_fire_gap": null,
       "tactical": 2.1718
     },
     "weapon_sandstorm_m110": {
       "draw": 1.2187,
       "empty": 2.9843,
+      "empty_fire_gap": 2.375,
       "rack": 2.25,
+      "reload_fire_gap": 0.9687,
       "tactical": 2.8125
     },
     "weapon_sandstorm_sig_mcx": {
       "draw": 1.2187,
       "empty": 3.1718,
+      "empty_fire_gap": 1.3906,
       "rack": 2.1875,
+      "reload_fire_gap": 1.2812,
       "tactical": 2.8906
     },
     "weapon_scar": {
       "draw": 0.7187,
       "empty": 2.8437,
+      "empty_fire_gap": 1.7187,
       "rack": 2.25,
+      "reload_fire_gap": 1.1562,
       "tactical": 2.7031
     },
     "weapon_scarl": {
       "draw": 0.7187,
       "empty": 2.7343,
+      "empty_fire_gap": 1.8437,
       "rack": 2.25,
+      "reload_fire_gap": 0.5781,
       "tactical": 3.2968
     },
     "weapon_sig553": {
       "draw": 0.7187,
       "empty": 2.1718,
+      "empty_fire_gap": 2.3281,
       "rack": 2.0468,
+      "reload_fire_gap": 1.0156,
       "tactical": 2.1718
     },
     "weapon_sigp220": {
       "draw": 0.5,
       "empty": 1.5,
+      "empty_fire_gap": null,
       "rack": 1.3125,
+      "reload_fire_gap": null,
       "tactical": 1.5
     },
     "weapon_sigp226": {
       "draw": 0.4687,
       "empty": 1.9687,
+      "empty_fire_gap": null,
       "rack": 1.2812,
+      "reload_fire_gap": null,
       "tactical": 1.9687
     },
     "weapon_sks": {
       "draw": 0.7187,
       "empty": 4.0468,
+      "empty_fire_gap": 0.5937,
       "rack": 1.5,
+      "reload_fire_gap": 0.8906,
       "tactical": 2.4062
     },
     "weapon_spas12": {
       "draw": 0.7187,
       "empty": 2.2343,
+      "empty_fire_gap": 0.6875,
       "rack": 2.1718,
+      "reload_fire_gap": null,
       "tactical": null
     },
     "weapon_spectre": {
       "draw": 0.8437,
       "empty": 1.5781,
+      "empty_fire_gap": 2.9531,
       "rack": 1.7343,
+      "reload_fire_gap": 2.0156,
       "tactical": 1.1718
     },
     "weapon_sr25": {
       "draw": 0.7187,
       "empty": 3.0156,
+      "empty_fire_gap": 2.0156,
       "rack": 1.9062,
+      "reload_fire_gap": 0.5156,
       "tactical": 3.0156
     },
     "weapon_sten": {
       "draw": 1.5468,
       "empty": 2.4375,
+      "empty_fire_gap": 2.9687,
       "rack": 2.6406,
+      "reload_fire_gap": 1.9687,
       "tactical": 2.4375
     },
     "weapon_sterling": {
       "draw": 0.7343,
       "empty": 3.2187,
+      "empty_fire_gap": 1.0156,
       "rack": 2.6718,
+      "reload_fire_gap": 0.625,
       "tactical": 2.4375
     },
     "weapon_steyraug": {
       "draw": 0.4843,
       "empty": 2.3281,
+      "empty_fire_gap": 1.9531,
       "rack": 1.5,
+      "reload_fire_gap": 1.4531,
       "tactical": 2.3281
     },
     "weapon_stg44": {
       "draw": 0.7187,
       "empty": 2.2031,
+      "empty_fire_gap": 2.1562,
       "rack": 1.8125,
+      "reload_fire_gap": 1.0937,
       "tactical": 2.2343
     },
     "weapon_svd": {
       "draw": 0.6875,
       "empty": 2.2812,
+      "empty_fire_gap": 2.25,
       "rack": 1.6406,
+      "reload_fire_gap": 1.0156,
       "tactical": 2.2812
     },
     "weapon_thompson": {
       "draw": 0.7187,
       "empty": 3.7812,
+      "empty_fire_gap": 1.0,
       "rack": 1.9062,
+      "reload_fire_gap": 0.9062,
       "tactical": 2.4531
     },
     "weapon_toz": {
       "draw": 0.7187,
       "empty": 2.2343,
+      "empty_fire_gap": 0.6875,
       "rack": 2.1718,
+      "reload_fire_gap": null,
       "tactical": null
     },
     "weapon_ump45": {
       "draw": 0.6562,
       "empty": 3.3437,
+      "empty_fire_gap": 1.25,
       "rack": 1.1718,
+      "reload_fire_gap": 0.7187,
       "tactical": 2.5468
     },
     "weapon_uzi": {
       "draw": 0.75,
       "empty": 4.2031,
+      "empty_fire_gap": 1.5156,
       "rack": 2.9218,
+      "reload_fire_gap": 1.2031,
       "tactical": 2.4375
     }
   }

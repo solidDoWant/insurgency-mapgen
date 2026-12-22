@@ -727,8 +727,8 @@ class Observation(NamedTuple):
     ammo_estimate: Any = None  # the bot's own count of the rounds in its gun, never the true one
     reloading: Any = None  # a reload is under way
     shot_wait: Any = None  # seconds until the gun can fire its next round (0: ready)
-    # The gun fires no more until the bot lets go of the trigger: it holds the trigger of a semi-automatic gun, or of a
-    # gun whose burst has started. The scripted shooter reads it; no network input does.
+    # The gun fires no more until the bot lets go of the trigger: its burst has started. A semi-automatic gun is tapped
+    # for the bot while it keeps firing, so it is never set there. The scripted shooter reads it; no network input does.
     trigger_held: Any = None
     # The aim punch has settled to at most the weapon's base spread: the bot feels its own kick and knows its gun. The
     # punch does not turn the learner's bullets, so no scripted shooter waits for it.
@@ -3924,12 +3924,12 @@ def _placed(state: Level0State, config: Level0Config) -> level0orderinput.Placed
         loadable, by_round = jnp.zeros(batch, jnp.bool_), jnp.zeros(batch, jnp.bool_)
     else:
         if state.drawn_gun_table is None:
-            capacity = state.gun_table.magazine[state.gun["kit"][:, 0]]
+            capacity = jaxguns.capacity(state.gun_table)[state.gun["kit"][:, 0]]
             spare = jax.vmap(lambda g: level0guns.observe(state.gun_table, g)[2])(state.gun)
             by_round = state.gun_table.by_round[state.gun["kit"][:, 0]]
         else:
             drawn = state.drawn_gun_table
-            capacity, by_round = drawn.magazine[:, 0], drawn.by_round[:, 0]
+            capacity, by_round = jaxguns.capacity(drawn)[:, 0], drawn.by_round[:, 0]
             spare = jax.vmap(lambda t, g: level0guns.observe(t, g)[2])(drawn, state.gun)
         loadable = (state.gun["estimate"][:, 0] < capacity) & (spare > 0)
     return level0orderinput.Placed(

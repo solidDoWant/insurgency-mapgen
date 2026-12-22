@@ -116,12 +116,14 @@ def test_a_scripted_policy_keeps_its_automatic_reload() -> None:
     assert EMPTY not in kinds
 
 
-def test_a_policys_reload_request_on_a_full_magazine_does_nothing() -> None:
-    batch = _batch(_team(reload=True))
-    # The request is made on the first tick, before the gun has fired a round.
-    for _ in range(2):
-        batch.step()
-        assert (np.asarray(_guns(batch)["kind"])[:, 0] == NONE).all()
+def test_a_policys_reload_request_works_at_the_magazine_size_and_not_with_a_chambered_round_above_it() -> None:
+    for rounds, kind in ((RIFLE.magazine, TACTICAL), (RIFLE.capacity, NONE)):
+        batch = _batch(_team(reload=True), sight=0)
+        own = batch.hook_state[-1]
+        own["gun_clip"][:, 0] = own["gun_estimate"][:, 0] = rounds
+        for _ in range(2):
+            batch.step()
+            assert (np.asarray(_guns(batch)["kind"])[:, 0] == kind).all()
 
 
 def _alive_after(batch: JaxBatch, ticks: int) -> list[list[bool]]:
