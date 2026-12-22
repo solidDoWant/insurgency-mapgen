@@ -174,6 +174,7 @@ def level1_env(
     level0: Any = scripted_level0,
     *,
     switches: Level0Switches | None = None,
+    weapon_spread: bool = False,
 ) -> Level1Env:
     """A level-1 world of one learner and one standing opponent on `source`, the learner moved to `start`."""
     nav = source.sim
@@ -189,6 +190,7 @@ def level1_env(
         opponents_count=1,
         rounds=1,
         episode_seconds=60.0,
+        weapon_spread=weapon_spread,
     )
     env = Level1Env(
         sim_map,
@@ -1049,3 +1051,124 @@ def rack_wait_level2() -> float:
     """A bot of level 2's world from its spawn, with no enemy in sight."""
     env = level2_env(yard(), FLOOR_START, FLOOR_START)
     return _batch_rack_wait(env, env.tick)
+
+
+SEEDED_ROUNDS = 1024
+UNHURT = 1e4  # health no round uses up, so a round's whole damage counts
+
+
+class RoundCase(NamedTuple):
+    """Rounds fired at the chest of a standing target in no armour: the gun, the distance, the aim error knob (degrees)
+    and whether the gun's own spread is played."""
+
+    weapon: str
+    distance: float
+    aim_spread: float
+    gun_spread: bool
+
+
+@functools.cache
+def _draw_batch() -> tuple[Any, Any, Any]:
+    """`SEEDED_ROUNDS` episodes of level 0 with a drawn weapon, and its compiled step: one program for every case."""
+    config = level0env.Level0Config(
+        batch=SEEDED_ROUNDS,
+        knob_ranges=GUN_NO_ERROR,
+        guns="full",
+        episode_loadout=True,
+        target_health=True,
+        weapon_draw=True,
+        region_count=1,
+        held_out=(),
+        region_sources={"parity_coop": yard(sees=True)},
+    )
+    state, obs = level0env.reset(jax.random.key(3), config)
+    return state, level0env.scripted_policy(obs, jax.random.key(0)), jax.jit(level0env.step)
+
+
+def rounds_level0(case: RoundCase) -> np.ndarray[Any, Any]:
+    """The health the first round of each of `SEEDED_ROUNDS` learners takes in one step of level 0's environment. Each
+    learner has just seen the target and looks straight at it, with its gun racked and no perturbed stats."""
+    from mapgen.sim import level0loadout, level0weapons  # noqa: PLC0415
+
+    state, action, stepper = _draw_batch()
+    index = jnp.full(SEEDED_ROUNDS, level0weapons.catalogue_index(case.weapon), jnp.int32)
+    factors = jnp.ones_like(state.weapon_factors)
+    tables = jax.vmap(level0weapons.episode_guns)(index, factors)
+    gun = jax.vmap(level0weapons.gun_start)(tables)
+    recoil = jax.vmap(level0weapons.episode_recoil)(index, factors)
+    if not case.gun_spread:
+        recoil = recoil._replace(spread=jnp.zeros_like(recoil.spread))
+    target = jnp.asarray((FLOOR_START[0] + case.distance, *FLOOR_START[1:]), jnp.float32)
+    motors = state.motors._replace(
+        position=state.motors.position.at[:, 0].set(jnp.asarray(FLOOR_START, jnp.float32)).at[:, 1].set(target),
+        yaw=state.motors.yaw.at[:, 0].set(0.0),
+        pitch=state.motors.pitch.at[:, 0].set(0.0),
+        aim_spread=jnp.full_like(state.motors.aim_spread, case.aim_spread),
+    )
+    state = state._replace(
+        motors=motors,
+        drawn_gun_table=tables,
+        drawn_recoil_table=recoil,
+        weapon_factors=factors,
+        gun={**gun, "wait": jnp.zeros_like(gun["wait"]), "racked": jnp.ones_like(gun["racked"])},
+        loadout_ammo=index,
+        loadout_armour=jnp.full_like(state.loadout_armour, level0loadout.ARMOUR_ITEMS.index("none")),
+        has_target=jnp.ones_like(state.has_target),
+        target_health=jnp.full_like(state.target_health, UNHURT),
+        # The target can stand beyond the yard: the areas alone say that the learner sees it.
+        has_hull=jnp.zeros_like(state.has_hull),
+        seen_times=state.seen_times.at[:, 0].set(state.time),
+        seen_points=state.seen_points.at[:, 0].set(target),
+    )
+    action = action._replace(
+        aim_at=jnp.ones_like(action.aim_at),
+        fire=jnp.ones_like(action.fire),
+        has_move_point=jnp.zeros_like(action.has_move_point),
+        move_to=jnp.full_like(action.move_to, -1),
+        view_change=jnp.zeros((SEEDED_ROUNDS, 2), jnp.float32),
+    )
+    return UNHURT - np.asarray(stepper(state, action).state.target_health)
+
+
+def rounds_level1(case: RoundCase) -> np.ndarray[Any, Any]:
+    """The health each of `SEEDED_ROUNDS` rounds takes in level 1's world, by its engagement. The bots hold
+    `case.weapon` and the guns have their spread (`Level1Config.weapon_spread`). With an aim error the shooter is a
+    scripted bot, which draws the error for each round. Without one it is a learner looking straight at its target."""
+    from unittest import mock  # noqa: PLC0415
+
+    from mapgen.sim import level1env as level1module  # noqa: PLC0415
+    from mapgen.sim.jaxguns import agent_tables  # noqa: PLC0415
+
+    with mock.patch.object(level1module, "attacker_weapons", lambda count: [case.weapon] * count):
+        env = level1_env(yard(), FLOOR_START, weapon_spread=True)
+    engagement: Any = level1_engagement(env)
+    engagement._bullets.aim_spread = jnp.full(2, case.aim_spread, jnp.float32)
+    tables = agent_tables(engagement._guns, jnp.arange(2))
+    if not case.gun_spread:
+        tables = tables._replace(spread_tan=jnp.zeros_like(tables.spread_tan))
+    core = {name: leaf[0] for name, leaf in env.batch.state.items()}
+    places = jnp.asarray([FLOOR_START, (FLOOR_START[0] + case.distance, *FLOOR_START[1:])], jnp.float32)
+    view = jnp.full((2, 2), jnp.nan, jnp.float32)
+    core |= {
+        "positions": places,
+        "shot_from": places,
+        "view": view if case.aim_spread > 0.0 else view.at[0].set(0.0),
+        "health": jnp.full(2, UNHURT, jnp.float32),
+        "alive": jnp.ones(2, jnp.bool_),
+        "round_over": jnp.zeros((), jnp.bool_),
+    }
+
+    def health_lost(key: Any) -> Any:
+        after, *_ = engagement._bullet_hits(
+            core,
+            {},
+            key=key,
+            guns={"shots": jnp.asarray([1, 0], jnp.int32)},
+            tables=tables,
+            has=jnp.asarray([True, False]),
+            target=jnp.asarray([1, 0], jnp.int32),
+            distance=jnp.full(2, case.distance, jnp.float32),
+        )
+        return UNHURT - after["health"][1]
+
+    return np.asarray(jax.jit(jax.vmap(health_lost))(jax.random.split(jax.random.key(5), SEEDED_ROUNDS)))

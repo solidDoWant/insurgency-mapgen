@@ -641,12 +641,12 @@ rows:
   - id: w5.spread_cone
     rule: "Each round leaves the view by a random angle inside the weapon's spread cone."
     source: theater
-    value: "Level 0: a uniform disc with the theater spread of every weapon. Levels 1 and 2: the same disc (`level0recoil.spread_disc`) with the gun's spread, drawn once for each pellet."
+    value: "Level 0: a uniform disc with the theater spread of every weapon. Level 1 with `weapon_spread` (off by default): the same disc (`level0recoil.spread_disc`) with the gun's spread, drawn once for each pellet. Level 2 builds its guns with no spread."
     implemented_at: [mapgen.sim.level0recoil.spread_disc, mapgen.sim.jaxbullets.BulletHits]
     engine_check: none
-    parity_case: unguarded
+    parity_case: spread_cone
     used_by: [level0, level1]
-    owner: "#3928"
+    owner: "#4266"
   - id: w6.spread_factor
     rule: "The spread factor, which the game scales by stance, speed, spray and sights, is 1."
     source: engine
@@ -905,7 +905,7 @@ rows:
     value: "one set of functions shared by level 0 and the bullet model. The source of the curve is unchecked."
     implemented_at: [mapgen.sim.jaxmotor.aim_spread_at]
     engine_check: none
-    parity_case: unguarded
+    parity_case: aim_error
     used_by: [level0, level1]
     owner: "#2995"
   - id: w33.damage_by_hit_group
@@ -920,12 +920,12 @@ rows:
   - id: w34.shotgun_pellets
     rule: "A shotgun shot is several pellets, each with its own spread. The damage is the sum of the pellets that land."
     source: theater
-    value: "level 0 uses the theater pellet count. The batch scales by `MEASURED_PELLETS`, which holds one weapon (12 for the m590)."
+    value: "level 0 uses the theater pellet count, with the weapon draw. The batch scales by `MEASURED_PELLETS`, which holds one weapon (12 for the m590), and level 1 plays it only with `weapon_spread`."
     implemented_at: [mapgen.sim.level0recoil.pellets_off, mapgen.sim.jaxguns.stray_chances]
     engine_check: none
-    parity_case: unguarded
+    parity_case: shotgun_pellets
     used_by: [level0, level1]
-    owner: "#3928"
+    owner: "#4266"
   - id: w35.health
     rule: "A player has 100 health at spawn. Damage lowers it. At 0 it dies. It never regenerates, and a resupply restores it."
     source: engine

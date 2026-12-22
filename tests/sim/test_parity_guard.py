@@ -9,9 +9,10 @@ remove the marker."""
 from __future__ import annotations
 
 import functools
+import math
 from collections.abc import Callable
 from dataclasses import replace
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 import pytest
@@ -25,6 +26,7 @@ from tests.sim.parity_world import Point, Trace
 pytestmark = pytest.mark.xdist_group("heavy-sim-files")
 
 Level = Literal["level1", "level2"]
+Samples = np.ndarray[Any, Any]
 LEVELS: tuple[Level, ...] = ("level1", "level2")
 ARRIVED = 2.0  # units from the goal that count as there
 FLAT_START: Point = (192.0, 0.0, 0.0)
@@ -301,14 +303,36 @@ def _rack_wait(level: str) -> float:
     return wait[level]()
 
 
+# Rounds at the chest of a standing target. At the rifle's distances a bit under half of the rounds hit, so a wider or a
+# narrower error changes the share.
+SPREAD_CASE = world.RoundCase("weapon_m4a1", 8000.0, 0.0, True)
+AIM_ERROR_CASE = world.RoundCase("weapon_m4a1", 400.0, 2.0, False)
+PELLETS_CASE = world.RoundCase("weapon_m590", 600.0, 0.0, True)
+
+
+def _round_damage(case: world.RoundCase, level: str) -> Samples:
+    """The health each of many seeded rounds takes."""
+    return world.rounds_level0(case) if level == "level0" else world.rounds_level1(case)
+
+
+def _round_hits(case: world.RoundCase, level: str) -> Samples:
+    """1 for each of many seeded rounds that hits, 0 for each that misses: the damage tables of the levels do not
+    count."""
+    return (_round_damage(case, level) > 0.0).astype(np.float64)
+
+
 def _pickup_search(level: str) -> float:
     """Which of the items around a bot that looks along +x its use takes, one bit for each place."""
     found = world.pickup_level0 if level == "level0" else world.pickup_level1
     return float(sum(int(found(offset)) << i for i, offset in enumerate(world.PICKUP_OFFSETS)))
 
 
-# Each rule: what is measured in a world, and how far two worlds may differ (in the unit of the measure).
-RULES: dict[str, tuple[Callable[[str], float], float]] = {
+# A random rule gives many seeded samples instead of one number. The means of two worlds may differ by this many
+# standard errors of their difference.
+STANDARD_ERRORS = 4.0
+# Each rule: what is measured in a world, and how far two worlds may differ (in the unit of the measure). A rule of
+# samples has no tolerance here: its samples give it.
+RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "flat_walk_distance": (_flat_walk, 1.0),
     "side_walk_distance": (_side_walk, 1.0),
     "stair_up_steps": (_stair_up, 0.0),
@@ -334,6 +358,9 @@ RULES: dict[str, tuple[Callable[[str], float], float]] = {
     "ammo_count_after_reload": (_count_after_reload, 0.0),
     "pickup_search": (_pickup_search, 0.0),
     "spawn_rack_wait": (_rack_wait, 0.0),
+    "spread_cone": (functools.partial(_round_hits, SPREAD_CASE), None),
+    "aim_error": (functools.partial(_round_hits, AIM_ERROR_CASE), None),
+    "shotgun_pellets": (functools.partial(_round_damage, PELLETS_CASE), None),
     "recoil_view_climb": (_recoil_climb, 0.3),
     # Level 1 plays a round's punch one step after the round, so its punch after a fixed count of steps reads a
     # little under level 0's.
@@ -361,9 +388,12 @@ GUN_RULES = (
     "reload_to_fire_gap",
     "ammo_count_after_reload",
 )
+# Level 2 builds its guns with no spread and one pellet, and the ledger does not list it for the aim error.
+ROUND_RULES = ("spread_cone", "aim_error", "shotgun_pellets")
 # Level 2's bots have no lean: their skills give no lean order.
 NO_LEVEL_2 = (
     *GUN_RULES,
+    *ROUND_RULES,
     "recoil_view_climb",
     "recoil_aim_punch",
     "disc_hit_off_aim",
@@ -381,7 +411,19 @@ DISAGREE: dict[tuple[str, Level], str] = {
         "disc_hit_off_aim",
         "level1",
     ): "level 0's hit disc is wider than level 1's silhouette: 2 degrees off hits at 400 units",
+    (
+        "shotgun_pellets",
+        "level1",
+    ): "a weapon_m590 round is TUG's 25 pellets of 35 damage at level 0, but 12 of the stock 27 at level 1",
 }
+
+
+def _means(reference: float | Samples, other: float | Samples) -> tuple[float, float, float]:
+    """The means of two worlds' samples, and how far they may differ: `STANDARD_ERRORS` of their difference."""
+    first, second = np.asarray(reference, np.float64), np.asarray(other, np.float64)
+    error = math.sqrt(first.var(ddof=1) / len(first) + second.var(ddof=1) / len(second))
+    assert error > 0.0, "every sample is the same, so the samples say nothing about the rule"
+    return float(first.mean()), float(second.mean()), STANDARD_ERRORS * error
 
 
 def _cases() -> list[object]:
@@ -400,6 +442,8 @@ def _cases() -> list[object]:
 def test_a_level_gives_the_outcome_level_0_gives_for_the_same_situation(rule: str, level: Level) -> None:
     measure, tolerance = RULES[rule]
     reference, other = measure("level0"), measure(level)
+    if tolerance is None:
+        reference, other, tolerance = _means(reference, other)
     assert other == pytest.approx(reference, abs=tolerance), f"{rule}: level 0 {reference}, {level} {other}"
 
 
