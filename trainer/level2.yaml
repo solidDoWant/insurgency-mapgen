@@ -1,0 +1,17 @@
+# The level-2 run with every rule of the game that is built. It trains the stages of `level2env.LEVEL2_STAGES` in order;
+# the last one plays capture points, caches and counterattacks. Copy this file into an empty run folder as `config.yaml`,
+# and add `corpus` (or `level2_train_maps` and `level2_holdout_maps`).
+#
+# The exams of the run play these switches too.
+seed: 1
+curriculum: level2
+hidden: 64
+# Long enough for a team to take a point and to meet the counterattack after it.
+level2_seconds: 300
+level2_exam_seconds: 300
+level2_iterations: 1000
+checkpoint_every: 50
+level2:
+  # The commander reads the gun and the armour of each of its bots, and bots wear armour.
+  kit_stats: true
+  armour_classes: true

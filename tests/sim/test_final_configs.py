@@ -1,0 +1,58 @@
+"""The run configurations in `trainer/` play every rule of the game that is built, and a small run of each starts."""
+
+from __future__ import annotations
+
+import dataclasses
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import explosives
+from mapgen.sim.level1run import settings_of
+from mapgen.sim.level1trainer import Level1TrainConfig, train
+from mapgen.sim.level2pin import Level2PinError
+from mapgen.sim.level2stage import LEVEL2, Level2Environment
+from mapgen.sim.trainer import TrainConfig, read_config
+from tests.sim.support import load_world
+
+pytestmark = pytest.mark.xdist_group("final_configs")
+
+TRAINER = Path(__file__).parents[2] / "trainer"
+BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
+MESH = CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int))
+
+
+def test_the_level1_run_trains_with_every_switch_on() -> None:
+    """One PPO step of the last stage, over the scripted level 0."""
+    level1, _ = settings_of(read_config(TRAINER / "level1.yaml").level1)
+    noise = level1.position_noise
+    assert noise is not None
+    assert None not in (noise.concealment, noise.darkness, noise.glare, level1.health_noise)
+    small = dataclasses.replace(level1, learners=2, opponents_count=2, rounds=1, episode_seconds=1.0)
+    sim = load_world(BSP)
+    tables = explosives.build_tables(sim, MESH)
+    config = Level1TrainConfig(iterations=1, episodes_per_iteration=2, ppo_epochs=1)
+    result = train([sim], small, config, tables_for=lambda _: tables)
+    update = [m for m in result.metrics if m["phase"] == "ppo"][-1]
+    assert update["examples"] > 0
+    assert all(np.isfinite(v) for v in update.values() if isinstance(v, float))
+
+
+@pytest.mark.parametrize("index", range(len(LEVEL2)))
+def test_the_switches_of_a_level2_run_reach_every_stage(index: int, tmp_path: Path) -> None:
+    config = read_config(TRAINER / "level2.yaml").model_copy(
+        update={"level2_train_maps": ("a.bsp",), "level2_holdout_maps": ("b.bsp",)}
+    )
+    env = Level2Environment(config, tmp_path, index).env
+    assert (env.kit_stats, env.armour_classes) == (True, True)
+    plain = Level2Environment(config.model_copy(update={"level2": {}}), tmp_path, index).env
+    assert (plain.kit_stats, plain.armour_classes) == (False, False)
+
+
+@pytest.mark.parametrize("level2", [{"kit_stats": "yes"}, {"kit_stats": 1}, {"kit_stat": True}])
+def test_a_wrong_level2_switch_is_refused(level2: dict[str, Any]) -> None:
+    with pytest.raises(Level2PinError, match="kit_stat"):
+        TrainConfig(curriculum="level2", level2=level2)

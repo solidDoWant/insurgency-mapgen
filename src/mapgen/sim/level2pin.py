@@ -43,6 +43,8 @@ from mapgen.sim.settings import PositionNoise, SettingsError
 from mapgen.sim.trainer import RUN_INFO_NAME, TrainerError
 
 KEYS: Final = ("level0", "level1")
+# The switches of `Level2Config` that the `level2:` mapping may set beside the lower levels.
+ENVIRONMENT_KEYS: Final = ("armour_classes", "kit_stats")
 RETRAIN: Final = "retrain level 1"
 
 # The failing rules of the level-1 exam on a checkpoint: empty when it passes.
@@ -71,13 +73,21 @@ class LowerLevels:
 
 def parse_lower_levels(level2: Mapping[str, Any]) -> LowerLevels:
     """The lower levels the `level2:` mapping names; an unknown key or a wrong form is an error."""
-    unknown = sorted(set(level2) - set(KEYS))
+    unknown = sorted(set(level2) - {*KEYS, *ENVIRONMENT_KEYS})
     if unknown:
         raise Level2PinError(f"level2: unknown keys: {', '.join(unknown)}")
     return LowerLevels(
         level1=parse_spec(level2.get("level1"), "level2: level1", Level2PinError),
         level0=parse_spec(level2.get("level0"), "level2: level0", Level2PinError),
     )
+
+
+def environment_of(level2: Mapping[str, Any]) -> dict[str, Any]:
+    """The `Level2Config` switches that the `level2:` mapping sets; a value that is not true or false is an error."""
+    switches = {k: level2[k] for k in ENVIRONMENT_KEYS if k in level2}
+    if wrong := sorted(k for k, v in switches.items() if not isinstance(v, bool)):
+        raise Level2PinError(f"level2: {', '.join(wrong)} must be true or false")
+    return switches
 
 
 def _perception(stored: Mapping[str, Any]) -> dict[str, Any]:
@@ -324,6 +334,7 @@ def record_lower_levels(run_dir: Path, records: Mapping[str, Any]) -> None:
 __all__ = [
     "Level2PinError",
     "LowerLevels",
+    "environment_of",
     "examine_level1",
     "intent_limits",
     "parse_lower_levels",
