@@ -195,7 +195,7 @@ def test_attacker_waves_stop_when_the_configured_count_is_used(backend: str) -> 
     waves = TrainingWaves(wave_dpr_attackers=0.5, wave_count_attackers=1)
     hooks = (_kill_at(1.0, 0), _kill_at(2.0, 0))
     batch, rules = _play(_map(), _agents(2, 1, attack_at=2), hooks=hooks, limit=3.0, backend=backend, waves=waves)
-    assert len(_outcome(batch, rules)["waves"]) == 1  # type: ignore[arg-type]
+    assert len(_outcome(batch, rules)["waves"]) == 1  # ty: ignore[invalid-argument-type]
     assert not batch.alive[0, 0]
 
 
@@ -243,7 +243,7 @@ def test_defender_waves_are_limited_for_each_stage() -> None:
     waves = TrainingWaves(wave_dpr_defenders=0.5, wave_count_defenders_per_obj=1)
     hooks = (_kill_at(1.0, 1), _kill_at(2.0, 1))
     batch, rules = _play(_map(), _agents(1, 2, attack_at=1), hooks=hooks, limit=3.0, waves=waves)
-    assert [w["team"] for w in _outcome(batch, rules)["waves"]] == ["defenders"]  # type: ignore[attr-defined]
+    assert [w["team"] for w in _outcome(batch, rules)["waves"]] == ["defenders"]  # ty: ignore[not-iterable]
 
 
 def test_the_dead_stay_dead_while_no_point_is_taken() -> None:

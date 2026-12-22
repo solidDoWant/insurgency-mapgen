@@ -556,9 +556,10 @@ def sample_settings(seed: int, base: GameSettings = ROUND_SERVER) -> GameSetting
     values = _draw(rng, SETTING_RANGES, _field_types())
     for name in SETTING_SWITCHES:
         values[name] = rng.random() < 0.5
-    return replace(base, **values)  # type: ignore[arg-type]
+    return replace(base, **values)
 
 
 def sample_training_waves(seed: int) -> TrainingWaves:
     """Draw the training waves of one episode, each field uniform in its range. The same seed gives the same draw."""
-    return TrainingWaves(**_draw(random.Random(seed), TRAINING_WAVE_RANGES, _field_types(DEFAULT_TRAINING_WAVES)))  # type: ignore[arg-type]
+    values = _draw(random.Random(seed), TRAINING_WAVE_RANGES, _field_types(DEFAULT_TRAINING_WAVES))
+    return replace(DEFAULT_TRAINING_WAVES, **values)
