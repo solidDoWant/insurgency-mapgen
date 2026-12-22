@@ -59,7 +59,11 @@ def test_without_the_switch_none_of_the_reserved_fields_exist_and_the_input_keep
     learners = np.asarray(on.alive).shape[1]
     # Ally rows (3 + 1 + 1 + 3), the bot's own three flags and the 5 allowed-item entries; the two area
     # columns are in `area_features`, which the flat input does not hold.
-    assert flat_input(on).shape[-1] - flat_input(off).shape[-1] == learners * (3 + 1 + 1 + 3) + 3 + 5
+    own = learners * (3 + 1 + 1 + 3) + 3 + 5
+    # One item slot: known, place, age, in sight, kind (gun or grenade), the gun's class, fill, grenade kind, count
+    # and "not found".
+    item = 1 + 3 + 1 + 1 + 2 + level1items.CLASS_WIDTH + 1 + 3 + 1 + 1
+    assert flat_input(on).shape[-1] - flat_input(off).shape[-1] == own + level1items.SLOTS * item
 
 
 def test_every_reserved_field_names_its_source() -> None:
