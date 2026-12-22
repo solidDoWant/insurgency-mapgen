@@ -430,7 +430,6 @@ class Level2Environment:
             defenders=config.level2_defenders,
             rounds=config.level2_rounds,
             time_limit=config.level2_seconds,
-            contract=config.level2_contract,
         )
         self.net = Net(width=config.hidden)
         self.base = jax.random.key(config.seed + 3)

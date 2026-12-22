@@ -310,15 +310,10 @@ class Level2Config:
     # stock classes whose primary is the bot's weapon (`weapon_armour_classes`). The class scales the damage the bot
     # takes and fills the armour of its `kit` report. Off, no bot wears armour.
     armour_classes: bool = False
-    # Orders follow the level contract (`docs/design/level-contract.md`): a goal kind, an urgency and an optional
-    # watch, which the scripted level-1 stand-in plays. No other order encoding exists, so off is refused.
-    contract: bool = True
 
     def __post_init__(self) -> None:
         if self.learner not in SIDES:
             raise Level2EnvError(f"learner must be one of {list(SIDES)}")
-        if not self.contract:
-            raise Level2EnvError("orders follow the level contract: `contract` cannot be off")
         if self.stock_defenders and (self.learner != "attack" or self.opponent_commanded):
             raise Level2EnvError("stock defenders are an uncommanded opponent of the attack learner")
         if self.attackers < 1 or self.defenders < 1 or self.rounds < 1:
@@ -860,11 +855,10 @@ class RoundState:
 
 STATE_MAGIC: Final = b"L2RS2\n"
 
-# What a commander's bots report (each R x P, position R x P x 3): alive, sees an enemy, nav area, position.
-REPORT_FIELDS: Final = ("alive", "sees", "area", "position")
-# What they also report under the level contract (each R x P): the goal status and the utility status.
-CONTRACT_REPORT_FIELDS: Final = ("goal_status", "utility_status")
-# The arrays of `REPORT_FIELDS`, then those of `CONTRACT_REPORT_FIELDS` under the level contract.
+# What a commander's bots report (each R x P, position R x P x 3): alive, sees an enemy, nav area, position, and the
+# goal status and the utility status of the level contract.
+REPORT_FIELDS: Final = ("alive", "sees", "area", "position", "goal_status", "utility_status")
+# The arrays of `REPORT_FIELDS`.
 Report = tuple[np.ndarray[Any, Any], ...]
 # What a side keeps under the level contract to work out its bots' statuses (each R x P): whether the goal has no
 # nav path, the utility order's status, kind, area and the tick it arrived, and (R x P x A) the area where each bot
@@ -1010,7 +1004,7 @@ class Level2Env:
             # Every round is a bullet: it hits by hit group and takes health as level 0's do (`mapgen.sim.jaxbullets`).
             bullet_weapons=self.weapons,
             team_kill_credit=True,
-            drops=features.drops and config.contract,
+            drops=features.drops,
             armour_rounds=None if self.armour_class is None else np.asarray(ARMOUR_FACTORS)[self.armour_class],
         )
         self.batch = JaxBatch(
@@ -1028,7 +1022,7 @@ class Level2Env:
                 JaxSpawnProtection(self.settings),
             ),
             ends_on_arrival=False,
-            pair_sight=config.contract,
+            pair_sight=True,
             # Level 2 plays whole maps, which carry no cast grid: with a hull field the eye line in it is the wall
             # test, and without one the map's ray matrix is.
             hull_field=hull_field,
@@ -1055,11 +1049,9 @@ class Level2Env:
                 players,
                 commanded,
                 np.full(config.rounds, -1, np.int32),
-                status=_no_status((config.rounds, int(np.sum(self.batch.team == team))), len(agents))
-                if config.contract
-                else {},
+                status=_no_status((config.rounds, int(np.sum(self.batch.team == team))), len(agents)),
                 sightings=SightingQueue(config.rounds, len(players), seed, int(side == "defend"))
-                if config.contract and commanded
+                if commanded
                 else None,
             )
         self._start_kit_reports()
@@ -1088,10 +1080,9 @@ class Level2Env:
             sees = np.asarray(state["seen_enemy"])[:, side.players] >= 0
             area = batch_area[:, side.players].astype(np.int32)
             position = np.asarray(state["positions"])[:, side.players]
-            report: Report = (alive.copy(), sees.copy(), area.copy(), position.copy())
-            if self.config.contract:
-                self._update_known(side)
-                report = (*report, self._goal_status(side), self._utility_status(side))
+            self._update_known(side)
+            status = (self._goal_status(side), self._utility_status(side))
+            report: Report = (alive.copy(), sees.copy(), area.copy(), position.copy(), *status)
             side.snapshots.append((self.time, report))
             if side.sightings is not None:
                 foes = np.flatnonzero(self.batch.team != side.team)
@@ -1103,8 +1094,7 @@ class Level2Env:
             horizon = self.time - max(KNOB_RANGES["report_delay"][1], self.episode.knobs.report_delay) - 1.0
             while len(side.snapshots) > 2 and side.snapshots[1][0] <= horizon:
                 side.snapshots.pop(0)
-        if self.config.contract:
-            self._send_kit_reports()
+        self._send_kit_reports()
 
     def _throws_need(self, explosive_tables: Any) -> bool:
         """Whether this stage plays explosives; they need the explosive tables of the map."""
@@ -1114,11 +1104,11 @@ class Level2Env:
         return throws
 
     def _start_kit_reports(self) -> None:
-        """With the level contract, each commanded side's `kit` reports, and each bot's engagement and armour class
+        """Each commanded side's `kit` reports, and each bot's engagement and armour class
         for them."""
         config = self.config
         for name, side in self._sides.items():
-            if config.contract and side.commanded:
+            if side.commanded:
                 side.kit_reports = KitReports(self.seed, int(name == "defend"), config.rounds, len(side.players))
         self._engagement = [ENGAGEMENT_CLASSES.index(ENGAGEMENT_CLASS[w]) for w in self.weapons]
         self._armour: Any = (
@@ -1377,7 +1367,7 @@ class Level2Env:
                     position=jnp.asarray(position),
                     goal_status=goal_status,
                     utility_status=utility_status,
-                    kit_report=jnp.asarray(self._kit_view(side)) if self.config.contract else None,
+                    kit_report=jnp.asarray(self._kit_view(side)),
                     **_token_fields(tokens),
                 ),
                 map=CommanderMap(
@@ -1442,10 +1432,9 @@ class Level2Env:
             depart[r] = np.where(changed[r], leave, depart[r])
         self._keep_waiting_throws(mine, old, new, changed, depart)
         allowed = self._allowed_utility(new[names.index("utility")], new[names.index("utility_area")], players, side)
-        if self.config.contract:
-            self._start_statuses(mine, new[names.index("goal_kind")], new[names.index("area")], changed, areas)
-            starts = np.maximum(np.round(depart / TICK).astype(np.int64), self.batch.tick)
-            self._start_utility(mine, new[names.index("utility")], new[names.index("utility_area")], allowed, starts)
+        self._start_statuses(mine, new[names.index("goal_kind")], new[names.index("area")], changed, areas)
+        starts = np.maximum(np.round(depart / TICK).astype(np.int64), self.batch.tick)
+        self._start_utility(mine, new[names.index("utility")], new[names.index("utility_area")], allowed, starts)
         new[names.index("utility")] = np.where(allowed, new[names.index("utility")], UTILITY_NONE)
         new[names.index("utility_area")] = np.where(allowed, new[names.index("utility_area")], -1)
         for k, value in enumerate(new):
@@ -1477,9 +1466,8 @@ class Level2Env:
         waits = (np.asarray(old[k]) > UTILITY_NONE) & (new[k] == UTILITY_NONE)
         keep = waits & ~changed & (depart > self.time + 1e-6)
         new[k], new[where] = np.where(keep, old[k], new[k]), np.where(keep, old[where], new[where])
-        if side.status:
-            status = side.status["utility_status"]
-            side.status["utility_status"] = np.where(waits & ~keep, UTILITY_STATUS_NONE, status).astype(np.int32)
+        status = side.status["utility_status"]
+        side.status["utility_status"] = np.where(waits & ~keep, UTILITY_STATUS_NONE, status).astype(np.int32)
 
     def _start_statuses(
         self,
@@ -1534,10 +1522,7 @@ class Level2Env:
             return allowed
         on = np.asarray(self.explosives.enabled())
         kind = np.clip(utility.astype(np.int64) - 1, 0, len(KINDS) - 1)
-        if self.config.contract:
-            carried = reported_counts(self._kit_view(side))
-        else:
-            carried = np.asarray(self.batch.hook_state[1]["count"])[:, players, :]
+        carried = reported_counts(self._kit_view(side))
         held = np.take_along_axis(carried, kind[..., None], axis=2)[..., 0] > 0
         known = np.isin(area, np.asarray(sorted(self._area_index)))
         stands: np.ndarray[Any, Any] = (utility > UTILITY_NONE) & (utility <= len(KINDS)) & on[kind] & held & known
@@ -1730,16 +1715,15 @@ class Level2Env:
         arrays["env.kills_seen"] = self._kills_seen.copy()
         arrays["env.before_area"], arrays["env.before_stage"] = (a.copy() for a in self._before)
         arrays["env.last_stage"], arrays["env.stage_began"] = self._last_stage.copy(), self._stage_began.copy()
-        if self.config.contract:
-            arrays["env.kit_respawns"] = self._kit_respawns.copy()
+        arrays["env.kit_respawns"] = self._kit_respawns.copy()
         sides: dict[str, Any] = {}
         for name, side in self._sides.items():
             arrays[f"side.{name}.ordered_stage"] = side.ordered_stage.copy()
             for i, (_, report) in enumerate(side.snapshots):
-                for field_name, value in zip(self._report_fields, report, strict=True):
+                for field_name, value in zip(REPORT_FIELDS, report, strict=True):
                     arrays[f"side.{name}.snapshot.{i}.{field_name}"] = value
             if side.reported is not None:
-                for field_name, value in zip(self._report_fields, side.reported, strict=True):
+                for field_name, value in zip(REPORT_FIELDS, side.reported, strict=True):
                     arrays[f"side.{name}.reported.{field_name}"] = value
             for field_name, value in side.status.items():
                 arrays[f"side.{name}.status.{field_name}"] = value.copy()
@@ -1800,8 +1784,7 @@ class Level2Env:
         self._kills_seen = arrays["env.kills_seen"].copy()
         self._before = (arrays["env.before_area"].copy(), arrays["env.before_stage"].copy())
         self._last_stage, self._stage_began = arrays["env.last_stage"].copy(), arrays["env.stage_began"].copy()
-        if self.config.contract:
-            self._kit_respawns = arrays["env.kit_respawns"].copy()
+        self._kit_respawns = arrays["env.kit_respawns"].copy()
         for name, side in self._sides.items():
             info = meta["sides"][name]
             side.ordered_stage = arrays[f"side.{name}.ordered_stage"].copy()
@@ -1839,13 +1822,8 @@ class Level2Env:
         """The names of the order fields of this environment, in the order of the level-1 hook's state."""
         return tuple(order_fields(no_orders(1)))
 
-    @property
-    def _report_fields(self) -> tuple[str, ...]:
-        """The fields of this environment's reports: the contract's statuses only with the level contract."""
-        return REPORT_FIELDS + (CONTRACT_REPORT_FIELDS if self.config.contract else ())
-
     def _load_report(self, arrays: dict[str, np.ndarray[Any, Any]], prefix: str) -> Report:
-        return tuple(arrays[f"{prefix}.{f}"].copy() for f in self._report_fields)
+        return tuple(arrays[f"{prefix}.{f}"].copy() for f in REPORT_FIELDS)
 
     @classmethod
     def from_state(

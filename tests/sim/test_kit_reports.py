@@ -49,9 +49,7 @@ def _env(*, delay: float = 0.0, drop: float = 0.0) -> Level2Env:
     ranges = {name: (getattr(base, name),) * 2 for name in KNOB_NAMES}
     ranges.update(report_delay=(delay, delay), report_drop=(drop, drop))
     stage = CurriculumStage("test", replace(LEVEL2_STAGES[1].features, explosives=ExplosiveFeatures(smoke=True)))
-    config = Level2Config(
-        stage=stage, attackers=3, defenders=3, rounds=2, kit=(("smoke", 1),), contract=True, knob_ranges=ranges
-    )
+    config = Level2Config(stage=stage, attackers=3, defenders=3, rounds=2, kit=(("smoke", 1),), knob_ranges=ranges)
     return Level2Env(_sim(), config, 4, explosive_tables=_tables())
 
 

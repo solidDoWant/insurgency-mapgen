@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import functools
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +23,6 @@ from mapgen.sim.level2env import (
     UTILITY_NONE,
     Level2Config,
     Level2Env,
-    Level2EnvError,
     Orders,
     area_centers,
     contract_goals_of,
@@ -159,13 +157,11 @@ def test_a_hold_with_no_watch_or_a_watch_on_a_group_without_an_order_has_no_watc
 
 def test_the_contract_is_on_unless_a_config_turns_it_off() -> None:
     assert Level1Config().contract
-    assert Level2Config().contract
-    assert TrainConfig().level2_contract
 
 
-def test_a_level_two_environment_without_the_contract_is_refused() -> None:
-    with pytest.raises(Level2EnvError, match="contract"):
-        Level2Env(_sim(), replace(CONFIG, contract=False), 4)
+def test_a_config_that_still_names_the_level_two_contract_switch_is_refused() -> None:
+    with pytest.raises(ValueError, match="removed key level2_contract"):
+        TrainConfig.model_validate({"level2_contract": True})
 
 
 def test_the_contract_warm_start_attack_is_take_with_urgency_one_and_no_watch() -> None:
@@ -343,7 +339,6 @@ def test_one_contract_training_step_logs_the_shares_of_its_decoded_orders(tmp_pa
         level2_defenders=3,
         level2_rounds=2,
         level2_seconds=8.0,
-        level2_contract=True,
         rollout_episodes=1,
         ppo_epochs=1,
         hidden=16,

@@ -49,7 +49,7 @@ from tests.sim.test_world_sight import SIDE, _level2_map, _source
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 # One defender: the attackers outlive it, so a round goes on for longer than the utility deadline.
-CONTRACT = Level2Config(stage=LEVEL2_STAGES[1], attackers=3, defenders=1, rounds=2, contract=True)
+CONTRACT = Level2Config(stage=LEVEL2_STAGES[1], attackers=3, defenders=1, rounds=2)
 SMOKE_ORDER = SMOKE + 1
 # A nav area id that is not on the fixture map, so no nav path leads to it.
 NOWHERE = 99999
