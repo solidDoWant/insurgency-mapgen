@@ -190,7 +190,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 ## Measured, not checked
 
-14 rows come from the engine or a measurement and have no engine check:
+15 rows come from the engine or a measurement and have no engine check:
 
 - `sound.voice_lines`
 - `collision.breakable`
