@@ -1005,6 +1005,7 @@ public void Event_PlayerSpawn(Event event, const char[] name, bool dontBroadcast
 public void Event_WeaponFire(Event event, const char[] name, bool dontBroadcast)
 {
     MeasureWeaponFire(GetClientOfUserId(event.GetInt("userid")));
+    DamageWeaponFire(GetClientOfUserId(event.GetInt("userid")));
     LightWeaponFire(GetClientOfUserId(event.GetInt("userid")));
 }
 

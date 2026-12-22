@@ -360,6 +360,7 @@ def orders_from_choices(obs: Observation, choices: Choices, move_row: Any) -> He
         active=jnp.ones(aim.shape, jnp.bool_),
         throw_only=jnp.zeros(aim.shape, jnp.bool_),
         weapon_switch=jnp.zeros(aim.shape, jnp.bool_) if choices.switch is None else jnp.asarray(choices.switch) == 1,
+        bipod=jnp.zeros(aim.shape, jnp.bool_),  # no head gives it
     )
     if obs.item_known is None:
         return orders

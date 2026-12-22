@@ -41,7 +41,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import level0recoil
+from mapgen.sim import bipod, level0recoil
 from mapgen.sim import rays as ray_ring
 from mapgen.sim.constants import TICK
 from mapgen.sim.guns import GUNS
@@ -424,7 +424,8 @@ def _order_of(intents: IntentArrays, pickup: tuple[Any, Any, Any] | None = None)
     """The order of one bot from the intents level 1 gave it: no primitive hold, and no pickup unless `pickup` (the
     bot's `has_pickup`, `pickup_point` and `pickup_kind` leaves) gives one. With `pickup` given the order carries
     a `pickup_kind` leaf (-1 with no pickup); without, it has none. The order always carries a `move_next` leaf
-    (-1 when level 1 names no area after `move_to`) and a `weapon_switch` leaf (false when level 1 asks none)."""
+    (-1 when level 1 names no area after `move_to`), a `weapon_switch` leaf and a `bipod` leaf (false when level 1
+    asks none)."""
     has, point, kind = pickup if pickup is not None else (jnp.bool_(False), jnp.zeros(3, jnp.float32), None)
     after = jnp.int32(-1) if intents.move_next is None else jnp.asarray(intents.move_next, jnp.int32)
     switch = (
@@ -432,8 +433,13 @@ def _order_of(intents: IntentArrays, pickup: tuple[Any, Any, Any] | None = None)
         if intents.weapon_switch is None
         else jnp.asarray(intents.weapon_switch, jnp.bool_)
     )
+    bipod_down = (
+        jnp.zeros(jnp.shape(intents.fire), jnp.bool_)
+        if intents.bipod is None
+        else jnp.asarray(intents.bipod, jnp.bool_)
+    )
     order = order_from_intents(
-        intents._replace(urgency=None, move_next=after, weapon_switch=switch),
+        intents._replace(urgency=None, move_next=after, weapon_switch=switch, bipod=bipod_down),
         primitive_hold=jnp.float32(0.0),
         has_pickup=jnp.asarray(has, jnp.bool_),
         pickup_point=jnp.asarray(point, jnp.float32),
@@ -563,6 +569,8 @@ class Level0Hook:
         knobs = [self.knobs[i] if i < len(self.knobs) else DEFAULT_KNOBS for i in players]
         positions = np.asarray(batch.state["positions"])[:, players]
         switches = self.switches
+        # A bot carries a bipod state when a learner's own weapon has a bipod.
+        bipods = self.recoil_tables is not None and bool(np.any(np.asarray(self.recoil_tables.has_bipod)))
         motors = [
             _with_crouch(
                 _with_lean(
@@ -579,6 +587,8 @@ class Level0Hook:
             )
             for r in range(rounds)
         ]
+        if bipods:
+            motors = [m._replace(bipod_stance=jnp.full(len(players), -1, jnp.int32)) for m in motors]
         # Where each agent's rounds start: its position, or a learner's leaned shot start.
         batch.state["shot_from"] = np.asarray(batch.state["positions"]).copy()
         # Where each agent's eye is from where it stands, which the batch's sight looks from (`mapgen.sim.sight`):
@@ -742,9 +752,13 @@ class Level0Hook:
         present = core["alive"] & ~core["round_over"]
         keys = jax.random.split(key, p.shape[0])
         wall = self._wall_ahead(motors)
+        intents = self._bipod_in_hand(core, intents)
+        surface = self._bipod_surface(motors, intents)
         moved = jax.vmap(
-            lambda m, i, w, h, k, a, c: motor_step(m, i, now, TICK, positions, present, w, h, k, a, climbing=c)
-        )(motors, intents, walk_to, has_walk, keys, wall, mine["climb_link"] >= 0)
+            lambda m, i, w, h, k, a, c, s: motor_step(
+                m, i, now, TICK, positions, present, w, h, k, a, climbing=c, bipod_surface=s
+            )
+        )(motors, intents, walk_to, has_walk, keys, wall, mine["climb_link"] >= 0, surface)
         live = present[p]
         recoil = mine.get("recoil")
         punch = core["aim_punch"]
@@ -827,11 +841,12 @@ class Level0Hook:
         shots = jnp.where(live[:count] & ~came_back, core["shots_fired"][learners], 0)
         speed = jnp.linalg.norm(mine["velocity"][:count], axis=-1)
         keys = jax.random.split(jax.random.fold_in(key, RECOIL_STREAM), count)
+        deployed = None if moved.bipod_stance is None else moved.bipod_stance[:count] >= 0
         recoil, kick = jax.vmap(
-            lambda table, state, n, k, down, fast: level0recoil.after_shots(
-                table, state, n, k, TICK, crouched=down, speed=fast
+            lambda table, state, n, k, down, fast, rest: level0recoil.after_shots(
+                table, state, n, k, TICK, crouched=down, speed=fast, deployed=rest
             )
-        )(self.recoil_tables, recoil, shots, keys, crouched[:count], speed)
+        )(self.recoil_tables, recoil, shots, keys, crouched[:count], speed, deployed)
         yaw, pitch = clamp_view(moved.yaw[:count] + kick[:, 0], moved.pitch[:count] + kick[:, 1])
         moved = moved._replace(yaw=moved.yaw.at[:count].set(yaw), pitch=moved.pitch.at[:count].set(pitch))
         punch = jnp.zeros_like(core["aim_punch"]).at[learners].set(recoil.pitch)
@@ -1068,6 +1083,28 @@ class Level0Hook:
         return intents._replace(
             slide=intents.slide & slides, slide_off=jnp.broadcast_to(~slides, jnp.shape(intents.slide))
         )
+
+    def _bipod_in_hand(self, core: State, intents: IntentArrays) -> IntentArrays:
+        """The intents with the bipod order only for a bot that holds a weapon with one: a learner whose own weapon
+        has a bipod, while its second gun is put away. A deployed bipod whose order this drops folds."""
+        if intents.bipod is None or self.recoil_tables is None:
+            return intents
+        held = jnp.zeros(intents.fire.shape, jnp.bool_).at[: self._learners].set(self.recoil_tables.has_bipod)
+        if "secondary_active" in core:
+            held = held & ~core["secondary_active"][self._players]
+        return intents._replace(bipod=jnp.asarray(intents.bipod, jnp.bool_) & held)
+
+    def _bipod_surface(self, motors: MotorState, intents: IntentArrays) -> Any:
+        """Whether each bot can deploy a bipod where it stands (`mapgen.sim.bipod.can_deploy`): only a learner with a
+        bipod weapon, on a hull field."""
+        players = motors.yaw.shape[0]
+        if motors.bipod_stance is None or self.field is None:
+            return jnp.zeros(players, jnp.bool_)
+        grid = (jnp.asarray(self.field.floors), jnp.asarray(self.field.free), jnp.asarray(self.field.origin))
+        prone = jnp.zeros(players, jnp.bool_) if intents.prone is None else intents.prone
+        can = jax.vmap(lambda at, yaw, down: bipod.can_deploy(grid, at, yaw, down))(motors.position, motors.yaw, prone)
+        has = jnp.zeros(players, jnp.bool_).at[: self._learners].set(self.recoil_tables.has_bipod)
+        return can & has
 
     def _wall_ahead(self, motors: MotorState) -> Any:
         """Whether a wall of the hull field is within the weapon's reach of each learner's eye along its view

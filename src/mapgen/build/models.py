@@ -541,7 +541,20 @@ class BuildSummary:
 # The ``options.json`` keys of an engine-check upload. The gateway's options model must have exactly these
 # fields, and a worker refuses a request that names any other key.
 ENGINE_CHECK_OPTION_KEYS: Final = frozenset(
-    {"map_name", "weapons", "theater", "damage", "damage_armour", "magazine_sequence", "light_rounds", "cache", "burst"}
+    {
+        "map_name",
+        "weapons",
+        "theater",
+        "damage",
+        "damage_armour",
+        "damage_weapons",
+        "damage_distances",
+        "damage_shots",
+        "magazine_sequence",
+        "light_rounds",
+        "cache",
+        "burst",
+    }
 )
 
 
@@ -559,6 +572,11 @@ class EngineCheckInput:
     # of the theater's ``player_gear``.
     damage: bool = False
     damage_armour: list[str] = field(default_factory=list)
+    # ``weapon=ammo`` pairs to measure instead of one weapon for each ammo type, the distances of the tries
+    # and the shots of each; empty and none keep the lane's defaults.
+    damage_weapons: list[str] = field(default_factory=list)
+    damage_distances: list[int] = field(default_factory=list)
+    damage_shots: int | None = None
     # Add the magazine run (``mapgen.build.engine_check.MagazineSequence``): the weapon, the theater upgrade
     # names it plays the pattern with (once with none, then once with each) and the pattern; no weapon, no run.
     magazine_weapon: str | None = None

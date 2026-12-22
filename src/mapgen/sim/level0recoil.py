@@ -20,7 +20,10 @@ What this model does not settle, with the value used (the design lists them as n
   `recoil_by_weight`); without it every recoil factor is 1. With it, the factor is the base curve times the movement
   part (by speed) times the stance curve times the lean part, capped by the max curve, all at the carried weight
   (`recoil_scale`). The engine reads the lean part from the base curve, not from the lean curve. The learner has no
-  bipod, iron sights, prone stance, stance change or stamina, so those parts are 1.
+  iron sights, stance change or stamina, so those parts are 1; the prone curve is not read.
+* A deployed bipod (`mapgen.sim.bipod`) multiplies the kick by `RecoilBipodFracByWeight` at the carried weight, with
+  or without `recoil_by_weight`. Only a weapon with a built-in bipod has one: the learner buys no upgrades. The
+  0.25 s at most that the bipod takes to go down is not modelled.
 * The stock and TUG theaters set none of the speed, stance or spray curves or the `spray_frac_*` keys of the spread
   factor, so the engine's factor is 1 for them and `spread_factor` returns 1 (a static read of the game libraries;
   see the spread section of the mechanics design page). A theater that sets them needs the curves here.
@@ -43,7 +46,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import kit_values
+from mapgen.sim import kit_values, theater_reads
 from mapgen.sim.guns import GUNS
 
 # The turn that a kick gives the view over the 0.1 s it lasts at 64 ticks a second: a full kick, and a kick that the
@@ -122,6 +125,8 @@ class RecoilTable(NamedTuple):
     spread: Any  # half-angle of the cone, degrees (`ballistics/spread`)
     replaced: Any = KICK_REPLACED  # turn of a kick that the next round replaces, from the fire cycle
     by_weight: WeightFactors | None = None  # the recoil curves at the carried weight; None: every factor is 1
+    bipod: Any = 1.0  # what a deployed bipod multiplies the kick by
+    has_bipod: Any = False  # the weapon has a built-in bipod
 
 
 class RecoilState(NamedTuple):
@@ -168,6 +173,11 @@ def weight_factors(values: dict[str, Any], weight: float) -> WeightFactors:
     return WeightFactors(base=at("base"), move=at("move"), stand=at("stand"), crouch=at("crouch"), cap=at("max"))
 
 
+def has_bipod(weapon: str) -> bool:
+    """Whether the theater gives the weapon a built-in bipod."""
+    return bool(theater_reads.load()["weapons"].get(weapon, {}).get("built_in_bipod"))
+
+
 def table_of(
     weapon: str, doc: dict[str, Any] | None = None, cycle: float | None = None, weight: float | None = None
 ) -> RecoilTable:
@@ -196,19 +206,22 @@ def table_of(
         spread=f(cone),
         replaced=f(replaced_turn(cycle) if cycle is not None else _gun_replaced(weapon)),
         by_weight=None if weight is None else weight_factors(values, weight),
+        bipod=f(curve_at(values, "recoil/recoilbipodfracbyweight", weight or 0.0) if has_bipod(weapon) else 1.0),
+        has_bipod=jnp.asarray(has_bipod(weapon)),
     )
 
 
-def recoil_scale(factors: WeightFactors, crouched: Any, speed: Any, lean: Any = 0.0) -> Any:
+def recoil_scale(factors: WeightFactors, crouched: Any, speed: Any, lean: Any = 0.0, bipod: Any = 1.0) -> Any:
     """What a round's vertical and lateral kick are multiplied by: the base curve, times 1 + (move - 1) times the
     speed share of `MOVE_FULL_SPEED` (at most 1), times the stance curve, times the lean part 1 + (base - 1) times
-    the lean amount, kept between 0 and the max curve. `speed` is the length of the 3D velocity, as the engine reads
+    the lean amount, times `bipod` (the deployed bipod's factor), kept between
+    0 and the max curve. `speed` is the length of the 3D velocity, as the engine reads
     it; `lean` runs from -1 (full left) to 1 (full right). The engine takes the lean part's curve value from the base
     curve, not from `RecoilLeanFracByWeight`."""
     moving = jnp.clip(jnp.asarray(speed, jnp.float32) / MOVE_FULL_SPEED, 0.0, 1.0)
     leaning = jnp.clip((jnp.abs(jnp.asarray(lean, jnp.float32)) - LEAN_DEAD) * LEAN_GAIN, 0.0, 1.0)
     scale = factors.base * (1.0 + (factors.move - 1.0) * moving) * jnp.where(crouched, factors.crouch, factors.stand)
-    scale = scale * (1.0 + (factors.base - 1.0) * leaning)
+    scale = scale * (1.0 + (factors.base - 1.0) * leaning) * bipod
     return jnp.clip(scale, 0.0, factors.cap)
 
 
@@ -272,12 +285,16 @@ def after_shots(
     crouched: Any = False,
     speed: Any = 0.0,
     lean: Any = 0.0,
+    deployed: Any = None,
 ) -> tuple[RecoilState, Any]:
     """The recoil after a step in which the gun fired `shots` rounds, and the yaw and pitch change of the view.
     `crouched`, `speed` (units a second) and `lean` are the shooter's in that step; they count only with
-    `table.by_weight`."""
+    `table.by_weight`. `deployed` is whether the shooter's bipod is down (None: it has none)."""
     pitch, count = st.pitch, st.shots
-    scale = None if table.by_weight is None else recoil_scale(table.by_weight, crouched, speed, lean)
+    factor = None if deployed is None else jnp.where(deployed, table.bipod, 1.0)
+    scale = factor
+    if table.by_weight is not None:
+        scale = recoil_scale(table.by_weight, crouched, speed, lean, 1.0 if factor is None else factor)
     kick = jnp.zeros(2, jnp.float32)
     shots = jnp.minimum(shots, MAX_SHOTS)
     for j in range(MAX_SHOTS):
@@ -316,6 +333,7 @@ __all__ = [
     "after_shots",
     "bullets_off",
     "curve_at",
+    "has_bipod",
     "initial",
     "pellets_off",
     "recoil_scale",
