@@ -339,7 +339,10 @@ The rule's switch is off in the final configuration of the level (`SWITCHED_OFF`
 - `move.jump`, level2: open: `stages` turns the jump on with the stage and the exam of the jump
 - `move.jump.links`, level1: open: `stages` turns the jump on with the stage and the exam of the jump
 - `move.jump.links`, level2: open: `stages` turns the jump on with the stage and the exam of the jump
-- `stance.slide`, level0: open: a level-0 stage turns it on
+- `stance.slide`, level0: open: `stages` turns the slide on with its level-0 stage
+- `stance.slide`, level1: open: `stages` turns the slide on with its level-0 stage
+- `stance.slide.start`, level0: open: `stages` turns the slide on with its level-0 stage
+- `stance.slide.start`, level1: open: `stages` turns the slide on with its level-0 stage
 - `w24.aimed_zoom`, level1: decided: it zooms with every sight, and only magnified optics zoom
 
 ## Where the guard disagrees
