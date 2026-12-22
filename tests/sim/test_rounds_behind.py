@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from mapgen.sim import bullet_hits
 from mapgen.sim.jaxmotor import landing_damage, plain_shape
+from tests.sim import test_parity_guard as guard
 from tests.sim.test_trigger_and_hits import _hits
 
 RIFLE = "weapon_m14"
@@ -34,3 +37,16 @@ def test_a_round_passes_a_player_by_the_tangent_up_to_a_quarter_turn() -> None:
     near = np.asarray(bullet_hits._offsets(jnp.asarray(0.1), jnp.radians(jnp.asarray([89.0, 91.0, 180.0])), jnp))
     np.testing.assert_allclose(near[0], 0.1 * np.tan(np.radians(89.0)), rtol=1e-3)
     assert (near[1:] > 1e5).all()
+
+
+@pytest.mark.parametrize("level", guard.LEVELS)
+def test_the_parity_case_fails_at_a_level_where_the_tangent_alone_decides(
+    level: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def by_the_tangent(distance: Any, error: Any, xp: Any) -> Any:
+        return distance * xp.tan(error)
+
+    assert guard.RULES["shot_behind"][0](level) > 0.0
+    monkeypatch.setattr(bullet_hits, "_offsets", by_the_tangent)
+    with pytest.raises(AssertionError, match=r"from a player 180\.0 degrees off the shot"):
+        guard.RULES["shot_behind"][0](level)
