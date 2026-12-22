@@ -1198,7 +1198,7 @@ POSITIONAL_TIME_COST: Final = MOVEMENT_REWARD["time"]
 # grenade lies on the ground are shown and gate nothing: a target that has the time runs off, which the distance
 # already counts. A bank shot off a wall is left out: a wall drops a
 # grenade at its foot.
-THROW_GRENADES: Final = ("frag", "smoke")
+THROW_GRENADES: Final = ("frag", "smoke", "flash")
 THROW_GEOMETRIES: Final = ("open", "over")
 THROW_KINDS: Final = tuple(f"{g}_{c}" for g in THROW_GRENADES for c in THROW_GEOMETRIES)
 THROW_SUCCESS_MARGIN: Final = 0.0
@@ -1215,6 +1215,9 @@ _THROW_METRICS: Final = tuple(
         StageMetric(f"dwell_{kind}", f"Seconds on the ground, {kind}", "lower", " s"),
     )
 )
+# The fuse of a flash (1.8 s) ends before a high arc comes down (2.8 s), so a flash thrown over cover goes off in the
+# air, far above the target, and no thrower succeeds. Its distance and the return judge it.
+THROWS_THAT_NEVER_SUCCEED: Final = ("flash_over",)
 _THROW_RULES: Final = tuple(
     ExamRule(
         f"{name}_{kind}",
@@ -1230,6 +1233,7 @@ _THROW_RULES: Final = tuple(
         ("success", -THROW_SUCCESS_MARGIN, RATE_RESOLUTION),
         ("error", -THROW_ERROR_MARGIN, THROW_ERROR_RESOLUTION),
     )
+    if name != "success" or kind not in THROWS_THAT_NEVER_SUCCEED
 )
 LEVEL0_GRENADES: Final = _level0(
     "level0-5-grenades",

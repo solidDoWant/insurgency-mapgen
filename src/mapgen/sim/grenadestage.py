@@ -11,13 +11,14 @@ network) loads for every weight it has and the head starts from the seed, so the
 trained the earlier sub-stages; the checkpoint of this stage holds the trunk and the head. The weights of the earlier
 sub-stages never change here.
 
-The reward counts outcomes only: the share of the blast's damage that reaches the target. The seconds the grenade lies
+The reward counts outcomes only: the share of a frag's damage or a flash's blindness that reaches the target, and how
+near a smoke goes off. The seconds the grenade lies
 on the ground cost nothing themselves. A target that has the time runs off, so the blast then reaches it less.
-Training is a policy gradient with the mean reward of the batch as the baseline. Throws of the four kinds (frag and
-smoke, open and over cover) come in turn.
+Training is a policy gradient with the mean reward of the batch as the baseline. Throws of the six kinds (frag, smoke
+and flash, open and over cover) come in turn.
 
 The exam throws the greedy policy (the mean action) and the scripted thrower on the same throws of the training and
-hold-out maps. For each kind it gates the share of throws that go off near the target and the mean distance of the
+hold-out maps. For each kind it gates the share of throws that reach the target and the mean distance of the
 blast, with the standard error of the paired difference (`se`).
 `spread` is the difference between two exams of the same policy with different seeds.
 """

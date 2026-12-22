@@ -3,7 +3,8 @@
 An episode puts a thrower and a target point on two areas of a region of a stock map. The thrower presses the throw
 input, holds the armed grenade for the cook time, lets it go and watches it fly through the map's own collision mesh
 (the mesh that `mapgen.sim.grenadetable` flies its throws through). The episode ends when the grenade goes off.
-A thrown kind is `frag` (the theater's `grenade_m67`) or `smoke` (`grenade_m18`); their fuses differ. A geometry is a
+A thrown kind is `frag` (the theater's `grenade_m67`), `smoke` (`grenade_m18`) or `flash` (`grenade_m84`); their fuses
+differ. A geometry is a
 fact of the map between the two areas, found by casting the aimed arcs against the mesh:
 
 - `open`: the low arc to the target is clear;
@@ -20,8 +21,9 @@ holds the grenade and shortens its flight. The grenade never goes off before its
 After its first contact a grenade slides along the floor until it stops or goes off (`mapgen.sim.grenadebounce`), and a
 wall drops it at its foot. The seconds from the first contact to the blast count as seconds on the ground.
 
-The reward counts outcomes only: the share of the blast's damage at the target (the frag's linear falloff over its
-blast radius, used as the scoring scale of both kinds). The target runs off a grenade that lies on the ground
+The reward counts outcomes only: the share of a frag's damage at the target (the linear falloff over its blast radius),
+a smoke's nearness on the same scale, and the share of its longest blindness that a flash gives a player who looks at it
+from the target. The target runs off a grenade that lies on the ground
 after the measured reaction time (`mapgen.sim.grenade_reaction`), so a grenade that lies too long misses: that is
 an outcome, not a charge for the seconds. Every result depends on its inputs and the seed only.
 """
@@ -62,6 +64,7 @@ from mapgen.sim.explosives import (
     launch_pitch,
     throw_speed,
 )
+from mapgen.sim.flash import FLASH_FADE_DISTANCE, FLASH_RADIUS
 from mapgen.sim.grenade_reaction import REACTION_SECONDS
 from mapgen.sim.grenadebounce import LONG, ROUND, settle
 from mapgen.sim.level0env import Level0Config
@@ -75,8 +78,8 @@ OPEN, OVER = range(2)
 ENTITIES: Final = {
     "frag": "grenade_m67",
     "smoke": "grenade_m18",
-    "molotov": "grenade_molotov",
     "flash": "grenade_m84",
+    "molotov": "grenade_molotov",
     "incendiary": "grenade_anm14",
     "c4": "grenade_c4",
 }
@@ -157,7 +160,8 @@ IMPACT: Final = tuple(fuse <= 0.0 for fuse in ALL_FUSES)
 # at its theater radius (`grenade_m67` `detonatedamage` 160, `detonatedamageradius` 750), the engine's own rule
 # (`CINSRules::RadiusDamage`), so an eye at `radius * (1 - FULL_HEALTH / damage)` = 281.25 units takes exactly 100. A
 # frag throw succeeds when it kills a player who stands at the target (`blast_share`), a smoke throw when it goes off
-# this near the target point.
+# this near the target point, a flash throw when it goes off as near and blinds that player (`flash_share`): a flash
+# blinds over so wide a radius that nearly every throw in sight would succeed.
 SUCCESS_RADIUS: Final = SCORE_RADIUS * (1.0 - FULL_HEALTH / FRAG_DAMAGE)
 
 
@@ -191,7 +195,7 @@ class Outcome(NamedTuple):
     success: Any
     dwell: Any  # seconds on the ground before the blast
     blast_time: Any  # seconds from the release to the blast
-    reward: Any  # the share of the blast's damage that reaches the target; a smoke's nearness on the same scale
+    reward: Any  # the share of a frag's damage or of a flash's blindness at the target; a smoke's nearness
 
 
 Policy = Callable[[Episode, int], Action]
@@ -538,7 +542,35 @@ def throw(ep: Episode, action: Action, config: Level0Config) -> Outcome:
     if frag.any():
         hurt = blast_share(ep, blast, ran, _meshes(config))
         share, near = np.where(frag, hurt, share), np.where(frag, hurt * FRAG_DAMAGE >= FULL_HEALTH, near)
+    flash = np.asarray(ep.grenade) == GRENADES.index("flash")
+    if flash.any():
+        blinds = flash_share(ep, blast, ran, _meshes(config))
+        share, near = np.where(flash, blinds, share), near & (~flash | (blinds > 0.0))
     return Outcome(error, near, dwell, blast_time, share)
+
+
+def _to_eye(ep: Episode, blast: Floats) -> tuple[Floats, Floats]:
+    """The two ends of the line from each blast to the eye of a player who stands at the target."""
+    return (
+        blast + np.array([0.0, 0.0, REST_HEIGHT + BLAST_RISE]),
+        np.asarray(ep.target, np.float64) + np.array([0.0, 0.0, EYE_HEIGHT - LAND_HEIGHT]),
+    )
+
+
+def flash_share(ep: Episode, blast: Floats, ran: Any, meshes: Mapping[Any, CollisionMesh]) -> Floats:
+    """The seconds that a flash at `blast` blinds a player at the target who looks at it, as a share of the longest
+    blindness: the distance rule of `mapgen.sim.flash`, after the player ran `ran` units away from it. A wall on the
+    line to the eye stops all of it."""
+    start, eye = _to_eye(ep, blast)
+    line = eye - start
+    distance = np.hypot(np.linalg.norm(line[:, :2], axis=1) + ran, line[:, 2])
+    share = np.where(distance <= FLASH_RADIUS, 1.0 - distance / FLASH_FADE_DISTANCE, 0.0)
+    keys = np.asarray(ep.map_id)
+    for key in sorted(set(keys.tolist())):
+        rows = np.flatnonzero((keys == key) & (share > 0.0))
+        if len(rows):
+            share[rows] *= meshes[key].open_many(np.stack([start[rows], eye[rows]], axis=1), "blast")
+    return np.asarray(share)
 
 
 def blast_share(ep: Episode, blast: Floats, ran: Any, meshes: Mapping[Any, CollisionMesh]) -> Floats:
@@ -546,8 +578,7 @@ def blast_share(ep: Episode, blast: Floats, ran: Any, meshes: Mapping[Any, Colli
     `ran` units away from it: the rule of `mapgen.sim.jaxexplosives` on the map's own mesh. The distance goes from 1
     unit above the origin of the lying grenade to the eye, and a wall on the line stops it all, or takes `BODY_SHARE`
     off when the eye is within the penetration radius. The cover is that of the place the target left."""
-    start = blast + np.array([0.0, 0.0, REST_HEIGHT + BLAST_RISE])
-    eye = np.asarray(ep.target, np.float64) + np.array([0.0, 0.0, EYE_HEIGHT - LAND_HEIGHT])
+    start, eye = _to_eye(ep, blast)
     line = eye - start
     length = np.linalg.norm(line, axis=1)
     flat = np.linalg.norm(line[:, :2], axis=1) + ran
