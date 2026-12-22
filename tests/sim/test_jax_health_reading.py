@@ -111,13 +111,6 @@ def _first_hit(batch: JaxBatch) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, A
 
 
 def test_a_gunfire_hit_records_where_the_shooter_stood_whatever_the_size_of_the_hit() -> None:
-    for aim in ("head", "leftleg"):
-        source, shooter = _first_hit(_duel(aim, HealthNoise()))
+    for aim, noise in (("head", None), ("leftleg", HealthNoise())):
+        source, shooter = _first_hit(_duel(aim, noise))
         assert np.array_equal(source, shooter)
-
-
-def test_gunfire_leaves_no_place_of_damage_without_the_switch() -> None:
-    batch = _duel("head", None)
-    for _ in range(40):
-        batch.step()
-    assert (np.asarray(batch.state["blast_hit_tick"]) == -1).all()

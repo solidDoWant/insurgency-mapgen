@@ -292,6 +292,14 @@ class KnownItems:
                 out[r, i, : len(mine)] = True
         return out
 
+    def seen_since(self, moment: float) -> np.ndarray[Any, Any]:
+        """R x L x `SLOTS`: the items the bot saw at `moment` or later."""
+        out = np.zeros((self.rounds, self.learners, SLOTS), bool)
+        for r, row in enumerate(self.slots):
+            for i, mine in enumerate(row):
+                out[r, i, : len(mine)] = [s.seen_at >= moment for s in mine]
+        return out
+
     def rows(
         self, positions: np.ndarray[Any, Any], now: float, in_sight: np.ndarray[Any, Any] | None = None
     ) -> dict[str, np.ndarray[Any, Any]]:

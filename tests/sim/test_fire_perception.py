@@ -52,6 +52,13 @@ def _observe(
     )
 
 
+def test_a_round_that_ends_in_the_own_body_is_not_seen_and_one_beside_it_is() -> None:
+    for offset, seen in ((0.0, False), (30.0, True)):
+        spot = jnp.asarray(POSITIONS[1] + np.array([offset, 0.0, 0.0], np.float32))
+        after = _observe(_shots()._replace(impact=jnp.stack([spot, spot])))
+        assert bool(~jnp.isnan(after.seen_fire_time[0, 0])) is seen
+
+
 def test_hearing_range_follows_the_sound_level() -> None:
     # 2000 / attenuation, with attenuation 20 / (dB - 50) above 50 dB and 4 at or below it.
     assert float(fp.hearing_range(75.0)) == pytest.approx(2500.0)

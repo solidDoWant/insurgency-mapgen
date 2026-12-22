@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, Literal
 
 from mapgen.sim.level0loadout import MISREAD_CURVE
 from mapgen.sim.settings import DEFAULT_AMMO_NOISE, DEFAULT_KNOBS, Concealment, SettingsError
@@ -23,6 +23,10 @@ DEFAULT_CONCEALMENT = Concealment()
 CALLOUT_CHANCE: Final = 0.5
 CALLOUT_DELAY: Final = 1.5
 CALLOUT_JITTER: Final = 1.5
+# Placeholders, not measurements (the ledger row `perception.tactical_map`): how often a player looks at the tactical
+# map, and how long a look takes.
+MAP_PERIOD: Final = 10.0
+MAP_LOOK: Final = 1.0
 
 
 @dataclass(frozen=True)
@@ -46,6 +50,7 @@ SKILL_KNOBS: Final[tuple[SkillKnob, ...]] = (
         "w12.ammo_count_noise.per_burst_round", DEFAULT_AMMO_NOISE.per_burst_round, "rounds", "w12.ammo_count_noise"
     ),
     SkillKnob("w42.armour_misread", MISREAD_CURVE[2], "chance at the far range", "w42.armour_misread"),
+    SkillKnob("w42.weapon_misread", MISREAD_CURVE[2], "chance at the far range", "w42.weapon_misread"),
     SkillKnob(
         "smoke.concealment",
         DEFAULT_CONCEALMENT.smoke_density,
@@ -57,6 +62,8 @@ SKILL_KNOBS: Final[tuple[SkillKnob, ...]] = (
     SkillKnob("team.callout_chance", CALLOUT_CHANCE, "chance", "perception.callout_habits"),
     SkillKnob("team.callout_delay", CALLOUT_DELAY, "seconds", "perception.callout_habits"),
     SkillKnob("team.callout_jitter", CALLOUT_JITTER, "seconds", "perception.callout_habits"),
+    SkillKnob("team.map_period", MAP_PERIOD, "seconds", "perception.tactical_map"),
+    SkillKnob("team.map_look", MAP_LOOK, "seconds", "perception.tactical_map"),
 )
 KNOB_BY_NAME: Final = {k.name: k for k in SKILL_KNOBS}
 
@@ -86,12 +93,18 @@ class TeamSkills:
     `callout_chance` is the chance that a sighting is called out at all. A called sighting reaches the others after
     `callout_delay` seconds, give or take up to `callout_jitter` (uniform). The defaults are picked, not measured. A
     chance of 1 with a jitter of 0 is the exact channel: every sighting arrives after exactly the delay.
+
+    A player looks at the tactical map every `map_period` seconds (0: never) while it sees no enemy, and a look takes
+    `map_look` seconds. `map_shows` is who it shows: the living players of the `squad` or of the whole `team`.
     """
 
     mark_noise: float = CHANNELS.position_sigma
     callout_chance: float = CALLOUT_CHANCE
     callout_delay: float = CALLOUT_DELAY
     callout_jitter: float = CALLOUT_JITTER
+    map_period: float = MAP_PERIOD
+    map_look: float = MAP_LOOK
+    map_shows: Literal["squad", "team"] = "squad"
 
     def __post_init__(self) -> None:
         if not (math.isfinite(self.mark_noise) and self.mark_noise >= 0.0):
@@ -104,6 +117,13 @@ class TeamSkills:
             raise SettingsError(
                 f"team.callout_jitter must be from 0 to the delay {self.callout_delay!r}, not {self.callout_jitter!r}"
             )
+
+        for name in ("map_period", "map_look"):
+            value = getattr(self, name)
+            if not (math.isfinite(value) and value >= 0.0):
+                raise SettingsError(f"team.{name} must be a finite number of at least 0, not {value!r}")
+        if self.map_shows not in ("squad", "team"):
+            raise SettingsError(f"team.map_shows must be 'squad' or 'team', not {self.map_shows!r}")
 
 
 DEFAULT_TEAM_SKILLS: Final = TeamSkills()

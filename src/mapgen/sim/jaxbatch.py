@@ -137,6 +137,7 @@ from mapgen.sim.jaxguns import (
     NONE as NO_RELOAD,
 )
 from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT, PRONE_EYE_HEIGHT, STAND_EYE_HEIGHT
+from mapgen.sim.jaxprotection import unshielded
 from mapgen.sim.map import Movement, SimMap, crouch_only
 from mapgen.sim.movement import GAIT_SPEEDS
 from mapgen.sim.policy import (
@@ -162,7 +163,7 @@ from mapgen.sim.settings import (
     PositionNoise,
     TrainingWaves,
 )
-from mapgen.sim.sight import Fire, Flash, Fog, Obscurants, Smoke, pair_sight
+from mapgen.sim.sight import Fire, Flash, Fog, Obscurants, Smoke, eye_line_clear, grid_seen, pair_sight, smoke_hides
 from mapgen.sim.sightfield import grid_of
 
 jaxcache.configure()
@@ -1253,6 +1254,29 @@ class JaxBatch:
         mates = ~self._enemies & ~jnp.eye(self._enemies.shape[0], dtype=jnp.bool_)
         return self._lines_of_sight(s, tick) & mates
 
+    def point_sight(self, s: State, points: Any, areas: Any, tick: Any) -> Any:
+        """A x S: the agents that see each of `points` (S x 3, in the areas `areas`) this tick, by the walls, the eye
+        line and the smoke that decide which players they see."""
+        viewers, eyes = s["area_index"], self._eyes(s)
+        if self._sight_grid is not None:
+            grid = self._sight_grid
+            clear = jax.vmap(lambda eye: jax.vmap(lambda point: eye_line_clear(grid, eye, point))(points))(eyes)
+        elif self._sight_table is None:
+            clear = jnp.ones((eyes.shape[0], points.shape[0]), jnp.bool_)
+        else:
+            sight, bounds = self._sight_table
+            clear = jax.vmap(
+                lambda viewer: jax.vmap(lambda area, point: grid_seen(sight, bounds, viewer, area, point))(
+                    areas, points
+                )
+            )(viewers)
+            clear = clear | (viewers[:, None] == areas[None, :])  # nothing of an area hides one part from another
+        smoke = self._obscurants(s, tick).smoke
+        if smoke is not None:
+            count = eyes.shape[0]
+            clear = clear & ~smoke_hides(jnp, jnp.concatenate([eyes, points]), smoke, tick)[:count, count:]
+        return clear & s["alive"][:, None]
+
     def _sight(self, s: State, tick: Any) -> tuple[State, Any]:
         sight = self._lines_of_sight(s, tick) & self._enemies
         new = sight.any(axis=1) & (s["seen_tick"] < 0)
@@ -1320,6 +1344,10 @@ class JaxBatch:
             # A player placed again starts a new life without its old flames.
             s["flame_until"] = jnp.where(mask[:, None], -1, s["flame_until"])
         s = {**s, **_clear_eyes(s, mask)}
+        if "blast_hit_tick" in s:
+            # Nor does it carry the hit mark of its last life.
+            s["blast_hit_tick"] = jnp.where(mask, -1, s["blast_hit_tick"])
+            s["blast_from"] = jnp.where(mask[:, None], jnp.nan, s["blast_from"])
         return self._place(s)
 
     # -- stepping --------------------------------------------------------
@@ -2823,7 +2851,8 @@ class JaxEngagement:
             exposure = guns["shots"].astype(jnp.float32) * tables.cycle
             rate = jnp.where(d <= tables.cutoff, rate, 0.0)
         chance = jnp.where(has, 1 - jnp.exp(-rate * exposure), 0.0)
-        shot = has & (jax.random.uniform(key, (len(self.weapons),)) < chance) & ~core["round_over"]
+        hurtable = unshielded(core)
+        shot = has & (jax.random.uniform(key, (len(self.weapons),)) < chance) & ~core["round_over"] & hurtable[nearest]
         hits = jnp.zeros(len(self.weapons), bool).at[nearest].max(shot)
         direct = shot[:, None] & (jnp.arange(count)[None, :] == nearest[:, None])
         core = {**core, "fired_at": jnp.where(has & ~core["round_over"], nearest, -1).astype(jnp.int32)}
@@ -2881,6 +2910,7 @@ class JaxEngagement:
             exposure=exposure,
             rounds=jnp.where(fired, guns["shots"], 0),
         )
+        stray, mates = stray & hurtable[None, :], mates & hurtable[None, :]
         # With bullets, each pellet lands where it goes: there is no other rule for the players near the target.
         strays = fired[:, None] & stray & (self._bullets is None)
         stray = strays.any(axis=0)
@@ -2894,7 +2924,7 @@ class JaxEngagement:
             killer=self._killer_of(direct | (fired[:, None] & strays), core["alive"], alive, own["killer"]),
             **self._mate_credit(own, reached, core["alive"] & ~(direct | strays).any(axis=0)),
         )
-        if self.health_noise is not None and self._bullets is not None and "blast_hit_tick" in core:
+        if self._bullets is not None and "blast_hit_tick" in core:
             core = self._mark_gunfire_hits(core, direct | strays, tick)
         return {
             **core,
@@ -2968,6 +2998,8 @@ class JaxEngagement:
             # A bot with its secondary in hand fires the secondary's rounds.
             weapon_rows=None if self.secondaries is None else guns["kit"],
         )
+        hurtable = unshielded(core)
+        lost, landed = jnp.where(hurtable, lost, 0.0), jnp.where(hurtable[target], landed, 0)
         health = jnp.maximum(core["health"] - lost, 0.0)
         if self.suppression:
             core = {**core, "wounded": health < core["health"]}
@@ -3685,15 +3717,14 @@ class JaxPolicies:
         shots = fireperception.shots_of(core["fired_at"], positions, level)
         area = core["area_index"]
         end = area[jnp.clip(core["fired_at"], 0, area.shape[0] - 1)]
+        seen_from = batch.point_sight(core, shots.impact, end, tick)
         now = jnp.asarray(tick, jnp.float32) * jnp.float32(TICK)
         out: State = {f"{_FIRE}view_yaw": yaw, f"{_FIRE}view_from": positions}
         for team, players in self._players.items():
             p = jnp.asarray(players)
             names = fireperception.FireBuffers._fields
             buffers = fireperception.FireBuffers(*(own[f"{_FIRE}{name}.{team}"] for name in names))
-            # The model puts the impact of every round, hit or miss, on the body of its target. There it has no
-            # direction from the target, so the target sees no impact of it.
-            visible = batch._vis[area[p][:, None], end[None, :]] & (core["fired_at"][None, :] != p[:, None])
+            visible = seen_from[p]
             updated = fireperception.observe_fire(
                 buffers,
                 shots,

@@ -79,23 +79,39 @@ def _team_view(env: Any) -> dict[str, bytes]:
     }
 
 
+def _reader_view(env: Any) -> dict[str, bytes]:
+    """Every field that learner 0 reads (the fields of a bot have the learner as their second axis)."""
+    obs, learners = env.observation(), env.learners
+    out = {}
+    for name, value in zip(obs._fields, obs, strict=True):
+        if value is not None and name not in ("ally_alive", "skill_intent", "team_truth"):
+            leaf = np.asarray(value)
+            mine = leaf[:, 0] if leaf.ndim >= 2 and leaf.shape[1] == learners else leaf
+            out[name] = mine.tobytes()
+    return out
+
+
 def test_a_teammate_out_of_contact_changes_no_observed_field() -> None:
-    plain, moved = _env(1), _env(1)
+    switches: dict[str, Any] = {"heads": True, "area_rows": 6, "contract": True, "kit_stats": True}
+    plain, moved = _env(1, **switches), _env(1, **switches)
     for env in (plain, moved):
         while env.time < 2.6:  # past the first callout
             env.step(None)
+    areas = np.array(moved.batch.state["area_index"])
     positions = np.array(moved.batch.state["positions"])
-    positions[:, 1] += 700.0
-    _set(moved, "positions", positions)
-    sees = np.array(moved.batch.state["alive"])
-    sees[:, 1] = False  # the teammate dies: its exact state is not on any channel yet
-    sees[:, 3] = False  # and so does an enemy, which the scoreboard shows only later
-    _set(moved, "alive", sees)
-
-    def channels(env: Any) -> dict[str, bytes]:
-        return {k: v for k, v in _team_view(env).items() if k not in ("ally_alive", "ally_mask")}
-
-    assert channels(moved) == channels(plain)
+    centers = np.asarray([a.center for a in moved.sim_map.areas], np.float32)
+    # The teammate stands in another area now, with other health and explosives, and an enemy dies.
+    areas[:, 1] = (areas[:, 1] + 1) % len(centers)
+    positions[:, 1] = centers[areas[:, 1]]
+    alive = np.array(moved.batch.state["alive"])
+    alive[:, 3] = False
+    for key, leaf in (("area_index", areas), ("positions", positions), ("alive", alive)):
+        _set(moved, key, leaf)
+    for key, value in (("health", 40.0), ("explosive_count", 0)):
+        leaf = np.array(moved.batch.state[key])
+        leaf[:, 1] = value
+        _set(moved, key, leaf)
+    assert _reader_view(moved) == _reader_view(plain)
 
 
 def test_a_dead_enemy_moves_no_callout_and_the_enemy_count_is_absent_with_team_counts_off() -> None:

@@ -126,6 +126,18 @@ def test_a_silenced_shot_is_not_heard_where_a_loud_one_is() -> None:
         assert np.all(heard != silenced)
 
 
+def test_a_point_is_seen_as_a_player_there_would_be_and_also_in_the_own_area() -> None:
+    batch = _batch(perceive=True)
+    batch.step()
+    state = {k: jnp.asarray(v)[0] for k, v in batch.state.items()}
+    areas = state["area_index"]
+    seen = np.asarray(batch.point_sight(state, state["positions"], areas, batch.tick))
+    apart = ~np.eye(3, dtype=bool)
+    assert np.array_equal(seen[apart], np.asarray(batch.pair_sight(state, batch.tick))[apart])
+    assert seen.diagonal().all()  # a round that lands beside the bot
+    assert not seen.all()
+
+
 def test_without_fire_perception_the_observation_has_no_fire_fields() -> None:
     batch = _batch(perceive=False)
     for _ in range(40):

@@ -64,6 +64,7 @@ from mapgen.sim.jaxlayered import (
     layered_params,
 )
 from mapgen.sim.jaxmotor import SLACK, scripted_command
+from mapgen.sim.jaxprotection import JaxSpawnProtection
 from mapgen.sim.jaxscripted import (
     AttackTables,
     attack_tables,
@@ -1019,7 +1020,13 @@ class Level2Env:
             rounds=config.rounds,
             first_round=first_round,
             time_limit=self.rules.time_limit if config.time_limit is None else config.time_limit,
-            hooks=(self._motor(hull_field), *self._explosive_hooks(explosive_tables, len(agents)), engage, self.rules),
+            hooks=(
+                self._motor(hull_field),
+                *self._explosive_hooks(explosive_tables, len(agents)),
+                engage,
+                self.rules,
+                JaxSpawnProtection(self.settings),
+            ),
             ends_on_arrival=False,
             pair_sight=config.contract,
             # Level 2 plays whole maps, which carry no cast grid: with a hull field the eye line in it is the wall

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -14,7 +15,7 @@ from mapgen.sim.healthbit import HURT, UNHURT
 from mapgen.sim.level1env import LEARNER_TEAM, Level1Env
 from mapgen.sim.settings import HealthNoise, SettingsError
 from mapgen.sim.skillknobs import KNOB_BY_NAME, TeamSkills
-from tests.sim.test_level1_combat import MANY, _env, _set_health
+from tests.sim.test_level1_combat import MANY, _env, _set_health, only_callouts
 
 # The exact channel: every sighting arrives after exactly the delay.
 EXACT = TeamSkills(callout_chance=1.0, callout_delay=0.5, callout_jitter=0.0)
@@ -38,8 +39,10 @@ def _called(skills: TeamSkills, after: int) -> np.ndarray:
     return np.asarray(env.observation().ally_sees_enemy)[:, 1, 0]
 
 
-def _played(skills: TeamSkills) -> Level1Env:
+def _played(skills: TeamSkills, *, callouts_only: bool = False) -> Level1Env:
     env = _env(MANY, team_skills=skills)
+    if callouts_only:
+        only_callouts(env)
     env.play(None, seconds=3.0)
     return env
 
@@ -114,7 +117,7 @@ def test_a_callout_jitter_spreads_the_delay_between_rounds() -> None:
 
 
 def _mark_error(sigma: float) -> float:
-    env = _played(TeamSkills(mark_noise=sigma))
+    env = _played(TeamSkills(mark_noise=sigma, map_period=0.0), callouts_only=True)
     obs = env.observation()
     heard = np.asarray(obs.ally_position)[:, 0, 1]
     snapshot = env._snapshot_at(20)  # the call of second 2 (it has arrived by second 3)
@@ -130,13 +133,17 @@ def test_the_mark_noise_knob_scales_the_error_on_a_marked_position() -> None:
 
 
 def test_bad_team_knob_values_are_refused() -> None:
-    for bad in (
+    refused: tuple[dict[str, Any], ...] = (
         {"mark_noise": -1.0},
         {"callout_chance": 1.1},
         {"callout_delay": -0.1},
         {"callout_delay": 1.0, "callout_jitter": 1.5},
+        {"map_period": -1.0},
+        {"map_look": -1.0},
+        {"map_shows": "enemies"},
         {"callout_chance": float("nan")},
-    ):
+    )
+    for bad in refused:
         with pytest.raises(SettingsError):
             TeamSkills(**bad)
 

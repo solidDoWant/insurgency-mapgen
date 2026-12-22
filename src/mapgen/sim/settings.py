@@ -61,6 +61,9 @@ class GameSettings:
     # mp_timer_preround: seconds of the freeze before a round starts (kept for the profiles; the simulated
     # round starts after it).
     preround_time: float = 15.0
+    # mp_spawnprotectontime: seconds from its spawn that an attacker in its spawn zone cannot be hurt by other players
+    # (`mapgen.sim.jaxprotection`); 0 for never.
+    spawn_protect_time: float = 30.0
     # Model choice: seconds an attacker must stay at a cache to destroy it.
     cache_destroy_time: float = 5.0
     # bm2_respawn placement of the defenders that respawn (the owner's servers). Off: they appear in the stage's spawn
@@ -97,6 +100,8 @@ class GameSettings:
     def __post_init__(self) -> None:
         if self.respawn_mode not in RESPAWN_MODES:
             raise SettingsError(f"respawn_mode must be one of {list(RESPAWN_MODES)}, not {self.respawn_mode!r}")
+        if not self.spawn_protect_time >= 0.0:
+            raise SettingsError(f"spawn_protect_time must be at least 0, not {self.spawn_protect_time!r}")
         if self.reinforce_multiplier < 1:
             raise SettingsError(f"reinforce_multiplier must be at least 1, not {self.reinforce_multiplier!r}")
 
@@ -354,7 +359,7 @@ class HealthNoise:
 
     # Seconds the hit flash lasts: it starts within one frame and fades in about this long.
     flash: float = 0.5
-    # Seconds the direction mark lasts (`cl_hud_damageindicator_time`, the client default).
+    # Seconds the direction mark lasts (`cl_hud_damageindicator_time`, the client default). Level 1 always reads it.
     mark: float = 1.0
 
     def __post_init__(self) -> None:

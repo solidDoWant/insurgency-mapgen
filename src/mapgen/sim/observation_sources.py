@@ -118,6 +118,10 @@ LEVEL1: Final[dict[str, Source]] = {
     "knobs": OWN,
     "settings": K,
     "ally_position": T,
+    "ally_in_sight": P,
+    "ally_place_known": T,
+    "ally_place_ago": T,
+    "ally_place_error": T,
     "ally_alive": T,
     "ally_sees_enemy": T,
     "ally_mask": K,
@@ -134,6 +138,10 @@ LEVEL1: Final[dict[str, Source]] = {
     "heard_bearing": P,
     "heard_distance": P,
     "heard_known": P,
+    "seen_fire_ago": P,
+    "seen_fire_position": P,
+    "seen_fire_kind": P,
+    "seen_fire_known": P,
     "hit_direction": P,
     "hit_ago": P,
     "enemy_uncertainty": M,
@@ -206,6 +214,10 @@ LEVEL1: Final[dict[str, Source]] = {
     "own_kit": OWN,
     "enemy_kit": M,
     # The armour class the bot wears, and the class of each enemy it saw itself (one-hot, all 0 for an unseen one).
+    # It knows the spawn protection rule and its own clock.
+    "own_protected": OWN,
+    # Its view blurs, so it feels it.
+    "own_suppression": OWN,
     "own_armour": OWN,
     "enemy_armour": M,
     # Reserved columns of the contract switch, all 0 for now. A teammate's velocity is seen, else told after the

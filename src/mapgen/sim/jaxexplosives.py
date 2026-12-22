@@ -77,6 +77,7 @@ from mapgen.sim.jaxmotor import (
     allowed_throws,
     idle_intents,
 )
+from mapgen.sim.jaxprotection import unshielded
 from mapgen.sim.jaxresupply import in_own_spawn_zone, spawn_zone_table
 from mapgen.sim.jaxsuppression import BLAST_RISE as SUPPRESSION_RISE
 from mapgen.sim.launcher_flight import area_grid, area_under, flight_times
@@ -479,10 +480,20 @@ class JaxExplosives(ExplosiveSettings):
         return start + (self._fire_radius[kinds] - start) * grown
 
     def _burn_players(  # noqa: PLR0917
-        self, until: Any, prone: Any, ignited: Any, health: Any, alive: Any, positions: Any, live: Any, tick: Any
+        self,
+        until: Any,
+        prone: Any,
+        ignited: Any,
+        health: Any,
+        alive: Any,
+        positions: Any,
+        live: Any,
+        tick: Any,
+        hurtable: Any,
     ) -> tuple[Any, Any, Any]:
         """One tick of the players' burn: the flames already lit deal damage, a prone or dead player's go out, a
-        burning player sets the others near it alight once a second, and the fire's hits (`ignited`) add a flame.
+        burning player sets the others near it alight once a second (not one that others cannot hurt: `hurtable`), and
+        the fire's hits (`ignited`) add a flame.
         Returns the health, the alive flags and the flames' end ticks."""
         flames = (until > tick).sum(axis=-1)
         every = max(round(FLAME_TICK_SECONDS * 1000), 1)
@@ -496,7 +507,7 @@ class JaxExplosives(ExplosiveSettings):
         spread = (tick + 1) * TICK_MS // spread_every - tick * TICK_MS // spread_every > 0
         gap = jnp.linalg.norm(positions[:, None, :] - positions[None], axis=-1)  # target x source
         near = burning[None] & (gap <= SPREAD_RADIUS) & ~jnp.eye(gap.shape[0], dtype=bool)
-        lit = jnp.where(spread & live & alive & ~prone, near.sum(axis=-1), 0)
+        lit = jnp.where(spread & live & alive & ~prone & hurtable, near.sum(axis=-1), 0)
         lit = lit + jnp.where(live & alive & ~prone, ignited, 0)
         # The new flames take the places that end first (free places first).
         rank = jnp.argsort(jnp.argsort(until, axis=-1), axis=-1)
@@ -553,6 +564,7 @@ class JaxExplosives(ExplosiveSettings):
         alive, health, area, positions = core["alive"], core["health"], core["area_index"], core["positions"]
         live = ~core["round_over"]
         in_spawn = in_own_spawn_zone(self._spawn_zone, self._spawn_side, core)
+        hurtable = unshielded(core)
         hit = core.get("cache_hit")
         if hit is not None:
             hit = jnp.full_like(hit, -1)
@@ -776,9 +788,11 @@ class JaxExplosives(ExplosiveSettings):
                 dud_killed, dud_taken = jnp.zeros_like(alive), jnp.zeros_like(health)
             away = jnp.linalg.norm(eyes - centre - jnp.asarray([0.0, 0.0, BLAST_RISE]), axis=-1)
             falloff = away / jnp.maximum(self._radius[kind], 1.0)
-            factor = self._damage_factor(agent, in_spawn)
+            # A protected agent takes nothing from another player's explosive, only from its own.
+            open_to = hurtable | (jnp.arange(alive.shape[0]) == agent)
+            factor = self._damage_factor(agent, in_spawn) * open_to
             strength = jnp.maximum(self._damage[kind] * (1.0 - falloff), 0.0) * factor * shares[i]
-            struck = blasts & (shares[i] > 0.0) & (falloff < 1.0) & alive
+            struck = blasts & (shares[i] > 0.0) & (falloff < 1.0) & alive & open_to
             if damage is not None:
                 # What the blast took: a death takes only the health the victim had left.
                 damage = damage.at[i].set(jnp.where(struck, jnp.minimum(strength, health), dud_taken))
@@ -840,7 +854,7 @@ class JaxExplosives(ExplosiveSettings):
         flames = core.get("flame_until")
         if flames is not None and self.features.player_burn:
             health, alive, flames = self._burn_players(
-                flames, core["prone"], ignited, health, alive, positions, live, tick
+                flames, core["prone"], ignited, health, alive, positions, live, tick, hurtable
             )
         core = {**core, "alive": alive, "health": health, "explosive_count": count}
         if flames is not None:

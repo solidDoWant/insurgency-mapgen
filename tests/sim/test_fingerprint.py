@@ -145,7 +145,7 @@ def test_level1_layout_holds_the_flat_input_fields() -> None:
     flat = fingerprint.level1_fingerprint(Level1Config())["layout"]["observation"]["flat_input"]
     assert {
         "kinds",
-        "hit_values",
+        "hit_seconds",
         "count_scale",
         "units",
         "knob_names",
