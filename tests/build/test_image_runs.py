@@ -52,6 +52,19 @@ def test_pull_request_run_cancels_its_older_run() -> None:
     assert f'{CANCEL}: "true"' in (ROOT / ".tekton/pull-request.yaml").read_text()
 
 
+@pytest.mark.parametrize(
+    "path",
+    [ROOT / ".tekton/pull-request.yaml", *(p for p in IMAGE_RUNS if "pull-request" in p.name)],
+    ids=lambda p: p.name,
+)
+def test_a_draft_starts_no_run_until_it_is_ready_or_a_comment_asks(path: Path) -> None:
+    text = path.read_text()
+    # A comment's event has no body.pull_request: without has(), /retest fails to evaluate and starts nothing.
+    assert "(!has(body.pull_request) || !body.pull_request.draft)" in text
+    # Marking the draft ready is what starts its run.
+    assert "ready_for_review" not in text
+
+
 def test_master_push_run_never_cancels_a_started_run() -> None:
     assert CANCEL not in (ROOT / ".tekton/push.yaml").read_text()
 
