@@ -920,7 +920,7 @@ rows:
   - id: w4.weapon_lowering
     rule: "The weapon is lowered while the player sprints or slides, has a wall within reach, changes into or out of prone, or crawls. It cannot fire until it is raised."
     source: measured
-    value: "raise time 0.2 s. A crawl lowers it after 0.25 s (a static read of the server library, as is the prone change). The game also lowers it on a jump, which the simulator does not have. Measured: a player who holds fire while crawling stops at once, and the first round leaves after 0.22 s (`movement.weapon_m4a1.crawl_fire`)."
+    value: "raise time 0.2 s. A crawl lowers it after 0.25 s (a static read of the server library, as is the prone change). The game also lowers it on a jump, which the simulator does not have. Measured: a player who holds fire while crawling stops at once, and the first round leaves after 0.22 s (`movement.weapon_m4a1.crawl_fire`). The wall reach is `weapon_reach` plus the lengths of the upgrades of the held gun: a silencer adds 8 or 12 units, `barrel_saiga_fa` 22 (theater key `length`, static read of `CheckWeaponCollision`)."
     implemented_at: [mapgen.sim.jaxmotor.motor_step]
     engine_check: none
     parity_case: none

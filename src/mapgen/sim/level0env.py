@@ -393,9 +393,9 @@ class Level0Config:
     # the weapon and it fires again `jaxmotor.RAISE_SECONDS` after the cause ends. Off: the motor, its outputs and its
     # compiled programs are as they were without the model.
     weapon_lowering: bool = False
-    # With `weapon_lowering`: the length of the sweep from the eye along the view, `barrel_length` plus the lengths of
-    # the fitted upgrades (a suppressor adds 8 or 12; no stock gun has a barrel length), and the box half width on
-    # top of it (`WEAPON_HALF_WIDTH`).
+    # With `weapon_lowering`: the length of the sweep from the eye along the view, `barrel_length` (0 for stock guns).
+    # The lengths of the held gun's upgrades (`Gun.length`: a silencer adds 8 or 12) and the box half width
+    # (`WEAPON_HALF_WIDTH`) come on top of it.
     weapon_reach: float = 0.0
     # The learner has an eye height that follows its stance, which its sight, its exposure and the target's sight of its
     # head use (a crouch the order or a scripted intent asks for). On whenever `orders` is. Off: its eye is always the
@@ -2509,10 +2509,12 @@ def _wall_ahead(state: Level0State, motor: MotorState) -> jax.Array:
     yaw, pitch = jnp.radians(motor.yaw), jnp.radians(motor.pitch)
     direction = jnp.stack([jnp.cos(pitch) * jnp.cos(yaw), jnp.cos(pitch) * jnp.sin(yaw), jnp.sin(pitch)])
     eye = motor.position + jnp.array([0.0, 0.0, 1.0]) * eye_height(motor)
+    # The upgrades of the held gun reach further ahead: a silencer by 8 or 12 units.
+    longer = 0.0 if state.gun is None else _gun_table(state).length[state.gun["kit"][0]]
     clear = sight_clear(
         (state.sight_solid, state.sight_origin, state.map_id),
         eye,
-        eye + direction * (state.wall_reach + WEAPON_HALF_WIDTH),
+        eye + direction * (state.wall_reach + longer + WEAPON_HALF_WIDTH),
     )
     result: jax.Array = state.has_hull & ~clear
     return result

@@ -618,9 +618,10 @@ def _motor(env: Level1Env) -> Any:
 
 
 def _fires_looking_down(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
-    """Fires every step and keeps its view pitched down at the floor in front of it."""
+    """Fires every step, never reloads, and keeps its view pitched down at the floor in front of it."""
     del params, own
-    return to_intents(order)._replace(fire=jnp.bool_(True), view_change=jnp.asarray([0.0, -30.0], jnp.float32)), carry
+    down = jnp.asarray([0.0, -30.0], jnp.float32)
+    return to_intents(order)._replace(fire=jnp.bool_(True), reload=jnp.bool_(False), view_change=down), carry
 
 
 def _sprints_and_slides(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
@@ -837,6 +838,22 @@ def test_a_learner_whose_weapon_meets_a_wall_fires_no_rounds_with_weapon_lowerin
     raised = _rounds_fired(_play(_plug("looks down"), ticks=30))
     assert (raised < start).all(), (start, raised)
     assert (lowered == start).all(), (start, lowered)
+
+
+def test_a_long_attachment_meets_the_wall_sooner_than_the_bare_gun() -> None:
+    from mapgen.sim.jaxbatch import JaxEngagement  # noqa: PLC0415
+
+    # The same view as above, about 200 units from the floor: the bare gun has no reach, 300 units of upgrades do.
+    switches = Level0Switches(weapon_lowering=True)
+    bare, long = _env_of(_plug("looks down", switches)), _env_of(_plug("looks down", switches))
+    start = _rounds_fired(bare)
+    engagement = next(h for h in long.batch.hooks if isinstance(h, JaxEngagement))
+    engagement._guns = engagement._guns._replace(length=jnp.full_like(engagement._guns.length, 300.0))
+    for _ in range(30):
+        bare.step(no_action_batch(bare))
+        long.step(no_action_batch(long))
+    assert (_rounds_fired(bare) < start).all()
+    assert (_rounds_fired(long) == start).all()
 
 
 def test_level0s_stance_goes_into_the_batch_and_back_into_its_input() -> None:

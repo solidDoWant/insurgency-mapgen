@@ -18,7 +18,7 @@ from mapgen.sim.jaxmotor import (
     motor_state,
     motor_step,
 )
-from mapgen.sim.level0env import Level0Config, _with_weapon_lowering, reset
+from mapgen.sim.level0env import Level0Config, _wall_ahead, _with_weapon_lowering, episode_leaves, reset
 from mapgen.sim.limits import MAX_SPEED, RUN_SPEED
 from mapgen.sim.settings import DEFAULT_KNOBS
 
@@ -118,6 +118,26 @@ def test_the_switch_on_gives_each_bot_a_ready_weapon_and_the_wall_reach(reach: f
     episodes, _ = reset(jax.random.key(0), replace(SMALL, weapon_lowering=True, weapon_reach=reach))
     assert episodes.motors.weapon_ready_at.shape == episodes.motors.yaw.shape
     assert float(episodes.wall_reach[0]) == reach
+
+
+def test_the_length_of_the_held_guns_upgrades_adds_to_the_wall_reach() -> None:
+    from tests.sim.test_hullfield import _field  # noqa: PLC0415
+
+    # A wall stands 50 units ahead of the bot: past the bare gun, within the reach of 80 units of upgrades.
+    field = _field((-10.0, -200.0, 0.0, 10.0, 200.0, 200.0))
+    assert field.sight is not None
+    episodes, _ = reset(jax.random.key(0), replace(SMALL, guns="aim", weapon_lowering=True))
+    state = episode_leaves(lambda a: a[0], episodes)._replace(
+        sight_solid=jnp.asarray(field.sight.solid[None]),
+        sight_origin=jnp.asarray(field.sight.origin),
+        has_hull=jnp.bool_(True),
+        map_id=jnp.int32(0),
+    )
+    motor = jax.tree.map(lambda a: a[0], state.motors)
+    motor = motor._replace(position=jnp.array([-60.0, 0.0, 0.0]), yaw=jnp.float32(0.0), pitch=jnp.float32(0.0))
+    longer = state.gun_table._replace(length=jnp.full_like(state.gun_table.length, 80.0))
+    assert not bool(_wall_ahead(state, motor))
+    assert bool(_wall_ahead(state._replace(gun_table=longer), motor))
 
 
 def _fire_always(obs: Any, key: jax.Array) -> Any:
