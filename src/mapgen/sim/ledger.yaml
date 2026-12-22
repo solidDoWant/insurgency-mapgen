@@ -277,7 +277,7 @@ rows:
   - id: ladder.climb_speed
     rule: A player climbs a ladder at the engine climb speed, up and down.
     source: measured
-    value: "120 units/s (119.95 up, 119.20 down)"
+    value: "120 units/s (119.95 up, 119.20 down). The 13 stock maps have no ladder a player can climb: no ladder entity, no brush with the ladder flag, no ladder in the nav file and no prop with a climbable surface (counted in their files; the ladder-shaped props there are plain wood or metal, and 67 other prop models could not be read)."
     implemented_at: [mapgen.sim.level0env.ladder_seconds]
     engine_check: tests/sim/test_ladder_values.py::test_ladder_values_are_the_measured_ones
     parity_case: none
