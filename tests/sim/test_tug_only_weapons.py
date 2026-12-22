@@ -8,7 +8,7 @@ import pytest
 
 from mapgen.sim import weapon_stats as ws
 from mapgen.sim import weapon_timings as wt
-from mapgen.sim.guns import GUNS
+from mapgen.sim.guns import GUNS, Gun
 
 # The operator's measurement of the TUG-only weapons (empty reload, tactical reload, rack ready of the first
 # draw, redraw ready), copied from the measurement summary, not read from the gun table.
@@ -70,29 +70,43 @@ def _near(got: float | None, measured: float) -> bool:
     return got is not None and abs(got - measured) <= wt.TICK + 1e-3
 
 
+def _plays_as_measured(gun: Gun, weapon: str) -> None:
+    empty, tactical, rack, redraw = MEASURED_TIMES[weapon]
+    model = wt.load()[weapon]
+    assert _near(gun.tactical, tactical)
+    assert gun.empty is not None
+    assert gun.rack is not None
+    if _near(empty, tactical):
+        # The runs left a round in the chamber of these guns, so they timed the tactical reload twice. The dry
+        # reload is the model's.
+        assert gun.empty == model["empty"]
+    else:
+        assert _near(gun.empty, empty)
+    if _near(rack, redraw) and gun.rack_in_zone and weapon not in NO_RACK:
+        # The runs gave the gun outside a spawn zone, where a gun of the secondary slot takes its redraw.
+        assert gun.rack == model["rack"]
+    else:
+        assert _near(gun.rack, redraw if weapon in NO_RACK else rack)
+
+
 def test_there_are_45_tug_only_weapons() -> None:
     assert len(MEASURED_TIMES) == 45
 
 
 @pytest.mark.parametrize("weapon", sorted(MEASURED_TIMES))
 def test_a_tug_only_weapon_plays_with_its_measured_reloads_and_rack(weapon: str) -> None:
-    empty, tactical, rack, redraw = MEASURED_TIMES[weapon]
     gun = GUNS[weapon]
-    assert _near(gun.empty, empty)
-    assert _near(gun.tactical, tactical)
-    assert _near(gun.rack, redraw if weapon in NO_RACK else rack)
-    assert _near(gun.draw, redraw)
+    _plays_as_measured(gun, weapon)
+    assert _near(gun.draw, MEASURED_TIMES[weapon][3])
     assert gun.missing() == ()
 
 
 @pytest.mark.parametrize("weapon", sorted(MEASURED_TIMES))
 def test_the_played_gun_of_a_tug_only_weapon_takes_no_stand_in_value(weapon: str) -> None:
-    empty, tactical, rack, redraw = MEASURED_TIMES[weapon]
     doc = ws.load()
-    played = ws.gun(doc, ws.configure(doc, weapon))
-    assert _near(played.empty, empty)
-    assert _near(played.tactical, tactical)
-    assert _near(played.rack, redraw if weapon in NO_RACK else rack)
+    played, own = ws.gun(doc, ws.configure(doc, weapon)), GUNS[weapon]
+    assert (played.empty, played.tactical, played.rack) == (own.empty, own.tactical, own.rack)
+    _plays_as_measured(played, weapon)
 
 
 @pytest.mark.parametrize("weapon", ["weapon_m1garand", "weapon_mk46"])

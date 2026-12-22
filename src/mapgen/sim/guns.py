@@ -65,6 +65,9 @@ Choice = Literal["fullest", "next"]
 # The server's ticks a second: the game acts on a time at the first tick at or after it.
 TICK_RATE: Final = 64
 
+# The draw time of a weapon with no measured draw time and no stand-in (`Gun.draw`): the m4a1's, the commonest rifle's.
+DRAW_SECONDS: Final = 0.7187
+
 
 def tick_count(seconds: Any) -> Any:
     """The server ticks from an event to the first tick at or after `seconds` later (a number or a JAX array). A time
@@ -95,7 +98,7 @@ class Gun:
     `rack_in_zone`: a gun of the secondary slot racks only when that first draw is in a spawn zone; elsewhere it takes
     `draw`. `draw` is the seconds from drawing the weapon (back
     from a throw) until it can fire; `None` is not measured, and a weapon with no stand-in plays with
-    `mapgen.sim.level0order.DRAW_SECONDS`. `reload_fire_gap` and `empty_fire_gap` are the seconds from the moment the
+    `DRAW_SECONDS`. `reload_fire_gap` and `empty_fire_gap` are the seconds from the moment the
     magazine is in (the end of `tactical` and of `empty`) until the reload animation ends and the gun can fire; every
     weapon of the game has them (`table_row`), and `None` (a gun made in code) is none. `holster` is the
     seconds a switch spends putting this gun away; `None` is not measured, and a switch then holsters for the gun's

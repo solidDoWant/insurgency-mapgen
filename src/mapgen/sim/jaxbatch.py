@@ -2704,6 +2704,7 @@ class JaxEngagement:
                 semi=core.get("fire_semi", False),
                 racking=self.racking,
                 cancel_reload=core.get("reload_cancel", False),
+                hands_free_at=core.get("hands_free_at"),
             )
             tables = agent_tables(self._guns, guns["kit"])
             core = {
