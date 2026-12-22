@@ -109,8 +109,16 @@ folder=$!
 queued "$work/short" tests/sim/test_c.py
 short=$!
 [[ ! -e $work/order ]] || fail "a run without a slot started"
+# throwaway.py reads the message to leave the wait out of a time limit.
+reads() { # reads PATTERN FILE
+	PYTHONPATH=$here python3 -c 'import sys, throwaway
+sys.exit(not getattr(throwaway, sys.argv[1]).search(open(sys.argv[2]).read()))' "$1" "$2"
+}
+reads RUNNER_WAITS "$work/long" || fail "throwaway.py does not know the message of a wait"
+! reads RUNNER_WAIT_ENDS "$work/long" || fail "throwaway.py takes a wait for its end"
 exec 8>&-
 wait "$long" "$folder" "$short" || fail "a run that waited failed"
+reads RUNNER_WAIT_ENDS "$work/long" || fail "throwaway.py does not see the end of a wait"
 [[ $(tr '\n' ' ' <"$work/order") == "tests/sim/test_c.py tests/sim/test_b.py tests/sim " ]] || fail "order: $(cat "$work/order")"
 
 # A run that ends leaves no ticket: pytest-remote.sh counts them.
