@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -12,7 +11,7 @@ import numpy as np
 from mapgen.analyze.output import dumps
 from mapgen.sim import positionalexam
 from mapgen.sim.jaxmotor import idle_intents
-from mapgen.sim.level0env import EPISODE_AXES, Level0Config, Level0State, Rollout, reset, seen_from, step
+from mapgen.sim.level0env import EPISODE_AXES, Level0Config, Level0State, Rollout, seen_from
 from mapgen.sim.regions import SIGHT_GRID, Region
 
 G = SIGHT_GRID
@@ -37,8 +36,12 @@ def _region(sight: np.ndarray) -> Region:
     )
 
 
-def _config(region: Region, batch: int = 8) -> Level0Config:
-    return positionalexam.positional_config(Level0Config(batch=batch, episode_seconds=3.0, fixed_maps=(region,)))
+def _config(region: Region) -> Level0Config:
+    """The one configuration of these tests, on `region`: its reset takes the map as an argument, so every region here
+    plays the same two programs (the exam's reset and step)."""
+    weights = {"path_error": 0.0, "hit": 1.0, "exposed": EXPOSED_WEIGHT}
+    base = Level0Config(batch=16, episode_seconds=3.0, fixed_maps=(region,))
+    return replace(positionalexam.positional_config(base), reward_weights=weights)
 
 
 def _sight_with_cover() -> np.ndarray:
@@ -64,44 +67,35 @@ def _held(state: Level0State, bot_at: np.ndarray) -> Level0State:
     )
 
 
-def _stand(config: Level0Config, bot_at: np.ndarray) -> Any:
-    state, _ = reset(jax.random.key(0), config)
-    state = _held(state, bot_at)
+def _stand(bot_at: np.ndarray) -> tuple[Rollout, Level0Config]:
+    config = _config(_region(_sight_with_cover()))
+    kinds = jnp.zeros(config.batch, jnp.int32)
+    state = _held(positionalexam.reset_kinds(jax.random.key(0), config, kinds)[0], bot_at)
     idle = idle_intents(config.batch)
-    exposed, rewards = [], []
+    infos, rewards = [], []
     for _ in range(config.steps):
-        result = step(state, idle)
+        result = positionalexam._play_step(state, idle)
         state = result.state
-        exposed.append(np.asarray(result.info.exposed))
+        infos.append(jax.tree.map(np.asarray, result.info))
         rewards.append(np.asarray(result.reward))
-    return np.array(exposed), np.array(rewards), config
+    info = jax.tree.map(lambda *xs: np.stack(xs), *infos)
+    return Rollout(None, None, np.stack(rewards), info), config  # type: ignore[arg-type]
 
 
 def test_a_bot_that_stays_in_cover_inside_a_seen_area_is_never_exposed() -> None:
-    exposed, _, config = _stand(_config(_region(_sight_with_cover())), np.array([300, -80, 0]))
-    assert exposed.sum() * config.dt == 0.0
+    played, _ = _stand(np.array([300, -80, 0]))
+    assert not played.info.exposed.any()
 
 
 def test_a_bot_that_stands_in_the_open_is_exposed_for_the_whole_episode() -> None:
-    exposed, _, config = _stand(_config(_region(_sight_with_cover())), np.array([300, 80, 0]))
+    played, config = _stand(np.array([300, 80, 0]))
+    exposed = played.info.exposed
     assert exposed.all()
     assert exposed.shape[0] * config.dt == config.episode_seconds
 
 
 def test_the_reward_and_the_exam_count_the_same_exposure() -> None:
-    weights = {"path_error": 0.0, "hit": 1.0, "exposed": EXPOSED_WEIGHT}
-    config = replace(_config(_region(_sight_with_cover())), reward_weights=weights)
-    state, _ = reset(jax.random.key(0), config)
-    state = _held(state, np.array([300, 80, 0]))
-    idle = idle_intents(config.batch)
-    infos, rewards = [], []
-    for _ in range(config.steps):
-        result = step(state, idle)
-        state = result.state
-        infos.append(result.info)
-        rewards.append(result.reward)
-    info = jax.tree.map(lambda *xs: jnp.stack(xs), *infos)
-    played = Rollout(None, None, jnp.stack(rewards), info)  # type: ignore[arg-type]
+    played, config = _stand(np.array([300, 80, 0]))
     scores = positionalexam.positional_scores(played, config)
     assert scores["exposed_seconds"] > 0.0
     assert np.isclose(scores["return"], -EXPOSED_WEIGHT * scores["exposed_seconds"], rtol=1e-5)
@@ -112,7 +106,7 @@ def test_a_scenario_starts_the_bot_where_the_targets_eye_does_not_reach_it() -> 
     sight = np.zeros((3, 3, G, G), np.bool_)
     sight[0, 1] = True
     sight[0, 2, G // 2, :] = True
-    config = _config(_region(sight), batch=16)
+    config = _config(_region(sight))
     for kind in positionalexam.KINDS:
         kinds = jnp.full(16, positionalexam.KINDS.index(kind), jnp.int32)
         state, obs = positionalexam.reset_kinds(jax.random.key(3), config, kinds)
