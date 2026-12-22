@@ -2110,7 +2110,7 @@ class Trainer:
         result = level0env.scores(played, self.env.dt)
         result["return"] = float(np.mean(episode_returns(played)))
         if self.config.stage == "movement":
-            result.update(level0env.reward_breakdown(played, self._reward_weights(), self.env.dt))
+            result.update(level0env.reward_breakdown(played, self._reward_weights()))
         return {name: round(value, 4) for name, value in sorted(result.items())}
 
     def _exam(self, state: _State, exams: list[dict[str, Any]]) -> tuple[dict[str, Any], level0env.Rollout]:

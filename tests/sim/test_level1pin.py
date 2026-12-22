@@ -128,8 +128,10 @@ def _exam(step: int, *, reach: float, time: float, fall: float, ret: float) -> d
     policy: dict[str, float] = {"return": ret}
     scripted: dict[str, float] = {"return": -4.0}
     for kind in ("flat", "slope", "stairs", "drop"):
-        policy |= {f"reach_rate_{kind}": reach, f"time_{kind}": time, f"fall_rate_{kind}": fall, f"episodes_{kind}": 64}
-        scripted |= {f"reach_rate_{kind}": 0.9, f"time_{kind}": 4.0, f"fall_rate_{kind}": 0.05, f"episodes_{kind}": 64}
+        policy |= {f"reach_rate_{kind}": reach, f"time_{kind}": time}
+        policy |= {f"fall_health_{kind}": fall, f"episodes_{kind}": 64}
+        scripted |= {f"reach_rate_{kind}": 0.9, f"time_{kind}": 4.0}
+        scripted |= {f"fall_health_{kind}": 0.05, f"episodes_{kind}": 64}
     split = {"policy": policy, "scripted": scripted, "spread": dict.fromkeys(policy, 0.0)}
     return {"training": split, "holdout": split, "step": step}
 

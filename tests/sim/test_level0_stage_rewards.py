@@ -31,7 +31,7 @@ RULE_TERMS = {
     "time_to_first_hit": ("hit",),
     "reach_rate": ("goal", "time"),
     "time": ("time",),
-    "fall_rate": ("fall",),
+    "fall_health": ("fall",),
     "path_error": ("path_error",),
     "fire_on_target": ("shot",),
     "bad_reload_seconds": ("bad_reload",),

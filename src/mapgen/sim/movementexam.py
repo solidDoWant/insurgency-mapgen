@@ -4,9 +4,8 @@ Episodes are those of `mapgen.sim.level0env` on regions of the held-out stock ma
 gives). Each episode has a goal: the point of the route the scripted mover would reach after
 `GOAL_FRACTION` of the episode at the pace of its order (full speed without one). The episode reaches its goal when the
 bot comes within `REACH_RADIUS` of it; its time is the first such moment, or the whole episode if it never does.
-A fall is a step where the bot is more than `FALL_DEPTH` below both the route's point of that moment and the route
-waypoint it heads for, so a bot ahead of the pace that went down a drop of its own route has not fallen.
-On a ladder route a step that drops more than `SAFE_DROP` also counts: the bot did not climb down.
+A fall is counted as the health it costs, by the engine's rule (`level0env.StepInfo.fall_health`): a drop that costs
+no health costs nothing, whether the route takes it or not.
 
 An episode has a terrain kind: the hardest kind among the edges of the route up to its goal, in the order
 ladder, drop, stairs, slope, flat. A walk edge is flat below ``FLAT_RISE` units of height, a slope when its
@@ -39,7 +38,7 @@ from mapgen.sim.curriculum import (
 )
 from mapgen.sim.hullfield import FATAL_DROP, HULL_HALF_WIDTH, SAFE_DROP
 from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT, SLACK, SLIDE_DISTANCE, SLIDE_SECONDS, STAND_EYE_HEIGHT
-from mapgen.sim.level0env import FALL_DEPTH, LEARNER, REACH_RADIUS, Level0Config, Policy, within_reach
+from mapgen.sim.level0env import LEARNER, REACH_RADIUS, Level0Config, Policy, within_reach
 from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.movement import CROUCH_WALK_SPEED, WALK_SPEED
 from mapgen.sim.regions import Region
@@ -55,7 +54,8 @@ from mapgen.sim.terrain import edge_terrain
 # `ladders_<map>` for each map) and `ladder_small_sample`.
 # 8: an episode with a follow-up order is graded at its last goal, its time counted from the follow-up.
 # 9: an on-arrival follow-up is also given when the bot goes past its first goal along the route.
-SCHEMA_VERSION: Final = 9
+# 10: a fall is the health it costs (`fall_health_<kind>`), not a depth below the route.
+SCHEMA_VERSION: Final = 10
 # A ladder rule judged on fewer distinct ladders than this (over all maps of the exam side) is a too small sample.
 LADDER_MIN_DISTINCT: Final = 2
 # A step holds the ordered speed when the bot's ground speed is within this share of it.
@@ -161,64 +161,10 @@ def _area_walk(region: Any, points: np.ndarray) -> list[int]:
     return [int(np.argmin(np.linalg.norm(centers - p, axis=-1))) for p in points]
 
 
-def ladder_floors(state: level0env.Level0State, areas: list[list[int]], starts: np.ndarray) -> np.ndarray:
-    """Per episode, the lowest of its start height and the heights of both ends of the ladders its route takes (the
-    links between consecutive areas of `areas`). A bot at the foot while the route's pace point climbs is above it:
-    it has not fallen. A ladder of a crossed area that the route does not take does not count."""
-    ends = np.asarray(state.ladder_ends)  # maps x areas x degree x 2 x 3 (NaN where no ladder)
-    links = np.asarray(state.links)  # maps x areas x degree (the area a link leads to)
-    map_ids = np.asarray(state.map_id)
-    floors = starts[:, 2].astype(float).copy()
-    for i, walk in enumerate(areas):
-        for here, there in itertools.pairwise(walk):
-            slots = np.flatnonzero(links[map_ids[i], here] == there)
-            heights = ends[map_ids[i], here, slots][..., 2]
-            if here != there and np.isfinite(heights).any():
-                floors[i] = min(floors[i], float(np.nanmin(heights)))
-    return floors
-
-
-def dropped_past_safe_height(before: np.ndarray, after: np.ndarray) -> np.ndarray:
-    """The bots whose step from `before` to `after` (episodes x 3) drops more than the engine's safe fall height
-    (`SAFE_DROP`). On a ladder route it is a fall wherever the ladder ends are: the bot did not climb down, and
-    with `falling` off the sim lands it in the tick it leaves the ledge."""
-    drop: np.ndarray = (before[:, 2] - after[:, 2]) > SAFE_DROP
-    return drop
-
-
-def _fall_waypoint(state: level0env.Level0State, obs: level0env.Observation) -> np.ndarray:
-    """The waypoint a fall is measured against, as the fall term measures it: the learner's own waypoint, or with
-    `ladder_training` or `orders` the later of it and the route point of the area the learner stands in
-    (`level0env.fall_place`). The learner's waypoint moves on only near an area centre, which its
-    move points do not aim at."""
-    if state.route_at is None:
-        return np.asarray(obs.waypoint)
-    index = np.asarray(level0env.map_episodes(level0env.fall_place, state))
-    return np.asarray(state.route)[np.arange(index.shape[0]), index]
-
-
 def stopping_distances(distances: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """From the distance to the goal at each step (steps x episodes): the last one and the smallest one."""
     last = distances.shape[0] - 1 - np.argmax(~np.isnan(distances[::-1]), axis=0)
     return distances[last, np.arange(distances.shape[1])], np.nanmin(distances, axis=0)
-
-
-def _ladder_floors(
-    state: level0env.Level0State, config: Level0Config, kinds: list[str], goal_index: np.ndarray, before: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
-    """Which episodes are ladder episodes, and the height below which each has fallen (infinite for the others)."""
-    maps = config.maps()
-    map_ids = np.asarray(state.map_id)
-    route = np.asarray(state.route)
-    batch = route.shape[0]
-    ladder = np.array([k == "ladder" for k in kinds])
-    low = np.full(batch, np.inf)
-    if ladder.any() and state.ladder_ends is not None and np.asarray(state.ladder_ends).ndim == 5:
-        walks = [
-            _area_walk(maps[int(map_ids[i])], route[i, : goal_index[i] + 1]) if ladder[i] else [] for i in range(batch)
-        ]
-        low = np.where(ladder, ladder_floors(state, walks, before), np.inf)
-    return ladder, low
 
 
 def play(
@@ -257,18 +203,13 @@ def play(
     reached = np.zeros(batch, bool)
     distances = []
     time = lengths * config.dt
-    fell = np.zeros(batch, bool)
     blocked_steps = np.zeros(batch, int)
     gaps = np.full(batch, np.inf)
     before = np.asarray(state.motors.position)[:, LEARNER]
-    # With `falling`: the health the learner's falls have cost, up to the end of each episode.
+    # The health the learner's falls have cost, up to the end of each episode.
     lost = np.zeros(batch)
     # With orders: per episode the steps counted, those that held the ordered speed and those in the ordered stance.
     tally = np.zeros((3, batch), int) if state.order is not None else None
-    # A ladder episode counts a fall only below the start and both ends of its ladders (a bot still at the foot while
-    # the pace point climbs has not fallen); the other kinds count it against the lower of the pace point and the
-    # route waypoint the bot heads for, as the reward does (`level0env._fallen`).
-    ladder, low = _ladder_floors(state, config, kinds, goal_index, before)
     for index, k in enumerate(jax.random.split(k_policy, config.steps)):
         # Arrival counts against the goal the step started with, as the reward does: not on the step that gives a
         # follow-up order.
@@ -294,14 +235,8 @@ def play(
             )
             blocked_steps += touching & playing & ~reached
         tally = _count_order_steps(tally, state, before, position, dt=config.dt, counting=playing & ~reached)
-        route_floor = np.minimum(np.asarray(obs.route_point)[:, 2], _fall_waypoint(state, obs)[:, 2])
-        fell |= (
-            (position[:, 2] < route_floor - FALL_DEPTH) & (position[:, 2] < low - FALL_DEPTH)
-            | (ladder & dropped_past_safe_height(before, position))
-        ) & playing
+        lost += np.where(playing, np.asarray(result.info.fall_health), 0.0)
         before = position
-        if state.fall_lost is not None:
-            lost = np.where(playing, np.asarray(state.fall_lost)[:, LEARNER], lost)
     final, closest = stopping_distances(np.stack(distances))
     order_notes = None if tally is None else _order_notes(state, tally, goal_distances)
     return [
@@ -321,13 +256,13 @@ def play(
             "start_distance": float(start_distance[i]),
             "reached": bool(reached[i]),
             "time": float(time[i]),
-            "fell": bool(fell[i]),
+            "fell": bool(lost[i] > 0.0),
+            "fall_lost": float(lost[i]),
             "final_distance": float(final[i]),
             "closest_distance": float(closest[i]),
             **({} if order_notes is None else order_notes[i]),
             **(
                 {
-                    "fall_lost": float(lost[i]),
                     "drop_case": drop_case(
                         maps[int(map_ids[i])], _area_walk(maps[int(map_ids[i])], route[i, : goal_index[i] + 1])
                     ),
@@ -422,7 +357,8 @@ def _order_notes(state: level0env.Level0State, tally: np.ndarray, goal_distances
 
 
 def scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
-    """Per terrain kind, `reach_rate_<kind>`, `time_<kind>`, `fall_rate_<kind>`, `episodes_<kind>`, the 90th percentile
+    """Per terrain kind, `reach_rate_<kind>`, `time_<kind>`, `fall_rate_<kind>` (the share of episodes in which a fall
+    cost health), `fall_health_<kind>` (the mean health falls cost an episode), `episodes_<kind>`, the 90th percentile
     of the straight distance from the start to the goal (`start_distance_p90_<kind>`; the route length to the goal
     is the same for every episode, so it says nothing) and the median
     and 90th percentile of the final distance to the goal and the median closest distance, the share of episodes
@@ -443,6 +379,7 @@ def scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
         if reached:
             out[f"time{name}"] = round(sum(e["time"] for e in reached) / len(reached), 4)
         out[f"fall_rate{name}"] = round(sum(e["fell"] for e in chosen) / n, 4)
+        out[f"fall_health{name}"] = round(sum(e["fall_lost"] for e in chosen) / n, 4)
         out[f"episodes{name}"] = float(n)
         out[f"start_distance_p90{name}"] = round(float(np.percentile([e["start_distance"] for e in chosen], 90)), 2)
         final = np.array([e["final_distance"] for e in chosen])
@@ -493,13 +430,11 @@ def _ladder_counts(episodes: list[dict[str, Any]]) -> dict[str, float]:
 
 
 def _fall_health_scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
-    """For episodes played with `falling`: `fall_health`, the mean health the learner's falls cost per episode (in
-    health points, 100 is a full health), and the same for the routes of each `DROP_CASES` entry as
-    `fall_health_<case>`, with `episodes_fall_<case>` counting them. A case with no episode has no entry."""
-    played = [e for e in episodes if "fall_lost" in e]
-    if not played:
-        return {}
-    out = {"fall_health": round(sum(e["fall_lost"] for e in played) / len(played), 4)}
+    """For episodes played with `falling`: the mean health the learner's falls cost per episode (in health points, 100
+    is a full health) on the routes of each `DROP_CASES` entry as `fall_health_<case>`, with `episodes_fall_<case>`
+    counting them. A case with no episode has no entry."""
+    played = [e for e in episodes if "drop_case" in e]
+    out: dict[str, float] = {}
     for case in DROP_CASES:
         chosen = [e for e in played if e["drop_case"] == case]
         if chosen:

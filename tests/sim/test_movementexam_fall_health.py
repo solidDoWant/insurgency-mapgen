@@ -15,9 +15,12 @@ from mapgen.sim.curriculum import LEVEL0_MOVEMENT, movement_stage
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Observation, scripted_policy
 from mapgen.sim.map import SimEdge
+from mapgen.sim.movementexam import DROP_CASES
 from mapgen.sim.regions import RegionSource, region_around
 from tests.sim.test_hullfall import PLATEAU, _ledge_yard
 from tests.sim.test_movementexam import SEED, _line
+
+CASE_RULES = tuple(f"fall_health_{case}" for case in DROP_CASES)
 
 pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
 
@@ -99,23 +102,21 @@ def test_the_fall_health_numbers_are_the_same_bytes_for_a_seed() -> None:
     assert _exam(_walks_off_the_ledge) == _exam(_walks_off_the_ledge)
 
 
-def test_a_run_without_falling_has_no_fall_health_numbers() -> None:
+def test_a_run_without_falling_has_no_numbers_by_drop_case() -> None:
     region = _line("drop", [-120.0] * 5, "drop")
     config = movementexam.exam_config(Level0Config(batch=16, episode_seconds=5.0), (region,), 16)
     scores = movementexam.scores(movementexam.play(scripted_policy, config, SEED))
-    assert not [k for k in scores if k.startswith(("fall_health", "episodes_fall_"))]
+    assert not [k for k in scores if k.startswith("episodes_fall_") or k.removeprefix("fall_health_") in DROP_CASES]
     assert np.isfinite(scores["reach_rate"])
 
 
 def test_the_fall_health_rules_are_not_measured_without_falling_episodes() -> None:
     exam = {"holdout": {"policy": {"episodes_flat": 3.0}, "scripted": {}, "spread": {}}}
-    results = [
-        r for r in movement_stage(falling=True).rule_results(exam, None) if r["metric"].startswith("fall_health")
-    ]
+    results = [r for r in movement_stage(falling=True).rule_results(exam, None) if r["metric"] in CASE_RULES]
     assert [r["status"] for r in results] == ["not_measured"] * 3
 
 
 def test_the_movement_stage_has_the_fall_health_rules_only_when_asked() -> None:
-    names = [r.metric for r in movement_stage(falling=True).rules if r.metric.startswith("fall_health")]
+    names = [r.metric for r in movement_stage(falling=True).rules if r.metric in CASE_RULES]
     assert names == ["fall_health_safe_drop", "fall_health_around_drop", "fall_health_damaging_drop"]
-    assert not [r for r in LEVEL0_MOVEMENT.rules if r.metric.startswith("fall_health")]
+    assert not [r for r in LEVEL0_MOVEMENT.rules if r.metric in CASE_RULES]

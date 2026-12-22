@@ -22,7 +22,7 @@ def _tie_exam() -> dict[str, Any]:
     def scores(reach: float) -> dict[str, float]:
         out: dict[str, float] = {"return": 1.0}
         for k in kinds:
-            out |= {f"reach_rate_{k}": reach, f"time_{k}": 10.0, f"fall_rate_{k}": 0.0, f"episodes_{k}": 151.0}
+            out |= {f"reach_rate_{k}": reach, f"time_{k}": 10.0, f"fall_health_{k}": 0.0, f"episodes_{k}": 151.0}
         return out
 
     policy, scripted = scores(1.0), scores(1.0)
@@ -126,7 +126,7 @@ def test_a_ladder_training_run_that_failed_its_ladder_rules_renders_as_failing(t
         def scores(reach: float, time: float) -> dict[str, float]:
             out: dict[str, float] = {"return": 1.0}
             for k in kinds:
-                out |= {f"reach_rate_{k}": 1.0, f"time_{k}": time, f"fall_rate_{k}": 0.0, f"episodes_{k}": 100.0}
+                out |= {f"reach_rate_{k}": 1.0, f"time_{k}": time, f"fall_health_{k}": 0.0, f"episodes_{k}": 100.0}
             out["reach_rate_ladder"] = reach
             return out
 

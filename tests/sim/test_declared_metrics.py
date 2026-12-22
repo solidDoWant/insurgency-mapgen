@@ -21,7 +21,14 @@ import numpy as np
 import pytest
 
 from mapgen.sim import aimexam, curriculum_run, grenadeenv, level0env, movementexam, positionalexam
-from mapgen.sim.curriculum import CURRICULUM, LEVEL1, ExamRule, StageDeclaration
+from mapgen.sim.curriculum import (
+    CURRICULUM,
+    FALL_HEALTH_CASES,
+    LEVEL0_MOVEMENT,
+    LEVEL1,
+    ExamRule,
+    StageDeclaration,
+)
 from mapgen.sim.grenadeenv import Action, Episode, scripted_policy
 from mapgen.sim.jaxmotor import NO_PRIMITIVE
 from mapgen.sim.level0env import Observation
@@ -234,10 +241,11 @@ def test_only_stages_above_level_0_wait_for_their_design() -> None:
 
 
 def test_a_run_whose_bots_can_fall_is_judged_on_the_health_its_falls_cost() -> None:
-    movement = DESIGNED[0]
+    movement = LEVEL0_MOVEMENT.name
     without = curriculum_run.stages_for(SETTINGS.model_copy(update={"falling": False, "target_fires": False}))
-    assert any(r.metric.startswith("fall_health") and r.gate for r in STAGES[movement].rules)
-    assert not any(r.metric.startswith("fall_health") for r in without[0].rules)
+    cases = {f"fall_health_{case}" for case in FALL_HEALTH_CASES}
+    assert cases <= {r.metric for r in STAGES[movement].rules if r.gate}
+    assert not cases & {r.metric for s in without if s.name == movement for r in s.rules}
 
 
 def test_the_aim_exam_counts_only_targets_that_are_really_above_or_below() -> None:

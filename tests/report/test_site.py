@@ -254,7 +254,7 @@ def _movement_run(
 
 def _exam(step: int, value: float, kinds: tuple[str, ...] | None = None) -> dict[str, Any]:
     def scores(v: float) -> dict[str, float]:
-        out = {f"{n}_{k}": v for k in kinds or TERRAIN_KINDS for n in ("reach_rate", "time", "fall_rate")}
+        out = {f"{n}_{k}": v for k in kinds or TERRAIN_KINDS for n in ("reach_rate", "time", "fall_health")}
         return out | {"return": v}
 
     return {
@@ -478,14 +478,14 @@ def test_level1_stage_page_shows_the_win_share_of_each_side_per_setup(tmp_path: 
 
 def _movement_decl() -> dict[str, Any]:
     metrics = [
-        {"key": "fall_rate_flat", "label": "Fall rate", "better": "lower", "unit": ""},
+        {"key": "fall_health_flat", "label": "Fall rate", "better": "lower", "unit": ""},
         {"key": "time_flat", "label": "Time", "better": "lower", "unit": " s"},
         {"key": "reach_rate_flat", "label": "Reach", "better": "higher", "unit": ""},
         {"key": "time_ladder", "label": "Time ladder", "better": "lower", "unit": " s"},
     ]
     rules = [
         {
-            "metric": "fall_rate_flat",
+            "metric": "fall_health_flat",
             "reference": "scripted",
             "margin": 0.0,
             "split": "holdout",
@@ -522,13 +522,13 @@ def _movement_decl() -> dict[str, Any]:
 
 def _movement_exam() -> dict[str, Any]:
     policy = {
-        "fall_rate_flat": 0.0,
+        "fall_health_flat": 0.0,
         "time_flat": 10.513,
         "reach_rate_flat": 0.906,
         "episodes_flat": 66.0,
         "episodes_ladder": 0.0,
     }
-    scripted = {"fall_rate_flat": 0.0, "time_flat": 11.026, "reach_rate_flat": 0.8, "episodes_flat": 66.0}
+    scripted = {"fall_health_flat": 0.0, "time_flat": 11.026, "reach_rate_flat": 0.8, "episodes_flat": 66.0}
     return {"holdout": {"policy": policy, "scripted": scripted}}
 
 

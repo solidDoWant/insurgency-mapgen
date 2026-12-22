@@ -4,15 +4,13 @@ from dataclasses import replace
 
 import jax
 import jax.numpy as jnp
-import numpy as np
 
 from mapgen.sim import level0env, movementexam
 from mapgen.sim.curriculum import LEVEL0_MOVEMENT
-from mapgen.sim.hullfield import SAFE_DROP
 from mapgen.sim.jaxmotor import IntentArrays, idle_intents
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.micromaps import micro_map
-from tests.sim.test_hullfall import _ledge_yard, _walk
+from tests.sim.test_hullfall import _ledge_yard
 
 
 def _stand_still(obs: level0env.Observation, key: jax.Array) -> IntentArrays:
@@ -38,31 +36,6 @@ def test_a_bot_waiting_at_the_foot_while_the_route_climbs_has_not_fallen() -> No
     waiting = [e for e in ladders if not e["reached"]]
     assert len(waiting) >= 8
     assert not any(e["fell"] for e in waiting)
-
-
-def test_the_fall_floor_counts_only_the_ladders_the_route_takes() -> None:
-    state, _ = level0env.reset(jax.random.key(0), _config())
-    ends = np.asarray(state.ladder_ends[int(state.map_id[0])])
-    area, slot = map(int, np.argwhere(~np.isnan(ends[:, :, 0, 0]))[0])
-    far = int(np.asarray(state.links[int(state.map_id[0])])[area, slot])
-    starts = np.full((int(state.map_id.shape[0]), 3), 500.0)
-    lowest = float(np.nanmin(ends[area, slot, :, 2]))
-    batch = starts.shape[0]
-    crosses = movementexam.ladder_floors(state, [[area]] * batch, starts)
-    takes = movementexam.ladder_floors(state, [[area, far]] * batch, starts)
-    assert (crosses == 500.0).all()
-    assert (takes == lowest).all()
-
-
-def test_a_drop_counts_as_a_fall_only_above_the_safe_height() -> None:
-    before = np.array([[0.0, 0.0, 400.0]] * 3)
-    after = np.array([[0.0, 0.0, 400.0 - SAFE_DROP], [0.0, 0.0, 400.0 - SAFE_DROP - 1.0], [0.0, 0.0, 8.0]])
-    assert movementexam.dropped_past_safe_height(before, after).tolist() == [False, True, True]
-
-
-def test_a_walk_off_a_ledge_with_falling_off_drops_past_the_safe_height_in_one_tick() -> None:
-    heights = _walk(False).heights
-    assert (np.diff(heights, prepend=heights[0]) < -SAFE_DROP).any()
 
 
 def test_an_exam_episode_on_a_ladder_route_that_walks_off_the_ledge_has_fallen() -> None:

@@ -70,7 +70,7 @@ Every exam metric has a plain label, a one-line description and a better directi
 | --- | --- | --- | --- |
 | `reach_rate` | Reach rate | ↑ | Share of exam episodes where the bot reached its goal (per kind: `KIND regions only`) |
 | `time` | Time to goal | ↓ | Mean seconds the bot took to reach its goal (per kind: `KIND regions only`) |
-| `fall_rate` | Fall rate | ↓ | Share of exam episodes where the bot fell (per kind: `KIND regions only`) |
+| `fall_rate` | Fall rate | ↓ | Share of exam episodes where a fall cost the bot health (per kind: `KIND regions only`) |
 | `speed_held` | Ordered speed held | ↑ | Share of the steps toward the goal at which the bot's ground speed was within 15% of the speed it was ordered (walk, run or the crouch gait), on flat, slope and stairs episodes (per kind: `KIND orders only`) |
 | `stance_held` | Ordered stance held | ↑ | Share of the steps toward the goal at which the bot stood or crouched as it was ordered (per kind: `KIND orders only`) |
 | `ordered_reach_rate` | Reach rate under orders | ↑ | Share of the episodes with an order where the bot reached its goal, the episodes the time ratio is taken over (per kind: `KIND orders only`) |

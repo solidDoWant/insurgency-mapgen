@@ -412,7 +412,7 @@ def margins_site(tmp_path_factory: pytest.TempPathFactory) -> Path:
     def scores(reach: float, time: float) -> dict[str, float]:
         out: dict[str, float] = {"return": 1.0}
         for k in kinds:
-            out |= {f"reach_rate_{k}": reach, f"time_{k}": time, f"fall_rate_{k}": 0.0, f"episodes_{k}": 66.0}
+            out |= {f"reach_rate_{k}": reach, f"time_{k}": time, f"fall_health_{k}": 0.0, f"episodes_{k}": 66.0}
         out["episodes_ladder"] = 0.0
         return out
 
