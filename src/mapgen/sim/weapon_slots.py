@@ -163,17 +163,17 @@ def capacities(doc: Mapping[str, Any], gear: Sequence[str] = ()) -> dict[str, in
 
 
 def _allowed(row: Mapping[str, Any], position: int) -> bool:
-    low, high = row["min_position"], row["max_position"]
+    low, high = int(row["min_position"]), int(row["max_position"])
     return (low < 0 or position >= low) and (high < 0 or position <= high)
 
 
 def _fit(rows: Sequence[Mapping[str, Any]], capacity: int) -> int:
     """How many weapons of one slot find a position of their own: the largest matching of weapons to positions."""
-    graph = nx.Graph()
+    graph: nx.Graph[tuple[str, int]] = nx.Graph()
     weapons = [("weapon", i) for i in range(len(rows))]
     graph.add_nodes_from(weapons)
-    for (kind, i), row in zip(weapons, rows, strict=True):
-        graph.add_edges_from(((kind, i), ("position", p)) for p in range(capacity) if _allowed(row, p))
+    for weapon, row in zip(weapons, rows, strict=True):
+        graph.add_edges_from((weapon, ("position", p)) for p in range(capacity) if _allowed(row, p))
     return len(nx.bipartite.maximum_matching(graph, weapons)) // 2
 
 
