@@ -8,7 +8,10 @@ from pathlib import Path
 import networkx as nx
 import pytest
 
+from mapgen.corpus.roles import STOCK_MAPS
 from mapgen.sim.map import MAX_RANGE, PAIR_SAMPLE, SimMap, SimStage, build_sim_map
+from mapgen.sim.reach import stages_without_route
+from mapgen.sim.regions import load_sources
 from tests.corpus.passes import run_per_map
 
 pytestmark = pytest.mark.corpus
@@ -58,6 +61,21 @@ def test_every_stock_map_builds_and_its_stages_resolve(corpus_dir: Path, corpus_
             elif problems:
                 failures[f"{name} stage {stage.index}"] = problems
     assert not failures, failures
+
+
+# The stages no attacker can finish on the map as a run plays it: no walk that a standing hull passes, and no area
+# that can stand in for the objective.
+NO_ROUTE = {("verticality_coop", 4)}
+
+
+def test_every_objective_can_be_reached_on_the_map_as_played_except_the_named_ones(
+    corpus_dir: Path, corpus_maps: list[str]
+) -> None:
+    names = [name for name in corpus_maps if name in STOCK_MAPS]
+    if not names:
+        pytest.skip("no stock map among the corpus maps")
+    found = {(name, k) for name in names for k in stages_without_route(load_sources(corpus_dir, [name])[name].sim)}
+    assert found == {(name, k) for name, k in NO_ROUTE if name in names}
 
 
 def ray_checks(corpus_dir: Path, name: str) -> tuple[str, int | None]:

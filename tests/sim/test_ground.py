@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim.ground import SNAP_LIMIT, SNAP_TOLERANCE, snap_to_ground
+from mapgen.sim.ground import HEADROOM, SNAP_LIMIT, SNAP_TOLERANCE, snap_to_ground
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 
 FLOOR = 100.0
@@ -78,3 +80,94 @@ def test_area_on_player_clip_stays_on_it() -> None:
     sim, report = snap_to_ground(_map(clip_top), mesh)
     assert sim.areas[0].center[2] == clip_top
     assert report.moved == ()
+
+
+def _slabs(*slabs: tuple[float, float, float, float, float]) -> CollisionMesh:
+    """Flat rectangles (x from, x to, y from, y to, z)."""
+    vertices: list[tuple[float, float, float]] = []
+    faces: list[tuple[int, int, int]] = []
+    for x0, x1, y0, y1, z in slabs:
+        k = len(vertices)
+        vertices += [(x0, y0, z), (x1, y0, z), (x1, y1, z), (x0, y1, z)]
+        faces += [(k, k + 1, k + 2), (k, k + 2, k + 3)]
+    return CollisionMesh(vertices, faces)
+
+
+def _stair_map() -> SimMap:
+    """A floor (area 1), a stair 100 long that climbs from z 0 to z 60 (area 2), and the landing (area 3)."""
+
+    def area(area_id: int, x0: float, x1: float, z0: float, z1: float) -> SimArea:
+        corners = ((x0, -50.0, z0), (x1, -50.0, z1), (x1, 50.0, z1), (x0, 50.0, z0))
+        return SimArea(area_id, ((x0 + x1) / 2, 0.0, (z0 + z1) / 2), 0, corners, None)
+
+    areas = (area(1, -100, 0, 0, 0), area(2, 0, 100, 0, 60), area(3, 100, 200, 60, 60))
+    edges = tuple(SimEdge(a, b, 100.0, 1.0, "walk") for a, b in ((1, 2), (2, 1), (2, 3), (3, 2)))
+    return SimMap("t", None, areas, edges, visibility_matrix([1, 2, 3], {}), ())
+
+
+# The steps of the stair of `_stair_map`: each is as high as the nav plane at its middle, with 6 units of air to
+# the next one. The gap at x 47 to 53 is under the centre of the area.
+_STEPS = ((0, 22, 6), (28, 47, 24), (53, 72, 36), (78, 100, 54))
+
+
+def _stair_mesh(*below: tuple[float, float, float, float, float]) -> CollisionMesh:
+    return _slabs((-100, 0, -50, 50, 0), (100, 200, -50, 50, 60), *((a, b, -50, 50, z) for a, b, z in _STEPS), *below)
+
+
+def test_a_stair_with_its_centre_over_a_gap_between_two_steps_keeps_its_links() -> None:
+    before = _stair_map()
+    sim, report = snap_to_ground(before, _stair_mesh())
+    assert report.floating == ()
+    assert sim.edges == before.edges
+    # The steps follow the nav plane, whose height at the centre is 30.
+    assert sim.areas[1].center == pytest.approx((50.0, 0.0, 30.0), abs=SNAP_TOLERANCE)
+
+
+def test_a_centre_over_a_gap_takes_the_height_of_the_steps_not_of_the_ground_under_the_stair() -> None:
+    # The ground is 80 units under the centre: near enough for a ray through the gap to call it the floor.
+    sim, report = snap_to_ground(_stair_map(), _stair_mesh((-100, 200, -50, 50, -50)))
+    assert report.floating == ()
+    assert sim.areas[1].center[2] == pytest.approx(30.0, abs=SNAP_TOLERANCE)
+
+
+def test_a_stair_over_empty_space_loses_its_links() -> None:
+    mesh = _slabs((-100, 0, -50, 50, 0), (100, 200, -50, 50, 60))
+    sim, report = snap_to_ground(_stair_map(), mesh)
+    assert report.floating == (2,)
+    assert sim.edges == ()
+
+
+@pytest.mark.parametrize(("tiles", "floating"), [(8, (1,)), (9, ())])
+def test_an_area_floats_when_fewer_than_a_third_of_its_25_points_have_a_floor(
+    tiles: int, floating: tuple[int, ...]
+) -> None:
+    # The area is 20 x 20 around (0, 0), so its points are 4 apart from -8 to 8. The tiles start at a corner, so
+    # none is under the centre.
+    spots = [(x, y) for y in (-8, -4, 0, 4, 8) for x in (-8, -4, 0, 4, 8) if (x, y) != (0, 0)][:tiles]
+    mesh = _slabs(*((x - 1, x + 1, y - 1, y + 1, FLOOR) for x, y in spots))
+    _, report = snap_to_ground(_map(FLOOR), mesh)
+    assert report.floating == floating
+
+
+def test_a_centre_on_the_edge_of_a_ledge_stays_on_the_ledge() -> None:
+    # The ledge is under 10 of the 25 points and the centre; the drop beside it is 100 deep.
+    sim, report = snap_to_ground(_map(FLOOR), _slabs((-50, 50, -50, 1, FLOOR), (-50, 50, 1, 50, FLOOR - 100)))
+    assert sim.areas[0].center[2] == FLOOR
+    assert report.floating == ()
+
+
+def test_a_centre_beside_a_narrow_ledge_takes_the_height_of_the_ledge() -> None:
+    # Two strips at the nav's height are under 10 of the 25 points; the centre is over the drop between them.
+    strips = _slabs((-50, 50, -50, -7, FLOOR), (-50, 50, 7, 50, FLOOR), (-50, 50, -50, 50, FLOOR - 100))
+    sim, report = snap_to_ground(_map(FLOOR), strips)
+    assert sim.areas[0].center[2] == FLOOR
+    assert report.floating == ()
+
+
+@pytest.mark.parametrize(("depth", "floating"), [(HEADROOM, ()), (HEADROOM + 1, (1,))])
+def test_a_floor_far_under_a_hole_does_not_hold_an_area_whose_centre_has_none(
+    depth: float, floating: tuple[int, ...]
+) -> None:
+    mesh = _slabs((-50, 50, -50, -3, FLOOR - depth), (-50, 50, 3, 50, FLOOR - depth))
+    _, report = snap_to_ground(_map(FLOOR), mesh)
+    assert report.floating == floating

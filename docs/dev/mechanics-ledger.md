@@ -56,6 +56,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 | `collision.breakable` | A `func_breakable` and `func_breakable_surf` block players until shots break them. Nothing breaks in the simulator, so they stay solid. | measured | found in the game: they break. The simulator keeps them solid. | `mapgen.geometry.collision.SOLID_BRUSH_ENTITIES` | none | none | `level0` | #3921 |
 | `collision.wall_toggle` | A `func_wall_toggle` stays where it was compiled. | measured | found in the game | `mapgen.geometry.collision.SOLID_BRUSH_ENTITIES` | none | none | `level0` | #50 |
 | `collision.clip` | A `func_clip_vphysics` lets players and bullets through. A player clip blocks players and lets bullets through. | measured | found in the game. The no-hull and player-clip path exists behind `MAPGEN_HONOUR_NO_HULL` and is off by default. | `mapgen.sim.hullfield.honour_no_hull_setting` | none | none | `level0` | #3921 |
+| `collision.nav_ground` | A player walks over a floor with gaps, such as a stair with open steps. A nav area is walkable if enough of it has a floor. | model_choice | A 5 x 5 grid of rays in each area. The area loses its links if fewer than a third of the rays find a floor within 128 units below the area (within 40 units if the ray of the centre finds none). The centre takes the height of the floor the grid finds if its own ray finds none, or one more than 18 units lower. The game has no such test: it moves the hull over the map. | `mapgen.sim.ground.snap_to_ground` | none | unguarded | `level0`, `level1`, `level2` | #4419 |
 | `collision.glass` | Intact glass is see-through in the game, and breaking it is loud. The simulator blocks sight, movement and shots with intact glass at level 0. At level 1 it does so with `glass_blocks`. | measured | the game: see-through until broken. The simulator: blocks, and nothing breaks. | `mapgen.sim.doors.DoorFeatures` | none | unguarded | `level0`, `level1` | #3921 |
 | `collision.team_blockers` | Team blocker brushes do not stop a player of the other team. | not_modelled | no team blocker brush | none | none | none | `level0` | #4045: bodies #4057, walls #4058 |
 | `collision.destructible_cover` | Destructible cover does not break. | not_modelled | cover is solid for the whole round | none | none | none | `level0` | #4045: bodies #4057, walls #4058 |
@@ -186,8 +187,9 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 ## Shared rules with no parity case
 
-19 rules that more than one level plays have no guard case:
+20 rules that more than one level plays have no guard case:
 
+- `collision.nav_ground`
 - `collision.glass`
 - `settings.ranges`
 - `w5.spread_cone`

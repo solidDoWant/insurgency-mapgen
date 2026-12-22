@@ -438,6 +438,15 @@ rows:
     parity_case: none
     used_by: [level0]
     owner: "#3921"
+  - id: collision.nav_ground
+    rule: A player walks over a floor with gaps, such as a stair with open steps. A nav area is walkable if enough of it has a floor.
+    source: model_choice
+    value: "A 5 x 5 grid of rays in each area. The area loses its links if fewer than a third of the rays find a floor within 128 units below the area (within 40 units if the ray of the centre finds none). The centre takes the height of the floor the grid finds if its own ray finds none, or one more than 18 units lower. The game has no such test: it moves the hull over the map."
+    implemented_at: [mapgen.sim.ground.snap_to_ground]
+    engine_check: none
+    parity_case: unguarded
+    used_by: [level0, level1, level2]
+    owner: "#4419"
   - id: collision.glass
     rule: Intact glass is see-through in the game, and breaking it is loud. The simulator blocks sight, movement and shots with intact glass at level 0. At level 1 it does so with `glass_blocks`.
     source: measured
