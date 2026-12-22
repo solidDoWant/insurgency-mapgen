@@ -468,7 +468,7 @@ def test_rules_not_used_at_level_zero_are_listed_apart_greyed_and_never_counted_
     browser: Browser, margins_site: Path
 ) -> None:
     with browser.open((margins_site / "stage-level0-1-movement.html").as_uri(), 1440, 900) as page:
-        assert "no ladders on the stock maps" in page.text(".unused")
+        assert "this run has ladder training off" in page.text(".unused")
         assert page.evaluate("document.querySelectorAll('.unused li').length") == 3
         assert page.evaluate("document.querySelectorAll('table.rules tbody tr').length") == page.evaluate(
             "document.querySelectorAll('table.rules .pill').length"
@@ -500,7 +500,8 @@ def test_a_clicked_chart_fills_the_window_with_its_labels_unclipped_and_esc_clos
         assert panel[0] > 1920 * 0.9
         assert panel[1] > 1080 * 0.9
         svg = page.evaluate(
-            "(() => { const s = document.querySelector('.chart-overlay svg'); const r = s.getBoundingClientRect();"
+            "(() => { const s = document.querySelector('.chart-overlay .plot svg');"
+            " const r = s.getBoundingClientRect();"
             " const clipped = [...s.querySelectorAll('text')].filter(t => { const b = t.getBoundingClientRect();"
             " return b.width > 0 && (b.left < r.left - 1 || b.right > r.right + 1 || b.top < 0 ||"
             " b.bottom > innerHeight); }).length;"
@@ -558,7 +559,7 @@ def test_a_tie_within_noise_reads_as_a_pass_and_a_passed_stage_that_still_trains
     (run / "stages.json").write_text(json.dumps({"stages": {NAME: entry}}), encoding="utf-8")
     site.write_site(run, tmp_path / "site")
     with browser.open((tmp_path / "site" / f"stage-{NAME}.html").as_uri(), 1440, 900) as page:
-        assert "✓ tie within noise (\u22120.020, band ±0.025)" in page.text("table.rules")
+        assert "✓ tie within noise (\u22120.007, band ±0.025)" in page.text("table.rules")
         assert "✘ fails" not in page.text("table.rules")
         assert "passed: training until it plateaus (2 of 4 checkpoints flat)" in page.text(".page-head")
         page.screenshot(1440, 900, tmp_path / "tie.png")
