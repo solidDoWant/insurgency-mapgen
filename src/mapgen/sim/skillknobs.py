@@ -23,6 +23,14 @@ DEFAULT_CONCEALMENT = Concealment()
 CALLOUT_CHANCE: Final = 0.5
 CALLOUT_DELAY: Final = 1.5
 CALLOUT_JITTER: Final = 1.5
+# The order menu's mark on an enemy (the ledger row `perception.radial_markers`). A choice, not a measurement: one
+# sighting in four is marked.
+MARK_CHANCE: Final = 0.25
+# Static reads of the server library: who gets the mark (units from the marker), the seconds between two marks of one
+# player and until the same enemy can be marked again.
+MARK_RANGE: Final = 950.0
+MARK_WAIT: Final = 1.6
+MARK_AGAIN: Final = 8.0
 # Placeholders, not measurements (the ledger row `perception.map_look`): how often a player looks at the tactical
 # map, and how long a look takes.
 MAP_PERIOD: Final = 10.0
@@ -62,6 +70,7 @@ SKILL_KNOBS: Final[tuple[SkillKnob, ...]] = (
     SkillKnob("team.callout_chance", CALLOUT_CHANCE, "chance", "perception.callout_habits"),
     SkillKnob("team.callout_delay", CALLOUT_DELAY, "seconds", "perception.callout_habits"),
     SkillKnob("team.callout_jitter", CALLOUT_JITTER, "seconds", "perception.callout_habits"),
+    SkillKnob("team.mark_chance", MARK_CHANCE, "chance", "perception.radial_markers"),
     SkillKnob("team.map_period", MAP_PERIOD, "seconds", "perception.map_look"),
     SkillKnob("team.map_look", MAP_LOOK, "seconds", "perception.map_look"),
 )
@@ -94,6 +103,9 @@ class TeamSkills:
     `callout_delay` seconds, give or take up to `callout_jitter` (uniform). The defaults are picked, not measured. A
     chance of 1 with a jitter of 0 is the exact channel: every sighting arrives after exactly the delay.
 
+    `mark_chance` is the chance that a player marks an enemy of a sighting with the order menu, after the time a callout
+    takes. The mark tells the teammates within `MARK_RANGE` the exact place of that enemy at once. 0 plays no marks.
+
     A player looks at the tactical map every `map_period` seconds (0: never) while it sees no enemy, and a look takes
     `map_look` seconds. `map_shows` is who it shows: the living players of the whole `team`, as in the game, or of the
     `squad` only.
@@ -103,6 +115,7 @@ class TeamSkills:
     callout_chance: float = CALLOUT_CHANCE
     callout_delay: float = CALLOUT_DELAY
     callout_jitter: float = CALLOUT_JITTER
+    mark_chance: float = MARK_CHANCE
     map_period: float = MAP_PERIOD
     map_look: float = MAP_LOOK
     map_shows: Literal["squad", "team"] = "team"
@@ -112,6 +125,8 @@ class TeamSkills:
             raise SettingsError(f"team.mark_noise must be a finite number of at least 0, not {self.mark_noise!r}")
         if not (math.isfinite(self.callout_chance) and 0.0 <= self.callout_chance <= 1.0):
             raise SettingsError(f"team.callout_chance must be a chance from 0 to 1, not {self.callout_chance!r}")
+        if not (math.isfinite(self.mark_chance) and 0.0 <= self.mark_chance <= 1.0):
+            raise SettingsError(f"team.mark_chance must be a chance from 0 to 1, not {self.mark_chance!r}")
         if not (math.isfinite(self.callout_delay) and self.callout_delay >= 0.0):
             raise SettingsError(f"team.callout_delay must be a finite number of at least 0, not {self.callout_delay!r}")
         if not (math.isfinite(self.callout_jitter) and 0.0 <= self.callout_jitter <= self.callout_delay):

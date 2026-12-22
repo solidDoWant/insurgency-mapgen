@@ -10,12 +10,12 @@ from typing import Any
 import numpy as np
 import pytest
 
-from mapgen.sim import ledger
+from mapgen.sim import ledger, level1env
 from mapgen.sim.healthbit import HURT, UNHURT
 from mapgen.sim.jaxsightmemory import NEVER
 from mapgen.sim.level1env import LEARNER_TEAM, Level1Env, _call_draws
 from mapgen.sim.settings import HealthNoise, PositionNoise, SettingsError
-from mapgen.sim.skillknobs import KNOB_BY_NAME, TeamSkills
+from mapgen.sim.skillknobs import KNOB_BY_NAME, MARK_RANGE, TeamSkills
 from tests.sim.test_level1_combat import MANY, _env, _set_health, only_callouts
 
 # The exact channel: every sighting arrives after exactly the delay.
@@ -222,14 +222,15 @@ def _slot_filled_after(skills: TeamSkills) -> tuple[np.ndarray, np.ndarray, list
 
 
 def test_a_missed_callout_does_not_fill_a_teammates_enemy_slot() -> None:
-    filled, heard, ages = _slot_filled_after(TeamSkills(callout_chance=0.0))
+    filled, heard, ages = _slot_filled_after(TeamSkills(callout_chance=0.0, mark_chance=0.0))
     assert (filled == -1).all()
     assert (heard == -1).all()
     assert not ages
 
 
 def test_a_callout_fills_the_enemy_slot_when_it_arrives_with_the_age_of_the_look() -> None:
-    filled, heard, ages = _slot_filled_after(TeamSkills(callout_chance=1.0, callout_delay=1.5, callout_jitter=1.0))
+    skills = TeamSkills(callout_chance=1.0, callout_delay=1.5, callout_jitter=1.0, mark_chance=0.0)
+    filled, heard, ages = _slot_filled_after(skills)
     assert np.array_equal(filled, heard)
     assert (filled >= 5).all()
     assert ages == pytest.approx(sorted(filled * 0.1), abs=0.01)
@@ -256,8 +257,8 @@ def test_the_places_of_one_sighting_are_off_by_one_error_and_the_bot_knows_its_s
         assert (env._told_tick[:, players[0], enemies[0]] == look).all()
         errors.append(env._told_position[:, players[0], enemies[0]] - 20.0 * look)
     assert np.allclose(errors[0], errors[1], atol=1e-3)
-    assert np.allclose(errors[0], 100.0 * call[2:, :, players[0]].T, atol=1e-3)
-    assert np.std(_call_draws(3, start, (4000,))[2:], axis=1) == pytest.approx(1.0, abs=0.05)
+    assert np.allclose(errors[0], 100.0 * call[2:5, :, players[0]].T, atol=1e-3)
+    assert np.std(_call_draws(3, start, (4000,))[2:5], axis=1) == pytest.approx(1.0, abs=0.05)
     # The one who saw it goes by its own eyes; the other was told, so its place is at least that uncertain.
     memory = env.batch.hook_state[env.batch.hooks.index(env._memory)]
     own_look = np.full_like(np.asarray(memory["last_tick"]), NEVER)
@@ -267,3 +268,57 @@ def test_the_places_of_one_sighting_are_off_by_one_error_and_the_bot_knows_its_s
     known = np.asarray(env.observation().enemy_uncertainty)
     assert (known[:, 1, 0] >= 100.0).all()
     assert (known[:, 0, 0] < 100.0).all()
+
+
+def _marking(env: Level1Env, sighting: range, *, away: float = 500.0) -> tuple[np.ndarray, np.ndarray]:
+    """Learner 0 sees one enemy that walks, on the ticks of `sighting` and no other, and learner 1 stands `away` units
+    beside learner 0. Returns the ticks at which the enemy was marked for learner 1 in each round, and the place it got
+    less the enemy's place then."""
+    team = np.asarray(env.batch.team)
+    players, enemy = np.flatnonzero(team == LEARNER_TEAM), int(np.flatnonzero(team != LEARNER_TEAM)[0])
+    places = np.zeros((*env._marked_tick.shape[:2], 3), np.float32)
+    places[:, players[1:], 0] = away
+    env._marked_tick[:] = NEVER
+    ticks, off = [], []
+    before = np.zeros(places.shape[:2], bool)
+    call = np.zeros((6, *places.shape[:2]))
+    call[1] = 0.5  # no jitter
+    for tick in range(sighting.start, sighting.stop + 40):
+        places[:, enemy, 1] = 10.0 * tick
+        env.batch.state["positions"] = places.copy()
+        sees = np.zeros(env._marked_tick.shape, bool)
+        sees[:, players[0], enemy] = tick in sighting
+        env._mark_enemies(tick, sees, call, before)
+        before = sees.any(axis=-1)
+        if (env._marked_tick[:, players[1], enemy] == tick).all():
+            ticks.append(tick)
+            off.append(env._marked_position[:, players[1], enemy] - places[:, enemy])
+    assert (env._marked_tick[:, players[0]] == NEVER).all()
+    return np.asarray(ticks), np.asarray(off)
+
+
+def test_a_mark_gives_the_exact_place_once_in_a_sighting_after_the_time_of_a_callout() -> None:
+    env = _env(MANY, team_skills=TeamSkills(mark_chance=1.0))
+    ticks, off = _marking(env, range(100, 130))
+    assert ticks.tolist() == [115]  # 1.5 s after the sighting began
+    assert not off.any()
+    # A sighting that is over by then gives no mark, and the same enemy gets none within 8 s.
+    assert _marking(env, range(400, 410))[0].size == 0
+    assert _marking(env, range(500, 530))[0].tolist() == [515]
+    assert _marking(env, range(570, 600))[0].size == 0  # at 585, 7 s after 515
+    assert _marking(env, range(585, 615))[0].tolist() == [600]
+
+
+def test_a_mark_reaches_only_teammates_within_950_units() -> None:
+    env = _env(MANY, team_skills=TeamSkills(mark_chance=1.0))
+    assert _marking(env, range(100, 130), away=MARK_RANGE - 1.0)[0].size == 1
+    assert _marking(env, range(300, 330), away=MARK_RANGE + 1.0)[0].size == 0
+
+
+def test_a_mark_fills_the_enemy_slot_of_a_teammate(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The learners of this map stand up to its whole length apart, and the range has a test of its own.
+    monkeypatch.setattr(level1env, "MARK_RANGE", 1e6)
+    skills = TeamSkills(callout_chance=0.0, callout_delay=0.0, callout_jitter=0.0, mark_chance=1.0)
+    filled, _, ages = _slot_filled_after(skills)
+    assert (filled == 0).all()
+    assert ages == pytest.approx([0.0] * len(ages))
