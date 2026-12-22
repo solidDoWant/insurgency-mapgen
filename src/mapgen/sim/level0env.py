@@ -3387,7 +3387,7 @@ def _picks_up(state: Level0State, learner: MotorState, use: Any, time: Any) -> A
     """Whether the bot picks up the ordered item this step: it presses `use` (`level0order.with_use`: only while the
     order after the conflict rows asks for a pickup), the item is not yet taken, the step ends within the
     search limit, and the game's use search from the bot's eye along its view finds the item (`jaxdrops._use_search`,
-    the use search of `pickup_tick`). Always False without `orders`."""
+    the use search of `pickup_tick`) with no wall, glass or grate before it. Always False without `orders`."""
     if state.picked is None or use is None:
         return jnp.bool_(False)
     order = resolved_order(state)[0]
@@ -3402,7 +3402,9 @@ def _picks_up(state: Level0State, learner: MotorState, use: Any, time: Any) -> A
     yaw, pitch = jnp.radians(learner.yaw), jnp.radians(learner.pitch)
     view = jnp.stack([jnp.cos(pitch) * jnp.cos(yaw), jnp.cos(pitch) * jnp.sin(yaw), jnp.sin(pitch)])
     eye = learner.position + jnp.array([0.0, 0.0, 1.0]) * eye_height(learner)
-    found = jaxdrops._use_search(item, eye, view, jnp.ones(1, jnp.bool_))[0][0]
+    grid = (state.hull_heights, None, state.hull_origin, state.map_id)
+    clear = ~state.has_hull | jaxdrops.hand_reaches(grid, eye[None], item)[0]
+    found = jaxdrops._use_search(item, eye, view, clear)[0][0]
     return use & ~state.picked & (time <= state.pickup_search + SLACK) & found
 
 

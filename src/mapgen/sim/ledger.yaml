@@ -1872,9 +1872,9 @@ rows:
     used_by: [level1, level2]
     owner: "#3921"
   - id: w60.pickup_search
-    rule: "A pickup finds an item by the game's use search: the view ray (96 units) hits its box, or it is within 74 units and 0.82 of the view."
+    rule: "A pickup finds an item by the game's use search: the view ray (96 units) hits its box, or it is within 74 units and 0.82 of the view. Walls, glass and grates stop it: one line, to the nearest point or to the centre of the item, must be clear."
     source: model_choice
-    value: "measured, fits all 54 aim cells. The near range and the box size are fitted, not read."
+    value: "measured, fits all 54 aim cells. The near range and the box size are fitted, not read. What stops the line is a static read of `CINSPlayer::FindUseEntity` (mask 0x200608b). The line is read from the hull field, which also has the player clip: that stops no hand in the game. The stages with no hull field have only the sight between areas."
     implemented_at: [mapgen.sim.jaxdrops.use_pick]
     engine_check: none
     parity_case: pickup_search

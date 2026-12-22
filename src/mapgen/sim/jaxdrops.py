@@ -35,8 +35,8 @@ The rules:
   match, the nearer hit wins, and among near matches the one nearest the view wins. So the item behind the
   agent, or off to the side at 64 units, is not taken however near, and one standing close can look away by
   35 degrees. `NEAR_AIM_RANGE` and the box size are fitted, not read (see their comments).
-  `blocked`, a caller's agents x items array, marks an item with a wall between it and the eye: it is no
-  candidate.
+  `blocked`, a caller's agents x items array, marks an item with no clear line from the eye (`hand_reaches`): it is
+  no candidate.
 * A picked-up firearm goes into its own slot (`CarryRules.slot`, from the theater), and the agent always has it in hand
   afterwards. With room in the slot nothing drops, and the gun that was in hand is put away. In a full slot one gun of
   that slot drops: the one in hand if it is of that slot, else the last one of the list. If the slot is still full (it
@@ -58,12 +58,14 @@ The slot rules are a static read of the server library: ``CINSWeapon::CanBeDropp
 
 from __future__ import annotations
 
+import math
 from typing import Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim.hullfield import CELL, _extent, _heights
 from mapgen.sim.jaxguns import NONE, put_away
 
 FREE: Final = 0
@@ -438,6 +440,41 @@ def view_directions(view: Any) -> tuple[Any, Any]:
     return jnp.stack([flat * jnp.cos(yaw), flat * jnp.sin(yaw), jnp.sin(pitch)], axis=-1), has
 
 
+def hand_reaches(grid: tuple[Any, ...], eyes: Any, items: ItemTables) -> jax.Array:
+    """A x capacity: whether the use search has a clear line from each eye (A x 3) to each item, in the hull field
+    `grid` (as `hullfield.hull_sight` takes it). The game traces to the nearest point of the item's box, then to its
+    centre, and one clear line is enough. The trace stops at glass and at grates as well as at walls, and so does a
+    body, so the field of the hull has all three. It also has the player clip, which does not stop the game's trace.
+
+    A cell of the field holds one height for `CELL` units of ground, so a floor blocks a line only when it rises more
+    than half a cell above it, and the last cell before the item does not count: an item can lie against a wall. An
+    item farther away than the search goes is not reached."""
+    floors, free, origin = grid[:3]
+    nx, ny = _extent(floors)
+    half = jnp.asarray(ITEM_HALF_SIZE, jnp.float32)
+    centre = items.pos + jnp.asarray([0.0, 0.0, ITEM_CENTRE_HEIGHT], jnp.float32)
+    eye = eyes[:, None]
+    ends = jnp.stack(
+        [jnp.clip(eye, centre - half, centre + half), jnp.broadcast_to(centre, (len(eyes), *centre.shape))]
+    )
+    line = ends - eye
+    length = jnp.linalg.norm(line, axis=-1)
+    longest = PICKUP_REACH + float(np.linalg.norm(ITEM_HALF_SIZE)) + RAY_TOLERANCE
+    samples = math.ceil(longest / CELL) + 1
+    share = (jnp.arange(samples, dtype=jnp.float32) + 1.0) / (samples + 1.0)
+    points = eye[..., None, :] + line[..., None, :] * share[:, None]
+    cell = jnp.round((points[..., :2] - origin[:2]) / CELL).astype(jnp.int32)
+    i, j = jnp.clip(cell[..., 0], 0, nx - 1), jnp.clip(cell[..., 1], 0, ny - 1)
+    inside = (cell[..., 0] == i) & (cell[..., 1] == j)
+    f, room = _heights(floors, free, (i, j) if len(grid) == 3 else (grid[3], i, j), origin)
+    z = points[..., 2:]
+    # A cell with no floor at all is not read as a wall, as in `hullfield.hull_sight`.
+    solid = ~jnp.any((f - CELL / 2 <= z) & (z <= f + room), axis=-1) & jnp.any(jnp.isfinite(f), axis=-1) & inside
+    solid &= length[..., None] * (1.0 - share) > CELL
+    result: jax.Array = ((length <= longest) & ~solid.any(axis=-1)).any(axis=0)
+    return result
+
+
 def items_in_sight(sees_area: Any, area: Any, item_area: Any) -> Any:
     """... x A x capacity: whether the eye of each agent (its area index in `area`, ... x A) sees each item (its area
     index in `item_area`, ... x capacity) by the engine's sight test between areas, `sees_area`. An item in the
@@ -468,13 +505,15 @@ def play_tick(
     want: Any,
     draw: Any,
     sees_area: Any,
+    hull: tuple[Any, ...] | None = None,
     rules: CarryRules | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], Any, Any, Any]:
     """One tick of drops and pickups for one round, on the item state of `initial_items` (`own`, without the round
     axis). The agents alive last tick and dead now (`alive`) drop at their positions; then the agents in `want` that
     are alive and `live` (the round is played) use, from `eyes` along `view` (A x 2 degrees, after the turn
-    limits). `draw` is the draw time of each gun of the catalogue in seconds. An item is hidden from an eye when the
-    area of the eye does not see the area of the item in `sees_area`, the engine's sight test between areas. Returns
+    limits). `draw` is the draw time of each gun of the catalogue in seconds. An item is out of reach
+    when no line of `hand_reaches` in the hull field `hull` is clear. A caller with no field has only the engine's
+    sight test between areas, `sees_area`, which knows no wall inside an area and sees through glass. Returns
     the item state, the gun state, the grenade counts after the drops, the grenades each agent picked up (same shape
     as `grenades`) and the kind of the item each agent took (-1 for none)."""
     items = ItemTables(*(own[ITEM + name] for name in ItemTables._fields))
@@ -483,7 +522,7 @@ def play_tick(
     items, g, kept = drop_on_death(items, g, grenades, positions, died, rules=rules)
     item_area = _areas_of(items, start, own[ITEM + "area"], positions, area)
     directions, has_view = view_directions(view)
-    blocked = ~items_in_sight(sees_area, area, item_area)
+    blocked = ~(items_in_sight(sees_area, area, item_area) if hull is None else hand_reaches(hull, eyes, items))
     before = items
     items, g, got, taken = pickup_taking(
         items,
@@ -527,6 +566,7 @@ __all__ = [
     "CarryRules",
     "ItemTables",
     "drop_on_death",
+    "hand_reaches",
     "initial_items",
     "items_in_sight",
     "no_items",

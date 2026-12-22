@@ -6,20 +6,24 @@ import math
 from dataclasses import replace
 from typing import Any
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import EYE_HEIGHT
 from mapgen.sim.guns import Gun
+from mapgen.sim.hullfield import HullField, build_field, mesh_triangles
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
-from mapgen.sim.jaxdrops import FIREARM, FREE
+from mapgen.sim.jaxdrops import FIREARM, FREE, hand_reaches, no_items
 from mapgen.sim.level1env import Level1Config, Level1Env
 from mapgen.sim.level1items import POSITION_SCALE
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from tests.sim.jax_support import ATTACK, DEFEND
 from tests.sim.support import with_rays_like_nav
+from tests.sim.test_hull_clip import _box_mesh
 from tests.sim.test_level1env import _region_map, _tables
 
 RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty=3.0, rack=0.0)
@@ -53,7 +57,9 @@ def _micro_map(*, wall: bool) -> SimMap:
     )
 
 
-def _batch(*, wall: bool = False, time_limit: float = 40.0, spawn_drops: bool = False) -> JaxBatch:
+def _batch(
+    *, wall: bool = False, time_limit: float = 40.0, spawn_drops: bool = False, field: HullField | None = None
+) -> JaxBatch:
     """Agent 0 (a rifle) at the centre of area 1 and agent 1 (a pistol) at the centre of area 2; nobody shoots."""
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((2,),))]
     engagement = JaxEngagement(
@@ -72,6 +78,7 @@ def _batch(*, wall: bool = False, time_limit: float = 40.0, spawn_drops: bool = 
         time_limit=time_limit,
         hooks=(engagement,),
         ends_on_arrival=False,
+        hull_field=field,
     )
     # The view of each agent after the turn limits, as level 0 publishes it; NaN: no view yet.
     batch.state["view"] = np.full((1, 2, 2), np.nan, np.float32)
@@ -160,6 +167,33 @@ def test_a_wall_between_the_eye_and_the_gun_blocks_the_pickup() -> None:
     _aim_and_use(batch, where)
     assert _held_gun(batch) == 0
     assert int(_items(batch)["gun"][np.flatnonzero(_items(batch)["kind"] == FIREARM)[0]]) == 1
+
+
+@pytest.mark.parametrize(("barrier", "taken"), [("open", 1), ("wall", 0), ("pane", 0), ("grate", 0)])
+def test_what_stands_between_two_areas_that_see_each_other_blocks_the_pickup(barrier: str, taken: int) -> None:
+    floor, across = (-200.0, -200.0, -20.0, 300.0, 300.0, 0.0), (36.0, -200.0, 0.0, 44.0, 300.0, 200.0)
+    mesh = _box_mesh([floor] if barrier == "open" else [floor, across])
+    marked = np.arange(len(mesh.faces)) >= len(_box_mesh([floor]).faces)
+    marks: Any = {"pane": {"glass_faces": marked, "pane_faces": marked}, "grate": {"grate_faces": marked}}
+    mesh = CollisionMesh(mesh.vertices, mesh.faces, **marks.get(barrier, {}))
+    field = build_field(mesh_triangles(mesh), np.array([-150.0, -150.0, 250.0, 250.0]), (-40.0, 300.0))
+    batch = _batch(field=field)
+    where = _kill_agent_1(batch)
+    _aim_and_use(batch, where)
+    assert _held_gun(batch) == taken
+
+
+def test_a_gun_against_a_wall_or_up_a_slope_is_in_reach() -> None:
+    floor = (-200.0, -200.0, -20.0, 300.0, 300.0, 0.0)
+    wall = (68.0, -200.0, 0.0, 80.0, 300.0, 200.0)
+    steps = [(20.0 + 8.0 * k, -200.0, -20.0, 300.0, 300.0, 4.0 * k) for k in range(6)]
+    for boxes, at in (([floor, wall], (64.0, 50.0, 0.0)), ([floor, *steps], (64.0, 50.0, 20.0))):
+        extent, heights = np.array([-150.0, -150.0, 250.0, 250.0]), (-40.0, 300.0)
+        field = build_field(mesh_triangles(_box_mesh(boxes)), extent, heights)
+        items = no_items()
+        items = items._replace(kind=items.kind.at[0].set(FIREARM), pos=items.pos.at[0].set(jnp.asarray(at)))
+        grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+        assert bool(hand_reaches(grid, jnp.array([[4.0, 50.0, EYE_HEIGHT]]), items)[0, 0])
 
 
 def _level1_env(*, drops: bool) -> Level1Env:
