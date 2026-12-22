@@ -14,7 +14,7 @@ from mapgen.sim import aimexam, fingerprint, grenadeenv, grenadestage, level0env
 from mapgen.sim import level0orderinput as oi
 from mapgen.sim.curriculum import LEVEL0_MOVEMENT
 from mapgen.sim.curriculum_trainer import CurriculumError, CurriculumTrainer
-from mapgen.sim.explosive_use import KINDS
+from mapgen.sim.explosive_use import ALL_KINDS
 from mapgen.sim.jaxmotor import PEEK, PEEK_OFFSET, PIE_CORNER, _primitive_position, look_at
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.movement import RUN_SPEED
@@ -109,7 +109,9 @@ def test_the_grenade_stage_input_carries_each_throws_order() -> None:
     assert ordered.shape[1] == plain.shape[1] + ORDER_FEATURES
     np.testing.assert_array_equal(ordered[:, : plain.shape[1]], plain)
     kinds = np.asarray(grenadestage.throw_orders(ep).throw_kind)
-    assert kinds.tolist() == [KINDS.index(grenadeenv.GRENADES[g]) for g in np.asarray(ep.grenade)]
+    assert kinds.tolist() == [grenadestage.ORDER_KINDS[g] for g in np.asarray(ep.grenade)]
+    named = {grenadeenv.GRENADES[g]: ALL_KINDS[k] for g, k in zip(np.asarray(ep.grenade), kinds, strict=True)}
+    assert named == {**{k: k for k in ("frag", "smoke", "flash", "incendiary", "c4")}, "molotov": "fire"}
 
 
 def test_a_throw_goes_to_its_area_while_the_order_aims_elsewhere_or_nowhere() -> None:

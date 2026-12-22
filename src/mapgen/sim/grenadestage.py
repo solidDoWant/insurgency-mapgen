@@ -12,10 +12,10 @@ trained the earlier sub-stages; the checkpoint of this stage holds the trunk and
 sub-stages never change here.
 
 The reward counts outcomes only: the share of a frag's damage or a flash's blindness that reaches the target, and how
-near a smoke goes off. The seconds the grenade lies
+near a smoke or a fire goes off and a charge comes to lie. The seconds the grenade lies
 on the ground cost nothing themselves. A target that has the time runs off, so the blast then reaches it less.
-Training is a policy gradient with the mean reward of the batch as the baseline. Throws of the six kinds (frag, smoke
-and flash, open and over cover) come in turn.
+Training is a policy gradient with the mean reward of the batch as the baseline. Throws of every kind that a hand
+throws (`grenadeenv.ENTITIES`), open and over cover, come in turn.
 
 The exam throws the greedy policy (the mean action) and the scripted thrower on the same throws of the training and
 hold-out maps. For each kind it gates the share of throws that reach the target and the mean distance of the
@@ -40,8 +40,8 @@ from mapgen.sim import episodetable, fingerprint, grenadeenv, grenadeexam, level
 from mapgen.sim.curriculum import LEVEL0_GRENADES
 from mapgen.sim.episodetable import Table
 from mapgen.sim.examcache import ScriptedReference, stage_context
-from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
-from mapgen.sim.grenadeenv import GEOMETRIES, GRENADES, Action, Episode, scripted_policy
+from mapgen.sim.explosive_use import ALL_KINDS, DEFAULT_DEFINITIONS
+from mapgen.sim.grenadeenv import ENTITIES, GEOMETRIES, GRENADES, Action, Episode, scripted_policy
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.movement import RUN_SPEED, WALK_SPEED
 from mapgen.sim.settings import EXAM_LIGHT
@@ -56,6 +56,9 @@ from mapgen.sim.trainer import (
 )
 
 ACTIONS = 4
+# The kind of the order (`explosive_use.ALL_KINDS`) for each of `GRENADES`: the one with the same explosive.
+_KIND_OF = {entity: ALL_KINDS.index(kind) for kind, entity in DEFAULT_DEFINITIONS.items()}
+ORDER_KINDS = tuple(_KIND_OF[ENTITIES[name]] for name in GRENADES)
 THROW_FEATURES = 3 + len(GRENADES) + len(GEOMETRIES)
 YAW_SCALE, PITCH_SCALE, PITCH_OFFSET = 0.5, 0.5, 0.3
 COOK_SCALE, COOK_OFFSET = 2.5, 2.5
@@ -71,7 +74,7 @@ def throw_orders(ep: Episode) -> Any:
     throw, so half of the throws have no aim point and half one somewhere else: a network that throws at the aim point
     misses. Half come with a walk and half with a run. All of it follows from the distance, so the same throw always
     has the same order."""
-    kinds = np.asarray([EXPLOSIVE_KINDS.index(name) for name in GRENADES])[np.asarray(ep.grenade)]
+    kinds = np.asarray(ORDER_KINDS)[np.asarray(ep.grenade)]
     distance = np.asarray(ep.distance)
     runs, aims = np.floor(distance) % 2 == 1, np.floor(distance / 2.0) % 2 == 1
     away, around = AIM_NEAREST + distance * 7.3 % AIM_SPAN, distance * 2.4
