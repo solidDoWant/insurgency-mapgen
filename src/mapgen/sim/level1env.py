@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Final, Literal, NamedTuple, cast
 
 import jax
@@ -260,8 +260,9 @@ class Level1Config:
     # scripted bot keeps the chest.
     combat: bool = True
     settings: GameSettings = ROUND_SERVER
-    # When set, the observation has the seconds since the last hit too (`HealthNoise`). The health is one bit anyway.
-    health_noise: HealthNoise | None = None
+    # The seconds since the last hit while its flash shows (`HealthNoise`), as every player sees it; None: no flash. The
+    # health is one bit anyway.
+    health_noise: HealthNoise | None = field(default_factory=HealthNoise)
     # The skill knobs of what teammates tell each other: the noise on a marked position, and whether and how late a
     # sighting is called out (`mapgen.sim.skillknobs.TeamSkills`). By default some sightings are never called out.
     team_skills: TeamSkills = DEFAULT_TEAM_SKILLS

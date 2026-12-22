@@ -433,7 +433,7 @@ def _set_health(env: Level1Env, agent: int, value: float) -> None:
 
 
 def test_with_the_health_noise_off_a_bot_reads_only_whether_it_is_hurt_with_age_zero() -> None:
-    env = _env(MANY)
+    env = _env(MANY, health_noise=None)
     env.play(None, seconds=2.0)
     _set_health(env, 0, 60.0)
     env.step(None)
@@ -655,7 +655,7 @@ def test_a_hit_mark_keeps_its_direction_when_the_player_turns_and_moves() -> Non
 def test_a_hit_mark_ends_after_its_time_with_the_default_settings() -> None:
     env = _env(MANY)
     env.play(None, seconds=3.0)
-    last = round(HealthNoise().mark / TICK)
+    last = round(1.0 / TICK)  # `cl_hud_damageindicator_time`
     _struck(env, 1, offset=(-100.0, 0.0), view_degrees=90.0, tick_back=last)
     assert np.allclose(_mark(env)[:, 1], (-1.0, 0.0), atol=1e-6)
     _struck(env, 1, offset=(-100.0, 0.0), view_degrees=90.0, tick_back=last + 1)
@@ -764,8 +764,8 @@ def test_the_kit_switch_off_leaves_the_kit_fields_empty() -> None:
     assert obs.enemy_kit is None
 
 
-def test_with_the_health_noise_on_a_bot_reads_the_hurt_bit_and_the_flash_of_a_hit() -> None:
-    env = _env(MANY, **NOISY)
+def test_a_bot_reads_the_hurt_bit_and_the_flash_of_a_hit_with_the_default_settings() -> None:
+    env = _env(MANY)
     env.play(None, seconds=1.0)
     obs = env.observation()
     assert (np.asarray(obs.health)[:, 0] == 100.0).all()
@@ -775,9 +775,12 @@ def test_with_the_health_noise_on_a_bot_reads_the_hurt_bit_and_the_flash_of_a_hi
     obs = env.observation()
     assert (np.asarray(obs.health)[:, 0] == HURT).all()
     assert (np.asarray(obs.health_age)[:, 0] > 0.0).all()
-    assert (np.asarray(obs.health_age)[:, 0] <= HealthNoise().flash).all()
+    # Measured: the flash is there within 40 ms, so in the first step, and fades in about 0.5 s.
+    assert (np.asarray(obs.health_age)[:, 0] <= TICK + 1e-6).all()
     assert (np.asarray(obs.health_age)[:, 1] == 0.0).all()
-    env.play(None, seconds=HealthNoise().flash + 0.5)
+    env.play(None, seconds=0.4)
+    assert (np.asarray(env.observation().health_age)[:, 0] > 0.0).all()
+    env.play(None, seconds=0.2)
     obs = env.observation()
     assert (np.asarray(obs.health)[:, 0] == HURT).all()
     assert (np.asarray(obs.health_age) == 0.0).all()

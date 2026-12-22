@@ -26,6 +26,8 @@ tests/sim/test_lean.py::test_a_full_lean_moves_the_shot_start_and_head_by_the_me
 tests/sim/test_level0_launcher.py::test_putting_the_at4_away_after_a_shot_takes_its_after_fire_holster_plus_the_played_weapons_draw: "operator puppet measurement: the AT4 holsters in 1.29 s after a shot"
 tests/sim/test_level0_recoil.py::test_a_held_burst_is_as_wide_as_the_engine_measured: "the spread of held bursts measured in the game, stated in the test"
 tests/sim/test_level0_recoil.py::test_held_fire_climbs_as_far_as_the_client_measured: "the climb of held fire in a real client over the sum of the kicks: m249 1.43, m4a1 1.74"
+tests/sim/test_level1_combat.py::test_a_bot_reads_the_hurt_bit_and_the_flash_of_a_hit_with_the_default_settings: "measured in the live client: the flash starts within 40 ms and fades in about 0.5 s"
+tests/sim/test_level1_combat.py::test_a_hit_mark_ends_after_its_time_with_the_default_settings: "static read of the default of `cl_hud_damageindicator_time`: 1"
 tests/sim/test_level_bullets.py::test_the_spread_of_the_m4a1_is_the_one_measured_on_a_wall: "`aim_range_suppressed` rows of the golden file: 0.089 degrees on each axis"
 tests/sim/test_measured_reload_conflicts.py::test_a_cancelled_reload_stops_at_once_and_loads_nothing: "operator puppet measurement: a throw pressed during a reload cancels it at once and the clip keeps its count"
 tests/sim/test_melee.py::test_the_motor_hits_up_to_the_reach_and_not_past_it: "the theater knife range 75 and damage 60, and the read swing box"

@@ -857,9 +857,9 @@ rows:
   - id: perception.hit_flash
     rule: A player that is hit sees a full-screen colour flash. It starts within 40 ms, fades in about 0.5 s and is the same size for 5 to 50 damage.
     source: measured
-    value: "40 ms start, 0.5 s fade. The level-1 curriculum page still says this line is pending. Off by default. A level-1 run turns it on with `health_noise` in its `level1:` mapping. The direction mark of a hit is the row `perception.hit_marks` and does not need the setting."
+    value: "40 ms start, 0.5 s fade. A bot decides every 0.1 s, so it reads the flash from the first step after the hit. On by default. A level-1 run changes it with `health_noise` in its `level1:` mapping. The direction mark of a hit is the row `perception.hit_marks` and does not need the setting."
     implemented_at: [mapgen.sim.settings.HealthNoise]
-    engine_check: none
+    engine_check: tests/sim/test_level1_combat.py::test_a_bot_reads_the_hurt_bit_and_the_flash_of_a_hit_with_the_default_settings
     parity_case: none
     used_by: [level1]
     owner: "#3953"
@@ -868,7 +868,7 @@ rows:
     source: engine
     value: "1 s, the client default of `cl_hud_damageindicator_time`. Level 1 reads the quarter of the view (front, left, right, behind) as a direction in the map frame, fixed at the hit. An older version of this row said 15 s for radial damage markers and 10 s for the attack waypoint, with no source; neither is played."
     implemented_at: [mapgen.sim.level1env.MARK_SECONDS]
-    engine_check: none
+    engine_check: tests/sim/test_level1_combat.py::test_a_hit_mark_ends_after_its_time_with_the_default_settings
     parity_case: none
     used_by: [level1]
     owner: "#4399"
@@ -1712,7 +1712,7 @@ rows:
   - id: perception.kill_feed_time
     rule: "A line of the kill feed stays for 6 s."
     source: engine
-    value: "Not played: nothing reads `CHANNELS.kill_feed_show`. A bot knows the new enemy count from the death on, for good."
+    value: "Not played, because a bot needs no feed: it reads the live teammates and the number of live enemies at every step, and these hold for good what a line shows for 6 s. It does not read who killed whom, or with what (`perception.kill_feed`). Nothing reads `CHANNELS.kill_feed_show`."
     implemented_at: []
     engine_check: none
     parity_case: none
