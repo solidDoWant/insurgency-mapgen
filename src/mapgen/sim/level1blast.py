@@ -15,9 +15,9 @@ policy used the row does not matter.
 The damage is what the blast took off each victim (`command_damage` of the explosives hook; a death takes the health
 left). Units are health points. Friendly damage is the damage to teammates of the thrower other than the thrower. A
 throw is a thrown grenade that goes off as a blast (`jaxexplosives.blasting`): smoke and flash are not, as they do no
-damage. A fire grenade is one by the hit it does as it goes off. The friendly damage of a grenade counts only when the
-grenade is a counted throw: one that goes off in the hand, before it landed, is no throw, and its damage to teammates
-is left out. Launcher rounds, dud hits included, are no throws and add no friendly damage.
+damage. A fire grenade is not one either: what it does is burn damage. The friendly damage of a grenade counts only when
+the grenade is a counted throw: one that goes off in the hand, before it landed, is no throw, and its damage to
+teammates is left out. Launcher rounds, dud hits included, are no throws and add no friendly damage.
 
 Two things the tally does on purpose: damage a bot does to itself counts as unperceived (a bot cannot have been told
 of its own grenade in time), and the tally uses the full seen and heard masks of the env, not only the 4 + 4 slots the
@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Final
 
 import numpy as np
 
-from mapgen.sim.explosive_use import C4
+from mapgen.sim.explosive_use import C4, FIRE, INCENDIARY
 from mapgen.sim.jaxexplosives import NO_CHARGE, blasting
 
 if TYPE_CHECKING:
@@ -100,7 +100,8 @@ class BlastWatch:
         self._first = np.where(told & (self._first == _NEVER), tick, self._first)
         radius = np.asarray(env._grenade_hook()[0]._radius)
         mine = np.asarray(env.batch.team)[world["thrower"]] == self.team
-        counted = fresh & (blasting(np, world["kind"], radius) | (world["kind"] == C4)) & mine
+        blasts = blasting(np, world["kind"], radius) & ~np.isin(world["kind"], (FIRE, INCENDIARY))
+        counted = fresh & (blasts | (world["kind"] == C4)) & mine
         if env._grenade_hook()[0].features.c4:
             # A charge is counted when it lands, in its thrower's slot, not when it goes off.
             counted[:, env._grenade_hook()[0].charge_slot] = False

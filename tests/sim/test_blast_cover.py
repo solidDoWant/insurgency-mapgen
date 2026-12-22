@@ -24,6 +24,7 @@ from mapgen.sim.explosive_use import (
     ExplosiveFeatures,
 )
 from mapgen.sim.flash import MAX_ALPHA
+from mapgen.sim.flashlines import CORNER_SHARE
 from mapgen.sim.jaxbatch import DeviceState, JaxBatch, device_tree
 from mapgen.sim.jaxexplosives import BODY_SHARE, JaxExplosives
 from tests.sim.test_explosive_use import NO_WALL
@@ -42,10 +43,11 @@ GOLDEN = {row["name"]: row for row in json.loads(GOLDEN_FILE.read_text(encoding=
 
 @functools.cache
 def _started(
-    boxes: tuple[tuple[float, ...], ...], victims: int, team: int
+    boxes: tuple[tuple[float, ...], ...], victims: int, team: int, glass: bool
 ) -> tuple[JaxBatch, dict[str, Any], dict[str, Any]]:
     """The strip of nav areas with `boxes` on it after its first tick, and its state and hook state then. The thrower,
-    agent 0, stands at its far end. The compiled steps serve every test on the same world."""
+    agent 0, stands at its far end. With `glass` the boxes are of glass. The compiled
+    steps serve every test on the same world."""
     sim = _strip()
     agents = [AgentSpec(THROWER, ((5,),))] + [AgentSpec(team, ((0,),))] * victims
     hook = JaxExplosives(
@@ -55,7 +57,7 @@ def _started(
         features=ON,
         policy_throws=True,
     )
-    field = _field(list(boxes))
+    field = _field(list(boxes), glass=glass)
     batch = JaxBatch(
         sim, agents, seed=1, rounds=1, time_limit=60.0, hooks=(hook,), hull_field=field, ends_on_arrival=False
     )
@@ -86,9 +88,10 @@ def _hurt(
     boxes: Sequence[tuple[float, ...]] | None = None,
     ticks: int = 1,
     team: int = ENEMY,
+    glass: bool = False,
 ) -> tuple[JaxBatch, list[list[float]]]:
     """What each victim (x, y, stance) has lost after each tick from the blast on, and the batch."""
-    batch, began, own = _started(tuple(boxes or ()), len(victims), team)
+    batch, began, own = _started(tuple(boxes or ()), len(victims), team, glass)
     batch.tick, batch.state, batch.hook_state[0] = 1, DeviceState(dict(began)), DeviceState(dict(own))
     state = batch.state
     positions, crouched = np.array(state["positions"]), np.zeros((1, len(victims) + 1), bool)
@@ -145,6 +148,55 @@ def test_a_wall_takes_a_quarter_of_a_frag_from_an_eye_within_40_units_and_all_fr
         assert behind == pytest.approx(open_line * share, rel=1e-4)
     # Every wall stops a fire.
     assert _hurt([(34.0, 0.0, PRONE)], FIRE, (0.0, 0.0, 0.0), boxes=wall)[1][0][0] == 0.0
+
+
+def test_a_pane_stops_a_blast_and_a_fire_and_lets_a_flash_through() -> None:
+    pane = [(60.0, -100.0, 0.0, 64.0, 100.0, 200.0)]
+    victim, at = [(150.0, 0.0, STAND)], (0.0, 0.0, 0.0)
+    for kind in (FRAG, FIRE):
+        assert _hurt(victim, kind, at)[1][0][0] > 0.0
+        assert _hurt(victim, kind, at, boxes=pane, glass=True)[1][0][0] == 0.0
+    behind, clear, walled = (
+        _flashed(_hurt(victim, FLASH, at, boxes=boxes, glass=glass)[0])
+        for boxes, glass in ((pane, True), ([], False), (pane, False))
+    )
+    assert behind == clear > 0
+    assert walled == 0
+
+
+def _flashed(batch: JaxBatch) -> int:
+    """The ticks that the first victim is blind."""
+    return int(np.asarray(batch.state["blind_ticks"])[0, 1])
+
+
+# Between a flash at x 0 and a player at x 150: past one side of it, over it, past both sides, and none of these.
+@pytest.mark.parametrize(
+    ("wall", "points"),
+    [
+        ((60.0, -100.0, 0.0, 76.0, 30.0, 200.0), 1),
+        ((60.0, -100.0, 0.0, 76.0, 100.0, 50.0), 1),
+        ((60.0, -20.0, 0.0, 76.0, 20.0, 200.0), 2),
+        ((60.0, -100.0, 0.0, 76.0, 100.0, 200.0), 0),
+    ],
+)
+def test_a_flash_reaches_round_an_edge_for_a_sixth_of_its_time_by_each_point(
+    wall: tuple[float, ...], points: int
+) -> None:
+    victim, at = [(150.0, 0.0, STAND)], (0.0, 0.0, 0.0)
+    full = _hurt(victim, FLASH, at)[0]
+    batch = _hurt(victim, FLASH, at, boxes=[wall])[0]
+    assert _flashed(batch) == pytest.approx(CORNER_SHARE * points * _flashed(full), abs=1.0)
+    # The strength stays that of the whole flash.
+    peak = [float(np.asarray(b.state["blind_peak"])[0, 1]) for b in (full, batch)]
+    assert peak[1] == (peak[0] if points else 0.0)
+
+
+def test_another_player_on_the_line_hides_a_flash_but_for_the_points_beside_it() -> None:
+    far, at = (300.0, 0.0, STAND), (0.0, 0.0, 0.0)
+    full = _flashed(_hurt([far, (150.0, 90.0, STAND)], FLASH, at)[0])
+    behind = _flashed(_hurt([far, (150.0, 0.0, STAND)], FLASH, at)[0])
+    # Both sides see past the other player. The line from above meets it.
+    assert behind == pytest.approx(2 * CORNER_SHARE * full, abs=1.0)
 
 
 def test_another_player_on_the_line_takes_a_share_off_and_one_beside_it_does_not() -> None:

@@ -10,6 +10,9 @@ displacement with no hull collision stops a view, whatever the mover does with i
   solid thinner than a box fills the one box it lies in.
 - A displacement is an open sheet. It fills every box that it touches, so no line gets from above it to below it.
 
+Glass, fences and grates fill no box: people see through them. Glass is kept apart (`SightField.glass`), because it
+stops a blast.
+
 A line is clear when none of the boxes at its sample points is solid. A sample reads one 32-bit word. Outside the
 grid every place is open."""
 
@@ -40,17 +43,41 @@ class SightFieldError(ValueError):
 @dataclass(frozen=True)
 class SightField:
     """`solid` (nx x ny x words, 32-bit): bit b of word w is the box number 32 w + b from the bottom.
-    `origin` (4): the x and y of the middle of cell (0, 0), the height of the bottom, and the side of a cell."""
+    `origin` (4): the x and y of the middle of cell (0, 0), the height of the bottom, and the side of a cell. `glass`
+    holds the boxes of the glass in the same form, which `solid` leaves out: None when there is none."""
 
     solid: npt.NDArray[np.uint32]
     origin: npt.NDArray[np.float32]
+    glass: npt.NDArray[np.uint32] | None = None
 
 
 def build_sight_field(
     triangles: MeshTriangles, box: npt.NDArray[np.float64], z_span: tuple[float, float], cell: float = CELL
 ) -> SightField:
     """The field over `box` (min x, min y, max x, max y) and the heights of `z_span`."""
-    view = hullfield.sight_triangles(triangles)
+    solid, origin = _solid_boxes(hullfield.sight_triangles(triangles), box, z_span, cell)
+    glass = _glass_triangles(triangles, box, z_span)
+    return SightField(solid, origin, None if glass is None else _solid_boxes(glass, box, z_span, cell)[0])
+
+
+def _glass_triangles(
+    triangles: MeshTriangles, box: npt.NDArray[np.float64], z_span: tuple[float, float]
+) -> MeshTriangles | None:
+    """The glass of the mesh of `triangles` when any of it reaches into the field."""
+    mesh = triangles.mesh
+    if mesh is None or not mesh.glass_faces.any():
+        return None
+    tri = np.asarray(mesh.vertices, np.float64)[np.asarray(mesh.faces)[mesh.glass_faces]]
+    low, high = tri.min(axis=1), tri.max(axis=1)
+    if not ((high >= [*box[:2], z_span[0]]) & (low <= [*box[2:], z_span[1]])).all(axis=1).any():
+        return None
+    return MeshTriangles(tri, low, high, np.zeros(len(tri), np.bool_), mesh=None, clip=False)
+
+
+def _solid_boxes(
+    view: MeshTriangles, box: npt.NDArray[np.float64], z_span: tuple[float, float], cell: float
+) -> tuple[npt.NDArray[np.uint32], npt.NDArray[np.float32]]:
+    """The `solid` and `origin` of the field of the faces `view`."""
     boxes = math.ceil((z_span[1] - z_span[0]) / RISE)
     words = math.ceil(boxes / _WORD)
     bottom = float(z_span[0])
@@ -68,7 +95,7 @@ def build_sight_field(
     last = np.concatenate([last, np.floor((sheets.high - bottom) / RISE).astype(np.int64)])
     solid = _filled(rays, first, last, hits.nx * hits.ny, words)
     origin = np.array([*hits.origin, bottom, cell], np.float32)
-    return SightField(solid.reshape(hits.nx, hits.ny, words), origin)
+    return solid.reshape(hits.nx, hits.ny, words), origin
 
 
 def _filled(
@@ -124,10 +151,28 @@ def grid_of(field: HullField) -> tuple[jax.Array, jax.Array]:
     return jnp.asarray(field.sight.solid), jnp.asarray(field.sight.origin)
 
 
+def blast_grid_of(field: HullField) -> tuple[jax.Array, jax.Array]:
+    """`grid_of` with the glass as solid: what stops a blast."""
+    solid, origin = grid_of(field)
+    assert field.sight is not None
+    glass = field.sight.glass
+    return solid if glass is None else solid | jnp.asarray(glass), origin
+
+
 def line_clear(grid: tuple[Any, ...], eye: Any, other: Any) -> jax.Array:
     """`lines_clear` for one line, between two points (3)."""
     result: jax.Array = lines_clear(grid, eye, other[None])[0]
     return result
 
 
-__all__ = ["CELL", "RISE", "SightField", "SightFieldError", "build_sight_field", "grid_of", "line_clear", "lines_clear"]
+__all__ = [
+    "CELL",
+    "RISE",
+    "SightField",
+    "SightFieldError",
+    "blast_grid_of",
+    "build_sight_field",
+    "grid_of",
+    "line_clear",
+    "lines_clear",
+]

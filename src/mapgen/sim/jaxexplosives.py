@@ -80,6 +80,7 @@ from mapgen.sim.fire import (
     flame_places,
 )
 from mapgen.sim.flash import FLASH_RADIUS
+from mapgen.sim.flashlines import flash_shares
 from mapgen.sim.grenadeenv import (
     BLAST_RISE,
     BODY_SHARE,
@@ -359,11 +360,11 @@ class JaxExplosives(ExplosiveSettings):
         self, batch: JaxBatch, needed: Any, points: Any, kinds: Any, sources: Any, core: State, charge: State
     ) -> Any:
         """N x A: the share of the damage of each explosion that its line to each living player's eye lets through:
-        1 in the open, 0 behind a wall, less behind another player or a wall near the explosion. `needed` marks the
-        explosions of this tick (the others get 0) at `points` (N x 3), of `kinds`, in the areas `sources`. On a map
-        with caches one column for the cache of each stage follows the players (0 for a stage with none), and with
-        `charge` (the hook's charges, empty without them) one column for the charge of each player comes last. It
-        works on one explosion a pass: most ticks have none, so they cast no line."""
+        1 in the open, 0 behind a wall, less behind another player or a wall near the explosion (a flash:
+        `mapgen.sim.flashlines`). `needed` marks the explosions of this tick (the others get 0) at `points` (N x 3), of
+        `kinds`, in the areas `sources`. On a map with caches one column for the cache of each stage follows the players
+        (0 for a stage with none), and with `charge` (the hook's charges, empty without them) one column for the charge
+        of each player comes last. It works on one explosion a pass: most ticks have none, so they cast no line."""
         eyes, alive = batch._eyes(core), core["alive"]
         feet = jnp.concatenate([core["positions"][:, :2], core["eye_z"][:, None]], axis=-1)
         up = eyes[:, 2] - feet[:, 2]
@@ -398,15 +399,32 @@ class JaxExplosives(ExplosiveSettings):
                 assert self._blast is not None
                 clear = self._blast[kinds[i], sources[i]][area]
             else:
-                clear = blast_lines(grid, batch._sight_grid, start, ends, self._line_reach)
+                clear = blast_lines(grid, batch._blast_grid, start, ends, self._line_reach)
             behind = players_on_line(start, ends, feet, heights, solid)
             near = jnp.linalg.norm(ends - start, axis=-1) <= self._penetration[kinds[i]]
             share = jnp.where(clear & ~behind, 1.0, 1.0 - BODY_SHARE)
             share = jnp.where(hurts & (clear | near), share, 0.0)
             return left.at[i].set(False), shares.at[i].set(share.astype(shares.dtype))
 
-        start = (needed, jnp.zeros((needed.shape[0], hurts.shape[0]), jnp.float32))
-        return jax.lax.while_loop(lambda loop: loop[0].any(), cast, start)[1]
+        def flash(loop: tuple[Any, Any]) -> tuple[Any, Any]:
+            left, shares = loop
+            i = jnp.argmax(left)
+            start, players = points[i] + self._rise[kinds[i]], alive.shape[0]
+            line = (start, eyes, feet[:players], heights[:players], alive)
+            if grid is None:
+                share = self._blast[kinds[i], sources[i]][area[:players]] & ~players_on_line(*line)
+            else:
+                share = flash_shares(grid, batch._sight_grid, *line, self._line_reach)
+            share = jnp.where(alive, share, 0.0).astype(shares.dtype)
+            return left.at[i].set(False), shares.at[i, :players].set(share)
+
+        # The lines of a flash cost more than those of a blast, so they have a loop of their own.
+        flashes = needed & (kinds == FLASH)
+        shares = jnp.zeros((needed.shape[0], hurts.shape[0]), jnp.float32)
+        shares = jax.lax.while_loop(lambda loop: loop[0].any(), cast, (needed & ~flashes, shares))[1]
+        if self.features.flash:
+            shares = jax.lax.while_loop(lambda loop: loop[0].any(), flash, (flashes, shares))[1]
+        return shares
 
     def _cache_points(self, start: Any, half_width: float = CACHE_HALF_WIDTH) -> Any:
         """S x 3: the point of the cache of each stage that an explosion at `start` is measured to: on its near side."""
@@ -1170,11 +1188,11 @@ class JaxExplosives(ExplosiveSettings):
                 alive = alive & ~burnt
             if flash:
                 flashes = off & (kind == FLASH)
-                sees = (shares[i] > 0.0) & alive
+                reached = shares[i] * alive
                 ears = jnp.linalg.norm(positions - centre, axis=-1)
-                deaf = deafness.after_flash(jnp, deaf, ears, flashes & sees, tick)
-                after = flash_blinds(jnp, eyes, yaw, centre, sees, tick=tick, blind=blind)
-                rise = flash_rise(jnp, eyes, yaw, centre, sees)
+                deaf = deafness.after_flash(jnp, deaf, ears, flashes & (reached > 0.0), tick)
+                after = flash_blinds(jnp, eyes, yaw, centre, reached, tick=tick, blind=blind)
+                rise = flash_rise(jnp, eyes, yaw, centre, reached > 0.0)
                 blast_rise = blast_rise + jnp.where(flashes, rise, 0.0)
                 blind = (
                     jnp.where(flashes, after[0], blind[0]),

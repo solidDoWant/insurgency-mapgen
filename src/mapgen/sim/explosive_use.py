@@ -298,14 +298,15 @@ def flash_rise(xp: Any, eyes: Any, yaw: Any, centre: Any, sees: Any) -> Any:
     return xp.where(sees, FLASH_RISE * xp.maximum(1.0 - distance / FLASH_RADIUS, 0.0) * share, 0.0)
 
 
-def flash_blinds(xp: Any, eyes: Any, yaw: Any, centre: Any, sees: Any, *, tick: Any, blind: Any) -> Any:
+def flash_blinds(xp: Any, eyes: Any, yaw: Any, centre: Any, share: Any, *, tick: Any, blind: Any) -> Any:
     """The blind state (`blind_peak`, `blind_from`, `blind_ticks`, each A) after a flash at `centre` this tick.
-    `eyes` is A x 3, `yaw` A (radians) and `sees` A (whether the blast sees each agent). A flash on a blinded agent
+    `eyes` is A x 3, `yaw` A (radians) and `share` A (the part of the flash's time that
+    reaches each agent: `mapgen.sim.flashlines`). A flash on a blinded agent
     lasts its own time plus what is left of the first, at the stronger of the two strengths."""
     peak0, start0, length0 = blind
     distance, angle = seen_from(xp, eyes, yaw, centre)
-    peak, seconds = flash_peaks(xp, distance, angle, sees)
-    length = xp.round(seconds / TICK).astype(xp.int32)
+    peak, seconds = flash_peaks(xp, distance, angle, share > 0.0)
+    length = xp.round(seconds * share / TICK).astype(xp.int32)
     hit = length > 0
     left = xp.maximum(start0 + length0 - tick, 0)
     return (

@@ -135,6 +135,7 @@ RULE_SOURCES: Final = {
         "explosives",
         "fire",
         "flash",
+        "flashlines",
         "grenade_reaction",
         "grenadebounce",
         "grenadeenv",

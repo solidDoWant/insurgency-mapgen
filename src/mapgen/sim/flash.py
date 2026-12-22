@@ -1,9 +1,10 @@
 """The strength of a flashbang on a player: how strongly and how long it blinds.
 
 The duration is `FLASH_SECONDS` times `1 - distance / FLASH_FADE_DISTANCE`, times the share of the side the player sees
-the flash from: in front, beside or behind (`FACING_ANGLES`). The side also sets the strength. Beyond `FLASH_RADIUS`,
-and without line of sight, the flash is 0. These are static reads of the server library, and every
-``flash.<sight>.<distance>.<angle>.<alpha|duration>`` row of ``tests/fixtures/engine_golden.json`` fits them.
+the flash from: in front, beside or behind (`FACING_ANGLES`), times the share that reaches the eye
+(`mapgen.sim.flashlines`). The side also sets the strength. Beyond `FLASH_RADIUS`, and where nothing reaches the eye,
+the flash is 0. These are static reads of the server library, and every ``flash.<sight>.<distance>.<angle>.<alpha|
+duration>`` row of ``tests/fixtures/engine_golden.json`` fits them.
 
 The fade after the blast is an assumption: a straight line from the blast strength to 0 over the duration. The
 static reading of the game found no fade shape.
