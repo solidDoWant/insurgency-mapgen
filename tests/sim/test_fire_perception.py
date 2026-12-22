@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import jax
@@ -355,6 +357,24 @@ def test_a_round_that_passes_within_200_units_is_heard_and_one_farther_off_or_be
         after = _passes(beside, ahead=ahead)
         assert (int(after.seen_fire_kind[0, 0]) == fp.NEAR_MISS) is heard
     assert int(_passes(50.0, hearing=jnp.zeros(1)).seen_fire_kind[0, 0]) == -1  # deaf
+
+
+def test_a_passing_round_is_heard_by_the_distance_side_and_pause_of_the_game() -> None:
+    golden = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text())
+    read = next(r["expected"] for r in golden["static_reads"] if r["name"] == "sound.bullet_passes")
+    away, pause = read["head_distance"], read["pause_seconds"]
+    assert read["min_dot"] == 0.0  # beside the muzzle is the limit
+    for beside, ahead, heard in (
+        (away - 1, 600.0, True),
+        (away + 1, 600.0, False),
+        (50, 10.0, True),
+        (50, -10.0, False),
+    ):
+        assert (int(_passes(beside, ahead=ahead).seen_fire_kind[0, 0]) == fp.NEAR_MISS) is heard
+    first = _passes(50.0)
+    for later, heard in ((pause / 2, False), (pause, True)):
+        after = _passes(50.0, now=1.0 + later, buffers=first)
+        assert float(after.seen_fire_time[0, 0]) == pytest.approx(1.0 + later if heard else 1.0)
 
 
 def test_a_passing_round_gives_a_rough_bearing_of_the_shooter_and_no_distance() -> None:

@@ -21,6 +21,7 @@ tests/sim/test_engine_rule_checks.py::test_a_bot_spawns_with_the_engines_100_hea
 tests/sim/test_engine_rule_checks.py::test_a_player_blocks_a_player_of_the_other_team_and_not_a_teammate: "static read of `CINSPlayer::ShouldCollide` and `CINSPlayer::PlayerSolidMask`"
 tests/sim/test_engine_rule_checks.py::test_the_view_stops_89_degrees_up_and_down_and_the_yaw_wraps: "static read of the default of `cl_pitchup` and `cl_pitchdown`: 89"
 tests/sim/test_fire_perception.py::test_a_gunshot_is_heard_as_far_as_the_client_plays_it: "static read of `SND_GetGain` in the client's engine library, with its default settings"
+tests/sim/test_fire_perception.py::test_a_passing_round_is_heard_by_the_distance_side_and_pause_of_the_game: "static read of `FX_TracerSound` in the client library, and the `bullet_whiz` block of the theater"
 tests/sim/test_flash_blind.py::test_a_flash_stops_a_stock_bot_for_the_hold_and_half_of_the_fade: "static read of `CINSPlayer::Blind` and `CFlashBangGrenade::RadiusFlash`; the theater damage 6 and flash duration 12 of the flashbang"
 tests/sim/test_footsteps.py::test_the_steps_have_the_volumes_and_pauses_of_the_game: "static read of `CINSPlayer::UpdateStepSound`, `PlayFootstepSound` and `AdjustFootstepVolume`, and of the defaults of three `sv_footstep_*_time_sound` settings"
 tests/sim/test_grenade_impact.py::test_a_molotov_thrown_at_a_wall_goes_off_where_it_hits: "the theater fuse of the molotov: 0"
