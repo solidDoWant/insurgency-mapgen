@@ -89,6 +89,10 @@ def test_the_plugin_sets_off_only_a_charge_whose_blast_does_not_reach_the_puppet
     assert "if (charge == -1 || ChargeReaches(client, charge))" in source
     # The gun comes back when the trigger is ready, as in the simulator.
     assert f"#define CHARGE_READY_SECONDS {TRIGGER_READY}\n" in source
+    # The game reports a charge as a thrown grenade too, and that must not end the throw with the gun in the hands.
+    ends = source.index('ThrowEnd(client, "thrown");')
+    guard = source[source.rindex("if (", 0, ends) : ends]
+    assert guard.startswith("if (g_throwReleased[client] && g_throwKind[client] != THROW_CHARGE)")
     orders = (SOURCEMOD / "mapgen_orders.inc").read_text()
     assert 'if (intent.HasKey("detonate") && intent.GetBool("detonate"))' in orders
     # While the trigger is out no other order changes the weapon.
