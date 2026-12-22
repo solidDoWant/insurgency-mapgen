@@ -6,6 +6,7 @@ from typing import Any
 
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
@@ -15,7 +16,7 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import KINDS, ExplosiveFeatures
 from mapgen.sim.grenadeenv import FUSE_START, FUSES
 from mapgen.sim.guns import Gun
-from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement, JaxPolicies, JaxTeam
+from mapgen.sim.jaxbatch import IGNORED_GOALS, JaxBatch, JaxEngagement, JaxPolicies, JaxTeam
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxguns import EMPTY, NONE, TACTICAL
 from mapgen.sim.map import with_water
@@ -29,7 +30,7 @@ FRAG_FUSE = round((FUSE_START[0] + FUSES[0]) / TICK)
 FRAG, SMOKE = KINDS.index("frag"), KINDS.index("smoke")
 
 
-def _team(*, reload: bool | None = None, kind: int | None = None, area: int = -1) -> JaxTeam:
+def _team(*, reload: bool | None = None, kind: int | None = None, area: int = -1, to: int = -1) -> JaxTeam:
     """A team of one that stands still and asks for what the arguments say; `None` leaves the order out."""
 
     def fn(obs: TeamObservations, state: Any, params: Any, key: Any) -> tuple[TeamOrders, Any]:
@@ -41,7 +42,7 @@ def _team(*, reload: bool | None = None, kind: int | None = None, area: int = -1
             extra["throw_kind"] = jnp.full(n, kind, jnp.int32)
             extra["throw_area"] = jnp.full(n, area, jnp.int32)
         orders = TeamOrders(
-            jnp.full(n, -1, jnp.int32), jnp.zeros(n, jnp.int32), jnp.full(n, -1, jnp.int32), jnp.zeros(n, bool), **extra
+            jnp.full(n, to, jnp.int32), jnp.zeros(n, jnp.int32), jnp.full(n, -1, jnp.int32), jnp.zeros(n, bool), **extra
         )
         return orders, state
 
@@ -212,3 +213,13 @@ def test_the_same_seed_gives_the_same_bytes_with_policy_requests() -> None:
         return dumps(batch.document())
 
     assert play() == play()
+
+
+@pytest.mark.parametrize(("to", "counted"), [(1, False), (-1, False), (4, True)])
+def test_a_goal_without_a_row_in_the_walk_table_is_counted(to: int, counted: bool) -> None:
+    # The table holds area 1 alone, where the bot stands.
+    batch = _batch(_team(to=to))
+    for _ in range(20):
+        batch.step()
+    count = np.asarray(batch.hook_state[0][f"{IGNORED_GOALS}.{ATTACK}"])
+    assert (count > 0).tolist() == [counted] * 2

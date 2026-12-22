@@ -54,6 +54,7 @@ from mapgen.analyze.output import dumps
 from mapgen.sim import startup
 from mapgen.sim.examcache import ScriptedReference, context_digest
 from mapgen.sim.inferbench import DEFAULT_BUDGET_MS
+from mapgen.sim.jaxbatch import IGNORED_GOALS
 from mapgen.sim.jaxstock import SettingsChoice
 from mapgen.sim.kit_draw import EXAM_BUDGETS
 from mapgen.sim.level2deaths import DeathLog
@@ -204,10 +205,18 @@ def play_cell(
             deaths.observe(env, rounds, credit.lost, before)
         taken += float(np.sum(credit.kills[:, : config.attackers]))
         lost += float(np.sum(credit.lost[:, : config.attackers]))
+    # Expected 0: the defenders of an exam choose places that they can walk to.
+    ignored = float(env.ignored_goals["defend"])
     if env._objectives == 0:
         # A stage with no objective is scored on the lives ratio: enemy lives taken per own life lost.
         ratio = taken / max(lost, 1.0)
-        return {"objective_success": 0.0, "win_rate": 0.0, "lives_ratio": ratio, "measure": ratio}
+        return {
+            "objective_success": 0.0,
+            "win_rate": 0.0,
+            "lives_ratio": ratio,
+            "measure": ratio,
+            IGNORED_GOALS: ignored,
+        }
     done = np.asarray(env.batch.state["stages_done"], np.float64)
     success = float(np.mean(done / env._objectives))
     return {
@@ -215,6 +224,7 @@ def play_cell(
         "win_rate": float(np.mean(done >= env._objectives)),
         "lives_ratio": taken / max(lost, 1.0),
         "measure": success,
+        IGNORED_GOALS: ignored,
     }
 
 
@@ -352,7 +362,7 @@ def _results(
                 deaths.extend(own)
         out[name] = {
             k: float(np.mean([p[k] for p in per_map]))
-            for k in ("objective_success", "win_rate", "lives_ratio", "measure")
+            for k in ("objective_success", "win_rate", "lives_ratio", "measure", IGNORED_GOALS)
         }
     return out
 

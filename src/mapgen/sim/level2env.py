@@ -58,7 +58,7 @@ from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.guns import Gun
 from mapgen.sim.hullfield import HullField
-from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, JaxTeam, peek
+from mapgen.sim.jaxbatch import IGNORED_GOALS, JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, JaxTeam, peek
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxkits import JaxKits
 from mapgen.sim.jaxlayered import (
@@ -89,7 +89,14 @@ from mapgen.sim.jaxskills import (
     skill_state,
     skills,
 )
-from mapgen.sim.jaxstock import SettingsChoice, stock_defenders, stock_params, stock_state, stock_tables
+from mapgen.sim.jaxstock import (
+    SettingsChoice,
+    named_areas,
+    stock_defenders,
+    stock_params,
+    stock_state,
+    stock_tables,
+)
 from mapgen.sim.jumplinks import without_jumps
 from mapgen.sim.kit_draw import Pool
 from mapgen.sim.kit_table import KitTable
@@ -1596,13 +1603,20 @@ class Level2Env:
         scripted = JaxTeam(
             layered_defenders(defend, looks), defend_init, layered_params(config.scripted, SkillParams())
         )
+        stock_targets: list[int] = []
         if self.config.stock_defenders:
-            scripted = JaxTeam(
-                stock_defenders(stock_tables(sim)), stock_state, stock_params(self.config.stock_settings)
-            )
+            stock = stock_tables(sim)
+            scripted = JaxTeam(stock_defenders(stock), stock_state, stock_params(self.config.stock_settings))
+            # Without a walk to it a bot stands where it is and keeps the goal it cannot reach.
+            stock_targets = named_areas(stock)
         teams = {self.attack_team: commanded, self.defend_team: commanded if self._defenders_commanded else scripted}
         return JaxPolicies(
-            sim, teams, sorted({int(a) for a in named if a >= 0}), fire_perception=True, recent_fire=config.recent_fire
+            sim,
+            teams,
+            sorted({int(a) for a in named if a >= 0}),
+            stock_targets=stock_targets,
+            fire_perception=True,
+            recent_fire=config.recent_fire,
         )
 
     # -- the commander's side
@@ -1614,6 +1628,14 @@ class Level2Env:
     @property
     def done(self) -> bool:
         return bool(self.batch.finished)
+
+    @property
+    def ignored_goals(self) -> dict[Side, int]:
+        """How often a bot of each side was sent to an area that the walk table does not hold, over all rounds: it
+        stays where it is. Expected 0, but for a learned commander, whose orders can name any area."""
+        own = next(o for o in self.batch.hook_state if f"{IGNORED_GOALS}.{self.attack_team}" in o)
+        teams: dict[Side, int] = {"attack": self.attack_team, "defend": self.defend_team}
+        return {side: int(np.asarray(own[f"{IGNORED_GOALS}.{team}"]).sum()) for side, team in teams.items()}
 
     def _players(self, side: Side = "attack") -> np.ndarray[Any, Any]:
         return self._sides[side].players

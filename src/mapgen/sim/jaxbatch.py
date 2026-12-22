@@ -510,6 +510,8 @@ def _record(value: Any) -> Any:
 
 # The respawn tick of a defender with no respawn coming.
 _NEVER_TICK: Final = np.iinfo(np.int32).max // 2
+# No edge, in a walk table of two bytes an entry.
+_NO_EDGE: Final = np.iinfo(np.uint16).max
 
 
 def _ticks(seconds: float) -> int:
@@ -1338,15 +1340,23 @@ class JaxBatch:
         edge = jnp.take_along_axis(s["route_edges"], slot[:, None], axis=1)[:, 0]
         duration = jnp.take_along_axis(s["route_seconds"], slot[:, None], axis=1)[:, 0]
         walking = s["walk"] >= 0
-        hop = jnp.maximum(self._next_edge[jnp.maximum(s["walk"], 0), s["walk_from"]], 0)
+        hop = jnp.maximum(self.next_edge(jnp.maximum(s["walk"], 0), s["walk_from"]), 0)
         hop_seconds = jnp.maximum(self._edge_seconds[hop], self._edge_distance[hop] / self._agent_speeds)
         return jnp.where(walking, hop, edge), jnp.where(walking, hop_seconds, duration)
 
     def use_walks(self, next_edge: Any) -> None:
         """Let hooks send agents on walks: `next_edge` is T x N, the first edge from each area on the walk
         to each of T targets (-1 at the target). A hook starts a walk by setting the agent's `walk` row,
-        `walk_from` (its area), `route_length` (the walk's edges) and `step_index` 0."""
-        self._next_edge = jnp.asarray(next_edge, jnp.int32)
+        `walk_from` (its area), `route_length` (the walk's edges) and `step_index` 0. The table takes two bytes an
+        entry where the map's edges fit: it has a row for each place a bot can go to."""
+        table = np.asarray(next_edge)
+        small = self._target.shape[0] < _NO_EDGE
+        self._next_edge = jnp.asarray(np.where(table < 0, _NO_EDGE, table).astype(np.uint16) if small else table)
+
+    def next_edge(self, walk: Any, area: Any) -> Any:
+        """The first edge from `area` on the walk of row `walk`, -1 at its end or with no walk."""
+        edge = self._next_edge[walk, area]
+        return edge if edge.dtype == jnp.int32 else jnp.where(edge == _NO_EDGE, -1, edge.astype(jnp.int32))
 
     def _place(self, s: State) -> State:
         """Positions and areas from each agent's edge and progress."""
@@ -4308,6 +4318,8 @@ _POSITION_STREAM = 2000
 _MATES = "teammates."
 # The prefix of each team's recent fire per area (A), in `JaxPolicies`'s own state.
 _AREA_FIRE = "area_fire."
+# How often a team's bots were sent to an area without a row in the walk table, in `JaxPolicies`'s own state.
+IGNORED_GOALS: Final = "ignored_goals"
 
 
 class JaxPolicies:
@@ -4318,10 +4330,11 @@ class JaxPolicies:
     target sends the agent on the quickest walk from its area. Stance, aim and fire are kept in the hook's
     state (with each team's policy state) but not applied: the engagement model decides shooting. The walks
     are looked up in a table built before play with networkx, one shortest-path tree into each of
-    `targets`, so a move to an area outside `targets` changes nothing. Each team walks the graph of its
+    `targets`, so a move to an area outside `targets` changes nothing: it is counted (`IGNORED_GOALS`).
+    `stock_targets` are further areas that only stock bots go to. Each team walks the graph of its
     movement class, which its policy decides (`mapgen.sim.climbs.movement_of`): when a stock-bot team
     plays a map with edges stock bots do not use, the table holds the stock bots' walks after the
-    human-like ones, and a stock bot's walk row is offset by the number of targets. A team's key is the hook's tick key
+    human-like ones. A team's key is the hook's tick key
     folded with the team. Put the hook before the checkpoint rules; create one for each batch.
 
     A team function that is a `functools.partial` of device arrays (a policy bound to its map's tables)
@@ -4346,6 +4359,7 @@ class JaxPolicies:
         teams: Mapping[int, JaxTeam],
         targets: Sequence[int],
         *,
+        stock_targets: Sequence[int] = (),
         fire_perception: bool = False,
         recent_fire: bool = False,
         position_noise: PositionNoise | None = None,
@@ -4365,7 +4379,9 @@ class JaxPolicies:
         self.recent_fire = recent_fire
         self.sim_map = sim_map
         self.teams = dict(sorted(teams.items()))
-        self.targets = tuple(sorted({int(t) for t in targets}))
+        # The areas that human-like bots go to, and those of all bots.
+        self._human_targets = tuple(sorted({int(t) for t in targets}))
+        self.targets = tuple(sorted({*self._human_targets, *(int(t) for t in stock_targets)}))
         self.movements: dict[int, Movement] = {team: movement_of(spec.fn) for team, spec in self.teams.items()}
         self._fns = {team: _unbind(spec.fn) for team, spec in self.teams.items()}
         self._team_inputs = {
@@ -4408,6 +4424,8 @@ class JaxPolicies:
         if unknown:
             raise SimCoreError(f"policy targets {unknown} are not areas of the map")
         sim = batch.sim_map
+        if len(g.ids) > np.iinfo(np.int16).max:
+            raise SimCoreError(f"{len(g.ids)} areas: a walk can have more edges than its two bytes hold")
         stages = len(sim.stages)
         classes = self._movement_classes()
 
@@ -4415,14 +4433,18 @@ class JaxPolicies:
             return table if batch.bucket is None else batch.padded(table, -1, axes)
 
         def block(stage: int | None) -> list[np.ndarray[Any, Any]]:
-            if not self.targets:
-                empty = np.full((1, len(g.ids)), -1, dtype=np.int32)
-                return [empty, empty.copy()]
-            parts = [
-                sim.next_hops(self.targets, m) if stage is None else sim.stage_next_hops(self.targets, stage, m)
-                for m in classes
+            parts = []
+            for m in classes:
+                goals = self._human_targets if self._by_class and m == "human" else self.targets
+                if goals:
+                    parts.append(sim.next_hops(goals, m) if stage is None else sim.stage_next_hops(goals, stage, m))
+                else:
+                    parts.append((np.full((1, len(g.ids)), -1, np.int32),) * 2)
+            # Two bytes hold the edges of any walk, which passes each area once.
+            return [
+                np.concatenate([pad(p[0]) for p in parts]),
+                np.concatenate([pad(p[1]) for p in parts]).astype(np.int16),
             ]
-            return [np.concatenate([pad(p[k]) for p in parts]) for k in range(2)]
 
         blocks = [block(None)]
         lost: list[tuple[int, ...]] = [()]
@@ -4461,16 +4483,19 @@ class JaxPolicies:
             # A flash stops a stock bot, but does not dim its sight or its aim.
             batch.state["sees_in_flash"] = np.broadcast_to(np.isin(batch.team, stock_teams), batch.alive.shape).copy()
         self._by_class = bool(stock_teams and self.targets) and any(not e.stock_bots for e in batch.sim_map.edges)
-        # Padded, each movement class's walks have one row for each padded target, so the stock bots'
-        # rows start after the padded targets.
         targets = batch.size(len(self.targets) or 1)
         if self._by_class:
-            offset = np.where(np.isin(batch.team, stock_teams), targets, 0).astype(np.int32)
-            self._row_offset = jnp.asarray(offset)
+            # Each target's row in the walks of each movement class, -1 for none. The stock bots' rows start after
+            # the padded rows of the others.
+            rows = np.full((2, len(self.targets)), -1, np.int32)
+            human = np.isin(self.targets, self._human_targets)
+            rows[0, human] = np.arange(human.sum())
+            rows[1] = batch.size(len(self._human_targets) or 1) + np.arange(len(self.targets))
+            self._class_rows = jnp.asarray(batch.padded(rows, -1, (1,)))
             self._class_index = jnp.asarray(np.isin(batch.team, stock_teams).astype(np.int32))
         first, hops, objective_hops, ends, stage_rows, block_rows, objective_row = shared_table(
             batch.sim_map,
-            ("walks", self.targets, self._by_class, targets, batch.size(len(g.ids))),
+            ("walks", self.targets, self._human_targets, self._by_class, targets, batch.size(len(g.ids))),
             lambda: self._padded_walks(batch),
         )
         batch.use_walks(first)
@@ -4512,6 +4537,7 @@ class JaxPolicies:
                 own[f"state.{team}.{k}"] = np.broadcast_to(value, (rounds, *value.shape)).copy()
             p = len(players)
             own[f"move_area.{team}"] = np.full((rounds, p), -1, dtype=np.int32)
+            own[f"{IGNORED_GOALS}.{team}"] = np.zeros(rounds, dtype=np.int32)
             own[f"stance.{team}"] = np.zeros((rounds, p), dtype=np.int32)
             own[f"aim_agent.{team}"] = np.full((rounds, p), -1, dtype=np.int32)
             own[f"fire.{team}"] = np.zeros((rounds, p), dtype=bool)
@@ -4802,9 +4828,10 @@ class JaxPolicies:
             **under_fire,
         )
 
-    def _walk(self, core: State, move: Any) -> State:
+    def _walk(self, core: State, move: Any) -> tuple[State, Any]:
         """Send every agent towards its area id in `move`, as `JaxBatch.set_route` does. A bot that a motor moves
-        stops where it is told to stay (`_stay`); any other agent walks on with -1.
+        stops where it is told to stay (`_stay`); any other agent walks on with -1. Also returned: whose goal has
+        no row in the table, so that it does not go there.
 
         The walk is a row of the batch's next-hop table, read one edge at a time as the agent moves. The
         search over the targets is unrolled: a loop inside the tick costs the GPU a host round trip a pass."""
@@ -4813,11 +4840,13 @@ class JaxPolicies:
         )
         start = core["area_index"]
         found = self._target_ids[searched] == move
-        row = searched + self._row_offset if self._by_class else searched
+        row = self._class_rows[self._class_index, searched] if self._by_class else searched
+        found &= row >= 0
+        row = jnp.maximum(row, 0)
         # The rows of the round's stage: its walks leave out the areas the stage has lost.
         stage = jnp.clip(core["stage"], 0, self._stage_rows.shape[0] - 1)
         row = row + self._stage_rows[stage]
-        length = self._hops[row, start]
+        length = self._hops[row, start].astype(jnp.int32)
         # No walk to the goal: the walk to the area nearest the objective instead.
         classes = 2 if self._by_class else 1
         objective = stage * classes + (self._class_index if self._by_class else 0)
@@ -4827,6 +4856,7 @@ class JaxPolicies:
         target = jnp.where(lost, self._objective_ends[objective, start], self._target_index[searched])
         live = core["alive"] & ~core["round_over"]
         change = live & (move >= 0) & found & (length >= 0)
+        ignored = live & (move >= 0) & ~found & (move != self._ids[start])
         # A walk read from another stage's rows is picked again from the agent's area, so a stage that loses
         # an area turns aside an agent already walking towards the same goal.
         walk = core["walk"]
@@ -4850,7 +4880,12 @@ class JaxPolicies:
             "step_index": put("step_index", jnp.zeros(count, jnp.int32)),
             "progress": put("progress", jnp.zeros(count, jnp.float32)),
         }
-        return self._stay(core, walked, move) if "motor_driven" in core else walked
+        return (self._stay(core, walked, move) if "motor_driven" in core else walked), ignored
+
+    def _count_ignored(self, own: State, ignored: Any) -> State:
+        """Each team's count of ignored goals with the bots of `ignored` added."""
+        names = {f"{IGNORED_GOALS}.{team}": jnp.asarray(players) for team, players in self._players.items()}
+        return {name: own[name] + ignored[players].sum().astype(jnp.int32) for name, players in names.items()}
 
     def _stay(self, core: State, walked: State, move: Any) -> State:
         """`walked` with the walk of each bot that is told to stay ended where the bot stands: a move to the area it
@@ -5089,7 +5124,8 @@ class JaxPolicies:
         # team keeps walking and keeps its holding flag.
         move = jnp.concatenate([*moves, jnp.full(1, -1, jnp.int32)])[self._slot]
         held = jnp.concatenate([*stays, jnp.zeros(1, jnp.bool_)])[self._slot]
-        new_core = self._walk(core, move)
+        new_core, ignored = self._walk(core, move)
+        new_own |= self._count_ignored(own, ignored)
         new_core = {**new_core, "holding": jnp.where(self._in_team, held, core["holding"])}
         new_core = jax.tree_util.tree_map(lambda new, old: jnp.where(decide, new, old), new_core, core)
         # A request is made once, at the decision step, and is gone the next tick.
