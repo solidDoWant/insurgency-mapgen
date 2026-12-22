@@ -6,12 +6,14 @@ import functools
 import json
 from collections.abc import Sequence
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives, jaxsuppression
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
@@ -27,7 +29,9 @@ from mapgen.sim.flash import MAX_ALPHA
 from mapgen.sim.flashlines import CORNER_SHARE
 from mapgen.sim.jaxbatch import DeviceState, JaxBatch, device_tree
 from mapgen.sim.jaxexplosives import BODY_SHARE, JaxExplosives
+from mapgen.sim.sightfield import solid_grid_of
 from tests.sim.test_explosive_use import NO_WALL
+from tests.sim.test_hull_clip import _box_mesh
 from tests.sim.test_one_sight import _field, _strip
 
 ON = ExplosiveFeatures(frag=True, flash=True, fire=True)
@@ -298,3 +302,32 @@ def test_a_second_flash_adds_the_time_that_is_left_of_the_first() -> None:
     # A flash behind the player is weaker (180 of 255) and shorter (0.6): the stronger strength stays.
     assert int(np.asarray(batch.state["blind_ticks"])[0, 1]) == first - 20 + round(0.6 * 8.0 / TICK)
     assert float(np.asarray(batch.state["blind_peak"])[0, 1]) == 1.0
+
+
+@pytest.mark.parametrize("marks", [{}, {"glass": True}, {"grate": True}])
+def test_a_wall_a_pane_and_a_fence_stop_a_grenade_that_its_runner_carries(marks: dict[str, bool]) -> None:
+    batch, _, _ = _started((), 1, ENEMY, glass=False)
+    hook: Any = batch.hooks[0]
+    point, way = jnp.asarray([100.0, 0.0, 8.0]), jnp.asarray([300.0, 0.0])
+    free, _ = hook._shift(batch, point, 0, way)
+    assert np.asarray(free).tolist() == pytest.approx([400.0, 0.0, 8.0])
+    field = _field([(200.0, -100.0, 0.0, 204.0, 100.0, 200.0)], **marks)
+    world: Any = SimpleNamespace(
+        _hull_grid=tuple(jnp.asarray(x) for x in (field.floors, field.free, field.origin)),
+        _solid_grid=solid_grid_of(field),
+    )
+    stopped, _ = hook._shift(world, point, 0, way)
+    assert 170.0 <= float(stopped[0]) <= 200.0
+
+
+def test_the_area_table_of_a_blast_is_shut_by_glass_and_open_through_a_fence() -> None:
+    sim = _strip()
+    mesh = _box_mesh([(-500.0, -500.0, -20.0, 5000.0, 500.0, 0.0), (90.0, -500.0, 0.0, 94.0, 500.0, 300.0)])
+    marked = np.arange(len(mesh.faces)) >= 12
+    reaches = [
+        explosives.build_tables(sim, CollisionMesh(mesh.vertices, mesh.faces, **{mark: marked})).blast_reaches(
+            750.0, 0, 1
+        )
+        for mark in ("glass_faces", "grate_faces")
+    ]
+    assert reaches == [False, True]

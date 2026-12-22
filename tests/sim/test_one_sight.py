@@ -45,11 +45,12 @@ def _strip(sees: bool = True) -> SimMap:
     return SimMap("sight_strip", None, tuple(areas), tuple(edges), matrix, (), ray_visibility=matrix)
 
 
-def _field(boxes: list[tuple[float, ...]], *, glass: bool = False) -> HullField:
-    """The strip's floor with `boxes` on it, of glass with `glass`."""
+def _field(boxes: list[tuple[float, ...]], *, glass: bool = False, grate: bool = False) -> HullField:
+    """The strip's floor with `boxes` on it, of glass with `glass` and of a fence with `grate`."""
     box = np.array([-100.0 - PAD, -100.0 - PAD, AREAS * SPACING + PAD, 100.0 + PAD])
     solid = _box_mesh([FLOOR, *boxes])
-    mesh = CollisionMesh(solid.vertices, solid.faces, glass_faces=glass & (np.arange(len(solid.faces)) >= 12))
+    marked = np.arange(len(solid.faces)) >= 12
+    mesh = CollisionMesh(solid.vertices, solid.faces, glass_faces=glass & marked, grate_faces=grate & marked)
     return build_field(mesh, box, (-4 * PAD, 300.0 + 4 * PAD))
 
 
