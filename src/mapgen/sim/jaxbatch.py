@@ -3933,6 +3933,7 @@ class JaxEngagement:
             on = core["siderail_order"] & (core["siderail_kind"] != weaponlights.NONE)
             core["siderail_on"] = on & core["alive"] & ~core["round_over"]
             after.update({_GUN + k: v for k, v in guns.items()})
+            has = has | self._swinging(core, tables, ready)
             has = has & (guns["shots"] > 0)
             exposure = guns["shots"].astype(jnp.float32) * tables.cycle
             rate = jnp.where(d <= tables.cutoff, rate, 0.0)
@@ -4310,6 +4311,16 @@ class JaxEngagement:
         if self._punched is not None:
             blocks = jnp.where(self._punched[:, None], miss[0] < BODY_RADIUS**2, blocks)
         return aims & (blocks & same & lines & ~self._inside_teammate(core)).any(axis=1)
+
+    @staticmethod
+    def _swinging(core: State, tables: GunTables, ready: Any) -> Any:
+        """Who may hit with a swing under way (A), also when the bot let go of the trigger. `ready` is that of
+        `_triggers`."""
+        if tables.melee is None:
+            return jnp.bool_(False)
+        aims = ready.any(axis=1) | core.get("own_trigger", jnp.bool_(False))
+        free = ~core["climbing"] & (core["under_water"] == 0.0)
+        return aims & free & core["alive"] & (tables.melee[:, 0] > 0)
 
     def _kill_counts(self, own: State, killed: Any, before: Any, after: Any) -> tuple[State, Any]:
         """The new ``kills``, ``killer`` and (with the count on) ``team_kills``, and how many players a teammate killed:

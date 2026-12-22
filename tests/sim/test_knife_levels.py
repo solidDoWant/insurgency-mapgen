@@ -4,23 +4,37 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import ModuleType
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import bullet_damage, guns, jaxguns, level1guns, weapon_stats
+from mapgen.sim import bullet_damage, guns, jaxbatch, jaxguns, jaxscripted, jaxstock, level1guns, weapon_stats
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.constants import TICK
-from mapgen.sim.jaxbatch import JaxBatch
+from mapgen.sim.jaxbatch import JaxBatch, clear_loop_cache
 from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.jaxmotor import KNIFE_SPRINT_RANGE, KNIFE_SWING_RANGE, armed_orders
 from mapgen.sim.kit_draw import DrawnGun, stock_classes, stock_kit
 from mapgen.sim.kit_table import gun_stats
 from mapgen.sim.level0hook import gun_recoils, gun_vectors
 from mapgen.sim.policy import TeamObservations, TeamOrders
-from tests.sim.knife_scenes import KNIFE, POOL, SWITCH_TICKS, Placed, charge, cut, drawn_kit, duel, gun_state, kits_of
+from tests.sim.knife_scenes import (
+    KNIFE,
+    POOL,
+    SWITCH_TICKS,
+    Placed,
+    charge,
+    cut,
+    drawn_kit,
+    duel,
+    first_cut,
+    gun_state,
+    kits_of,
+    swing_damage_level1,
+)
 
 
 def test_every_class_of_the_server_carries_its_knife_in_the_last_place_of_its_gun_list() -> None:
@@ -33,18 +47,20 @@ def test_every_class_of_the_server_carries_its_knife_in_the_last_place_of_its_gu
 
 def test_an_ordered_knife_swings_after_its_draw_once_a_cycle_and_makes_no_shot() -> None:
     batch = duel(kits_of(drawn_kit("weapon_m4a1"), drawn_kit("weapon_m4a1")), Placed(40.0))
-    health, shots = [], []
+    health, shots, times = [], [], []
     for tick in range(SWITCH_TICKS + 120):
         batch.state["switch_to"] = np.asarray([[KNIFE if tick == 0 else -1, -1]], np.int32)
         batch.step()
         health.append(float(np.asarray(batch.state["health"])[0, 1]))
         shots.append(int(np.asarray(batch.state["shots_fired"])[0, 0]))
+        times.append(float(gun_state(batch, "shot_at")[0]))
     lost = -np.diff([FULL_HEALTH, *health])
     swings = np.flatnonzero(lost)
     assert int(gun_state(batch, "hand")[0]) == KNIFE
     assert lost[swings[0]] == pytest.approx(60.0)
     assert swings[0] * TICK >= guns.MELEE_DRAW_SECONDS
-    assert np.diff(swings)[0] == round(guns.MELEE_SWING_SECONDS / TICK)
+    # The cycle is no whole number of steps, so the exact times are compared.
+    assert np.diff(np.asarray(times)[swings])[0] == pytest.approx(guns.MELEE_SWING_SECONDS, abs=1e-3)
     assert not any(shots)
     assert (np.asarray(batch.state["fired_at"])[0] == -1).all()
 
@@ -205,3 +221,80 @@ def test_a_swing_has_its_place_in_the_order_of_the_rounds(knife_first: bool) -> 
     # The one who dies first neither fires nor stabs, and a swing is no round.
     assert np.asarray(hits.fired).tolist() == [0, 0 if knife_first else 1]
     assert np.asarray(hits.landed).tolist() == ([1, 0] if knife_first else [0, 1])
+
+
+def test_a_swing_meets_its_target_half_way_through_its_sweep_also_when_the_trigger_is_let_go() -> None:
+    golden = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text())
+    (sweep,) = (read["expected"] for read in golden["static_reads"] if read["name"] == "melee.swing_sweep_seconds")
+    assert pytest.approx(np.mean(sweep)) == jaxguns.SWING_LANDS
+    knife = kit_table_guns()
+    tables = jaxguns.gun_tables(knife)
+    state = {name: jnp.asarray(value[0]) for name, value in jaxguns.gun_state(knife, tables, 1).items()}
+    one, hits = jnp.ones(1, jnp.bool_), []
+    for tick in range(1, 25):
+        # One press, in the first tick after the draw.
+        press = one & (tick == 1 + round(guns.MELEE_DRAW_SECONDS / TICK + 0.5))
+        state = jaxguns.gun_tick(
+            tables,
+            state,
+            alive=one,
+            aiming=press,
+            live=one,
+            tick=jnp.int32(tick),
+            target=one * 0,
+            key=jax.random.key(0),
+        )
+        if int(state["shots"][0]):
+            hits.append(float(state["shot_at"][0]))
+        if bool(press[0]):
+            pressed = (tick - 1) * TICK
+    assert hits == pytest.approx([pressed + jaxguns.SWING_LANDS], abs=1e-4)
+
+
+def kit_table_guns() -> list[guns.Gun]:
+    """The gun row of the kabar of a drawn kit."""
+    every = kits_of(drawn_kit("weapon_m4a1"), drawn_kit("weapon_m4a1")).guns
+    return [gun for gun in every if gun.melee_range is not None][:1]
+
+
+def test_a_switch_away_ends_a_swing_that_has_not_met_its_target() -> None:
+    batch = duel(kits_of(drawn_kit("weapon_m4a1"), drawn_kit("weapon_m4a1")), Placed(40.0))
+    for tick in range(SWITCH_TICKS):
+        batch.state["switch_to"] = np.asarray([[KNIFE if tick == 0 else -1, -1]], np.int32)
+        batch.step()
+        if gun_state(batch, "swing")[0] > 0:
+            break
+    assert gun_state(batch, "swing")[0] > 0
+    batch.state["switch_to"] = np.asarray([[0, -1]], np.int32)
+    batch.step()
+    assert gun_state(batch, "swing")[0] == 0.0
+    assert float(np.asarray(batch.state["health"])[0, 1]) == FULL_HEALTH
+
+
+@pytest.mark.parametrize(("side", "module"), [("scripted", jaxscripted), ("stock", jaxstock)])
+def test_the_charge_of_the_parity_guard_notices_a_bot_that_never_takes_its_knife(
+    side: str, module: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert first_cut(side) == pytest.approx(60.0)
+    # The compiled step holds the rule, so it must be compiled again with the fault and after it.
+    clear_loop_cache()
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(module, "armed_orders", lambda obs, orders, **_: orders)
+            assert first_cut(side) == 0.0
+    finally:
+        clear_loop_cache()
+
+
+def test_the_swing_of_the_parity_guard_notices_a_knife_that_does_no_more_damage_from_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert swing_damage_level1() == pytest.approx(60.0 + FULL_HEALTH)
+    # The compiled step holds the rule, so it must be compiled again with the fault and after it.
+    clear_loop_cache()
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(jaxbatch, "is_behind", lambda *_: jnp.zeros((), jnp.bool_))
+            assert swing_damage_level1() == pytest.approx(60.0 + 60.0)
+    finally:
+        clear_loop_cache()

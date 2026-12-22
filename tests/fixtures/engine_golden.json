@@ -5884,6 +5884,39 @@
       "note": "gearDefinition_t::ComputeDamageModification and CTheaterPlayerSettings::ComputeDamageModification are called only from CINSPlayer::TraceAttack (0x69ac60, 0x69ae10), the trace path of bullets. CINSRules::RadiusDamage (0x231060) deals blast damage through CBaseEntity::TakeDamage (0x2316c8), which does not pass through the hit-group factors. The game multiplies blast damage by the explosive_damage_frac of each worn gear. No gear of the server's theater (TUG 3.9) sets that key, so it is 1 there and armour changes nothing. The stock checkpoint theater sets it, through default_gear_test: light armour 0.75, heavy armour 0.5."
     },
     {
+      "name": "melee.swing_sweep_seconds",
+      "expected": [
+        0.1,
+        0.34
+      ],
+      "source": "server_library",
+      "offsets": [
+        "0x30b01d",
+        "0x30b023",
+        "0x30b0ab"
+      ],
+      "note": "CINSWeaponMeleeBase::DoSwing (0x30afb0) tests for a hit only between the StartTime and the EndTime of the swing in the theater, and turns its box from the start direction to the end direction in that time. The two times are the theater's, the same for each melee weapon."
+    },
+    {
+      "name": "bot.head_turns",
+      "expected": {
+        "hit_seconds": 1.0,
+        "shot_seconds": 0.75,
+        "combat_seconds": 5.0,
+        "lost_seconds": 3.0,
+        "lost_range": 256.0
+      },
+      "source": "server_library",
+      "offsets": [
+        "0x730f96",
+        "0x730919",
+        "0x73db25",
+        "0x74a28a",
+        "0x74a2c7"
+      ],
+      "note": "In this order: the time of the look in CINSBotTacticalMonitor::OnInjured and in OnWeaponFired; the time since its own last shot (CINSPlayer::GetTimeSinceWeaponFired) up to which CINSNextBot::IsInCombat holds, which ends OnWeaponFired without a look; the longest time since an enemy was seen and the largest distance to it at which CINSNextBot::UpdateLookingAroundForEnemies follows it. IsInCombat also holds for 3 s after the start of a grenade throw (CINSBotThrowGrenade::OnStart, 0x724676) and while the bot has an entity set at +0xb338."
+    },
+    {
       "name": "bot.knife_when_dry",
       "expected": "primary, secondary, knife",
       "source": "server_library",

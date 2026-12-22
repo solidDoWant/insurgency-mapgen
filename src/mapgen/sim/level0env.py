@@ -2308,6 +2308,13 @@ def _gun_table(state: Level0State) -> Any:
     return state.gun_table if state.drawn_gun_table is None else state.drawn_gun_table
 
 
+def _with_swing(state: Level0State, applied: IntentArrays) -> IntentArrays:
+    """The intent that the motor plays: a swing under way meets its target, also when the bot let go of the trigger."""
+    if state.gun is None or _melee_of(state) is None:
+        return applied
+    return applied._replace(fire=applied.fire | jaxguns.swing_lands(state.gun)[0])
+
+
 def _melee_of(state: Level0State) -> Any:
     """The reach and damage of the learner's melee weapon (2); None when its gun table holds only firearms. A swing
     from behind the target has the bonus of the weapon in its damage."""
@@ -3369,7 +3376,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         lowering["turns"] = turns
     learner = motor_step(
         held,
-        applied,
+        _with_swing(state, applied),
         now,
         state.dt,
         known,
