@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 from typing import Any
 
 import jax.numpy as jnp
@@ -57,32 +58,38 @@ def _map(blind_from: int | None = None) -> SimMap:
     return with_rays_like_nav(SimMap("code_field", ATTACK, tuple(areas), edges, sight, ()))
 
 
+@functools.cache
+def _field(blind_from: int | None = None) -> tuple[SimMap, explosives.ExplosiveTables]:
+    """The map and its throw tables, which take about a second to build. Nothing changes them."""
+    sim = _map(blind_from)
+    return sim, explosives.build_tables(sim, OPEN_FIELD)
+
+
+def _go_and_throw(obs: TeamObservations, state: Any, params: Any, key: Any) -> tuple[TeamOrders, Any]:
+    n = obs.alive.shape[0]
+    orders = TeamOrders(
+        jnp.full(n, params[0], jnp.int32),
+        jnp.zeros(n, jnp.int32),
+        jnp.full(n, -1, jnp.int32),
+        jnp.zeros(n, bool),
+        throw_kind=jnp.full(n, FRAG, jnp.int32),
+        throw_area=jnp.full(n, params[1], jnp.int32),
+    )
+    return orders, state
+
+
 def _team(goal: int, target: int) -> JaxTeam:
-    """A team of one that goes to the area `goal` (-1: stands still) and always asks for a frag at `target`."""
-
-    def fn(obs: TeamObservations, state: Any, params: Any, key: Any) -> tuple[TeamOrders, Any]:
-        n = obs.alive.shape[0]
-        none = jnp.full(n, -1, jnp.int32)
-        orders = TeamOrders(
-            jnp.full(n, goal, jnp.int32),
-            jnp.zeros(n, jnp.int32),
-            none,
-            jnp.zeros(n, bool),
-            throw_kind=jnp.full(n, FRAG, jnp.int32),
-            throw_area=jnp.full(n, target, jnp.int32),
-        )
-        return orders, state
-
-    return JaxTeam(fn, jnp.zeros, jnp.float32(0))
+    """A team that goes to the area `goal` (-1: stands still) and always asks for a frag at `target`. The two are
+    parameters of one policy, not two policies, so that all batches of one size share their compiled steps."""
+    return JaxTeam(_go_and_throw, jnp.zeros, jnp.asarray([goal, target], jnp.int32))
 
 
 def _batch(
     goal: int, *, blind_from: int | None = None, bucket: bool = False, target: int = TARGET, throwers: int = 1
 ) -> tuple[JaxBatch, explosives.ExplosiveTables]:
     """A round of throwers, who each ask for their one frag at `target` from the area they start in, and one enemy."""
-    sim = _map(blind_from)
+    sim, tables = _field(blind_from)
     agents = [*[AgentSpec(ATTACK, ((START,),))] * throwers, AgentSpec(DEFEND, ((_id(7, 13),),))]
-    tables = explosives.build_tables(sim, OPEN_FIELD)
     hooks = (
         JaxPolicies(sim, {ATTACK: _team(goal, target)}, [START, END]),
         JaxExplosives(
@@ -107,6 +114,7 @@ def _left(batch: JaxBatch) -> int:
     return int(np.asarray(batch.hook_state[1]["count"])[0, 0, FRAG])
 
 
+@functools.cache
 def _thrown(
     goal: int, *, blind_from: int | None = None, bucket: bool = False
 ) -> tuple[np.ndarray[Any, Any], int, np.ndarray[Any, Any], float]:
@@ -121,15 +129,17 @@ def _thrown(
         if release is None and int(np.asarray(batch.hook_state[1]["land_release"])[0, SLOT]) >= 0:
             release = int(np.asarray(batch.hook_state[1]["land_release"])[0, SLOT])
     own = batch.hook_state[1]
+    landed = np.array(np.asarray(own["land_point"])[0, SLOT])
+    landed.setflags(write=False)  # the tests share it
     assert _left(batch) == 0
     assert release is not None
     # The hook runs on the places at the start of its tick.
     moved = (places[release - 1] - places[release - 2]) / TICK
     table = tables.landing
     assert table is not None
-    seconds = float(table.air[0, sorted(a.id for a in _map().areas).index(TARGET), FRAG])
+    seconds = float(table.air[0, sorted(a.id for a in _field()[0].areas).index(TARGET), FRAG])
     return (
-        np.asarray(own["land_point"])[0, SLOT],
+        landed,
         int(np.asarray(batch.geometry.ids)[int(np.asarray(own["command_target"])[0, SLOT])]),
         moved,
         seconds,
@@ -184,8 +194,7 @@ def test_a_prone_player_keeps_the_frag_that_only_a_standing_one_can_throw_so_far
 
 
 def test_a_prone_player_cannot_reach_what_a_standing_one_reaches() -> None:
-    sim = _map()
-    tables = explosives.build_tables(sim, OPEN_FIELD)
+    sim, tables = _field()
     ids = sorted(a.id for a in sim.areas)
     here, far, near = ids.index(START), ids.index(TARGET), ids.index(_id(4, 0))
     assert tables.landing_prone is not None
