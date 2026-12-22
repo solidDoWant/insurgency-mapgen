@@ -213,8 +213,9 @@ def seen_view(seen_from: Any, xp: Any) -> tuple[Any, Any]:
 
 
 def _offsets(distance: Any, error: Any, xp: Any) -> Any:
-    """How far beside its aim point a round passes, `error` radians off. The tangent repeats every half turn, so without
-    the test a round would also hit who stands behind the shooter: that far off it passes `BEHIND`, outside every map."""
+    """How far beside its aim point a round passes, `error` radians off. The tangent repeats every half turn, so alone
+    it would let a round hit who stands behind the shooter: a quarter turn off, a round passes `BEHIND`, outside every
+    map."""
     return xp.where(xp.cos(error) > 0.0, distance * xp.tan(error), BEHIND)
 
 
