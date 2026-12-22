@@ -356,7 +356,7 @@ class JaxExplosives(ExplosiveSettings):
             out[name] = own[name].at[slot].set(jnp.where(goes, value, own[name][slot]))
         return out, pulls
 
-    def _shares(  # noqa: PLR0917
+    def _shares(  # noqa: PLR0915, PLR0917
         self, batch: JaxBatch, needed: Any, points: Any, kinds: Any, sources: Any, core: State, charge: State
     ) -> Any:
         """N x A: the share of the damage of each explosion that its line to each living player's eye lets through:
