@@ -91,7 +91,7 @@ def test_a_sling_speeds_up_both_halves_of_a_switch_in_both_directions() -> None:
         _table("weapon_m4a1", "perk_tactical_sling"),
         _table("weapon_m9"),
     )
-    off = jnp.asarray(False)
+    racked = jnp.asarray(True)
     for out, new, bare_out, bare_new in ((slung, pistol, rifle, pistol), (pistol, slung, pistol, rifle)):
-        plain = float(switch_seconds(bare_out, bare_new, racked=off, racking=False))
-        assert float(switch_seconds(out, new, racked=off, racking=False)) == pytest.approx(plain / 1.5, rel=1e-5)
+        plain = float(switch_seconds(bare_out, bare_new, racked=racked))
+        assert float(switch_seconds(out, new, racked=racked)) == pytest.approx(plain / 1.5, rel=1e-5)

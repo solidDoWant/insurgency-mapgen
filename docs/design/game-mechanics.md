@@ -3336,7 +3336,7 @@ The switches of the curriculum stages come from the rows above. Each stage turns
 | stamina | sprint stamina by weight | later |
 | slide | the slide (L0 movement skill) | in |
 | suppression | near-miss suppression, sway by suppression | in (before policy training) |
-| racking | the rack delay on the first shot after a spawn or a resupply, and the wait for it before moving out | in, off by default |
+| racking | the rack delay on the first shot after a spawn or a resupply, and the wait for it before moving out | in |
 | gunshot sound | heard gunfire as a perception input (bearing, distance, silenced reduction) | **In**, perception only (level-1 and level-2 inputs) |
 | footsteps, lean | see the rows above | **Later** or out |
 
@@ -3569,7 +3569,7 @@ The theater has no field with these names. One fitted `engagement_correction` mu
 
 The gun table (`mapgen.sim.guns.GUNS`) is built by `weapon_stats.row` from the stat table of the TUG theater (`weapon_stats.json`): the time between shots, the magazine size, the spare magazines and the kind of reload. The tactical reload, empty reload, rack and draw come from the derived timing table (see "What the model data shows"). The magazine size of seven weapons is that of their magazine-fed ammunition, which wins in the game over the clip size (`guns.MAGAZINE_SIZES`). The derivation does not settle some cells. Those cells and the other engine-measured fields come from `guns.MEASURED`. The table holds the five measured weapons and the weapons of the engine-baseline kits. Against the stock theater, the TUG theater changes only the spare magazines: one more for each rifle and submachine gun (4, not 3), and two more for the `weapon_m249` and the `weapon_rpk` (3, not 1). The fire cycle and magazine size of every weapon of the table are the same in both theaters, so the measured fire cycles, magazines and reloads of "Measured weapon values" still hold. The kit rows of `kit_values.json` take the same values from the stat table (`python -m mapgen.sim.weapon_stats --kit-values`); only the ammunition of the `weapon_m590` and the `weapon_toz` differs (`4buckshot`, not `buckshot`).
 
-With the `racking` switch on, a gun fires no sooner than its rack time (`Gun.rack`) after a spawn, a respawn or a resupply. The rack time is the "ready" time after a give. The scripted agents of both sides stay where they are until that time ends. A policy sees the wait in its observation. A gun racks once: the end of its first draw, or a switch that breaks that draw off, marks it racked, and each later draw takes the redraw time (`Gun.draw`). A gun of the secondary slot racks only when its first draw is in a spawn zone (`Gun.rack_in_zone`). Both are static reads of `CINSWeapon::DefaultDeploy`. The puppets of the measurements drew and racked at the normal rate, so the simulator gives them no faster rate for co-op bots.
+A gun fires no sooner than its rack time (`Gun.rack`) after a spawn, a respawn or a resupply. The rack time is the "ready" time after a give. The scripted agents of both sides stay where they are until that time ends. A policy sees the wait in its observation. A gun racks once: the end of its first draw, or a switch that breaks that draw off, marks it racked, and each later draw takes the redraw time (`Gun.draw`). A gun of the secondary slot racks only when its first draw is in a spawn zone (`Gun.rack_in_zone`). Both are static reads of `CINSWeapon::DefaultDeploy`. The puppets of the measurements drew and racked at the normal rate, so the simulator gives them no faster rate for co-op bots.
 
 | Weapon | Rack time (s) | Source |
 |---|---|---|
@@ -3799,6 +3799,6 @@ A network reads only the columns that the simulator plays for that bot under the
 - With combat on, also: the damage columns without armour (`damage_chest_none_*` and `damage_head_*`), from the hit model that level 1 plays (`bullet_damage.health_lost`, TUG theater; for a shotgun, of one pellet). No bot wears armour, so the armoured columns are 0.
 - With combat on, also: `spread` and `projectile_pellets`, from the played gun.
 
-Recoil, `aimed_zoom`, the class one-hot, the fire modes, `rack` (level 1 does not play racking) and the mechanic descriptors are 0. Level 1 has no underbarrels, so the underbarrel part is 0.
+Recoil, `aimed_zoom`, the class one-hot, the fire modes, `rack` and the mechanic descriptors are 0. Level 1 has no underbarrels, so the underbarrel part is 0.
 
 The level-1 fingerprint holds `observation.kit_stats` when the switch is on: `kit` (`weapon_stats.kit_fingerprint`, a hash of the kit layout and the stat table) and `played` (the filled columns). When a later change plays more columns, a checkpoint with the old list must be retrained. At level 2, each bot always plays the gun its block describes. The level-2 fingerprint records the token width and the played columns the same way.

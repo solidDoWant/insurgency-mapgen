@@ -87,7 +87,7 @@ With a mesh:
 - A bot that walks off a ledge falls, and the landing costs health by the rule of the game.
 - The line between two eyes in the mesh decides who sees whom, in place of the ray matrix.
 
-Without a mesh, `play` prints a warning, and a fall costs no health. Nothing then stops a bot that cuts the corner between two linked nav areas. On a stock map a bot can walk more than 64 units away from them. So a run without a mesh on a stock map gets the flag `impossible`, and `suspect` is true (see [Sanity flags](#sanity-flags)). If you want results to trust, give a mesh. The same rules apply to `mapgen sim bench`, which plays the same rounds.
+Without a mesh, `play` prints a warning, and a fall costs no health. Each bot then stays on the nav areas and on the straight strip between two linked ones, so walls that the nav areas do not show stop nobody. If you want results to trust, give a mesh. The same rules apply to `mapgen sim bench`, which plays the same rounds.
 
 ### What `play` writes
 

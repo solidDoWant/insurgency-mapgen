@@ -37,6 +37,7 @@ from mapgen.sim.hullfield import PAD, build_field, mesh_triangles
 from mapgen.sim.hullroutes import with_hull_links
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies
 from mapgen.sim.jaxscripted import scripted_policies
+from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns
 from mapgen.sim.level0hook import ORDER_LATENCY, Level0Hook, latency_steps
 from mapgen.sim.map import SimMap
 from mapgen.sim.record import ANGLE_STEPS, RECORD_SCHEMA, RECORD_VERSION, record_path, write_npz
@@ -142,9 +143,14 @@ class _Play:
 
     @staticmethod
     def _engagement(scenario: Scenario) -> JaxEngagement:
-        """The engagement model, with each agent's own reaction time from its level-0 knobs."""
+        """The engagement model, with each agent's own reaction time from its level-0 knobs and the gun of its slot in
+        the engine baselines (`mapgen.sim.kits`)."""
         reactions = [k.reaction_time for k in scenario.agent_knobs()] if scenario.level0 else None
-        return JaxEngagement(scenario.weapons, scenario.params, reactions=reactions)
+        attacks = scenario.attackers
+        weapons = np.empty(len(attacks), dtype=object)
+        weapons[attacks] = attacker_weapons(int(attacks.sum()))
+        weapons[~attacks] = defender_weapons(int((~attacks).sum()))
+        return JaxEngagement(scenario.weapons, scenario.params, reactions=reactions, guns=kit_guns(list(weapons)))
 
     def results(self) -> Rounds:
         """The finished batch as arrays, one row for each round."""

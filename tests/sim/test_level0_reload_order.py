@@ -15,7 +15,7 @@ import pytest
 from mapgen.sim import level0guns
 from mapgen.sim.constants import TICK
 from mapgen.sim.guns import Gun
-from mapgen.sim.jaxguns import EMPTY, NONE, gun_tick
+from mapgen.sim.jaxguns import EMPTY, NONE
 from mapgen.sim.level0env import (
     TACTICAL_RELOAD_BELOW,
     Level0Config,
@@ -26,7 +26,6 @@ from mapgen.sim.level0env import (
     scripted_policy,
     step,
 )
-from mapgen.sim.settings import DEFAULT_AMMO_NOISE
 
 # One round a step, five to a magazine and one spare; the empty reload is twice the tactical one.
 FIVE = Gun(cycle=0.1, magazine=5, spares=1, chamber=False, tactical=1.0, empty=2.0)
@@ -52,7 +51,6 @@ def _tick(tables: Any, g: dict[str, Any], k: int, *, fire: bool, reload: bool, u
         unlimited=jnp.bool_(unlimited),
         firing=jnp.bool_(fire),
         reload=jnp.bool_(reload),
-        sees=jnp.bool_(k % 2 == 0),
         key=jax.random.key(k),
     )
 
@@ -85,47 +83,6 @@ def test_a_reload_order_starts_on_a_dry_gun_whatever_the_bot_believes_it_holds()
     g = {**g, "estimate": jnp.full_like(g["estimate"], 3.0)}
     g, _ = _tick(tables, g, 0, fire=False, reload=True)
     assert int(g["kind"][0]) == EMPTY
-
-
-def test_the_aim_mode_is_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
-    def played() -> list[Any]:
-        tables, g = _gun(5)
-        out = []
-        for k in range(30):
-            g, shots = _tick(tables, g, k, fire=True, reload=k % 7 == 0, unlimited=True)
-            out.append((g, shots))
-        return out
-
-    now = played()
-
-    def shared_rule(*args: Any, **kwargs: Any) -> Any:
-        kwargs.pop("dry_reload")
-        return gun_tick(*args, **kwargs)
-
-    monkeypatch.setattr(level0guns, "gun_tick", shared_rule)
-    before = played()
-    for (g, shots), (g0, shots0) in zip(now, before, strict=True):
-        assert int(shots) == int(shots0)
-        for name, value in g.items():
-            np.testing.assert_array_equal(np.asarray(value), np.asarray(g0[name]))
-
-
-def test_the_shared_gun_step_still_reloads_a_dry_gun_by_itself_for_levels_1_and_2() -> None:
-    tables, g = _gun(0)
-    one = jnp.ones(1, jnp.bool_)
-    new = gun_tick(
-        tables,
-        g,
-        alive=one,
-        aiming=~one,
-        sees=~one,
-        live=one,
-        tick=jnp.int32(1),
-        target=jnp.zeros(1, jnp.int32),
-        key=jax.random.key(0),
-        noise=DEFAULT_AMMO_NOISE,
-    )
-    assert int(new["kind"][0]) == EMPTY
 
 
 def _config(**extra: Any) -> Level0Config:

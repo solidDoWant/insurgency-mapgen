@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from types import SimpleNamespace
 from typing import Any
 
 import jax
@@ -10,13 +11,34 @@ import numpy as np
 import pytest
 
 from mapgen.sim import jaxbatch
-from mapgen.sim.jaxbatch import DeviceState
+from mapgen.sim.jaxbatch import DeviceState, JaxBatch
+from mapgen.sim.jaxmotor import scripted_reload
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.settings import ROUND_SERVER
 from mapgen.sim.workload import Scenario, objective_scenario
 from tests.sim.support import with_rays_like_nav
 
 ATTACK, DEFEND = 2, 3
+
+
+class ReloadOrders:
+    """A hook that orders every bot's reloads as the scripted teams' policies do, for a batch without policies, but for
+    a gun that misses only one round too. Put it before the engagement model."""
+
+    def trace_key(self) -> str:
+        return "reload-orders"
+
+    def setup(self, batch: JaxBatch) -> dict[str, Any]:
+        batch.state["reload_request"] = np.zeros(batch.alive.shape, bool)
+        return {}
+
+    def tick(
+        self, batch: JaxBatch, core: dict[str, Any], own: dict[str, Any], *, sight: Any, key: Any, tick: Any
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        del key, tick
+        seen = {name: core[name] for name in ("ammo_estimate", "magazine_size", "reloading")}
+        obs: Any = SimpleNamespace(**seen, enemies=sight & (batch.team[:, None] != batch.team[None, :]))
+        return {**core, "reload_request": scripted_reload(obs, share=0.99)}, own
 
 
 def _area(i: int, shift: tuple[float, float] = (0.0, 0.0)) -> SimArea:

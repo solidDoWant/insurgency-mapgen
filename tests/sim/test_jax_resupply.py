@@ -13,7 +13,7 @@ from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from mapgen.sim.jaxresupply import JaxResupply
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 
-RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty=3.0)
+RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty=3.0, rack=0.0)
 BOLT = Gun(
     cycle=1.5,
     magazine=5,
@@ -24,6 +24,7 @@ BOLT = Gun(
     chamber_time=0.4,
     interrupt=0.5,
     finish=0.2,
+    rack=0.0,
 )
 # Ticks between two resupplies: the 15 seconds of the checkpoint cfg's delay, read here from the cfg value.
 DELAY_TICKS = round(15.0 / TICK)

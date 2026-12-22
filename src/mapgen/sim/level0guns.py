@@ -20,6 +20,7 @@ Recoil and the weapon's spread are in `mapgen.sim.level0recoil`; the motor turns
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from typing import Any, Final
 
 import jax
@@ -175,13 +176,19 @@ def _checked(gun: Gun) -> Gun:
     return gun
 
 
+def _ready_state(guns: Sequence[Gun], tables: GunTables, batch: int) -> dict[str, Any]:
+    """`gun_state` with every gun racked: an episode with a set gun starts after the rack. A drawn gun starts unracked
+    (`mapgen.sim.level0weapons.gun_start`)."""
+    state = {name: jnp.asarray(value) for name, value in gun_state(guns, tables, batch).items()}
+    return {**state, "wait": jnp.zeros_like(state["wait"]), "racked": jnp.ones_like(state["racked"])}
+
+
 def initial(gun: Gun, batch: int) -> tuple[GunTables, dict[str, Any]]:
     """The catalogue (one row) and every episode's gun state (a leading batch axis, then one agent)."""
     # Evaluated at once even inside a jitted reset: the catalogue is built from constants on the host.
     with jax.ensure_compile_time_eval():
         tables = gun_tables([_checked(gun)])
-        state = gun_state([gun], tables, batch, bursting=True)
-        return tables, {name: jnp.asarray(value) for name, value in state.items()}
+        return tables, _ready_state([gun], tables, batch)
 
 
 def with_launcher(g: dict[str, Any], row: str, rifle: Gun) -> dict[str, Any]:
@@ -214,7 +221,7 @@ def mixed(
     guns = [rifle, *(launcher_gun(row) for row in rows)]
     with jax.ensure_compile_time_eval():
         catalogue = gun_tables(guns)
-        start = {k: jnp.asarray(v) for k, v in gun_state(guns, catalogue, 1, bursting=True).items()}
+        start = _ready_state(guns, catalogue, 1)
         switch = jnp.asarray([0.0, *(launcher_values(row)["switch_time"] for row in rows)], jnp.float32)
         switch_out = jnp.asarray([0.0, *(put_away_seconds(row, rifle) for row in rows)], jnp.float32)
         switch_out_fired = jnp.asarray([0.0, *(put_away_after_fire_seconds(row, rifle) for row in rows)], jnp.float32)
@@ -270,14 +277,13 @@ def tick(
     unlimited: Any,
     firing: Any,
     reload: Any,
-    sees: Any,
     key: Any,
     switch: Any = None,
     burst: Any = False,
     semi: Any = False,
 ) -> tuple[dict[str, Any], Any]:
     """One step of an episode's gun (an agent axis of 1). `firing`: the trigger is held; `reload`: the bot asks for
-    a reload; `sees`: the target is in sight. `unlimited` (the ``aim`` mode) keeps the gun full and unreloading.
+    a reload. `unlimited` (the ``aim`` mode) keeps the gun full and unreloading.
     Otherwise (the ``full`` mode) nothing reloads by itself: a dry gun stays dry until `reload`.
     `burst`: the bot asks for burst mode (a weapon with no burst mode ignores it, a burst-only weapon needs no ask; see
     `mapgen.sim.jaxguns`). `semi`: the bot asks for one round per press (a semi-only weapon needs no ask).
@@ -316,16 +322,12 @@ def tick(
         g,
         alive=one,
         aiming=firing[None],
-        sees=sees[None],
         live=one,
         tick=jnp.int32(1),
         target=jnp.zeros(1, jnp.int32),
         key=key,
         noise=_NOISE,
         reload_request=reload[None],
-        auto_reload=jnp.zeros(1, jnp.bool_),
-        # The ``aim`` mode refills the gun each step, so its dry reload never shows; it keeps the shared rule.
-        dry_reload=jnp.asarray(unlimited)[None],
         burst=jnp.asarray(burst)[None],
         semi=jnp.asarray(semi)[None],
     )

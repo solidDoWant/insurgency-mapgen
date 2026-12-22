@@ -1425,7 +1425,6 @@ class Level1Env:
             reactions=reactions,
             guns=guns,
             held_weapons=weapons,
-            level0_guns=guns is not None,
             secondaries=secondary_guns(weapons, vests) if config.secondary_gun else None,
             health_noise=config.health_noise,
             bullet_weapons=weapons if config.combat else None,

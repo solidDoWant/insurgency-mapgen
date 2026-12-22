@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
 import jax
@@ -25,7 +26,7 @@ from mapgen.sim.jaxstock import (
 )
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import Policy, StageState, TeamObservations, TeamOrders
-from tests.sim.support import BACKENDS, new_batch
+from tests.sim.support import BACKENDS, new_batch, on_motor
 from tests.sim.test_climbs import _climbs
 
 HUMAN, STOCK = 2, 3
@@ -87,7 +88,7 @@ def _hooks(backend: str, sim: SimMap, target: int, stock_fn: Any = None) -> list
         HUMAN: JaxTeam(_go_to(target), jnp.zeros, jnp.float32(0)),
         STOCK: JaxTeam(stock, stock_state, stock_params()),
     }
-    return [JaxPolicies(sim, teams, [target])]
+    return [on_motor(JaxPolicies(sim, teams, [target]), (HUMAN, STOCK))]
 
 
 def _play(backend: str, sim: SimMap, target: int, *, seed: int = 5, stock_fn: Any = None) -> tuple[Any, bytes]:
@@ -124,6 +125,9 @@ def test_the_stock_defender_policy_is_a_stock_bot_and_others_are_human_like() ->
 def test_a_human_like_agent_climbs_onto_a_surface_and_a_stock_defender_does_not(backend: str) -> None:
     sim = _climbs()
     surface = _surface(sim)
+    # The surface stands in area 2, and the map export links a surface from the areas next to it. The walk goes there.
+    link = next(e for e in sim.climb_edges if e.target == surface)
+    sim = replace(sim, climb_edges=(*sim.climb_edges, replace(link, source=2)))
     played = apply_climbs(sim, ClimbFeatures(surfaces=True))
     trace, _ = _play(backend, played, surface)
     assert (trace[-1, :, 0] == surface).all()

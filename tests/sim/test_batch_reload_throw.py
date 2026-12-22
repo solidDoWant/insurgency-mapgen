@@ -21,7 +21,7 @@ from mapgen.sim.jaxguns import EMPTY, NONE, TACTICAL
 from mapgen.sim.policy import TeamObservations, TeamOrders
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 
-RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty=3.0)
+RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty=3.0, rack=0.0)
 # A player's throw is level 0's: the grenade is cooked so it goes off as it lands, which is the start of the fuse after
 # the press plus the fuse, whatever the flight.
 FRAG_FUSE = round((FUSE_START[0] + FUSES[0]) / TICK)

@@ -163,7 +163,6 @@ def test_a_picked_up_gun_fires_the_measured_time_after_it_is_drawn_and_is_not_ra
         reactions=[0.0, 1000.0, 1000.0],
         rate_scales=[0.0] * 3,
         guns=[held, guns.GUNS[weapon], held],
-        racking=True,
         drops=True,
     )
     batch = JaxBatch(

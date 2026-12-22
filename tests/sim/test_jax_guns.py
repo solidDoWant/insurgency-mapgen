@@ -13,9 +13,10 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.guns import GUNS, Choice, Gun, with_rates
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from mapgen.sim.jaxguns import FINISH
-from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
+from mapgen.sim.settings import AmmoNoise
+from tests.sim.jax_support import ATTACK, DEFEND, ReloadOrders, corridor_map
 
-RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty=3.0)
+RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty=3.0, rack=0.0)
 BOLT = Gun(
     cycle=1.5,
     magazine=5,
@@ -26,6 +27,7 @@ BOLT = Gun(
     chamber_time=0.4,
     interrupt=0.5,
     finish=0.3,
+    rack=0.0,
 )
 PUMP = Gun(
     cycle=0.9,
@@ -37,17 +39,32 @@ PUMP = Gun(
     chamber_time=0.0,
     interrupt=0.9,
     finish=0.3,
+    rack=0.0,
 )
+
+
+# Both know their round count, so they order a reload when the gun is dry and not a few rounds early or late.
+EXACT_COUNT = AmmoNoise(shot=0.0, under_fire=0.0, per_burst_round=0.0)
 
 
 def _duel(guns: list[Gun], *, seconds: float = 20.0, rounds: int = 1, lethal: bool = False) -> JaxBatch:
     """Two agents in sight of each other at the ends of a short corridor; with `lethal` off nobody dies."""
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))]
     engagement = JaxEngagement(
-        ["rifle", "rifle"], reactions=[0.1, 0.1], rate_scales=[1.0 if lethal else 0.0] * 2, guns=guns
+        ["rifle", "rifle"],
+        reactions=[0.1, 0.1],
+        rate_scales=[1.0 if lethal else 0.0] * 2,
+        guns=guns,
+        ammo_noise=EXACT_COUNT,
     )
     return JaxBatch(
-        corridor_map(), agents, seed=3, rounds=rounds, time_limit=seconds, hooks=(engagement,), ends_on_arrival=False
+        corridor_map(),
+        agents,
+        seed=3,
+        rounds=rounds,
+        time_limit=seconds,
+        hooks=(ReloadOrders(), engagement),
+        ends_on_arrival=False,
     )
 
 
@@ -56,7 +73,7 @@ def _steps(batch: JaxBatch, ticks: int) -> list[dict[str, np.ndarray[Any, Any]]]
     seen = []
     for _ in range(ticks):
         batch.step()
-        own = batch.hook_state[0]
+        own = batch.hook_state[-1]
         seen.append({k.removeprefix("gun_"): np.asarray(v)[0] for k, v in own.items() if k.startswith("gun_")})
     return seen
 
@@ -87,7 +104,9 @@ def test_in_a_short_range_duel_the_shotgun_shots_are_spaced_by_its_cycle() -> No
 def test_an_empty_gun_fires_nothing_while_it_reloads_and_takes_a_magazine_without_the_extra_round() -> None:
     states = _steps(_duel([RIFLE, RIFLE]), 80)
     empty_at = next(i for i, s in enumerate(states) if s["clip"][0] == 0)
-    assert states[empty_at]["kind"][0] == 2  # an empty reload
+    # The bot sees its gun dry after that tick and orders an empty reload in the next one, as at level 0.
+    assert states[empty_at]["kind"][0] == 0
+    assert states[empty_at + 1]["kind"][0] == 2
     back = next(i for i in range(empty_at, len(states)) if states[i]["clip"][0] > 0)
     # No round during the empty reload time, which starts at the end of the tick that emptied the gun.
     assert all(states[i]["shots"][0] == 0 for i in range(empty_at + 1, back))
@@ -103,17 +122,28 @@ def _agent_out_of_sight_with(clip: int, gun: Gun) -> tuple[JaxBatch, JaxEngageme
     agents = [AgentSpec(ATTACK, ((1,),))]
     engagement = JaxEngagement(["rifle"], guns=[gun])
     batch = JaxBatch(
-        corridor_map(), agents, seed=3, rounds=1, time_limit=30.0, hooks=(engagement,), ends_on_arrival=False
+        corridor_map(),
+        agents,
+        seed=3,
+        rounds=1,
+        time_limit=30.0,
+        hooks=(ReloadOrders(), engagement),
+        ends_on_arrival=False,
     )
-    batch.hook_state[0]["gun_clip"][:] = clip
+    batch.hook_state[-1]["gun_clip"][:] = clip
     # The agent has counted its shots, so it believes the true count.
-    batch.hook_state[0]["gun_estimate"][:] = clip
+    batch.hook_state[-1]["gun_estimate"][:] = clip
     return batch, engagement
+
+
+def _ordered(batch: JaxBatch, ticks: int) -> list[dict[str, np.ndarray[Any, Any]]]:
+    """`_steps` from the tick of the first reload order on: the bot reads after one tick what its gun holds."""
+    return _steps(batch, ticks + 1)[1:]
 
 
 def test_a_tactical_reload_on_a_closed_bolt_gun_keeps_the_old_magazine_and_the_chambered_round() -> None:
     batch, _ = _agent_out_of_sight_with(12, RIFLE)
-    states = _steps(batch, 40)
+    states = _ordered(batch, 40)
     assert states[0]["kind"][0] == 1  # tactical
     done = next(i for i, s in enumerate(states) if s["kind"][0] == 0)
     assert done * TICK >= RIFLE.tactical - 1e-4  # ty: ignore[unsupported-operator]
@@ -124,23 +154,23 @@ def test_a_tactical_reload_on_a_closed_bolt_gun_keeps_the_old_magazine_and_the_c
 
 def test_an_agent_that_believes_its_gun_is_full_starts_no_tactical_reload_even_when_it_is_low() -> None:
     batch, _ = _agent_out_of_sight_with(12, RIFLE)
-    batch.hook_state[0]["gun_estimate"][:] = RIFLE.magazine
-    states = _steps(batch, 40)
+    batch.hook_state[-1]["gun_estimate"][:] = RIFLE.magazine
+    states = _ordered(batch, 40)
     assert all(s["kind"][0] == 0 for s in states)
     assert all(s["clip"][0] == 12 for s in states)
 
 
 def test_an_agent_that_believes_its_gun_is_low_starts_a_tactical_reload_even_when_it_is_full() -> None:
     batch, _ = _agent_out_of_sight_with(30, RIFLE)
-    batch.hook_state[0]["gun_estimate"][:] = 12
-    states = _steps(batch, 3)
+    batch.hook_state[-1]["gun_estimate"][:] = 12
+    states = _ordered(batch, 3)
     assert states[0]["kind"][0] == 1
 
 
 def test_a_tactical_reload_on_an_open_bolt_gun_gives_no_extra_round() -> None:
-    open_bolt = Gun(cycle=0.08, magazine=30, spares=3, chamber=False, tactical=2.0, empty=3.0)
+    open_bolt = Gun(cycle=0.08, magazine=30, spares=3, chamber=False, tactical=2.0, empty=3.0, rack=0.0)
     batch, _ = _agent_out_of_sight_with(12, open_bolt)
-    states = _steps(batch, 40)
+    states = _ordered(batch, 40)
     done = next(i for i, s in enumerate(states) if s["kind"][0] == 0)
     assert states[done]["clip"][0] == 30
     assert sorted(states[done]["mags"][0].tolist()) == [12, 30, 30]
@@ -149,9 +179,9 @@ def test_a_tactical_reload_on_an_open_bolt_gun_gives_no_extra_round() -> None:
 def test_the_next_reload_takes_the_magazine_the_choice_rule_picks() -> None:
     rules: tuple[tuple[Choice, int], ...] = (("fullest", 30), ("next", 5))
     for choice, expected in rules:
-        gun = Gun(cycle=0.08, magazine=30, spares=3, chamber=False, tactical=2.0, empty=3.0, choice=choice)
+        gun = Gun(cycle=0.08, magazine=30, spares=3, chamber=False, tactical=2.0, empty=3.0, choice=choice, rack=0.0)
         batch, _ = _agent_out_of_sight_with(2, gun)
-        batch.hook_state[0]["gun_mags"][0, 0] = [5, 30, 10]
+        batch.hook_state[-1]["gun_mags"][0, 0] = [5, 30, 10]
         states = _steps(batch, 40)
         assert next(int(s["clip"][0]) for s in states if s["clip"][0] != 2) == expected
 
@@ -175,7 +205,7 @@ def test_rounds_with_guns_give_the_same_bytes_for_the_same_seed() -> None:
     def play() -> bytes:
         batch = _duel([PUMP, RIFLE], seconds=30.0, rounds=4, lethal=True)
         batch.run()
-        guns = {k: np.asarray(v).tolist() for k, v in batch.hook_state[0].items()}
+        guns = {k: np.asarray(v).tolist() for k, v in batch.hook_state[-1].items()}
         return dumps({"rounds": batch.document()["rounds"], "guns": guns})
 
     assert play() == play()
@@ -199,7 +229,7 @@ def test_the_weapon_table_marks_what_is_not_measured_yet() -> None:
 
 def test_a_shooter_in_a_magazine_reload_fires_nothing_until_it_ends_even_with_rounds_in_the_gun() -> None:
     batch = _duel([RIFLE, RIFLE])
-    own = batch.hook_state[0]
+    own = batch.hook_state[-1]
     own["gun_clip"][0, 0], own["gun_kind"][0, 0], own["gun_reload"][0, 0] = 12, 1, RIFLE.tactical
     states = _steps(batch, 40)
     first = next(i for i, s in enumerate(states) if s["shots"][0] > 0)
@@ -210,8 +240,8 @@ def test_a_shooter_in_a_magazine_reload_fires_nothing_until_it_ends_even_with_ro
 def _reload_once(gun: Gun, clip: int, mags: list[int]) -> dict[str, np.ndarray[Any, Any]]:
     """The gun state when an out-of-sight agent with `clip` rounds and `mags` has finished its reload."""
     batch, _ = _agent_out_of_sight_with(clip, gun)
-    batch.hook_state[0]["gun_mags"][0, :] = mags
-    states = _steps(batch, 60)
+    batch.hook_state[-1]["gun_mags"][0, :] = mags
+    states = _ordered(batch, 60)
     return next(s for s in states if s["kind"][0] == 0)
 
 
@@ -239,7 +269,7 @@ def test_the_speed_reload_upgrade_drops_the_partial_magazine_and_reloads_faster(
 
 
 def test_reload_upgrades_scale_the_magazine_reload_times_by_the_theater_speed() -> None:
-    base = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.843, empty=2.843)
+    base = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.843, empty=2.843, rack=0.0)
     quick = with_rates(base, reload=1.5)
     speed = replace(with_rates(base, reload=2.0), drop_partial=True)
     assert abs(quick.tactical - 1.890) < 0.01  # ty: ignore[unsupported-operator]
@@ -251,8 +281,8 @@ def test_a_player_who_reloads_often_ends_up_carrying_partial_magazines() -> None
     batch, _ = _agent_out_of_sight_with(12, RIFLE)
     for _ in range(3):
         states = _steps(batch, 40)
-        batch.hook_state[0]["gun_clip"][:] = 12
-        batch.hook_state[0]["gun_estimate"][:] = 12
+        batch.hook_state[-1]["gun_clip"][:] = 12
+        batch.hook_state[-1]["gun_estimate"][:] = 12
     mags = states[-1]["mags"][0]
     assert any(0 < m < RIFLE.magazine for m in mags.tolist())
 

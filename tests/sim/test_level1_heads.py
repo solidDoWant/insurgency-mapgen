@@ -555,7 +555,6 @@ def test_a_switch_order_puts_the_secondary_in_hand_and_holds_fire_for_the_switch
             agent_tables(tables, jnp.asarray(before["kit"])),
             agent_tables(tables, jnp.asarray(np.maximum(before["stash_kit"], 0))),
             racked=jnp.asarray(before["stash_racked"]),
-            racking=hook.racking,
         )
     )[:, learners[0]]
     assert (expected > TICK).all()

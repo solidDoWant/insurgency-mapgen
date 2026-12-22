@@ -86,7 +86,6 @@ class _Range:
                 unlimited=jnp.bool_(False),
                 firing=fire,
                 reload=reload,
-                sees=jnp.bool_(False),
                 key=key,
             )
 
@@ -266,8 +265,11 @@ def test_the_shared_engagement_reloads_the_real_guns_with_the_chambered_round() 
     batch = _batch(["weapon_m4a1", "weapon_m249"], "weapon_m9")
     own = batch.hook_state[0]
     own["gun_clip"][0] = own["gun_estimate"][0] = [25, 195]
+    # Both guns are racked, and both bots order a reload in the first tick.
+    own["gun_wait"][:], own["gun_racked"][:] = 0.0, True
     kinds = []
-    for _ in range(120):
+    for tick in range(120):
+        batch.state["reload_request"] = np.full((1, 2), tick == 0)
         batch.step()
         kinds.append(_own(batch)["kind"].tolist())
     assert kinds[0] == [TACTICAL, TACTICAL]

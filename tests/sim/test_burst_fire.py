@@ -47,7 +47,6 @@ def _shots(gun: Gun, trigger: list[bool], burst: bool) -> list[int]:
             unlimited=jnp.bool_(False),
             firing=jnp.bool_(held),
             reload=jnp.bool_(False),
-            sees=jnp.bool_(True),
             key=jax.random.key(i),
             burst=jnp.bool_(burst),
         )
@@ -113,7 +112,6 @@ def _semi_shots(gun: Gun, trigger: list[bool], semi: bool) -> list[int]:
             unlimited=jnp.bool_(False),
             firing=jnp.bool_(held),
             reload=jnp.bool_(False),
-            sees=jnp.bool_(True),
             key=jax.random.key(i),
             semi=jnp.bool_(semi),
         )
@@ -293,7 +291,6 @@ def test_a_reload_in_the_middle_of_a_burst_drops_the_rounds_left() -> None:
             unlimited=jnp.bool_(False),
             firing=jnp.bool_(i == 0),
             reload=jnp.bool_(i == 1),
-            sees=jnp.bool_(False),
             key=jax.random.key(i),
             burst=jnp.bool_(True),
         )

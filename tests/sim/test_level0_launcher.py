@@ -300,7 +300,6 @@ def _away_seconds(fire_first: bool) -> float:
             unlimited=jnp.bool_(False),
             firing=jnp.bool_(fire),
             reload=jnp.bool_(False),
-            sees=jnp.bool_(True),
             key=jax.random.key(i),
             switch=jnp.bool_(switch),
         )

@@ -742,7 +742,9 @@ def corrected_level1(ticks: int, steps: int = 20) -> np.ndarray[Any, Any]:
     tables = gun_tables([gun, gun])
     level1_engagement(env)._guns = tables
     held = _held_guns(env)
-    for name, value in gun_state([gun, gun], tables, 1, bursting=True).items():
+    # The guns start ready, as the learner's of level 0 does here.
+    ready = {"wait": np.zeros((1, 2), np.float32), "racked": np.ones((1, 2), bool)}
+    for name, value in (gun_state([gun, gun], tables, 1) | ready).items():
         if "gun_" + name in held:
             held["gun_" + name] = jnp.asarray(value)
     stay = move_to_area(env, nearest_area(source, FLOOR_START))

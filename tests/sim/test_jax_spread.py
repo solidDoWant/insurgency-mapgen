@@ -15,9 +15,20 @@ from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 
 # Synthetic weapons: one round per tick at most, the same spread and friendly-fire factor.
 SHOTGUN = Gun(
-    cycle=0.9, magazine=8, spares=8, chamber=False, tactical=2.0, empty=2.0, spread=0.2, pellets=8, friendly=0.05
+    cycle=0.9,
+    magazine=8,
+    spares=8,
+    chamber=False,
+    tactical=2.0,
+    empty=2.0,
+    spread=0.2,
+    pellets=8,
+    friendly=0.05,
+    rack=0.0,
 )
-RIFLE = Gun(cycle=0.5, magazine=8, spares=8, chamber=False, tactical=2.0, empty=2.0, spread=0.2, friendly=0.05)
+RIFLE = Gun(
+    cycle=0.5, magazine=8, spares=8, chamber=False, tactical=2.0, empty=2.0, spread=0.2, friendly=0.05, rack=0.0
+)
 # Kills its target with every round it fires.
 DEADLY = 1e6
 
@@ -59,7 +70,9 @@ def test_one_rifle_bullet_hits_only_its_target() -> None:
 
 
 def test_a_target_beyond_the_cutoff_is_never_hit() -> None:
-    short = Gun(cycle=0.9, magazine=8, spares=8, chamber=False, tactical=2.0, empty=2.0, pellets=8, cutoff=500.0)
+    short = Gun(
+        cycle=0.9, magazine=8, spares=8, chamber=False, tactical=2.0, empty=2.0, pellets=8, cutoff=500.0, rack=0.0
+    )
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))]
     batch = _batch(agents, [short, short], [DEADLY, 0.0])
     fired = 0
@@ -96,14 +109,25 @@ def test_a_teammate_on_the_line_of_fire_can_be_hit_and_more_by_a_shotgun_than_a_
 
 def test_the_friendly_chance_grows_with_closeness_to_the_line_and_with_the_spread() -> None:
     assert _friendly_chance(RIFLE, off_line=20.0) < _friendly_chance(RIFLE)
-    wide = Gun(cycle=0.5, magazine=8, spares=8, chamber=False, tactical=2.0, empty=2.0, spread=0.4, friendly=0.05)
+    wide = Gun(
+        cycle=0.5, magazine=8, spares=8, chamber=False, tactical=2.0, empty=2.0, spread=0.4, friendly=0.05, rack=0.0
+    )
     assert _friendly_chance(wide, off_line=40.0) > _friendly_chance(RIFLE, off_line=40.0)
 
 
 def _friendly_rounds(rounds: int = 1) -> JaxBatch:
     """A shooter, a teammate in its line of fire and an enemy it cannot hurt; the shots hit only the teammate."""
     reckless = Gun(
-        cycle=0.9, magazine=8, spares=8, chamber=False, tactical=2.0, empty=2.0, spread=0.2, pellets=8, friendly=10.0
+        cycle=0.9,
+        magazine=8,
+        spares=8,
+        chamber=False,
+        tactical=2.0,
+        empty=2.0,
+        spread=0.2,
+        pellets=8,
+        friendly=10.0,
+        rack=0.0,
     )
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(ATTACK, ((5,),)), AgentSpec(DEFEND, ((10,),))]
     batch = _batch(agents, [reckless] * 3, [0.0, 0.0, 0.0], rounds=rounds, seconds=5.0)

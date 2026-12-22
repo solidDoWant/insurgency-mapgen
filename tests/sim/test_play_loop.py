@@ -164,9 +164,10 @@ def test_the_scripted_policies_add_no_distance_computation_to_the_compiled_play_
 
 def test_the_play_loop_takes_no_square_root_of_the_whole_distance_matrix() -> None:
     # The policies and the engagement model only compare the distances between agents, so the loop keeps
-    # them squared and takes the root of the one distance each shooter's hit rate needs.
+    # them squared and takes the root of the one distance each shooter's hit rate needs. The one root of a whole matrix
+    # is how far each agent stands off a shooter's line of fire, for the rounds that stray from it.
     scenario = objective_scenario(corridor_map(), 2, 2, time_limit=30.0)
     compiled = play._Play(scenario, seed=5, rounds=2, first_round=0).batch.loop_text()[1]
     roots = re.findall(r"= f32\[([\d,]*)\]\S* sqrt\(", compiled)
     assert roots
-    assert "2,4,4" not in roots
+    assert roots.count("2,4,4") <= 1

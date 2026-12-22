@@ -350,7 +350,7 @@ def rack_seconds(weapon: str) -> float:
 
 def gun_start(tables: GunTables) -> dict[str, Any]:
     """The gun state (one agent) of an episode at the start: a full gun and its spare magazines, drawn but not
-    racked yet. As after a spawn in `jaxguns` (``racking=True``), it fires no sooner than its rack time (`tables`'
+    racked yet. As after a spawn in `jaxguns`, it fires no sooner than its rack time (`tables`'
     perturbed ``rack``) after the start; holding fire does not shorten the wait, and its end marks the gun
     racked."""
     return {

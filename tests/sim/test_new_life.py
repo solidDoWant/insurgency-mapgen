@@ -52,7 +52,6 @@ def _batch(*, drops: bool, ratio: float) -> JaxBatch:
             rate_scales=[1e6, 0.0, 0.0],
             guns=[RIFLE] * 3,
             secondaries=[PISTOL] * 3,
-            racking=True,
             drops=drops,
         ),
         JaxCheckpointRules(sim, ROUND_SERVER, waves=waves),

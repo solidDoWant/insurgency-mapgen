@@ -136,7 +136,7 @@ from mapgen.sim.jaxguns import (
 from mapgen.sim.jaxguns import (
     NONE as NO_RELOAD,
 )
-from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT, PRONE_EYE_HEIGHT, STAND_EYE_HEIGHT
+from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT, PRONE_EYE_HEIGHT, STAND_EYE_HEIGHT, scripted_reload
 from mapgen.sim.jaxprotection import unshielded
 from mapgen.sim.map import Movement, SimMap, crouch_only
 from mapgen.sim.movement import GAIT_SPEEDS, RUN_SPEED, SPRINT_SPEED
@@ -152,7 +152,6 @@ from mapgen.sim.policy import (
     loadout_arrays,
 )
 from mapgen.sim.settings import (
-    DEFAULT_AMMO_NOISE,
     LEVEL0_AMMO_NOISE,
     ROUND_SERVER,
     TRAINING_WAVE_RANGES,
@@ -794,7 +793,7 @@ class JaxBatch:
             "magazines": np.zeros((rounds, count), dtype=np.int32),
             # Published by the engagement model: the rounds a full magazine of the gun in hand holds.
             "magazine_size": np.zeros((rounds, count), dtype=np.int32),
-            # Published by the engagement model with racking on: who waits for its gun's rack.
+            # Published by the engagement model: who waits for its gun's rack.
             "racking": np.zeros((rounds, count), dtype=bool),
             # Published by the engagement model: who has a reload under way, and whose gun loads one round at a
             # time.
@@ -2460,9 +2459,9 @@ class JaxEngagement:
     give the primary in hand and a full secondary. ``secondary_active`` (A, in the core state) says which gun is in
     hand. Needs `guns`; bullet damage plays the primary's table only, so the two do not combine.
 
-    `racking` (the curriculum's racking switch) makes each gun wait its rack time after a spawn, a respawn
-    and a resupply before its first shot (`mapgen.sim.jaxguns`), and publishes who is waiting (``racking`` in
-    the core state). Every gun then needs a measured rack time.
+    The guns are level 0's (`mapgen.sim.level0guns`): each waits its rack time after a spawn, a respawn and a resupply
+    before its first shot, so every gun needs a measured rack time; ``racking`` in the core state says who is waiting.
+    No reload starts by itself: ``reload_request`` in the core state asks for one.
 
     `armour_rounds` (rounds x agents x hit groups, `mapgen.sim.armour.group_factor`) scales the kill rate of the
     shots at an agent by the armour factor of the group the shooter aims at, and each hit of a bullet model by the
@@ -2496,11 +2495,9 @@ class JaxEngagement:
         held_weapons: Sequence[str] | None = None,
         kits: Sequence[Gun] = (),
         secondaries: Sequence[Gun | None] | None = None,
-        ammo_noise: AmmoNoise = DEFAULT_AMMO_NOISE,
+        ammo_noise: AmmoNoise = LEVEL0_AMMO_NOISE,
         health_noise: HealthNoise | None = None,
         optics: Sequence[str] | None = None,
-        racking: bool = False,
-        level0_guns: bool = False,
         aimed_zoom: Sequence[float] | None = None,
         bullet_weapons: Sequence[str] | None = None,
         secondary_weapons: Sequence[str | None] | None = None,
@@ -2549,13 +2546,10 @@ class JaxEngagement:
         if kits and guns is None:
             raise ValueError("kits to change to need guns")
         self.kits = tuple(kits)
-        racking, ammo_noise = _level0_gun_rules(level0_guns, guns, racking, ammo_noise)
-        self.level0_guns = level0_guns
-        if racking and (guns is None or any(g.rack is None for g in (*guns, *kits))):
-            raise ValueError("racking needs guns with a measured rack time")
-        self.racking = racking
+        if any(g.rack is None for g in (*(guns or ()), *kits)):
+            raise ValueError("the engagement model needs guns with a measured rack time")
         self.secondaries = None if secondaries is None else tuple(secondaries)
-        self._secondary_rows = self._check_secondaries(guns, bullet_weapons, secondary_weapons, racking)
+        self._secondary_rows = self._check_secondaries(guns, bullet_weapons, secondary_weapons)
         # R x A x G damage factors, one row per round: the armour each agent wears in that round, as its factor
         # for each hit group (`mapgen.sim.armour.group_factor`). It lives in the engagement's state
         # (``armour_groups``), so rounds differ.
@@ -2638,14 +2632,7 @@ class JaxEngagement:
             own["rounds_fired"] = np.zeros((rounds, count), dtype=np.int32)
             own["rounds_hit"] = np.zeros((rounds, count), dtype=np.int32)
         if self.guns is not None and self._guns is not None:
-            own.update(
-                {
-                    _GUN + k: v
-                    for k, v in gun_state(
-                        self.guns, self._guns, rounds, racking=self.racking, bursting=self.level0_guns
-                    ).items()
-                }
-            )
+            own.update(self._spawned_guns(batch, rounds))
             own.update(self._stash_state(rounds))
         if self._bullets is not None:
             own |= self._first_aim(self._bullets, rounds, count)
@@ -2677,7 +2664,6 @@ class JaxEngagement:
         guns: Sequence[Gun] | None,
         bullet_weapons: Sequence[str] | None,
         secondary_weapons: Sequence[str | None] | None,
-        racking: bool,
     ) -> tuple[int, ...]:
         """Checks the secondary guns and returns each agent's catalogue row of its own (-1: it has none), after the
         guns and the kits. With bullet damage, each secondary needs its weapon name (`secondary_weapons`) for its
@@ -2693,10 +2679,20 @@ class JaxEngagement:
             or any((g is None) != (n is None) for g, n in zip(self.secondaries, secondary_weapons, strict=True))
         ):
             raise ValueError("secondary guns with bullet damage need the weapon name of each secondary")
-        if racking and any(g.rack is None for g in self.secondaries if g is not None):
-            raise ValueError("racking needs guns with a measured rack time")
+        if any(g.rack is None for g in self.secondaries if g is not None):
+            raise ValueError("the engagement model needs guns with a measured rack time")
         rows = iter(range(len(guns), len(guns) + sum(g is not None for g in self.secondaries)))
         return tuple(-1 if g is None else next(rows) for g in self.secondaries)
+
+    def _spawned_guns(self, batch: JaxBatch, rounds: int) -> State:
+        """The state of every gun at the start, which the core state shows too: the policies read it before the first
+        tick, and a bot must not believe that its full gun is dry."""
+        assert self.guns is not None
+        assert self._guns is not None
+        state = gun_state(self.guns, self._guns, rounds)
+        batch.state["ammo_estimate"] = state["estimate"].astype(np.float32)
+        batch.state["magazine_size"] = np.tile([g.magazine for g in self.guns], (rounds, 1)).astype(np.int32)
+        return {_GUN + k: v for k, v in state.items()}
 
     def _stash_state(self, rounds: int) -> State:
         """The stash of each agent's gun out of hand: the secondary, full, with its fire counted as not yet started."""
@@ -2710,7 +2706,7 @@ class JaxEngagement:
             _GUN + "stash_clip": np.tile(np.asarray(stash.start_rounds), (rounds, 1)),
             _GUN + "stash_mags": np.tile(np.asarray(stash.start_mags), (rounds, 1, 1)),
             _GUN + "stash_estimate": np.tile(np.asarray(stash.start_rounds, np.float32), (rounds, 1)),
-            _GUN + "stash_racked": np.full((rounds, len(row)), not self.racking, bool),
+            _GUN + "stash_racked": np.zeros((rounds, len(row)), bool),
         }
 
     def _active_flags(self, g: dict[str, Any]) -> State:
@@ -2728,10 +2724,10 @@ class JaxEngagement:
         alive = core["alive"]
         fresh = alive & (core.get("respawned", False) | core.get("resupplied", False))
         row = jnp.asarray(self._secondary_rows, jnp.int32)
-        g = restock_secondary(self._guns, g, fresh, row, racking=self.racking)
+        g = restock_secondary(self._guns, g, fresh, row)
         request = jnp.asarray(core.get("switch_weapon", False)) & alive & ~core["round_over"] & ~fresh
         in_zone = core.get("in_spawn_zone", jnp.asarray(False))
-        return switch_guns(self._guns, g, request & (row >= 0), racking=self.racking, in_zone=in_zone)
+        return switch_guns(self._guns, g, request & (row >= 0), in_zone=in_zone)
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
         core, after = self._fight(batch, core, own, sight=sight, key=key, tick=tick)
@@ -2840,7 +2836,6 @@ class JaxEngagement:
                 respawned=core.get("respawned", False),
                 resupplied=core.get("resupplied", False),
                 aiming=has & ~core["round_over"],
-                sees=sight.any(axis=1),
                 live=~core["round_over"],
                 tick=tick,
                 target=nearest,
@@ -2848,17 +2843,10 @@ class JaxEngagement:
                 key=jax.random.fold_in(key, 2),
                 noise=self.ammo_noise,
                 # A switch ends the old gun's reload in this tick: the press was not for the new gun.
-                # Nor was it for a gun the bot does not know yet: in the first tick no gun has a size, and a bot that
-                # respawns in this tick asked for its old gun.
-                reload_request=jnp.asarray(core.get("reload_request", False))
-                & (held["kind"] == NO_RELOAD)
-                & (core["magazine_size"] > 0)
-                & ~reborn,
-                auto_reload=False if self.level0_guns else core.get("auto_reload", True),
-                dry_reload=not self.level0_guns,
+                # Nor was it for the new gun of a bot that respawns in this tick: it asked for its old gun.
+                reload_request=jnp.asarray(core.get("reload_request", False)) & (held["kind"] == NO_RELOAD) & ~reborn,
                 burst=core.get("fire_burst", False),
                 semi=core.get("fire_semi", False),
-                racking=self.racking,
                 cancel_reload=core.get("reload_cancel", False),
                 hands_free_at=core.get("hands_free_at"),
             )
@@ -3165,8 +3153,7 @@ class JaxEngagement:
         t = tables
         reach = jnp.minimum(d + BODY_RADIUS, t.cutoff)
         closeness = cone_closeness(core["positions"], nearest, reach, t.spread_tan)
-        distance = jnp.sqrt(squared)
-        rate = (self._rate * self._shooter)[:, None] * target[None, :] / (1 + (distance / self._half[:, None]) ** 2)
+        rate = (self._rate * self._shooter)[:, None] * target[None, :] / (1 + squared / self._half[:, None] ** 2)
         hit_enemy, hit_mate = stray_chances(
             t,
             closeness=closeness,
@@ -3186,8 +3173,6 @@ class JaxEngagement:
             len(self.weapons),
             self._guns is not None,
             self.ammo_noise,
-            self.racking,
-            self.level0_guns,
             self.aimed_zoom,
             self.suppression,
             self.team_kill_credit,
@@ -3215,18 +3200,6 @@ def agent_squared_distances(positions: Any) -> Any:
     Both only compare these values, and a square root keeps their order."""
     delta = positions[:, None, :] - positions[None, :, :]
     return (delta**2).sum(axis=2)
-
-
-def _level0_gun_rules(
-    level0_guns: bool, guns: Sequence[Gun] | None, racking: bool, noise: AmmoNoise
-) -> tuple[bool, AmmoNoise]:
-    """The racking switch and the count error the engagement plays. With `level0_guns` (every bot holds level 0's
-    gun, `mapgen.sim.level0guns`): racking on, and the count error with no under-fire term."""
-    if not level0_guns:
-        return racking, noise
-    if guns is None:
-        raise ValueError("level 0's guns need guns")
-    return True, LEVEL0_AMMO_NOISE
 
 
 def _padded_bound(batch: JaxBatch, arg: Any) -> Any:
@@ -3457,8 +3430,8 @@ class JaxPolicies:
             own[f"event_time.{team}"] = np.zeros((rounds, p, EVENT_HISTORY), dtype=np.float32)
             own[f"event_position.{team}"] = np.full((rounds, p, EVENT_HISTORY, 3), np.nan, dtype=np.float32)
             own[f"event_source.{team}"] = np.full((rounds, p, EVENT_HISTORY), -1, dtype=np.int32)
-        # Where no gun reloads by itself, scripted teams order their reloads and read the size of a magazine for it.
-        self._reloads_on_order = any(isinstance(h, JaxEngagement) and h.level0_guns for h in batch.hooks)
+        # No gun reloads by itself: scripted teams order their reloads and read the size of a magazine for it.
+        self._reloads_on_order = any(isinstance(h, JaxEngagement) and h.guns is not None for h in batch.hooks)
         self._publish_requests(batch, rounds)
         self._setup_lights(batch, rounds)
         return {
@@ -3497,11 +3470,9 @@ class JaxPolicies:
     @staticmethod
     def _publish_requests(batch: JaxBatch, rounds: int) -> None:
         """Add to the core state what the hooks after this one read: the requests made at the last decision
-        step, per agent, and the agents whose guns reload on their own (those of teams that make no reload
-        requests)."""
+        step, per agent."""
         agents = batch.alive.shape[1]
         batch.state["reload_request"] = np.zeros((rounds, agents), dtype=bool)
-        batch.state["auto_reload"] = np.ones((rounds, agents), dtype=bool)
         batch.state["throw_request_kind"] = np.full((rounds, agents), -1, dtype=np.int32)
         batch.state["throw_request_area"] = np.full((rounds, agents), -1, dtype=np.int32)
         batch.state["switch_weapon"] = np.zeros((rounds, agents), dtype=bool)
@@ -3835,7 +3806,6 @@ class JaxPolicies:
         stays: list[Any] = []
         agents = core["alive"].shape[0]
         reloads = jnp.zeros(agents, jnp.bool_)
-        auto = jnp.ones(agents, jnp.bool_)
         throw_kinds = jnp.full(agents, -1, jnp.int32)
         throw_areas = jnp.full(agents, -1, jnp.int32)
         aims = jnp.full(agents, -1, jnp.int32)
@@ -3879,9 +3849,9 @@ class JaxPolicies:
             if orders.weapon_switch is not None:
                 switches = switches.at[players].set(orders.weapon_switch & observed.alive)
             hurries = hurries if orders.hurry_over is None else hurries.at[players].set(orders.hurry_over)
-            if orders.reload is not None:
-                reloads = reloads.at[players].set(orders.reload & observed.alive)
-                auto = auto.at[players].set(False)
+            reload = scripted_reload(observed) if orders.reload is None else orders.reload
+            if reload is not None:
+                reloads = reloads.at[players].set(reload & observed.alive)
             if orders.throw_kind is not None and orders.throw_area is not None:
                 throw_kinds = throw_kinds.at[players].set(orders.throw_kind.astype(jnp.int32))
                 throw_areas = throw_areas.at[players].set(orders.throw_area.astype(jnp.int32))
@@ -3900,7 +3870,6 @@ class JaxPolicies:
         new_core = {
             **new_core,
             "reload_request": decide & reloads,
-            "auto_reload": auto,
             "throw_request_kind": jnp.where(decide, throw_kinds, -1),
             "throw_request_area": jnp.where(decide, throw_areas, -1),
             "switch_weapon": decide & switches,

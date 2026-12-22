@@ -8,6 +8,7 @@ from typing import Any
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim.guns import stock_spreads
 from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.jaxplay import ATTACK, DEFEND, DefenderTally, KillLog, play, prepare
 from mapgen.sim.jaxscripted import scripted_policies
@@ -55,7 +56,8 @@ def test_played_rounds_give_each_side_the_guns_of_its_baseline_kits() -> None:
     )
     (engage,) = [h for h in prepared.batch.hooks if isinstance(h, JaxEngagement)]
     expected = ["weapon_mp5", "weapon_mk18", "weapon_m16a4", "weapon_rpk", "weapon_akm"]
-    assert engage.guns == tuple(kit_guns(expected))
+    # Calibration rounds play the stock theater's guns, with no spread.
+    assert engage.guns == tuple(kit_guns(expected, stock_spreads(False)))
     assert all(not gun.missing() for gun in engage.guns)
 
 

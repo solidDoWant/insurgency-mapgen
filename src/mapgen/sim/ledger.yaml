@@ -1046,7 +1046,7 @@ rows:
   - id: w12.ammo_count_noise
     rule: "A player sees an estimate of its round count, not the true clip. Each round fired adds a random error, and a reload gives the true count. The estimate is never below 0."
     source: placeholder
-    value: "shot 0.1, under fire 0.2, per burst round 0.01. The recorded rounds do not give them: 29 to 44% of the people who stop with the last round pull the trigger again, and the share depends on which pull counts as a mistake. The knobs are `w12.ammo_count_noise.shot`, `.under_fire` and `.per_burst_round`. Level 0 sets the under-fire part to 0 and the batch uses 0.2."
+    value: "shot 0.1, under fire 0.2, per burst round 0.01. The recorded rounds do not give them: 29 to 44% of the people who stop with the last round pull the trigger again, and the share depends on which pull counts as a mistake. The knobs are `w12.ammo_count_noise.shot`, `.under_fire` and `.per_burst_round`. Every level sets the under-fire part to 0."
     implemented_at: [mapgen.sim.jaxguns._estimate_after, mapgen.sim.level0guns._NOISE]
     engine_check: none
     parity_case: ammo_count_after_reload
@@ -1091,7 +1091,7 @@ rows:
   - id: w17.racking
     rule: "A gun waits its rack time on its first draw after a spawn, a respawn or a resupply. It racks once: a later draw, also after a switch that broke the first one off, takes the short draw time. A gun of the secondary slot racks only when that first draw is in a spawn zone."
     source: measured
-    value: "rack times from the view models, checked against the measured ones. Racking once and the spawn zone are static reads of `CINSWeapon::DefaultDeploy`, and a run with a switch in the first draw confirms both (`switch_first_draw.*`, played by `test_second_gun.py`). The game skips the rack for its own bots only. A puppet, which is what the brain drives, is a person to the game (`IsBot` is false) and racks. The c96carbine and the sten have no rack sequence and take their measured redraw (stand-in). Level 0 with the weapon draw (on in the trainer settings) plays it. Levels 1 and 2 turn it on whenever they have guns."
+    value: "rack times from the view models, checked against the measured ones. Racking once and the spawn zone are static reads of `CINSWeapon::DefaultDeploy`, and a run with a switch in the first draw confirms both (`switch_first_draw.*`, played by `test_second_gun.py`). The game skips the rack for its own bots only. A puppet, which is what the brain drives, is a person to the game (`IsBot` is false) and racks. The c96carbine and the sten have no rack sequence and take their measured redraw (stand-in). Level 0 with the weapon draw (on in the trainer settings) plays it. Levels 1 and 2 and the scripted rounds play it whenever they have guns."
     implemented_at: [mapgen.sim.jaxguns.racking_now, mapgen.sim.level0weapons.rack_seconds]
     engine_check: tests/sim/test_jax_racking.py::test_the_rack_times_of_the_golden_weapons_are_their_measured_ready_times_after_a_give_and_a_resupply
     parity_case: spawn_rack_wait

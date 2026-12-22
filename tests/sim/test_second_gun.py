@@ -24,7 +24,8 @@ PISTOL = Gun(
 SWITCH_TICK = 20
 
 
-def _duel(secondaries: list[Gun | None] | None, *, racking: bool = False, primary: Gun = RIFLE) -> JaxBatch:
+def _duel(secondaries: list[Gun | None] | None, *, racked: bool = True, primary: Gun = RIFLE) -> JaxBatch:
+    """The attacker holds `primary`; `racked`: its second gun was racked before."""
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))]
     engagement = JaxEngagement(
         ["rifle", "rifle"],
@@ -32,12 +33,13 @@ def _duel(secondaries: list[Gun | None] | None, *, racking: bool = False, primar
         rate_scales=[0.0, 0.0],
         guns=[primary, primary],
         secondaries=secondaries,
-        racking=racking,
     )
     batch = JaxBatch(
         corridor_map(), agents, seed=3, rounds=1, time_limit=30.0, hooks=(engagement,), ends_on_arrival=False
     )
     batch.state["switch_weapon"] = np.zeros((1, 2), bool)
+    if racked and secondaries is not None:
+        batch.hook_state[0]["gun_stash_racked"][:] = True
     return batch
 
 
@@ -89,7 +91,7 @@ def test_a_first_draw_that_a_switch_breaks_off_counts_as_the_rack_and_the_pistol
     golden = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text(encoding="utf-8"))
     ticks = {r["name"]: r["expected"] for r in golden["values"] if r["name"].startswith("switch_first_draw.")}
     rifle, pistol = kits.kit_guns(["weapon_m4a1", "weapon_m9"], {**GUNS, "weapon_m9": stat_row("weapon_m9")})
-    batch = _duel([pistol, None], racking=True, primary=rifle)
+    batch = _duel([pistol, None], racked=False, primary=rifle)
     batch.state["in_spawn_zone"] = np.ones((1, 2), bool)
     waits = [_run(batch, 1, switch_at=-1)[0]["wait"][0] + TICK]
     _run(batch, 2, switch_at=-1)
@@ -134,7 +136,10 @@ def test_a_reload_under_way_stops_at_the_switch_and_the_gun_keeps_its_rounds() -
     batch = _duel([PISTOL, None])
     batch.hook_state[0]["gun_clip"][0, 0] = 0
     batch.hook_state[0]["gun_estimate"][0, 0] = 0
-    states = _run(batch, SWITCH_TICK + 2)
+    batch.state["reload_request"] = np.ones((1, 2), bool)
+    states = _run(batch, 1, switch_at=-1)
+    batch.state["reload_request"] = np.zeros((1, 2), bool)
+    states += _run(batch, SWITCH_TICK + 1, switch_at=SWITCH_TICK - 1)
     assert states[SWITCH_TICK - 1]["kind"][0] == 2  # an empty reload under way
     assert states[SWITCH_TICK + 1]["kind"][0] == 0
     assert states[SWITCH_TICK + 1]["stash_clip"][0] == 0
@@ -160,7 +165,7 @@ def test_a_respawn_gives_the_primary_in_hand_and_a_full_secondary() -> None:
 
 
 def test_a_gun_not_yet_racked_takes_its_rack_time_when_drawn() -> None:
-    states = _run(_duel([PISTOL, None], racking=True), 160, switch_at=60)
+    states = _run(_duel([PISTOL, None], racked=False), 160, switch_at=60)
     fired = [i for i in range(60, len(states)) if states[i]["shots"][0] > 0]
     assert states[fired[0]]["shot_at"][0] >= 60 * TICK + RIFLE_DRAW + PISTOL_RACK - 1e-4
 

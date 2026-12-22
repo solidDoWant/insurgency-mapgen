@@ -30,7 +30,7 @@ Sources of the filled values:
   (``rack.<weapon>.give.wait.ready``, stock theater). The weapons of `TUG_TIMES` have the reloads and the
   rack of the operator's TUG theater run (``/workspace/ops-logs/3143/``); under TUG the SMGs do not rack, so
   their rack is their redraw. `weapon_m590` and `weapon_m40a1` keep their stock-theater rack. A weapon with no
-  measured rack keeps ``None`` and plays with a stand-in's (`mapgen.sim.kits.rack_stand_ins`); with racking on, a
+  measured rack keeps ``None`` and plays with a stand-in's (`mapgen.sim.kits.rack_stand_ins`); a
   weapon with neither refuses the run (`mapgen.sim.kits.missing_racks`).
 
 Spread, pellets, the range cutoff and the friendly-fire factor (`Gun.spread`, `Gun.pellets`, `Gun.cutoff`,
@@ -93,7 +93,7 @@ class Gun:
     `interrupt` seconds after the last round went in, or after the start when the press came before the first round.
 
     `rack` is the seconds from the first draw after a spawn or a resupply until the weapon can fire: the
-    draw racks it. Only a run with racking on reads it. A gun racks once: a later draw takes `draw` again.
+    draw racks it. A gun racks once: a later draw takes `draw` again.
     `rack_in_zone`: a gun of the secondary slot racks only when that first draw is in a spawn zone; elsewhere it takes
     `draw`. `draw` is the seconds from drawing the weapon (back
     from a throw) until it can fire; `None` is not measured, and a weapon with no stand-in plays with
