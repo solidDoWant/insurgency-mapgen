@@ -94,37 +94,36 @@ def _sim() -> SimMap:
     return load_sim_map(BSP)
 
 
-def _exam(contract: bool, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    config = Level2Config(stage=LEVEL2_STAGES[1], attackers=3, defenders=3, contract=contract)
+def _exam(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    config = Level2Config(stage=LEVEL2_STAGES[1], attackers=3, defenders=3)
     cell = level2exam.cells(config)["cross/mid/mid"]
     # One cell is enough here; the pass rules need the whole grid and are not under test.
     monkeypatch.setattr(level2exam, "cells", lambda _c: {"cross/mid/mid": cell})
     monkeypatch.setattr(level2exam, "pass_rules", lambda *_a: {"within_inference_budget": True})
     report = level2exam.run(
-        scripted_commander(_sim(), contract=contract),
+        scripted_commander(_sim()),
         maps={"fixture_checkpoint": _sim()},
         inference_p99_ms=0.5,
         rounds=2,
         seconds=60.0,
         config=config,
-        benchmark=functools.partial(scripted_commander, contract=contract),
+        benchmark=scripted_commander,
     )
     document: dict[str, Any] = json.loads(level2exam.report_bytes(report))
     return document
 
 
 @pytest.mark.xdist_group("level2_deaths_exam")
-def test_the_exam_reports_the_death_counts_under_the_contract_and_not_without_it(
+def test_the_exam_reports_the_death_counts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    report = _exam(True, monkeypatch)
+    report = _exam(monkeypatch)
     deaths = report["deaths"]
     assert set(deaths) == {"sight_window_s", "objective_window_s", "informative", "uninformative"}
     for kind in ("informative", "uninformative"):
         assert deaths[kind]["deaths"] >= deaths[kind]["censored"] >= 0
     assert deaths["informative"]["deaths"] + deaths["uninformative"]["deaths"] > 0
-    assert json.dumps(report, sort_keys=True) == json.dumps(_exam(True, monkeypatch), sort_keys=True)
-    assert "deaths" not in _exam(False, monkeypatch)
+    assert json.dumps(report, sort_keys=True) == json.dumps(_exam(monkeypatch), sort_keys=True)
     assert np.isfinite(report["results"]["policy"]["cross/mid/mid"]["measure"])
 
 

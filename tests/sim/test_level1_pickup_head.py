@@ -9,7 +9,9 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
+from mapgen.sim import level1heads
 from mapgen.sim.jaxdrops import GRENADE, ItemTables
 from mapgen.sim.level0hook import scripted_level0
 from mapgen.sim.level0order import PICKUP_DONE, PICKUP_NONE, PICKUP_NOT_FOUND, PICKUP_UNDER_WAY
@@ -23,6 +25,12 @@ from tests.sim.test_level1env import _config, _region_map, _tables
 ROWS = 6
 CAPACITY = 20
 ITEM = (5.0, 0.0, 0.0)
+
+
+@pytest.fixture
+def pickups_played(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The head as it is once a level presses use at the item: every known slot is a choice."""
+    monkeypatch.setattr(level1heads, "PICKUPS_PLAYED", True)
 
 
 def _env(**kw: Any) -> Level1Env:
@@ -66,6 +74,18 @@ def _decide(env: Level1Env, obs: Observation, pickup: int | None) -> None:
     env.set_action(action_with_heads(obs, jnp.zeros(shape, jnp.int32), _logits(shape, pickup, env.config.urgency)))
 
 
+def test_the_head_may_only_choose_none_while_no_level_takes_the_item() -> None:
+    env = _env(contract=True)
+    obs = _seen_by_all(env)
+    assert np.asarray(obs.item_known)[..., 0].all()
+    mask = np.asarray(head_masks(obs)["pickup"])
+    assert mask[..., 0].all()
+    assert not mask[..., 1:].any()
+    _decide(env, obs, pickup=1)
+    assert not env.pickup_orders()[0].any()
+
+
+@pytest.mark.usefixtures("pickups_played")
 def test_the_pickup_head_sends_level_0_to_where_the_bot_saw_the_item_it_named() -> None:
     env = _env(contract=True)
     obs = _seen_by_all(env)
@@ -79,6 +99,7 @@ def test_the_pickup_head_sends_level_0_to_where_the_bot_saw_the_item_it_named() 
     np.testing.assert_allclose(point, np.broadcast_to(ITEM, point.shape), atol=1e-3)
 
 
+@pytest.mark.usefixtures("pickups_played")
 def test_choosing_none_or_an_empty_slot_gives_no_pickup_order() -> None:
     env = _env(contract=True)
     obs = _seen_by_all(env)
@@ -89,6 +110,7 @@ def test_choosing_none_or_an_empty_slot_gives_no_pickup_order() -> None:
     assert not env.pickup_orders()[0].any()
 
 
+@pytest.mark.usefixtures("pickups_played")
 def test_after_not_found_with_no_new_sighting_the_pickup_head_has_no_choice_at_that_item() -> None:
     env = _env(contract=True)
     obs = _seen_by_all(env)
@@ -111,6 +133,7 @@ def test_after_not_found_with_no_new_sighting_the_pickup_head_has_no_choice_at_t
     assert np.asarray(env.observation().item_known)[0, 0].sum() == 0.0
 
 
+@pytest.mark.usefixtures("pickups_played")
 def test_a_done_pickup_ends_the_order_and_keeps_the_slot() -> None:
     env = _env(contract=True)
     _decide(env, _seen_by_all(env), pickup=1)
@@ -131,7 +154,7 @@ def test_the_scripted_stand_in_and_a_net_without_the_head_choose_no_pickup() -> 
 def _digest_of_a_learned_run() -> str:
     """A short run of a learned level 1 with every head but the pickup's, contract off: the observation's int and bool
     leaves raw, its floats and the positions rounded to 4 places (two compiled programs may differ in the last bits)."""
-    env = _env()
+    env = _env(contract=False)
     obs = env.observation()
     net = AreaNet(action_heads=True)
     params = net.init(jax.random.PRNGKey(0), obs.area_features, obs.area_mask, flat_input(obs))
@@ -151,7 +174,7 @@ def test_with_the_contract_off_a_learned_run_is_byte_identical_to_before_the_pic
 
 
 def _net_inputs() -> tuple[Any, Any, Any]:
-    obs = _env().observation()
+    obs = _env(contract=False).observation()
     return obs.area_features, obs.area_mask, flat_input(obs)
 
 
@@ -187,6 +210,7 @@ def _carry_status(env: Level1Env) -> np.ndarray[Any, Any]:
     return np.asarray(tree["carry"].pickup_status)
 
 
+@pytest.mark.usefixtures("pickups_played")
 def test_a_pickup_order_reaches_level_0_in_the_hook_and_shows_under_way() -> None:
     env = _hooked_env(contract=True)
     _decide(env, _seen_by_all(env), pickup=1)

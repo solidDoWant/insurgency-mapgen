@@ -51,6 +51,7 @@ MANY, RESPAWNS = 1, 2
 
 def _env(stage: int, seed: int = 5, **kw: Any) -> Level1Env:
     episode = kw.pop("episode", None)
+    kw.setdefault("contract", False)  # combat on its own, played without orders
     config = Level1Config(
         stage=LEVEL1[stage].stage, learners=4, opponents_count=2, rounds=3, episode_seconds=20.0, **kw
     )

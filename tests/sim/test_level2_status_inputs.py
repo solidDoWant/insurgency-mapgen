@@ -41,9 +41,8 @@ def _obs(goal: np.ndarray | None = None, utility: np.ndarray | None = None) -> C
     )
 
 
-def test_a_token_without_statuses_keeps_its_width() -> None:
+def test_a_token_without_statuses_has_only_the_base_fields() -> None:
     tokens, _ = features(_obs(), 100.0)
-    assert tokens.shape == (ROUNDS, PLAYERS, token_width(kit_stats=False, contract=False))
     assert tokens.shape[-1] == TOKEN
 
 
@@ -54,7 +53,7 @@ def test_the_reported_statuses_are_in_the_token_of_the_bot_that_reported_them() 
     utility[0, 1] = UTILITY_STATUS_FAILED
     base, _ = features(_obs(goal * 0, utility * 0), 100.0)
     tokens, _ = features(_obs(goal, utility), 100.0)
-    assert tokens.shape[-1] == token_width(kit_stats=False, contract=True)
+    assert tokens.shape[-1] == token_width(kit_stats=False)
     changed = np.asarray(tokens != base).any(axis=-1)
     assert changed.tolist() == [[False, True, False], [False, False, True]]
     goal_hot = np.asarray(tokens[1, 2, TOKEN : TOKEN + GOAL_STATUSES])

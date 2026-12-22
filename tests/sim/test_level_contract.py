@@ -4,7 +4,6 @@ the status that level 1's bots report reaches level 2 after the report delay, an
 from __future__ import annotations
 
 import itertools
-from dataclasses import replace
 from typing import Any
 
 import jax
@@ -36,8 +35,6 @@ from tests.sim.test_level1env import _config as _level1_config
 from tests.sim.test_level1env import _goto, _region_map
 from tests.sim.test_level1env import _tables as _level1_tables
 from tests.sim.test_level1order import ONE_HOT, _bot, _center, _goal_two_links_away
-from tests.sim.test_level2_contract_orders import CONFIG as SWITCHES_OFF
-from tests.sim.test_level2_contract_orders import SWITCH_OFF_DIGEST, _digest
 from tests.sim.test_level2_sightings import _env as _sighting_env
 from tests.sim.test_level2_sightings import _first_sighting, _play_until, _tokens
 from tests.sim.test_level2_status import (
@@ -224,10 +221,9 @@ def test_a_sighting_outlives_its_reporter_and_a_lost_report_never_arrives() -> N
 # 6. With both switches off, the run is the one from before the contract.
 
 
-def test_with_both_switches_off_orders_goals_and_rewards_are_those_from_before_the_contract() -> None:
-    assert not SWITCHES_OFF.contract
-    assert _digest(SWITCHES_OFF) == SWITCH_OFF_DIGEST
-    assert _digest(replace(SWITCHES_OFF, contract=False)) == SWITCH_OFF_DIGEST
-    off = Level1Env(_region_map(), _level1_config(0), 3, explosive_tables=_level1_tables()).observation()
+def test_with_the_level_one_contract_off_the_observation_has_no_order() -> None:
+    off = Level1Env(
+        _region_map(), _level1_config(0, contract=False), 3, explosive_tables=_level1_tables()
+    ).observation()
     assert off.order_kind is None
     assert off.utility_kind is None

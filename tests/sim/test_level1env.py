@@ -57,6 +57,8 @@ def _region_map() -> SimMap:
 
 
 def _config(index: int, **kw: Any) -> Level1Config:
+    # The tests of the stages' own behaviour play without orders; the contract tests ask for it.
+    kw.setdefault("contract", False)
     return Level1Config(stage=LEVEL1[index].stage, learners=2, opponents_count=2, rounds=2, episode_seconds=3.0, **kw)
 
 

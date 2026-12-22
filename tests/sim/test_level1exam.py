@@ -22,7 +22,9 @@ from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
-CONFIG = Level1Config(stage=LEVEL1_1V1.stage, rounds=6, episode_seconds=3.0)
+# Contract off: the synthetic games here give no result for the cells that the contract adds, and those cells have
+# their own tests (`test_level1progress.py`, `test_level1route.py`).
+CONFIG = Level1Config(stage=LEVEL1_1V1.stage, rounds=6, episode_seconds=3.0, contract=False)
 
 pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
 

@@ -126,6 +126,7 @@ def test_a_respawn_never_moves_the_enemy_reading_between_hints() -> None:
         team_counts=True,
         respawn_lives=True,
         combat=False,
+        contract=False,  # a stage with drops needs combat under the contract
     )
     env = Level1Env(_region_map(), config, 3, explosive_tables=_tables())
     first = float(np.asarray(env.observation().enemy_alive_count)[0, 0])
@@ -159,6 +160,7 @@ def test_a_learner_dead_at_the_hint_tick_keeps_its_first_hint_in_the_env() -> No
         team_counts=True,
         respawn_lives=True,
         combat=False,
+        contract=False,  # a stage with drops needs combat under the contract
     )
     env = Level1Env(_region_map(), config, 3, explosive_tables=_tables())
     first = np.asarray(env.observation().enemy_alive_count)

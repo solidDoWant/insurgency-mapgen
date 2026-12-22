@@ -16,8 +16,8 @@ from mapgen.sim.explosive_use import FRAG, KINDS, LAUNCHER, SMOKE, ExplosiveFeat
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.level2env import (
+    KNOB_RANGES,
     LEVEL2_STAGES,
-    POSTURE_AGGRESSIVE,
     UTILITY_NONE,
     Level2Config,
     Level2Env,
@@ -25,6 +25,7 @@ from mapgen.sim.level2env import (
     scripted_commander,
 )
 from mapgen.sim.map import SimMap
+from mapgen.sim.ordercontract import GOAL_TAKE
 from mapgen.sim.screen import load_sim_map
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
@@ -44,7 +45,9 @@ def _tables() -> ExplosiveTables:
 
 def _config(on: ExplosiveFeatures, kit: tuple[tuple[str, int], ...] = (("frag", 1), ("smoke", 1))) -> Level2Config:
     stage = CurriculumStage("test", replace(BASE, explosives=on))
-    return Level2Config(stage=stage, attackers=3, defenders=3, rounds=2, kit=kit)
+    # A utility order is judged by the `kit` reports, so none is late or lost here.
+    ranges = {**KNOB_RANGES, "report_delay": (0.0, 0.0), "report_drop": (0.0, 0.0)}
+    return Level2Config(stage=stage, attackers=3, defenders=3, rounds=2, kit=kit, knob_ranges=ranges)
 
 
 def _env(on: ExplosiveFeatures, kit: tuple[tuple[str, int], ...] = (("frag", 1), ("smoke", 1))) -> Level2Env:
@@ -60,11 +63,14 @@ def _utility_orders(env: Level2Env, kind: int, area: int) -> Orders:
         _full(0, jnp.int32),
         _full(-1, jnp.int32),
         _full(-1, jnp.int32),
-        _full(POSTURE_AGGRESSIVE, jnp.int32),
         _full(0.0, jnp.float32),
         _full(-1, jnp.int32),
         _full(kind, jnp.int32),
         _full(area, jnp.int32),
+        _full(GOAL_TAKE, jnp.int32),
+        _full(1.0, jnp.float32),
+        _full(-1, jnp.int32),
+        _full(-1, jnp.int32),
     )
 
 

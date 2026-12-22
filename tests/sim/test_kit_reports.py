@@ -20,7 +20,6 @@ from mapgen.sim.kitreport import COMMANDER, KIT_REPORT_WIDTH, KitReports, kit_ev
 from mapgen.sim.level2env import (
     KNOB_NAMES,
     LEVEL2_STAGES,
-    POSTURE_NONE,
     CommanderKnobs,
     Level2Config,
     Level2Env,
@@ -64,7 +63,6 @@ def _smoke_orders(area: int) -> Orders:
         jnp.tile(jnp.arange(3, dtype=jnp.int32), (2, 1)),
         full(area, jnp.int32),
         full(-1, jnp.int32),
-        full(POSTURE_NONE, jnp.int32),
         full(0.0, jnp.float32),
         full(-1, jnp.int32),
         full(SMOKE_ORDER, jnp.int32),

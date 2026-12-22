@@ -27,7 +27,6 @@ Every draw is a function of the seed and the step, so a run gives the same check
 from __future__ import annotations
 
 import contextlib
-import functools
 import json
 import multiprocessing
 import time
@@ -52,9 +51,6 @@ from mapgen.sim.level2env import (
     GOAL_NONE,
     GOAL_TAKE,
     LEVEL2_STAGES,
-    POSTURE_AGGRESSIVE,
-    POSTURE_HOLD,
-    POSTURE_NONE,
     SIDES,
     UTILITY_NONE,
     CommanderObs,
@@ -139,8 +135,8 @@ class _Rollout:
     outcomes: dict[str, float]
 
 
-@functools.partial(jax.jit, static_argnames=("contract",))
-def _defend_orders(tables: AttackTables, obs: CommanderObs, contract: bool = False) -> Orders:
+@jax.jit
+def _defend_orders(tables: AttackTables, obs: CommanderObs) -> Orders:
     """The orders of `scripted_defend_commander`: one compiled program for every map."""
     rounds, players = obs.alive.shape
 
@@ -148,49 +144,35 @@ def _defend_orders(tables: AttackTables, obs: CommanderObs, contract: bool = Fal
         return jnp.full((rounds, players), value, dtype)
 
     objective = jnp.where(tables.zone_counts[obs.stage] > 0, tables.zone[obs.stage, 0], -1)
-    posture = jnp.where(obs.counterattack, POSTURE_AGGRESSIVE, POSTURE_HOLD)
-    orders = Orders(
+    # Hold X with urgency 0.5; in a counterattack, take X with urgency 1. No watch.
+    counter = jnp.broadcast_to(obs.counterattack[:, None], (rounds, players))
+    has = jnp.broadcast_to((objective >= 0)[:, None], (rounds, players))
+    return Orders(
         full(0, jnp.int32),
         jnp.broadcast_to(objective[:, None], (rounds, players)).astype(jnp.int32),
         full(-1, jnp.int32),
-        jnp.broadcast_to(posture[:, None], (rounds, players)).astype(jnp.int32),
         full(0.0, jnp.float32),
         full(-1, jnp.int32),
         full(UTILITY_NONE, jnp.int32),
         full(-1, jnp.int32),
-    )
-    if not contract:
-        return orders
-    # The contract mapping of the scripted defence: hold X with urgency 0.5; in a counterattack, take X with
-    # urgency 1. No watch.
-    counter = jnp.broadcast_to(obs.counterattack[:, None], (rounds, players))
-    has = jnp.broadcast_to((objective >= 0)[:, None], (rounds, players))
-    return orders._replace(
-        posture=full(POSTURE_NONE, jnp.int32),
-        goal_kind=jnp.where(has, jnp.where(counter, GOAL_TAKE, GOAL_HOLD), GOAL_NONE).astype(jnp.int32),
-        urgency=jnp.where(counter, 1.0, 0.5).astype(jnp.float32),
-        watch_group=full(-1, jnp.int32),
-        watch_area=full(-1, jnp.int32),
+        jnp.where(has, jnp.where(counter, GOAL_TAKE, GOAL_HOLD), GOAL_NONE).astype(jnp.int32),
+        jnp.where(counter, 1.0, 0.5).astype(jnp.float32),
+        full(-1, jnp.int32),
+        full(-1, jnp.int32),
     )
 
 
 def scripted_defend_commander(tables: AttackTables) -> Any:
-    """The scripted defenders' commander: every defender in one group holds the objective's first area, and
-    goes aggressive in a counterattack."""
+    """The scripted defenders' commander: "hold X" with urgency 0.5, and "take X" with urgency 1 in a
+    counterattack, with no watch."""
     return lambda obs: _defend_orders(tables, obs)
 
 
-def contract_defend_commander(tables: AttackTables) -> Any:
-    """`scripted_defend_commander` in the contract's orders: "hold X" with urgency 0.5, and "take X" with urgency
-    1 in a counterattack, with no watch."""
-    return lambda obs: _defend_orders(tables, obs, True)
-
-
-def scripted_of(side: Side, sim: SimMap, tables: AttackTables, *, contract: bool = False) -> Any:
+def scripted_of(side: Side, sim: SimMap, tables: AttackTables) -> Any:
     """The scripted commander of `side`: the benchmark and the opponent of some training rounds."""
     if side == "attack":
-        return scripted_commander(sim, tables=tables, contract=contract)
-    return contract_defend_commander(tables) if contract else scripted_defend_commander(tables)
+        return scripted_commander(sim, tables=tables)
+    return scripted_defend_commander(tables)
 
 
 def _load(paths: tuple[str, ...]) -> dict[str, SimMap]:
@@ -229,7 +211,7 @@ def _decide(  # noqa: PLR0917
     logits, value = net.apply(params, tokens, context, obs.alive, masks)
     actions = sample(key, logits) if explore else greedy(logits)
     return (
-        decode_orders(actions, tables, obs.stage, contract=net.contract),
+        decode_orders(actions, tables, obs.stage),
         actions,
         log_prob(logits, actions),
         value,
@@ -268,8 +250,8 @@ class _ExamCommanders:
         if self.kind == "learned":
             return commander_of(self.net, self.params, tables, self.limit)
         if self.kind == "scripted_defend":
-            return scripted_of("defend", sim, tables, contract=self.env.contract)
-        return scripted_commander(sim, tables=tables, contract=self.env.contract)
+            return scripted_of("defend", sim, tables)
+        return scripted_commander(sim, tables=tables)
 
 
 class _Recorder:
@@ -404,7 +386,7 @@ class Level2Environment:
             time_limit=config.level2_seconds,
             contract=config.level2_contract,
         )
-        self.net = Net(width=config.hidden, contract=self.env.contract)
+        self.net = Net(width=config.hidden)
         self.base = jax.random.key(config.seed + 3)
         self.optimizer = optax.chain(
             optax.clip_by_global_norm(config.max_grad_norm), optax.adam(config.ppo_learning_rate)
@@ -424,7 +406,7 @@ class Level2Environment:
         masks = Masks(jnp.ones((1, 9), bool), jnp.ones((1, 9), bool))
         return self.net.init(
             jax.random.key(self.config.seed),
-            jnp.zeros((1, 2, token_width(kit_stats=self.env.kit_stats, contract=self.env.contract))),
+            jnp.zeros((1, 2, token_width(kit_stats=self.env.kit_stats))),
             jnp.zeros((1, CONTEXT)),
             jnp.ones((1, 2), bool),
             masks,
@@ -508,8 +490,8 @@ class Level2Environment:
         limit = float(self.env.time_limit or 0.0)
         env = probe
         if self._draw(step, i, 9) < MID_SHARE and limit > 2.0:
-            scripted = scripted_of(side, sim, probe.tables, contract=self.env.contract)
-            foe = None if stock else scripted_of(other, sim, probe.tables, contract=self.env.contract)
+            scripted = scripted_of(side, sim, probe.tables)
+            foe = None if stock else scripted_of(other, sim, probe.tables)
             while probe.time < min(start_time(seed, limit), limit) - 1e-6 and not probe.done:
                 probe.step(scripted, foe)
             env = Level2Env.from_state(sim, config, probe.save())
@@ -522,7 +504,7 @@ class Level2Environment:
                 np.random.default_rng(np.random.SeedSequence([self.config.seed, step, i, 8])).integers(len(state.hall))
             )
             return env, commander_of(self.net, state.hall[pick], env.tables, limit)
-        return env, scripted_of(other, sim, env.tables, contract=self.env.contract)
+        return env, scripted_of(other, sim, env.tables)
 
     def _rollout(
         self, state: _State, step: int, i: int, spirit: float
@@ -643,7 +625,7 @@ class Level2Environment:
                 "grad_norm": round(float(stats["grad_norm"]), 6),
                 "epochs": epochs,
                 "defend_share": round(float(np.mean([r["side"] for r in returns])), 6),
-                **head_shares(batch["actions"], self.net.contract),
+                **head_shares(batch["actions"]),
             }
         )
         hall = state.hall
