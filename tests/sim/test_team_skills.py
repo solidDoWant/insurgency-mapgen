@@ -56,14 +56,21 @@ def _sighting(env: Level1Env, seen: Callable[[int], bool]) -> None:
     env._sighted = lambda last_seen, team, tick: np.full(last_seen.shape[:2], seen(tick))  # type: ignore[method-assign]
 
 
+def _nobody_dies(env: Level1Env) -> None:
+    """In the next tick no wound kills a player."""
+    env.batch.state["health"] = np.full(np.shape(env.batch.state["health"]), 1e6, np.float32)
+
+
 def _heard_after(skills: TeamSkills, lasting: int) -> list[list[int]]:
     """Play four sightings by every learner, each `lasting` ticks long and clear of the others. For each sighting,
-    round and speaker, return the ticks after its start at which a teammate hears it."""
+    round and speaker, return the ticks after its start at which a teammate hears it. The opponents shoot meanwhile, and
+    the dead call nothing out, so nobody dies here."""
     env = _env(MANY, team_skills=skills)
     starts = [10 + _APART * n for n in range(4)]
     _sighting(env, lambda tick: any(start <= tick < start + lasting for start in starts))
     heard: dict[tuple[int, int, int], list[int]] = {}
     while int(env.batch.tick) < starts[-1] + _APART - 1:
+        _nobody_dies(env)
         env.step(None)
         now = int(env.batch.tick)
         told = np.asarray(env.observation().ally_sees_enemy)
@@ -103,6 +110,23 @@ def test_with_a_certain_call_and_no_jitter_a_sighting_arrives_after_exactly_the_
     assert _heard_after(skills, lasting=1) == [[15]] * 48
     # Still in sight when its first call arrives: the new calls do not replace the ones that arrive now.
     assert _heard_after(skills, lasting=20) == [list(range(15, 35))] * 48
+
+
+def test_a_dead_player_calls_nothing_out() -> None:
+    env = _env(MANY, team_skills=EXACT)
+    learners = np.flatnonzero(env.batch.team == LEARNER_TEAM)
+    env.step(None)
+    alive = np.array(env.batch.state["alive"])
+    alive[:, learners[0]] = False
+    env.batch.state["alive"] = alive
+    _sighting(env, lambda tick: True)
+    for _ in range(8):  # past the delay of 0.5 s
+        _nobody_dies(env)
+        env.step(None)
+    heard = np.asarray(env.observation().ally_sees_enemy)
+    assert not np.asarray(env.batch.state["alive"])[:, learners[0]].any()
+    assert not heard[:, 1, 0].any()
+    assert heard[:, 1, 2].all()
 
 
 def test_a_sighting_that_is_never_called_out_reaches_nobody() -> None:
