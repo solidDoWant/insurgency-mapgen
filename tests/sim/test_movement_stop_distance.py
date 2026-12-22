@@ -11,6 +11,7 @@ def _episode(kind: str, final: float, closest: float, goal: float = 100.0) -> di
         "reached": True,
         "time": 1.0,
         "fell": False,
+        "fall_lost": 0.0,
         "start_distance": goal,
         "final_distance": final,
         "closest_distance": closest,

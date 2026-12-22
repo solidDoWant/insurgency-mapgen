@@ -78,7 +78,6 @@ tests/sim/test_movementexam_orders.py
 tests/sim/test_movementexam_slide.py
 tests/sim/test_movement_extra_regions.py
 tests/sim/test_movement_reward_ranking.py
-tests/sim/test_movement_stop_distance.py
 tests/sim/test_ladder_exam_share.py
 tests/sim/test_ladder_metrics.py
 tests/sim/test_ladder_sample_size.py
@@ -115,7 +114,6 @@ tests/sim/test_level1_heads.py
 tests/sim/test_level1_heads_training.py
 tests/sim/test_level1areanet.py
 tests/sim/test_level1learned.py
-tests/sim/test_level1network_input.py
 tests/sim/test_level1rewards.py
 tests/sim/test_level1_time_price.py
 tests/sim/test_level1setupvalue.py
@@ -124,7 +122,6 @@ tests/sim/test_level1run.py
 tests/sim/test_level1league.py
 tests/sim/test_level1pin.py
 tests/sim/test_level1pinned_pool.py
-tests/sim/test_level1_stages.py
 tests/sim/test_level1exam.py
 tests/sim/test_level1_play_pool.py
 tests/sim/test_level1live.py
