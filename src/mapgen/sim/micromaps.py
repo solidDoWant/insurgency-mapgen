@@ -8,10 +8,11 @@ always gives the same map. They have no BSP, VMF or nav file.
 `split` puts each map in the training set or the hold-out set by a hash of its name, so a map stays on
 its side whatever other maps are in the set. Hold-out maps are for exams only.
 
-The `ladder` shape is a lower leg and an upper leg joined by one ladder edge, in the way the simulator map
-models a ladder: an edge of kind `ladder` between two areas at different heights, in both directions. The
-rise is `LADDER_RISE`, the height of the ladder the engine measurements climb. A level-0 configuration
-plays the shape only with `Level0Config.ladder_training`; `micro_maps` makes it for any `sizes` that name it.
+The `ladder` shape is a lower leg and an upper leg joined by one ladder edge, in the way the simulator map models a
+ladder: an edge of kind `ladder` between two areas at different heights, in both directions. The maps of two seeds and
+two sizes face the four ways of the compass. The rise is `LADDER_RISE`, the height of the ladder the engine
+measurements climb. A level-0 configuration plays the shape only with `Level0Config.ladder_training`; `micro_maps`
+makes it for any `sizes` that name it.
 """
 
 from __future__ import annotations
@@ -117,6 +118,12 @@ def micro_map(shape: str, size: int, seed: int) -> MicroMap:
         # The upper leg is every cell past the lower one's end; its first area is the top of the ladder.
         foot, top = index[(size - 1, 0)], index[(size - 1, 1)]
         centers[[index[c] for c in cells if c[1] >= 1], 2] = LADDER_RISE
+        # Neighbouring seeds and sizes face other ways and turn to the other side, so that no fixed direction and no
+        # fixed turn gets a bot up or down every ladder.
+        if (size // 2 - 1 + seed // 4) % 2:
+            centers[:, 0] = -centers[:, 0]
+        for _ in range((size - LADDER_SIZES[0] + seed) % 4):
+            centers[:, :2] = np.stack([-centers[:, 1], centers[:, 0]], axis=1)
         kinds = {(foot, top): "ladder", (top, foot): "ladder"}
     return MicroMap(shape=shape, size=size, seed=seed, centers=centers, neighbors=neighbors, edge_kinds=kinds)
 

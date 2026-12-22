@@ -31,7 +31,16 @@ import numpy as np
 from mapgen.sim import level0env, level0io, level0orderinput, level0skills
 from mapgen.sim.level0env import LEARNER, Level0Config
 from mapgen.sim.level0skills import Skill
-from mapgen.sim.trainer import TrainConfig, Trainer, _episode_ends, _greedy, features, initial_params, to_intent
+from mapgen.sim.trainer import (
+    TrainConfig,
+    Trainer,
+    _episode_ends,
+    _greedy,
+    features,
+    initial_params,
+    plain_width,
+    to_intent,
+)
 
 # How many standard errors a measurement must be above "nothing" to count.
 SIGMAS: Final = 3.0
@@ -118,7 +127,8 @@ def _toward_move_point(x: Any, action: Any, mean: Any) -> Any:
 # the critic of a new network adds only noise to a whole episode. The others take it over steps, against the step's
 # own noise.
 BY_EPISODE: Final = ("walk", "ladders")
-# How far an action went the way the skill has to learn, from the input, the sampled action and the policy's mean.
+# How far an action went the way the skill has to learn, from the actor's input, the sampled action and the policy's
+# mean.
 KEY_ACTIONS: Final[dict[str, Callable[[Any, Any, Any], Any]]] = {
     "walk": _toward_move_point,
     "ladders": _toward_move_point,
@@ -168,7 +178,8 @@ def _first_batch(skill: Skill, trainer: Trainer, params: Any, start: tuple[Any, 
     x, actions, _, values, rewards, *_ = trainer._collect_whole(params, state, obs, key, steps)
     inside = jnp.arange(steps)[:, None] < state.steps
     mean = trainer._apply(params, x)[0]
-    toward = KEY_ACTIONS[skill.name](x, actions[..., : level0io.GAUSSIAN], mean)
+    # After the actor's input, a recorded one has what only the critic reads.
+    toward = KEY_ACTIONS[skill.name](x[..., : plain_width(c)], actions[..., : level0io.GAUSSIAN], mean)
     returns = jnp.sum(rewards * inside, axis=0)
     if skill.name in BY_EPISODE:
         # Time costs until the bot is there, so a step without a reward comes after its arrival.

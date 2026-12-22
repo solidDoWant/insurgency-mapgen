@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from flax import linen, serialization
 
-from mapgen.sim import level0env, trainer
+from mapgen.sim import grenadeenv, level0env, trainer
 from mapgen.sim.aimstage import AimEnvironment
 from mapgen.sim.grenadestage import GrenadeEnvironment
 from mapgen.sim.limits import RUN_SPEED
@@ -129,19 +129,32 @@ def movement_checkpoint(tmp_path_factory: pytest.TempPathFactory) -> bytes:
 @pytest.mark.xdist_group("movement-checkpoint")
 @pytest.mark.parametrize("stage", [AimEnvironment, MoveAndShootEnvironment, PositionalEnvironment, GrenadeEnvironment])
 def test_every_stage_trains_a_few_steps_from_the_movement_checkpoint(
-    stage: Any, movement_checkpoint: bytes, tmp_path: Path
+    stage: Any, movement_checkpoint: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     env = stage(CONFIG)
+    paid: list[float] = []
     if stage is not GrenadeEnvironment:
         # A new stage's critic starts at 0 and these tiny episodes pay no hits, so the stage alone has nothing to
         # learn from; its rehearsal of the movement stage pays the goal reward, as in the curriculum.
         env.rehearse_with(0.5, [MovementEnvironment(CONFIG, tmp_path)])
     if stage is GrenadeEnvironment:  # throws need a region with a collision mesh: the one-wall test region
-        env.train_config = replace(_config(FLOOR, WALL), batch=CONFIG.rollout_episodes)
+        # It learns from how the rewards of one step's throws differ: of two throws, often neither is paid.
+        env.train_config = replace(_config(FLOOR, WALL), batch=64)
+        throw = grenadeenv.throw
+
+        def watched(*arguments: Any) -> Any:
+            result = throw(*arguments)
+            paid.append(float(np.mean(np.asarray(result.reward) > 0.0)))
+            return result
+
+        monkeypatch.setattr(grenadeenv, "throw", watched)
     with quick_compiles():
         state = env.start(movement_checkpoint)
         started = state.params
         for step in range(2):
             state = env.step(state, step)
+    if stage is GrenadeEnvironment:
+        assert len(paid) == 2
+        assert max(paid) > 0.0, "no throw was paid, so there was nothing to learn from"
     assert _changed(started, state.params)
     assert all(np.all(np.isfinite(np.asarray(leaf))) for leaf in jax.tree.leaves(state.params))
