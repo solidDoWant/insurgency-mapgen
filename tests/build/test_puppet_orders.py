@@ -80,6 +80,13 @@ def test_the_brain_names_the_gun_and_not_only_a_change(place: int) -> None:
     assert command.intent.to_dict()["weapon_place"] == place
 
 
+def test_the_brain_passes_the_order_to_set_the_charge_off() -> None:
+    asked, unasked = _command(detonate=True), _command(detonate=False)
+    assert asked.intent is not None
+    assert unasked.intent is not None
+    assert (asked.intent.detonate, unasked.intent.detonate) == (True, False)
+
+
 def test_the_places_of_the_wire_are_the_places_of_the_gun_list() -> None:
     source = (SOURCEMOD / "mapgen_orders.inc").read_text()
     slots = {name: int(n) for name, n in re.findall(r"#define ORDER_SLOT_(\w+) (\d)", source)}

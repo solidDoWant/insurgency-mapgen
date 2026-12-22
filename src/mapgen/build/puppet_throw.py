@@ -29,10 +29,10 @@ from mapgen.sim.grenadeenv import (
     GRAVITIES,
     OPEN,
     OVER,
-    THROW_SPEED,
     Episode,
     landing_time,
     scripted_policy,
+    throw_speeds,
 )
 from mapgen.sim.intent import Intent
 from mapgen.sim.launcher_flight import round_values
@@ -45,6 +45,8 @@ THROWN: Final[dict[str, str]] = {
     "flash": "flash",
     "fire": "molotov",
     "incendiary": "incendiary",
+    # A charge (C4 or IED) lies where it was thrown until `Intent.detonate` sets it off.
+    "c4": "c4",
 }
 # The kind that is fired and not thrown: a rocket, which flies straight at the middle of the area (`launcher_flight`).
 LAUNCHER: Final = "launcher"
@@ -76,7 +78,7 @@ class WireThrow:
 
     kind: str
     arcs: tuple[ThrowArc, ...]
-    speed: float = THROW_SPEED
+    speed: float
     gravity: float = 0.0
 
     def to_dict(self) -> dict[str, object]:
@@ -113,6 +115,7 @@ def wire_throw(kind: str, position: Vec3, target: Vec3) -> WireThrow | None:
         velocity=np.zeros((2, 3)),
     )
     action = scripted_policy(episode, 0)
+    speed = float(throw_speeds(index, False))
     flight = landing_time(episode, action)
     arcs = tuple(
         ThrowArc(
@@ -122,9 +125,9 @@ def wire_throw(kind: str, position: Vec3, target: Vec3) -> WireThrow | None:
             flight=round(float(flight[i]), FLOAT_PLACES),
         )
         for i in range(2)
-        if np.isfinite(launch_pitch(max(distance, 1.0), way[2], THROW_SPEED, gravity, bool(both[i] == OVER)))
+        if np.isfinite(launch_pitch(max(distance, 1.0), way[2], speed, gravity, bool(both[i] == OVER)))
     )
-    return WireThrow(kind, arcs, gravity=gravity) if arcs else None
+    return WireThrow(kind, arcs, speed=speed, gravity=gravity) if arcs else None
 
 
 def _rocket(position: Vec3, target: Vec3) -> WireThrow | None:
