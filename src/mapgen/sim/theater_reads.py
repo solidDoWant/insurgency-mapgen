@@ -1,5 +1,5 @@
 """Weapon and player values that the theater holds and the simulator reads: weight, bipod, sights, optics, melee, range
-cut-off and hold-breath ("focus") rules.
+cut-off, tracer ammunition and hold-breath ("focus") rules.
 
 ``python -m mapgen.sim.theater_reads <theater path> [<out>]`` reads a theater (``mapgen.build.theater``, with the
 ``#base`` and ``import`` chains merged as the engine does) and rewrites `READS_FILE`. The file holds numbers,
@@ -18,7 +18,7 @@ from mapgen.analyze.output import dumps
 from mapgen.build import theater as theater_files
 from mapgen.build.theater import Node
 
-SCHEMA_VERSION: Final = 4
+SCHEMA_VERSION: Final = 5
 READS_FILE: Final = Path(__file__).with_name("theater_reads.json")
 
 _BIPOD_KEYS: Final = ("bipod_length", "bipod_height", "bipod_yaw_limit", "bipod_pitch_min", "bipod_pitch_max")
@@ -34,6 +34,9 @@ _BIPOD_SWAY_KEYS: Final = (
 )
 _FOV_KEYS: Final = ("fov_wpn_scope", "fov_wpn_ironsight", "fov_wpn_focus")
 _OPTIC_KEYS: Final = ("optic_paralax_distance", "optic_reticle_size")
+_TRACER_KEYS: Final = ("tracer_frequency", "tracer_lowammo")
+# The one kind of ammunition whose rounds the client draws as a line.
+_TRACER_TYPE: Final = "whiz_with_line"
 _CURVES: Final = (
     ("player_settings", "weight"),
     ("player_settings", "speed", "AccelerationByWeight"),
@@ -147,6 +150,10 @@ def document(theater: theater_files.Theater) -> dict[str, Any]:
             allowed = up.child("allowed_weapons")
             assert allowed is not None
             bipods[up.name] = {"allowed": sorted(c.value or "" for c in allowed.children)}
+    rounds = theater_files.resolve_imports(root.child("ammo") or Node("", None, [], "", ()), theater_files.AMMO_CURVES)
+    tracers = {
+        d.name.lower(): _pick(d, _TRACER_KEYS) for d in rounds if (d.leaf("tracer_type") or "").lower() == _TRACER_TYPE
+    }
     worn = theater_files.resolve_imports(root.child("player_gear") or Node("", None, [], "", ()))
 
     def gear(key: str) -> dict[str, Any]:
@@ -168,6 +175,8 @@ def document(theater: theater_files.Theater) -> dict[str, Any]:
             "upgrades": dict(sorted(bipods.items())),
         },
         "optics": dict(sorted(optics.items())),
+        # The ammunition that draws a line: which rounds of the gun do, by the count in it.
+        "tracers": dict(sorted(tracers.items())),
         "player": {
             "min_weight": _cell(_walk(root, ("player_settings", "weight", "min_weight"))),
             "max_weight": _cell(_walk(root, ("player_settings", "weight", "max_weight"))),

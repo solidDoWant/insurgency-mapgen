@@ -71,6 +71,7 @@ from mapgen.sim.guns import (
     Gun,
     max_range,
     table_row,
+    tracer_rounds,
     with_rates,
 )
 
@@ -684,6 +685,7 @@ def gun(doc: Mapping[str, Any], configured: Configured, *, kit_gear: bool = True
         played,
         silenced=configured.silenced,
         shot_db=next((QUIET_SHOT_DB[u] for u in configured.upgrades if u in QUIET_SHOT_DB), played.shot_db),
+        tracer=tracer_rounds(configured.ammo),
         flashlight=FLASHLIGHT in configured.abilities,
         laser=LASER in configured.abilities,
         length=configured.length,

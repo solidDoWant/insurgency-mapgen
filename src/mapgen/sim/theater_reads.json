@@ -1533,9 +1533,401 @@
       "value": 60.0
     }
   },
-  "schema_version": 4,
+  "schema_version": 5,
   "theater": "theater_tug_39_default_checkpoint.theater",
   "theater_sha256": "8efa98ed7b13f625fdaf24c269e76014daf57865d3cf7920fe8d49efbe53fb4b",
+  "tracers": {
+    "30_bar_tracer": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/30_bar_tracer/tracer_frequency",
+        "value": 3.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/30_bar_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "30_carbine_car15_tracer": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x33_tracer/tracer_frequency",
+        "value": 3.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x33_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "30_carbine_tracer": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x33_tracer/tracer_frequency",
+        "value": 3.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x33_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "45acp_tracer": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/45acp_tracer/tracer_frequency",
+        "value": 4.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/45acp_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "45acp_tracer_ump": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/45acp_tracer/tracer_frequency",
+        "value": 4.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/45acp_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "545x39_tracer": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/545x39_tracer/tracer_frequency",
+        "value": 4.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/545x39_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "556_f1_tracer_box": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556_f1_tracer_box/tracer_frequency",
+        "value": 3.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556x45_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "556_m27": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556_m27/tracer_frequency",
+        "value": 4.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556_m27/tracer_lowammo",
+        "value": 9.0
+      }
+    },
+    "556_m27_ap": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556_m27_ap/tracer_frequency",
+        "value": 4.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556_m27_ap/tracer_lowammo",
+        "value": 9.0
+      }
+    },
+    "556_m27_hp": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556_m27_hp/tracer_frequency",
+        "value": 4.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556_m27_hp/tracer_lowammo",
+        "value": 9.0
+      }
+    },
+    "556_m27_tracer": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556_m27_tracer/tracer_frequency",
+        "value": 1.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556_m27_tracer/tracer_lowammo",
+        "value": 10.0
+      }
+    },
+    "556_stanag_mk18mod0_tracer": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556_stanag_mk18mod0_tracer/tracer_frequency",
+        "value": 3.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556_stanag_mk18mod0_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "556_tracer_35box": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556x45_car_tracer/tracer_frequency",
+        "value": 4.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556x45_car_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "556_tracer_box": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556_tracer_box/tracer_frequency",
+        "value": 3.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556x45_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "556_tracer_stanag": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556x45_tracer/tracer_frequency",
+        "value": 3.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556x45_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "556_tracer_stanag_m16a1": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556x45_tracer/tracer_frequency",
+        "value": 3.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556x45_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "556_tracer_stanag_m4": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556x45_car_tracer/tracer_frequency",
+        "value": 4.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556x45_car_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "556x45_car_tracer": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556x45_car_tracer/tracer_frequency",
+        "value": 4.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556x45_car_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "556x45_tracer": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556x45_tracer/tracer_frequency",
+        "value": 3.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556x45_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "556x45_tracer_m16a1": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556x45_tracer_m16a1/tracer_frequency",
+        "value": 3.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556x45_tracer_m16a1/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "5_7x28mm_p90_tracer": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556x45_tracer/tracer_frequency",
+        "value": 3.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556x45_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "5_7x28mm_tracer": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556x45_tracer/tracer_frequency",
+        "value": 3.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/556x45_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "762x33_tracer": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x33_tracer/tracer_frequency",
+        "value": 3.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x33_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "762x38_ap_drum": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x38_ap_drum/tracer_frequency",
+        "value": 3.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x38_ap_drum/tracer_lowammo",
+        "value": 7.0
+      }
+    },
+    "762x38_drum": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x38_drum/tracer_frequency",
+        "value": 3.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x38_drum/tracer_lowammo",
+        "value": 7.0
+      }
+    },
+    "762x38_hp_drum": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x38_hp_drum/tracer_frequency",
+        "value": 3.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x38_hp_drum/tracer_lowammo",
+        "value": 7.0
+      }
+    },
+    "762x38_tracer_box": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x39_tracer/tracer_frequency",
+        "value": 4.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x39_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "762x38mm_tracer_clip": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x38mm_tracer_clip/tracer_frequency",
+        "value": 3.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x39_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "762x38mm_tracer_clip_svd": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x38mm_tracer_clip_svd/tracer_frequency",
+        "value": 3.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x39_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "762x39_tracer": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x39_tracer/tracer_frequency",
+        "value": 4.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x39_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "762x51_tracer": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x51_tracer/tracer_frequency",
+        "value": 4.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x51_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "762x51_tracer_box_20rnd": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x51_tracer/tracer_frequency",
+        "value": 4.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x51_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "762x51_tracer_mag_8rnd": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x51_tracer/tracer_frequency",
+        "value": 4.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x51_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "762x54svu_tracer": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x33_tracer/tracer_frequency",
+        "value": 3.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/762x33_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "792x57_ap_belt": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/792x57_ap_belt/tracer_frequency",
+        "value": 10.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/792x57_ap_belt/tracer_lowammo",
+        "value": 20.0
+      }
+    },
+    "792x57_belt": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/792x57_belt/tracer_frequency",
+        "value": 10.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/792x57_belt/tracer_lowammo",
+        "value": 20.0
+      }
+    },
+    "9x19_tracer": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/9x19_tracer/tracer_frequency",
+        "value": 4.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/9x19_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "9x19mm_tracer_smg": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/9x19_tracer/tracer_frequency",
+        "value": 4.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/9x19_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    },
+    "9x19mm_tracer_suomi": {
+      "tracer_frequency": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/9x19_tracer/tracer_frequency",
+        "value": 4.0
+      },
+      "tracer_lowammo": {
+        "source": "theater_tug_39_base_common_ammo.theater:ammo/9x19_tracer/tracer_lowammo",
+        "value": 5.0
+      }
+    }
+  },
   "upgrade_weights": {
     "barrel_compensator": {
       "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/barrel_compensator/weight",

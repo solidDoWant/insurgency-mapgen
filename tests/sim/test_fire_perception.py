@@ -2,17 +2,32 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from mapgen.sim import fireperception as fp
-from mapgen.sim.policy import TeamObservations
+from mapgen.sim import guns, jaxguns, theater_reads, weapon_stats
+from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.guns import Gun
+from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement, JaxPolicies, JaxTeam
+from mapgen.sim.policy import TeamObservations, TeamOrders
+from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
+
+THEATER = theater_reads.load()
 
 # Agents: 0 is the hidden shooter, 1 faces the doorway, 2 is out of range, 3 stands near 1.
 POSITIONS = np.array([[0, 0, 0], [600, 100, 0], [9000, 0, 0], [700, -100, 0]], np.float32)
 DOORWAY = np.array([1000.0, 0.0, 0.0], np.float32)
+
+
+def _idle(obs: TeamObservations, state: Any, params: Any, key: Any) -> tuple[TeamOrders, Any]:
+    count = obs.alive.shape[0]
+    nobody = jnp.full(count, -1, jnp.int32)
+    return TeamOrders(nobody, jnp.zeros(count, jnp.int32), nobody, jnp.zeros(count, bool)), state
 
 
 def _shots(*, db: float = fp.UNSILENCED_DB, kind: int = fp.IMPACT, tracer: bool = False) -> fp.Shots:
@@ -35,6 +50,7 @@ def _observe(
     yaw: tuple[float, float, float] = (0.0, 0.0, 0.0),
     sees: tuple[bool, bool, bool] = (True, False, True),
     seed: int = 0,
+    gun: bool = False,
 ) -> fp.FireBuffers:
     players = jnp.array([1, 2, 3])
     visible = jnp.array([[s, s] for s in sees])
@@ -47,7 +63,7 @@ def _observe(
         yaw=jnp.array(yaw, jnp.float32),
         alive=jnp.ones(3, bool),
         impact_visible=visible,
-        origin_visible=jnp.zeros((3, 2), bool),
+        origin_visible=jnp.full((3, 2), gun),
         key=jax.random.PRNGKey(seed),
     )
 
@@ -149,6 +165,112 @@ def test_a_tracer_is_seen_from_its_origin_when_the_impact_is_out_of_view() -> No
         key=jax.random.PRNGKey(0),
     )
     assert int(out.seen_fire_kind[0, 0]) == fp.IMPACT
+
+
+def _errors(shots: fp.Shots, *, gun: bool = False, impact: bool = False, yaw: float = 180.0) -> tuple[float, float]:
+    """How far off player 2 (9,000 units from the gun, out of earshot) places the shot: degrees and units; NaN when it
+    does not know of it."""
+    out = fp.observe_fire(
+        fp.empty_buffers(3),
+        shots,
+        now=1.0,
+        players=jnp.array([1, 2, 3]),
+        positions=jnp.asarray(POSITIONS),
+        yaw=jnp.full(3, yaw),
+        alive=jnp.ones(3, bool),
+        impact_visible=jnp.full((3, 2), impact),
+        origin_visible=jnp.full((3, 2), gun),
+        key=jax.random.PRNGKey(0),
+    )
+    bearing = float(out.heard_yaw[1, 0]) % 360.0 - 180.0
+    return abs(bearing), abs(float(out.heard_distance[1, 0]) - 9000.0)
+
+
+def test_the_line_of_a_tracer_tells_where_the_gun_is_also_out_of_earshot() -> None:
+    line = _shots(tracer=True)
+    assert np.isnan(_errors(_shots(), gun=True, impact=True)).all(), "without a line the shot is not heard"
+    at_gun, at_impact = _errors(line, gun=True), _errors(line, impact=True)
+    # The same draws, so the errors are in the ratio of their deviations.
+    assert at_gun[0] == pytest.approx(at_impact[0], abs=1e-3)
+    assert at_gun[0] < 4 * fp.BEARING_NOISE[0]
+    ratio = fp.DISTANCE_NOISE[1] / fp.DISTANCE_NOISE[0]
+    assert at_impact[1] == pytest.approx(ratio * at_gun[1], rel=0.01), "only who sees the gun knows how far it is"
+
+
+def test_the_line_of_a_round_that_hit_nothing_tells_of_the_gun_and_of_no_impact() -> None:
+    nowhere = _shots(tracer=True)._replace(impact=jnp.full((2, 3), jnp.nan))
+    out = _observe(nowhere, yaw=(180.0, 180.0, 180.0), gun=True)
+    assert np.isfinite(np.asarray(out.heard_distance[:, 0])).all()
+    assert np.isnan(np.asarray(out.seen_fire_time)).all()
+
+
+def test_a_line_out_of_view_or_behind_a_wall_tells_nothing() -> None:
+    line = _shots(tracer=True)
+    assert np.isnan(_errors(line)).all()
+    assert np.isnan(_errors(line, gun=True, impact=True, yaw=0.0)).all()
+
+
+def test_the_line_goes_with_every_few_rounds_and_with_the_last_ones() -> None:
+    """The theater's tracers of the M4 and the M16 and the ball rounds of the M249, counted out by hand."""
+
+    def lines(ammo: str, held: int, shots: int = 1) -> list[int]:
+        tracer = jnp.tile(jnp.asarray(guns.tracer_rounds(ammo)), (held, 1))
+        count = jnp.arange(1, held + 1)
+        fired = jnp.minimum(shots, count)
+        return np.asarray(count)[np.asarray(jaxguns.draws_line(tracer, count - fired, fired))].tolist()
+
+    cells = THEATER["tracers"]["556_tracer_stanag_m4"]
+    assert [cells[k]["value"] for k in ("tracer_frequency", "tracer_lowammo")] == [4.0, 5.0]
+    assert lines("556_tracer_stanag_m4", 21) == [1, 2, 3, 4, 5, 8, 12, 16, 20]
+    assert lines("556_tracer_stanag", 16) == [1, 2, 3, 4, 5, 6, 9, 12, 15]
+    assert lines("556_m27", 20) == [*range(1, 10), 12, 16, 20]
+    assert lines("556_stanag_m4", 30) == []
+    # Two rounds in one tick: a line when either draws one.
+    assert lines("556_tracer_stanag_m4", 13, shots=2) == [1, 2, 3, 4, 5, 6, 8, 9, 12, 13]
+    # A gun that fires nothing draws nothing.
+    assert not jaxguns.draws_line(jnp.asarray([[4, 5]]), jnp.asarray([4]), jnp.asarray([0])).any()
+
+
+def test_a_gun_has_the_tracers_of_the_ammunition_it_is_loaded_with() -> None:
+    doc = weapon_stats.load()
+
+    def tracer(weapon: str, *upgrades: str) -> tuple[int, int]:
+        return weapon_stats.gun(doc, weapon_stats.configure(doc, weapon, upgrades)).tracer
+
+    assert tracer("weapon_m16a4") == (0, 0)
+    assert tracer("weapon_m16a4", "ammo_tracer_m16a4") == guns.tracer_rounds("556_tracer_stanag") == (3, 5)
+    # The belts and drums of the machine guns draw lines with every ammunition.
+    assert tracer("weapon_m249") == (4, 9)
+    assert tracer("weapon_rpk") == (3, 7)
+
+
+def _heard_of(tracer: tuple[int, int]) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+    """How far off (R x `SLOTS`: degrees, and units) a player places the shots in a small round. The nearest ones are
+    those of a teammate 300 units away, in its sight, who fights an enemy."""
+    gun = Gun(cycle=0.1, magazine=30, spares=3, chamber=True, tactical=2.0, empty=3.0, rack=0.1, tracer=tracer)
+    sim_map = corridor_map(sight=4)
+    agents = [AgentSpec(ATTACK, ((6,),)), AgentSpec(ATTACK, ((3,),)), AgentSpec(DEFEND, ((10,),))]
+    team = JaxTeam(_idle, lambda players: jnp.zeros(players, jnp.float32), jnp.float32(0))
+    fight = JaxEngagement(["rifle"] * 3, rate_scales=[0.0] * 3, guns=[gun] * 3)
+    views = JaxPolicies(sim_map, {ATTACK: team, DEFEND: team}, [3], fire_perception=True)
+    batch = JaxBatch(sim_map, agents, seed=5, rounds=2, time_limit=30.0, hooks=(fight, views), ends_on_arrival=False)
+    for _ in range(30):
+        batch.step()
+    own, at = batch.hook_state[1], np.asarray(batch.state["positions"])
+    away = at[:, 0] - at[:, 1]
+    true = np.degrees(np.arctan2(away[:, 1], away[:, 0]))[:, None]
+    heard = np.asarray(own[f"perceived.heard_yaw.{ATTACK}"])[:, 1]
+    distance = np.asarray(own[f"perceived.heard_distance.{ATTACK}"])[:, 1]
+    off = np.abs((heard - true + 180.0) % 360.0 - 180.0)
+    return off, np.abs(distance - np.linalg.norm(away, axis=1)[:, None])
+
+
+def test_in_a_round_a_player_places_the_shots_of_a_gun_with_tracers_better() -> None:
+    line, plain = _heard_of((1, 0)), _heard_of((0, 0))
+    # The same draws, so each single error is smaller.
+    for with_line, without in zip(line, plain, strict=True):
+        assert np.isfinite(without).all()
+        assert (with_line < without).all()
 
 
 def test_events_are_forgotten_after_the_recent_window_and_the_newest_comes_first() -> None:

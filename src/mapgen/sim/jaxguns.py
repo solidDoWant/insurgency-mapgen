@@ -148,6 +148,7 @@ class GunTables(NamedTuple):
     previous_holster_rate: Any  # what they divide the holster of the gun put away for it by
     silenced: Any  # a silencer is on: its shots are heard less far
     shot_db: Any  # the sound level of its shots
+    tracer: Any  # G x 2: which of its rounds draw a line (`mapgen.sim.guns.Gun.tracer`)
     flashlight: Any  # a weapon light is fitted
     laser: Any  # a laser sight is fitted
     length: Any  # what its upgrades add to the reach that a near wall blocks
@@ -213,6 +214,7 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         fits=jnp.asarray([[takes_magazines_of(g, other) for other in guns] for g in guns]),
         silenced=jnp.asarray([g.silenced for g in guns]),
         shot_db=jnp.asarray([fireperception.shot_level(g.silenced, g.shot_db) for g in guns], jnp.float32),
+        tracer=jnp.asarray([g.tracer for g in guns], jnp.int32),
         flashlight=jnp.asarray([g.flashlight for g in guns]),
         laser=jnp.asarray([g.laser for g in guns]),
         length=floats("length"),
@@ -650,6 +652,15 @@ def gun_tick(
         **burst_state,
     }
     return _start_reloads(t, g, reload_request & alive & live & ~drawing)
+
+
+def draws_line(tracer: Any, left: Any, shots: Any) -> Any:
+    """A: a round of this tick draws a line that others see. `tracer` is A x 2 (`GunTables.tracer`), `left` the rounds
+    in the gun after the tick and `shots` the rounds fired in it."""
+    every, last = tracer[:, 0], tracer[:, 1]
+    step = jnp.maximum(every, 1)
+    multiple = (every > 0) & ((left + shots) // step > left // step)
+    return (shots > 0) & (multiple | (left < last))
 
 
 def targeted_by(shots: Any, target: Any) -> Any:

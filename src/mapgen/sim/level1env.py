@@ -705,6 +705,7 @@ class Observation(NamedTuple):
     area_mask: Any
     # R x L x `SLOTS`: the last gunshots the learner heard, newest first (`mapgen.sim.fireperception`): the seconds
     # since each, its noisy bearing in degrees (+x is 0, +y is 90, in the map frame) and its noisy distance.
+    # A shot whose tracer the learner saw is among them, with less noise.
     # The shooter is never given. An empty slot holds 0 in all three and false in `heard_known`.
     heard_ago: Any
     heard_bearing: Any
