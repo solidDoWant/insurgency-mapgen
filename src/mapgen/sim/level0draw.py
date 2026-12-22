@@ -14,8 +14,8 @@ exam; `draw` takes such shares as an argument, so a compiled program serves ever
 plays the cycle, the round-by-round load and the rack measured for it (`mapgen.sim.guns.MEASURED`).
 
 With `DrawConfig.upgrade_share` a draw is an upgraded form of its weapon (one upgrade, equally likely among those
-`upgrades_of` finds), so the same gun appears with the common magazine, optic and reload-speed upgrades the stat table
-reads. Ammo swaps and underbarrel attachments are not drawn. An upgraded form keeps its weapon's chance and class.
+`upgrades_of` finds), so the same gun appears with its magazine, optic, grip, barrel, stock, choke and speed upgrades.
+Ammo swaps and underbarrel attachments are not drawn. An upgraded form keeps its weapon's chance and class.
 
 `draw` is a pure function of an episode key: the same key gives the same weapon and the same factors. It works under
 `jax.jit` and `jax.vmap`. `draw_pair` gives the learner and the target their own key streams.
@@ -136,18 +136,18 @@ class Pool:
         return jnp.log(jnp.asarray(shares, jnp.float32)[groups]) - jnp.log(sizes[groups])
 
 
-def upgrades_of(doc: Mapping[str, Any], weapon: str, cache: dict[str, dict[str, float]] | None = None) -> list[str]:
-    """The upgrades that change a value of the weapon's stat vector (the magazine, the optic's zoom, the reload
-    speed), each alone. An upgrade that swaps the ammo or attaches an underbarrel weapon is left out: the draw does
-    not play it. So is an upgrade that gives the weapon's own values."""
-    bare = weapon_stats.raw_values(doc, weapon_stats.configure(doc, weapon), cache)
+def upgrades_of(doc: Mapping[str, Any], weapon: str) -> list[str]:
+    """The upgrades that change a value of the weapon's stat vector (the magazine, the optic's zoom, the spread, the
+    recoil, the reload, draw and bolt speed), each alone. An upgrade that swaps the ammo or attaches an
+    underbarrel weapon is left out: the draw does not play it. So is an upgrade that gives the weapon's own values."""
+    bare = weapon_stats.raw_values(doc, weapon_stats.configure(doc, weapon))
     found: list[str] = []
     for name in sorted(doc["upgrades"]):
         upgrade = doc["upgrades"][name]
         if weapon not in upgrade["allowed_weapons"] or upgrade["ammo_type_override"] or upgrade["attach_weapon"]:
             continue
         configured = weapon_stats.configure(doc, weapon, [name])
-        if weapon_stats.raw_values(doc, configured, cache) != bare:
+        if weapon_stats.raw_values(doc, configured) != bare:
             found.append(name)
     return found
 
@@ -195,8 +195,7 @@ def pool(doc: Mapping[str, Any], config: DrawConfig | None = None) -> Pool:
             weapons.append(weapon)
             chances.append(config.shares()[group] / len(members))
     order = sorted(range(len(weapons)), key=lambda i: weapons[i])
-    cache: dict[str, dict[str, float]] = {}
-    variants = tuple((w, u) for w in sorted(weapons) for u in upgrades_of(doc, w, cache))
+    variants = tuple((w, u) for w in sorted(weapons) for u in upgrades_of(doc, w))
     return Pool(
         tuple(weapons[i] for i in order),
         tuple(chances[i] for i in order),

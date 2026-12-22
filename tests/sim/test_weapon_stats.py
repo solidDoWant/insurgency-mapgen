@@ -297,6 +297,16 @@ THEATER = """
         {
             "upgrade_slot" "aesthetic"
             "reload_speed" "2.0"
+            "weapon_mods"
+            {
+                "weapon_testsmg"
+                {
+                    "ammo_clip"
+                    {
+                        "lose_rounds_reload" "1"
+                    }
+                }
+            }
             "allowed_weapons"
             {
                 "weapon" "weapon_testsmg"
@@ -324,10 +334,83 @@ THEATER = """
         {
             "upgrade_slot" "barrel"
             "lock_slot" "underbarrel"
-            "recoil_vertical_frac" "0.5"
             "allowed_weapons"
             {
                 "weapon" "weapon_testrifle"
+            }
+        }
+        "grip_test"
+        {
+            "upgrade_slot" "underbarrel"
+            "weight" "2"
+            "recoil"
+            {
+                "recoil_lateral_frac" "0.7"
+                "recoil_vertical_frac" "0.85"
+            }
+            "allowed_weapons"
+            {
+                "weapon" "weapon_testrifle"
+            }
+        }
+        "stock_test"
+        {
+            "upgrade_slot" "stock"
+            "recoil"
+            {
+                "recoil_lateral_frac" "0.8"
+                "recoil_vertical_frac" "0.5"
+            }
+            "allowed_weapons"
+            {
+                "weapon" "weapon_testrifle"
+            }
+        }
+        "silencer_test"
+        {
+            "upgrade_slot" "muzzle"
+            "weapon_abilities" "silencer"
+            "allowed_weapons"
+            {
+                "weapon" "weapon_testrifle"
+            }
+        }
+        "sling_test"
+        {
+            "upgrade_slot" "sling"
+            "draw_speed" "1.5"
+            "holster_speed" "1.5"
+            "draw_speed_next_weapon" "1.25"
+            "holster_speed_prev_weapon" "2"
+            "allowed_weapons"
+            {
+                "weapon" "weapon_testrifle"
+            }
+        }
+        "rate_test"
+        {
+            "upgrade_slot" "trigger"
+            "weapon_mods"
+            {
+                "weapon_testrifle"
+                {
+                    "rounds_per_minute" "1200"
+                    "weapon_abilities" "ironsight, silencer"
+                }
+            }
+            "allowed_weapons"
+            {
+                "weapon" "weapon_testrifle"
+            }
+        }
+        "choke_test"
+        {
+            "upgrade_slot" "barrel"
+            "spread_frac" "0.55"
+            "bolt_speed" "1.4"
+            "allowed_weapons"
+            {
+                "weapon" "weapon_testpump"
             }
         }
         "magazine_everywhere_test"
@@ -463,6 +546,9 @@ LAYOUT = (
     "cycling_pump",
     "cycling_round_by_round",
     "cycling_closed_bolt",
+    "ability_silencer",
+    "ability_flashlight",
+    "ability_laser",
 )
 
 # One server tick, and the 3 decimals the measured reloads are cut to.
@@ -613,8 +699,9 @@ def test_a_round_by_round_weapon_takes_the_stand_in_cycle_and_loading_times(doc:
     assert pump["rack"] == 2.1718
     # Its 24 spares are loose rounds, not magazines.
     assert pump["spare_magazines"] == 0.0
-    # A reload upgrade speeds up magazine reloads only, as the simulator plays it.
-    assert _raw(doc, "weapon_testpump", ["perk_quick_reload"])["reload_empty"] == pump["reload_empty"]
+    # A reload upgrade speeds up each part of a round-by-round load too.
+    quick = _raw(doc, "weapon_testpump", ["perk_quick_reload"])
+    assert quick["reload_empty"] == pytest.approx(pump["reload_empty"] / 1.5)
 
 
 def test_reload_upgrades_divide_the_reloads_and_speed_reload_drops_the_magazine(doc: dict[str, Any]) -> None:
@@ -626,12 +713,48 @@ def test_reload_upgrades_divide_the_reloads_and_speed_reload_drops_the_magazine(
     assert _at(ws.vector(doc, "weapon_testsmg", ["weapon_mod_speed_reload"]), "drop_partial") == 1.0
 
 
-def test_a_reload_speed_the_simulator_does_not_play_changes_nothing(doc: dict[str, Any]) -> None:
-    # A weapon skin that loads faster is legal, and the simulator plays its weapon at the stock reload.
-    assert ws.configure(doc, "weapon_testsmg", ["skin_fast_test"]).reload_upgrades == ()
-    np.testing.assert_array_equal(
-        ws.vector(doc, "weapon_testsmg", ["skin_fast_test"]), ws.vector(doc, "weapon_testsmg")
-    )
+def test_a_skin_with_a_reload_speed_loads_faster(doc: dict[str, Any]) -> None:
+    fast = _raw(doc, "weapon_testsmg", ["skin_fast_test"])
+    assert fast["reload_tactical"] == pytest.approx(_raw(doc, "weapon_testsmg")["reload_tactical"] / 1.5)
+
+
+def test_grips_and_stocks_scale_the_kick_with_the_keys_the_engine_reads(doc: dict[str, Any]) -> None:
+    # The engine multiplies the vertical kick by recoil_lateral_frac and the lateral kick by recoil_vertical_frac.
+    both = _raw(doc, "weapon_testrifle", ["grip_test", "stock_test"])
+    got = [both[f"recoil_{n}_{e}"] for n in ("vertical", "lateral") for e in ("lo", "hi")]
+    assert got == pytest.approx([2 * 0.56, 4 * 0.56, -1 * 0.425, 1.5 * 0.425])
+    assert ws.configure(doc, "weapon_testrifle", ["grip_test", "stock_test"]).weight == 2.0
+
+
+def test_a_choke_narrows_the_spread_and_a_bolt_speed_shortens_only_the_cocking(doc: dict[str, Any]) -> None:
+    bare, choked = _raw(doc, "weapon_testpump"), _raw(doc, "weapon_testpump", ["choke_test"])
+    assert choked["spread"] == pytest.approx(0.55 * bare["spread"])
+    slow = {**doc, "weapons": {**doc["weapons"]}}
+    pump = doc["weapons"]["weapon_testpump"]
+    slow["weapons"]["weapon_testpump"] = {**pump, "values": {**pump["values"], "fire_cycle": 0.2}}
+    got = ws.raw_values(slow, ws.configure(slow, "weapon_testpump", ["choke_test"]))["fire_cycle"]
+    assert got == pytest.approx(0.2 + (bare["fire_cycle"] - 0.2) / 1.4)
+
+
+def test_a_sling_speeds_up_its_own_gun_and_the_other_gun_of_a_switch(doc: dict[str, Any]) -> None:
+    bare = ws.gun(doc, ws.configure(doc, "weapon_testrifle"))
+    slung = ws.gun(doc, ws.configure(doc, "weapon_testrifle", ["sling_test"]))
+    assert bare.draw is not None
+    assert slung.draw == pytest.approx(bare.draw / 1.5)
+    assert slung.holster == pytest.approx((bare.draw if bare.holster is None else bare.holster) / 1.5)
+    assert (slung.next_draw_rate, slung.previous_holster_rate) == (1.25, 2.0)
+
+
+def test_weapon_mods_replace_the_values_of_the_named_weapon(doc: dict[str, Any]) -> None:
+    configured = ws.configure(doc, "weapon_testrifle", ["rate_test"])
+    assert ws.raw_values(doc, configured)["fire_cycle"] == pytest.approx(60 / 1200)
+    assert configured.silenced
+
+
+def test_a_silencer_changes_no_number_of_the_gun(doc: dict[str, Any]) -> None:
+    configured = ws.configure(doc, "weapon_testrifle", ["silencer_test"])
+    assert configured.silenced
+    assert ws.raw_values(doc, configured) == _raw(doc, "weapon_testrifle")
 
 
 def test_spread_and_recoil_come_from_the_simulator_recoil_table(doc: dict[str, Any]) -> None:
@@ -706,7 +829,8 @@ def test_the_scales_cover_legal_pairs_of_upgrades(doc: dict[str, Any]) -> None:
     # The magazine and the AP round together, and the magazine and the optic together.
     assert ("weapon_testrifle", 45, "test_ap", 0.0) in configured
     assert ("weapon_testrifle", 45, "test_ball", 20.0) in configured
-    assert all("skin_fast_test" not in c.upgrades for c in ws.configurations(doc))
+    # A silencer changes no number of the vector, so it adds no configuration.
+    assert all("silencer_test" not in c.upgrades for c in ws.configurations(doc))
 
 
 def test_the_table_regenerates_byte_identically(tmp_path: Path) -> None:

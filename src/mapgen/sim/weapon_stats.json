@@ -2366,7 +2366,7 @@
       "armour_stomach",
       "armour_head"
     ],
-    "version": 5,
+    "version": 6,
     "weapon": [
       "class_rifle_automatic_fire",
       "class_rifle_controlled_fire",
@@ -2454,7 +2454,10 @@
       "cycling_bolt",
       "cycling_pump",
       "cycling_round_by_round",
-      "cycling_closed_bolt"
+      "cycling_closed_bolt",
+      "ability_silencer",
+      "ability_flashlight",
+      "ability_laser"
     ]
   },
   "player": {
@@ -2485,10 +2488,10 @@
     "fire_cycle": {
       "hi": 2.0,
       "kind": "log1p",
-      "lo": 0.048
+      "lo": 0.04
     },
     "magazine": {
-      "hi": 200.0,
+      "hi": 250.0,
       "kind": "log1p",
       "lo": 1.0
     },
@@ -2505,7 +2508,7 @@
     "rack": {
       "hi": 4.7187,
       "kind": "log1p",
-      "lo": 0.8593
+      "lo": 0.572867
     },
     "recoil_additive_factor": {
       "hi": 1.0,
@@ -2540,10 +2543,10 @@
     "recoil_lateral_hi": {
       "hi": 5.2,
       "kind": "linear",
-      "lo": 0.3
+      "lo": 0.105
     },
     "recoil_lateral_lo": {
-      "hi": -0.2,
+      "hi": -0.07,
       "kind": "linear",
       "lo": -4.0
     },
@@ -2570,12 +2573,12 @@
     "recoil_vertical_hi": {
       "hi": 10.75,
       "kind": "linear",
-      "lo": 1.25
+      "lo": 0.6
     },
     "recoil_vertical_lo": {
       "hi": 10.0,
       "kind": "linear",
-      "lo": 0.975
+      "lo": 0.48
     },
     "reload_empty": {
       "hi": 11.9285,
@@ -2605,6 +2608,7 @@
   },
   "upgrades": {
     "9mmsidearm_2": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_9mmsidearm"
       ],
@@ -2612,11 +2616,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "aesthetic",
       "values": {}
     },
     "9mmsidearm_3": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_9mmsidearm"
       ],
@@ -2624,11 +2630,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "aesthetic",
       "values": {}
     },
     "9mmsidearm_4": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_9mmsidearm"
       ],
@@ -2636,11 +2644,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "aesthetic",
       "values": {}
     },
     "9mmsidearm_5": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_9mmsidearm"
       ],
@@ -2648,11 +2658,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "aesthetic",
       "values": {}
     },
     "ammo_00buckshot": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_ksg",
         "weapon_m1014",
@@ -2666,11 +2678,15 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
-      "values": {}
+      "values": {
+        "spread_frac": 0.5
+      }
     },
     "ammo_ap_357": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_cobra"
       ],
@@ -2678,11 +2694,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_357mag": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_glock33"
       ],
@@ -2690,11 +2708,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_ak74": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_ak12u",
         "weapon_ak74"
@@ -2703,11 +2723,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_akm": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_akm"
       ],
@@ -2715,11 +2737,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_aks74u": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_aks74u"
       ],
@@ -2727,11 +2751,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_asval": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_asval"
       ],
@@ -2739,11 +2765,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_bar": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m1918bar"
       ],
@@ -2751,11 +2779,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_blackout": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_sandstorm_sig_mcx"
       ],
@@ -2763,11 +2793,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_deagle": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_deagle"
       ],
@@ -2775,11 +2807,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_dragunovsvu": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_dragunovsvu"
       ],
@@ -2787,11 +2821,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_enfield": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_enfield"
       ],
@@ -2799,11 +2835,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_fal": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_bar",
         "weapon_fal",
@@ -2815,11 +2853,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_famas": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_famas"
       ],
@@ -2827,11 +2867,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_fiveseven": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_fiveseven"
       ],
@@ -2839,11 +2881,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_galil": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_galil_sar"
       ],
@@ -2851,11 +2895,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_m107": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m107"
       ],
@@ -2863,11 +2909,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_m14": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_hk417",
         "weapon_m14",
@@ -2879,11 +2927,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_m16a1": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_car15",
         "weapon_m16a1"
@@ -2892,11 +2942,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_m16a4": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_l85a2",
         "weapon_m16a4",
@@ -2906,11 +2958,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_m1911": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_combatcommander",
         "weapon_m1911seriespistol"
@@ -2919,11 +2973,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_m1a1": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m1a1"
       ],
@@ -2931,11 +2987,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_m1asocom16": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m1asocom16"
       ],
@@ -2943,11 +3001,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_m1garand": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m1garand"
       ],
@@ -2955,11 +3015,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_m240": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m240",
         "weapon_m60"
@@ -2968,11 +3030,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_m249": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m249",
         "weapon_mk46",
@@ -2982,11 +3046,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_m4": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_acr",
         "weapon_cm901",
@@ -3003,11 +3069,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_m40a1": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_gol",
         "weapon_m40a1",
@@ -3017,11 +3085,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_m45": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_hkusp",
         "weapon_m45seriespistol",
@@ -3031,11 +3101,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_m9": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_9mmsidearm",
         "weapon_beretta93r",
@@ -3049,11 +3121,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_makarov": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_makarov",
         "weapon_ots33"
@@ -3062,11 +3136,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_mg42": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_mg42"
       ],
@@ -3074,11 +3150,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_mini14": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_mini14"
       ],
@@ -3086,11 +3164,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_mk18mod0": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_mk18_m0"
       ],
@@ -3098,21 +3178,25 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_model10": {
+      "abilities": [],
       "allowed_weapons": [],
       "ammo_type_override": "38special_ap",
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_mosin": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_kar98",
         "weapon_mosin"
@@ -3121,11 +3205,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_mp40": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_mac10",
         "weapon_mp40",
@@ -3135,11 +3221,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_mp5": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_c96carbine",
         "weapon_colt9mm",
@@ -3154,11 +3242,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_p90": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_p90"
       ],
@@ -3166,11 +3256,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_ppsh": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_ppsh41"
       ],
@@ -3178,11 +3270,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_rpk": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_rpk"
       ],
@@ -3190,11 +3284,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_sks": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_sks"
       ],
@@ -3202,11 +3298,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_svd": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_svd"
       ],
@@ -3214,11 +3312,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_thompson": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_thompson"
       ],
@@ -3226,11 +3326,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_ap_ump45": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_krissvector",
         "weapon_ump45"
@@ -3239,11 +3341,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_357": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_cobra"
       ],
@@ -3251,11 +3355,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_357mag": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_glock33"
       ],
@@ -3263,11 +3369,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_ak74": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_ak12u",
         "weapon_ak74"
@@ -3276,11 +3384,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_akm": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_akm"
       ],
@@ -3288,11 +3398,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_aks74u": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_aks74u"
       ],
@@ -3300,11 +3412,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_asval": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_asval"
       ],
@@ -3312,11 +3426,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_bar": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m1918bar"
       ],
@@ -3324,11 +3440,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_blackout": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_sandstorm_sig_mcx"
       ],
@@ -3336,11 +3454,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_deagle": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_deagle"
       ],
@@ -3348,11 +3468,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_dragunovsvu": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_dragunovsvu"
       ],
@@ -3360,11 +3482,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_enfield": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_enfield"
       ],
@@ -3372,11 +3496,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_fal": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_bar",
         "weapon_fal",
@@ -3388,11 +3514,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_famas": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_famas"
       ],
@@ -3400,11 +3528,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_fiveseven": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_fiveseven"
       ],
@@ -3412,11 +3542,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_galil": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_galil_sar"
       ],
@@ -3424,11 +3556,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_m107": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m107"
       ],
@@ -3436,11 +3570,15 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
-      "values": {}
+      "values": {
+        "spread_frac": 0.12
+      }
     },
     "ammo_hp_m14": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_hk417",
         "weapon_m14",
@@ -3452,11 +3590,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_m16a1": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_car15",
         "weapon_m16a1"
@@ -3465,11 +3605,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_m16a4": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_l85a2",
         "weapon_m16a4",
@@ -3479,11 +3621,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_m1911": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_combatcommander",
         "weapon_m1911seriespistol"
@@ -3492,11 +3636,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_m1a1": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m1a1"
       ],
@@ -3504,11 +3650,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_m1asocom16": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m1asocom16"
       ],
@@ -3516,11 +3664,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_m1garand": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m1garand"
       ],
@@ -3528,11 +3678,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_m240": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m240",
         "weapon_m60"
@@ -3541,11 +3693,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_m249": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m249",
         "weapon_mk46",
@@ -3555,11 +3709,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_m4": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_acr",
         "weapon_cm901",
@@ -3576,11 +3732,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_m45": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_hkusp",
         "weapon_m45seriespistol",
@@ -3590,11 +3748,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_m9": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_9mmsidearm",
         "weapon_beretta93r",
@@ -3608,11 +3768,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_makarov": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_makarov",
         "weapon_ots33"
@@ -3621,11 +3783,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_mini14": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_mini14"
       ],
@@ -3633,11 +3797,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_mk18mod0": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_mk18_m0"
       ],
@@ -3645,21 +3811,25 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_model10": {
+      "abilities": [],
       "allowed_weapons": [],
       "ammo_type_override": "38special_hp",
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_mp40": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_mac10",
         "weapon_mp40",
@@ -3669,11 +3839,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_mp5": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_c96carbine",
         "weapon_colt9mm",
@@ -3688,11 +3860,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_p90": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_p90"
       ],
@@ -3700,11 +3874,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_ppsh": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_ppsh41"
       ],
@@ -3712,11 +3888,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_rpk": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_rpk"
       ],
@@ -3724,11 +3902,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_sks": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_sks"
       ],
@@ -3736,11 +3916,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_svd": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_svd"
       ],
@@ -3748,11 +3930,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_thompson": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_thompson"
       ],
@@ -3760,11 +3944,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_hp_ump45": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_krissvector",
         "weapon_ump45"
@@ -3773,11 +3959,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_rifledslug": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_doi2ins_m1897",
         "weapon_ksg",
@@ -3792,11 +3980,15 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
-      "values": {}
+      "values": {
+        "spread_frac": 0.01
+      }
     },
     "ammo_saiga_00buckshot": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_saiga12auto"
       ],
@@ -3804,11 +3996,15 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
-      "values": {}
+      "values": {
+        "spread_frac": 0.5
+      }
     },
     "ammo_saiga_rifledslug": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_saiga12auto"
       ],
@@ -3816,11 +4012,15 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
-      "values": {}
+      "values": {
+        "spread_frac": 0.01
+      }
     },
     "ammo_tracer_akm": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_akm"
       ],
@@ -3828,11 +4028,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_tracer_aks74u": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_aks74u"
       ],
@@ -3840,11 +4042,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_tracer_bar": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m1918bar"
       ],
@@ -3852,11 +4056,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_tracer_dragunovsvu": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_dragunovsvu"
       ],
@@ -3864,11 +4070,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_tracer_famas": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_famas"
       ],
@@ -3876,11 +4084,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_tracer_fiveseven": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_fiveseven"
       ],
@@ -3888,11 +4098,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_tracer_m16a4": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_l85a2",
         "weapon_m16a4",
@@ -3902,11 +4114,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_tracer_m1a1": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m1a1"
       ],
@@ -3914,11 +4128,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_tracer_m249": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m249",
         "weapon_mk46",
@@ -3928,11 +4144,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_tracer_m4": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_acr",
         "weapon_cm901",
@@ -3949,11 +4167,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_tracer_mini14": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_mini14"
       ],
@@ -3961,11 +4181,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_tracer_mk18mod0": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_mk18_m0"
       ],
@@ -3973,11 +4195,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_tracer_mp40": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_mac10",
         "weapon_mp40",
@@ -3987,11 +4211,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_tracer_mp5": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_c96carbine",
         "weapon_colt9mm",
@@ -4006,11 +4232,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_tracer_p90": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_p90"
       ],
@@ -4018,11 +4246,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_tracer_sks": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_sks"
       ],
@@ -4030,11 +4260,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_tracer_svd": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_svd"
       ],
@@ -4042,11 +4274,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "ammo_tracer_ump45": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_krissvector",
         "weapon_ump45"
@@ -4055,11 +4289,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "bar_sling": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m1918bar"
       ],
@@ -4067,11 +4303,20 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "stock",
-      "values": {}
+      "values": {
+        "draw_speed": 1.5,
+        "draw_speed_next_weapon": 1.5,
+        "holster_speed": 1.5,
+        "holster_speed_prev_weapon": 1.5
+      }
     },
     "barrel_compensator": {
+      "abilities": [
+        "foregrip"
+      ],
       "allowed_weapons": [
         "weapon_hkusp"
       ],
@@ -4079,11 +4324,17 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": "underbarrel",
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
-      "values": {}
+      "values": {
+        "recoil/recoil_lateral_frac": 0.7,
+        "recoil/recoil_vertical_frac": 0.85,
+        "weight": 2.0
+      }
     },
     "barrel_heavybarrel": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_acr",
         "weapon_ak12u",
@@ -4167,11 +4418,17 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
-      "values": {}
+      "values": {
+        "recoil/recoil_lateral_frac": 0.8,
+        "recoil/recoil_vertical_frac": 0.7,
+        "weight": 0.0
+      }
     },
     "barrel_saiga_fa": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_saiga12auto"
       ],
@@ -4179,11 +4436,19 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
-      "values": {}
+      "values": {
+        "length": 22.0,
+        "recoil/recoil_lateral_frac": 1.0,
+        "recoil/recoil_vertical_frac": 0.8
+      }
     },
     "barrel_silencer_heavy": {
+      "abilities": [
+        "silencer"
+      ],
       "allowed_weapons": [
         "weapon_ksg",
         "weapon_m1014",
@@ -4203,11 +4468,17 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
-      "values": {}
+      "values": {
+        "length": 12.0
+      }
     },
     "barrel_silencer_ins1": {
+      "abilities": [
+        "silencer"
+      ],
       "allowed_weapons": [
         "weapon_ak12u",
         "weapon_ak74",
@@ -4234,11 +4505,17 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
-      "values": {}
+      "values": {
+        "length": 12.0
+      }
     },
     "barrel_silencer_integrated": {
+      "abilities": [
+        "silencer"
+      ],
       "allowed_weapons": [
         "weapon_beretta93r",
         "weapon_ots33",
@@ -4248,11 +4525,17 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
-      "values": {}
+      "values": {
+        "length": 8.0
+      }
     },
     "barrel_silencer_m4sopmod": {
+      "abilities": [
+        "silencer"
+      ],
       "allowed_weapons": [
         "weapon_m4a1sopmod"
       ],
@@ -4260,11 +4543,17 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
-      "values": {}
+      "values": {
+        "length": 12.0
+      }
     },
     "barrel_silencer_mk18_m0": {
+      "abilities": [
+        "silencer"
+      ],
       "allowed_weapons": [
         "weapon_mk18_m0"
       ],
@@ -4272,11 +4561,18 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
-      "values": {}
+      "values": {
+        "length": 8.0,
+        "weight": 2.0
+      }
     },
     "barrel_silencer_mp5": {
+      "abilities": [
+        "silencer"
+      ],
       "allowed_weapons": [
         "weapon_mp5a4"
       ],
@@ -4284,11 +4580,17 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
-      "values": {}
+      "values": {
+        "length": 12.0
+      }
     },
     "barrel_silencer_pistol": {
+      "abilities": [
+        "silencer"
+      ],
       "allowed_weapons": [
         "weapon_9mmsidearm",
         "weapon_combatcommander",
@@ -4310,11 +4612,17 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
-      "values": {}
+      "values": {
+        "length": 8.0
+      }
     },
     "barrel_silencer_sec1": {
+      "abilities": [
+        "silencer"
+      ],
       "allowed_weapons": [
         "weapon_ak74",
         "weapon_akm",
@@ -4360,11 +4668,17 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
-      "values": {}
+      "values": {
+        "length": 12.0
+      }
     },
     "barrel_silencer_sec2": {
+      "abilities": [
+        "silencer"
+      ],
       "allowed_weapons": [
         "weapon_acr",
         "weapon_cm901",
@@ -4381,11 +4695,17 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
-      "values": {}
+      "values": {
+        "length": 12.0
+      }
     },
     "barrel_silencer_sten": {
+      "abilities": [
+        "silencer"
+      ],
       "allowed_weapons": [
         "weapon_sten"
       ],
@@ -4393,11 +4713,15 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
-      "values": {}
+      "values": {
+        "length": 0.0
+      }
     },
     "barrett_black": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m107"
       ],
@@ -4405,6 +4729,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "aesthetic",
       "values": {
@@ -4412,126 +4737,176 @@
       }
     },
     "base_ammo_slugs": {
+      "abilities": [],
       "allowed_weapons": [],
       "ammo_type_override": "slugs",
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
-      "values": {}
+      "values": {
+        "spread_frac": 0.02
+      }
     },
     "base_bipod": {
+      "abilities": [
+        "bipod"
+      ],
       "allowed_weapons": [],
       "ammo_type_override": null,
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
       "values": {}
     },
     "base_brake_1": {
+      "abilities": [],
       "allowed_weapons": [],
       "ammo_type_override": null,
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
-      "values": {}
+      "values": {
+        "recoil/recoil_lateral_frac": 1.0,
+        "recoil/recoil_vertical_frac": 0.8
+      }
     },
     "base_flashlight": {
+      "abilities": [
+        "flashlight"
+      ],
       "allowed_weapons": [],
       "ammo_type_override": null,
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "siderail",
       "values": {}
     },
     "base_flashlight_pistol": {
+      "abilities": [
+        "flashlight"
+      ],
       "allowed_weapons": [],
       "ammo_type_override": null,
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "siderail",
       "values": {}
     },
     "base_heavybarrel": {
+      "abilities": [],
       "allowed_weapons": [],
       "ammo_type_override": null,
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
-      "values": {}
+      "values": {
+        "recoil/recoil_lateral_frac": 0.8,
+        "recoil/recoil_vertical_frac": 0.7
+      }
     },
     "base_lasersight": {
+      "abilities": [
+        "lasersights"
+      ],
       "allowed_weapons": [],
       "ammo_type_override": null,
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "siderail",
       "values": {}
     },
     "base_lasersight_pistol": {
+      "abilities": [
+        "lasersights"
+      ],
       "allowed_weapons": [],
       "ammo_type_override": null,
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "siderail",
       "values": {}
     },
     "base_oilfiltersilencer": {
+      "abilities": [
+        "silencer"
+      ],
       "allowed_weapons": [],
       "ammo_type_override": null,
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
       "values": {}
     },
     "base_recoilstock": {
+      "abilities": [],
       "allowed_weapons": [],
       "ammo_type_override": null,
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "stock",
-      "values": {}
+      "values": {
+        "recoil/recoil_lateral_frac": 0.8,
+        "recoil/recoil_vertical_frac": 0.5
+      }
     },
     "base_silencer": {
+      "abilities": [
+        "silencer"
+      ],
       "allowed_weapons": [],
       "ammo_type_override": null,
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
       "values": {}
     },
     "base_standard": {
+      "abilities": [],
       "allowed_weapons": [],
       "ammo_type_override": null,
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
       "values": {}
     },
     "c96_sling": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_c96carbine"
       ],
@@ -4539,11 +4914,18 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "stock",
-      "values": {}
+      "values": {
+        "draw_speed": 1.4,
+        "draw_speed_next_weapon": 1.4,
+        "holster_speed": 1.4,
+        "holster_speed_prev_weapon": 1.4
+      }
     },
     "clothwrap_enfield": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_enfield"
       ],
@@ -4551,6 +4933,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "aesthetic",
       "values": {
@@ -4558,6 +4941,7 @@
       }
     },
     "clothwrap_garand": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m1garand"
       ],
@@ -4565,6 +4949,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "aesthetic",
       "values": {
@@ -4572,6 +4957,7 @@
       }
     },
     "deserteagle_od": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_deagle"
       ],
@@ -4579,6 +4965,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "aesthetic",
       "values": {
@@ -4586,6 +4973,7 @@
       }
     },
     "dragunovsvu_wood": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_dragunovsvu"
       ],
@@ -4593,6 +4981,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "aesthetic",
       "values": {
@@ -4600,6 +4989,7 @@
       }
     },
     "enfield_sling": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_enfield",
         "weapon_m1garand",
@@ -4609,11 +4999,18 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "stock",
-      "values": {}
+      "values": {
+        "draw_speed": 1.5,
+        "draw_speed_next_weapon": 1.5,
+        "holster_speed": 1.5,
+        "holster_speed_prev_weapon": 1.5
+      }
     },
     "glock33_black": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_glock33"
       ],
@@ -4621,6 +5018,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "aesthetic",
       "values": {
@@ -4628,6 +5026,7 @@
       }
     },
     "krissvector_1": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_krissvector"
       ],
@@ -4635,6 +5034,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "aesthetic",
       "values": {
@@ -4642,6 +5042,7 @@
       }
     },
     "m1911seriespistol_1": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m1911seriespistol"
       ],
@@ -4649,6 +5050,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "aesthetic",
       "values": {
@@ -4656,6 +5058,7 @@
       }
     },
     "m45seriespistol_1": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m45seriespistol"
       ],
@@ -4663,6 +5066,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "aesthetic",
       "values": {
@@ -4670,6 +5074,7 @@
       }
     },
     "magazine_drum_50rd": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_car15",
         "weapon_m16a1"
@@ -4678,13 +5083,16 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {
-        "magsize_override": 50.0
+        "magsize_override": 50.0,
+        "weight": 0.0
       }
     },
     "magazine_drum_75rd": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_galil_sar"
       ],
@@ -4692,13 +5100,16 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {
-        "magsize_override": 75.0
+        "magsize_override": 75.0,
+        "weight": 0.0
       }
     },
     "magazine_drum_saiga": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_saiga12auto"
       ],
@@ -4706,13 +5117,16 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {
-        "magsize_override": 20.0
+        "magsize_override": 20.0,
+        "weight": 0.0
       }
     },
     "magazine_extended_akseries_45rd": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_ak12u",
         "weapon_ak74",
@@ -4723,6 +5137,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {
@@ -4730,6 +5145,7 @@
       }
     },
     "magazine_extended_c96": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_c96carbine"
       ],
@@ -4737,6 +5153,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {
@@ -4744,6 +5161,7 @@
       }
     },
     "magazine_extended_carbine_30rd": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m1a1"
       ],
@@ -4751,6 +5169,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {
@@ -4758,6 +5177,7 @@
       }
     },
     "magazine_extended_colt9mm_45rd": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_colt9mm"
       ],
@@ -4765,6 +5185,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {
@@ -4772,6 +5193,7 @@
       }
     },
     "magazine_extended_colt_30rd": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_car15"
       ],
@@ -4779,6 +5201,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {
@@ -4786,6 +5209,7 @@
       }
     },
     "magazine_extended_dragunovsvu_30rd": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_dragunovsvu"
       ],
@@ -4793,6 +5217,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {
@@ -4800,6 +5225,7 @@
       }
     },
     "magazine_extended_glock": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_glock17",
         "weapon_glock18"
@@ -4808,6 +5234,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {
@@ -4815,6 +5242,7 @@
       }
     },
     "magazine_extended_hk417_30rd": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_hk417"
       ],
@@ -4822,6 +5250,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {
@@ -4829,6 +5258,7 @@
       }
     },
     "magazine_extended_krissvector_37rd": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_krissvector"
       ],
@@ -4836,6 +5266,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {
@@ -4843,6 +5274,7 @@
       }
     },
     "magazine_extended_m16a1_30rd": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m16a1"
       ],
@@ -4850,6 +5282,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {
@@ -4857,6 +5290,7 @@
       }
     },
     "magazine_extended_mp7_40rd": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_mp7"
       ],
@@ -4864,6 +5298,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {
@@ -4871,6 +5306,7 @@
       }
     },
     "magazine_extended_pistol": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_deagle",
         "weapon_m1911seriespistol",
@@ -4882,6 +5318,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {
@@ -4889,6 +5326,7 @@
       }
     },
     "magazine_extended_pistol_16rnd": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_combatcommander"
       ],
@@ -4896,6 +5334,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {
@@ -4903,6 +5342,7 @@
       }
     },
     "magazine_extended_ppsh41": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_ppsh41"
       ],
@@ -4910,6 +5350,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {
@@ -4917,6 +5358,7 @@
       }
     },
     "magazine_extended_rifle_30rd": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_fal",
         "weapon_g33",
@@ -4928,6 +5370,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {
@@ -4935,6 +5378,7 @@
       }
     },
     "magazine_extended_shotgun": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m1014"
       ],
@@ -4942,6 +5386,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {
@@ -4949,6 +5394,7 @@
       }
     },
     "magazine_extended_stanag": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_acr",
         "weapon_g36c",
@@ -4965,6 +5411,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {
@@ -4972,6 +5419,7 @@
       }
     },
     "magazine_extended_svd_20rd": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_svd"
       ],
@@ -4979,6 +5427,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {
@@ -4986,6 +5435,7 @@
       }
     },
     "magazine_extended_thompson_30rd": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_thompson"
       ],
@@ -4993,6 +5443,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {
@@ -5000,6 +5451,7 @@
       }
     },
     "magazine_extended_thompson_50rd": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_thompson"
       ],
@@ -5007,6 +5459,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {
@@ -5014,6 +5467,7 @@
       }
     },
     "magazine_extended_usp": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_hkusp"
       ],
@@ -5021,6 +5475,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {
@@ -5028,6 +5483,7 @@
       }
     },
     "magazine_sandstorm_extended_20rd": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_sandstorm_m110"
       ],
@@ -5035,6 +5491,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {
@@ -5042,6 +5499,7 @@
       }
     },
     "magazine_sandstorm_extended_30rd": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_sandstorm_m110"
       ],
@@ -5049,6 +5507,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {
@@ -5056,6 +5515,7 @@
       }
     },
     "magazine_sandstorm_extended_rifle_40rd": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_sandstorm_sig_mcx"
       ],
@@ -5063,6 +5523,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {
@@ -5070,6 +5531,9 @@
       }
     },
     "magazine_speedloader": {
+      "abilities": [
+        "speedreload"
+      ],
       "allowed_weapons": [
         "weapon_cobra"
       ],
@@ -5077,11 +5541,15 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {}
     },
     "magazine_stripper_clips": {
+      "abilities": [
+        "stripperclip"
+      ],
       "allowed_weapons": [
         "weapon_enfield"
       ],
@@ -5089,11 +5557,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {}
     },
     "optic_2xaimpoint": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_acr",
         "weapon_ak12u",
@@ -5171,6 +5641,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "optics",
       "values": {
@@ -5178,6 +5649,7 @@
       }
     },
     "optic_acog": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_acr",
         "weapon_ak12u",
@@ -5227,6 +5699,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "optics",
       "values": {
@@ -5234,6 +5707,7 @@
       }
     },
     "optic_aimpoint": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_acr",
         "weapon_ak12u",
@@ -5310,11 +5784,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "optics",
       "values": {}
     },
     "optic_elcan": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_acr",
         "weapon_ak12u",
@@ -5386,6 +5862,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "optics",
       "values": {
@@ -5393,6 +5870,7 @@
       }
     },
     "optic_eotech": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_acr",
         "weapon_ak12u",
@@ -5470,11 +5948,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "optics",
       "values": {}
     },
     "optic_hcog": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_colt9mm"
       ],
@@ -5482,11 +5962,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "optics",
       "values": {}
     },
     "optic_kobra": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_acr",
         "weapon_ak12u",
@@ -5564,11 +6046,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "optics",
       "values": {}
     },
     "optic_pistoldot": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_glock17",
         "weapon_glock18",
@@ -5579,11 +6063,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "optics",
       "values": {}
     },
     "optic_pks07": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_svd"
       ],
@@ -5591,6 +6077,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {
         "weapon_svd": 10.0
       },
@@ -5600,6 +6087,7 @@
       }
     },
     "optic_po4x24": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_ak74",
         "weapon_akm",
@@ -5653,6 +6141,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "optics",
       "values": {
@@ -5660,6 +6149,7 @@
       }
     },
     "optic_scope_4x": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_enfield",
         "weapon_m1garand"
@@ -5670,6 +6160,7 @@
         "magazine_stripper_clips"
       ],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {
         "weapon_enfield": 15.0,
         "weapon_m1garand": 15.0
@@ -5680,6 +6171,7 @@
       }
     },
     "optic_scope_7x": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_fal",
         "weapon_g33",
@@ -5692,6 +6184,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {
         "weapon_fal": 10.0,
         "weapon_g33": 10.0,
@@ -5708,6 +6201,7 @@
       }
     },
     "optic_scope_mk4": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_gol",
         "weapon_hk417",
@@ -5728,6 +6222,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {
         "weapon_gol": 10.0,
         "weapon_hk417": 10.0,
@@ -5750,6 +6245,7 @@
       }
     },
     "optic_susat": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_l85a2"
       ],
@@ -5757,6 +6253,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "optics",
       "values": {
@@ -5764,6 +6261,7 @@
       }
     },
     "optic_xps": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_ak12u",
         "weapon_aks74u",
@@ -5798,6 +6296,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "optics",
       "values": {
@@ -5805,6 +6304,7 @@
       }
     },
     "perk_fast_bolt_action": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_enfield",
         "weapon_gol",
@@ -5817,11 +6317,15 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "stock",
-      "values": {}
+      "values": {
+        "bolt_speed": 1.6
+      }
     },
     "perk_fast_pump_action": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_doi2ins_m1897",
         "weapon_ksg",
@@ -5835,11 +6339,15 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
-      "values": {}
+      "values": {
+        "bolt_speed": 1.4
+      }
     },
     "perk_quick_reload": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_acr",
         "weapon_ak12u",
@@ -5943,6 +6451,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "aesthetic",
       "values": {
@@ -5950,6 +6459,7 @@
       }
     },
     "perk_speed_holster": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_9mmsidearm",
         "weapon_cobra",
@@ -5972,11 +6482,16 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "stock",
-      "values": {}
+      "values": {
+        "draw_speed": 1.5,
+        "holster_speed": 1.5
+      }
     },
     "perk_tactical_sling": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_acr",
         "weapon_ak12u",
@@ -6059,11 +6574,18 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "stock",
-      "values": {}
+      "values": {
+        "draw_speed": 1.5,
+        "draw_speed_next_weapon": 1.5,
+        "holster_speed": 1.5,
+        "holster_speed_prev_weapon": 1.5
+      }
     },
     "ppsh41_sling": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_ppsh41"
       ],
@@ -6071,11 +6593,18 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "stock",
-      "values": {}
+      "values": {
+        "draw_speed": 1.5,
+        "draw_speed_next_weapon": 1.5,
+        "holster_speed": 1.5,
+        "holster_speed_prev_weapon": 1.5
+      }
     },
     "shotgun_choke_full": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_doi2ins_m1897",
         "weapon_ksg",
@@ -6091,11 +6620,16 @@
         "ammo_rifledslug"
       ],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
-      "values": {}
+      "values": {
+        "bolt_speed": 1.4,
+        "spread_frac": 0.55
+      }
     },
     "shotgun_choke_full_nofpa": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m1014",
         "weapon_saiga12auto"
@@ -6106,11 +6640,15 @@
         "ammo_rifledslug"
       ],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
-      "values": {}
+      "values": {
+        "spread_frac": 0.55
+      }
     },
     "shotgun_choke_improved": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_doi2ins_m1897",
         "weapon_ksg",
@@ -6126,11 +6664,16 @@
         "ammo_rifledslug"
       ],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
-      "values": {}
+      "values": {
+        "bolt_speed": 1.4,
+        "spread_frac": 0.85
+      }
     },
     "shotgun_choke_improved_nofpa": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m1014",
         "weapon_saiga12auto"
@@ -6141,11 +6684,15 @@
         "ammo_rifledslug"
       ],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
-      "values": {}
+      "values": {
+        "spread_frac": 0.85
+      }
     },
     "shotgun_choke_modified": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_doi2ins_m1897",
         "weapon_ksg",
@@ -6161,11 +6708,16 @@
         "ammo_rifledslug"
       ],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
-      "values": {}
+      "values": {
+        "bolt_speed": 1.4,
+        "spread_frac": 0.7
+      }
     },
     "shotgun_choke_modified_nofpa": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m1014",
         "weapon_saiga12auto"
@@ -6176,11 +6728,17 @@
         "ammo_rifledslug"
       ],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
-      "values": {}
+      "values": {
+        "spread_frac": 0.7
+      }
     },
     "siderail_flashlight_band": {
+      "abilities": [
+        "flashlight"
+      ],
       "allowed_weapons": [
         "weapon_ak74",
         "weapon_akm",
@@ -6224,11 +6782,15 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "siderail",
       "values": {}
     },
     "siderail_flashlight_pistol": {
+      "abilities": [
+        "flashlight"
+      ],
       "allowed_weapons": [
         "weapon_9mmsidearm",
         "weapon_combatcommander",
@@ -6250,11 +6812,15 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "siderail",
       "values": {}
     },
     "siderail_flashlight_pistol_glock33black": {
+      "abilities": [
+        "flashlight"
+      ],
       "allowed_weapons": [
         "weapon_glock33"
       ],
@@ -6262,11 +6828,15 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "siderail",
       "values": {}
     },
     "siderail_flashlight_rail": {
+      "abilities": [
+        "flashlight"
+      ],
       "allowed_weapons": [
         "weapon_acr",
         "weapon_ak12u",
@@ -6297,11 +6867,15 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "siderail",
       "values": {}
     },
     "siderail_flashlight_shotgun": {
+      "abilities": [
+        "flashlight"
+      ],
       "allowed_weapons": [
         "weapon_gol",
         "weapon_ksg",
@@ -6318,11 +6892,15 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "siderail",
       "values": {}
     },
     "siderail_lasersight_band": {
+      "abilities": [
+        "lasersights"
+      ],
       "allowed_weapons": [
         "weapon_ak74",
         "weapon_akm",
@@ -6366,11 +6944,15 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "siderail",
       "values": {}
     },
     "siderail_lasersight_pistol": {
+      "abilities": [
+        "lasersights"
+      ],
       "allowed_weapons": [
         "weapon_9mmsidearm",
         "weapon_combatcommander",
@@ -6392,11 +6974,15 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "siderail",
       "values": {}
     },
     "siderail_lasersight_pistol_glock33black": {
+      "abilities": [
+        "lasersights"
+      ],
       "allowed_weapons": [
         "weapon_glock33"
       ],
@@ -6404,11 +6990,15 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "siderail",
       "values": {}
     },
     "siderail_lasersight_rail": {
+      "abilities": [
+        "lasersights"
+      ],
       "allowed_weapons": [
         "weapon_acr",
         "weapon_ak12u",
@@ -6439,11 +7029,15 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "siderail",
       "values": {}
     },
     "siderail_lasersight_shotgun_ins": {
+      "abilities": [
+        "lasersights"
+      ],
       "allowed_weapons": [
         "weapon_kar98",
         "weapon_mosin",
@@ -6454,11 +7048,15 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "siderail",
       "values": {}
     },
     "siderail_lasersight_shotgun_sec": {
+      "abilities": [
+        "lasersights"
+      ],
       "allowed_weapons": [
         "weapon_gol",
         "weapon_ksg",
@@ -6473,11 +7071,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "siderail",
       "values": {}
     },
     "stock_aftermarketstock": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_acr",
         "weapon_car15",
@@ -6508,11 +7108,17 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "stock",
-      "values": {}
+      "values": {
+        "recoil/recoil_lateral_frac": 0.8,
+        "recoil/recoil_vertical_frac": 0.5,
+        "weight": 0.0
+      }
     },
     "stock_akstock": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_ak12u",
         "weapon_ak74",
@@ -6526,11 +7132,17 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "stock",
-      "values": {}
+      "values": {
+        "recoil/recoil_lateral_frac": 0.8,
+        "recoil/recoil_vertical_frac": 0.5,
+        "weight": 0.0
+      }
     },
     "tactical_spring": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_9mmsidearm",
         "weapon_beretta93r",
@@ -6554,11 +7166,16 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "barrel",
-      "values": {}
+      "values": {
+        "recoil/recoil_lateral_frac": 0.8,
+        "recoil/recoil_vertical_frac": 0.9
+      }
     },
     "trijicon_optics": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m590"
       ],
@@ -6566,11 +7183,15 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "optics",
       "values": {}
     },
     "underbarrel_bipod": {
+      "abilities": [
+        "bipod"
+      ],
       "allowed_weapons": [
         "weapon_fal",
         "weapon_g33",
@@ -6595,11 +7216,15 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
       "values": {}
     },
     "underbarrel_bipodbar": {
+      "abilities": [
+        "bipod"
+      ],
       "allowed_weapons": [
         "weapon_m1918bar"
       ],
@@ -6607,11 +7232,15 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
       "values": {}
     },
     "underbarrel_foldingforegrip_sec1": {
+      "abilities": [
+        "foregrip"
+      ],
       "allowed_weapons": [
         "weapon_acr",
         "weapon_cm901",
@@ -6631,11 +7260,18 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
-      "values": {}
+      "values": {
+        "recoil/recoil_lateral_frac": 0.6,
+        "recoil/recoil_vertical_frac": 0.75
+      }
     },
     "underbarrel_foldingforegrip_sec2": {
+      "abilities": [
+        "foregrip"
+      ],
       "allowed_weapons": [
         "weapon_asval",
         "weapon_famas",
@@ -6656,11 +7292,18 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
-      "values": {}
+      "values": {
+        "recoil/recoil_lateral_frac": 0.6,
+        "recoil/recoil_vertical_frac": 0.75
+      }
     },
     "underbarrel_foregrip_ins1": {
+      "abilities": [
+        "foregrip"
+      ],
       "allowed_weapons": [
         "weapon_car15",
         "weapon_dragunovsvu",
@@ -6676,11 +7319,18 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
-      "values": {}
+      "values": {
+        "recoil/recoil_lateral_frac": 0.7,
+        "recoil/recoil_vertical_frac": 0.85
+      }
     },
     "underbarrel_foregrip_ins2": {
+      "abilities": [
+        "foregrip"
+      ],
       "allowed_weapons": [
         "weapon_toz"
       ],
@@ -6688,11 +7338,18 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
-      "values": {}
+      "values": {
+        "recoil/recoil_lateral_frac": 0.7,
+        "recoil/recoil_vertical_frac": 0.85
+      }
     },
     "underbarrel_foregrip_mk18_m0": {
+      "abilities": [
+        "foregrip"
+      ],
       "allowed_weapons": [
         "weapon_mk18_m0"
       ],
@@ -6700,11 +7357,19 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
-      "values": {}
+      "values": {
+        "recoil/recoil_lateral_frac": 0.7,
+        "recoil/recoil_vertical_frac": 0.85,
+        "weight": 2.0
+      }
     },
     "underbarrel_foregrip_rr": {
+      "abilities": [
+        "foregrip"
+      ],
       "allowed_weapons": [
         "weapon_m1014"
       ],
@@ -6712,11 +7377,18 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
-      "values": {}
+      "values": {
+        "recoil/recoil_lateral_frac": 0.7,
+        "recoil/recoil_vertical_frac": 0.85
+      }
     },
     "underbarrel_foregrip_scar": {
+      "abilities": [
+        "foregrip"
+      ],
       "allowed_weapons": [
         "weapon_scarl"
       ],
@@ -6724,11 +7396,18 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
-      "values": {}
+      "values": {
+        "recoil/recoil_lateral_frac": 0.7,
+        "recoil/recoil_vertical_frac": 0.85
+      }
     },
     "underbarrel_foregrip_sec1": {
+      "abilities": [
+        "foregrip"
+      ],
       "allowed_weapons": [
         "weapon_acr",
         "weapon_cm901",
@@ -6749,11 +7428,18 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
-      "values": {}
+      "values": {
+        "recoil/recoil_lateral_frac": 0.7,
+        "recoil/recoil_vertical_frac": 0.85
+      }
     },
     "underbarrel_foregrip_sec2": {
+      "abilities": [
+        "foregrip"
+      ],
       "allowed_weapons": [
         "weapon_asval",
         "weapon_famas",
@@ -6775,11 +7461,18 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
-      "values": {}
+      "values": {
+        "recoil/recoil_lateral_frac": 0.7,
+        "recoil/recoil_vertical_frac": 0.85
+      }
     },
     "underbarrel_foregrip_thompson": {
+      "abilities": [
+        "foregrip"
+      ],
       "allowed_weapons": [
         "weapon_thompson"
       ],
@@ -6787,11 +7480,16 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
-      "values": {}
+      "values": {
+        "recoil/recoil_lateral_frac": 0.7,
+        "recoil/recoil_vertical_frac": 0.85
+      }
     },
     "underbarrel_gp25_he": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_ak74",
         "weapon_akm"
@@ -6800,11 +7498,13 @@
       "attach_weapon": "weapon_gp25_he",
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
       "values": {}
     },
     "underbarrel_gp25_smoke": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_ak74",
         "weapon_akm"
@@ -6813,11 +7513,15 @@
       "attach_weapon": "weapon_gp25_smoke",
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
       "values": {}
     },
     "underbarrel_grippod": {
+      "abilities": [
+        "foregrip"
+      ],
       "allowed_weapons": [
         "weapon_l85a2"
       ],
@@ -6825,11 +7529,16 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
-      "values": {}
+      "values": {
+        "recoil/recoil_lateral_frac": 0.7,
+        "recoil/recoil_vertical_frac": 0.85
+      }
     },
     "underbarrel_m203_he": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_hk417",
         "weapon_m16a4",
@@ -6841,11 +7550,13 @@
       "attach_weapon": "weapon_m203_he",
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
       "values": {}
     },
     "underbarrel_m203_incid": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_hk417",
         "weapon_m16a4",
@@ -6857,11 +7568,13 @@
       "attach_weapon": "weapon_m203_incid",
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
       "values": {}
     },
     "underbarrel_m203_smoke": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_hk417",
         "weapon_m16a4",
@@ -6873,11 +7586,13 @@
       "attach_weapon": "weapon_m203_smoke",
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
       "values": {}
     },
     "underbarrel_rifle_grenade": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_enfield"
       ],
@@ -6885,11 +7600,13 @@
       "attach_weapon": "weapon_rifle_grenade",
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
       "values": {}
     },
     "underbarrel_ugl_he": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_l85a2"
       ],
@@ -6897,11 +7614,13 @@
       "attach_weapon": "weapon_m203_he",
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
       "values": {}
     },
     "underbarrel_ugl_smoke": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_l85a2"
       ],
@@ -6909,11 +7628,15 @@
       "attach_weapon": "weapon_m203_smoke",
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
       "values": {}
     },
     "underbarrel_woodgrip": {
+      "abilities": [
+        "foregrip"
+      ],
       "allowed_weapons": [
         "weapon_ak12u",
         "weapon_ak74",
@@ -6925,11 +7648,16 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "underbarrel",
-      "values": {}
+      "values": {
+        "recoil/recoil_lateral_frac": 0.7,
+        "recoil/recoil_vertical_frac": 0.85
+      }
     },
     "weapon_mod_m18_impact": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m18"
       ],
@@ -6937,11 +7665,13 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "ammo",
       "values": {}
     },
     "weapon_mod_mp5sd6": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_mp5a4"
       ],
@@ -6952,11 +7682,23 @@
         "barrel_silencer_sec1"
       ],
       "lock_slot": null,
+      "mods": {
+        "weapon_mp5a4": {
+          "abilities": [
+            "ironsight",
+            "silencer"
+          ],
+          "values": {
+            "rounds_per_minute": 950.0
+          }
+        }
+      },
       "scope_by_weapon": {},
       "upgrade_slot": "aesthetic",
       "values": {}
     },
     "weapon_mod_rof_250": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_deltasrifle",
         "weapon_glock18",
@@ -6968,11 +7710,44 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {
+        "weapon_deltasrifle": {
+          "abilities": [],
+          "values": {
+            "rounds_per_minute": 850.0
+          }
+        },
+        "weapon_glock18": {
+          "abilities": [],
+          "values": {
+            "rounds_per_minute": 1450.0
+          }
+        },
+        "weapon_mac10": {
+          "abilities": [],
+          "values": {
+            "rounds_per_minute": 1500.0
+          }
+        },
+        "weapon_scarl": {
+          "abilities": [],
+          "values": {
+            "rounds_per_minute": 850.0
+          }
+        },
+        "weapon_uzi": {
+          "abilities": [],
+          "values": {
+            "rounds_per_minute": 850.0
+          }
+        }
+      },
       "scope_by_weapon": {},
       "upgrade_slot": "magazine",
       "values": {}
     },
     "weapon_mod_speed_reload": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_acr",
         "weapon_ak12u",
@@ -7061,6 +7836,792 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {
+        "weapon_acr": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_ak12u": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_ak74": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_akm": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_aks74u": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_asval": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 20.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_beretta93r": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 20.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_c8cqb": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_c96carbine": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 20.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_car15": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 20.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_cm901": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_colt9mm": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_combatcommander": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 8.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_deagle": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 7.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_deltasrifle": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_dragunovsvu": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 20.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_f2000": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_fal": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 20.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_famas": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 25.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_fiveseven": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 20.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_g33": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 20.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_g36c": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_galil": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_galil_sar": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_glock17": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 17.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_glock18": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 17.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_glock21": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 13.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_glock33": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 13.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_groza1": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_hk417": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 20.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_hkusp": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 12.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_honeybadger": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_insgsaiga12": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 8.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_krissvector": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 25.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_l1a1": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 20.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_l85a2": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_lynx": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_m107": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 0.0,
+            "ammo_clip/clip_max_rounds": 11.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_m14": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 20.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_m16a1": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 20.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_m16a4": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_m1911seriespistol": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 2.0,
+            "ammo_clip/clip_max_rounds": 7.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_m1918bar": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 20.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_m1a1": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 15.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_m1asocom16": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_m240": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 3.0,
+            "ammo_clip/clip_max_rounds": 200.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_m249": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 3.0,
+            "ammo_clip/clip_max_rounds": 200.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_m45seriespistol": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 7.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_m4a1": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_m4a1sopmod": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_m60": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 3.0,
+            "ammo_clip/clip_max_rounds": 200.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_m9": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 15.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_mac10": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 32.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_makarov": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 8.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_mg36": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 100.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_mg42": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 2.0,
+            "ammo_clip/clip_max_rounds": 250.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_mini14": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 20.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_mk18": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_mk18_m0": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_mk46": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 3.0,
+            "ammo_clip/clip_max_rounds": 200.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_mp40": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 32.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_mp443": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 18.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_mp5a4": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_mp7": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_nam_m16a1": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 20.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_ots33": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 27.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_p90": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 50.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_pecheneg": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 200.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_ppsh41": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 35.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_qbz95": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_remingtonr5": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_remingtonr5_black": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_rpk": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 3.0,
+            "ammo_clip/clip_max_rounds": 75.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_sa1911": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 13.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_saiga12auto": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 8.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_saiga762": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_scar": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 20.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_scarl": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_scorpionevo3": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_sig553": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_sigp220": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 7.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_sigp226": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 15.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_sks": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 20.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_spectre": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_sr25": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 20.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_sten": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 32.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_sterling": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 34.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_steyraug": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_steyrauga3": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 30.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_stg44": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 20.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_suomi": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 36.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_svd": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 10.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_thompson": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 20.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_ump45": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 25.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_uzi": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 32.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_vp70m": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 18.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_wa2000": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 6.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        },
+        "weapon_waltherppk": {
+          "abilities": [],
+          "values": {
+            "ammo_clip/clip_default": 4.0,
+            "ammo_clip/clip_max_rounds": 7.0,
+            "ammo_clip/lose_rounds_reload": 1.0
+          }
+        }
+      },
       "scope_by_weapon": {},
       "upgrade_slot": "aesthetic",
       "values": {
@@ -7068,6 +8629,7 @@
       }
     },
     "worn_m1garand": {
+      "abilities": [],
       "allowed_weapons": [
         "weapon_m1garand"
       ],
@@ -7075,6 +8637,7 @@
       "attach_weapon": null,
       "excluded_upgrades": [],
       "lock_slot": null,
+      "mods": {},
       "scope_by_weapon": {},
       "upgrade_slot": "aesthetic",
       "values": {
@@ -7660,6 +9223,7 @@
       "values": {
         "ammo_clip/clip_default": 6.0,
         "ammo_clip/clip_max_rounds": 6.0,
+        "ammo_clip/lose_rounds_reload": 1.0,
         "ballistics/singlereload": 1.0,
         "ballistics/spread": [
           0.5,
@@ -7869,6 +9433,7 @@
           2.5,
           2.5
         ],
+        "fire_cycle": 0.06,
         "fov/fov_plr_ironsight": -25.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -7964,6 +9529,7 @@
           0.04
         ],
         "closed_bolt": 0.0,
+        "fire_cycle": 0.2,
         "fov/fov_plr_ironsight": -20.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -8489,6 +10055,7 @@
           0.05,
           0.05
         ],
+        "fire_cycle": 0.2,
         "fov/fov_plr_ironsight": -10.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -8777,6 +10344,7 @@
           0.02,
           0.02
         ],
+        "fire_cycle": 0.1,
         "fov/fov_plr_ironsight": -10.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -8872,6 +10440,7 @@
           4.2,
           0.0
         ],
+        "fire_cycle": 0.15,
         "fov/fov_plr_ironsight": -25.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -9476,6 +11045,7 @@
       "values": {
         "ammo_clip/clip_default": 4.0,
         "ammo_clip/clip_max_rounds": 8.0,
+        "ammo_clip/lose_rounds_reload": 1.0,
         "ballistics/spread": [
           0.1,
           0.1,
@@ -9740,6 +11310,7 @@
           0.08,
           0.08
         ],
+        "fire_cycle": 0.2,
         "fov/fov_plr_ironsight": -10.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -9930,6 +11501,7 @@
           5.0,
           0.0
         ],
+        "fire_cycle": 0.1,
         "fov/fov_plr_ironsight": -25.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -9977,6 +11549,7 @@
           2.0,
           0.0
         ],
+        "fire_cycle": 0.2,
         "fov/fov_plr_ironsight": -25.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -10578,6 +12151,7 @@
           0.08,
           0.08
         ],
+        "fire_cycle": 0.2,
         "fov/fov_plr_ironsight": -10.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -10867,6 +12441,7 @@
           1.0,
           0.0
         ],
+        "fire_cycle": 0.2,
         "fov/fov_plr_ironsight": -25.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -11107,6 +12682,7 @@
           0.05,
           0.05
         ],
+        "fire_cycle": 0.1,
         "fov/fov_plr_ironsight": -10.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -11707,6 +13283,7 @@
           4.0,
           0.0
         ],
+        "fire_cycle": 0.15,
         "fov/fov_plr_ironsight": -35.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -12138,6 +13715,7 @@
           1.84,
           0.0
         ],
+        "fire_cycle": 0.2,
         "fov/fov_plr_ironsight": -25.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [

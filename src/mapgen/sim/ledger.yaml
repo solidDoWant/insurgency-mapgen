@@ -446,6 +446,15 @@ rows:
     parity_case: none
     used_by: [level1]
     owner: "#50: signed as a model choice"
+  - id: sound.silencer
+    rule: "A shot of a gun with a silencer is heard less far than a loud one. The silencer changes no number of the bullet."
+    source: engine
+    value: "The loudest gunshot sound is 110 dB, and 94 dB with a silencer (sound scripts), so players hear it inside 6000 and 4400 units. No TUG 3.9 silencer sets a spread, recoil or damage key. Stock bots hear a silenced shot inside `bot_hearing_silenced_weapon_sound_reduction` (default 0.35) of the class radius (static read of `CINSNextBotManager::OnWeaponFired`), which is not played yet. The level 0 weapon draw holds no silencers, because level 0 has no hearing."
+    implemented_at: [mapgen.sim.fireperception.SILENCED_DB]
+    engine_check: tests/sim/test_batch_fire_perception.py::test_a_silenced_shot_is_not_heard_where_a_loud_one_is
+    parity_case: unguarded
+    used_by: [level1, level2]
+    owner: "#4506"
   - id: sound.footsteps
     rule: A bot does not hear footsteps.
     source: not_modelled
@@ -794,7 +803,7 @@ rows:
   - id: w6.spread_factor
     rule: "The spread factor, which the game scales by stance, speed, spray and sights, is 1."
     source: engine
-    value: "1. No weapon of the stock and TUG 3.9 theaters sets a spread or spray key or curve. Shotgun chokes and some shotgun ammunition of TUG do set one. The simulator draws none of them (#4253). Measured on #3585: a held burst of a puppet is as wide as single shots, and no aim punch widens it."
+    value: "1 for a gun with no choke. No weapon of the stock or TUG 3.9 theaters sets a spread or spray key or curve. Upgrades do: chokes and some shotgun ammunition set `spread_frac` (row `gun.attachment_recoil_spread`). Measured on #3585: a held burst of a puppet is as wide as single shots, and no aim punch widens it."
     implemented_at: [mapgen.sim.level0recoil.spread_factor]
     engine_check: tests/sim/test_level0_recoil.py::test_a_held_burst_is_as_wide_as_the_engine_measured
     parity_case: none
@@ -1556,6 +1565,24 @@ rows:
     parity_case: none
     used_by: [level0]
     owner: "#50: signed as out"
+  - id: gun.attachment_recoil_spread
+    rule: "Grips, barrels, stocks and chokes scale the kick and the spread of the gun they are on."
+    source: engine
+    value: "Static read: the vertical kick is multiplied by the `recoil_lateral_frac` of every fitted upgrade, the lateral kick by the `recoil_vertical_frac`, the spread by the `spread_frac`. TUG 3.9: foregrip 0.70 and 0.85, folding foregrip 0.60 and 0.75, heavy barrel 0.80 and 0.70, recoil stock 0.80 and 0.50 (vertical, lateral). Chokes 0.85, 0.70 and 0.55 of the spread. The order of the two recoil keys is not measured in game. The sway and free-aim keys are client only (row `w6.client_sway`)."
+    implemented_at: [mapgen.sim.weapon_stats.fitted_values]
+    engine_check: tests/sim/test_attachments.py::test_a_drawn_gun_kicks_and_spreads_by_the_fractions_of_its_attachment
+    parity_case: none
+    used_by: [level0]
+    owner: "#4506"
+  - id: gun.attachment_rates
+    rule: "A perk, a sling or a skin speeds up the reload, the draw, the holster or the bolt. Speed reload also throws the old magazine away."
+    source: engine
+    value: "Static read: the rates of all fitted upgrades multiply, and the sequence length is divided by the product. The reload rate also acts on round-by-round loads. The bolt rate acts on the cocking step only. A sling also speeds up the other gun of a switch. TUG 3.9: quick reload 1.5, speed reload 2.0, slings 1.5, fast pump 1.4, fast bolt 1.6. Measured in game: quick reload keeps the partial magazine and speed reload drops it."
+    implemented_at: [mapgen.sim.guns.with_rates]
+    engine_check: tests/sim/test_attachments.py::test_a_fast_action_shortens_only_the_cocking_step
+    parity_case: none
+    used_by: [level0]
+    owner: "#4506"
   - id: gun.bipod
     rule: "An order deploys a built-in bipod. The bot needs a ledge of the right height, or it lies prone. A deployed bipod changes recoil and sway."
     source: engine

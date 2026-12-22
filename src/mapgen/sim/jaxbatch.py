@@ -737,6 +737,7 @@ class JaxBatch:
             # Published by the engagement model for the policies' fire perception: the agent each agent fired
             # at this tick, or -1.
             "fired_at": np.full((rounds, count), -1, dtype=np.int32),
+            "shot_silenced": np.zeros((rounds, count), dtype=bool),
             # Published by the engagement model: the rounds each agent fired this tick, which a level 0 motor turns
             # into recoil on its next step.
             "shots_fired": np.zeros((rounds, count), dtype=np.int32),
@@ -2739,6 +2740,7 @@ class JaxEngagement:
                 **core,
                 "shots_fired": jnp.where(has & ~core["round_over"], guns["shots"], 0).astype(jnp.int32),
                 "shot_offset": jnp.where(has, offset, 0.0),
+                "shot_silenced": jnp.asarray(tables.silenced, jnp.bool_),
             }
         landed = shot.astype(jnp.int32)
         if self._bullets is not None:
@@ -3070,7 +3072,7 @@ class JaxPolicies:
 
     With `fire_perception` on, each player also perceives the gunfire the engagement model publishes
     (``fired_at`` in the core state), every tick, in the fields of `mapgen.sim.fireperception`: heard within
-    the hearing range of an unsilenced shot (the batch kits carry no suppressors), and seen when the round's
+    the hearing range of the shot (shorter for a gun with a silencer), and seen when the round's
     end, at its target, is in the player's view and its area sees the target's area. The view is the flash's
     stand-in (`mapgen.sim.explosive_use.stand_in_yaw`), as the batch has no view direction of its own.
 
@@ -3566,7 +3568,8 @@ class JaxPolicies:
             )
         else:
             yaw = stand_in_yaw(jnp, own[f"{_FIRE}view_yaw"], own[f"{_FIRE}view_from"], positions, sight)
-        shots = fireperception.shots_of(core["fired_at"], positions, fireperception.UNSILENCED_DB)
+        level = jnp.where(core["shot_silenced"], fireperception.SILENCED_DB, fireperception.UNSILENCED_DB)
+        shots = fireperception.shots_of(core["fired_at"], positions, level)
         area = core["area_index"]
         end = area[jnp.clip(core["fired_at"], 0, area.shape[0] - 1)]
         now = jnp.asarray(tick, jnp.float32) * jnp.float32(TICK)

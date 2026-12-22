@@ -145,6 +145,12 @@ class GunTables(NamedTuple):
     no_interrupt: Any  # a fire press does not stop a round-by-round load
     has_semi: Any  # the weapon has a semi-automatic mode
     semi_only: Any  # semi is the weapon's only mode: it fires one round per press whatever the order says
+    next_draw_rate: Any  # what this gun's upgrades divide the draw of the gun taken after it by
+    previous_holster_rate: Any  # what they divide the holster of the gun put away for it by
+    silenced: Any  # a silencer is on: its shots are heard less far
+    flashlight: Any  # a weapon light is fitted
+    laser: Any  # a laser sight is fitted
+    length: Any  # what its upgrades add to the reach that a near wall blocks
     # G x 2: each gun's melee reach and damage (0 for a firearm); None without a melee gun, so a batch of
     # firearms compiles the bullet path only.
     melee: Any = None
@@ -202,6 +208,12 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         no_interrupt=jnp.asarray([g.no_interrupt for g in guns]),
         has_semi=jnp.asarray([g.has_semi for g in guns]),
         semi_only=jnp.asarray([g.semi_only for g in guns]),
+        next_draw_rate=floats("next_draw_rate"),
+        previous_holster_rate=floats("previous_holster_rate"),
+        silenced=jnp.asarray([g.silenced for g in guns]),
+        flashlight=jnp.asarray([g.flashlight for g in guns]),
+        laser=jnp.asarray([g.laser for g in guns]),
+        length=floats("length"),
         melee=jnp.asarray([(g.melee_range or 0.0, g.melee_damage or 0.0) for g in guns], jnp.float32)
         if any(g.melee_range is not None for g in guns)
         else None,
@@ -283,9 +295,9 @@ def switch_seconds(out: GunTables, new: GunTables, *, racked: Any, racking: bool
     """Seconds from a weapon switch until the new gun can fire: the holster time of the gun put away plus the draw
     time of the gun taken. A gun with no measured holster holsters for its own draw time.
     A gun not yet racked (`racking` on) takes its rack time as the draw; one that racks only in a spawn zone does so
-    where `in_zone`."""
+    where `in_zone`. The upgrades of each gun (a sling) also divide the other gun's part."""
     draw = jnp.where(racking & ~racked & (~new.rack_in_zone | in_zone), new.rack, new.draw)
-    return out.holster + draw
+    return out.holster / new.previous_holster_rate + draw / out.next_draw_rate
 
 
 def restock_secondary(

@@ -108,7 +108,6 @@ def catalogue() -> Catalogue:
 def _catalogue() -> Catalogue:
     doc = weapon_stats.load()
     weapons = catalogue_weapons()
-    recoils_cache: dict[str, dict[str, float]] = {}
     configs = [weapon_stats.configure(doc, w, u) for w, u in zip(weapons, catalogue_upgrades(), strict=True)]
     guns = [weapon_stats.gun(doc, c) for c in configs]
     tables = gun_tables(guns)
@@ -118,14 +117,16 @@ def _catalogue() -> Catalogue:
     mags = np.zeros((len(guns), slots), np.int32)
     mags[:, : tables.start_mags.shape[1]] = np.asarray(tables.start_mags)
     tables = tables._replace(start_mags=jnp.asarray(mags))
-    recoils = [
-        level0recoil.table_of(
-            w,
-            {"weapons": {w: {k: {"value": v} for k, v in doc["weapons"][w]["values"].items()}}},
-            cycle=g.cycle,
-        )
-        for w, g in zip(weapons, guns, strict=True)
-    ]
+    # Forms of a weapon with the same recoil share one table: each new one costs many small arrays.
+    tables_of: dict[Any, level0recoil.RecoilTable] = {}
+    recoils = []
+    for config, gun in zip(configs, guns, strict=True):
+        values = weapon_stats.fitted_values(doc, config)
+        form = (config.weapon, gun.cycle, repr(sorted(values.items())))
+        if form not in tables_of:
+            kit = {"weapons": {config.weapon: {k: {"value": v} for k, v in values.items()}}}
+            tables_of[form] = level0recoil.table_of(config.weapon, kit, cycle=gun.cycle)
+        recoils.append(tables_of[form])
     recoil = jax.tree.map(lambda *xs: jnp.stack([jnp.asarray(x, jnp.float32) for x in xs]), *recoils)
     curves = [_curve(doc, w) for w in weapons]
     longest = max(len(points) for points, _ in curves)
@@ -136,7 +137,7 @@ def _catalogue() -> Catalogue:
         spares=np.asarray([int(g.spares or 0) for g in guns], np.int32),
         recoil=recoil,
         raw=np.asarray(
-            [[weapon_stats.raw_values(doc, c, recoils_cache)[n] for n in _CONTINUOUS_NAMES] for c in configs],
+            [[values[n] for n in _CONTINUOUS_NAMES] for values in (weapon_stats.raw_values(doc, c) for c in configs)],
             np.float32,
         ),
         base=np.stack([weapon_stats.vector(doc, w, u) for w, u in zip(weapons, catalogue_upgrades(), strict=True)]),
