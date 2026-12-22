@@ -120,7 +120,8 @@ def test_the_recorder_marks_each_rounds_own_end() -> None:
         team=np.array([LEARNER_TEAM, OPPONENT_TEAM]),
         area_ids=np.zeros((rounds, agents), np.int64),
         state={"alive": np.ones((rounds, agents), bool), "area_index": np.zeros((rounds, agents), np.int64)},
-        _vis=np.ones((1, 1), bool),
+        tick=0,
+        pair_sight=lambda state, tick: np.zeros((agents, agents), bool),
         round_over=np.zeros(rounds, bool),
     )
     env = SimpleNamespace(batch=batch, config=SimpleNamespace(combat=False))
