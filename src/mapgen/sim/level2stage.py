@@ -144,6 +144,7 @@ class _Rollout:
     alive: Any
     mask_area: Any
     mask_route: Any
+    mask_resupply: Any
     actions: Any
     logp: Any
     value: Any
@@ -371,7 +372,7 @@ class _Recorder:
         key = jax.random.fold_in(self.key, len(self.calls))
         orders: Orders
         orders, actions, logp, value, inputs, masks = _decide_jit(*self.args, obs, key, self.explore)
-        self.calls.append((*inputs, masks.area, masks.route, actions, logp, value))
+        self.calls.append((*inputs, masks.area, masks.route, masks.resupply, actions, logp, value))
         self.stages.append(obs.stage)
         self.alive.append(obs.alive)
         return orders
@@ -486,10 +487,10 @@ def _play(  # noqa: PLR0917
     if not count:
         # A saved round that was over before the learner's first decision: it has outcomes and no rows.
         outcomes = {"return": 0.0, "objectives": float(done.mean()), "win_rate": won}
-        empty: list[Any] = [np.zeros(0)] * 14
+        empty: list[Any] = [np.zeros(0)] * 15
         return _Rollout(*empty, outcomes)
-    stack = [np.stack([np.asarray(c[k]) for c in recorder.calls]) for k in range(9)]
-    tokens, context, enemies, sounds, mask_area, mask_route, actions, logp, value = stack
+    stack = [np.stack([np.asarray(c[k]) for c in recorder.calls]) for k in range(10)]
+    tokens, context, enemies, sounds, mask_area, mask_route, mask_resupply, actions, logp, value = stack
     blend = np.stack(team)
     return _Rollout(
         tokens,
@@ -499,6 +500,7 @@ def _play(  # noqa: PLR0917
         np.stack([np.asarray(a) for a in recorder.alive]),
         mask_area,
         mask_route,
+        mask_resupply,
         actions,
         logp,
         value,
@@ -758,6 +760,7 @@ class Level2Environment:
             "alive": roll.alive.reshape(rows, -1),
             "mask_area": roll.mask_area.reshape(rows, -1),
             "mask_route": roll.mask_route.reshape(rows, -1),
+            "mask_resupply": roll.mask_resupply.reshape(rows),
             "actions": roll.actions.reshape(rows, roll.actions.shape[2], -1),
             "logp": roll.logp.reshape(rows, -1),
             "value": roll.value.reshape(rows, -1),

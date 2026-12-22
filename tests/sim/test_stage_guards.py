@@ -18,6 +18,7 @@ from mapgen.sim.level2policy import (
     CONTEXT,
     ENEMY_TOKEN,
     HEAD_SIZES,
+    SLOTS,
     SOUND_TOKEN,
     TOKEN,
     Inputs,
@@ -44,7 +45,7 @@ def _batch(rows: int = 6, players: int = 2) -> tuple[Net, Any, dict[str, Any]]:
     enemies = jax.random.normal(key, (rows, 4, ENEMY_TOKEN))
     sounds = jax.random.normal(key, (rows, 4, SOUND_TOKEN))
     alive = jnp.ones((rows, players), bool)
-    masks = Masks(jnp.ones((rows, HEAD_SIZES[1]), bool), jnp.ones((rows, HEAD_SIZES[2]), bool))
+    masks = Masks(jnp.ones((rows, SLOTS + 1), bool), jnp.ones((rows, HEAD_SIZES[2]), bool))
     params = net.init(key, Inputs(tokens, context, enemies, sounds), alive, masks)
     logits, value = net.apply(params, Inputs(tokens, context, enemies, sounds), alive, masks)
     actions = jnp.stack([jnp.argmax(h, axis=-1) for h in logits], axis=-1)
@@ -56,6 +57,7 @@ def _batch(rows: int = 6, players: int = 2) -> tuple[Net, Any, dict[str, Any]]:
         "alive": alive,
         "mask_area": masks.area,
         "mask_route": masks.route,
+        "mask_resupply": jnp.ones(rows, bool),
         "actions": actions,
         "logp": log_prob(logits, actions),
         "value": value,
@@ -118,8 +120,29 @@ def test_a_level2_stage_started_from_another_stage_begins_at_iteration_zero(tmp_
     assert started.step == 0
 
 
+def test_a_level2_update_starts_from_the_chances_the_rollout_recorded(tmp_path: Path) -> None:
+    """With unchanged parameters the loss gives each decision the chance it was drawn with, up to rounding."""
+    env: Any = environments(level2_config(tmp_path), tmp_path / "run")[LEVEL2[0].name]
+    state = env.start(None)
+    rows, _ = env._rollout(state, 0, 0, 1.0)
+    assert rows is not None
+    inputs = Inputs(rows["tokens"], rows["context"], rows["enemies"], rows["sounds"])
+    logits, _ = env.net.apply(
+        state.params, inputs, rows["alive"], Masks(rows["mask_area"], rows["mask_route"], rows["mask_resupply"])
+    )
+    lives = rows["alive"].astype(bool)
+    assert lives.any()
+    apart = (rows["logp"] - np.asarray(log_prob(logits, rows["actions"])))[lives]
+    assert np.abs(apart).max() < 1e-4
+    assert abs(apart.mean()) < FIRST_EPOCH_KL
+
+
+# The KL of the first epoch is rounding alone, so a target must lie above it for that epoch to count.
+FIRST_EPOCH_KL = 1e-5
+
+
 def test_level2_metrics_carry_the_guard_numbers(tmp_path: Path) -> None:
-    config = level2_config(tmp_path, target_kl=1e-9, value_clip=1.0)
+    config = level2_config(tmp_path, target_kl=FIRST_EPOCH_KL, value_clip=1.0)
     env = environments(config, tmp_path / "run")[LEVEL2[0].name]
     env.step(env.start(None), 0)
     rows = [json.loads(x) for x in (tmp_path / "run" / "metrics.jsonl").read_text().splitlines()]
