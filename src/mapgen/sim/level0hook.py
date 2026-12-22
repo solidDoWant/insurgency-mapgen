@@ -101,7 +101,7 @@ from mapgen.sim.jaxmotor import (
     view_owned,
     with_jump,
 )
-from mapgen.sim.jumplinks import TAKE_OFF_ROOM, JumpEdge
+from mapgen.sim.jumplinks import RUN_BACK, TAKE_OFF_ROOM, JumpEdge
 from mapgen.sim.keepapart import push_of, pushed
 from mapgen.sim.level0env import (
     DEFAULT_RAY_STEP,
@@ -667,6 +667,13 @@ ON_AREA: Final = 0.05
 LINED_UP: Final = 8.0
 # From how near (units) to the take-off it runs upright: a sprint ends and a crouched bot stands up on the way.
 RUN_UP: Final = 128.0
+# Over a link that needs the speed (`JumpEdge.run_up`) a bot takes off at this speed or faster along the line (units a
+# second). It runs at the edge only from where it still reaches that speed: `RUN_GAIN` is what it gains at the least
+# (units a second a second; the ground motion gives 380 near the run speed and more below it). It starts that run
+# with no more than `RUN_ASIDE` across the line.
+TAKE_OFF_PACE: Final = 160.0
+RUN_GAIN: Final = 320.0
+RUN_ASIDE: Final = 40.0
 # The leaves of the hook's state that hold level 1's pickup orders (`Level0Hook(pickups=True)`): R x L has, R x L x 3
 # point and R x L kind (a `mapgen.sim.jaxdrops` item kind).
 PICKUP_HAS: Final = "pickup.has"
@@ -1238,7 +1245,7 @@ class Level0Hook:
         where = jnp.argmax(match, axis=-1)
         has_walk = match.any(axis=-1)
         walk_to = centers[where]
-        intents = self._jump_orders(batch, positions[p], intents, motors.jump_held)
+        intents = self._jump_orders(batch, positions[p], intents, motors)
         guard, intents = self._unstuck(mine, intents, positions[p], walk_to, has_walk, tick)
         if self.jumping and "hands_free_at" in core:
             intents = intents._replace(jump=intents.jump & self._no_throw_runs(core, hands, now))
@@ -1543,12 +1550,13 @@ class Level0Hook:
         )
         return jnp.where(live[:, None], new, positions), new_link, new_time
 
-    def _jump_orders(self, batch: JaxBatch, positions: Any, intents: IntentArrays, held: Any) -> IntentArrays:
+    def _jump_orders(self, batch: JaxBatch, positions: Any, intents: IntentArrays, motors: MotorState) -> IntentArrays:
         """The intents with the scripted level 0's jumps: a bot whose next area lies behind a jump link walks to the
         line of the jump, runs along it and presses the jump key at the last place on the ground before the
         foot of the link that a tick of its run may reach. Near the link it stands up for it and does not
-        sprint: the links are tried at run speed. `held` says whose jump key is down already. A learned level 0
-        gets no order (`jump_orders` off): it reads the link and presses the key by its own choice."""
+        sprint: the links are tried at run speed. Over a link that needs the speed (`JumpLinks.run_up`) it first goes
+        back to where the run-up starts, unless it is fast enough already, and presses the key only at run speed. A
+        learned level 0 gets no order (`jump_orders` off): it reads the link and presses the key by its own choice."""
         count = 0 if self.jump_orders else self._learners
         if self._jumps is None or count == intents.move_to.shape[0]:
             return intents
@@ -1567,14 +1575,24 @@ class Level0Hook:
         k = jnp.argmin(jnp.where(rows, jnp.linalg.norm(gap, axis=-1), jnp.inf), axis=-1)
         takes = rows.any(axis=-1)
         bots = jnp.arange(at.shape[0])
-        lined = aside[bots, k] <= LINED_UP
+        lined, before, run_up = aside[bots, k] <= LINED_UP, -along[bots, k], table.run_up[k]
+        velocity = motors.walk.velocity[count:]
+        pace = (velocity * table.way[k]).sum(axis=-1)
+        across = jnp.linalg.norm(velocity - pace[:, None] * table.way[k], axis=-1)
+        reaches = jnp.maximum(pace, 0.0) ** 2 + 2.0 * RUN_GAIN * jnp.maximum(before, 0.0) >= TAKE_OFF_PACE**2
+        # A bot in the air flies on.
+        lined &= ~run_up | (reaches & (across <= RUN_ASIDE)) | motors.airborne_jump[count:]
+        back = jnp.where(run_up, RUN_BACK, TAKE_OFF_ROOM)[:, None]
         way = jnp.concatenate([table.way[k], jnp.zeros((at.shape[0], 1), jnp.float32)], axis=-1)
-        point = jnp.where(lined[:, None], table.top[k] + TAKE_OFF_ROOM * way, table.foot[k] - TAKE_OFF_ROOM * way)
-        jumps = takes & lined & (along[bots, k] >= -jnp.float32(RUN_SPEED * TICK)) & ~held[count:]
+        point = jnp.where(lined[:, None], table.top[k] + TAKE_OFF_ROOM * way, table.foot[k] - back * way)
+        # The next tick would take it past the last place.
+        due = jnp.where(run_up, (before <= pace * TICK) & (pace >= TAKE_OFF_PACE), before <= RUN_SPEED * TICK)
+        jumps = takes & lined & due & ~motors.jump_held[count:]
         mine = jnp.arange(intents.move_to.shape[0]) >= count
         takes_all = jnp.zeros_like(mine).at[count:].set(takes)
         near = takes_all.at[count:].set(takes & (jnp.linalg.norm(gap[bots, k], axis=-1) <= RUN_UP))
-        slow = jnp.where(intents.speed > RUN_SPEED, jnp.float32(RUN_SPEED), intents.speed)
+        runs = jnp.zeros_like(mine).at[count:].set(run_up)
+        slow = jnp.where((intents.speed > RUN_SPEED) | runs, jnp.float32(RUN_SPEED), intents.speed)
         return intents._replace(
             jump=intents.jump.at[count:].set(jumps),
             has_move_point=intents.has_move_point | takes_all,
@@ -2378,13 +2396,15 @@ def _ladder_tables(batch: JaxBatch) -> tuple[EpisodeLadders | None, Any]:
 
 class JumpLinks(NamedTuple):
     """The jump links of a map (J rows): the areas they join (indices), the last place on the ground before the jump
-    (`foot`, J x 3), the first after it (`top`, J x 3) and the way over the ground between them (J x 2, unit)."""
+    (`foot`, J x 3), the first after it (`top`, J x 3), the way over the ground between them (J x 2, unit), and which of
+    them only a jump at run speed passes (`run_up`, J)."""
 
     source: Any
     target: Any
     foot: Any
     top: Any
     way: Any
+    run_up: Any
 
 
 def _jump_tables(batch: JaxBatch) -> JumpLinks | None:
@@ -2396,16 +2416,17 @@ def _jump_tables(batch: JaxBatch) -> JumpLinks | None:
     index = {area.id: i for i, area in enumerate(sim.areas)}
     size = batch.size(len(rows))
     source, target = np.full(size, -1, np.int32), np.full(size, -1, np.int32)
-    foot, top, way = np.zeros((size, 3), np.float32), np.zeros((size, 3), np.float32), np.zeros((size, 2), np.float32)
+    foot, top, way = (np.zeros((size, n), np.float32) for n in (3, 3, 2))
+    run_up = np.zeros(size, np.bool_)
     for k, e in enumerate(rows):
         source[k], target[k] = index[e.source], index[e.target]
-        foot[k], top[k] = e.foot, e.top
+        foot[k], top[k], run_up[k] = e.foot, e.top, e.run_up
         over = top[k, :2] - foot[k, :2]
         if not np.linalg.norm(over) > 1.0:
             # On a map without a mesh both ends are one point of the border.
             over = np.subtract(sim.areas[target[k]].center, sim.areas[source[k]].center)[:2].astype(np.float32)
         way[k] = over / max(float(np.linalg.norm(over)), 1e-6)
-    return JumpLinks(*(jnp.asarray(leaf) for leaf in (source, target, foot, top, way)))
+    return JumpLinks(*(jnp.asarray(leaf) for leaf in (source, target, foot, top, way, run_up)))
 
 
 def _ladder_aims(ladders: EpisodeLadders) -> Any:

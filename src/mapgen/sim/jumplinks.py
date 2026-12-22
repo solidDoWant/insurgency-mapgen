@@ -10,6 +10,10 @@ The arc is flown at run speed, which a player has without a sprint, and by the p
 52 does not. A bot moves 17 units in a tick, so one take-off place is not enough: the places that work must lie next to
 each other over at least `TAKE_OFF_ROOM` units.
 
+Each link is tried from its last places with a slow jump too (`SLOW_JUMP`). One that lands, as at a ledge, needs no
+speed. One that does not, as over a hole, needs a run-up (`JumpEdge.run_up`): it opens only where the walk to the
+take-off is `RUN_BACK` units or longer, and a scripted bot takes it only at run speed.
+
 A map without a collision mesh has no arc to test: every jump link of its nav stays one.
 
 The game's own bots follow the nav only. They jump up each nav link that rises by 18 to 48 units, unless one of its two
@@ -50,6 +54,12 @@ PLACES: Final = 64
 # The run of take-off places next to each other that must all work (units): more than a bot moves in a tick at run
 # speed (17), so a bot that runs at the edge has one of them in every tick.
 TAKE_OFF_ROOM: Final = 24.0
+# The straight run (units) before the take-off of a link that needs the speed. From a standstill a bot is at run speed
+# after 26 units (the ground motion of `mapgen.sim.weightmotion`); the rest is room to turn and to line up.
+RUN_BACK: Final = 48.0
+# The speed (units a second) of the jump that tells whether a link needs a run-up: what a bot has after a step or two
+# of 0.1 s from a standstill is more.
+SLOW_JUMP: Final = 60.0
 # A jump is over after this many ticks: it has landed 100 units lower by then, or it fell into a hole.
 _FLIGHT_TICKS: Final = 10
 # How far before the border a walk to a take-off starts, and how far past it the walk after the landing ends.
@@ -62,28 +72,30 @@ _PAST_BORDER: Final = 14.0
 _ARRIVE: Final = 24.0
 _WALK_STRIDES: Final = 48
 SCHEMA_NAME: Final = "mapgen-jump-links"
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 
 
 @dataclass(frozen=True)
 class JumpEdge(SimEdge):
     """A link that only a jump passes: the last place on the ground before the jump (`foot`) and the first after it
-    (`top`), feet positions."""
+    (`top`), feet positions. `run_up`: only a jump at run speed works."""
 
     foot: tuple[float, float, float] = (math.nan, math.nan, math.nan)
     top: tuple[float, float, float] = (math.nan, math.nan, math.nan)
+    run_up: bool = False
 
 
 class _Tried(NamedTuple):
     works: Any
     foot: Any
     top: Any
+    run_up: Any
 
 
-def _flight(grid: tuple[Any, ...], foot: Any, way: Any) -> tuple[Any, Any]:
-    """Whether a jump from `foot` (feet) along `way` (a unit vector, x and y) at run speed lands, and where, with the
-    mover that plays a jump at every level (`mapgen.sim.jumping.fly`). A wall takes the speed; over its top the player
-    gets `weightmotion.AIR_GAIN_SPEED` again."""
+def _flight(grid: tuple[Any, ...], foot: Any, way: Any, pace: float = RUN_SPEED) -> tuple[Any, Any]:
+    """Whether a jump from `foot` (feet) along `way` (a unit vector, x and y) at the speed `pace` lands, and where, with
+    the mover that plays a jump at every level (`mapgen.sim.jumping.fly`). A wall takes the speed; over its top the
+    player gets `weightmotion.AIR_GAIN_SPEED` again."""
     height = hullfield.STANCE_HEIGHTS[0]
 
     def one(state: tuple[Any, ...], first: Any) -> tuple[tuple[Any, ...], None]:
@@ -94,7 +106,7 @@ def _flight(grid: tuple[Any, ...], foot: Any, way: Any) -> tuple[Any, Any]:
         new = (flight.position, flight.speed, jnp.clip(made, AIR_GAIN_SPEED, pace), flight.landed > 0.0)
         return jax.tree.map(lambda a, b: jnp.where(landed, a, b), state, new), None
 
-    start = (foot, jnp.float32(0.0), jnp.float32(RUN_SPEED), jnp.bool_(False))
+    start = (foot, jnp.float32(0.0), jnp.float32(pace), jnp.bool_(False))
     (place, _, _, landed), _ = jax.lax.scan(one, start, jnp.arange(_FLIGHT_TICKS) == 0)
     return landed, place
 
@@ -122,9 +134,8 @@ def _try_line(grid: tuple[Any, ...], start: Any, end: Any, edge: Any) -> _Tried:
     # Nothing after the first place the walk does not reach is on the way.
     stands = jnp.cumprod(stands.astype(jnp.int32)).astype(jnp.bool_) & begins
     lands, tops = jax.vmap(lambda p: _flight(grid, p, way))(places)
-    onward = jax.vmap(lambda top: hullfield.link_passable(grid, top, end, height, _WALK_STRIDES * 4, reach=_ARRIVE))(
-        tops
-    )
+    walks_on = jax.vmap(lambda top: hullfield.link_passable(grid, top, end, height, _WALK_STRIDES * 4, reach=_ARRIVE))
+    onward = walks_on(tops)
     # A jump that comes down before the obstacle is no way over it: the walk from there would have worked.
     good = stands & lands & onward
     room = round(TAKE_OFF_ROOM / PLACE_STEP) + 1
@@ -132,7 +143,12 @@ def _try_line(grid: tuple[Any, ...], start: Any, end: Any, edge: Any) -> _Tried:
     # The last place of the last run: the nearest to the edge.
     last = PLACES - 1 - jnp.argmax(runs[::-1])
     at = jnp.minimum(last + room - 1, PLACES - 1)
-    return _Tried(runs.any(), places[at], tops[at])
+    # A bot takes off from any place of the run.
+    slow_lands, slow_tops = jax.vmap(lambda p: _flight(grid, p, way, SLOW_JUMP))(
+        places[jnp.maximum(at - jnp.arange(room), 0)]
+    )
+    run_up = ~(slow_lands & walks_on(slow_tops)).all()
+    return _Tried(runs.any() & (~run_up | (at * PLACE_STEP >= RUN_BACK)), places[at], tops[at], run_up)
 
 
 @jax.jit
@@ -216,24 +232,25 @@ def _stock_jumps(edge: SimEdge, areas: Mapping[int, SimArea]) -> bool:
     return edge.stock_bots and STEP_HEIGHT <= high - low < STOCK_JUMP and not stairs
 
 
-def _as_jump(edge: SimEdge, foot: Sequence[float], top: Sequence[float], *, stock_bots: bool) -> JumpEdge:
+def _as_jump(edge: SimEdge, foot: Sequence[float], top: Sequence[float], run_up: bool, *, stock_bots: bool) -> JumpEdge:
     seconds = jump_seconds(_ground_seconds(edge), edge.distance, float(top[2]) - float(foot[2]))
     values = {f: getattr(edge, f) for f in SimEdge.__dataclass_fields__}
     values.update(kind="jump", seconds=seconds, stock_bots=stock_bots)
     x, y, z = (float(v) for v in foot)
     u, v, w = (float(v) for v in top)
-    return JumpEdge(**values, foot=(x, y, z), top=(u, v, w))
+    return JumpEdge(**values, foot=(x, y, z), top=(u, v, w), run_up=run_up)
 
 
 def find_jumps(
     sim: SimMap, mesh: CollisionMesh, links: Sequence[tuple[int, int]]
-) -> dict[tuple[int, int], tuple[tuple[float, ...], tuple[float, ...]]]:
-    """The links of `links` (source, target area ids) that one jump passes, each with its foot and its top."""
+) -> dict[tuple[int, int], tuple[tuple[float, ...], tuple[float, ...], bool]]:
+    """The links of `links` (source, target area ids) that one jump passes, each with its foot, its top and whether it
+    needs a run-up."""
     areas = {a.id: a for a in (*sim.areas, *sim.climb_areas)}
     triangles = hullfield.mesh_triangles(mesh)
     # As deep as the field that the bots play on: no bot jumps over a hole without a known floor.
     lowest = min(corner[2] for area in sim.areas for corner in area.corners) - hullfield.PAD * 4
-    found: dict[tuple[int, int], tuple[tuple[float, ...], tuple[float, ...]]] = {}
+    found: dict[tuple[int, int], tuple[tuple[float, ...], tuple[float, ...], bool]] = {}
     for first in range(0, len(links), _FIELDS):
         part = links[first : first + _FIELDS]
         lines = [_lines(areas[a], areas[b]) for a, b in part]
@@ -253,7 +270,8 @@ def find_jumps(
             tried = jax.device_get(_try_lines(*grid, starts, ends, borders + _PAST_BORDER))
             if tried.works.any():
                 k = int(np.argmax(tried.works))
-                found[link] = (tuple(map(float, tried.foot[k])), tuple(map(float, tried.top[k])))
+                foot, top = tuple(map(float, tried.foot[k])), tuple(map(float, tried.top[k]))
+                found[link] = (foot, top, bool(tried.run_up[k]))
     return found
 
 
@@ -274,7 +292,9 @@ def _stamp(sim: SimMap, mesh: CollisionMesh) -> dict[str, object]:
         "schema": SCHEMA_NAME,
         "version": SCHEMA_VERSION,
         "blocked_sha256": blocked,
-        "rule": repr((PLACE_STEP, PLACES, TAKE_OFF_ROOM, float(jumping.TAKE_OFF_SPEED), RUN_SPEED, GRAVITY)),
+        "rule": repr(
+            (PLACE_STEP, PLACES, TAKE_OFF_ROOM, RUN_BACK, SLOW_JUMP, float(jumping.TAKE_OFF_SPEED), RUN_SPEED, GRAVITY)
+        ),
     }
 
 
@@ -286,7 +306,7 @@ def _stored(path: Path | None, stamp: Mapping[str, object]) -> dict[tuple[int, i
         if any(document.get(k) != v for k, v in stamp.items()):
             logger.warning("jump links: %s is stale; building them", path)
             return None
-        return {(int(a), int(b)): (tuple(foot), tuple(top)) for a, b, foot, top in document["jumps"]}
+        return {(int(a), int(b)): (tuple(foot), tuple(top), bool(run)) for a, b, foot, top, run in document["jumps"]}
     except FileNotFoundError:
         return None
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
@@ -302,7 +322,7 @@ def with_jump_links(sim: SimMap, mesh: CollisionMesh | None, cache: Path | None 
     areas = {a.id: a for a in (*sim.areas, *sim.climb_areas)}
     if mesh is None:
         ends: dict[tuple[int, int], Any] = {
-            (e.source, e.target): _border_ends(areas[e.source], areas[e.target])
+            (e.source, e.target): (*_border_ends(areas[e.source], areas[e.target]), False)
             for e in (*sim.edges, *sim.climb_edges)
             if e.kind == "jump"
         }
@@ -313,7 +333,7 @@ def with_jump_links(sim: SimMap, mesh: CollisionMesh | None, cache: Path | None 
         if stored is None:
             stored = find_jumps(sim, mesh, sorted(sim.blocked_links))
             if path is not None:
-                rows = [[a, b, list(foot), list(top)] for (a, b), (foot, top) in sorted(stored.items())]
+                rows = [[a, b, list(foot), list(top), run] for (a, b), (foot, top, run) in sorted(stored.items())]
                 try:
                     path.write_bytes(dumps({**stamp, "jumps": rows}))
                 except OSError as error:
@@ -346,6 +366,7 @@ def without_jumps(sim: SimMap) -> SimMap:
 
 
 __all__ = [
+    "RUN_BACK",
     "TAKE_OFF_ROOM",
     "JumpEdge",
     "find_jumps",

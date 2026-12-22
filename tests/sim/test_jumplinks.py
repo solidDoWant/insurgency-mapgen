@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import json
 import math
 from dataclasses import replace
 from pathlib import Path
@@ -20,6 +21,11 @@ from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.movement import RUN_SPEED
 from tests.sim.test_hull_clip import _box_mesh
 
+GOLDEN = {
+    v["name"]: v["expected"]
+    for v in json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text("utf-8"))["values"]
+    if "expected" in v
+}
 LANE = 400.0
 SIDE = 200.0
 # Each lane: how high the far floor lies, how wide the hole before it is, the height of a wall on the border, and the
@@ -98,6 +104,12 @@ def test_a_jump_opens_a_link_that_a_walk_cannot_pass(name: str) -> None:
 def test_a_jump_that_is_too_high_too_far_or_under_a_roof_stays_blocked(name: str) -> None:
     assert UP[name] in walked().blocked_links
     assert UP[name] in jumped().blocked_links
+
+
+def test_the_ledges_that_open_are_those_that_a_player_cleared_in_the_game() -> None:
+    assert pytest.approx(GOLDEN["jump_apex"], abs=0.05) == jumping.APEX
+    opened = [height for height in (24.0, 48.0, 52.0) if UP[f"ledge_{height:.0f}"] not in jumped().blocked_links]
+    assert max(opened) == GOLDEN["mantle.hold.highest_cleared"]
 
 
 @pytest.mark.parametrize("link", [UP["flat"], UP["step"], DOWN["step"], DOWN["ledge_24"], DOWN["ledge_48"]])

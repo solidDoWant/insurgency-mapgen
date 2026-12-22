@@ -434,9 +434,9 @@ rows:
   - id: move.jump.links
     rule: "A link of the map that a walk does not pass and one jump does is open to people. The game's bots jump only up the nav's own links."
     source: engine
-    value: "Each blocked link of the nav is tried with the measured jump at the run speed against the collision mesh. It opens when the jump works from every place of a stretch of 24 units, more than a bot runs in a tick. The place of the take-off and that of the landing are kept, and the time of the link is that of the walk and of the flight. A scripted bot presses the key at the last place of that stretch; a learned level 0 reads the link and decides itself. The game's bots, a static read of `CINSNextBotPathCost` and `CINSPathFollower::Climbing`: a nav link that rises by 18 to 48 units and has no stair at either end. Not read: `nb_allow_climbing` and whether they jump over gaps. A take-off sounds at volume 0.07 and a landing at 0.08, both at 75 dB (measured), far below a run step (0.59 at 90 dB), and `CINSPlayer::PlayJumpSound` tells no bot anything (static read): our bots hear them only within about 135 and 155 units (row `sound.footsteps`), the game's bots never, and a bot in the air makes no step. A hole without a known floor is no gap to jump. With `jumping` off the links are closed."
+    value: "Each blocked link of the nav is tried with the measured jump at the run speed against the collision mesh. The jump comes from the game: a take-off at 282.19 units/s, feet 49.77 units up, a ledge of 48 passes and one of 52 does not (measured). It opens when the jump works from every place of a stretch of 24 units, more than a bot runs in a tick. The place of the take-off and that of the landing are kept, and the time of the link is that of the walk and of the flight. A scripted bot presses the key at the last place of that stretch; a learned level 0 reads the link and decides itself. A link that a slow jump (60 units/s) does not pass, as over a hole, needs a run-up: it opens only with 48 units of straight floor before the take-off, and a scripted bot takes off only at 160 units/s or faster and otherwise goes back to the start of the run-up. The 24, 48, 60 and 160 are our choices, not values of the game. By the ground motion of `move.weight` a bot is at 160 units/s after 23 to 30 units from a standstill, whatever its kit. The game's bots, a static read of `CINSNextBotPathCost` and `CINSPathFollower::Climbing`: a nav link that rises by 18 to 48 units and has no stair at either end. Not read: `nb_allow_climbing` and whether they jump over gaps. A take-off sounds at volume 0.07 and a landing at 0.08, both at 75 dB (measured), far below a run step (0.59 at 90 dB), and `CINSPlayer::PlayJumpSound` tells no bot anything (static read): our bots hear them only within about 135 and 155 units (row `sound.footsteps`), the game's bots never, and a bot in the air makes no step. A hole without a known floor is no gap to jump. With `jumping` off the links are closed."
     implemented_at: [mapgen.sim.jumplinks.with_jump_links]
-    engine_check: none
+    engine_check: tests/sim/test_jumplinks.py::test_the_ledges_that_open_are_those_that_a_player_cleared_in_the_game
     parity_case: jump_onto_ledge
     used_by: [level1, level2]
     switch: {level1: jumping, level2: jumping}
@@ -456,8 +456,9 @@ rows:
     value: "Take-off: 1 degree up and 1 to the right (measured, and a static read of `CINSPlayer::Jumped`). Landing: 0.75 degrees down as after a fall, and to a random side at most a quarter of 0.75 + 0.05 x (v - 150) at a landing speed v (theater key `stamina/land_viewpunch_jumppitch`). A jump on level ground lands at 282 units/s, so at most 1.84 degrees; 12 measured landings gave up to 1.61. Only the view that a level 0 reads moves, not its aim."
     implemented_at: [mapgen.sim.viewpunch.landing_kick]
     engine_check: tests/sim/test_jumping.py::test_a_landing_after_a_jump_turns_the_view_to_a_side_by_the_theaters_steeper_value
-    parity_case: none
-    used_by: [level0]
+    parity_case: jump_view_kick
+    used_by: [level0, level1]
+    switch: {level0: jumping, level1: jumping}
     owner: "#4754"
   - id: view.turn_rate.human
     rule: People turn the view no faster than a cap on each axis. The cap is the 99th percentile of the faster view axis.
