@@ -23,7 +23,7 @@ import numpy.typing as npt
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import hullfield
-from mapgen.sim.hullfield import CELL, LAYERS, UNKNOWN_MATERIAL, HullField, MeshTriangles
+from mapgen.sim.hullfield import CELL, UNKNOWN_MATERIAL, HullField, MeshTriangles
 
 Floats = npt.NDArray[np.float64]
 Ints = npt.NDArray[np.int64]
@@ -31,10 +31,16 @@ Ints = npt.NDArray[np.int64]
 # A top narrower than this (units, seen from above) belongs to a thin solid. It is two cells, so that a wall as thick as
 # a cell gets its true thickness too.
 THIN: Final = 2 * CELL
+# The most solids that a cell keeps, the lowest first. A frame, a fence of boards or a shelf over a floor has more than
+# the floors that a hull can stand on (`hullfield.LAYERS`), and a round does not meet a solid that finds no place. More
+# places cost each read of a line time and find few more walls.
+LAYERS: Final = 5
 # Faces that look up or down less than this are walls and cover no ground.
 _FLAT: Final = 0.05
 # Faces of one cell this close in height (units) are one surface.
 _SAME: Final = 2.0
+# Two solids fill as much of a cell when their shares differ by no more than this.
+_ALIKE: Final = 0.1
 # The least share of a cell worth keeping.
 _LEAST: Final = 1.0 / 255
 # Pairs of a triangle and a cell in one block.
@@ -172,7 +178,20 @@ def round_field(triangles: MeshTriangles, box: Floats, z_span: tuple[float, floa
     """The field of the solids that `triangles` bound over `box`, between the heights of `z_span`, for a round."""
     field = hullfield.fields_from_hits([hullfield.field_hits(triangles, box, z_span)])[0]
     codes = np.zeros(field.floors.shape, np.uint8) if field.materials is None else field.materials
-    return _with_thin_solids(replace(field, materials=pack(codes, 1.0)), triangles, z_span)
+    more = [(0, 0), (0, 0), (0, LAYERS - field.floors.shape[-1])]
+    field = replace(
+        field,
+        floors=np.pad(field.floors, more, constant_values=-np.inf),
+        free=np.pad(field.free, more),
+        materials=np.pad(pack(codes, 1.0), more, constant_values=pack(UNKNOWN_MATERIAL, 1.0)),
+    )
+    built = _with_thin_solids(field, triangles, z_span)
+    assert built.materials is not None
+    # No cell reads the places that none of them fills.
+    used = max(int(np.isfinite(built.floors).any(axis=(0, 1)).sum()), 1)
+    return replace(
+        built, floors=built.floors[..., :used], free=built.free[..., :used], materials=built.materials[..., :used]
+    )
 
 
 def _with_thin_solids(field: HullField, triangles: MeshTriangles, z_span: tuple[float, float]) -> HullField:
@@ -187,12 +206,14 @@ def _with_thin_solids(field: HullField, triangles: MeshTriangles, z_span: tuple[
     cells = _Cells(field)
     thin = np.flatnonzero(level & (up > 0) & (hullfield._shadow_width(triangles.tri) < THIN))
     _, reached = cells.under(triangles, thin, None)
-    wanted = np.zeros(cells.nx * cells.ny, np.bool_)
+    # The hull field keeps few solids in a cell, so one that is full may have lost some.
+    full = np.isfinite(field.floors).sum(axis=-1).reshape(-1) >= hullfield.LAYERS
+    wanted = full.copy()
     wanted[reached] = True
     tops = _Surfaces(cells, triangles, *cells.under(triangles, np.flatnonzero(upward), wanted), top=True)
     bottoms = _Surfaces(cells, triangles, *cells.under(triangles, np.flatnonzero(level & (up < 0)), wanted), top=False)
     # A cell that no solid covers in part keeps its line.
-    wanted[:] = False
+    wanted = full
     wanted[tops.cell[tops.share < 1.0 - _LEAST]] = True
     floors, free = field.floors.reshape(-1, LAYERS).copy(), field.free.reshape(-1, LAYERS).copy()
     assert field.materials is not None
@@ -201,22 +222,28 @@ def _with_thin_solids(field: HullField, triangles: MeshTriangles, z_span: tuple[
     cell, top, share, code = tops.cell[keep], tops.height[keep], tops.share[keep], tops.code[keep]
     if len(cell) == 0:
         return field
-    # The lowest solids of a cell fill its layers, as many as there are.
-    first = np.searchsorted(cell, cell)
-    layer = np.arange(len(cell)) - first
-    fits = layer < LAYERS
-    cell, top, share, code, layer = cell[fits], top[fits], share[fits], code[fits], layer[fits]
     # A solid reaches down to the lowest underside between it and the solid below.
     lift = float(max(np.ptp(np.concatenate([top, bottoms.height])), 1.0)) * 4
     base = float(min(top.min(), bottoms.height.min(initial=np.inf)))
     key = bottoms.cell * lift + (bottoms.height - base)
     below = np.append(-np.inf, top[:-1])
-    below[layer == 0] = -np.inf
+    below[np.append(True, cell[1:] != cell[:-1])] = -np.inf
     under = np.searchsorted(key, cell * lift + np.maximum(below - base, 0.0) - _SAME)
     held = under < len(key)
     at = np.minimum(under, max(len(key) - 1, 0))
     found = held & (bottoms.cell[at] == cell) & (bottoms.height[at] < top) if len(key) else held
     bottom = np.where(found, np.maximum(bottoms.height[at], below), below) if len(key) else below
+    # A round cannot tell a floor from the plinth on it: solids that lie on each other and fill as much of the cell are
+    # one, with the lowest underside.
+    on_next = (cell[1:] == cell[:-1]) & (code[1:] == code[:-1]) & (bottom[1:] - top[:-1] <= _SAME)
+    on_next &= np.abs(share[1:] - share[:-1]) <= _ALIKE
+    bottom = bottom[np.append(True, ~on_next)]
+    highest = np.append(~on_next, True)
+    cell, top, share, code = cell[highest], top[highest], share[highest], code[highest]
+    # The lowest solids of a cell fill its layers, as many as there are.
+    layer = np.arange(len(cell)) - np.searchsorted(cell, cell)
+    fits = layer < LAYERS
+    cell, top, share, code, layer, bottom = (x[fits] for x in (cell, top, share, code, layer, bottom))
     old_top = np.where(np.isfinite(floors), floors + free, -np.inf).max(axis=1)
     floors[wanted], free[wanted], entries[wanted] = -np.inf, 0.0, pack(UNKNOWN_MATERIAL, 1.0)
     floors[cell, layer] = top
