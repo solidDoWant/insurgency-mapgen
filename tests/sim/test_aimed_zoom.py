@@ -154,7 +154,7 @@ def test_played_rounds_with_the_switch_off_have_no_zoom_and_the_same_bytes() -> 
     def run(**extra: Any) -> Played:
         played = prepare(
             sim,
-            lambda agents: scripted_policies(sim, attackers=1, defenders=1),
+            lambda agents: scripted_policies(sim, attackers=ATTACK, defenders=DEFEND),
             attackers=1,
             defenders=1,
             seed=1,
@@ -180,7 +180,7 @@ def test_a_played_magnified_optic_zooms_more_than_iron_sights() -> None:
     kits = [scoped, loadout.kit("template_fighter_insurgent")]
     played = prepare(
         sim,
-        lambda agents: scripted_policies(sim, attackers=1, defenders=1),
+        lambda agents: scripted_policies(sim, attackers=ATTACK, defenders=DEFEND),
         attackers=1,
         defenders=1,
         seed=1,
