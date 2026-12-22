@@ -30,7 +30,9 @@
 //
 // The bots of our servers play with changed settings. The run hands them over in STOCK_FIRE_SETTINGS_FILE, one
 // "name value" line for each cvar; the plugin sets them before the first try and writes the value that the game
-// then holds in a stock_fire_setting line. Without the file the step has no tries, and with an unknown cvar in it every try fails.
+// then holds in a stock_fire_setting line. The bot-fire tries (mapgen_bot_fire.inc) set the settings of their run
+// with the same function, and write bot_setting lines. Without the file the step has no tries, and with an unknown
+// cvar in it every try fails.
 
 #define STOCK_FIRE_WATCH 10.0
 #define STOCK_FIRE_SIGHT_WAIT 20.0
@@ -150,9 +152,10 @@ void StockFireAddTries()
     }
 }
 
-// Sets the bot settings of STOCK_FIRE_SETTINGS_FILE and logs the value that the game then holds for each. False
-// without the file. g_stockFireSettings tells whether the game has every cvar of it.
-bool StockFireApplySettings()
+// Sets the bot settings of STOCK_FIRE_SETTINGS_FILE and logs the value that the game then holds for each, in a
+// bot_setting line for the bot-fire tries and a stock_fire_setting line for the stock-fire tries. False without
+// the file. g_stockFireSettings tells whether the game has every cvar of it.
+bool StockFireApplySettings(bool botFire = false)
 {
     g_stockFireSettings = false;
     char path[PLATFORM_MAX_PATH];
@@ -189,6 +192,12 @@ bool StockFireApplySettings()
         {
             setting.SetString(parts[1]);
             setting.GetString(value, sizeof(value));
+        }
+        if (botFire)
+        {
+            LogToGame("mapgen_puppet measure bot_setting map=%s uid=%d name=%s asked=%s value=%s", map, uid, parts[0],
+                parts[1], value);
+            continue;
         }
         LogToGame("mapgen_puppet measure stock_fire_setting map=%s uid=%d name=%s asked=%s value=%s", map, uid, parts[0],
             parts[1], value);

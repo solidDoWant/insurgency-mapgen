@@ -473,6 +473,7 @@ char COST_NAMES[][] = {"run_cmd", "game_frame"};
 #include "mapgen_ammo.inc"
 #include "mapgen_combat.inc"
 #include "mapgen_view_kick.inc"
+#include "mapgen_bot_fire.inc"
 #include "mapgen_fire_control.inc"
 #include "mapgen_door_state.inc"
 
@@ -1007,7 +1008,7 @@ public void Event_PlayerSpawn(Event event, const char[] name, bool dontBroadcast
 }
 
 // A shot the game fired: the measurement times the shot of an interrupt try and a stock bot's first
-// shot in a light try from it, an ammunition try counts its shots, and a stock-fire try logs each shot.
+// shot in a light try from it, an ammunition try counts its shots, and a stock-fire or bot-fire try logs each shot.
 public void Event_WeaponFire(Event event, const char[] name, bool dontBroadcast)
 {
     MeasureWeaponFire(GetClientOfUserId(event.GetInt("userid")));
@@ -1016,6 +1017,7 @@ public void Event_WeaponFire(Event event, const char[] name, bool dontBroadcast)
     LightWeaponFire(GetClientOfUserId(event.GetInt("userid")));
     CombatActed(GetClientOfUserId(event.GetInt("userid")), PROTECTION_FIRE);
     StockFireWeaponFire(GetClientOfUserId(event.GetInt("userid")));
+    BotFireWeaponFire(GetClientOfUserId(event.GetInt("userid")));
 }
 
 // A grenade the game threw or set off: the measurement times its release and its detonation from them.

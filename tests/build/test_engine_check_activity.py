@@ -50,6 +50,8 @@ SERVER = """
         run = "sprint-throw-1" if "weapon_m67" in cfg else "sprint-throw-2"
     elif 'mapgen_puppet_measure_steps "ammo_dry,' in cfg:
         run = "ammo"
+    elif 'mapgen_puppet_measure_steps "bot_fire"' in cfg:
+        run = "bot-fire"
     elif 'mapgen_puppet_measure_steps "underbarrel_reload"' in cfg:
         run = "underbarrel"
     elif 'mapgen_puppet_measure_steps "hit_slow"' in cfg:

@@ -163,3 +163,29 @@ Download `measure.json` from the build. Its `stock_fire` section has one row for
 The `stock_fire_settings` section has one row for each bot setting. `asked` is the value of our servers, and `value` is the value that the game had in the run. If `kept` is false in a row, the bot did not play with the value of our servers. The difficulty of the bots (`ins_bot_difficulty`) is 1, which is normal.
 
 If a try failed, `engine-stock-fire.log` has a `measure_failed` line with the reason.
+## Measure how suppression changes the fire of a bot
+
+Suppression is a level from 0 to 100. Each bullet that passes near the head of a player raises it. To measure how it changes the fire of a stock bot, add `"bot_fire": true` to `options.json`:
+
+```json
+{"map_name": "fixture_measure", "weapons": {...}, "theater": "NAME", "bot_fire": true}
+```
+
+The bot needs the nav mesh of the fixture. Put `fixture_measure.nav` and `fixture_measure.vmf.sha256` from `tests/fixtures/fixture_measure/` in the upload, as for each check. The gun of the bot (`weapon_akm`) and its difficulty (1, normal) are fixed. The bot plays with the bot settings of our servers, but bot damage stays at the value of the game (1). You do not have to set them. If the theater of the server does not have the gun, the check stops at once. The error is `the bot-fire run needs weapon_akm: not in the theater the server plays`.
+
+The check does all its usual runs too. The option adds one run, `bot-fire`, of about 7 minutes. This time is an estimate.
+
+Download `measure.json` from the build. There is one `bot_fire` row for each distance (500, 1000 and 2000 units) and each suppression level (0, 50 and 100). Each row covers 2 tries of 60 game seconds:
+
+- `per_second`: the shots for each second, with the reloads and the pauses.
+- `burst`: the number of bursts (`count`) and their median length in seconds (`seconds`). `shots` and `most` are the median and the largest number of shots in one burst.
+- `hit_share`: the share of the shots that hit the puppet.
+- `first`: the seconds to the first shot of each try (`values`) and their median (`median`). A try without a shot has null.
+- `stance`: the share of the time that the bot stood, crouched or lay prone.
+- `difficulty`: the difficulty that the plugin read from the bot.
+
+The `bot_fire_settings` rows give each bot setting: the value that the check asked for (`asked`) and the value that the game had (`value`). The two must be equal. If the game does not have a setting, `value` is null and every try fails with the reason `bot_settings`.
+
+Two values show that the try was correct. `moved` is the farthest that the bot was from its place, in units, and must stay below about 20. `level_low` and `level_high` must stay within 1 of the level of the row.
+
+If a try failed, `engine-bot-fire.log` has a `measure_failed` line with the reason.

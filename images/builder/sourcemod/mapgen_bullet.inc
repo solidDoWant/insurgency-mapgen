@@ -63,6 +63,7 @@ public void BulletDamage(int victim, int attacker, int inflictor, float damage, 
     if ((damagetype & BULLET_DAMAGE) != 0)
     {
         StockFireHit(victim, attacker, damage);
+        BotFireHit(victim, attacker);
     }
     if ((damagetype & BULLET_DAMAGE) == 0 || attacker < 1 || attacker > MaxClients || !IsPuppet(attacker)
         || !IsClientInGame(victim))
