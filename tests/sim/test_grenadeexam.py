@@ -14,6 +14,7 @@ from flax import serialization
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import curriculum, grenadeenv, grenadeexam, grenadestage
 from mapgen.sim.flash import FLASH_RADIUS, FLASH_SECONDS, flash_duration
+from mapgen.sim.flashlines import CORNER_SHARE
 from mapgen.sim.grenadeenv import OPEN, OVER, Action, Episode, aimed, cooking, cover_blind
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.regions import Region, RegionSource
@@ -281,6 +282,21 @@ def test_a_flash_blinds_less_far_away_and_not_at_all_behind_a_wall() -> None:
         assert seconds(ran) == pytest.approx(flash_duration(float(np.hypot(150.0 + ran, 66.0)), 0.0, True))
     assert seconds(FLASH_RADIUS) == 0.0
     assert seconds(0.0, wall) == 0.0
+
+
+def test_a_flash_reaches_over_a_low_wall_in_part_and_through_glass_and_a_fence_in_full() -> None:
+    ep = _episode(_config(FLOOR), OPEN, 0, 1, FLASH)
+    blast, ran = ep.target + np.array([[150.0, 0.0, -8.0]]), np.zeros(1)
+    clear = float(grenadeenv.flash_share(ep, blast, ran, {0: _mesh(FLOOR)})[0])
+    # Only the point 50 units above the flash sees the eye over this wall.
+    low = _mesh(FLOOR, _box((440.0, -400.0, 0.0), (460.0, 400.0, 55.0)))
+    assert float(grenadeenv.flash_share(ep, blast, ran, {0: low})[0]) == pytest.approx(CORNER_SHARE * clear)
+    solid = _mesh(FLOOR, _box((440.0, -400.0, 0.0), (460.0, 400.0, 260.0)))
+    marked = np.arange(len(solid.faces)) >= 12
+    glass = CollisionMesh(solid.vertices, solid.faces, glass_faces=marked)
+    fence = CollisionMesh(solid.vertices, solid.faces, grate_faces=marked)
+    for mesh in (glass, fence):
+        assert float(grenadeenv.flash_share(ep, blast, ran, {0: mesh})[0]) == clear
 
 
 def test_a_flash_thrown_over_cover_goes_off_in_the_air_and_still_blinds() -> None:

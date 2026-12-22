@@ -1776,7 +1776,7 @@ rows:
     rule: "A flashbang blinds each living player that its line reaches, by distance and side of the view. It does no damage."
     source: engine
     value: "8.57 s times one minus distance over 3000 units, up to 1500 units. In front (below 60 degrees off the view) all of it, beside 0.75, behind (above 120 degrees) 0.6. The line to the eye is stopped by the world, props and other players, and not by glass or a grate. When it is stopped, the game tries three points beside the flash: 50 units above it, and 75 to each side and 10 up. Each point that sees the eye gives 0.167 of the time at full strength (static read of `CFlashBangGrenade::PercentageOfFlashForPlayer`; not measured). A second flash adds the time that is left of the first and keeps the stronger strength. Its theater damage of 6 takes no health (`grenade_death.weapon_m84.teammate_damage` is 0). The shape of the fade is not known: a straight line from the strength to 0. It needs a capture of the screen of a client. The angle is off the view that the bot's motor turns. Only a bot without a motor has a stand-in view."
-    implemented_at: [mapgen.sim.explosive_use.flash_blinds, mapgen.sim.flashlines.flash_shares]
+    implemented_at: [mapgen.sim.explosive_use.flash_blinds, mapgen.sim.flashlines.flash_shares, mapgen.sim.grenadeenv.flash_share]
     engine_check: tests/sim/test_blast_cover.py::test_a_flash_blinds_as_measured_in_the_game
     parity_case: none
     used_by: [level1]
