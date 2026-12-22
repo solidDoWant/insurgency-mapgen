@@ -25,7 +25,7 @@ from mapgen.sim import level0env
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, PIE_CORNER, IntentArrays, clamp_view, hit_box_offset, idle_intents
 from mapgen.sim.level0env import TARGET, Observation
 from mapgen.sim.level0io import Level0Input
-from mapgen.sim.level0order import Order
+from mapgen.sim.level0order import Order, may_walk
 
 Reference = Callable[[Level0Input, Order], IntentArrays]
 
@@ -55,7 +55,7 @@ def _carried_out(own: Level0Input, order: Order, look_at: Any, looks: Any) -> In
     corner = (jnp.asarray(order.primitive) == PIE_CORNER)[:, None]
     under_way = (jnp.asarray(order.primitive) != NO_PRIMITIVE)[:, None]
     return idle_intents(batch)._replace(
-        has_move_point=jnp.ones(batch, jnp.bool_),
+        has_move_point=may_walk(order),
         move_point=jnp.where(corner, order.primitive_point, jnp.where(going, order.move_point, own.position)),
         # Every learner names the target: the motor needs it to hold the view for the reaction time.
         aim_at=jnp.full(batch, TARGET, jnp.int32),

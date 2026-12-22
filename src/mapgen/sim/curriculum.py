@@ -995,12 +995,15 @@ LEVEL0_POSITIONAL: Final = _level0(
 # than 0.
 OUTCOME_TERMS: Final = (
     # Level 0 (`mapgen.sim.level0env.REWARD_TERMS`): a hit on the target (or the damage it did), reaching the goal,
-    # the time taken, a fall, the ordered item picked up, and the health the target's rounds took.
+    # the time taken, a fall, the ordered item picked up, the health the target's rounds took, the view on the point of
+    # a turn order, and a first round fired against an order not to fire.
     "hit",
     "goal",
     "time",
     "fall",
     "pickup_done",
+    "on_point",
+    "against_order",
     # Level 1 (`mapgen.sim.level1trainer.Rewards`): damage dealt to enemies, taken, and dealt to teammates; the goal
     # and the time (scaled by the order's urgency) as at level 0; the ordered grenade gone off in its area.
     "dealt",

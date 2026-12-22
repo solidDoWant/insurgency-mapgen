@@ -224,6 +224,16 @@ def gait_fields(order: Order) -> dict[str, Any]:
     return {"speed": order.speed, "crouch": order.crouch, "fire_mode": order.fire_mode, "prone": order.prone, **bipod}
 
 
+def may_walk(order: Order) -> Any:
+    """Whether the order gives the bot somewhere to go: a move point, a primitive or an item to pick up. A bot whose
+    order has none of them holds its position; its network's move output is not played."""
+    return (
+        jnp.asarray(order.has_move_point, jnp.bool_)
+        | (jnp.asarray(order.primitive) != NO_PRIMITIVE)
+        | jnp.asarray(order.has_pickup, jnp.bool_)
+    )
+
+
 def fire_flags(fire_mode: Any) -> tuple[Any, Any]:
     """The burst and semi asks of the gun for an intent's `fire_mode` (None: neither)."""
     if fire_mode is None:

@@ -105,6 +105,7 @@ from mapgen.sim.level0order import (
     PICKUP_UNDER_WAY,
     Order,
     fire_flags,
+    may_walk,
     order_context,
     order_from_intents,
     resolve,
@@ -397,7 +398,10 @@ def learned_intents(action: Any, own: Level0Input, order: Order) -> IntentArrays
     decoded = jax.tree.map(
         lambda leaf: leaf[0],
         action_intents(
-            jnp.asarray(own.position)[None], jnp.asarray(action)[None], lambda: jnp.asarray(order.primitive_point)[None]
+            jnp.asarray(own.position)[None],
+            jnp.asarray(action)[None],
+            lambda: jnp.asarray(order.primitive_point)[None],
+            walks=may_walk(order)[None],
         ),
     )
     taken = {

@@ -134,7 +134,7 @@ def _exam(step: int, *, reach: float, time: float, fall: float, ret: float) -> d
     return {"training": split, "holdout": split, "step": step}
 
 
-GOOD = {"reach": 0.95, "time": 5.0, "fall": 0.02, "ret": -2.0}
+GOOD = {"reach": 0.95, "time": 3.9, "fall": 0.02, "ret": -2.0}
 
 
 class _Env:
@@ -155,7 +155,7 @@ def _run_folder(
     run = spec.path.parent.parent
     (run / "config.yaml").write_text("curriculum: level0\nfixed_weapon: true\nhidden: 8\n", encoding="utf-8")
     warm = _exam(0, reach=0.2, time=9.0, fall=0.3, ret=-9.0)
-    best = _exam(10, reach=0.95, time=5.0, fall=0.02, ret=-2.0)
+    best = _exam(10, reach=0.95, time=3.9, fall=0.02, ret=-2.0)
     exams = [{**e, "stage": LEVEL0_MOVEMENT.name} for e in (warm, best)] + (extra or [])
     (run / "exams.json").write_text(json.dumps({"exams": exams}), encoding="utf-8")
     envs = {LEVEL0_MOVEMENT.name: _Env(_exam(10, **now)), LEVEL0_AIM.name: _Env(None)}

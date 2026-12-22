@@ -27,7 +27,14 @@ from mapgen.sim.micromaps import SPACING
 from mapgen.sim.movement import RUN_SPEED, WALK_SPEED
 
 # The stages that sample orders, in the curriculum's order.
-STAGES: Final = ("movement", "aim", "move-and-shoot", "positional")
+STAGES: Final = ("movement", "turn", "static-fire", "track", "aim", "move-and-shoot", "positional")
+# The points a turn is ordered onto: how far from the bot (units, evenly by ratio), how high or low from its feet and
+# how far to the side of its view (degrees), for an episode and for an easy one (`Placed.easy`).
+TURN_DISTANCES: Final = ((150.0, 1500.0), (150.0, 400.0))
+TURN_SLOPE: Final = (30.0, 5.0)
+TURN_SIDE: Final = (180.0, 20.0)
+# The share of the static-target episodes whose order says not to fire.
+HOLD_FIRE_SHARE: Final = 0.25
 # The seconds a primitive may hold its spot (the hold head's choices).
 PRIMITIVE_HOLDS: Final = (0.4, 1.0, 2.0, 4.0)
 HOLD_SCALE: Final = max(PRIMITIVE_HOLDS)
@@ -173,6 +180,9 @@ class Placed(NamedTuple):
     side: Any  # +1 or -1: the side the exam placed the pie corner or peek on
     can_load: Any  # the gun has room for a round and a spare to load
     round_by_round: Any
+    # The bot's yaw (degrees), and whether the episode is an easy one (`Level0Config.easy_share`); None: neither known.
+    yaw: Any = None
+    easy: Any = None
 
 
 def _gait(key: Any, order: Order) -> Order:
@@ -193,6 +203,32 @@ def _movement(key: Any, p: Placed) -> Order:
     """Go to the goal at a drawn gait; no aim and no fire."""
     order = _blank(p.position, key)
     return _gait(key, order._replace(has_move_point=jnp.bool_(True), move_point=p.goal))
+
+
+def _turn(key: Any, p: Placed) -> Order:
+    """Stay and look at a point anywhere around the bot, level with it, above or below; no target and no fire."""
+    u = jax.random.uniform(jax.random.fold_in(key, 4), (3,))
+    easy = jnp.int32(0) if p.easy is None else jnp.asarray(p.easy).astype(jnp.int32)
+    yaw = jnp.float32(0.0) if p.yaw is None else p.yaw
+    low, high = jnp.asarray(TURN_DISTANCES, jnp.float32)[easy]
+    away = low * (high / low) ** u[0]
+    around = jnp.radians(yaw + jnp.asarray(TURN_SIDE, jnp.float32)[easy] * (2.0 * u[1] - 1.0))
+    up = away * jnp.tan(jnp.radians(jnp.asarray(TURN_SLOPE, jnp.float32)[easy] * (2.0 * u[2] - 1.0)))
+    point = p.position + jnp.stack([away * jnp.cos(around), away * jnp.sin(around), up])
+    return _blank(p.position, key)._replace(has_aim_point=jnp.bool_(True), aim_point=point.astype(jnp.float32))
+
+
+def _track(key: Any, p: Placed) -> Order:
+    """Stay and fire on the target, wherever it goes."""
+    return _firing(key, _blank(p.position, key))._replace(
+        aim_at=jnp.int32(1), has_aim_point=jnp.bool_(True), aim_point=p.aim_point, fire=jnp.bool_(True)
+    )
+
+
+def _static_fire(key: Any, p: Placed) -> Order:
+    """Stay, aim at the target and fire; in `HOLD_FIRE_SHARE` of the episodes, aim and hold the fire."""
+    hold = jax.random.bernoulli(jax.random.fold_in(key, 5), HOLD_FIRE_SHARE)
+    return _track(key, p)._replace(fire=~hold)
 
 
 def _aim(key: Any, p: Placed) -> Order:
@@ -231,6 +267,9 @@ def _positional(key: Any, p: Placed) -> Order:
 
 _SAMPLERS: Final[dict[str, Callable[[Any, Placed], Order]]] = {
     "movement": _movement,
+    "turn": _turn,
+    "static-fire": _static_fire,
+    "track": _track,
     "aim": _aim,
     "move-and-shoot": _move_and_shoot,
     "positional": _positional,
