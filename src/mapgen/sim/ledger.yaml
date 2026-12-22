@@ -565,10 +565,10 @@ rows:
     owner: "#4506"
   - id: bot.switches_light
     rule: "Stock bots switch their flashlight and laser on only on a night map."
-    source: not_modelled
-    value: "Off in the simulator, which is what the game does on the 13 maps of the corpus. Static read of the server library: `CINSNextBotManager::OnMapLoaded` takes the switch from the map script key `nightlighting`, and no map of the corpus sets it to 1. Every place where a bot turns a light on tests that switch first. On a night map a patrolling bot turns the flashlight on for 3 s when it enters an area with a mean light below 0.35 and does not sprint, for 5 s when it sees an enemy, and for 5 s when it hears an enemy's steps in an area with a mean light below 0.5. It turns the light off when it sprints. The live server has 3 night Checkpoint maps in its rotation, and the simulator has none of them. A map with that key needs this rule."
+    source: engine
+    value: "Off in the simulator, which is what the game does on the 13 maps of the corpus. Static read of the server library: `CINSNextBotManager::OnMapLoaded` takes the switch from the map script key `nightlighting`, and no map of the corpus sets it to 1 (12 do not have the key, verticality sets it to 0), which the check compares. Every place where a bot turns a light on tests that switch first. On a night map a patrolling bot turns the flashlight on for 3 s when it enters an area with a mean light below 0.35 and does not sprint, for 5 s when it sees an enemy, and for 5 s when it hears an enemy's steps in an area with a mean light below 0.5. It turns the light off when it sprints. The live server has 3 night Checkpoint maps in its rotation, and the simulator has none of them. A map with that key needs this rule."
     implemented_at: []
-    engine_check: none
+    engine_check: tests/sim/test_perception_reads.py::test_no_stock_map_turns_night_lighting_on
     parity_case: none
     used_by: []
     owner: "#4506"
@@ -1495,10 +1495,10 @@ rows:
     owner: "#4380"
   - id: stock_bot.difficulty
     rule: "The difficulty of the game's bots scales their aim error, attack delay and time to recognise."
-    source: not_modelled
-    value: "Only 1 (normal), where every factor is 1. The game default is 1, and the exam uses 1."
+    source: engine
+    value: "Only 1 (normal). Static read of the server library: `ins_bot_difficulty` is 1 by default, a new bot starts at 1, and the places that apply a factor test for 0 (easy), 2 (hard) and 3 (impossible) only, so at 1 there is none. The checkpoint config of our test server sets 1, and the main one does not set it. The engine runs for the calibration ask for 1, and the policy of training has no setting of another difficulty."
     implemented_at: []
-    engine_check: none
+    engine_check: tests/sim/test_jax_stock.py::test_the_stock_bots_play_at_the_normal_difficulty_everywhere
     parity_case: none
     used_by: [level2]
     owner: "#4380"
@@ -1512,20 +1512,20 @@ rows:
     used_by: [level2]
     owner: "#4377, after the launchers of #3962"
   - id: stock_bot.flashbang
-    rule: "A flashbang blinds a stock bot for a time that falls with the distance."
-    source: not_modelled
-    value: "Simulated stock bots are blinded like any other agent. In the game `CINSBotVision::OnBlinded` uses `ins_bot_flashbang_effect_max_distance` and `ins_bot_flashbang_effect_max_time`."
-    implemented_at: []
-    engine_check: none
+    rule: "A flashbang stops a stock bot: until its time is over the bot does nothing."
+    source: engine
+    value: "Static read of the server library, not measured in the game. `CINSPlayer::Blind` starts the same timer on a bot as on a player, and while it runs `CINSBotMainAction` is suspended for the action `CINSBotFlashed`: no step, no aim, no shot. The time (`mapgen.sim.flash.flash_stops`) is a hold of 6 s that falls to 0 at 1500 units, plus half of the duration of row `w50.flashbang`, both times the share of the side and the share of the flash that reaches the eye (`mapgen.sim.flashlines`): 10.3 s for a flash at the eye of a bot that faces it, 2.1 s at 1500 units. A second flash adds its time. The bot goes on seeing. Afterwards it aims anew: the game resets two timers of the fight, and the wait before the first shot is our reading of that. `CINSBotVision::OnBlinded` and its settings `ins_bot_flashbang_effect_max_distance` (750) and `ins_bot_flashbang_effect_max_time` (10) have no caller that we found, so they are not played."
+    implemented_at: [mapgen.sim.jaxstock._stand_flashed]
+    engine_check: tests/sim/test_flash_blind.py::test_a_flash_stops_a_stock_bot_for_the_hold_and_half_of_the_fade
     parity_case: none
     used_by: [level2]
-    owner: "#4377: to be built"
+    owner: "#4377"
   - id: stock_bot.night_lighting
     rule: "On a map with the key `nightlighting` a stock bot is slower to notice a dark target."
-    source: not_modelled
-    value: "Not played. None of the 13 stock maps turns the key on. Without it the light does not change when a bot notices a target."
+    source: engine
+    value: "Not played, because no stock map turns it on. The server library reads the key from the text file of the map, 0 by default (static read). Of the 13 stock maps 12 do not have the key, and verticality sets it to 0. Without it the light does not change when a bot notices a target. The live server has 3 night Checkpoint maps in its rotation, which the simulator does not have. A map that turns it on needs the rule."
     implemented_at: []
-    engine_check: none
+    engine_check: tests/sim/test_perception_reads.py::test_no_stock_map_turns_night_lighting_on
     parity_case: none
     used_by: [level2]
     owner: "#4379"

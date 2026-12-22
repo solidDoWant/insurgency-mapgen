@@ -11,7 +11,9 @@ from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.explosive_use import KINDS, ExplosiveCommand, ExplosiveFeatures, blind_strength
+from mapgen.sim.explosive_use import KINDS, ExplosiveCommand, ExplosiveFeatures, blind_strength, flash_stop_end
+from mapgen.sim.flash import flash_stops
+from mapgen.sim.jaxbatch import _flash_peak
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD as NO_SPREAD
 from mapgen.sim.map import SimMap
@@ -52,7 +54,7 @@ def _blind_after(
     for _ in range(ticks):
         batch.step()
     state = batch.state
-    blind = {k: np.asarray(state[k])[0] for k in ("blind_peak", "blind_ticks") if k in state}
+    blind = {k: np.asarray(state[k])[0] for k in ("blind_peak", "blind_ticks", "flashed_until") if k in state}
     own = batch.hook_state[0]
     blind["flashbangs"] = np.asarray(own["count"])[0, :, KINDS.index("flash")]
     return blind, dumps(batch.document())
@@ -117,3 +119,40 @@ def test_a_flash_round_plays_the_same_bytes_twice(backend: str) -> None:
         return document, b"".join(v.tobytes() for v in blind.values())
 
     assert played() == played()
+
+
+def test_a_flash_stops_a_stock_bot_for_the_hold_and_half_of_the_fade(backend: str) -> None:
+    # The theater's damage of 6 is the hold, and its 12 s over 1.4 the fade. The hold ends at 1500 units, where half of
+    # the fade is left.
+    fade = 12.0 / 1.4
+    distance, front = np.array([0.0, 750.0, 1500.0, 1501.0]), np.zeros(4)
+    stops = flash_stops(np, distance, front, np.full(4, True))
+    assert stops == pytest.approx([6.0 + fade / 2, 3.0 + 0.75 * fade / 2, fade / 4, 0.0])
+    sides = flash_stops(np, np.zeros(3), np.array([0.0, 90.0, 180.0]), np.full(3, True))
+    assert sides / sides[0] == pytest.approx([1.0, 0.75, 0.6])
+    assert not flash_stops(np, distance, front, np.full(4, False)).any()
+
+    # A second flash adds its time to what is left of the first.
+    eyes, yaw, centre = np.zeros((1, 3)), np.zeros(1), np.array([750.0, 0.0, 0.0])
+    until = np.zeros(1, np.int32)
+    for tick in (100, 110):
+        until = flash_stop_end(np, eyes, yaw, centre, np.ones(1), tick=tick, until=until)
+    length = round((3.0 + 0.75 * fade / 2) / 0.1)
+    assert until.tolist() == [100 + 2 * length]
+    # Of a flash round an edge, the share that reaches the bot counts for the hold and for the fade.
+    part = flash_stop_end(np, eyes, yaw, centre, np.full(1, 0.5), tick=100, until=np.zeros(1, np.int32))
+    assert part.tolist() == [100 + round((3.0 + 0.75 * fade / 2) * 0.5 / 0.1)]
+
+    # In a round, the bot that faces the flash is stopped longer than one that looks away from it.
+    blind = _line_up(backend)
+    assert blind["flashed_until"][2] > blind["flashed_until"][1] > 0
+
+
+def test_a_flash_dims_the_sight_of_a_learner_and_not_that_of_a_stock_bot(backend: str) -> None:
+    assert backend
+    peak = np.array([1.0, 1.0], np.float32)
+    assert np.asarray(_flash_peak({"blind_peak": peak})).tolist() == [1.0, 1.0]
+    assert np.asarray(_flash_peak({"blind_peak": peak, "sees_in_flash": np.array([False, True])})).tolist() == [
+        1.0,
+        0.0,
+    ]

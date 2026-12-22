@@ -65,6 +65,7 @@ from mapgen.sim.explosive_use import (
     driven_yaw,
     flash_blinds,
     flash_rise,
+    flash_stop_end,
     remembered_view_point,
     stand_in_yaw,
     ticks,
@@ -586,6 +587,8 @@ class JaxExplosives(ExplosiveSettings):
             batch.state["blind_peak"] = np.zeros((rounds, agents), dtype=np.float32)
             batch.state["blind_from"] = np.zeros((rounds, agents), dtype=np.int32)
             batch.state["blind_ticks"] = np.zeros((rounds, agents), dtype=np.int32)
+            # Until when a flash stops each agent that is a stock bot (`mapgen.sim.jaxstock`).
+            batch.state["flashed_until"] = np.zeros((rounds, agents), dtype=np.int32)
         # From when to when each agent is deafened, and how much it still hears (`mapgen.sim.deafness`).
         batch.state["deaf_start"] = np.zeros((rounds, agents), dtype=np.int32)
         batch.state["deaf_end"] = np.zeros((rounds, agents), dtype=np.int32)
@@ -890,6 +893,7 @@ class JaxExplosives(ExplosiveSettings):
                 yaw = stand_in_yaw(jnp, core["view_yaw"], core["view_from"], positions, sight)
             yaw = driven_yaw(jnp, core.get("view"), yaw)
             blind = (core["blind_peak"], core["blind_from"], core["blind_ticks"])
+            stopped = core["flashed_until"]
         timing = self.features.fuse_timing
         local, release = own.get("local"), own.get("release")
         drop_tick, drop_at, drop_area = own.get("drop_tick"), own.get("drop_at"), own.get("drop_area")
@@ -1211,6 +1215,8 @@ class JaxExplosives(ExplosiveSettings):
                 ears = jnp.linalg.norm(positions - centre, axis=-1)
                 deaf = deafness.after_flash(jnp, deaf, ears, flashes & (dazzled > 0.0), tick)
                 after = flash_blinds(jnp, eyes, yaw, centre, dazzled, tick=tick, blind=blind)
+                stop = flash_stop_end(jnp, eyes, yaw, centre, dazzled, tick=tick, until=stopped)
+                stopped = jnp.where(flashes, stop, stopped)
                 rise = flash_rise(jnp, eyes, yaw, centre, dazzled > 0.0)
                 blast_rise = blast_rise + jnp.where(flashes, rise, 0.0)
                 blind = (
@@ -1242,6 +1248,7 @@ class JaxExplosives(ExplosiveSettings):
         if flash:
             core["view_yaw"], core["view_from"] = yaw, positions
             core["blind_peak"], core["blind_from"], core["blind_ticks"] = blind
+            core["flashed_until"] = stopped
         for name, value in fire.items():
             if value is not None:
                 core[name] = value

@@ -75,7 +75,7 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.explosives import ExplosiveTables, Fact, explosive_facts
 from mapgen.sim.fire import FireValues, area_damage_facts
 from mapgen.sim.fire import fire_values as fire_values_of
-from mapgen.sim.flash import FLASH_RADIUS, facing_side, flash_peaks
+from mapgen.sim.flash import FLASH_RADIUS, facing_side, flash_peaks, flash_stops
 from mapgen.sim.jaxsuppression import FLASH_RISE, FLASH_SIDE_SHARES
 from mapgen.sim.launcher_flight import (
     fly,
@@ -314,6 +314,15 @@ def flash_blinds(xp: Any, eyes: Any, yaw: Any, centre: Any, share: Any, *, tick:
         xp.where(hit, tick, start0).astype(xp.int32),
         xp.where(hit, length + left, length0).astype(xp.int32),
     )
+
+
+def flash_stop_end(xp: Any, eyes: Any, yaw: Any, centre: Any, share: Any, *, tick: Any, until: Any) -> Any:
+    """A: the tick until which a stock bot does nothing (`mapgen.sim.flash.flash_stops`) after a flash at `centre` this
+    tick, times the `share` (A) of the flash that reaches the bot. A second flash adds its time to what is left of the
+    first (`until`)."""
+    distance, angle = seen_from(xp, eyes, yaw, centre)
+    length = xp.round(flash_stops(xp, distance, angle, share > 0.0) * share / TICK).astype(xp.int32)
+    return xp.where(length > 0, xp.maximum(until, tick) + length, until).astype(xp.int32)
 
 
 def _spread_at(xp: Any, spread: float, distance: Any) -> Any:
