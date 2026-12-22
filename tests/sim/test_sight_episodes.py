@@ -38,16 +38,22 @@ def _config(*regions: Region, **changes: object) -> Level0Config:
     return replace(config, **changes)  # type: ignore[arg-type]
 
 
+# One map where the walls hide everything and an open one, and no rule about sight.
+WITHOUT_THE_RULE = _config(_region("a_walled", False), _region("b_open", True))
+
+
 def test_a_setup_with_a_wall_between_the_route_and_the_target_has_no_sight_share_and_an_open_one_has_all() -> None:
-    walled = level0env.reset(jax.random.key(1), _config(_region("walled", False)))[0]
-    opened = level0env.reset(jax.random.key(1), _config(_region("open", True)))[0]
-    assert float(level0env.sight_share(walled).max()) == 0.0
-    assert float(level0env.sight_share(opened).min()) == 1.0
+    state, _ = level0env.reset(jax.random.key(4), WITHOUT_THE_RULE)
+    share, played = np.asarray(level0env.sight_share(state)), np.asarray(state.map_id)
+    assert set(played.tolist()) == {0, 1}
+    assert (share[played == 0] == 0.0).all()
+    assert (share[played == 1] == 1.0).all()
 
 
 def test_rejected_setups_are_drawn_again_and_counted_per_map() -> None:
     config = _config(_region("a_walled", False), _region("b_open", True), min_sight_share=MIN_SIGHT_SHARE)
-    state, _, setups = level0env.reset_counted(jax.random.key(4), config)
+    state, _ = level0env.reset(jax.random.key(4), config)
+    setups = level0env.reset_setups(jax.random.key(4), config)
     assert int(np.sum(setups.unmet)) == 0
     assert (np.asarray(state.map_id) == 1).all()
     assert int(setups.rejected[0]) > 0
@@ -57,10 +63,9 @@ def test_rejected_setups_are_drawn_again_and_counted_per_map() -> None:
 
 
 def test_a_config_without_the_rule_keeps_every_setup() -> None:
-    config = _config(_region("a_walled", False), _region("b_open", True))
-    _, _, setups = level0env.reset_counted(jax.random.key(4), config)
+    setups = level0env.reset_setups(jax.random.key(4), WITHOUT_THE_RULE)
     assert int(np.sum(setups.rejected)) == 0
-    assert int(np.sum(setups.kept)) == config.batch
+    assert int(np.sum(setups.kept)) == WITHOUT_THE_RULE.batch
 
 
 def _flags(*values: bool) -> jax.Array:
