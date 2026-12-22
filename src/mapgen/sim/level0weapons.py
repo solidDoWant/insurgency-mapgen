@@ -29,6 +29,7 @@ import numpy as np
 
 from mapgen.sim import armour as armour_values
 from mapgen.sim import bullet_damage, level0draw, level0recoil, weapon_stats
+from mapgen.sim.guns import tick_count, whole_ticks
 from mapgen.sim.jaxguns import GunTables, gun_tables
 
 # What the stat vector of an episode's weapon describes with the draw on: the drawn, perturbed gun, which starts
@@ -43,6 +44,7 @@ class Catalogue(NamedTuple):
     """The pool's weapons, then the held-out ones, as host tables, one row each (`catalogue_weapons` order)."""
 
     guns: GunTables
+    cycle_measured: Any  # K: the gun's fire cycle is a measured time, which is not rounded to ticks
     spares: Any  # K: the spare magazines each weapon starts with
     recoil: level0recoil.RecoilTable  # each field with a leading K axis; no carried-weight curves
     raw: Any  # K x C: the continuous values (`weapon_stats.CONTINUOUS` order) before scaling
@@ -130,6 +132,7 @@ def _catalogue() -> Catalogue:
     padded = [points + [points[-1]] * (longest - len(points)) for points, _ in curves]
     return Catalogue(
         guns=tables,
+        cycle_measured=np.asarray([g.cycle_measured for g in guns]),
         spares=np.asarray([int(g.spares or 0) for g in guns], np.int32),
         recoil=recoil,
         raw=np.asarray(
@@ -166,7 +169,8 @@ def _raw(values: Any, name: str) -> Any:
 def episode_guns(index: Any, factors: Any) -> GunTables:
     """The one-row gun table of an episode that drew pool weapon `index` with `factors`: the fire cycle, the
     magazine, the spare magazines, the two reloads (a round-by-round gun's loading times) and the rack time scaled,
-    the counts as `perturbed_raw` rounds them."""
+    the counts as `perturbed_raw` rounds them. The scaled fire cycle and burst delay play in whole server ticks, as
+    `mapgen.sim.guns.Gun.played_cycle` has them; a measured cycle stays as it is scaled."""
     cat = catalogue()
     row: GunTables = jax.tree.map(lambda a: jnp.asarray(a)[index][None], cat.guns)
     values = perturbed_raw(index, factors)
@@ -182,8 +186,9 @@ def episode_guns(index: Any, factors: Any) -> GunTables:
     unscaled = row.first_round[0] + row.per_round[0] * (magazine - 1)
     scale = jnp.where(by_round, tactical / jnp.maximum(unscaled, 1e-6), 1.0)
     chamber = jnp.where(row.chamber_time[0] > 0, jnp.maximum(empty - tactical, 0.0), 0.0)
+    cycle = _raw(values, "fire_cycle")
     return row._replace(
-        cycle=_raw(values, "fire_cycle")[None],
+        cycle=jnp.where(jnp.asarray(cat.cycle_measured)[index], cycle, whole_ticks(cycle))[None],
         magazine=magazine[None],
         empty=empty[None],
         tactical=tactical[None],
@@ -193,7 +198,7 @@ def episode_guns(index: Any, factors: Any) -> GunTables:
         interrupt=(row.interrupt[0] * scale)[None],
         rack=_raw(values, "rack")[None],
         burst_rounds=_raw(values, "cycling_burst_count").astype(jnp.int32)[None],
-        burst_delay=_raw(values, "cycling_burst_delay")[None],
+        burst_delay=whole_ticks(_raw(values, "cycling_burst_delay"))[None],
         start_mags=jnp.where(by_round, row.start_mags[0], mags)[None],
     )
 
@@ -208,7 +213,7 @@ def episode_recoil(index: Any, factors: Any) -> level0recoil.RecoilTable:
     row: level0recoil.RecoilTable = jax.tree.map(lambda a: a[index], catalogue().recoil)
     values = perturbed_raw(index, factors)
     cycle = _raw(values, "fire_cycle")
-    ticks = jnp.clip(jnp.ceil(cycle * level0recoil.TICK_RATE - 1e-6), 1, len(_REPLACED_BY_TICKS)).astype(jnp.int32)
+    ticks = jnp.clip(tick_count(cycle), 1, len(_REPLACED_BY_TICKS)).astype(jnp.int32)
     f = jnp.float32
     return row._replace(
         vertical=jnp.stack([_raw(values, "recoil_vertical_lo"), _raw(values, "recoil_vertical_hi")]).astype(f),

@@ -25,9 +25,9 @@ Burst fire (a state with ``queue``; `gun_tick` gets ``burst``, the fire mode eac
 bursts when its only mode is burst (`GunTables.burst_only`), or when it has a burst mode and its agent asks for it.
 A trigger pull starts a burst: the first round leaves at once, and the burst fires ``burst_rounds`` rounds a fire
 cycle apart, whether or not the trigger stays held. Then the gun waits ``burst_delay`` seconds from the last round
-(not a fire cycle). A held trigger starts no second burst: the next one starts at the first tick after a release.
-A burst ends early when the magazine runs dry or a reload starts. Semi-automatic fire (a state with ``queue``;
-`gun_tick` gets ``semi``): a weapon whose only mode is semi (`GunTables.semi_only`), or that has a semi mode and its
+(not a fire cycle: the delay replaces it). A held trigger starts no second burst: the next one starts at the first
+tick after a release. A burst ends early when the magazine runs dry or a reload starts. Semi-automatic fire (a state
+with ``queue``; `gun_tick` gets ``semi``): a weapon whose only mode is semi (`GunTables.semi_only`), or that has a semi mode and its
 agent asks for it, fires one round per press: the trigger must have been clear at the tick before (``held`` records
 it). This is how the server plays it
 (``CINSWeaponBallistic::PrimaryAttack`` at ``0x2ee770`` queues the ``bursts`` rounds after the first, and
@@ -36,6 +36,8 @@ it). This is how the server plays it
 Racking (on only when `gun_state` and `gun_tick` get ``racking=True``). A spawn, a respawn and a resupply
 draw the gun unracked, and the draw racks it: the gun fires no sooner than its ``rack`` seconds after that
 start. Holding fire does not start the rack sooner or make it shorter. The first shot marks the gun racked.
+
+The fire cycle and the burst delay are whole server ticks (`mapgen.sim.guns.whole_ticks`), except a measured cycle.
 
 The rules. A shooter fires while it has a target, its gun holds rounds, it is not reloading and its cycle
 has passed; with a cycle shorter than a tick it fires several rounds in one tick. A gun that runs dry
@@ -137,7 +139,7 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         return jnp.asarray([float(getattr(g, name) or 0.0) for g in guns], jnp.float32)
 
     return GunTables(
-        cycle=floats("cycle"),
+        cycle=floats("played_cycle"),
         magazine=jnp.asarray([int(g.magazine or 0) for g in guns], jnp.int32),
         chamber=jnp.asarray([bool(g.chamber) for g in guns]),
         tactical=floats("tactical"),
@@ -159,7 +161,7 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         reload_fire_gap=floats("reload_fire_gap"),
         drop_partial=jnp.asarray([g.drop_partial for g in guns]),
         burst_rounds=jnp.asarray([g.burst_rounds for g in guns], jnp.int32),
-        burst_delay=floats("burst_delay"),
+        burst_delay=floats("played_burst_delay"),
         burst_only=jnp.asarray([g.burst_only for g in guns]),
         no_interrupt=jnp.asarray([g.no_interrupt for g in guns]),
         has_semi=jnp.asarray([g.has_semi for g in guns]),
