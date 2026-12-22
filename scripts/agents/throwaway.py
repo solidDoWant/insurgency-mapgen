@@ -38,7 +38,8 @@ NOT_INHERITED = (
     "GIT_WORK_TREE",
 )
 # What a run prints while it waits in the queue of the test runner (run-queue.sh), and when that wait is over.
-RUNNER_WAITS = re.compile(r"^pytest-remote: all \d+ run slots are busy", re.M)
+# The first wording is that of worktrees with an older run-queue.sh.
+RUNNER_WAITS = re.compile(r"^pytest-remote: (?:all \d+ run slots are busy|no free run slot)", re.M)
 RUNNER_WAIT_ENDS = re.compile(
     r"^pytest-remote: (?:running on the test runner|.*running the tests on this machine)", re.M
 )
