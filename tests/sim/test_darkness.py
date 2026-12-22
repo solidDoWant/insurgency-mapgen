@@ -35,10 +35,12 @@ def _play(sim_map: SimMap, dark: Darkness | None, glare: Glare | None = None, **
     agents = [AgentSpec(ATTACK, ((TARGET,),)), AgentSpec(DEFEND, ((SHOOTER,),))]
     init = lambda players: jnp.zeros((2, 3), jnp.float32)  # noqa: E731
     teams = {ATTACK: JaxTeam(_record, init, jnp.float32(0)), DEFEND: JaxTeam(_record, init, jnp.float32(0))}
+    settings: dict[str, Any] = {"seed": 5, "rounds": 64, "low_light_strength": 1.0, **batch_settings}
     batch = JaxBatch(
         sim_map,
         agents,
-        **{"seed": 5, "rounds": 64, "low_light": dark, "low_light_strength": 1.0, **batch_settings},
+        low_light=dark,
+        **settings,
         time_limit=30.0,
         hooks=(
             JaxEngagement(["rifle"] * 2, rate_scales=[0.0] * 2),

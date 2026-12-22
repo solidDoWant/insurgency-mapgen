@@ -576,7 +576,9 @@ def _dark_shares(maps: tuple[MicroMap | Region, ...], config: Level0Config) -> n
         return None
     shares = np.zeros((len(maps), table_shape(config)[0]), np.float32)
     for i, m in enumerate(maps):
-        source = sources.get(m.map_name) if isinstance(m, Region) else None
+        if not isinstance(m, Region):
+            continue
+        source = sources.get(m.map_name)
         if source is None or not any(a.light > 0.0 for a in source.sim.areas):
             continue
         light = {a.id: a.light for a in source.sim.areas}
