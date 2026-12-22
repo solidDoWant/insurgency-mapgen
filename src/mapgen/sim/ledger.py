@@ -84,7 +84,6 @@ KNOWN_DUPLICATES: Final[dict[str, str]] = {
     "w14.reload_start": "#3927",
     "w17.racking": "#3927",
     "w27.hit_silhouette": "#3928",
-    "w28.hit_disc": "#3928",
     "w30.kill_rate": "#3928",
     "w31.bullet_damage_model": "#3928",
     "w34.shotgun_pellets": "#3928",
