@@ -24,23 +24,21 @@ def test_a_stopped_stage_names_every_file_it_did_not_finish(tmp_path: Path, work
         "from tests.conftest import pytest_collection_finish, pytest_runtest_logreport\n"
     )
     # The guard stops the run once the slow test is under way: its setup is the sixth report.
+    # A shell without a terminal starts its background jobs with SIGINT ignored, so `env` turns it on again.
     guard = (
-        f'cd "{tmp_path}"; "$@" & run=$!; '
+        f'cd "{tmp_path}"; env --default-signal=INT "$@" & run=$!; '
         'for _ in $(seq 1200); do grep -q test_hangs "$MAPGEN_TEST_TIMES_FILE" 2>/dev/null && break; sleep 0.1; done; '
         "kill -INT $run; wait $run; exit 124"
     )
     pytest_run = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir", str(tmp_path), *workers]
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "MAPGEN_"))}
     env |= {**GATE_OFF, "MEMORY_GATE_DIR": str(tmp_path / "gate"), "MEMORY_CGROUP_DIR": str(tmp_path / "none")}
-    # A run started in the background ignores SIGINT, and so would the stage that it starts here.
     done = subprocess.run(
         [
-            "env",
-            "--default-signal=INT",
             str(ROOT / "scripts/ci/stage-memory.sh"),
             "none",
             "bash",
-            "-mc",
+            "-c",
             guard,
             "guard",
             *pytest_run,
@@ -60,5 +58,5 @@ def test_a_stopped_stage_names_every_file_it_did_not_finish(tmp_path: Path, work
 
 def test_a_stage_stopped_before_its_collection_says_that_no_test_ran(tmp_path: Path) -> None:
     script = str(ROOT / "scripts/ci/stage-not-run.sh")
-    done = subprocess.run([script, tmp_path / "plan", tmp_path / "times"], capture_output=True, text=True, check=True)
+    done = subprocess.run([script, tmp_path / "plan"], capture_output=True, text=True, check=True)
     assert done.stdout.startswith("=== no test ran:")

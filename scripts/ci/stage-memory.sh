@@ -150,7 +150,7 @@ fi
 rm -f "$failed_file"
 # Last, so that the kept tail has it: what a stopped stage never ran.
 if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
-	"$(dirname "$0")/stage-not-run.sh" "$plan_file" "$times_file"
+	"$(dirname "$0")/stage-not-run.sh" "$plan_file"
 fi
 rm -f "$plan_file" "$times_file"
 exit "$status"

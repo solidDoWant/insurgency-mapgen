@@ -30,11 +30,6 @@ pytest_plugins = ["tests.worker_exit"]
 os.environ.setdefault("MAPGEN_WARM_WORKERS", "1")
 
 
-# The file that gets the id of every test this run is to play, so that a stage that is stopped can name the tests that
-# never ran (scripts/ci/stage-not-run.sh).
-TEST_PLAN_FILE_ENV = "MAPGEN_TEST_PLAN_FILE"
-
-
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_finish(session: pytest.Session) -> None:
     """Make `xdist_group` work: pytest reads a test's id from `_id`, but pytest-xdist writes the
@@ -351,6 +346,9 @@ def pytest_testnodedown(node: object, error: object) -> None:
 
 FAILED_TESTS_FILE_ENV = "MAPGEN_FAILED_TESTS_FILE"
 TEST_TIMES_FILE_ENV = "MAPGEN_TEST_TIMES_FILE"
+# The file that gets the id of every test this run is to play and "done <id>" for each one that finished, so that a
+# stage that is stopped can name the tests that did not run (scripts/ci/stage-not-run.sh).
+TEST_PLAN_FILE_ENV = "MAPGEN_TEST_PLAN_FILE"
 
 
 # Seconds per test file (setup, call and teardown summed). The controller sees every worker's reports, so the
@@ -399,6 +397,12 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
         # scripts/ci/stage-times.sh prints these lines then.
         with Path(times_path).open("a") as handle:
             handle.write(f"{report.duration:.3f} {report.nodeid}\n")
+    plan_path = os.environ.get(TEST_PLAN_FILE_ENV)
+    # A test that the guard interrupts can still report its teardown, so only the report of its body counts. A test that
+    # is skipped or fails before its body has no such report.
+    if plan_path and _state["controller"] and (report.when == "call" or not report.passed):
+        with Path(plan_path).open("a") as handle:
+            handle.write(f"done {report.nodeid}\n")
     _note_failure(report)
 
 
