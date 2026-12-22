@@ -54,7 +54,7 @@ MODEL_SOURCES: Final = {
         "weapon_slots.json",
         "theater_reads.json",
     ),
-    "recoil": ("level0recoil.py", "viewpunch.py", "theater_reads.json"),
+    "recoil": ("level0recoil.py", "sights.py", "viewpunch.py", "theater_reads.json"),
     "hit_model": (
         "jaxmotor.py",
         "bullet_hits.py",
