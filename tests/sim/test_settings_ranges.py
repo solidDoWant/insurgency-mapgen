@@ -40,7 +40,8 @@ def test_same_seed_gives_the_same_draw() -> None:
 
 def test_reinforcement_waves_are_a_training_draw_and_no_game_setting() -> None:
     names = {f.name for f in dataclasses.fields(GameSettings)} | set(SETTING_RANGES)
-    assert not [n for n in names if "wave" in n]
+    # The wave of a counterattack is a rule of the game.
+    assert not [n for n in names if "wave" in n and not n.startswith("counterattack_")]
     assert set(TRAINING_WAVE_RANGES) == {f.name for f in dataclasses.fields(TrainingWaves)}
     for seed in range(40):
         drawn = sample_training_waves(seed)

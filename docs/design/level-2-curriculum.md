@@ -33,7 +33,7 @@ Each stage starts from the result of the stage before it (see "When a stage ends
 | **L2-e counterattacks** | Hold a taken objective against a counterattack, then go on | `all` | on | on | on | full round |
 | **L2-f class mix** | Choose the class mix of the team (item D) | `all` | on | on | on | full round |
 
-**Respawns.** Level 2 plays the game's rule in every stage: there are no reinforcement waves. When a point is taken and the round goes on, the dead of both teams respawn at the spawns of the next stage. If a counterattack starts, they wait until it ends. A capture also gives each living attacker half of its missing health. A stage with one objective or with none (L2-a and L2-b) therefore brings nobody back.
+**Respawns.** Level 2 plays the game's rule in every stage: there are no reinforcement waves. When a point is taken and the round goes on, the dead of both teams respawn at the spawns of the next stage. If a counterattack starts, they wait until it ends. Only the counterattack brings back dead defenders earlier, in its waves, and on the last point the dead attackers come back when it starts. A capture also gives each living attacker half of its missing health. A stage with one objective or with none (L2-a and L2-b) therefore brings nobody back.
 
 Every stage has `teammates` on. `doors` and `climbs` stay at their defaults (off), as in calibration, so that level 2 trains on the map that calibration checked. They turn on in the last stage, L2-f, once the simulator models them fully: today the door opening times wait on a measurement in the game. Loadout variety (*new*) is off in L2-a to L2-e, where every agent has the one fixed kit. It is on in L2-f only, the stage that teaches the class mix.
 

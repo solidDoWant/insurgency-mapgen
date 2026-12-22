@@ -6,10 +6,8 @@ speeds are not here: the game hard-codes them, and `mapgen.model.navgraph` keeps
 the estimates. A *profile* is a named set of settings: `round-server` (the
 default) matches our round servers, `owner-server` the owner's servers.
 
-Two fields are not game values and have no source in the game files: the
-cache's destroy time and the chance of a counterattack when `counterattack_always`
-is off. They are model choices, kept here so calibration or the owner can change
-them in one place.
+One field is not a game value and has no source in the game files: the cache's destroy
+time. It is a model choice, kept here so calibration or the owner can change it.
 """
 
 from __future__ import annotations
@@ -29,25 +27,29 @@ class SettingsError(ValueError):
 class GameSettings:
     # mp_cp_capture_time: seconds for one attacker to capture a zone.
     capture_time: float = 30.0
-    # mp_cp_speedup_rate: capture speed-up for each attacker after the first.
+    # mp_cp_speedup_rate: capture speed-up for each player that the larger team in the zone is more than one ahead.
     speedup_rate: float = 0.25
-    # mp_cp_speedup_max: the number of attackers after which more add nothing.
+    # mp_cp_speedup_max: the most such players that count (`mapgen.sim.checkpoint.capture_speed`).
     speedup_max: int = 5
-    # mp_checkpoint_counterattack_capture_speedup: how much faster the defending bots capture in a counterattack.
+    # mp_checkpoint_counterattack_capture_speedup: how much faster the defending bots move the progress with no
+    # attacker in the zone.
     counterattack_capture_speedup: float = 2.0
     # mp_checkpoint_counterattack_disable (1 turns counterattacks off).
     counterattack_disable: bool = True
     # mp_checkpoint_counterattack_always.
     counterattack_always: bool = False
-    # Model choice: chance of a counterattack after a capture when `counterattack_always` is off.
-    counterattack_chance: float = 1.0
-    # mp_checkpoint_counterattack_delay, _delay_finale: seconds from a capture to the counterattack.
+    # The chance of a counterattack that a map sets for itself, used when `counterattack_always` is off. None: the
+    # game's own chance, from the attackers alive (`mapgen.sim.checkpoint.counterattack_odds`).
+    counterattack_chance: float | None = None
+    # mp_checkpoint_counterattack_delay, _delay_finale: seconds from a capture to the first wave of defenders.
     counterattack_delay: float = 12.0
     counterattack_delay_finale: float = 20.0
-    # mp_checkpoint_counterattack_duration, _duration_finale: seconds a counterattack lasts.
+    # mp_checkpoint_counterattack_wave_finale: seconds from the first to the second wave on the last stage.
+    counterattack_wave_finale: float = 60.0
+    # mp_checkpoint_counterattack_duration, _duration_finale: seconds a counterattack lasts, from the capture.
     counterattack_duration: float = 65.0
     counterattack_duration_finale: float = 120.0
-    # Model choice, not a cvar: seconds the counterattack's round clock runs past its delay and duration (the
+    # Model choice, not a cvar: seconds the counterattack's round clock runs past its duration (the
     # game shows about mp_checkpoint_counterattack_duration plus 10 s), so a counterattack ends before its clock.
     counterattack_clock_extra: float = 10.0
     # The dead of both teams respawn when a stage is taken and the round goes on (the engine's rule; no cvar). Off

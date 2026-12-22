@@ -539,29 +539,29 @@ rows:
     used_by: [level2]
     owner: "#50: signed as a model choice"
   - id: round.counterattack
-    rule: A counterattack gives the defenders a clock after the point is taken, with its own capture speed.
-    source: model_choice
-    value: "clock from `counterattack_clock`, capture speedup in `counterattack_capture_speedup`"
-    implemented_at: [mapgen.sim.checkpoint.counterattack_clock]
-    engine_check: none
-    parity_case: none
-    used_by: [level2]
-    owner: "#50: signed as a model choice"
+    rule: A captured zone may start a counterattack. The defenders can take the zone back until its time is over, and their dead come back in waves.
+    source: engine
+    value: "`ShouldStartCounterWave`, `CounterWaveStarted` and `Think` of the checkpoint mode (server library sha256 5d7fa541, static read). It lasts 65 s from the capture, 120 s on the last point. One wave at 12 s, on the last point two at 20 s and 80 s, each of the team times 0.45 + 0.55 x the share of the attackers alive, rounded down, at most the dead. The rounding is not read. It ends early 10 s after the last wave if no defender is alive. Start: a whole number from 1 to 1.25 x attackers (rounded down) is not above the attackers alive, never with one of several alive, 50% with a single attacker. `counterattack_always` and `counterattack_disable` replace the draw. The clock of the round shows 10 s more than the duration. Level 1 runs the same rules, but its stages have nothing to capture."
+    implemented_at: [mapgen.sim.jaxbatch.JaxCheckpointRules]
+    engine_check: tests/sim/test_checkpoint.py::test_the_last_counterattack_has_two_waves_and_ends_early_after_both
+    parity_case: unguarded
+    used_by: [level1, level2]
+    owner: "#4311"
   - id: round.capture_progress
-    rule: A point is captured by the attackers on it, at a speed that rises with their number.
-    source: measured
-    value: "progress holds with no attacker in the zone (mp_cp_deteriorate_time 0). The cache timer restarts."
-    implemented_at: [mapgen.sim.checkpoint.capture_seconds]
-    engine_check: none
-    parity_case: none
-    used_by: [level2]
-    owner: "#3925"
+    rule: The team with more living players in a capture zone moves its progress. A capture completes only with no defender in the zone.
+    source: engine
+    value: "`CTrigger_CaptureZone::ZoneThink` and `AdjustCaptureSpeed` of the checkpoint mode (server library sha256 5d7fa541, static read). With d players more: 1 + 0.25 x min(d - 1, 5), where 1 is a capture in 30 s. A capturing team loses 0.25 for each enemy in the zone, down to 0. The defenders push a capture back twice as fast, and faster by their number only with no attacker in the zone. The game played the main rows (#4317). Equal numbers or an empty zone hold the progress (mp_cp_deteriorate_time 0). The cache timer restarts. Level 1 runs the same rules, but its stages have nothing to capture."
+    implemented_at: [mapgen.sim.checkpoint.capture_speed]
+    engine_check: tests/sim/test_checkpoint.py::test_the_larger_team_moves_the_progress_of_a_zone
+    parity_case: unguarded
+    used_by: [level1, level2]
+    owner: "#4309"
   - id: round.clock_and_end
     rule: The round clock starts again at each objective. If the clock runs out, the round ends. If no attacker is alive, the attackers lose. Dead defenders do not end the round.
     source: engine
-    value: "`mp_roundtime` for each objective: the game default is 210 s, and the servers and the simulator use 900 s. A counterattack has its own clock (row `round.counterattack`). The capture of the last objective wins the round for the attackers. A round that the clock ends has the outcome `time_limit`. Level 1 plays the same rules in the stages with respawns."
+    value: "`mp_roundtime` for each objective: the game default is 210 s, and the servers and the simulator use 900 s. A counterattack has its own clock (row `round.counterattack`). `CINSRules_Checkpoint::Advance` sets the whole `mp_roundtime` again (server library sha256 5d7fa541). The capture of the last objective wins the round for the attackers. A round that the clock ends has the outcome `time_limit`. Level 1 plays the same rules in the stages with respawns."
     implemented_at: [mapgen.sim.jaxbatch.JaxCheckpointRules]
-    engine_check: none
+    engine_check: tests/sim/test_checkpoint.py::test_a_capture_just_before_the_clock_runs_out_gives_the_next_objective_a_full_clock
     parity_case: unguarded
     used_by: [level1, level2]
     owner: "#50"
@@ -575,7 +575,7 @@ rows:
     used_by: [level1, level2]
     owner: "#4313"
   - id: round.capture_respawn
-    rule: When a point is taken and the round goes on, the dead of both teams respawn at the next spawns. If a counterattack starts, they respawn at its end.
+    rule: When a point is taken and the round goes on, the dead of both teams respawn at the next spawns. If a counterattack starts, they respawn at its end. At the last point the attackers respawn at its start.
     source: engine
     value: "`CINSRules_Checkpoint::OnPointChangeTeam`, then `Advance` (server library sha256 5d7fa541). The last capture respawns nobody. Level 1 runs the same rules, but its stages have nothing to capture."
     implemented_at: [mapgen.sim.jaxbatch.JaxCheckpointRules]
@@ -613,7 +613,7 @@ rows:
   - id: settings.ranges
     rule: Each game setting has a low, a centre and a high value, and the ends of the range are not all tied to a source.
     source: model_choice
-    value: "ends of `SETTING_RANGES` are model choices, except where a stock server value is cited. Reinforcement waves have no range: checkpoint has none (`round.no_waves`)"
+    value: "ends of `SETTING_RANGES` are model choices, except where a stock server value is cited. Reinforcement waves and the chance of a counterattack have no range: the engine sets them (`round.no_waves`, `round.counterattack`)"
     implemented_at: [mapgen.sim.settings.SETTING_RANGES]
     engine_check: none
     parity_case: unguarded
@@ -1458,9 +1458,9 @@ rows:
     used_by: [level0]
     owner: "#50: signed as later"
   - id: damage.bot_scale
-    rule: "The game scales damage taken by bots (server default 0.25). The simulator plays a skill knob instead, with the default 1, so bots learn one damage model."
+    rule: "`bot_damage` scales the damage that bots do to people (engine default 1). It acts only in single-player modes, so in checkpoint bots do full damage. The simulator plays a skill knob instead, with the default 1."
     source: model_choice
-    value: "skill knob `damage.bot_scale`, default 1, on the damage the level 0 target's round takes from the learner. Training always uses 1. The server's scale is never read into training. Owner decision in the 7832073312 comment on #50."
+    value: "skill knob `damage.bot_scale`, default 1, on the damage the level 0 target's round takes from the learner. Training always uses 1. The server's scale is never read into training. The rule of the game is a static read of the server library, not tested in the game yet. Owner decision in the 7832073312 comment on #50."
     implemented_at: [mapgen.sim.skillknobs.SkillOverrides]
     engine_check: none
     parity_case: none

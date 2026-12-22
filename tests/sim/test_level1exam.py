@@ -179,17 +179,22 @@ def test_a_policy_no_stronger_than_the_warm_start_does_not_pass() -> None:
     assert not report["passed"]
 
 
+def test_the_damage_of_bots_is_no_setting_to_sweep() -> None:
+    # The game reads `bot_damage` in single-player modes only.
+    assert "bot_damage" not in level1exam.LISTED_SETTINGS
+
+
 def test_listed_settings_without_a_range_are_reported_not_swept_and_do_not_fail() -> None:
     plan, skipped = level1exam.sweep_plan(CONFIG)
     assert plan == ("capture_time",)
     assert skipped == {}
-    listed = {n: (n, False) for n in ("bot_damage", "respawn_delay")}
+    listed = {n: (n, False) for n in ("resupply_delay", "respawn_delay")}
     listed["respawn_delay"] = ("capture_time", True)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(level1exam, "LISTED_SETTINGS", listed)
         plan, skipped = level1exam.sweep_plan(CONFIG)
     assert plan == ()
-    assert skipped == {"bot_damage": "no range yet", "respawn_delay": "off in this stage"}
+    assert skipped == {"resupply_delay": "no range yet", "respawn_delay": "off in this stage"}
     report = _load(_synthetic(1.0))
     report["sweeps"] = {"points": {}, "not_swept": skipped}
     assert level1exam.pass_rules(report, 2.0)["sweeps_stay_sensible"]

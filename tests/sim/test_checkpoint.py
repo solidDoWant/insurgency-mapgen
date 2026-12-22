@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -13,21 +12,23 @@ import numpy as np
 import pytest
 
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.checkpoint import CheckpointRules, capture_seconds
+from mapgen.sim.checkpoint import CheckpointRules, capture_speed, counterattack_odds
 from mapgen.sim.constants import TICK
 from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.settings import OWNER_SERVER, ROUND_SERVER, GameSettings, SettingsError, TrainingWaves, profile
 from tests.sim.support import BACKENDS, checkpoint_rules, new_batch, with_rays_like_nav
 
-# The game's own numbers of a checkpoint round, measured with puppets: name -> value.
-GOLDEN = {
+ATTACK, DEFEND = 2, 3
+# What the server library does, read from its code (`tests/fixtures/engine_golden.json`).
+_GOLDEN = json.loads((Path(__file__).parent.parent / "fixtures" / "engine_golden.json").read_text())
+READS: dict[str, Any] = {r["name"]: r["expected"] for r in _GOLDEN["static_reads"]}
+# What puppets measured in the running game in a checkpoint round: name -> value.
+GOLDEN: dict[str, Any] = {
     v["name"].removeprefix("round_rules."): v["expected"]
-    for v in json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text())["values"]
+    for v in _GOLDEN["values"]
     if v["name"].startswith("round_rules.")
 }
-
-ATTACK, DEFEND = 2, 3
 
 
 def _area(i: int) -> SimArea:
@@ -113,27 +114,61 @@ def _outcome(batch: Any, rules: Any) -> dict[str, object]:
 
 
 @pytest.mark.parametrize(
-    ("attackers", "seconds"),
-    [(1, 30.0), (2, 24.0), (3, 20.0), (4, 30 / 1.75), (5, 15.0), (6, 15.0), (9, 15.0)],
+    ("attackers", "defenders", "speed"),
+    [
+        *[tuple(row) for row in READS["round.capture_speed"]],
+        *[(9, 0, 2.25), (1, 1, 0.0), (0, 0, 0.0)],
+        # Defenders push the progress back twice as fast, and more of them help only with no attacker in the zone.
+        *[(0, 3, -3.0), (1, 4, -2.0)],
+    ],
 )
+def test_the_larger_team_moves_the_progress_of_a_zone(attackers: int, defenders: int, speed: float) -> None:
+    assert float(capture_speed(attackers, defenders, True, (0.25, 5, 2.0))) == pytest.approx(speed)
+
+
+@pytest.mark.parametrize(
+    ("defenders", "attackers", "speed"),
+    [(1, 0, 2.0), (6, 0, 4.5), (3, 1, 1.0), (5, 4, 0.0), (0, 1, -1.0), (0, 3, -1.5), (1, 3, -1.0)],
+)
+def test_in_a_counterattack_the_defenders_are_the_capturing_team(defenders: int, attackers: int, speed: float) -> None:
+    assert float(capture_speed(defenders, attackers, False, (0.25, 5, 2.0))) == pytest.approx(speed)
+
+
+@pytest.mark.parametrize(("attackers", "seconds"), [(1, 30.0), (6, 13.4)])
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_capture_time_follows_the_number_of_attackers_up_to_the_cap(
-    backend: str, attackers: int, seconds: float
-) -> None:
-    assert capture_seconds(attackers) == pytest.approx(seconds)
-    sim = _map(("capture_zone",))
-    batch, rules = _play(sim, _agents(attackers), backend=backend)
+def test_more_attackers_take_an_empty_zone_faster(backend: str, attackers: int, seconds: float) -> None:
+    batch, rules = _play(_map(("capture_zone",)), _agents(attackers), backend=backend)
     result = _outcome(batch, rules)
     assert result["outcome"] == "attackers_win"
     assert result["ended_at"] == pytest.approx(seconds, abs=TICK)
 
 
-def test_a_defender_in_the_zone_blocks_the_capture_and_the_round_runs_to_the_time_limit() -> None:
-    batch, rules = _play(_map(("capture_zone",)), _agents(2, 1, defend_at=3), limit=60.0)
-    result = _outcome(batch, rules)
-    assert result["stages_done"] == [None]
-    assert result["outcome"] == "time_limit"
-    assert result["ended_at"] == pytest.approx(60.0, abs=TICK)
+@pytest.mark.parametrize(("name", "attackers"), [("solo", 1), ("five", 5), ("six", 6)])
+def test_a_capture_takes_as_long_as_the_game_measured(name: str, attackers: int) -> None:
+    # The measurement logged the progress every 0.1 s, from the first log line after the entry.
+    speed = float(capture_speed(attackers, 0, True, (0.25, 5, 2.0)))
+    assert ROUND_SERVER.capture_time / speed == pytest.approx(GOLDEN[f"{name}.captured"], abs=0.2)
+
+
+def test_a_full_zone_is_taken_when_the_last_defender_in_it_dies() -> None:
+    # Three attackers against one defender: full after 30 s, but the defender still stands in it.
+    batch, rules = _play(_map(("capture_zone",)), _agents(3, 1, defend_at=3), hooks=(_kill_at(40.0, 3),), limit=60.0)
+    assert _outcome(batch, rules)["ended_at"] == pytest.approx(40.0, abs=TICK)
+    batch, rules = _play(_map(("capture_zone",)), _agents(3, 1, defend_at=3), limit=29.5)
+    assert 0.97 < float(batch.state["objective_progress"][0]) < 1.0
+
+
+def test_five_attackers_against_four_defenders_make_no_progress() -> None:
+    batch, rules = _play(_map(("capture_zone",)), _agents(5, 4, defend_at=3), limit=60.0)
+    assert _outcome(batch, rules)["outcome"] == "time_limit"
+    assert float(batch.state["objective_progress"][0]) == 0.0
+
+
+def test_a_defender_alone_in_the_zone_pushes_the_progress_back() -> None:
+    # 15 s of capture, 5 s of a defender alone (10 s of it are lost), then 25 s more.
+    hooks = (_place_attacker(15.0, 2), _place_defender(15.0, 3), _place_defender(20.0, 8), _place_attacker(20.0, 3))
+    batch, rules = _play(_map(("capture_zone",)), _agents(1, 1), hooks=hooks, limit=60.0)
+    assert _outcome(batch, rules)["ended_at"] == pytest.approx(45.0, abs=3 * TICK)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -296,21 +331,22 @@ def test_a_capture_brings_back_the_dead_of_both_teams_at_the_next_spawns(kind: s
 
 
 def test_the_dead_wait_for_the_end_of_a_counterattack() -> None:
-    settings = _counter(counterattack_delay=12.0, counterattack_duration=20.0)
-    # Captured at 28.8 s; the counterattack ends 32 s later.
+    settings = _counter(counterattack_delay=12.0, counterattack_duration=32.0)
+    # Captured at 28.8 s; the counterattack ends 32 s later. Its wave brings back a defender, not the attacker.
     during = _taken_with_two_dead(settings, 60.0)
-    assert during.alive[0].tolist() == [True, False, True, False]
+    assert during.alive[0].tolist() == [True, False, True, True]
     after = _taken_with_two_dead(settings, 61.5)
     assert after.alive[0].tolist() == [True] * 4
-    assert after.area_ids[0].tolist() == [3, 2, 8, 7]
+    # The wave used the spawns of the captured stage, the attacker those of the next one.
+    assert after.area_ids[0].tolist() == [3, 2, 8, 8]
 
 
 def test_an_attack_team_that_dies_out_as_a_counterattack_ends_loses() -> None:
-    settings = _counter(counterattack_delay=12.0, counterattack_duration=20.0)
+    settings = _counter(counterattack_delay=12.0, counterattack_duration=32.0)
     batch, rules = _play(_map(), _agents(1, 1), settings, limit=80.0)
     taken: Any = _outcome(batch, rules)["stages_done"]
     # The attacker dies in the very tick in which the counterattack ends and the stage moves on.
-    end = taken[0] + 12.0 + 20.0
+    end = taken[0] + 32.0
     batch, rules = _play(_map(), _agents(1, 1), settings, hooks=(_kill_at(end, 0),), limit=80.0)
     result = _outcome(batch, rules)
     assert result["stage"] == 1
@@ -324,7 +360,9 @@ def test_the_last_capture_brings_nobody_back() -> None:
     assert batch.alive[0].tolist() == [True, False, True, False]
 
 
-@pytest.mark.parametrize(("health", "healed"), [(40.0, GOLDEN["heal.health_after"]), (41.0, 70.0), (100.0, 100.0)])
+@pytest.mark.parametrize(
+    ("health", "healed"), [*[(float(h), v) for h, v in READS["round.capture_heal"].items()], (100.0, 100.0)]
+)
 @pytest.mark.parametrize("settings", ["plain", "counterattack"])
 def test_a_capture_gives_living_attackers_half_of_their_missing_health(
     settings: str, health: float, healed: float
@@ -350,29 +388,103 @@ def test_counterattacks_are_off_in_the_default_profile(backend: str) -> None:
     assert result["stages_done"][0] == pytest.approx(30.0, abs=TICK)  # ty: ignore[not-subscriptable]
 
 
-def test_a_held_zone_ends_the_counterattack_after_its_duration_and_the_stage_advances() -> None:
-    settings = _counter(counterattack_delay=12.0, counterattack_duration=20.0)
-    batch, rules = _play(_map(), _agents(1, 1, defend_at=3), settings, limit=200.0)
-    # A defender stands in the zone: the attacker cannot capture, so stage 0 never ends.
-    assert _outcome(batch, rules)["stage"] == 0
-    batch, rules = _play(_map(), _agents(1, 1), settings, limit=200.0)
-    result = _outcome(batch, rules)
-    assert result["stages_done"][0] == pytest.approx(30.0, abs=TICK)  # ty: ignore[not-subscriptable]
+def _after_the_capture(
+    kinds: int, *killed: float, until: float, players: tuple[int, int] = (1, 1), **changes: Any
+) -> Any:
+    """The batch and result `until` seconds after a capture that starts a counterattack on the first of `kinds` zones.
+    Every defender dies `killed` seconds after the capture."""
+    sim, agents = _map(("capture_zone",) * kinds), _agents(*players)
+    batch, rules = _play(sim, agents, _counter(**changes), limit=31.0)
+    taken: Any = _outcome(batch, rules)["stages_done"]
+    defenders = range(players[0], sum(players))
+    hooks = tuple(_kill_at(taken[0] + t, d) for t in killed for d in defenders)
+    batch, rules = _play(sim, agents, _counter(**changes), hooks=hooks, limit=taken[0] + until)
+    return batch, _outcome(batch, rules)
+
+
+def test_a_held_ordinary_zone_ends_its_counterattack_at_the_read_time() -> None:
+    end = READS["round.counterattack.ordinary"]["end"]
+    assert _after_the_capture(2, until=end - 0.2)[1]["stage"] == 0
+    assert _after_the_capture(2, until=end + 0.2)[1]["stage"] == 1
+
+
+def test_a_counterattack_ends_early_when_its_wave_is_dead() -> None:
+    times = READS["round.counterattack.ordinary"]
+    (wave,), early = times["waves"], times["early_end"]
+    assert not _after_the_capture(2, 5.0, until=wave - 0.2)[0].alive[0, 1]
+    assert _after_the_capture(2, 5.0, until=wave + 0.2)[0].alive[0, 1]
+    assert _after_the_capture(2, 5.0, wave + 3.0, until=early - 0.2)[1]["stage"] == 0
+    batch, result = _after_the_capture(2, 5.0, wave + 3.0, until=early + 0.2)
     assert result["stage"] == 1
-    # Stage 1 is the last: its capture needs the attacker to walk there; the stage moved on at 30 + 12 + 20.
-    assert result["ended_at"] == pytest.approx(200.0, abs=TICK)
+    assert batch.alive[0].tolist() == [True, True]
+
+
+def test_the_last_counterattack_has_two_waves_and_ends_early_after_both() -> None:
+    times = READS["round.counterattack.last_point"]
+    first, second = times["waves"]
+    assert not _after_the_capture(1, 5.0, until=first - 0.2)[0].alive[0, 1]
+    assert _after_the_capture(1, 5.0, until=first + 0.2)[0].alive[0, 1]
+    assert not _after_the_capture(1, 5.0, 30.0, until=second - 0.2)[0].alive[0, 1]
+    assert _after_the_capture(1, 5.0, 30.0, until=second + 0.2)[0].alive[0, 1]
+    for killed, end in (((5.0, 30.0, second + 1.0), times["early_end"]), ((), times["end"])):
+        _, result = _after_the_capture(1, *killed, until=130.0)
+        assert result["outcome"] == "attackers_win"
+        assert result["ended_at"] - result["stages_done"][0] == pytest.approx(end, abs=TICK)
+
+
+def test_a_wave_is_smaller_when_attackers_are_dead_and_never_larger_than_the_dead() -> None:
+    def alive_after_the_wave(dead_attackers: int, dead_defenders: int) -> int:
+        dead = (*range(1, 1 + dead_attackers), *range(4, 4 + dead_defenders))
+        # Four attackers take the zone at 17.2 s, so the wave comes at 29.2 s.
+        hooks = tuple(_kill_at(20.0, a) for a in dead)
+        batch, _ = _play(_map(), _agents(4, 10), _counter(), hooks=hooks, limit=31.0)
+        assert batch.alive[0, :4].sum() == 4 - dead_attackers
+        return int(batch.alive[0, 4:].sum())
+
+    size = READS["round.counterattack.wave_size"]
+    # Of a team of 10: all of it with every attacker alive, 5.875 of it with one of four alive.
+    assert alive_after_the_wave(0, 10) == 10
+    assert alive_after_the_wave(3, 10) == int(10 * (size["base"] + size["per_share_of_attackers_alive"] / 4)) == 5
+    assert alive_after_the_wave(3, 2) == 10
+
+
+def test_dead_attackers_come_back_at_the_start_of_the_last_counterattack() -> None:
+    batch = _taken_with_two_dead(_counter(), 30.0, ("capture_zone",))
+    assert batch.alive[0].tolist() == [True, True, True, False]
+    assert batch.area_ids[0, 1] == 1
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_a_counterattack_waits_for_its_delay_before_the_defenders_can_retake_the_zone(backend: str) -> None:
-    settings = _counter(counterattack_delay=12.0, counterattack_duration=65.0)
-    # The attacker leaves the zone right after the capture, so the defender walks in and retakes it.
-    hooks = (_place_attacker(31.0, 1), _place_defender(31.5, 3))
-    batch, rules = _play(_map(), _agents(1, 1), settings, hooks=hooks, limit=200.0, backend=backend)
+def test_the_defenders_can_retake_the_zone_from_the_first_second(backend: str) -> None:
+    # The attacker leaves the zone 1 s after the capture and the defender walks in: twice as fast as 30 s.
+    hooks = (_place_attacker(31.0, 1), _place_defender(31.0, 3))
+    batch, rules = _play(_map(), _agents(1, 1), _counter(), hooks=hooks, limit=200.0, backend=backend)
     result = _outcome(batch, rules)
-    # Delay 12 s, then twice as fast as 30 s with one defender: 15 s.
     assert result["outcome"] == "defenders_win"
-    assert result["ended_at"] == pytest.approx(30.0 + 12.0 + 15.0, abs=2 * TICK)
+    assert result["ended_at"] == pytest.approx(31.0 + 15.0, abs=2 * TICK)
+
+
+@pytest.mark.parametrize(
+    ("alive", "attackers", "chance"),
+    [*[tuple(row) for row in READS["round.counterattack.chance"]], (2, 6, 2 / 7), (2, 2, 1.0)],
+)
+def test_the_chance_of_a_counterattack_falls_with_the_dead_attackers(alive: int, attackers: int, chance: float) -> None:
+    assert counterattack_odds(alive, attackers) == pytest.approx(chance)
+
+
+def test_a_capture_draws_the_counterattack_from_the_attackers_alive() -> None:
+    def share(dead: int, **changes: Any) -> float:
+        settings = replace(_counter(**changes), counterattack_always=False)
+        hooks = tuple(_kill_at(1.0, a) for a in range(dead))
+        batch, _ = _play(_map(), _agents(6, 1), settings, hooks=hooks, rounds=400, limit=31.0)
+        assert (np.asarray(batch.state["stages_done"]) == 1).all()
+        return float(np.asarray(batch.state["counterattack"]).mean())
+
+    # Four standard deviations of 400 draws are 0.07 and 0.1.
+    assert share(0) == pytest.approx(6 / 7, abs=0.07)
+    assert share(3) == pytest.approx(3 / 7, abs=0.1)
+    assert share(5) == 0.0
+    assert share(5, counterattack_chance=1.0) == 1.0
 
 
 def _place_attacker(time: float, area: int) -> Callable[..., None]:
@@ -389,14 +501,6 @@ def _place_defender(time: float, area: int) -> Callable[..., None]:
             batch.place(np.array([[False, True]]), np.array([[0, area]]))
 
     return hook
-
-
-def test_the_last_stage_uses_the_finale_counterattack_timing() -> None:
-    settings = _counter(counterattack_delay=1.0, counterattack_delay_finale=20.0, counterattack_duration_finale=40.0)
-    batch, rules = _play(_map(("capture_zone",)), _agents(1, 1), settings, limit=200.0)
-    result = _outcome(batch, rules)
-    assert result["outcome"] == "attackers_win"
-    assert result["ended_at"] == pytest.approx(30.0 + 20.0 + 40.0, abs=2 * TICK)
 
 
 def test_a_cache_has_no_counterattack() -> None:
@@ -436,7 +540,7 @@ def test_a_capture_just_before_the_clock_runs_out_gives_the_next_objective_a_ful
     result = _outcome(batch, rules)
     assert result["stages_done"][0] == pytest.approx(30.0, abs=TICK)  # ty: ignore[not-subscriptable]
     assert result["outcome"] == "time_limit"
-    assert result["ended_at"] == pytest.approx(30.0 + 31.0, abs=TICK)
+    assert result["ended_at"] == pytest.approx(30.0 + 31.0 * READS["round.clock.next_objective"], abs=TICK)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -449,7 +553,7 @@ def test_a_counterattack_runs_on_its_own_clock_and_the_next_objective_gets_a_ful
     result = _outcome(batch, rules)
     assert result["stage"] == 1
     assert result["outcome"] == "time_limit"
-    assert result["ended_at"] == pytest.approx(30.0 + 12.0 + 40.0 + 31.0, abs=2 * TICK)
+    assert result["ended_at"] == pytest.approx(30.0 + 40.0 + 31.0, abs=2 * TICK)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -460,13 +564,13 @@ def test_a_counterattack_ends_on_time_when_its_clock_runs_out_first(backend: str
     result = _outcome(batch, rules)
     assert result["stage"] == 0
     assert result["outcome"] == "time_limit"
-    assert result["ended_at"] == pytest.approx(30.0 + 12.0 + 40.0 - 5.0, abs=2 * TICK)
+    assert result["ended_at"] == pytest.approx(30.0 + 40.0 - 5.0, abs=2 * TICK)
 
 
 def test_the_batch_limit_fits_a_full_clock_and_a_counterattack_for_each_objective() -> None:
     assert CheckpointRules(_map(), ROUND_SERVER).time_limit == 2 * 900.0
     settings = _counter(counterattack_delay_finale=20.0, counterattack_duration_finale=120.0)
-    assert CheckpointRules(_map(), settings).time_limit == 2 * (900.0 + 20.0 + 120.0 + 10.0)
+    assert CheckpointRules(_map(), settings).time_limit == 2 * (900.0 + 120.0 + 10.0)
 
 
 def test_the_default_round_time_is_the_round_server_value() -> None:
@@ -514,7 +618,3 @@ def test_rule_results_are_the_same_bytes_on_every_run() -> None:
     first = run()
     assert first == run()
     assert json.loads(first)["schema"] == {"name": "sim_checkpoint", "version": 1}
-
-
-def test_capture_seconds_of_nobody_is_infinite() -> None:
-    assert math.isinf(capture_seconds(0))

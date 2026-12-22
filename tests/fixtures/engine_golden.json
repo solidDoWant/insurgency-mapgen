@@ -4460,6 +4460,156 @@
       "unit": "units/s"
     },
     {
+      "name": "round.capture_heal",
+      "expected": {
+        "40": 70,
+        "41": 70
+      },
+      "source": "server_library",
+      "key": "CINSRules_Checkpoint::OnPointChangeTeam",
+      "note": "Health of a living player of the capturing team before and after a capture: half of the missing health, in whole points."
+    },
+    {
+      "name": "round.capture_speed",
+      "expected": [
+        [
+          6,
+          0,
+          2.25
+        ],
+        [
+          5,
+          0,
+          2.0
+        ],
+        [
+          2,
+          0,
+          1.25
+        ],
+        [
+          1,
+          0,
+          1.0
+        ],
+        [
+          2,
+          1,
+          0.75
+        ],
+        [
+          3,
+          1,
+          1.0
+        ],
+        [
+          6,
+          1,
+          1.75
+        ],
+        [
+          3,
+          2,
+          0.5
+        ],
+        [
+          5,
+          4,
+          0.0
+        ],
+        [
+          0,
+          1,
+          -2.0
+        ],
+        [
+          1,
+          2,
+          -2.0
+        ]
+      ],
+      "source": "server_library",
+      "key": "CTrigger_CaptureZone::ZoneThink, CINSRules_Checkpoint::AdjustCaptureSpeed",
+      "note": "Rows of attackers and defenders in the zone and the speed of the capture, with the stock cvars; speed 1 takes mp_cp_capture_time (30 s). A negative speed takes progress away. Static read of the functions' code. The game played the rows of 1, 5 and 6 attackers alone, 3 against 1, 1 defender alone and 1 against 2 (issue 4317)."
+    },
+    {
+      "name": "round.clock.next_objective",
+      "expected": 1.0,
+      "source": "server_library",
+      "key": "CINSRules_Checkpoint::Advance",
+      "note": "The share of mp_roundtime on the clock when the next objective begins: Advance calls SetRoundTime with the whole cvar."
+    },
+    {
+      "name": "round.counterattack.chance",
+      "expected": [
+        [
+          6,
+          6,
+          0.8571428571428571
+        ],
+        [
+          3,
+          6,
+          0.42857142857142855
+        ],
+        [
+          1,
+          6,
+          0.0
+        ],
+        [
+          0,
+          6,
+          0.0
+        ],
+        [
+          1,
+          1,
+          0.5
+        ]
+      ],
+      "source": "server_library",
+      "key": "CINSRules_Checkpoint::ShouldStartCounterWave, CounterWaveStarted, Think",
+      "note": "Rows of attackers alive, attackers, and the chance that a capture starts a counterattack. A draw from 1 to 1.25 x attackers, rounded down, must not be above the attackers alive."
+    },
+    {
+      "name": "round.counterattack.last_point",
+      "expected": {
+        "end": 120,
+        "waves": [
+          20,
+          80
+        ],
+        "early_end": 90
+      },
+      "source": "server_library",
+      "key": "CINSRules_Checkpoint::ShouldStartCounterWave, CounterWaveStarted, Think",
+      "note": "Seconds from the capture, with the stock cvars. early_end as for an ordinary point."
+    },
+    {
+      "name": "round.counterattack.ordinary",
+      "expected": {
+        "end": 65,
+        "waves": [
+          12
+        ],
+        "early_end": 22
+      },
+      "source": "server_library",
+      "key": "CINSRules_Checkpoint::ShouldStartCounterWave, CounterWaveStarted, Think",
+      "note": "Seconds from the capture, with the stock cvars. early_end is the first time at which it can end, when no defender is alive and all waves are out."
+    },
+    {
+      "name": "round.counterattack.wave_size",
+      "expected": {
+        "base": 0.45,
+        "per_share_of_attackers_alive": 0.55
+      },
+      "source": "server_library",
+      "key": "CINSRules_Checkpoint::ShouldStartCounterWave, CounterWaveStarted, Think",
+      "note": "A wave is the team quota times base + per_share x share of the attackers alive, at most the dead defenders."
+    },
+    {
       "name": "smoke.fade",
       "expected": 5.0,
       "source": "server_library",

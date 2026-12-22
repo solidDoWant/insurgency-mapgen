@@ -114,6 +114,11 @@ def test_in_a_stage_with_objectives_the_dead_come_back_when_the_point_is_taken_a
         env.tick()
     assert not np.asarray(env.batch.state["alive"])[:, [1, 3]].any()
     assert (np.asarray(env.batch.state["stage"]) == 0).all()
+    # A capture needs an attacker in the zone and no defender: attacker 0 walked on, and the other defenders fell to it.
+    env.batch.place(np.array([[True] + [False] * 5] * 2), np.full((2, 6), zone))
+    down = np.array(env.batch.state["alive"])
+    down[:, [4, 5]] = False
+    env.batch.state["alive"] = down
     index = env.batch.hooks.index(env.rules)
     env.batch.hook_state[index]["progress"] = np.full(2, 0.9999, np.float32)
     stood = np.array(env.batch.positions)

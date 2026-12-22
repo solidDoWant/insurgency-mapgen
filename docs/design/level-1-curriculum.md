@@ -174,7 +174,7 @@ The observation of one bot at one decision step has fixed-size parts. Positions 
 | Loadout | weapon class (one-hot), rate of fire, accuracy class, effective range, magazine size, optics, armour, explosives held by kind | 18 |
 | Level 0 state | the bot's own, all known to it: ground speed / 170; stance, and whether a change is under way; weapon raised or lowered, and seconds until raised; reloading, and its own estimate of the seconds left; primitive kind, under way or done, and seconds of hold left; throw under way; `pickup_status` (none, under way, done, not found); the conflict flag (kept, changed, dropped) and the 36-wide row one-hot (35 rows, sized for the launcher rows level 1 will add; the last five are held and change nothing yet). The rows are those of `level0order.py`, and the masks are those of `level1heads.head_masks`. None of these reads an enemy or the true ammo count; each is listed in `observation_sources`, so the leak test covers it. | reserved: set when the observation is built; the row one-hot alone is 36 wide |
 | Knobs | the bot's own level-0 skill knobs (item 10) | 4 |
-| Server settings | the sampled settings of item 11 that change level 1 (friendly fire, `bot_damage`, respawn delay, resupply delay and penalty) | 6 |
+| Server settings | the sampled settings of item 11 that change level 1 (friendly fire, respawn delay, resupply delay and penalty) | 6 |
 | Goal | kind (one-hot over the four goals), the centre of X, the urgency, the next 3 waypoints of the route (the route of the order, else the shortest nav path to X), the watch point and its flag, time since the order started | 17; with `Level1Config.contract`: + urgency, watch and flag (reserved) |
 | Utility order | kind (one-hot), the relative centre of Y, the age of the order | with `Level1Config.contract` |
 | Kit and items | resupply-zone flag, seconds until the resupply is ready, the budget, a kit-change flag, the allowed-item summary of the class, up to 4 known dropped items (position, seconds since seen, in sight, kind, class, fill, grenade kind and count, not found). Never an item id. | reserved |
@@ -366,7 +366,7 @@ The exam also reports the exam observations (below) at each setting. They are in
 
 ### Server-settings sweeps
 
-The exam sweeps the item-11 settings that level 1 sees: the damage factor for teammates (`mp_friendlyfire_damage`), `bot_damage`, the respawn delay and the resupply delay and penalty. The respawn and resupply settings apply to the respawn stage only. Each numeric setting plays the low end, the centre and the high end of its range. Each switch plays on and off. The other settings stay at the centre.
+The exam sweeps the item-11 settings that level 1 sees: the damage factor for teammates (`mp_friendlyfire_damage`), the respawn delay and the resupply delay and penalty. The respawn and resupply settings apply to the respawn stage only. Each numeric setting plays the low end, the centre and the high end of its range. Each switch plays on and off. The other settings stay at the centre.
 
 Two rule checks apply at the sweep points:
 
