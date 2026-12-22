@@ -1681,7 +1681,9 @@ class Level0Hook:
     def _charge_places(batch: JaxBatch, core: State, players: Any) -> ChargePlaces:
         """Where each of `players` can plant a charge and where its own lies (`mapgen.sim.jaxexplosives`)."""
         names = ("can_plant", "plant_point", "charge_lies", "charge_point")
-        return ChargePlaces(batch._eyes(core)[players], *(core[name][players] for name in names))
+        return ChargePlaces(
+            batch._eyes(core)[players], core["positions"][players], *(core[name][players] for name in names)
+        )
 
     def _orders(self, state: Any, own: State) -> Order:
         """The learners' orders this tick: level 1's intents, and with `pickups` its pickup orders."""

@@ -128,6 +128,7 @@ class ChargePlaces(NamedTuple):
     """One bot's charge as `with_charge` reads it."""
 
     eye: Any  # 3
+    feet: Any  # 3
     can_plant: Any  # it can plant a charge where it stands, on the surface at `plant_point`
     plant_point: Any  # 3
     lies: Any  # its charge lies and is not set off, at `charge_point`
@@ -591,7 +592,8 @@ def with_charge(order: Any, at: ChargePlaces) -> Any:
         take_back=take,
         aim_at=_pick(near, -1, order.aim_at),
         has_aim_point=_pick(near, True, order.has_aim_point),
-        aim_point=_pick(near, point, order.aim_point),
+        # The motor turns the view as seen from the feet (`item_aim_point`).
+        aim_point=_pick(near, point - (at.eye - at.feet), order.aim_point),
         move_to=_pick(either, -1, order.move_to),
         has_move_point=_pick(either, ~near, order.has_move_point),
         move_point=_pick(either, point, order.move_point),

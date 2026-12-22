@@ -375,7 +375,8 @@ def _throws(params: Any, asked: Asked, own: Any, order: Any) -> tuple[Any, Any]:
         plant=asked.plants,
         take_back=jnp.bool_(False),
         has_aim_point=asked.plants,
-        aim_point=jnp.asarray([world.EDGE, 0.0, EYE_HEIGHT], jnp.float32),
+        # Straight ahead: the motor turns the view as seen from the feet.
+        aim_point=jnp.asarray([world.EDGE, 0.0, 0.0], jnp.float32),
         crouch=jnp.bool_(False),
         move_to=jnp.int32(-1),
         has_move_point=jnp.bool_(False),
