@@ -29,7 +29,16 @@ import jax.numpy as jnp
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim.guns import DRAW_SECONDS
 from mapgen.sim.jaxdrops import ITEM_CENTRE_HEIGHT, PICKUP_RANGE
-from mapgen.sim.jaxmotor import FIRE_BURST, FIRE_SEMI, NO_PRIMITIVE, PIE_CORNER, SLACK, SLIDE_MIN_SPRINT, IntentArrays
+from mapgen.sim.jaxmotor import (
+    FIRE_BURST,
+    FIRE_SEMI,
+    NO_PRIMITIVE,
+    PIE_CORNER,
+    SLACK,
+    SLIDE_MIN_SPRINT,
+    IntentArrays,
+    sighted_speed,
+)
 from mapgen.sim.limits import SPRINT_ABOVE
 from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, PRONE_SPEED, RUN_SPEED, WALK_SPEED
 
@@ -98,6 +107,9 @@ class Order(NamedTuple):
     prone: Any = None
     # The bot's bipod is ordered down (`mapgen.sim.bipod`); None (no leaf): no bipod weapon is in play.
     bipod: Any = None
+    # The bot raises its sights (`mapgen.sim.sights`); None (no leaf): no sights in play. The motor applies it; level
+    # 0's network has no output for it.
+    sights: Any = None
 
 
 class OrderContext(NamedTuple):
@@ -144,7 +156,14 @@ def ordered_speed(order: Order) -> Any:
     speed = jnp.where(named, order.speed, RUN_SPEED)
     crouch_gait = jnp.where(named & (order.speed <= WALK_SPEED), CROUCH_WALK_SPEED, CROUCH_RUN_SPEED)
     upright = jnp.where(order.crouch, crouch_gait, speed)
-    return upright if order.prone is None else jnp.where(order.prone, PRONE_SPEED, upright)
+    if order.prone is not None:
+        upright = jnp.where(order.prone, PRONE_SPEED, upright)
+    if order.sights is None:
+        return upright
+    prone = False if order.prone is None else order.prone
+    # A sprint keeps the sights down.
+    aims = order.sights & (order.crouch | prone | (upright <= RUN_SPEED))
+    return jnp.where(aims, sighted_speed(upright, order.crouch, prone), upright)
 
 
 def order_context(
@@ -220,16 +239,17 @@ def order_from_intents(
         fire_mode=intents.fire_mode,
         prone=intents.prone,
         bipod=intents.bipod,
+        sights=intents.sights,
     )
 
 
 def gait_fields(order: Order) -> dict[str, Any]:
     """The intent fields the motor applies from the order and no network decides: the speed cap (NaN: the stance's
-    default), the stance, the fire mode and, where the order has one, the bipod. The one function level 0's own
-    environment and the level-1 hook both read, so a speed or a stance reaches the motor the same way in training
-    and under level 1."""
-    bipod = {} if order.bipod is None else {"bipod": order.bipod}
-    return {"speed": order.speed, "crouch": order.crouch, "fire_mode": order.fire_mode, "prone": order.prone, **bipod}
+    default), the stance, the fire mode and, where the order has them, the bipod and the sights. The one function
+    level 0's own environment and the level-1 hook both read, so a speed or a stance reaches the motor the same way in
+    training and under level 1."""
+    asked = {name: value for name in ("bipod", "sights") if (value := getattr(order, name)) is not None}
+    return {"speed": order.speed, "crouch": order.crouch, "fire_mode": order.fire_mode, "prone": order.prone, **asked}
 
 
 def may_walk(order: Order) -> Any:
@@ -295,6 +315,7 @@ def to_intents(order: Order) -> IntentArrays:
         fire_mode=order.fire_mode,
         prone=order.prone,
         bipod=order.bipod,
+        sights=order.sights,
         use=jnp.asarray(order.has_pickup, jnp.bool_),
     )
 

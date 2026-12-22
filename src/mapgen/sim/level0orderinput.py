@@ -49,8 +49,8 @@ THROW_CHOICES: Final = len(THROW_KINDS) + len(FIRE_KINDS)
 # The columns: has a move point and its offset (4), the speed one-hot with none first (4), crouch, slide and prone (3),
 # has an aim point and its offset (4), fire, the primitive one-hot (4), has a primitive point and its offset (4), its
 # side and hold (2), reload, the throw kind one-hot with none first, has a throw point and its offset (4), has a pickup
-# and its offset (4) and its state one-hot (4), the fire mode one-hot with the weapon's own first (`FIRE_MODES`), and
-# the bipod.
+# and its offset (4) and its state one-hot (4), the fire mode one-hot with the weapon's own first (`FIRE_MODES`), the
+# bipod and the sights.
 ORDER_FEATURES: Final = (
     4
     + (1 + len(SPEEDS))
@@ -66,7 +66,7 @@ ORDER_FEATURES: Final = (
     + 4
     + PICKUP_STATES
     + FIRE_MODES
-    + 1
+    + 2
 )
 
 
@@ -131,7 +131,10 @@ def order_features(order: Order, position: Any, throw_point: Any = None) -> Any:
             _fire_mode_of(order) + 1,
             FIRE_MODES,
         ),
-        jnp.asarray(jnp.zeros_like(order.fire) if order.bipod is None else order.bipod, jnp.float32)[..., None],
+        *(
+            jnp.asarray(jnp.zeros_like(order.fire) if asked is None else asked, jnp.float32)[..., None]
+            for asked in (order.bipod, order.sights)
+        ),
     ]
     return jnp.concatenate(parts, axis=-1).astype(jnp.float32)
 

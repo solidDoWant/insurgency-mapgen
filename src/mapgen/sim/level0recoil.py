@@ -27,7 +27,9 @@ What this model does not settle, with the value used (the design lists them as n
   the curve of the stance (standing, crouched or prone) times the lean part, capped by the max curve, all at the
   carried weight (`recoil_scale`). The engine reads the lean part from the base curve, not from the lean curve. The
   engine blends the curves of two stances during the change between them; here the new stance counts at once. The
-  learner has no iron sights and no stamina, so those parts are 1.
+  stamina is not read, so its part is 1.
+* The raised sights (`mapgen.sim.sights`) multiply the kick by the weapon's own factor, in step with how far they are
+  up. They multiply with a deployed bipod.
 * A deployed bipod (`mapgen.sim.bipod`) multiplies the kick by `RecoilBipodFracByWeight` at the carried weight. Only
   a weapon with a built-in bipod has one: the learner buys no upgrades. The 0.25 s at most that the bipod takes to go
   down is not modelled.
@@ -57,7 +59,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import kit_values, theater_reads, weapon_timings
+from mapgen.sim import kit_values, sights, theater_reads, weapon_timings
 from mapgen.sim.guns import GUNS, TICK_RATE, spread_angles, whole_ticks
 from mapgen.sim.jaxmotor import RoundTurns
 
@@ -161,6 +163,9 @@ class RecoilTable(NamedTuple):
     has_bipod: Any = False  # the weapon has a built-in bipod
     bipod_seconds: Any = (0.0, 0.0)  # how long it takes to go down and to come up, in which the gun does not fire
     spread_pitch: Any = 1.0  # how far it leaves up or down, as a share of `spread` (`mapgen.sim.guns.spread_angles`)
+    sights: Any = 1.0  # what the raised sights multiply the kick by (`mapgen.sim.sights`)
+    has_sights: Any = False
+    sights_seconds: Any = (0.0, 0.0)  # how long they take to go up and to come down
 
 
 class RecoilState(NamedTuple):
@@ -254,6 +259,7 @@ def table_of(
     spread = values.get("ballistics/spread")
     cone, tall = spread_angles(None if spread is None else spread["value"])
     f = jnp.float32
+    aimed = sights.of(weapon, weight)
     return RecoilTable(
         vertical=jnp.asarray(_range(values, "recoil/recoil_vertical_range"), f),
         lateral=jnp.asarray(_range(values, "recoil/recoil_lateral_range"), f),
@@ -272,6 +278,9 @@ def table_of(
         has_bipod=jnp.asarray(has_bipod(weapon)),
         bipod_seconds=jnp.asarray(bipod_seconds(weapon), f),
         spread_pitch=f(tall),
+        sights=f(aimed.kick),
+        has_sights=jnp.asarray(aimed.has),
+        sights_seconds=jnp.asarray((aimed.raise_seconds, aimed.lower_seconds), f),
     )
 
 
@@ -388,9 +397,13 @@ def rounds_off(  # noqa: PLR0917
     )
 
 
-def _kick_scale(table: RecoilTable, *, crouched: Any, prone: Any, speed: Any, lean: Any, deployed: Any) -> Any:
-    """What the shooter's stance, movement and bipod multiply a kick by (None: nothing does)."""
+def _kick_scale(
+    table: RecoilTable, *, crouched: Any, prone: Any, speed: Any, lean: Any, deployed: Any, aimed: Any
+) -> Any:
+    """What the shooter's stance, movement, bipod and sights multiply a kick by (None: nothing does)."""
     factor = None if deployed is None else jnp.where(deployed, table.bipod, 1.0)
+    if aimed is not None:
+        factor = (1.0 if factor is None else factor) * (1.0 + (table.sights - 1.0) * aimed)
     if table.by_weight is None:
         return factor
     return recoil_scale(table.by_weight, crouched, speed, lean, 1.0 if factor is None else factor, prone=prone)
@@ -418,10 +431,11 @@ def kick_between(
     speed: Any = 0.0,
     lean: Any = 0.0,
     deployed: Any = None,
+    aimed: Any = None,
 ) -> Any:
     """`rounds` x 2: how far the kicks of the rounds before it in the same step have turned the view when each round
     leaves (nothing for the first). `key` is that of `after_shots`, so these are the kicks that it applies."""
-    scale = _kick_scale(table, crouched=crouched, prone=prone, speed=speed, lean=lean, deployed=deployed)
+    scale = _kick_scale(table, crouched=crouched, prone=prone, speed=speed, lean=lean, deployed=deployed, aimed=aimed)
     kicks = [_round_kick(table, key, j, scale)[0] for j in range(rounds - 1)]
     return jnp.cumsum(jnp.stack([jnp.zeros(2, jnp.float32), *kicks]), axis=0) * replaced_turn(table.cycle)
 
@@ -438,6 +452,7 @@ def after_shots(
     speed: Any = 0.0,
     lean: Any = 0.0,
     deployed: Any = None,
+    aimed: Any = None,
     first: Any = 0.0,
 ) -> tuple[RecoilState, Any]:
     """The recoil after a step in which the gun fired `shots` rounds, and the yaw and pitch change of the view in it:
@@ -445,9 +460,10 @@ def after_shots(
     end of the step. `first` is the seconds from the start of the step to its first round; the others follow at the
     table's fire cycle.
     `crouched`, `prone`, `speed` (units a second) and `lean` are the shooter's in that step; they count only with
-    `table.by_weight`. `deployed` is whether the shooter's bipod is down (None: it has none)."""
+    `table.by_weight`. `deployed` is whether the shooter's bipod is down (None: it has none) and
+    `aimed` how far its sights are up, from 0 to 1 (None: no sights in play)."""
     pitch, count = st.pitch, st.shots
-    scale = _kick_scale(table, crouched=crouched, prone=prone, speed=speed, lean=lean, deployed=deployed)
+    scale = _kick_scale(table, crouched=crouched, prone=prone, speed=speed, lean=lean, deployed=deployed, aimed=aimed)
     shots = jnp.minimum(shots, MAX_SHOTS)
     fresh = shots > 0
     # What is left of the earlier round's kick plays until the first round of this step replaces it.

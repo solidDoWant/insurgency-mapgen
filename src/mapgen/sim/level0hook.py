@@ -565,6 +565,7 @@ def learner_input(
         picked_kind=picked_kind,
         own_weapon=own_weapon,
         bipod_down=None if motors.bipod_stance is None else motors.bipod_stance >= 0,
+        sights=motors.sights,
         lookahead=lookahead_input(motors.position, motors.position, jnp.zeros(batch, jnp.bool_)),
     )
 

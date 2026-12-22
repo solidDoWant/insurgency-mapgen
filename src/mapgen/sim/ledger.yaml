@@ -1082,7 +1082,7 @@ rows:
   - id: w9.recoil_scale
     rule: "Carried weight, stance, movement and lean scale each round's kick."
     source: theater
-    value: "theater `Recoil*FracByWeight` curves: base, move, stand, crouch, prone and max, always played at the weight of the weapon's class kit. The engine reads the lean part from the base curve. The new stance counts at once (the engine blends the two curves during the change). The learner has no sights and no stamina, so those parts are 1 (the bipod is row `gun.bipod`)."
+    value: "theater `Recoil*FracByWeight` curves: base, move, stand, crouch, prone and max, always played at the weight of the weapon's class kit. The engine reads the lean part from the base curve. The new stance counts at once (the engine blends the two curves during the change). The stamina is not read, so its part is 1 (the bipod is row `gun.bipod`, the sights row `gun.sights_up`)."
     implemented_at: [mapgen.sim.level0recoil.recoil_scale]
     engine_check: tests/sim/test_level0_recoil.py::test_a_round_of_the_m4a1_kicks_by_the_curves_of_the_theater
     parity_case: recoil_prone
@@ -1998,13 +1998,13 @@ rows:
     used_by: [level0]
     owner: "#50: signed as the owner's decision to train across weapons (https://github.com/solidDoWant/insurgency-mapgen/issues/3163#issuecomment-7789462122)"
   - id: gun.sights_up
-    rule: "Sights up is an action: it takes time to raise, slows movement and changes spread and recoil."
-    source: not_modelled
-    value: "not an action. Only the zoom factor of the calibration path exists. In the engine, a sideways step with the sights up is measured at 0.6 of its hip speed in each gait: run 61.2, crouched run 38.8, walk 28.8, crouched walk 16.5 (`sights_speed.side` in `tests/fixtures/engine_golden.json`). A run forward is measured at 102 (`movement.weapon_m4a1.sights`)."
-    implemented_at: []
-    engine_check: none
-    parity_case: none
-    used_by: [level0]
+    rule: "An order raises the sights. That takes the weapon's own time, lowers the top speed, cuts the kick and lifts a crouched eye. The spread and the turn speed stay."
+    source: engine
+    value: "Static read of the server library and the theater (`mapgen.sim.sights`). Up in 0.1 to 0.45 s and down in 0.08 to 0.4 s (0.25 and 0.2 for most weapons). The top speed of every gait and direction is 0.6 of the one from the hip, from the moment the sights start to go up. Measured: 102 forward, and sideways run 61.2, crouched run 38.8, walk 28.8, crouched walk 16.5. The kick is 0.6 of the one from the hip for most weapons and follows how far the sights are up. A crouched eye goes from 44 to 53 units (measured: the game's bots fired 1,854 of 2,197 crouched rounds with sights up from 53). A sprint, a slide, a reload, a change into or out of prone, a crawl of more than 0.25 s, a ladder and a change of the gun force them down; a jump and a lean do not. Played by the learner of level 0 in half of the episodes whose order fires. Not played at levels 1 and 2 yet. The sway and the zoom are on a person's screen only and are left out. Open: whether the head that others see goes up with the eye."
+    implemented_at: [mapgen.sim.sights.of]
+    engine_check: tests/sim/test_level0_sights.py::test_the_sights_slow_every_gait_as_the_game_measured_it
+    parity_case: unguarded
+    used_by: [level0, level1, level2]
     owner: "#4211. #50: the owner signed the row as later on 2026-12-18 (https://github.com/solidDoWant/insurgency-mapgen/issues/3921#issuecomment-7832008583) and on 2026-12-21 parked the action that raises the sights with the full optics model (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7930351500)"
   - id: damage.bot_scale
     rule: "`bot_damage` scales the damage that bots do to people (engine default 1). It acts only in single-player modes, so in checkpoint bots do full damage. The simulator plays a skill knob instead, with the default 1."

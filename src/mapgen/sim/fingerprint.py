@@ -49,7 +49,8 @@ SIDECAR_SUFFIX: Final = ".fingerprint.json"
 # 19: the point of a primitive is the order's aim point (before: the opening, or a point on the peek's line), a pie
 # corner keeps the move point that it goes round, an aim order walks to the next area of its route, and a throw goes to
 # the order's area, not to its aim point.
-ORDER_INTERFACE_VERSION: Final = 19
+# 20: the input holds the sights: ordered, and how far up.
+ORDER_INTERFACE_VERSION: Final = 20
 # The way level 0's environment casts the ray ring; a checkpoint with a ring of another version reads other values.
 RAY_CAST_VERSION: Final = 2
 

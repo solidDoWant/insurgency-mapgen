@@ -151,6 +151,9 @@ LATENCY_STREAM = 0x5F
 BIPOD_STREAM = 0x60
 # The share of the episodes of a stage that fires, with a bipod weapon in hand, whose order wants the bipod down.
 BIPOD_SHARE: Final = 0.25
+# The same for the sights, for every weapon that has any.
+SIGHTS_STREAM = 0x62
+SIGHTS_SHARE: Final = 0.5
 
 jaxcache.configure()
 
@@ -411,6 +414,9 @@ class Level0Config:
     # The lengths of the held gun's upgrades (`Gun.length`: a silencer adds 8 or 12) and the box half width
     # (`WEAPON_HALF_WIDTH`) come on top of it.
     weapon_reach: float = 0.0
+    # The learner raises its sights when its order says so (`mapgen.sim.sights`): `SIGHTS_SHARE` of the episodes of a
+    # stage that fires, with `orders` and a gun. Off: nobody has sights.
+    sights: bool = False
     # The learner has an eye height that follows its stance, which its sight, its exposure and the target's sight of its
     # head use (a crouch the order or a scripted intent asks for). On whenever `orders` is. Off: its eye is always the
     # standing one.
@@ -774,6 +780,8 @@ class Observation(NamedTuple):
     recoil_settled: Any = None
     # With a bipod in play (else None): the learner's bipod is down.
     bipod_down: Any = None
+    # With the sights in play (else None): how far the learner's are up, from 0 to 1.
+    sights: Any = None
     magazines: Any = None  # the carried magazines that hold rounds (the loose rounds of a round-by-round weapon)
     # With `Level0Config.weapon_lowering` (else None): seconds until the weapon can fire again, 0 when it is ready. A
     # positive value is a lowered weapon: the bot sees its own view model down, as a player does.
@@ -852,6 +860,7 @@ def level0_input(obs: Observation) -> level0io.Level0Input:
         lookahead=obs.lookahead,
         prone=obs.prone,
         bipod_down=obs.bipod_down,
+        sights=obs.sights,
     )
 
 
@@ -2208,6 +2217,7 @@ def _gun_observation(state: Level0State) -> dict[str, Any]:
         "trigger_held": state.gun["held"][0],
         "recoil_settled": level0recoil.settled(_recoil_table_of(state), state.recoil),
         "bipod_down": None if state.motors.bipod_stance is None else state.motors.bipod_stance[LEARNER] >= 0,
+        "sights": None if state.motors.sights is None else state.motors.sights[LEARNER],
     }
 
 
@@ -2641,6 +2651,26 @@ def _with_bipod(motors: MotorState, bipod_in_play: bool) -> MotorState:
     )
 
 
+def _sights_in_play(config: Level0Config) -> bool:
+    """Whether the learner can be ordered to raise its sights: the switch, orders and a gun."""
+    return config.sights and config.orders and config.guns != "off"
+
+
+def _with_sights(motors: MotorState, sights_in_play: bool) -> MotorState:
+    """The bots' motor states with their sights down when any are in play, else unchanged."""
+    return motors._replace(sights=jnp.zeros(motors.yaw.shape, jnp.float32)) if sights_in_play else motors
+
+
+def _sights_ready(state: Level0State) -> Any:
+    """Whether the learner's weapon can have its sights up: it has some, and is not reloaded or changed."""
+    ready = _recoil_table_of(state).has_sights.astype(jnp.bool_)
+    if state.gun is None:
+        return ready
+    if "out" in state.gun:
+        ready = ready & ~level0guns.observe_launcher(state.gun)[1]
+    return ready & ~level0guns.observe(_gun_table(state), state.gun)[1]
+
+
 def _bipod_surface(state: Level0State, motor: MotorState, prone: Any) -> jax.Array:
     """Whether the learner can deploy its bipod where it stands (`mapgen.sim.bipod.can_deploy`)."""
     grid = (state.sight_solid, state.sight_origin, state.map_id)
@@ -3039,6 +3069,13 @@ def _under_order(state: Level0State, applied: IntentArrays) -> IntentArrays:
     )
 
 
+def _sights_fields(state: Level0State) -> dict[str, Any]:
+    """The motor's arguments for the learner's sights: how long they take, and whether its hands can raise them."""
+    if state.motors.sights is None:
+        return {}
+    return {"sights_seconds": _recoil_table_of(state).sights_seconds, "sights_ready": _sights_ready(state)}
+
+
 def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
     key, k_lag, k_learner, k_target = jax.random.split(state.key, 4)
     history, applied, lag = _applied(state, action, k_lag)
@@ -3078,9 +3115,12 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         # Only a weapon with a bipod takes the order: going prone deploys with no test of the surface.
         applied = applied._replace(bipod=applied.bipod & _recoil_table_of(state).has_bipod.astype(jnp.bool_))
     if before.bipod_stance is not None:
-        lowering["bipod_surface"] = _bipod_surface(state, before, applied.prone)
-        lowering["bipod_seconds"] = _recoil_table_of(state).bipod_seconds
+        lowering |= {
+            "bipod_surface": _bipod_surface(state, before, applied.prone),
+            "bipod_seconds": _recoil_table_of(state).bipod_seconds,
+        }
         applied = level0order.held_by_bipod(applied, before.bipod_stance, lowering["bipod_surface"])
+    lowering |= _sights_fields(state)
     model = _episode_hits(state)
     if model is not None:
         model = model._replace(facing=body_yaw(target))
@@ -3106,6 +3146,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
             speed=jnp.linalg.norm(state.velocity),
             lean=0.0 if learner.lean is None else learner.lean,
             deployed=None if learner.bipod_stance is None else learner.bipod_stance >= 0,
+            aimed=learner.sights,
         )
         turns = replace(turns, turn=turns.turn + between[np.asarray(turns.round)])
         held = held._replace(punch=turns.turn[0])
@@ -3599,6 +3640,7 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
             speed=jnp.linalg.norm(velocity, axis=-1),
             lean=0.0 if learner.lean is None else learner.lean,
             deployed=None if learner.bipod_stance is None else learner.bipod_stance >= 0,
+            aimed=learner.sights,
             # The gun counts this step's time from its start.
             first=jnp.maximum(gun["shot_at"][0], 0.0),
         )
@@ -4457,20 +4499,23 @@ def _draw(
         slides=jnp.full(batch, config.stage.features.slide, jnp.bool_),
         wall_reach=jnp.full(batch, config.weapon_reach, jnp.float32) if config.weapon_lowering else None,
         map_id=map_id,
-        motors=_with_bipod(
-            _with_crouch(
-                _with_lean(
-                    _with_weapon_lowering(
-                        motors
-                        if config.guns == "off"
-                        else motors._replace(punch=jnp.zeros((batch, 2, 2), jnp.float32)),
-                        config.weapon_lowering,
+        motors=_with_sights(
+            _with_bipod(
+                _with_crouch(
+                    _with_lean(
+                        _with_weapon_lowering(
+                            motors
+                            if config.guns == "off"
+                            else motors._replace(punch=jnp.zeros((batch, 2, 2), jnp.float32)),
+                            config.weapon_lowering,
+                        ),
+                        config.lean,
                     ),
-                    config.lean,
+                    config.crouch or config.orders,
                 ),
-                config.crouch or config.orders,
+                _bipod_in_play(config),
             ),
-            _bipod_in_play(config),
+            _sights_in_play(config),
         ),
         route=route,
         route_arc=arc,
@@ -4690,12 +4735,23 @@ def with_orders(state: Level0State, config: Level0Config, key: jax.Array) -> Lev
     if not config.orders:
         return state
     keys = jax.random.split(jax.random.fold_in(key, ORDER_STREAM), state.step.shape[0])
-    order = level0orderinput.sample_orders(config.order_stage, keys, _placed(state, config))
+    aims = jnp.zeros(state.step.shape[0], jnp.bool_)
+    if _sights_in_play(config) and config.order_stage != "movement":
+        aims = jax.random.uniform(jax.random.fold_in(key, SIGHTS_STREAM), aims.shape) < SIGHTS_SHARE
+        aims = aims & jnp.asarray(_recoil_table_of(state).has_sights, jnp.bool_)
+
+    def ordered(state: Level0State) -> Any:
+        order = level0orderinput.sample_orders(config.order_stage, keys, _placed(state, config))
+        # A sprint keeps the sights down.
+        sprints = level0orderinput.speed_class(order.speed) == len(level0orderinput.SPEEDS)
+        return order._replace(sights=aims & ~sprints) if _sights_in_play(config) else order
+
+    order = ordered(state)
     # The goal lies where the ordered gait reaches in the episode (a walk's is nearer than a run's), and the order
     # that moves to the goal is drawn again for it: the draws are the same, so the speed and stance do not change.
     state = state._replace(order=order, allow_reload_sprint=jnp.full(state.step.shape[0], config.allow_reload_sprint))
     state = state._replace(goal=jax.vmap(_route_point)(state.route, state.route_arc, goal_distance(state)))
-    order = level0orderinput.sample_orders(config.order_stage, keys, _placed(state, config))
+    order = ordered(state)
     if _bipod_in_play(config):
         asked = jax.random.uniform(jax.random.fold_in(key, BIPOD_STREAM), (state.step.shape[0],)) < BIPOD_SHARE
         fires = config.order_stage != "movement"

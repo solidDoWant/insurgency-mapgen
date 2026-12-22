@@ -60,7 +60,9 @@ NOT_NEEDED: Final[dict[str, str]] = {
 }
 
 # Field: what a puppet does instead, because the plugin does not carry the order out yet.
-MISSING: Final[dict[str, str]] = {}
+MISSING: Final[dict[str, str]] = {
+    "sights": "the plugin does not hold the aim button yet; a puppet shoots from the hip",
+}
 
 # Orders of the simulator that are not in its intent, by the place that holds them, and what a puppet does.
 ELSEWHERE: Final[dict[str, str]] = {
@@ -69,5 +71,4 @@ ELSEWHERE: Final[dict[str, str]] = {
     "shouts": "`mapgen.sim.voiceperception`: come with a reload or a throw, without an order",
     "C4 and its detonator": "no order in the intent yet; a puppet places no charge",
     "a throw order for a grenade launcher": "a puppet fires only rockets so; `switch` and `fire` work for all",
-    "sights": "no order in the simulator; a puppet shoots from the hip",
 }

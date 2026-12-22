@@ -27,6 +27,8 @@ falling: true
 ladder_training: true
 # The gun is lowered in a sprint, in a slide and with its muzzle against a wall, and cannot fire until it is up again.
 weapon_lowering: true
+# An order can raise the sights: less kick, a lower top speed and a higher crouched eye.
+sights: true
 # The bot and its target block each other, as players of different teams do.
 bot_collision: true
 # The bot reads the target's armour class off its model, wrong more often from far away.
