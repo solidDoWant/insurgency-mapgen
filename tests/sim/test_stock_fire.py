@@ -1,0 +1,85 @@
+"""A simulated stock bot fires at one attacker, as the game's own bot did in the engine run of `stock_fire.*`."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from mapgen.sim import level2env
+from mapgen.sim.constants import TICK
+from mapgen.sim.jaxbatch import JaxEngagement
+from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env, scripted_commander
+from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
+from tests.sim.support import with_rays_like_nav
+
+ROUNDS = 32
+WATCH = 10.0
+GOLDEN = Path("tests/fixtures/engine_golden.json")
+
+
+def _line(distance: float) -> SimMap:
+    """The bot and the attacker on lit ground, `distance` apart with a free line."""
+
+    def area(number: int, x: float) -> SimArea:
+        corners = ((x - 40, -40.0, 0.0), (x + 40, -40.0, 0.0), (x + 40, 40.0, 0.0), (x - 40, 40.0, 0.0))
+        return SimArea(number, (x, 0.0, 0.0), 0, corners, None, corner_light=(1.0, 1.0, 1.0, 1.0))
+
+    seconds = distance / 220
+    stage = SimStage(
+        0,
+        SimObjective("capture_zone", (0.0, 0.0, 0.0), (1,)),
+        SimZone("a", 2, ((distance, 0.0, 0.0),), (2,)),
+        SimZone("d", 3, ((0.0, 0.0, 0.0),), (1,)),
+    )
+    edges = (SimEdge(1, 2, distance, seconds, "walk"), SimEdge(2, 1, distance, seconds, "walk"))
+    sees = visibility_matrix([1, 2], {1: [2], 2: [1]})
+    return with_rays_like_nav(SimMap("line", 2, (area(1, 0.0), area(2, distance)), edges, sees, (stage,)))
+
+
+@pytest.mark.parametrize("distance", [300, 1000])
+def test_a_stock_bot_hits_as_often_as_the_games_bot_in_the_light(
+    monkeypatch: pytest.MonkeyPatch, distance: int
+) -> None:
+    rows = {v["name"]: v for v in json.loads(GOLDEN.read_text())["values"]}
+    golden = rows[f"stock_fire.bright.{distance}.hits_per_shot"]
+    monkeypatch.setattr(level2env, "defender_weapons", lambda count: ["weapon_aks74u"] * count)
+    config = Level2Config(
+        stage=LEVEL2_STAGES[1], attackers=1, defenders=1, rounds=ROUNDS, stock_defenders=True, time_limit=60.0
+    )
+    env = Level2Env(_line(float(distance)), config, 5)
+    batch = env.batch
+    engagement = next(i for i, hook in enumerate(batch.hooks) if isinstance(hook, JaxEngagement))
+    # The attacker outlives every hit, has no rounds and stays where it is.
+    batch.state["health"] = np.full_like(np.asarray(batch.state["health"]), 1e6)
+    places = np.asarray(batch.state["positions"]).copy()
+    health = np.asarray(batch.state["health"])[:, 0]
+    env.play(scripted_commander(env.sim_map), seconds=1 / 64)
+    # The game's bot had its gun in hand when it saw the attacker.
+    guns = batch.hook_state[engagement]
+    guns["gun_wait"] = np.zeros_like(np.asarray(guns["gun_wait"]))
+    guns["gun_racked"] = np.ones_like(np.asarray(guns["gun_racked"]))
+    shots = hits = 0
+    punch = np.zeros(2)
+    for _ in range(round(WATCH / TICK)):
+        guns = batch.hook_state[engagement]
+        for name in ("gun_clip", "gun_estimate"):
+            rounds = np.array(guns[name])
+            rounds[:, 0] = 0
+            guns[name] = rounds
+        batch.state["positions"] = places.copy()
+        # Nor does the attacker's spawn protect it.
+        batch.state["protected"] = np.zeros_like(np.asarray(batch.state["protected"]))
+        batch.step()
+        now = np.asarray(batch.state["health"])[:, 0]
+        hits += int((health - now > 0.5).sum())
+        health = now
+        shots += int(np.asarray(batch.hook_state[engagement]["gun_shots"])[:, 1].sum())
+        punch = np.maximum(punch, np.asarray(batch.state["aim_punch"]).max(axis=0))
+    assert shots > 25 * ROUNDS
+    assert hits / shots == pytest.approx(golden["expected"], abs=golden["tolerance"])
+    # Only the stock bot's bullets climb.
+    assert punch[0] == 0.0
+    assert punch[1] > 2.0

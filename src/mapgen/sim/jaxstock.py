@@ -6,24 +6,35 @@ exploit search. The policy has the shape of the other JAX policies (`mapgen.sim.
 function `(TeamObservations, state, params, key) -> (TeamOrders, state)` for one team in one round,
 `jax.vmap`ped over rounds, with its tables built once per map before play.
 
-Rules, per defender:
+The rules are those of the game's checkpoint action for its own bots (static reads of the server library,
+`CINSBotActionCheckpoint` and the actions it starts). Per defender, the first that applies:
 
-- hold: it walks to a hold area of the active stage. The candidates are the nav areas within `HOLD_MAX`
-  units (x-y) of the objective that the stage's defender spawn reaches on the nav graph. The bots pick in
-  agent order, each with the weight `exp(-d / hold_scale)`, and never an area a living teammate holds or
-  walks to while another candidate is free. It stays an exponential time with the mean `hold_seconds`
-  after it arrives, then picks again without its current area.
-- hunt: when the team comes to know an attacker (`SHARE_DELAY` after the first sighting) or attackers
-  enter the active objective's zone, each living defender that holds and sees no attacker hunts with the
-  chance `hunt_chance`: it walks to the last known attacker (the candidate area nearest to it) or to the
-  objective. The hunt ends when it got there and saw no attacker for `calm_seconds`, or after
-  `HUNT_LIMIT` seconds; then it picks a hold area.
-- hurry: a bot that sees no attacker sprints while its goal is more than `HURRY_OVER` units away, and runs the rest.
-- next stage: when the active stage changes, every defender picks a hold area of the new stage.
+- combat: it knows an attacker, because it saw them, was hit by them, or a teammate told it. It stops and fires bursts
+  at the nearest one it sees (`_shoot`), with an aim that is off at first and settles (`aim_offset`).
+  `CHASE_AFTER` seconds after it lost sight it walks to where it last knew them, and forgets them when it stands there
+  and sees nobody, or after `FORGET` seconds without news.
+- look: it walks to a place that caught its attention, and is done when it gets there: an enemy shot or footsteps
+  it heard, or where a teammate fell.
+- counterattack: it goes from hiding spot to hiding spot in the zone, `SPOT_WAIT` seconds each. At each pick it may
+  instead go for the attacker nearest to the point: the chance grows from 0 at 20 s to 1 at 60 s, counted from its own
+  first look at the counterattack. With attackers in the zone it goes to a random area of the zone.
+- contested point: with attackers in the zone it goes to a random area of the zone. A bot on guard leaves within
+  `LEAVE_GUARD` seconds.
+- guard: it stands still, and now and then guards a spawn point of its team for `GUARD_SECONDS`. `idle_draw` decides
+  that for each `IDLE_SLOT` seconds, for about a third of them.
+
+A bot that sees no attacker sprints while its goal is far (`HURRY_OVER`, `HURRY_RETAKE`, `HURRY_CHASE`), and runs the
+rest.
+
+A bot that sees the first enemy of a fight calls it out. When the line ends (`VOICE_SECONDS`), the teammates in range
+know the enemy: `share_seen` units for those the speaker sees, `share_unseen` for the others.
+
+The game's "defensive" bots, who stay at hiding spots around the point, are not modelled: that is the sharpshooter
+class, and no defender of the simulator carries its weapon.
 
 The stock bots follow the nav only: the policy is marked as a stock-bot policy
 (`mapgen.sim.climbs.movement_of`), so its team walks the stock bots' graph, without the ladders and
-surfaces the nav leaves out, and its hold areas are those that graph reaches.
+surfaces the nav leaves out.
 
 The capture cue reads the attackers' positions against the objective's nav areas (x-y rectangles): the
 game announces a capture to the whole team, so it needs no sight. Every draw comes from the key.
@@ -35,14 +46,16 @@ import functools
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
-from typing import Any, Final, NamedTuple
+from dataclasses import replace
+from typing import Any, Final, Literal, NamedTuple
 
 import jax
 import jax.numpy as jnp
 import networkx as nx
 import numpy as np
 
+from mapgen.model.nav import HidingSpotFlag
+from mapgen.sim import bullet_damage, bullet_hits
 from mapgen.sim.climbs import stock_bot_policy
 from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
 from mapgen.sim.jaxmotor import scripted_reload
@@ -55,250 +68,379 @@ from mapgen.sim.jaxscripted import (
     jax_params,
     scripted_attackers,
 )
-from mapgen.sim.limits import MIN_REACTION, SHARE_DELAY
-from mapgen.sim.map import SimMap
-from mapgen.sim.policy import STANCES, Policy, StageState, TeamObservations, TeamOrders, new_lives
+from mapgen.sim.limits import MIN_REACTION
+from mapgen.sim.map import SimArea, SimMap, SimZone
+from mapgen.sim.policy import STANCES, Policy, StageState, StockFacts, TeamObservations, TeamOrders, new_lives
 from mapgen.sim.routes import DEFAULT_PARAMS, RouteBook, ScriptedParams
 from mapgen.sim.settings import EngagementParams
 
-# Units (x-y) from the objective within which a stock bot holds; above the farthest the engine showed.
-HOLD_MAX: Final = 4000.0
-# Game seconds after which a hunt ends.
-HUNT_LIMIT: Final = 30.0
 # A stock bot sprints while the end of its path is farther than this in a straight line
 # (`CINSBotActionCheckpoint::ShouldHurry`, a static read of the server library). A bot that investigates also sprints
-# while more than 1440 units of path are left, which is nearly the same rule. The rules for a retake (1500), a chase
-# (2600) and a retreat (always) have no part here, as this policy plays none of the three.
+# while more than 1440 units of path are left, which is nearly the same rule. A bot that retakes the point and a bot
+# that chases an enemy have their own distances; the chase's is one of path in the game.
 HURRY_OVER: Final = 1400.0
-# Seconds a team still counts an attacker as known after its last sighting.
-SIGHT_MEMORY: Final = 10.0
+HURRY_RETAKE: Final = 1500.0
+HURRY_CHASE: Final = 2600.0
+# Units (x-y) from the objective within which a stock bot follows an attacker or a sound.
+REACH: Final = 4000.0
+# Seconds without news after which a bot forgets an enemy.
+FORGET: Final = 30.0
+# Seconds after a bot lost sight of its enemy at which it goes after them. The game waits "a few seconds".
+CHASE_AFTER: Final = 3.0
+# How long the voice line of a first sighting takes. The length of the lines is not read; this is a choice.
+VOICE_SECONDS: Final = 1.5
+# Units within which a bot that is hit knows who shot it.
+HIT_RANGE: Final = 1500.0
+# A shot that a bot hears and does not see makes it go and look with this chance, from at most this far, and then not
+# again for this long.
+SHOT_CHANCE: Final = 0.67
+SHOT_RANGE: Final = 1000.0
+SHOT_WAIT: Final = 10.0
+# Footsteps: tested this often, heard within this many units at `STEP_SPEED` and less at a lower speed, and followed at
+# most once in a whole number of seconds drawn from `STEP_WAIT`.
+STEP_EVERY: Final = 0.5
+STEP_RADIUS: Final = 800.0
+STEP_SPEED: Final = 320.0
+STEP_WAIT: Final = (4, 7)
+# The chance that a bot goes to where it noticed a teammate die.
+DEATH_CHANCE: Final = 0.5
+# Seconds at a hiding spot of the point, on guard at a spawn point, and until a guard answers a capture.
+SPOT_WAIT: Final = (1.0, 5.0)
+GUARD_SECONDS: Final = (5.0, 15.0)
+LEAVE_GUARD: Final = (0.0, 8.0)
+# In a counterattack the chance to go for an attacker grows from 0 at the first number of seconds to 1 at the second.
+HUNT_FROM: Final = (20.0, 60.0)
+# Aim (`CINSNextBot::ApplyAimPenalty`): the distance at which the far values of the settings hold, and how much larger
+# the error is and how much longer it lasts for a target in a nav area without light. The larger of this error and
+# `HEAD_ERROR` units counts, where the second is gone after the head was still for a second.
+AIM_FAR: Final = 3500.0
+DARK_AMOUNT: Final = 1.4
+DARK_TIME: Final = 1.6
+HEAD_ERROR: Final = 50.0
+# Fire (`CINSNextBot::FireWeaponAtEnemy`): the seconds the head must be still, at most the first and at least the last
+# range, a straight line between them, and none nearer than `POINT_BLANK`.
+HIP_RANGE: Final = 300.0
+STEADY: Final = ((500.0, 0.3), (3000.0, 0.75))
+POINT_BLANK: Final = 150.0
+# The ranges of the attack delay. The game has a set for each class of gun; these are the assault rifle's.
+DESIRED_RANGE: Final = 1200.0
+MAX_RANGE: Final = 3600.0
+# An idle bot decides anew this often whether it guards a spawn point (`idle_draw`).
+IDLE_SLOT: Final = 4.0
 
 _CROUCH = STANCES.index("crouch")
+# The share of its fights in which a bot crouches. Measured, not read: 46 of 83 tries of an unsuppressed bot in the open
+# were mostly crouched, 15 of 18 with an AKM and 31 of 65 with an AKS-74U. It also follows range and light in a way that
+# nobody has read. At suppression 50 it was 14 of 18, at 100 none; the level between where a bot stands up is a choice.
+CROUCH_SHARE: Final = 46.0 / 83.0
+STANDS_FROM: Final = 75.0
+# The bone the game's bots aim at: how far it is to the target's left of its feet and how far above them, standing,
+# crouched and prone (`bullet_hits.STANCES`), measured on a player with a rifle who faces the shooter. Nobody measured
+# the side of a prone player's.
+BONE: Final = ((8.0, 46.6), (18.0, 21.6), (0.0, 6.4))
+# The height of the middle of the target's hull in the same stances: the aim error points from there to the bone.
+HULL_MIDDLE: Final = (36.0, 18.0, 12.0)
+# The part of the vertical distance that counts for that direction.
+HULL_UP: Final = 0.5
+# The hit group in the orders of the bots. Their `aim_error` starts from its middle.
+GUT: Final = bullet_damage.HIT_GROUPS.index("stomach")
 _SLACK = 1e-3
-_HOLD, _HUNT = 1, 2
+# What a bot does: nothing, guard a spawn point, look at a place, hold a hiding spot of the point, fight.
+IDLE, GUARD, LOOK, RETAKE, COMBAT = range(5)
+_DRAWS = 9
+
+
+class StockSettings(NamedTuple):
+    """The numbers of the stock-defender policy that a server sets (console variables), or arrays of them."""
+
+    aim_near: Any  # units: how far off the first aim is at a target at no distance ...
+    aim_far: Any  # ... and at `AIM_FAR` units; a straight line through both
+    settle_near: Any  # seconds in sight after which that error is gone, at no distance ...
+    settle_far: Any  # ... and at `AIM_FAR` units
+    recognise: Any  # seconds until it recognises a target it sees
+    attack_delay: Any  # seconds from then to its first shot, times the factor of the range:
+    delay_hip: Any  # up to `HIP_RANGE`
+    delay_desired: Any  # up to `DESIRED_RANGE`
+    delay_max: Any  # up to `MAX_RANGE`
+    delay_out: Any  # beyond
+    burst_min: Any  # seconds it holds the trigger, a draw between the two
+    burst_max: Any
+    share_seen: Any  # units: a teammate the speaker sees hears its callout
+    share_unseen: Any  # units: any other teammate does
+    silenced: Any  # the part of a gun's hearing radius that a silencer leaves
+    death_radius: Any  # units within which it notices a teammate die unseen
+
+
+# The game's default of each setting (server library) and the value of our servers (`mapgen.build.bot_settings`).
+STOCK_SETTINGS: Final[dict[str, tuple[float, float]]] = {
+    "aim_near": (50.0, 25.0),
+    "aim_far": (120.0, 45.0),
+    "settle_near": (0.85, 0.85),
+    "settle_far": (9.0, 8.0),
+    "recognise": (0.08, 0.8),
+    "attack_delay": (1.0, 0.75),
+    "delay_hip": (0.07, 0.75),
+    "delay_desired": (0.26, 0.3),
+    "delay_max": (1.1, 1.0),
+    "delay_out": (1.8, 0.5),
+    "burst_min": (0.2, 1.0),
+    "burst_max": (0.8, 3.0),
+    "share_seen": (2000.0, 1500.0),
+    "share_unseen": (1300.0, 975.0),
+    "silenced": (0.35, 0.65),
+    "death_radius": (100.0, 200.0),
+}
+# The game's name of each setting. `share_unseen` is 0.65 times the same setting as `share_seen`.
+STOCK_CVARS: Final[dict[str, str]] = {
+    "aim_near": "bot_attack_aimpenalty_amt_close",
+    "aim_far": "bot_attack_aimpenalty_amt_far",
+    "settle_near": "bot_attack_aimpenalty_time_close",
+    "settle_far": "bot_attack_aimpenalty_time_far",
+    "recognise": "bot_vis_recognizetime_base",
+    "attack_delay": "bot_attackdelay_base",
+    "delay_hip": "bot_attackdelay_frac_hipfirerange",
+    "delay_desired": "bot_attackdelay_frac_desiredrange",
+    "delay_max": "bot_attackdelay_frac_maxrange",
+    "delay_out": "bot_attackdelay_frac_outofrange",
+    "burst_min": "bot_attack_burst_mintime",
+    "burst_max": "bot_attack_burst_maxtime",
+    "share_seen": "ins_bot_enemy_seen_notify_distance",
+    "share_unseen": "ins_bot_enemy_seen_notify_distance",
+    "silenced": "ins_bot_silenced_weapon_sound_reduction",
+    "death_radius": "ins_bot_friendly_death_hearing_distance",
+}
+SettingsChoice = Literal["default", "server", "drawn"]
 
 
 class StockParams(NamedTuple):
-    """The fitted numbers of the stock-defender policy, as a pytree of scalars (traced inputs)."""
+    """The range from which each round draws its `StockSettings`, as traced inputs; equal ends fix them."""
 
-    hold_scale: Any
-    hold_seconds: Any
-    hunt_chance: Any
-    calm_seconds: Any
+    low: StockSettings
+    high: StockSettings
 
 
-@dataclass(frozen=True)
-class StockValues:
-    """The numbers of the stock defenders that training and the exams play. They are placeholders: no fit of them to the
-    game is kept, so a win against them says nothing about the game's own bots yet."""
-
-    hold_scale: float = 1000.0
-    hold_seconds: float = 30.0
-    hunt_chance: float = 0.3
-    calm_seconds: float = DEFAULT_PARAMS.calm_seconds
-
-    def params(self) -> StockParams:
-        return stock_params(self.hold_scale, self.hold_seconds, self.hunt_chance, self.calm_seconds)
-
-
-STOCK_VALUES: Final = StockValues()
-
-
-def stock_params(
-    hold_scale: float = STOCK_VALUES.hold_scale,
-    hold_seconds: float = STOCK_VALUES.hold_seconds,
-    hunt_chance: float = STOCK_VALUES.hunt_chance,
-    calm_seconds: float = STOCK_VALUES.calm_seconds,
-) -> StockParams:
-    """The pytree form of the stock-defender parameters."""
-    return StockParams(
-        jnp.float32(hold_scale), jnp.float32(hold_seconds), jnp.float32(hunt_chance), jnp.float32(calm_seconds)
+def stock_params(settings: SettingsChoice = "server", **values: float) -> StockParams:
+    """The settings of our servers, the game's defaults, or (`drawn`) a draw between the two for each round. `values`
+    fixes single ones."""
+    ends = {"default": (0, 0), "server": (1, 1), "drawn": (0, 1)}[settings]
+    unknown = sorted(set(values) - set(STOCK_SETTINGS))
+    if unknown:
+        raise ValueError(f"{unknown} are not settings of the stock bots")
+    low, high = (
+        StockSettings(**{n: jnp.float32(values.get(n, pair[end])) for n, pair in STOCK_SETTINGS.items()})
+        for end in ends
     )
+    return StockParams(low, high)
+
+
+class Places(NamedTuple):
+    """Nav areas to choose from in each stage S: their ids (S x C, -1 padded), and the running sum of their weights
+    (S x C, infinite past the stage's last one) with its total (S, 0 for a stage with none)."""
+
+    areas: Any
+    running: Any
+    total: Any
+
+    def padded(self, pad: Callable[[Any, Any, Sequence[int]], Any]) -> Places:
+        return Places(pad(self.areas, -1, (1,)), pad(self.running, np.inf, (1,)), self.total)
 
 
 class StockTables(NamedTuple):
-    """Per stage S: the candidate hold areas (S x C, -1 padded), their x-y distance from the objective
-    (S x C), their counts (S), the objective's first area (S, -1 for none) and the objective's nav-area
-    rectangles (S x Z x 4: min x, min y, max x, max y; empty rows have min above max). `hunt_areas` (H) and
-    `hunt_xy` (H x 2) are every candidate of any stage, where a hunt for a known attacker goes."""
+    """Per stage S: the areas of the hiding spots in the objective's zone, the defenders' spawn areas and the zone's
+    areas (`Places`), the objective's position (S x 3) and its nav-area rectangles (S x Z x 4: min x, min y, max x,
+    max y; empty rows have min above max). `reach` (H) is every area within `REACH` of an objective that the stage's
+    defender spawn reaches: a bot follows an attacker or a sound there and nowhere else."""
 
-    areas: Any
-    distance: Any
-    counts: Any
+    spots: Places
+    guards: Places
+    zone_areas: Places
     objective: Any
     zone: Any
-    hunt_areas: Any
-    hunt_xy: Any
+    reach: Any
 
     def padded(self, pad: Callable[[Any, Any, Sequence[int]], Any]) -> StockTables:
-        """The tables with their candidates, zone rectangles and hunt areas padded by `pad` (`JaxBatch.padded`).
-        Padded candidates lie past each stage's count, padded rectangles are empty (min above max), and padded
-        hunt areas are infinitely far, so none is picked."""
+        """The tables with their places, zone rectangles and reach padded by `pad` (`JaxBatch.padded`): no padded
+        place is picked, padded rectangles are empty (min above max)."""
         zone = np.asarray(self.zone)
-        tables = (
-            pad(self.areas, -1, (1,)),
-            pad(self.distance, 0.0, (1,)),
-            self.counts,
+        tables = StockTables(
+            self.spots.padded(pad),
+            self.guards.padded(pad),
+            self.zone_areas.padded(pad),
             self.objective,
             np.concatenate([pad(zone[..., :2], np.inf, (1,)), pad(zone[..., 2:], -np.inf, (1,))], axis=-1),
-            pad(self.hunt_areas, -1, (0,)),
-            pad(self.hunt_xy, np.inf, (0,)),
+            pad(self.reach, np.iinfo(np.int32).max, (0,)),
         )
-        return StockTables(*(jnp.asarray(t) for t in tables))
+        padded: StockTables = jax.tree_util.tree_map(jnp.asarray, tables)
+        return padded
 
 
 class StockState(NamedTuple):
-    """What the stock defenders keep between calls: P each, then the team's sighting memory."""
+    """What the stock defenders keep between calls: P each, P x A about each agent, or P x P about each teammate."""
 
-    mode: Any  # 0 none, 1 hold, 2 hunt
-    area: Any  # the area it holds or hunts to, -1 for none
-    stage: Any  # the stage it picked for
-    leave_at: Any  # when it moves on from its hold, inf before it arrives
-    hunt_start: Any
-    last_seen: Any  # when it last saw an attacker
-    team_first: Any  # scalar: when the current team sighting began, NaN for none
-    team_last: Any  # scalar: when any defender last saw an attacker
-    last_xy: Any  # 2: where an attacker was last seen
-    known: Any  # scalar bool: the team knew an attacker at the last call
-    capturing: Any  # scalar bool: attackers were in the zone at the last call
+    mode: Any  # one of `IDLE`, `GUARD`, `LOOK`, `RETAKE`, `COMBAT`
+    area: Any  # the area it goes to, -1 for none
+    stage: Any  # the stage it is in
+    leave_at: Any  # when it leaves its guard or hiding spot, inf before it arrives
+    called: Any  # bool: its time to leave a guard for the contested point is drawn
+    counter_since: Any  # when it first acted in this counterattack, NaN outside one
+    known_at: Any  # P x A: the last news it had of an enemy, -inf for an enemy it does not know
+    seen_for: Any  # P x A: the seconds it has seen an enemy in all, since it last forgot them
+    where: Any  # P x A: the area it last knew the enemy in
+    last_seen: Any  # when it last saw any enemy
+    say_at: Any  # when its callout ends, inf for none
+    say_who: Any  # the enemy it calls out
+    look_after: Any  # when it follows a sound again
+    health: Any  # its health at the last call
+    was_alive: Any
+    saw_mate: Any  # P x P: the teammates it saw at the last call
+    positions: Any  # A x 3: where the agents were at the last call
+    time: Any  # scalar: the time of the last call, NaN before the first
+    drawn: Any  # len(STOCK_SETTINGS): where this round's settings lie between the ends of `StockParams`
+    target: Any  # the enemy it aims at, -1 for none
+    since: Any  # when it began to see that enemy without a break
+    steady: Any  # when its wait for the next burst began
+    burst: Any  # when its burst began, NaN outside one
+    burst_end: Any
+    crouches: Any  # bool: it crouches while it sees this target
 
 
-def stock_state(players: int) -> StockState:
-    """The stock defenders' state before their first call."""
+def stock_state(players: int, agents: int | None = None) -> StockState:
+    """The stock defenders' state before their first call, for `players` of a round's `agents`."""
+    count = 2 * players if agents is None else agents
+    never = jnp.full((players, count), -jnp.inf, jnp.float32)
     return StockState(
         mode=jnp.zeros(players, jnp.int32),
         area=jnp.full(players, -1, jnp.int32),
         stage=jnp.full(players, -1, jnp.int32),
         leave_at=jnp.full(players, jnp.inf, jnp.float32),
-        hunt_start=jnp.zeros(players, jnp.float32),
+        called=jnp.zeros(players, jnp.bool_),
+        counter_since=jnp.full(players, jnp.nan, jnp.float32),
+        known_at=never,
+        seen_for=jnp.zeros((players, count), jnp.float32),
+        where=jnp.full((players, count), -1, jnp.int32),
         last_seen=jnp.full(players, -jnp.inf, jnp.float32),
-        team_first=jnp.float32(jnp.nan),
-        team_last=jnp.float32(-jnp.inf),
-        last_xy=jnp.zeros(2, jnp.float32),
-        known=jnp.bool_(False),
-        capturing=jnp.bool_(False),
+        say_at=jnp.full(players, jnp.inf, jnp.float32),
+        say_who=jnp.zeros(players, jnp.int32),
+        look_after=jnp.full(players, -jnp.inf, jnp.float32),
+        health=jnp.zeros(players, jnp.float32),
+        was_alive=jnp.zeros(players, jnp.bool_),
+        saw_mate=jnp.zeros((players, players), jnp.bool_),
+        positions=jnp.zeros((count, 3), jnp.float32),
+        time=jnp.float32(jnp.nan),
+        drawn=jnp.zeros(len(STOCK_SETTINGS), jnp.float32),
+        target=jnp.full(players, -1, jnp.int32),
+        since=jnp.zeros(players, jnp.float32),
+        steady=jnp.zeros(players, jnp.float32),
+        burst=jnp.full(players, jnp.nan, jnp.float32),
+        burst_end=jnp.zeros(players, jnp.float32),
+        crouches=jnp.zeros(players, jnp.bool_),
     )
 
 
-def hold_candidates(sim_map: SimMap, stage: int) -> list[tuple[int, float]]:
-    """The candidate hold areas of a stage and their x-y distance from the objective, in area-id order."""
+def reached_areas(sim_map: SimMap, stage: int) -> list[int]:
+    """The areas within `REACH` (x-y) of a stage's objective that its defender spawn reaches, in area-id order."""
     st = sim_map.stages[stage]
     if st.objective is None or st.defender_spawn is None:
         return []
     graph = sim_map.graph("stock_bot")
-    spawn = [a for a in st.defender_spawn.nav_areas if a in graph]
     reached: set[int] = set()
-    for source in spawn:
+    for source in (a for a in st.defender_spawn.nav_areas if a in graph):
         if source not in reached:
             reached |= set(nx.descendants(graph, source)) | {source}
     ox, oy = st.objective.position[0], st.objective.position[1]
-    found = []
-    for area in sim_map.areas:
-        d = float(np.hypot(area.center[0] - ox, area.center[1] - oy))
-        if d <= HOLD_MAX and area.id in reached:
-            found.append((area.id, d))
-    return sorted(found)
+    return sorted(
+        area.id
+        for area in sim_map.areas
+        if area.id in reached and float(np.hypot(area.center[0] - ox, area.center[1] - oy)) <= REACH
+    )
+
+
+def _spots_of(area: SimArea) -> int:
+    """How many hiding spots of `area` the bots use: the game leaves out the exposed ones."""
+    flags = area.hiding_spot_flags or (0,) * len(area.hiding_spots)
+    return sum(not flag & HidingSpotFlag.EXPOSED for flag in flags)
+
+
+def _guard_areas(sim_map: SimMap, zone: SimZone | None) -> dict[int, int]:
+    """The areas of a zone's spawn points, with how many points each holds; every area of a zone without points."""
+    if zone is None:
+        return {}
+    near = [a for a in sim_map.areas if a.id in set(zone.nav_areas)]
+    if not near or not zone.spawn_points:
+        return dict.fromkeys(sorted(zone.nav_areas), 1)
+    centers = np.array([a.center for a in near])
+    found = [near[int(((centers - np.asarray(p)) ** 2).sum(axis=1).argmin())].id for p in zone.spawn_points]
+    return {a: found.count(a) for a in sorted(set(found))}
+
+
+def _places(weights: Sequence[dict[int, int]]) -> Places:
+    width = max([len(w) for w in weights] + [1])
+    areas = np.full((max(len(weights), 1), width), -1, np.int32)
+    running = np.full(areas.shape, np.inf, np.float32)
+    total = np.zeros(len(areas), np.float32)
+    for s, w in enumerate(weights):
+        areas[s, : len(w)] = list(w)
+        running[s, : len(w)] = np.cumsum(list(w.values()))
+        total[s] = sum(w.values())
+    return Places(areas, running, total)
 
 
 def stock_tables(sim_map: SimMap) -> StockTables:
-    stages = len(sim_map.stages)
-    found = [hold_candidates(sim_map, s) for s in range(stages)]
-    width = max([len(f) for f in found] + [1])
-    areas = np.full((max(stages, 1), width), -1, np.int32)
-    distance = np.zeros((max(stages, 1), width), np.float32)
-    for s, rows in enumerate(found):
-        for c, (area, d) in enumerate(rows):
-            areas[s, c], distance[s, c] = area, d
     by_id = {a.id: a for a in sim_map.areas}
-    objective = [st.objective.nav_areas[0] if st.objective and st.objective.nav_areas else -1 for st in sim_map.stages]
     zones = [list(st.objective_areas) for st in sim_map.stages]
-    zone = np.zeros((max(stages, 1), max([len(z) for z in zones] + [1]), 4), np.float32)
+    # The game picks among the spots of the point's areas, and among the areas when they have none.
+    spots = [{a: n for a in ids if (n := _spots_of(by_id[a])) > 0} or dict.fromkeys(ids, 1) for ids in zones]
+    guards = [_guard_areas(sim_map, st.defender_spawn) for st in sim_map.stages]
+    stages = max(len(zones), 1)
+    zone = np.zeros((stages, max([len(z) for z in zones] + [1]), 4), np.float32)
     zone[:, :, 0:2], zone[:, :, 2:4] = np.inf, -np.inf
     for s, ids in enumerate(zones):
         for z, area_id in enumerate(ids):
             corners = np.asarray(by_id[area_id].corners, np.float32)[:, :2]
             zone[s, z, 0:2], zone[s, z, 2:4] = corners.min(axis=0), corners.max(axis=0)
-    union = sorted({a for rows in found for a, _ in rows})
-    hunt_xy = np.array([by_id[a].center[:2] for a in union] or [(0.0, 0.0)], np.float32)
-    return StockTables(
-        jnp.asarray(areas),
-        jnp.asarray(distance),
-        jnp.asarray(np.array([len(f) for f in found] or [0], np.int32)),
-        jnp.asarray(np.array(objective or [-1], np.int32)),
-        jnp.asarray(zone),
-        jnp.asarray(np.array(union or [-1], np.int32)),
-        jnp.asarray(hunt_xy),
+    objective = np.zeros((stages, 3), np.float32)
+    for s, st in enumerate(sim_map.stages):
+        if st.objective is not None:
+            objective[s] = st.objective.position
+    reach = sorted({a for s in range(len(sim_map.stages)) for a in reached_areas(sim_map, s)})
+    tables = StockTables(
+        _places(spots),
+        _places(guards),
+        _places([dict.fromkeys(ids, 1) for ids in zones]),
+        objective,
+        zone,
+        np.array(reach or [-1], np.int32),
     )
+    built: StockTables = jax.tree_util.tree_map(jnp.asarray, tables)
+    return built
 
 
-def _nearest_enemy(obs: TeamObservations) -> jax.Array:
-    nearest = jnp.argmin(jnp.where(obs.enemies, obs.squared_distance, jnp.inf), axis=1)
-    return jnp.where(obs.enemies.any(axis=1), nearest, -1).astype(jnp.int32)
+def named_areas(tables: StockTables) -> list[int]:
+    """Every area the policy can send a bot to, which the walk tables must hold (`JaxPolicies`)."""
+    parts = (tables.spots.areas, tables.guards.areas, tables.zone_areas.areas, tables.reach)
+    return sorted({int(a) for part in parts for a in np.asarray(part).ravel() if a >= 0})
 
 
-def _pick(
-    tables: StockTables,
-    stage: Any,
-    *,
-    pick: Any,
-    live: Any,
-    area: Any,
-    avoid: Any,
-    scale: Any,
-    draw: jax.Array,
-) -> jax.Array:
-    """The hold areas after the bots in `pick` choose, one after another in agent order.
-
-    A bot draws from the weights of the free candidates with one uniform number (`draw`, P). The weights'
-    running sum is built once per call. A bot's draw is scaled to the free weight and then moved past each
-    excluded area (its teammates' and, when it moves on, its own) in index order, so the cost of a pick does
-    not grow with the number of candidates."""
-    # The weights of every stage depend on the tables and the params alone, not on the round, so they are
-    # built for all stages and then indexed: under `vmap` that work runs once per tick, not once per round.
-    size = tables.areas.shape[1]
-    every = jnp.arange(size)[None, :] < tables.counts[:, None]
-    nearest_all = jnp.min(jnp.where(every, tables.distance, jnp.inf), axis=1)
-    weights = jnp.where(every, jnp.exp(-(tables.distance - nearest_all[:, None]) / jnp.maximum(scale, 1e-3)), 0.0)
-    cdfs = jnp.cumsum(weights, axis=1)
-    candidates = tables.areas[stage]
-    count = tables.counts[stage]
-    ordered = jnp.where(every, tables.areas, 2**31 - 1)[stage]
-    weight = weights[stage]
-    cdf = cdfs[stage]
-    start = cdf - weight
-    players = area.shape[0]
-
-    def choose(i: int, held: jax.Array) -> jax.Array:
-        others = live & (jnp.arange(players) != i) & (held >= 0)
-        ids = jnp.concatenate([jnp.where(others, held, -1), avoid[i][None]])
-        pos = jnp.clip(jnp.searchsorted(ordered, ids), 0, size - 1)
-        hit = (ids >= 0) & (ordered[pos] == ids)
-        # One entry per excluded area, in index order; repeats count once.
-        pos = jnp.sort(jnp.where(hit, pos, size))
-        hit = pos < size
-        hit = hit & jnp.concatenate([jnp.ones(1, bool), pos[1:] != pos[:-1]])
-        own = hit & (pos == jnp.searchsorted(ordered, avoid[i])) & (avoid[i] >= 0)
-        safe = jnp.clip(pos, 0, size - 1)
-        # Exclude the teammates' areas and its own while any candidate stays free, then only its own.
-        use = jnp.where(hit.sum() < count, hit, jnp.where(own.sum() < count, own, False))
-        w = jnp.where(use, weight[safe], 0.0)
-        x = draw[i] * (cdf[-1] - w.sum())
-
-        def skip(k: int, x: jax.Array) -> jax.Array:
-            moved: jax.Array = jnp.where(use[k] & (start[safe[k]] <= x), x + w[k], x)
-            return moved
-
-        x = jax.lax.fori_loop(0, pos.shape[0], skip, x, unroll=True)
-        index = jnp.clip(jnp.searchsorted(cdf, x, side="right"), 0, jnp.maximum(count - 1, 0))
-        new = jnp.where(count > 0, candidates[index], -1)
-        return held.at[i].set(jnp.where(pick[i], new, held[i]))
-
-    chosen: jax.Array = jax.lax.fori_loop(0, players, choose, area, unroll=True)
-    return chosen
+def idle_draw(agent: Any, now: Any) -> Any:
+    """The number from 0 to 1 the game draws for a bot in each `IDLE_SLOT` seconds; under 0.5, which is a third of
+    the slots, an idle bot guards a spawn point (`CINSNextBot::TransientlyConsistentRandomValue`)."""
+    slot = jnp.floor(now / IDLE_SLOT + _SLACK) + 1.0
+    return jnp.abs(jnp.cos((agent + 1) * slot))
 
 
-def _capturing(tables: StockTables, obs: TeamObservations, stage: Any) -> jax.Array:
-    """Whether an attacker (any agent not of the team) stands inside the active objective's areas."""
+def _pick(places: Places, stage: Any, draw: Any) -> Any:
+    """A place of the stage for each uniform number of `draw`, -1 when the stage has none."""
+    at = (draw[:, None] * places.total[stage] >= places.running[stage][None, :]).sum(axis=1)
+    picked = places.areas[stage][jnp.clip(at, 0, places.areas.shape[1] - 1)]
+    return jnp.where(places.total[stage] > 0, picked, -1)
+
+
+def _between(bounds: tuple[float, float], draw: Any) -> Any:
+    return bounds[0] + (bounds[1] - bounds[0]) * draw
+
+
+def _capturing(tables: StockTables, obs: TeamObservations, stage: Any, foes: Any) -> jax.Array:
+    """Whether a living attacker stands inside the active objective's areas."""
     xy = obs.positions[:, :2]
     box = tables.zone[stage]
     inside = (
@@ -307,9 +449,174 @@ def _capturing(tables: StockTables, obs: TeamObservations, stage: Any) -> jax.Ar
         & (xy[:, None, 0] <= box[None, :, 2])
         & (xy[:, None, 1] <= box[None, :, 3])
     ).any(axis=1)
-    mine = (jnp.arange(xy.shape[0])[:, None] == obs.players[None, :]).any(axis=1)
-    capturing: jax.Array = (inside & ~mine).any() & (obs.objective_index >= 0) & obs.active
+    capturing: jax.Array = (inside & foes).any() & (obs.objective_index >= 0) & obs.active
     return capturing
+
+
+def _told(
+    facts: StockFacts, state: StockState, settings: StockSettings, apart: Any, speaks: Any
+) -> tuple[jax.Array, jax.Array]:
+    """Who learns of which enemy from the callouts that end now (P x A), and the area each callout names (A)."""
+    hears = jnp.where(facts.sees_teammate, apart <= settings.share_seen, apart <= settings.share_unseen)
+    agents = state.known_at.shape[1]
+    named = speaks[:, None] & (state.say_who[:, None] == jnp.arange(agents)[None, :])
+    learns = (hears[:, :, None] & named[:, None, :]).any(axis=0)
+    return learns, jnp.where(named, state.where, -1).max(axis=0)
+
+
+def _alerted(  # noqa: PLR0917 - the pieces of one call
+    obs: TeamObservations, facts: StockFacts, state: StockState, settings: StockSettings, foes: Any, draws: Any
+) -> tuple[jax.Array, jax.Array]:
+    """The place that catches the attention of each bot now (P, an area or -1) and the seconds until another sound
+    can. A shot goes before an enemy's weapon light, that before footsteps, and all before a teammate's death."""
+    now, before = obs.time, state.time
+    away = jnp.sqrt(obs.squared_distance)
+    reach = facts.gun_range * jnp.where(facts.gun_silenced, settings.silenced, 1.0)
+    shot = foes & (facts.shot_time > before)
+    heard = jnp.where(shot[None, :] & (away <= jnp.minimum(reach, SHOT_RANGE)[None, :]), away, jnp.inf)
+    shot_at = jnp.where(jnp.isfinite(heard.min(axis=1)), facts.agent_area[heard.argmin(axis=1)], -1)
+    shot_at = jnp.where(draws[:, 0] < SHOT_CHANCE, shot_at, -1)
+
+    step = jnp.floor(now / STEP_EVERY + _SLACK) != jnp.floor(before / STEP_EVERY + _SLACK)
+    speed = jnp.linalg.norm(obs.positions - state.positions, axis=1) / jnp.maximum(now - before, _SLACK)
+    # An agent that a respawn moved did not run there.
+    loud = STEP_RADIUS * jnp.where(speed > 2 * STEP_SPEED, 0.0, jnp.minimum(speed / STEP_SPEED, 1.0))
+    walks = jnp.where(foes[None, :] & step & (away < loud[None, :]), away, jnp.inf)
+    step_at = jnp.where(jnp.isfinite(walks.min(axis=1)), facts.agent_area[walks.argmin(axis=1)], -1)
+
+    fell = state.was_alive & ~obs.alive
+    mates = away[:, obs.players]
+    notices = fell[None, :] & (state.saw_mate | (mates <= settings.death_radius))
+    where = facts.agent_area[obs.players][jnp.argmax(notices, axis=1)]
+    death_at = jnp.where(notices.any(axis=1) & (draws[:, 1] < DEATH_CHANCE), where, -1)
+
+    low, high = STEP_WAIT
+    wait = jnp.where(shot_at >= 0, SHOT_WAIT, low + jnp.floor((high + 1 - low) * draws[:, 2]))
+    follows = now >= state.look_after - _SLACK
+    lit = (facts.lit_user >= 0) & (facts.lit_time >= 0.0) & (facts.lit_time > before)
+    light_at = jnp.where(lit, facts.agent_area[jnp.maximum(facts.lit_user, 0)], -1)
+    sound = jnp.where(shot_at >= 0, shot_at, jnp.where(light_at >= 0, light_at, step_at))
+    place = jnp.where(follows & (sound >= 0), sound, death_at)
+    return place, jnp.where(follows & (sound >= 0), wait, 0.0)
+
+
+def no_facts(obs: TeamObservations) -> StockFacts:
+    """The facts of a world that publishes no engine events: nobody fires, and a bot sees no teammate."""
+    agents, players = obs.positions.shape[0], obs.players.shape[0]
+    areas = jnp.full(agents, -1, jnp.int32).at[obs.players].set(obs.nav_area)
+    return StockFacts(
+        agent_alive=jnp.ones(agents, jnp.bool_),
+        agent_area=areas,
+        health=jnp.zeros(players, jnp.float32),
+        shot_time=jnp.full(agents, -jnp.inf, jnp.float32),
+        shot_target=jnp.full(agents, -1, jnp.int32),
+        gun_range=jnp.zeros(agents, jnp.float32),
+        gun_silenced=jnp.zeros(agents, jnp.bool_),
+        sees_teammate=jnp.zeros((players, players), jnp.bool_),
+        agent_light=jnp.ones(agents, jnp.float32),
+        agent_stance=jnp.zeros(agents, jnp.int32),
+        lit_time=jnp.full(players, -1.0, jnp.float32),
+        lit_user=jnp.full(players, -1, jnp.int32),
+    )
+
+
+def aim_offset(settings: StockSettings, distance: Any, light: Any, seen_for: Any, steady_for: Any) -> Any:
+    """How many units a stock bot's aim is off at a target `distance` away in a nav area with `light` (0 to 1), after it
+    saw that target for `seen_for` seconds in all and held its head still for `steady_for`."""
+    share = distance / AIM_FAR
+    dark = 1.0 - jnp.clip(light, 0.0, 1.0)
+    amount = (settings.aim_near + (settings.aim_far - settings.aim_near) * share) * (1.0 + (DARK_AMOUNT - 1.0) * dark)
+    settle = (settings.settle_near + (settings.settle_far - settings.settle_near) * share) * (
+        1.0 + (DARK_TIME - 1.0) * dark
+    )
+    return jnp.maximum(
+        amount * jnp.clip(1.0 - seen_for / settle, 0.0, 1.0), HEAD_ERROR * jnp.clip(1.0 - steady_for, 0.0, 1.0)
+    )
+
+
+def first_shot_delay(settings: StockSettings, distance: Any) -> Any:
+    """The seconds from the first sight of a target to when the bot may fire."""
+    factor = jnp.select(
+        [distance <= HIP_RANGE, distance <= DESIRED_RANGE, distance <= MAX_RANGE],
+        [settings.delay_hip, settings.delay_desired, settings.delay_max],
+        settings.delay_out,
+    )
+    return settings.recognise + settings.attack_delay * factor
+
+
+def steady_seconds(distance: Any) -> Any:
+    """The seconds the bot's head must be still before a burst at a target `distance` away."""
+    (near, short), (far, long) = STEADY
+    share = jnp.clip((distance - near) / (far - near), 0.0, 1.0)
+    return jnp.where(distance < POINT_BLANK, 0.0, short + (long - short) * share)
+
+
+def _group_middles() -> tuple[float, ...]:
+    """The height of the middle of `GUT` in each stance; the chest's where a stance shows no stomach, as in the hit
+    test (`mapgen.sim.jaxbullets.JaxBullets`)."""
+    hits = bullet_hits.committed_map()
+    return tuple(
+        hits.middle(name, "stomach" if (hits.cells[i] == GUT).any() else "chest")
+        for i, name in enumerate(bullet_hits.STANCES)
+    )
+
+
+def aim_error(distance: Any, stance: Any, off: Any) -> Any:
+    """The degrees (yaw and pitch) between the middle of the hit group in a bot's orders and where it points, at a
+    target `distance` away in `stance` with an aim that is `off` units off."""
+    side, up = jnp.moveaxis(jnp.asarray(BONE, jnp.float32)[stance], -1, 0)
+    rise = HULL_UP * (up - jnp.asarray(HULL_MIDDLE, jnp.float32)[stance])
+    long = jnp.sqrt(side**2 + rise**2)
+    # The target faces the shooter, so its left is on the shooter's right, where the yaw is negative.
+    x, y = -(side + off * side / long), up + off * rise / long - jnp.asarray(_group_middles(), jnp.float32)[stance]
+    return jnp.degrees(jnp.arctan(jnp.stack([x, y], axis=-1) / jnp.maximum(distance, 1.0)[..., None]))
+
+
+class _Aim(NamedTuple):
+    """The fields of `StockState` that the bot's gun keeps."""
+
+    target: Any
+    since: Any
+    steady: Any
+    burst: Any
+    burst_end: Any
+    crouches: Any
+
+
+def _shoot(  # noqa: PLR0917 - the pieces of one call
+    now: Any,
+    state: StockState,
+    settings: StockSettings,
+    target: Any,
+    distance: Any,
+    light: Any,
+    stance: Any,
+    seen_for: Any,
+    draws: Any,
+) -> tuple[Any, Any, _Aim]:
+    """Whether each bot fires at its `target` (-1 for none), and how many degrees its aim is off (P x 2, yaw and
+    pitch)."""
+    has = target >= 0
+    new = has & (target != state.target)
+    since = jnp.where(new, now, state.since)
+    steady = jnp.where(new, now, state.steady)
+    burst = jnp.where(new | ~has, jnp.nan, state.burst)
+    # After a burst the bot waits as long again before the next.
+    ends = ~jnp.isnan(burst) & (now >= state.burst_end - _SLACK)
+    burst, steady = jnp.where(ends, jnp.nan, burst), jnp.where(ends, now, steady)
+    # The bot turns onto its target until its attack delay is over, and its head is still from then on: in the game a
+    # second burst starts without the error of the first.
+    aimed = since + first_shot_delay(settings, distance)
+    ready = now - jnp.maximum(steady, aimed) >= steady_seconds(distance) - _SLACK
+    starts = has & ready & jnp.isnan(burst)
+    burst = jnp.where(starts, now, burst)
+    length = settings.burst_min + (settings.burst_max - settings.burst_min) * draws[:, 0]
+    burst_end = jnp.where(starts, now + length, state.burst_end)
+    fires = has & ~jnp.isnan(burst)
+    crouches = jnp.where(new, draws[:, 1] < CROUCH_SHARE, state.crouches)
+    off = aim_offset(settings, distance, light, seen_for, now - aimed)
+    aim = _Aim(target.astype(jnp.int32), since, steady, burst, burst_end, crouches)
+    return fires, aim_error(distance, stance, off), aim
 
 
 def stock_defenders(tables: StockTables) -> PolicyFn:
@@ -317,109 +624,210 @@ def stock_defenders(tables: StockTables) -> PolicyFn:
     return functools.partial(_stock_defend, tables)
 
 
+class _Knowledge(NamedTuple):
+    """What each bot knows of the enemies after this call's news (the `StockState` fields of the same names)."""
+
+    known_at: Any
+    seen_for: Any
+    where: Any
+    last_seen: Any
+    say_at: Any
+    say_who: Any
+
+
+def _learn(  # noqa: PLR0917 - the pieces of one call
+    obs: TeamObservations, facts: StockFacts, state: StockState, settings: StockSettings, foes: Any, live: Any
+) -> _Knowledge:
+    now, agents = obs.time, obs.positions.shape[0]
+    away = jnp.sqrt(obs.squared_distance)
+    seen = obs.enemies & live[:, None] & foes[None, :]
+    keep = foes[None, :] & live[:, None] & (now - state.known_at <= FORGET + _SLACK)
+    known_at = jnp.where(keep, state.known_at, -jnp.inf)
+    knew_none = jnp.isneginf(known_at).all(axis=1)
+    # A bot that stands where it last knew an enemy and does not see them has nothing left to follow.
+    gone = (state.mode == COMBAT)[:, None] & (obs.nav_area[:, None] == state.where) & ~seen
+    gone &= (now - state.last_seen >= CHASE_AFTER - _SLACK)[:, None]
+    known_at = jnp.where(gone, -jnp.inf, known_at)
+
+    # Callouts that end now, then what each bot sees itself, then who hit it.
+    speaks = live & (now >= state.say_at - _SLACK)
+    learns, named = _told(facts, state, settings, away[:, obs.players], speaks)
+    learns = learns & live[:, None] & foes[None, :]
+    hurt = live & state.was_alive & (facts.health < state.health - _SLACK)
+    by = (facts.shot_target[None, :] == obs.players[:, None]) & (facts.shot_time > state.time)[None, :]
+    struck = hurt[:, None] & by & foes[None, :] & (away <= HIT_RANGE)
+    where = jnp.where(learns & (named >= 0)[None, :], named[None, :], state.where)
+    where = jnp.where(seen | struck, facts.agent_area[None, :], where)
+    known_at = jnp.where(seen | struck | learns, now, known_at)
+
+    first = live & seen.any(axis=1) & knew_none & jnp.isinf(state.say_at)
+    nearest = jnp.where(seen, away, jnp.inf).argmin(axis=1).astype(jnp.int32)
+    say_at = jnp.where(first, now + VOICE_SECONDS, jnp.where(speaks | ~live, jnp.inf, state.say_at))
+    passed = jnp.where(jnp.isnan(state.time), 0.0, now - state.time)
+    seen_for = jnp.where(jnp.isneginf(known_at), 0.0, state.seen_for + jnp.where(seen, passed, 0.0))
+    return _Knowledge(
+        known_at,
+        seen_for,
+        where.astype(jnp.int32).reshape(-1, agents),
+        jnp.where(seen.any(axis=1), now, state.last_seen),
+        say_at,
+        jnp.where(first, nearest, state.say_who),
+    )
+
+
 @stock_bot_policy
-def _stock_defend(
+def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     tables: StockTables, obs: TeamObservations, state: StockState, params: StockParams, key: jax.Array
 ) -> tuple[TeamOrders, StockState]:
-    now = obs.time
+    now, agents = obs.time, obs.positions.shape[0]
     count = obs.alive.shape[0]
     live = obs.alive & obs.active
     stage = jnp.where(obs.objective_index >= 0, obs.objective_index, 0)
-    # One draw of uniform numbers per call: the hunt draw, the hold time and the hold pick.
-    uniform = jax.random.uniform(key, (count, 3), minval=1e-30, maxval=1.0)
-
-    # A dead bot forgets its order; it picks again when it respawns.
-    same_life = obs.alive & ~new_lives(obs)
-    mode = jnp.where(same_life, state.mode, 0)
-    area = jnp.where(same_life, state.area, -1)
-    leave_at = jnp.where(same_life, state.leave_at, jnp.inf)
-
-    # The team's sighting: known `SHARE_DELAY` after it began, forgotten `SIGHT_MEMORY` after the last one.
-    seen = obs.enemies.any(axis=1) & live
-    last_seen = jnp.where(seen, now, state.last_seen)
-    any_seen = seen.any()
-    recent = now - state.team_last <= SIGHT_MEMORY + _SLACK
-    team_first = jnp.where(any_seen & ~(recent & ~jnp.isnan(state.team_first)), now, state.team_first)
-    team_last = jnp.where(any_seen, now, state.team_last)
-    target = _nearest_enemy(obs)
-    spotted = jnp.maximum(target[jnp.argmax(seen)], 0)
-    last_xy = jnp.where(any_seen, obs.positions[spotted, :2], state.last_xy)
-    shared = (now - team_first >= SHARE_DELAY - _SLACK) & ~jnp.isnan(team_first)
-    known = (now - team_last <= SIGHT_MEMORY + _SLACK) & shared
-
-    capturing = _capturing(tables, obs, stage)
-
-    # A new stage: every bot picks a hold area of it.
-    restage = live & (state.stage != stage)
-    mode = jnp.where(restage, 0, mode)
-
-    # Hunt events: one draw for each bot that holds and sees no attacker.
-    sighting = known & ~state.known
-    capture = capturing & ~state.capturing
-    event = sighting | capture
-    start_hunt = event & live & (mode == _HOLD) & ~seen & (uniform[:, 0] < params.hunt_chance)
-    nearest_hunt = jnp.argmin(((tables.hunt_xy - last_xy[None, :]) ** 2).sum(axis=1))
-    hunt_area = jnp.where(sighting, tables.hunt_areas[nearest_hunt], tables.objective[stage])
-    mode = jnp.where(start_hunt, _HUNT, mode)
-    area = jnp.where(start_hunt, hunt_area, area)
-    hunt_start = jnp.where(start_hunt, now, state.hunt_start)
-
-    # A hunt ends at its area with no attacker seen for `calm_seconds` since the hunt began, or after
-    # `HUNT_LIMIT`.
-    quiet_since = jnp.maximum(last_seen, hunt_start)
-    calm = (obs.nav_area == area) & (now - quiet_since >= params.calm_seconds - _SLACK)
-    over = (mode == _HUNT) & (calm | (now - hunt_start >= HUNT_LIMIT - _SLACK))
-    # A hold ends after its drawn time.
-    moved_on = (mode == _HOLD) & (now >= leave_at - _SLACK)
-    pick = live & ((mode == 0) | over | moved_on) & (tables.counts[stage] > 0)
-    avoid = jnp.where(moved_on, area, -1)
-    holding_area = jnp.where(mode == _HUNT, -1, jnp.where(pick, -1, area))
-    chosen = _pick(
-        tables,
-        stage,
-        pick=pick,
-        live=live,
-        area=holding_area,
-        avoid=avoid,
-        scale=params.hold_scale,
-        draw=uniform[:, 2],
+    # A new life starts without what the old one knew.
+    again = obs.alive & new_lives(obs)
+    state = state._replace(
+        stage=jnp.where(again, -1, state.stage),
+        known_at=jnp.where(again[:, None], -jnp.inf, state.known_at),
+        target=jnp.where(again, -1, state.target),
+        say_at=jnp.where(again, jnp.inf, state.say_at),
+        look_after=jnp.where(again, -jnp.inf, state.look_after),
+        was_alive=state.was_alive & ~again,
     )
-    area = jnp.where(pick, chosen, area)
-    mode = jnp.where(pick, _HOLD, mode)
-    leave_at = jnp.where(pick, jnp.inf, leave_at)
-    picked_stage = jnp.where(pick | restage, stage, state.stage)
+    facts = no_facts(obs) if obs.stock is None else obs.stock
+    foes = facts.agent_alive & ~jnp.zeros(agents, jnp.bool_).at[obs.players].set(True)
+    draws = jax.random.uniform(key, (count, _DRAWS))
+    # The round's settings, drawn once from the round's own key.
+    drawn = jnp.where(
+        jnp.isnan(state.time), jax.random.uniform(jax.random.fold_in(key, 1), state.drawn.shape), state.drawn
+    )
+    settings = StockSettings(*(low + (high - low) * d for low, high, d in zip(*params, drawn, strict=True)))
 
-    # Arrival at a hold starts its exponential wait.
-    wait = -jnp.log(uniform[:, 1]) * params.hold_seconds
-    arrived = live & (mode == _HOLD) & (obs.nav_area == area) & jnp.isinf(leave_at)
-    leave_at = jnp.where(arrived, now + wait, leave_at)
+    # A dead bot forgets everything; so does every bot its task when a new stage begins.
+    fresh = ~live | (state.stage != stage)
+    mode = jnp.where(fresh, IDLE, state.mode)
+    area = jnp.where(fresh, -1, state.area)
+    leave_at = jnp.where(fresh, jnp.inf, state.leave_at)
+    called = state.called & ~fresh
+    look_after = jnp.where(live, state.look_after, -jnp.inf)
 
-    holds = live & (mode == _HOLD)
+    know = _learn(obs, facts, state, settings, foes, live)
+    seen = obs.enemies & live[:, None] & foes[None, :]
+    sees = seen.any(axis=1)
+    nearest = jnp.where(seen, obs.squared_distance, jnp.inf).argmin(axis=1)
+    fights = live & ~jnp.isneginf(know.known_at).all(axis=1)
+    threat = jnp.where(sees, nearest, know.known_at.argmax(axis=1)).astype(jnp.int32)
+
+    # What the engine's events call the bot to. A bot in a fight does not care.
+    place, wait = _alerted(obs, facts, state, settings, foes, draws)
+    alerted = live & ~fights & (place >= 0)
+    look_after = jnp.where(alerted & (wait > 0), now + wait, look_after)
+
+    # A task ends: a fight with nobody left to fight, a look where it arrived, a guard or a hiding spot in its time.
+    capturing = _capturing(tables, obs, stage, foes)
+    there = obs.nav_area == area
+    guards = (mode == GUARD) | (mode == RETAKE)
+    stay = jnp.where(mode == GUARD, _between(GUARD_SECONDS, draws[:, 3]), _between(SPOT_WAIT, draws[:, 3]))
+    leave_at = jnp.where(guards & there & jnp.isinf(leave_at), now + stay, leave_at)
+    # Attackers in the zone call a guard away.
+    call = (mode == GUARD) & capturing & ~called
+    leave_at = jnp.where(call, jnp.minimum(leave_at, now + _between(LEAVE_GUARD, draws[:, 4])), leave_at)
+    called = called | call
+    over = (
+        (mode == IDLE) | ((mode == COMBAT) & ~fights) | ((mode == LOOK) & there) | (guards & (now >= leave_at - _SLACK))
+    )
+    free = live & ~fights & ~alerted & over
+
+    # The next task of a free bot.
+    since = jnp.where(obs.counterattack & free & jnp.isnan(state.counter_since), now, state.counter_since)
+    since = jnp.where(obs.counterattack & live, since, jnp.nan)
+    start, sure = HUNT_FROM
+    hunts = obs.counterattack & (draws[:, 5] < jnp.clip((now - since - start) / (sure - start), 0.0, 1.0)) & foes.any()
+    to_point = jnp.linalg.norm(obs.positions - tables.objective[stage], axis=1)
+    leader = facts.agent_area[jnp.where(foes, to_point, jnp.inf).argmin()]
+    contested = capturing
+    retakes = obs.counterattack & ~contested
+    guarding = ~obs.counterattack & ~contested & (idle_draw(obs.players, now) < 0.5)
+    pick = _pick(tables.zone_areas, stage, draws[:, 6])
+    goal = jnp.where(
+        hunts,
+        leader,
+        jnp.where(
+            contested,
+            pick,
+            jnp.where(
+                retakes,
+                _pick(tables.spots, stage, draws[:, 6]),
+                jnp.where(guarding, _pick(tables.guards, stage, draws[:, 6]), -1),
+            ),
+        ),
+    )
+    task = jnp.where(hunts | contested, LOOK, jnp.where(retakes, RETAKE, jnp.where(guarding, GUARD, IDLE)))
+    mode = jnp.where(free, jnp.where(goal >= 0, task, IDLE), mode)
+    area = jnp.where(free, goal, area)
+    leave_at = jnp.where(free, jnp.inf, leave_at)
+    called = called & ~free
+    mode = jnp.where(alerted, LOOK, jnp.where(fights, COMBAT, mode))
+    area = jnp.where(alerted, place, area)
+
+    # A fighting bot stands while it sees an enemy or has just lost one, then goes where it last knew them.
+    chases = fights & ~sees & (now - know.last_seen >= CHASE_AFTER - _SLACK)
+    area = jnp.where(fights, jnp.where(chases, know.where[jnp.arange(count), threat], -1), area)
+    # The bots go only where the defenders of the stage can go: the walk tables hold no other area.
+    at = jnp.clip(jnp.searchsorted(tables.reach, area), 0, tables.reach.shape[0] - 1)
+    follows = (mode == LOOK) | (mode == COMBAT)
+    in_zone = (tables.zone_areas.areas[stage][None, :] == area[:, None]).any(axis=1)
+    lost = follows & (area >= 0) & (tables.reach[at] != area) & ~in_zone
+    mode = jnp.where(lost & (mode == LOOK), IDLE, mode)
+    area = jnp.where(lost, -1, area)
+
+    settled = guards & there & (mode == state.mode)
+    target = jnp.where(sees, nearest, -1)
+    who = jnp.arange(count), nearest
+    fires, error, aim = _shoot(
+        now,
+        state,
+        settings,
+        target,
+        jnp.sqrt(obs.squared_distance[who]),
+        facts.agent_light[nearest],
+        facts.agent_stance[nearest],
+        know.seen_for[who],
+        draws[:, 7:9],
+    )
+    calm = jnp.ones(count, jnp.bool_) if obs.suppression is None else obs.suppression < STANDS_FROM
     orders = TeamOrders(
-        move_area=jnp.where(live & (mode > 0), area, -1).astype(jnp.int32),
-        stance=jnp.where(holds & seen, _CROUCH, 0).astype(jnp.int32),
-        aim_agent=target,
-        fire=seen,
+        move_area=jnp.where(live, jnp.where(area >= 0, area, obs.nav_area), -1).astype(jnp.int32),
+        stance=jnp.where(live & jnp.where(sees, aim.crouches & calm, settled), _CROUCH, 0).astype(jnp.int32),
+        aim_agent=target.astype(jnp.int32),
+        fire=fires,
         reload=scripted_reload(obs, share=0.0),
-        hurry_over=jnp.where(seen, jnp.inf, HURRY_OVER),
+        hurry_over=jnp.where(
+            sees, jnp.inf, jnp.select([mode == RETAKE, mode == COMBAT], [HURRY_RETAKE, HURRY_CHASE], HURRY_OVER)
+        ),
+        aim_error=error,
+        aim_group=jnp.full(count, GUT, jnp.int32),
     )
     new = StockState(
-        mode.astype(jnp.int32),
-        area.astype(jnp.int32),
-        picked_stage.astype(jnp.int32),
-        leave_at,
-        hunt_start,
-        last_seen,
-        team_first,
-        team_last,
-        last_xy,
-        known,
-        capturing,
+        mode=mode.astype(jnp.int32),
+        area=area.astype(jnp.int32),
+        stage=jnp.broadcast_to(stage, (count,)).astype(jnp.int32),
+        leave_at=leave_at,
+        called=called,
+        counter_since=since,
+        **know._asdict(),
+        **aim._asdict(),
+        drawn=drawn,
+        look_after=look_after,
+        health=facts.health,
+        was_alive=obs.alive,
+        saw_mate=facts.sees_teammate,
+        positions=obs.positions,
+        time=now,
     )
     return orders, new
 
 
-# The routes and hold tables depend on the map and on the route limits alone, never on a fit candidate, and
+# The routes and the stock tables depend on the map and on the route limits alone, never on a fit candidate, and
 # building them (node-disjoint paths over the walk graph) takes seconds on a real map. A fit builds the policies
 # of many candidates of one map, so the tables are kept for the last maps built. The entry holds the map, so
 # its `id` is not reused while it is kept.
@@ -431,7 +839,7 @@ _tables_lock = threading.Lock()
 
 
 def _map_tables_of(sim_map: SimMap, attack: ScriptedParams) -> tuple[AttackTables, StockTables, list[int]]:
-    """The attack routes, the stock hold tables and the sorted nav areas they name, for the map and the route
+    """The attack routes, the stock tables and the sorted nav areas they name, for the map and the route
     limits of `attack`; built once and kept."""
     key = (id(sim_map), attack.max_routes, attack.detour_limit)
     with _tables_lock:
@@ -441,9 +849,7 @@ def _map_tables_of(sim_map: SimMap, attack: ScriptedParams) -> tuple[AttackTable
             return held[1]
         attack_table = attack_tables(sim_map, RouteBook(attack))
         tables = stock_tables(sim_map)
-        named = np.concatenate(
-            [np.asarray(t).ravel() for t in (attack_table.waypoints, tables.areas, tables.objective, tables.hunt_areas)]
-        )
+        named = np.concatenate([np.asarray(attack_table.waypoints).ravel(), np.asarray(named_areas(tables), np.int32)])
         value = (attack_table, tables, sorted({int(a) for a in named if a >= 0}))
         _tables_kept[key] = (sim_map, value)
         while len(_tables_kept) > _TABLE_MAPS:
@@ -489,17 +895,13 @@ class StockDefenderFactory:
         return JaxTeamPolicy(fn, lambda players, _: stock_state(players), self.params, seeds)
 
 
-# The calibration fit vector with the stock defenders: (name, low, high), in vector order. The defender
-# bounds wait on the engine rerun with working puppets, except `hold_scale`, which the engine's defender
-# distances from the objective support. The physics are fixed inputs (the stock theater values), and the
-# attackers play as the engine's puppets were set up, so neither is fitted.
+# The calibration fit vector with the stock defenders: (name, low, high), in vector order. The defender bounds wait on
+# the engine rerun with working puppets. The physics are fixed inputs (the stock theater values), the attackers play as
+# the engine's puppets were set up, and what the stock bots do is read from the game, so none of these is fitted.
 FIT_PARAMETERS: Final = (
     ("engagement_correction", 0.5, 2.0),  # multiplies every weapon's kill rate, both sides
     ("defender_reaction", 0.1, 1.5),  # defenders' reaction, seconds
     ("defender_rate_scale", 0.2, 5.0),  # multiplies the defenders' kill rate on top of engagement_correction
-    ("hold_scale", 100.0, 4000.0),  # units: the weight exp(-d / hold_scale) of a hold area
-    ("hold_seconds", 5.0, 180.0),  # mean seconds a defender holds an area
-    ("hunt_chance", 0.0, 1.0),  # chance a defender hunts at a hunt event
 )
 # The range a fitted value is expected in; the calibration report flags a value outside it. A correction far
 # from 1 says the engagement model, not the theater, is off.
@@ -531,32 +933,34 @@ def fit_inputs(vector: Sequence[float]) -> FitInputs:
     """The inputs of a fit vector in `FIT_PARAMETERS` order."""
     if len(vector) != len(FIT_PARAMETERS):
         raise ValueError(f"a fit vector has {len(FIT_PARAMETERS)} values, not {len(vector)}")
-    correction, d_reaction, d_rate, hold_scale, hold_seconds, hunt = (float(v) for v in vector)
+    correction, d_reaction, d_rate = (float(v) for v in vector)
     base = EngagementParams()
     engagement = EngagementParams(
         base_rate=tuple((w, v * correction) for w, v in base.base_rate),
         reaction_time=ATTACKER_REACTION,
     )
     attack = replace(DEFAULT_PARAMS, reaction=ATTACKER_REACTION)
-    return FitInputs(
-        engagement, attack, stock_params(hold_scale, hold_seconds, hunt), ATTACKER_REACTION, d_reaction, d_rate
-    )
+    return FitInputs(engagement, attack, stock_params(), ATTACKER_REACTION, d_reaction, d_rate)
 
 
 __all__ = [
     "ATTACKER_REACTION",
     "EXPECTED_RANGES",
     "FIT_PARAMETERS",
-    "HOLD_MAX",
-    "HUNT_LIMIT",
-    "SIGHT_MEMORY",
+    "REACH",
+    "STOCK_SETTINGS",
     "FitInputs",
+    "Places",
     "StockDefenderFactory",
     "StockParams",
+    "StockSettings",
     "StockState",
     "StockTables",
+    "aim_offset",
+    "first_shot_delay",
     "fit_inputs",
-    "hold_candidates",
+    "named_areas",
+    "reached_areas",
     "stock_defenders",
     "stock_params",
     "stock_policies",

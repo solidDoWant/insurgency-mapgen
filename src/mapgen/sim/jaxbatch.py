@@ -80,7 +80,9 @@ from mapgen.sim import (
     fireperception,
     jaxcache,
     jaxsuppression,
+    level0recoil,
     turning,
+    weapon_stats,
     weaponlights,
 )
 from mapgen.sim import glare as glare_module
@@ -146,6 +148,7 @@ from mapgen.sim.policy import (
     EVENT_KINDS,
     STANCES,
     LoadoutArrays,
+    StockFacts,
     TeamObservations,
     TeamOrders,
     device_loadout,
@@ -827,8 +830,8 @@ class JaxBatch:
             # agent's view before its next round leaves (`mapgen.sim.level0recoil.kick_before_shot`).
             "kick_ahead": np.zeros((rounds, count, 2), dtype=np.float32),
             # The pitch, in degrees, that each agent's rounds leave above its view: the aim punch of its earlier
-            # rounds. Only a stock bot's bullets follow it in the engine, and no simulated stock bot has recoil yet,
-            # so nothing writes it. A learner stands for a puppet: its entry must stay 0.
+            # rounds. Only a stock bot's bullets follow it in the engine, so the engagement model writes it for the
+            # simulated stock bots only. A learner stands for a puppet: its entry must stay 0.
             "aim_punch": np.zeros((rounds, count), dtype=np.float32),
             # Published by the engagement model: row s, column j is true when a round of agent s reached agent j
             # this tick.
@@ -2532,6 +2535,7 @@ class JaxEngagement:
         count_rounds: bool = False,
         drops: bool = False,
         armour_rounds: np.ndarray[Any, Any] | None = None,
+        aim_punch: Sequence[bool] | None = None,
     ) -> None:
         known = {name for name, _ in params.base_rate}
         for weapon in weapons:
@@ -2547,6 +2551,7 @@ class JaxEngagement:
             ("aimed_zoom", aimed_zoom),
             ("bullet_weapons", bullet_weapons),
             ("secondary_weapons", secondary_weapons),
+            ("aim_punch", aim_punch),
         ):
             if values is not None and len(values) != len(weapons):
                 raise ValueError(f"the engagement model needs one of {name} for each agent")
@@ -2563,6 +2568,8 @@ class JaxEngagement:
         self.count_rounds = count_rounds
         self.weapons = tuple(weapons)
         self.held_weapons = self.weapons if held_weapons is None else tuple(held_weapons)
+        self.bullet_weapons = None if bullet_weapons is None else tuple(bullet_weapons)
+        self._punched, self._recoils = self._punch_tables(aim_punch, None if guns is None else bullet_weapons)
         self.params = params
         self.reactions = None if reactions is None else tuple(float(v) for v in reactions)
         self.rate_scales = None if rate_scales is None else tuple(float(v) for v in rate_scales)
@@ -2646,6 +2653,7 @@ class JaxEngagement:
             "kills": np.zeros((rounds, count), dtype=np.int32),
             # Who killed each agent in its last death (-1: nobody, or not an enemy's rounds), for the team exam.
             "killer": np.full((rounds, count), -1, dtype=np.int32),
+            **self._punch_state(rounds, count),
         }
         if self.armour_rounds is not None:
             if self.armour_rounds.shape != (rounds, count, len(bullet_damage.HIT_GROUPS)):
@@ -2947,6 +2955,7 @@ class JaxEngagement:
         if self.count_rounds:
             fired_now = jnp.where(has & ~core["round_over"], guns["shots"], 0) if self._guns is not None else landed
             after.update(self._round_totals(own, fired_now, landed))
+        core = self._punch(core, own, after, key)
         if self._guns is None:
             alive = core["alive"] & ~hits
             after.update(
@@ -2989,6 +2998,43 @@ class JaxEngagement:
             "friendly_kills": core["friendly_kills"] + killed,
             "reached": direct | strays,
         }, after
+
+    @staticmethod
+    def _punch_tables(aim_punch: Sequence[bool] | None, bullet_weapons: Sequence[str] | None) -> tuple[Any, Any]:
+        """Which agents stand for the game's own bots, and each agent's recoil. Only the bullets of those bots follow
+        the aim punch of their earlier rounds. None and None without such a bot."""
+        if aim_punch is None or not any(aim_punch):
+            return None, None
+        if bullet_weapons is None:
+            raise ValueError("the aim punch needs guns and `bullet_weapons`")
+        recoils = [weapon_stats.bot_recoil(w) for w in bullet_weapons]
+        return jnp.asarray(np.asarray(aim_punch, bool)), jax.tree.map(lambda *rows: jnp.stack(rows), *recoils)
+
+    def _punch_state(self, rounds: int, count: int) -> State:
+        """The aim punch of agents that have not fired."""
+        if self._punched is None:
+            return {}
+        start = level0recoil.initial(count)._asdict()
+        return {f"punch.{name}": np.tile(np.asarray(v), (rounds,) + (1,) * v.ndim) for name, v in start.items()}
+
+    def _punch(self, core: State, own: State, after: State, key: Any) -> State:
+        """The core with the aim punch that the rounds of this tick leave to the next ones of the game's own bots. The
+        punch's state goes into `after`; a dead bot starts again without one."""
+        if self._punched is None:
+            return core
+        old = level0recoil.RecoilState(*(own[f"punch.{name}"] for name in level0recoil.RecoilState._fields))
+        keys = jax.random.split(jax.random.fold_in(key, 3), len(self.weapons))
+        crouched = core.get("crouched", jnp.zeros(len(self.weapons), jnp.bool_))
+        new, _ = jax.vmap(
+            lambda table, state, shots, k, down: level0recoil.after_shots(
+                table, state, shots, k, TICK, crouched=down, deployed=True
+            )
+        )(self._recoils, old, core["shots_fired"], keys, crouched)
+        fresh = level0recoil.initial(len(self.weapons))
+        for name, value, start in zip(level0recoil.RecoilState._fields, new, fresh, strict=True):
+            lives = core["alive"].reshape(-1, *(1,) * (value.ndim - 1))
+            after[f"punch.{name}"] = jnp.where(lives, value, start)
+        return {**core, "aim_punch": jnp.where(self._punched, after["punch.pitch"], 0.0)}
 
     @staticmethod
     def _mark_gunfire_hits(core: State, hit: Any, tick: Any) -> State:
@@ -3205,6 +3251,7 @@ class JaxEngagement:
             *(() if self.health_noise is None else (self.health_noise,)),
             *(("drops",) if self.drops else ()),
             *(("armour_rounds",) if self.armour_rounds is not None else ()),
+            *(("aim_punch",) if self._punched is not None else ()),
             *(() if self.secondaries is None else (self._secondary_rows,)),
             *(() if self._bullets is None else ("bullets", *self._bullets.trace_key())),
         )
@@ -3247,12 +3294,13 @@ class JaxTeam:
     """One team's JAX policy (`mapgen.sim.policy`): the function, its state for P players, and its params."""
 
     fn: Callable[[TeamObservations, Any, Any, Any], tuple[TeamOrders, Any]]
-    init: Callable[[int], Any]
+    init: Callable[..., Any]
     params: Any
 
 
 # The prefix of the fire-perception state in `JaxPolicies`'s own state, and its random stream.
 _FIRE = "perceived."
+_STOCK = "stock."
 _FIRE_STREAM = 1000
 _POSITION_STREAM = 2000
 # The prefix of the teammate hits each player has seen, in `JaxPolicies`'s own state.
@@ -3320,6 +3368,7 @@ class JaxPolicies:
         return (
             self._every,
             self._by_class,
+            self._stock_teams,
             self._loadout is not None,
             tuple((team, tuple(int(p) for p in players)) for team, players in self._players.items()),
             tuple((team, fn) for team, (fn, _) in self._fns.items()),
@@ -3394,6 +3443,7 @@ class JaxPolicies:
         self._loadout = self._observed_loadout(batch)
         # The walks are split by movement class only when a stock-bot team plays edges stock bots do not use.
         stock_teams = [team for team, movement in self.movements.items() if movement == "stock_bot"]
+        self._stock_teams = tuple(stock_teams)
         if stock_teams:
             # The distance to its goal beyond which each agent sprints (`TeamOrders.hurry_over`).
             batch.state["hurry_over"] = np.full(batch.alive.shape, np.inf, np.float32)
@@ -3440,7 +3490,9 @@ class JaxPolicies:
         # The respawn counts at the last decision, so the next one tells each player's policy of its new life.
         own: State = {"lives": np.asarray(batch.state["respawns"]).copy()}
         for team, players in self._players.items():
-            leaves, self._tree[team] = jax.tree_util.tree_flatten(self.teams[team].init(len(players)))
+            # The stock bots keep what they know of every agent.
+            sizes = (len(players), batch.alive.shape[1]) if team in stock_teams else (len(players),)
+            leaves, self._tree[team] = jax.tree_util.tree_flatten(self.teams[team].init(*sizes))
             for k, leaf in enumerate(leaves):
                 value = np.asarray(leaf)
                 own[f"state.{team}.{k}"] = np.broadcast_to(value, (rounds, *value.shape)).copy()
@@ -3451,6 +3503,8 @@ class JaxPolicies:
             own[f"fire.{team}"] = np.zeros((rounds, p), dtype=bool)
             own[f"reload.{team}"] = np.zeros((rounds, p), dtype=bool)
             own[f"aim_group.{team}"] = np.full((rounds, p), -1, dtype=np.int32)
+            if team in stock_teams:
+                own[f"aim_error.{team}"] = np.zeros((rounds, p, 2), dtype=np.float32)
             own.update({f"{name}.{team}": np.full((rounds, p), -1, dtype=np.int32) for name in _THROW_FIELDS})
             own[f"event_kind.{team}"] = np.full((rounds, p, EVENT_HISTORY), -1, dtype=np.int32)
             own[f"event_time.{team}"] = np.zeros((rounds, p, EVENT_HISTORY), dtype=np.float32)
@@ -3465,7 +3519,59 @@ class JaxPolicies:
             **self._fire_state(rounds, batch.alive.shape[1]),
             **self._mates_state(batch, rounds),
             **self._area_fire_state(batch, rounds),
+            **self._stock_facts_state(batch, rounds),
         }
+
+    def _stock_facts_state(self, batch: JaxBatch, rounds: int) -> State:
+        """No shot yet of any agent, and the loudness of the agents' guns to a stock bot; none without stock bots."""
+        if not self._stock_teams:
+            return {}
+        agents = batch.alive.shape[1]
+        engagement = next((h for h in batch.hooks if isinstance(h, JaxEngagement)), None)
+        weapons = (engagement.bullet_weapons or ()) if engagement is not None else ()
+        table = weapon_stats.load()["weapons"] if weapons else {}
+        classes = [table.get(w, {}).get("class") for w in weapons] or [None] * agents
+        other = fireperception.BOT_SHOT_RADIUS["rifle_automatic_fire"]
+        light = np.array([np.mean(a.corner_light) for a in self.sim_map.areas], np.float32)
+        self._nav_light = jnp.asarray(batch.padded(light, 1.0, (0,)))
+        self._low = jnp.asarray(batch.padded(crouch_only(self.sim_map), False, (0,)))
+        self._gun_range = jnp.asarray(
+            [fireperception.BOT_SHOT_RADIUS.get(c or "", other) for c in classes], jnp.float32
+        )
+        return {
+            f"{_STOCK}shot_time": np.full((rounds, agents), -np.inf, dtype=np.float32),
+            f"{_STOCK}shot_target": np.full((rounds, agents), -1, dtype=np.int32),
+        }
+
+    def _stock_shots(self, core: State, own: State, tick: Any) -> State:
+        """Every agent's last shot after the engagement's shots of the last tick, under their `own` names."""
+        fired = core["fired_at"] >= 0
+        now = jnp.asarray(tick, jnp.float32) * jnp.float32(TICK)
+        return {
+            f"{_STOCK}shot_time": jnp.where(fired, now, own[f"{_STOCK}shot_time"]),
+            f"{_STOCK}shot_target": jnp.where(fired, core["fired_at"], own[f"{_STOCK}shot_target"]),
+        }
+
+    def _stock_facts(self, core: State, own: State, mates: Any, team: int) -> StockFacts | None:
+        """What the engine tells the bots of `team`; None for a team of ours."""
+        if team not in self._stock_teams:
+            return None
+        players = jnp.asarray(self._players[team])
+        never = jnp.full(core["alive"].shape[0], -1, jnp.int32)
+        return StockFacts(
+            agent_alive=core["alive"],
+            agent_area=self._ids[core["area_index"]],
+            health=core["health"][players],
+            shot_time=own[f"{_STOCK}shot_time"],
+            shot_target=own[f"{_STOCK}shot_target"],
+            gun_range=self._gun_range,
+            gun_silenced=core.get("shot_silenced", jnp.zeros(core["alive"].shape[0], jnp.bool_)),
+            sees_teammate=mates[players][:, players],
+            agent_light=self._nav_light[core["area_index"]],
+            agent_stance=(core.get("crouched", False) | self._low[core["area_index"]]).astype(jnp.int32),
+            lit_time=core.get("light_noticed_tick", never)[players] * jnp.float32(TICK),
+            lit_user=core.get("light_noticed_user", never)[players],
+        )
 
     def _area_fire_state(self, batch: JaxBatch, rounds: int) -> State:
         """Each team's empty recent fire per area; none with the summary off."""
@@ -3822,7 +3928,8 @@ class JaxPolicies:
         # Fire is perceived every tick, not only at a decision step, so a burst between two decisions counts.
         fire = self._perceive_fire(batch, core, own, sight=sight, key=key, tick=tick) if self.fire_perception else {}
         mates = self._watch_mates(batch, core, own, tick=tick) if self._mates_under_fire else {}
-        own = {**own, **fire, **mates}
+        shots = self._stock_shots(core, own, tick) if self._stock_teams else {}
+        own = {**own, **fire, **mates, **shots}
         if self._lights:
             core = {**core, **self._shine(batch, core, own, sight=sight, tick=tick)}
         area_fire = self._summarise_fire(batch, core, own, tick=tick) if self.recent_fire else {}
@@ -3837,6 +3944,7 @@ class JaxPolicies:
         switches = jnp.zeros(agents, jnp.bool_)
         hurries = jnp.full(agents, jnp.inf, jnp.float32)
         squared = agent_squared_distances(core["positions"])
+        seen_mates = (mates["sight"] if mates else batch.teammate_sight(core, tick)) if self._stock_teams else None
         team_keys = jax.random.split(key, len(self.teams))
         for t, team in enumerate(self.teams):
             names = [f"state.{team}.{k}" for k in range(self._tree[team].num_leaves)]
@@ -3858,6 +3966,7 @@ class JaxPolicies:
                 smoke_life=batch.smoke_life_ticks,
                 lives=own["lives"],
             )
+            observed = observed._replace(stock=self._stock_facts(core, own, seen_mates, team))
             for name, value in events.items():
                 new_own[f"{name}.{team}"] = value
             bound, params = self._team_inputs[team]
@@ -3909,7 +4018,7 @@ class JaxPolicies:
             # Where each agent last heard fire, for the view of the explosives hook.
             heard_point, heard_tick = self._heard_points(new_core, {**new_own, **fire})
             new_core = {**new_core, "view_heard_point": heard_point, "view_heard_tick": heard_tick}
-        return new_core, {**new_own, **fire, **kept, **area_fire}
+        return new_core, {**new_own, **fire, **kept, **area_fire, **shots}
 
     def _shine(self, batch: JaxBatch, core: State, own: State, *, sight: Any, tick: Any) -> State:
         """What the weapon lights and lasers that are on do in this tick: the light they throw on each agent, who sees

@@ -542,7 +542,13 @@ class Level2Environment:
         kind = self._kind(state, step, i, side)
         # The attackers' benchmark opponents are policies of their own, the ones the exam plays.
         alone = side == "attack" and kind in ("scripted", "stock")
-        config = replace(self.env, learner=side, opponent_commanded=not alone, stock_defenders=kind == "stock")
+        config = replace(
+            self.env,
+            learner=side,
+            opponent_commanded=not alone,
+            stock_defenders=kind == "stock",
+            stock_settings="drawn",
+        )
         require_walls(sim)
         probe = Level2Env(sim, config, seed)
         limit = float(self.env.time_limit or 0.0)

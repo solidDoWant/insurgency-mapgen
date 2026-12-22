@@ -17,6 +17,7 @@ from mapgen.sim.climbs import ClimbFeatures, apply_climbs, movement_of
 from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
 from mapgen.sim.jaxscripted import JaxTeamPolicy
 from mapgen.sim.jaxstock import (
+    Places,
     StockDefenderFactory,
     StockTables,
     stock_defenders,
@@ -40,15 +41,15 @@ def _surface(sim: SimMap) -> int:
 
 
 def _tables_holding(area: int) -> StockTables:
-    """Stock-defender tables whose one hold area is `area`, so every bot is ordered there."""
+    """Stock-defender tables with the one place `area`: the bot (agent 1) guards it in the first seconds."""
+    place = Places(jnp.asarray([[area]], jnp.int32), jnp.ones((1, 1), jnp.float32), jnp.ones(1, jnp.float32))
     return StockTables(
-        areas=jnp.asarray([[area]], jnp.int32),
-        distance=jnp.zeros((1, 1), jnp.float32),
-        counts=jnp.asarray([1], jnp.int32),
-        objective=jnp.asarray([-1], jnp.int32),
+        spots=place,
+        guards=place,
+        zone_areas=place,
+        objective=jnp.zeros((1, 3), jnp.float32),
         zone=jnp.asarray([[[np.inf, np.inf, -np.inf, -np.inf]]], jnp.float32),
-        hunt_areas=jnp.asarray([area], jnp.int32),
-        hunt_xy=jnp.zeros((1, 2), jnp.float32),
+        reach=jnp.asarray([area], jnp.int32),
     )
 
 

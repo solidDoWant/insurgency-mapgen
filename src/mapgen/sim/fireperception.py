@@ -50,6 +50,17 @@ _AIR_UNITS: Final = 1200.0
 # A shot below this gain is not heard. A choice: it is the client's `snd_gain_min`, below which the game itself fades
 # a sound out to nothing. It does not count the noise of play.
 HEARD_GAIN: Final = 0.01
+# Units within which the game's own bots hear a shot, by the theater's weapon class
+# (`CINSNextBotManager::OnWeaponFired`). They do not use the sound's level, and a silencer scales it by a setting.
+BOT_SHOT_RADIUS: Final[dict[str, float]] = {
+    "pistol": 1200.0,
+    "smg": 1700.0,
+    "rifle_automatic_fire": 2400.0,
+    "rifle_controlled_fire": 2200.0,
+    "lmg": 2500.0,
+    "shotgun": 2200.0,
+    "sniper_rifle": 3000.0,
+}
 # The latest events a player keeps, per kind of input.
 SLOTS: Final = 4
 # An event older than this many game seconds is forgotten.

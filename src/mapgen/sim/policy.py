@@ -717,6 +717,24 @@ EVENT_KINDS: Final = ("counterattack",)
 EVENT_HISTORY: Final = 4
 
 
+class StockFacts(NamedTuple):
+    """What the engine tells its own bots and never a policy of ours: P players of the team, A agents. Only a team of
+    stock bots (`mapgen.sim.climbs.movement_of`) gets it."""
+
+    agent_alive: Any  # A
+    agent_area: Any  # A: the nav area id each agent is in
+    health: Any  # P: the exact health
+    shot_time: Any  # A: when the agent last fired, -inf before its first shot
+    shot_target: Any  # A: the agent it fired at then, or -1
+    gun_range: Any  # A: units within which a bot hears its gun without a silencer
+    gun_silenced: Any  # A
+    sees_teammate: Any  # P x P: the player (row) sees the teammate
+    agent_light: Any  # A: the light of the nav area each agent is in, as the nav file gives it, 0 to 1
+    agent_stance: Any  # A: the stance each agent is hit in, an index into `STANCES`
+    lit_time: Any  # P: when the player last noticed an enemy's weapon light or laser, below 0 before the first
+    lit_user: Any  # P: the agent whose light that was, or -1
+
+
 class TeamObservations(NamedTuple):
     """`TeamStep` for one round (P players, A agents), as arrays a JAX function takes."""
 
@@ -775,6 +793,8 @@ class TeamObservations(NamedTuple):
     # P: the player began a new life since the last decision, also when no decision saw it dead (`new_lives`). None: the
     # caller does not say, and only `alive` shows a death.
     respawned: Any = None
+    # What the engine tells its own bots; None for every other team.
+    stock: StockFacts | None = None
 
 
 def new_lives(observations: TeamObservations) -> Any:
@@ -803,6 +823,9 @@ class TeamOrders(NamedTuple):
     throw_kind: Any = None
     throw_area: Any = None
     aim_group: Any = None
+    # P x 2: how many degrees (yaw, pitch) the aim is off, where the policy decides that (a stock bot's); `None` leaves
+    # it to the motor's own draw.
+    aim_error: Any = None
     weapon_switch: Any = None
     hurry_over: Any = None
 

@@ -6353,11 +6353,127 @@
       "unit": "units"
     },
     {
+      "name": "stock_bot.aim",
+      "expected": {
+        "far_range": 3500,
+        "dark_amount": 1.4,
+        "dark_time": 1.6,
+        "head_error": 50
+      },
+      "source": "server_library",
+      "key": "CINSNextBot::ApplyAimPenalty",
+      "note": "Units and factors of the aim error of a stock bot: the range of the far settings, the factors of the error and its time in a nav area without light, and the floor that a moving head keeps."
+    },
+    {
+      "name": "stock_bot.fire",
+      "expected": {
+        "steady": [
+          [
+            500,
+            0.3
+          ],
+          [
+            3000,
+            0.75
+          ]
+        ],
+        "point_blank": 150
+      },
+      "source": "server_library",
+      "key": "CINSNextBot::FireWeaponAtEnemy",
+      "note": "Seconds the head must be still before a shot, by range in units, with a straight line between the two; none below point_blank."
+    },
+    {
+      "name": "stock_bot.guard",
+      "expected": {
+        "seconds": [
+          5,
+          15
+        ],
+        "leave": [
+          0,
+          8
+        ]
+      },
+      "source": "server_library",
+      "key": "CINSBotActionCheckpoint",
+      "note": "Seconds a stock bot guards a spawn point, and seconds until a guard answers a capture."
+    },
+    {
+      "name": "stock_bot.hearing",
+      "expected": {
+        "shot_chance": 0.67,
+        "shot_range": 1000,
+        "shot_wait": 10,
+        "step_every": 0.5,
+        "step_radius": 800,
+        "step_speed": 320,
+        "step_wait": [
+          4,
+          7
+        ],
+        "death_chance": 0.5,
+        "hit_range": 1500
+      },
+      "source": "server_library",
+      "key": "CINSBotInvestigationMonitor::Update",
+      "note": "What a stock bot out of combat goes to look at: a shot with no line to the shooter, footsteps, the death of a teammate; and the range within which a bot that is hit knows the shooter."
+    },
+    {
       "name": "stock_bot.reload.rounds",
       "expected": 1,
       "source": "server_library",
       "key": "CINSNextBot::ShouldReload",
       "note": "The most rounds in the magazine at which a stock bot with no threat in sight reloads (CINSBotTacticalMonitor::Update). It must also pass ins_bot_attack_reload_ratio (0.1 of the magazine), which one round of a rifle does."
+    },
+    {
+      "name": "stock_bot.retake",
+      "expected": {
+        "hunt_from": [
+          20,
+          60
+        ],
+        "spot_wait": [
+          1,
+          5
+        ]
+      },
+      "source": "server_library",
+      "key": "CINSBotRetakePoint",
+      "note": "Seconds of a counterattack over which the chance to go for an attacker grows from 0 to 1, and seconds at a hiding spot of the point."
+    },
+    {
+      "name": "stock_bot.settings",
+      "expected": {
+        "bot_attack_aimpenalty_amt_close": 50.0,
+        "bot_attack_aimpenalty_amt_far": 120.0,
+        "bot_attack_aimpenalty_time_close": 0.85,
+        "bot_attack_aimpenalty_time_far": 9.0,
+        "bot_vis_recognizetime_base": 0.08,
+        "bot_attackdelay_base": 1.0,
+        "bot_attackdelay_frac_hipfirerange": 0.07,
+        "bot_attackdelay_frac_desiredrange": 0.26,
+        "bot_attackdelay_frac_maxrange": 1.1,
+        "bot_attackdelay_frac_outofrange": 1.8,
+        "bot_attack_burst_mintime": 0.2,
+        "bot_attack_burst_maxtime": 0.8,
+        "ins_bot_enemy_seen_notify_distance": 2000.0,
+        "ins_bot_silenced_weapon_sound_reduction": 0.35,
+        "ins_bot_friendly_death_hearing_distance": 100.0
+      },
+      "source": "server_library",
+      "key": "ConVar constructors",
+      "note": "The game's default of each console variable that the stock-defender policy plays."
+    },
+    {
+      "name": "stock_bot.sharing",
+      "expected": {
+        "unseen_share": 0.65,
+        "forget": 30
+      },
+      "source": "server_library",
+      "key": "CINSNextBot",
+      "note": "The part of ins_bot_enemy_seen_notify_distance within which a teammate out of the speaker's sight learns of an enemy, and the seconds without news after which a bot forgets one."
     },
     {
       "name": "suppression.blast.amount_blast_flag",

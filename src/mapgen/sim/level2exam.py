@@ -21,6 +21,8 @@ pass depends on it.
 The stage shows learning when all of these hold (`pass_rules` lists them with the numbers):
 
 - the mean objective success over the cross cells beats the scripted benchmark's by `BENCHMARK_MARGIN`;
+- it beats the scripted benchmark's by the same margin against the game's stock bots with our servers' settings (the
+  same cell with the game's own settings is reported, and is no rule);
 - no cross cell falls more than `CELL_SLACK` under the benchmark's;
 - the results are monotone: higher bot skill and a stronger commander tier do at least as well, each within
   `MONOTONE_SLACK` (rounds are few, so a tie that noise breaks is not a failure);
@@ -44,7 +46,7 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Final
+from typing import Any, Final, cast
 
 import numpy as np
 
@@ -52,6 +54,7 @@ from mapgen.analyze.output import dumps
 from mapgen.sim import startup
 from mapgen.sim.examcache import ScriptedReference, context_digest
 from mapgen.sim.inferbench import DEFAULT_BUDGET_MS
+from mapgen.sim.jaxstock import SettingsChoice
 from mapgen.sim.level2deaths import DeathLog
 from mapgen.sim.level2env import (
     KNOB_NAMES,
@@ -94,6 +97,10 @@ BENCHMARK_MARGIN: Final = 0.05
 CELL_SLACK: Final = 0.15
 MONOTONE_SLACK: Final = 0.1
 SWEEP_FLOOR: Final = 0.5
+
+
+# The cells against the stock bots: this and the set of their settings.
+STOCK_CELL: Final = "stock/"
 
 
 class ExamError(ValueError):
@@ -144,7 +151,17 @@ def cells(config: Level2Config) -> dict[str, tuple[str, str, GameSettings]]:
     for name in SETTING_SWITCHES:
         for state in (False, True):
             out[f"sweep/{name}/{'on' if state else 'off'}"] = ("strong", "mid", replace(centre, **{name: state}))
+    # The stock bots with our servers' settings, and beside it with the game's own.
+    out |= {f"{STOCK_CELL}{settings}": ("mid", "mid", centre) for settings in ("server", "default")}
     return out
+
+
+def cell_config(config: Level2Config, name: str) -> Level2Config:
+    """The environment of a cell: `config`, whose defenders are the stock bots in the cells named after them."""
+    if not name.startswith(STOCK_CELL):
+        return config
+    settings = cast(SettingsChoice, name.removeprefix(STOCK_CELL))
+    return replace(config, learner="attack", opponent_commanded=False, stock_defenders=True, stock_settings=settings)
 
 
 def _episode(config: Level2Config, tier: str, skill: str, settings: GameSettings, seed: int) -> Episode:
@@ -215,7 +232,8 @@ def _play_cell_job(who: str, cell: str, sim_name: str) -> tuple[dict[str, float]
     w = _WORKER
     own = DeathLog() if w["deaths"] and who == "policy" else None
     commander = _commander(who, sim_name, who == "benchmark")
-    return play_cell(w["maps"][sim_name], w["config"], commander, w["cells"][cell], w["seed"], deaths=own), own
+    config = cell_config(w["config"], cell)
+    return play_cell(w["maps"][sim_name], config, commander, w["cells"][cell], w["seed"], deaths=own), own
 
 
 def _play_defend_job(who: str, cell: str, sim_name: str) -> float:
@@ -366,6 +384,8 @@ def pass_rules(
         no_collapse &= _success(policy, n) >= SWEEP_FLOOR * reference
     return {
         "beats_benchmark": mean_policy >= mean_bench + BENCHMARK_MARGIN - 1e-9,
+        "beats_benchmark_against_stock_bots": _success(policy, f"{STOCK_CELL}server")
+        >= _success(benchmark, f"{STOCK_CELL}server") + BENCHMARK_MARGIN - 1e-9,
         "no_cell_worse_than_benchmark": no_cell_worse,
         "monotone_in_skill": by_skill,
         "monotone_in_commander_tier": by_tier,
@@ -378,6 +398,15 @@ def _percent(value: float) -> int:
     return round(100.0 * value)
 
 
+def _stock_lines(report: dict[str, Any]) -> list[str]:
+    policy, benchmark = (report["results"][who] for who in ("policy", "benchmark"))
+    return [
+        f"stock bots with {words}: takes {_percent(_success(policy, STOCK_CELL + name))}%, "
+        f"the scripted commander {_percent(_success(benchmark, STOCK_CELL + name))}%"
+        for name, words in (("server", "our servers' settings"), ("default", "the game's settings"))
+    ]
+
+
 def card_lines(report: dict[str, Any]) -> list[str]:
     """The progress card lines for the exam, in plain words."""
     mean = mean_cross(report["results"]["policy"])
@@ -386,6 +415,7 @@ def card_lines(report: dict[str, Any]) -> list[str]:
     return [
         f"objectives: takes {_percent(mean)}% of the objectives against fixed defenders, "
         f"the scripted commander {_percent(before)}%",
+        *_stock_lines(report),
         f"exam {verdict}",
     ]
 
