@@ -3261,7 +3261,7 @@ The simulator reads a profile of `GameSettings`. There are two.
 | Counterattacks | off | on | Our round servers turn them off. The owner's servers use `sm_respawn_counterattack_type 1`. |
 | `bm2_respawn` placement | off | on | Only the owner's servers run the plugin. |
 | Revive and heal | off | on, when the simulator models them | Same reason. |
-| Respawns | the game's rule: the dead of both teams respawn when a point is taken | the game's rule for now. `respawn_mode="lives"` gives the respawn cfg values | The owner's servers set lives by player count. The `owner-server` profile does not switch to lives yet. |
+| Respawns | the game's rule: each capture brings back the dead of both teams | the game's rule for now. `respawn_mode="lives"` gives the respawn cfg values | The owner's servers set lives by player count. The `owner-server` profile does not switch to lives yet. |
 
 All other mechanics are the same in both profiles.
 
