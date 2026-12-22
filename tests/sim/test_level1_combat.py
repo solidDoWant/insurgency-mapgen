@@ -535,14 +535,16 @@ def test_a_learner_hears_the_gunfire_of_a_fight() -> None:
     assert (ago[known] <= 5.0 + 1e-3).all()
 
 
-def test_the_time_left_counts_down_to_the_round_limit_and_stops_at_zero() -> None:
+def test_the_time_left_is_the_clock_of_the_stage_and_does_not_tell_the_end_of_the_round() -> None:
     env = _env(MANY)
-    assert np.allclose(np.asarray(env.observation().time_left), 20.0)
+    start = np.asarray(env.observation().time_left)
+    assert len(set(start.tolist())) == len(start)
     env.play(None, seconds=5.0)
     obs = env.observation()
-    assert np.allclose(np.asarray(obs.time_left), 20.0 - np.asarray(obs.time))
+    assert np.allclose(np.asarray(obs.time_left), start - np.asarray(obs.time))
+    env.clock[:] = 6.0
     env.play(None, seconds=30.0)
-    assert (np.asarray(env.observation().time_left) >= 0.0).all()
+    assert (np.asarray(env.observation().time_left) == 0.0).all()
 
 
 def test_a_stage_without_objectives_gives_an_empty_objective() -> None:

@@ -981,17 +981,17 @@ rows:
     value: "15 s (`GameSettings.preround_time`), the default of `mp_timer_preround` and `mp_timer_preround_first` in the server library. A server can set other times. The simulated round starts when this time is over, with its whole clock left, and only the spawn protection counts the wait (`round.spawn_protection`). Leaving the wait out changes nothing in the round. Static read, quite sure: `CINSPlayer::IsMoveFrozen` holds every player (`CanPlayerMovePreRound` is false in checkpoint), `CINSRules::FPlayerCanTakeDamage` lets nobody be hurt, and `CINSWeapon::GetDesiredIdleState` lets no gun fire and no grenade be primed until the round runs. Not read: what else a player can do in the wait (turn its view, change its stance or its kit). None of it moves or hurts anyone."
     implemented_at: [mapgen.sim.jaxprotection.JaxSpawnProtection]
     engine_check: tests/sim/test_spawn_protection.py::test_a_round_starts_when_the_wait_before_it_is_over
-    parity_case: none
-    used_by: [level2]
+    parity_case: spawn_protection
+    used_by: [level1, level2]
     owner: "#4256: the engine check"
   - id: round.spawn_protection
     rule: "A Security player in its spawn zone cannot be hurt by other players for a time after each spawn. A bullet that it fires more than 5 s after the spawn ends this. A grenade does not. Its own damage and falls still hurt."
     source: engine
-    value: "30 s (`GameSettings.spawn_protect_time`), the default of `mp_spawnprotectontime` in the server library, and a recorded round prints the same 30 s. Static read: `CINSPlayer::Spawn` starts it, `CINSRules::FPlayerCanTakeDamage` asks for it, and only its time or `CINSPlayer::NoteWeaponFired` ends it. That is called for a bullet, not for a throw, and does nothing in the first 5 s. The bots of the bot team have none. The freeze before the round counts, so a round starts with `preround_time` of it gone. Only the spawn zone of the stage played now counts. No learning region has a real spawn zone, so level 1 never plays it. A player that walks out can be hurt one tick late. Flames already on a player still hurt it, because the simulator does not keep who lit them."
+    value: "30 s (`GameSettings.spawn_protect_time`), the default of `mp_spawnprotectontime` in the server library, and a recorded round prints the same 30 s. Static read: `CINSPlayer::Spawn` starts it, `CINSRules::FPlayerCanTakeDamage` asks for it, and only its time or `CINSPlayer::NoteWeaponFired` ends it. That is called for a bullet, not for a throw, and does nothing in the first 5 s. The bots of the bot team have none. The freeze before the round counts, so a round starts with `preround_time` of it gone. Only the spawn zone of the stage played now counts. No learning region has a spawn zone of its map, so level 1 plays it only in the rounds with a weapon cache, whose attackers start in one. The rounds with a supply place do not play it. A player that walks out can be hurt one tick late. Flames already on a player still hurt it, because the simulator does not keep who lit them."
     implemented_at: [mapgen.sim.jaxprotection.JaxSpawnProtection]
     engine_check: tests/sim/test_spawn_protection.py::test_a_shot_hurts_only_after_the_thirty_seconds
-    parity_case: none
-    used_by: [level2]
+    parity_case: spawn_protection
+    used_by: [level1, level2]
     owner: "#4256: the engine check"
   - id: round.owner_respawn
     rule: The owner plugin respawns defenders from a shared pool of lives, with its own placement retries.
