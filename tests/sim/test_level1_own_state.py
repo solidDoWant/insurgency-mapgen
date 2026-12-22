@@ -20,7 +20,7 @@ from mapgen.sim.level0order import (
     ROW_WIDTH,
     order_from_intents,
 )
-from mapgen.sim.level1env import Level1Env, Level1EnvError, Observation
+from mapgen.sim.level1env import OPPONENT_TEAM, Level1Env, Level1EnvError, Observation
 from mapgen.sim.level1heads import AIM_MOVE, Choices, orders_from_choices
 from mapgen.sim.level1learned import flat_input
 from mapgen.sim.level1own import PRIMITIVE_DONE, PRIMITIVE_NONE, PRIMITIVE_UNDER_WAY, OwnTrack
@@ -233,3 +233,18 @@ def test_the_own_rows_show_the_pickup_status_level0_reported_last() -> None:
     assert (seen.reshape(-1)[1:] == PICKUP_UNDER_WAY).all()
     env.report_pickup_status(np.full(shape, PICKUP_DONE, np.int32))
     assert (np.asarray(env.observation().pickup_status) == PICKUP_DONE).all()
+
+
+def test_the_other_seat_of_a_game_reads_its_own_state() -> None:
+    env = _env(opponents="goals")
+    obs = env.observation(OPPONENT_TEAM)
+    shape = np.asarray(obs.alive).shape
+    stand, crouch = (
+        _goto(env, 0)._replace(orders=orders_from_choices(obs, _choices(shape, stance=s), jnp.zeros(shape, jnp.int32)))
+        for s in (0, 1)
+    )
+    env.step(stand, crouch)
+    mine, theirs = env.observation(), env.observation(OPPONENT_TEAM)
+    assert np.asarray(theirs.own_crouch).all()
+    assert not np.asarray(mine.own_crouch).any()
+    assert flat_input(theirs).shape == flat_input(mine).shape

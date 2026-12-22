@@ -129,6 +129,15 @@ class LandingTable(NamedTuple):
         return hashlib.sha256(self.to_bytes()).hexdigest()
 
 
+def no_landings() -> LandingTable:
+    """A table of one area, to itself, in which no throw is valid."""
+    shape = (1, 1, len(ENTITIES))
+    none = np.zeros(shape, np.float32)
+    return LandingTable(
+        np.zeros(shape, bool), np.full(shape, -1, np.int8), np.zeros((*shape, 3), np.float32), none, none, none, none
+    )
+
+
 def build(  # noqa: PLR0915
     centers: npt.ArrayLike,
     mesh: CollisionMesh,

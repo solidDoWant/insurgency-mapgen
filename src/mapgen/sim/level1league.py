@@ -179,7 +179,7 @@ def run_league_training(  # noqa: PLR0917
     checkpoint added every `checkpoint_every` iterations is named `ckpt-<iteration>`. `learner(iteration)` gives the
     parameters of the current policy and `build(params)` the factory that plays them. A checkpoint is built from a copy
     of the parameters, so a trainer that updates them in place does not move it. `play` replaces `play_group` for a
-    caller that also records the rounds (the trainer's rollouts). A `level0` plays the learners' team through the
+    caller that also records the rounds (the trainer's rollouts). A `level0` plays both teams through the
     motor in every game (none: the batch's own walk).
 
     A run that restarts passes the `league` it saved, the first iteration still to play (`start`) and the parameters of

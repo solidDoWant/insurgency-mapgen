@@ -52,6 +52,9 @@ UNGUARDED: Final = "unguarded"
 # case, and a row that gets one leaves the list.
 OPEN_CASES: Final = frozenset(
     {
+        # Lane gear: level 2 reads both since it plays over a learned level 1. The cases follow.
+        "c4.orders",
+        "c4.seen",
         "door.bullets",
         "kill.credit",
         "w12.ammo_count_noise",

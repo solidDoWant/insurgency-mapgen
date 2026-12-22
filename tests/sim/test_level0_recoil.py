@@ -11,9 +11,9 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import level0draw, level0weapons, weapon_stats
+from mapgen.sim import kit_values, level0draw, level0weapons, weapon_stats
 from mapgen.sim import level0recoil as lr
-from mapgen.sim.guns import Gun
+from mapgen.sim.guns import GUNS, Gun
 from mapgen.sim.kits import attacker_weapons
 from mapgen.sim.level0env import Level0Config, reset, scripted_policy, step
 
@@ -533,3 +533,18 @@ def test_the_env_gives_the_recoil_the_shooters_lean() -> None:
     leaning = _env_pitches(config, plain, lean=1), _env_pitches(config, based, lean=1)
     assert np.abs(leaning[0]).max() > 0
     assert leaning[0].tobytes() != leaning[1].tobytes()
+
+
+def test_every_gun_has_the_recoil_of_the_theater() -> None:
+    """Also a gun of no stock class kit, which the class kits of the simulator hold."""
+    stats = weapon_stats.load()["weapons"]
+    kits: Any = kit_values.load()["weapons"]
+    missing = []
+    for weapon in sorted(set(GUNS) - set(kits)):
+        values = stats[weapon]["values"]
+        table = lr.table_of(weapon)
+        read = [float(x) for x in np.ravel(table.vertical)]
+        if read != pytest.approx(np.ravel(values.get("recoil/recoil_vertical_range", read)).tolist()):
+            missing.append(weapon)
+    assert not missing
+    assert float(np.max(lr.table_of("weapon_sterling").vertical)) > 0.0

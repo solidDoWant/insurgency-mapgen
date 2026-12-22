@@ -136,11 +136,6 @@ def train_curriculum(
             level2pin.record_lower_levels(run_dir, error.records)
             raise
         level2pin.record_lower_levels(run_dir, records)
-        if any(r["source"] != "scripted" for r in records.values()):
-            raise level2pin.Level2PinError(
-                "the lower-level checkpoints passed their checks, but the level-2 environment plays the scripted "
-                "skills and motor only: no function reads a lower-level network there yet"
-            )
     trainer = CurriculumTrainer(
         run_dir,
         environments(settings, run_dir),

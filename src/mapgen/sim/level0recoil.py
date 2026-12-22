@@ -235,6 +235,15 @@ def carried_weight(weapon: str) -> float:
         return kit_values.weapon_kit_weight(doc, _KIT_WEAPON)
 
 
+def _stat_table_values(weapon: str) -> dict[str, Any]:
+    """`weapon` and its values from the weapon stat table, in the shape of the kit values; empty for a weapon that the
+    table does not hold."""
+    from mapgen.sim import weapon_stats  # noqa: PLC0415 - it imports this module
+
+    row = weapon_stats.load()["weapons"].get(weapon)
+    return {} if row is None else {weapon: {key: {"value": value} for key, value in row["values"].items()}}
+
+
 def has_bipod(weapon: str, upgrades: Sequence[str] = ()) -> bool:
     """Whether the weapon has a bipod: a built-in one, or one of the `upgrades` it carries."""
     reads = theater_reads.load()
@@ -255,12 +264,16 @@ def table_of(
     weight: float | None = None,
     upgrades: Sequence[str] = (),
 ) -> RecoilTable:
-    """The recoil table of a weapon of the kit values; `cycle` is its fire cycle in seconds (default: the gun
+    """The recoil table of a weapon of the kit values, or without `doc` also of any other gun of the weapon stat table
+    (both hold the values of the theater that the server runs); `cycle` is its fire cycle in seconds (default: the gun
     model's, else the 6-tick cycle). The kick scales by the weapon's recoil curves at the carried `weight` (default:
     `carried_weight`). Of the `upgrades` it carries, this adds only a bipod. Raises ValueError for a
     weapon it does not hold."""
+    given = doc is not None
     doc = dict(kit_values.load()) if doc is None else doc
     weapons: dict[str, Any] = doc["weapons"]
+    if weapon not in weapons and not given:
+        weapons = _stat_table_values(weapon)
     if weapon not in weapons:
         raise ValueError(f"no recoil values for {weapon!r}")
     values = weapons[weapon]

@@ -220,6 +220,13 @@ class _CacheKits:
         return {"cache_seconds": float(self.seconds), "cache_seconds_without_explosive": float(self.without)}
 
 
+def _scripted_defenders(env: Level2Env) -> CommanderPolicy:
+    from mapgen.sim.level2stage import scripted_of  # noqa: PLC0415 - the stage imports this module
+
+    policy: CommanderPolicy = scripted_of("defend", env.sim_map, env.tables)
+    return policy
+
+
 def play_cell(
     sim_map: SimMap,
     config: Level2Config,
@@ -233,14 +240,18 @@ def play_cell(
     own deaths, sighting events and objective times go into that log."""
     tier, skill, settings = cell
     require_walls(sim_map)
+    # Over learned lower levels the defenders play those too, led by the scripted defenders' commander.
+    led = config.learned_below and not config.stock_defenders
+    config = replace(config, opponent_commanded=led)
     env = Level2Env(sim_map, config, seed, episode=_episode(config, tier, skill, settings, seed))
     limit = math.inf if config.time_limit is None else config.time_limit
+    defenders = _scripted_defenders(env) if led else None
     taken = lost = 0.0
     cache = _CacheKits(env)
     rounds = deaths.start_cell(config.rounds) if deaths is not None else []
     while not env.done and env.time < limit - 1e-6:
         before = np.asarray(env.batch.state["stages_done"]).copy()
-        env.step(commander)
+        env.step(commander, defenders)
         cache.look()
         credit = env.member_credit()
         if deaths is not None:

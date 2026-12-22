@@ -342,7 +342,7 @@ def play_group(  # noqa: PLR0917
 ) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]:
     """One group of rounds: the learner's score, kills and deaths of each round. With `observed`, the rounds
     are also counted into it for the exam observations; with `concentrated`, their damage is added to it. Both
-    only read the rounds. A `level0` plays the learners' team through the motor.
+    only read the rounds. A `level0` plays both teams through the motor.
 
     `tasks` are the goals of the first and the second seat. The learner sits in the first seat; with `swapped` the
     two policies change seats, so the learner has the second seat's goal and team."""
@@ -394,7 +394,7 @@ def play_setup(  # noqa: PLR0917
 
 
 class LiveLevel0(NamedTuple):
-    """A level 0 that plays the learners' seat through the motor (`mapgen.sim.level0hook.Level0Hook`) in the exam's
+    """A level 0 that plays both seats through the motor (`mapgen.sim.level0hook.Level0Hook`) in the exam's
     rounds: the plug, the hull field of each region, the size of the ray ring and the `path` and `sha256` of the
     pinned level-0 checkpoint it plays (None for the scripted level 0). Without one the learners walk the batch's
     way, and the exam reports the observations that need level 0's output as not measured."""
@@ -466,8 +466,7 @@ def _simulate(  # noqa: PLR0917
         env.blast_watch = blasts.watch(env, OPPONENT_TEAM if swapped else LEARNER_TEAM)
     mine = tasks[1] if swapped else tasks[0]
     recorder = None
-    # The level 0 plays the first seat only, so a swapped game has no level-0 output of the policy to record.
-    if observed is not None and not (level0 is not None and swapped):
+    if observed is not None:
         recorder = Recorder(env, OPPONENT_TEAM if swapped else LEARNER_TEAM, mine.kind, mine.area)
     watch = None if concentrated is None else concentrated.watch(env, OPPONENT_TEAM if swapped else LEARNER_TEAM)
     while not env.done:

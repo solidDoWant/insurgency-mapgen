@@ -12,12 +12,14 @@ import itertools
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
+from types import SimpleNamespace
 from typing import Any, NamedTuple
 from unittest import mock
 
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from mapgen.geometry.collision import BrushPlanes, CollisionMesh
 from mapgen.sim import explosives, foliage, hullfield, level0env, level0guns, level0weapons
@@ -28,13 +30,16 @@ from mapgen.sim.guns import Gun
 from mapgen.sim.hullfield import PAD, HullField, mesh_triangles
 from mapgen.sim.jaxguns import gun_state, gun_tables
 from mapgen.sim.jaxmotor import idle_intents
+from mapgen.sim.jaxskills import NO_GOAL
 from mapgen.sim.kits import attacker_weapons
 from mapgen.sim.level0hook import Level0Hook, Level0Switches, scripted_level0
 from mapgen.sim.level0recoil import kick_before_shot, kick_between
 from mapgen.sim.level0tables import _field_with_doors, region_world
 from mapgen.sim.level1env import Action, Level0Plug, Level1Config, Level1Env, knobs_at, no_action
+from mapgen.sim.level1order import UTILITY_KINDS
 from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap, visibility_matrix, with_water
 from mapgen.sim.movement import RUN_SPEED
+from mapgen.sim.policy import DECISION_STEP
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource
 from mapgen.sim.settings import DEFAULT_KNOBS, Concealment, Darkness, GameSettings, PositionNoise
@@ -620,6 +625,55 @@ def level2_env(
         side=side,  # ty: ignore[invalid-argument-type]
     )
     return env
+
+
+class CarriesOutOrders:
+    """A stand-in for a level-1 network: each bot carries out the order that its observation gives it."""
+
+    def __init__(self, config: Level1Config, sim_map: SimMap) -> None:
+        from mapgen.sim.level1policy import ScriptedLevel1Policy  # noqa: PLC0415
+
+        env: Any = SimpleNamespace(config=config, sim_map=sim_map)
+        self._policy = ScriptedLevel1Policy(env)
+        self._charged: Any = False  # R x L: the bots that had an order for a charge
+
+    def __call__(self, obs: Any) -> Action:
+        utility, age = np.asarray(obs.utility_kind), np.asarray(obs.utility_age)
+        if self._policy._last_age is not None:
+            # An order for a throw that came just now is a new one, also when it repeats the last.
+            self._policy._last_age = np.where(age < DECISION_STEP / 2, np.inf, self._policy._last_age)
+        action = self._policy(obs)
+        orders = action.orders
+        assert orders is not None
+        # An order for a charge is an order to use it: from then on the bot asks for the blast at every decision.
+        self._charged = self._charged | utility[..., UTILITY_KINDS.index("c4")].astype(bool)
+        asks = jnp.asarray(self._charged)
+        orders = orders._replace(active=orders.active | asks, detonate=asks)
+        # Without a goal it stays where it is, as under the scripted skills.
+        goal = np.asarray(obs.order_kind).any(axis=-1)
+        # It has no say about pickups: the order that a situation gives stands.
+        orders = orders._replace(pickup_slot=None, has_pickup=None, pickup_point=None)
+        return action._replace(kind=jnp.where(goal, action.kind, NO_GOAL), orders=orders)
+
+
+@contextlib.contextmanager
+def learned_level_1() -> Generator[None]:
+    """Inside it `level2_env` builds worlds over a learned level 1, which carries out its orders."""
+    from mapgen.sim import level2lower  # noqa: PLC0415
+
+    config = Level1Config(stage=LEVEL1[0].stage, area_rows=6, heads=True, contract=True)
+    built = level2lower.level1_env
+    policies: dict[int, CarriesOutOrders] = {}  # by the lower levels of a world, which live as long as it does
+
+    def build(lower: Any, outer: Any, **rest: Any) -> Any:
+        policies[id(lower)] = CarriesOutOrders(config, outer.sim_map)
+        return built(lower, outer, **rest)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(level2lower.PlayedLower, "act", lambda lower, obs: policies[id(lower)](obs))
+        patch.setattr(level2lower, "played", lambda _lower: level2lower.PlayedLower(config))
+        patch.setattr(level2lower, "level1_env", build)
+        yield
 
 
 def run_level2(

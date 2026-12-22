@@ -327,6 +327,7 @@ class Recorder:
 
     def __init__(self, env: Any, learner_team: int, goal_kind: str, goal_area: int) -> None:
         self.env, self.goal_kind, self.goal_area = env, goal_kind, goal_area
+        self.team = learner_team
         self.learner = np.asarray(env.batch.team) == learner_team
         self.frames: list[dict[str, np.ndarray[Any, Any]]] = []
         self._gun = env.batch.hook_state[env.batch.hooks.index(env._engagement)] if env.config.combat else None
@@ -346,7 +347,10 @@ class Recorder:
         state = batch.hook_state[batch.hooks.index(hook)]
         tree = jax.tree_util.tree_unflatten(hook._tree, [state[n] for n in hook._names])
         order = tree["carry"].last_order
-        players = np.asarray(hook._players)[: hook._learners]
+        # A level 0 may play the opponents too: only the recorded team's rows.
+        rows = hook.team_rows[self.team]
+        players = np.asarray(hook._players)[: hook._learners][rows]
+        order = jax.tree.map(lambda leaf: np.asarray(leaf)[:, rows], order)
         rounds, agents = np.asarray(batch.state["alive"]).shape
         centers = np.asarray(batch._centers)
         ids = np.asarray(hook.policies._ids)
