@@ -106,7 +106,13 @@ SWITCHED_OFF: Final[dict[tuple[str, str], str]] = {
     ),
     ("c4.seen", "level1"): "open: no stage plays the C4 and the IED yet",
     ("c4.orders", "level1"): "open: no stage plays the C4 and the IED yet",
-    ("move.jump", "level0"): "open: `stages` turns the jump on with the stage and the exam of the jump",
+    **dict.fromkeys(
+        [
+            ("move.jump", "level0"),
+            *((rule, level) for rule in ("move.jump", "move.jump.links") for level in ("level1", "level2")),
+        ],
+        "open: `stages` turns the jump on with the stage and the exam of the jump",
+    ),
 }
 
 # A rule played in two places is allowed only here, each with the issue that removes the copy.

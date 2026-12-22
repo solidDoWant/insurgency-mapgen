@@ -206,9 +206,10 @@ def scripted_of(side: Side, sim: SimMap, tables: AttackTables) -> Any:
     return scripted_defend_commander(sim)
 
 
-def _load(maps: tuple[str, ...], exported: Path | None = None) -> dict[str, SimMap]:
+def _load(maps: tuple[str, ...], exported: Path | None = None, *, jumping: bool = False) -> dict[str, SimMap]:
     """The maps of a run by name: from the compiled map files `maps`, or with `exported`, a folder that
-    `mapgen sim export-regions` wrote, from its maps of these names."""
+    `mapgen sim export-regions` wrote, from its maps of these names. With `jumping` their jump links are open."""
+    from mapgen.sim.jumplinks import with_jump_links  # noqa: PLC0415 - heavy import, only a level-2 run needs it
     from mapgen.sim.level0tables import map_world  # noqa: PLC0415 - heavy import, only a level-2 run needs it
     from mapgen.sim.map import sim_cache_dir  # noqa: PLC0415
     from mapgen.sim.regions import load_exported_maps, with_checked_links  # noqa: PLC0415
@@ -229,6 +230,8 @@ def _load(maps: tuple[str, ...], exported: Path | None = None) -> dict[str, SimM
         }
     worlds: dict[str, SimMap] = {}
     for name, (sim, mesh) in read.items():
+        if jumping:
+            sim = with_jump_links(sim, mesh, exported or sim_cache_dir())  # noqa: PLW2901
         with startup.step("hull_field", name):
             worlds[name] = map_world(sim, mesh)
     return worlds
@@ -491,7 +494,7 @@ class Level2Environment:
 
     def maps(self) -> tuple[dict[str, SimMap], dict[str, SimMap]]:
         if self._maps is None:
-            train, hold = (_load(paths, self._exported) for paths in self._paths)
+            train, hold = (_load(paths, self._exported, jumping=self.env.jumping) for paths in self._paths)
             # The links as the stage plays them, without those through glass or a door that no player opens. Every
             # objective stays in, so the message numbers the stages of the map.
             whole = replace(self.stage.features, objectives="all", stages=None)

@@ -76,8 +76,8 @@ TARGET_FEATURES: Final = 1 + 3 + VIEW_ERROR_FEATURES
 # aim point.
 OWN_FEATURES: Final = 3 + 2 + 6 + 1 + TARGET_FEATURES + VIEW_ERROR_FEATURES
 # The inputs of a level 0 that reads the next link of the order's route: 1 for a ladder (0 for a walk), then the link's
-# foot and its top as offsets from the bot in units of `MOVE_SCALE`, then 1 when only a jump passes the link. That last
-# one is reserved: no map marks such a link yet, so it is always 0.
+# foot and its top as offsets from the bot in units of `MOVE_SCALE`, then 1 when only a jump passes the link (its foot
+# is then the last place on the ground, its top the first after the jump).
 NEXT_LINK_FEATURES: Final = 1 + 3 + 3 + 1
 # The inputs of every level 0 that takes orders about the route point after its move point: that point as an offset
 # from the bot in units of `MOVE_SCALE`, then 1 when the order has such a point (`has_next`; else every number is 0).
@@ -125,6 +125,8 @@ class Level0Input(NamedTuple):
     next_link: Any = None
     # On a map with a ladder (else None): that link is a ladder. The order rules read it, the network does not.
     ladder_ahead: Any = None
+    # When the bot can jump (else None): only a jump passes that link. The order rules read it too.
+    jump_ahead: Any = None
     # With pickups (else None): the `mapgen.sim.jaxdrops` kind of the item the bot's use took at the last step, -1
     # when it took none. The use search is the game's (`jaxdrops.use_pick`), so it may be an item of another kind.
     picked_kind: Any = None
@@ -207,21 +209,26 @@ def lookahead_input(position: Any, point: Any, has_next: Any) -> jax.Array:
     return jnp.where(has[..., None], numbers, 0.0).astype(jnp.float32)
 
 
-def next_link_input(position: Any, here: Any, there: Any, ends: Any, has_next: Any) -> jax.Array:
+def next_link_input(  # noqa: PLR0917
+    position: Any, here: Any, there: Any, ends: Any, has_next: Any, jumps: Any = False
+) -> jax.Array:
     """The `Level0Input.next_link` of a bot at `position` whose order's route takes it from the area centred at `here`
     to the area centred at `there`. `ends` (2 x 3) are the foot and the top of the link when it is a ladder and NaN
-    when it is a walk; a walk's foot is `here` and its top `there`. Without a next link (`has_next` clear: the route
-    ends here) every number is 0. The one builder of this input: level 0's own trainer (from the route it plays) and
-    the level-1 hook (from the area the order walks to next) both call it."""
-    ladder = ~jnp.isnan(jnp.asarray(ends)[..., 0, 0])
-    foot = jnp.where(ladder[..., None], ends[..., 0, :], here)
-    top = jnp.where(ladder[..., None], ends[..., 1, :], there)
+    when it is a walk; a walk's foot is `here` and its top `there`. With `jumps` set only a jump passes the link,
+    and `ends` are the last place on the ground before the jump and the first after it. Without a next link
+    (`has_next` clear: the route ends here) every number is 0. The one builder of this input: level 0's own trainer
+    (from the route it plays) and the level-1 hook (from the area the order walks to next) both call it."""
+    given = ~jnp.isnan(jnp.asarray(ends)[..., 0, 0])
+    jumped = given & jnp.asarray(jumps, jnp.bool_)
+    ladder = given & ~jumped
+    foot = jnp.where(given[..., None], ends[..., 0, :], here)
+    top = jnp.where(given[..., None], ends[..., 1, :], there)
     link = jnp.concatenate(
         [
             ladder[..., None].astype(jnp.float32),
             (foot - position) / MOVE_SCALE,
             (top - position) / MOVE_SCALE,
-            jnp.zeros((*ladder.shape, 1), jnp.float32),
+            jumped[..., None].astype(jnp.float32),
         ],
         axis=-1,
     )

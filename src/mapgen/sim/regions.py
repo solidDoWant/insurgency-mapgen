@@ -997,10 +997,13 @@ def load_sources(corpus: Path, names: Collection[str] = STOCK_MAPS) -> dict[str,
 
 
 def shared_sources(
-    folder: Path, names: Collection[str] = STOCK_MAPS, *, exported: bool = False
+    folder: Path, names: Collection[str] = STOCK_MAPS, *, exported: bool = False, jumps: bool = False
 ) -> dict[str, RegionSource]:
     """`load_sources` (or, with `exported`, `load_exported_sources`) of the same folder and maps, read once per
-    process: every caller gets the same sources, which nothing changes but their cache of cast sight lines."""
+    process: every caller gets the same sources, which nothing changes but their cache of cast sight lines.
+    With `jumps` their jump links are open (`mapgen.sim.jumplinks`), for an environment whose bots jump."""
+    if jumps:
+        return _with_jumps(folder, names, exported=exported)
     key = ("exported" if exported else "corpus", str(folder.resolve()), tuple(sorted(names)))
     if key not in _SOURCES:
         # Reading the maps and their collision meshes takes minutes on a big map and prints nothing else.
@@ -1008,6 +1011,21 @@ def shared_sources(
         started = time.monotonic()
         _SOURCES[key] = (load_exported_sources if exported else load_sources)(folder, names)
         print(f"loaded the maps in {time.monotonic() - started:.0f} s", file=sys.stderr, flush=True)
+    return dict(_SOURCES[key])
+
+
+def _with_jumps(folder: Path, names: Collection[str], *, exported: bool) -> dict[str, RegionSource]:
+    from mapgen.sim.jumplinks import with_jump_links  # noqa: PLC0415 - the jump links read the regions' hull fields
+
+    key = ("jumps, exported" if exported else "jumps, corpus", str(folder.resolve()), tuple(sorted(names)))
+    if key not in _SOURCES:
+        cache = folder if exported else sim_cache_dir()
+        plain = shared_sources(folder, names, exported=exported)
+        with setuptiming.timed("jump_links"):
+            _SOURCES[key] = {
+                name: RegionSource(with_jump_links(source.sim, source.mesh, cache), source.mesh)
+                for name, source in plain.items()
+            }
     return dict(_SOURCES[key])
 
 

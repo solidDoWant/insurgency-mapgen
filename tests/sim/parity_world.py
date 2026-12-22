@@ -276,12 +276,15 @@ def level1_env(
     drops: bool = False,
     ahead: bool = False,
     sights: bool = False,
+    jumping: bool = False,
+    hull: bool = True,
 ) -> Level1Env:
     """A level-1 world of one learner and one opponent on `source`, the learner moved to `start`. The opponent stands
     in the far corner, or with `ahead` where a learner that never turns looks, unless `opponents` says otherwise.
     `carry` is what one bot's `level0` starts with, and `field` the hull field of `source`, built here unless given.
     Without `combat` no level 0 plays the learner. With `drops` the items of the level contract are in the world.
-    With `secondary_gun` every bot carries two guns, and an order can ask for the switch."""
+    With `secondary_gun` every bot carries two guns, and an order can ask for the switch. With
+    `jumping` the bots can jump. Without `hull` the world has no collision mesh."""
     nav = source.sim
     ids = tuple(a.id for a in nav.areas)
     region = Region(
@@ -302,6 +305,7 @@ def level1_env(
         secondary_gun=secondary_gun,
         heads=secondary_gun,
         sights=sights,
+        jumping=jumping,
     )
     if drops:
         config = replace(config, stage=replace(config.stage, features=replace(config.stage.features, drops=True)))
@@ -313,7 +317,7 @@ def level1_env(
         level0=Level0Plug(level0, carry=carry, switches=Level0Switches() if switches is None else switches)
         if combat
         else None,
-        hull_field=field_of(source) if field is None else field,
+        hull_field=None if not hull else field_of(source) if field is None else field,
     )
     far = np.asarray(env.batch.state["positions"]).copy()
     far[:, 0] = np.asarray(start, np.float32)
@@ -346,9 +350,9 @@ def move_to_area(env: Level1Env, area: int) -> Action:
     )
 
 
-def run_level1(source: RegionSource, start: Point, goal: Point, steps: int) -> Trace:
+def run_level1(source: RegionSource, start: Point, goal: Point, steps: int, *, jumping: bool = False) -> Trace:
     """The learner of level 1's world walking from `start` to the area of `goal` under a `MOVE_TO` goal."""
-    env = level1_env(source, start)
+    env = level1_env(source, start, jumping=jumping)
     goto = move_to_area(env, nearest_area(source, goal))
     positions, lost = [], []
     for _ in range(steps):
@@ -486,9 +490,11 @@ def level2_env(
     return env
 
 
-def run_level2(source: RegionSource, start: Point, goal: Point, steps: int, side: str = "attack") -> Trace:
+def run_level2(
+    source: RegionSource, start: Point, goal: Point, steps: int, side: str = "attack", *, jumping: bool = False
+) -> Trace:
     """The bot of `side` in level 2's world walking from the area of `start` to the area of `goal`."""
-    env = level2_env(source, start, goal, side)
+    env = level2_env(source, start, goal, side, jumping=jumping)
     bot = 0 if side == "attack" else 1
     positions, lost = [], []
     for _ in range(steps):

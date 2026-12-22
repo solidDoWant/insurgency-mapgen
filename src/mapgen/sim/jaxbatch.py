@@ -4731,6 +4731,7 @@ class JaxPolicies:
             prone=core.get("prone", still),
             climbing=climbing,
             aims=core["sights"] > 0.0 if "sights" in core else still,
+            airborne=core.get("airborne", still),
         )
         walks = core["alive"] & ~core["round_over"]
         made, left = stepperception.steps_made(own[f"{_STEPS}left"], volume, walks)

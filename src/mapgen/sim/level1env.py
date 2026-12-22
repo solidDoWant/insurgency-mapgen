@@ -117,6 +117,7 @@ from mapgen.sim.jaxskills import (
     skill_state,
     skills,
 )
+from mapgen.sim.jumplinks import without_jumps
 from mapgen.sim.kit_draw import DrawnGun, Pool
 from mapgen.sim.kit_table import KitTable
 from mapgen.sim.kitreport import ALLIES, KitReports, kit_stats
@@ -303,6 +304,10 @@ class Level1Config:
     # When set, the enemy positions the bots observe carry an error (`mapgen.sim.settings.PositionNoise`) that
     # also grows with the seconds since the enemy was last seen; off, the last seen position is exact.
     position_noise: PositionNoise | None = None
+    # The jump (`mapgen.sim.jumping`): every bot can jump, the scripted ones do where only a jump passes, and the routes
+    # use those links. The loader of the map opens them (`mapgen.sim.jumplinks`). Off: the links are closed and nothing
+    # changes.
+    jumping: bool = False
     # Low light hides a target in a dark area (`mapgen.sim.settings.Darkness`); None gives none.
     low_light: Darkness | None = LOW_LIGHT
     # The rows of the area set in the observation (`Observation.area_features`); 0 gives none. The static columns
@@ -1567,7 +1572,7 @@ class Level1Env:
         if level0 is not None:
             _check_plugged_level0(config, hull_field)
         self.config, self.seed = config, seed
-        self.sim_map = features.play_map(sim_map)
+        self.sim_map = features.play_map(sim_map if config.jumping else without_jumps(sim_map))
         self.learners, opponents = config.team_sizes()
         ids = [a.id for a in self.sim_map.areas]
         cache_round = features.objectives == "cache"
@@ -1630,6 +1635,8 @@ class Level1Env:
                 field=hull_field,
                 switches=level0.switches,
                 slides=features.slide,
+                jumps=config.jumping,
+                jump_orders=level0.level0 is scripted_level0,
                 pickups=config.contract,
                 gun_catalogue=self.kits.names
                 if self.kits is not None
@@ -1652,6 +1659,7 @@ class Level1Env:
                     knobs=self.episode.knobs[: len(agents)],
                     field=hull_field,
                     sights=config.sights,
+                    jumps=config.jumping,
                 )
             ]
             hooks = cast("list[Any]", hooks)

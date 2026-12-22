@@ -44,7 +44,7 @@ from mapgen.sim.trainer import RUN_INFO_NAME, TrainerError
 
 KEYS: Final = ("level0", "level1")
 # The switches of `Level2Config` that the `level2:` mapping may set beside the lower levels.
-ENVIRONMENT_KEYS: Final = ("armour_classes", "drawn_kits", "kit_stats", "sights")
+ENVIRONMENT_KEYS: Final = ("armour_classes", "drawn_kits", "jumping", "kit_stats", "sights")
 RETRAIN: Final = "retrain level 1"
 
 # The failing rules of the level-1 exam on a checkpoint: empty when it passes.
@@ -122,6 +122,7 @@ def _level1_config(stored: Mapping[str, Any]) -> Level1Config:
         footsteps=observation.get("footsteps", False),
         team_critic=observation.get("team_critic", False),
         respawn_lives=observation.get("respawn_lives", False),
+        jumping=observation.get("jumping", False),
         secondary_gun="switch" in named,
         kit_stats=bool(played),
         armour_classes=observation.get("armour_classes", False),
