@@ -5,10 +5,10 @@ repositories holding a base and a head commit."""
 
 import os
 import pathlib
+import resource
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
@@ -124,12 +124,17 @@ class TestGuard(unittest.TestCase):
         self.assert_passes(self.guard())
 
     def test_it_takes_well_under_ten_seconds_on_this_repository(self):
-        started = time.monotonic()
+        # The CPU time of the script and of the git commands it runs: a busy machine does not add to it.
+        def used():
+            usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+            return usage.ru_utime + usage.ru_stime
+
+        before = used()
         completed = subprocess.run(
             [sys.executable, "-I", str(SCRIPT), "--base", "HEAD"], cwd=ROOT, capture_output=True, text=True
         )
         self.assert_passes(completed)
-        self.assertLess(time.monotonic() - started, 10)
+        self.assertLess(used() - before, 10)
 
     # Deleted, renamed and unlisted scenario tests.
 
