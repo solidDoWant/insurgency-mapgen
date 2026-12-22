@@ -483,10 +483,11 @@ def _pickup(level: str) -> float:
     """The seconds until a gun just picked up can fire, plus 10 for each round in it and 1000 for each round left with
     its new owner's old gun, for a gun that is racked and not being reloaded."""
     scene = squads.of(level)["picks_up"]
-    gun = {name: column[squads.USE + 1][squads.MATE] for name, column in scene.guns.items()}
+    taken = _first_step(scene.guns["clip"][:, squads.MATE] == squads.FOUND)
+    gun = {name: column[taken][squads.MATE] for name, column in scene.guns.items()}
     assert gun["racked"]
     assert gun["kind"] == jaxguns.NONE
-    left = scene.items["rounds"][squads.USE + 1][0]
+    left = scene.items["rounds"][taken][0]
     return float(gun["wait"] + 10.0 * (gun["clip"] + gun["mags"].sum()) + 1000.0 * left)
 
 

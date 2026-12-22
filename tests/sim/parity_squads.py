@@ -193,7 +193,7 @@ def _set_up(env: Any) -> None:
 
 def _order_pickup(env: Any) -> None:
     """The teammate of each scene that `uses` is ordered to take a gun of its own kind, which lies on the line of its
-    view."""
+    view. The order stands until the bot has the gun: at level 1 an order may take a step to reach the bot."""
     guns, state = world._held_guns(env), env.batch.state
     scenes: Any = np.asarray([t.uses for t in SCENES.values()])
     yaw, pitch = np.radians(np.asarray(state["view"], np.float64)[scenes, MATE]).T
@@ -264,8 +264,6 @@ def _play(env: Any, step: Callable[[], None]) -> dict[str, Played]:
         state["alive"] = np.asarray(state["alive"]) | (new[:, None] & (np.arange(4) == THROWER))
         state["respawns"] = np.asarray(state["respawns"]) + (new[:, None] & (np.arange(4) == THROWER))
         step()
-        if k == USE:
-            batch.hook_state[0][PICKUP_HAS] = np.zeros_like(np.asarray(batch.hook_state[0][PICKUP_HAS]))
         read()
         began = np.where((began < 0) & (seen[-1]["left"] < seen[-2]["left"]), k, began)
     every = jax.tree.map(lambda *column: np.stack(column), *seen)
