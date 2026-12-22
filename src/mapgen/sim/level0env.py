@@ -37,7 +37,7 @@ from __future__ import annotations
 import functools
 import logging
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final, NamedTuple
@@ -52,6 +52,7 @@ from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import (
     bipod,
     bullet_damage,
+    bullet_pierce,
     hullfield,
     jaxcache,
     jaxdrops,
@@ -869,6 +870,10 @@ class Level0State(NamedTuple):
     # M x X x Y x L x 2: the hull field of each map (`mapgen.sim.hullfield`), packed (shared): the floor and roof
     # codes of each layer side by side (`hullfield.pack_fields`)
     hull_heights: Any
+    # The fields that a round meets and their material codes (`MapTables.round_heights`), None when no map has a field.
+    round_heights: Any
+    round_origin: Any
+    round_materials: Any
     hull_origin: Any  # 2 or 3: the corner of the episode's map's field, and the base height of a packed one
     # M x X x Y x W: what stops a view on each map (`mapgen.sim.sightfield`), 32 boxes of a column per word (shared)
     sight_solid: Any
@@ -1023,6 +1028,8 @@ SHARED_FIELDS: Final = (
     "link_floors",
     "hull_heights",
     "sight_solid",
+    "round_heights",
+    "round_materials",
     "gun_table",
     "target_hit_model",
     "recoil_table",
@@ -2178,7 +2185,7 @@ def weapon_tables(config: Level0Config) -> dict[str, Any]:
         held.update(gun=gun, gun_table=tables, recoil_table=_recoil_table(config, played))
     if config.target_health and not (config.draws_weapon or config.plays_melee or config.episode_loadout):
         model = hit_model(config.weapon, aim_group=config.aim_group, armour=config.target_armour)
-        held["hit_model"] = _with_pellets(model, [config.weapon])
+        held["hit_model"] = _with_pellets(model, [config.weapon])._replace(pierce=_pierce_rows([config.weapon]))
     return held
 
 
@@ -2370,7 +2377,7 @@ def _health_fields(
         weapons=level0loadout.ammo_types(),
         armours=level0loadout.ARMOUR_ITEMS,
     )
-    model = _with_pellets(model, level0loadout.ammo_types())
+    model = _with_pellets(model, level0loadout.ammo_types())._replace(pierce=_pierce_rows(level0loadout.ammo_types()))
     return {
         **fields,
         "hit_model": model,
@@ -2406,7 +2413,7 @@ def _target_fire_fields(config: Level0Config, drawn: Any = None) -> dict[str, An
         tables, gun = level0guns.initial(level0guns.learner_gun(config.weapon, config.gun), config.batch)
         recoil = level0recoil.table_of(config.weapon)
         tables, recoil = jax.tree.map(lambda a: jnp.broadcast_to(a, (config.batch, *jnp.shape(a))), (tables, recoil))
-        base = _with_pellets(base, [config.weapon])
+        base = _with_pellets(base, [config.weapon])._replace(pierce=_pierce_rows([config.weapon]))
     else:
         _, (target, target_factors) = drawn
         tables = jax.vmap(level0weapons.episode_guns)(target, target_factors)
@@ -2419,6 +2426,7 @@ def _target_fire_fields(config: Level0Config, drawn: Any = None) -> dict[str, An
             factors=jnp.asarray(cat.factors),
             max_ranges=jnp.asarray(cat.guns.cutoff),
             pellet_counts=jnp.asarray(cat.pellets),
+            pierce=_pierce_rows(level0weapons.catalogue_weapons(), level0weapons.catalogue_upgrades()),
             pellet_axis=jnp.arange(int(cat.pellets.max()), dtype=jnp.int32),
         )
     return {
@@ -2447,6 +2455,7 @@ def _drawn_health_fields(config: Level0Config, key: jax.Array, drawn: Any, launc
         max_ranges=jnp.concatenate([jnp.asarray(cat.guns.cutoff), jnp.full(len(blasts), jnp.inf, jnp.float32)]),
         armour_acts=jnp.arange(len(cat.pellets) + len(blasts)) < len(cat.pellets),
         pellet_counts=pellets,
+        pierce=_pierce_rows(level0weapons.catalogue_weapons(), level0weapons.catalogue_upgrades(), len(blasts)),
         pellet_axis=jnp.arange(int(cat.pellets.max()), dtype=jnp.int32),
     )
     played = level0loadout.played_columns(config.guns, drawn=True, bursts=config.plays_bursts)
@@ -2781,6 +2790,54 @@ def _landed(shooter: MotorState, shots: Any) -> tuple[Any, Any]:
     return on_target, jnp.where(on_target, jnp.atleast_2d(shooter.landing)[:, 1], 0.0)
 
 
+# The stat row of a round that no wall lets through: it has the power to reach its target and nothing more.
+_NO_PIERCE: Final = {"penetrationpower/0": 1e-3}
+
+
+@functools.cache
+def _wall_costs() -> Any:
+    """`bullet_pierce.wall_costs`, read once."""
+    return bullet_pierce.wall_costs().astype(np.float32)
+
+
+def _pierce_rows(weapons: Sequence[str], upgrades: Sequence[Sequence[str]] | None = None, blasts: int = 0) -> Any:
+    """`HitModel.pierce` of a model whose rows are `weapons`, each with its `upgrades`, and then `blasts` launchers,
+    whose round explodes at the first wall."""
+    doc = weapon_stats.load()
+    fits = [()] * len(weapons) if upgrades is None else upgrades
+    ammos = [doc["ammo"][weapon_stats.configure(doc, w, u).ammo] for w, u in zip(weapons, fits, strict=True)]
+    table = bullet_pierce.ammo_pierce_table([*ammos, *[_NO_PIERCE] * blasts])
+    return tuple(jnp.asarray(a, jnp.float32) for a in (table.power_x, table.power_y, table.scale_x, table.scale_y))
+
+
+def _through(state: Level0State, model: Any) -> dict[str, Any]:
+    """The `through` argument of `motor_step` for a shooter whose hit model is `model` (None without one): the walls
+    of the hull field on the way of its rounds. Empty where no map has a field."""
+    if state.round_materials is None:
+        return {}
+    grid = (state.round_heights, None, state.round_origin, state.map_id)
+    row = 0 if model is None or model.shooter is None else model.shooter
+
+    def passed(shooter: MotorState, end: Any) -> jax.Array:
+        start = leaned_points(shooter)[0] + jnp.array([0.0, 0.0, 1.0]) * eye_height(shooter)
+        used = bullet_pierce.wall_use(
+            grid,
+            start,
+            end,
+            materials=state.round_materials,
+            costs=_wall_costs(),
+            longest=bullet_pierce.longest_way(),
+        )
+        if model is None or model.pierce is None:
+            factor = (used <= 0.0).astype(jnp.float32)
+        else:
+            curves = tuple(curve[row] for curve in model.pierce)
+            factor = bullet_pierce.factor_after(used, jnp.linalg.norm(end - start), curves)
+        return jnp.where(state.has_hull, factor, 1.0)
+
+    return {"through": passed}
+
+
 class _TargetRounds(NamedTuple):
     """What the target's gun does in a step: its state after it, the rounds it fires, and for each round that may leave
     (R) the health it takes from the learner and the pitch it sets the learner's view punch to (NaN: none). A shell
@@ -2913,6 +2970,8 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         melee=_melee_of(state),
         body_fits=_body_fits(state, before),
         **lowering,
+        **_through(state, model),
+        foe=target.position,
     )
     walk = learner.walk
     learner = learner._replace(tracking_lag=before.tracking_lag, walk=None, motion=None)
@@ -2946,6 +3005,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         hits=target_hits,
         turns=target_turns,
         body_fits=_body_fits(state, target),
+        **_through(state, target_hits),
     )
     return _Motion(key, history, applied, lag, before, learner, target, crouch, style, walk)
 
@@ -3346,9 +3406,11 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
         lambda: jnp.zeros((), jnp.bool_),
     )
     in_sight = state.has_target & jnp.where(state.has_hull, target_clear, visible)
+    # Where the map has a field, that field decides what is in the way of a round (`_through`).
+    reachable = state.has_target & (visible | state.has_hull)
     # Every round that the gun fired in the step lands on its own.
     on_target, lost = _landed(learner, 1 if shots is None else shots)
-    hits = on_target & in_sight
+    hits = on_target & reachable
     if gun is not None:
         # A bullet past the gun's `maxrange` does nothing, also where no hit model lands the round.
         hits = hits & (jnp.linalg.norm(target.position - shot) <= _gun_table(state).cutoff[gun["kit"][0]])
@@ -3715,6 +3777,8 @@ TABLE_FIELDS: Final = {
     "sight": "sight",
     "hull_heights": "hull_heights",
     "sight_solid": "sight_solid",
+    "round_heights": "round_heights",
+    "round_materials": "round_materials",
     "ladder_ends": "ladder_ends",
     "passage": "passage",
 }
@@ -4188,6 +4252,9 @@ def _draw(
         target_styles=styles,
         style_timing=timing,
         hull_heights=hull_heights,
+        round_heights=t.round_heights,
+        round_origin=None if t.round_origin is None else t.round_origin[map_id],
+        round_materials=t.round_materials,
         hull_origin=hull_origin[map_id],
         sight_solid=t.sight_solid,
         sight_origin=t.sight_origin[map_id],
