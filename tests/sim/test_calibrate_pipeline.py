@@ -16,14 +16,19 @@ from tests.sim.test_calibrate import FIT_CHUNK, build, quick, quick_fit
 
 
 def _warm_report(maps: Any) -> Any:
-    return calibrate(maps, rounds=3, fit_rounds=2, max_iterations=2, population=2, held_out=2, fit_chunk=FIT_CHUNK)
+    return calibrate(maps, rounds=3, fit_rounds=2, max_iterations=2, population=1, held_out=2, fit_chunk=FIT_CHUNK)
 
 
-def test_the_fit_file_has_identical_bytes_across_two_runs(tmp_path: Path) -> None:
-    first = quick_fit(build(tmp_path / "a"))
-    second = quick_fit(build(tmp_path / "b"))
-    assert dumps(first) == dumps(second)
-    assert first["schema"] == {"name": "sim-calibration-fit", "version": 1}
+@pytest.fixture(scope="module")
+def fit_bytes(tmp_path_factory: pytest.TempPathFactory) -> bytes:
+    """The fit file of one quick calibration."""
+    return dumps(quick_fit(build(tmp_path_factory.mktemp("fit"))))
+
+
+def test_the_fit_file_has_identical_bytes_across_two_runs(tmp_path: Path, fit_bytes: bytes) -> None:
+    again = quick_fit(build(tmp_path))
+    assert dumps(again) == fit_bytes
+    assert again["schema"] == {"name": "sim-calibration-fit", "version": 1}
 
 
 def test_the_fit_is_saved_before_the_report_and_survives_a_failing_report(
@@ -42,8 +47,8 @@ def test_the_fit_is_saved_before_the_report_and_survives_a_failing_report(
     assert not list(saved.parent.glob("*.tmp"))
 
 
-def test_a_fit_file_of_another_parameter_list_or_schema_version_is_refused(tmp_path: Path) -> None:
-    fit = json.loads(dumps(quick_fit(build(tmp_path / "a"))))
+def test_a_fit_file_of_another_parameter_list_or_schema_version_is_refused(fit_bytes: bytes) -> None:
+    fit = json.loads(fit_bytes)
     renamed = json.loads(json.dumps(fit))
     renamed["fit"]["parameters"][0]["name"] = "something_else"
     shorter = json.loads(json.dumps(fit))
@@ -76,12 +81,9 @@ def test_the_report_is_identical_for_any_report_chunk_size(tmp_path: Path) -> No
             calibrate(
                 maps,
                 rounds=5,
-                fit_rounds=2,
-                max_iterations=1,
-                population=2,
                 held_out=2,
+                neutral=True,  # the fit does not read the size of the report's chunks
                 report_chunk=chunk,
-                fit_chunk=FIT_CHUNK,
             )
         )
 

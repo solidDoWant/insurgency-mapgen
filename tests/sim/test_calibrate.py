@@ -6,6 +6,7 @@ import gc
 import json
 import os
 import re
+from collections.abc import Iterator
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ import pytest
 
 import mapgen.sim.calibrate as calibrate_module
 from mapgen.analyze.output import dumps
+from mapgen.sim import jaxbatch
 from mapgen.sim.calibrate import (
     HELD_OUT,
     PARAMETERS,
@@ -98,14 +100,16 @@ def build(root: Path, names: tuple[str, ...] = NAMES) -> list[MapInput]:
     return maps
 
 
-# The fit plays this many candidates in a batch, so a test that only needs a fit does not compile a one-candidate
-# loop first to size the batch (the batch sizing tests do).
-FIT_CHUNK = 8
+# The smallest search: one candidate for each parameter. Each candidate costs about 0.1 s to prepare, whatever it plays.
+POPULATION = 1
+# The fit plays them all in one batch, so a test that only needs a fit does not compile a one-candidate loop first to
+# size the batch (the batch sizing tests do).
+FIT_CHUNK = POPULATION * len(PARAMETERS)
 
 
 def quick(maps: list[MapInput], **more: Any) -> Any:
     return calibrate(
-        maps, rounds=3, fit_rounds=2, max_iterations=1, population=2, held_out=2, fit_chunk=FIT_CHUNK, **more
+        maps, rounds=3, fit_rounds=2, max_iterations=1, population=POPULATION, held_out=2, fit_chunk=FIT_CHUNK, **more
     )
 
 
@@ -117,33 +121,59 @@ def quick_fit(maps: list[MapInput]) -> dict[str, Any]:
     return fits[0]
 
 
+@pytest.fixture(autouse=True)
+def loops_outlive_a_clear() -> Iterator[None]:
+    """Put back the compiled loops that a test dropped (`clear_loop_cache`), so the next test does not compile them
+    again. A test that counts compiles clears them itself first. They go at the end of the module, or at the memory
+    limit (`tests/conftest.py`)."""
+    before = dict(jaxbatch._loops)
+    yield
+    for key, loop in before.items():
+        if key not in jaxbatch._loops:
+            jaxbatch.keep_loop(key, loop)
+
+
 @pytest.fixture(scope="module")
-def report(tmp_path_factory: pytest.TempPathFactory) -> Any:
-    """One calibration shared by the tests that only read the report."""
-    return quick(build(tmp_path_factory.mktemp("calibrate")))
+def first_run(tmp_path_factory: pytest.TempPathFactory) -> tuple[bytes, bytes]:
+    """One calibration shared by the tests that only read it: the report and the fit file, as bytes, so that no test
+    can change them for the next one."""
+    fits: list[dict[str, Any]] = []
+    report = quick(build(tmp_path_factory.mktemp("calibrate")), on_fit=fits.append)
+    return dumps(report), dumps(fits[0])
+
+
+@pytest.fixture
+def report(first_run: tuple[bytes, bytes]) -> Any:
+    return json.loads(first_run[0])
+
+
+CONFIRMATION: dict[str, object] = {
+    "reports": 1,
+    "maps": [{"map": "alpha", "strategies": 2, "disagreements": []}],
+}
+
+
+@pytest.fixture(scope="module")
+def second_run(tmp_path_factory: pytest.TempPathFactory) -> tuple[bytes, dict[str, float]]:
+    """The same calibration again, with a confirmation and with its time measured: the report as bytes, the times."""
+    timing: dict[str, float] = {}
+    maps = build(tmp_path_factory.mktemp("again"))
+    return dumps(quick(maps, confirmation=CONFIRMATION, timing=timing)), timing
+
+
+def _without_confirmation(report: bytes) -> bytes:
+    return dumps({k: v for k, v in json.loads(report).items() if k != "confirmation"})
 
 
 @pytest.mark.xdist_group("calibrate_report")
-def test_calibrating_twice_with_the_same_seed_writes_identical_bytes(tmp_path: Path) -> None:
-    # Two maps, one without a capture and one with captures, and one of them held out: the fit, the held-out
-    # scoring and the report writer all run, at a fraction of the cost of the four-map report.
-    names = NAMES[:2]
-
-    def run(sub: str) -> Any:
-        return calibrate(
-            build(tmp_path / sub, names),
-            rounds=2,
-            fit_rounds=2,
-            max_iterations=1,
-            population=2,
-            held_out=1,
-            fit_chunk=FIT_CHUNK,
-        )
-
-    first, second = run("a"), run("b")
-    assert len(first["split"]["fit"]) == 1
-    assert len(first["split"]["held_out"]) == 1
-    assert dumps(first) == dumps(second)
+def test_calibrating_twice_with_the_same_seed_writes_identical_bytes(
+    report: Any, first_run: tuple[bytes, bytes], second_run: tuple[bytes, dict[str, float]]
+) -> None:
+    # Maps without a capture and with captures, some of them held out: the fit, the held-out scoring and the report
+    # writer all run.
+    assert len(report["split"]["fit"]) == 2
+    assert len(report["split"]["held_out"]) == 2
+    assert _without_confirmation(second_run[0]) == first_run[0]
 
 
 @pytest.mark.xdist_group("calibrate_report")
@@ -259,23 +289,15 @@ def test_the_report_header_records_the_fit_and_report_cell_sizes(report: Any) ->
     assert report["fit"]["cell"] == 256.0
     assert report["report_cell"] == 64.0
     assert report["fit"]["max_iterations"] == 1
-    assert report["fit"]["population"] == 2
+    assert report["fit"]["population"] == POPULATION
 
 
 @pytest.mark.xdist_group("calibrate_report")
-def test_a_confirmation_is_carried_into_the_report_and_leaves_the_fit_unchanged(tmp_path: Path, report: Any) -> None:
-    confirmation = {"reports": 1, "maps": [{"map": "alpha", "strategies": 2, "disagreements": []}]}
-    with_it = calibrate(
-        build(tmp_path),
-        rounds=3,
-        fit_rounds=2,
-        max_iterations=1,
-        population=2,
-        held_out=2,
-        confirmation=confirmation,
-        fit_chunk=FIT_CHUNK,
-    )
-    assert with_it["confirmation"] == confirmation
+def test_a_confirmation_is_carried_into_the_report_and_leaves_the_fit_unchanged(
+    report: Any, second_run: tuple[bytes, dict[str, float]]
+) -> None:
+    with_it = json.loads(second_run[0])
+    assert with_it["confirmation"] == CONFIRMATION
     assert "confirmation" not in report
     assert {k: v for k, v in with_it.items() if k != "confirmation"} == report
 
@@ -369,7 +391,8 @@ def test_candidates_played_together_share_one_copy_of_the_map_tables_and_match_t
     assert copies[0] == copies[1]
     alone = []
     for vector in [*_candidates(), MIDDLE]:
-        clear_loop_cache()
+        jaxbatch._map_tables.clear()  # each plays on tables uploaded for it alone, in the loop compiled above
+        jaxbatch._map_tables_owner.clear()
         alone.append(simulate(item, vector, rounds=2, seed=3))
     assert [dumps({"records": [asdict(r) for r in records]}) for records in together] == [
         dumps({"records": [asdict(r) for r in records]}) for records in alone
@@ -392,19 +415,11 @@ def test_the_batched_loss_equals_the_loss_of_each_candidate_scored_alone(tmp_pat
 
 
 @pytest.mark.xdist_group("calibrate_report")
-def test_the_fit_wall_time_is_kept_out_of_the_report_and_written_beside_it(tmp_path: Path, report: Any) -> None:
-    timing: dict[str, float] = {}
-    document = calibrate(
-        build(tmp_path),
-        rounds=3,
-        fit_rounds=2,
-        max_iterations=1,
-        population=2,
-        held_out=2,
-        timing=timing,
-        fit_chunk=FIT_CHUNK,
-    )
-    assert dumps(document) == dumps(report)
+def test_the_fit_wall_time_is_kept_out_of_the_report_and_written_beside_it(
+    tmp_path: Path, first_run: tuple[bytes, bytes], second_run: tuple[bytes, dict[str, float]]
+) -> None:
+    timed, timing = second_run
+    assert _without_confirmation(timed) == first_run[0]
     assert timing["fit_seconds"] > 0
     written = write_timing(timing, tmp_path / "out" / "calibration.json")
     assert written == timing_path(tmp_path / "out" / "calibration.json") == tmp_path / "out" / "calibration.timing.json"
@@ -508,7 +523,7 @@ def test_a_suspect_baseline_is_left_out_of_the_fit_and_listed_with_its_reasons(t
     summary.write_text(json.dumps({**document, "suspect": True, "suspect_reasons": ["stacked"]}))
     runs, _, _ = load_engine_runs(tmp_path, "alpha", 1)
     maps[0] = replace(maps[0], runs=runs)
-    result = quick(maps)
+    result = quick(maps, neutral=True)
     assert result["suspect_baselines"] == {"alpha": {"run-2": ["stacked"]}}
     assert result["maps"]["alpha"]["engine_rounds"] == 2
     assert len(result["maps"]["alpha"]["engine_runs"]) == 1
@@ -567,10 +582,7 @@ def test_an_old_baseline_in_which_the_attackers_win_fast_is_suspect_after_the_wi
 @pytest.mark.xdist_group("calibrate_report_saved_fit")
 def test_a_warm_start_twice_writes_identical_bytes(tmp_path: Path, report: Any) -> None:
     maps = build(tmp_path)
-    first, second = (
-        calibrate(maps, rounds=3, fit_rounds=2, held_out=2, max_iterations=1, warm_start=report, fit_chunk=FIT_CHUNK)
-        for _ in range(2)
-    )
+    first, second = (quick(maps, warm_start=report) for _ in range(2))
     assert dumps(first) == dumps(second)
 
 
@@ -611,9 +623,7 @@ def test_a_warm_start_report_that_is_missing_or_out_of_bounds_is_an_error(
 @pytest.mark.xdist_group("calibrate_report_saved_fit")
 def test_a_warm_start_value_on_its_bound_is_accepted(tmp_path: Path, report: Any) -> None:
     on_bound = _edited(report, lambda p: p[0].__setitem__("fitted", p[0]["high"]))
-    calibrate(
-        build(tmp_path), rounds=3, fit_rounds=2, held_out=2, max_iterations=1, warm_start=on_bound, fit_chunk=FIT_CHUNK
-    )
+    quick(build(tmp_path), warm_start=on_bound)
 
 
 def test_a_warm_start_from_something_that_is_not_a_report_is_an_error(tmp_path: Path) -> None:
@@ -622,10 +632,11 @@ def test_a_warm_start_from_something_that_is_not_a_report_is_an_error(tmp_path: 
 
 
 @pytest.mark.xdist_group("calibrate_report_saved_fit")
-def test_a_report_from_a_saved_fit_equals_the_report_of_a_full_run(tmp_path: Path, report: Any) -> None:
-    fit = json.loads(dumps(quick_fit(build(tmp_path / "a"))))
-    maps = build(tmp_path / "b")
-    assert dumps(quick(maps, fit_from=fit)) == dumps(report)
+def test_a_report_from_a_saved_fit_equals_the_report_of_a_full_run(
+    tmp_path: Path, first_run: tuple[bytes, bytes]
+) -> None:
+    full, fit = first_run
+    assert dumps(quick(build(tmp_path), fit_from=json.loads(fit))) == full
 
 
 def test_the_command_reports_a_mismatched_fit_file_as_an_error_not_a_traceback(
@@ -725,7 +736,9 @@ def _fit_two_generations(
     }
     population = np.array([[lo + (hi - lo) * share for _, lo, hi in PARAMETERS] for share in (0.1, 0.5, 0.9)]).T
     capsys.readouterr()
-    loss = fit_loss(maps, spreads, rounds=2, seed=2, budget=lambda: 400 * MIB, concurrency=concurrency)
+    loss = fit_loss(
+        maps, spreads, rounds=2, seed=2, budget=lambda: 400 * MIB, concurrency=concurrency, compile_ahead=False
+    )
     values = [loss(population).tobytes(), loss(population).tobytes()]
     lines = fit_log_lines(capsys.readouterr().err)
     return values, [line for line in lines if line.startswith("calibrate: fit: scoring ")]
@@ -839,7 +852,7 @@ def test_two_evaluations_of_a_map_with_a_moving_estimate_compile_its_loop_once(
 def test_buhriz_coop_is_left_out_of_the_fit_and_the_report(tmp_path: Path) -> None:
     maps = build(tmp_path)
     maps.append(replace(maps[0], name="buhriz_coop"))
-    result = quick(maps)
+    result = quick(maps, neutral=True)
     assert "buhriz_coop" not in result["split"]["fit"] + result["split"]["held_out"]
     assert "buhriz_coop" not in result["maps"]
     assert result["split"]["fit"]
