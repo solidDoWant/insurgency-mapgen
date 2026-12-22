@@ -105,6 +105,8 @@ A value is a number, a definition name, or a list of two to four numbers for a v
 
 `python -m mapgen.sim.weapon_stats <theater path>` writes the stat table (`src/mapgen/sim/weapon_stats.json`) and the weapon slots (`src/mapgen/sim/weapon_slots.json`) from one theater. The loader refuses two files that come from different theaters. Run `python -m mapgen.sim.weapon_stats --kit-values` after it. `mapgen.sim.weapon_slots` holds the slot rules, and the [game mechanics page](../design/game-mechanics.md#weapon-slots) describes them:
 
+`python -m mapgen.sim.live_classes <theater path>` writes `src/mapgen/sim/live_classes.json` from the theater that the live server loads: the class of each squad slot, what each class may buy, what each item costs, and the most of each explosive that a player carries. `mapgen.sim.kit_draw` draws legal kits from it, half with the measured shares in `src/mapgen/sim/kit_shares.json` and half evenly, within the supply points of the round. The shares are measured numbers from recorded rounds, written by hand. A theater update needs this command and the one for the stat table.
+
 - `capacities` gives the capacity of each slot for the gear that a player wears.
 - `kit_problems` gives the reasons why a kit does not fit the slots. The list is empty for a legal kit. It does not read the class rules or the supply budget.
 - `extra_ammo` gives the ammunition that the vest adds to a weapon.
