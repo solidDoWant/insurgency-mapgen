@@ -30,6 +30,11 @@ pytest_plugins = ["tests.worker_exit"]
 os.environ.setdefault("MAPGEN_WARM_WORKERS", "1")
 
 
+# The file that gets the id of every test this run is to play, so that a stage that is stopped can name the tests that
+# never ran (scripts/ci/stage-not-run.sh).
+TEST_PLAN_FILE_ENV = "MAPGEN_TEST_PLAN_FILE"
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_finish(session: pytest.Session) -> None:
     """Make `xdist_group` work: pytest reads a test's id from `_id`, but pytest-xdist writes the
@@ -39,6 +44,10 @@ def pytest_collection_finish(session: pytest.Session) -> None:
         grouped = getattr(item, "_nodeid", None)
         if isinstance(grouped, str) and grouped != item.nodeid:
             item._id = NodeId.parse(grouped)
+    # Every worker collects the same tests: one of them writes the list.
+    path = os.environ.get(TEST_PLAN_FILE_ENV)
+    if path and os.environ.get("PYTEST_XDIST_WORKER", "gw0") == "gw0":
+        Path(path).write_text("".join(f"{item.nodeid}\n" for item in session.items))
 
 
 # Many tests compile the same JAX program again. A shared on-disk cache makes each compile happen once for

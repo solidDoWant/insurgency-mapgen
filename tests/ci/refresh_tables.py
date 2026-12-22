@@ -4,11 +4,14 @@
     make refresh-stage-tables [RUNS=3]                     # read the logs of the last runs from VictoriaLogs (kubectl)
     python3 tests/ci/refresh_tables.py --logs LOG...       # or from files, one per run, oldest first
 
-Only runs that ran at least FULL_RUN_STAGES simulator stages in full count. It writes two files; review and commit them:
+Only runs that ran at least FULL_RUN_STAGES simulator stages in full count; of the other runs, only the times of the
+stages that a limit stopped. It writes two files; review and commit them:
 
-- tests/ci/file_seconds.json: the median time of each simulator test file over the runs, when the table has no
-  entry for it or a clearly wrong one (over 20 s off, and by a factor of 1.5 or more). Files that are gone are
-  dropped. The shards (tests/ci/sim_groups.py) follow from this table.
+- tests/ci/file_seconds.json: the longest time of each simulator test file over the runs, when the table has no
+  entry for it or a clearly wrong one (over 20 s off, and by a factor of 1.5 or more). The longest, not the median: a
+  loaded node takes twice as long as a free one, and a hang guard stops the stage of the slow run. A stage that was
+  stopped cuts the time of its last file, so its times only raise an entry. Files that are gone are dropped. The
+  shards (tests/ci/sim_groups.py) follow from this table.
 - the master plans of the `sim` stages in scripts/ci/memory-gate.sh. A stage with one worker peaks at about the peak
   of its heaviest file, and a file's peak is at most the lowest peak of the stages it ran in. So a stage plans
   the highest such bound of the files it has now, rounded up to 64 MiB. For a stage with more workers that says too
@@ -71,6 +74,15 @@ def stages_of(log: str) -> dict[str, Stage]:
 
     A stage with failed tests counts. One that was cut short does not: its peak and its last file's time are too low.
     """
+    return {name: stage for name, stage in _read(log).items() if stage.peak and not stage.partial}
+
+
+def stopped_stages(log: str) -> dict[str, Stage]:
+    """The simulator stages of one run's log that were cut short, or that ran only a selection."""
+    return {name: stage for name, stage in _read(log).items() if stage.partial}
+
+
+def _read(log: str) -> dict[str, Stage]:
     found: dict[str, Stage] = {}
     current = Stage()
     for line in log.splitlines():
@@ -82,24 +94,32 @@ def stages_of(log: str) -> dict[str, Stage]:
             found.setdefault(m[1], Stage()).peak = int(m[2])
         elif line.startswith("::: fast-lane: selective") or _CUT_SHORT.search(line):
             current.partial = True
-    return {n: s for n, s in found.items() if n.startswith("sim") and s.seconds and s.peak and not s.partial}
+    return {n: s for n, s in found.items() if n.startswith("sim") and s.seconds}
 
 
 def is_full(run: dict[str, Stage]) -> bool:
     return sum(_SIM.fullmatch(name) is not None for name in run) >= FULL_RUN_STAGES
 
 
-def new_seconds(table: dict[str, float], runs: list[dict[str, Stage]], root: Path) -> dict[str, float]:
+def new_seconds(
+    table: dict[str, float], runs: list[dict[str, Stage]], root: Path, stopped: list[dict[str, Stage]] | None = None
+) -> dict[str, float]:
     times: dict[str, list[float]] = {}
     for run in runs:
         for stage in run.values():
             for path, value in stage.seconds.items():
                 times.setdefault(path, []).append(value)
     fresh = {path: value for path, value in table.items() if (root / path).is_file()}
+    # A lower bound: it counts where it is above every whole measurement, or above the table when there is none.
+    for run in stopped or []:
+        for stage in run.values():
+            for path, value in stage.seconds.items():
+                if value > max(times.get(path, [fresh.get(path, 0.0)])):
+                    times[path] = [value]
     for path, values in times.items():
         if not (root / path).is_file():
             continue
-        measured, old = statistics.median(values), fresh.get(path)
+        measured, old = max(values), fresh.get(path)
         off = old is not None and abs(measured - old) > WRONG_SECONDS
         if old is None or (off and max(measured, old) >= WRONG_FACTOR * max(min(measured, old), 0.1)):
             fresh[path] = round(measured, 2)
@@ -209,7 +229,7 @@ def refresh(logs: list[str], root: Path = sim_groups.ROOT) -> None:
         raise SystemExit("no full master run in the logs: nothing changed")
     seconds_file, gate_file = root / "tests/ci/file_seconds.json", root / "scripts/ci/memory-gate.sh"
     old = {k: float(v) for k, v in json.loads(seconds_file.read_text()).items()}
-    table = new_seconds(old, runs, root)
+    table = new_seconds(old, runs, root, [stopped_stages(log) for log in logs])
     before = sim_groups.shard(root)
     seconds_file.write_text(json.dumps(table, indent=2) + "\n")
     after = sim_groups.shard(root)

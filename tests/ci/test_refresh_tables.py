@@ -61,11 +61,23 @@ def test_only_missing_and_clearly_wrong_times_change(tmp_path: Path) -> None:
     assert table == {A: 70.0, near: 100.0, short: 2.0, slow: 200.0, fast: 90.0}
 
 
-def test_a_file_time_is_the_median_of_the_runs(tmp_path: Path) -> None:
+def test_a_file_time_is_the_longest_of_the_runs(tmp_path: Path) -> None:
     (tmp_path / A).parent.mkdir(parents=True)
     (tmp_path / A).write_text("")
     runs = [{"sim": rt.Stage(seconds={A: value}, peak=1)} for value in (40.0, 500.0, 60.0)]
-    assert rt.new_seconds({}, runs, tmp_path) == {A: 60.0}
+    assert rt.new_seconds({}, runs, tmp_path) == {A: 500.0}
+
+
+def test_a_stopped_stage_only_raises_a_time(tmp_path: Path) -> None:
+    for path in (A, B, C):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text("")
+    whole = _stage("sim", 1700, {A: 100, B: 100})
+    cut = _stage("sim-2", 1700, {A: 300, B: 30, C: 70}) + "\nsim-2 stage stopped after its hang guard of 1800 s"
+    stopped = rt.stopped_stages(cut)
+    assert set(stopped) == {"sim-2"}
+    table = rt.new_seconds({C: 200.0}, [rt.stages_of(whole)], tmp_path, [stopped, rt.stopped_stages(whole)])
+    assert table == {A: 300.0, B: 100.0, C: 200.0}
 
 
 def test_a_stage_plans_the_lowest_peak_that_its_heaviest_file_was_seen_in() -> None:
@@ -92,7 +104,7 @@ def test_logs_without_a_full_run_change_nothing(tmp_path: Path) -> None:
 
 
 def test_the_command_balances_a_checkout(tmp_path: Path) -> None:
-    files = [f"tests/sim/test_{i:02}.py" for i in range(30)]
+    files = [f"tests/sim/test_{i:02}.py" for i in range(2 * sg.GROUPS)]
     for path in files:
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).write_text("def test_x(): ...\n")
@@ -109,7 +121,7 @@ def test_the_command_balances_a_checkout(tmp_path: Path) -> None:
     log = "\n".join(_stage(n, 1600, dict(list(seconds.items())[2 * i : 2 * i + 2])) for i, n in enumerate(names))
     rt.refresh([log], tmp_path)
     assert json.loads((tmp_path / "tests/ci/file_seconds.json").read_text()) == seconds
-    assert {sum(seconds[f] for f in group) for group in sg.shard(tmp_path)} == {490.0}
+    assert {sum(seconds[f] for f in group) for group in sg.shard(tmp_path)} == {190.0 + 20 * sg.GROUPS}
     assert (tmp_path / "scripts/ci/memory-gate.sh").read_text().count("echo 1600 ;;") == sg.GROUPS
 
 

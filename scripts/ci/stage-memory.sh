@@ -92,10 +92,12 @@ failed_file=$(mktemp)
 rm -f "$failed_file"
 times_file=$(mktemp)
 rm -f "$times_file"
+plan_file=$(mktemp)
+rm -f "$plan_file"
 cache_file=$(mktemp)
 export MAPGEN_RESULT_CACHE_FILE=$cache_file
 waited_file=$(mktemp)
-MEMORY_GATE_WAITED_FILE=$waited_file MAPGEN_STAGE_LABEL=$label MAPGEN_FAILED_TESTS_FILE=$failed_file MAPGEN_TEST_TIMES_FILE=$times_file "$(dirname "$0")/memory-gate.sh" "$label" "$@"
+MEMORY_GATE_WAITED_FILE=$waited_file MAPGEN_STAGE_LABEL=$label MAPGEN_FAILED_TESTS_FILE=$failed_file MAPGEN_TEST_TIMES_FILE=$times_file MAPGEN_TEST_PLAN_FILE=$plan_file "$(dirname "$0")/memory-gate.sh" "$label" "$@"
 status=$?
 waited_s=$(cat "$waited_file" 2>/dev/null || true)
 rm -f "$waited_file"
@@ -141,10 +143,14 @@ rm -f "$over_file" "$current_test_file"
 if { [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; } && [ -s "$times_file" ]; then
 	"$(dirname "$0")/stage-times.sh" "$times_file"
 fi
-rm -f "$times_file"
 # At most 10 lines, so they fit in the kept tail.
 if [ "$status" -ne 0 ] && [ -r "$failed_file" ]; then
 	head -n 10 "$failed_file" | cut -c 1-200
 fi
 rm -f "$failed_file"
+# Last, so that the kept tail has it: what a stopped stage never ran.
+if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+	"$(dirname "$0")/stage-not-run.sh" "$plan_file" "$times_file"
+fi
+rm -f "$plan_file" "$times_file"
 exit "$status"
