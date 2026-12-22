@@ -175,8 +175,10 @@ def level1_env(
     *,
     switches: Level0Switches | None = None,
     weapon_spread: bool = False,
+    field: HullField | None = None,
 ) -> Level1Env:
-    """A level-1 world of one learner and one standing opponent on `source`, the learner moved to `start`."""
+    """A level-1 world of one learner and one standing opponent on `source`, the learner moved to `start`. `field` is
+    the hull field of `source`, built here unless given."""
     nav = source.sim
     ids = tuple(a.id for a in nav.areas)
     region = Region(
@@ -198,7 +200,7 @@ def level1_env(
         3,
         explosive_tables=tables,
         level0=Level0Plug(level0, switches=Level0Switches() if switches is None else switches),
-        hull_field=field_of(source),
+        hull_field=field_of(source) if field is None else field,
     )
     far = np.asarray(env.batch.state["positions"]).copy()
     far[:, 0] = np.asarray(start, np.float32)
@@ -580,17 +582,25 @@ def punch_level0(ticks: int = CLIMB_TICKS) -> float:
     return float(np.mean(np.asarray(state.recoil.pitch).reshape(CLIMB_EPISODES, -1)[:, 0]))
 
 
+@functools.cache
+def _open_yard() -> tuple[RegionSource, HullField]:
+    """The yard whose areas see each other, and its hull field: envs over one field can share their compiled ticks."""
+    source = yard(sees=True)
+    return source, field_of(source)
+
+
+def _hold_trigger(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
+    from mapgen.sim.level0order import to_intents  # noqa: PLC0415
+
+    del params, own
+    return to_intents(order)._replace(fire=jnp.bool_(True), view_change=jnp.zeros(2, jnp.float32)), carry
+
+
 def climb_level1(ticks: int = CLIMB_TICKS) -> float:
     """The degrees that the view of a learner in level 1's world climbs for each round it fires, over `ticks` steps of
     holding the trigger at an enemy it sees (made unkillable, so the trigger stays held) and asking for no turn."""
-    from mapgen.sim.level0order import to_intents  # noqa: PLC0415
-
-    def hold_trigger(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
-        del params, own
-        return to_intents(order)._replace(fire=jnp.bool_(True), view_change=jnp.zeros(2, jnp.float32)), carry
-
-    source = yard(sees=True)
-    env = level1_env(source, FLOOR_START, hold_trigger)
+    source, field = _open_yard()
+    env = level1_env(source, FLOOR_START, _hold_trigger, field=field)
     stay = move_to_area(env, nearest_area(source, FLOOR_START))
     start, fired = 0.0, 0
     for k in range(ticks + 1):
@@ -933,14 +943,8 @@ def punch_level1(ticks: int = CLIMB_TICKS, respawn: bool = False) -> float:
     """The aim punch (degrees) that the hook publishes for the learner of level 1's world after `ticks` steps of holding
     the trigger at an enemy it sees (made unkillable). With `respawn`, the learner then comes back to life: the
     punch is read after that step."""
-    from mapgen.sim.level0order import to_intents  # noqa: PLC0415
-
-    def hold_trigger(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
-        del params, own
-        return to_intents(order)._replace(fire=jnp.bool_(True), view_change=jnp.zeros(2, jnp.float32)), carry
-
-    source = yard(sees=True)
-    env = level1_env(source, FLOOR_START, hold_trigger)
+    source, field = _open_yard()
+    env = level1_env(source, FLOOR_START, _hold_trigger, field=field)
     stay = move_to_area(env, nearest_area(source, FLOOR_START))
     for _ in range(ticks):
         health = np.asarray(env.batch.state["health"]).copy()

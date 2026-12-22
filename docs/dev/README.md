@@ -167,6 +167,15 @@ Most of the time and memory of a simulator test goes to compiled programs, not t
 - `reset_shapes(config)`: the shapes of a reset, without a compile. It is for tests that read only a size or count calls.
 - `quick_compiles()`: less optimisation by the compiler. It is only for tests that show that training runs. A test that pins values, compares bytes or measures time must not use it.
 
+Each level-1 environment (`Level1Env`) compiles about eight programs for its tick (about 15 s). When all of these are the same as in an earlier environment, it uses the earlier programs again:
+
+- the options of its hooks
+- its level 0
+- its hull field
+- its explosive tables
+
+So make these objects one time for each file, and put tests with the same config together. In a test file that gives a level 0 to its environments, import the fixture `one_program_per_level0` from `tests/sim/level1_shared.py`. Without this fixture, two environments never share a program.
+
 Do not keep an environment or a compiled function for the whole session: it keeps its programs in memory for files that do not need them.
 
 ### Live tests

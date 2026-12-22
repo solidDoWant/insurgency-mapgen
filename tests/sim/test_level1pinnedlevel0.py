@@ -5,8 +5,9 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import shutil
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -29,6 +30,7 @@ from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource, sample_regions
 from mapgen.sim.screen import load_sim_map
 from mapgen.sim.trainer import TrainConfig, initial_params, level0_net
+from tests.sim.level1_shared import one_program_per_level0  # noqa: F401
 from tests.sim.test_level0hook import _fixture_field, _order, _own
 from tests.sim.test_level1env import BSP, _config, _region_map, _tables, no_action_batch
 
@@ -90,13 +92,23 @@ def _learner_x(env: Level1Env) -> np.ndarray[Any, Any]:
     return np.asarray(env.batch.positions)[:, : env.learners, 0]
 
 
-def test_a_pinned_level0_checkpoint_moves_the_learners_of_a_level1_env(tmp_path: Path) -> None:
-    east = _play(_pinned(tmp_path / "east", 1.0).plug)
+@pytest.fixture(scope="module")
+def east_x(tmp_path_factory: pytest.TempPathFactory) -> np.ndarray[Any, Any]:
+    """Where a checkpoint that moves east takes the learners. An env compiles its ticks for each checkpoint (about
+    15 s), so the tests that need this play share it."""
+    x = _learner_x(_play(_pinned(tmp_path_factory.mktemp("east"), 1.0).plug))
+    x.setflags(write=False)
+    return x
+
+
+def test_a_pinned_level0_checkpoint_moves_the_learners_of_a_level1_env(
+    tmp_path: Path, east_x: np.ndarray[Any, Any]
+) -> None:
     west = _play(_pinned(tmp_path / "west", -1.0).plug)
     scripted = _play(Level0Plug(scripted_level0))
     # The network's move, not level 1's order, sets where the learners go.
-    assert (_learner_x(east) - _learner_x(west) > 50.0).all(), _learner_x(east) - _learner_x(west)
-    assert (np.abs(_learner_x(east) - _learner_x(scripted)) > 50.0).all()
+    assert (east_x - _learner_x(west) > 50.0).all(), east_x - _learner_x(west)
+    assert (np.abs(east_x - _learner_x(scripted)) > 50.0).all()
 
 
 def test_no_gradient_reaches_the_parameters_of_a_pinned_level0(tmp_path: Path) -> None:
@@ -125,12 +137,12 @@ def test_the_plug_keeps_the_ray_ring_and_motor_switches_of_the_checkpoint_run(tm
     assert np.shape(plugged.plug.carry) == (GAUSSIAN + np.shape(plugged.plug.params["params"][CHOICE]["bias"])[0],)
 
 
-def test_a_checkpoint_with_one_value_output_plays_like_one_with_a_value_per_term(tmp_path: Path) -> None:
+def test_a_checkpoint_with_one_value_output_plays_like_one_with_a_value_per_term(
+    tmp_path: Path, east_x: np.ndarray[Any, Any]
+) -> None:
     old = pinned_plug(pin_level0(_checkpoint(tmp_path / "old", 1.0, False, single_value=True)))
-    new = pinned_plug(pin_level0(_checkpoint(tmp_path / "new", 1.0, False)))
     assert old is not None
-    assert new is not None
-    assert np.allclose(_learner_x(_play(old.plug)), _learner_x(_play(new.plug)))
+    assert np.allclose(_learner_x(_play(old.plug)), east_x)
 
 
 def test_a_checkpoint_trained_with_ladders_reads_the_next_link_under_level1(tmp_path: Path) -> None:
@@ -206,9 +218,10 @@ def _regions() -> list[tuple[Region, SimMap, RegionSource]]:
     return [(r, region_sim_map(source.sim, r), source) for r in drawn]
 
 
-def test_each_training_region_gets_the_pinned_level0_with_its_own_hull_field(tmp_path: Path) -> None:
+def test_each_training_region_gets_the_pinned_level0_with_its_own_hull_field(
+    tmp_path: Path, regions: list[tuple[Region, SimMap, RegionSource]]
+) -> None:
     plugged = _pinned(tmp_path, 1.0)
-    regions = _regions()
     live = level1run.live_level0(plugged, regions)
     assert live is not None
     assert live.rays == plugged.rays
@@ -226,107 +239,94 @@ def _mesh(source: RegionSource) -> CollisionMesh:
     return source.mesh
 
 
-def test_a_level1_training_run_plays_every_game_with_the_pinned_level0(tmp_path: Path) -> None:
-    regions = _regions()
-    live = level1run.live_level0(_pinned(tmp_path, 1.0), regions)
+class _Run(NamedTuple):
+    """One finished level-1 training run over a pinned level 0."""
+
+    spec: Level0Spec
+    live: LiveLevel0
+    params_before: bytes
+    fields: list[int]  # the map of each hull field an environment asked for, by id
+    result: Any
+    folder: Path
+
+
+LEVEL1 = _config(0, opponents="goals", area_rows=6)
+TRAINING = Level1TrainConfig(
+    seed=5, iterations=1, episodes_per_iteration=2, checkpoint_every=1, league=LeagueConfig(pool_size=2)
+)
+
+
+def _train(
+    regions: list[tuple[Region, SimMap, RegionSource]], run: Path, level0: LiveLevel0 | None, *, resume: bool = False
+) -> Any:
+    tables = {id(sim): explosives.build_tables(sim, _mesh(source)) for _, sim, source in regions}
+    sims = [sim for _, sim, _ in regions]
+    return train(sims, LEVEL1, TRAINING, run, tables_for=lambda sim: tables[id(sim)], level0=level0, resume=resume)
+
+
+@pytest.fixture(scope="module")
+def regions() -> list[tuple[Region, SimMap, RegionSource]]:
+    return _regions()
+
+
+@pytest.fixture(scope="module")
+def pinned_run(tmp_path_factory: pytest.TempPathFactory, regions: list[tuple[Region, SimMap, RegionSource]]) -> _Run:
+    """The run the tests below read. A test that writes to its folder works on a copy."""
+    root = tmp_path_factory.mktemp("pinned")
+    spec = _checkpoint(root / "east", 1.0, False)
+    live = level1run.live_level0(pinned_plug(pin_level0(spec)), regions)
     assert live is not None
-    built: list[int] = []
+    given, fields = live.hull_field_for, []
 
     def field_for(sim: SimMap) -> Any:
-        built.append(id(sim))
-        return live.hull_field_for(sim)
+        fields.append(id(sim))
+        return given(sim)
 
-    level1 = _config(0, opponents="goals", area_rows=6)
-    config = Level1TrainConfig(
-        seed=5,
-        iterations=1,
-        episodes_per_iteration=2,
-        checkpoint_every=1,
-        league=LeagueConfig(pool_size=2),
-    )
-    tables = {id(sim): explosives.build_tables(sim, _mesh(source)) for _, sim, source in regions}
     before = serialization.to_bytes(live.plug.params)
-    result = train(
-        [sim for _, sim, _ in regions],
-        level1,
-        config,
-        tables_for=lambda sim: tables[id(sim)],
-        level0=live._replace(hull_field_for=field_for),
-    )
+    result = _train(regions, root / "run", live._replace(hull_field_for=field_for))
+    return _Run(spec, live, before, fields, result, root / "run")
+
+
+def test_a_level1_training_run_plays_every_game_with_the_pinned_level0(
+    pinned_run: _Run, regions: list[tuple[Region, SimMap, RegionSource]]
+) -> None:
     # Each environment is built over level 0: the one that sizes the initial weights and both seatings of the
     # league's setup.
-    assert len(built) == 3
-    assert {id(sim) for _, sim, _ in regions} >= set(built)
-    assert result.episodes
+    assert len(pinned_run.fields) == 3
+    assert {id(sim) for _, sim, _ in regions} >= set(pinned_run.fields)
+    assert pinned_run.result.episodes
     # Level 1 trained; the level-0 parameters it played over did not move.
-    assert serialization.to_bytes(live.plug.params) == before
+    assert serialization.to_bytes(pinned_run.live.plug.params) == pinned_run.params_before
 
 
-def test_a_run_records_its_pinned_level0_and_does_not_resume_over_another(tmp_path: Path) -> None:
-    regions = _regions()
-    spec = _checkpoint(tmp_path / "east", 1.0, False)
-    assert spec.path is not None
-    east = level1run.live_level0(pinned_plug(pin_level0(spec)), regions)
+def test_a_run_records_its_pinned_level0_and_does_not_resume_over_another(
+    tmp_path: Path, pinned_run: _Run, regions: list[tuple[Region, SimMap, RegionSource]]
+) -> None:
+    path = pinned_run.spec.path
+    assert path is not None
     west = level1run.live_level0(_pinned(tmp_path / "west", -1.0), regions)
-    level1 = _config(0, opponents="goals", area_rows=6)
-    config = Level1TrainConfig(
-        seed=5,
-        iterations=1,
-        episodes_per_iteration=2,
-        checkpoint_every=1,
-        league=LeagueConfig(pool_size=2),
-    )
-    tables = {id(sim): explosives.build_tables(sim, _mesh(source)) for _, sim, source in regions}
     run = tmp_path / "run"
-
-    def resume(level0: LiveLevel0 | None) -> None:
-        train(
-            [sim for _, sim, _ in regions],
-            level1,
-            config,
-            run,
-            tables_for=lambda sim: tables[id(sim)],
-            level0=level0,
-            resume=True,
-        )
-
-    train([sim for _, sim, _ in regions], level1, config, run, tables_for=lambda sim: tables[id(sim)], level0=east)
-    recorded = {
-        "source": "checkpoint",
-        "path": str(spec.path),
-        "sha256": hashlib.sha256(spec.path.read_bytes()).hexdigest(),
-    }
+    shutil.copytree(pinned_run.folder, run)
+    recorded = {"source": "checkpoint", "path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
     checkpoints = sorted((run / "checkpoints").glob("*.msgpack"))
     assert {p.name for p in checkpoints} == {"level1-00001.msgpack"}
-    for path in checkpoints:
-        assert checkpoint_level0(path) == recorded, path
+    for checkpoint in checkpoints:
+        assert checkpoint_level0(checkpoint) == recorded, checkpoint
     with pytest.raises(Level1InputError, match=r"trained over level-0 checkpoint .*east.*, not level-0 checkpoint"):
-        resume(west)
+        _train(regions, run, west, resume=True)
     with pytest.raises(Level1InputError, match="not the scripted level 0"):
-        resume(None)
-    resume(east)
+        _train(regions, run, None, resume=True)
+    _train(regions, run, pinned_run.live, resume=True)
 
 
-def test_a_level1_checkpoint_fingerprint_holds_the_fingerprint_of_its_pinned_level0(tmp_path: Path) -> None:
-    regions = _regions()
-    spec = _checkpoint(tmp_path / "east", 1.0, False)
-    assert spec.path is not None
-    pinned = level1run.live_level0(pinned_plug(pin_level0(spec)), regions)
-    config = Level1TrainConfig(
-        seed=5,
-        iterations=1,
-        episodes_per_iteration=2,
-        checkpoint_every=1,
-        league=LeagueConfig(pool_size=2),
-    )
-    tables = {id(sim): explosives.build_tables(sim, _mesh(source)) for _, sim, source in regions}
-    level1 = _config(0, opponents="goals", area_rows=6)
-    for name, level0 in (("pinned", pinned), ("scripted", None)):
-        run = tmp_path / name
-        sims = [sim for _, sim, _ in regions]
-        train(sims, level1, config, run, tables_for=lambda sim: tables[id(sim)], level0=level0)
+def test_a_level1_checkpoint_fingerprint_holds_the_fingerprint_of_its_pinned_level0(
+    tmp_path: Path, pinned_run: _Run, regions: list[tuple[Region, SimMap, RegionSource]]
+) -> None:
+    assert pinned_run.spec.path is not None
+    _train(regions, tmp_path / "scripted", None)
+    pinned = fingerprint.read_sidecar(pinned_run.spec.path)
+    for run, expected in ((pinned_run.folder, pinned), (tmp_path / "scripted", "scripted")):
         paths = sorted((run / "checkpoints").glob("*.msgpack"))
         assert paths
         for path in paths:
-            below = (fingerprint.read_sidecar(path) or {})["models"]["level0"]
-            assert below == (fingerprint.read_sidecar(spec.path) if level0 is not None else "scripted"), path
+            assert (fingerprint.read_sidecar(path) or {})["models"]["level0"] == expected, path
