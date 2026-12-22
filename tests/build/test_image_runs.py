@@ -20,13 +20,10 @@ def test_image_pull_request_runs_cancel_superseded_runs(path: Path) -> None:
     assert f'{CANCEL}: "true"' in path.read_text()
 
 
-@pytest.mark.parametrize("image", ["client", "compile"])
-def test_push_runs_of_rarely_changed_images_are_never_cancelled(image: str) -> None:
+@pytest.mark.parametrize("image", ["client", "compile", "builder"])
+def test_a_newer_push_run_never_cancels_a_started_build(image: str) -> None:
+    # Merges come faster than a build ends: with a cancel, no image is ever finished.
     assert CANCEL not in (ROOT / f".tekton/images/{image}-push.yaml").read_text()
-
-
-def test_a_newer_builder_push_run_cancels_the_older_one() -> None:
-    assert f'{CANCEL}: "true"' in (ROOT / ".tekton/images/builder-push.yaml").read_text()
 
 
 @pytest.mark.parametrize("path", IMAGE_RUNS, ids=lambda p: p.name)

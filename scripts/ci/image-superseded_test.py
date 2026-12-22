@@ -97,12 +97,10 @@ class GeneratedRuns(unittest.TestCase):
         self.assertIn("-e .git/superseded", text)
         self.assertLess(text.index("-e .git/superseded"), text.index("publish-chart-run.sh"))
 
-    def test_builder_chart_publish_checks_again_before_publishing(self) -> None:
-        text = (RUNS / "builder-push.yaml").read_text()
-        recheck = text.rindex("image-superseded.sh")
-        self.assertLess(text.index("-e .git/superseded"), recheck)
-        self.assertLess(recheck, text.index("publish-chart-run.sh"))
-        self.assertIn("src pyproject.toml uv.lock", text[recheck:])
+    def test_a_push_run_looks_for_a_newer_commit_only_before_its_build(self) -> None:
+        # A second look before the chart's publish left a finished image undeployed whenever merges came fast.
+        for run in RUNS.glob("*-push.yaml"):
+            self.assertEqual(run.read_text().count("image-superseded.sh"), 1, run.name)
 
 
 class NoBash(unittest.TestCase):
