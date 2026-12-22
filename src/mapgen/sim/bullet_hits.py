@@ -298,7 +298,7 @@ def jax_health_taken(
     device arrays). Every factor comes before the cap at full health and the one rounding, as in the engine:
     `damage_factor` (one per round: a drawn weapon's damage, the bodies the round went through) and `armour` (rounds x
     hit groups: the armour of the player each round hits)."""
-    curve = _jax_interp(distance, distances[shooter], damages[shooter])
+    curve = jax.vmap(interp)(distance, distances[shooter], damages[shooter])
     at = jnp.maximum(group, 0)[..., None]
     damage = curve * jnp.take_along_axis(factors[shooter], at, axis=-1)[..., 0]
     if damage_factor is not None:
@@ -355,9 +355,17 @@ def jax_round_damage(
     )
 
 
-def _jax_interp(x: Any, xs: Any, ys: Any) -> Any:
-    """Piecewise-linear interpolation of each row (`xs`, `ys` are N x P, `x` is N), flat outside."""
-    return jax.vmap(jnp.interp)(x, xs, ys)
+def interp(x: Any, xs: Any, ys: Any) -> jax.Array:
+    """`jnp.interp` for one number `x` and one curve (`xs` and `ys` are P, finite, and `xs` never falls), without its
+    search loop: a loop costs the GPU a copy of its condition to the host at every pass. The last bit can differ."""
+    x, xs, ys = (jnp.asarray(a, jnp.float32) for a in (x, xs, ys))
+    i = jnp.clip(jnp.sum(xs <= x), 1, len(xs) - 1)
+    left, right = xs[i - 1], xs[i]
+    same = left == right
+    share = (jnp.clip(x, xs[0], xs[-1]) - left) / jnp.where(same, 1.0, right - left)
+    inner = ys[i - 1] + share * jnp.where(same, 0.0, ys[i] - ys[i - 1])
+    inner = jnp.where(same & (x >= right), ys[i], inner)
+    return jnp.where(x < xs[0], ys[0], jnp.where(x > xs[-1], ys[-1], inner))
 
 
 __all__ = [
@@ -369,6 +377,7 @@ __all__ = [
     "HitGroupMapError",
     "committed_map",
     "damage_table",
+    "interp",
     "jax_health_taken",
     "jax_hit_group",
     "jax_round_damage",

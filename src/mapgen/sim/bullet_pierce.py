@@ -31,6 +31,7 @@ import numpy.typing as npt
 from mapgen.geometry.materials import NAMES
 from mapgen.sim import bullet_damage, theater_values, wall_penetration
 from mapgen.sim.bullet_damage import _cells
+from mapgen.sim.bullet_hits import interp
 from mapgen.sim.hullfield import _GRAZE, CELL, UNKNOWN_MATERIAL, Walls, _extent, _heights
 
 # The power a body takes per unit of distance (`CHAR_TEX_FLESH`), TUG 3.9.
@@ -150,20 +151,23 @@ def chain_factors(
     struck = jnp.take_along_axis(hit, order, axis=-1)
     uses = jnp.take_along_axis(jnp.broadcast_to(jnp.asarray(use, jnp.float32), distance.shape), order, axis=-1)
     before = jnp.take_along_axis(jnp.broadcast_to(jnp.asarray(walls, jnp.float32), distance.shape), order, axis=-1)
-    interp = jax.vmap(jnp.interp)
+    curve = jax.vmap(interp)
 
     def step(used: Any, column: tuple[Any, Any, Any, Any]) -> tuple[Any, Any]:
         at, hits, takes, wall = column
-        passes = hits & (interp(at, power_x, power_y) - used - wall > 0.0)
-        factor = jnp.where(passes, interp(jnp.where(passes, used + wall, 0.0), scale_x, scale_y), 0.0)
+        passes = hits & (curve(at, power_x, power_y) - used - wall > 0.0)
+        factor = jnp.where(passes, curve(jnp.where(passes, used + wall, 0.0), scale_x, scale_y), 0.0)
         # A body with power left takes its damage and adds its use to `used`. When the use is above the power left,
         # `used` ends above the power of every body further on (the power curve never rises), so the round stops
         # there: the stop needs no test of its own.
         return jnp.where(passes, used + takes, used), factor
 
-    start = jnp.zeros(distance.shape[0], jnp.float32)
-    _, factors = jax.lax.scan(step, start, (near.T, struck.T, uses.T, before.T))
-    ordered = factors.T
+    # Few bodies stand on a line, so the steps are written out: a loop costs the GPU a copy to the host at every pass.
+    used, factors = jnp.zeros(distance.shape[0], jnp.float32), []
+    for k in range(distance.shape[1]):
+        used, factor = step(used, (near[:, k], struck[:, k], uses[:, k], before[:, k]))
+        factors.append(factor)
+    ordered = jnp.stack(factors, axis=1)
     result: jax.Array = jnp.take_along_axis(ordered, jnp.argsort(order, axis=-1), axis=-1)
     return result
 
@@ -261,7 +265,7 @@ def factor_after(used: Any, away: Any, curves: tuple[Any, ...]) -> jax.Array:
     `away`; 0 when they stopped it. `curves` are the four curves of the round's row of a `PierceTable`. The power left
     never grows with the distance, so a round that has power left at the target had it at every wall before."""
     power_x, power_y, scale_x, scale_y = curves
-    return jnp.where(jnp.interp(away, power_x, power_y) > used, jnp.interp(used, scale_x, scale_y), 0.0)
+    return jnp.where(interp(away, power_x, power_y) > used, interp(used, scale_x, scale_y), 0.0)
 
 
 __all__ = [

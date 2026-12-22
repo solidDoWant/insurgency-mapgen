@@ -80,6 +80,20 @@ def test_a_round_above_the_head_misses_and_takes_nothing() -> None:
     assert _one_round("weapon_m4a1", "stand", 0.0, top, 300.0) == (bh.MISS, 0.0)
 
 
+def test_the_curve_of_a_round_reads_as_jnp_interp_does_without_a_loop() -> None:
+    # The last point twice, as the padded tables have it, and a step.
+    curves = [([0.0, 787.4, 2000.0, 2000.0], [73.0, 51.0, 12.5, 12.5]), ([0.0, 1.0, 1.0, 3.0], [1.0, 0.5, 0.2, 0.1])]
+    curves.append(([0.0], [1.0]))
+    for xs, ys in curves:
+        at = np.concatenate([np.linspace(-1.0, 1.1 * xs[-1] + 1.0, 301), xs, [np.inf]]).astype(np.float32)
+        x, y = jnp.asarray(xs, jnp.float32), jnp.asarray(ys, jnp.float32)
+        ours, theirs = jax.jit(jax.vmap(bh.interp, (0, None, None)))(at, x, y), jnp.interp(at, x, y)
+        # The compiler may round the last product and sum in one step or in two.
+        np.testing.assert_allclose(ours, theirs, rtol=0.0, atol=2.0 * np.finfo(np.float32).eps * max(ys))
+    assert "while" not in jax.jit(bh.interp).lower(at[0], x, y).as_text()
+    assert "while" in jax.jit(jnp.interp).lower(at[0], x, y).as_text()
+
+
 def test_a_weapon_without_a_damage_curve_is_refused() -> None:
     with pytest.raises(ValueError, match="no damage curve"):
         bh.damage_table(["weapon_not_in_the_theater"])

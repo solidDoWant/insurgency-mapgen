@@ -71,6 +71,17 @@ Large batches do not change how the rounds play. At batch 65,536 a round has 4.4
 
 **Find the point on another GPU.** Run the bench with `--sweep-batch` and a list of sizes that reaches past the point where the speed levels off. Pick the smallest batch whose `rounds_per_minute` is within about 5% of the largest `rounds_per_minute` in the sweep.
 
+## Loops inside a step
+
+A loop inside a step is slow on a GPU. At every pass, the GPU copies the condition of the loop to the host. This holds for `lax.while_loop`, `lax.scan` and `lax.fori_loop`. `jnp.interp` has such a loop too, and so does `jnp.searchsorted` with its default method.
+
+- **Count the loops.** Lower the step for the GPU and count `stablehlo.while` in the text. `tests/sim/test_play_loop.py` does this for the play loop. The CPU text also shows loops for random draws, and the GPU has none of these.
+- **Read a curve** with `mapgen.sim.bullet_hits.interp`. It gives the same numbers as `jnp.interp`, except for the rounding of the last digit.
+- **Search a short table** with `jnp.searchsorted(..., method="compare_all")`.
+- **Write out a short loop** of a fixed length as a Python loop.
+
+Measure on the GPU before you land a change for speed. A change that is faster on the CPU can be slower on the GPU. One change to the walls at level 0 had one more loop and read the damage curves twice. The step then took 97 ms where it took 80 ms before (512 episodes of 60 steps on `siege_coop` and `embassy_coop`).
+
 ## Playing rounds and watching a replay
 
 `mapgen sim play MAP.simmap.json --rounds N --out play.json` plays N rounds of the objective scenario with the scripted attackers and defenders on the JAX core. `jax.default_backend()` picks the GPU when JAX sees one. The code is `mapgen.sim.play`. The map needs the ray matrix, as for the bench (`--bsp` computes it once). [How the bots move](#how-the-bots-move) tells what a collision mesh changes. `--seed` takes a number from 0 to 2^32 - 1. If you do not give `--seed`, the command draws a seed from the entropy of the operating system. The summary (`seed`) and the `play:` line on stderr give the seed that the run used. Give that seed with `--seed` to play the same bytes again. The limit is 32 bits because JAX keeps only the low 32 bits of a larger seed when 64-bit types are off.
