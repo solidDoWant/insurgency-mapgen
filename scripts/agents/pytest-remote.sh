@@ -8,6 +8,10 @@
 # this machine has: only runs whose every target is under tests/sim go to the
 # runner.
 #
+# A run goes where it starts first: a run of one test file or test stays here when
+# runs wait on the runner and a slot is free here. Longer runs go to the runner,
+# where they get several processes.
+#
 # The runner's ssh destination is the first line of ~/.config/mapgen/test-runner
 # (PYTEST_REMOTE_FILE overrides the path); PYTEST_REMOTE=0 turns the runner off.
 # The worktree, uncommitted and untracked files included, is copied to ~/wt/ there.
@@ -36,7 +40,11 @@ targets=0
 for arg in "$@"; do
 	case $arg in
 	*..* | /* | *=/* | -m* | --pdb* | --trace | --basetemp* | --junit* | -n*) run_locally ;;
-	tests/sim | tests/sim/* | ./tests/sim | ./tests/sim/*) targets=$((targets + 1)) ;;
+	tests/sim | ./tests/sim) targets=$((targets + 2)) ;;
+	tests/sim/* | ./tests/sim/*)
+		targets=$((targets + 1))
+		[[ $arg == *.py || $arg == *::* ]] || targets=$((targets + 1))
+		;;
 	tests | tests/* | ./*) run_locally ;;
 	esac
 done
@@ -51,8 +59,15 @@ ssh=(ssh -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o Serve
 export GIT_SSH_COMMAND="${ssh[*]}"
 git push -q --no-verify --force "$host:mapgen" "HEAD:refs/heads/wt/$name" ||
 	local_instead "the runner does not take the commit"
-"${ssh[@]}" -n "$host" "cd mapgen && { [ -d ../wt/$name ] || git worktree add -q --detach ../wt/$name wt/$name; } && cd ../wt/$name && git checkout -q -f --detach wt/$name && touch ." ||
+waiting=$("${ssh[@]}" -n "$host" "cd mapgen && { [ -d ../wt/$name ] || git worktree add -q --detach ../wt/$name wt/$name; } && cd ../wt/$name && git checkout -q -f --detach wt/$name && touch . && { ls ~/.cache/mapgen-test-queue 2>/dev/null | grep -c ^wait-; :; }") ||
 	local_instead "the runner cannot check out the commit"
+# shellcheck source=scripts/agents/run-queue.sh
+source "$here/run-queue.sh"
+if ((targets == 1 && ${waiting:-0} > 0)) && [[ -d ${PYTEST_REMOTE_SYSTEMD:-/run/systemd/system} ]] &&
+	run_queue_free "${RUN_CAPPED_QUEUE:-/tmp/mapgen-run-queue}" "${RUN_CAPPED_SLOTS:-4}"; then
+	echo "pytest-remote: $waiting runs wait on the test runner and this machine has a free slot; running here." >&2
+	run_locally
+fi
 # -O keeps the time that `touch` set: the runner removes worktrees with an old one.
 rsync -a -O --delete --exclude=/.git --exclude=/.venv --exclude=/.claude/worktrees --filter=':- .gitignore' \
 	-e "${ssh[*]}" ./ "$host:wt/$name/" ||

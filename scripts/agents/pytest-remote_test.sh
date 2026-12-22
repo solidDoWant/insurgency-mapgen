@@ -7,7 +7,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin" "$work/tmp" "$work/repo/scripts/agents"
-cp "$here/pytest-remote.sh" "$work/repo/scripts/agents/"
+cp "$here/pytest-remote.sh" "$here/run-queue.sh" "$work/repo/scripts/agents/"
 cat >"$work/repo/scripts/agents/pytest-capped.sh" <<'INNER'
 #!/bin/sh
 echo "local PYTEST_REMOTE=$PYTEST_REMOTE $*"
@@ -27,7 +27,8 @@ cat >"$work/bin/ssh" <<'INNER'
 last=${*: -1}
 if [[ $last != *pytest-remote-inner.sh* ]]; then
 	echo "$last" >"$FAKE_LOG.checkout"
-	exit 0
+	echo "${FAKE_WAITING:-0}"
+	exit "${FAKE_CHECKOUT:-0}"
 fi
 echo "remote $last"
 if [[ -n ${FAKE_HANG:-} ]]; then
@@ -77,12 +78,34 @@ for args in "tests/ci" "tests/sim/a.py tests/report/b.py" "-q" "tests/sim/a.py -
 done
 PYTEST_REMOTE_FILE=$work/none run tests/sim
 went local "no runner set up"
+FAKE_CHECKOUT=1 run tests/sim
+went local "a failed checkout"
 FAKE_PUSH=1 run tests/sim
 went local "the runner does not answer"
 FAKE_RSYNC=1 run tests/sim
 went local "a failed copy"
 FAKE_STATUS=255 run tests/sim
 went local "a lost connection"
+
+# A short run stays here when the runner has a queue and this machine a free slot.
+export PYTEST_REMOTE_SYSTEMD=$work RUN_CAPPED_QUEUE=$work/queue RUN_CAPPED_SLOTS=1
+mkdir "$work/queue"
+run tests/sim/test_a.py
+went remote "no queue on the runner"
+FAKE_WAITING=2 run tests/sim/test_a.py
+went local "a short run with a queue on the runner"
+for args in "tests/sim" "tests/sim/a.py tests/sim/b.py" "tests/sim/folder"; do
+	# shellcheck disable=SC2086 # a list of arguments
+	FAKE_WAITING=2 run $args
+	went remote "$args with a queue on the runner"
+done
+FAKE_WAITING=2 PYTEST_REMOTE_SYSTEMD=$work/none run tests/sim/test_a.py
+went remote "a machine that cannot cap a run"
+exec 8>"$work/queue/run-1.1"
+flock 8
+FAKE_WAITING=2 run tests/sim/test_a.py 8>&-
+went remote "no free slot here"
+exec 8>&-
 
 # A killed run ends the runner's input, which is what stops it there.
 for signal in TERM KILL; do

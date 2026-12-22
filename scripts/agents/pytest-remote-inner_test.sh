@@ -9,7 +9,7 @@ trap '[[ ! -s $work/uv.pid ]] || kill -KILL "$(cat "$work/uv.pid")" 2>/dev/null 
 export FAKE=$work HOME=$work/home TMPDIR=$work/tmp
 tree=$HOME/wt/current
 mkdir -p "$work/bin" "$work/tmp" "$tree/scripts/agents"
-cp "$here/pytest-remote-inner.sh" "$here/run-capped-inner.sh" "$tree/scripts/agents/"
+cp "$here/pytest-remote-inner.sh" "$here/run-capped-inner.sh" "$here/run-queue.sh" "$tree/scripts/agents/"
 cat >"$work/bin/systemd-run" <<'INNER'
 #!/usr/bin/env bash
 printf '%s\n' "$@" >"$FAKE/systemd-run.log"
@@ -30,6 +30,7 @@ INNER
 cat >"$work/bin/uv" <<'INNER'
 #!/usr/bin/env bash
 echo "$*" >"$FAKE/uv.log"
+echo "${*: -1}" >>"$FAKE/order"
 echo $$ >"$FAKE/uv.pid"
 [[ -z ${FAKE_HANG:-} ]] || exec sleep 1000
 rm "$FAKE/uv.pid"
@@ -38,6 +39,7 @@ INNER
 cat >"$work/bin/git" <<'INNER'
 #!/usr/bin/env bash
 [[ "$1 $2 $3" == "worktree remove --force" ]] && rm -rf "$4"
+[[ $1 != write-tree ]] || echo 1234abcd
 INNER
 chmod +x "$work"/bin/*
 export PATH="$work/bin:$PATH"
@@ -63,6 +65,7 @@ grep -qx MemoryMax=16G "$work/systemd-run.log" || fail "no memory cap"
 [[ -z $(ls -A "$work/tmp") ]] || fail "the environment file is left behind"
 FAKE_STATUS=1 run tests/sim
 [[ $got -eq 1 ]] || fail "test failure: exit $got, want 1"
+[[ $(tail -1 "$HOME/.cache/mapgen-test-runs.tsv" | cut -f4-) == $'1\tcurrent\t1234abcd\ttests/sim' ]] || fail "the run is not in the log"
 for args in "tests/sim/test_a.py::test_b" "-s tests/sim/test_a.py" "-sv tests/sim" "-xs tests/sim" \
 	"--capture=no tests/sim" "--capture no tests/sim" "--capture=tee-sys tests/sim" "-p no:xdist tests/sim"; do
 	# shellcheck disable=SC2086 # a list of arguments
@@ -90,18 +93,25 @@ run tests/sim 8<&-
 exec 8<&-
 [[ ! -e $HOME/.cache/jax-tests/old && -e $HOME/.cache/jax-tests/new ]] || fail "the wrong cache entries were removed"
 
-# With every slot taken a run waits, and starts once one is free.
-exec 8>"$HOME/.cache/mapgen-test-slots/1"
+# With every slot taken runs wait. A short run then goes before a long one that came first.
+exec 8>"$HOME/.cache/mapgen-test-queue/run-1.1"
 flock -n 8
-rm -f "$work"/*.log
-PYTEST_REMOTE_SLOTS=1 ./scripts/agents/pytest-remote-inner.sh tests/sim >"$work/out" 2>&1 < <(exec 8>&-; exec sleep 20) 8>&- &
-pid=$!
-for _ in $(seq 100); do grep -q waiting "$work/out" && break; sleep 0.05; done
-grep -q waiting "$work/out" || fail "a run without a slot does not say that it waits"
-[[ ! -e $work/uv.log ]] || fail "a run without a slot started"
+rm -f "$work"/*.log "$work/order"
+queued() { # queued OUT ARGS...
+	PYTEST_REMOTE_SLOTS=1 ./scripts/agents/pytest-remote-inner.sh "${@:2}" >"$1" 2>&1 < <(exec 8>&-; exec sleep 20) 8>&- &
+	for _ in $(seq 100); do grep -q waiting "$1" && return; sleep 0.05; done
+	fail "a run without a slot does not say that it waits"
+}
+queued "$work/long" tests/sim/test_a.py tests/sim/test_b.py
+long=$!
+queued "$work/folder" tests/sim
+folder=$!
+queued "$work/short" tests/sim/test_c.py
+short=$!
+[[ ! -e $work/order ]] || fail "a run without a slot started"
 exec 8>&-
-wait "$pid" || fail "the run that waited failed"
-[[ -e $work/uv.log ]] || fail "the run that waited never started"
+wait "$long" "$folder" "$short" || fail "a run that waited failed"
+[[ $(tr '\n' ' ' <"$work/order") == "tests/sim/test_c.py tests/sim/test_b.py tests/sim " ]] || fail "order: $(cat "$work/order")"
 
 # The end of the input stops the run.
 rm -f "$work"/*.log
