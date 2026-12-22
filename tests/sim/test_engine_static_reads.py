@@ -17,7 +17,7 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import ExplosiveCommand
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.support import BACKENDS, new_batch
-from tests.sim.test_explosive_use import ALL_ON, SMOKE_FUSE, _hook, _SightLog, _tables
+from tests.sim.test_explosive_use import ALL_ON, SMOKE_FUSE, _hook, _SightLog, _solid_smoke, _tables
 
 GOLDEN = json.loads((Path(__file__).parent.parent / "fixtures" / "engine_golden.json").read_text())
 READS = {r["name"]: r for r in GOLDEN["static_reads"]}
@@ -71,6 +71,7 @@ def test_a_smoke_grenade_blocks_sight_for_the_read_life_and_not_after(backend: s
     batch = new_batch(
         backend, sim, agents, seed=1, rounds=1, time_limit=120.0, hooks=(hook, log), ends_on_arrival=False
     )
+    _solid_smoke(batch)
     assert hook.smoke_radius == READS["smoke.radius"]["expected"]
     ticks = round(life / TICK)
     for _ in range(SMOKE_FUSE + ticks + 5):
