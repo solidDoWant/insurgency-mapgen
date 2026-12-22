@@ -803,7 +803,7 @@ rows:
   - id: w6.spread_factor
     rule: "The spread factor, which the game scales by stance, speed, spray and sights, is 1."
     source: engine
-    value: "1 for a gun with no choke. No weapon of the stock or TUG 3.9 theaters sets a spread or spray key or curve. Upgrades do: chokes and some shotgun ammunition set `spread_frac` (row `gun.attachment_recoil_spread`). Measured on #3585: a held burst of a puppet is as wide as single shots, and no aim punch widens it."
+    value: "1. That is a gun with no choke: no weapon of the stock or TUG 3.9 theaters sets a spread or spray key or curve. Upgrades do: chokes and some shotgun ammunition set `spread_frac` (row `gun.attachment_recoil_spread`). Measured on #3585: a held burst of a puppet is as wide as single shots, and no aim punch widens it."
     implemented_at: [mapgen.sim.level0recoil.spread_factor]
     engine_check: tests/sim/test_level0_recoil.py::test_a_held_burst_is_as_wide_as_the_engine_measured
     parity_case: none
