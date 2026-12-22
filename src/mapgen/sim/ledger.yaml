@@ -731,10 +731,10 @@ rows:
     source: theater
     value: "A round that passes within 200 units of the head is heard, from anywhere in front of the muzzle, at most every 0.1 s (`bullet_whiz` of the TUG theater; the rule is a static read of the client library, `FX_TracerSound`). The sound comes from the start of the round, so it tells where the shooter is. A bot gets it as a `near_miss` row of the seen fire, also when it looks away: the bearing of the shooter and no distance, and only the newest one. **A choice, not measured:** the bearing is off by 30 degrees (standard deviation), as for a shot at the edge of its range. **Simplified:** the round flies from the shooter to where it ended, a player or a wall. A round that hit nothing counts as flying straight at its target. Its start is measured at the feet and its end at a wall at eye height, so its height can be off by the height of the eyes. The game plays a sharper crack when the shooter is within 1,400 units; the bot is not told which one it heard. The level-2 commander gets these rounds per nav area, where the bot stands. A stock bot out of combat hears a round that passes within 100 units (static read), which is not played."
     implemented_at: [mapgen.sim.fireperception.passing_rounds]
-    engine_check: none
+    engine_check: tests/sim/test_fire_perception.py::test_a_passing_round_is_heard_by_the_distance_side_and_pause_of_the_game
     parity_case: round_passes
     used_by: [level1, level2]
-    owner: "#4377: the stock bots"
+    owner: "#4727"
   - id: sound.silencer
     rule: "Each gun has the sound level of its own shot. A gun with a silencer is heard less far than a loud one. The silencer changes no number of the bullet."
     source: engine

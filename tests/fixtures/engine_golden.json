@@ -6799,6 +6799,19 @@
       "note": "CINSPlayer::Resupply gives the full health only when more than 60 s have passed since the time that CINSPlayer::Spawn wrote."
     },
     {
+      "name": "sound.bullet_passes",
+      "expected": {
+        "head_distance": 200.0,
+        "min_dot": 0.0,
+        "pause_seconds": 0.1
+      },
+      "source": "client_library",
+      "offsets": [
+        "0x5c3980"
+      ],
+      "note": "FX_TracerSound: the distance from the head to the line of the round, the listener in front of the muzzle (dot of the round's way and the way to the listener), and at most one sound in 0.1 s for each client. head_distance and min_dot are BulletWhizHeadDistance and BulletWhizMinDot in the bullet_whiz block of the TUG theater."
+    },
+    {
       "name": "sound.footsteps",
       "expected": {
         "quiet_volume": 0.1,
