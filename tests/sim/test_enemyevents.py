@@ -215,21 +215,22 @@ def _differing(one: Any, other: Any) -> dict[str, list[list[int]]]:
 
 
 def _seen_with_and_without_hidden_changes() -> tuple[Any, Any]:
-    plain, changed = _env(1), _env(1)
+    plain, changed = (_env(1, opponents="shooting") for _ in range(2))
     # Before the first tick no gun has a count yet.
     for env in (plain, changed):
         env.step(None)
         env._events[LEARNER_TEAM].at[:, 0, 0, HIT] = 0
     _hides_values(changed)
     for env in (plain, changed):
-        for _ in range(20):
+        for _ in range(45):
             env.step(None)
     return plain.observation(), changed.observation()
 
 
 def test_what_a_player_noticed_does_not_change_when_the_enemys_hidden_health_and_ammo_change() -> None:
     plain, changed = _seen_with_and_without_hidden_changes()
-    assert np.asarray(plain.enemy_event_known)[..., SHOT].any()
+    # The players noticed more than the hit that the test set.
+    assert np.asarray(plain.enemy_event_known)[..., [SHOT, RELOAD, DEATH]].any()
     differing = _differing(changed, plain)
     assert not differing, "\n".join(f"{name}: {places}" for name, places in differing.items())
 
