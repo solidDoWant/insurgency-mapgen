@@ -58,7 +58,9 @@ spec:
         - name: dind
           computeResources:
             requests:
-              cpu: "4"
+              # For the scheduler only: the stages used 1.7 cores on average (2.3 at the 90th percentile).
+              # They stay pinned to the 4 CPUs of the `cpus` param above, not to this.
+              cpu: "2"
               memory: 4Gi
             limits:
               memory: 4Gi

@@ -91,3 +91,14 @@ def test_perf_gates_on_master_only() -> None:
     assert "make perf" not in perf["run-pull-request"]
     assert "--history" in perf["run"]
     assert "memory-gate.sh perf" in perf["run"]
+
+
+def test_the_cpu_request_is_smaller_than_the_stages_cpu_budget() -> None:
+    # The stages are pinned to `cpus` CPUs; the request only reserves room on a node, for what they use on average.
+    doc = yaml.safe_load((ROOT / ".tekton" / "pull-request.yaml").read_text())
+    (cpus,) = [p["value"] for p in doc["spec"]["params"] if p["name"] == "cpus"]
+    (spec,) = [t for t in doc["spec"]["taskRunSpecs"] if t["pipelineTaskName"] == "ci"]
+    (dind,) = [s for s in spec["sidecarSpecs"] if s["name"] == "dind"]
+    assert cpus == "4"
+    assert dind["computeResources"]["requests"]["cpu"] == "2"
+    assert "cpu" not in dind["computeResources"]["limits"]
