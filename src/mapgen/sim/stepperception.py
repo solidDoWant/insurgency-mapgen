@@ -1,0 +1,200 @@
+"""Footsteps: what a player hears of the others' walking (observations only, on the device).
+
+The rules are static reads of the server library (`CINSPlayer::UpdateStepSound`, `PlayFootstepSound`,
+`AdjustFootstepVolume`), the values those of the server.
+
+* **Which steps sound.** A step's volume is the walker's speed over its sprint speed. Below `QUIET_VOLUME` it makes no
+  sound. The walk gait makes none, standing or crouched, and neither does a player who lies. On a ladder the volume is
+  the climbing speed over `LADDER_SPEED`.
+* **When.** The pause to the next step falls with the speed (`step_pause`), from 0.74 s to 0.34 s in a sprint.
+* **How far.** The client plays a step by the same rule as a shot (`mapgen.sim.fireperception.gunshot_gain`), times
+  the volume, less `WALL_DB` behind a wall. Deafness lowers it too. It is heard down to `STEP_GAIN`.
+
+A listener keeps the last step it heard of every other player, friend or foe, at the noisy bearing and distance of heard
+fire. `rows` gives the network `SLOTS` of them, and a row never says whose step it is.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Final, NamedTuple
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.sim.constants import TICK
+from mapgen.sim.fireperception import (
+    BEARING_NOISE,
+    DISTANCE_NOISE,
+    RECENT_SECONDS,
+    SLOTS,
+    WALL_DB,
+    gunshot_gain,
+)
+from mapgen.sim.movement import CROUCH_WALK_SPEED, SPRINT_SPEED, WALK_SPEED
+
+# The level of a step and of a ladder step, dB (the sound scripts).
+STEP_DB: Final = 90.0
+LADDER_DB: Final = 75.0
+# The volume below which a step makes no sound.
+QUIET_VOLUME: Final = 0.1
+# The climbing speed of a ladder step at full volume, units per second.
+LADDER_SPEED: Final = 120.0
+# The pause between two steps, seconds: `sv_footstep_low_time_sound`, `_run_time_sound` and `_sprint_time_sound`.
+LOW_PAUSE: Final = 0.9
+RUN_PAUSE: Final = 0.74
+SPRINT_PAUSE: Final = 0.34
+# A step below this gain is not heard. A choice, not measured.
+STEP_GAIN: Final = 0.1
+# A walker faster than this times its sprint speed did not walk there: a respawn moved it.
+_MOVED: Final = 2.0
+# The gains of a step at full volume at distances up to `_FAR` units, for the way back from a gain to a distance.
+_FAR: Final = 8192.0
+_DISTANCES: Final = np.geomspace(1.0, _FAR, 128)
+
+
+class StepBuffers(NamedTuple):
+    """The last step each of P players heard of each of A agents (P x A); NaN and 0 for none."""
+
+    time: Any
+    yaw: Any  # the noisy bearing, degrees (+x is 0, +y is 90)
+    distance: Any  # the noisy distance
+
+
+def empty_buffers(players: int, agents: int) -> StepBuffers:
+    zero = jnp.zeros((players, agents), jnp.float32)
+    return StepBuffers(jnp.full((players, agents), jnp.nan, jnp.float32), zero, zero)
+
+
+def step_pause(volume: Any) -> Any:
+    """The seconds from a step at `volume` (0 to 1) to the next one: the game's spline (`Hermite_Spline`) through the
+    low, the run and the sprint pause, from the run pause at 0 to the sprint pause at 1."""
+    t = volume
+    enter, leave = RUN_PAUSE - LOW_PAUSE, SPRINT_PAUSE - RUN_PAUSE
+    return (
+        (2 * t**3 - 3 * t**2 + 1) * RUN_PAUSE
+        + (3 * t**2 - 2 * t**3) * SPRINT_PAUSE
+        + (t**3 - 2 * t**2 + t) * enter
+        + (t**3 - t**2) * leave
+    )
+
+
+def step_volume(velocity: Any, *, crouched: Any, prone: Any, climbing: Any) -> Any:
+    """How loud the steps of each walker are (A, 0 to 1; 0 is silent), from its `velocity` (A x 3)."""
+    speed = jnp.hypot(velocity[:, 0], velocity[:, 1])
+    # A small slack, because the speed is a difference of single-precision places.
+    walks = speed <= jnp.where(crouched, CROUCH_WALK_SPEED, WALK_SPEED) + 1.0
+    ground = jnp.where(walks | prone | (speed > _MOVED * SPRINT_SPEED), 0.0, speed / SPRINT_SPEED)
+    ladder = jnp.abs(velocity[:, 2]) / LADDER_SPEED
+    volume = jnp.minimum(jnp.where(climbing, ladder, ground), 1.0)
+    return jnp.where(volume < QUIET_VOLUME, 0.0, volume)
+
+
+def step_range(share: Any) -> Any:
+    """The distance (units) at which a step of `STEP_DB` that is played at `share` of its gain is last heard."""
+    with jax.ensure_compile_time_eval():
+        gains = np.asarray(gunshot_gain(STEP_DB, _DISTANCES), np.float64)
+    # `interp` wants rising values: the gain falls with the distance. Nearly a line in the logarithms.
+    needed = jnp.log(STEP_GAIN / jnp.maximum(share, 1e-6))
+    found = jnp.interp(needed, jnp.asarray(np.log(gains[::-1]), jnp.float32), jnp.asarray(np.log(_DISTANCES[::-1])))
+    return jnp.where(needed > np.log(gains[0]), 0.0, jnp.exp(found))
+
+
+def steps_made(left: Any, volume: Any, alive: Any) -> tuple[Any, Any]:
+    """Who makes a step in this tick (A) and the seconds until each may make the next, from the seconds `left`."""
+    # A step falls on the nearest tick, and the next pause counts from the time it was due: so the mean pause is right.
+    left = jnp.maximum(left - TICK, -TICK / 2)
+    made = alive & (volume > 0.0) & (left < TICK / 2)
+    return made, jnp.where(made, left + step_pause(volume), left)
+
+
+def hear_steps(
+    buffers: StepBuffers,
+    *,
+    made: Any,
+    volume: Any,
+    climbing: Any,
+    now: Any,
+    players: Any,
+    positions: Any,
+    alive: Any,
+    walled: Any,
+    key: Any,
+    hearing: Any = None,
+) -> StepBuffers:
+    """The buffers after the steps `made` (A) in one tick. `players` is the P agent ids, `alive` (P) who of them lives,
+    `walled` (P x A) where a wall is between the two. `hearing` (P, or None for 1) is the share of a sound's gain that
+    each player hears (`mapgen.sim.deafness`)."""
+    gap = positions[None, :, :] - positions[players][:, None, :]
+    distance = jnp.linalg.norm(gap, axis=-1)
+    share = volume * jnp.where(climbing, 10.0 ** ((LADDER_DB - STEP_DB) / 20.0), 1.0)
+    share = share[None, :] * jnp.where(walled, 10.0 ** (-WALL_DB / 20.0), 1.0)
+    if hearing is not None:
+        share = share * hearing[:, None]
+    reach = step_range(share)
+    own = players[:, None] == jnp.arange(positions.shape[0])[None, :]
+    heard = made[None, :] & alive[:, None] & ~own & (distance <= reach)
+    far = jnp.clip(distance / jnp.maximum(reach, 1.0), 0.0, 1.0)
+    noise = jax.random.normal(key, (*distance.shape, 2))
+    yaw = jnp.degrees(jnp.arctan2(gap[..., 1], gap[..., 0]))
+    yaw = yaw + (BEARING_NOISE[0] + (BEARING_NOISE[1] - BEARING_NOISE[0]) * far) * noise[..., 0]
+    error = (DISTANCE_NOISE[0] + (DISTANCE_NOISE[1] - DISTANCE_NOISE[0]) * far) * noise[..., 1]
+    # A dead player forgets what it heard: it comes back somewhere else.
+    time = jnp.where(alive[:, None], buffers.time, jnp.nan)
+    return StepBuffers(
+        time=jnp.where(heard, jnp.asarray(now, jnp.float32), time),
+        yaw=jnp.where(heard, (yaw + 180.0) % 360.0 - 180.0, buffers.yaw),
+        distance=jnp.where(heard, jnp.maximum(distance * (1.0 + error), 0.0), buffers.distance),
+    )
+
+
+class StepRows(NamedTuple):
+    """The steps P players heard, newest first (R x P x `SLOTS`)."""
+
+    known: Any
+    ago: Any
+    bearing: Any
+    distance: Any
+
+
+def rows(buffers: StepBuffers, *, now: float, mates: Any) -> StepRows:
+    """The heard steps the network gets, from buffers with a leading axis of rounds, on the host. One row for each
+    walker heard in the last `RECENT_SECONDS`. With more than `SLOTS`, the nearest enemies go first: a player knows
+    where the teammates are (`mates`, P x A) and listens for the others."""
+    time = np.asarray(buffers.time, np.float32)
+    known = np.nan_to_num(now - time, nan=np.inf) <= RECENT_SECONDS
+    away = np.asarray(buffers.distance, np.float32)
+    order = np.where(known, away + np.where(mates, 1e6, 0.0), np.inf)
+    # Agents beyond the slots of a small team count as walkers nobody hears.
+    pad = max(SLOTS - time.shape[-1], 0)
+    picked = np.argsort(order, axis=-1, kind="stable")[..., :SLOTS]
+    ago = np.where(np.take_along_axis(known, picked, -1), now - np.take_along_axis(time, picked, -1), np.inf)
+    picked = np.take_along_axis(picked, np.argsort(ago, axis=-1, kind="stable"), -1)
+
+    def take(values: Any) -> np.ndarray[Any, Any]:
+        taken = np.where(np.take_along_axis(known, picked, -1), np.take_along_axis(values, picked, -1), 0.0)
+        return np.pad(taken, [(0, 0)] * (taken.ndim - 1) + [(0, pad)]).astype(np.float32)
+
+    return StepRows(
+        known=take(np.ones_like(time)).astype(bool),
+        ago=take(np.nan_to_num(now - time)),
+        bearing=take(np.asarray(buffers.yaw)),
+        distance=take(away),
+    )
+
+
+__all__ = [
+    "LADDER_DB",
+    "QUIET_VOLUME",
+    "STEP_DB",
+    "STEP_GAIN",
+    "StepBuffers",
+    "StepRows",
+    "empty_buffers",
+    "hear_steps",
+    "rows",
+    "step_pause",
+    "step_range",
+    "step_volume",
+    "steps_made",
+]

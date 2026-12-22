@@ -165,6 +165,7 @@ RULE_SOURCES: Final = {
         "sight",
         "sightfield",
         "sightings",
+        "stepperception",
         "teamchannels",
         "voiceperception",
         "weaponlights",

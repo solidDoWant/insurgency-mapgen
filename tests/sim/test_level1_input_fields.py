@@ -58,6 +58,7 @@ def _full() -> Level1Env:
         armour_classes=True,
         live_grenades=True,
         fire_rows=True,
+        footsteps=True,
         team_counts=True,
         respawn_lives=True,
         team_critic=True,

@@ -26,6 +26,8 @@ level1:
   # It sees a live grenade and a fire, and hears one land and a shout.
   live_grenades: true
   voice_lines: true
+  # It hears the steps of the others.
+  footsteps: true
   fire_rows: true
   # The scoreboard and the kill feed.
   team_counts: true

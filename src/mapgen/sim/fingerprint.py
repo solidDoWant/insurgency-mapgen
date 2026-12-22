@@ -283,6 +283,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
             # The rows of the grenades and of the fires join the flat input with their switches on.
             **({"live_grenades": True} if config.live_grenades else {}),
             **({"fire_rows": True} if config.fire_rows else {}),
+            **({"footsteps": True} if config.footsteps else {}),
             # Only with the switch on, so the layout of a checkpoint without a team critic is unchanged.
             **({"team_critic": True} if config.team_critic else {}),
             # The grenade rows keep their width with launcher rounds in them, so the layout is named.
