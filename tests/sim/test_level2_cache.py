@@ -14,7 +14,7 @@ import pytest
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives, grenadetable
 from mapgen.sim.explosive_use import FIRE, FRAG, LAUNCHER, SMOKE
-from mapgen.sim.jaxexplosives import CACHE_HEALTH
+from mapgen.sim.jaxbatch import CACHE_HEALTH
 from mapgen.sim.level2env import (
     KNOB_RANGES,
     LEVEL2_STAGES,

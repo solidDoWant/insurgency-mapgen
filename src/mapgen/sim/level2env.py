@@ -51,7 +51,7 @@ from mapgen.sim import kit_values, weapon_stats
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
 from mapgen.sim.doors import DoorFeatures
-from mapgen.sim.explosive_use import FRAG, KINDS, LAUNCHER, PENDING, ExplosiveFeatures, FIRE, GONE_OFF, INCENDIARY
+from mapgen.sim.explosive_use import FIRE, FRAG, GONE_OFF, INCENDIARY, KINDS, LAUNCHER, PENDING, ExplosiveFeatures
 from mapgen.sim.explosives import ExplosiveTables, build_tables
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.hullfield import HullField
@@ -927,9 +927,18 @@ REPORT_FIELDS: Final = ("alive", "sees", "area", "position", "goal_status", "uti
 Report = tuple[np.ndarray[Any, Any], ...]
 # What a side keeps under the level contract to work out its bots' statuses (each R x P): whether the goal has no
 # nav path, the utility order's status, kind, area and the tick it arrived, and (R x P x A) the area where each bot
-# last saw each agent alive, -1 for one it never saw or saw die; and the kinds each bot threw for an order since the tick
-# it last had its full kit, and that tick.
-STATUS_FIELDS: Final = ("blocked", "utility_status", "utility_kind", "utility_area", "utility_since", "known_area", "thrown", "full_since")
+# last saw each agent alive, -1 for one it never saw or saw die; and the kinds each bot threw for an order since the
+# tick it last had its full kit, and that tick.
+STATUS_FIELDS: Final = (
+    "blocked",
+    "utility_status",
+    "utility_kind",
+    "utility_area",
+    "utility_since",
+    "known_area",
+    "thrown",
+    "full_since",
+)
 
 
 def _no_status(shape: tuple[int, int], agents: int) -> dict[str, np.ndarray[Any, Any]]:
@@ -1012,7 +1021,9 @@ def _map_explosives(shared: _MapTables) -> ExplosiveTables:
     if shared.explosives is None:
         sim = shared.played
         if sim.bsp_path is None:
-            raise Level2EnvError("a stage with explosives on needs the explosive tables of the map, or a map with a BSP")
+            raise Level2EnvError(
+                "a stage with explosives on needs the explosive tables of the map, or a map with a BSP"
+            )
         index = {a.id: i for i, a in enumerate(sim.areas)}
         zones = np.unique(np.asarray(shared.tables.zone))
         targets = np.asarray([index[int(a)] for a in zones if a >= 0], np.int64)
@@ -1100,18 +1111,7 @@ class Level2Env:
         self.rules = JaxCheckpointRules(self.sim_map, self.settings)
         self.explosives = replace(features.explosives, flash=features.flash)
         self._throws = any(self.explosives.enabled())
-        self.tables = shared.tables
-        # The areas a grenade can be thrown at; None: every area.
-        self._throw_areas: np.ndarray[Any, Any] | None = None
-        if self._throws:
-            explosive_tables = _map_explosives(shared) if explosive_tables is None else explosive_tables
-            if explosive_tables.targets is not None:
-                self._throw_areas = np.asarray([self.sim_map.areas[int(i)].id for i in explosive_tables.targets])
-            self.tables = shared.tables._replace(
-                resupply=jnp.asarray(_resupply_areas(self.sim_map)),
-                cache_reach=jnp.asarray(_cache_reach(self.sim_map, explosive_tables, self.explosives.enabled())),
-                area_ids=jnp.asarray(sorted(a.id for a in self.sim_map.areas), jnp.int32),
-            )
+        explosive_tables = self._with_explosives(shared, explosive_tables)
         self._is_cache = np.asarray(
             [st.objective is not None and st.objective.kind == "cache" for st in self.sim_map.stages]
         )
@@ -1228,6 +1228,22 @@ class Level2Env:
             while len(side.snapshots) > 2 and side.snapshots[1][0] <= horizon:
                 side.snapshots.pop(0)
         self._send_kit_reports()
+
+    def _with_explosives(self, shared: _MapTables, explosive_tables: ExplosiveTables | None) -> ExplosiveTables | None:
+        """Set the map's tables, with what a stage with explosives adds to them; returns its explosive tables."""
+        self.tables = shared.tables
+        # The areas a grenade can be thrown at; None: every area.
+        self._throw_areas: np.ndarray[Any, Any] | None = None
+        if self._throws:
+            explosive_tables = _map_explosives(shared) if explosive_tables is None else explosive_tables
+            if explosive_tables.targets is not None:
+                self._throw_areas = np.asarray([self.sim_map.areas[int(i)].id for i in explosive_tables.targets])
+            self.tables = shared.tables._replace(
+                resupply=jnp.asarray(_resupply_areas(self.sim_map)),
+                cache_reach=jnp.asarray(_cache_reach(self.sim_map, explosive_tables, self.explosives.enabled())),
+                area_ids=jnp.asarray(sorted(a.id for a in self.sim_map.areas), jnp.int32),
+            )
+        return explosive_tables
 
     def _start_kit_reports(self) -> None:
         """Each commanded side's `kit` reports, and each bot's engagement and armour class

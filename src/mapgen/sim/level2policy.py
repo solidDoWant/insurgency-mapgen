@@ -94,7 +94,14 @@ ENEMY_TOKEN: Final = 8
 def token_width(*, kit_stats: bool) -> int:
     """The width of a token: the base fields, the kit block with `kit_stats`, the two one-hot statuses, the kit
     report and the kinds the bot threw since."""
-    return TOKEN + (KIT_WIDTH if kit_stats else 0) + GOAL_STATUSES + UTILITY_STATUSES + KIT_REPORT_WIDTH + len(REPORTED_KINDS)
+    return (
+        TOKEN
+        + (KIT_WIDTH if kit_stats else 0)
+        + GOAL_STATUSES
+        + UTILITY_STATUSES
+        + KIT_REPORT_WIDTH
+        + len(REPORTED_KINDS)
+    )
 
 
 CONTEXT: Final = 7 + len(KNOB_NAMES) + len(SETTING_NAMES)

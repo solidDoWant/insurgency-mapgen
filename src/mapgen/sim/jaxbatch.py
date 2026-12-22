@@ -2372,8 +2372,7 @@ class JaxCheckpointRules:
         taking = live & self._has_objective[stage] & (phase == _CAPTURING)
         cache = self._is_cache[stage]
         # A stay at the cache destroys it only in a scenario without explosives: the game has no such rule.
-        stay = jnp.where(attackers > 0, self._cache_rate, -progress)
-        cache_step = jnp.zeros_like(progress) if "cache_lost" in core else stay
+        cache_step = 0.0 if "cache_lost" in core else jnp.where(attackers > 0, self._cache_rate, -progress)
         progress = jnp.where(taking, jnp.clip(progress + jnp.where(cache, cache_step, zone_step), 0.0, 1.0), progress)
         if "cache_lost" in core:
             # The attackers' explosives and fires take the health of the active cache (`mapgen.sim.jaxexplosives`), and

@@ -216,7 +216,9 @@ class JaxExplosives(ExplosiveSettings):
                 tables = [np.pad(t, [(0, 0), (0, 1), *[(0, 0)] * (t.ndim - 2)]) for t in tables]
             return jnp.asarray(np.stack([batch.padded(t, 0, (0, 1)) for t in tables]), dtype)
 
-        self._land_target = jnp.asarray(batch.padded(column_of, 0 if targets is None else len(targets), (0,)), jnp.int32)
+        self._land_target = jnp.asarray(
+            batch.padded(column_of, 0 if targets is None else len(targets), (0,)), jnp.int32
+        )
 
         def press(t: Any) -> Any:
             return press_seconds(np.arange(len(ENTITIES)), np.zeros(len(ENTITIES), np.int64), t.cook)
@@ -393,6 +395,7 @@ class JaxExplosives(ExplosiveSettings):
             if charge:
                 ends = jnp.concatenate([ends, charge["charge_at"] + self._rise[C4]])
             if grid is None:
+                assert self._blast is not None
                 clear = self._blast[kinds[i], sources[i]][area]
             else:
                 clear = blast_lines(grid, batch._sight_grid, start, ends, self._line_reach)

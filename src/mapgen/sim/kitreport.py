@@ -180,4 +180,13 @@ class KitReports:
             self.views[name] = _Reader(int(info["cursors"][name]), delivered, sent_at)
 
 
-__all__ = ["ALLIES", "COMMANDER", "KIT_REPORT_WIDTH", "REPORTED_KINDS", "KitReports", "kit_events", "kit_stats", "reported_counts"]
+__all__ = [
+    "ALLIES",
+    "COMMANDER",
+    "KIT_REPORT_WIDTH",
+    "REPORTED_KINDS",
+    "KitReports",
+    "kit_events",
+    "kit_stats",
+    "reported_counts",
+]
