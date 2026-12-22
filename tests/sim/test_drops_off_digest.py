@@ -29,18 +29,22 @@ RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty
 # the opponents move differently, the drops-off rules do not.
 # Both were re-pinned again when a bot that owns its view began to walk at the side and back speed fractions:
 # the bots aiming at an enemy move less, the drops-off rules do not.
-# The engine digest was re-pinned when the engagement began to write recoil punch back to the view:
-# the shooters aim differently, the drops-off rules do not.
 # The contract digest was re-pinned when the weapon stat vector gained the melee class, reach and damage: each
 # enemy kit block is wider by those columns, which are zero in this run. Every other value is unchanged.
-# The engine digest was re-pinned when a fire cycle began to play in whole game ticks: the 0.08 s rifle fires every
-# 6 ticks. With `RIFLE` marked `cycle_measured` (not rounded) the run still gives the digest it had before.
-ENGINE_DIGEST = "9f3aef70efa77b5c795544ad4dd059fc6582c0c8454d602b638916bd0e88abb7"
+# The engine digest covers only the fields of `BATCH_FIELDS` and `ENGAGEMENT_FIELDS`, which say how the run was played.
+# An array that the batch gains or loses does not change it.
+ENGINE_DIGEST = "f8092387a65228aa2d79d5433b6586e4a903d5adcc106f6319d8ba6ffaf2da8d"
 LEVEL1_DIGEST = "61a1cc682477cc68664407d8e2c992a6d4d3e8946b257509e26bf50aa3adcf80"
 LEVEL1_CONTRACT_DIGEST = "a1adbba1a038583b22004fa6d5ff20c85c92ab64ada32aa248c9791d1aa695c9"
 
 # The exact callout channel these digests were taken with: every sighting is called out, after one fixed delay.
 EXACT_CALLOUTS = TeamSkills(callout_chance=1.0, callout_delay=CHANNELS.sighting_delay, callout_jitter=0.0)
+
+
+# What the engine digest reads: where everyone ended, who is hurt and when the round ended, from the batch's state;
+# the kills and the ammunition, from the engagement's.
+BATCH_FIELDS = ("positions", "health", "ended_tick")
+ENGAGEMENT_FIELDS = ("kills", "gun_clip", "gun_mags")
 
 
 def _digest(leaves: list[Any]) -> str:
@@ -55,15 +59,17 @@ def _digest(leaves: list[Any]) -> str:
     return sha.hexdigest()
 
 
-def _engine_run() -> str:
-    """Two rifles a side in a corridor, shooting until the time limit: kills, reloads and the end state."""
+def _engine_run(extra: dict[str, np.ndarray[Any, Any]] | None = None) -> str:
+    """Two rifles a side in a corridor, shooting until the time limit: the kills, the ammunition and the end state.
+    `extra` arrays join the batch's state before the first tick."""
     agents = [AgentSpec(ATTACK, ((1, 10),))] * 2 + [AgentSpec(DEFEND, ((10, 1),))] * 2
     engagement = JaxEngagement(["rifle"] * 4, reactions=[0.2] * 4, guns=[RIFLE] * 4)
     batch = JaxBatch(corridor_map(), agents, seed=5, rounds=3, time_limit=20.0, hooks=(engagement,))
+    batch.state.update(extra or {})
     batch.run()
-    state = {k: batch.state[k] for k in sorted(batch.state)}
-    own = {k: batch.hook_state[0][k] for k in sorted(batch.hook_state[0])}
-    return _digest([*state.values(), *own.values()])
+    assert set(extra or {}) <= set(batch.state)
+    own = batch.hook_state[0]
+    return _digest([*(batch.state[k] for k in BATCH_FIELDS), *(own[k] for k in ENGAGEMENT_FIELDS)])
 
 
 def _level1_run(*, contract: bool) -> str:
@@ -87,6 +93,10 @@ def _level1_run(*, contract: bool) -> str:
 
 def test_with_drops_off_the_engine_plays_the_run_it_played_before() -> None:
     assert _engine_run() == ENGINE_DIGEST
+
+
+def test_an_unused_array_in_the_batch_state_does_not_change_the_engine_digest() -> None:
+    assert _engine_run({"unused": np.ones((3, 4), np.float32)}) == ENGINE_DIGEST
 
 
 def test_with_drops_off_the_level1_environment_plays_the_run_it_played_before() -> None:

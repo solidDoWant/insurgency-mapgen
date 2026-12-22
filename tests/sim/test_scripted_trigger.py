@@ -1,4 +1,4 @@
-"""The scripted reference fires once its aim punch has settled, and range fallbacks are not counted as their bucket."""
+"""The scripted reference holds the trigger through its recoil, and range fallbacks are not counted as their bucket."""
 
 from __future__ import annotations
 
@@ -14,8 +14,8 @@ from mapgen.sim.level0env import fallbacks_by_map as by_map
 from mapgen.sim.regions import Region
 
 
-def _spray(obs: Observation, key: jax.Array) -> IntentArrays:
-    return scripted_policy(obs, key)._replace(fire=jnp.ones(obs.time.shape[0], jnp.bool_))
+def _wait_for_the_punch(obs: Observation, key: jax.Array) -> IntentArrays:
+    return scripted_policy(obs, key)._replace(fire=obs.recoil_settled)
 
 
 def _line(count: int, spacing: float) -> Region:
@@ -34,26 +34,20 @@ def _all_long_on_a_short_map(batch: int = 16) -> Level0Config:
     )
 
 
-def test_the_scripted_bot_lands_more_hits_per_round_than_holding_the_trigger() -> None:
+def test_the_scripted_bot_gains_no_hits_by_waiting_for_its_aim_punch() -> None:
     config = Level0Config(batch=48, episode_seconds=10.0, guns="full")
-    rates = {}
-    for name, policy in (("settled", scripted_policy), ("spray", _spray)):
+    hits = {}
+    for name, policy in (("holds", scripted_policy), ("waits", _wait_for_the_punch)):
         played = rollout(jax.random.key(1), config, policy)
-        fired = int(np.asarray(played.actions.fire).sum())
-        hits = int((np.asarray(played.info.hit) & np.asarray(played.info.counted)).sum())
-        rates[name] = (hits / fired, hits)
-    assert rates["spray"][0] < 0.07
-    assert rates["settled"][0] > 0.08
-    assert rates["settled"][1] >= rates["spray"][1]
+        hits[name] = int((np.asarray(played.info.hit) & np.asarray(played.info.counted)).sum())
+    assert hits["holds"] > hits["waits"] > 0
 
 
-def test_the_scripted_bot_never_fires_with_an_unsettled_punch() -> None:
+def test_the_scripted_bot_fires_with_an_unsettled_punch() -> None:
     config = Level0Config(batch=24, episode_seconds=6.0, guns="full")
     played = rollout(jax.random.key(2), config, scripted_policy)
-    settled = np.asarray(played.observations.recoil_settled)
-    fire = np.asarray(played.actions.fire)
-    assert (~settled).any()
-    assert not (fire & ~settled).any()
+    assert (~np.asarray(played.observations.recoil_settled)).any()
+    assert np.asarray(played.actions.fire).all()
 
 
 def test_settled_means_the_punch_is_within_the_base_spread() -> None:

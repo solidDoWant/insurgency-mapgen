@@ -385,6 +385,28 @@ def test_a_planned_step_that_wrote_no_step_line_fails_the_check_and_is_named(tmp
     assert result.errors == ["ladder: planned steps wrote no step line: lean"]
 
 
+def _bot_flag(uid: int, bot: int) -> str:
+    return f"{STAMP} bot_flag uid={uid} bot={bot} flags={257 | (bot == 1) << 9} t=1.00"
+
+
+def test_a_puppet_that_the_game_takes_for_a_bot_fails_the_check(tmp_path: Path) -> None:
+    grenade = [_bot_flag(2, 0), _bot_flag(3, 0), _bot_flag(3, 1), *RUNS["grenade"]]
+    pickup = [_bot_flag(2, -1), *RUNS["pickup"]]
+    acts, _ = _setup(tmp_path, {**RUNS, "grenade": grenade, "pickup": pickup})
+    result = _check(acts)
+    assert result.status == "runs_failed"
+    assert result.errors == [
+        "grenade: the game takes puppet 3 for a bot (FL_FAKECLIENT is set)",
+        "pickup: the plugin could not ask whether puppet 2 is a bot",
+    ]
+
+
+def test_puppets_that_the_game_takes_for_persons_pass_the_check(tmp_path: Path) -> None:
+    acts, _ = _setup(tmp_path, {**RUNS, "grenade": [_bot_flag(2, 0), _bot_flag(3, 0), *RUNS["grenade"]]})
+    result = _check(acts)
+    assert result.status == "ok", result.errors
+
+
 def test_a_failed_step_still_counts_as_a_step_that_ran(tmp_path: Path) -> None:
     ladder = [line.replace("status=ok reason=none", "status=failed reason=stance") for line in RUNS["ladder"]]
     acts, _ = _setup(tmp_path, {**RUNS, "ladder": ladder})

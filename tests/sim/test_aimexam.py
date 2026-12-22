@@ -382,15 +382,13 @@ def test_the_stage_exam_reports_the_range_fallbacks_of_each_map_for_both_players
                 assert sum(entry[k] for k in keys if k.endswith(f"_{bucket}")) == entry[f"range_fallbacks_{bucket}"]
 
 
-def test_the_stop_and_aim_benchmark_never_fires_with_an_unsettled_punch() -> None:
+def test_the_stop_and_aim_benchmark_does_not_wait_for_its_aim_punch() -> None:
     config = aimexam.aim_config(Level0Config(batch=16, episode_seconds=6.0, guns="full"))
     kinds = jnp.full(config.batch, aimexam.KINDS.index("static"), jnp.int32)
     played = aimexam.rollout(jax.random.key(2), config, aimexam.stop_and_aim_policy, kinds)
     settled = np.asarray(played.observations.recoil_settled)
     fire = np.asarray(played.actions.fire)
-    assert fire.any()
-    assert (~settled).any()
-    assert not (fire & ~settled).any()
+    assert (fire & ~settled).any()
 
 
 def _scripted_lead(decision_noise: float) -> float:

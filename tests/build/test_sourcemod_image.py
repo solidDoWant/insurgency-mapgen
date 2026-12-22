@@ -408,7 +408,22 @@ def test_the_director_in_charge_only_mode_lets_a_puppet_plant_the_charge() -> No
     assert can_plant.rstrip().endswith("return IsReinforcement(client);")
     puppet = (SOURCEMOD / "mapgen_puppet.sp").read_text() + (SOURCEMOD / "mapgen_seating.inc").read_text()
     assert "CreateFakeClient(" in puppet
-    assert "FL_FAKECLIENT" not in puppet.replace("keep FL_FAKECLIENT", "")
+
+
+def test_the_plugin_asks_the_game_whether_each_living_puppet_is_a_bot_and_never_sets_the_flag() -> None:
+    puppet = "".join(path.read_text() for path in sorted(SOURCEMOD.glob("mapgen_*")) if path.suffix != ".txt")
+    # Only the director writes a client's flags, to clear the flag on its own leader.
+    assert re.findall(r"SetEntityFlags\(.*;", puppet) == [
+        "SetEntityFlags(g_leader, GetEntityFlags(g_leader) & ~FAKECLIENT_FLAG);"
+    ]
+    assert not re.search(r"SetEntProp\([^;]*m_fFlags", puppet)
+    plugin = (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    log = _function_body(plugin, "void LogBotFlag(int client)")
+    assert "answer = SDKCall(g_isBot, client) ? 1 : 0;" in log
+    assert '"mapgen_puppet bot_flag uid=%d bot=%d flags=%d t=%.2f"' in log
+    timer = _function_body(plugin, "public Action Timer_Diagnostic(Handle timer)")
+    assert timer.index("!IsPlayerAlive(client)") < timer.index("LogBotFlag(client);")
+    assert "g_botFlag[client] = BOT_FLAG_UNLOGGED;" in _function_body(plugin, "void ResetCommand(int client)")
 
 
 def test_in_charge_only_mode_a_planted_charge_waits_for_its_fuse_and_then_blasts_whoever_is_near() -> None:
