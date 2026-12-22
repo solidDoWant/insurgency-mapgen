@@ -163,11 +163,11 @@ def test_a_lowered_weapon_fires_no_round() -> None:
     assert (bool(raised.fire), flag) == (True, lo.KEPT)
 
 
-def test_fire_in_a_sprint_is_dropped_but_not_at_a_run() -> None:
+def test_fire_ends_a_sprint_and_changes_nothing_at_a_run() -> None:
     out, flag = _run(16, _order(fire=True, speed=SPRINT))
-    assert (bool(out.fire), flag) == (False, lo.DROPPED)
+    assert (bool(out.fire), float(out.speed), flag) == (True, RUN, lo.CHANGED)
     run, flag = _run(16, _order(fire=True, speed=RUN))
-    assert (bool(run.fire), flag) == (True, lo.KEPT)
+    assert (bool(run.fire), float(run.speed), flag) == (True, RUN, lo.KEPT)
 
 
 def test_a_sprint_drops_to_a_run_for_a_primitive() -> None:
@@ -320,7 +320,7 @@ def test_the_row_vector_is_sized_for_the_final_table_with_none_first() -> None:
     assert int(flag) == lo.KEPT
     np.testing.assert_array_equal(np.asarray(rows), np.asarray(lo.row_one_hot(0)))
     _, flag, rows = lo.resolve(_order(fire=True, speed=SPRINT), _ctx())
-    assert int(flag) == lo.DROPPED
+    assert int(flag) == lo.CHANGED
     np.testing.assert_array_equal(np.asarray(rows), np.asarray(lo.row_one_hot(16)))
     assert rows.shape == (37,)
 
