@@ -245,6 +245,14 @@ def _gravity(grenade: Any) -> Any:
     return np.asarray(GRAVITIES)[np.asarray(grenade)]
 
 
+def _by_mesh(meshes: Mapping[Any, CollisionMesh], keys: Any) -> Any:
+    """`keys` with one key for all that share a mesh: the regions of one map do. Rays go to the mesh in one call for
+    each key, and a call costs far more than its rays."""
+    asked, rows = np.unique(np.asarray(keys), return_inverse=True)
+    first: dict[int, Any] = {}
+    return np.array([first.setdefault(id(meshes[k]), k) for k in asked.tolist()])[rows].reshape(np.shape(keys))
+
+
 def _clear(meshes: Mapping[Any, CollisionMesh], keys: Any, points: Floats) -> npt.NDArray[np.bool_]:
     """Whether each polyline of `points` crosses no part of the mesh of its key that stops a grenade."""
     result = np.zeros(len(points), np.bool_)
@@ -353,7 +361,7 @@ def find_geometry(  # noqa: PLR0917
     distance = np.maximum(np.linalg.norm(flat, axis=1), MIN_AIM)
     bearing = np.arctan2(flat[:, 1], flat[:, 0])
     rise = target[:, 2] - origin[:, 2]
-    map_id = np.asarray(map_id)
+    map_id = _by_mesh(meshes, map_id)
     speed = np.broadcast_to(throw_speeds(grenade, prone), distance.shape)
     gravity = np.broadcast_to(_gravity(grenade), distance.shape)
 
@@ -530,6 +538,7 @@ def fly(  # noqa: PLR0915
     (`mapgen.sim.grenadebounce`) until it goes off. An impact explosive goes off at the contact. The panes that the
     throws fly into go to `met`: the throws, the points on the glass and the seconds from the release."""
     count = len(ep.grenade)
+    ep = ep._replace(map_id=_by_mesh(meshes, ep.map_id))
     under = one_hand(ep.grenade, action.underhand)
     action = action._replace(underhand=under)
     prone = np.asarray(ep.prone, np.bool_)
@@ -606,6 +615,7 @@ def fly(  # noqa: PLR0915
 
 def throw(ep: Episode, action: Action, config: Level0Config) -> Outcome:
     """The outcome of every throw of a batch, flown through the collision meshes of the maps of `config`."""
+    ep = ep._replace(map_id=_by_mesh(_meshes(config), ep.map_id))
     flown = fly(ep, action, _meshes(config))
     blast, blast_time = flown.blast, flown.flight
     dwell = np.maximum(blast_time - flown.air, 0.0)
