@@ -49,6 +49,8 @@ shift
 # files are paused, keeps the only peak it has. `perf` plans the 1.6 GiB its stage showed in the run
 # tables of 2026-12-16. `lint` plans the 710 MiB of one local `make lint` (nearly all of it ty with two threads);
 # the next master runs replace it.
+# `unit` runs 4 workers since the simulator left the push run; it plans the highest peak of 133 pull request runs
+# with 4 workers from 2026-12-20 to 2026-12-22 (2,839 MiB).
 # `make refresh-stage-tables` sets the rows of `sim` to `sim-15` for the files each has now.
 # tests/ci/test_sim_groups.py checks that every
 # `sim` shard's plan fits the pull request pod. docs/dev/ci-fast-lane.md says how to refresh this table.
@@ -73,7 +75,7 @@ expected_mib() {
 	sim-slow) echo 1600 ;;
 	sim-slow-2) echo 2944 ;;
 	sim-slow-3) echo 2112 ;;
-	unit) echo 1856 ;;
+	unit) echo 2880 ;;
 	solve) echo 384 ;;
 	lint) echo 768 ;;
 	perf) echo 1664 ;;
