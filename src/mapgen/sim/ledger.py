@@ -77,7 +77,6 @@ IMPORTED_NOT_PLAYED: Final[dict[tuple[str, str], str]] = {
 # `implemented_at`, so its engine check proves the code and not what a bot meets.
 WRITTEN_NOT_PLAYED: Final[dict[str, str]] = {
     "w58.suppression_sway": "no round reads the sway",
-    "w61.pickup_rule": "no level presses use",
 }
 
 # A rule played in two places is allowed only here, each with the issue that removes the copy.

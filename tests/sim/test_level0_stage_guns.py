@@ -67,7 +67,7 @@ def test_a_longer_set_episode_is_kept() -> None:
 
 
 def test_the_action_has_no_reload_column() -> None:
-    assert ACTION == GAUSSIAN + 4
+    assert ACTION == GAUSSIAN + 6
     obs = reset(jax.random.key(1), FULL_CLIPS)[1]
     assert not bool(to_intent(obs, jnp.ones((64, ACTION))).reload.any())
 

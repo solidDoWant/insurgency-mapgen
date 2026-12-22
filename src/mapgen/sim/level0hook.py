@@ -123,6 +123,7 @@ from mapgen.sim.level0order import (
     same_primitive,
     sprint_just_released,
     to_intents,
+    with_use,
 )
 from mapgen.sim.level0orderinput import with_area_move_point
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
@@ -245,8 +246,12 @@ class _Ruled:
             ladder_ahead=own.ladder_ahead,
         )
         status, since = pickup_progress(carry, order, own)
-        applied, flag, row = resolve(order, ctx)
+        # A pickup that is over asks for nothing more: the bot's old gun lies at its feet, and a further press would
+        # take it back.
+        asks = jnp.asarray(order.has_pickup, jnp.bool_) & (status == PICKUP_UNDER_WAY)
+        applied, flag, row = resolve(order._replace(has_pickup=asks), ctx)
         intents, net = self.level0(params, carry.net, own, applied._replace(pickup_status=status))
+        intents = with_use(intents, applied, own.position)
         released = carry.throwing
         pressed = ~carry.throwing & (applied.throw_kind >= 0)
         restart = ~same_primitive(applied, carry.last_order)
@@ -415,7 +420,7 @@ def own_rays(
 
 
 def learned_intents(action: Any, own: Level0Input, order: Order) -> IntentArrays:
-    """One bot's intents from a network output `action` under `order`: the move, the view change, fire, the
+    """One bot's intents from a network output `action` under `order`: the move, the view change, fire, use, the
     primitive (a peek about the order's primitive point), its side and, when the action has their columns, slide,
     lean and the launcher switch, decoded as the level-0 trainer decodes them
     (`mapgen.sim.level0io.action_intents`). The order's speed, stance, fire mode, aim target, primitive hold, reload,
@@ -436,6 +441,7 @@ def learned_intents(action: Any, own: Level0Input, order: Order) -> IntentArrays
             "move_point",
             "view_change",
             "fire",
+            "use",
             "primitive",
             "primitive_point",
             "primitive_side",
@@ -1437,7 +1443,7 @@ class Level0Hook:
         }
 
     def _requests(self, core: State, own: State, intents: IntentArrays, live: Any, tick: Any) -> tuple[State, State]:
-        """The learners' reload, throw and aim requests and their team orders, from what level 0 carries out
+        """The learners' reload, throw, use and aim requests and their team orders, from what level 0 carries out
         (after the latency and the conflict rules), never from level 1's order itself. A request is made at a
         decision step, as the policies make theirs."""
         p, team = self._players[: self._learners], self.team
@@ -1456,6 +1462,9 @@ class Level0Hook:
             "throw_request_kind": core["throw_request_kind"].at[p].set(jnp.where(decide, kind, -1)),
             "throw_request_area": core["throw_request_area"].at[p].set(jnp.where(decide, area, -1)),
         }
+        if intents.use is not None and "use_press" in core:
+            # The engagement takes the item in the tick of the press (`mapgen.sim.jaxdrops.play_tick`).
+            core["use_press"] = core["use_press"].at[p].set(intents.use & live)
         if orders.weapon_switch is not None:
             core["switch_weapon"] = core["switch_weapon"].at[p].set(decide & orders.weapon_switch & live)
         if "aim_request" in core and orders.aim_group is not None:

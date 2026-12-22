@@ -26,6 +26,7 @@ from mapgen.sim.level0io import (
     MOVE_SCALE,
     SIGHTINGS,
     TARGET_FEATURES,
+    USE,
     VIEW_ERROR_FEATURES,
     VIEW_SCALE,
     view_error,
@@ -330,6 +331,13 @@ def test_the_input_says_in_both_worlds_that_the_bot_lies_down() -> None:
     read = np.asarray(level0_features(own, result.state.order))
     upright = np.asarray(level0_features(own._replace(prone=jnp.zeros(4, jnp.bool_)), result.state.order))
     assert np.argwhere(read != upright).tolist() == [[0, 6], [2, 6]]
+
+
+def test_the_use_output_alone_is_a_press_of_use() -> None:
+    _, obs = _moving(PLAIN)
+    action = jnp.zeros((PLAIN.batch, ACTION), jnp.float32)
+    for column, pressed in ((USE, True), (JUMP, False)):
+        assert bool(to_intent(obs, action.at[:, GAUSSIAN + column].set(1.0)).use.all()) == pressed
 
 
 def _input_and_decode(config: Level0Config) -> bytes:

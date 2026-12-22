@@ -286,6 +286,9 @@ class IntentArrays(NamedTuple):
     bipod: Any = None
     # The seconds a peek holds its spot; `None` (no leaves): `PEEK_HOLD`, the same compiled code as before.
     primitive_hold: Any = None
+    # The bot presses use, to take the item its pickup order names (`mapgen.sim.level0order.with_use`); `None` (no
+    # leaves): no press, the same compiled code as before.
+    use: Any = None
 
 
 def idle_intents(players: int) -> IntentArrays:

@@ -1948,7 +1948,9 @@ def resolved_order(state: Level0State) -> tuple[Any, Any, Any]:
         )
         status = jnp.where(state.picked, level0order.PICKUP_DONE, over)
         status = jnp.where(order.has_pickup, status, level0order.PICKUP_NONE).astype(jnp.int32)
-        order = order._replace(pickup_status=status)
+        # A pickup that is over asks for nothing more, as in the fight (`level0hook.under_order_rules`).
+        asks = status == level0order.PICKUP_UNDER_WAY
+        order = order._replace(pickup_status=status, has_pickup=order.has_pickup & asks)
     return level0order.resolve(order, context)
 
 
@@ -2683,6 +2685,10 @@ def _applied(state: Level0State, action: IntentArrays, key: jax.Array) -> tuple[
         action = action._replace(switch=None)
     elif action.switch is None:
         action = action._replace(switch=jnp.ones(state.history.switch.shape[1:], jnp.bool_))
+    if state.history.use is None:
+        action = action._replace(use=None)
+    elif action.use is None:
+        action = action._replace(use=jnp.zeros(state.history.use.shape[1:], jnp.bool_))
     scripted = action.view_change is None
     if scripted:
         action = action._replace(view_change=state.history.view_change[0])
@@ -2963,12 +2969,20 @@ def _kick_key(key: Any) -> Any:
     return jax.random.fold_in(jax.random.split(key)[1], 7)
 
 
+def _under_order(state: Level0State, applied: IntentArrays) -> IntentArrays:
+    """The intents with what the resolved order decides, as under level 1: the speed, the stance and the fire mode,
+    which the motor applies, and whether a use press counts."""
+    order = resolved_order(state)[0]
+    return level0order.with_use(
+        applied._replace(**level0order.gait_fields(order)), order, state.motors.position[LEARNER]
+    )
+
+
 def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
     key, k_lag, k_learner, k_target = jax.random.split(state.key, 4)
     history, applied, lag = _applied(state, action, k_lag)
     if state.order is not None:
-        # The speed, the stance and the fire mode are the resolved order's: the motor applies them, as under level 1.
-        applied = applied._replace(**level0order.gait_fields(resolved_order(state)[0]))
+        applied = _under_order(state, applied)
     if state.climb_link is not None:
         applied = standing_on_ladder(applied, state.climb_link[LEARNER] >= 0)
     now = state.time
@@ -3344,11 +3358,12 @@ def _shot_cost(state: Level0State, fired: Any) -> Any:
     return jnp.where(state.order.fire, 0.0, fired)
 
 
-def _picks_up(state: Level0State, learner: MotorState, time: Any) -> Any:
-    """Whether the bot picks up the ordered item this step: the order (after the conflict rows) asks for a pickup, the
-    item is not yet taken, the step ends within the search limit, and the game's use search from the bot's eye along
-    its view finds the item (`jaxdrops._use_search`, the use search of `pickup_tick`). Always False without `orders`."""
-    if state.picked is None:
+def _picks_up(state: Level0State, learner: MotorState, use: Any, time: Any) -> Any:
+    """Whether the bot picks up the ordered item this step: it presses `use` (`level0order.with_use`: only while the
+    order after the conflict rows asks for a pickup), the item is not yet taken, the step ends within the
+    search limit, and the game's use search from the bot's eye along its view finds the item (`jaxdrops._use_search`,
+    the use search of `pickup_tick`). Always False without `orders`."""
+    if state.picked is None or use is None:
         return jnp.bool_(False)
     order = resolved_order(state)[0]
     item = jaxdrops.ItemTables(
@@ -3363,7 +3378,7 @@ def _picks_up(state: Level0State, learner: MotorState, time: Any) -> Any:
     view = jnp.stack([jnp.cos(pitch) * jnp.cos(yaw), jnp.cos(pitch) * jnp.sin(yaw), jnp.sin(pitch)])
     eye = learner.position + jnp.array([0.0, 0.0, 1.0]) * eye_height(learner)
     found = jaxdrops._use_search(item, eye, view, jnp.ones(1, jnp.bool_))[0][0]
-    return order.has_pickup & ~state.picked & (time <= state.pickup_search + SLACK) & found
+    return use & ~state.picked & (time <= state.pickup_search + SLACK) & found
 
 
 def _unfired(gun: dict[str, Any], rounds: Any, unlimited: Any) -> dict[str, Any]:
@@ -3549,7 +3564,7 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
         * _shot_cost(state, (applied.fire if shots is None else shots).astype(jnp.float32))
         * (~hit).astype(jnp.float32)
         - state.weights[8] * (applied.fire if shots is None else shots).astype(jnp.float32) * (~hit).astype(jnp.float32)
-        + state.weights[9] * _picks_up(state, learner, time).astype(jnp.float32)
+        + state.weights[9] * _picks_up(state, learner, applied.use, time).astype(jnp.float32)
     )
     if state.order is not None:
         reward = reward - state.weights[12] * against.astype(jnp.float32)
@@ -3596,7 +3611,7 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
         has_target=has_target,
         target_gun=None if enemy is None else enemy.gun,
         target_sees=None if taken is None else exposed,
-        picked=None if state.picked is None else state.picked | _picks_up(state, learner, time),
+        picked=None if state.picked is None else state.picked | _picks_up(state, learner, applied.use, time),
         disobeyed=disobeyed,
         view_punch=None
         if state.view_punch is None
@@ -4316,7 +4331,11 @@ def _draw(
         target_next=jnp.zeros(batch, jnp.int32),
         decision_noise=noise,
         history=_with_switch_history(
-            past if not config.lean else past._replace(lean=jnp.zeros(past.fire.shape, jnp.int32)), config
+            past._replace(
+                lean=jnp.zeros(past.fire.shape, jnp.int32) if config.lean else None,
+                use=jnp.zeros(past.fire.shape, jnp.bool_) if config.orders else None,
+            ),
+            config,
         ),
         lag=jnp.zeros(batch, jnp.int32),
         centers=centers,

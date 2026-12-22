@@ -26,8 +26,9 @@ from typing import Any, Final, NamedTuple
 
 import jax.numpy as jnp
 
+from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim.guns import DRAW_SECONDS
-from mapgen.sim.jaxdrops import PICKUP_RANGE
+from mapgen.sim.jaxdrops import ITEM_CENTRE_HEIGHT, PICKUP_RANGE
 from mapgen.sim.jaxmotor import FIRE_BURST, FIRE_SEMI, NO_PRIMITIVE, SLACK, SLIDE_MIN_SPRINT, IntentArrays
 from mapgen.sim.limits import SPRINT_ABOVE
 from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, PRONE_SPEED, RUN_SPEED, WALK_SPEED
@@ -266,7 +267,7 @@ def fire_flags(fire_mode: Any) -> tuple[Any, Any]:
 
 
 def to_intents(order: Order) -> IntentArrays:
-    """The order's `IntentArrays` fields; the pickup is not an intent of the motor."""
+    """The order's `IntentArrays` fields. An order for a pickup presses use."""
     return IntentArrays(
         move_to=order.move_to,
         crouch=order.crouch,
@@ -294,6 +295,7 @@ def to_intents(order: Order) -> IntentArrays:
         fire_mode=order.fire_mode,
         prone=order.prone,
         bipod=order.bipod,
+        use=jnp.asarray(order.has_pickup, jnp.bool_),
     )
 
 
@@ -338,6 +340,12 @@ def _moves(order: Order) -> Any:
 
 def _aims(order: Order) -> Any:
     return (order.aim_at >= 0) | order.has_aim_point
+
+
+def item_aim_point(item: Any) -> Any:
+    """The point a bot aims at to look at an item that lies at `item`. The motor turns the view as seen from the feet,
+    as it does for another player's place, so the point lies the eye height below the middle of the item."""
+    return jnp.asarray(item, jnp.float32) + jnp.asarray([0.0, 0.0, ITEM_CENTRE_HEIGHT - EYE_HEIGHT], jnp.float32)
 
 
 def _in_pickup_range(order: Order, ctx: OrderContext) -> Any:
@@ -491,6 +499,18 @@ def row_21(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
     return order._replace(fire=_pick(applies, False, order.fire)), _flag(applies, CHANGED)
 
 
+def with_use(intents: IntentArrays, order: Order, position: Any) -> IntentArrays:
+    """One bot's `intents` with its use press as the applied `order` allows it: a press counts only while the order
+    asks for a pickup, so a throw or a primitive, which put the pickup off, also stops the press. Within reach of the
+    item the press wins over a shot. Whether it takes the item is the game's use search (`jaxdrops.use_pick`)."""
+    if intents.use is None:
+        return intents
+    asked = jnp.asarray(order.has_pickup, jnp.bool_)
+    use = jnp.asarray(intents.use, jnp.bool_) & asked
+    near = jnp.linalg.norm(jnp.asarray(order.pickup_point) - jnp.asarray(position)) <= PICKUP_RANGE
+    return intents._replace(use=use, fire=intents.fire & ~(use & near))
+
+
 def row_22(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
     """Pickup + reload: the pickup stops the reload, as the game does."""
     applies = _in_pickup_range(order, ctx) & order.reload
@@ -504,12 +524,13 @@ def row_23(order: Order, _ctx: OrderContext) -> tuple[Order, Any]:
 
 
 def row_24(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
-    """Pickup + aim: within reach of the item the view goes to it. Flagged when the order aimed elsewhere."""
+    """Pickup + aim: within reach of the item the view goes to it (`item_aim_point`). Flagged when the order aimed
+    elsewhere."""
     near = _in_pickup_range(order, ctx)
     return order._replace(
         aim_at=_pick(near, -1, order.aim_at),
         has_aim_point=_pick(near, True, order.has_aim_point),
-        aim_point=_pick(near, order.pickup_point, order.aim_point),
+        aim_point=_pick(near, item_aim_point(order.pickup_point), order.aim_point),
     ), _flag(near & _aims(order), CHANGED)
 
 
@@ -628,6 +649,7 @@ __all__ = [
     "OrderContext",
     "fire_flags",
     "gait_fields",
+    "item_aim_point",
     "order_context",
     "order_from_intents",
     "resolve",
@@ -635,4 +657,5 @@ __all__ = [
     "same_primitive",
     "sprint_just_released",
     "to_intents",
+    "with_use",
 ]

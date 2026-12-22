@@ -7,17 +7,19 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
+import pytest
 
 from mapgen.sim.constants import TICK
 from mapgen.sim.jaxdrops import FIREARM, FREE, GRENADE, ItemTables, use_pick
 from mapgen.sim.jaxmotor import STAND_EYE_HEIGHT, IntentArrays, idle_intents
-from mapgen.sim.level0hook import Level0Carry, Level0Input, level0_carry, under_order_rules
+from mapgen.sim.level0hook import Level0Carry, Level0Input, level0_carry, scripted_level0, under_order_rules
 from mapgen.sim.level0order import (
     PICKUP_DONE,
     PICKUP_NONE,
     PICKUP_NOT_FOUND,
     PICKUP_UNDER_WAY,
     Order,
+    item_aim_point,
     order_from_intents,
     to_intents,
 )
@@ -111,7 +113,7 @@ def test_an_item_of_the_ordered_kind_at_the_point_is_picked_up_and_the_order_is_
 def test_level_0_reads_its_own_pickup_status_in_the_order() -> None:
     def tells(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[Any, Any]:
         del params, carry, own
-        return None, order.pickup_status
+        return to_intents(order), order.pickup_status
 
     order, here = _order(GRENADE), (0.0, 0.0, 0.0)
     ruled, view = under_order_rules(tells), _aim(here, POINT)
@@ -171,3 +173,24 @@ def test_the_search_ends_not_found_one_tick_after_its_two_seconds_at_the_point()
     assert int(other.pickup_status) == PICKUP_UNDER_WAY
     cleared = _step(other, _order(has=False), _own(POINT, (0.0, 0.0), start + 4.0, -1))
     assert int(cleared.pickup_status) == PICKUP_NONE
+
+
+def test_a_bot_presses_use_until_the_pickup_is_done_and_not_after() -> None:
+    # The gun it held lies at its feet then: a further press would take it back.
+    order, here = _order(GRENADE), (0.0, 0.0, 0.0)
+    view = _aim(here, POINT)
+    level0 = under_order_rules(scripted_level0)
+    pressed, carry = [], level0_carry()
+    for step, picked in enumerate((-1, GRENADE, -1)):
+        intents, carry = level0((), carry, _own(here, view, step * TICK, picked), order)
+        pressed.append(bool(intents.use))
+    assert pressed == [True, False, False]
+
+
+@pytest.mark.parametrize("distance", [20.0, 40.0, 60.0])
+def test_the_aim_of_a_pickup_order_puts_the_use_search_on_the_item(distance: float) -> None:
+    here, item = (0.0, 0.0, 0.0), (distance, 0.0, 0.0)
+    x, _, z = (float(v) for v in item_aim_point(item))
+    # The motor turns the view as seen from the feet.
+    view = (0.0, math.degrees(math.atan2(z, x)))
+    assert _used(_items((GRENADE, item)), here, view) == GRENADE

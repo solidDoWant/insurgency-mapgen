@@ -44,7 +44,9 @@ SIDECAR_SUFFIX: Final = ".fingerprint.json"
 # (reserved), the output has a reserved jump choice, and the orders of a movement episode also ask for a sprint.
 # 16: a changed order arrives late (`Level0Config.order_latency`), and the pickup status is level 0's own.
 # 17: the input holds the bipod: ordered, and down.
-ORDER_INTERFACE_VERSION: Final = 17
+# 18: level 0 presses use for a pickup (a choice after the jump), a pickup that is over leaves the order, and the aim
+# point of a pickup within reach puts the eye's line, not the feet's, on the item.
+ORDER_INTERFACE_VERSION: Final = 18
 # The way level 0's environment casts the ray ring; a checkpoint with a ring of another version reads other values.
 RAY_CAST_VERSION: Final = 2
 

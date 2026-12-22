@@ -38,16 +38,18 @@ from mapgen.sim.micromaps import SPACING
 
 # The output of a level-0 network: the move as an offset of the bot (x, y, z in `MOVE_SCALE` units), the view
 # change (yaw and pitch in `VIEW_SCALE` degrees), then the choices fire, peek, pie corner, side (set: right, clear:
-# left) and jump. The jump is reserved: nothing plays it yet, and the network never chooses it (`with_reserved_off`).
+# left), jump and use (it takes the item of a pickup order). The jump is reserved: nothing plays it yet, and the
+# network never chooses it (`with_reserved_off`).
 # There is no reload choice: level 0 reloads when its order says so (level 1 decides when). A network with lean
 # on also gives `LEAN_CHOICES` (slide, lean left, lean right), and one with a launcher `SWITCH_CHOICES` after those
 # (launcher out: set). There is no crouch, gait or fire-mode output: the motor applies those from the order.
 MOVE: Final = 3
 VIEW: Final = 2
 GAUSSIAN: Final = MOVE + VIEW
-CHOICES: Final = 5
-# The place of the jump among the choices.
+CHOICES: Final = 6
+# The places of the jump and of the use press among the choices.
 JUMP: Final = 4
+USE: Final = 5
 # The logit of a choice that is never taken: its chance, its entropy and its gradient are 0.
 NEVER_CHOSEN: Final = -1e9
 ACTION: Final = GAUSSIAN + CHOICES
@@ -292,12 +294,12 @@ def action_intents(
     aim_at: Callable[[int], Any] | None = None,
     walks: Any = None,
 ) -> IntentArrays:
-    """The motor intents of a batch of network outputs (`action`, batch x columns) for bots at `position`: move to
-    the offset point, turn the view, fire, and a peek (about the point `peek_point()` gives) or a pie corner (around
-    the offset point) on the side asked. No reload: the network has no reload output, and the reload is the order's.
-    The aim target is `aim_at(batch)`, or the idle one without it. `walks` says whose order gives them somewhere to go
-    (`level0order.may_walk`; None: every bot's): the others stand still, whatever move the network gives.
-    Both are functions so the caller's program computes them where it always did.
+    """The motor intents of a batch of network outputs (`action`, batch x columns) for bots at `position`: move to the
+    offset point, turn the view, fire, press use, and a peek (about the point `peek_point()` gives) or a pie corner
+    (around the offset point) on the side asked. No reload: the network has no reload output, and the reload is the
+    order's. The aim target is `aim_at(batch)`, or the idle one without it. `walks` says whose order gives them
+    somewhere to go (`level0order.may_walk`; None: every bot's): the others stand still, whatever move the network
+    gives. Both are functions so the caller's program computes them where it always did.
 
     An action with one more column than `ACTION` (the slide bit) also asks for a slide. Two more after it
     (`LEAN_CHOICES` in all) ask for a lean left and a lean right (both or neither: upright). One more after those
@@ -320,6 +322,7 @@ def action_intents(
         **({} if aim_at is None else {"aim_at": aim_at(batch)}),
         view_change=(action[:, MOVE:GAUSSIAN] * VIEW_SCALE).astype(jnp.float32),
         fire=action[:, GAUSSIAN] > CHOICE_THRESHOLD,
+        use=action[:, GAUSSIAN + USE] > CHOICE_THRESHOLD,
         primitive=jnp.where(pie, PIE_CORNER, jnp.where(peek, PEEK, NO_PRIMITIVE)).astype(jnp.int32),
         primitive_point=jnp.where(pie[:, None], point, peek_point()),
         primitive_side=jnp.where(action[:, GAUSSIAN + 3] > CHOICE_THRESHOLD, 1, -1).astype(jnp.int32),
@@ -347,6 +350,7 @@ __all__ = [
     "SIGHTINGS",
     "SWITCH_CHOICES",
     "TARGET_FEATURES",
+    "USE",
     "VIEW",
     "VIEW_ERROR_FEATURES",
     "Level0Input",

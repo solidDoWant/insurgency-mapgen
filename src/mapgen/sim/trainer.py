@@ -6,8 +6,8 @@ small and reactive: a Flax MLP reads the current observation only (relative posi
 waypoint, the route's point and the target as seen `tracking_lag` seconds ago, the view angles, the episode
 time, the knobs, the target's velocity relative to the bot and the view's yaw and pitch rates). It gives a
 Gaussian move offset, a Gaussian view change (yaw and pitch for the tick, like a mouse; the motor clips it to
-the turn limit) and Bernoulli choices: fire, peek, pie corner and side. There is no aim choice: the policy
-aims by turning its view (the operator's decision on the level-0 gate). A separate MLP head gives the value.
+the turn limit) and Bernoulli choices: fire, peek, pie corner, side, the reserved jump and use. There is no aim choice:
+the policy aims by turning its view (the operator's decision on the level-0 gate). A separate MLP head gives the value.
 
 Each step is one PPO iteration: a batch of whole episodes played on the device (`lax.scan` over
 `level0env.step`, no host transfer inside), then `ppo_epochs` full-batch updates. The aim, positional and grenade
@@ -275,7 +275,7 @@ def feature_count(
 MOVE: Final = level0io.MOVE
 VIEW: Final = level0io.VIEW  # the yaw and pitch change of the tick, in units of `episode_record.VIEW_SCALE` degrees
 GAUSSIAN: Final = level0io.GAUSSIAN
-# Fire, peek, pie corner, side (set: right, clear: left) and the reserved jump; the reload is the order's.
+# Fire, peek, pie corner, side (set: right, clear: left), the reserved jump and use; the reload is the order's.
 CHOICES: Final = level0io.CHOICES
 ACTION: Final = level0io.ACTION
 # The choices after `ACTION` that a policy with `lean` on also makes: slide, lean left, lean right. The slide bit
@@ -881,12 +881,13 @@ def features(obs: Observation, senses: bool = False) -> Any:
 
 
 def positional_bits(actions: IntentArrays) -> Any:
-    """The choice bits of intents: fire, peek, pie corner, right side (the inverse of `to_intent`). The reload is not
-    one: level 0 takes it from its order."""
+    """The choice bits of intents: fire, peek, pie corner, right side, use (the inverse of `to_intent`). The reload
+    is not one: level 0 takes it from its order."""
     kinds = actions.primitive
-    # The last one is the reserved jump, which no intent asks for.
+    use = jnp.zeros_like(actions.fire) if actions.use is None else actions.use
+    # No intent asks for the reserved jump.
     no_jump = jnp.zeros_like(actions.fire)
-    columns = [actions.fire, kinds == PEEK, kinds == PIE_CORNER, actions.primitive_side > 0, no_jump]
+    columns = [actions.fire, kinds == PEEK, kinds == PIE_CORNER, actions.primitive_side > 0, no_jump, use]
     return jnp.stack(columns, axis=-1).astype(jnp.float32)
 
 
@@ -909,7 +910,7 @@ def teacher_actions(state: level0env.Level0State, obs: Observation, intents: Int
 
 
 def to_intent(obs: Observation, action: Any) -> IntentArrays:
-    """The level-0 intents of a batch of actions: move to an offset of the bot, turn the view, fire. The decode is
+    """The level-0 intents of a batch of actions: move to an offset of the bot, turn the view, fire, use. The decode is
     level 0's one decode (`level0io.action_intents`), which the level-1 hook uses too.
 
     The intent always names the target: the motor holds the view still for the reaction time after it first
