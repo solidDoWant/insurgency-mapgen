@@ -58,11 +58,9 @@ def test_secondary_guns_with_bullet_damage_need_the_name_of_each_secondary() -> 
     guns, secondaries = kit_guns(weapons), secondary_guns(weapons)
     with pytest.raises(ValueError, match="weapon name of each secondary"):
         JaxEngagement(["rifle"] * 2, guns=guns, secondaries=secondaries, bullet_weapons=weapons)
-    with pytest.raises(ValueError, match="no penetration power for weapon_m9"):
-        JaxEngagement(
-            ["rifle"] * 2,
-            guns=guns,
-            secondaries=secondaries,
-            bullet_weapons=weapons,
-            secondary_weapons=[secondary_of(w) for w in weapons],
-        )
+    names = [secondary_of(w) for w in weapons]
+    engagement = JaxEngagement(
+        ["rifle"] * 2, guns=guns, secondaries=secondaries, bullet_weapons=weapons, secondary_weapons=names
+    )
+    assert engagement._bullets is not None
+    assert set(names) <= set(engagement._bullets.weapons)
