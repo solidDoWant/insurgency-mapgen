@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from typing import Any, Final, NamedTuple
 
+import jax
 import jax.numpy as jnp
 
 from mapgen.sim.areafeatures import FEATURES
@@ -259,6 +260,9 @@ def primitive_mask(aim: Any) -> Any:
     return jnp.where(has_point[..., None], True, none)
 
 
+# Compiled as a whole, like `orders_from_choices`: a game loop calls both at every decision step, and one operation at a
+# time they take about 15 times as long.
+@jax.jit
 def scripted_choices(obs: Observation) -> Choices:
     """The scripted skills' last intents as a choice of each head (see the module docstring)."""
     if obs.skill_intent is None or obs.skill_aim_slot is None or obs.area_offset is None:
@@ -312,6 +316,7 @@ def scripted_choices(obs: Observation) -> Choices:
     )
 
 
+@jax.jit
 def orders_from_choices(obs: Observation, choices: Choices, move_row: Any) -> HeadOrders:
     """The intents of the choices. `move_row` (R x L) is the row of the area set the move head chose: the "move
     direction" aim points at it, and the "goal point" aim at the row of the goal area."""
