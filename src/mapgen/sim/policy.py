@@ -815,7 +815,7 @@ class TeamOrders(NamedTuple):
     bullet-damage switch on, `None` keeps the chest. `switch_to` is the place in its gun list of
     the gun it asks for (`mapgen.sim.jaxbatch.JaxEngagement`); -1 and `None` keep the gun in hand. `hurry_over` is
     the distance to its goal in units beyond which an agent sprints there; `None` asks for no sprint. Only a stock-bot
-    policy sets it."""
+    policy sets it. `detonate` (bool) asks to set off the agent's lying charge; `None` asks for none."""
 
     move_area: Any
     stance: Any
@@ -830,6 +830,7 @@ class TeamOrders(NamedTuple):
     aim_error: Any = None
     switch_to: Any = None
     hurry_over: Any = None
+    detonate: Any = None
 
 
 def team_observations(step: TeamStep) -> TeamObservations:

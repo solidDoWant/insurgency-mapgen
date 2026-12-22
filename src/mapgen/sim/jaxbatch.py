@@ -4391,6 +4391,7 @@ class JaxPolicies:
         aims = jnp.full(agents, -1, jnp.int32)
         switches = jnp.full(agents, -1, jnp.int32)
         hurries = jnp.full(agents, jnp.inf, jnp.float32)
+        triggers = jnp.zeros(agents, jnp.bool_)
         squared = agent_squared_distances(core["positions"])
         seen_mates = (mates["sight"] if mates else batch.teammate_sight(core, tick)) if self._stock_teams else None
         team_keys = jax.random.split(key, len(self.teams))
@@ -4424,12 +4425,15 @@ class JaxPolicies:
                 new_own[n] = leaf
             for field in TeamOrders._fields:
                 value = getattr(orders, field)
-                # A weapon switch is a request of one tick: it lives in the core state only.
-                if value is not None and field not in ("switch_to", "hurry_over"):
+                # A weapon switch or a trigger is a request of one tick: it lives in the core state only.
+                if value is not None and field not in ("switch_to", "hurry_over", "detonate"):
                     new_own[f"{field}.{team}"] = value.astype(own[f"{field}.{team}"].dtype)
             players = jnp.asarray(self._players[team])
             if orders.switch_to is not None:
                 switches = switches.at[players].set(jnp.where(observed.alive, orders.switch_to, -1).astype(jnp.int32))
+            triggers = (
+                triggers if orders.detonate is None else triggers.at[players].set(orders.detonate & observed.alive)
+            )
             hurries = hurries if orders.hurry_over is None else hurries.at[players].set(orders.hurry_over)
             reload = scripted_reload(observed) if orders.reload is None else orders.reload
             if reload is not None:
@@ -4455,6 +4459,8 @@ class JaxPolicies:
             "throw_request_kind": jnp.where(decide, throw_kinds, -1),
             "throw_request_area": jnp.where(decide, throw_areas, -1),
             "switch_to": jnp.where(decide, switches, -1),
+            # The hook of the explosives puts it into the state when charges are on.
+            **({"detonate_request": decide & triggers} if "detonate_request" in core else {}),
             **({"hurry_over": jnp.where(decide, hurries, core["hurry_over"])} if "hurry_over" in core else {}),
         }
         if "aim_request" in core:

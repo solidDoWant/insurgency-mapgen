@@ -575,8 +575,8 @@ def _order_of(intents: IntentArrays, pickup: tuple[Any, Any, Any] | None = None)
     `pickup` (the bot's `has_pickup`, `pickup_point` and `pickup_kind` leaves) gives one. With `pickup` given the
     order carries a `pickup_kind` leaf (-1 with no pickup); without, it has none. The order always carries a
     `move_next` leaf (-1 when level 1 names no area after `move_to`), a `switch_to` leaf (-1 when level 1 asks
-    for no other gun), a `bipod` leaf (false when level 1 asks none), and a `fire_mode` leaf (the weapon's own when
-    level 1 names none)."""
+    for no other gun), a `bipod` and a `detonate` leaf (false when level 1 asks none), and a `fire_mode` leaf (the
+    weapon's own when level 1 names none)."""
     has, point, kind = pickup if pickup is not None else (jnp.bool_(False), jnp.zeros(3, jnp.float32), None)
     after = jnp.int32(-1) if intents.move_next is None else jnp.asarray(intents.move_next, jnp.int32)
     switch = (
@@ -589,9 +589,16 @@ def _order_of(intents: IntentArrays, pickup: tuple[Any, Any, Any] | None = None)
         if intents.bipod is None
         else jnp.asarray(intents.bipod, jnp.bool_)
     )
+    detonate = (
+        jnp.zeros(jnp.shape(intents.fire), jnp.bool_)
+        if intents.detonate is None
+        else jnp.asarray(intents.detonate, jnp.bool_)
+    )
     mode = jnp.int32(FIRE_WEAPON) if intents.fire_mode is None else jnp.asarray(intents.fire_mode, jnp.int32)
     order = order_from_intents(
-        intents._replace(urgency=None, move_next=after, switch_to=switch, bipod=bipod_down, fire_mode=mode),
+        intents._replace(
+            urgency=None, move_next=after, switch_to=switch, bipod=bipod_down, fire_mode=mode, detonate=detonate
+        ),
         primitive_hold=jnp.where(
             intents.primitive == NO_PRIMITIVE,
             jnp.float32(0.0),
@@ -1671,6 +1678,8 @@ class Level0Hook:
         if intents.use is not None and "use_press" in core:
             # The engagement takes the item in the tick of the press (`mapgen.sim.jaxdrops.play_tick`).
             core["use_press"] = core["use_press"].at[p].set(intents.use & live)
+        if "detonate_request" in core and orders.detonate is not None:
+            core["detonate_request"] = core["detonate_request"].at[p].set(decide & orders.detonate & live)
         if orders.switch_to is not None:
             core["switch_to"] = core["switch_to"].at[p].set(jnp.where(decide & live, orders.switch_to, -1))
         if "aim_request" in core and orders.aim_group is not None:

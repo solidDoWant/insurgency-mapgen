@@ -1631,55 +1631,55 @@ rows:
   - id: c4.blast
     rule: "A C4 or an IED goes off with the blast of the other explosives."
     source: measured
-    value: "380 damage times one minus distance over 1200, with the distance to the eye. 70 free hits between 246 and 725 units lie within 0.03 of it, for the C4 and the IED. A player on the line takes a quarter off, once. Behind a wall of 4 or 12 units an eye at 229 and 234 units takes three quarters, and one at 420 units nothing, so the penetration radius is between these; the theater says 240. The owner takes full damage. Line of blast, cover, armour, the factor for teammates and the loss of a cache are the code of a frag. The loss of a cache is not measured for a charge. No stage turns it on yet."
+    value: "380 damage times one minus distance over 1200, with the distance to the eye. 70 free hits between 246 and 725 units lie within 0.03 of it, for the C4 and the IED. A player on the line takes a quarter off, once. Behind a wall of 4 or 12 units an eye at 229 and 234 units takes three quarters, and one at 420 units nothing, so the penetration radius is between these; the theater says 240. The owner takes full damage. Line of blast, cover, armour, the factor for teammates and the loss of a cache are the code of a frag. A cache loses 348.2 at 100 units, 190.1 at 600 and 126.8 at 800 (two tries each), which is the distance to its middle (`w56.cache_by_explosive`), so at 600 units it stands with 10 health left. No stage turns it on yet."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
-    engine_check: none
-    parity_case: unguarded
+    engine_check: "tests/sim/test_charge_measured.py::test_a_charge_takes_the_measured_health_in_the_open_and_behind_a_wall"
+    parity_case: charge_blast
     used_by: [level1, level2]
-    owner: "none"
+    owner: "#3916"
   - id: c4.throw
     rule: "A C4 or an IED is thrown a short way and stays where it lands."
     source: theater
-    value: "throw speed 400 standing and 350 prone. The theater sets no `Gravity`, so it falls as a grenade does. Measured with a level view: the first contact is 186 to 193 units ahead after 0.42 to 0.44 s, and a C4 rests at 238 to 259 units. An IED rolls on to 294 and 371 units. Here both slide by the model of a round grenade. It has its own column in the landing table, so its reach is its own. The roll is not used. Sticking to a wall is not modelled: in the game a C4 (`AllowPlant` 1), but not an IED, can be planted on a surface within 48 units of the eye (static read)."
+    value: "throw speed 400 standing and 350 prone. The theater sets no `Gravity`, so it falls as a grenade does. Measured with a level view: the first contact is 186 to 193 units ahead after 0.42 to 0.44 s, and a C4 rests at 238 to 259 units. An IED rolls on to 294 and 371 units. Here both slide by the model of a round grenade: the first contact is at 198 units after 0.45 s, because the charge is a point and not a body, and it rests at 262. It has its own column in the landing table, so its reach is its own. The roll is not used. Planting on a wall is `c4.plant`."
     implemented_at: [mapgen.sim.grenadeenv.throw_speeds]
-    engine_check: none
-    parity_case: unguarded
+    engine_check: "tests/sim/test_charge_measured.py::test_a_charge_thrown_level_comes_to_lie_where_it_does_in_the_game"
+    parity_case: charge_throw
     used_by: [level0, level1, level2]
-    owner: "none"
+    owner: "#3916"
   - id: c4.trigger
     rule: "The owner sets the charge off with the trigger, at any distance, and it goes off its fuse after the press."
     source: engine
     value: "static read of `CINSRemoteBase` (server library sha256 5d7fa541): a press sets off all charges of the player, and no distance limit is set. Measured: without a press nothing happens for 6 s, and a press then works. The fuse is the theater's. Two charges that are due in one tick go off one tick apart, which is this project's own limit."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
-    engine_check: none
-    parity_case: unguarded
+    engine_check: "tests/sim/test_charge_measured.py::test_a_charge_lies_for_six_seconds_without_a_press_and_then_takes_one"
+    parity_case: charge_trigger
     used_by: [level1, level2]
-    owner: "none"
+    owner: "#3916"
   - id: c4.times
     rule: "A charge leaves the hand a set time after the press, and its trigger needs time to be taken in hand."
     source: measured
     value: "Release 0.94 s after the press. The trigger takes a press 1.24 s after the release (C4); the IED 1.36 s, and it uses the value of the C4 here. The charge goes off 0.52 s after the press. From a pistol the press comes 1.14 s after the switch starts. A rifle takes 0.10 s longer to put away (from the view models), so 1.24 s is played for every gun. An order that comes before the trigger is ready after the throw is carried out when it is ready. After the press the gun takes its draw time; the time to put the trigger away is left out."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
-    engine_check: none
-    parity_case: unguarded
+    engine_check: "tests/sim/test_charge_measured.py::test_the_throw_and_the_trigger_take_the_measured_times"
+    parity_case: charge_times
     used_by: [level1, level2]
-    owner: "none"
+    owner: "#3916"
   - id: c4.owner_death
     rule: "The charge of a player who dies is gone, unless its fuse already runs."
     source: measured
-    value: "The charge is gone 0.5 s after the death without a blast (one try), and at once here. Static read: the death removes the weapon, and `CINSRemoteBase::UpdateOnRemove` removes its charges. That a charge whose fuse runs still goes off, and that one in the hand or in the air is gone too, is read and not measured."
+    value: "The charge is gone 0.5 s after the death without a blast (three tries), and at once here. Static read: the death removes the weapon, and `CINSRemoteBase::UpdateOnRemove` removes its charges. That a charge whose fuse runs still goes off, and that one in the hand or in the air is gone too, is read and not measured."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
-    engine_check: none
-    parity_case: unguarded
+    engine_check: "tests/sim/test_charge_measured.py::test_the_charge_of_a_dead_owner_never_goes_off"
+    parity_case: charge_owner_death
     used_by: [level1, level2]
-    owner: "none"
+    owner: "#3916"
   - id: c4.one_charge
     rule: "A player has one charge out at a time."
     source: model_choice
-    value: "the game keeps a list of a player's charges without a limit that is known here; the theater lets a player carry 1. The owner can take a lying charge back with the use key in the game (static read of `CGrenadeRemoteBase::Use`: unless it is set off already), and here not. That is left out of this phase and is a question to the owner of the project."
+    value: "the game keeps a list of a player's charges without a limit that is known here; the theater lets a player carry 1. Taking it back is `c4.take_back`."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
-    parity_case: unguarded
+    parity_case: one_charge
     used_by: [level1, level2]
     owner: "#3916"
   - id: c4.seen
@@ -1694,12 +1694,48 @@ rows:
   - id: c4.set_off_by_blast
     rule: "The blast of an enemy or of the owner that reaches a lying charge sets it off. The blast of a teammate does not."
     source: measured
-    value: "it goes off 0.72 s after an enemy's blast and 0.75 s after the owner's, 0.73 s here; one try each, with 200 damage given straight to the charge. A teammate's does nothing (one try). Static read of `CGrenadeRemoteBase::OnTakeDamage`: any damage above 0 is enough, and the charge stays on its owner's list, so it goes with an owner who dies first. The blast must reach the charge by the line of blast and the penetration radius of a player. A fire and a flash do nothing to it here; what they do in the game is not measured. A grenade that lies is not set off."
+    value: "it goes off 0.72 s after an enemy's blast and 0.70 to 0.75 s after the owner's, 0.73 s here; two tries each, with 200 damage given straight to the charge. A teammate's does nothing (two tries). A real frag that reaches the charge sets it off after 0.50 to 0.80 s, down to a damage of 22 (five tries); behind a wall at 300 units it does not. Static read of `CGrenadeRemoteBase::OnTakeDamage`: any damage above 0 is enough, and the charge stays on its owner's list, so it goes with an owner who dies first. The blast must reach the charge by the line of blast and the penetration radius of a player. A fire does nothing to it: its damage reaches the charge, but burn damage goes by the theater key `ReactOther`, which no theater sets (static read of `CBaseDetonator::OnTakeDamage`). A flash does nothing to it here; what it does in the game is not known. A grenade that lies is not set off."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: "tests/sim/test_charge_measured.py::test_a_blast_sets_a_charge_off_after_the_measured_time_and_a_teammates_does_not"
+    parity_case: charge_set_off_by_blast
+    used_by: [level1, level2]
+    owner: "#3916"
+  - id: c4.orders
+    rule: "An order lays a charge at a nav area, and another sets it off. Level 0 passes both on."
+    source: model_choice
+    value: "level 1 has a throw choice for the charge, open where a charge gets from the bot (its own reach), and a `detonate` choice, open while its charge lies. It sees whether its charge lies and where. An order of level 2 for a charge is an order to use it: the bot lays it, and sets it off at the first decision at which the blast does not reach the bot. The order counts as done when the charge lies."
+    implemented_at: [mapgen.sim.level1env.Level1Env.charge_choices]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    owner: "#3916"
+  - id: c4.hold
+    rule: "A bot in training does not set its charge off while the blast would reach it."
+    source: model_choice
+    value: "a rule of the training and not of the game, where a player can blow themselves up: `Level1Config.charge_hold`, on by default, and always for the bots that level 2 leads. The blast reaches the bot when it lies within 1200 units of its eye and the line of blast lets a share through. The order is not kept: it has to stand when the bot is out of reach. The explosives have it off by default."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
-    parity_case: unguarded
+    parity_case: charge_hold
     used_by: [level1, level2]
-    owner: "none"
+    owner: "#3916"
+  - id: c4.plant
+    rule: "A player can plant a C4 on a surface close in front of the eye."
+    source: not_modelled
+    value: "static read: a C4 (`AllowPlant` 1), but not an IED, is planted on a surface within 48 units of the eye along the view, and not on a player. Here every charge is thrown. Whether it stays out is an open question to the owner of the project."
+    implemented_at: []
+    engine_check: none
+    parity_case: not_modelled
+    used_by: [level1, level2]
+    owner: "#3916"
+  - id: c4.take_back
+    rule: "A player can take a lying charge back with the use key."
+    source: not_modelled
+    value: "static read of `CGrenadeRemoteBase::Use`: only the owner, and not once the charge is set off. Here a charge stays where it lies. Whether it stays out is an open question to the owner of the project."
+    implemented_at: []
+    engine_check: none
+    parity_case: not_modelled
+    used_by: [level1, level2]
+    owner: "#3916"
   - id: explosives.artillery
     rule: "A player can call artillery: explosive and white-phosphorus rounds that fall on a place of the map."
     source: not_modelled

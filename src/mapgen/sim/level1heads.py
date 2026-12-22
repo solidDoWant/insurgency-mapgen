@@ -24,6 +24,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.areafeatures import FEATURES
+from mapgen.sim.explosive_use import C4
 from mapgen.sim.jaxmotor import FIRE_BURST, FIRE_SEMI, FIRE_WEAPON, NO_PRIMITIVE, PEEK, PIE_CORNER
 from mapgen.sim.level1env import SCRIPTED_URGENCY, URGENCIES, HeadOrders, Observation
 from mapgen.sim.level1guns import FIELDS as GUN_FIELDS
@@ -34,12 +35,14 @@ from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED, WALK_SPEED
 
 SLOTS: Final = 4  # the enemy slots the aim and throw heads can name
 NEARBY: Final = 8  # the nearby areas a throw can name: the first rows of the area set
-# frag, smoke, flash, launcher: indexes into `mapgen.sim.explosive_use.KINDS`. The launcher is last so that the
-# choices of the hand throws keep their codes. A launcher choice is a shot, not a throw: it is aimed at the area of
-# the target and flies (`mapgen.sim.launcher_flight`), so it needs no throw table and it is masked only when the bot
-# holds no round or the target is not there.
-THROW_KINDS: Final = (0, 1, 3, 2)
+# frag, smoke, flash, launcher, charge: indexes into `mapgen.sim.explosive_use.KINDS`. The launcher is behind them so
+# that the choices of the hand throws keep their codes. A launcher choice is a shot, not a throw: it is aimed at the
+# area of the target and flies (`mapgen.sim.launcher_flight`), so it needs no throw table and it is masked only when
+# the bot holds no round or the target is not there.
+# The charge (`c4`) comes after it for the same reason; it has its own reach (`Observation.charge_reach`).
+THROW_KINDS: Final = (0, 1, 3, 2, 4)
 LAUNCHER_KIND_INDEX: Final = THROW_KINDS.index(2)
+CHARGE_KIND_INDEX: Final = THROW_KINDS.index(C4)
 THROW_TARGETS: Final = SLOTS + NEARBY + 1  # the last is the weapon cache of the stage
 THROW_CACHE: Final = SLOTS + NEARBY
 # None, then each of these to the left or the right. Level 1 orders no strafe-and-shoot: a learned level 0 has no output
@@ -67,6 +70,7 @@ CHOICE_ORDER: Final = (
     "bipod",
     "siderail",
     "night_vision",
+    "detonate",
 )
 AIM_NONE, AIM_GOAL, AIM_MOVE, AIM_CACHE = 0, 1 + SLOTS, 2 + SLOTS, 3 + SLOTS  # the slots are choices 1 to SLOTS
 HEAD_SIZES: Final = {
@@ -92,6 +96,8 @@ HEAD_SIZES: Final = {
     # `Level1Config.contract`
     "siderail": 2,
     "night_vision": 2,
+    # nothing, or set off the own lying charge; only with `Level1Config.contract`
+    "detonate": 2,
 }
 IN_HAND: Final = GUN_FIELDS.index("in_hand")
 PICKUP_NONE: Final = 0  # the index of "none" in the pickup head; slot k is choice 1 + k
@@ -124,6 +130,7 @@ class Choices(NamedTuple):
     bipod: Any = None  # with the bipod head (`Level1Config.contract`), else None
     siderail: Any = None  # with the light heads (`Level1Config.contract`), else None
     night_vision: Any = None  # as `siderail`
+    detonate: Any = None  # with the detonate head (`Level1Config.contract`), else None
 
 
 def _slots(x: Any) -> Any:
@@ -189,6 +196,18 @@ def _target_reached(obs: Observation) -> Any:
     shape = rows.shape[:-1]
     cache = jnp.zeros(shape, jnp.bool_) if obs.cache_reach is None else jnp.asarray(obs.cache_reach, jnp.bool_)
     return jnp.concatenate([reached, cache[..., None]], axis=-1)
+
+
+def _kind_reached(obs: Observation, kind_index: int) -> Any:
+    """R x L x THROW_TARGETS: an explosive of `THROW_KINDS[kind_index]` gets from the bot to the area of the target."""
+    if kind_index == LAUNCHER_KIND_INDEX:
+        return True
+    if kind_index != CHARGE_KIND_INDEX:
+        return _target_reached(obs)
+    if obs.charge_reach is None:
+        return False
+    reach = jnp.asarray(obs.charge_reach, jnp.bool_)  # the last column is the weapon cache
+    return jnp.concatenate([jnp.take_along_axis(reach, _target_rows(obs), axis=-1), reach[..., -1:]], axis=-1)
 
 
 def _target_exists(obs: Observation) -> Any:
@@ -283,9 +302,9 @@ def _has_mask(has: Any) -> Any:
 
 
 def _gun_masks(obs: Observation, shape: tuple[int, ...]) -> dict[str, Any]:
-    """The masks of the fire-mode head (R x L x modes) and of the bipod and light heads (R x L x 2): the modes the gun
-    in hand has, and a switch only for what the bot has. Without these fields in the observation only the first choice
-    is possible."""
+    """The masks of the fire-mode head (R x L x modes) and of the bipod, light and detonate heads (R x L x 2): the modes
+    the gun in hand has, a switch only for what the bot has, and the trigger only while its charge lies. Without these
+    fields in the observation only the first choice is possible."""
     first = jnp.broadcast_to(jnp.arange(len(ORDERED_FIRE_MODES)) == 0, (*shape, len(ORDERED_FIRE_MODES)))
     none = jnp.zeros(shape, jnp.bool_)
     lights = None if obs.own_lights is None else jnp.asarray(obs.own_lights) > 0.0  # `weaponlights.OWN_FIELDS`
@@ -295,6 +314,7 @@ def _gun_masks(obs: Observation, shape: tuple[int, ...]) -> dict[str, Any]:
         "bipod": _has_mask(none if obs.has_bipod is None else obs.has_bipod),
         "siderail": _has_mask(none if lights is None else lights[..., 0] | lights[..., 1]),
         "night_vision": _has_mask(none if lights is None else lights[..., 3]),
+        "detonate": _has_mask(none if obs.own_charge is None else obs.own_charge),
     }
 
 
@@ -324,9 +344,9 @@ def head_masks(obs: Observation) -> dict[str, Any]:
     reload = jnp.stack([jnp.ones(shape, jnp.bool_), can_load], axis=-1)
     held = jnp.stack([jnp.asarray(obs.explosives_held)[..., k] > 0 for k in THROW_KINDS], axis=-1)  # R x L x kinds
     exists = _target_exists(obs)  # R x L x targets
-    # A hand throw needs the throw table to reach the target; a launcher shot does not.
+    # A hand throw needs the throw table to reach the target, and a charge its own; a launcher shot needs none.
     reached = jnp.stack(
-        [exists if k == LAUNCHER_KIND_INDEX else exists & _target_reached(obs) for k in range(len(THROW_KINDS))],
+        [exists & _kind_reached(obs, k) for k in range(len(THROW_KINDS))],
         axis=-2,
     )  # R x L x kinds x targets
     throw = (held[..., :, None] & reached).reshape(*shape, -1)
@@ -408,6 +428,7 @@ def scripted_choices(obs: Observation) -> Choices:
         bipod=zero,
         siderail=zero,
         night_vision=zero,
+        detonate=zero,
     )
 
 
@@ -470,6 +491,7 @@ def orders_from_choices(obs: Observation, choices: Choices, move_row: Any) -> He
         bipod=jnp.zeros(aim.shape, jnp.bool_) if choices.bipod is None else jnp.asarray(choices.bipod) == 1,
         siderail=None if choices.siderail is None else jnp.asarray(choices.siderail) == 1,
         night_vision=None if choices.night_vision is None else jnp.asarray(choices.night_vision) == 1,
+        detonate=jnp.zeros(aim.shape, jnp.bool_) if choices.detonate is None else jnp.asarray(choices.detonate) == 1,
         fire_mode=jnp.full(aim.shape, FIRE_WEAPON, jnp.int32)
         if choices.fire_mode is None
         else jnp.asarray(ORDERED_FIRE_MODES, jnp.int32)[jnp.asarray(choices.fire_mode)],
@@ -543,7 +565,7 @@ def choose(obs: Observation, logits: dict[str, Any], key: Any = None) -> Choices
     picked.setdefault("urgency", jnp.full(shape, URGENCIES.index(SCRIPTED_URGENCY), jnp.int32))
     picked.setdefault("primitive_hold", jnp.zeros(shape, jnp.int32))
     picked.setdefault("pickup", jnp.full(shape, PICKUP_NONE, jnp.int32))
-    for name in ("switch", "fire_mode", "bipod", "siderail", "night_vision"):
+    for name in ("switch", "fire_mode", "bipod", "siderail", "night_vision", "detonate"):
         picked.setdefault(name, jnp.zeros(shape, jnp.int32))
     return Choices(**picked)
 

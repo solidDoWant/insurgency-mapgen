@@ -12,10 +12,11 @@ import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives
-from mapgen.sim.explosive_use import FRAG, KINDS, LAUNCHER, SMOKE, ExplosiveFeatures
+from mapgen.sim.explosive_use import C4, FRAG, KINDS, LAUNCHER, SMOKE, ExplosiveFeatures
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage, Features
-from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.jaxexplosives import LYING, SET_OFF, JaxExplosives
+from mapgen.sim.jaxresupply import JaxResupply
 from mapgen.sim.level2env import (
     KNOB_RANGES,
     LEVEL2_STAGES,
@@ -29,6 +30,7 @@ from mapgen.sim.map import SimMap
 from mapgen.sim.ordercontract import GOAL_TAKE
 from mapgen.sim.screen import load_sim_map
 from tests.sim.jax_support import without_resupply
+from tests.sim.test_grenadeexam import _box, _mesh
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 BASE = LEVEL2_STAGES[1].features
@@ -43,6 +45,13 @@ def _sim() -> SimMap:
 @functools.cache
 def _tables() -> ExplosiveTables:
     return explosives.build_tables(_sim(), CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int)))
+
+
+@functools.cache
+def _tables_with_a_floor() -> ExplosiveTables:
+    """A charge lies where it lands, so its world needs a ground: a flat one, at the height of the lowest area."""
+    low = min(area.center[2] for area in _sim().areas)
+    return explosives.build_tables(_sim(), _mesh(_box((-9000.0, -9000.0, low - 20.0), (9000.0, 9000.0, low))))
 
 
 def _config(on: ExplosiveFeatures, kit: tuple[tuple[str, int], ...] = (("frag", 1), ("smoke", 1))) -> Level2Config:
@@ -175,3 +184,29 @@ def test_a_launcher_order_in_a_stage_with_launchers_fires_a_round_that_flies() -
     assert (_count(env, LAUNCHER)[fired.any(axis=1)] == 0).any()
     # A flown round has a stop point off the origin.
     assert (np.abs(np.asarray(own["launch_point"])[fired]).sum(axis=-1) > 0).all()
+
+
+def test_an_order_for_a_charge_lays_it_and_sets_it_off_once_the_bot_is_out_of_its_blast() -> None:
+    config = _config(ExplosiveFeatures(c4=True), (("c4", 1),))
+    config = replace(config, knob_ranges={**config.knob_ranges, "latency": (0.0, 0.0)})
+    env = Level2Env(_sim(), config, 4, explosive_tables=_tables_with_a_floor())
+    # The bots start in their spawn zone: with no resupply there, a bot that laid its charge has none left.
+    resupply = next(i for i, hook in enumerate(env.batch.hooks) if isinstance(hook, JaxResupply))
+    env.batch.hook_state[resupply]["next_tick"][:] = 10**6
+    ids = [a.id for a in env.sim_map.areas]
+    here = [ids.index(int(a)) for a in env.batch.area_ids[0, :3]]
+    hook = env.batch.hooks[1]
+    assert isinstance(hook, JaxExplosives)
+    reach = np.asarray(hook.charge_reach)[0]
+    area = next(a for i, a in enumerate(ids) if all(reach[h, i] for h in here))
+    # The enemies shoot, and the charge of a dead bot is gone.
+    env.batch.state["health"] = np.full_like(np.asarray(env.batch.state["health"]), 10000.0)
+    env.set_orders(_utility_orders(env, C4 + 1, area))
+    for _ in range(4):
+        _play_a_decision(env)
+    own = env.batch.hook_state[1]
+    assert (_count(env, C4) == 0).all()
+    assert (np.asarray(own["charge_state"])[:, :3] == LYING).all(), "each bot stands in its own blast"
+    own["charge_at"][:, 0] = np.asarray(env.batch.positions)[:, 0] + np.asarray([5000.0, 0.0, 0.0])
+    _play_a_decision(env)
+    assert np.asarray(env.batch.hook_state[1]["charge_state"])[:, :3].tolist() == [[SET_OFF, LYING, LYING]] * 2

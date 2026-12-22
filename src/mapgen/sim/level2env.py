@@ -632,6 +632,9 @@ def _commanded_attack(
     asked = live & due & (state.orders.utility > UTILITY_NONE) & (state.orders.utility_area >= 0)
     intents = carry_out_throw(intents, state.orders.utility - 1, state.orders.utility_area, asked)
     orders = scripted_command(intents, obs)._replace(throw_kind=intents.throw_kind, throw_area=intents.throw_area)
+    # An order for a charge is an order to use it: the bot lays it, and sets it off at the first decision at which the
+    # blast does not reach the bot itself (`charge_hold` of the explosives). With no charge lying the ask does nothing.
+    orders = orders._replace(detonate=live)
     spent = state.orders._replace(
         utility=jnp.where(asked, UTILITY_NONE, state.orders.utility).astype(jnp.int32),
         utility_area=jnp.where(asked, -1, state.orders.utility_area).astype(jnp.int32),
@@ -1414,6 +1417,7 @@ class Level2Env:
                 [kit] * len(teams),
                 features=self.explosives,
                 policy_throws=True,
+                charge_hold=True,
                 launcher_spread=INTERIM_LAUNCHER_SPREAD if self.explosives.launcher else None,
                 game_settings=self.settings,
             ),

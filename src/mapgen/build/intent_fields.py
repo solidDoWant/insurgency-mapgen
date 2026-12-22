@@ -62,13 +62,14 @@ NOT_NEEDED: Final[dict[str, str]] = {
 }
 
 # Field: what a puppet does instead, because the plugin does not carry the order out yet.
-MISSING: Final[dict[str, str]] = {}
+MISSING: Final[dict[str, str]] = {
+    "detonate": "the brain drops it; a puppet neither lays a charge nor sets one off",
+}
 
 # Orders of the simulator that are not in its intent, by the place that holds them, and what a puppet does.
 ELSEWHERE: Final[dict[str, str]] = {
     "weapon light and laser": "`siderail_order` of `mapgen.sim.jaxbatch`: off from the start and no policy sets it",
     "night vision goggles": "`night_vision_order` of `mapgen.sim.jaxbatch`: off from the start and no policy sets it",
     "shouts": "`mapgen.sim.voiceperception`: come with a reload or a throw, without an order",
-    "C4 and its detonator": "no order in the intent yet; a puppet places no charge",
     "a throw order for a grenade launcher": "a puppet fires only rockets so; `switch` and `fire` work for all",
 }

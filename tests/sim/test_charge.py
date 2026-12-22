@@ -32,7 +32,9 @@ WALL = (100.0, -100.0, 0.0, 116.0, 100.0, 200.0)
 
 
 @functools.cache
-def _started(boxes: tuple[tuple[float, ...], ...] = ()) -> tuple[JaxBatch, dict[str, Any], dict[str, Any]]:
+def _started(
+    boxes: tuple[tuple[float, ...], ...] = (), hold: bool = False
+) -> tuple[JaxBatch, dict[str, Any], dict[str, Any]]:
     """The owner of one C4, a mate and an enemy on the strip of nav areas, after the first tick."""
     sim: SimMap = _strip()
     agents = [AgentSpec(THROWER, ((0,),)), AgentSpec(THROWER, ((5,),)), AgentSpec(ENEMY, ((5,),))]
@@ -42,6 +44,7 @@ def _started(boxes: tuple[tuple[float, ...], ...] = ()) -> tuple[JaxBatch, dict[
         [],
         features=ExplosiveFeatures(frag=True, c4=True, fuse_timing=True),
         policy_throws=True,
+        charge_hold=hold,
     )
     field: HullField = _field(list(boxes))
     batch = JaxBatch(
@@ -59,8 +62,10 @@ def _started(boxes: tuple[tuple[float, ...], ...] = ()) -> tuple[JaxBatch, dict[
 class World:
     """One round from its first tick on, with the players held where the test puts them."""
 
-    def __init__(self, places: dict[int, float] | None = None, boxes: tuple[tuple[float, ...], ...] = ()) -> None:
-        self.batch, began, own = _started(boxes)
+    def __init__(
+        self, places: dict[int, float] | None = None, boxes: tuple[tuple[float, ...], ...] = (), hold: bool = False
+    ) -> None:
+        self.batch, began, own = _started(boxes, hold)
         self.batch.tick, self.batch.state, self.batch.hook_state[0] = (
             1,
             DeviceState(dict(began)),
@@ -227,6 +232,28 @@ def test_a_player_can_blow_themselves_up_and_hurts_a_mate_less() -> None:
     assert world.lost(OWNER) == pytest.approx(_open(300.0), abs=0.05)
     factor = world.hook.friendly_factors[0]
     assert world.lost(MATE) == pytest.approx(_open(300.0) * factor, abs=0.05)
+
+
+def test_a_training_can_hold_the_trigger_while_the_blast_would_reach_the_owner() -> None:
+    world = World({OWNER: 1100.0}, hold=True)
+    world.lay()
+    world.trigger()
+    world.step()
+    assert world.charge() == LYING
+    world.at[0, OWNER, 0] = 1250.0
+    world.step()
+    assert world.charge() == LYING, "the order was not kept"
+    world.trigger()
+    world.step()
+    assert world.charge() == SET_OFF
+
+
+def test_a_wall_lets_the_owner_set_the_charge_off_from_close_by() -> None:
+    world = World({OWNER: 400.0}, (WALL,), hold=True)
+    world.lay()
+    world.trigger()
+    world.step()
+    assert world.charge() == SET_OFF
 
 
 def test_the_charge_of_a_dead_owner_is_gone_unless_its_fuse_runs() -> None:

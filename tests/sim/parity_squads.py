@@ -19,10 +19,10 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import explosives, jaxdrops
 from mapgen.sim.bullet_damage import HIT_GROUPS
-from mapgen.sim.explosive_use import FRAG, LAUNCHER, ExplosiveFeatures
+from mapgen.sim.explosive_use import C4, FRAG, LAUNCHER, ExplosiveFeatures
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.grenadeenv import RELEASE
-from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.jaxexplosives import NO_CHARGE, JaxExplosives
 from mapgen.sim.jaxguns import TACTICAL
 from mapgen.sim.level0hook import PICKUP_HAS, PICKUP_KIND, PICKUP_POINT
 from mapgen.sim.level1env import Level0Plug, Level1Config, Level1Env, Level1Episode
@@ -31,10 +31,10 @@ from tests.sim import parity_world as world
 from tests.sim.parity_world import SPACING, Point
 
 STEPS = 100
-KIT: Final = (("frag", 2), ("smoke", 1), ("launcher", 1))
+KIT: Final = (("frag", 2), ("smoke", 1), ("launcher", 1), ("c4", 1))
 # A short round clock.
 SERVER: Final = GameSettings(round_time=8.0, counterattack_disable=True)
-SWITCHES: Final = ExplosiveFeatures(frag=True, smoke=True, launcher=True, fuse_timing=True)
+SWITCHES: Final = ExplosiveFeatures(frag=True, smoke=True, launcher=True, fuse_timing=True, c4=True)
 THROWER, MATE, FOE, ARMOURED_FOE = range(4)
 HERE: Point = (2 * SPACING, 0.0, 0.0)
 # Nobody throws from a spawn area, where a teammate takes no damage.
@@ -55,6 +55,14 @@ FOUND = 9
 USE = 3
 RUN = 200.0  # units a second
 LAUNCHES = 16
+# A charge does not fly as far as a frag.
+CHARGE_THERE: Point = (2 * SPACING, 2 * SPACING, 0.0)
+# Out of reach of a charge, and the step after the throw began at which its thrower is there: the charge has left the
+# hand, and its trigger is not ready yet. It is far from the spawn area, for the damage to its teammate.
+OUT_OF_REACH: Point = (1700.0, 0.0, 0.0)
+GETS_AWAY = 12
+# Nobody dies of a charge, so each bot shows all that it takes.
+TOUGH = 1000.0
 
 
 class Scene(NamedTuple):
@@ -63,7 +71,10 @@ class Scene(NamedTuple):
     the thrower dies. `runs`: from the step before the grenade leaves its hand, the thrower runs along +x. `dead`: the
     bots that die before the first step. `crowded`: as many items as the world holds lie there from the start. `uses`:
     the teammate is ordered to take a gun of its own kind at step `USE`, which lies in its view. `reborn`: the step at
-    which the thrower lives again. `asks_gun`: from the start, the thrower waits for the gun that its enemies carry."""
+    which the thrower lives again. `asks_gun`: from the start, the thrower waits for the gun that its enemies carry.
+    `leaves_after`: the steps after the throw began at which the thrower stands `OUT_OF_REACH`. `then_frag`: the step
+    from which the thrower asks for a frag at `THERE` instead. `health`: what each bot starts with. The thrower asks at
+    every step to set off a charge."""
 
     kind: int = FRAG
     target: Point = THERE
@@ -76,14 +87,23 @@ class Scene(NamedTuple):
     uses: bool = False
     reborn: int | None = None
     asks_gun: bool = False
+    leaves_after: int | None = None
+    then_frag: int | None = None
+    health: float = 100.0
 
 
-def _around(distance: float) -> tuple[Point, Point, Point]:
+def _around(distance: float, middle: Point = THERE) -> tuple[Point, Point, Point]:
     """Three places at one distance from the blast. Nobody stands on the line to another one: a body takes a part of
     the damage off."""
     turns = np.radians([-35.0, 0.0, 35.0])
-    x, y = THERE[0] + distance * np.cos(turns), THERE[1] + distance * np.sin(turns)
+    x, y = middle[0] + distance * np.cos(turns), middle[1] + distance * np.sin(turns)
     return (float(x[0]), float(y[0]), 0.0), (float(x[1]), float(y[1]), 0.0), (float(x[2]), float(y[2]), 0.0)
+
+
+def _charge(**fields: Any) -> Scene:
+    """A round in which the thrower throws a charge."""
+    others = _around(SAFE, CHARGE_THERE)
+    return Scene(kind=C4, target=CHARGE_THERE, others=others, health=TOUGH)._replace(**fields)
 
 
 SCENES: Final[dict[str, Scene]] = {
@@ -101,6 +121,15 @@ SCENES: Final[dict[str, Scene]] = {
     "defenders_die": Scene(kind=NOTHING, dead=(FOE, ARMOURED_FOE)),
     "crowded": Scene(kind=NOTHING, dead=(FOE,), crowded=True),
     "picks_up": Scene(kind=NOTHING, uses=True),
+    "charge": _charge(leaves_after=GETS_AWAY),
+    "late_charge": _charge(leaves_after=45),
+    "near_charge": _charge(carries=2),
+    "two_charges": _charge(carries=2, leaves_after=GETS_AWAY),
+    # The trigger is pressed 2.18 s after the throw began, and the charge goes off 2.70 s after it.
+    "dies_before_press": _charge(leaves_after=GETS_AWAY, dies_after=20),
+    "dies_after_press": _charge(leaves_after=GETS_AWAY, dies_after=25),
+    # The charge lies after 1.4 s, a frag goes off 5.4 s after its press, and the round clock stops at 8 s.
+    "frag_at_charge": _charge(then_frag=16),
     **{f"launcher_{k}": Scene(kind=LAUNCHER, others=_around(SAFE)) for k in range(LAUNCHES)},
 }
 NAMES: Final = tuple(SCENES)
@@ -110,7 +139,7 @@ LAUNCHER_ROUNDS: Final = tuple(name for name in NAMES if name.startswith("launch
 class Played(NamedTuple):
     """What one round showed after each step (steps x ...): the health of the four bots, the items of the thrown kind
     the thrower still has, and where the last blast that struck each bot went off (NaN before one did). `began` is the
-    step at which the thrower's count fell, or `STEPS` when it never did."""
+    step at which the thrower's count fell, or `STEPS` when it never did. `charge`: a charge of the thrower lies."""
 
     health: np.ndarray[Any, Any]
     left: np.ndarray[Any, Any]
@@ -118,6 +147,7 @@ class Played(NamedTuple):
     over: np.ndarray[Any, Any]
     items: dict[str, np.ndarray[Any, Any]]  # steps x places for items
     guns: dict[str, np.ndarray[Any, Any]]  # steps x bots
+    charge: np.ndarray[Any, Any]
 
     @property
     def began(self) -> int:
@@ -182,6 +212,7 @@ def _set_up(env: Any) -> None:
             clip[r, bot], health[r, bot], alive[r, bot] = LOADED, 0.0, False
         if scene.crowded:
             kind[r], held[r], places[r] = jaxdrops.GRENADE, 1, HERE
+        health[r] = np.where(health[r] > 0.0, scene.health, 0.0)
     env.batch.state["health"], env.batch.state["alive"] = health, alive
     asks: Any = np.asarray([t.asks_gun for t in scenes])
     pending = np.asarray(guns["gun_pending"]).copy()
@@ -220,7 +251,7 @@ def _order_pickup(env: Any) -> None:
         orders[name][scenes, MATE] = value
 
 
-def _play(env: Any, step: Callable[[], None]) -> dict[str, Played]:
+def _play(env: Any, step: Callable[[int], None]) -> dict[str, Played]:
     """Play every scene in `env`, one `step` at a time, with the bots held where they stand and their guns empty."""
     batch, scenes = env.batch, list(SCENES.values())
     places = np.asarray([[HERE, *t.others] for t in scenes], np.float32)
@@ -230,6 +261,7 @@ def _play(env: Any, step: Callable[[], None]) -> dict[str, Played]:
     dies = np.asarray([STEPS if t.dies_after is None else t.dies_after for t in scenes])
     runs: Any = np.asarray([t.runs for t in scenes])
     began = np.full(len(scenes), -1)
+    leaves = np.asarray([STEPS if t.leaves_after is None else t.leaves_after for t in scenes])
     seen: list[Any] = []
     batch.state["positions"], batch.state["area_index"] = places.copy(), areas.copy()
     _set_up(env)
@@ -243,6 +275,7 @@ def _play(env: Any, step: Callable[[], None]) -> dict[str, Played]:
             "over": state["round_over"],
             "items": {name: guns[f"item_{name}"] for name in jaxdrops.ItemTables._fields},
             "guns": {name: guns[f"gun_{name}"] for name in GUN_FIELDS},
+            "charge": np.asarray(_hook(env)["charge_state"])[:, THROWER] != NO_CHARGE,
         }
         seen.append(jax.tree.map(lambda leaf: np.asarray(leaf).copy(), now))
 
@@ -250,6 +283,7 @@ def _play(env: Any, step: Callable[[], None]) -> dict[str, Played]:
     for k in range(STEPS):
         now: Any = places.copy()
         now[runs, THROWER, 0] += RUN * world.TICK * np.asarray(np.maximum(k - began - LETS_GO, 0))[runs]
+        now[(began >= 0) & (k - began >= leaves), THROWER] = OUT_OF_REACH
         batch.state["positions"], batch.state["area_index"] = now, areas.copy()
         dying = (began >= 0) & (k - began == dies)
         if dying.any():
@@ -263,7 +297,7 @@ def _play(env: Any, step: Callable[[], None]) -> dict[str, Played]:
         state["health"] = np.where(new[:, None] & (np.arange(4) == THROWER), 100.0, state["health"]).astype(np.float32)
         state["alive"] = np.asarray(state["alive"]) | (new[:, None] & (np.arange(4) == THROWER))
         state["respawns"] = np.asarray(state["respawns"]) + (new[:, None] & (np.arange(4) == THROWER))
-        step()
+        step(k)
         read()
         began = np.where((began < 0) & (seen[-1]["left"] < seen[-2]["left"]), k, began)
     every = jax.tree.map(lambda *column: np.stack(column), *seen)
@@ -285,6 +319,7 @@ def _throws(params: Any, asked: Asked, own: Any, order: Any) -> tuple[Any, Any]:
         throw_kind=asked.kind,
         throw_area=asked.area,
         fire=jnp.bool_(False),
+        detonate=jnp.bool_(True),
         crouch=jnp.bool_(False),
         move_to=jnp.int32(-1),
         has_move_point=jnp.bool_(False),
@@ -293,10 +328,14 @@ def _throws(params: Any, asked: Asked, own: Any, order: Any) -> tuple[Any, Any]:
     ), asked
 
 
-def _asked() -> Asked:
-    """Rounds x learners: the thrower asks for its throw, its teammate for nothing."""
-    kinds = np.asarray([[t.kind, NOTHING] for t in SCENES.values()], np.int32)
-    return Asked(kinds, np.asarray([[_area(t.target), -1] for t in SCENES.values()], np.int32))
+def _asked(step: int = 0) -> Asked:
+    """Rounds x learners: the thrower asks for its throw at `step`, its teammate for nothing."""
+    frags = [t.then_frag is not None and step >= t.then_frag for t in SCENES.values()]
+    kinds = np.asarray(
+        [[FRAG if frag else t.kind, NOTHING] for t, frag in zip(SCENES.values(), frags, strict=True)], np.int32
+    )
+    targets = [THERE if frag else t.target for t, frag in zip(SCENES.values(), frags, strict=True)]
+    return Asked(kinds, np.asarray([[_area(target), -1] for target in targets], np.int32))
 
 
 @functools.cache
@@ -330,7 +369,13 @@ def _env_level1() -> Level1Env:
 def level1() -> dict[str, Played]:
     """What level 1's squads do."""
     env = _env_level1()
-    return _play(env, lambda: env.step() and None)
+
+    def step(k: int) -> None:
+        if any(t.then_frag == k for t in SCENES.values()):
+            world.set_carry(env, _asked(k))
+        env.step()
+
+    return _play(env, step)
 
 
 @functools.cache
@@ -363,17 +408,16 @@ def level2() -> dict[str, Played]:
     """What level 2's squads do."""
     from mapgen.sim.level2env import UTILITY_NONE, no_orders  # noqa: PLC0415
 
-    env, asked = _env_level2(), _asked()
+    env = _env_level2()
     idle = jax.tree.map(
         lambda leaf: np.broadcast_to(np.asarray(leaf), (len(NAMES), 2)).copy(),
         no_orders(2),
     )
-    orders = idle._replace(
-        utility=np.where(asked.kind >= 0, asked.kind + 1, UTILITY_NONE).astype(np.int32), utility_area=asked.area
-    )
 
-    def step() -> None:
-        env.set_orders(orders)
+    def step(k: int) -> None:
+        asked = _asked(k)
+        utility = np.where(asked.kind >= 0, asked.kind + 1, UTILITY_NONE).astype(np.int32)
+        env.set_orders(idle._replace(utility=utility, utility_area=asked.area))
         env.tick()
 
     return _play(env, step)

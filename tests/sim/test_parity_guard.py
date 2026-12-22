@@ -533,6 +533,72 @@ def _round_end(level: str) -> float:
 
 # Each rule: what is measured in a world, and how far two worlds may differ (in the unit of the measure). A rule of
 # samples has no tolerance here: its samples give it.
+def _charge_blast(level: str) -> float:
+    """The health that a charge takes from the thrower's teammate. An enemy at the same distance loses more, and the
+    thrower, who is out of its reach, nothing. Level 2's enemies crouch, so their loss is not compared."""
+    lost = squads.of(level)["charge"].lost()
+    assert lost[squads.THROWER] == 0.0
+    assert 0.0 < lost[squads.MATE] < lost[squads.FOE] < squads.TOUGH
+    return float(lost[squads.MATE])
+
+
+def _charge_throw(level: str) -> float:
+    """How far from the middle of the asked area a charge goes off."""
+    blast = squads.of(level)["charge"].blast_from[-1][squads.FOE]
+    off = float(np.linalg.norm(blast[:2] - np.asarray(squads.CHARGE_THERE[:2])))
+    assert off < squads.SPACING, "the charge does not lie in the asked area"
+    return off
+
+
+def _charge_times(level: str) -> float:
+    """The steps from the throw to the blast of a charge that its owner sets off as soon as they can."""
+    return squads.of(level)["charge"].went_off()
+
+
+def _charge_trigger(level: str) -> float:
+    """The steps from the throw to the blast of a charge whose owner gets out of its reach long after the trigger is
+    ready."""
+    return squads.of(level)["late_charge"].went_off()
+
+
+def _charge_owner_death(level: str) -> float:
+    """The steps from the throw to the blast when the owner dies after the press, plus 1000 times the same for an owner
+    who dies before it: that charge is gone."""
+    before, after = (squads.of(level)[name] for name in ("dies_before_press", "dies_after_press"))
+    assert before.charge.any(), "the charge never lay"
+    assert not before.charge[-1]
+    assert before.went_off() == squads.STEPS
+    assert after.went_off() < squads.STEPS
+    return after.went_off() + 1000.0 * before.went_off()
+
+
+def _one_charge(level: str) -> float:
+    """The charges that a thrower who has two and asks at every step throws while the first one lies (tens), and when
+    the first one goes off (units)."""
+    lies, goes = squads.of(level)["near_charge"], squads.of(level)["two_charges"]
+    thrown = 10.0 * (lies.left[0] - lies.left[-1]) + float(goes.left[0] - goes.left[-1])
+    assert thrown == 12.0
+    return thrown
+
+
+def _charge_set_off_by_blast(level: str) -> float:
+    """The steps from the blast of the owner's frag to the blast of the charge beside it."""
+    health = squads.of(level)["frag_at_charge"].health[:, squads.FOE]
+    blasts = np.flatnonzero(np.diff(health) < 0.0)
+    assert len(blasts) >= 2, "only the frag went off"
+    return float(blasts[1] - blasts[0])
+
+
+def _charge_hold(level: str) -> float:
+    """The health lost to a charge whose owner stands in its reach and asks for the blast at every step: none, and the
+    charge still lies."""
+    scene = squads.of(level)["near_charge"]
+    assert scene.charge[-1]
+    lost = float(scene.lost().sum())
+    assert lost == 0.0
+    return lost
+
+
 RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "flat_walk_distance": (_flat_walk, 1.0),
     "wall_walk_distance": (_wall_walk, 1.0),
@@ -610,6 +676,14 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "round_end": (_round_end, 0.0),
     "through_a_body": (_through_a_body, 0.01),
     "aim_error_hold": (_aim_error_hold, None),
+    "charge_blast": (_charge_blast, 0.01),
+    "charge_throw": (_charge_throw, 0.01),
+    "charge_times": (_charge_times, 0.0),
+    "charge_trigger": (_charge_trigger, 0.0),
+    "charge_owner_death": (_charge_owner_death, 0.0),
+    "one_charge": (_one_charge, 0.0),
+    "charge_set_off_by_blast": (_charge_set_off_by_blast, 0.0),
+    "charge_hold": (_charge_hold, 0.0),
 }
 # Rules that level 0 does not play: level 2 is compared with level 1.
 NO_LEVEL_0 = (
@@ -623,6 +697,14 @@ NO_LEVEL_0 = (
     "pickup",
     "round_end",
     "through_a_body",
+    "charge_blast",
+    "charge_throw",
+    "charge_times",
+    "charge_trigger",
+    "charge_owner_death",
+    "one_charge",
+    "charge_set_off_by_blast",
+    "charge_hold",
 )
 # Level 2's bots fire and reload by their scripted skills, not on an order to hold the trigger, so the gun rules are
 # played in level 0 and level 1 only.
@@ -742,6 +824,14 @@ SQUAD_RULES = (
     "pickup",
     "round_end",
     "through_a_body",
+    "charge_blast",
+    "charge_throw",
+    "charge_times",
+    "charge_trigger",
+    "charge_owner_death",
+    "one_charge",
+    "charge_set_off_by_blast",
+    "charge_hold",
 )
 PICKUP_RULES = ("pickup_search", "ordered_pickup")
 OTHER_FILES: dict[str, tuple[str, ...]] = {
