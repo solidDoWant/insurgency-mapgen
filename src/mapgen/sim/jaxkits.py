@@ -12,7 +12,7 @@ keeps its kit until its next life: between two lives the values do not change.
 from __future__ import annotations
 
 from collections.abc import Hashable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 import jax.numpy as jnp
 import numpy as np
@@ -26,6 +26,9 @@ if TYPE_CHECKING:
 
 class JaxKits:
     """See the module docstring."""
+
+    # The kits are a few rows of a table: a call of their own costs more than the work in it (`JaxBatch.step`).
+    joins_next: Final = True
 
     def __init__(self, table: KitTable) -> None:
         self.table = table

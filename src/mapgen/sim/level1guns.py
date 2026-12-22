@@ -16,6 +16,7 @@ import numpy as np
 
 from mapgen.sim import weapon_stats
 from mapgen.sim.guns import Gun
+from mapgen.sim.jaxbatch import peek
 from mapgen.sim.weapon_slots import MAX_GUNS
 
 ROWS: Final = MAX_GUNS
@@ -84,8 +85,8 @@ def carried(gun: Mapping[str, Any]) -> dict[str, np.ndarray[Any, Any]]:
 
 def first_gun(gun: Mapping[str, Any]) -> np.ndarray[Any, Any]:
     """R x A: the catalogue row of the first gun in each agent's list, which its kit report names; -1 for no gun."""
-    # It is read in every tick, so only the rows come to the host, not the magazines.
-    rows = np.asarray(gun["gun_list_kit"]) if "gun_list_kit" in gun else np.asarray(gun["gun_kit"])[..., None]
+    # It is read in every tick, so only the rows come to the host, not the magazines, and nothing goes back.
+    rows = peek(gun, "gun_list_kit") if "gun_list_kit" in gun else peek(gun, "gun_kit")[..., None]
     return np.asarray(np.take_along_axis(rows, (rows >= 0).argmax(axis=-1)[..., None], axis=-1)[..., 0])
 
 
