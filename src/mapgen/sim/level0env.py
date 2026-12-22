@@ -88,6 +88,7 @@ from mapgen.sim.jaxmotor import (
     PEEK,
     PIE_CORNER,
     SLACK,
+    STANCES,
     STAND_EYE_HEIGHT,
     IntentArrays,
     MotorState,
@@ -113,7 +114,6 @@ from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.map import LADDER_REACH
 from mapgen.sim.micromaps import JITTER, LADDER_SIZES, SPACING, MicroMap, micro_maps, split
 from mapgen.sim.movement import WALK_SPEED
-from mapgen.sim.policy import STANCES
 from mapgen.sim.ranges import RANGE_BUCKETS, RANGE_NAMES, fire_asked
 from mapgen.sim.regions import MAX_AREAS, RADIUS, SIGHT_GRID, Region, RegionSource, sample_regions
 from mapgen.sim.round_order import rounds_that_count
@@ -787,9 +787,11 @@ class Observation(NamedTuple):
     launcher_out: Any = None
     launcher_switching: Any = None
     # With `Level0Config.orders` (else None), the rest of what level 0 reads of itself under level 1
-    # (`mapgen.sim.level0io.Level0Input`): its velocity over the last step (3, units/s) and whether its stance is low.
+    # (`mapgen.sim.level0io.Level0Input`): its velocity over the last step (3, units/s), whether its stance is low and
+    # whether it lies down.
     velocity: Any = None
     crouched: Any = None
+    prone: Any = None
     # With `Level0Config.falling` (else None): the learner's own health as a share of a full health, in [0, 1].
     health: Any = None
 
@@ -823,6 +825,7 @@ def level0_input(obs: Observation) -> level0io.Level0Input:
         armour_seen=obs.armour_seen,
         next_link=obs.next_link,
         lookahead=obs.lookahead,
+        prone=obs.prone,
     )
 
 
@@ -1815,6 +1818,7 @@ class OwnState(NamedTuple):
     weapon_wait: Any = None
     weapon: Any = None  # the stat vector of its own weapon (None without `episode_loadout`)
     crouched: Any = None  # its stance is low (None without `orders`)
+    prone: Any = None  # it lies down (None without `orders`)
     armour_class: Any = None  # its own armour class (an index; None without `own_armour`)
     weight: Any = None  # its carried weight over the maximum (None without `Level0Config.own_weight`)
 
@@ -1957,6 +1961,7 @@ def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
             else jnp.maximum(learner.weapon_ready_at - state.time, 0.0).astype(jnp.float32),
             weapon=state.loadout_weapon,
             crouched=None if state.order is None else is_crouched(learner),
+            prone=None if state.order is None else is_prone(learner),
             armour_class=None
             if state.own_armour_class is None
             else jax.nn.one_hot(state.own_armour_class, len(level0loadout.ARMOUR_CLASSES), dtype=jnp.float32),
@@ -2091,6 +2096,7 @@ def observe(known: Knowledge, host: HostView) -> Observation:
         lookahead=ground.lookahead,
         velocity=None if ground.order is None else own.velocity,
         crouched=own.crouched,
+        prone=own.prone,
     )
 
 

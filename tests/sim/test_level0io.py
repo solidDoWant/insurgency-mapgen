@@ -12,13 +12,15 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import fingerprint, level0env, level0order, rays, weapon_stats
+from mapgen.sim import fingerprint, level0env, level0order, rays, trainer, weapon_stats
 from mapgen.sim.level0env import Level0Config, Observation, reset, scripted_policy, step
 from mapgen.sim.level0hook import Level0Hook, Level0Input, learned_intents, learner_input, level0_features
 from mapgen.sim.level0io import (
     ACTION,
+    CHOICES,
     GAUSSIAN,
     HIT_BOX_CAP,
+    JUMP,
     LEAN_CHOICES,
     LOOKAHEAD_FEATURES,
     MOVE_SCALE,
@@ -101,7 +103,7 @@ def test_the_order_input_drops_the_route_the_knobs_and_the_targets_velocity() ->
 
 
 # The columns of the ordered target: after the velocity, the view, the three flags and the ammunition estimate.
-TARGET_COLUMNS = slice(9, 9 + TARGET_FEATURES)
+TARGET_COLUMNS = slice(10, 10 + TARGET_FEATURES)
 AIM_COLUMNS = slice(TARGET_COLUMNS.stop, TARGET_COLUMNS.stop + VIEW_ERROR_FEATURES)
 
 
@@ -289,12 +291,53 @@ def test_an_order_checkpoint_of_the_old_layout_reads_retrain(tmp_path: Path) -> 
     assert verdict == fingerprint.Verdict("retrain", ("order_interface",))
 
 
+def test_the_reserved_jump_is_never_chosen_and_costs_the_policy_nothing() -> None:
+    config = TrainConfig(orders=True, hidden=8)
+    net, params = level0_net(config), initial_params(level0_net(config), config)
+    x = jax.random.normal(jax.random.key(3), (16, trainer.feature_count(orders=True)))
+
+    def choices(p: Any) -> Any:
+        out: Any = net.apply(p, x)
+        return out[1]
+
+    logits = choices(params)
+    others = jnp.delete(logits, JUMP, axis=-1)
+    drawn = jax.random.bernoulli(jax.random.key(4), jax.nn.sigmoid(logits), (500, *logits.shape))
+    assert not bool(drawn[..., JUMP].any())
+    zeros = jnp.zeros((16, GAUSSIAN + CHOICES))
+    without = jnp.zeros((16, GAUSSIAN + CHOICES - 1))
+    mean, log_std = jnp.zeros((16, GAUSSIAN)), jnp.zeros(GAUSSIAN)
+    np.testing.assert_array_equal(
+        trainer._log_prob(mean, logits, log_std, zeros), trainer._log_prob(mean, others, log_std, without)
+    )
+    assert float(trainer._entropy(logits, log_std)) == pytest.approx(float(trainer._entropy(others, log_std)), abs=1e-6)
+    grads = jax.grad(lambda p: choices(p).sum() + trainer._entropy(choices(p), log_std))(params)
+    # The layer of the move and the view may have as many outputs, but the choices give it no gradient.
+    kernels = [leaf for leaf in jax.tree.leaves(grads) if leaf.ndim == 2 and leaf.shape[1] == CHOICES and leaf.any()]
+    assert len(kernels) == 1
+    assert not np.asarray(kernels[0])[:, JUMP].any()
+    assert np.isfinite(np.asarray(kernels[0])).all()
+    assert np.asarray(kernels[0])[:, 0].any()
+
+
+def test_the_input_says_in_both_worlds_that_the_bot_lies_down() -> None:
+    state, _ = _moving(ORDERED)
+    order = state.order._replace(prone=jnp.arange(ORDERED.batch) % 2 == 0, crouch=jnp.zeros(ORDERED.batch, jnp.bool_))
+    result = step(state._replace(order=order), level0env.idle_intents(ORDERED.batch))
+    own = _hook_input(result.state, result.observation)
+    assert np.asarray(result.observation.prone).tolist() == [True, False] * 2
+    np.testing.assert_array_equal(np.asarray(own.prone), np.asarray(result.observation.prone))
+    read = np.asarray(level0_features(own, result.state.order))
+    upright = np.asarray(level0_features(own._replace(prone=jnp.zeros(4, jnp.bool_)), result.state.order))
+    assert np.argwhere(read != upright).tolist() == [[0, 6], [2, 6]]
+
+
 def _input_and_decode(config: Level0Config) -> bytes:
     """What the trainer reads of moving bots, and the intents it decodes from one fixed set of actions."""
     _, obs = _moving(config)
     action = jax.random.uniform(jax.random.key(9), (config.batch, ACTION), minval=-1.0, maxval=1.5)
     # Choice values on both sides of the decode's threshold, and close to it.
-    action = action.at[:, GAUSSIAN:].set(jnp.linspace(0.3, 0.7, config.batch * 4).reshape(config.batch, 4))
+    action = action.at[:, GAUSSIAN:].set(jnp.linspace(0.3, 0.7, config.batch * CHOICES).reshape(-1, CHOICES))
     leaves = [features(obs, True), *jax.tree.leaves(to_intent(obs, action))]
     return b"".join(np.asarray(leaf).tobytes() for leaf in leaves)
 

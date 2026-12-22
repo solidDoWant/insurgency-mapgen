@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 from dataclasses import replace
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -12,7 +13,7 @@ import pytest
 
 from mapgen.sim import level0env, level0order, movementexam
 from mapgen.sim.jaxmotor import IntentArrays
-from mapgen.sim.level0env import Level0Config, Observation, scripted_policy, walking_policy
+from mapgen.sim.level0env import REACH_RADIUS, Level0Config, Observation, scripted_policy, walking_policy
 from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, RUN_SPEED, WALK_SPEED
 from tests.sim.test_movementexam import SEED, _maps, _stands_still
 
@@ -36,13 +37,22 @@ def _ignores_the_order(obs: Observation, key: jax.Array) -> IntentArrays:
 
 
 @functools.cache
+def _episodes(policy: object) -> list[dict[str, Any]]:
+    # Enough episodes for about 30 of each ordered gait.
+    config = movementexam.exam_config(TRAINING, _maps(), 192, holdout=True)
+    return movementexam.play(policy, config, SEED)  # type: ignore[arg-type]
+
+
+@functools.cache
 def _sit(policy: object) -> dict[str, float]:
-    return movementexam.sit(policy, replace(TRAINING, batch=64), SEED, _maps())  # type: ignore[arg-type]
+    return movementexam.scores(_episodes(policy))
 
 
 def test_a_policy_that_follows_the_order_holds_its_speed_and_stance() -> None:
     scores = _sit(_follows_the_order)
-    assert scores["speed_held"] >= 0.8
+    for gait in movementexam.GAITS:
+        # A sprint speeds up for the first half second and ends in one or two seconds, or slows down in the bends.
+        assert scores[f"speed_held_{gait}"] >= (0.4 if gait == "stand_sprint" else 0.8), gait
     assert scores["stance_held"] >= 0.9
 
 
@@ -59,11 +69,19 @@ def test_the_motor_holds_the_ordered_speed_and_stance_whatever_the_policy_asks()
 def test_the_time_ratio_is_the_time_over_the_ideal_seconds_of_the_episodes_that_arrived() -> None:
     scores = _sit(_follows_the_order)
     # A bot that goes as ordered takes at most about the ideal time to come within reach of the goal, whatever the
-    # gait. The ideal walks the route's area centres, and the order's move point is in the next area, so the bot cuts
-    # the corners and can arrive sooner.
-    assert 0.7 <= scores["time_ratio"] <= 1.05
-    for gait in ("stand_walk", "stand_run", "crouch_walk", "crouch_run"):
-        assert 0.7 <= scores[f"time_ratio_{gait}"] <= 1.1
+    # gait. A route that turns back on itself passes near its goal before its end, so the bot can arrive much sooner.
+    assert scores["time_ratio"] <= 1.05
+    for gait in movementexam.GAITS:
+        assert scores[f"time_ratio_{gait}"] <= 1.1, gait
+    # But it never arrives sooner than the ordered speed takes over the straight way. Only flat ways are counted: the
+    # ideal measures a slope along its surface, and the motor goes at the ordered speed over the ground plan. Two steps
+    # are for the change of the stance, which starts at the speed of the old one.
+    walked = [e for e in _episodes(_follows_the_order) if e["reached"] and e["kind"] == "flat"]
+    timed = [e for e in walked if e["ideal_seconds"] > 2 * TRAINING.dt]
+    assert len(timed) > 20
+    for e in timed:
+        pace = (e["goal_distance"] - REACH_RADIUS) / e["ideal_seconds"]
+        assert e["time"] + 2 * TRAINING.dt >= (e["start_distance"] - REACH_RADIUS) / pace, e
     # A walk order met with a run request still takes the walk's time: the motor holds the ordered speed.
     assert _sit(_ignores_the_order)["time_ratio_stand_walk"] == pytest.approx(scores["time_ratio_stand_walk"], rel=0.1)
 

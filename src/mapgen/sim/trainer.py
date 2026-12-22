@@ -273,7 +273,8 @@ def feature_count(
 MOVE: Final = level0io.MOVE
 VIEW: Final = level0io.VIEW  # the yaw and pitch change of the tick, in units of `episode_record.VIEW_SCALE` degrees
 GAUSSIAN: Final = level0io.GAUSSIAN
-CHOICES: Final = level0io.CHOICES  # fire, peek, pie corner, side (set: right, clear: left); the reload is the order's
+# Fire, peek, pie corner, side (set: right, clear: left) and the reserved jump; the reload is the order's.
+CHOICES: Final = level0io.CHOICES
 ACTION: Final = level0io.ACTION
 # The choices after `ACTION` that a policy with `lean` on also makes: slide, lean left, lean right. The slide bit
 # comes first so the columns keep the place `to_intent` reads them from; the environment drops a slide unless the
@@ -880,7 +881,9 @@ def positional_bits(actions: IntentArrays) -> Any:
     """The choice bits of intents: fire, peek, pie corner, right side (the inverse of `to_intent`). The reload is not
     one: level 0 takes it from its order."""
     kinds = actions.primitive
-    columns = [actions.fire, kinds == PEEK, kinds == PIE_CORNER, actions.primitive_side > 0]
+    # The last one is the reserved jump, which no intent asks for.
+    no_jump = jnp.zeros_like(actions.fire)
+    columns = [actions.fire, kinds == PEEK, kinds == PIE_CORNER, actions.primitive_side > 0, no_jump]
     return jnp.stack(columns, axis=-1).astype(jnp.float32)
 
 
@@ -1023,7 +1026,7 @@ class Level0Net(linen.Module):
             x = jnp.concatenate([flat, encoded.reshape(*ring.shape[:-2], -1)], axis=-1)
         actor = self._head(x)
         mean = linen.Dense(GAUSSIAN)(actor)
-        logits = linen.Dense(CHOICES + self.extra_choices)(actor)
+        logits = level0io.with_reserved_off(linen.Dense(CHOICES + self.extra_choices)(actor))
         critic = self._head(x if context is None else jnp.concatenate([x, context], axis=-1))
         # Zero at the start, so a term the network has never been paid for is valued at 0, not at a random value.
         zeros = linen.initializers.zeros_init()

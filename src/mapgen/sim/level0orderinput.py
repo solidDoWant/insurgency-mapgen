@@ -24,7 +24,7 @@ from mapgen.sim.explosive_use import KINDS as THROW_KINDS
 from mapgen.sim.jaxmotor import FIRE_MODES, FIRE_WEAPON, NO_PRIMITIVE, PEEK, PIE_CORNER
 from mapgen.sim.level0order import PICKUP_NONE, Order, OrderContext, resolve
 from mapgen.sim.micromaps import SPACING
-from mapgen.sim.movement import RUN_SPEED, WALK_SPEED
+from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED, WALK_SPEED
 
 # The stages that sample orders, in the curriculum's order.
 STAGES: Final = ("movement", "turn", "static-fire", "track", "aim", "move-and-shoot", "positional")
@@ -38,7 +38,7 @@ HOLD_FIRE_SHARE: Final = 0.25
 # The seconds a primitive may hold its spot (the hold head's choices).
 PRIMITIVE_HOLDS: Final = (0.4, 1.0, 2.0, 4.0)
 HOLD_SCALE: Final = max(PRIMITIVE_HOLDS)
-# The speed head: walk, run, sprint. Sprint is reserved: no stage orders it yet.
+# The speed head: walk, run, sprint.
 SPEEDS: Final = ("walk", "run", "sprint")
 # Offsets reach the network in units of one micro-map spacing, as the move offset does.
 POINT_SCALE: Final = SPACING
@@ -46,14 +46,14 @@ PICKUP_STATES: Final = 4
 PRIMITIVES: Final = 4  # none, pie corner, peek, strafe shoot
 # The throw kinds the order may name: the explosives and the fire kinds.
 THROW_CHOICES: Final = len(THROW_KINDS) + len(FIRE_KINDS)
-# The columns: has a move point and its offset (4), the speed one-hot with none first (4), crouch and slide (2), has an
-# aim point and its offset (4), fire, the primitive one-hot (4), has a primitive point and its offset (4), its side and
-# hold (2), reload, the throw kind one-hot with none first, has a throw point and its offset (4), has a pickup and its
-# offset (4) and its state one-hot (4), and the fire mode one-hot with the weapon's own first (`FIRE_MODES`).
+# The columns: has a move point and its offset (4), the speed one-hot with none first (4), crouch, slide and prone (3),
+# has an aim point and its offset (4), fire, the primitive one-hot (4), has a primitive point and its offset (4), its
+# side and hold (2), reload, the throw kind one-hot with none first, has a throw point and its offset (4), has a pickup
+# and its offset (4) and its state one-hot (4), and the fire mode one-hot with the weapon's own first (`FIRE_MODES`).
 ORDER_FEATURES: Final = (
     4
     + (1 + len(SPEEDS))
-    + 2
+    + 3
     + 4
     + 1
     + PRIMITIVES
@@ -92,6 +92,13 @@ def _fire_mode_of(order: Order) -> Any:
     return jnp.asarray(order.fire_mode)
 
 
+def _prone_of(order: Order) -> Any:
+    """Whether the order asks for prone, as a number; an order that does not say asks for none."""
+    if order.prone is None:
+        return jnp.zeros_like(jnp.asarray(order.crouch), jnp.float32)
+    return jnp.asarray(order.prone, jnp.float32)
+
+
 def order_features(order: Order, position: Any, throw_point: Any = None) -> Any:
     """The `ORDER_FEATURES` numbers of `order` for a bot at `position` (leading axes allowed). `throw_point` is the
     centre of the order's `throw_area`, which the throw goes to where the order names an area; an order with no area
@@ -105,6 +112,7 @@ def order_features(order: Order, position: Any, throw_point: Any = None) -> Any:
         _one_hot(speed_class(order.speed), 1 + len(SPEEDS)),
         jnp.asarray(order.crouch, jnp.float32)[..., None],
         jnp.asarray(order.slide, jnp.float32)[..., None],
+        _prone_of(order)[..., None],
         _offset(order.has_aim_point, order.aim_point, position),
         jnp.asarray(order.fire, jnp.float32)[..., None],
         _one_hot(order.primitive, PRIMITIVES),
@@ -158,6 +166,7 @@ def _blank(position: Any, key: Any) -> Order:
         throw_kind=jnp.int32(-1),
         throw_area=jnp.int32(-1),
         slide=jnp.bool_(False),
+        prone=jnp.bool_(False),
         primitive_hold=jnp.float32(0.0),
         has_pickup=jnp.bool_(False),
         pickup_point=zero,
@@ -192,6 +201,23 @@ def _gait(key: Any, order: Order) -> Order:
     return order._replace(speed=speed, crouch=jax.random.bernoulli(k_crouch))
 
 
+def _any_gait(key: Any, order: Order) -> Order:
+    """A walk, a run or a sprint by a fair draw. A sprint is standing; the others stand, crouch or crawl by a fair
+    draw."""
+    k_speed, k_stance = jax.random.split(key)
+    speed = jnp.asarray([WALK_SPEED, RUN_SPEED, SPRINT_SPEED], jnp.float32)[jax.random.randint(k_speed, (), 0, 3)]
+    stance = jnp.where(speed == SPRINT_SPEED, 0, jax.random.randint(k_stance, (), 0, 3))
+    return order._replace(speed=speed, crouch=stance == 1, prone=stance == 2)
+
+
+def _any_stance(key: Any, order: Order) -> Order:
+    """A walk or a run, and a stand, a crouch or a crawl, each by a fair draw: a sprint fires no round."""
+    k_prone = jax.random.fold_in(key, 1)
+    prone = jax.random.bernoulli(k_prone, 1.0 / 3.0)
+    order = _gait(key, order)
+    return order._replace(prone=prone, crouch=order.crouch & ~prone)
+
+
 def _firing(key: Any, order: Order) -> Order:
     """`order` with a fire mode drawn fairly among the weapon's own and the three modes: the motor fires in the
     weapon's own mode when the weapon lacks the one asked."""
@@ -199,10 +225,13 @@ def _firing(key: Any, order: Order) -> Order:
     return order._replace(fire_mode=mode.astype(jnp.int32))
 
 
+def _to_goal(key: Any, p: Placed) -> Order:
+    return _blank(p.position, key)._replace(has_move_point=jnp.bool_(True), move_point=p.goal)
+
+
 def _movement(key: Any, p: Placed) -> Order:
     """Go to the goal at a drawn gait; no aim and no fire."""
-    order = _blank(p.position, key)
-    return _gait(key, order._replace(has_move_point=jnp.bool_(True), move_point=p.goal))
+    return _any_gait(key, _to_goal(key, p))
 
 
 def _turn(key: Any, p: Placed) -> Order:
@@ -234,8 +263,8 @@ def _static_fire(key: Any, p: Placed) -> Order:
 
 
 def _aim(key: Any, p: Placed) -> Order:
-    """Go to the goal at a drawn gait, aiming at the target's area and firing."""
-    order = _firing(key, _movement(key, p))
+    """Go to the goal at a drawn gait and stance, aiming at the target's area and firing."""
+    order = _firing(key, _any_stance(key, _to_goal(key, p)))
     return order._replace(
         aim_at=jnp.int32(1), has_aim_point=jnp.bool_(True), aim_point=p.aim_point, fire=jnp.bool_(True)
     )

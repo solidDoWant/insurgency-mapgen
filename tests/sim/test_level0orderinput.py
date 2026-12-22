@@ -26,8 +26,8 @@ from mapgen.sim.jaxmotor import (
 )
 from mapgen.sim.level0env import Level0Config, reset
 from mapgen.sim.level0io import LOOKAHEAD_FEATURES, OWN_FEATURES
-from mapgen.sim.level0order import Order
-from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, RUN_SPEED, WALK_SPEED
+from mapgen.sim.level0order import Order, ordered_speed
+from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, PRONE_SPEED, RUN_SPEED, SPRINT_SPEED, WALK_SPEED
 from mapgen.sim.trainer import TrainConfig, feature_count, features
 from tests.sim.level0_shared import reset_shapes
 
@@ -75,14 +75,52 @@ def test_the_movement_stage_orders_a_move_to_the_goal_and_nothing_else() -> None
     assert not bool(np.any(order.fire | order.reload | order.has_aim_point | order.has_pickup))
     assert bool(np.all(order.primitive == NO_PRIMITIVE))
     assert bool(np.all(order.throw_kind == -1))
-    # A crouch turns a walk into a crouch walk and a run into a crouch run (the conflict rows).
-    standing = ~np.asarray(order.crouch)
-    assert set(np.asarray(order.speed)[standing].tolist()) == {
-        float(np.float32(WALK_SPEED)),
-        float(np.float32(RUN_SPEED)),
+    assert order.prone is not None
+    assert _gaits(order) == {
+        ("stand", WALK_SPEED),
+        ("stand", RUN_SPEED),
+        ("stand", SPRINT_SPEED),
+        # A crouch turns a walk into a crouch walk and a run into a crouch run (the conflict rows).
+        ("crouch", CROUCH_WALK_SPEED),
+        ("crouch", CROUCH_RUN_SPEED),
+        ("prone", WALK_SPEED),
+        ("prone", RUN_SPEED),
     }
-    assert set(np.asarray(order.speed)[~standing].tolist()) == {CROUCH_WALK_SPEED, CROUCH_RUN_SPEED}
-    assert set(np.asarray(order.crouch).tolist()) == {False, True}
+    # A third of the orders sprint; the rest stand, crouch and crawl in equal parts.
+    many = _sample("movement", 3000)
+    assert np.mean(many.speed == SPRINT_SPEED) == pytest.approx(1 / 3, abs=0.04)
+    assert np.mean(many.crouch) == pytest.approx(2 / 9, abs=0.04)
+    assert np.mean(many.prone) == pytest.approx(2 / 9, abs=0.04)
+
+
+def _gaits(order: Order) -> set[tuple[str, float]]:
+    stances = np.where(order.prone, "prone", np.where(order.crouch, "crouch", "stand"))
+    return {(str(stance), float(speed)) for stance, speed in zip(stances, np.asarray(order.speed), strict=True)}
+
+
+def test_an_order_to_shoot_never_sprints_and_a_peek_never_lies_down() -> None:
+    aim = _gaits(_sample("aim", 256))
+    assert {stance for stance, _ in aim} == {"stand", "crouch", "prone"}
+    assert max(speed for _, speed in aim) == RUN_SPEED
+    peek = _gaits(_sample("positional", 256))
+    assert {stance for stance, _ in peek} == {"stand", "crouch"}
+    assert max(speed for _, speed in peek) == RUN_SPEED
+
+
+def test_the_features_say_whether_the_order_asks_for_prone() -> None:
+    order = jax.tree.map(lambda leaf: leaf[0], _sample("movement", 4))._replace(prone=np.bool_(False))
+    out = [np.asarray(oi.order_features(order._replace(prone=p), jnp.zeros(3))) for p in (None, False, True)]
+    np.testing.assert_array_equal(out[0], out[1])
+    changed = np.flatnonzero(out[1] != out[2])
+    assert changed.tolist() == [10]
+    assert out[2][10] == 1.0
+
+
+def test_a_crawl_is_timed_at_the_prone_speed() -> None:
+    order = jax.tree.map(lambda leaf: leaf[0], _sample("movement", 4))
+    for speed in (WALK_SPEED, RUN_SPEED, np.nan):
+        asked = order._replace(speed=np.float32(speed), crouch=np.bool_(False), prone=np.bool_(True))
+        assert float(ordered_speed(asked)) == PRONE_SPEED
 
 
 def test_the_shooting_stages_draw_every_fire_mode_and_the_movement_stage_none() -> None:
@@ -189,9 +227,8 @@ def test_the_features_read_the_points_as_offsets_and_the_gait_as_a_one_hot() -> 
     np.testing.assert_allclose(out[:, 1:4] * oi.POINT_SCALE, goal - np.asarray(position), rtol=1e-5)
     speed_one_hot = out[:, 4:8]
     assert bool(np.all(speed_one_hot.sum(axis=1) == 1.0))
-    walking = np.asarray(order.speed) == np.float32(WALK_SPEED)
-    assert bool(np.all(speed_one_hot[walking, 1] == 1.0))
-    assert bool(np.all(speed_one_hot[~walking, 2] == 1.0))
+    speeds = np.asarray(order.speed)
+    np.testing.assert_array_equal(speed_one_hot.argmax(axis=1), 1 + (speeds > WALK_SPEED) + (speeds > RUN_SPEED))
 
 
 def test_a_speed_above_run_is_a_sprint_and_no_speed_is_none() -> None:

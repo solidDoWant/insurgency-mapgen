@@ -39,18 +39,19 @@ SPRINT: Final = 3  # as `level0orderinput.speed_class` counts
 ONE_SIDED: Final[dict[tuple[str, Any, str], str]] = {
     # The network's features do not hold it: level 0 passes the swap on to the gun.
     ("weapon_switch", True, HEADS): "#3932",
-    ("speed", SPRINT, HEADS): "#3934",
     # The grenade stage throws frag and smoke only. The launcher is off in every level-1 stage.
     ("throw_kind", KINDS.index("flash"), HEADS): "#3949",
     ("throw_kind", KINDS.index("launcher"), HEADS): "#3949",
     # The hold that level 1 picks does not reach level 0, which then reads a hold of 0.
     ("primitive_hold", 0.0, HEADS): "#3936",
     **{("primitive_hold", hold, TRAINING): "#3936" for hold in PRIMITIVE_HOLDS},
+    # No head orders a crawl.
+    ("prone", True, TRAINING): "#3933",
     # No head picks the fire mode.
     **{("fire_mode", mode, TRAINING): "#3937" for mode in (FIRE_AUTO, FIRE_SEMI, FIRE_BURST)},
 }
 # What both sides miss: no head orders it and no stage practises it. (field, value): the issue.
-NEITHER: Final = {("bipod", True): "#3937", ("prone", True): "#3933", ("has_pickup", True): "#3957"}
+NEITHER: Final = {("bipod", True): "#3937", ("has_pickup", True): "#3957"}
 SLOTS, ROWS = level1heads.SLOTS, 16
 
 

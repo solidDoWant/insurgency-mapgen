@@ -31,6 +31,13 @@ DT = 1 / 64
 FAR = [100000.0, 0.0, 0.0]
 
 
+def _golden() -> dict[str, float]:
+    """The measured numbers of the engine, by name."""
+    path = Path(__file__).parents[1] / "fixtures" / "engine_golden.json"
+    rows = json.loads(path.read_text(encoding="utf-8"))["values"]
+    return {row["name"]: row["expected"] for row in rows if isinstance(row.get("expected"), int | float)}
+
+
 def _theater(key: str) -> float:
     return float(theater_values.stock_value(theater_values.load(), "player", "player_settings", key))  # type: ignore[arg-type]
 
@@ -131,11 +138,14 @@ def _running() -> MotorState:
 
 
 def test_a_change_into_prone_at_a_full_run_covers_the_measured_way() -> None:
-    # The game's player ran at 170, pressed prone and held forward: 44.0 units in 0.48 s, and 54 units a second after.
+    # The game's player ran at 170, pressed prone and held forward.
+    golden = _golden()
     down = _walk(31 * DT, _running(), prone=jnp.bool_(True))
-    assert float(down.position[0]) == pytest.approx(44.0, abs=1.5)
+    assert float(down.position[0]) == pytest.approx(golden["movement.weapon_m4a1.prone.prone.distance"], abs=1.5)
     crawled = _walk(0.5, down, start=31 * DT, prone=jnp.bool_(True))
-    assert float(crawled.position[0] - down.position[0]) == pytest.approx(54.0 * 0.5, abs=0.5)
+    assert float(crawled.position[0] - down.position[0]) == pytest.approx(
+        golden["movement.weapon_m4a1.prone.prone.end_speed"] * 0.5, abs=0.5
+    )
 
 
 def test_the_top_speed_in_a_prone_change_follows_the_measured_ticks() -> None:
@@ -314,7 +324,9 @@ def test_a_crawl_lowers_the_weapon_and_the_trigger_stops_the_crawl() -> None:
     for i in range(17, 32):
         state = _step(state, i * DT, _intent(**SHOOTS, **MOVES))
         fired.append(bool(state.fired))
-    assert float(state.position[0]) == float(crawl.position[0]) > 0.0
+    assert float(crawl.position[0]) > 0.0
+    crawled = float(state.position[0] - crawl.position[0]) / (15 * DT)
+    assert crawled == pytest.approx(_golden()["held_attack.weapon_m4a1.crawl_speed"], abs=0.5)
     assert fired.index(True) == 12
     assert all(fired[12:])
 

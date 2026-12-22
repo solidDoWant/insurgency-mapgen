@@ -12,7 +12,15 @@ import numpy as np
 import pytest
 
 from mapgen.sim import kit_values, theater_reads, trainer, weightmotion
-from mapgen.sim.jaxmotor import NEVER, MotorState, idle_intents, motor_state, motor_step
+from mapgen.sim.jaxmotor import (
+    CROUCH_SECONDS,
+    NEVER,
+    PRONE_DOWN_SECONDS,
+    MotorState,
+    idle_intents,
+    motor_state,
+    motor_step,
+)
 from mapgen.sim.level0env import LEARNER, Level0Config, reset, step
 from mapgen.sim.trainer import TrainConfig
 from tests.sim.test_hull_clip import _yard
@@ -61,7 +69,9 @@ def test_a_learner_keeps_moving_after_its_order_ends_and_a_heavy_one_stops_soone
 def _bot(weight: float, velocity: tuple[float, float] = (0.0, 0.0), **fields: Any) -> MotorState:
     walk = weightmotion.at_rest(RUN)._replace(velocity=jnp.asarray(velocity, jnp.float32))
     motion = jnp.asarray(weightmotion.curves_at(weight), jnp.float32)
-    return motor_state([0.0, 0.0, 0.0], 0.0)._replace(walk=walk, motion=motion, **fields)
+    # No aim error: a bot that aims walks by its view, and an error turns the view.
+    state = motor_state([0.0, 0.0, 0.0], 0.0)._replace(walk=walk, motion=motion, aim_spread=jnp.float32(0.0))
+    return state._replace(**fields)
 
 
 def _to(point: tuple[float, float], speed: float = RUN, **fields: Any) -> Any:
@@ -187,7 +197,7 @@ def test_a_bot_that_slows_down_after_a_sprint_can_raise_its_weapon() -> None:
     assert float(slowing.sprint_time) == 0.0
 
 
-def test_a_running_bot_that_goes_prone_slows_to_the_crawl_over_the_change() -> None:
+def test_a_running_bot_that_goes_prone_follows_the_top_speed_of_the_change() -> None:
     stance = {
         "stance": jnp.int32(0),
         "stance_until": jnp.float32(NEVER),
@@ -197,10 +207,13 @@ def test_a_running_bot_that_goes_prone_slows_to_the_crawl_over_the_change() -> N
     dt = 1 / 64
     states = _play(_bot(60.0, (RUN, 0.0), **stance), _to(FAR, prone=jnp.bool_(True)), 40, dt=dt)
     speeds = _velocities(states)[:, 0]
-    # The change from standing takes 30 ticks: the limit falls in a straight line from 170 to 54.
-    assert speeds[14] == pytest.approx((RUN + 54.0) / 2, abs=4.0)
-    assert (np.diff(speeds[:30]) < 0.0).all()
-    assert speeds[31] == pytest.approx(54.0, rel=1e-3)
+    # The change goes through a crouch: the limit falls to the crouched speed at once and to the crawl at the start of
+    # the second part, and rises again toward the end of each part (measured by tick in the engine).
+    crouched, down = round(CROUCH_SECONDS / dt), round((PRONE_DOWN_SECONDS or 0.0) / dt)
+    assert speeds[0] == pytest.approx(108.0, abs=0.5)
+    assert speeds[crouched] == pytest.approx(54.0, abs=0.5)
+    assert speeds[down - 1] > 60.0
+    assert speeds[down + 1] == pytest.approx(54.0, rel=1e-3)
     # With no order to move, friction alone stops it: the change does not.
     idle = _play(_bot(60.0, (RUN, 0.0), **stance), IDLE._replace(prone=jnp.bool_(True)), 1, dt=dt)[0]
     assert 100.0 < _velocities([idle])[0][0] < RUN

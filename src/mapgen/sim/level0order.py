@@ -30,14 +30,14 @@ from mapgen.sim.guns import DRAW_SECONDS
 from mapgen.sim.jaxdrops import PICKUP_RANGE
 from mapgen.sim.jaxmotor import FIRE_BURST, FIRE_SEMI, NO_PRIMITIVE, SLACK, SLIDE_MIN_SPRINT, IntentArrays
 from mapgen.sim.limits import SPRINT_ABOVE
-from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, RUN_SPEED, WALK_SPEED
+from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, PRONE_SPEED, RUN_SPEED, WALK_SPEED
 
 KEPT, CHANGED, DROPPED = 0, 1, 2
 # The conflict table's rows, and "no row" at index 0. The table is sized for the rows the launcher work will
 # need, so a network that reads the row vector keeps its width: the first 29 are the order's heads, the next is a
 # launcher switch with a fire or a reload, and the next five are held (a flag-less "-" row each) for the pairs a
 # launcher adds at level 1: a switch with a throw, a sprint, a pickup, a primitive, and a launcher shot with a
-# reload under way. Row 36 is a crouch with a ladder ahead.
+# reload under way. Row 36 is a crouch or a crawl with a ladder ahead.
 ROWS: Final = 36
 ROW_WIDTH: Final = ROWS + 1
 # The pickup's state, as level 0 reports it.
@@ -134,13 +134,14 @@ def sprint_just_released(now: Any, sprinted_at: Any) -> Any:
 
 def ordered_speed(order: Order) -> Any:
     """The ground speed the order asks for, in the ordered stance: the order's speed (a standing run when it names
-    none), and when crouched a crouch walk at or under the walk speed, else a crouch run. A sprint stays above
-    `RUN_SPEED`. It is the speed `time` is graded against, so it is the same for a resolved order (row 2 gives
-    the crouch gaits) as for the raw one."""
+    none), when crouched a crouch walk at or under the walk speed, else a crouch run, and when prone the crawl. A
+    sprint stays above `RUN_SPEED`. It is the speed `time` is graded against, so it is the same for a resolved order
+    (row 2 gives the crouch gaits) as for the raw one."""
     named = jnp.isfinite(order.speed)
     speed = jnp.where(named, order.speed, RUN_SPEED)
     crouch_gait = jnp.where(named & (order.speed <= WALK_SPEED), CROUCH_WALK_SPEED, CROUCH_RUN_SPEED)
-    return jnp.where(order.crouch, crouch_gait, speed)
+    upright = jnp.where(order.crouch, crouch_gait, speed)
+    return upright if order.prone is None else jnp.where(order.prone, PRONE_SPEED, upright)
 
 
 def order_context(
@@ -547,12 +548,16 @@ row_31 = row_32 = row_33 = row_34 = row_35 = _unchanged
 
 
 def row_36(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
-    """Crouch + a ladder as the route's next link: the bot stands. Only a standing player gets on a ladder
-    (`level0env.climb_ladders`), so a bot that kept the crouch would wait in front of it for ever."""
+    """Crouch or prone + a ladder as the route's next link: the bot stands. Only a standing player gets on a ladder
+    (`level0env.climb_ladders`), so a bot that kept low would wait in front of it for ever."""
     if ctx.ladder_ahead is None:
         return order, jnp.asarray(KEPT)
-    applies = jnp.asarray(ctx.ladder_ahead) & order.crouch
-    return order._replace(crouch=_pick(applies, False, order.crouch)), _flag(applies, CHANGED)
+    prone = jnp.bool_(False) if order.prone is None else jnp.asarray(order.prone, jnp.bool_)
+    applies = jnp.asarray(ctx.ladder_ahead) & (order.crouch | prone)
+    order = order._replace(
+        crouch=_pick(applies, False, order.crouch), prone=None if order.prone is None else prone & ~applies
+    )
+    return order, _flag(applies, CHANGED)
 
 
 # The rows by number; index 0 ("no row") has none.

@@ -162,16 +162,16 @@ rows:
     source: theater
     value: "54 units/s (player `speed/speed_prone`)"
     implemented_at: [mapgen.sim.movement.PRONE_SPEED]
-    engine_check: none
+    engine_check: tests/sim/test_motor_prone.py::test_a_change_into_prone_at_a_full_run_covers_the_measured_way
     parity_case: crawl_distance
     used_by: [level0, level1, level2]
     owner: "#3933"
   - id: stance.prone.fire
     rule: A prone player that holds the trigger does not move. So it can fire, with or without a bipod.
-    source: engine
-    value: "A static read of the server library (`AllowPlayerMove`), not measured."
+    source: measured
+    value: "Measured: with attack and forward held, a prone player does not move. The server library says the same (`AllowPlayerMove`)."
     implemented_at: [mapgen.sim.jaxmotor.motor_step]
-    engine_check: none
+    engine_check: tests/sim/test_motor_prone.py::test_a_crawl_lowers_the_weapon_and_the_trigger_stops_the_crawl
     parity_case: prone_fire_distance
     used_by: [level0, level1, level2]
     owner: "#3933"
@@ -189,16 +189,16 @@ rows:
     source: engine
     value: "A static read of the server library (`CheckStance`). A prone player under a ceiling that a crouched body passes gets up to a crouch. If the present body does not fit either (a place inside a solid), the simulator lets the bot rise."
     implemented_at: [mapgen.sim.hullfield.body_fits]
-    engine_check: none
+    engine_check: tests/sim/test_stance_room.py::test_a_prone_bot_gets_up_as_far_as_the_ceiling_lets_it
     parity_case: low_ceiling_distance
     used_by: [movement, level0, level1, level2]
     owner: "#4246"
   - id: move.stamina
     rule: A sprint takes stamina and everything else gives it back, up to the maximum of the carried weight.
     source: theater
-    value: "2.5 a second both ways, maximum 120 (weight 60) to 40 (weight 640). The bar changes no speed and no shot in the simulator, so no environment carries it. Jump and damage costs are not modelled."
+    value: "2.5 a second both ways, maximum 120 (weight 60) to 40 (weight 640). An empty bar neither ends nor slows a sprint: a static read of the server library (`CINSPlayer::CanSprint` does not read the stamina), and the theater sets no curve that slows a sprint by it. In the game low stamina adds recoil and sway, which the simulator does not play. So the bar changes nothing in the simulator, and no environment carries it. Jump and damage costs are not modelled."
     implemented_at: [mapgen.sim.stamina.step]
-    engine_check: none
+    engine_check: tests/sim/test_motor_stamina.py::test_a_long_sprint_empties_the_bar_and_goes_on
     parity_case: none
     used_by: []
     owner: "#3934"

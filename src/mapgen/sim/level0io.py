@@ -37,14 +37,19 @@ from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.micromaps import SPACING
 
 # The output of a level-0 network: the move as an offset of the bot (x, y, z in `MOVE_SCALE` units), the view
-# change (yaw and pitch in `VIEW_SCALE` degrees), then the choices fire, peek, pie corner and side (set: right, clear:
-# left). There is no reload choice: level 0 reloads when its order says so (level 1 decides when). A network with lean
+# change (yaw and pitch in `VIEW_SCALE` degrees), then the choices fire, peek, pie corner, side (set: right, clear:
+# left) and jump. The jump is reserved: nothing plays it yet, and the network never chooses it (`with_reserved_off`).
+# There is no reload choice: level 0 reloads when its order says so (level 1 decides when). A network with lean
 # on also gives `LEAN_CHOICES` (slide, lean left, lean right), and one with a launcher `SWITCH_CHOICES` after those
 # (launcher out: set). There is no crouch, gait or fire-mode output: the motor applies those from the order.
 MOVE: Final = 3
 VIEW: Final = 2
 GAUSSIAN: Final = MOVE + VIEW
-CHOICES: Final = 4
+CHOICES: Final = 5
+# The place of the jump among the choices.
+JUMP: Final = 4
+# The logit of a choice that is never taken: its chance, its entropy and its gradient are 0.
+NEVER_CHOSEN: Final = -1e9
 ACTION: Final = GAUSSIAN + CHOICES
 LEAN_CHOICES: Final = 3
 SWITCH_CHOICES: Final = 1
@@ -64,12 +69,13 @@ VIEW_ERROR_FEATURES: Final = 6
 HIT_BOX_CAP: Final = 4.0
 # The ordered target as the bot itself sees it: in sight, its offset in units of `MOVE_SCALE` and its view error.
 TARGET_FEATURES: Final = 1 + 3 + VIEW_ERROR_FEATURES
-# The columns of `level0_features` before the ray ring: velocity (3), view (2), crouched, reloading, weapon ready, the
-# ammunition estimate, the ordered target as seen and the view error of the order's aim point.
-OWN_FEATURES: Final = 3 + 2 + 3 + 1 + TARGET_FEATURES + VIEW_ERROR_FEATURES
+# The columns of `level0_features` before the ray ring: velocity (3), view (2), crouched, prone, reloading, weapon
+# ready, the ammunition estimate, the ordered target as seen and the view error of the order's aim point.
+OWN_FEATURES: Final = 3 + 2 + 4 + 1 + TARGET_FEATURES + VIEW_ERROR_FEATURES
 # The inputs of a level 0 that reads the next link of the order's route: 1 for a ladder (0 for a walk), then the link's
-# foot and its top as offsets from the bot in units of `MOVE_SCALE`.
-NEXT_LINK_FEATURES: Final = 1 + 3 + 3
+# foot and its top as offsets from the bot in units of `MOVE_SCALE`, then 1 when only a jump passes the link. That last
+# one is reserved: no map marks such a link yet, so it is always 0.
+NEXT_LINK_FEATURES: Final = 1 + 3 + 3 + 1
 # The inputs of every level 0 that takes orders about the route point after its move point: that point as an offset
 # from the bot in units of `MOVE_SCALE`, then 1 when the order has such a point (`has_next`; else every number is 0).
 LOOKAHEAD_FEATURES: Final = 3 + 1
@@ -118,6 +124,7 @@ class Level0Input(NamedTuple):
     # environment and the level-1 hook fill both from `see`.
     target_in_sight: Any = None
     target_seen: Any = None
+    prone: Any = False  # the bot lies down, or is on its way down or up
 
 
 # The sightings a bot keeps of its target: enough to look back the longest tracking lag in steps of a tick.
@@ -169,6 +176,11 @@ def _target_columns(own: Level0Input, order: Order) -> list[jax.Array]:
     return [jnp.where(seen, numbers, 0.0).astype(jnp.float32), aim.astype(jnp.float32)]
 
 
+def with_reserved_off(logits: Any) -> jax.Array:
+    """The choice logits (... x at least `CHOICES`) with the reserved jump never chosen."""
+    return jnp.asarray(logits).at[..., JUMP].set(NEVER_CHOSEN)
+
+
 def lookahead_input(position: Any, point: Any, has_next: Any) -> jax.Array:
     """The `Level0Input.lookahead` of a bot at `position` whose order goes on, after its move point, to `point`: the
     offset to it in units of `MOVE_SCALE`, then `has_next`. With `has_next` clear (the order has no further point)
@@ -190,7 +202,13 @@ def next_link_input(position: Any, here: Any, there: Any, ends: Any, has_next: A
     foot = jnp.where(ladder[..., None], ends[..., 0, :], here)
     top = jnp.where(ladder[..., None], ends[..., 1, :], there)
     link = jnp.concatenate(
-        [ladder[..., None].astype(jnp.float32), (foot - position) / MOVE_SCALE, (top - position) / MOVE_SCALE], axis=-1
+        [
+            ladder[..., None].astype(jnp.float32),
+            (foot - position) / MOVE_SCALE,
+            (top - position) / MOVE_SCALE,
+            jnp.zeros((*ladder.shape, 1), jnp.float32),
+        ],
+        axis=-1,
     )
     return jnp.where(jnp.asarray(has_next)[..., None], link, 0.0).astype(jnp.float32)
 
@@ -235,9 +253,11 @@ def level0_features(own: Level0Input, order: Order) -> jax.Array:
         raise ValueError("level 0's input needs the lookahead (level0io.lookahead_input)")
     rays = jnp.asarray(own.rays, jnp.float32)
     ring = jnp.swapaxes(rays, -1, -2).reshape(*rays.shape[:-2], -1)
-    flags = jnp.stack(
-        [jnp.asarray(own.crouched), jnp.asarray(own.reloading), jnp.asarray(own.weapon_ready)], axis=-1
-    ).astype(jnp.float32)
+    crouched = jnp.asarray(own.crouched)
+    prone = jnp.broadcast_to(jnp.asarray(own.prone), crouched.shape)
+    flags = jnp.stack([crouched, prone, jnp.asarray(own.reloading), jnp.asarray(own.weapon_ready)], axis=-1).astype(
+        jnp.float32
+    )
     parts = [
         jnp.asarray(own.velocity, jnp.float32) / MAX_SPEED,
         _bounded_view(own.view) / 180.0,
@@ -314,10 +334,12 @@ __all__ = [
     "ARMOUR_SEEN_FEATURES",
     "CHOICES",
     "GAUSSIAN",
+    "JUMP",
     "LAUNCHER_FEATURES",
     "LEAN_CHOICES",
     "LOOKAHEAD_FEATURES",
     "MOVE",
+    "NEVER_CHOSEN",
     "NEXT_LINK_FEATURES",
     "OWN_FEATURES",
     "OWN_WEAPON_FEATURES",
@@ -334,4 +356,5 @@ __all__ = [
     "next_link_input",
     "see",
     "view_error",
+    "with_reserved_off",
 ]
