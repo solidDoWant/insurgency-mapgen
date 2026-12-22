@@ -164,6 +164,7 @@ def test_one_utility_order_makes_each_member_throw_once_at_the_area() -> None:
 
 def test_a_launcher_order_in_a_stage_with_launchers_fires_a_round_that_flies() -> None:
     env = _env(ExplosiveFeatures(frag=True, smoke=True, launcher=True), kit=(("launcher", 1),))
+    without_resupply(env)
     area = _reachable_area(env)
     env.set_orders(_utility_orders(env, LAUNCHER + 1, area))
     for _ in range(4):
