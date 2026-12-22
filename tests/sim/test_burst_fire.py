@@ -14,7 +14,7 @@ from mapgen.sim import level0draw, level0guns, level0loadout, level0weapons, tra
 from mapgen.sim.constants import TICK
 from mapgen.sim.guns import Gun, table_row
 from mapgen.sim.jaxmotor import FIRE_AUTO, FIRE_BURST, FIRE_SEMI, FIRE_WEAPON
-from mapgen.sim.level0env import Level0Config, reset, scripted_policy, step
+from mapgen.sim.level0env import Level0Config, reset, scripted_policy, step, with_order
 
 CYCLE = 0.25
 DELAY = 0.6
@@ -215,7 +215,7 @@ def _fired(config: Level0Config, mode: int, steps: int = 20, trigger: Any = None
     fire bit of step `i` (held by default)."""
     state, obs = reset(jax.random.key(2), config)
     order = state.order._replace(fire_mode=jnp.full(config.batch, mode, jnp.int32))
-    state = state._replace(order=order)
+    state = with_order(state, order)
     total = 0
     for i in range(steps):
         intents = scripted_policy(obs, jax.random.key(i))

@@ -874,7 +874,7 @@ def _kicks_level0(stance: str) -> np.ndarray:
     pitches = []
     hold = idle_intents(KICK_EPISODES)._replace(fire=jnp.ones(KICK_EPISODES, jnp.bool_))
     for _ in range(STANCE_TICKS):
-        state = stepper(state._replace(order=order), hold).state
+        state = stepper(level0env.with_order(state, order), hold).state
         pitches.append(np.asarray(state.motors.pitch)[:, 0])
     return np.diff(np.stack(pitches), axis=0)
 
@@ -1054,7 +1054,7 @@ def pickup_level0(offset: Point) -> float:
     motors = motors._replace(
         yaw=motors.yaw.at[:, LEARNER].set(0.0), pitch=motors.pitch.at[:, LEARNER].set(_pickup_pitch(offset))
     )
-    state = state._replace(order=order, motors=motors, pickup_search=jnp.full(1, 10.0, jnp.float32))
+    state = level0env.with_order(state, order)._replace(motors=motors, pickup_search=jnp.full(1, 10.0, jnp.float32))
     return float(np.asarray(level0env.step(state, idle_intents(1)).state.picked)[0])
 
 

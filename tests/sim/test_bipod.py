@@ -24,7 +24,7 @@ from mapgen.sim.jaxmotor import (
     motor_state,
     motor_step,
 )
-from mapgen.sim.level0env import Level0Config, reset, step
+from mapgen.sim.level0env import Level0Config, reset, step, with_order
 from mapgen.sim.level0hook import Level0Hook, _order_of
 from mapgen.sim.level1env import Level1Env, _with_orders, carry_out_throw, no_orders
 from mapgen.sim.settings import DEFAULT_KNOBS
@@ -264,7 +264,7 @@ def test_a_bipod_learner_in_the_environment_deploys_and_takes_less_recoil() -> N
             aim_at=jnp.full(config.batch, -1, jnp.int32),
             has_aim_point=jnp.zeros(config.batch, jnp.bool_),
         )
-        now = state._replace(order=order)
+        now = with_order(state, order)
         turned = np.zeros(config.batch)
         deployed = np.zeros(config.batch, bool)
         for k in range(30):
@@ -452,7 +452,7 @@ def test_a_drawn_weapon_with_no_bipod_in_level_zero_does_not_deploy_when_it_goes
 
     def deploys(has: bool) -> bool:
         table = state.recoil_table._replace(has_bipod=jnp.full_like(state.recoil_table.has_bipod, has))
-        now = state._replace(order=order, recoil_table=table)
+        now = with_order(state, order)._replace(recoil_table=table)
         now = step(now, idle).state
         return bool(np.any(np.asarray(now.motors.bipod_stance)[:, 0] >= 0))
 

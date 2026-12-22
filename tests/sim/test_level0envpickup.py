@@ -40,7 +40,7 @@ def _placed(item_offset: tuple[float, float, float], *, search: float = 10.0, ha
     motors = motors._replace(
         yaw=motors.yaw.at[:, level0env.LEARNER].set(0.0), pitch=motors.pitch.at[:, level0env.LEARNER].set(pitch)
     )
-    return state._replace(order=order, motors=motors, pickup_search=jnp.full(2, search, jnp.float32))
+    return level0env.with_order(state, order)._replace(motors=motors, pickup_search=jnp.full(2, search, jnp.float32))
 
 
 def _reward(state: Level0State) -> np.ndarray:

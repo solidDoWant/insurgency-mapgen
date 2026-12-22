@@ -1882,6 +1882,11 @@ class HostView(NamedTuple):
     target_visible: Any
 
 
+def with_order(state: Level0State, order: level0order.Order) -> Level0State:
+    """`state` with `order` in force in every episode from the next step on, as if it had always been given."""
+    return state._replace(order=order, order_before=None if state.order_late is None else order)
+
+
 def order_in_force(state: Level0State) -> Any:
     """The order that has reached one episode's bot: `state.order`, or the one before it while the new one is on its
     way (`order_late`). The rewards grade `state.order`, the order as given."""
