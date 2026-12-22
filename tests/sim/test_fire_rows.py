@@ -19,7 +19,7 @@ from mapgen.sim.explosive_use import (
 )
 from mapgen.sim.fire import FireValues
 from mapgen.sim.jaxbatch import round_keys
-from mapgen.sim.level1env import Level1Config, Level1Env, Level1EnvError
+from mapgen.sim.level1env import Level1Config, Level1Env
 from mapgen.sim.level1learned import flat_input
 from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.observation_sources import LEVEL1 as SOURCES
@@ -102,10 +102,14 @@ def test_the_rows_are_absent_unless_switched_on_and_the_input_width_follows() ->
     assert flat_input(on.observation()).shape[-1] > flat_input(off.observation()).shape[-1]
 
 
-def test_the_rows_need_the_fire_switch() -> None:
+def test_the_rows_are_all_zero_in_a_stage_without_fire() -> None:
     config = Level1Config(stage=LEVEL1[0].stage, learners=2, opponents_count=2, rounds=2, fire_rows=True)
-    with pytest.raises(Level1EnvError):
-        Level1Env(_region_map(), config, 3, explosive_tables=_tables())
+    without = Level1Env(_region_map(), config, 3, explosive_tables=_tables()).observation()
+    burning = _env().observation()
+    for name in FIELDS:
+        rows = np.asarray(getattr(without, name))
+        assert not rows.any(), name
+        assert rows.shape[2:] == np.asarray(getattr(burning, name)).shape[2:], name
 
 
 def test_every_fire_row_has_a_perception_source() -> None:

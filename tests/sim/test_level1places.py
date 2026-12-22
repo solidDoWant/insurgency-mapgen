@@ -11,10 +11,10 @@ import numpy as np
 import pytest
 
 from mapgen.sim.curriculum import LEVEL1_MANY_V_MANY
-from mapgen.sim.level1env import LEARNER_TEAM, Level1Env
+from mapgen.sim.level1env import LEARNER_TEAM, Level1Config, Level1Env
 from mapgen.sim.level1exam import PolicyFactory, Task, scripted_benchmark
-from mapgen.sim.level1learned import network_input
-from mapgen.sim.level1places import ENEMY_ROWS, MATE_ROWS, at_trained_size, filled_places
+from mapgen.sim.level1learned import ENEMY_ROWS, MATE_ROWS, network_input
+from mapgen.sim.level1places import at_trained_size, filled_places
 from mapgen.sim.level1policy import Level1Policy
 from mapgen.sim.level1progress import play_round_set, progress_under_fire
 from mapgen.sim.level1route import GOAL, SAFE_HEIGHT, play_case, route_choice
@@ -119,10 +119,10 @@ def test_an_added_row_reads_as_a_player_dead_from_the_start_that_nobody_saw() ->
         np.testing.assert_array_equal(np.asarray(getattr(again, name))[:, 0], np.asarray(value)[:, 0], err_msg=name)
 
 
-def _network() -> PolicyFactory:
-    assert CONFIG.team_sizes() == (2, 3)
-    net = default_net(CONFIG)
-    return policy_factory(initial_params([_sim()], CONFIG, net, 1, None, _tables_for), net)
+def _network(config: Level1Config = CONFIG) -> PolicyFactory:
+    assert config.team_sizes() == (2, 3)
+    net = default_net(config)
+    return policy_factory(initial_params([_sim()], config, net, 1, None, _tables_for), net)
 
 
 def test_a_network_of_larger_teams_plays_the_progress_part() -> None:
@@ -140,3 +140,24 @@ def test_a_network_of_larger_teams_plays_the_route_part() -> None:
 def test_every_field_that_is_as_wide_as_a_team_is_filled() -> None:
     small, large = _env(2, 2).observation(LEARNER_TEAM), _env(2, 5).observation(LEARNER_TEAM)
     assert network_input(filled_places(small, 2, 5)).shape == network_input(large).shape
+
+
+def test_a_network_with_player_slots_gets_no_added_row_and_plays_the_progress_part() -> None:
+    config = replace(CONFIG, player_slots=4)
+    rows: set[tuple[int, int]] = set()
+    network = _network(config)
+
+    def counted(env: Level1Env, task: Any) -> Level1Policy:
+        play = network(env, task)
+
+        def act(obs: Any) -> Any:
+            rows.add((np.shape(obs.ally_mask)[2], np.shape(obs.enemy_known)[2]))
+            return play(obs)
+
+        return act
+
+    report = progress_under_fire(
+        counted, [_sim()], config, settings=ROUND_SERVER, games=4, seed=11, tables_for=_tables_for
+    )
+    assert report["urgency"]["1"]["rounds"] == 4
+    assert rows == {(2, 1)}

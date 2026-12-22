@@ -308,6 +308,8 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
             # The width of the conflict-row one-hot the own-state input holds when `level0_state` is on.
             **({"conflict_rows": level0order.ROW_WIDTH} if config.level0_state else {}),
             "team_sizes": list(config.team_sizes()),
+            # The rows of teammates and of enemies, where they are not the players of the stage.
+            **({"player_slots": config.player_slots} if config.player_slots else {}),
             "window_seconds": level1observations.WINDOW_SECONDS,
             "units": areafeatures.UNITS,
             "neighbour_scale": areafeatures.NEIGHBOUR_SCALE,

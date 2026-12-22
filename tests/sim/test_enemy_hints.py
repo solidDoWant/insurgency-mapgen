@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim.curriculum import LEVEL1
-from mapgen.sim.level1env import OPPONENT_TEAM, Level1Config, Level1Env, Level1EnvError
+from mapgen.sim.level1env import OPPONENT_TEAM, Level1Config, Level1Env
 from mapgen.sim.level1hints import NEVER_AGO, EnemyHints
 from mapgen.sim.level1learned import flat_input
 from tests.sim.test_level1env import _env, _region_map, _tables
@@ -213,18 +213,13 @@ def test_lives_without_team_counts_adds_no_input() -> None:
     assert env.observation().enemy_hint_age is None
 
 
-def test_lives_need_a_stage_with_respawns() -> None:
-    with pytest.raises(Level1EnvError):
-        Level1Env(
-            _region_map(),
-            Level1Config(
-                stage=LEVEL1[NO_RESPAWN_STAGE].stage,
-                learners=2,
-                opponents_count=2,
-                rounds=2,
-                episode_seconds=3.0,
-                respawn_lives=True,
-            ),
-            3,
-            explosive_tables=_tables(),
-        )
+def test_a_stage_without_respawns_shows_the_hints_of_a_server_that_gave_none() -> None:
+    # The first stage plays one against one, so the rows of the players need one number in both.
+    switches: dict[str, Any] = {"team_counts": True, "respawn_lives": True, "combat": False, "player_slots": 2}
+    without, lives = _env(NO_RESPAWN_STAGE, **switches), _env(RESPAWN_STAGE, **switches)
+    without.step(None)
+    obs = without.observation()
+    assert flat_input(obs).shape[-1] == flat_input(lives.observation()).shape[-1]
+    silent = EnemyHints.silent((1,))
+    for name, value in silent.items():
+        assert (np.asarray(getattr(obs, name)) == value).all(), name

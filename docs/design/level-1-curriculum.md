@@ -393,7 +393,7 @@ The pass rules are a minimum, not the stop. This is the owner's stage-completion
 - The result of a stage is its best hold-out checkpoint, not its last one. The next stage starts from that checkpoint.
 - The run folder records for each stage: passed or not, plateaued or not, the plateau window (its first and last checkpoint), whether the step cap was reached, and the best checkpoint.
 
-The mechanism is the shared curriculum definition of the level-0 work (#1595). The level-1 stages are declared in it with their switches and replay fields, but with no metric and no pass rule yet. The level-1 trainer runs one stage to its number of iterations (`mapgen.sim.level1run`). It has no plateau rule and does not move on to the next stage.
+The mechanism is the shared curriculum definition of the level-0 work (#1595). The level-1 stages are declared in it with their switches and replay fields, but with no metric and no pass rule yet. The level-1 trainer runs each stage to its number of iterations (`mapgen.sim.level1run`) and starts the next one from its last checkpoint (`mapgen.sim.level1handover`). It has no plateau rule and no exam between the stages yet, so it cannot choose the best checkpoint.
 
 ## Dashboard fields
 
