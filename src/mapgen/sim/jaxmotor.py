@@ -1389,6 +1389,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         sights = jnp.clip(sights + jnp.where(aims, change[0], -change[1]), 0.0, 1.0).astype(jnp.float32)
         # The top speed drops at once, not in step with the sights.
         speed = jnp.where(aims, sighted_speed(speed, intent.crouch, prone), speed)
+        # A sprint waits until they are down; the bot runs until then.
+        speed = jnp.where(jnp.asarray(state.sights) > SLACK, jnp.minimum(speed, RUN_SPEED), speed)
     if water is not None:
         speed, hip_speed = (slowed(jnp, each, water, intent.crouch, prone) for each in (speed, hip_speed))
     # A primitive runs at the run speed at most: a sprint lowers the weapon a peek needs.

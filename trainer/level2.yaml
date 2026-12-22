@@ -17,3 +17,5 @@ level2:
   # theater, with the armour in it, so `armour_classes` stays off.
   kit_stats: true
   drawn_kits: true
+  # Bots raise their sights to fire and to hold an angle.
+  sights: true

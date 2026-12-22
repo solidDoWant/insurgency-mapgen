@@ -53,7 +53,6 @@ from mapgen.sim import (
     kit_values,
     kits,
     level0recoil,
-    sights,
     theater_reads,
     theater_values,
     weapon_slots,
@@ -712,11 +711,9 @@ def _kit_values(values: Mapping[str, Any]) -> dict[str, Any]:
 
 def bot_recoil(weapon: str) -> level0recoil.RecoilTable:
     """The recoil of a weapon in the hands of one of the game's own bots, with the stance curves of an unloaded player.
-    These bots fire with their sights up at every range, which the table's factor of a deployed bipod stands for: they
-    deploy none."""
+    They deploy no bipod."""
     values = load()["weapons"][weapon]["values"]
-    table = level0recoil.table_of(weapon, {"weapons": {weapon: _kit_values(values)}}, weight=0.0)
-    return table._replace(bipod=np.float32(sights.kick(weapon, 0.0)))
+    return level0recoil.table_of(weapon, {"weapons": {weapon: _kit_values(values)}}, weight=0.0)
 
 
 def _recoil(values: Mapping[str, Any], weapon: str) -> dict[str, float]:

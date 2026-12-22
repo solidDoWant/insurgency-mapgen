@@ -259,6 +259,18 @@ def gait_fields(order: Order) -> dict[str, Any]:
     return {"speed": order.speed, "crouch": order.crouch, "fire_mode": order.fire_mode, "prone": order.prone, **asked}
 
 
+def sights_wanted(order: Order | IntentArrays) -> Any:
+    """Whether a bot that nobody tells about its sights raises them: it fires, or it holds an angle, with a view to
+    keep (a target, a point or a primitive) and no more than a walk under way. A sprint keeps them down. The one rule
+    for the scripted bots and for a level 1 that does not choose."""
+    low = order.crouch if order.prone is None else order.crouch | order.prone
+    sprints = ~low & (order.speed > SPRINT_ABOVE)
+    stands = ~order.has_move_point & (order.move_to < 0)
+    looks = (order.aim_at >= 0) | order.has_aim_point | (order.primitive != NO_PRIMITIVE)
+    holds = looks & (stands | low | (order.speed <= WALK_SPEED))
+    return (order.fire | holds) & ~sprints
+
+
 def may_walk(order: Order) -> Any:
     """Whether the order gives the bot somewhere to go: a move point, a primitive or an item to pick up. A bot whose
     order has none of them holds its position; its network's move output is not played."""

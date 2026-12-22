@@ -111,6 +111,15 @@ def test_what_forces_the_sights_down_and_what_leaves_them_up() -> None:
     assert float(_play(up, 1, start=3, crouch=UP)[-1].sights) == 1.0
 
 
+def test_a_sprint_starts_when_the_sights_are_down() -> None:
+    sprint = {**AHEAD, **_walks(FAR, 250.0)}
+    # Measured in the game: 0.2 s with the sights up before, the time they take to come down.
+    from_sights = _play(_play(_bot(), 23, **AHEAD, **_walks(FAR, 170.0))[-1], 6, start=23, **sprint)
+    from_hip = _play(_play(_bot(), 23, sights=~UP, **AHEAD, **_walks(FAR, 170.0))[-1], 6, start=23, **sprint)
+    fast = [[float(s.walk.run_limit) > 171.0 for s in states] for states in (from_sights, from_hip)]
+    assert fast == [[False, False, True, True, True, True], [True] * 6]
+
+
 def test_a_crouched_eye_rises_with_the_sights() -> None:
     crouched = _play(_bot(), 15, sights=~UP, crouch=UP)[-1]
     assert float(crouched.eye) == pytest.approx(44.0)

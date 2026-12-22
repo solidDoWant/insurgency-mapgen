@@ -211,6 +211,7 @@ from mapgen.sim.sight import (
 )
 from mapgen.sim.sightfield import CELL as SIGHT_CELL
 from mapgen.sim.sightfield import RISE, blast_grid_of, grid_of, solid_grid_of
+from mapgen.sim.sights import of as sights_of
 from mapgen.sim.spawnplaces import PLAYER_HEIGHT, PLAYER_WIDTH
 from mapgen.sim.weapon_slots import MAX_GUNS
 
@@ -2921,6 +2922,10 @@ class JaxEngagement:
             else (*(bullet_weapons or ()), *(name for name in secondary_weapons or () if name is not None))
         )
         self._punched, self._recoils = self._punch_tables(aim_punch, () if guns is None else self.gun_names)
+        aimed = [sights_of(name) for name in self.gun_names]
+        self._sights_seconds = jnp.asarray(
+            [(s.raise_seconds, s.lower_seconds) for s in aimed] or [(0.0, 0.0)], jnp.float32
+        )
         self.params = params
         self.reactions = None if reactions is None else tuple(float(v) for v in reactions)
         self.rate_scales = None if rate_scales is None else tuple(float(v) for v in rate_scales)
@@ -3377,6 +3382,7 @@ class JaxEngagement:
                 "gun_length": tables.length,
                 "gun_row": guns["kit"],
             }
+            core |= {"sights_seconds": self._sights_seconds[guns["kit"]]} if "sights_seconds" in core else {}
             on = core["siderail_order"] & (core["siderail_kind"] != weaponlights.NONE)
             core["siderail_on"] = on & core["alive"] & ~core["round_over"]
             after.update({_GUN + k: v for k, v in guns.items()})
@@ -3514,11 +3520,13 @@ class JaxEngagement:
         old = level0recoil.RecoilState(*(own[f"punch.{name}"] for name in level0recoil.RecoilState._fields))
         keys = jax.random.split(jax.random.fold_in(key, 3), len(self.weapons))
         crouched = core.get("crouched", jnp.zeros(len(self.weapons), jnp.bool_))
+        # Without the sights in play these bots stand for the game's, which fire with theirs up at every range.
+        up = core.get("sights", jnp.ones(len(self.weapons), jnp.float32))
         new, _ = jax.vmap(
-            lambda table, state, shots, k, down: level0recoil.after_shots(
-                table, state, shots, k, TICK, crouched=down, deployed=True
+            lambda table, state, shots, k, down, aimed: level0recoil.after_shots(
+                table, state, shots, k, TICK, crouched=down, aimed=aimed
             )
-        )(jax.tree.map(lambda leaf: leaf[core["gun_row"]], self._recoils), old, core["shots_fired"], keys, crouched)
+        )(jax.tree.map(lambda leaf: leaf[core["gun_row"]], self._recoils), old, core["shots_fired"], keys, crouched, up)
         fresh = level0recoil.initial(len(self.weapons))
         for name, value, start in zip(level0recoil.RecoilState._fields, new, fresh, strict=True):
             lives = core["alive"].reshape(-1, *(1,) * (value.ndim - 1))

@@ -29,4 +29,4 @@ def test_a_grenade_has_no_sights() -> None:
 
 @pytest.mark.parametrize(("weapon", "kick"), [("weapon_aks74u", 0.6), ("weapon_m249", 0.48), ("weapon_m1918bar", 1.0)])
 def test_a_stock_bots_kick_has_the_factor_of_its_weapons_sights(weapon: str, kick: float) -> None:
-    assert float(bot_recoil(weapon).bipod) == pytest.approx(kick)
+    assert float(bot_recoil(weapon).sights) == pytest.approx(kick)
