@@ -6,6 +6,7 @@ import copy
 import dataclasses
 import functools
 import math
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any, NamedTuple
 
@@ -19,6 +20,7 @@ from mapgen.sim import level0env
 from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.hullfield import GRAVITY, PAD, HullField, build_field
+from mapgen.sim.jaxbatch import step_traces
 from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.jaxmotor import (
     CROUCH_EYE_HEIGHT,
@@ -58,7 +60,6 @@ from mapgen.sim.level1env import OPPONENT_TEAM, Level0Plug, Level1Config, Level1
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED, WALK_SPEED
 from mapgen.sim.rays import RANGE, reach_samples, stance_heights
 from mapgen.sim.regions import Region, RegionSource
-from tests.sim.level1_shared import one_program_per_level0  # noqa: F401 - an autouse fixture
 from tests.sim.test_hull_clip import _yard
 from tests.sim.test_hullfield import _boxes
 from tests.sim.test_level1env import BSP, _config, _region_map, _source, _tables, no_action_batch
@@ -124,6 +125,74 @@ def test_a_frozen_level0_keeps_its_carry_and_passes_no_gradient_to_its_params() 
     assert float(jax.grad(loss)(params, True)["push"]) == 0.0
     _, carry = frozen_level0(_toy_level0, params)(jnp.int32(2), _own(), _order())
     assert int(carry) == 3
+
+
+def _push(value: Any = 2.0, dtype: Any = np.float32) -> dict[str, Any]:
+    return {"push": np.asarray(value, dtype)}
+
+
+def _pushes_twice(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
+    return _toy_level0({"push": 2 * params["push"]}, carry, own, order)
+
+
+def _wrapped(level0: Any, params: Any, **rules: bool) -> Any:
+    return frozen_level0(under_order_rules(level0, **rules), params)
+
+
+def test_a_level0_wrapped_twice_with_the_same_params_is_equal() -> None:
+    first, second = _wrapped(_toy_level0, _push()), _wrapped(_toy_level0, _push())
+    assert first == second
+    assert hash(first) == hash(second)
+    assert _wrapped(_toy_level0, None) == _wrapped(_toy_level0, None)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        pytest.param(lambda: _wrapped(_toy_level0, _push(np.nextafter(np.float32(2), np.float32(3)))), id="last bit"),
+        pytest.param(lambda: _wrapped(_toy_level0, _push(dtype=np.float16)), id="type"),
+        pytest.param(lambda: _wrapped(_toy_level0, {"push": _push()["push"][None]}), id="shape"),
+        pytest.param(lambda: _wrapped(_toy_level0, {"pull": _push()["push"]}), id="name"),
+        pytest.param(lambda: _wrapped(_toy_level0, jax.tree.map(jnp.asarray, _push())), id="device array"),
+        pytest.param(lambda: _wrapped(_toy_level0, None), id="no params"),
+        pytest.param(lambda: _wrapped(_pushes_twice, _push()), id="level 0"),
+        pytest.param(lambda: _wrapped(_toy_level0, _push(), allow_reload_sprint=True), id="order rules"),
+        pytest.param(lambda: frozen_level0(_toy_level0, _push()), id="no order rules"),
+    ],
+)
+def test_a_level0_wrapped_with_anything_else_is_not_equal(other: Callable[[], Any]) -> None:
+    assert _wrapped(_toy_level0, _push()) != other()
+
+
+def test_positive_and_negative_zero_params_are_not_equal() -> None:
+    assert _wrapped(_toy_level0, _push(0.0)) != _wrapped(_toy_level0, _push(-0.0))
+
+
+def test_a_weak_typed_param_is_not_equal_to_a_strong_typed_one_of_the_same_bytes() -> None:
+    weak, strong = jnp.asarray(2.0), jnp.float32(2.0)
+    assert (weak.weak_type, strong.weak_type) == (True, False)
+    assert weak.dtype == strong.dtype
+    assert _wrapped(_toy_level0, {"push": weak}) != _wrapped(_toy_level0, {"push": strong})
+
+
+@pytest.mark.parametrize("make", [lambda: float("2.0"), lambda: jax.random.key(3)], ids=["Python number", "random key"])
+def test_a_param_whose_bytes_are_not_read_equals_only_itself(make: Callable[[], Any]) -> None:
+    held = make()
+    frozen = _wrapped(_toy_level0, {"push": 2.0, "held": held})
+    out, _ = frozen_level0(_toy_level0, {"push": 2.0, "held": held})(jnp.int32(0), _own(), _order(0.0))
+    assert float(out.move_point[0]) == 2.0
+    assert frozen == _wrapped(_toy_level0, {"push": 2.0, "held": held})
+    assert frozen != _wrapped(_toy_level0, {"push": 2.0, "held": make()})
+
+
+def test_a_write_to_the_callers_params_changes_neither_a_frozen_level0_nor_what_it_equals() -> None:
+    params = _push()
+    frozen = frozen_level0(_toy_level0, params)
+    params["push"][...] = 5.0
+    out, _ = frozen(jnp.int32(0), _own(), _order(0.0))
+    assert float(out.move_point[0]) == 2.0
+    assert frozen == frozen_level0(_toy_level0, _push())
+    assert frozen != frozen_level0(_toy_level0, params)
 
 
 @pytest.mark.parametrize(
@@ -440,6 +509,27 @@ def _east_when_ordered(speed: float = RUN_SPEED) -> Level0:
         return out, carry
 
     return level0
+
+
+def _east_at_its_params(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
+    out, carry = _east_when_ordered()(None, carry, own, order)
+    return out._replace(speed=params["speed"]), carry
+
+
+def test_envs_share_the_steps_of_equal_params_and_play_other_params_as_they_are() -> None:
+    def moved(speed: float) -> tuple[float, int]:
+        before = step_traces()
+        plug = Level0Plug(_east_at_its_params, {"speed": jnp.float32(speed)})
+        start = _learner_xy(_play(plug, ticks=0))
+        return float(np.abs(_learner_xy(_play(plug, ticks=6)) - start).max()), step_traces() - before
+
+    run, _ = moved(RUN_SPEED)
+    again, traces = moved(RUN_SPEED)
+    walk, others = moved(WALK_SPEED)
+    assert again == run
+    assert traces == 0
+    assert others > 0
+    assert 0.0 < walk < run
 
 
 def test_a_run_order_covers_more_ground_than_a_walk_order() -> None:

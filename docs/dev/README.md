@@ -174,7 +174,7 @@ Each level-1 environment (`Level1Env`) compiles about eight programs for its tic
 - its hull field
 - its explosive tables
 
-So make these objects one time for each file, and put tests with the same config together. In a test file that gives a level 0 to its environments, import the fixture `one_program_per_level0` from `tests/sim/level1_shared.py`. Without this fixture, two environments never share a program.
+So make these objects one time for each file, and put tests with the same config together. The level 0 must be the same function in each environment, with the same parameters. A function that a test makes again for each environment compiles again.
 
 Do not keep an environment or a compiled function for the whole session: it keeps its programs in memory for files that do not need them.
 
