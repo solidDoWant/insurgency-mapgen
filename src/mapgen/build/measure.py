@@ -1056,6 +1056,8 @@ _UNCLASSED_STEPS = (
     # The weapon of a sprint_throw step is a throwable.
     "sprint_throw",
     "sprint_release_throw",
+    # An underbarrel_reload step names a rifle that the check may have asked for beside its class table.
+    "underbarrel_reload",
     # Launchers fire rounds, not bullets: the class table of the firearms does not list them.
     "launcher_fire",
     # A kit_change_at step names the old primary of mapgen_puppet_measure_kit_change_weapons, any primary.

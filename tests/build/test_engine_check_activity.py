@@ -46,6 +46,10 @@ SERVER = """
         run = "magazine"
     elif "mapgen_puppet_measure_fire_control" in cfg:
         run = "fire-control"
+    elif 'mapgen_puppet_measure_steps "sprint_release_throw"' in cfg:
+        run = "sprint-throw-1" if "weapon_m67" in cfg else "sprint-throw-2"
+    elif 'mapgen_puppet_measure_steps "underbarrel_reload"' in cfg:
+        run = "underbarrel"
     elif "mapgen_puppet_measure_grenades" in cfg:
         run = "grenade"
     elif "mapgen_puppet_measure_pickup " in cfg:

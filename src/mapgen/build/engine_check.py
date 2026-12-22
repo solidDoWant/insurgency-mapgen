@@ -31,6 +31,11 @@ play at the same time (a lane plays its runs one after the other):
 - ``magazine``: only when the check asks for it (``MagazineSequence``). One weapon plays a pattern of shots
   and reloads, once with no upgrade and once with each named upgrade; the run goes on the lane with the least
   planned time.
+- ``sprint-throw-1``, ``sprint-throw-2``, ... and ``underbarrel``: only when the check asks for them
+  (``ReloadPressWork``). A sprint-throw run plays the ``sprint_release_throw`` step of one throwable: the
+  step of a fire grenade takes minutes, so several in one run could outlast the worker's limit of a run. The
+  underbarrel run plays the ``underbarrel_reload`` step of every named rifle. Each goes on the lane with the
+  least planned time, after every other run.
 - ``ladder``, after ``grenade`` on its round server: the ladder, crouch, lean and hit-group steps (``LADDER_STEPS``),
   with the kit of ``aim_range_weapon``.
 - ``light``: one stock Insurgent bot (``LIGHT_BOTS``) and one puppet. In each lit room of the fixture, the
@@ -211,6 +216,17 @@ MAX_PATTERN_ROUNDS = 200
 # The pattern the engine check of partial magazines asks for: a tactical reload after 5 rounds, then
 # another after 10 more.
 DEFAULT_PATTERN = ("fire 5", "reload", "fire 10", "reload")
+# The steps a check can add with ``ReloadPressWork``: a throw pressed after a sprint, and the reload of an
+# underbarrel launcher; the runs they play in, and the most throwables a check names. The plugin does the
+# underbarrel step for the rifles of its UNDERBARREL_HOSTS only and skips another weapon without a word, so a
+# check refuses one.
+SPRINT_THROW_STEP = "sprint_release_throw"
+UNDERBARREL_STEP = "underbarrel_reload"
+RELOAD_PRESS_STEPS = (SPRINT_THROW_STEP, UNDERBARREL_STEP)
+SPRINT_THROW_RUN = "sprint-throw"
+UNDERBARREL_RUN = "underbarrel"
+MAX_SPRINT_THROWABLES = 8
+UNDERBARREL_HOSTS = ("weapon_akm", "weapon_enfield", "weapon_m16a4", "weapon_m4a1")
 _PATTERN_FIRE = re.compile(r"fire ([1-9][0-9]{0,2})")
 # Every run name a plan can hold; the build service serves only the files of these runs.
 RUN_NAMES = (
@@ -229,6 +245,8 @@ RUN_NAMES = (
     *(f"{LIGHT_RUN}-{number}" for number in range(2, MAX_LIGHT_RUNS + 1)),
     CACHE_ATTACKER_RUN,
     SUPPRESSION_RUN,
+    *(f"{SPRINT_THROW_RUN}-{number}" for number in range(1, MAX_SPRINT_THROWABLES + 1)),
+    UNDERBARREL_RUN,
 )
 # The plugin's last line of every run, the fire-control test's included, whether it passed or failed.
 MEASURE_END = "mapgen_puppet measure_done "
@@ -243,6 +261,9 @@ DAMAGE_SHOT_LINE = "mapgen_puppet measure damage_shot "
 LIGHT_LINE = "mapgen_puppet measure light "
 # The lines of the launcher step; a try watches its round for seconds and writes its shot line only at its end.
 LAUNCHER_LINE = "mapgen_puppet measure launcher_"
+# The line of one sprint_release_throw try; the step of a fire grenade waits for each fire to burn out, so it
+# runs longer than STEP_SECONDS.
+SPRINT_THROW_LINE = f"mapgen_puppet measure {SPRINT_THROW_STEP} "
 # Wall seconds a run may go without a step ending; at ``TIMESCALE`` that is 480 game seconds.
 STEP_SECONDS = 120.0
 # The plugin writes its measurement lines only to the game log; ``sv_logecho`` copies them to the console.
@@ -313,6 +334,12 @@ STEP_COST_SECONDS = {
     # Not yet measured: 5 tries, each a give, a settle of 2 game seconds, half a second standing and a
     # crouch and a stand of at most 3 game seconds each (about 1.5 when the eye settles at once).
     "stance": 6,
+    # Measured: the longest sprint_release_throw step (50 tries) of a frag or a stun grenade, 456 game
+    # seconds, and of a fire grenade, 1052, and the longest underbarrel_reload step of one rifle, 44, in
+    # rounds of the builder image over the timescale.
+    "sprint_release_throw": 114,
+    "sprint_release_throw_fire": 263,
+    "underbarrel_reload": 11,
 }
 # The reloads and the slide of a sniper or a shotgun take longer: they reload one round at a time.
 CLASS_SCALE = {"sniper": 1.4, "shotgun": 1.4}
@@ -408,15 +435,16 @@ class RunProgress:
 
     def read(self, line: str, now: float = 0.0) -> bool:
         """Note ``line``, read at clock reading ``now``; whether it shows progress: a step ended, or a
-        damage, light or launcher line was written (a step of a slow weapon, or of many light rounds, takes
-        longer than the step limit)."""
+        damage, light, launcher or sprint-throw line was written (a step of a slow weapon, of many light
+        rounds or of a fire grenade takes longer than the step limit)."""
         if PLUGIN_LINE not in line:
             return False
         self.last_line = line
         if self.first_at is None:
             self.first_at = now
         if STEP_END not in line:
-            return any(kind in line for kind in (DAMAGE_LINE, DAMAGE_SHOT_LINE, LIGHT_LINE, LAUNCHER_LINE))
+            kinds = (DAMAGE_LINE, DAMAGE_SHOT_LINE, LIGHT_LINE, LAUNCHER_LINE, SPRINT_THROW_LINE)
+            return any(kind in line for kind in kinds)
         self.last_step_at = now
         fields = dict(part.split("=", 1) for part in line.split(STEP_END, 1)[1].split() if "=" in part)
         self.step = f"{fields.get('name', '?')} weapon={fields.get('weapon', '?')} status={fields.get('status', '?')}"
@@ -592,6 +620,67 @@ class MagazineSequence:
         )
 
 
+@dataclass(frozen=True)
+class ReloadPressWork:
+    """The steps of ``RELOAD_PRESS_STEPS`` a check adds: ``grenades`` are the throwables of the
+    ``sprint_release_throw`` step and ``weapons`` the rifles of the ``underbarrel_reload`` step."""
+
+    steps: tuple[str, ...]
+    grenades: tuple[str, ...] = ()
+    weapons: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        unknown = [step for step in self.steps if step not in RELOAD_PRESS_STEPS]
+        if unknown:
+            raise EngineCheckError(f"unknown measure step {', '.join(unknown)}; the steps are {RELOAD_PRESS_STEPS}")
+        for step, what, names in (
+            (SPRINT_THROW_STEP, "grenades", self.grenades),
+            (UNDERBARREL_STEP, "weapons", self.weapons),
+        ):
+            if names and step not in self.steps:
+                raise EngineCheckError(f"measure {what} need the measure step {step}")
+            if step in self.steps and not names:
+                raise EngineCheckError(f"the measure step {step} needs measure {what}")
+        for listed in (self.steps, self.grenades, self.weapons):
+            if len(set(listed)) != len(listed):
+                raise EngineCheckError(f"a name is given twice: {list(listed)}")
+        for name in (*self.grenades, *self.weapons):
+            check_weapon_name(name)
+        if len(self.grenades) > MAX_SPRINT_THROWABLES:
+            raise EngineCheckError(f"a check takes at most {MAX_SPRINT_THROWABLES} grenades: {len(self.grenades)}")
+        others = [name for name in self.weapons if name not in UNDERBARREL_HOSTS]
+        if others:
+            raise EngineCheckError(
+                f"no underbarrel launcher is known for {', '.join(others)}; the rifles are {UNDERBARREL_HOSTS}"
+            )
+
+    def check_theater(self, weapons: Sequence[str]) -> None:
+        """Raise ``EngineCheckError`` when the theater the server plays, with these weapon names, lacks a
+        named grenade or rifle: each of its tries would fail after minutes of play."""
+        known = {name.lower() for name in weapons}
+        unknown = [name for name in (*self.grenades, *self.weapons) if name.lower() not in known]
+        if unknown:
+            raise EngineCheckError(f"{', '.join(unknown)}: not in the theater the server plays")
+
+    def runs(self) -> list[EngineRun]:
+        """One sprint-throw run for each grenade by name, then the underbarrel run of every rifle."""
+        planned = [
+            (f"{SPRINT_THROW_RUN}-{number}", SPRINT_THROW_STEP, "mapgen_puppet_measure_grenades", grenade)
+            for number, grenade in enumerate(sorted(self.grenades), start=1)
+        ]
+        if self.weapons:
+            rifles = ",".join(sorted(self.weapons))
+            planned.append((UNDERBARREL_RUN, UNDERBARREL_STEP, "mapgen_puppet_measure_weapons", rifles))
+        return [
+            EngineRun(
+                name=name,
+                puppets=MEASURE_PUPPETS,
+                convars=(("mapgen_puppet_measure", "1"), ("mapgen_puppet_measure_steps", step), (setting, value)),
+            )
+            for name, step, setting, value in planned
+        ]
+
+
 def _damage_runs(work: DamageWork) -> list[EngineRun]:
     """The damage runs of :func:`damage_groups`, numbered from 1."""
     runs = []
@@ -678,6 +767,7 @@ def plan(
     *,
     cache: bool = False,
     burst: bool = False,
+    reload_press: ReloadPressWork | None = None,
 ) -> list[list[EngineRun]]:
     """The lanes of one check; each lane is a list of runs played one after the other.
 
@@ -686,7 +776,8 @@ def plan(
     ``damage`` adds the damage runs and ``magazine`` the magazine run, each put on the lane with the least
     planned time so far. ``light_rounds`` sets the rounds of light tries; ``None`` keeps the plugin's
     ``LIGHT_DEFAULT_ROUNDS``. ``cache`` adds the two cache runs after the light runs. ``burst`` adds the burst
-    run of every weapon of the table (the lane with the least planned time takes it).
+    run of every weapon of the table (the lane with the least planned time takes it). ``reload_press`` adds
+    the sprint-throw and underbarrel runs last, each on the lane with the least planned time so far.
     """
     names = check_weapons(weapons)
     light = _light_runs(light_rounds)
@@ -767,6 +858,9 @@ def plan(
     if magazine is not None:
         shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons, damage), n))
         lanes[shortest].append(magazine.run())
+    for run in reload_press.runs() if reload_press is not None else []:
+        shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons, damage), n))
+        lanes[shortest].append(run)
     return lanes
 
 
@@ -864,6 +958,12 @@ def planned_seconds(lane: Sequence[EngineRun], weapons: Mapping[str, str], damag
         elif run.name == MAGAZINE_RUN:
             upgrades = [name for name in convars["mapgen_puppet_measure_sequence_upgrades"].split(",") if name]
             total += (1 + len(upgrades)) * STEP_COST_SECONDS[MAGAZINE_STEP]
+        elif run.name.startswith(f"{SPRINT_THROW_RUN}-"):
+            fire = convars["mapgen_puppet_measure_grenades"] in FIRE_THROWABLES
+            total += STEP_COST_SECONDS["sprint_release_throw_fire" if fire else SPRINT_THROW_STEP]
+        elif run.name == UNDERBARREL_RUN:
+            rifles = convars["mapgen_puppet_measure_weapons"].split(",")
+            total += len(rifles) * STEP_COST_SECONDS[UNDERBARREL_STEP]
         elif run.name == LADDER_RUN:
             total += sum(STEP_COST_SECONDS[step] for step in LADDER_STEPS)
         else:

@@ -333,6 +333,11 @@ class EngineCheckOptions(pydantic.BaseModel):
     cache: bool = False
     # Add the burst run: the spread of the rounds of a held trigger at each wall of the aim-distance test.
     burst: bool = False
+    # Add the runs of these measurement steps (``ec.RELOAD_PRESS_STEPS``), with the throwables of the
+    # sprint_release_throw step and the rifles of the underbarrel_reload step.
+    measure_steps: list[str] = pydantic.Field(default_factory=list)
+    measure_grenades: list[str] = pydantic.Field(default_factory=list)
+    measure_weapons: list[str] = pydantic.Field(default_factory=list)
 
     @pydantic.field_validator("damage_armour")
     @classmethod
@@ -363,6 +368,14 @@ class EngineCheckOptions(pydantic.BaseModel):
         for name in ("damage_armour", "damage_weapons", "damage_distances", "damage_shots"):
             if getattr(self, name) and not self.damage:
                 raise ValueError(f"{name} needs damage")
+        return self
+
+    @pydantic.model_validator(mode="after")
+    def _valid_measure_steps(self) -> EngineCheckOptions:
+        try:
+            ec.ReloadPressWork(tuple(self.measure_steps), tuple(self.measure_grenades), tuple(self.measure_weapons))
+        except ec.EngineCheckError as error:
+            raise ValueError(f"measure_steps: {error}") from error
         return self
 
     @pydantic.field_validator("theater")
@@ -785,6 +798,9 @@ async def _post_engine_check(request: web.Request) -> web.Response:
         stored["cache"] = True
     if options.burst:
         stored["burst"] = True
+    for name in ("measure_steps", "measure_grenades", "measure_weapons"):
+        if getattr(options, name):
+            stored[name] = getattr(options, name)
     (folder / REQUEST_FILE).write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")
     check = EngineCheckInput(
         build_id=build_id,
@@ -802,6 +818,9 @@ async def _post_engine_check(request: web.Request) -> web.Response:
         light_rounds=options.light_rounds,
         cache=options.cache,
         burst=options.burst,
+        measure_steps=options.measure_steps,
+        measure_grenades=options.measure_grenades,
+        measure_weapons=options.measure_weapons,
         option_keys=sorted(options.model_fields_set),
         gateway_builder_tag=builder_tag(os.environ),
     )
