@@ -25,7 +25,9 @@ limits come from the thirteen stock maps (`docs/dev/sim-trainer.md`, Region expo
 
 from __future__ import annotations
 
+import platform
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any, Final
 
 import numpy as np
@@ -50,6 +52,18 @@ LIMITS: Final = {"in_solid": 0.18, "no_floor": 0.01, "off_by_reach": 0.01}
 # community maps with ladders (24 %), rounded up.
 LADDER_DEFECT_LIMIT: Final = 0.5
 CHECKS: Final = ("no_floor", "in_solid", "off_by_step", "off_by_reach")
+
+
+def processor_name() -> str:
+    """The model of this machine's processor. Two processors round the last digits of a map file in different ways, so
+    a map is compared byte for byte only on the kind that built it."""
+    try:
+        for line in Path("/proc/cpuinfo").read_text(encoding="utf-8").splitlines():
+            if line.startswith("model name"):
+                return line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    return platform.processor() or platform.machine()
 
 
 def check_export(sim: SimMap, mesh: CollisionMesh, unknown_classes: Mapping[str, int]) -> dict[str, Any]:
@@ -130,4 +144,4 @@ def failures(report: Mapping[str, Any]) -> list[str]:
     return reasons
 
 
-__all__ = ["CHECKS", "LIMITS", "SCHEMA", "VERSION", "check_export", "failures"]
+__all__ = ["CHECKS", "LIMITS", "SCHEMA", "VERSION", "check_export", "failures", "processor_name"]

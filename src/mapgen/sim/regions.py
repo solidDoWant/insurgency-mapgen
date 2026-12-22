@@ -1042,7 +1042,7 @@ def _export_one(
     (bytes) this process has held."""
     from mapgen.geometry.collision import unknown_brush_classes  # noqa: PLC0415 - only the export reads the BSP
     from mapgen.model.bsp_file import open_bsp  # noqa: PLC0415
-    from mapgen.sim.export_check import check_export, failures  # noqa: PLC0415 - it imports this module
+    from mapgen.sim.export_check import check_export, failures, processor_name  # noqa: PLC0415 - it imports this module
 
     seconds: list[tuple[str, float]] = []
     began = time.monotonic()
@@ -1060,6 +1060,7 @@ def _export_one(
     if sim.map_name != name:
         raise RegionError(f"the simulator map of {name!r} is named {sim.map_name!r}")
     report = check_export(sim, mesh, unknown_brush_classes(open_bsp(bsp)))
+    report["built_on"] = processor_name()
     lap("export check")
     out.mkdir(parents=True, exist_ok=True)
     map_path = write_sim_map(sim, out)

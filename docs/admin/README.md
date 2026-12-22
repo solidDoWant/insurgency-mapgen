@@ -52,6 +52,8 @@ The command exports several maps at the same time, one process for each map. `--
 
 For each map the command also writes `<map>.simmap.simsrc.json`: hashes of the BSP, of the nav and of the code that builds a map. A training run, `mapgen sim play`, `mapgen sim bench` and `mapgen sim map3d` refuse a folder that other code wrote, or that has no such file. The error names the command that writes it again. For a look at an old folder, `sim play`, `sim bench` and `sim map3d` take `--allow-stale-export`. Training has no such option.
 
+The same code gives slightly different files on two kinds of processor. On `embassy_coop`, built on an Intel and on an AMD server, all links and their times were the same. 16 of 1,079,383 mesh points were in another order, the corners of 2 areas differed by 0.00002 units, and 4 of 8.8 million sight pairs differed. So compare two exports byte for byte only if the same kind of processor built both. `built_on` in `<map>.simcheck.json` names it.
+
 Do not commit or publish this folder. Its files come from game content.
 
 To export a map that is not in the corpus (for example a community map), give the path of its BSP with `--map`:
