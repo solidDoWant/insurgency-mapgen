@@ -127,9 +127,6 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         "open: no input of the network reads it": ("recent_fire",),
         "open: the C4 and the IED": ("stage.features.explosives.c4",),
         "open: the slide": ("stage.features.slide",),
-        "open: the level-2 maps are loaded without their ladders and low surfaces": (
-            *("stage.features.climbs.ladders", "stage.features.climbs.surfaces"),
-        ),
     },
 }
 
