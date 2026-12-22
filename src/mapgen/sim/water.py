@@ -32,6 +32,8 @@ DEEP_DEPTH: Final = 42.0
 SPEED_FRACTION: Final = 0.72
 
 LEAST_BOXES: Final = 8
+# The places on the way from an area's centre to its side at which a map file's walk times read the depth.
+WATER_SAMPLES: Final = 8
 
 
 def boxes(maps: Sequence[Sequence[Box]]) -> np.ndarray[Any, Any]:
@@ -76,12 +78,9 @@ def slowed(xp: Any, speed: Any, over_feet: Any, crouched: Any, prone: Any = Fals
     return xp.where(prone, speed, swum)
 
 
-def running_fraction(water: Sequence[Box], position: Any, run_speed: float) -> float:
-    """The share of `run_speed` a running player keeps at `position`."""
-    if not water:
-        return 1.0
-    over = float(depth(np, boxes([water])[0], np.asarray(position, np.float32)))
-    return float(slowed(np, run_speed, over, False)) / run_speed
+def wet_speed(water: Sequence[Box], position: Any, speed: float, crouched: bool = False) -> Any:
+    """What the water at each `position` (... x 3) leaves of the `speed` of a player."""
+    return slowed(np, speed, depth(np, boxes([water])[0], np.asarray(position)), crouched)
 
 
-__all__ = ["Box", "batch_table", "boxes", "depth", "running_fraction", "slowed", "touching"]
+__all__ = ["WATER_SAMPLES", "Box", "batch_table", "boxes", "depth", "slowed", "touching", "wet_speed"]

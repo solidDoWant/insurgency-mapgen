@@ -46,7 +46,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 import networkx as nx
 import numpy as np
@@ -72,7 +72,7 @@ from mapgen.model.bsp_entities import merge_script_entities, read_bsp_entities
 from mapgen.model.bsp_file import open_bsp
 from mapgen.model.exposure import CROUCH_EYE_HEIGHT
 from mapgen.model.mapscript import read_map_script
-from mapgen.model.nav import AreaAttribute, NavMesh, Vec3, read_nav
+from mapgen.model.nav import AreaAttribute, NavArea, NavMesh, Vec3, read_nav
 from mapgen.model.navgraph import (
     GRAVITY,
     JUMP_PENALTY,
@@ -89,7 +89,7 @@ from mapgen.sim.builderhash import running_builder
 from mapgen.sim.fog import FogController, FogVolume, area_fog_volume, read_fog
 from mapgen.sim.lighting import LightSource, area_lighting
 from mapgen.sim.movement import RUN_SPEED, area_speed
-from mapgen.sim.water import Box, running_fraction
+from mapgen.sim.water import WATER_SAMPLES, Box, touching, wet_speed
 
 if TYPE_CHECKING:
     from mapgen.sim.hullfield import HullField
@@ -793,15 +793,34 @@ def with_lighting(sim: SimMap, bsp: BSP, mesh: CollisionMesh) -> SimMap:
 
 
 def with_water(sim: SimMap, water: Sequence[Box]) -> SimMap:
-    """A copy that holds the water of the map. The walks, jumps and drops through it take longer: each edge keeps its
-    distance and runs at the mean of the speeds at the centres of its two areas."""
-    keeps = {a.id: running_fraction(water, a.center, RUN_SPEED) for a in sim.areas}
+    """A copy that holds the water of the map. The walks, jumps and drops through it take longer: a player goes from the
+    centre of one area to the middle of the side that it shares with the next, and on to that one's centre, and is
+    slowed by the depth at each of `WATER_SAMPLES` places of both ways. The time of a jump or a fall itself stays."""
+    from mapgen.sim.hullroutes import _plane_height  # noqa: PLC0415 - it imports this module
+
+    corners = {a.id: np.asarray(a.corners, np.float64) for a in sim.areas}
+    near = {a.id: touching(water, corners[a.id].min(axis=0), corners[a.id].max(axis=0)) for a in sim.areas}
+    areas = {a.id: a for a in sim.areas}
+    parts = (np.arange(WATER_SAMPLES) + 0.5)[:, None] / WATER_SAMPLES
+
+    def longer(area: SimArea, x: float, y: float) -> float:
+        """The seconds that the water adds between the centre of `area` and the point (x, y) of its side."""
+        if not near[area.id]:
+            return 0.0
+        centre = np.asarray(area.center)
+        way = np.array([x, y, _plane_height(corners[area.id], x, y)]) - centre
+        speed = area_speed(cast(NavArea, area))  # it reads the attributes, which both kinds of area have
+        crouched = bool(area.attributes & AreaAttribute.CROUCH)
+        speeds = wet_speed(near[area.id], centre + parts * way, speed, crouched)
+        return math.hypot(way[0], way[1]) * float((1.0 / speeds - 1.0 / speed).mean())
 
     def wet(edge: SimEdge) -> SimEdge:
-        if edge.kind == "ladder":
+        if edge.kind == "ladder" or edge.source not in areas or edge.target not in areas:
             return edge
-        share = (keeps.get(edge.source, 1.0) + keeps.get(edge.target, 1.0)) / 2.0
-        return edge if share == 1.0 else replace(edge, seconds=edge.seconds / share)
+        a, b = corners[edge.source][:, :2], corners[edge.target][:, :2]
+        x, y = (np.maximum(a.min(axis=0), b.min(axis=0)) + np.minimum(a.max(axis=0), b.max(axis=0))) / 2.0
+        extra = sum(longer(areas[i], float(x), float(y)) for i in (edge.source, edge.target))
+        return replace(edge, seconds=edge.seconds + extra) if extra else edge
 
     edges = tuple(wet(e) for e in sim.edges)
     return replace(sim, water=tuple(water), edges=edges)
