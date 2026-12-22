@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+from dataclasses import replace
 from typing import Any
 
 import jax.numpy as jnp
@@ -35,7 +36,9 @@ SHORT, LONG = 0.8, 1.4
 def _region(ids: tuple[int, ...]) -> SimMap:
     n = len(ids)
     region = Region("fixture", ids[0], ids, np.zeros((n, 3), np.float32), ((),) * n, np.eye(n, dtype=np.bool_))
-    return region_sim_map(_source(), region)
+    # Without the links the export infers: with them, the larger region's edges fall in the next bucket.
+    source = _source()
+    return region_sim_map(replace(source, edges=tuple(e for e in source.edges if not e.inferred)), region)
 
 
 @functools.cache
