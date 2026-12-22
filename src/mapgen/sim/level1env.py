@@ -406,8 +406,10 @@ def _draws(*parts: int) -> np.random.Generator:
 
 
 def _call_draws(seed: int, tick: int, shape: tuple[int, ...]) -> np.ndarray[Any, Any]:
-    """2 x `shape` (rounds first): the uniform draws of the callouts of the sightings that begin at `tick`."""
-    return np.stack([_draws(seed, 5, tick, part).random(shape) for part in range(2)])
+    """5 x `shape` (rounds first): the draws of the callouts of the sightings that begin at `tick`: two uniform ones,
+    for the chance and the delay, and three normal ones, for the error of the called places on each axis."""
+    chances = [_draws(seed, 5, tick, part).random(shape) for part in range(2)]
+    return np.stack(chances + [_draws(seed, 5, tick, part).standard_normal(shape) for part in range(2, 5)])
 
 
 def sample_episode(config: Level1Config, seed: int, bots: int) -> Level1Episode:
@@ -1562,6 +1564,8 @@ class Level1Env:
         self._called_look = np.full_like(self._callouts, NEVER)
         self._looks = np.zeros((*self._callouts.shape, shape[1]), np.bool_)
         self._places = np.zeros((*self._callouts.shape, 3), np.float32)
+        # D x R x P x 3: how far the places of each callout are off.
+        self._called_error = np.zeros((*self._callouts.shape, 3), np.float32)
         # R x P x P and R x P x P x 3: the newest look at each agent that each agent's callouts have told its team.
         self._told_tick = np.full((*shape, shape[1]), NEVER, np.int32)
         self._told_position = np.zeros((*shape, shape[1], 3), np.float32)
@@ -2085,24 +2089,26 @@ class Level1Env:
     def _call_out(self, tick: int, sees: np.ndarray[Any, Any], call: np.ndarray[Any, Any]) -> None:
         """Note when each sighting of this tick (R x P) reaches the team. A sighting, from when an enemy comes into
         sight until none is in sight, is told with the chance `callout_chance`, and each of its moments arrives
-        `callout_delay` plus or minus `callout_jitter` later. `call` (2 x R x P) holds the sighting's two draws."""
+        `callout_delay` plus or minus `callout_jitter` later. `call` (5 x R x P) holds the sighting's
+        draws (`_call_draws`). All places that one sighting tells are off by the same error."""
         skills = self.config.team_skills
         rounds, players = np.nonzero(sees & (call[0] < skills.callout_chance))
         delays = skills.callout_delay + skills.callout_jitter * (2.0 * call[1, rounds, players] - 1.0)
         due = tick + np.rint(delays / TICK).astype(np.int64)
         self._callouts[due % len(self._callouts), rounds, players] = due
         self._called_look[due % len(self._callouts), rounds, players] = tick
+        self._called_error[due % len(self._callouts), rounds, players] = skills.mark_noise * call[2:, rounds, players].T
 
     def _hear_callouts(self, tick: int) -> None:
-        """Give each team what the callouts that arrive at `tick` tell: who the caller saw at its look, and where."""
+        """Give each team what the callouts that arrive at `tick` tell: who the caller saw at its look, and about
+        where."""
         rounds, players = np.nonzero(self._callouts[tick % len(self._callouts)] == tick)
         look = self._called_look[tick % len(self._callouts), rounds, players]
         slot = look % len(self._callouts)
         newer = self._looks[slot, rounds, players] & (look[:, None] > self._told_tick[rounds, players])
         self._told_tick[rounds, players] = np.where(newer, look[:, None], self._told_tick[rounds, players])
-        self._told_position[rounds, players] = np.where(
-            newer[..., None], self._places[slot, rounds], self._told_position[rounds, players]
-        )
+        places = self._places[slot, rounds] + self._called_error[tick % len(self._callouts), rounds, players][:, None]
+        self._told_position[rounds, players] = np.where(newer[..., None], places, self._told_position[rounds, players])
 
     def _called_sightings(self, players: np.ndarray[Any, Any], now: int) -> np.ndarray[Any, Any]:
         """R x L: whether a sighting that each teammate called out reaches the others now."""
@@ -2689,10 +2695,10 @@ class Level1Env:
         heard_where = np.where(own[..., None], where[:, None], told_where[:, None])
         where = np.take_along_axis(heard_where, teller[:, :, None, :, None], axis=2)[:, :, 0]
         in_sight = (tick == now) & (last == tick)
+        by_callout = teller != np.arange(count)[None, :, None]
         order = np.argsort(-last, axis=-1, kind="stable")
-        last = np.take_along_axis(last, order, axis=-1)
         where = np.take_along_axis(where, order[..., None], axis=2)
-        in_sight = np.take_along_axis(in_sight, order, axis=-1)
+        last, in_sight, by_callout = (np.take_along_axis(x, order, axis=-1) for x in (last, in_sight, by_callout))
         known = last != NEVER
         position = np.asarray(self.batch.state["positions"])[:, players]
         relative = np.where(known[..., None], where - position[:, :, None, :], 0.0)
@@ -2726,14 +2732,15 @@ class Level1Env:
             relative = np.where(known[..., None], relative + error, 0.0)
         uncertainty = {}
         if noise is not None:
-            uncertainty = {"enemy_uncertainty": to_device(np.where(known, sd, 0.0).astype(np.float32))}
-        own_seen = np.take_along_axis(tick != NEVER, order, axis=-1)
+            # The error of a called place is already in it (`_hear_callouts`); the bot knows how large it can be.
+            size = np.hypot(sd, np.where(by_callout, self.config.team_skills.mark_noise, 0.0))
+            uncertainty = {"enemy_uncertainty": to_device(np.where(known, size, 0.0).astype(np.float32))}
         return {
             **uncertainty,
             "order": order,
             "enemies": enemies,
             "players": players,
-            "own_seen": own_seen,
+            "own_seen": np.take_along_axis(tick != NEVER, order, axis=-1),
             "enemy_position": to_device(relative.astype(np.float32)),
             "enemy_seen_ago": to_device(ago.astype(np.float32)),
             "enemy_known": to_device(known),
