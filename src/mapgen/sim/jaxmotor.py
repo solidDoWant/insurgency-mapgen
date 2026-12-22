@@ -827,7 +827,7 @@ def slide_seconds(seconds: Any) -> Any:
 
 
 def slide_curve(state: MotorState) -> tuple[Any, Any]:
-    """The `weightmotion.SLIDE_SPEED` and `SLIDE_SECONDS` of the bot's kit; without weight motion, the measured slide's."""
+    """The `weightmotion.SLIDE_SPEED` and `SLIDE_SECONDS` of the bot's kit, or those of the measured slide."""
     if state.walk is None:
         return SLIDE_THEATER_SPEED, SLIDE_THEATER_SECONDS
     return state.motion[3], state.motion[4]
