@@ -57,7 +57,8 @@ def stages_for(config: TrainConfig) -> tuple[StageDeclaration, ...]:
     return tuple(
         replace(s, step_cap=caps.get(s.name, s.step_cap))
         for s in (
-            movement_stage(True) if s.name == LEVEL0_MOVEMENT.name and config.ladder_training else s for s in CURRICULUM
+            movement_stage(config.ladder_training, config.falling) if s.name == LEVEL0_MOVEMENT.name else s
+            for s in CURRICULUM
         )
     )
 

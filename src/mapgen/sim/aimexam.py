@@ -518,6 +518,18 @@ def map_fallback_counts(seed: int, config: Level0Config) -> dict[str, float]:
     return dict(sorted(total.items()))
 
 
+def of_kind(played: Rollout, kind: str) -> int:
+    """How many episodes of `played` have a target of `kind`: a map with no floor high or low enough plays an episode
+    asked to be above or below with a target on the bot's level (`with_kinds`)."""
+    seen = played.observations
+    height = np.asarray(seen.target_position[0] - seen.position[0])[:, 2]
+    if kind == "above":
+        return int((height >= VERTICAL_GAP).sum())
+    if kind == "below":
+        return int((height <= -VERTICAL_GAP).sum())
+    return len(height)
+
+
 def kind_scores(
     policy: Policy,
     config: Level0Config,
@@ -535,7 +547,8 @@ def kind_scores(
         played = rollout(jax.random.key(seed), config, policy, kinds)
         setups = reset_counted(jax.random.split(jax.random.key(seed))[0], config, kinds)[2]
         pooled.extend(ranges.from_rollout(played, config.dt, setups.fell))
-        each.append({**aim_scores(played, config), **level0env.setup_totals(setups)})
+        counted = {"episodes": float(of_kind(played, name))}
+        each.append({**aim_scores(played, config), **level0env.setup_totals(setups), **counted})
         for key, count in level0env.fallbacks_by_map(setups, config).items():
             by_map[key] = by_map.get(key, 0.0) + count
     mean = {key: float(np.mean([e[key] for e in each])) for key in each[0]}
