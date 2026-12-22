@@ -2824,7 +2824,12 @@ class JaxEngagement:
                 key=jax.random.fold_in(key, 2),
                 noise=self.ammo_noise,
                 # A switch ends the old gun's reload in this tick: the press was not for the new gun.
-                reload_request=jnp.asarray(core.get("reload_request", False)) & (held["kind"] == NO_RELOAD),
+                # Nor was it for a gun the bot does not know yet: in the first tick no gun has a size, and a bot that
+                # respawns in this tick asked for its old gun.
+                reload_request=jnp.asarray(core.get("reload_request", False))
+                & (held["kind"] == NO_RELOAD)
+                & (core["magazine_size"] > 0)
+                & ~reborn,
                 auto_reload=False if self.level0_guns else core.get("auto_reload", True),
                 dry_reload=not self.level0_guns,
                 burst=core.get("fire_burst", False),

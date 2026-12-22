@@ -63,7 +63,7 @@ def test_a_stock_bot_with_nobody_in_sight_reloads_at_the_games_number_of_rounds(
 
 def _rounds_from_empty(env: Any, seconds: float, commander: Any = None) -> tuple[list[int], list[int]]:
     """Empty every gun and play `seconds`: the most rounds that each gun held at the end of a tick, and how many reloads
-    each bot began. Nobody can die."""
+    each bot began, without those of a gun that it had shot dry again. Nobody can die."""
     batch = env.batch
     engagement = next(i for i, h in enumerate(batch.hooks) if isinstance(h, JaxEngagement))
     own = batch.hook_state[engagement]
@@ -76,8 +76,9 @@ def _rounds_from_empty(env: Any, seconds: float, commander: Any = None) -> tuple
     for _ in range(round(seconds / TICK)):
         batch.step()
         now = np.asarray(batch.hook_state[engagement]["gun_kind"]) != 0
-        began, busy = began + (now & ~busy), now
-        most = np.maximum(most, np.asarray(batch.hook_state[engagement]["gun_clip"]))
+        clip = np.asarray(batch.hook_state[engagement]["gun_clip"])
+        began, busy = began + (now & ~busy & ((most == 0) | (clip > 0))), now
+        most = np.maximum(most, clip)
     return most[0].tolist(), began[0].tolist()
 
 
@@ -91,6 +92,33 @@ def test_every_dry_gun_of_a_level2_round_is_full_after_one_reload(stock: bool) -
     size = np.asarray(env.batch.state["magazine_size"])[0]
     assert (np.asarray(most) >= size - 1).all()
     assert began == [1] * 4
+
+
+@pytest.mark.parametrize("stock", [False, True])
+def test_no_full_gun_reloads_at_the_start_of_a_round_or_after_a_respawn(stock: bool) -> None:
+    config = Level2Config(stage=LEVEL2_STAGES[1], attackers=2, defenders=2, rounds=1, stock_defenders=stock)
+    env = Level2Env(load_sim_map(BSP), config, 5)
+    batch = env.batch
+    engagement = next(i for i, h in enumerate(batch.hooks) if isinstance(h, JaxEngagement))
+    batch.state["health"] = np.full_like(np.asarray(batch.state["health"]), 1e6)
+
+    def busy() -> list[bool]:
+        return (np.asarray(batch.hook_state[engagement]["gun_kind"])[0] != 0).tolist()
+
+    env.play(scripted_commander(env.sim_map), seconds=TICK)
+    seen = [busy()]
+    for _ in range(3):
+        batch.step()
+        seen.append(busy())
+    assert not np.any(seen)
+    # Everyone dies with an empty gun and comes back with a full one.
+    batch.state["respawns"] = np.asarray(batch.state["respawns"]) + 1
+    batch.state["ammo_estimate"] = np.zeros_like(np.asarray(batch.state["ammo_estimate"]))
+    seen = []
+    for _ in range(3):
+        batch.step()
+        seen.append(busy())
+    assert not np.any(seen)
 
 
 @pytest.mark.parametrize("heads", [False, True])
