@@ -7,7 +7,6 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 import numpy as np
-import pytest
 
 from mapgen.sim import level0io, level0loadout, trainer, weapon_stats
 from mapgen.sim.level0env import _observe, map_episodes, reset
@@ -15,16 +14,9 @@ from mapgen.sim.trainer import TrainConfig
 from tests.sim.test_level0_episode_loadout import _open_corridor_config, _remembered, _with_wall
 
 
-def test_a_run_with_orders_loads_the_armour_switch_and_still_refuses_the_bots_own_armour() -> None:
-    config = TrainConfig(orders=True, episode_loadout=True, armour_seen=True)
-    assert config.armour_seen
-    with pytest.raises(ValueError, match=r"orders is on and \['own_armour'\]"):
-        TrainConfig(orders=True, own_armour=True)
-
-
 def test_the_orders_input_is_wider_by_the_armour_vector_only_with_the_switch() -> None:
-    both = trainer.feature_count(orders=True, episode_loadout=True, armour_seen=True)
-    assert both - trainer.feature_count(orders=True, episode_loadout=True) == len(weapon_stats.ARMOUR_LAYOUT)
+    both = trainer.feature_count(episode_loadout=True, armour_seen=True)
+    assert both - trainer.feature_count(episode_loadout=True) == len(weapon_stats.ARMOUR_LAYOUT)
     assert level0io.feature_width(0, armour_seen=True) - level0io.feature_width(0) == len(weapon_stats.ARMOUR_LAYOUT)
 
 
@@ -61,13 +53,11 @@ def test_the_orders_input_reads_unknown_for_a_target_behind_a_wall_even_after_a_
 
 def test_the_conv_ring_net_of_an_orders_run_with_the_armour_input_cuts_the_ring_where_the_input_has_it() -> None:
     rays = 8
-    config = TrainConfig(
-        orders=True, episode_loadout=True, armour_seen=True, ring_encoder="conv", rays=rays, hidden=8, depth=1
-    )
+    config = TrainConfig(episode_loadout=True, armour_seen=True, ring_encoder="conv", rays=rays, hidden=8, depth=1)
     net = trainer.level0_net(config)
     params = trainer.initial_params(net, config)
     assert params is not None
-    width = 3 * rays + trainer.feature_count(orders=True, episode_loadout=True, armour_seen=True)
+    width = 3 * rays + trainer.feature_count(episode_loadout=True, armour_seen=True)
     x = jnp.arange(width, dtype=jnp.float32)
     rest, ring = trainer.split_ring(x, rays, net.after_rays)
     first = level0io.OWN_FEATURES

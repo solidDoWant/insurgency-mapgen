@@ -41,7 +41,7 @@ def test_the_orders_input_holds_the_lookahead_before_the_order() -> None:
     _, obs = level0env.reset(jax.random.key(3), _config())
     assert np.asarray(obs.lookahead).shape == (32, LOOKAHEAD_FEATURES)
     features = np.asarray(trainer.features(obs))
-    assert features.shape[-1] == trainer.feature_count(orders=True) + 3 * obs.ray_dist.shape[-1]
+    assert features.shape[-1] == trainer.feature_count() + 3 * obs.ray_dist.shape[-1]
     order_width = ORDER_FEATURES
     lookahead = features[:, -order_width - LOOKAHEAD_FEATURES : -order_width]
     np.testing.assert_array_equal(lookahead, np.asarray(obs.lookahead))

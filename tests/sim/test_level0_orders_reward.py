@@ -33,14 +33,12 @@ def test_the_environment_refuses_a_tactic_weight_only_with_orders(term: str) -> 
 @pytest.mark.parametrize("decl", STAGES, ids=lambda d: d.name)
 def test_no_stage_reward_names_a_tactic_with_orders(decl: object) -> None:
     name = decl.name  # ty: ignore[missing-attribute]
-    weights = stage_reward_weights(TrainConfig(orders=True), name)
+    weights = stage_reward_weights(TrainConfig(), name)
     assert not set(weights) & set(TACTIC_TERMS)
 
 
-@pytest.mark.parametrize("orders", [False, True])
-def test_the_positional_stage_trains_on_hits_alone(orders: bool) -> None:
-    train = TrainConfig(orders=orders)
-    given = replace(SMALL, orders=orders, reward_weights=stage_reward_weights(train, LEVEL0_POSITIONAL.name))
+def test_the_positional_stage_trains_on_hits_alone() -> None:
+    given = replace(SMALL, orders=True, reward_weights=stage_reward_weights(TrainConfig(), LEVEL0_POSITIONAL.name))
     assert positionalexam.positional_config(given).reward_weights == {"path_error": 0.0, "hit": 1.0}
 
 

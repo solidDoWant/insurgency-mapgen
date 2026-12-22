@@ -49,7 +49,7 @@ from mapgen.sim.trainer import (
     Trainer,
     _State,
     activation_function,
-    feature_count,
+    input_features,
     restore_checked,
 )
 
@@ -72,17 +72,16 @@ def throw_orders(ep: Episode) -> Any:
     )
 
 
-def features(ep: Episode, orders: bool = False) -> np.ndarray:
-    """The throw as the network reads it: lengths in thousands of units, the kind and the geometry as one-hot. With
-    `orders`, the throw's order (`level0orderinput.order_features`) follows, `ORDER_FEATURES` more numbers."""
+def features(ep: Episode) -> np.ndarray:
+    """The throw as the network reads it: lengths in thousands of units, the kind and the geometry as one-hot. The
+    throw's order (`level0orderinput.order_features`) follows, `ORDER_FEATURES` more numbers."""
     fuse = np.asarray(grenadeenv.FUSES)[ep.grenade] / FUSE_SCALE
     parts = [
         np.stack([ep.distance / 1000.0, ep.rise / 200.0, fuse], axis=-1),
         np.eye(len(GRENADES))[ep.grenade],
         np.eye(len(GEOMETRIES))[ep.geometry],
     ]
-    if orders:
-        parts.append(np.asarray(level0orderinput.order_features(throw_orders(ep), jnp.asarray(ep.origin))))
+    parts.append(np.asarray(level0orderinput.order_features(throw_orders(ep), jnp.asarray(ep.origin))))
     return np.concatenate(parts, axis=-1).astype(np.float32)
 
 
@@ -118,9 +117,6 @@ class ThrowHead(linen.Module):
 class GrenadeEnvironment:
     """A `StageEnvironment` for the grenade sub-stage."""
 
-    # The throw environment and its features do not read urgency, so an exam at a fixed urgency repeats the same exam.
-    judged_at_urgencies = False
-
     def __init__(self, config: TrainConfig) -> None:
         self._scripted = ScriptedReference()
         self.config = config
@@ -146,24 +142,11 @@ class GrenadeEnvironment:
 
     def _trunk(self, level0: Any, x: Any) -> Any:
         """The hidden layer of the level-0 actor for the throw `x` written into the start of its input."""
-        width = feature_count(
-            self.config.senses,
-            self.config.weapon_lowering,
-            self.config.episode_loadout,
-            self.config.urgency,
-            self.config.ladder_training,
-            orders=self.config.orders,
-            launcher=self.config.launcher is not None or bool(self.config.launcher_mix),
-            health=self.config.falling,
-            armour_seen=self.config.armour_seen,
-            own_armour=self.config.own_armour,
-            own_weight=self.config.own_weight,
-        )
+        width = input_features(self.config)
         padded = jnp.zeros((x.shape[0], width + rays.ray_features(self.config.rays)), jnp.float32)
         padded = padded.at[:, :THROW_FEATURES].set(x[:, :THROW_FEATURES])
-        if self.config.orders:
-            # The order is the last block of the level-0 input (`level0io.level0_features`), after the ray ring.
-            padded = padded.at[:, padded.shape[1] - ORDER_FEATURES :].set(x[:, THROW_FEATURES:])
+        # The order is the last block of the level-0 input (`level0io.level0_features`), after the ray ring.
+        padded = padded.at[:, padded.shape[1] - ORDER_FEATURES :].set(x[:, THROW_FEATURES:])
         layers = level0["params"]
         act = activation_function(self.config.activation)
         h: Any = padded
@@ -235,7 +218,7 @@ class GrenadeEnvironment:
 
     def step(self, state: _State, step: int) -> _State:
         ep = self._episodes(self.base + step, self.train_config)
-        x = jnp.asarray(features(ep, self.config.orders))
+        x = jnp.asarray(features(ep))
         raw = self._sample(state.params, x, jax.random.fold_in(jax.random.key(self.base), step))
         action = to_action(raw)
         action = Action(*(np.asarray(a) for a in action))
@@ -263,7 +246,7 @@ class GrenadeEnvironment:
 
     def exam(self, state: _State) -> dict[str, Any]:
         def policy(ep: Episode, _seed: int) -> Action:
-            action = self._greedy(state.params, jnp.asarray(features(ep, self.config.orders)))
+            action = self._greedy(state.params, jnp.asarray(features(ep)))
             return Action(*(np.asarray(a) for a in action))
 
         seed = self.config.exam_seed

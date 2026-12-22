@@ -262,7 +262,7 @@ def _level0_file(root: Path, gun: int) -> Path:
     path = root / "step-00000001.msgpack"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"level0")
-    document = level0_fingerprint(TrainConfig(hidden=8, orders=True))
+    document = level0_fingerprint(TrainConfig(hidden=8))
     document["models"]["gun"] = gun
     fingerprint.write_sidecar(path, document)
     return path

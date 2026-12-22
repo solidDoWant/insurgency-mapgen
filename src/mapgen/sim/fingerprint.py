@@ -120,36 +120,16 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
 
     layout: dict[str, Any] = {
         "observation": {
-            "features": trainer.feature_count(
-                config.senses,
-                config.weapon_lowering,
-                config.episode_loadout,
-                config.urgency,
-                config.ladder_training,
-                orders=config.orders,
-                launcher=config.launcher is not None or bool(config.launcher_mix),
-                health=config.falling and not config.orders,
-                armour_seen=config.armour_seen,
-                own_armour=config.own_armour,
-                own_weight=config.own_weight,
-            ),
-            "senses": config.senses,
+            "features": trainer.input_features(config),
             "weapon_lowering": config.weapon_lowering,
             "episode_loadout": config.episode_loadout,
-            "urgency": config.urgency,
             "ladder_training": config.ladder_training,
-            # Only a run with orders records the key, so a checkpoint of an older run compares as it did.
-            **({"orders": True} if config.orders else {}),
-            # Likewise the launcher inputs (out, switch under way).
+            "orders": True,
+            # Only a run with the launcher inputs records the key, so a checkpoint of an older run compares as it did.
+            # The launcher inputs (out, switch under way).
             **({"launcher": True} if config.launcher is not None or config.launcher_mix else {}),
             # And the armour read off the target.
             **({"armour_seen": True} if config.armour_seen else {}),
-            # And the bot's own armour class.
-            **({"own_armour": True} if config.own_armour else {}),
-            # And the bot's carried weight.
-            **({"own_weight": True} if config.own_weight else {}),
-            # And the health input (an order run reads none, so falling leaves its layout as it was).
-            **({"falling": True} if config.falling and not config.orders else {}),
         },
         "rays": {
             "inputs": rays.ray_features(config.rays),
@@ -163,7 +143,7 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             # Only a run with a ring records the key. 2: a map with a hull field is no longer cast as all zeros.
             **({"cast": RAY_CAST_VERSION} if config.rays > 0 else {}),
         },
-        "order_interface": ORDER_INTERFACE_VERSION if config.orders else 0,
+        "order_interface": ORDER_INTERFACE_VERSION,
         "action_heads": {
             "move": trainer.MOVE,
             "view": trainer.VIEW,
@@ -425,12 +405,10 @@ def compare(stored: Mapping[str, Any] | None, current: Mapping[str, Any]) -> Ver
     return Verdict("reexamine", changed) if changed else Verdict("ok")
 
 
-def order_interface_refusal(checkpoint: Path, config: TrainConfig) -> str | None:
-    """Why a level-0 run with `config` cannot load `checkpoint`, or None when it can. A run with `orders` reads the
+def order_interface_refusal(checkpoint: Path) -> str | None:
+    """Why a level-0 run cannot load `checkpoint`, or None when it can. Every run reads the
     order input; a checkpoint of the observation without it (a sidecar that records no order interface, or none)
     cannot be loaded, whatever its shapes."""
-    if not config.orders:
-        return None
     stored = read_sidecar(checkpoint)
     found = None if stored is None else stored.get("layout", {}).get("order_interface")
     if found == ORDER_INTERFACE_VERSION:

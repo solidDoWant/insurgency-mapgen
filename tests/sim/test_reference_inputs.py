@@ -213,7 +213,7 @@ def _throws() -> grenadeenv.Episode:
 
 
 def _throw_inputs(ep: grenadeenv.Episode) -> Any:
-    return grenadestage.features(ep, orders=True)
+    return grenadestage.features(ep)
 
 
 def test_the_reference_thrower_reads_only_what_the_throw_network_reads() -> None:

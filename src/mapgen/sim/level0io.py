@@ -1,8 +1,8 @@
 """Level 0's input and output, the same in its own trainer and under level 1.
 
 `Level0Input` is what one bot knows: its own state, and what it sees itself of the target its order names.
-`level0_features` is the one builder of a level-0 network's input from it and the order: the level-0 trainer with
-`orders` on (`mapgen.sim.trainer.features`) and the level-1 hook (`mapgen.sim.level0hook.learned_level0`) both call
+`level0_features` is the one builder of a level-0 network's input from it and the order: the level-0 trainer
+(`mapgen.sim.trainer.features`) and the level-1 hook (`mapgen.sim.level0hook.learned_level0`) both call
 it, so the network reads under level 1 exactly what it trained on. `action_intents` is the one decode of the network's
 output (the move offset, the view change and the choice bits) into motor intents, which both call too. The network has
 no reload output: the reload is the order's (`mapgen.sim.level0order.Order.reload`).

@@ -18,8 +18,8 @@ def test_the_observation_is_as_wide_as_the_network_input_with_ladder_training(tm
     config = _config()
     trainer = Trainer(tmp_path, config)
     _, obs = level0env.reset(jax.random.key(0), trainer._env(4))
-    width = features(obs, config.senses).shape[-1]
-    assert width == feature_count(config.senses, ladders=True) + rays.ray_features(config.rays)
+    width = features(obs).shape[-1]
+    assert width == feature_count(ladders=True) + rays.ray_features(config.rays)
 
 
 def test_the_grenade_head_pads_to_the_input_width_with_ladder_training() -> None:

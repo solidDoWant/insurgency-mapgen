@@ -7,8 +7,8 @@ from pathlib import Path
 import jax
 import pytest
 
-from mapgen.sim import fingerprint, level0env, rays
-from mapgen.sim.trainer import FEATURES, HEALTH_FEATURES, TrainConfig, Trainer, features, initial_params, level0_net
+from mapgen.sim import level0env, rays
+from mapgen.sim.trainer import FEATURES, TrainConfig, Trainer, features, initial_params, level0_net
 
 
 def _trainer(tmp_path: Path, **changes: object) -> Trainer:
@@ -27,18 +27,8 @@ def test_the_environment_and_the_network_input_follow_the_falling_switch(tmp_pat
     _, obs = level0env.reset(jax.random.key(1), env)
     assert (obs.health is not None) is falling
     width = features(obs).shape[-1]
-    assert width == FEATURES + (HEALTH_FEATURES if falling else 0)
+    # The network never reads the health: level 0 under level 1 has none.
+    assert width == FEATURES + rays.ray_features(trainer.config.rays)
     net = level0_net(trainer.config)
     params = initial_params(net, trainer.config)
-    assert params["params"]["Dense_0"]["kernel"].shape[0] == width + rays.ray_features(trainer.config.rays)
-    # The ring encoder splits the input before its last block, which must count the health.
-    assert net.after_rays == (HEALTH_FEATURES if falling else 0)
-
-
-def test_a_checkpoint_trained_without_falling_is_retrained_when_it_is_on() -> None:
-    old = fingerprint.level0_fingerprint(TrainConfig())
-    new = fingerprint.level0_fingerprint(TrainConfig(falling=True))
-    verdict = fingerprint.compare(old, new)
-    assert verdict.action == "retrain"
-    assert "observation" in verdict.fields
-    assert fingerprint.compare(old, fingerprint.level0_fingerprint(TrainConfig())).action == "ok"
+    assert params["params"]["Dense_0"]["kernel"].shape[0] == width

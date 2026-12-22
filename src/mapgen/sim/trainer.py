@@ -80,7 +80,6 @@ from mapgen.sim import (
     fingerprint,
     level0env,
     level0io,
-    level0loadout,
     level0orderinput,
     level0reference,
     level0tables,
@@ -93,11 +92,9 @@ from mapgen.sim.curriculum import (
     AIM_SKILL_SMOOTHING,
     LEVEL0_AIM,
     LEVEL0_MOVEMENT,
-    LEVEL0_POSITIONAL,
     LEVEL0_STAGE,
     MIN_RATE_EPISODES,
     MOVEMENT_REWARD,
-    POSITIONAL_TIME_COST,
     STAGE_REWARD_TERMS,
     stage_reward_terms,
 )
@@ -106,7 +103,6 @@ from mapgen.sim.jaxcache import drain_compiles
 from mapgen.sim.jaxmotor import (
     PEEK,
     PIE_CORNER,
-    RAISE_SECONDS,
     IntentArrays,
 )
 from mapgen.sim.level0env import TARGET, Level0Config, Observation, Policy, level0_input
@@ -119,7 +115,6 @@ from mapgen.sim.limits import (
     AIM_TAIL_DF,
     AIM_VERTICAL_OFFSET_UNITS,
     AIM_VERTICAL_RATIO,
-    RUN_SPEED,
 )
 from mapgen.sim.micromaps import SPACING
 from mapgen.sim.nvml import read_gpu
@@ -165,48 +160,19 @@ REPLAY_UNITS: Final = 1000.0  # Hammer units per trajectory unit of the replay v
 
 # Positions reach the network relative to the bot and in units of the micro-maps' area spacing.
 SCALE: Final = SPACING
-# Velocities reach the network in units of the run speed, view rates in units of `VIEW_RATE_SCALE`.
-VELOCITY_SCALE: Final = RUN_SPEED
-VIEW_RATE_SCALE: Final = 360.0
-FEATURES: Final = 3 * 3 + 5 + len(level0env.KNOBS) + 3 + 2 + 3 + 2
-# The extra inputs of `TrainConfig.senses`: speed, on-ground flag, target exposure, the last choice bits and the
-# gun (rounds, reloading, magazines, time to the next shot, whether the aim punch has settled).
-SENSE_FEATURES: Final = 1 + 1 + 1 + 4 + 5
-# The extra inputs of `TrainConfig.weapon_lowering`: the weapon is lowered, and the seconds until it is ready.
-WEAPON_FEATURES: Final = 2
 # The extra inputs of `TrainConfig.episode_loadout`: the stat vector of the bot's own weapon.
 LOADOUT_FEATURES: Final = level0io.OWN_WEAPON_FEATURES
 # The extra inputs of `TrainConfig.armour_seen`: the armour vector of the class the bot reads off the target (all zero
 # when the target is not in sight).
 ARMOUR_FEATURES: Final = len(weapon_stats.ARMOUR_LAYOUT)
-# The extra inputs of `TrainConfig.own_armour`: the one-hot of the armour class the bot wears itself.
-OWN_ARMOUR_FEATURES: Final = len(level0loadout.ARMOUR_CLASSES)
-# The extra input of `TrainConfig.own_weight`: the carried weight over the heaviest kit.
-OWN_WEIGHT_FEATURES: Final = 1
-# The extra input of `TrainConfig.urgency`: the episode's urgency in [0, 1].
-URGENCY_FEATURES: Final = 1
-# The inputs of `ladder_training`: the route's next link is a ladder, its horizontal direction and its way (up or down).
-LADDER_FEATURES: Final = 4
-# The inputs of `orders`: the episode's order (`mapgen.sim.level0orderinput.order_features`).
+# The inputs of the episode's order (`mapgen.sim.level0orderinput.order_features`).
 ORDER_FEATURES: Final = level0orderinput.ORDER_FEATURES
-# The switches whose inputs level 1 cannot give level 0, so a run with `orders` refuses them: `own_armour` and
-# `own_weight`. `armour_seen` is not refused: level 0 reads the target's armour class off the target's model itself,
-# only while the target is in sight (`level0loadout.glance`). `urgency` is refused on its own.
-# `episode_loadout` and `weapon_draw` are not refused: their input is the bot's own weapon's stat vector, which
-# the bot knows (`level0io.Level0Input.own_weapon`). `senses` and
-# `falling` are not refused: with `orders` the input is level 0's own one, which holds none of their inputs (the sense
-# inputs, the bot's health), so they change only what the environment does (a fall still costs health).
-# `ladder_training` is not refused: level 1's order has a route, so level 0 reads its next link
-# (`level0io.next_link_input`).
-ORDER_REFUSED_SWITCHES: Final = ("own_armour", "own_weight")
-# The inputs of `ladder_training` with `orders`: the order's next link (`level0io.NEXT_LINK_FEATURES`).
+# The extra inputs of `TrainConfig.ladder_training`: the order's next link (`level0io.NEXT_LINK_FEATURES`).
 NEXT_LINK_FEATURES: Final = level0io.NEXT_LINK_FEATURES
-# The inputs of `orders`: the route point after the order's move point (`level0io.LOOKAHEAD_FEATURES`).
+# The inputs of the route point after the order's move point (`level0io.LOOKAHEAD_FEATURES`).
 LOOKAHEAD_FEATURES: Final = level0io.LOOKAHEAD_FEATURES
-# The gun inputs' scales: rounds, spare magazines and seconds of wait (a longer wait reads the same).
-AMMO_SCALE: Final = 30.0
-MAGAZINE_SCALE: Final = 8.0
-SHOT_WAIT_CAP: Final = 4.0
+# The width of `features(obs)` with no ray ring and no extra inputs.
+FEATURES: Final = level0io.OWN_FEATURES + LOOKAHEAD_FEATURES + ORDER_FEATURES
 
 
 # The stream of the run's key the minibatch shuffles come from.
@@ -225,49 +191,17 @@ CRITIC_CONTEXT_FEATURES: Final = 5
 
 
 def feature_count(
-    senses: bool = False,
-    weapon_lowering: bool = False,
-    episode_loadout: bool = False,
-    urgency: bool = False,
-    ladders: bool = False,
-    *,
-    orders: bool = False,
-    launcher: bool = False,
-    health: bool = False,
-    armour_seen: bool = False,
-    own_armour: bool = False,
-    own_weight: bool = False,
+    *, episode_loadout: bool = False, armour_seen: bool = False, ladders: bool = False, launcher: bool = False
 ) -> int:
-    """The width of `features(obs, senses)` of an observation with the weapon inputs when `weapon_lowering`, the
-    own weapon's stat vector when `episode_loadout`, the armour read off the target when `armour_seen`, the urgency
-    input when `urgency` and the next link's inputs when `ladders` and the order's inputs when `orders` and the
-    launcher's when `launcher`. With `orders` the input is level 0's own one
-    (`level0io.level0_features`: the bot's own state, the launcher's inputs when on, the own
-    weapon's stat vector when `episode_loadout`, the armour read when `armour_seen`, the next link when
-    `ladders`, the lookahead, and the order) and the
-    other switches add nothing."""
-    if orders:
-        return (
-            level0io.OWN_FEATURES
-            + (LAUNCHER_FEATURES if launcher else 0)
-            + (LOADOUT_FEATURES if episode_loadout else 0)
-            + (ARMOUR_FEATURES if armour_seen else 0)
-            + (NEXT_LINK_FEATURES if ladders else 0)
-            + LOOKAHEAD_FEATURES
-            + ORDER_FEATURES
-        )
+    """The width of `features(obs)` without its ray ring (`level0io.level0_features`): the bot's own state, the
+    launcher's inputs when `launcher`, the own weapon's stat vector when `episode_loadout`, the armour read off the
+    target when `armour_seen`, the next link when `ladders`, the lookahead and the order."""
     return (
         FEATURES
-        + (SENSE_FEATURES if senses else 0)
-        + (WEAPON_FEATURES if weapon_lowering else 0)
+        + (LAUNCHER_FEATURES if launcher else 0)
         + (LOADOUT_FEATURES if episode_loadout else 0)
         + (ARMOUR_FEATURES if armour_seen else 0)
-        + (OWN_ARMOUR_FEATURES if own_armour else 0)
-        + (OWN_WEIGHT_FEATURES if own_weight else 0)
-        + (URGENCY_FEATURES if urgency else 0)
-        + (LADDER_FEATURES if ladders else 0)
-        + (LAUNCHER_FEATURES if launcher else 0)
-        + (HEALTH_FEATURES if health else 0)
+        + (NEXT_LINK_FEATURES if ladders else 0)
     )
 
 
@@ -287,8 +221,6 @@ LEAN_CHOICES: Final = level0io.LEAN_CHOICES
 SWITCH_CHOICES: Final = level0io.SWITCH_CHOICES
 # The extra inputs of `TrainConfig.launcher`: the launcher is out, and a switch is still under way.
 LAUNCHER_FEATURES: Final = level0io.LAUNCHER_FEATURES
-# The extra input of a run with `Level0Config.falling`: the bot's own health, a share of a full health.
-HEALTH_FEATURES: Final = 1
 LOG_2PI_E: Final = math.log(2 * math.pi * math.e)
 
 
@@ -337,15 +269,10 @@ def stage_reward_weights(config: TrainConfig, stage: str) -> dict[str, float]:
         "taken": config.reward_taken,
     }
     # The target's rounds cost health only where it fires (`Level0Config.target_fires`).
-    terms = tuple(t for t in stage_reward_terms(stage, config.orders) if t != "taken")
+    terms = tuple(t for t in stage_reward_terms(stage) if t != "taken")
     if config.target_fires and "taken" in STAGE_REWARD_TERMS[stage] and "taken" not in terms:
         # The damage is charged in the shooting stages.
         terms = (*terms, "taken")
-    if config.urgency and stage == LEVEL0_POSITIONAL.name:
-        # With urgency (not with orders, which refuse it) the positional stage pays for time too, so a slow pie is
-        # not always the best choice.
-        weights["time"] = config.reward_positional_time
-        terms = (*terms, "time")
     return {"path_error": 0.0, "hit": 0.0} | {term: weights[term] for term in terms}
 
 
@@ -394,6 +321,14 @@ REMOVED_KEYS: Final = frozenset(
 )
 WARM_START_REMOVED: Final = "the warm start was removed; training starts from the initialized policy"
 CONTRACT_REMOVED: Final = "level-2 orders always follow the level contract; delete the key"
+# The keys of the level-0 input without an order, and of the inputs that only it had.
+ORDER_KEYS_REMOVED: Final = frozenset(
+    {"orders", "senses", "urgency", "reward_positional_time", "own_armour", "own_weight"}
+)
+ORDERS_REMOVED: Final = (
+    "every level-0 network reads an order, as under level 1, and the inputs that level 1 cannot give are gone; "
+    "delete the key"
+)
 
 
 class TrainConfig(BaseModel):
@@ -402,9 +337,6 @@ class TrainConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     seed: int = 1
-    # Adds the bot's own speed, on-ground flag, the share of the target in sight and its last choices to the
-    # network input. Off keeps the input, and so the checkpoints, of runs before it.
-    senses: bool = False
     # The ring of local perception rays the policy sees (`mapgen.sim.rays`): how many (0: none) and the decisions a
     # full sweep takes. The input grows by 3 numbers per ray, so a run with rays does not load a checkpoint without.
     rays: int = Field(default=0, ge=0)
@@ -488,9 +420,6 @@ class TrainConfig(BaseModel):
     # The weight of the health the target's rounds take from the bot, per full health (the same scale as a hit's
     # share of the target's health); used only with `target_fires`.
     reward_taken: float = Field(default=1.0, gt=0)
-    # The positional stage's time weight per second, used only with `urgency` (which multiplies it by the urgency;
-    # `orders` refuses `urgency`).
-    reward_positional_time: float = Field(default=POSITIONAL_TIME_COST, gt=0)
     # The episode length in seconds. Unset: the movement stage plays `MOVEMENT_EPISODE_SECONDS` (its goal is a
     # point of the route, so the route must be long enough to be worth following), the other stages 5.
     episode_seconds: float | None = Field(default=None, gt=0)
@@ -505,20 +434,11 @@ class TrainConfig(BaseModel):
     weapon_lowering: bool = False
     # Draw each episode's ammo and the target's armour (`Level0Config.episode_loadout`, which needs the target's
     # health, so this turns that on too) and show the bot its own weapon's stat vector: the input grows by
-    # `LOADOUT_FEATURES`, so a run with it does not load a checkpoint without. Works with `orders`: the bot knows its
-    # own weapon. Off by default.
+    # `LOADOUT_FEATURES`, so a run with it does not load a checkpoint without. Off by default.
     episode_loadout: bool = False
     # With `episode_loadout`: also show the bot its read of the target's armour class (`Level0Config.armour_seen`):
-    # the input grows by `ARMOUR_FEATURES`. Allowed with `orders`: level 0 reads it itself. Off by default.
+    # the input grows by `ARMOUR_FEATURES`. Off by default.
     armour_seen: bool = False
-    # Give the bot an armour class of its own for each episode (`Level0Config.own_armour`): with `target_fires` the
-    # target's rounds take the class's hit-group damage factor; the input grows by `OWN_ARMOUR_FEATURES`, the
-    # class one-hot. Refused with `orders` (`ORDER_REFUSED_SWITCHES`). Off by default.
-    own_armour: bool = False
-    # The bot's carried weight (the kit weight of its weapon) sets its acceleration, deceleration and friction
-    # (`Level0Config.own_weight`); the input grows by `OWN_WEIGHT_FEATURES`, the weight over the maximum.
-    # Refused with `orders` (`ORDER_REFUSED_SWITCHES`). Off by default.
-    own_weight: bool = False
     # With `episode_loadout` and a gun: each episode plays a weapon drawn from the pool of `mapgen.sim.level0draw`,
     # perturbed (`Level0Config.weapon_draw`), and the bot reads that gun's stat vector. Off by default.
     weapon_draw: bool = False
@@ -530,15 +450,7 @@ class TrainConfig(BaseModel):
     # its group shares toward the classes that lag (`level0draw.adapted_shares`), and the exam records them as
     # `draw_shares`. Off: the draw keeps its equal shares.
     adapt_draw_shares: bool = False
-    # Draw each episode's urgency (`Level0Config.urgency`): the bot sees it, every stage's `time` reward term is
-    # multiplied by it (with `orders`, which refuses it, `time` grades the ordered stance and gait instead), and the
-    # positional stage gets a time term (`reward_positional_time`). The input grows by
-    # `URGENCY_FEATURES`, so a run with it does not load a checkpoint without. Off by default.
-    urgency: bool = False
-    # Give each episode an order (`Level0Config.orders`) and show it to the bot: the input grows by `ORDER_FEATURES`,
-    # so a run with it does not load a checkpoint without. Off by default.
-    orders: bool = False
-    # With `orders`: the share of movement episodes that get a follow-up order on the same route
+    # The share of movement episodes that get a follow-up order on the same route
     # (`Level0Config.follow_up_share`), half on arrival at a nearer first goal and half mid-route.
     follow_up_share: float = Field(default=0.25, ge=0.0, le=1.0)
     # Play this row of the launcher table (`Level0Config.launcher`) and show the bot whether it is out and whether a
@@ -554,9 +466,8 @@ class TrainConfig(BaseModel):
     # Let the learner and the target block each other as enemy players do (`Level0Config.bot_collision`). Off by
     # default.
     bot_collision: bool = False
-    # Let a bot that walks off a ledge fall over time and lose health on landing (`Level0Config.falling`), and show the
-    # bot its own health: the input grows by `HEALTH_FEATURES`, so a run with it does not load a checkpoint
-    # without (not with `orders`, whose input has no health). Off by default.
+    # Let a bot that walks off a ledge fall over time and lose health on landing (`Level0Config.falling`). The
+    # network does not read its health: level 0 under level 1 has none. Off by default.
     falling: bool = False
     # Let the target fire back at the bot in the shooting stages (`Level0Config.target_fires`; needs `falling`, whose
     # health the damage comes off): the bot's death ends the episode, and the `taken` term charges the damage. It
@@ -667,6 +578,7 @@ class TrainConfig(BaseModel):
         if isinstance(data, dict):
             reject_removed_keys(data, REMOVED_KEYS, WARM_START_REMOVED, ValueError)
             reject_removed_keys(data, {"level2_contract"}, CONTRACT_REMOVED, ValueError)
+            reject_removed_keys(data, ORDER_KEYS_REMOVED, ORDERS_REMOVED, ValueError)
         return data
 
     @model_validator(mode="after")
@@ -675,10 +587,6 @@ class TrainConfig(BaseModel):
             raise ValueError("armour_seen needs episode_loadout")
         if self.adapt_draw_shares and not self.weapon_draw:
             raise ValueError("adapt_draw_shares needs weapon_draw")
-        if self.orders:
-            self._check_orders()
-        if self.own_armour and not self.target_fires:
-            raise ValueError("own_armour needs target_fires: the armour only scales the target's rounds")
         if self.curriculum == "level0" and not self.fixed_weapon:
             missing = [k for k in ("episode_loadout", "weapon_draw") if not getattr(self, k)]
             if missing:
@@ -721,16 +629,6 @@ class TrainConfig(BaseModel):
             raise ValueError(f"ppo_minibatches ({self.ppo_minibatches}) must divide rollout_episodes")
         return self
 
-    def _check_orders(self) -> None:
-        """Refuse what a run with `orders` cannot have: urgency and the switches level 1 cannot feed."""
-        if self.urgency:
-            raise ValueError("orders and urgency cannot both be on: urgency stops at level 1, the order has no urgency")
-        if named := [k for k in ORDER_REFUSED_SWITCHES if getattr(self, k)]:
-            raise ValueError(
-                f"orders is on and {named} read what level 1 cannot give level 0 (the bot's own armour and weight); "
-                "turn them off"
-            )
-
     @property
     def steps(self) -> int:
         return self.ppo_iterations
@@ -761,118 +659,12 @@ def read_config(path: Path) -> TrainConfig:
         raise TrainerError(f"{path}: {error}") from error
 
 
-def _view_error(obs: Observation) -> Any:
-    """Where the seen target is from the view: the sine and cosine of the yaw error and the pitch error in
-    units of a quarter turn. These are what the scripted aim turns by, so the policy need not derive them
-    from the target's offset and its own view angles."""
-    offset = obs.target_seen - obs.position
-    yaw = jnp.arctan2(offset[..., 1], offset[..., 0]) - jnp.deg2rad(obs.yaw)
-    flat = jnp.linalg.norm(offset[..., :2], axis=-1)
-    pitch = jnp.arctan2(offset[..., 2], flat) - jnp.deg2rad(obs.pitch)
-    return jnp.stack([jnp.sin(yaw), jnp.cos(yaw), pitch / (jnp.pi / 2)], axis=-1)
-
-
-# Seconds of target memory age the network distinguishes; older reads the same.
-AGE_CAP: Final = 5.0
-
-
-def _weapon_features(obs: Observation) -> list[Any]:
-    """The weapon-lowering inputs: lowered, and the wait in raise times. Nothing when the observation has none."""
-    if obs.weapon_wait is None:
-        return []
-    return [
-        (obs.weapon_wait > 0.0).astype(jnp.float32)[..., None],
-        (jnp.minimum(obs.weapon_wait, RAISE_SECONDS) / RAISE_SECONDS)[..., None],
-    ]
-
-
-def _loadout_features(obs: Observation) -> list[Any]:
-    """The weapon and armour inputs: the stat vector of the own weapon, then the armour vector of the class read
-    when the observation holds one (a target out of sight reads all zero). Nothing when the observation has none."""
-    parts = [] if obs.own_weapon is None else [jnp.asarray(obs.own_weapon, jnp.float32)]
-    if obs.armour_seen is not None:
-        parts.append(jnp.asarray(obs.armour_seen, jnp.float32))
-    if obs.own_armour is not None:
-        parts.append(jnp.asarray(obs.own_armour, jnp.float32))
-    if obs.own_weight is not None:
-        parts.append(jnp.asarray(obs.own_weight, jnp.float32))
-    return parts
-
-
-def _gun_features(obs: Observation) -> list[Any]:
-    """The bot's own gun as inputs: its estimate of the rounds, whether it reloads, the magazines it carries, the
-    time to the next shot and whether its aim punch has settled (which does not turn the bot's bullets). All zero
-    where the stage plays no gun."""
-    if obs.ammo_estimate is None:
-        return [jnp.zeros((*obs.time.shape, 5), jnp.float32)]
-    settled = jnp.ones(obs.time.shape, jnp.float32) if obs.recoil_settled is None else obs.recoil_settled
-    return [
-        (obs.ammo_estimate / AMMO_SCALE)[..., None],
-        obs.reloading.astype(jnp.float32)[..., None],
-        (obs.magazines / MAGAZINE_SCALE)[..., None],
-        (jnp.minimum(obs.shot_wait, SHOT_WAIT_CAP) / SHOT_WAIT_CAP)[..., None],
-        jnp.asarray(settled, jnp.float32)[..., None],
-    ]
-
-
-def _launcher_features(obs: Observation) -> list[Any]:
-    """The launcher inputs: it is out, and a switch is under way. Nothing when the observation has none."""
-    if obs.launcher_out is None:
-        return []
-    return [
-        jnp.asarray(obs.launcher_out, jnp.float32)[..., None],
-        jnp.asarray(obs.launcher_switching, jnp.float32)[..., None],
-    ]
-
-
-def features(obs: Observation, senses: bool = False) -> Any:
-    """The network input of each observation in a batch: `feature_count(senses)` numbers. The target is where the
-    bot saw it `tracking_lag` seconds ago, never where it is now. With `senses` the input ends with the bot's own
-    speed (in run speeds), its on-ground flag, the share of the target in sight and its last choice bits.
-
-    With an order in the observation (`orders` on) the input is what level 0 reads under level 1, built by the same
-    function (`level0io.level0_features`): the bot's own state and the order, nothing else."""
-    if obs.order is not None:
-        return level0io.level0_features(level0_input(obs), obs.order)
-
-    def relative(point: Any) -> Any:
-        return (point - obs.position) / SCALE
-
-    yaw, pitch = jnp.deg2rad(obs.yaw), jnp.deg2rad(obs.pitch)
-    angles = jnp.stack([jnp.sin(yaw), jnp.cos(yaw), jnp.sin(pitch), jnp.cos(pitch), obs.time], axis=-1)
-    parts = [
-        relative(obs.waypoint),
-        relative(obs.route_point),
-        relative(obs.target_seen),
-        angles,
-        obs.knobs,
-        _view_error(obs),
-        obs.target_velocity / VELOCITY_SCALE,
-        obs.view_rate / VIEW_RATE_SCALE,
-        (jnp.minimum(obs.target_age, AGE_CAP) / AGE_CAP)[..., None],
-        obs.target_never_seen.astype(jnp.float32)[..., None],
-        obs.ray_dist,
-        obs.ray_floor,
-        obs.ray_low,
-    ]
-    if senses:
-        parts += [
-            (obs.speed / VELOCITY_SCALE)[..., None],
-            obs.on_ground.astype(jnp.float32)[..., None],
-            obs.exposure[..., None],
-            obs.last_choices,
-            *_gun_features(obs),
-        ]
-    parts += _weapon_features(obs)
-    parts += _loadout_features(obs)
-    parts += _launcher_features(obs)
-    if obs.health is not None:
-        parts.append(jnp.asarray(obs.health, jnp.float32)[..., None])
-    if obs.urgency is not None:
-        parts.append(jnp.asarray(obs.urgency, jnp.float32)[..., None])
-    if obs.next_link is not None:
-        parts.append(obs.next_link)
-    return jnp.concatenate(parts, axis=-1).astype(jnp.float32)
+def features(obs: Observation) -> Any:
+    """The network input of each observation in a batch: what level 0 reads under level 1, built by the same function
+    (`level0io.level0_features`). The environment must play orders (`Level0Config.orders`)."""
+    if obs.order is None:
+        raise TrainerError("a level-0 network reads an order, and this observation has none (Level0Config.orders)")
+    return level0io.level0_features(level0_input(obs), obs.order)
 
 
 def positional_bits(actions: IntentArrays) -> Any:
@@ -1191,10 +983,7 @@ def _greedy(mean: Any, logits: Any) -> Any:
 def greedy_order_policy(c: TrainConfig) -> Callable[[Any, level0io.Level0Input, Any], Any]:
     """The greedy action of the level-0 network of `c` for one bot from its own input and its order: the input
     `level0io.level0_features` builds, and the action the trainer's greedy policy takes. This is the network
-    `mapgen.sim.level0hook.learned_level0` plays under level 1. Only a network trained with `orders` reads that
-    input."""
-    if not c.orders:
-        raise TrainerError("only a level-0 network trained with orders reads its own input and the order")
+    `mapgen.sim.level0hook.learned_level0` plays under level 1."""
     net = level0_net(c)
 
     def apply(params: Any, own: level0io.Level0Input, order: Any) -> Any:
@@ -1362,45 +1151,31 @@ def level0_net(c: TrainConfig) -> Level0Net:
         activation=c.activation,
         layer_norm=c.layer_norm,
         rays=c.rays,
-        after_rays=(
-            ORDER_FEATURES
-            + LOOKAHEAD_FEATURES
-            + (NEXT_LINK_FEATURES if c.ladder_training else 0)
-            + (LOADOUT_FEATURES if c.episode_loadout else 0)
-            + (ARMOUR_FEATURES if c.armour_seen else 0)
-            if c.orders
-            else (SENSE_FEATURES if c.senses else 0)
-            + (WEAPON_FEATURES if c.weapon_lowering else 0)
-            + (LOADOUT_FEATURES if c.episode_loadout else 0)
-            + (ARMOUR_FEATURES if c.armour_seen else 0)
-            + (OWN_ARMOUR_FEATURES if c.own_armour else 0)
-            + (OWN_WEIGHT_FEATURES if c.own_weight else 0)
-            + (URGENCY_FEATURES if c.urgency else 0)
-            + (LADDER_FEATURES if c.ladder_training else 0)
-        )
-        + (LAUNCHER_FEATURES if c.launcher is not None or c.launcher_mix else 0)
-        + (HEALTH_FEATURES if c.falling and not c.orders else 0),
+        after_rays=LOOKAHEAD_FEATURES
+        + ORDER_FEATURES
+        + (NEXT_LINK_FEATURES if c.ladder_training else 0)
+        + (LOADOUT_FEATURES if c.episode_loadout else 0)
+        + (ARMOUR_FEATURES if c.armour_seen else 0)
+        + (LAUNCHER_FEATURES if c.launcher is not None or c.launcher_mix else 0),
         ring_encoder=c.ring_encoder,
         extra_choices=extra_choices(c),
         critic_inputs=CRITIC_CONTEXT_FEATURES if c.critic_context else 0,
     )
 
 
+def input_features(c: TrainConfig) -> int:
+    """`feature_count` for a configuration."""
+    return feature_count(
+        episode_loadout=c.episode_loadout,
+        armour_seen=c.armour_seen,
+        ladders=c.ladder_training,
+        launcher=c.launcher is not None or bool(c.launcher_mix),
+    )
+
+
 def plain_width(c: TrainConfig) -> int:
     """The width of `features(obs)` for a configuration, with its ray features: what the actor reads."""
-    return feature_count(
-        c.senses,
-        c.weapon_lowering,
-        c.episode_loadout,
-        c.urgency,
-        c.ladder_training,
-        orders=c.orders,
-        launcher=c.launcher is not None or bool(c.launcher_mix),
-        health=c.falling and not c.orders,
-        armour_seen=c.armour_seen,
-        own_armour=c.own_armour,
-        own_weight=c.own_weight,
-    ) + rays.ray_features(c.rays)
+    return input_features(c) + rays.ray_features(c.rays)
 
 
 def critic_context(state: level0env.Level0State, obs: Observation) -> Any:
@@ -1454,9 +1229,6 @@ def initial_params(net: Level0Net, c: TrainConfig) -> Any:
 
 class Trainer:
     """One run in one folder. `run` trains from the last checkpoint (or the start) up to `config.steps`."""
-
-    # While an exam judges the policy at one urgency (`mapgen.sim.urgencyexam`), the urgency of every episode.
-    exam_urgency: float | None = None
 
     def __init__(
         self,
@@ -1516,7 +1288,7 @@ class Trainer:
         # `critic_only` is traced, so the critic's warm-up and the training after it share one program.
         self._ppo_step = jax.jit(self._ppo, static_argnames=("steps", "parts", "own_episodes", "sources"))
         self._ppo_steps = jax.jit(self._ppo_loop)
-        self._act = jax.jit(lambda params, obs: _greedy(*self._apply(params, features(obs, self.config.senses))[:2]))
+        self._act = jax.jit(lambda params, obs: _greedy(*self._apply(params, features(obs))[:2]))
         # The greedy policy as intents in one compiled call: run op by op, building them costs more than the network.
         self._intent: Callable[[Any, Observation], IntentArrays] = jax.jit(
             lambda params, obs: to_intent(obs, self._act(params, obs))
@@ -1574,18 +1346,14 @@ class Trainer:
             weapon_lowering=c.weapon_lowering,
             episode_loadout=c.episode_loadout,
             armour_seen=c.armour_seen,
-            own_armour=c.own_armour,
-            own_weight=c.own_weight,
             target_health=c.episode_loadout,
             weapon_draw=c.weapon_draw,
-            urgency=c.urgency,
-            orders=c.orders,
+            orders=True,
             order_stage="movement" if c.stage == "movement" else "aim",
             follow_up_share=c.follow_up_share if c.stage == "movement" else 0.0,
             bot_collision=c.bot_collision,
             falling=c.falling,
             target_fires=c.target_fires and c.guns != "off",
-            urgency_value=self.exam_urgency,
             low_cover=c.low_cover,
             launcher=c.launcher,
             launcher_mix=c.launcher_mix,
@@ -1671,7 +1439,7 @@ class Trainer:
     ) -> tuple[Any, ...]:
         def body(carry: Any, k: Any) -> tuple[Any, Any]:
             state, observation = carry
-            x = value_input(features(observation, self.config.senses), self.config, state, observation)
+            x = value_input(features(observation), self.config, state, observation)
             mean, logits, log_std, value = self._apply(params, x)
             k_move, k_bits = jax.random.split(k)
             move = mean + jnp.exp(log_std) * jax.random.normal(k_move, mean.shape)
@@ -2116,7 +1884,7 @@ class Trainer:
         fingerprint.write_sidecar(path, fingerprint.level0_fingerprint(self.config, state.params))
 
     def _load(self, path: Path) -> _State:
-        refusal = fingerprint.order_interface_refusal(path, self.config)
+        refusal = fingerprint.order_interface_refusal(path)
         if refusal is not None:
             raise TrainerError(refusal)
         try:
@@ -2217,7 +1985,7 @@ class Trainer:
             entry[split] = {
                 "policy": self._score(played),
                 "scripted": self._scripted.get(
-                    split, self._scripted_scores, split == "holdout", context=(self.config, self.env, self.exam_urgency)
+                    split, self._scripted_scores, split == "holdout", context=(self.config, self.env)
                 ),
             }
             if self.config.stage == "movement":
@@ -2241,13 +2009,9 @@ class Trainer:
 
     @property
     def _teacher(self) -> Policy:
-        """The scripted controller of the stage. With orders it is a reference that reads only what the learner reads
-        (`level0reference`). Without them, a target that only blocks the bot (the movement stage with
-        `bot_collision`) is never looked at or fired at."""
-        if self.config.orders:
-            return level0reference.walks if self.config.stage == "movement" else level0reference.walks_and_shoots
-        obstacle = self.config.stage == "movement" and self.config.bot_collision
-        return level0env.walking_policy if obstacle else level0env.scripted_policy
+        """The scripted controller of the stage: a reference that reads only what the learner reads
+        (`level0reference`)."""
+        return level0reference.walks if self.config.stage == "movement" else level0reference.walks_and_shoots
 
     def _scripted_scores(self, holdout: bool) -> dict[str, Any]:
         """The scripted controller's exam scores; they do not depend on the policy, so an exam computes them once. In
@@ -2498,7 +2262,7 @@ class Trainer:
         probabilities of the four fire and peek choices (best first, as `[code, probability]` with code
         `2 * peek + fire`; the three most likely are kept) and its entropy. A critic with `critic_context` reads the
         goal and the time left, so it needs the episode's `state`; `TrainerError` without it."""
-        x = features(obs, self.config.senses)
+        x = features(obs)
         if state is None:
             if self.config.critic_context:
                 raise TrainerError("this critic reads the goal and the time left: pass the episode's state")

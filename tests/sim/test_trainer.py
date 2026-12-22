@@ -388,29 +388,6 @@ def test_a_trainer_alone_writes_each_setup_part_to_its_timing_log_as_soon_as_it_
     assert setuptiming.drain() == []
 
 
-def test_the_senses_switch_widens_the_network_input_and_the_default_keeps_it() -> None:
-    played = level0env.rollout(
-        jax.random.key(1),
-        level0env.Level0Config(batch=2, episode_seconds=1.0, map_seeds=2),
-        level0env.scripted_policy,
-    )
-    obs = jax.tree.map(lambda a: a[0], played.observations)
-    assert trainer.features(obs).shape[-1] == trainer.feature_count() == trainer.FEATURES
-    wide = trainer.features(obs, True)
-    assert wide.shape[-1] == trainer.feature_count(True) == trainer.FEATURES + trainer.SENSE_FEATURES
-    assert np.array_equal(np.asarray(wide[..., : trainer.FEATURES]), np.asarray(trainer.features(obs)))
-
-
-def test_a_run_with_senses_trains_and_a_config_without_them_still_loads(tmp_path: Path) -> None:
-    folder = tmp_path / "run"
-    folder.mkdir()
-    (folder / "config.yaml").write_text(CONFIG + "senses: true\n", encoding="utf-8")
-    assert trainer.read_config(folder / "config.yaml").senses
-    assert not trainer.read_config(_run_dir(tmp_path, "plain") / "config.yaml").senses
-    trainer.Trainer(folder).run()
-    assert (folder / "metrics.jsonl").exists()
-
-
 @pytest.mark.parametrize("episodes", [2, 3])
 def test_a_chunked_ppo_update_gives_the_full_batch_update(tmp_path: Path, episodes: int) -> None:
     folder = _run_dir(tmp_path, "run")

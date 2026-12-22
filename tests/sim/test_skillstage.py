@@ -40,7 +40,7 @@ def test_a_skill_pays_the_outcomes_its_source_declares(name: str) -> None:
 
 def test_the_ladder_stage_needs_ladder_training() -> None:
     skills = [s.stage for s in LEVEL0_SOURCES if s.kind == "skill"]
-    config = TrainConfig(curriculum="level0", orders=True, fixed_weapon=True)
+    config = TrainConfig(curriculum="level0", fixed_weapon=True)
     with_ladders = [
         s.name for s in stages_for(config.model_copy(update={"ladder_training": True})) if s.level == LEVEL0[0].level
     ]

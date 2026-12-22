@@ -53,15 +53,15 @@ def test_without_a_launcher_the_observation_has_no_launcher_fields() -> None:
     _, obs = reset(jax.random.key(3), config)
     assert obs.launcher_out is None
     assert obs.launcher_switching is None
-    assert trainer.features(obs, True).shape[-1] == trainer.feature_count(True) + obs.ray_dist.shape[-1] * 3
+    assert trainer.features(obs).shape[-1] == trainer.feature_count() + obs.ray_dist.shape[-1] * 3
 
 
 def test_the_launcher_inputs_widen_the_network_input_by_two() -> None:
     _, obs = reset(jax.random.key(3), _config(RPG))
     _, bare = reset(jax.random.key(3), _config(None))
-    wide = trainer.features(obs, True).shape[-1]
-    assert wide == trainer.features(bare, True).shape[-1] + trainer.LAUNCHER_FEATURES
-    assert wide == trainer.feature_count(True, launcher=True) + obs.ray_dist.shape[-1] * 3
+    wide = trainer.features(obs).shape[-1]
+    assert wide == trainer.features(bare).shape[-1] + trainer.LAUNCHER_FEATURES
+    assert wide == trainer.feature_count(launcher=True) + obs.ray_dist.shape[-1] * 3
 
 
 def test_the_launcher_observations_are_own_state() -> None:

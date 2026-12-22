@@ -424,7 +424,6 @@
   "tests/sim/test_trainprofile.py": 215.55,
   "tests/sim/test_tug_only_weapons.py": 0.48,
   "tests/sim/test_turning.py": 0.31,
-  "tests/sim/test_urgency_exams.py": 4.18,
   "tests/sim/test_urgency_reset_programs.py": 2.23,
   "tests/sim/test_view_change.py": 2.11,
   "tests/sim/test_view_clamp.py": 2.5,

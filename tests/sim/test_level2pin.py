@@ -26,7 +26,7 @@ from mapgen.sim.level2pin import (
 )
 from mapgen.sim.trainer import TrainConfig, initial_params, level0_net
 
-LEVEL0_CONFIG = TrainConfig(hidden=8, orders=True)
+LEVEL0_CONFIG = TrainConfig(hidden=8)
 
 
 def _kernel(rows: int, columns: int = 4) -> dict[str, Any]:
@@ -232,7 +232,7 @@ def test_a_level1_checkpoint_trained_over_another_level0_is_refused(tmp_path: Pa
 
 
 def test_a_level0_with_a_throw_head_under_the_level1_checkpoint_is_rebuilt() -> None:
-    config = TrainConfig(hidden=8, orders=True)
+    config = TrainConfig(hidden=8)
     params: Any = initial_params(level0_net(config), config)
     below = fingerprint.level0_fingerprint(
         config,

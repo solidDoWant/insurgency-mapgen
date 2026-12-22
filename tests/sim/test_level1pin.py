@@ -25,7 +25,6 @@ CONFIG = TrainConfig(
     ring_encoder="conv",
     ray_crouch=False,
     weapon_lowering=True,
-    orders=True,
 )
 
 
@@ -199,21 +198,24 @@ def test_a_gun_stage_checkpoint_matches_the_code(tmp_path: Path, guns: str) -> N
     assert pinned.record["check"] == "ok"
 
 
-def test_a_checkpoint_trained_with_senses_and_falling_is_kept(tmp_path: Path) -> None:
-    config = CONFIG.model_copy(update={"senses": True, "falling": True})
+def test_a_checkpoint_trained_with_falling_is_kept(tmp_path: Path) -> None:
+    config = CONFIG.model_copy(update={"falling": True})
     pinned = pin_level0(_checkpoint(tmp_path, config=config), examiner=_no_exams)
     assert pinned.record["check"] == "ok"
 
 
 def test_the_default_trainer_config_loads_and_its_checkpoint_is_kept_under_level1(tmp_path: Path) -> None:
     config = read_config(Path(__file__).resolve().parents[2] / "trainer" / "config.yaml")
-    assert (config.orders, config.senses, config.falling) == (True, True, True)
+    assert config.falling
     pinned = pin_level0(_checkpoint(tmp_path, config=config.model_copy(update={"hidden": 8})), examiner=_no_exams)
     assert pinned.record["check"] == "ok"
 
 
 def test_a_checkpoint_without_the_order_input_is_refused(tmp_path: Path) -> None:
-    spec = _checkpoint(tmp_path, config=CONFIG.model_copy(update={"orders": False}))
+    def old(document: dict[str, Any]) -> None:
+        document["layout"]["order_interface"] = 0
+
+    spec = _checkpoint(tmp_path, old)
     with pytest.raises(Level0PinError, match=r"without orders.*retrain|retrain.*without orders|train the level-0"):
         pin_level0(spec, examiner=_no_exams)
 
@@ -253,7 +255,7 @@ def test_a_checkpoint_with_a_ray_ring_cast_before_the_hull_fix_is_refused_whatev
 
     with pytest.raises(Level0PinError, match=r"layout field `rays` differs"):
         pin_level0(_checkpoint(tmp_path, old), examiner=_no_exams)
-    plain = fingerprint.level0_fingerprint(TrainConfig(orders=False))
+    plain = fingerprint.level0_fingerprint(TrainConfig())
     assert "cast" not in plain["layout"]["rays"]
 
 

@@ -30,7 +30,6 @@ from mapgen.sim.curriculum import (
     LEVEL0_POSITIONAL,
     MIN_RATE_EPISODES,
     StageDeclaration,
-    move_and_shoot_stage,
     movement_stage,
 )
 from mapgen.sim.curriculum_trainer import CurriculumRun, CurriculumTrainer, StageEnvironment
@@ -61,7 +60,6 @@ def stages_for(config: TrainConfig) -> tuple[StageDeclaration, ...]:
     }
     by_config = {
         LEVEL0_MOVEMENT.name: movement_stage(config.ladder_training, config.falling),
-        LEVEL0_MOVE_AND_SHOOT.name: move_and_shoot_stage(config.orders),
     }
     # Without ladder training the network does not read its next link, so there is no ladder to learn.
     skipped = set() if config.ladder_training else {LEVEL0_LADDERS.name}

@@ -129,7 +129,6 @@ def test_the_aim_and_move_and_shoot_exams_report_the_fire_checks_with_orders() -
         rollout_episodes=4,
         exam_episodes=4,
         episode_seconds=4.0,
-        orders=True,
         guns="full",
     )
     for env_class in (AimEnvironment, MoveAndShootEnvironment):

@@ -25,6 +25,14 @@ GUN = Gun(cycle=0.1, magazine=30, spares=2, chamber=False, tactical=1.0, empty=1
 BATCH = 64
 
 
+def _own_block(inputs: Any) -> np.ndarray:
+    """The own weapon's and the armour's part of the network input: just before the lookahead and the order."""
+    from mapgen.sim import trainer  # noqa: PLC0415
+
+    end = inputs.shape[-1] - trainer.LOOKAHEAD_FEATURES - trainer.ORDER_FEATURES
+    return np.asarray(inputs)[:, trainer.FEATURES - trainer.LOOKAHEAD_FEATURES - trainer.ORDER_FEATURES : end]
+
+
 def _config(loadout: bool = True, health: bool = True, armour: bool = True) -> Level0Config:
     return Level0Config(
         batch=BATCH,
@@ -36,6 +44,7 @@ def _config(loadout: bool = True, health: bool = True, armour: bool = True) -> L
         target_health=health,
         episode_loadout=loadout,
         armour_seen=loadout and armour,
+        orders=True,
     )
 
 
@@ -155,7 +164,7 @@ def test_two_guns_with_different_stats_give_different_inputs() -> None:
     state, _ = reset(jax.random.key(2), _config())
     drawn = np.asarray(state.loadout_ammo).tolist()
     rifle_at, smg_at = drawn.index(weapons.index("weapon_akm")), drawn.index(weapons.index("weapon_mp5"))
-    block = np.asarray(trainer.features(map_episodes(observe_one, state)))[:, trainer.FEATURES :]
+    block = _own_block(trainer.features(map_episodes(observe_one, state)))
     rifle, smg = block[rifle_at], block[smg_at]
     assert rifle.shape == (trainer.LOADOUT_FEATURES + trainer.ARMOUR_FEATURES,)
     weapon_width = len(weapon_stats.LAYOUT)  # the armour vector of the class read follows the weapon block
@@ -190,7 +199,9 @@ def test_the_rest_of_the_input_does_not_change_with_the_loadout() -> None:
     with_loadout = np.asarray(trainer.features(map_episodes(observe_one, on)))
     without = np.asarray(trainer.features(map_episodes(observe_one, off)))
     assert with_loadout.shape[-1] == without.shape[-1] + trainer.LOADOUT_FEATURES + trainer.ARMOUR_FEATURES
-    assert with_loadout[:, : trainer.FEATURES].tobytes() == without.tobytes()
+    own, rest = _own_block(with_loadout).shape[-1], trainer.LOOKAHEAD_FEATURES + trainer.ORDER_FEATURES
+    apart = np.concatenate([with_loadout[:, : -rest - own], with_loadout[:, -rest:]], axis=-1)
+    assert apart.tobytes() == without.tobytes()
 
 
 def test_the_observation_does_not_change_with_the_loadout_off() -> None:
@@ -274,13 +285,12 @@ def test_the_network_input_grows_by_the_loadout_features_only_with_the_switch_on
 
     state, _ = reset(jax.random.key(2), _config())
     obs = map_episodes(observe_one, state)
-    assert trainer.features(obs).shape[-1] == trainer.feature_count(False, False, True, armour_seen=True)
-    assert trainer.feature_count(False, False, True) == trainer.FEATURES + trainer.LOADOUT_FEATURES
-    assert trainer.feature_count(True, True, True) == trainer.feature_count(True, True) + trainer.LOADOUT_FEATURES
+    assert trainer.features(obs).shape[-1] == trainer.feature_count(episode_loadout=True, armour_seen=True)
+    assert trainer.feature_count(episode_loadout=True) == trainer.FEATURES + trainer.LOADOUT_FEATURES
     plain, _ = reset(jax.random.key(2), _config(loadout=False))
     off = map_episodes(observe_one, plain)
     assert trainer.features(off).shape[-1] == trainer.feature_count()
-    own = trainer.features(obs)[:, trainer.FEATURES :]
+    own = _own_block(trainer.features(obs))
     assert np.asarray(own).tolist() == np.concatenate([obs.own_weapon, obs.armour_seen], axis=-1).tolist()
 
 
@@ -295,7 +305,7 @@ def test_without_the_armour_switch_the_loadout_input_is_the_own_weapon_vector_al
     batch = map_episodes(observe_one, state)
     assert len(weapon_stats.LAYOUT) == trainer.LOADOUT_FEATURES
     assert trainer.features(batch).shape[-1] == trainer.FEATURES + len(weapon_stats.LAYOUT)
-    own = trainer.features(batch)[:, trainer.FEATURES :]
+    own = _own_block(trainer.features(batch))
     assert np.asarray(own).tolist() == np.asarray(batch.own_weapon).tolist()
 
 

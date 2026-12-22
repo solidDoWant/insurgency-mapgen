@@ -82,7 +82,7 @@ def _bot(tree: Any, bot: int) -> Any:
 
 def test_with_orders_the_trainer_reads_the_input_the_hook_builds_from_the_same_state_and_order() -> None:
     state, obs = _moving(ORDERED)
-    trained = np.asarray(features(obs, False))
+    trained = np.asarray(features(obs))
     assert float(np.abs(np.asarray(state.velocity)).max()) > 0.0
     assert np.asarray(obs.crouched).any()
     assert not np.asarray(obs.crouched).all()
@@ -100,7 +100,7 @@ def test_the_order_input_drops_the_route_the_knobs_and_the_targets_velocity() ->
         target_velocity=obs.target_velocity + 50.0,
         knobs=obs.knobs + 1.0,
     )
-    assert np.asarray(features(obs, False)).tobytes() == np.asarray(features(shifted, False)).tobytes()
+    assert np.asarray(features(obs)).tobytes() == np.asarray(features(shifted)).tobytes()
 
 
 # The columns of the ordered target: after the velocity, the view, the five flags and the ammunition estimate.
@@ -111,7 +111,7 @@ AIM_COLUMNS = slice(TARGET_COLUMNS.stop, TARGET_COLUMNS.stop + VIEW_ERROR_FEATUR
 def test_the_input_shows_the_ordered_target_only_while_the_bot_sees_it() -> None:
     _, obs = _moving(ORDERED)
     seen = obs._replace(target_never_seen=jnp.zeros(4, jnp.bool_), target_age=jnp.zeros(4, jnp.float32))
-    x = np.asarray(features(seen, False))[:, TARGET_COLUMNS]
+    x = np.asarray(features(seen))[:, TARGET_COLUMNS]
     assert (x[:, 0] == 1.0).all()
     np.testing.assert_allclose(x[:, 1:4], np.asarray(seen.target_seen - seen.position) / MOVE_SCALE, rtol=1e-5)
     # Out of sight, whether it was seen before or not, and with an order that names no target: nothing of it, wherever
@@ -120,10 +120,10 @@ def test_the_input_shows_the_ordered_target_only_while_the_bot_sees_it() -> None
     never = seen._replace(target_never_seen=jnp.ones(4, jnp.bool_))
     unnamed = seen._replace(order=seen.order._replace(aim_at=jnp.full(4, -1, jnp.int32)))
     for hidden in (gone, never, unnamed):
-        assert not np.asarray(features(hidden, False))[:, TARGET_COLUMNS].any()
+        assert not np.asarray(features(hidden))[:, TARGET_COLUMNS].any()
     no_point = seen._replace(order=seen.order._replace(has_aim_point=jnp.zeros(4, jnp.bool_)))
-    assert np.asarray(features(seen, False))[:, AIM_COLUMNS].any(axis=1).all()
-    assert not np.asarray(features(no_point, False))[:, AIM_COLUMNS].any()
+    assert np.asarray(features(seen))[:, AIM_COLUMNS].any(axis=1).all()
+    assert not np.asarray(features(no_point))[:, AIM_COLUMNS].any()
 
 
 def test_the_view_error_columns_give_the_turn_onto_a_point_and_the_angle_that_hits() -> None:
@@ -170,7 +170,7 @@ def test_the_hook_shows_a_moving_target_as_the_trainer_does() -> None:
         }
         lag = state.motors.tracking_lag[:, level0env.LEARNER]
         own, kept = Level0Hook._sightings(hook, _hook_input(state, obs), kept, core, jnp.asarray(sight), named, lag)
-        trained = np.asarray(features(obs, False))[:, TARGET_COLUMNS]
+        trained = np.asarray(features(obs))[:, TARGET_COLUMNS]
         hooked = np.asarray(level0_features(own, obs.order))[:, TARGET_COLUMNS]
         np.testing.assert_allclose(hooked, trained, rtol=1e-5, atol=1e-5)
         flags.append(seen)
@@ -233,17 +233,20 @@ def test_the_hook_carries_the_orders_gait_stance_and_fire_mode_to_the_motor() ->
             assert np.asarray(getattr(hooked, name)).tobytes() == np.asarray(fields).tobytes(), (bot, name)
 
 
-def test_orders_refuse_a_switch_whose_input_level1_cannot_give() -> None:
-    TrainConfig.model_validate({"episode_loadout": True, "target_fires": True, "own_armour": True})
-    for switch in ("own_armour", "own_weight"):
-        with pytest.raises(ValueError, match=rf"orders is on and \['{switch}'\]"):
-            TrainConfig.model_validate({"orders": True, "episode_loadout": True, "target_fires": True, switch: True})
-    # Level 0 reads the target's armour class itself with orders, so this switch is allowed.
-    TrainConfig.model_validate({"orders": True, "episode_loadout": True, "armour_seen": True})
+@pytest.mark.parametrize("key", ["orders", "senses", "urgency", "reward_positional_time", "own_armour", "own_weight"])
+def test_a_key_of_the_input_without_an_order_is_refused_by_name(key: str) -> None:
+    with pytest.raises(ValueError, match=rf"removed key {key}: every level-0 network reads an order"):
+        TrainConfig.model_validate({key: 1})
+
+
+def test_an_observation_without_an_order_is_no_input_of_the_network() -> None:
+    _, obs = reset(jax.random.key(3), dataclasses.replace(ORDERED, orders=False, batch=2))
+    with pytest.raises(trainer.TrainerError, match="reads an order"):
+        features(obs)
 
 
 def test_with_orders_the_drawn_weapon_loads_and_the_input_holds_its_own_stat_vector_and_no_armour() -> None:
-    config = TrainConfig(orders=True, episode_loadout=True, weapon_draw=True, rays=8, hidden=8)
+    config = TrainConfig(episode_loadout=True, weapon_draw=True, rays=8, hidden=8)
     with pytest.raises(ValueError, match="armour_seen needs episode_loadout"):
         TrainConfig(armour_seen=True)
     env = dataclasses.replace(ORDERED, target_health=True, episode_loadout=True, weapon_draw=True, batch=8)
@@ -251,10 +254,10 @@ def test_with_orders_the_drawn_weapon_loads_and_the_input_holds_its_own_stat_vec
     state, obs = reset(jax.random.key(3), env)
     assert obs.armour_seen is None
     assert state.armour_read is None
-    x = np.asarray(features(obs, False))
+    x = np.asarray(features(obs))
     own = np.asarray(obs.own_weapon)
-    assert x.shape[-1] == feature_count(episode_loadout=True, orders=True) + rays.ray_features(8)
-    assert x.shape[-1] == feature_count(orders=True) + rays.ray_features(8) + len(weapon_stats.LAYOUT)
+    assert x.shape[-1] == feature_count(episode_loadout=True) + rays.ray_features(8)
+    assert x.shape[-1] == feature_count() + rays.ray_features(8) + len(weapon_stats.LAYOUT)
     # The own weapon's vector sits just before the lookahead and the order, and the episodes' drawn weapons differ.
     tail = LOOKAHEAD_FEATURES + ORDER_FEATURES
     assert x[:, -tail - own.shape[-1] : -tail].tolist() == own.tolist()
@@ -266,9 +269,9 @@ def test_with_orders_the_drawn_weapon_loads_and_the_input_holds_its_own_stat_vec
     assert np.isfinite(np.asarray(level0_net(config).apply(params, jnp.asarray(x))[0])).all()
 
 
-def test_orders_accept_senses_and_falling_and_give_them_no_input() -> None:
-    plain = TrainConfig(orders=True, hidden=8)
-    both = TrainConfig(orders=True, senses=True, falling=True, hidden=8)
+def test_falling_adds_no_input() -> None:
+    plain = TrainConfig(hidden=8)
+    both = TrainConfig(falling=True, hidden=8)
     width = fingerprint.level0_fingerprint(plain)["layout"]["observation"]["features"]
     assert fingerprint.level0_fingerprint(both)["layout"]["observation"]["features"] == width
     assert "falling" not in fingerprint.level0_fingerprint(both)["layout"]["observation"]
@@ -277,25 +280,25 @@ def test_orders_accept_senses_and_falling_and_give_them_no_input() -> None:
 
 
 def test_orders_keep_the_switches_the_level1_hook_plays() -> None:
-    config = TrainConfig(orders=True, lean=True, weapon_lowering=True, ladder_training=True)
-    assert (config.orders, config.lean, config.weapon_lowering, config.ladder_training) == (True,) * 4
+    config = TrainConfig(lean=True, weapon_lowering=True, ladder_training=True)
+    assert (config.lean, config.weapon_lowering, config.ladder_training) == (True,) * 3
 
 
 def test_an_order_checkpoint_of_the_old_layout_reads_retrain(tmp_path: Path) -> None:
-    config = TrainConfig(orders=True)
+    config = TrainConfig()
     old = fingerprint.level0_fingerprint(config)
     old["layout"]["order_interface"] = fingerprint.ORDER_INTERFACE_VERSION - 1
     checkpoint = tmp_path / "step-00000001.msgpack"
     fingerprint.write_sidecar(checkpoint, old)
-    assert fingerprint.order_interface_refusal(checkpoint, config) is not None
+    assert fingerprint.order_interface_refusal(checkpoint) is not None
     verdict = fingerprint.compare(old, fingerprint.level0_fingerprint(config))
     assert verdict == fingerprint.Verdict("retrain", ("order_interface",))
 
 
 def test_the_reserved_jump_is_never_chosen_and_costs_the_policy_nothing() -> None:
-    config = TrainConfig(orders=True, hidden=8)
+    config = TrainConfig(hidden=8)
     net, params = level0_net(config), initial_params(level0_net(config), config)
-    x = jax.random.normal(jax.random.key(3), (16, trainer.feature_count(orders=True)))
+    x = jax.random.normal(jax.random.key(3), (16, trainer.feature_count()))
 
     def choices(p: Any) -> Any:
         out: Any = net.apply(p, x)
@@ -346,7 +349,7 @@ def _input_and_decode(config: Level0Config) -> bytes:
     action = jax.random.uniform(jax.random.key(9), (config.batch, ACTION), minval=-1.0, maxval=1.5)
     # Choice values on both sides of the decode's threshold, and close to it.
     action = action.at[:, GAUSSIAN:].set(jnp.linspace(0.3, 0.7, config.batch * CHOICES).reshape(-1, CHOICES))
-    leaves = [features(obs, True), *jax.tree.leaves(to_intent(obs, action))]
+    leaves = [features(obs), *jax.tree.leaves(to_intent(obs, action))]
     return b"".join(np.asarray(leaf).tobytes() for leaf in leaves)
 
 

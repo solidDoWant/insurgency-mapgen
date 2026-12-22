@@ -455,7 +455,7 @@ AIM_WARM_START_SPREAD_FACTOR = 12.0
 def _aim_at_warm_start() -> Level0Config:
     """The gate's aim stage with the target's health on and the aim spread pinned so the scripted aim hits 1-3% of
     the rounds it fires in sight."""
-    gate = _gate_config(orders=False)
+    gate = _gate_config()
     config = _pinned_spread(
         replace(exam_config(AimEnvironment(gate).train_config, "low", BATCH), target_health=True),
         AIM_WARM_START_SPREAD_FACTOR,

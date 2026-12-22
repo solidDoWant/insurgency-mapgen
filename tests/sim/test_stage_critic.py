@@ -162,7 +162,7 @@ def test_the_policy_value_of_a_critic_without_context_reads_the_stage_reward_wei
     _, obs = level0env.reset(jax.random.key(0), replace(trainer.env, batch=1))
     own = trainer.env.reward_weights
     weights = jnp.asarray([[own.get(t, 0.0) for t in level0env.REWARD_TERMS]], jnp.float32)
-    x = jnp.concatenate([features(obs, trainer.config.senses), weights], axis=-1)
+    x = jnp.concatenate([features(obs), weights], axis=-1)
     expected = float(trainer._apply(params, x)[3][0]) / trainer.config.return_scale
     assert expected != 0.0
     assert trainer.policy_outputs(params, obs)["value"] == pytest.approx(expected, abs=1e-5)

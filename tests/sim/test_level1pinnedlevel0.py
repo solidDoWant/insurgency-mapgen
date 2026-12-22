@@ -32,7 +32,7 @@ from mapgen.sim.trainer import TrainConfig, initial_params, level0_net
 from tests.sim.test_level0hook import _fixture_field, _order, _own
 from tests.sim.test_level1env import BSP, _config, _region_map, _tables, no_action_batch
 
-CONFIG = TrainConfig(hidden=8, orders=True)
+CONFIG = TrainConfig(hidden=8)
 # The network's mean head and choice head (`trainer.Level0Net`: two actor layers come first).
 MEAN, CHOICE = "Dense_2", "Dense_3"
 

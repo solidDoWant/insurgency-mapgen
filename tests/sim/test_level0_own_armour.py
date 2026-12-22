@@ -3,18 +3,16 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import level0loadout, theater_values, trainer
+from mapgen.sim import level0loadout, theater_values
 from mapgen.sim.bullet_damage import HIT_GROUPS, health_lost
 from mapgen.sim.jaxmotor import idle_intents
 from mapgen.sim.level0env import Level0Config, reset, step
-from mapgen.sim.trainer import TrainConfig
 
 BATCH = 12
 CONFIG = Level0Config(
@@ -83,30 +81,3 @@ def test_with_the_switch_off_the_learner_wears_nothing() -> None:
     assert state.own_armour_class is None
     assert obs.own_armour is None
     assert _first_hits(off, np.zeros(BATCH)).tolist() == _first_hits(CONFIG, np.zeros(BATCH)).tolist()
-
-
-def test_the_trainer_input_grows_by_the_class_one_hot() -> None:
-    assert trainer.feature_count(own_armour=True) == trainer.feature_count() + len(level0loadout.ARMOUR_CLASSES)
-    _, obs = reset(jax.random.key(5), CONFIG)
-    assert trainer.features(obs).shape[-1] == trainer.feature_count(health=True, own_armour=True)
-    assert not TrainConfig().own_armour
-    with pytest.raises(ValueError, match="own_armour"):
-        TrainConfig(orders=True, own_armour=True)
-
-
-def test_a_trainer_environment_and_network_follow_the_switch(tmp_path: Any) -> None:
-    config = TrainConfig(stage="aim", guns="aim", falling=True, target_fires=True, own_armour=True)
-    assert trainer.Trainer(tmp_path, config)._env(4).own_armour
-    off = config.model_copy(update={"own_armour": False})
-    assert not trainer.Trainer(tmp_path / "off", off)._env(4).own_armour
-    width = {}
-    for c in (config, off):
-        params = trainer.initial_params(trainer.level0_net(c), c)
-        width[c.own_armour] = min(leaf.shape[0] for leaf in jax.tree.leaves(params) if leaf.ndim == 2)
-    assert width[True] - width[False] == len(level0loadout.ARMOUR_CLASSES)
-
-
-def test_own_armour_without_target_fires_is_refused() -> None:
-    with pytest.raises(ValueError, match="own_armour needs target_fires"):
-        TrainConfig(own_armour=True)
-    assert TrainConfig(falling=True, target_fires=True, own_armour=True).own_armour

@@ -97,7 +97,7 @@ def test_the_level1_environment_observes_its_knowledge() -> None:
 
 
 def _level0() -> tuple[level0env.Knowledge, level0env.HostView, level0env.Observation]:
-    config = level0env.Level0Config(batch=4, episode_seconds=1.0, map_seeds=2, guns="aim")
+    config = level0env.Level0Config(batch=4, episode_seconds=1.0, map_seeds=2, guns="aim", orders=True)
     state, _ = level0env.reset(jax.random.PRNGKey(0), config)
     episode = level0env.Level0State(
         *(
@@ -136,10 +136,9 @@ def test_a_changed_host_view_changes_only_the_host_fields_of_a_level0_observatio
 
 
 @pytest.mark.parametrize("seen", [True, False])
-@pytest.mark.parametrize("senses", [False, True])
-def test_the_level0_policy_never_reads_the_target_position_or_visibility(senses: bool, seen: bool) -> None:
+def test_the_level0_policy_never_reads_the_target_position_or_visibility(seen: bool) -> None:
     known, host, _ = _level0()
     known = known if seen else _forgotten(known)
     before = level0env.observe(known, host)
     after = level0env.observe(known, _moved(host))
-    assert np.asarray(features(before, senses)).tobytes() == np.asarray(features(after, senses)).tobytes()
+    assert np.asarray(features(before)).tobytes() == np.asarray(features(after)).tobytes()

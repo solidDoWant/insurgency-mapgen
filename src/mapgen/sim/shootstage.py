@@ -26,7 +26,7 @@ from mapgen.sim import episodetable, fingerprint, level0env, level0guns, level0r
 from mapgen.sim.curriculum import LEVEL0_MOVE_AND_SHOOT
 from mapgen.sim.examcache import ScriptedReference, stage_context
 from mapgen.sim.jaxmotor import IntentArrays
-from mapgen.sim.level0env import Level0Config, Level0State, Observation, scripted_policy
+from mapgen.sim.level0env import Level0Config, Level0State, Observation
 from mapgen.sim.level0exam import exam_config
 from mapgen.sim.rehearsal import Rehearsing, ppo_on_mix, warm_pending_critic
 from mapgen.sim.trainer import (
@@ -185,8 +185,8 @@ class MoveAndShootEnvironment(Rehearsing):
     def exam(self, state: _State) -> dict[str, Any]:
         policy = self._policy(state)
         seed = self.config.exam_seed
-        # With orders the reference reads only what the learner reads.
-        reference = level0reference.walks_and_shoots if self.config.orders else scripted_policy
+        # The reference reads only what the learner reads.
+        reference = level0reference.walks_and_shoots
         out: dict[str, Any] = {}
         for split in ("training", "holdout"):
             holdout = split == "holdout"

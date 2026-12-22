@@ -14,7 +14,6 @@ from flax import linen, serialization
 from mapgen.sim import level0env, trainer
 from mapgen.sim.aimstage import AimEnvironment
 from mapgen.sim.grenadestage import GrenadeEnvironment
-from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.positionalstage import PositionalEnvironment
 from mapgen.sim.shootstage import MoveAndShootEnvironment
@@ -35,24 +34,22 @@ def _at(times: np.ndarray, points: np.ndarray, when: float) -> np.ndarray:
     return np.array([np.interp(when, times, points[:, axis]) for axis in range(3)])
 
 
-def test_the_features_hold_the_targets_velocity_relative_to_the_bot_as_seen_tracking_lag_ago() -> None:
+def test_the_observation_holds_the_targets_velocity_relative_to_the_bot_as_seen_tracking_lag_ago() -> None:
     seen = _played(LAG)
     target = seen.target_position  # steps x batch x 3, where it really is
     bot, yaw, pitch = seen.position, seen.yaw, seen.pitch
-    played = np.asarray(jax.jit(jax.vmap(trainer.features))(seen))
-    times = np.arange(len(played)) * DT
+    times = np.arange(len(target)) * DT
     lagged_any = False
-    for k in range(1, len(played)):
-        x = played[k]
+    for k in range(1, len(target)):
         for b in range(target.shape[1]):
             when = times[k] - LAG
             now = _at(times[: k + 1], target[: k + 1, b], when)
             before = _at(times[: k + 1], target[: k + 1, b], when - DT)
             relative = (now - before) / DT - (bot[k, b] - bot[k - 1, b]) / DT
             rate = np.array([(yaw[k, b] - yaw[k - 1, b] + 180.0) % 360.0 - 180.0, pitch[k, b] - pitch[k - 1, b]]) / DT
-            assert np.allclose(x[b, -7:-4] * RUN_SPEED, relative, atol=0.1)
-            assert np.allclose(x[b, -4:-2] * trainer.VIEW_RATE_SCALE, rate, atol=0.05)
-            assert np.allclose(x[b, 6:9] * trainer.SCALE, now - bot[k, b], atol=0.05)
+            assert np.allclose(seen.target_velocity[k, b], relative, atol=0.1)
+            assert np.allclose(seen.view_rate[k, b], rate, atol=0.05)
+            assert np.allclose(seen.target_seen[k, b], now, atol=0.05)
             lagged_any |= not np.allclose(now, target[k, b], atol=1.0)
     assert lagged_any  # the target moved, so the lagged position is not where it is now
 

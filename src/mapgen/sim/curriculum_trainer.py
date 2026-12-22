@@ -106,8 +106,6 @@ from mapgen.sim.trainer import (
     trim_heap,
     write_log_line,
 )
-from mapgen.sim.urgencyexam import EXAMS_KEY as URGENCIES_KEY
-from mapgen.sim.urgencyexam import exam_at_urgencies
 from mapgen.sim.weaponexam import CLASSES_KEY, exam_on_classes, exam_on_weapons
 from mapgen.sim.weaponexam import EXAMS_KEY as WEAPONS_KEY
 
@@ -117,9 +115,9 @@ STAGES_SCHEMA: Final = 1
 EXAMS_NAME: Final = "exams.json"
 EXAMS_SCHEMA: Final = "trainer_exams"
 EXAMS_VERSION: Final = 10
-# The version of a run whose exams also judge each urgency (`mapgen.sim.urgencyexam`) or each held-out weapon; a
-# reader tells them apart by the exam's keys (`URGENCIES_KEY`, `WEAPONS_KEY`).
-EXAMS_URGENCY_VERSION: Final = 11
+# The version of a run whose exams also judge each held-out weapon or class; a reader
+# tells them apart by the exam's keys (`WEAPONS_KEY`, `CLASSES_KEY`).
+EXAMS_JUDGED_VERSION: Final = 11
 CHECKPOINT_DIR: Final = "checkpoints"
 END_STAGE_NAME: Final = "end_stage.json"
 
@@ -221,11 +219,6 @@ def _progress(
         "plateau_flat": _plateau_flat(decl, exams, forgotten),
         "plateau_window": decl.plateau_window,
         "rule_results": [] if best is None else decl.rule_results(best, exams[0]),
-        **(
-            {}
-            if best is None or URGENCIES_KEY not in best
-            else {"urgency_margins": decl.urgency_margins(best, exams[0])}
-        ),
         **({} if best is None or WEAPONS_KEY not in best else {"weapon_rows": decl.weapon_rows(best, exams[0])}),
         **({} if best is None or CLASSES_KEY not in best else {"class_rows": decl.class_rows(best, exams[0])}),
         "not_passed_reason": None if best is None else decl.not_passed_reason(best, exams[0]),
@@ -616,10 +609,10 @@ class CurriculumTrainer:
         if unbuilt is not None:
             stages["stopped_unbuilt"] = unbuilt
         write_bytes_atomic(self.run_dir / STAGES_NAME, dumps(stages))
-        judged = any(URGENCIES_KEY in e or WEAPONS_KEY in e or CLASSES_KEY in e for e in self.exams)
+        judged = any(WEAPONS_KEY in e or CLASSES_KEY in e for e in self.exams)
         exams = {
             "schema": EXAMS_SCHEMA,
-            "version": (EXAMS_URGENCY_VERSION if judged else EXAMS_VERSION) + HUMAN_LIMITS_VERSION_OFFSET,
+            "version": (EXAMS_JUDGED_VERSION if judged else EXAMS_VERSION) + HUMAN_LIMITS_VERSION_OFFSET,
             "exams": self.exams,
         }
         if self.retention:
@@ -1121,7 +1114,7 @@ class CurriculumTrainer:
         seed = _seed_of(env, index)
         with _timed(parts, "exam_seconds"), _exam_seed(env, seed):
             exam = {
-                **exam_at_urgencies(env, env.exam, state),
+                **env.exam(state),
                 **exam_on_weapons(env, env.exam, state),
                 **exam_on_classes(env, env.exam, state),
                 "stage": decl.name,
@@ -1301,8 +1294,8 @@ class CurriculumTrainer:
     def _refuse_unfit(self, stage: str, checkpoint: Path) -> None:
         """Raise `CurriculumError` when the level-0 run of `stage` cannot start from `checkpoint` (it was trained on
         another order interface)."""
-        config = getattr(self.environments.get(stage), "config", None)
-        refusal = None if config is None else fingerprint.order_interface_refusal(checkpoint, config)
+        known = getattr(self.environments.get(stage), "config", None) is not None
+        refusal = fingerprint.order_interface_refusal(checkpoint) if known else None
         if refusal is not None:
             raise CurriculumError(refusal)
 

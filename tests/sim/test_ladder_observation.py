@@ -47,6 +47,6 @@ def test_the_network_input_gains_the_ladder_inputs_only_with_ladder_training() -
     _, obs = level0env.reset(jax.random.key(0), _config("ladder", 2))
     plain = obs._replace(next_link=None)
     width = trainer.features(obs).shape[-1]
-    assert width == trainer.features(plain).shape[-1] + trainer.LADDER_FEATURES
-    assert trainer.feature_count(ladders=True) - trainer.feature_count() == trainer.LADDER_FEATURES
+    assert width == trainer.features(plain).shape[-1] + trainer.NEXT_LINK_FEATURES
+    assert trainer.feature_count(ladders=True) - trainer.feature_count() == trainer.NEXT_LINK_FEATURES
     assert trainer.feature_count(ladders=False) == trainer.feature_count()

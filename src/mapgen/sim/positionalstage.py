@@ -28,7 +28,6 @@ from mapgen.sim.examcache import ScriptedReference, stage_context
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Level0State, Observation
 from mapgen.sim.level0exam import exam_config
-from mapgen.sim.positionalexam import scripted_positional
 from mapgen.sim.rehearsal import Rehearsing, ppo_on_mix, warm_pending_critic
 from mapgen.sim.trainer import (
     TrainConfig,
@@ -199,8 +198,8 @@ class PositionalEnvironment(Rehearsing):
             return trainer._intent(state.params, obs)
 
         seed = self.config.exam_seed
-        # With orders the reference reads only what the learner reads.
-        reference = level0reference.walks_and_shoots if self.config.orders else scripted_positional
+        # The reference reads only what the learner reads.
+        reference = level0reference.walks_and_shoots
         out: dict[str, Any] = {}
         for split in ("training", "holdout"):
             holdout = split == "holdout"

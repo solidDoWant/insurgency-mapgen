@@ -8,14 +8,12 @@ from types import SimpleNamespace
 import jax
 import jax.numpy as jnp
 import numpy as np
-import pytest
 
 from mapgen.sim import level0env, trainer
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.jaxbatch import JaxBatch
 from mapgen.sim.level0hook import Level0Hook
 from mapgen.sim.level0io import MOVE_SCALE, NEXT_LINK_FEATURES, next_link_input
-from mapgen.sim.trainer import TrainConfig
 from tests.sim.test_level0_ladders import _config, _reset, _sim_map
 
 
@@ -42,23 +40,14 @@ def test_the_builder_gives_a_walk_between_the_two_area_centres_and_nothing_at_th
     assert (ended == 0.0).all()
 
 
-def test_a_run_with_orders_and_ladder_training_is_accepted_and_still_refuses_the_bots_own_armour() -> None:
-    assert TrainConfig(orders=True, ladder_training=True).ladder_training
-    with pytest.raises(ValueError, match=r"orders is on and \['own_armour'\]"):
-        TrainConfig(orders=True, own_armour=True)
-
-
 def test_the_orders_input_holds_the_next_link_only_with_ladder_training() -> None:
     config = _with_orders(_config(True))
     _, obs = _reset(config)
     assert np.asarray(obs.next_link).shape == (config.batch, NEXT_LINK_FEATURES)
     plain = obs._replace(next_link=None)
     assert trainer.features(obs).shape[-1] == trainer.features(plain).shape[-1] + NEXT_LINK_FEATURES
-    ordered = {"orders": True}
-    assert trainer.feature_count(ladders=True, **ordered) - trainer.feature_count(**ordered) == NEXT_LINK_FEATURES
-    assert (
-        trainer.feature_count(ladders=True, **ordered) == trainer.features(obs).shape[-1] - 3 * obs.ray_dist.shape[-1]
-    )
+    assert trainer.feature_count(ladders=True) - trainer.feature_count() == NEXT_LINK_FEATURES
+    assert trainer.feature_count(ladders=True) == trainer.features(obs).shape[-1] - 3 * obs.ray_dist.shape[-1]
 
 
 def test_the_trainer_and_the_hook_build_the_same_next_link_from_the_same_route() -> None:

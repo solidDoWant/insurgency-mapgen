@@ -320,10 +320,8 @@ def test_the_aim_exam_counts_only_targets_that_are_really_above_or_below() -> No
     assert below.shape == (1, 2, 3)
 
 
-def test_a_run_with_orders_has_no_rule_on_the_reloads_that_its_orders_start() -> None:
+def test_no_rule_judges_the_reloads_that_the_orders_start() -> None:
     name = "level0-3-move-and-shoot"
-    without = {s.name: s for s in curriculum_run.stages_for(SETTINGS.model_copy(update={"orders": False}))}
-    assert "bad_reload_seconds" in {r.metric for r in without[name].rules}
     assert "bad_reload_seconds" not in {m.key for m in STAGES[name].metrics} | {r.metric for r in STAGES[name].rules}
 
 

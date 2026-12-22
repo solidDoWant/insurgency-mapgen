@@ -78,7 +78,5 @@ def test_every_level2_reward_weight_is_an_outcome() -> None:
     assert {f.name for f in dataclasses.fields(RewardWeights)} <= set(OUTCOME_TERMS)
 
 
-def test_the_positional_stage_pays_no_exposure_with_or_without_orders() -> None:
-    for orders in (False, True):
-        weights = stage_reward_weights(TrainConfig(orders=orders), LEVEL0_POSITIONAL.name)
-        assert _paid(weights) == {"hit"}
+def test_the_positional_stage_pays_no_exposure() -> None:
+    assert _paid(stage_reward_weights(TrainConfig(), LEVEL0_POSITIONAL.name)) == {"hit"}

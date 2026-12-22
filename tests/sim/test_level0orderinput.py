@@ -241,17 +241,15 @@ def test_a_reset_with_orders_gives_each_episode_its_order_in_the_observation() -
     _, obs = reset(jax.random.key(1), SMALL)
     assert obs.order is not None
     assert obs.order.move_point.shape == (SMALL.batch, 3)
-    config = TrainConfig(orders=True)
-    width = features(obs, config.senses).shape[-1]
-    assert width == feature_count(orders=True) + obs.ray_dist.shape[-1] * 3
+    width = features(obs).shape[-1]
+    assert width == feature_count() + obs.ray_dist.shape[-1] * 3
 
 
-def test_a_reset_without_orders_has_none_and_the_old_width() -> None:
+def test_a_reset_without_orders_has_none() -> None:
     # Only shapes are read, so the reset is not compiled.
     _, obs = reset_shapes(replace(SMALL, orders=False))
     assert obs.order is None
-    assert jax.eval_shape(lambda o: features(o, False), obs).shape[-1] == feature_count() + obs.ray_dist.shape[-1] * 3
-    assert feature_count(orders=True) == OWN_FEATURES + LOOKAHEAD_FEATURES + oi.ORDER_FEATURES
+    assert feature_count() == OWN_FEATURES + LOOKAHEAD_FEATURES + oi.ORDER_FEATURES
 
 
 def test_the_stage_changes_the_episodes_order() -> None:
@@ -264,7 +262,7 @@ def test_the_stage_changes_the_episodes_order() -> None:
 def test_the_same_key_gives_the_same_observation_bytes() -> None:
     _, first = reset(jax.random.key(3), SMALL)
     _, second = reset(jax.random.key(3), SMALL)
-    assert np.asarray(features(first, False)).tobytes() == np.asarray(features(second, False)).tobytes()
+    assert np.asarray(features(first)).tobytes() == np.asarray(features(second)).tobytes()
 
 
 def _sidecar(tmp_path: Path, order_interface: int | None) -> Path:
@@ -277,37 +275,24 @@ def _sidecar(tmp_path: Path, order_interface: int | None) -> Path:
 
 
 def test_a_run_with_orders_refuses_a_checkpoint_of_the_observation_without_them(tmp_path: Path) -> None:
-    config = TrainConfig(orders=True)
-    assert fingerprint.order_interface_refusal(_sidecar(tmp_path, 0), config) is not None
-    assert fingerprint.order_interface_refusal(_sidecar(tmp_path / "none", None), config) is not None
+    assert fingerprint.order_interface_refusal(_sidecar(tmp_path, 0)) is not None
+    assert fingerprint.order_interface_refusal(_sidecar(tmp_path / "none", None)) is not None
 
 
 def test_a_run_with_orders_loads_a_checkpoint_that_has_them(tmp_path: Path) -> None:
-    config = TrainConfig(orders=True)
+    config = TrainConfig()
     checkpoint = tmp_path / "step-00000001.msgpack"
     fingerprint.write_sidecar(checkpoint, fingerprint.level0_fingerprint(config))
-    assert fingerprint.order_interface_refusal(checkpoint, config) is None
-
-
-def test_a_run_without_orders_is_not_refused(tmp_path: Path) -> None:
-    assert fingerprint.order_interface_refusal(_sidecar(tmp_path, 0), TrainConfig()) is None
-
-
-def test_the_fingerprint_records_the_order_input() -> None:
-    plain = fingerprint.level0_fingerprint(TrainConfig())
-    ordered = fingerprint.level0_fingerprint(TrainConfig(orders=True))
-    assert plain["layout"]["order_interface"] == 0
-    assert ordered["layout"]["order_interface"] == fingerprint.ORDER_INTERFACE_VERSION
-    assert fingerprint.compare(plain, ordered) == fingerprint.Verdict("retrain", ("observation",))
+    assert fingerprint.order_interface_refusal(checkpoint) is None
 
 
 def test_a_run_with_orders_refuses_a_checkpoint_of_the_first_order_interface(tmp_path: Path) -> None:
-    refusal = fingerprint.order_interface_refusal(_sidecar(tmp_path, 1), TrainConfig(orders=True))
+    refusal = fingerprint.order_interface_refusal(_sidecar(tmp_path, 1))
     assert refusal is not None
     assert "order interface 1" in refusal
-    first = fingerprint.level0_fingerprint(TrainConfig(orders=True))
+    first = fingerprint.level0_fingerprint(TrainConfig())
     first["layout"]["order_interface"] = 1
-    now = fingerprint.level0_fingerprint(TrainConfig(orders=True))
+    now = fingerprint.level0_fingerprint(TrainConfig())
     assert fingerprint.compare(first, now) == fingerprint.Verdict("retrain", ("order_interface",))
 
 

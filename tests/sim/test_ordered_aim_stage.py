@@ -31,7 +31,6 @@ def test_the_ordered_aim_stage_reads_its_own_weapon_and_sits_the_exam_on_every_h
         exam_episodes=1,
         episode_seconds=1.0,
         checkpoint_every=1,
-        orders=True,
         episode_loadout=True,
         weapon_draw=True,
     )
@@ -50,7 +49,7 @@ def test_the_ordered_aim_stage_reads_its_own_weapon_and_sits_the_exam_on_every_h
     assert observation["weapon_draw"] == "drawn_gun_racked"
     assert "armour_seen" not in observation
     # The saved network reads the order input plus the own weapon's stat vector, and nothing for the armour.
-    without_loadout = trainer.feature_count(orders=True)
+    without_loadout = trainer.feature_count()
     assert layout["input_width"] == without_loadout + len(weapon_stats.LAYOUT)
 
     exams = json.loads((tmp_path / "exams.json").read_text())["exams"]

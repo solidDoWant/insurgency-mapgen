@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import kit_values, theater_reads, trainer, weightmotion
+from mapgen.sim import kit_values, theater_reads, weightmotion
 from mapgen.sim.jaxmotor import (
     CROUCH_SECONDS,
     NEVER,
@@ -22,7 +22,6 @@ from mapgen.sim.jaxmotor import (
     motor_step,
 )
 from mapgen.sim.level0env import LEARNER, Level0Config, reset, step
-from mapgen.sim.trainer import TrainConfig
 from tests.sim.test_hull_clip import _yard
 
 BATCH = 8
@@ -295,28 +294,3 @@ def test_a_learner_that_a_wall_stops_keeps_only_the_speed_it_made() -> None:
     assert abs(velocity[1][0]) < 1.0
     assert velocity[1][1] > 50.0
     assert velocity[2][0] == pytest.approx(RUN, rel=0.01)
-
-
-def test_the_trainer_input_grows_by_the_weight() -> None:
-    assert trainer.feature_count(own_weight=True) == trainer.feature_count() + 1
-    _, obs = reset(jax.random.key(3), CONFIG)
-    assert trainer.features(obs).shape[-1] == trainer.feature_count(own_weight=True)
-    assert not TrainConfig().own_weight
-    with pytest.raises(ValueError, match="own_weight"):
-        TrainConfig(orders=True, own_weight=True)
-
-
-def test_a_trainer_environment_and_network_follow_the_switch(tmp_path: Any) -> None:
-    config = TrainConfig(own_weight=True)
-    env = trainer.Trainer(tmp_path, config)._env(4)
-    assert env.own_weight
-    assert env.weight_motion
-    off = config.model_copy(update={"own_weight": False})
-    env = trainer.Trainer(tmp_path / "off", off)._env(4)
-    assert not env.own_weight
-    assert env.weight_motion
-    width = {}
-    for c in (config, off):
-        params = trainer.initial_params(trainer.level0_net(c), c)
-        width[c.own_weight] = min(leaf.shape[0] for leaf in jax.tree.leaves(params) if leaf.ndim == 2)
-    assert width[True] - width[False] == 1

@@ -457,8 +457,6 @@ class StageDeclaration:
         found = [
             v for v in (rule.achieved(by_key, exam, warm, self.z) for rule in self._active(exam, warm)) if v is not None
         ]
-        # An exam judged at fixed urgencies ranks by its worst urgency too.
-        found += [m for m in self.urgency_margins(exam, warm).values() if m is not None]
         found += [m for m in self.weapon_margins(exam, warm).values() if m is not None]
         found += [m for m in self.class_margins(exam, warm).values() if m is not None]
         if not found:
@@ -535,7 +533,7 @@ class StageDeclaration:
         return sign * (got - start) > band + PASS_TOLERANCE
 
     def meets_rules(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> bool:
-        """Whether the exam meets every pass rule, at each urgency and on each held-out weapon it was judged at, with
+        """Whether the exam meets every pass rule, on each held-out weapon and class it was judged on, with
         none required unmeasured."""
         margin = self.margin(exam, warm)
         at_each = self.met_everywhere(exam, warm)
@@ -576,12 +574,6 @@ class StageDeclaration:
             return f"meets every rule but {self.main_metric} fell below the warm start by more than the spread"
         return f"meets every rule but {self.main_metric} did not beat the warm start by more than the spread"
 
-    def urgency_margins(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> dict[str, float | None]:
-        """The `margin` of the exam at each fixed urgency it was judged at (`mapgen.sim.urgencyexam`), by urgency."""
-        judged: Mapping[str, Mapping[str, Any]] = exam.get("urgencies") or {}
-        started: Mapping[str, Mapping[str, Any]] = (warm or {}).get("urgencies") or {}
-        return {name: self.margin(sub, started.get(name, warm)) for name, sub in sorted(judged.items())}
-
     def weapon_margins(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> dict[str, float | None]:
         """The `margin` of the exam on each held-out weapon it was judged on (`mapgen.sim.weaponexam`), by weapon."""
         judged: Mapping[str, Mapping[str, Any]] = exam.get("weapons") or {}
@@ -595,9 +587,8 @@ class StageDeclaration:
         return {name: self.margin(sub, started.get(name, warm)) for name, sub in sorted(judged.items())}
 
     def met_everywhere(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> bool:
-        """Whether the pass rules hold at every urgency and on every held-out weapon the exam was judged at."""
+        """Whether the pass rules hold on every held-out weapon and class the exam was judged on."""
         margins = [
-            *self.urgency_margins(exam, warm).values(),
             *self.weapon_margins(exam, warm).values(),
             *self.class_margins(exam, warm).values(),
         ]
@@ -1015,12 +1006,6 @@ LEVEL0_AIM: Final = _level0(
     ("aim", "target"),
     main_metric="health_removed",
 )
-# With the gun model, the seconds per episode the bot spends badly timed with its gun: the enemy is in sight and it
-# begins a reload with rounds still in the clip, or it starts a step with the clip empty. The scripted controller
-# reloads at its own count of rounds; the policy must spend no more such time than it does (a tie within the exam's
-# spread).
-_RELOAD_TIMING: Final = StageMetric("bad_reload_seconds", "Badly timed gun seconds in sight", "lower", " s")
-_RELOAD_RULE: Final = ExamRule("bad_reload_seconds", "scripted", 0.0, gate=False)
 # Its exam judges the three outcomes the stage pays: getting there, how soon, and the health removed.
 _SHOOT_RULES: Final = _skill_rules(
     ("reach_rate", None),
@@ -1035,23 +1020,15 @@ _SHOOT_METRICS: Final = _skill_metrics(
     _REMOVED,
     groups=FIRE_RANGES,
 )
-
-
-def move_and_shoot_stage(orders: bool = False) -> StageDeclaration:
-    """The move-and-shoot stage. With `orders` it has no rule on the timing of reloads: the order starts each of them,
-    so no player can time one badly."""
-    timing, timing_rule = ((), ()) if orders else ((_RELOAD_TIMING,), (_RELOAD_RULE,))
-    return _level0(
-        "level0-3-move-and-shoot",
-        LEVEL0_AIM.name,
-        (*_SHOOT_METRICS, _PATH_ERROR, _HIT_RATE, _SIGHT_HIT_RATE, *timing, _REJECTED, _RETURN),
-        (*_SHOOT_RULES, *timing_rule, _RETURN_RULE),
-        ("position", "aim", "target"),
-        main_metric="health_removed",
-    )
-
-
-LEVEL0_MOVE_AND_SHOOT: Final = move_and_shoot_stage()
+# It has no rule on the timing of reloads: the order starts each of them, so no player can time one badly.
+LEVEL0_MOVE_AND_SHOOT: Final = _level0(
+    "level0-3-move-and-shoot",
+    LEVEL0_AIM.name,
+    (*_SHOOT_METRICS, _PATH_ERROR, _HIT_RATE, _SIGHT_HIT_RATE, _REJECTED, _RETURN),
+    (*_SHOOT_RULES, _RETURN_RULE),
+    ("position", "aim", "target"),
+    main_metric="health_removed",
+)
 # The positional sub-stage is examined by scenario (`mapgen.sim.positionalexam`): the bot starts in cover, the
 # target cannot see it, and the bot may peek, slice the corner or do neither. Its pass rule: on the hold-out maps the
 # hit rate of each kind is at least the scripted controller's and the seconds the bot spends in the target's
@@ -1159,19 +1136,14 @@ STAGE_REWARD_TERMS: Final = {
 TACTIC_TERMS: Final = ("exposed", "bad_reload", "miss_extra")
 
 
-def stage_reward_terms(stage: str, orders: bool) -> tuple[str, ...]:
-    """The reward terms of the level-0 sub-stage `stage`; with `orders` none grades a tactic
-    (`level0env.TACTIC_TERMS`)."""
-    terms = STAGE_REWARD_TERMS[stage]
-    return tuple(t for t in terms if t not in TACTIC_TERMS) if orders else terms
+def stage_reward_terms(stage: str) -> tuple[str, ...]:
+    """The reward terms of the level-0 sub-stage `stage`: none grades a tactic (`TACTIC_TERMS`)."""
+    return tuple(t for t in STAGE_REWARD_TERMS[stage] if t not in TACTIC_TERMS)
 
 
 # The aim stage measures the reward its learner earns per round missed in sight (a diagnostic, logged as `aim_skill`):
 # the first batch's value is taken whole, and each later batch moves it this share of the way.
 AIM_SKILL_SMOOTHING: Final = 0.1
-# The positional stage's time cost per second with the urgency switch on, multiplied by each episode's urgency: the
-# same base weight as the movement stage's time term.
-POSITIONAL_TIME_COST: Final = MOVEMENT_REWARD["time"]
 # The grenade sub-stage is examined by the geometry of the throw (`mapgen.sim.grenadeexam`). Its pass rule: on the
 # hold-out maps, for each thrown kind (frag, smoke) and each geometry (open: the low arc is clear, over: only the high
 # arc is clear; both found with the map's collision mesh) the share of throws that go off within

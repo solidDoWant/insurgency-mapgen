@@ -275,7 +275,7 @@ def test_the_observation_reads_the_burst_columns_only_when_the_weapon_is_drawn()
 def test_the_observation_has_no_fire_mode_inputs() -> None:
     _, obs = reset(jax.random.key(2), _config())
     assert not hasattr(obs, "fire_burst")
-    assert trainer.features(obs).shape[-1] == trainer.feature_count(orders=True) + obs.ray_dist.shape[-1] * 3
+    assert trainer.features(obs).shape[-1] == trainer.feature_count() + obs.ray_dist.shape[-1] * 3
 
 
 def test_a_reload_in_the_middle_of_a_burst_drops_the_rounds_left() -> None:

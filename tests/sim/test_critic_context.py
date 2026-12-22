@@ -100,7 +100,7 @@ def test_the_policy_value_reads_the_goal_and_time_left_of_the_episode(tmp_path: 
     state, obs = level0env.reset(jax.random.key(0), replace(trainer.env, batch=1))
     with pytest.raises(TrainerError):
         trainer.policy_outputs(params, obs)
-    plain = features(obs, trainer.config.senses)
+    plain = features(obs)
     weights = jnp.asarray(state.weights, jnp.float32)
     given = jnp.concatenate([plain, critic_context(state, obs), weights], axis=-1)
     blank = jnp.concatenate([plain, jnp.zeros((1, CRITIC_CONTEXT_FEATURES)), weights], axis=-1)

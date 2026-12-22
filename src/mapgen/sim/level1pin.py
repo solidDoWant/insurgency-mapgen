@@ -5,7 +5,8 @@ the file and refuses a different hash. It then compares the fingerprint beside t
 of the current code (`mapgen.sim.fingerprint`):
 
 - a layout field differs: refuse, naming the field (retrain level 0);
-- the network has no order input (it was trained with `orders` off): refuse, because level 1 sends orders to level 0;
+- the network has no order input (it was trained before every level-0 network read an order): refuse, because
+  level 1 sends orders to level 0;
 - the network was trained with the launcher or fire-mode input, or a ray ring of another step or with the crouched
   hull: refuse, because level 1's live input does not fill or match them;
 - only model versions differ: run the level-0 exams on the checkpoint, and continue only when every stage still
@@ -14,7 +15,7 @@ of the current code (`mapgen.sim.fingerprint`):
 - nothing differs: continue.
 
 The current fingerprint is that of a freshly built network of the checkpoint's own switches, so its input width is the
-width the current code gives, not the width the checkpoint has. The checkpoint's switches (senses, rays and the rest)
+width the current code gives, not the width the checkpoint has. The switches of the checkpoint (ladders, rays, others)
 are read back from its recorded layout: a change to the code shows, a choice of the run does not.
 """
 
@@ -135,16 +136,11 @@ def current_fingerprint(stored: Mapping[str, Any], params: Any) -> fingerprint.F
     )
     config = TrainConfig(
         guns=guns,
-        senses=observation.get("senses", False),
         weapon_lowering=observation.get("weapon_lowering", False),
         episode_loadout=observation.get("episode_loadout", False),
         armour_seen=observation.get("armour_seen", False),
-        own_armour=observation.get("own_armour", False),
-        own_weight=observation.get("own_weight", False),
         weapon_draw=observation.get("weapon_draw") == level0weapons.WEAPON_DRAW,
-        urgency=observation.get("urgency", False),
         ladder_training=observation.get("ladder_training", False),
-        orders=observation.get("orders", False),
         rays=ring.get("rays", 0),
         ray_step=ring.get("step", TrainConfig().ray_step),
         ray_refresh=ring.get("refresh", TrainConfig().ray_refresh),
@@ -274,7 +270,7 @@ def pin_checkpoint(
             )
         record["fingerprint"] = stored
         # Level 1 sends orders to level 0, so a network without the order input cannot run under it.
-        refusal = fingerprint.order_interface_refusal(path, TrainConfig(orders=True)) if order_input else None
+        refusal = fingerprint.order_interface_refusal(path) if order_input else None
         if refusal is not None:
             raise refuse(f"{name} checkpoint {path} cannot be used: {refusal}; {retrain}", reason=refusal)
         unsupported = _unsupported_inputs(stored) if order_input else None
@@ -350,8 +346,8 @@ def pinned_plug(pinned: PinnedLevel0) -> LiveLevel0 | None:
     params = stored["level0"] if isinstance(stored, Mapping) and "level0" in stored else stored
     # Level 1 reads only the actor; a network with one value output still plays.
     params = with_term_values(params, config.reward_goal)
-    expected = initial_params(level0_net(config), config) if config.orders else None
-    if expected is None or _shapes(expected) != _shapes(params):
+    expected = initial_params(level0_net(config), config)
+    if _shapes(expected) != _shapes(params):
         raise Level0PinError(
             f"level0 checkpoint {path} cannot be played: the network its run's config.yaml builds has other "
             "shapes than the checkpoint's",

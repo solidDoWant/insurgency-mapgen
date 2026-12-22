@@ -26,7 +26,7 @@ import numpy as np
 from pydantic import BaseModel
 
 # How many sets of scripted scores the process keeps. Each is a small dict of floats; a curriculum run stores two
-# splits per stage (and per exam urgency), so this holds many runs.
+# splits per stage, so this holds many runs.
 SHARED_LIMIT = 256
 
 _memo: OrderedDict[str, dict[str, Any]] = OrderedDict()
@@ -143,9 +143,9 @@ def clear_shared_scores() -> None:
 
 def stage_context(env: Any) -> tuple[Any, ...]:
     """What decides a stage environment's scripted scores: its run configuration, the environment it plays, and
-    its trainer's configuration, environment and exam urgency."""
+    its trainer's configuration and environment."""
     trainer = env.trainer
-    return (env.config, env.train_config, trainer.config, trainer.env, trainer.exam_urgency)
+    return (env.config, env.train_config, trainer.config, trainer.env)
 
 
 __all__ = ["SHARED_LIMIT", "ScriptedReference", "clear_shared_scores", "context_digest", "stage_context"]

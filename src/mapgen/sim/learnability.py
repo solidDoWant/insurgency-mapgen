@@ -153,7 +153,6 @@ def report(result: Probe) -> str:
 def probe_config(**changes: Any) -> TrainConfig:
     """The trainer's configuration of a probe: a small batch, and a larger step and more noise than a long run's."""
     small: dict[str, Any] = {
-        "orders": True,
         "rollout_episodes": 256,
         "ppo_learning_rate": 3e-3,
         "initial_log_std": -0.5,
@@ -248,7 +247,7 @@ def probe(
 
         def step(carry: Any, _: Any) -> tuple[Any, Any]:
             state, obs = carry
-            action = _greedy(*trainer._apply(params, features(obs, c.senses))[:2])
+            action = _greedy(*trainer._apply(params, features(obs))[:2])
             result = level0env.step(state, to_intent(obs, action))
             return (result.state, result.observation), (result.info, level0skills.view_error(result.state))
 

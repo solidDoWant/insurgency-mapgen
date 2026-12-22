@@ -9,7 +9,6 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 
-from mapgen.sim import trainer
 from mapgen.sim.jaxmotor import RAISE_SECONDS
 from mapgen.sim.level0env import Level0Config, Level0State, Observation, map_episodes, reset
 from mapgen.sim.level0env import _observe as _observe_one
@@ -31,7 +30,6 @@ def _observe(state: Level0State) -> Observation:
 def test_the_observation_has_no_weapon_input_with_the_switch_off() -> None:
     obs = _observe(_state(False))
     assert obs.weapon_wait is None
-    assert trainer.features(obs, True).shape[-1] == trainer.feature_count(True)
 
 
 def test_a_lowered_weapon_shows_the_seconds_until_it_is_ready_and_counts_down() -> None:
@@ -44,19 +42,6 @@ def test_a_lowered_weapon_shows_the_seconds_until_it_is_ready_and_counts_down() 
     assert abs(float(_observe(later).weapon_wait[0]) - 0.05) < 1e-6
     done = sprinting._replace(time=sprinting.time + 0.5)
     assert float(_observe(done).weapon_wait[0]) == 0.0
-
-
-def test_the_network_input_grows_by_the_weapon_features_only_with_the_switch_on() -> None:
-    state = _state(True)
-    obs = _observe(state)
-    assert trainer.features(obs).shape[-1] == trainer.feature_count(False, True) == trainer.FEATURES + 2
-    lowered = trainer.features(obs._replace(weapon_wait=jnp.full(obs.time.shape, RAISE_SECONDS / 2, jnp.float32)), True)
-    assert float(lowered[0, -2]) == 1.0
-    assert abs(float(lowered[0, -1]) - 0.5) < 1e-6
-    ready = trainer.features(obs, True)
-    assert float(ready[0, -2]) == 0.0
-    assert float(ready[0, -1]) == 0.0
-    assert trainer.feature_count(True, True) == trainer.feature_count(True) + 2
 
 
 def test_a_sprint_lowers_the_weapon_the_policy_sees_and_it_is_ready_after() -> None:

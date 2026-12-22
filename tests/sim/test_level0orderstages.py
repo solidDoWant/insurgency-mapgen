@@ -93,33 +93,25 @@ def test_the_order_does_not_follow_a_target_that_has_not_been_seen() -> None:
 
 def test_the_grenade_stage_input_carries_each_throws_order() -> None:
     ep = grenadeenv.reset(0, replace(_config(FLOOR, WALL), batch=8), np.zeros(8, np.int64))
-    plain = grenadestage.features(ep)
-    ordered = grenadestage.features(ep, True)
-    assert ordered.shape[1] == plain.shape[1] + ORDER_FEATURES
-    np.testing.assert_array_equal(ordered[:, : plain.shape[1]], plain)
+    given = grenadestage.features(ep)
+    assert given.shape[1] == grenadestage.THROW_FEATURES + ORDER_FEATURES
+    order = oi.order_features(grenadestage.throw_orders(ep), jnp.asarray(ep.origin))
+    np.testing.assert_array_equal(given[:, grenadestage.THROW_FEATURES :], np.asarray(order))
     kinds = np.asarray(grenadestage.throw_orders(ep).throw_kind)
     assert kinds.tolist() == [KINDS.index(grenadeenv.GRENADES[g]) for g in np.asarray(ep.grenade)]
 
 
 def test_a_run_with_orders_refuses_a_starting_checkpoint_without_them(tmp_path: Path) -> None:
-    config = TrainConfig(orders=True, hidden=8, episode_seconds=1.0)
+    config = TrainConfig(hidden=8, episode_seconds=1.0)
     env = MovementEnvironment(config, tmp_path / "env")
     checkpoint = tmp_path / "step-1.msgpack"
     checkpoint.write_bytes(b"x")
-    fingerprint.write_sidecar(checkpoint, fingerprint.level0_fingerprint(config.model_copy(update={"orders": False})))
+    document = fingerprint.level0_fingerprint(config)
+    document["layout"]["order_interface"] = 0
+    fingerprint.write_sidecar(checkpoint, document)
     trainer = CurriculumTrainer(tmp_path / "run", {LEVEL0_MOVEMENT.name: env})
     with pytest.raises(CurriculumError, match="order interface"):
         trainer.run(checkpoint=checkpoint)
-
-
-def test_orders_and_urgency_cannot_both_be_on() -> None:
-    with pytest.raises(ValueError, match="orders and urgency"):
-        TrainConfig(orders=True, urgency=True)
-
-
-def test_the_fingerprint_names_orders_only_when_they_are_on() -> None:
-    assert "orders" not in fingerprint.level0_fingerprint(TrainConfig())["layout"]["observation"]
-    assert fingerprint.level0_fingerprint(TrainConfig(orders=True))["layout"]["observation"]["orders"] is True
 
 
 def test_every_sampler_stage_has_an_order_width() -> None:
