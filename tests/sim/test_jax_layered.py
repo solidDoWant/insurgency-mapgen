@@ -292,8 +292,8 @@ def _bytes(rounds: int, first_round: int = 0) -> tuple[bytes, ...]:
 
 
 def test_the_jax_layered_policy_captures_the_first_objective_inside_the_core_loop() -> None:
-    # Nobody comes back before a capture, and in most rounds the attackers die out first. In round 2 they take it.
-    batch, rules = _play(1, first_round=2)
+    # Nobody comes back before a capture, and in most rounds the attackers die out first. In round 0 they take it.
+    batch, rules = _play(1, first_round=0)
     rounds = rules.document(batch)["rounds"]
     assert isinstance(rounds, list)
     assert rounds[0]["stages_done"][0] is not None
