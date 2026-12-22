@@ -40,9 +40,34 @@ float g_orderSlideUntil[MAXPLAYERS + 1];
 float g_orderSprintSince[MAXPLAYERS + 1];
 bool g_orderTurns[MAXPLAYERS + 1];
 float g_orderTurn[MAXPLAYERS + 1][2];
+// The aim error in the view of a puppet that turns its own view: yaw and pitch (up) in degrees.
+float g_orderError[MAXPLAYERS + 1][2];
 float g_orderTurnUntil[MAXPLAYERS + 1];
 bool g_orderAims[MAXPLAYERS + 1];
 float g_orderHeights[MAXPLAYERS + 1][3];
+
+void OrderErrorForget(int client)
+{
+    g_orderError[client][0] = 0.0;
+    g_orderError[client][1] = 0.0;
+}
+
+// Takes the aim error out of `view`: what is left is the view that the policy ordered and is told of.
+void OrderErrorOut(int client, float view[3])
+{
+    view[1] = WrapAngle(view[1] - g_orderError[client][0]);
+    // Source pitch grows downward and the error's pitch upward.
+    view[0] = view[0] + g_orderError[client][1];
+}
+
+// Puts the aim error into `view`, which the bullets follow. The simulator puts it on the bullets alone.
+void OrderErrorIn(int client, float errorYaw, float errorPitch, float view[3])
+{
+    g_orderError[client][0] = errorYaw;
+    g_orderError[client][1] = errorPitch;
+    view[1] = WrapAngle(view[1] + errorYaw);
+    view[0] = view[0] - errorPitch;
+}
 
 void OrdersReset(int client)
 {
@@ -58,6 +83,7 @@ void OrdersReset(int client)
     g_orderSlideUntil[client] = 0.0;
     g_orderSprintSince[client] = -1.0;
     g_orderTurns[client] = false;
+    OrderErrorForget(client);
     g_orderAims[client] = false;
 }
 
@@ -109,6 +135,32 @@ bool ReadOrders(JSONObject intent, int client)
     return true;
 }
 
+// The launchers of the server's theater. An underbarrel launcher is a weapon of its own, which its upgrade gives.
+char ORDER_LAUNCHERS[] = " weapon_rpg7 weapon_at4 weapon_m79 weapon_m203_he weapon_m203_smoke weapon_m203_incid weapon_rifle_grenade ";
+
+bool OrderIsLauncher(int weapon)
+{
+    char name[66];
+    GetEntityClassname(weapon, name, 64);
+    Format(name, sizeof(name), " %s ", name);
+    return StrContains(ORDER_LAUNCHERS, name) != -1;
+}
+
+// The first launcher that `client` holds, loaded or empty, or -1.
+int OrderLauncherFind(int client)
+{
+    int slots = GetEntPropArraySize(client, Prop_Send, "m_hMyWeapons");
+    for (int i = 0; i < slots; i++)
+    {
+        int weapon = GetEntPropEnt(client, Prop_Send, "m_hMyWeapons", i);
+        if (weapon > 0 && IsValidEntity(weapon) && OrderIsLauncher(weapon))
+        {
+            return weapon;
+        }
+    }
+    return -1;
+}
+
 // Takes the other gun out: with `launcher` the launcher or the gun before it, else the secondary or the primary.
 // False while the hands are busy, so that the order waits.
 bool OrderSwap(int client, bool launcher)
@@ -122,9 +174,9 @@ bool OrderSwap(int client, bool launcher)
     int to = held == primary ? GetPlayerWeaponSlot(client, ORDER_SLOT_SECONDARY) : primary;
     if (launcher)
     {
-        int tube = ThrowFind(client, THROW_LAUNCHER);
         int before = EntRefToEntIndex(g_orderBefore[client]);
-        to = held != tube ? tube : before != INVALID_ENT_REFERENCE ? before : primary;
+        // By its class and not by its rounds: the launcher in the hands is empty after its shot.
+        to = !OrderIsLauncher(held) ? OrderLauncherFind(client) : before != INVALID_ENT_REFERENCE ? before : primary;
     }
     if (to <= 0 || to == held)
     {

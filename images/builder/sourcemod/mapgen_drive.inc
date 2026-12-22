@@ -558,12 +558,18 @@ bool RunIntent(int client, const float origin[3], const float eye[3], float view
         }
     }
     float step = TurnStep(client, tick);
+    OrderErrorOut(client, view);
+    OrderErrorForget(client);
     if (g_orderTurns[client])
     {
         // The policy turns the view itself; it holds still while it reacts to a new target.
         if (kind == AIM_NONE || aiming)
         {
             OrderTurnStep(client, step, tick, view);
+        }
+        if (aiming)
+        {
+            OrderErrorIn(client, g_intentAimError[client][0], g_intentAimError[client][1], view);
         }
         return aiming && g_intentFire[client] && kind == AIM_AGENT && EnemyInSight(client, g_intentAimAgent[client]);
     }
@@ -1410,6 +1416,7 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     if (throwing)
     {
         // The throw has the hands, the feet and the view.
+        OrderErrorForget(client);
         view = seen;
         dx = 0.0;
         dy = 0.0;

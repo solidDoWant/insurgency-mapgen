@@ -793,7 +793,8 @@ void ResetCommand(int client)
     g_aimKind[client] = AIM_NONE;
     g_fire[client] = false;
     g_pronePressed[client] = false;
-    g_usePress[client] = false;
+    UseOrder(client, false);
+    g_useLeft[client] = 0;
     ThrowReset(client);
     OrdersReset(client);
     g_hasIntent[client] = false;
@@ -1249,6 +1250,7 @@ JSONObject Observe(int client, float t)
     float angles[3];
     GetClientAbsOrigin(client, position);
     GetClientEyeAngles(client, angles);
+    OrderErrorOut(client, angles);
     observation.SetInt("player", GetClientUserId(client));
     observation.SetInt("team", PuppetTeam(client));
     observation.SetFloat("time", t);
@@ -1645,7 +1647,7 @@ int ApplyCommand(JSONObject command, char[] field, int fieldSize)
     g_aimAgent[client] = aimAgent;
     g_aimPoint[client] = aimPoint;
     g_fire[client] = command.GetBool("fire");
-    g_usePress[client] = command.HasKey("use") && command.GetBool("use");
+    UseOrder(client, command.HasKey("use") && command.GetBool("use"));
     if (OrdersReload(command))
     {
         g_reloadOrder[client] = true;
