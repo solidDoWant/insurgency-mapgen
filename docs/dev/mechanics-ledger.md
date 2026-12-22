@@ -171,8 +171,9 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 | `w63.ordered_pickup` | In level 0 a bot picks up an item once its order asks for it. The item must be free, the time inside the search limit and the use search must find it. Nothing enters its inventory. | model_choice | search limit 10 s. Items that move after a drop wait behind `drop_settle`, which is off. | `mapgen.sim.level0env.step` | none | none | `level0` | #50: signed as a practice rule (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536) |
 | `w64.resupply` | An agent in its team's spawn zone gets health and ammunition back once per 15 s. Its grenade counts reset and a pending kit change applies. | engine | server cfg: delay base 15 s, max 15 s, penalty 0. Only the calibration path adds it. Levels 1 and 2 play no resupply. | `mapgen.sim.jaxresupply.JaxResupply` | tests/sim/test_jax_resupply.py::test_an_agent_in_its_zone_is_refreshed_once_per_delay_however_long_it_stays | none | `level1` | #3921 |
 | `w65.class_kits` | A player carries a class kit. A new gun asked for is held until the next respawn or resupply, then replaces the old one with a full kit. | model_choice | stock class kits (22 classes, 25 weapons). The live bot supply budget and the kit-change timing are interim. Level 0 reads only the weights of the kit table. | `mapgen.sim.kit_values.load` | none | unguarded | `level0`, `level1`, `level2` | #50: signed as a model choice |
-| `kit.supply_points` | Each weapon, upgrade and gear item costs supply points. A kit costs no more than the points of the round. | theater | `weapon_cost`, `upgrade_cost` and `gear_cost` of the live theater. The points of a round are a named setting, 2 to 200, equal for both sides. No level plays the drawn kits yet. | `mapgen.sim.kit_draw.problems` | none | none | none | #4346 |
+| `kit.supply_points` | Each weapon, upgrade and gear item costs supply points. A kit costs no more than the points of the round. | theater | `weapon_cost`, `upgrade_cost` and `gear_cost` of the live theater. The points of a round are a named setting, 2 to 200, equal for both sides. A captured objective gives a player 1 more point in the game; the simulator keeps the points of a round fixed, because the most expensive drawn kit costs about 54 and checkpoint gives 120. No level plays the drawn kits yet. | `mapgen.sim.kit_draw.problems` | none | none | none | #4346 |
 | `kit.class_access` | A class may buy an item when its team has access (`team_access`) and the item is not restricted (`class_restricted`) or the class lists it (`allowed_items`). | theater | The live theater. Security classes can buy 44 primaries, the support class 52. The server's bots take their measured kits and pass no class rule. No level plays the drawn kits yet. | `mapgen.sim.live_classes.may_buy` | none | none | none | #4346 |
+| `respawn.new_kit` | A respawn gives the whole kit again: a full gun with its magazines, the second gun, every grenade and a gun to rack. A reload, a burst and the reaction to an enemy start over. A death ends a flash. This holds also when the wave comes in the tick of the death. | engine | static read of the server library: `Spawn` calls `GiveDefaultItems`, which removes every item and gives the player's kit again. Every change of the player's state calls `ClearFlashbangScreenFade`. The batch marks a new life once each tick (`respawned`), from its respawn count. | `mapgen.sim.jaxbatch.JaxBatch` | none | unguarded | `level1`, `level2` | #4411 |
 | `weapon.slots` | The theater puts each weapon in a slot. A slot holds one weapon plus the `weapon_slots` numbers of all worn gear, also negative ones. The vest's extra ammunition follows the slot of the weapon, not its class. | theater | `weapon_slot`, `weapon_min_subslot`, `weapon_max_subslot`, gear `weapon_slots` and `extra_ammo` of the TUG theater. The base of 1 is an engine constant (static read). At most 3 guns. The levels play the extra ammunition. The kits do not use the capacities yet. | `mapgen.sim.weapon_slots.kit_problems` | none | none | `level0` | #4351, #4361 |
 | `w66.weapon_draw_and_vector` | Each level 0 episode draws a weapon and an armour class, and the network sees the gun as a stat vector. | placeholder | 110 weapons from the TUG theater. The times of every firearm are measured or read from its view model. Single-shot launchers and melee weapons still take times of another weapon (stand-in). Production feeds theater values, so a vector column that only a measurement fills is a gap. The magazine column holds what the gun plays (row `w11.magazines`). The ammo draw leaves out shotguns and bolt rifles. | `mapgen.sim.level0draw.draw` | none | none | `level0` | #4024, #3703 |
 | `gun.sights_up` | Sights up is an action: it takes time to raise, slows movement and changes spread and recoil. | not_modelled | not an action. Only the zoom factor of the calibration path exists. In the engine, a sideways step with the sights up is measured at 0.6 of its hip speed in each gait: run 61.2, crouched run 38.8, walk 28.8, crouched walk 16.5 (`sights_speed.side` in `tests/fixtures/engine_golden.json`). A run forward is measured at 102 (`movement.weapon_m4a1.sights`). | none | none | none | `level0` | #50: signed as later |
@@ -189,7 +190,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 ## Measured, not checked
 
-13 rows come from the engine or a measurement and have no engine check:
+14 rows come from the engine or a measurement and have no engine check:
 
 - `sound.voice_lines`
 - `collision.breakable`
@@ -204,6 +205,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 - `w16.reload_cancel`
 - `w20.reload_in_sprint`
 - `perception.kill_feed_time`
+- `respawn.new_kit`
 
 ## Shared rules with no parity case
 
@@ -248,6 +250,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 - `w61.pickup_rule`
 - `w62.item_limit`
 - `w65.class_kits`
+- `respawn.new_kit`
 - `armour.blasts`
 - `gun.bipod`
 
