@@ -13,6 +13,15 @@ set -uo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 [[ ${PYTEST_REMOTE:-1} == 0 ]] || exec "$here/pytest-remote.sh" "$@"
+# Every job has its own TMPDIR, which is deleted with it, so the default of
+# tests/conftest.py would start each job with an empty JAX compile cache. All
+# local runs share this folder instead. It has no size limit (with one, JAX locks
+# the folder on every read); entries not written for three days are deleted.
+if [[ -z ${JAX_COMPILATION_CACHE_DIR:-} ]]; then
+	export JAX_COMPILATION_CACHE_DIR=$HOME/.cache/jax-tests
+	mkdir -p "$JAX_COMPILATION_CACHE_DIR"
+	find "$JAX_COMPILATION_CACHE_DIR" -type f -mmin +4320 -delete 2>/dev/null
+fi
 export RUN_CAPPED_NAME=pytest-capped
 export RUN_CAPPED_MEMORY_MAX=${PYTEST_MEMORY_MAX:-4G}
 exec "$here/run-capped.sh" uv run --locked pytest -p no:xdist "$@"
