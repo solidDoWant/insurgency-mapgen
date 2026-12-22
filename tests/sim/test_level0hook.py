@@ -848,6 +848,7 @@ def test_a_long_attachment_meets_the_wall_sooner_than_the_bare_gun() -> None:
     bare, long = _env_of(_plug("looks down", switches)), _env_of(_plug("looks down", switches))
     start = _rounds_fired(bare)
     engagement = next(h for h in long.batch.hooks if isinstance(h, JaxEngagement))
+    assert engagement._guns is not None
     engagement._guns = engagement._guns._replace(length=jnp.full_like(engagement._guns.length, 300.0))
     for _ in range(30):
         bare.step(no_action_batch(bare))
