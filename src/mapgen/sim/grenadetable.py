@@ -6,7 +6,9 @@ the geometry between the two areas, the point where the grenade ends its flight,
 blast, the cook and the fuse. The flight is `grenadeenv.fly`, the one `grenadeenv.throw` uses, so a table entry and a
 throw with the same inputs end at the same point.
 
-Approximation: the thrower stands at its area's eye point (the area centre plus the eye height), not at its exact
+A second table, `build(..., prone=True)`, holds the throws of a prone thrower: a lower eye and a slower throw.
+
+Approximation: the thrower stands still at its area's eye point (the area centre plus the eye height), not at its exact
 position inside the area, and the target point is the area centre just above the floor. A pair with no clear arc, or
 outside the throwing range, has no entry (`valid` is false).
 
@@ -25,10 +27,19 @@ import numpy.typing as npt
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.spawnsafety import EYE_HEIGHT
-from mapgen.sim.explosives import LAND_HEIGHT
-from mapgen.sim.grenadeenv import FUSES, GRENADES, Episode, find_geometry, flight_seconds, fly, scripted_policy
+from mapgen.sim.explosives import LAND_HEIGHT, PRONE_EYE_HEIGHT
+from mapgen.sim.grenadeenv import (
+    FUSES,
+    GRAVITIES,
+    GRENADES,
+    Episode,
+    find_geometry,
+    flight_seconds,
+    fly,
+    scripted_policy,
+)
 
-TABLE_VERSION: Final = 1
+TABLE_VERSION: Final = 2
 # Throws flown at once: bounds the memory of the flight (one row is about 6 KB of points).
 CHUNK: Final = 2048
 
@@ -45,6 +56,7 @@ class LandingTable(NamedTuple):
     flight: Floats  # seconds from the release to the blast
     cook: Floats  # seconds the armed grenade is held after the press
     fuse: Floats  # the grenade's fuse (seconds)
+    air: Floats  # seconds from the release to the first touch, or to the blast when that comes first
 
     def to_bytes(self) -> bytes:
         """A canonical encoding: a JSON header, then each array's bytes in field order."""
@@ -63,12 +75,12 @@ class LandingTable(NamedTuple):
         return hashlib.sha256(self.to_bytes()).hexdigest()
 
 
-def build(centers: npt.ArrayLike, mesh: CollisionMesh) -> LandingTable:
-    """The landing table of the areas with these centres (N x 3) on `mesh`."""
+def build(centers: npt.ArrayLike, mesh: CollisionMesh, prone: bool = False) -> LandingTable:
+    """The landing table of the areas with these centres (N x 3) on `mesh`, for a standing or a prone thrower."""
     floors = np.asarray(centers, np.float64).reshape(-1, 3)
     count = len(floors)
     kinds = len(GRENADES)
-    eyes = floors + np.array([0.0, 0.0, EYE_HEIGHT])
+    eyes = floors + np.array([0.0, 0.0, PRONE_EYE_HEIGHT if prone else EYE_HEIGHT])
     goals = floors + np.array([0.0, 0.0, LAND_HEIGHT])
     here, there = (a.ravel() for a in np.meshgrid(np.arange(count), np.arange(count), indexing="ij"))
     meshes = {0: mesh}
@@ -78,18 +90,24 @@ def build(centers: npt.ArrayLike, mesh: CollisionMesh) -> LandingTable:
     landing = np.zeros((count, count, kinds, 3))
     flight = np.zeros((count, count, kinds))
     cook = np.zeros((count, count, kinds))
+    air = np.zeros((count, count, kinds))
     fuse = np.broadcast_to(np.asarray(FUSES, np.float64), (count, count, kinds)).copy()
 
-    # The geometry does not depend on the kind: find it once per pair, then fly the pairs that have one per kind.
-    found = np.empty(len(here), np.int64)
-    for start in range(0, len(here), CHUNK):
-        part = slice(start, start + CHUNK)
-        found[part] = find_geometry(meshes, np.zeros(len(found[part]), np.int64), eyes[here[part]], goals[there[part]])
-    pairs = np.flatnonzero(found >= 0)
+    # The geometry depends on the kind only through its gravity: find it once per pair and gravity.
+    by_gravity: dict[float, npt.NDArray[np.int64]] = {}
     for kind in range(kinds):
+        if GRAVITIES[kind] not in by_gravity:
+            found = np.empty(len(here), np.int64)
+            for start in range(0, len(here), CHUNK):
+                part = slice(start, start + CHUNK)
+                same_map = np.zeros(len(found[part]), np.int64)
+                found[part] = find_geometry(meshes, same_map, eyes[here[part]], goals[there[part]], kind, prone)
+            by_gravity[GRAVITIES[kind]] = found
+        found = by_gravity[GRAVITIES[kind]]
+        pairs = np.flatnonzero(found >= 0)
         for start in range(0, len(pairs), CHUNK):
             rows = pairs[start : start + CHUNK]
-            ep = _episode(kind, found[rows], eyes[here[rows]], goals[there[rows]])
+            ep = _episode(kind, found[rows], eyes[here[rows]], goals[there[rows]], prone)
             action = scripted_policy(ep, 0)
             flown = fly(ep, action, meshes)
             h, t = here[rows], there[rows]
@@ -98,10 +116,11 @@ def build(centers: npt.ArrayLike, mesh: CollisionMesh) -> LandingTable:
             landing[h, t, kind] = flown.blast
             flight[h, t, kind] = flight_seconds(ep.grenade, action.underhand, action.cook)
             cook[h, t, kind] = action.cook
-    return LandingTable(valid, geometry, landing, flight, cook, fuse)
+            air[h, t, kind] = flown.air
+    return LandingTable(valid, geometry, landing, flight, cook, fuse, air)
 
 
-def _episode(kind: int, geometry: Any, origin: Floats, target: Floats) -> Episode:
+def _episode(kind: int, geometry: Any, origin: Floats, target: Floats, prone: bool) -> Episode:
     flat = target[:, :2] - origin[:, :2]
     return Episode(
         grenade=np.full(len(origin), kind, np.int64),
@@ -112,6 +131,8 @@ def _episode(kind: int, geometry: Any, origin: Floats, target: Floats) -> Episod
         bearing=np.arctan2(flat[:, 1], flat[:, 0]),
         distance=np.linalg.norm(flat, axis=1),
         rise=target[:, 2] - origin[:, 2],
+        prone=np.full(len(origin), prone),
+        velocity=np.zeros((len(origin), 3)),
     )
 
 

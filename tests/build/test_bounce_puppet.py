@@ -9,6 +9,7 @@ from srctools import VMF, Keyvalues
 
 from mapgen.build.engine_check import BOUNCE_THROWABLES, PICKUP_RUN, plan
 from mapgen.build.measure import STEP_NAMES, read_measurements
+from mapgen.build.measure_bounce import SURFACES as BOUNCE_LINE_SURFACES
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCEMOD = ROOT / "images" / "builder" / "sourcemod"
@@ -120,3 +121,30 @@ def test_the_pickup_run_of_the_engine_check_throws_each_bounce_throwable() -> No
     assert convars["mapgen_puppet_measure_steps"].split(",")[-1] == "grenade_bounce"
     assert convars["mapgen_puppet_measure_bounce"].split(",") == ["weapon_m67", "weapon_m18", "weapon_molotov"]
     assert list(BOUNCE_THROWABLES) == convars["mapgen_puppet_measure_bounce"].split(",")
+
+
+def test_each_throwable_is_also_thrown_by_a_puppet_that_moves_across_the_throw() -> None:
+    source = _bounce_source()
+    defines = dict(re.findall(r'#define (BOUNCE_MOVE_\w+) "?(\w+)"?', source))
+    # The variant names no surface of the list, so a moving try never reads as a still one.
+    assert int(defines["BOUNCE_MOVE_VARIANT"]) == len(_surfaces())
+    assert defines["BOUNCE_MOVE_NAME"] in BOUNCE_LINE_SURFACES
+    assert defines["BOUNCE_MOVE_NAME"] not in _surfaces()
+    adds = _function(source, "BounceAddTries")
+    assert "BounceAddCase(station, BOUNCE_MOVE_SPEED, BOUNCE_MOVE_VARIANT, names[w]);" in adds
+    assert "BounceAddCase(station, 0, s, names[w]);" in adds
+    assert "== BOUNCE_MOVE_VARIANT ? 90.0 : 0.0" in _function(source, "BounceMoveTurn")
+    hold = _function((SOURCEMOD / "mapgen_pickup.inc").read_text(), "DropHold")
+    assert "DropYaw() + BounceMoveTurn(g_measureTry)" in hold
+    vmf = VMF.parse(Keyvalues.parse(FIXTURE.read_text(encoding="utf-8")))
+    (station,) = [
+        e.get_origin() for e in vmf.by_class["info_target"] if e["targetname"] == defines["BOUNCE_MOVE_STATION"]
+    ]
+    (pad,) = [
+        (lo, hi)
+        for lo, hi in (b.get_bbox() for b in vmf.brushes)
+        if lo.x < station.x < hi.x and lo.y < station.y < hi.y and hi.z == station.z - 8
+    ]
+    # The engine's frag touches the floor on tick 27 of 64 a second, so the whole flight stays over the pad.
+    sideways = int(defines["BOUNCE_MOVE_SPEED"]) * 27 / 64
+    assert 40 < sideways < pad[1].y - station.y

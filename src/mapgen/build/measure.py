@@ -177,7 +177,8 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   item came to rest and how far it travelled; for each item, surface and speed, the median, lowest and
   highest distance over the tries; see ``mapgen.build.measure_drop_settle``.
 - ``grenade_bounce``: present only when the run logged ``bounce`` lines. For each thrown item and surface (a
-  floor pad of concrete, dirt, wood or metal, or the wall), the tick of the first touch, the travel along x,
+  floor pad of concrete, dirt, wood or metal, the wall, or ``moving`` for a thrower who moves sideways), the
+  tick of the first touch, the travel along x, the travel along y up to the first touch,
   the rebound height (pads) or the share of sideways speed the wall leaves (wall), and whether the grenade
   came to rest; see ``mapgen.build.measure_bounce``.
 - ``reload_fire``, ``reload_throw``, ``sprint_throw``, ``sprint_reload``, ``sprint_release_throw`` and

@@ -80,7 +80,7 @@ def test_a_throw_reaches_an_area_in_range_with_a_clear_arc() -> None:
 
 def test_a_throw_does_not_reach_an_area_beyond_the_throw_range() -> None:
     tables = _tables(NO_WALL)
-    # At 1000 units a second and 800 of gravity a lob goes at most 1250 units on the level.
+    # At 1000 units a second and 680 of gravity a lob from the eye goes at most about 1560 units.
     assert not tables.throw_reaches(INDEX[1], INDEX[4])
 
 

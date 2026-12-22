@@ -5,6 +5,11 @@ list, so an attacker's launcher hit on a cache counts in the same tick. With smo
 core state (``smoke_center``, ``smoke_until``) and sets the batch's `smoke_radius`, and the batch's sight then
 lets no line through a cloud. With launchers on, it publishes the area each attacker's launcher hit this tick
 (``cache_hit``, -1 for none) for the checkpoint rules.
+
+A player's throw carries the thrower's own velocity. The landing table is built for a thrower that stands still, so
+at the release the hook moves the landing point by the thrower's horizontal velocity times the seconds the grenade is
+in the air. The point stops at a wall, by the rule of the launcher rounds: where no nav area is, or where the area
+under it does not see the area it started over.
 """
 
 from __future__ import annotations
@@ -50,10 +55,13 @@ from mapgen.sim.fire import (
 )
 from mapgen.sim.grenadeenv import FUSE_START, RELEASE
 from mapgen.sim.jaxmotor import aim_noise, allowed_throws, idle_intents
-from mapgen.sim.launcher_flight import area_grid, flight_times
+from mapgen.sim.launcher_flight import area_grid, area_under, flight_times
 
 # The random stream of the launcher aim and spread draws (`jax.random.fold_in` of the tick's key).
 LAUNCH_STREAM = 23
+
+# How many points of a moving thrower's shift are tested for a wall: about 16 units apart for a sprint and a long throw.
+SHIFT_STEPS = 32
 
 # A simulation tick in whole milliseconds.
 TICK_MS = round(TICK * 1000)
@@ -101,19 +109,55 @@ class JaxExplosives(ExplosiveSettings):
         """The players' throw table on the device: where a throw from an area to an area ends, whether the scripted
         thrower can make it, and the ticks from the press to the release and to the blast (the cook is the thrower's,
         so a grenade goes off as it lands)."""
-        landing = self.tables.landing
-        if landing is None:
+        standing = self.tables.landing
+        if standing is None:
             raise SimCoreError("policy throws need the tables' landing table (`explosives.build_tables`)")
-        press = np.maximum(RELEASE[0], landing.cook)
-        release = np.round(press / TICK).astype(np.int32)
-        blast = np.round((press + landing.flight) / TICK).astype(np.int32)
-        self._land_valid = jnp.asarray(batch.padded(landing.valid, False, (0, 1)))
-        self._land_point = jnp.asarray(batch.padded(landing.landing, 0.0, (0, 1)), jnp.float32)
-        self._land_release = jnp.asarray(batch.padded(release, 0, (0, 1)))
-        self._land_blast = jnp.asarray(batch.padded(blast, 0, (0, 1)))
+        # The first axis is the thrower's stance: standing, then prone. Tables with no prone part refuse prone throws.
+        prone = self.tables.landing_prone
+        lying = standing._replace(valid=np.zeros_like(standing.valid)) if prone is None else prone
+
+        def both(read: Any, dtype: Any) -> Any:
+            return jnp.asarray(np.stack([batch.padded(read(t), 0, (0, 1)) for t in (standing, lying)]), dtype)
+
+        def press(t: Any) -> Any:
+            return np.maximum(RELEASE[0], t.cook)
+
+        self._land_valid = both(lambda t: t.valid, bool)
+        self._land_point = both(lambda t: t.landing, jnp.float32)
+        self._land_air = both(lambda t: t.air, jnp.float32)
+        self._land_release = both(lambda t: np.round(press(t) / TICK), jnp.int32)
+        self._land_blast = both(lambda t: np.round((press(t) + t.flight) / TICK), jnp.int32)
         # A kind the table has no entry for (flash, fire, incendiary) is thrown as the frag is: the flight is the same.
         names = ("frag", "smoke")
         self._land_kind = jnp.asarray([names.index(k) if k in names else 0 for k in self.kinds], jnp.int32)
+
+    def _shift(self, point: Any, area: Any, shift: Any) -> tuple[Any, Any]:
+        """Where a landing `point` over `area` ends when the grenade is carried `shift` (x, y) further, and the area
+        there: it stops at the last of `SHIFT_STEPS` points before a wall. It keeps its height over the floor."""
+        rects, heights, grid = self._floor
+        shares = jnp.linspace(0.0, 1.0, SHIFT_STEPS + 1)
+        flat = point[None, :2] + shares[:, None] * shift[None]
+        points = jnp.concatenate([flat, jnp.broadcast_to(point[2], (SHIFT_STEPS + 1, 1))], axis=1)
+        where, covered, under = area_under(jnp, points, rects, heights, grid)
+        source = jnp.where(covered[0], where[0], area)
+        clear = covered & (self._sight[source][where] | (where == source))
+        # The last point of the clear run from the start; a start over no area does not move.
+        last = jnp.maximum(jnp.cumprod(clear.astype(jnp.int32)).sum() - 1, 0)
+        moved = jnp.concatenate([flat[last], (point[2] + under[last] - under[0])[None]])
+        return jnp.where(last > 0, moved, point), jnp.where(last > 0, where[last], area)
+
+    def _carry(self, leaves: Any, points: Any, targets: Any, carried: Any) -> tuple[Any, Any]:
+        """The landing points and areas of all command slots after the grenades of the slots `leaves` left the hand,
+        each `carried` (x, y) by its thrower. It shifts one grenade a pass: most ticks have none, so they cost none."""
+
+        def shift(loop: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
+            left, points, targets = loop
+            i = jnp.argmax(left)
+            point, where = self._shift(points[i], targets[i], carried[i])
+            return left.at[i].set(False), points.at[i].set(point), targets.at[i].set(where.astype(targets.dtype))
+
+        _, points, targets = jax.lax.while_loop(lambda loop: loop[0].any(), shift, (leaves, points, targets))
+        return points, targets
 
     def trace_key(self) -> Hashable:
         return (
@@ -146,7 +190,13 @@ class JaxExplosives(ExplosiveSettings):
             self._area_index = jnp.asarray(lookup)
             self._static_slots = width
             self._landing_arrays(batch)
-            table["land_point"] = np.zeros((*table["command_tick"].shape, 3), dtype=np.float32)
+            shape = table["command_tick"].shape
+            table["land_point"] = np.zeros((*shape, 3), dtype=np.float32)
+            # The tick a player's grenade leaves the hand (-1: none under way) and the seconds it is then in the air.
+            table["land_release"] = np.full(shape, -1, dtype=np.int32)
+            table["land_air"] = np.zeros(shape, dtype=np.float32)
+            # Where each living agent stood a tick ago (NaN: dead, or no tick yet), for its velocity.
+            table["stood_at"] = np.full((rounds, agents, 3), np.nan, dtype=np.float32)
         f = jnp.float32
         self._enabled = jnp.asarray(self.features.enabled())
         self._fuse = jnp.asarray([ticks(s) for s in self.fuse], jnp.int32)
@@ -154,7 +204,10 @@ class JaxExplosives(ExplosiveSettings):
         self._centers = jnp.asarray(batch.padded(g.centers, 0, (0,)), f)
         self._blast = jnp.asarray(batch.padded(self.blast_matrices(n), False, (1, 2)))
         throw = np.unpackbits(self.tables.throw, axis=1, count=n).astype(bool)
-        self._throw = jnp.asarray(batch.padded(throw, False, (0, 1)))
+        lying = np.zeros_like(throw)
+        if self.tables.throw_prone is not None:
+            lying = np.unpackbits(self.tables.throw_prone, axis=1, count=n).astype(bool)
+        self._throw = jnp.asarray(np.stack([batch.padded(t, False, (0, 1)) for t in (throw, lying)]))
         packed = batch.sim_map.ray_visibility
         assert packed is not None
         sight = np.unpackbits(packed, axis=1, count=n).astype(bool)
@@ -219,17 +272,19 @@ class JaxExplosives(ExplosiveSettings):
         # The tick of the last blast (not a burn or a bullet) that struck each agent: the engagement model's
         # suppression reads it.
         batch.state["blast_strike_tick"] = np.full((rounds, agents), -1, dtype=np.int32)
-        if self.features.launcher:
-            batch.state["cache_hit"] = np.full(rounds, -1, dtype=np.int32)
-            # Padded areas get no rectangle (NaN), so no round is ever over one; the grid holds only real areas.
+        if self.features.launcher or self.policy_throws:
+            # Padded areas get no rectangle (NaN), so nothing is ever over one; the grid holds only real areas.
             grid = area_grid(g.rects)
-            self._flight = (
+            cells = batch.padded(grid[2], -1, (0, 1))
+            self._floor = (
                 jnp.asarray(batch.padded(g.rects, np.nan, (0,)), f),
                 jnp.asarray(batch.padded(g.heights, 0, (0,)), f),
-                self._sight,
-                jnp.asarray(flight_times(), f),
-                (jnp.asarray(grid[0], f), jnp.asarray(grid[1]), jnp.asarray(grid[2])),
+                (jnp.asarray(grid[0], f), jnp.asarray(grid[1]), jnp.asarray(cells)),
             )
+        if self.features.launcher:
+            batch.state["cache_hit"] = np.full(rounds, -1, dtype=np.int32)
+            rects, heights, floor_grid = self._floor
+            self._flight = (rects, heights, self._sight, jnp.asarray(flight_times(), f), floor_grid)
             self._aim_spread = jnp.asarray(self.aim_spread, f)
         # What each agent holds, for the observation: a resupply sets it back to the starting counts.
         self._start = jnp.asarray(table["count"][0], jnp.int32)
@@ -427,7 +482,24 @@ class JaxExplosives(ExplosiveSettings):
         local, release = own.get("local"), own.get("release")
         drop_tick = own.get("drop_tick")
         land_point = own.get("land_point")
+        land_release, land_air = own.get("land_release"), own.get("land_air")
         targets = own["command_target"]
+        # Who throws prone: a host that models the stance writes ``prone`` in the core state. Without it nobody does.
+        lying = core["prone"].astype(jnp.int32) if "prone" in core else jnp.zeros(alive.shape, jnp.int32)
+        if self.policy_throws:
+            # The horizontal velocity over the last tick: a step up a stair is a snap, not a speed. An agent that was
+            # dead a tick ago has none, so a respawn is not a move.
+            steps = positions[:, :2] - own["stood_at"][:, :2]
+            velocity = jnp.where(alive[:, None] & jnp.isfinite(steps), steps / TICK, 0.0)
+            assert land_release is not None
+            assert land_air is not None
+            leaves = (
+                live & (own["command_state"] == PENDING) & (own["command_kind"] != LAUNCHER) & (land_release == tick)
+            )
+            if local is not None:
+                leaves = leaves & ~local
+            carried = velocity[own["command_agent"]] * land_air[:, None]
+            land_point, targets = self._carry(leaves, land_point, targets, carried)
         launcher = self.features.launcher
         command_tick = own["command_tick"]
         if launcher:
@@ -473,11 +545,12 @@ class JaxExplosives(ExplosiveSettings):
                 usable = due & (target >= 0) & (unset <= enemy.any())
             usable = usable & self._enabled[kind] & alive[agent] & (count[agent, kind] > 0)
             thrown = kind != LAUNCHER
-            used = usable & jnp.where(thrown, self._throw[area[agent], target], True)
+            used = usable & jnp.where(thrown, self._throw[lying[agent], area[agent], target], True)
             # A player's throw is level 0's: its flight, cook and fuse come from the landing table.
             players = self.policy_throws and i >= self._static_slots
             if players:
-                entry = (area[agent], target, self._land_kind[jnp.minimum(kind, self._land_kind.shape[0] - 1)])
+                column = self._land_kind[jnp.minimum(kind, self._land_kind.shape[0] - 1)]
+                entry = (lying[agent], area[agent], target, column)
                 used = used & jnp.where(thrown, self._land_valid[entry], True)
             if timing and local is not None and release is not None and drop_tick is not None:
                 # The holder dies with the grenade armed in the hand: it drops and goes off on the rest of its fuse.
@@ -521,7 +594,13 @@ class JaxExplosives(ExplosiveSettings):
             if players:
                 assert land_point is not None
                 taken = lands & thrown
+                assert land_release is not None
+                assert land_air is not None
                 land_point = land_point.at[i].set(jnp.where(taken, self._land_point[entry], land_point[i]))
+                land_release = land_release.at[i].set(
+                    jnp.where(taken, tick + self._land_release[entry], land_release[i])
+                )
+                land_air = land_air.at[i].set(jnp.where(taken, self._land_air[entry], land_air[i]))
             if launcher:
                 fires = lands & ~thrown
                 stop, point, where, armed, speed = flight
@@ -645,7 +724,8 @@ class JaxExplosives(ExplosiveSettings):
             **own_launch,
         }
         if land_point is not None:
-            own["land_point"] = land_point
+            own["land_point"], own["land_release"], own["land_air"] = land_point, land_release, land_air
+            own["stood_at"] = jnp.where(alive[:, None], positions, jnp.nan)
         if local is not None and release is not None:
             own["local"], own["release"] = local, release
             if drop_tick is not None:

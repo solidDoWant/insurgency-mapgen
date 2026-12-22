@@ -9,11 +9,13 @@ fact of the map between the two areas, found by casting the aimed arcs against t
 - `open`: the low arc to the target is clear;
 - `over`: the low arc is blocked and the high arc is clear (the grenade must go over the cover).
 
-Only measured or read numbers are used. The throw speed (overhand), the roll speeds (underhand, as launch speeds), the
-fuse and the navigation gravity are the theater's and the map's; the release times (1.81 s overhand, 1.48 s underhand)
-and the start of the fuse (1.39 s after the press overhand, at the release underhand) come from the measured throw
-table. A cook longer than the release time holds the grenade and shortens its flight. The grenade never goes off
-before its release.
+Only measured or read numbers are used. The throw speed (overhand), the roll speeds (underhand, as launch speeds), their
+prone values and the fuse are the theater's. The gravity is the map's times the explosive's factor. The grenade starts
+a short way from the eye along the aim, stopped by a wall, and the thrower's own velocity adds to the throw
+(`mapgen.sim.explosives` says where these rules are read). The throwers of the stage stand still. The release times
+(1.81 s overhand, 1.48 s underhand) and the start of the fuse (1.39 s after the press overhand, at the release
+underhand) come from the measured throw table. A cook longer than the release time holds the grenade and shortens its
+flight. The grenade never goes off before its release.
 
 What a grenade does after it touches something (its bounce and roll) is not measured. So the model stops a grenade at
 its first contact with the mesh: the blast is placed where the flight ended, and the seconds from there to the blast
@@ -40,11 +42,25 @@ import numpy.typing as npt
 
 from mapgen.atomic import write_bytes_atomic
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.model.navgraph import GRAVITY
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.curriculum import THROW_GEOMETRIES, THROW_GRENADES
-from mapgen.sim.explosives import LAND_HEIGHT, explosive_facts, throw_speed
+from mapgen.sim.explosives import (
+    ARC_SEGMENTS,
+    LAND_HEIGHT,
+    PRONE_ROLL_SPEED,
+    PRONE_ROLL_UP_SPEED,
+    PRONE_THROW_SPEED,
+    ROLL_SPEED,
+    ROLL_UP_SPEED,
+    START_FORWARD,
+    UNDERHAND_RIGHT,
+    arc_points,
+    explosive_facts,
+    fall_gravity,
+    launch_pitch,
+    throw_speed,
+)
 from mapgen.sim.grenade_reaction import REACTION_SECONDS
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.movement import RUN_SPEED
@@ -58,17 +74,17 @@ ENTITIES: Final = {"frag": "grenade_m67", "smoke": "grenade_m18", "molotov": "gr
 # Seconds from the press to the release, and from the press to the start of the fuse (overhand, underhand).
 RELEASE: Final = (1.81, 1.48)
 FUSE_START: Final = (1.39, 1.48)
-# Underhand: the launch speed along the aim and the extra upward speed (the theater's roll speeds).
-ROLL_SPEED: Final = 425.0
-ROLL_UP_SPEED: Final = 250.0
 DT: Final = 1.0 / 64.0
+# The halvings of the step in which a grenade meets the mesh: the contact is then known to a hundredth of a unit.
+CONTACT_HALVINGS: Final = 11
 MAX_FLIGHT: Final = 4.0
 MIN_DISTANCE: Final = 250.0
 MAX_DISTANCE: Final = 1100.0
 # How many pairs of areas an episode looks at to find the geometry it was asked for.
 CANDIDATES: Final = 24
 MAX_COOK: Final = 5.2
-ARC_SEGMENTS: Final = 24
+# A start point that a wall stops ends this far in front of it: half the box the game sweeps from the eye.
+START_CLEARANCE: Final = 2.0
 
 Floats = npt.NDArray[np.float64]
 
@@ -85,6 +101,8 @@ def _facts() -> tuple[tuple[float, ...], float, float, float]:
 
 
 ALL_FUSES, SCORE_RADIUS, FRAG_DAMAGE, THROW_SPEED = _facts()
+# The gravity each of `ENTITIES` falls at.
+GRAVITIES: Final = tuple(fall_gravity(explosive_facts()[entity]) for entity in ENTITIES.values())
 # The fuses of the kinds the stage throws (`GRENADES`).
 FUSES: Final = ALL_FUSES[: len(GRENADES)]
 # An explosive whose theater fuse is 0 has no timer: it goes off at its first contact (the molotov). Read from the
@@ -105,11 +123,13 @@ class Episode(NamedTuple):
     grenade: Any  # index into GRENADES
     geometry: Any  # index into GEOMETRIES
     map_id: Any
-    origin: Any  # the hand: the thrower's eye above its floor
+    origin: Any  # the thrower's eye
     target: Any  # the aim point, just above the target area's floor
     bearing: Any  # yaw (radians) of the line from the thrower to the target
     distance: Any  # horizontal distance to the target
-    rise: Any  # target height minus the hand's height
+    rise: Any  # target height minus the eye's height
+    prone: Any = False  # whether the thrower lies prone; one value or one per throw
+    velocity: Any = 0.0  # the thrower's velocity at the release: one value or one (x, y, z) per throw
 
 
 class Action(NamedTuple):
@@ -133,24 +153,13 @@ class Outcome(NamedTuple):
 Policy = Callable[[Episode, int], Action]
 
 
-def arc_pitch(distance: Any, rise: Any, speed: float, high: bool) -> Any:
-    """The launch pitch that reaches `distance` and `rise` at `speed`: the low or high arc (NaN out of range)."""
-    root = speed**4 - GRAVITY * (GRAVITY * distance**2 + 2 * rise * speed**2)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        root = np.where(root >= 0, np.sqrt(np.maximum(root, 0.0)), np.nan)
-        tangent = (speed**2 + (root if high else -root)) / (GRAVITY * np.maximum(distance, 1.0))
-    return np.arctan(tangent)
+def _speed(prone: Any) -> Any:
+    """The overhand throw speed of a standing or a prone thrower."""
+    return np.where(np.asarray(prone, np.bool_), PRONE_THROW_SPEED, THROW_SPEED)
 
 
-def _arc_points(origin: Floats, bearing: Floats, distance: Floats, pitch: Floats) -> Floats:
-    """Points along the overhand arcs from `origin` at `pitch` over the horizontal `distance` (shape N x (S+1) x 3)."""
-    x = distance[:, None] * np.linspace(0.0, 1.0, ARC_SEGMENTS + 1)[None, :]
-    z = x * np.tan(pitch)[:, None] - GRAVITY * x**2 / (2 * THROW_SPEED**2 * np.cos(pitch)[:, None] ** 2)
-    points = np.empty((len(origin), ARC_SEGMENTS + 1, 3))
-    points[:, :, 0] = origin[:, None, 0] + np.cos(bearing)[:, None] * x
-    points[:, :, 1] = origin[:, None, 1] + np.sin(bearing)[:, None] * x
-    points[:, :, 2] = origin[:, None, 2] + z
-    return points
+def _gravity(grenade: Any) -> Any:
+    return np.asarray(GRAVITIES)[np.asarray(grenade)]
 
 
 def _clear(meshes: Mapping[Any, CollisionMesh], keys: Any, points: Floats) -> npt.NDArray[np.bool_]:
@@ -181,7 +190,7 @@ def _meshes(config: Level0Config) -> dict[int, CollisionMesh]:
 _MEMO: dict[str, Episode] = {}
 # How many batches `_reset` built in this process; tests read it to see that a second start did not build again.
 builds = 0
-EPISODE_CACHE_VERSION: Final = 1
+EPISODE_CACHE_VERSION: Final = 2
 
 
 def _episode_key(seed: int, config: Level0Config, geometries: Any, grenades: Any) -> str:
@@ -197,7 +206,10 @@ def _episode_key(seed: int, config: Level0Config, geometries: Any, grenades: Any
         h.update(b"-" if source is None else source.digest.encode())
     h.update(np.ascontiguousarray(geometries, np.int64).tobytes())
     h.update(b"-" if grenades is None else np.ascontiguousarray(grenades, np.int64).tobytes())
-    constants = [seed, CANDIDATES, ARC_SEGMENTS, MIN_DISTANCE, MAX_DISTANCE, THROW_SPEED, EPISODE_CACHE_VERSION]
+    constants = [
+        *(seed, CANDIDATES, ARC_SEGMENTS, MIN_DISTANCE, MAX_DISTANCE, THROW_SPEED, EPISODE_CACHE_VERSION),
+        *(START_FORWARD, *GRAVITIES),
+    ]
     h.update(json.dumps(constants).encode())
     return h.hexdigest()
 
@@ -238,33 +250,43 @@ def reset(seed: int, config: Level0Config, geometries: npt.NDArray[np.integer[An
     return episode
 
 
-def find_geometry(
-    meshes: Mapping[Any, CollisionMesh], map_id: Any, origin: Floats, target: Floats
+def find_geometry(  # noqa: PLR0917
+    meshes: Mapping[Any, CollisionMesh],
+    map_id: Any,
+    origin: Floats,
+    target: Floats,
+    grenade: Any = 0,
+    prone: Any = False,
 ) -> npt.NDArray[np.int64]:
-    """The geometry of each throw from `origin` to `target` on the mesh of its `map_id`: `OPEN` when the low arc is
-    clear, `OVER` when only the high arc is, -1 when neither is or the pair is out of throwing range."""
+    """The geometry of each throw of `grenade` (an index into `ENTITIES`) from the eye `origin` to `target` on the mesh
+    of its `map_id`: `OPEN` when the low arc is clear, `OVER` when only the high arc is, -1 when neither is or the pair
+    is out of throwing range."""
     flat = target[:, :2] - origin[:, :2]
     distance = np.linalg.norm(flat, axis=1)
     bearing = np.arctan2(flat[:, 1], flat[:, 0])
     rise = target[:, 2] - origin[:, 2]
     in_range = (distance >= MIN_DISTANCE) & (distance <= MAX_DISTANCE)
-    low = arc_pitch(distance, rise, THROW_SPEED, False)
-    high = arc_pitch(distance, rise, THROW_SPEED, True)
     map_id = np.asarray(map_id)
+    speed = np.broadcast_to(_speed(prone), distance.shape)
+    gravity = np.broadcast_to(_gravity(grenade), distance.shape)
 
-    def clear_arc(pitch: Floats, wanted: npt.NDArray[np.bool_]) -> npt.NDArray[np.bool_]:
-        """Whether each wanted throw's arc is clear. Only the wanted rows are cast: a pair out of range or with no
-        pitch that reaches it costs nothing."""
-        out = np.zeros(len(pitch), np.bool_)
-        rows = np.flatnonzero(wanted & np.isfinite(pitch))
+    def clear_arc(high: bool, wanted: npt.NDArray[np.bool_]) -> npt.NDArray[np.bool_]:
+        """Whether each wanted throw's low or high arc is clear. Only the wanted rows are solved and cast: a pair out
+        of range or with no pitch that reaches it costs nothing."""
+        out = np.zeros(len(distance), np.bool_)
+        rows = np.flatnonzero(wanted)
+        pitch = launch_pitch(distance[rows], rise[rows], speed[rows], gravity[rows], high)
+        able = np.isfinite(pitch)
+        rows, pitch = rows[able], pitch[able]
         if len(rows):
-            points = _arc_points(origin[rows], bearing[rows], distance[rows], pitch[rows])
+            ahead = np.stack([np.cos(bearing[rows]), np.sin(bearing[rows])], axis=1)
+            points = arc_points(origin[rows], ahead, distance[rows], pitch, speed[rows], gravity[rows])
             out[rows] = _clear(meshes, map_id[rows], points)
         return out
 
-    low_clear = clear_arc(low, in_range)
+    low_clear = clear_arc(False, in_range)
     # The high arc matters only where the low arc is blocked.
-    high_clear = clear_arc(high, in_range & ~low_clear)
+    high_clear = clear_arc(True, in_range & ~low_clear)
     return np.where(low_clear, OPEN, np.where(high_clear, OVER, -1)).astype(np.int64)
 
 
@@ -294,7 +316,9 @@ def _reset(seed: int, config: Level0Config, geometries: npt.NDArray[np.integer[A
     distance = np.linalg.norm(flat, axis=1)
     bearing = np.arctan2(flat[:, 1], flat[:, 0])
     rise = target[:, 2] - origin[:, 2]
-    found = find_geometry(meshes, map_id, origin, target)
+    kinds = np.arange(count) % len(GRENADES) if grenades is None else np.asarray(grenades)
+    gravity = _gravity(kinds)
+    found = find_geometry(meshes, map_id, origin, target, kinds[rows])
     chosen = np.zeros(count, np.int64)
     for geometry in sorted(set(geometries.tolist())):
         wanted = np.flatnonzero(geometries == geometry)
@@ -304,8 +328,11 @@ def _reset(seed: int, config: Level0Config, geometries: npt.NDArray[np.integer[A
         # Each episode takes its own candidates first; one with none takes the matches of the batch in turn.
         for slot, row in enumerate(wanted):
             own = matches[rows[matches] == row]
-            chosen[row] = own[0] if len(own) else matches[slot % len(matches)]
-    kinds = np.arange(count) % len(GRENADES) if grenades is None else np.asarray(grenades)
+            # A pair found for a grenade that falls differently says nothing about this one.
+            shared = matches[gravity[rows[matches]] == gravity[row]]
+            if len(shared) == 0:
+                raise GrenadeEnvError(f"no pair of areas on the maps has the geometry {GEOMETRIES[geometry]}")
+            chosen[row] = own[0] if len(own) else shared[slot % len(shared)]
     return Episode(
         grenade=kinds.astype(np.int64),
         geometry=geometries.astype(np.int64),
@@ -315,6 +342,8 @@ def _reset(seed: int, config: Level0Config, geometries: npt.NDArray[np.integer[A
         bearing=bearing[chosen],
         distance=distance[chosen],
         rise=rise[chosen],
+        prone=np.zeros(count, np.bool_),
+        velocity=np.zeros((count, 3)),
     )
 
 
@@ -330,31 +359,58 @@ def flight_seconds(grenade: Any, underhand: Any, cook: Any) -> Any:
 
 class Flight(NamedTuple):
     """Where each throw of a batch ends: the point of the blast, the step of the first contact (`steps` when the
-    grenade met nothing before it went off) and the seconds from the release to the blast."""
+    grenade met nothing before it went off), the seconds from the release to the blast, and the seconds from the
+    release to the first contact, or to the blast when the grenade met nothing."""
 
     blast: Any
     hit: Any
     flight: Any
+    air: Any
     steps: int
+
+
+def start_points(ep: Episode, action: Action, meshes: Mapping[Any, CollisionMesh]) -> Floats:
+    """Where each grenade of a batch leaves the hand: ahead of the eye along the aim, and to the right underhand. A wall
+    in between stops it, `START_CLEARANCE` in front of the wall."""
+    pitch = np.asarray(action.pitch, np.float64)
+    yaw = np.asarray(ep.bearing + np.asarray(action.yaw, np.float64))
+    aim = np.stack([np.cos(pitch) * np.cos(yaw), np.cos(pitch) * np.sin(yaw), np.sin(pitch)], axis=1)
+    right = np.stack([np.sin(yaw), -np.cos(yaw), np.zeros(len(yaw))], axis=1)
+    offset = START_FORWARD * aim + np.where(action.underhand, UNDERHAND_RIGHT, 0.0)[:, None] * right
+    eye = np.asarray(ep.origin, np.float64)
+    length = np.linalg.norm(offset, axis=1)
+    share = np.ones(len(eye))
+    stopped = np.flatnonzero(~_clear(meshes, ep.map_id, np.stack([eye, eye + offset], axis=1)))
+    # The way to a stopped start in steps of a unit or less: it goes to the last step before the first blocked one.
+    steps = np.linspace(0.0, 1.0, math.ceil(math.hypot(START_FORWARD, UNDERHAND_RIGHT)) + 1)
+    for key in sorted(set(ep.map_id[stopped].tolist())):
+        rows = stopped[ep.map_id[stopped] == key]
+        points = eye[rows, None] + offset[rows, None] * steps[:, None]
+        segments = np.stack([points[:, :-1], points[:, 1:]], axis=2).reshape(-1, 2, 3)
+        free = meshes[key].visible_many(segments).reshape(len(rows), -1)
+        walked = np.where(free.all(axis=1), steps[-1], steps[free.argmin(axis=1)])
+        share[rows] = np.maximum(walked - START_CLEARANCE / length[rows], 0.0)
+    return np.asarray(eye + offset * share[:, None])
 
 
 def fly(ep: Episode, action: Action, meshes: Mapping[Any, CollisionMesh]) -> Flight:
     """Fly every throw of a batch through the mesh of its map and stop it at its first contact."""
     count = len(ep.grenade)
     under = np.asarray(action.underhand, np.bool_)
+    prone = np.asarray(ep.prone, np.bool_)
     cook = np.asarray(action.cook, np.float64)
     pitch = np.asarray(action.pitch, np.float64)
     flight = flight_seconds(ep.grenade, under, cook)
-    speed = np.where(under, ROLL_SPEED, THROW_SPEED)
+    speed = np.where(under, np.where(prone, PRONE_ROLL_SPEED, ROLL_SPEED), _speed(prone))
+    lift = np.where(under, np.where(prone, PRONE_ROLL_UP_SPEED, ROLL_UP_SPEED), 0.0)
     yaw = ep.bearing + np.asarray(action.yaw, np.float64)
     horizontal = speed * np.cos(pitch)
-    up = speed * np.sin(pitch) + np.where(under, ROLL_UP_SPEED, 0.0)
+    leaves = np.stack([horizontal * np.cos(yaw), horizontal * np.sin(yaw), speed * np.sin(pitch) + lift], axis=1)
+    leaves = leaves + np.asarray(ep.velocity, np.float64)
     steps = math.ceil(MAX_FLIGHT / DT)
     times = np.minimum(np.arange(steps + 1)[None, :] * DT, flight[:, None])
-    points = np.empty((count, steps + 1, 3))
-    points[:, :, 0] = ep.origin[:, None, 0] + (horizontal * np.cos(yaw))[:, None] * times
-    points[:, :, 1] = ep.origin[:, None, 1] + (horizontal * np.sin(yaw))[:, None] * times
-    points[:, :, 2] = ep.origin[:, None, 2] + up[:, None] * times - 0.5 * GRAVITY * times**2
+    points = start_points(ep, action, meshes)[:, None] + leaves[:, None] * times[:, :, None]
+    points[:, :, 2] -= 0.5 * _gravity(ep.grenade)[:, None] * times**2
     hit = np.full(count, steps, np.int64)
     for key in sorted(set(ep.map_id.tolist())):
         rows = np.flatnonzero(ep.map_id == key)
@@ -362,18 +418,29 @@ def fly(ep: Episode, action: Action, meshes: Mapping[Any, CollisionMesh]) -> Fli
         free = meshes[key].visible_many(segments).reshape(len(rows), steps)
         blocked = ~free
         hit[rows] = np.where(blocked.any(axis=1), blocked.argmax(axis=1), steps)
+    # The contact is inside the blocked step: halve it, and keep the last part that meets nothing.
+    each = np.arange(count)
+    first, last = points[each, hit], points[each, np.minimum(hit + 1, steps)]
+    air = np.minimum(hit * DT, flight)
+    part = np.minimum((hit + 1) * DT, flight) - air
+    clear = np.zeros(count)
+    for halving in range(1, CONTACT_HALVINGS + 1):
+        further = clear + 0.5**halving
+        reached = first + (last - first) * further[:, None]
+        clear = np.where(_clear(meshes, ep.map_id, np.stack([first, reached], axis=1)), further, clear)
+    touched = hit < steps
+    blast = np.where(touched[:, None], first + (last - first) * clear[:, None], first)
+    air = np.where(touched, air + part * clear, flight)
     # An impact explosive goes off at its first contact, so it never lies on the ground.
-    flight = np.where(np.asarray(IMPACT)[np.asarray(ep.grenade)], np.minimum(hit * DT, flight), flight)
-    return Flight(points[np.arange(count), hit], hit, flight, steps)
+    flight = np.where(np.asarray(IMPACT)[np.asarray(ep.grenade)], air, flight)
+    return Flight(blast, hit, flight, air, steps)
 
 
 def throw(ep: Episode, action: Action, config: Level0Config) -> Outcome:
     """The outcome of every throw of a batch, flown through the collision meshes of the maps of `config`."""
     flown = fly(ep, action, _meshes(config))
-    blast, hit, flight = flown.blast, flown.hit, flown.flight
-    touched = hit < flown.steps
-    dwell = np.where(touched, np.maximum(flight - hit * DT, 0.0), 0.0)
-    blast_time = flight
+    blast, blast_time = flown.blast, flown.flight
+    dwell = np.maximum(blast_time - flown.air, 0.0)
     # The target moves off a grenade on the ground once it has lain for the reaction time: it runs straight away
     # from it, so the blast reaches the point the target left.
     error = np.linalg.norm(blast - ep.target, axis=1) + RUN_SPEED * np.maximum(dwell - REACTION_SECONDS, 0.0)
@@ -382,17 +449,23 @@ def throw(ep: Episode, action: Action, config: Level0Config) -> Outcome:
 
 
 def landing_time(ep: Episode, action: Action) -> Any:
-    """Seconds from the release to the first touch of the target's height, for a throw that meets nothing."""
-    up = THROW_SPEED * np.sin(action.pitch)
-    return (up + np.sqrt(np.maximum(up**2 - 2 * GRAVITY * ep.rise, 0.0))) / GRAVITY
+    """Seconds from the release to the first touch of the target's height, for an overhand throw that meets nothing."""
+    gravity = _gravity(ep.grenade)
+    up = _speed(ep.prone) * np.sin(action.pitch) + np.broadcast_to(ep.velocity, (len(ep.rise), 3))[:, 2]
+    rise = ep.rise - START_FORWARD * np.sin(action.pitch)
+    return (up + np.sqrt(np.maximum(up**2 - 2 * gravity * rise, 0.0))) / gravity
 
 
 def aimed(ep: Episode, seed: int) -> Action:
-    """The low arc to the target in the open, the high arc over cover, thrown overhand and let go at once."""
+    """The low arc to the target in the open, the high arc over cover, thrown overhand and let go at once. The aim does
+    not lead for the thrower's own velocity."""
     del seed
-    high = ep.geometry == OVER
+    high = np.asarray(ep.geometry == OVER)
+    speed, gravity = _speed(ep.prone), _gravity(ep.grenade)
     pitch = np.where(
-        high, arc_pitch(ep.distance, ep.rise, THROW_SPEED, True), arc_pitch(ep.distance, ep.rise, THROW_SPEED, False)
+        high,
+        launch_pitch(ep.distance, ep.rise, speed, gravity, True),
+        launch_pitch(ep.distance, ep.rise, speed, gravity, False),
     )
     return Action(
         yaw=np.zeros(len(ep.geometry)),
@@ -435,12 +508,12 @@ __all__ = [
     "Outcome",
     "Policy",
     "aimed",
-    "arc_pitch",
     "cooking",
     "cover_blind",
     "find_geometry",
     "fly",
     "reset",
     "scripted_policy",
+    "start_points",
     "throw",
 ]

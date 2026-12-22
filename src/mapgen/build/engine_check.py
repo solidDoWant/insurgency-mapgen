@@ -23,7 +23,8 @@ play at the same time (a lane plays its runs one after the other):
   angle, which logs the flash the game set on the puppet. It rides in this run because its lane is the
   shortest of the fixed lanes; after the grenade run, that lane would become the longest of the check.
   Then the grenade_bounce step: each of ``BOUNCE_THROWABLES`` thrown onto each floor pad of the fixture
-  and against its wall, with the grenade's position logged on every tick (``mapgen_puppet bounce`` lines).
+  and against its wall, and by a thrower who moves across the throw, with the grenade's position logged on
+  every tick (``mapgen_puppet bounce`` lines).
 - ``damage-1``, ``damage-2``, ...: only when the check asks for the damage lane (``DamageWork``). The
   weapon=ammo pairs go, longest first, into the fewest runs of at most ``DAMAGE_PAIRS_PER_RUN`` pairs whose
   planned time stays within ``DAMAGE_RUN_SECONDS``, each run on the lane with the least planned time so far;
@@ -419,9 +420,10 @@ GRENADE_SECONDS = 241
 # Not yet measured: the flash step of the pickup run, 24 tries of a settle of 2 game seconds and the
 # flashbang's fuse of 1.8 (the theater's FuseTime), about 94 game seconds at TIMESCALE.
 FLASH_SECONDS = 24
-# Not yet measured: the grenade_bounce step, 30 tries (3 throwables, 4 floor pads and the wall, 2 tries each)
-# of a settle of 2 game seconds, a throw and a watch of at most 10, about 240 game seconds at TIMESCALE.
-BOUNCE_SECONDS = 60
+# Not yet measured: the grenade_bounce step, 36 tries (3 throwables, 4 floor pads, the wall and the throw on
+# the move, 2 tries each) of a settle of 2 game seconds, a throw and a watch of at most 10, about 290 game
+# seconds at TIMESCALE.
+BOUNCE_SECONDS = 72
 # Not yet measured: the light run of LIGHT_DEFAULT_ROUNDS rounds, 18 tries (3 rooms, 2 bot stations) of a
 # settle of 2 game seconds and a watch that ends at the bot's first shot, at most 20 (well above the stock
 # bot_silhouette_readtime_dark of 7). A watch that runs to its end makes the run longer than planned.

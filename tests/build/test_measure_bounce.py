@@ -116,3 +116,15 @@ def test_golden_pads_differ_by_surface_as_the_rerun_measured() -> None:
     assert travel == {"concrete": 1294.82, "dirt": 1454.79, "wood": 1364.16, "metal": 1225.86}
     contacts = {entries[f"grenade_bounce.weapon_m67.{s}.first_contact"]["expected"] for s in travel}
     assert contacts == {27}
+
+
+def test_a_throw_on_the_move_gives_the_travel_across_the_throw_up_to_the_first_touch() -> None:
+    lines = []
+    for text in _floor_try("weapon_m67", "moving", 0, after=12.0):
+        tick = int(text.split(" tick=")[1].split()[0])
+        lines.append(text.replace("y=-1500.00", f"y={-1500.0 + 2.5 * tick:.2f}"))
+    row = _row(lines, "weapon_m67", "moving")
+    assert row["first_contact"] == 9
+    assert row["side_travel"] == 22.5
+    assert golden.flatten(read_measurements(lines, {}))["grenade_bounce.weapon_m67.moving.side_travel"] == 22.5
+    assert _row(_floor_try("weapon_m67", "dirt", 0, after=12.0), "weapon_m67", "dirt")["side_travel"] == 0.0
