@@ -13,7 +13,7 @@ from mapgen.sim import weaponlights as wl
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.guns import GUNS
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement, JaxPolicies, JaxTeam
-from mapgen.sim.settings import Darkness, Glare, PositionNoise
+from mapgen.sim.settings import Darkness, PositionNoise
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.test_position_noise import SHOOTER, TARGET, _record
 
@@ -163,8 +163,42 @@ def test_the_light_falls_on_the_farthest_area_ahead_that_the_user_sees() -> None
     assert spots.tolist() == [1, 0]
 
 
-def test_a_beam_lights_what_it_points_at_and_less_far_away() -> None:
-    eyes = jnp.array([[0.0, 0, 0], [100.0, 0, 0], [400.0, 0, 0], [-100.0, 0, 0]])
-    lit = jnp.array([True, False, False, False])
-    light = np.asarray(wl.beam_light(Glare(), eyes, jnp.zeros(4), jnp.zeros(4), sight=jnp.ones((4, 4), bool), lit=lit))
-    assert light.tolist() == pytest.approx([0.0, 1 / (1 + 1 / 16), 0.5, 0.0])
+def _beams(eyes: Any, sight: Any = None) -> np.ndarray:
+    """V x T: the light in each agent's picture while agent 0 shines east."""
+    eyes = jnp.asarray(eyes, jnp.float32)
+    n = len(eyes)
+    sees = jnp.ones((n, n), bool) if sight is None else jnp.asarray(sight)
+    return np.asarray(wl.beam_light(eyes, jnp.zeros(n), jnp.zeros(n), sight=sees, lit=jnp.arange(n) == 0))
+
+
+@pytest.mark.parametrize(
+    ("target", "light"),
+    [
+        ((100.0, 0.0), 1.0),  # full light up to 130 units
+        ((520.0, 0.0), 0.25),
+        ((2080.0, 0.0), 0.0625 * 0.5),  # half way through the fade at the end of the reach
+        ((2700.0, 0.0), 0.0),
+        ((400.0, 170.0), 130.0 / np.hypot(400.0, 170.0)),  # 23 degrees off the middle: inside the cone
+        ((400.0, 190.0), 0.0),  # 25 degrees: outside
+        ((-100.0, 0.0), 0.0),
+    ],
+)
+def test_a_user_sees_by_the_cone_of_its_own_flashlight(target: tuple[float, float], light: float) -> None:
+    assert _beams([(0, 0, 0), (*target, 0), (0, -5000, 0)])[0, 1] == pytest.approx(light, abs=1e-4)
+
+
+def test_another_player_sees_only_a_ball_of_light_at_the_end_of_the_beam() -> None:
+    def seen(*others: tuple[float, float]) -> list[float]:
+        beams = _beams([(0, 0, 0), *((x, y, 0) for x, y in others), (0, -5000, 0)])
+        return beams[-1, 1:-1].tolist()
+
+    assert seen((150, 0)) == pytest.approx([1.0])  # the beam ends on this player
+    assert seen((200, 50)) == pytest.approx([0.5])  # beside the end of the beam, 200 units ahead
+    assert seen((250, 0)) == pytest.approx([0.5])
+    assert seen((60, 0), (200, 0)) == pytest.approx([1.0, 0.0])  # the first player ends the beam
+    assert seen((400, 0)) == [0.0]
+    assert _beams([(0, 0, 0), (400, 0, 0), (0, -5000, 0)])[0, 1] > 0.3  # the user itself sees that one
+
+
+def test_a_beam_lights_nobody_its_user_has_no_line_to() -> None:
+    assert not _beams([(0, 0, 0), (100, 0, 0), (0, -5000, 0)], sight=np.eye(3, dtype=bool)).any()

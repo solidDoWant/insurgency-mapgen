@@ -6,9 +6,10 @@ shines while its bearer orders it on, lives and holds that gun (`siderail_on`).
 What a laser gives its user: nothing in the bullets. The server uses the laser switch for no spread, recoil or aim
 value (static read: `IsLasersightsOn` has no caller there).
 
-What a flashlight gives its user's side: light on what the beam falls on (`beam_light`), for every viewer, so a target
-in a dark area is as easy to see as in a lit one. Night vision takes the darkness away for its wearer alone
-(`dark_share`). It is a screen effect of the wearer's client: the server only plays its sound.
+What a flashlight gives: light on what its beam falls on (`beam_light`). The client draws the beam of its own player and
+that of another player in two ways, so the user sees much more by it than anybody else does. Night vision takes the
+darkness away for its wearer alone (`dark_share`). It is a screen effect of the wearer's client: the server only plays
+its sound.
 
 What gives the user away:
 
@@ -27,8 +28,6 @@ from typing import Any, Final
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim.settings import Glare
-
 NONE, FLASHLIGHT, LASER = range(3)
 
 # Static read of `CINSPlayer::PostThink`: the seconds between two tests, and the distances in units.
@@ -37,6 +36,20 @@ SPOT_RANGE: Final = (0.0, 500.0, 300.0)  # by kind: the user is this close to th
 BLIND_RANGE: Final = 200.0
 # Half the angle, in degrees, inside which a person sees the lamp of each kind (a placeholder, not measured).
 SHOWS_HALF_ANGLE: Final = (0.0, 90.0, 15.0)
+
+# The light of the user's own flashlight in its own picture (static read of the client library, default settings): a
+# cone of 48 degrees that reaches 2,600 units, and a light that goes with 130 over the distance. The light model of the
+# Source engine makes of these full light up to 130 units, and a fade to nothing over the last 40% of the reach.
+CONE_HALF_ANGLE: Final = 24.0
+CONE_FULL: Final = 130.0
+CONE_REACH: Final = 2600.0
+CONE_FADE: Final = 0.6
+# The flashlight of another player in a viewer's picture (static read): the client follows the beam for 200 units and
+# puts a light with a radius of 100 units where it ends.
+OTHERS_REACH: Final = 200.0
+OTHERS_RADIUS: Final = 100.0
+# Half the width of a player's hull: a beam that passes this close to the middle of a player ends on it.
+BODY_HALF_WIDTH: Final = 16.0
 
 # How far off the view, in degrees, the centre of the area where the light falls may lie.
 SPOT_HALF_ANGLE: Final = 10.0
@@ -75,17 +88,29 @@ def _beam(yaw: Any, pitch: Any) -> Any:
     return jnp.stack([jnp.cos(p) * jnp.cos(y), jnp.cos(p) * jnp.sin(y), jnp.sin(p)], axis=-1)
 
 
-def beam_light(glare: Glare, eyes: Any, yaw: Any, pitch: Any, *, sight: Any, lit: Any) -> Any:
-    """How much light, as a share of the full-light level, the lit flashlights throw on each of A agents.
+def beam_light(eyes: Any, yaw: Any, pitch: Any, *, sight: Any, lit: Any) -> Any:
+    """V x T (every agent as viewer and as target): the light that the lit flashlights throw on each target in the
+    picture of each viewer, as a share of the full-light level.
 
     `eyes` (A x 3), `yaw` and `pitch` (A) the views, `sight` (A x A) whether the first agent has a line to the second,
-    `lit` (A) whose flashlight is on. The beam has the shape that dazzles a viewer (`Glare.beam_power`, `.range`)."""
+    `lit` (A) whose flashlight is on. A user sees its own cone. Everybody else sees a small ball of light where the
+    beam ends: at the first player it meets, or `OTHERS_REACH` ahead. A wall that ends it sooner is not looked for."""
+    beam = _beam(yaw, pitch)
     line = eyes[None, :, :] - eyes[:, None, :]
-    away = jnp.sqrt((line * line).sum(axis=-1))
-    aimed = jnp.clip((line * _beam(yaw, pitch)[:, None, :]).sum(axis=-1) / jnp.maximum(away, 1e-6), 0.0, 1.0)
-    light = aimed**glare.beam_power / (1.0 + (away / glare.range) ** 2)
-    falls = lit[:, None] & sight & ~jnp.eye(eyes.shape[0], dtype=bool)
-    return jnp.where(falls, light, 0.0).max(axis=0)
+    away = jnp.maximum(jnp.sqrt((line * line).sum(axis=-1)), 1e-6)
+    ahead = (line * beam[:, None, :]).sum(axis=-1)
+    itself = jnp.eye(eyes.shape[0], dtype=bool)
+    falls = lit[:, None] & sight & ~itself
+    fade = jnp.clip((CONE_REACH - away) / (CONE_REACH * (1.0 - CONE_FADE)), 0.0, 1.0)
+    cone = jnp.minimum(CONE_FULL / away, 1.0) * fade * (ahead >= jnp.cos(jnp.radians(CONE_HALF_ANGLE)) * away)
+    beside = jnp.sqrt(jnp.maximum(away**2 - ahead**2, 0.0))
+    meets = falls & (beside <= BODY_HALF_WIDTH) & (ahead > 0.0)
+    end = jnp.minimum(jnp.where(meets, ahead, OTHERS_REACH).min(axis=1), OTHERS_REACH)
+    off = eyes[None, :, :] - (eyes + end[:, None] * beam)[:, None, :]
+    ball = jnp.clip(1.0 - jnp.sqrt((off * off).sum(axis=-1)) / OTHERS_RADIUS, 0.0, 1.0)
+    own, others = jnp.where(falls, cone, 0.0), jnp.where(falls, ball, 0.0)
+    # For each viewer, the balls of all users but itself.
+    return jnp.maximum(own, jnp.where(itself[:, :, None], 0.0, others[None, :, :]).max(axis=1))
 
 
 def dark_share(level: Any, full_light: float, shows: Any, night_vision: Any, xp: Any = jnp) -> Any:
