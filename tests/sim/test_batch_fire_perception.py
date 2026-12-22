@@ -151,7 +151,7 @@ def test_an_asval_is_not_heard_where_a_silenced_rifle_is() -> None:
     for quiet in (False, True):
         asval = weapon_stats.gun(doc, weapon_stats.configure(doc, "weapon_asval"))
         gun = replace(rifle, shot_db=asval.shot_db) if quiet else rifle
-        batch = _batch(perceive=True, sim_map=_stretched(4.3), guns=[empty, empty, gun])
+        batch = _batch(perceive=True, sim_map=_stretched(4.3, 8), guns=[empty, empty, gun])
         for _ in range(40):
             batch.step()
         assert np.all(np.asarray(batch.hook_state[0]["gun_clip"])[:, 2] < 30)  # it fired
