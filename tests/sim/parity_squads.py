@@ -19,7 +19,7 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import explosives, jaxdrops
 from mapgen.sim.bullet_damage import HIT_GROUPS
-from mapgen.sim.explosive_use import C4, FRAG, LAUNCHER, ExplosiveFeatures
+from mapgen.sim.explosive_use import C4, FRAG, GONE_OFF, LAUNCHER, ExplosiveFeatures
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.grenadeenv import RELEASE
 from mapgen.sim.jaxexplosives import NO_CHARGE, JaxExplosives
@@ -522,3 +522,107 @@ def level0(velocity: float = 0.0) -> Reference:
 def of(level: str) -> dict[str, Played]:
     """The rounds of `level`."""
     return level1() if level == "level1" else level2()
+
+
+# The two sides of the only doorway in a wall, which has a window in it.
+INSIDE: Point = (SPACING, SPACING, 0.0)
+OUTSIDE: Point = (4 * SPACING, SPACING, 0.0)
+
+
+@functools.cache
+def _window_tables() -> Any:
+    source = world.window_yard(world.WINDOW)
+    assert source.mesh is not None
+    return explosives.build_tables(source.sim, source.mesh)
+
+
+def _window_level0(broken: bool) -> np.ndarray[Any, Any]:
+    from mapgen.sim import grenadeenv, grenadetable  # noqa: PLC0415
+    from mapgen.sim.explosives import LAND_HEIGHT  # noqa: PLC0415
+
+    mesh = world.window_yard(world.WINDOW).mesh
+    assert mesh is not None
+    aim = np.array([[*OUTSIDE[:2], LAND_HEIGHT]])
+    episode = grenadetable._episode(0, np.zeros(1), np.array([[*INSIDE[:2], EYE_HEIGHT]]), aim, prone=False)
+    meshes = {0: grenadetable.without_panes(mesh) if broken else mesh}
+    return np.asarray(grenadeenv.fly(episode, grenadeenv.scripted_policy(episode, 0), meshes).blast[0])
+
+
+def _window_env(level: str) -> tuple[Any, Callable[[], None]]:
+    """A thrower of `level` who throws a frag from `INSIDE` to `OUTSIDE` in two rounds, and what plays one step."""
+    source = world.window_yard(world.WINDOW)
+    world._fields[id(source)] = (source, world.window_field(world.WINDOW))
+    area = world.nearest_area(source, OUTSIDE)
+    switches = ExplosiveFeatures(frag=True, fuse_timing=True)
+    if level == "level1":
+        features = Features(respawns=False, counterattacks=False, objectives="none", explosives=switches)
+        env = Level1Env(
+            source.sim,
+            Level1Config(
+                stage=CurriculumStage("parity-window", features),
+                learners=1,
+                opponents_count=1,
+                rounds=2,
+                episode_seconds=60.0,
+                kit=(("frag", 1),),
+            ),
+            3,
+            explosive_tables=_window_tables(),
+            level0=Level0Plug(_throws, carry=Asked(jnp.int32(-1), jnp.int32(-1))),
+            hull_field=world.field_of(source),
+        )
+        world.set_carry(env, Asked(np.full((2, 1), FRAG, np.int32), np.full((2, 1), area, np.int32)))
+        return env, lambda: env.step() and None
+    from mapgen.sim.level2env import no_orders  # noqa: PLC0415
+
+    features = Features(respawns=False, counterattacks=False, objectives="capture", stages=1, explosives=switches)
+    env2 = world.level2_env(
+        source,
+        (0.0, 0.0, 0.0),
+        OUTSIDE,
+        walks=False,
+        stage=CurriculumStage("parity-window", features),
+        rounds=2,
+        kit=(("frag", 1),),
+        tables=_window_tables(),
+    )
+    idle = jax.tree.map(lambda leaf: np.broadcast_to(np.asarray(leaf), (2, 1)).copy(), no_orders(1))
+    orders = idle._replace(utility=np.full((2, 1), FRAG + 1, np.int32), utility_area=np.full((2, 1), area, np.int32))
+
+    def step() -> None:
+        env2.set_orders(orders)
+        env2.tick()
+
+    return env2, step
+
+
+class WindowThrow(NamedTuple):
+    """Where a frag thrown at a window went off, and whether the window is broken after it."""
+
+    blast: np.ndarray[Any, Any]
+    broken: bool
+
+
+@functools.cache
+def window_throw(level: str) -> tuple[WindowThrow, WindowThrow]:
+    """The same throw of `level` with the window whole and with it broken."""
+    if level == "level0":
+        return WindowThrow(_window_level0(broken=False), True), WindowThrow(_window_level0(broken=True), True)
+    env, step = _window_env(level)
+    batch = env.batch
+    places = np.asarray([[INSIDE, (4 * SPACING, 4 * SPACING, 0.0)]] * 2, np.float32)
+    areas = np.asarray(batch.area_at(jnp.asarray(places)))
+    taken = np.zeros_like(np.asarray(batch.state["breaking_taken"]))
+    taken[1] = np.inf
+    batch.state["breaking_taken"] = taken
+    slot = np.asarray(_hook(env)["command_agent"]).shape[1] - 2
+    for _ in range(STEPS):
+        batch.state["positions"], batch.state["area_index"] = places.copy(), areas.copy()
+        step()
+        if (np.asarray(_hook(env)["command_state"])[:, slot] == GONE_OFF).all():
+            break
+    else:
+        raise AssertionError(f"{level}: the frag did not go off in {STEPS} steps")
+    ends, after = np.asarray(_hook(env)["land_point"])[:, slot], np.asarray(batch.state["breaking_taken"])[:, 0]
+    whole, open_ = (WindowThrow(ends[r], bool(after[r] > 0.0)) for r in range(2))
+    return whole, open_

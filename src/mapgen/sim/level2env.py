@@ -47,7 +47,7 @@ import numpy as np
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import dijkstra
 
-from mapgen.sim import kit_table, kit_values, level1guns, weapon_stats
+from mapgen.sim import breakage, kit_table, kit_values, level1guns, weapon_stats
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.cacheattack import cache_needs, cache_plan, cache_reach, resupply_areas
 from mapgen.sim.climbs import ClimbFeatures
@@ -1111,7 +1111,8 @@ def _map_explosives(shared: _MapTables) -> ExplosiveTables:
         index = {a.id: i for i, a in enumerate(sim.areas)}
         zones = np.unique(np.asarray(shared.tables.zone))
         targets = np.asarray([index[int(a)] for a in zones if a >= 0], np.int64)
-        shared.explosives = saved_tables(sim, sim.collision_mesh(), targets, sim_cache_dir())
+        mesh = breakage.breaking_panes(sim.collision_mesh(), breakage.breakables_in(sim.hull_field))
+        shared.explosives = saved_tables(sim, mesh, targets, sim_cache_dir())
     return shared.explosives
 
 

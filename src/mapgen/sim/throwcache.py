@@ -71,7 +71,7 @@ def _packed(tables: ExplosiveTables) -> bytes:
         "targets": tables.targets,
     }
     for stance in _STANCES:
-        held |= {f"{stance}.{k}": v for k, v in getattr(tables, stance)._asdict().items()}
+        held |= {f"{stance}.{k}": v for k, v in getattr(tables, stance).flat().items()}
     buffer = io.BytesIO()
     np.savez_compressed(buffer, allow_pickle=False, **held)
     return buffer.getvalue()
@@ -81,7 +81,10 @@ def _read(path: Path, nav_sha256: str | None) -> ExplosiveTables | None:
     """The tables of the file at `path`; None when there is none, or, with a log line, when it cannot be read."""
     try:
         with np.load(path, allow_pickle=False) as held:
-            landing, prone = (LandingTable(*(held[f"{s}.{k}"] for k in LandingTable._fields)) for s in _STANCES)
+            landing, prone = (
+                LandingTable.of_flat({k.removeprefix(f"{s}."): held[k] for k in held.files if k.startswith(f"{s}.")})
+                for s in _STANCES
+            )
             return ExplosiveTables(
                 nav_sha256,
                 tuple(float(r) for r in held["radii"]),
