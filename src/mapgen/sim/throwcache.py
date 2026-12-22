@@ -15,7 +15,7 @@ import io
 import json
 import logging
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Generator
 from pathlib import Path
 from typing import Any, Final
 
@@ -101,7 +101,7 @@ def _read(path: Path, nav_sha256: str | None) -> ExplosiveTables | None:
 
 
 @contextlib.contextmanager
-def _alone(path: Path) -> Iterator[None]:
+def _alone(path: Path) -> Generator[None]:
     """Hold the lock that belongs to `path`, or go on without one where none can be made."""
     try:
         handle = path.with_suffix(".lock").open("ab")
