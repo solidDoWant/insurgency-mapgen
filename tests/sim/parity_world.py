@@ -469,6 +469,7 @@ def level2_env(
     server: GameSettings | None = None,
     field: HullField | None = None,
     drawn_delay: bool = False,
+    beside: Sequence[float] = (0.0,),
     **config: Any,
 ) -> Any:
     """Level 2's world with one bot of `side` spawned in the area of `start`, ordered aggressively to the area of `goal`
@@ -478,7 +479,8 @@ def level2_env(
     settings and `config` (other fields of `Level2Config`) make other worlds. Without `walks` nobody has an order.
     `zone`: more areas of the objective. A bot can be ordered only to an area that the stage's plans name, and these
     are named. `field` is the hull field, built from `source` unless given. `drawn_delay` is as in
-    `level1_env`."""
+    `level1_env`. Each side has a spawn point in its area for each of `beside`, so far from the middle along y: an area
+    of the yard is too narrow for a second one."""
     from mapgen.sim.level2env import (  # noqa: PLC0415
         UTILITY_NONE,
         CommanderKnobs,
@@ -498,11 +500,15 @@ def level2_env(
     def centre(area: int) -> Point:
         return tuple(float(x) for x in nav.areas[area].center)  # ty: ignore[invalid-explicit-return]
 
+    def spawns(area: int) -> tuple[Point, ...]:
+        x, y, z = centre(area)
+        return tuple((x, y + off, z) for off in beside)
+
     zones = SimStage(
         0,
         SimObjective("capture_zone", centre(target), tuple({target, *(int(area) for area in zone)})),
-        SimZone("attack", 2, (centre(attack),), (attack,)),
-        SimZone("defend", 3, (centre(defend),), (defend,)),
+        SimZone("attack", 2, spawns(attack), (attack,)),
+        SimZone("defend", 3, spawns(defend), (defend,)),
     )
     settings = Level2Config(stage=stage or ONE, attackers=size, defenders=size, rounds=rounds, learner=side, **config)  # ty: ignore[invalid-argument-type]
     # The commander hears every report at once: no order is late or refused by chance.

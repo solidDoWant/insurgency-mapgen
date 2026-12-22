@@ -42,7 +42,7 @@ import numpy as np
 import optax
 from flax import serialization
 
-from mapgen.sim import breakage, fingerprint, foliage, level2exam, startup
+from mapgen.sim import breakage, fingerprint, foliage, level2exam, sprinklers, startup
 from mapgen.sim.curriculum import ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.inferbench import LEVEL_RATES, TICK_RATE
@@ -232,6 +232,7 @@ def _load(maps: tuple[str, ...], exported: Path | None = None, *, jumping: bool 
             name: (sim, breakage.with_exported_facts(sim, mesh, exported, name)) for name, (sim, mesh) in read.items()
         }
         foliage.attach_exported({name: mesh for name, (_, mesh) in read.items()}, exported)
+        sprinklers.learn(exported, list(read))
     worlds: dict[str, SimMap] = {}
     for name, (sim, mesh) in read.items():
         if jumping:

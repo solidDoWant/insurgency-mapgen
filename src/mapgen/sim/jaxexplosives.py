@@ -44,7 +44,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import breakage, deafness, directhit, turning, viewpunch, water
+from mapgen.sim import breakage, deafness, directhit, sprinklers, turning, viewpunch, water
 from mapgen.sim.agentspec import SimCoreError
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import (
@@ -772,6 +772,14 @@ class JaxExplosives(ExplosiveSettings):
             batch.state["fire_kind"] = np.full((rounds, slots, FIRE_RING), FIRE, dtype=np.int32)
             batch.state["fire_start"] = np.full((rounds, slots, FIRE_RING), -1, dtype=np.int32)
             batch.state["fire_next"] = np.zeros((rounds, slots), dtype=np.int32)
+            # When a sprinkler puts each fire out (-1: none does), and what each sprinkler does.
+            batch.state["fire_out"] = np.full((rounds, slots, FIRE_RING), -1, dtype=np.int32)
+            low, high = np.nanmin(g.rects[:, :2], axis=0), np.nanmax(g.rects[:, 2:4], axis=0)
+            places = sprinklers.of_map(batch.sim_map.map_name, low, high)
+            batch.state.update(sprinklers.start_state(rounds, places))
+            self._sprinklers = jnp.asarray(places, f)
+            out = [sprinklers.COOKED_OUT_SECONDS if c else sprinklers.OUT_SECONDS for c in self.cookable]
+            self._out_ticks = jnp.asarray([ticks(s) for s in out], jnp.int32)
             # Per agent, the tick each of its flames goes out (the burn of `mapgen.sim.fire`); a past tick is free.
             batch.state["flame_until"] = np.full((rounds, agents, self._flame_places), -1, dtype=np.int32)
             # Which agents are prone. No simulator stance sets it yet (the gaits and the level-1 stance head have no
@@ -951,7 +959,13 @@ class JaxExplosives(ExplosiveSettings):
         strength = self._fire_damage[fire["fire_kind"][i]] * due
         damage = jnp.where(alive[:, None], strength[None] * falloff * shares.T * factor[:, None], 0.0)
         place = fire["fire_next"][i] % FIRE_RING
-        for name, value in (("fire_center", centre), ("fire_area", source), ("fire_kind", kind), ("fire_start", tick)):
+        for name, value in (
+            ("fire_center", centre),
+            ("fire_area", source),
+            ("fire_kind", kind),
+            ("fire_start", tick),
+            ("fire_out", -1),
+        ):
             fire[name] = fire[name].at[i, place].set(jnp.where(starts, value, fire[name][i, place]))
         fire["fire_next"] = fire["fire_next"].at[i].add(starts.astype(jnp.int32))
         hits = damage > 0.0
@@ -963,6 +977,19 @@ class JaxExplosives(ExplosiveSettings):
             centres[jnp.argmin(away, axis=-1)],
             hits.sum(axis=-1),
         )
+
+    def _sprinkle(  # noqa: PLR0917 - one tick of the sprinklers
+        self, core: State, fire: dict[str, Any], burnt: Any, struck: Any, live: Any, tick: Any
+    ) -> State:
+        """The sprinklers after what hit them in this tick (`mapgen.sim.sprinklers`); `fire` loses the fires that they
+        put out."""
+        start, hits = sprinklers.hit(core["sprinkler_from"], core["sprinkler_hits"], burnt & live, struck & live, tick)
+        burns = fire["fire_start"] >= 0
+        found = sprinklers.looks_at(self._sprinklers, start, fire["fire_center"], tick) & burns & (fire["fire_out"] < 0)
+        out = jnp.where(found, tick + self._out_ticks[fire["fire_kind"]], fire["fire_out"])
+        gone = burns & (out >= 0) & (out <= tick)
+        fire["fire_start"], fire["fire_out"] = jnp.where(gone, -1, fire["fire_start"]), jnp.where(gone, -1, out)
+        return {**core, "sprinkler_from": start, "sprinkler_hits": hits}
 
     def _fire_due(self, start: Any, kinds: Any, tick: Any) -> Any:
         """How often each fire (first tick `start`, -1 for none) hits in this tick: every `_fire_every` milliseconds of
@@ -1094,7 +1121,9 @@ class JaxExplosives(ExplosiveSettings):
             cache_lost = jnp.zeros_like(cache_lost)
         smoke_center, smoke_until = core.get("smoke_center"), core.get("smoke_until")
         dust = core.get("dust")
-        fire = {k: core.get(k) for k in ("fire_center", "fire_area", "fire_kind", "fire_start", "fire_next")}
+        fire = {
+            k: core.get(k) for k in ("fire_center", "fire_area", "fire_kind", "fire_start", "fire_next", "fire_out")
+        }
         kills = own["blast_kills"]
         ignited = jnp.zeros(alive.shape, jnp.int32)
         victims = own.get("command_victims")
@@ -1273,8 +1302,28 @@ class JaxExplosives(ExplosiveSettings):
             rows.append(
                 (fire_due.reshape(-1) > 0, flames_at.reshape(-1, 3), flames_kind.reshape(-1), flames_area.reshape(-1))
             )
+            # The fires and blasts of this tick that reach a sprinkler start it.
+            scorched = sprinklers.reached(
+                self._sprinklers,
+                flames_at.reshape(-1, 3) + self._rise[flames_kind.reshape(-1)],
+                self._fire_radius_now(flames_kind.reshape(-1), (tick - fire["fire_start"]).reshape(-1)),
+            )
+            scorched = (scorched & (fire_due.reshape(-1) > 0)[:, None]).any(axis=0)
+            fiery = (kinds == FIRE) | (kinds == INCENDIARY)
+            bangs = bursts & (kinds != FLASH) & ~(fiery & (water.depth(jnp, self._water, spots) > 0.0))
+            if launcher:
+                bangs = bangs & ((kinds != LAUNCHER) | launch_armed)
+            wet = sprinklers.reached(self._sprinklers, spots + self._rise[kinds], self._radius[kinds])
+            scorched = scorched | (wet & (bangs & fiery)[:, None]).any(axis=0)
+            shaken = (wet & (bangs & ~fiery)[:, None]).any(axis=0)
         if cache_lost is not None:
             rows.append(self._cache_row(core))
+            if fire["fire_start"] is not None:
+                goes_off, there = rows[-1][:2]
+                near = sprinklers.reached(
+                    self._sprinklers, there + self._rise[self._cache_kind], jnp.full(1, CACHE_BLAST_RADIUS)
+                )
+                shaken = shaken | (near & goes_off[:, None]).any(axis=0)
         shares = self._shares(batch, *(jnp.concatenate(column) for column in zip(*rows, strict=True)), core, charge)
         if cache_lost is not None:
             shares, cache_shares = shares[:-1], shares[-1]
@@ -1662,6 +1711,8 @@ class JaxExplosives(ExplosiveSettings):
                 jolted = jolted & (charge["charge_state"] == LYING)
                 charge["charge_state"] = jnp.where(jolted, HIT, charge["charge_state"])
                 charge["charge_tick"] = jnp.where(jolted, tick + self._hit_fuse, charge["charge_tick"])
+        if fire["fire_start"] is not None:
+            core = self._sprinkle(core, fire, scorched, shaken, live, tick)
         flames = core.get("flame_until")
         if flames is not None and self.features.player_burn:
             health, alive, flames = self._burn_players(
