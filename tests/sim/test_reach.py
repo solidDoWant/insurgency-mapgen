@@ -73,6 +73,14 @@ def test_a_reachable_area_with_no_sight_line_to_the_cache_does_not_stand_in() ->
     assert hidden.unreachable
 
 
+def test_a_charge_reaches_a_cache_through_a_fence_and_not_through_glass() -> None:
+    wall = _wall_at(550.0)
+    fence = CollisionMesh(wall.vertices, wall.faces, grate_faces=[True, True])
+    glass = CollisionMesh(wall.vertices, wall.faces, glass_faces=[True, True])
+    assert with_reachable_objectives(_map(cache_x=650.0), fence).stages[0].stand_in_area == 6
+    assert with_reachable_objectives(_map(cache_x=650.0), glass).stages[0].unreachable
+
+
 def test_an_area_beyond_the_charge_radius_does_not_stand_in() -> None:
     # Area 6 is 300 units under the cache: at x 500 + 519 it is sqrt(519^2 + 300^2) = 599.5 units away, in reach.
     inside = with_reachable_objectives(_map(cache_x=1019.0), _no_walls()).stages[0]

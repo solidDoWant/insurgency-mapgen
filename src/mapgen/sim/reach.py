@@ -58,7 +58,7 @@ def _stage_reach(sim: SimMap, stage: SimStage, graph: nx.DiGraph[int], mesh: Col
                 continue
             eyes = eye_points(area)
             segments = np.stack([eyes, np.broadcast_to(target, eyes.shape)], axis=1)
-            if mesh.visible_many(segments).any():
+            if mesh.open_many(segments, "blast").any():
                 candidates.append((distance, area.id))
     if not candidates:
         return replace(stage, unreachable=True)
