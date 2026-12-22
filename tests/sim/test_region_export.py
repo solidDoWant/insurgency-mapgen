@@ -19,8 +19,10 @@ from mapgen.sim import hullroutes
 from mapgen.sim import map as sim_map_module
 from mapgen.sim import regions as regions_module
 from mapgen.sim.builderhash import BUILDER_MODULES, builder_hash, module_text
+from mapgen.sim.level1run import training_sources
 from mapgen.sim.map import SimMap, build_sim_map, cached_sim_map, sim_cache_dir, source_stamp_path
 from mapgen.sim.regions import Region, RegionError, export_sources, load_exported_sources, load_sources, sample_regions
+from mapgen.sim.trainer import TrainConfig
 
 FIXTURES = Path(__file__).parents[1] / "fixtures"
 NAME = "fixture_checkpoint"
@@ -60,6 +62,15 @@ def test_regions_from_the_export_alone_equal_regions_from_the_map(tmp_path: Path
     assert mesh.vertices.tobytes() == original_mesh.vertices.tobytes()
     assert mesh.faces.tobytes() == original_mesh.faces.tobytes()
     assert _signature(_regions(exported)) == expected  # type: ignore[arg-type]
+
+
+def test_a_level1_run_reads_the_named_maps_of_an_export_that_lacks_others(tmp_path: Path, corpus: Path) -> None:
+    out = tmp_path / "export"
+    export_sources(corpus, out, [NAME])
+    level1 = {"curriculum": "level1", "level1": {"kit_stats": True}, "region_files": str(out)}
+    assert list(training_sources(TrainConfig(**level1, region_maps=(NAME,)))) == [NAME]
+    with pytest.raises(RegionError, match=r"absent_a, absent_b missing from the exported region files.*region_maps"):
+        training_sources(TrainConfig(**level1, region_maps=("absent_b", NAME, "absent_a")))
 
 
 def test_the_export_holds_no_game_file_and_the_same_bytes_twice(tmp_path: Path, corpus: Path) -> None:

@@ -323,11 +323,10 @@ def workers_of(level1: Mapping[str, Any]) -> int:
 
 def training_sources(config: TrainConfig) -> dict[str, RegionSource]:
     """The maps of the config's `corpus` or `region_files`, by name (the regions are sampled from them)."""
-    if config.corpus is not None:
-        return shared_sources(Path(config.corpus), config.region_maps or STOCK_MAPS)
-    if config.region_files is not None:
-        return shared_sources(Path(config.region_files), exported=True)
-    raise TrainerError("a level-1 run needs corpus or region_files")
+    folder = config.corpus or config.region_files
+    if folder is None:
+        raise TrainerError("a level-1 run needs corpus or region_files")
+    return shared_sources(Path(folder), config.region_maps or STOCK_MAPS, exported=config.corpus is None)
 
 
 def training_regions(config: TrainConfig, seed: int) -> list[tuple[SimMap, RegionSource]]:
