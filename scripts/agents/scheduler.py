@@ -150,6 +150,10 @@ DEFAULT_CONFIG = {
     # issues (parented to their phase epic, not follow-up/bughunt).
     "critical_parents": [],
     "critical_labels": ["severity:critical", "severity:high"],
+    # Issues with this label come before the other critical ones. While one waits for a lock, no job after it
+    # in the queue takes any lock that it needs. Else an issue with two locks can wait for ever, because
+    # issues with one of them take turns.
+    "top_label": "severity:critical",
     "non_planned_labels": ["follow-up", "bughunt"],
     "skip_labels": ["needs-human", "epic", "status:decomposed", "question", "pm:status", "pm:decisions"],
     # Mutexes: at most one in-flight issue (running job, open PR or
@@ -916,6 +920,7 @@ class Job:
     locks: tuple = ()
     special_id: str | None = None
     continuation: bool = False  # counts against max_continuation_slots
+    top: bool = False  # its issue has `top_label`: its locks are reserved while it waits for one
     lane: bool = False  # belongs to a lane issue: sorts last, counts against lane_max_slots
     hold: str = ""  # why a lane job cannot launch (sched-status), else ""
 
@@ -1044,12 +1049,13 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
     def issue_sort(n):
         issue = snap.issues.get(n)
         if not issue:
-            return (1, 1, 0, n or 0)
+            return (1, 2, 0, n or 0)
         if red(issue):
             return (-1, 0, 0, n)
         p = issue_phase(issue, snap)
         phase_tier = 0 if p == phase else (1 if p is None or (phase and p < phase) else 2)
-        return (phase_tier, 0 if is_critical(issue, snap, cfg) else 1, -deps.get(n, 0), n)
+        severity = 0 if cfg["top_label"] in issue.labels else 1 if is_critical(issue, snap, cfg) else 2
+        return (phase_tier, severity, -deps.get(n, 0), n)
 
     keys = set()
 
@@ -1437,7 +1443,7 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
             plan.skipped.append((target, "outside the current phase (later_phase_work off)"))
             continue
         tier_note = ["master-red", "current phase", "no/earlier milestone", "later-phase filler"][issue_sort(n)[0] + 1]
-        crit = "critical" if issue_sort(n)[1] == 0 else "other"
+        crit = ("critical", "high", "other")[issue_sort(n)[1]]
         trigger = f"Implement issue #{n}: {issue.title}"
         if todo_draft and handed_back not in ("question", "blocked"):
             trigger = (f"Issue #{n} is status:todo with your draft PR #{issues_with_pr[n][0]}: it was sent back for "
@@ -1455,7 +1461,8 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
         add(Job(key, "issue-worker", 4 if sent_back or red(issue) else 5, issue_sort(n),
                 f"sent back: rework of PR #{draft}" if sent_back
                 else f"ready ({tier_note}, {crit}, unblocks {deps.get(n, 0)})",
-                trigger, n, draft, claims, issue_locks(issue, cfg)))
+                trigger, n, draft, claims, issue_locks(issue, cfg),
+                top=cfg["top_label"] in issue.labels and cfg["lane_label"] not in issue.labels))
 
     # A running planner may still be changing the issues its trigger names (filing sub-issues, moving the
     # status). A worker launched now would act on a stale snapshot, so it waits for the next tick after the
@@ -1564,6 +1571,7 @@ def select_jobs(plan: Plan, state: dict, cfg: dict, free: int, locks_held: dict,
     spare = 0 if cfg.get("planner", {}).get("reserved_slot", True) else 1
     other_ready = False
     chosen, queue = [], []
+    reserved: dict = {}
     for job in plan.jobs:
         status = "ready"
         backoff = parse_iso((state.get("failures", {}).get(job.key) or {}).get("next_allowed"))
@@ -1576,8 +1584,14 @@ def select_jobs(plan: Plan, state: dict, cfg: dict, free: int, locks_held: dict,
         else:
             # The lock holder itself may proceed (e.g. review its own PR).
             busy = [name for name in job.locks if name in locks and locks[name] not in (f"#{job.issue}", job.key)]
+            waits = [name for name in job.locks if reserved.get(name, job.key) != job.key and name not in locks]
             if busy:
                 status = f"lock {busy[0]} held by {locks[busy[0]]}"
+                if job.top:
+                    for name in job.locks:
+                        reserved.setdefault(name, job.key)
+            elif waits:
+                status = f"lock {waits[0]} reserved for {reserved[waits[0]]}"
             elif job.tier == 5 and new_work >= new_cap:
                 status = f"new-work cap ({new_cap} slots)"
             elif job.continuation and conts >= cont_cap:
