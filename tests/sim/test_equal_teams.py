@@ -22,8 +22,8 @@ from mapgen.sim.ordercontract import GOAL_HOLD
 from tests.sim.support import on_motor, with_rays_like_nav
 
 SIDE = 4
-# A fight is won by a wide margin either way, so the mean of few rounds says little: with 96 rounds the control case
-# was only 3.2 standard errors from equal, with this many it is about twice that.
+# A fight is won by a wide margin either way, so the mean of few rounds says little. With this many the control case is
+# 18 standard errors from equal.
 ROUNDS = 384
 ATTACK, DEFEND = 2, 3
 
@@ -60,11 +60,8 @@ def _hold(area: int) -> Orders:
     return held
 
 
-@pytest.mark.parametrize("attackers_health", [100.0, 20.0])
-def test_neither_side_of_level_2_wins_a_fight_of_equal_teams(
-    monkeypatch: pytest.MonkeyPatch, attackers_health: float
-) -> None:
-    # The second case is the control: a side with an advantage shows.
+def _fight(monkeypatch: pytest.MonkeyPatch, defenders_health: float = 100.0) -> Level2Env:
+    """Two teams of level 2 with the same guns, each ordered to hold its spawn."""
     for name in ("attacker_weapons", "defender_weapons"):
         monkeypatch.setattr(level2env, name, lambda count: ["weapon_akm"] * count)
     # The game protects one side only, in its spawn.
@@ -81,10 +78,10 @@ def test_neither_side_of_level_2_wins_a_fight_of_equal_teams(
     )
     env = Level2Env(_duel(), config, 3)
     health: Any = np.array(env.batch.state["health"])
-    health[:, :SIDE] = attackers_health
+    health[:, SIDE:] = defenders_health
     env.batch.state["health"] = health
-    # The bots spawn on the middle of their area. On one point, chance does not decide which of them a round hits, and
-    # the team on one side of the map wins. So they stand 30 units apart, each team the other one turned by 180 degrees.
+    # The bots spawn on the middle of their area. They stand 30 units apart instead, so that it is clear whom a round
+    # hits, and each team stands as the other one does after a turn by 180 degrees.
     positions: Any = np.array(env.batch.positions)
     across = np.array([-45.0, -15.0, 15.0, 45.0], np.float32)
     positions[:, :SIDE, 0] += across
@@ -92,6 +89,16 @@ def test_neither_side_of_level_2_wins_a_fight_of_equal_teams(
     env.batch.state["positions"] = positions
     env.set_orders(_hold(1), side="attack")
     env.set_orders(_hold(2), side="defend")
+    return env
+
+
+@pytest.mark.parametrize("defenders_health", [100.0, 300.0])
+def test_neither_side_of_level_2_wins_a_fight_of_equal_teams(
+    monkeypatch: pytest.MonkeyPatch, defenders_health: float
+) -> None:
+    # The second case is the control: a side with an advantage shows. Less health is hardly a disadvantage, because most
+    # hits kill a bot with full health too.
+    env = _fight(monkeypatch, defenders_health)
     for _ in range(120):
         env.batch.step()
     dead = (~np.asarray(env.batch.alive)).reshape(ROUNDS, 2, SIDE).sum(axis=2)
@@ -99,7 +106,19 @@ def test_neither_side_of_level_2_wins_a_fight_of_equal_teams(
     lead = (dead[:, 0] - dead[:, 1]).astype(float)
     # Three standard errors of the mean difference between two equal teams.
     fair = abs(lead.mean()) < 3.0 * lead.std() / np.sqrt(ROUNDS)
-    assert bool(fair) == (attackers_health == 100.0)
+    assert bool(fair) == (defenders_health == 100.0)
+
+
+def test_the_body_of_a_standing_bot_stays_where_it_looks_when_its_target_dies(monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _fight(monkeypatch)
+    for _ in range(30):
+        start = np.array(env.batch.positions)
+        env.batch.step()
+        stood = np.asarray(env.batch.alive) & (np.asarray(env.batch.positions) == start).all(axis=-1)
+        body, view = np.asarray(env.batch.state["body_yaw"]), np.asarray(env.batch.state["view"])[..., 0]
+        np.testing.assert_array_equal(body[stood], view[stood])
+    assert (~np.asarray(env.batch.alive)).any()
+    assert stood.any()
 
 
 def test_the_scripted_attackers_and_defenders_open_fire_in_the_same_tick() -> None:

@@ -10,7 +10,16 @@ import numpy as np
 import pytest
 
 from mapgen.sim import bullet_damage, bullet_hits, theater_values
-from mapgen.sim.jaxmotor import MotorState, hit_model, idle_intents, motor_state, motor_step
+from mapgen.sim.jaxmotor import (
+    AIM_AGENT,
+    AIM_NONE,
+    MotorState,
+    body_yaw,
+    hit_model,
+    idle_intents,
+    motor_state,
+    motor_step,
+)
 from mapgen.sim.settings import Level0Knobs
 
 DT = 1 / 16
@@ -163,3 +172,30 @@ def test_a_round_beside_a_prone_target_hits_its_leg_only_when_the_leg_lies_there
     model = hit_model(WEAPON, stance="prone")._replace(facing=jnp.float32(facing))
     landing = np.asarray(_step(model, off_the_chest_to_the_leg()).landing)
     assert int(landing[0]) == (bullet_hits.MISS if group is None else bullet_damage.HIT_GROUPS.index(group))
+
+
+@pytest.mark.parametrize(
+    ("aimed", "aims", "walks", "prone", "faces"),
+    [
+        (True, True, True, False, 90.0),
+        # Its target died in this step: its body does not turn to its way while it still looks there.
+        (True, False, True, False, 90.0),
+        (False, False, True, False, 0.0),
+        (False, False, False, False, 90.0),
+        (False, False, False, True, 30.0),
+    ],
+)
+def test_a_body_faces_where_the_bot_looks_and_its_way_only_on_a_walk_without_an_aim(
+    aimed: bool, aims: bool, walks: bool, prone: bool, faces: float
+) -> None:
+    # The bot looks north, its last move went east, and when prone it lies at 30 degrees.
+    before = motor_state([0.0, 0.0, 0.0])._replace(
+        yaw=jnp.float32(90.0),
+        aim_kind=jnp.int32(AIM_AGENT if aimed else AIM_NONE),
+        stance=jnp.int32(bullet_hits.STANCES.index("prone" if prone else "stand")),
+        prone_yaw=jnp.float32(30.0),
+    )
+    after = before._replace(
+        aim_kind=jnp.int32(AIM_AGENT if aims else AIM_NONE), position=jnp.asarray([17.0 * walks, 0.0, 0.0], jnp.float32)
+    )
+    assert float(body_yaw(after, before)) == pytest.approx(faces)
