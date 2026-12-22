@@ -74,6 +74,12 @@ def test_a_fast_action_shortens_only_the_cocking_step(weapon: str, upgrade: str,
     assert fitted == pytest.approx(fired + (bare - fired) / rate, rel=1e-4)
 
 
+@pytest.mark.parametrize("upgrade", ["perk_fast_pump_action", "shotgun_choke_full"])
+def test_a_fast_pump_and_a_full_choke_pump_as_fast_as_measured(upgrade: str) -> None:
+    # Measured in game on the m590: 46 ticks of 1/64 s between two shots, with either of them.
+    assert ws.gun(DOC, ws.configure(DOC, "weapon_m590", (upgrade,))).cycle == pytest.approx(46 / 64, abs=1 / 64)
+
+
 def _table(weapon: str, *upgrades: str) -> GunTables:
     got: Any = gun_tables([ws.gun(DOC, ws.configure(DOC, weapon, upgrades))])
     return jax.tree.map(lambda a: jnp.asarray(a)[0], got)
