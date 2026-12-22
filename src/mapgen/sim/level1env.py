@@ -249,6 +249,8 @@ KNOB_RANGES: Final[dict[str, tuple[float, float]]] = {
     "turn_rate": (180.0, 600.0 if HUMAN_TURN else 540.0),
 }
 KNOB_NAMES: Final = tuple(KNOB_RANGES)
+# The knobs of which the lowest value is the best.
+_LOWER_IS_BETTER: Final = frozenset({"reaction_time", "aim_spread", "tracking_lag"})
 # The settings the policies see, by `TrainingWaves` field: the respawn waves of the region.
 SETTING_NAMES: Final = (
     "wave_count_attackers",
@@ -561,6 +563,16 @@ def _call_draws(seed: int, tick: int, shape: tuple[int, ...]) -> np.ndarray[Any,
     chances = [_draws(seed, 5, tick, part).random(shape) for part in range(2)]
     errors = [_draws(seed, 5, tick, part).standard_normal(shape) for part in range(2, 5)]
     return np.stack([*chances, *errors, _draws(seed, 5, tick, 5).random(shape)])
+
+
+def knobs_at(skill: float) -> Level0Knobs:
+    """The level-0 knobs of a bot of `skill`: every knob that far from its worst end (0) to its best end (1) of
+    `KNOB_RANGES`. The exams of level 1 and every bot of level 2 have their skill from here."""
+    values = {}
+    for name, (low, high) in KNOB_RANGES.items():
+        worst, best = (high, low) if name in _LOWER_IS_BETTER else (low, high)
+        values[name] = worst * (1.0 - skill) + best * skill
+    return Level0Knobs(**values)
 
 
 def sample_episode(config: Level1Config, seed: int, bots: int) -> Level1Episode:
@@ -4342,6 +4354,7 @@ __all__ = [
     "TickStart",
     "carry_out_throw",
     "frozen_level0",
+    "knobs_at",
     "learned_level0",
     "level1_envs",
     "no_action",

@@ -5,8 +5,9 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from mapgen.sim import explosive_use, jaxbatch
+from mapgen.sim import explosive_use, jaxbatch, level2env
 from mapgen.sim.explosive_use import DUST_ROWS
+from mapgen.sim.settings import DEFAULT_KNOBS
 from tests.sim import parity_cases_view
 from tests.sim import test_parity_guard as guard
 
@@ -36,3 +37,11 @@ def test_the_cone_case_catches_a_level_with_another_cone(monkeypatch: pytest.Mon
     whole = parity_cases_view.view_cone("level2")
     monkeypatch.setattr(jaxbatch, "ATTACK_CONE", jaxbatch.ATTACK_CONE + 10.0)
     assert parity_cases_view.view_cone("level2") != whole
+
+
+def test_the_skill_case_catches_a_level_whose_bots_all_turn_alike(monkeypatch: pytest.MonkeyPatch) -> None:
+    whole = parity_cases_view.bot_skill("level2")
+    # The best bot sees the enemy it lost sooner than the worst one.
+    assert 0.0 < whole[1, 0] < whole[0, 0]
+    monkeypatch.setattr(level2env, "knobs_at", lambda _skill: DEFAULT_KNOBS)
+    assert not np.array_equal(parity_cases_view.bot_skill("level2"), whole)

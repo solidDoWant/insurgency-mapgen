@@ -69,23 +69,28 @@ NEAR = 80.0
 TURN_TICKS = 25
 
 
-def scripted_turn(level: str) -> np.ndarray[Any, Any]:
+def scripted_turn(level: str, skill: float | None = None) -> np.ndarray[Any, Any]:
     """After how many ticks a scripted bot sees an enemy behind it, -1 for never: an enemy it lost there, one that makes
-    no sound, one that fires, one that fires while the bot fights, and one that hits it while it fights."""
+    no sound, one that fires, one that fires while the bot fights, and one that hits it while it fights. Every bot has
+    the `skill`, or the default knobs without one."""
 
     def no_draw(keys: Any, players: int, steps: float) -> np.ndarray[Any, Any]:
         # Every bot waits the same whole steps for its orders, so that no draw makes the levels differ.
         return np.zeros((len(keys), players), bool)
 
     source = world.yard(sees=True)
-    # Level 1 draws the skill of each bot, its turn speed too, and level 2 gives every bot the default.
-    skill = {name: (getattr(DEFAULT_KNOBS, name),) * 2 for name in level1env.KNOB_NAMES}
-    with mock.patch.object(level0hook, "waits_less", no_draw), mock.patch.dict(level1env.KNOB_RANGES, skill):
+    # Level 1 draws the knobs of each bot, its turn speed too. With a skill nobody has an aim error: it is a draw of
+    # its own for each bot, and a bad bot turns to where it wrongly aims.
+    exact = {} if skill is None else {"aim_spread": (0.0, 0.0)}
+    with mock.patch.object(level0hook, "waits_less", no_draw), mock.patch.dict(level1env.KNOB_RANGES, exact):
+        knobs = DEFAULT_KNOBS if skill is None else level1env.knobs_at(skill)
+        drawn = {name: (getattr(knobs, name),) * 2 for name in level1env.KNOB_NAMES}
         # The scripted bot is level 1's opponent, and at level 2 the bot of the commander.
         if level == "level1":
-            env: Any = world.level1_env(source, PLACE)
+            with mock.patch.dict(level1env.KNOB_RANGES, drawn):
+                env: Any = world.level1_env(source, PLACE)
         else:
-            env = world.level2_env(source, PLACE, GOAL, walks=False)
+            env = world.level2_env(source, PLACE, GOAL, walks=False, skill=skill)
     batch, (bot, enemy) = env.batch, (1, 0) if level == "level1" else (0, 1)
 
     def step(way: np.ndarray[Any, Any], fires: tuple[int, int] | None = None, hits: bool = False) -> bool:
@@ -123,7 +128,9 @@ def scripted_turn(level: str) -> np.ndarray[Any, Any]:
                 batch.state[name] = np.full(np.shape(batch.state[name]), -1, np.int32)
         return -ahead()
 
-    step(np.array([NEAR, 0.0]))
+    # A bad bot takes long to look at the enemy it sees.
+    for _ in range(1 if skill is None else TURN_TICKS):
+        step(np.array([NEAR, 0.0]))
     front = ahead()
     assert step(front)
     lost = after(-front)
@@ -139,6 +146,11 @@ def scripted_turn(level: str) -> np.ndarray[Any, Any]:
     return np.array([lost, silent, shot, fight, after(back)])
 
 
+def bot_skill(level: str) -> np.ndarray[Any, Any]:
+    """`scripted_turn` of the worst bot and of the best one."""
+    return np.stack([scripted_turn(level, skill) for skill in (0.0, 1.0)])
+
+
 def through_dust(level: str) -> float:
     """Sight past the dust of a frag that went off 2 s ago, wider than a smoke cloud of that age, for a stock bot: one
     bit for a pair it lets through, one for a pair it hides."""
@@ -149,8 +161,9 @@ def through_dust(level: str) -> float:
 RULES: dict[str, tuple[Callable[[str], float | np.ndarray[Any, Any]], float | None]] = {
     "view_cone": (view_cone, 0.0),
     "scripted_turn": (scripted_turn, 0.0),
+    "bot_skill": (bot_skill, 0.0),
     "sight_through_dust": (through_dust, 0.0),
 }
 # Only levels 1 and 2 play them (rows `sight.enemy_fov`, `sight.turns` and `w49.explosion_dust` of the ledger).
-NO_LEVEL_0: tuple[str, ...] = ("view_cone", "scripted_turn", "sight_through_dust")
+NO_LEVEL_0: tuple[str, ...] = ("view_cone", "scripted_turn", "bot_skill", "sight_through_dust")
 NO_LEVEL_2: dict[str, str] = {}

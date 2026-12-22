@@ -477,6 +477,15 @@ rows:
     parity_case: reaction_time
     used_by: [level0, level1, level2]
     owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
+  - id: aim.bot_skill
+    rule: A bot has a skill, which sets its reaction time, aim error, tracking lag and turn speed together.
+    source: model_choice
+    value: "From the worst end (skill 0) to the best end (1) of `KNOB_RANGES`: reaction time 0.6 to 0.15 s, aim spread 2 to 1 degrees, tracking lag 0.3 to 0 s, turn speed 180 to 600 degrees/s. With the measured limits of people off, the aim spread is 4 to 0.5 degrees and the best turn speed 540. Training of level 1 draws each knob of each bot on its own. Level 2 draws a skill of 0, 0.5 or 1 for each bot of both teams, or one for a team, and its commander sees it. The exams of both levels play fixed skills. The game's own bots have settings of their own."
+    implemented_at: [mapgen.sim.level1env.knobs_at]
+    engine_check: none
+    parity_case: bot_skill
+    used_by: [level1, level2]
+    owner: "#4911: decision 73 (`docs/design/phase-4.md`, Part 10 item 10)"
   - id: aim.tracking_lag
     rule: A bot aims at where a moving target was a short time ago.
     source: human_trace

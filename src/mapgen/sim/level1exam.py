@@ -78,6 +78,7 @@ from mapgen.sim.level1env import (
     Level1Env,
     Level1EnvError,
     Level1Episode,
+    knobs_at,
 )
 from mapgen.sim.level1observations import Counts, Recorder, count_round, observations
 from mapgen.sim.level1order import URGENCY_STREAM, GoalOrder
@@ -128,8 +129,8 @@ STOCK_KEY: Final = "stock_bots"
 EXAM_BUDGET: Final = max(EXAM_BUDGETS)
 # The report key of the attack on a weapon cache (`mapgen.sim.level1cacheexam`), present only in a stage with one.
 CACHE_KEY: Final = "weapon_cache"
-# The knob ends that are the worst and the best of the training range.
-_WORST: Final = {"reaction_time": 1, "aim_spread": 1, "tracking_lag": 1, "turn_rate": 0}
+# How far each skill setting is from the worst to the best end of the training range of every knob (`knobs_at`).
+_SHARE: Final = {"low": 0.0, "mid": 0.5, "high": 1.0}
 
 
 class ExamError(ValueError):
@@ -206,19 +207,12 @@ def wilson_lower(wins: float, games: int, z: float = WILSON_Z) -> float:
 def skill_knobs(skill: str, count: int, seed: int) -> tuple[Level0Knobs, ...]:
     """The knobs of `count` bots at a skill setting: every knob at its worst end, its middle or its best end of
     the training range; `mixed` draws each knob of each bot."""
+    if skill != "mixed":
+        return (knobs_at(_SHARE[skill]),) * count
     rng = np.random.default_rng(np.random.SeedSequence([seed, 7]))
-    out = []
-    for _ in range(count):
-        values: dict[str, float] = {}
-        for name in KNOB_NAMES:
-            low, high = KNOB_RANGES[name]
-            if skill == "mixed":
-                values[name] = float(rng.uniform(low, high))
-            else:
-                worst, best = (high, low) if _WORST[name] else (low, high)
-                values[name] = {"low": worst, "mid": (low + high) / 2.0, "high": best}[skill]
-        out.append(Level0Knobs(**values))
-    return tuple(out)
+    return tuple(
+        Level0Knobs(**{name: float(rng.uniform(*KNOB_RANGES[name])) for name in KNOB_NAMES}) for _ in range(count)
+    )
 
 
 # The server settings level 1 sees (the design's list): the exam field, the `GameSettings` field that holds it and
