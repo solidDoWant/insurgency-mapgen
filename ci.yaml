@@ -563,17 +563,14 @@ stages:
       - "tests/**"
       - "uv.lock"
   perf:
-    # Fixed-size benchmarks of each sim path (`mapgen sim perf`): each runs 3 times and the gate compares the median rate
-    # with the budgets in perf-budgets.json and with the median of the last 5 master runs, saved in the golden cache
-    # (`perf/history.json`, beside the compile counts). The rates are wall-clock, so the stage runs on its own: it
-    # must not queue behind or beside heavy stages more than the others do. A master run saves its rates when the gate passes.
-    # A push run plans its memory (about 1.6 GiB) in the memory gate, without the thread budget of stage-memory.sh, which
-    # would change the rates it measures.
-    # A pull request does not run it. In the 4-CPU pull request pod beside the other stages its rates were a fraction
-    # of the budgets (`level2_game` 1.6 to 3.1 against 11.2), so it failed most pull request runs, and its 1.4 to 1.9 GiB
-    # beside `unit` took the pod near its limit. Planned in the memory gate it could start only after `unit` and
-    # would add its 3 to 6 minutes to every run. Master still gates the budgets; `mapgen sim perf` measures a change locally.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-perf JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/perf" JAX_COMPILATION_CACHE_MAX_SIZE=134217728 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PERF_ARGS="--history $(uv cache dir)/perf/history.json --save-history --out perf-report.json" ./scripts/ci/memory-gate.sh perf timeout -s INT -k 10 1800 make perf
+    # Fixed-size benchmarks of each sim path. `mapgen sim perf --compare` plays them with this commit and with the one in
+    # perf-baseline.json at the same time, in turns, and fails when this commit is more than 25% slower. The load of the
+    # node slows both, so it does not change the verdict. The stage saves nothing.
+    # A push run plans its memory (about 3 GiB for the two processes) in the memory gate, without the thread budget of
+    # stage-memory.sh, which would change the rates it measures.
+    # A pull request does not run it: beside `unit` the two processes do not fit the pull request pod, and the stage would add
+    # its minutes to every run. `mapgen sim perf --compare COMMIT` measures a change locally.
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-perf JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/perf" JAX_COMPILATION_CACHE_MAX_SIZE=134217728 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PERF_ARGS="--compare --out perf-report.json" ./scripts/ci/memory-gate.sh perf timeout -s INT -k 10 1800 make perf
     run-pull-request: echo "perf runs on master only; a pull request does not gate its rates"
     paths:
       - ".tekton/chart-push.yaml"
@@ -585,7 +582,7 @@ stages:
       - "flake.lock"
       - "flake.nix"
       - "packages/**"
-      - "perf-budgets.json"
+      - "perf-baseline.json"
       - "pyproject.toml"
       - "src/**"
       - "uv.lock"

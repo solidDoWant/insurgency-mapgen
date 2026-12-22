@@ -2,13 +2,15 @@
 
 Each benchmark builds its inputs and plays its fixed workload once to compile (the setup, not timed), then plays
 it `REPETITIONS` times and reports the median rate with its unit. The workloads are sized so that the repetitions
-together take seconds. The numbers differ from machine to machine; `mapgen.sim.perfgate` decides what a run may
-merge. The benchmarks use the fixture map of this repository (`tests/fixtures`), so they run in a checkout.
+together take seconds. The numbers differ from machine to machine and with its load; `mapgen.sim.perfcompare` compares
+two commits, and is the perf gate. The benchmarks use the fixture map of this repository (`tests/fixtures`), so they
+run in a checkout.
 """
 
 from __future__ import annotations
 
 import functools
+import statistics
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -20,7 +22,6 @@ import jax
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.sim.perfgate import Verdict, median
 
 SCHEMA_NAME: Final = "sim_perf_bench"
 SCHEMA_VERSION: Final = 1
@@ -43,6 +44,7 @@ class Bench:
     # Builds the inputs, plays the workload once to compile, and returns the timed workload: a call that plays it
     # once and returns the units of work done.
     prepare: Callable[[Path], Callable[[], float]]
+    single_use: bool = False  # each play needs an env of its own, which `prepare` builds: `REPETITIONS` of them
 
 
 @functools.cache
@@ -217,8 +219,8 @@ def _prepare_level2_exam(bsp: Path) -> Callable[[], float]:
 
 BENCHES: Final = (
     Bench("level0_env", "env steps/s", _prepare_level0_env),
-    Bench("level1_round", "game seconds/s", _prepare_level1_round),
-    Bench("level2_game", "game seconds/s", _prepare_level2_game),
+    Bench("level1_round", "game seconds/s", _prepare_level1_round, single_use=True),
+    Bench("level2_game", "game seconds/s", _prepare_level2_game, single_use=True),
     Bench("warm_check", "games/s", _prepare_warm_check),
     Bench("level0_exam", "cells/s", _prepare_level0_exam),
     Bench("level1_exam", "games/s", _prepare_level1_exam),
@@ -240,30 +242,32 @@ def measure(bench: Bench, bsp: Path = FIXTURE_BSP, repetitions: int = REPETITION
         work = play()
         rates.append(work / (time.perf_counter() - started))
         _progress(f"perf: {bench.name}: repetition {index + 1} of {repetitions}: {rates[-1]:.4g} {bench.unit}")
-    return {"name": bench.name, "unit": bench.unit, "rates": rates, "rate": median(rates)}
+    return {"name": bench.name, "unit": bench.unit, "rates": rates, "rate": statistics.median(rates)}
+
+
+def select(names: Sequence[str]) -> tuple[Bench, ...]:
+    """The benchmarks with these names, or all of them, in their fixed order."""
+    known = {b.name for b in BENCHES}
+    unknown = sorted(set(names) - known)
+    if unknown:
+        raise PerfBenchError(f"unknown benchmark {unknown}; the benchmarks are {sorted(known)}")
+    return tuple(b for b in BENCHES if not names or b.name in names)
 
 
 def run_all(names: Sequence[str] = (), bsp: Path = FIXTURE_BSP) -> list[dict[str, Any]]:
-    known = {b.name: b for b in BENCHES}
-    unknown = sorted(set(names) - known.keys())
-    if unknown:
-        raise PerfBenchError(f"unknown benchmark {unknown}; the benchmarks are {sorted(known)}")
     results = []
-    for bench in BENCHES:
-        if names and bench.name not in names:
-            continue
+    for bench in select(names):
         results.append(measure(bench, bsp))
         _progress(f"perf: {bench.name}: median {results[-1]['rate']:.4g} {bench.unit}")
     return results
 
 
-def report(results: Sequence[dict[str, Any]], verdicts: Sequence[Verdict] = ()) -> dict[str, Any]:
+def report(results: Sequence[dict[str, Any]]) -> dict[str, Any]:
     return {
         "schema": SCHEMA_NAME,
         "schema_version": SCHEMA_VERSION,
         "repetitions": REPETITIONS,
         "benchmarks": list(results),
-        "failures": [f for v in verdicts for f in v.failures],
     }
 
 
@@ -271,14 +275,8 @@ def report_bytes(document: dict[str, Any]) -> bytes:
     return dumps(document)
 
 
-def table(results: Sequence[dict[str, Any]], verdicts: Sequence[Verdict] = ()) -> str:
-    """A text table of the median rates, with the budget and master's rate when the gate had them."""
-    by_name = {v.name: v for v in verdicts}
-    lines = [f"{'benchmark':<14} {'median rate':>14}  {'unit':<16} {'budget':>10} {'master':>12}  status"]
-    for r in results:
-        v = by_name.get(r["name"])
-        budget = "-" if v is None or v.budget is None else f"{v.budget:.4g}"
-        master = "-" if v is None or v.master is None else f"{v.master:.4g}"
-        status = "" if v is None else ("ok" if v.passed else "FAIL")
-        lines.append(f"{r['name']:<14} {r['rate']:>14.4g}  {r['unit']:<16} {budget:>10} {master:>12}  {status}")
+def table(results: Sequence[dict[str, Any]]) -> str:
+    """A text table of the median rates."""
+    lines = [f"{'benchmark':<14} {'median rate':>14}  unit"]
+    lines += [f"{r['name']:<14} {r['rate']:>14.4g}  {r['unit']}" for r in results]
     return "\n".join(lines)
