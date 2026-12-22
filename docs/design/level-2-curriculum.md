@@ -44,7 +44,7 @@ Every stage has `teammates` on. `doors` and `climbs` stay at their defaults (off
 - **Opponents.** In each episode the other side is one of these, with the stated share:
   - 50%: the current model, on the other side (self-play).
   - 20%: a past checkpoint from the hall of fame (as `mapgen.sim.evolve` does with `HALL_SHARE`). A checkpoint joins the hall of fame every 50 updates.
-  - 30%: a fixed benchmark. For the attackers' opponent: the scripted defenders or the stock-defender policy at its fitted values, half each. For the defenders' opponent: the scripted attack commander.
+  - 30%: a fixed benchmark. For the attackers' opponent: the scripted defenders or the stock-defender policy, half each. The values of the stock-defender policy are placeholders until a measurement sets them. Training reads them from one place, `jaxstock.STOCK_VALUES`. For the defenders' opponent: the scripted attack commander.
 
   The benchmarks of the exam are in the training mix, but never on the exam's maps.
 - **Knobs and settings.** Every episode samples the skill knobs per agent, the team skill composition (item 10), the commander knobs of each side and the server settings (item 11). All of them are model inputs.
@@ -160,7 +160,7 @@ Each stage has one exam. It runs with the stage's switches (item A) on the 4 hel
 
 **The benchmarks.**
 
-- Attack: the checkpoint and the scripted attack commander each play against the scripted defenders and against the stock-defender policy at its fitted values.
+- Attack: the checkpoint and the scripted attack commander each play against the scripted defenders and against the stock-defender policy at its placeholder values. The exam does not play the stock-defender policy yet.
 - Defend: the checkpoint and the scripted defend commander each play against the scripted attack commander.
 
 Both benchmarks and the checkpoint use the same frozen levels 0 and 1.

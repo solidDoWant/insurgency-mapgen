@@ -1547,3 +1547,12 @@ rows:
     parity_case: none
     used_by: [level0]
     owner: "#50: signed as out"
+  - id: bots.stock_defender_habits
+    rule: "A stock Insurgent bot holds a place near the objective for some time, then takes another, and hunts attackers it knows of."
+    source: placeholder
+    value: "hold places by `exp(-d / 1000)` of the distance to the objective, 30 s on average, a hunt with chance 0.3, calm after `calm_seconds` of the scripted params. No fit to the game is kept. Training reads the values from `jaxstock.STOCK_VALUES`; the exam does not play these bots yet."
+    implemented_at: [mapgen.sim.jaxstock.StockValues]
+    engine_check: none
+    parity_case: none
+    used_by: [level2]
+    owner: "#4378"

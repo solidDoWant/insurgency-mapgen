@@ -88,11 +88,15 @@ def test_an_enemy_that_nobody_reported_changes_no_input() -> None:
 
 
 def test_the_stage_clock_starts_at_the_tick_the_stage_changes() -> None:
-    env = Level2Env(_sim(), CONFIG, SEED)
+    sim = _sim()
+    env = Level2Env(replace(sim, stages=(sim.stages[0], replace(sim.stages[0], index=1))), CONFIG, SEED)
     for _ in range(3):
         env.tick()
-    env.batch.state["stage"] = np.asarray(env.batch.state["stage"]) + 1
+    # The rules keep the stage: the next tick shows it.
+    own = next(h for h in env.batch.hook_state if isinstance(h, dict) and "stage_done" in h)
+    own["stage"] = np.asarray(own["stage"]) + 1
     env.tick()
+    assert (np.asarray(env.batch.state["stage"]) == 1).all()
     began = env.time
     for _ in range(5):
         env.tick()
