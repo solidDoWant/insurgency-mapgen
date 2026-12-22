@@ -125,7 +125,7 @@ def read_map(document: Mapping[str, Any]) -> HitGroupMap:
 
 
 @cache
-def committed_map(theater: str = "stock") -> HitGroupMap:
+def committed_map(theater: str = "tug") -> HitGroupMap:
     """The committed hit-group map of `theater` (``stock`` or ``tug``)."""
     if theater not in THEATER_MAPS:
         raise HitGroupMapError(f"no hit-group map for theater {theater!r}")
@@ -145,7 +145,7 @@ class DamageTable:
 
 
 def damage_table(
-    weapons: Sequence[str], theater: str = "stock", values: Mapping[str, object] | None = None
+    weapons: Sequence[str], theater: str = "tug", values: Mapping[str, object] | None = None
 ) -> DamageTable:
     """The `DamageTable` of `weapons` (one per agent) from the theater values (the committed file by default)."""
     values = theater_values.load() if values is None else values

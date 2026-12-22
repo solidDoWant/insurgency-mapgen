@@ -128,6 +128,7 @@ class GunTables(NamedTuple):
     next_rule: Any
     start_mags: Any  # A x M
     spread_tan: Any
+    spread_pitch: Any  # the pitch share of the spread (`mapgen.sim.guns.Gun.spread_pitch`)
     pellets: Any
     cutoff: Any  # inf without a cutoff
     friendly: Any
@@ -184,6 +185,7 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         next_rule=jnp.asarray([g.choice == "next" for g in guns]),
         start_mags=jnp.asarray(mags),
         spread_tan=jnp.asarray([np.tan(g.spread) for g in guns], jnp.float32),
+        spread_pitch=floats("spread_pitch"),
         pellets=jnp.asarray([g.pellets for g in guns], jnp.float32),
         cutoff=jnp.asarray([np.inf if g.cutoff is None else g.cutoff for g in guns], jnp.float32),
         friendly=floats("friendly"),

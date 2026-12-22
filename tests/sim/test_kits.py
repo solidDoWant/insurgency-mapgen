@@ -7,7 +7,7 @@ from dataclasses import replace
 
 import pytest
 
-from mapgen.sim.guns import GUNS, Gun, measured_spreads
+from mapgen.sim.guns import GUNS, Gun, stock_spreads
 from mapgen.sim.kits import (
     attacker_weapons,
     defender_weapons,
@@ -140,26 +140,43 @@ MEASURED_THEATER_DEGREES = {
 }
 
 
-def test_measured_spreads_are_the_theater_values_in_radians() -> None:
-    table = measured_spreads(GUNS)
+def test_the_measured_stock_spreads_are_the_theater_values_in_radians() -> None:
+    table = stock_spreads(measured=True)
     for weapon, degrees in MEASURED_THEATER_DEGREES.items():
         assert table[weapon].spread == pytest.approx(degrees * math.pi / 180, rel=1e-12)
     assert table["weapon_m590"].pellets == 12
     assert all(table[w].pellets == 1 for w in MEASURED_THEATER_DEGREES if w != "weapon_m590")
 
 
-def test_unmeasured_weapons_keep_no_spread() -> None:
-    table = measured_spreads(GUNS)
-    for weapon, gun in GUNS.items():
-        if weapon not in MEASURED_THEATER_DEGREES:
-            assert table[weapon] == gun == replace(gun, spread=0.0, pellets=1)
+def test_a_stock_calibration_plays_no_spread_for_a_weapon_nobody_measured() -> None:
+    for measured in (False, True):
+        table = stock_spreads(measured=measured)
+        for weapon, gun in GUNS.items():
+            if not measured or weapon not in MEASURED_THEATER_DEGREES:
+                assert table[weapon] == replace(gun, spread=0.0, spread_pitch=1.0, pellets=1)
 
 
-def test_kit_guns_spread_is_off_by_default() -> None:
-    weapons = list(MEASURED_THEATER_DEGREES)
-    assert kit_guns(weapons) == kit_guns(weapons, GUNS)
-    assert all(g.spread == 0.0 and g.pellets == 1 for g in kit_guns(weapons))
-    assert all(g.spread > 0.0 for g in kit_guns(weapons, weapon_spread=True))
+@pytest.mark.parametrize(
+    ("weapon", "yaw", "pitch", "pellets"),
+    [
+        ("weapon_mp5", 0.4, 0.4, 1),
+        ("weapon_m590", 2.0, 2.0, 25),
+        ("weapon_doi2ins_m1897", 2.5, 2.5, 10),
+        ("weapon_ksg", 4.2, 1.5, 25),
+        ("weapon_uzi", 0.3, 0.2, 1),
+    ],
+)
+def test_every_gun_has_the_tug_theaters_two_spread_angles_and_pellets(
+    weapon: str, yaw: float, pitch: float, pellets: int
+) -> None:
+    gun = GUNS[weapon]
+    assert math.degrees(gun.spread) == pytest.approx(yaw)
+    assert math.degrees(gun.spread) * gun.spread_pitch == pytest.approx(pitch)
+    assert gun.pellets == pellets
+
+
+def test_no_firearm_of_the_gun_table_lacks_a_spread() -> None:
+    assert [weapon for weapon, gun in GUNS.items() if gun.spread <= 0.0] == []
 
 
 def test_the_report_names_each_weapon_whose_spares_differ_from_the_baselines() -> None:

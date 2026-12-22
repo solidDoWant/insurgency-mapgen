@@ -273,7 +273,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
             # Which kit-block columns the simulator plays: per-weapon work that plays more of them changes this.
             "kit_stats": {
                 "kit": weapon_stats.kit_fingerprint(weapon_stats.load()),
-                "played": list(weapon_stats.played_columns(bullet_damage=True, weapon_spread=config.weapon_spread)),
+                "played": list(weapon_stats.played_columns(bullet_damage=True)),
             }
             if config.kit_stats
             else None,
@@ -359,7 +359,7 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
         {
             "kit": weapon_stats.kit_fingerprint(weapon_stats.load()),
             # Every bot plays its own gun and its rounds hit by hit group, so the damage columns are played.
-            "played": list(weapon_stats.played_columns(bullet_damage=True, weapon_spread=False)),
+            "played": list(weapon_stats.played_columns(bullet_damage=True)),
         }
         if config.kit_stats
         else None

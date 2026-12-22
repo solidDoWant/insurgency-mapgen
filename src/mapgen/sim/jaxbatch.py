@@ -2361,7 +2361,7 @@ class JaxEngagement:
         aimed_zoom: Sequence[float] | None = None,
         bullet_weapons: Sequence[str] | None = None,
         secondary_weapons: Sequence[str | None] | None = None,
-        theater: str = "stock",
+        theater: str = "tug",
         suppression: bool = False,
         team_kill_credit: bool = False,
         count_rounds: bool = False,
@@ -2776,7 +2776,8 @@ class JaxEngagement:
             exposure=exposure,
             rounds=jnp.where(fired, guns["shots"], 0),
         )
-        strays = fired[:, None] & stray
+        # With bullets, each pellet lands where it goes: there is no other rule for the players near the target.
+        strays = fired[:, None] & stray & (self._bullets is None)
         stray = strays.any(axis=0)
         reached, mates = fired[:, None] & mates, (fired[:, None] & mates).any(axis=0)
         killed = (mates & core["alive"]).sum().astype(jnp.int32)
@@ -2852,6 +2853,7 @@ class JaxEngagement:
             stance=stance,
             aim_group=aim_group,
             spread_tan=tables.spread_tan,
+            spread_pitch=tables.spread_pitch,
             pellets=tables.pellets,
             blind=blind,
             view_error=self._view_error(core, target),

@@ -60,13 +60,13 @@ def _pad(curves: Sequence[list[tuple[float, float]]]) -> tuple[Floats, Floats]:
     return np.array([[x for x, _ in c] for c in padded]), np.array([[y for _, y in c] for c in padded])
 
 
-def has_power(values: Mapping[str, object], weapon: str, theater: str = "stock") -> bool:
+def has_power(values: Mapping[str, object], weapon: str, theater: str = "tug") -> bool:
     """Whether the theater values hold a penetration power curve for `weapon`."""
     return bool(bullet_damage.ammo_curve(values, weapon, theater, _POWER))
 
 
 def pierce_table(
-    weapons: Sequence[str], theater: str = "stock", values: Mapping[str, object] | None = None
+    weapons: Sequence[str], theater: str = "tug", values: Mapping[str, object] | None = None
 ) -> PierceTable:
     """The `PierceTable` of `weapons` from the theater values (the committed file by default)."""
     values = theater_values.load() if values is None else values

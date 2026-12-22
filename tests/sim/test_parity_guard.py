@@ -147,10 +147,7 @@ def _shot_armoured(level: str) -> float:
 
 
 def _hit_two_degrees_off(level: str) -> float:
-    """1 when a round 2 degrees to the side of the aim point at 400 units takes health, else 0. Level 0 without a hit
-    model tests a disc round the target; level 1 tests the target's silhouette."""
-    if level == "level0":
-        return world.disc_level0(2.0, world.SHOT_DISTANCE)
+    """1 when a round 2 degrees to the side of the aim point at 400 units takes health, else 0."""
     return float(_shot_at(level, "none", 2.0, world.SHOT_DISTANCE) > 0.0)
 
 
@@ -336,7 +333,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "shot_damage_no_armour": (_shot_bare, 0.01),
     "shot_damage_with_armour": (_shot_armoured, 0.01),
     "shot_damage_far": (_shot_far, 0.01),
-    "disc_hit_off_aim": (_hit_two_degrees_off, 0.0),
+    "hit_off_aim": (_hit_two_degrees_off, 0.0),
     "shot_damage_off_chest": (_shot_off_chest, 0.01),
     "shot_kills_from_full_health": (_shot_kills_from_full_health, 0.01),
     "fire_cycle": (_fire_cycle, 0.0),
@@ -380,7 +377,7 @@ GUN_RULES = (
     "reload_to_fire_gap",
     "ammo_count_after_reload",
 )
-# Level 2 builds its guns with no spread and one pellet, and the ledger does not list it for the aim error.
+# Level 2 fires through level 1's engagement (`JaxEngagement`), so its cases would play the same code again.
 ROUND_RULES = ("spread_cone", "aim_error", "shotgun_pellets")
 # Level 2's bots have no lean: their skills give no lean order.
 NO_LEVEL_2 = (
@@ -390,24 +387,18 @@ NO_LEVEL_2 = (
     "recoil_corrected_6_ticks",
     "recoil_corrected_13_ticks",
     "recoil_aim_punch",
-    "disc_hit_off_aim",
     "lean_shot_start_standing",
     "lean_shot_start_crouched",
 )
 
 # The cases where a level disagrees with level 0 today, and why. A fix removes its entry.
-DISAGREE: dict[tuple[str, Level], str] = {
-    ("shot_damage_far", "level1"): "at 3000 units level 1 takes 39.6 health where level 0 takes 40",
-    ("shot_damage_far", "level2"): "at 3000 units level 2 takes 39.6 health where level 0 takes 40",
-    (
-        "disc_hit_off_aim",
-        "level1",
-    ): "level 0's hit disc is wider than level 1's silhouette: 2 degrees off hits at 400 units",
-    (
-        "shotgun_pellets",
-        "level1",
-    ): "a weapon_m590 round is TUG's 25 pellets of 35 damage at level 0, but 12 of the stock 27 at level 1",
-}
+DISAGREE: dict[tuple[str, Level], str] = {}
+
+
+def test_a_shot_case_names_both_guns_when_a_level_fires_another_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(world, "SHOT_WEAPON", "weapon_akm")
+    with pytest.raises(AssertionError, match=r"weapon_mp5.*weapon_akm"):
+        _shot_far("level1")
 
 
 def _means(reference: float | Samples, other: float | Samples) -> tuple[float, float, float]:

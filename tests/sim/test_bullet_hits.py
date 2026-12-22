@@ -36,7 +36,7 @@ def _cell(hit_map: bh.HitGroupMap, stance: str, group: str) -> tuple[float, floa
 
 def _one_round(weapon: str, stance: str, across: float, up: float, distance: float) -> tuple[int, float]:
     hit_map = bh.committed_map("stock")
-    table = bh.damage_table([weapon])
+    table = bh.damage_table([weapon], "stock")
     group, lost = bh.round_damage(
         hit_map,
         table,
@@ -83,7 +83,7 @@ def test_a_weapon_without_a_damage_curve_is_refused() -> None:
 def test_numpy_and_jax_give_the_same_groups_and_damage() -> None:
     hit_map = bh.committed_map("stock")
     weapons = ["weapon_m4a1", "weapon_akm", "weapon_mp5", "weapon_m16a4"]
-    table = bh.damage_table(weapons)
+    table = bh.damage_table(weapons, "stock")
     rng = np.random.default_rng(7)
     n = 4000
     args: dict[str, Any] = {

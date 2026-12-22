@@ -25,7 +25,7 @@ from dataclasses import replace
 from typing import Final
 
 from mapgen.sim import guns, kit_values, theater_values
-from mapgen.sim.guns import Gun, measured_spreads
+from mapgen.sim.guns import Gun
 
 # The puppets' weapons by slot, the same in every baseline run.
 ATTACKER_KITS: Final = (
@@ -154,15 +154,11 @@ def holster_stand_ins(
 def kit_guns(
     weapons: Sequence[str],
     table: Mapping[str, Gun] | None = None,
-    weapon_spread: bool = False,
     sources: Mapping[str, str] = STAND_INS,
 ) -> list[Gun]:
     """One `Gun` per weapon name: the table's row, with a stand-in's (`sources`) reload times and rack time where
-    its own are missing, field by field. `weapon_spread` gives the measured weapons their spread cone
-    (`mapgen.sim.guns.measured_spreads`)."""
+    its own are missing, field by field."""
     table = guns.GUNS if table is None else table
-    if weapon_spread:
-        table = measured_spreads(table)
     swaps = stand_ins(weapons, table, sources)
     racks = rack_stand_ins(weapons, table, sources)
     holsters = holster_stand_ins(weapons, table, sources)
