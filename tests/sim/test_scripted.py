@@ -88,6 +88,15 @@ def _lanes_used(areas: np.ndarray[Any, Any]) -> set[str]:
     return used
 
 
+def _first_walks(areas: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+    """`areas` with each attacker held in the spawn area 1 from its first respawn on. A defender in the objective area
+    shoots the attackers that enter it, and an attacker that respawns may walk back by the other lane."""
+    attackers = areas[:, :, :6]
+    left = np.maximum.accumulate(attackers != 1, axis=0)
+    respawned = np.maximum.accumulate(left & (attackers == 1), axis=0)
+    return np.where(respawned, 1, attackers)
+
+
 def test_attackers_use_both_routes_over_many_seeded_rounds() -> None:
     _, _, areas = play(two_route_map(), ScriptedParams(spread=1.0), rounds=30, limit=5.0)
     assert _lanes_used(areas) == {"upper", "lower"}
@@ -95,7 +104,7 @@ def test_attackers_use_both_routes_over_many_seeded_rounds() -> None:
 
 def test_zero_spread_sends_every_group_on_the_shortest_route() -> None:
     _, _, areas = play(two_route_map(), ScriptedParams(spread=0.0), rounds=20, limit=5.0)
-    assert len(_lanes_used(areas)) == 1
+    assert len(_lanes_used(_first_walks(areas))) == 1
 
 
 def test_attackers_reach_and_capture_the_objective() -> None:

@@ -18,6 +18,7 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import GONE_OFF, SMOKE, ExplosiveFeatures
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage
+from mapgen.sim.level0tables import map_world
 from mapgen.sim.level2env import (
     LEVEL2_STAGES,
     POSTURE_NONE,
@@ -27,7 +28,7 @@ from mapgen.sim.level2env import (
     Orders,
     sample_episode,
 )
-from mapgen.sim.map import SimMap
+from mapgen.sim.map import SimMap, SimObjective
 from mapgen.sim.ordercontract import (
     GOAL_HOLD,
     GOAL_LEAVE,
@@ -45,6 +46,7 @@ from mapgen.sim.ordercontract import (
     UTILITY_STATUS_PENDING,
 )
 from mapgen.sim.screen import load_sim_map
+from tests.sim.test_world_sight import SIDE, _level2_map, _source
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 # One defender: the attackers outlive it, so a round goes on for longer than the utility deadline.
@@ -64,11 +66,13 @@ def _tables() -> ExplosiveTables:
     return explosives.build_tables(_sim(), CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int)))
 
 
-def _env(config: Level2Config = CONTRACT, *, delay: float = 0.0, drop: float = 0.0, seed: int = 4) -> Level2Env:
+def _env(
+    config: Level2Config = CONTRACT, *, delay: float = 0.0, drop: float = 0.0, seed: int = 4, sim: SimMap | None = None
+) -> Level2Env:
     episode = sample_episode(config, seed)
     episode = replace(episode, knobs=replace(episode.knobs, report_delay=delay, report_drop=drop))
     throws = any(config.stage.features.explosives.enabled())
-    return Level2Env(_sim(), config, seed, episode=episode, explosive_tables=_tables() if throws else None)
+    return Level2Env(sim or _sim(), config, seed, episode=episode, explosive_tables=_tables() if throws else None)
 
 
 def _orders(
@@ -175,24 +179,32 @@ def test_a_take_is_done_only_in_the_area_with_no_enemy_the_bot_knows_of() -> Non
                 assert status[r, 0] == GOAL_STATUS_DONE
             else:
                 assert status[r, 0] == GOAL_STATUS_IN_PROGRESS
-        # Enemies block each other, so bot 0 would not walk into the defenders' area while they stand in it. It sees
-        # them from its spawn; the test then keeps it in that area, with them known there, until they walk out of it.
+        # Enemies block each other, so bot 0 would not walk into the defenders' area while they stand in it. The test
+        # keeps it in that area, where it sees them and fights them, and keeps it alive until the last one has died.
         into = np.zeros((2, 6), bool)
         into[:, 0] = alive_now[:, 0]
         env.batch.place(into, np.full((2, 6), enemy_area))
-    # The walk saw both cases: the take in the area while the bot knew of a defender there, and after.
+        health = np.asarray(env.batch.state["health"]).copy()
+        health[into] = 1e6
+        env.batch.state["health"] = health
+    # The rounds saw both cases: the take in the area while the bot knew of a defender there, and after.
     assert contested > 0
     assert cleared > 0
 
 
 def test_a_take_is_done_with_a_living_enemy_in_the_area_that_the_bot_has_not_seen() -> None:
-    env = _env()
-    here = int(env.batch.area_ids[0, 0])
-    # The defender stands in the attackers' area in both rounds. The fixture's ray matrix gives no line of sight
-    # inside that area, so no attacker sees it.
-    mask = np.zeros((2, 4), bool)
-    mask[:, 3] = True
-    env.batch.place(mask, np.full((2, 4), here))
+    # A wall splits area 0. In both rounds the attackers stand on one side of it and the defender on the other.
+    source = _source((-SIDE, -8.0, 0.0, SIDE, 8.0, 200.0))
+    assert source.mesh is not None
+    strip = _level2_map(source)
+    objective = SimObjective("capture_zone", strip.areas[-1].center, (strip.areas[-1].id,))
+    strip = replace(strip, stages=(replace(strip.stages[0], objective=objective),))
+    env = _env(sim=map_world(strip, source.mesh))
+    here = 0
+    env.batch.place(np.ones((2, 4), bool), np.full((2, 4), here))
+    places = np.asarray(env.batch.state["positions"]).copy()
+    places[:, :, :2] = [(-55.0, -40.0), (-35.0, -40.0), (-10.0, -40.0), (-10.0, 40.0)]
+    env.batch.state["positions"] = places
     env.set_orders(_orders([[GOAL_TAKE] * 3] * 2, [[here] * 3] * 2))
     for _ in range(5):
         env.tick()

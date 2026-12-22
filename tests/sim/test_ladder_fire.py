@@ -83,8 +83,8 @@ def _map() -> SimMap:
 
 
 def _deaths(backend: str) -> tuple[int, int]:
-    """In rounds where an attacker climbs a ladder towards a defender in sight: the rounds the defender died in,
-    and the rounds the attacker died in."""
+    """In rounds where an attacker climbs a ladder towards a defender in sight: the rounds the defender died in while
+    the attacker was on the ladder, and the rounds the attacker died in. An attacker that reaches the roof may shoot."""
     batch = new_batch(
         backend,
         _map(),
@@ -94,9 +94,15 @@ def _deaths(backend: str) -> tuple[int, int]:
         time_limit=20.0,
         hooks=(engagement(backend, ["rifle", "rifle"]),),
     )
-    batch.run()
-    dead = ~np.asarray(batch.alive)
-    return int(dead[:, 1].sum()), int(dead[:, 0].sum())
+    shot_from_ladder = np.zeros(200, bool)
+    alive = np.asarray(batch.alive).copy()
+    while not batch.finished:
+        batch.step()
+        now = np.asarray(batch.alive).copy()
+        # A bot moves first and shoots after, so this is the ladder state its round was fired in.
+        shot_from_ladder |= np.asarray(batch.state["climbing"])[:, 0] & alive[:, 1] & ~now[:, 1]
+        alive = now
+    return int(shot_from_ladder.sum()), int((~alive[:, 0]).sum())
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
