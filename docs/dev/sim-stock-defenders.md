@@ -12,7 +12,8 @@ The rules are the game's own, read from the server library (`CINSBotActionCheckp
 2. **Look.** Something caught its attention, and it walks there. A shot does so with a chance of 90% when the shooter is in its view cone, 75% with a clear line outside the cone, and 67% without a line within 1,000 units. After that no shot does for 5 seconds, or 10 without a line. Each shot of a burst draws again until one succeeds. Footsteps are tested every half second: the range is 800 units at a full run and less at a lower speed, only the first bot in range hears each walker, and the bot follows them once in 4 to 7 seconds. Half of the deaths of teammates that it sees, or that happen near it, also draw it.
 3. **Counterattack.** The bot goes from hiding spot to hiding spot inside the zone, 1 to 5 seconds each. At each pick it may go for the attacker nearest to the point instead. That chance grows from 0 at 20 seconds to 1 at 60 seconds.
 4. **Contested point.** With attackers in the zone, the bot goes to a random area of the zone. A bot on guard leaves within 8 seconds.
-5. **Guard.** The bot stands still. In about a third of the 4-second slots it goes to a spawn point of its team and guards it for 5 to 15 seconds.
+5. **Hold.** A sharpshooter goes to a hiding spot within 620 units of path around the point, crouches there and stays. It leaves when it sees an enemy or when the point changes, and now and then when attackers are in the zone. About one in eight of our server's bots has this class. The class comes with the drawn kits, so without them no bot holds a spot.
+6. **Guard.** The bot stands still. In about a third of the 4-second slots it goes to a spawn point of its team and guards it for 5 to 15 seconds.
 
 A bot that sees its first enemy calls it out. When the line ends, the teammates in range know the enemy. The range is larger for a teammate that the speaker sees.
 
@@ -22,7 +23,6 @@ A bot that sees no enemy still turns its head: to an enemy it lost within 256 un
 
 ## What it does not play
 
-- The "defensive" bots, which guard hiding spots around the point. That is the sharpshooter class, and no defender of the simulator carries its weapon.
 - The sound of a bullet that passes within 100 units, and that of a grenade.
 - The retreat to cover, throws, and the bots' lines other than the sighting.
 - Arousal. In the library it changes only how fast a bot turns its head, how it tracks and how fast it notices. The parts for the aim penalty, the tolerance and the attack delay are computed and never read.

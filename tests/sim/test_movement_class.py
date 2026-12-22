@@ -45,6 +45,7 @@ def _tables_holding(area: int) -> StockTables:
     place = Places(jnp.asarray([[area]], jnp.int32), jnp.ones((1, 1), jnp.float32), jnp.ones(1, jnp.float32))
     return StockTables(
         spots=place,
+        holds=place,
         guards=place,
         zone_areas=place,
         objective=jnp.zeros((1, 3), jnp.float32),

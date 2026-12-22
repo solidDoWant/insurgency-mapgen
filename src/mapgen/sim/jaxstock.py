@@ -20,6 +20,8 @@ The rules are those of the game's checkpoint action for its own bots (static rea
   first look at the counterattack. With attackers in the zone it goes to a random area of the zone.
 - contested point: with attackers in the zone it goes to a random area of the zone. A bot on guard leaves within
   `LEAVE_GUARD` seconds.
+- hold: a sharpshooter (`HOLDER`) with none of that to do goes to a hiding spot around the point, crouches there and
+  stays. Only an enemy in sight, a new point or, now and then, attackers in the zone make it leave.
 - guard: it stands still, and now and then guards a spawn point of its team for `GUARD_SECONDS`. `idle_draw` decides
   that for each `IDLE_SLOT` seconds, for about a third of them.
 
@@ -30,9 +32,6 @@ A bot that sees the first enemy of a fight calls it out. When the line ends (`VO
 know the enemy: `share_seen` units for those the speaker sees, `share_unseen` for the others.
 
 A bot that a flash stops does nothing until its time is over (`_stand_flashed`).
-
-The game's "defensive" bots, who stay at hiding spots around the point, are not modelled: that is the sharpshooter
-class, and no defender of the simulator carries its weapon.
 
 The stock bots follow the nav only: the policy is marked as a stock-bot policy
 (`mapgen.sim.climbs.movement_of`), so its team walks the stock bots' graph, without the ladders and
@@ -57,7 +56,7 @@ import networkx as nx
 import numpy as np
 
 from mapgen.model.nav import HidingSpotFlag
-from mapgen.sim import bullet_damage, bullet_hits
+from mapgen.sim import bullet_damage, bullet_hits, live_classes
 from mapgen.sim.climbs import stock_bot_policy
 from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
 from mapgen.sim.jaxmotor import scripted_reload
@@ -126,6 +125,16 @@ DEATH_CHANCE: Final = 0.5
 SPOT_WAIT: Final = (1.0, 5.0)
 GUARD_SECONDS: Final = (5.0, 15.0)
 LEAVE_GUARD: Final = (0.0, 8.0)
+# The class whose bots hold a hiding spot (`CINSBotGuardDefensive`), and how many units of path around the areas of the
+# point its spots lie, with no jump and no drop deeper than `SPOT_DROP`.
+HOLDER: Final = "template_coop_sharpshooter"
+SPOT_REACH: Final = 620.0
+SPOT_DROP: Final = 100.0
+# With attackers in the zone a holder thinks of leaving in the slots of this many seconds whose number
+# (`idle_draw`) is under the share. It then draws a new time up to `LEAVE_GUARD` at each update and leaves when that one
+# is over, so it leaves at a steady rate of one in 8 seconds.
+HOLD_SLOT: Final = 8.0
+HOLD_LEAVES: Final = 0.3
 # In a counterattack the chance to go for an attacker grows from 0 at the first number of seconds to 1 at the second.
 HUNT_FROM: Final = (20.0, 60.0)
 # Aim (`CINSNextBot::ApplyAimPenalty`): the distance at which the far values of the settings hold, and how much larger
@@ -172,8 +181,9 @@ HEAD_STILL: Final = 100.0
 # The head follows the point the bot wants to aim at. After each `StockSettings.tracking` seconds, times a draw between
 # these two, it gets the speed that takes it there in `tracking` seconds.
 HEAD_RENEWS: Final = (0.8, 1.2)
-# What a bot does: nothing, guard a spawn point, look at a place, hold a hiding spot of the point, fight.
-IDLE, GUARD, LOOK, RETAKE, COMBAT = range(5)
+# What a bot does: nothing, guard a spawn point, look at a place, go round the hiding spots of the point in a
+# counterattack, fight, hold a hiding spot around the point.
+IDLE, GUARD, LOOK, RETAKE, COMBAT, HOLD = range(6)
 _DRAWS = 11
 
 
@@ -276,12 +286,14 @@ class Places(NamedTuple):
 
 
 class StockTables(NamedTuple):
-    """Per stage S: the areas of the hiding spots in the objective's zone, the defenders' spawn areas and the zone's
-    areas (`Places`), the objective's position (S x 3) and its nav-area rectangles (S x Z x 4: min x, min y, max x,
-    max y; empty rows have min above max). `reach` (H) is every area within `REACH` of an objective that the stage's
-    defender spawn reaches: a bot follows an attacker or a sound there and nowhere else."""
+    """Per stage S: the areas of the hiding spots in the objective's zone, those of the hiding spots around it, the
+    defenders' spawn areas and the zone's areas (`Places`), the objective's position (S x 3) and its nav-area
+    rectangles (S x Z x 4: min x, min y, max x, max y; empty rows have min above max). `reach` (H) is every area within
+    `REACH` of an objective that the stage's defender spawn reaches: a bot follows an attacker or a sound there and
+    nowhere else."""
 
     spots: Places
+    holds: Places
     guards: Places
     zone_areas: Places
     objective: Any
@@ -294,6 +306,7 @@ class StockTables(NamedTuple):
         zone = np.asarray(self.zone)
         tables = StockTables(
             self.spots.padded(pad),
+            self.holds.padded(pad),
             self.guards.padded(pad),
             self.zone_areas.padded(pad),
             self.objective,
@@ -307,7 +320,7 @@ class StockTables(NamedTuple):
 class StockState(NamedTuple):
     """What the stock defenders keep between calls: P each, P x A about each agent, or P x P about each teammate."""
 
-    mode: Any  # one of `IDLE`, `GUARD`, `LOOK`, `RETAKE`, `COMBAT`
+    mode: Any  # one of `IDLE`, `GUARD`, `LOOK`, `RETAKE`, `COMBAT`, `HOLD`
     area: Any  # the area it goes to, -1 for none
     stage: Any  # the stage it is in
     leave_at: Any  # when it leaves its guard or hiding spot, inf before it arrives
@@ -407,6 +420,31 @@ def _spots_of(area: SimArea) -> int:
     return sum(not flag & HidingSpotFlag.EXPOSED for flag in flags)
 
 
+def _held_spots(sim_map: SimMap, stage: int) -> dict[int, int]:
+    """The areas around the point of a stage with the number of hiding spots a holder may take in each: no exposed ones,
+    or only those when there are no others. An area that the defenders' spawn does not reach is out: the game's bot
+    gives up the way there and takes the next spot."""
+    st = sim_map.stages[stage]
+    if st.defender_spawn is None:
+        return {}
+    by_id, zone = {a.id: a for a in sim_map.areas}, set(st.objective_areas)
+    walks = nx.DiGraph()
+    for e in sim_map.edges:
+        rise = by_id[e.target].center[2] - by_id[e.source].center[2]
+        steps = e.kind == "walk" or (e.kind == "drop" and rise >= -SPOT_DROP)
+        if e.stock_bots and not e.inferred and steps:
+            walks.add_edge(e.source, e.target, distance=e.distance)
+    starts = {b for a in zone if a in walks for b in walks.successors(a)} - zone
+    if not starts:
+        return {}
+    near = set(nx.multi_source_dijkstra_path_length(walks, starts, cutoff=SPOT_REACH, weight="distance")) - zone
+    graph = sim_map.graph("stock_bot")
+    spawns = [a for a in st.defender_spawn.nav_areas if a in graph]
+    near &= set(spawns).union(*(nx.descendants(graph, a) for a in spawns))
+    hidden = {a: n for a in sorted(near) if (n := _spots_of(by_id[a])) > 0}
+    return hidden or {a: n for a in sorted(near) if (n := len(by_id[a].hiding_spots)) > 0}
+
+
 def _guard_areas(sim_map: SimMap, zone: SimZone | None) -> dict[int, int]:
     """The areas of a zone's spawn points, with how many points each holds; every area of a zone without points."""
     if zone is None:
@@ -436,6 +474,7 @@ def stock_tables(sim_map: SimMap) -> StockTables:
     zones = [list(st.objective_areas) for st in sim_map.stages]
     # The game picks among the spots of the point's areas, and among the areas when they have none.
     spots = [{a: n for a in ids if (n := _spots_of(by_id[a])) > 0} or dict.fromkeys(ids, 1) for ids in zones]
+    holds = [_held_spots(sim_map, s) for s in range(len(sim_map.stages))]
     guards = [_guard_areas(sim_map, st.defender_spawn) for st in sim_map.stages]
     stages = max(len(zones), 1)
     zone = np.zeros((stages, max([len(z) for z in zones] + [1]), 4), np.float32)
@@ -451,6 +490,7 @@ def stock_tables(sim_map: SimMap) -> StockTables:
     reach = sorted({a for s in range(len(sim_map.stages)) for a in reached_areas(sim_map, s)})
     tables = StockTables(
         _places(spots),
+        _places(holds),
         _places(guards),
         _places([dict.fromkeys(ids, 1) for ids in zones]),
         objective,
@@ -463,14 +503,20 @@ def stock_tables(sim_map: SimMap) -> StockTables:
 
 def named_areas(tables: StockTables) -> list[int]:
     """Every area the policy can send a bot to, which the walk tables must hold (`JaxPolicies`)."""
-    parts = (tables.spots.areas, tables.guards.areas, tables.zone_areas.areas, tables.reach)
+    parts = (tables.spots.areas, tables.holds.areas, tables.guards.areas, tables.zone_areas.areas, tables.reach)
     return sorted({int(a) for part in parts for a in np.asarray(part).ravel() if a >= 0})
 
 
-def idle_draw(agent: Any, now: Any) -> Any:
-    """The number from 0 to 1 the game draws for a bot in each `IDLE_SLOT` seconds; under 0.5, which is a third of
+@functools.cache
+def _holder_class() -> int:
+    """The number of the class `HOLDER` in the kits."""
+    return live_classes.names(live_classes.load()).index(HOLDER)
+
+
+def idle_draw(agent: Any, now: Any, seconds: float = IDLE_SLOT) -> Any:
+    """The number from 0 to 1 the game draws for a bot in each slot of `seconds`; under 0.5, which is a third of
     the slots, an idle bot guards a spawn point (`CINSNextBot::TransientlyConsistentRandomValue`)."""
-    slot = jnp.floor(now / IDLE_SLOT + _SLACK) + 1.0
+    slot = jnp.floor(now / seconds + _SLACK) + 1.0
     return jnp.abs(jnp.cos((agent + 1) * slot))
 
 
@@ -586,6 +632,7 @@ def no_facts(obs: TeamObservations) -> StockFacts:
         agent_stance=jnp.zeros(agents, jnp.int32),
         lit_time=jnp.full(players, -1.0, jnp.float32),
         lit_user=jnp.full(players, -1, jnp.int32),
+        kit_class=jnp.full(players, -1, jnp.int32),
     )
 
 
@@ -931,14 +978,16 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     seen = obs.enemies & live[:, None] & foes[None, :]
     sees = seen.any(axis=1)
     nearest = jnp.where(seen, obs.squared_distance, jnp.inf).argmin(axis=1)
-    fights = live & ~jnp.isneginf(know.known_at).all(axis=1)
+    # Only the sight of an enemy takes a holder off its spot, no news of one and nothing it hears.
+    holding = mode == HOLD
+    fights = live & ~jnp.isneginf(know.known_at).all(axis=1) & (sees | ~holding)
     threat = jnp.where(sees, nearest, know.known_at.argmax(axis=1)).astype(jnp.int32)
 
     look = _look(obs, facts, state, settings, foes, live, know, draws[:, 9:11])
 
     # What the engine's events call the bot to. A bot in a fight does not care.
     place, wait = _alerted(obs, facts, state, settings, foes, draws)
-    alerted = live & ~fights & (place >= 0)
+    alerted = live & ~fights & ~holding & (place >= 0)
     look_after = jnp.where(alerted & (wait > 0), now + wait, look_after)
 
     # A task ends: a fight with nobody left to fight, a look where it arrived, a guard or a hiding spot in its time.
@@ -951,8 +1000,14 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     call = (mode == GUARD) & capturing & ~called
     leave_at = jnp.where(call, jnp.minimum(leave_at, now + _between(LEAVE_GUARD, draws[:, 4])), leave_at)
     called = called | call
+    thinks = holding & capturing & (idle_draw(obs.players, now, HOLD_SLOT) < HOLD_LEAVES)
+    leaves = thinks & (draws[:, 4] * LEAVE_GUARD[1] < jnp.nan_to_num(now - state.time))
     over = (
-        (mode == IDLE) | ((mode == COMBAT) & ~fights) | ((mode == LOOK) & there) | (guards & (now >= leave_at - _SLACK))
+        leaves
+        | (mode == IDLE)
+        | ((mode == COMBAT) & ~fights)
+        | ((mode == LOOK) & there)
+        | (guards & (now >= leave_at - _SLACK))
     )
     free = live & ~fights & ~alerted & over
 
@@ -965,7 +1020,9 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     leader = facts.agent_area[jnp.where(foes, to_point, jnp.inf).argmin()]
     contested = capturing
     retakes = obs.counterattack & ~contested
-    guarding = ~obs.counterattack & ~contested & (idle_draw(obs.players, now) < 0.5)
+    quiet = ~obs.counterattack & ~contested
+    holds = quiet & (facts.kit_class == _holder_class()) & (tables.holds.total[stage] > 0)
+    guarding = quiet & ~holds & (idle_draw(obs.players, now) < 0.5)
     pick = _pick(tables.zone_areas, stage, draws[:, 6])
     goal = jnp.where(
         hunts,
@@ -976,11 +1033,15 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
             jnp.where(
                 retakes,
                 _pick(tables.spots, stage, draws[:, 6]),
-                jnp.where(guarding, _pick(tables.guards, stage, draws[:, 6]), -1),
+                jnp.where(
+                    holds,
+                    _pick(tables.holds, stage, draws[:, 6]),
+                    jnp.where(guarding, _pick(tables.guards, stage, draws[:, 6]), -1),
+                ),
             ),
         ),
     )
-    task = jnp.where(hunts | contested, LOOK, jnp.where(retakes, RETAKE, jnp.where(guarding, GUARD, IDLE)))
+    task = jnp.select([hunts | contested, retakes, holds, guarding], [LOOK, RETAKE, HOLD, GUARD], IDLE)
     mode = jnp.where(free, jnp.where(goal >= 0, task, IDLE), mode)
     area = jnp.where(free, goal, area)
     leave_at = jnp.where(free, jnp.inf, leave_at)
@@ -999,7 +1060,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     mode = jnp.where(lost & (mode == LOOK), IDLE, mode)
     area = jnp.where(lost, -1, area)
 
-    settled = guards & there & (mode == state.mode)
+    settled = (guards | holding) & there & (mode == state.mode)
     target = jnp.where(sees, nearest, -1)
     who = jnp.arange(count), nearest
     fires, error, aim = _shoot(

@@ -186,6 +186,11 @@ def cost(doc: Mapping[str, Any], kind: str, name: str) -> int:
     return 0 if value is None else int(value["value"])
 
 
+def names(doc: Mapping[str, Any]) -> list[str]:
+    """The classes of both teams, in the order of the class numbers of the simulator."""
+    return sorted(doc["classes"])
+
+
 def slots(doc: Mapping[str, Any], team: str) -> list[str]:
     """The class of each squad slot of `team`, squad by squad."""
     return [str(slot["value"]) for squad in doc["squads"][team] for slot in squad]

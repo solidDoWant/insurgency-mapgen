@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import bullet_damage, explosives, kit_draw, weapon_stats, weightmotion
+from mapgen.sim import bullet_damage, explosives, kit_draw, live_classes, weapon_stats, weightmotion
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import ALL_KINDS, ExplosiveFeatures
 from mapgen.sim.guns import GUNS as GUN_STATS
@@ -286,6 +286,17 @@ def test_a_medic_holds_a_grenade_only_with_the_carrier_that_gives_it_a_place() -
         kit = kit_draw.draw_kit(POOL, *who, 5 + seed, rng, measured=bool(seed % 2), needs=["weapon_m67"])
         assert "weapon_m67" in dict(kit.explosives)
         assert kit_draw.problems(POOL, kit, 5 + seed) == []
+
+
+def test_the_servers_bots_get_each_class_as_often_as_on_the_server_and_keep_it() -> None:
+    bots = plan(POOL, 5, 300, (1,) * 12, stock_sides=(1,), lives=2)
+    assert (bots.lives[..., 0] == bots.lives[..., 1]).all()
+    names = live_classes.names(POOL.classes)
+    drawn = bots.kit_class[bots.lives[..., 0]]
+    shares = {name: row["share"] / 100.0 for name, row in POOL.shares["stock_bots"].items()}
+    assert {n: float((drawn == names.index(n)).mean()) for n in shares} == pytest.approx(shares, abs=0.03)
+    rows = [names[c] if c >= 0 else None for c in bots.kit_class]
+    assert rows == [*(k.template for k in bots.kits), *([None] * (len(rows) - len(bots.kits)))]
 
 
 def test_every_gun_the_draw_can_give_has_its_values() -> None:

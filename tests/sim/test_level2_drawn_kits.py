@@ -12,6 +12,7 @@ import pytest
 from mapgen.sim import jaxbatch, kit_table, level1guns, level2env, level2exam, utilityorder
 from mapgen.sim.explosive_use import ALL_KINDS
 from mapgen.sim.jaxbatch import DeviceState, JaxBatch, peek
+from mapgen.sim.jaxstock import COMBAT, HOLD, HOLDER, LOOK, StockState
 from mapgen.sim.kit_draw import EXAM_BUDGETS
 from mapgen.sim.level0loadout import ARMOUR_CLASSES
 from mapgen.sim.level2env import (
@@ -73,6 +74,29 @@ def test_two_environments_of_one_seed_play_the_same_kits_and_stock_defenders_tho
     theirs = stock.batch.team == stock.defend_team
     assert (stock.kits.budgets[:, theirs] == 0).all()
     assert (stock.kits.budgets[:, ~theirs] == 120).all()
+
+
+def test_only_the_sharpshooters_of_the_servers_bots_hold_a_hiding_spot() -> None:
+    sim = _sim()
+    hidden = tuple(replace(a, hiding_spots=(a.center,), hiding_spot_flags=(0,)) for a in sim.areas)
+    # Nobody sees anybody, so no fight calls the defenders away.
+    blind = np.zeros_like(sim.visibility)
+    calm_map = replace(sim, areas=hidden, visibility=blind, ray_visibility=blind)
+    env = Level2Env(calm_map, replace(CONFIG, rounds=16, stock_defenders=True), 5)
+    assert env.kits is not None
+    kits = env.kits
+    team = env.defend_team
+    env.step(scripted_commander(env.sim_map, tables=env.tables))
+    held = next(own for own in env.batch.hook_state if f"state.{team}.0" in own)
+    mode = np.asarray(held[f"state.{team}.{StockState._fields.index('mode')}"])
+    first = kits.lives[:, env.batch.team == team, 0]
+    sharp = np.asarray([[kits.kits[k].template == HOLDER for k in row] for row in first], dtype=bool)
+    assert sharp.any()
+    assert not sharp.all()
+    assert (mode[~sharp] != HOLD).all()
+    calm = (mode != COMBAT) & (mode != LOOK)
+    assert (sharp & calm).any()
+    assert (mode[sharp & calm] == HOLD).all()
 
 
 def test_the_exam_has_a_cell_for_each_budget_and_the_stock_bots_keep_their_kits() -> None:
