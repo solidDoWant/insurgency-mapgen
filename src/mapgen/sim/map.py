@@ -228,6 +228,8 @@ class SimDoor:
     hammerid: int | None = None
     # A door that swings instead of sliding: it opens on touch in another time.
     rotating: bool = False
+    # A pane: people see through it, and a player cannot walk through it.
+    glass: bool = False
 
 
 @dataclass(frozen=True)
@@ -814,6 +816,7 @@ def read_doors(bsp_path: Path, nav: NavMesh) -> tuple[SimDoor, ...]:
                 crossings=tuple((a, b) for a, b in crossing_connections(nav, (low, high))),
                 hammerid=item["_hammerid"],
                 rotating=is_door and item["open_angle"] is not None,
+                glass=not is_door and item["material"] in ("glass", "unbreakable_glass"),
             )
         )
     return tuple(sorted(found, key=lambda d: d.entity))
@@ -1022,6 +1025,7 @@ def sim_map_document(sim: SimMap) -> dict[str, object]:
                 "crossings": [list(c) for c in d.crossings],
                 **({} if d.hammerid is None else {"hammerid": d.hammerid}),
                 **({"rotating": True} if d.rotating else {}),
+                **({"glass": True} if d.glass else {}),
             }
             for d in sim.doors
         ],
@@ -1195,6 +1199,7 @@ def read_sim_map(path: Path, bsp_path: Path | None = None) -> SimMap:
                 tuple((c[0], c[1]) for c in d["crossings"]),
                 d.get("hammerid"),
                 bool(d.get("rotating", False)),
+                bool(d.get("glass", False)),
             )
             for d in doc.get("doors", [])
         )

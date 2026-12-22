@@ -847,6 +847,9 @@ def without_doors(sim: SimMap, mesh: CollisionMesh, *, breakables: bool = False)
         mesh.clip_faces[keep],
         mesh.sheet_faces[keep],
         no_floor_faces=mesh.no_floor_faces[keep],
+        glass_faces=mesh.glass_faces[keep],
+        grate_faces=mesh.grate_faces[keep],
+        pane_faces=mesh.pane_faces[keep],
         face_materials=mesh.face_materials[keep],
     )
 

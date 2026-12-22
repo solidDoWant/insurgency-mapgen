@@ -167,7 +167,7 @@ def mesh_triangles(
             tri, tri.min(axis=1), tri.max(axis=1), sheets, None if codes is None else codes[keep], mesh, **more
         )
 
-    sight = taken(~np.asarray(mesh.clip_faces, np.bool_), clip=False)
+    sight = taken(~np.asarray(mesh.clip_faces | mesh.see_through_faces, np.bool_), clip=False)
     keep = ~np.asarray(mesh.no_floor_faces, np.bool_) if honour_no_hull else np.ones(len(mesh.faces), np.bool_)
     return taken(keep, sight=sight)
 

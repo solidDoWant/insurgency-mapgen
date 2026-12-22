@@ -17,7 +17,7 @@ from mapgen.sim import bullet_damage, fingerprint, theater_values, weapon_stats
 from mapgen.sim.armour import HIT_GROUPS
 from mapgen.sim.features import FeaturesError
 from mapgen.sim.jaxbatch import JaxEngagement, clear_loop_cache, step_traces
-from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns
+from mapgen.sim.kits import SECURITY_VEST, attacker_weapons, defender_weapons, insurgent_vest, kit_guns
 from mapgen.sim.level2env import (
     KNOB_NAMES,
     LEVEL2_STAGES,
@@ -359,6 +359,13 @@ def test_an_order_takes_effect_a_latency_after_the_decision(latency: float) -> N
     assert late == pytest.approx(plain + latency, abs=0.3)
 
 
+def _outlast(env: Level2Env, team: int | None = None) -> None:
+    """The bots of `team` (all without one) survive every hit, so that a round lasts long enough to test."""
+    health = env.batch.state["health"]
+    kept = np.ones_like(np.asarray(env.batch.team), np.bool_) if team is None else np.asarray(env.batch.team) == team
+    env.batch.state["health"] = jnp.where(jnp.asarray(kept), 1e6, health).astype(health.dtype)
+
+
 def _reports(config: Level2Config, seconds: int) -> list[tuple[float, Any, Any]]:
     seen: list[tuple[float, Any, Any]] = []
 
@@ -367,6 +374,7 @@ def _reports(config: Level2Config, seconds: int) -> list[tuple[float, Any, Any]]
         return _orders(GOAL_TAKE, route=0)
 
     env = Level2Env(_sim(), config, 1)
+    _outlast(env)
     env.play(commander, seconds=seconds)
     return seen
 
@@ -440,6 +448,7 @@ def test_an_env_with_other_settings_plays_the_same_bytes_after_another_env_fille
 
     def run(chosen: Any) -> bytes:
         env = Level2Env(_sim(), CONFIG, 2, episode=chosen)
+        _outlast(env, env.attack_team)
         env.play(scripted_commander(env.sim_map), seconds=30.0)
         return _bytes(env) + b"".join(np.asarray(v).tobytes() for _, v in sorted(env.batch.state.items()))
 
@@ -653,10 +662,12 @@ def test_the_commanders_kit_columns_are_the_scaled_played_gun_rows_and_nothing_e
     kit = np.asarray(env.observation(side).kit)  # type: ignore[arg-type]
     assert kit.shape == (CONFIG.rounds, 3, weapon_stats.KIT_WIDTH)
     weapons = attacker_weapons(3) if side == "attack" else defender_weapons(3)
+    # The spare magazines include those of the worn vest.
+    vests = [SECURITY_VEST if side == "attack" else insurgent_vest(w) for w in weapons]
     played = set(weapon_stats.played_columns(bullet_damage=True))
     width = len(weapon_stats.LAYOUT)
     theater = theater_values.load()
-    for bot, (weapon, gun) in enumerate(zip(weapons, kit_guns(weapons), strict=True)):
+    for bot, (weapon, gun) in enumerate(zip(weapons, kit_guns(weapons, vests=vests), strict=True)):
         want = _expected_host(table, gun)
         # The rounds hit by hit group, so the damage columns are played: the health lost, scaled to -1 to 1.
         for name in weapon_stats.PLAYED_DAMAGE:
