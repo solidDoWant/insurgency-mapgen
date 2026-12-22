@@ -17,7 +17,10 @@ from mapgen.sim.guns import Gun
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from mapgen.sim.jaxguns import EMPTY, NONE, TACTICAL
 from mapgen.sim.level0env import Level0Config, reset, scripted_policy, step
+from mapgen.sim.level1env import LEARNER_TEAM, Level1Env
+from mapgen.sim.level1heads import Choices, head_masks, orders_from_choices
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
+from tests.sim.test_level1env import _config, _goto, _region_map, _tables
 
 # The weapons whose theater entry sets ``closed_bolt`` to 0.
 NO_CHAMBER = {
@@ -309,3 +312,27 @@ def test_the_level_0_environment_plays_the_measured_reload() -> None:
     assert (np.asarray(state.gun["clip"]) == 31).all()
     assert (np.asarray(state.gun["mags"])[:, 0, -1] == 24).all()
     np.testing.assert_allclose(np.asarray(obs.ammo_estimate), 31.0, rtol=1e-6)
+
+
+def _reload_choice(shape: tuple[int, ...]) -> Choices:
+    """Every level-1 head at its first choice, but the reload head, which asks for a reload."""
+    first = {name: jnp.zeros(shape, jnp.int32) for name in Choices._fields}
+    return Choices(**{**first, "reload": jnp.ones(shape, jnp.int32)})
+
+
+def test_a_reload_order_at_the_magazine_size_puts_the_chambered_round_on_top() -> None:
+    env = Level1Env(_region_map(), _config(1, heads=True, area_rows=6), 3, explosive_tables=_tables())
+    obs = env.observation()
+    shape = np.asarray(obs.alive).shape
+    closed = np.asarray([guns.GUNS[w].chamber for w in env._weapons])[env._team_players(LEARNER_TEAM)]
+    assert closed.any()
+    ammo = np.asarray(obs.ammo)
+    np.testing.assert_array_equal(np.asarray(obs.magazine_capacity) - ammo, np.broadcast_to(closed, shape))
+    np.testing.assert_array_equal(np.asarray(head_masks(obs)["reload"])[..., 1], np.broadcast_to(closed, shape))
+    orders = orders_from_choices(obs, _reload_choice(shape), jnp.zeros(shape, jnp.int32))
+    env.step(_goto(env, 0)._replace(orders=orders))
+    gun = env.batch.hook_state[env.batch.hooks.index(env._engagement)]
+    players = env._team_players(LEARNER_TEAM)
+    np.testing.assert_array_equal(
+        np.asarray(gun["gun_kind"])[:, players], np.where(np.broadcast_to(closed, shape), TACTICAL, NONE)
+    )

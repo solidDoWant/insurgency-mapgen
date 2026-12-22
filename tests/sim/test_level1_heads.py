@@ -12,12 +12,11 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from mapgen.sim import guns
 from mapgen.sim.areafeatures import FEATURES
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.jaxbatch import JaxEngagement
-from mapgen.sim.jaxguns import NONE, TACTICAL, agent_tables, switch_seconds
+from mapgen.sim.jaxguns import agent_tables, switch_seconds
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, IntentArrays, idle_intents
 from mapgen.sim.level1areanet import AreaNet
 from mapgen.sim.level1env import (
@@ -350,24 +349,6 @@ def test_orders_reach_level_0_and_replace_the_skills_intents() -> None:
     crouch, reload = seen[-1]
     assert crouch.all()
     assert reload.all()
-
-
-def test_a_reload_order_at_the_magazine_size_puts_the_chambered_round_on_top() -> None:
-    env = Level1Env(_region_map(), _config(1, heads=True, area_rows=ROWS), 3, explosive_tables=_tables())
-    obs = _obs(env)
-    shape = np.asarray(obs.alive).shape
-    closed = np.asarray([guns.GUNS[w].chamber for w in env._weapons])[env._team_players(LEARNER_TEAM)]
-    assert closed.any()
-    ammo = np.asarray(obs.ammo)
-    np.testing.assert_array_equal(np.asarray(obs.magazine_capacity) - ammo, np.broadcast_to(closed, shape))
-    np.testing.assert_array_equal(np.asarray(head_masks(obs)["reload"])[..., 1], np.broadcast_to(closed, shape))
-    orders = orders_from_choices(obs, _choices(shape, reload=1), jnp.zeros(shape, jnp.int32))
-    env.step(_goto(env, 0)._replace(orders=orders))
-    gun = env.batch.hook_state[env.batch.hooks.index(env._engagement)]
-    players = env._team_players(LEARNER_TEAM)
-    np.testing.assert_array_equal(
-        np.asarray(gun["gun_kind"])[:, players], np.where(np.broadcast_to(closed, shape), TACTICAL, NONE)
-    )
 
 
 def test_the_switch_decides_whether_an_action_carries_orders() -> None:
