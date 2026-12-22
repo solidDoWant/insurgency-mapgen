@@ -26,10 +26,11 @@ MAGAZINE_SCALE: Final = 10.0
 DRAW_SCALE: Final = 2.0  # seconds
 # The width of the rows and their mask at the end of the network's flat input (`tail`).
 TAIL: Final = ROWS * (len(FIELDS) + 1)
+# Part of the fingerprint of a checkpoint, which is compared with the one read back from its file: lists, as JSON gives.
 LAYOUT: Final = {
     "rows": ROWS,
-    "fields": FIELDS,
-    "enemy_fields": ENEMY_FIELDS,
+    "fields": list(FIELDS),
+    "enemy_fields": list(ENEMY_FIELDS),
     "magazine_scale": MAGAZINE_SCALE,
     "draw_scale": DRAW_SCALE,
     "version": 1,
