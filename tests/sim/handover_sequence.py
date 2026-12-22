@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import gc
 from collections.abc import Iterator
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -21,7 +22,7 @@ from mapgen.sim import curriculum_run, skillexam
 from mapgen.sim.rehearsal import ppo_on_mix, warm_pending_critic
 from mapgen.sim.skillsources import LEVEL0_SOURCES, rehearsed_sources, source_named
 from mapgen.sim.skillstage import SkillEnvironment
-from mapgen.sim.trainer import TrainConfig, features, level0_checkpoint, read_config
+from mapgen.sim.trainer import TrainConfig, _critic_part, features, level0_checkpoint, read_config
 from tests.conftest import trim_heap
 from tests.sim.level0_shared import quick_compiles
 
@@ -118,8 +119,15 @@ def _explained_by_source(env: Any, params: Any, key: Any) -> list[list[float]]:
     return history
 
 
+def _actor(env: Any, params: Any) -> Any:
+    """`params` with the critic's own set to 0, and without the noise, which starts anew at some hand-overs."""
+    empty = jax.tree.map(np.zeros_like, params)
+    alone = jax.device_get(_critic_part(params, empty, env.trainer.net.depth))
+    return {"params": {name: leaf for name, leaf in alone["params"].items() if name != "log_std"}}
+
+
 def _critic_moved(before: Any, after: Any) -> bool:
-    """Whether a parameter differs. The warm-up leaves the actor's alone, which the actor's outputs show."""
+    """Whether a parameter differs. The warm-up leaves the actor's alone, which has a check of its own."""
     pairs = zip(jax.tree.leaves(before), jax.tree.leaves(after), strict=True)
     return any(not np.array_equal(a, b) for a, b in pairs)
 
@@ -162,6 +170,8 @@ def _hand_over(folder: Path, names: tuple[str, ...]) -> list[dict[str, Any]]:
             record |= {
                 "before": _actor_outputs(giver, carried, obs),
                 "at_load": _actor_outputs(env, state.params, obs),
+                "actor_before": _actor(giver, carried),
+                "actor_at_load": _actor(env, state.params),
                 "carried_log_std": _log_std(carried),
                 "start_log_std": _log_std(state.params),
             }
@@ -170,6 +180,7 @@ def _hand_over(folder: Path, names: tuple[str, ...]) -> list[dict[str, Any]]:
                 "warm_history": env.warm_history,
                 "critic_moved": _critic_moved(state.params, warmed.params),
                 "explained": _explained_by_source(env, state.params, key),
+                "actor_after_warm_up": _actor(env, warmed.params),
                 "after_warm_up": _actor_outputs(env, warmed.params, obs),
             }
             stepped = env.step(warmed, 0)
@@ -205,8 +216,16 @@ class HandOver:
     def test_each_stage_keeps_the_actor_it_loads_while_the_critic_warms(self, taken_over: list[dict[str, Any]]) -> None:
         for record in taken_over:
             for name in ("at_load", "after_warm_up"):
+                where = f"{record['name']} {name}"
+                # The network itself stays the same to the bit.
+                jax.tree.map(
+                    partial(np.testing.assert_array_equal, err_msg=where),
+                    record[f"actor_{name}"],
+                    record["actor_before"],
+                )
+                # And it plays the same. Two computations of the same numbers can differ in the last digits.
                 for want, got in zip(record["before"], record[name], strict=True):
-                    np.testing.assert_array_equal(got, want, err_msg=record["name"])
+                    np.testing.assert_allclose(got, want, rtol=0.0, atol=1e-5, err_msg=where)
 
     def test_each_stage_warms_its_critic_on_every_source(self, taken_over: list[dict[str, Any]]) -> None:
         for record in taken_over:
