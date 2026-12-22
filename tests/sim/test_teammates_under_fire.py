@@ -21,8 +21,10 @@ from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 # Each area sees the areas up to 4 away: the shooter in area 10 sees the target in area 6 and no other
 # attacker; the watcher in area 3 sees the target, the far attacker in area 1 does not.
 TARGET, WATCHER, FAR, SHOOTER = 6, 3, 1, 10
-# The attackers in id order: the target, the watcher, the far one.
-T, W, F = 0, 1, 2
+# The attackers in id order: the target, the watcher, the far one. Then the shooter.
+T, W, F, S = 0, 1, 2, 3
+# The health of a player that no fire kills in the scene.
+TOUGH = 10_000.0
 
 
 def _with_the_watcher_off_the_line(sim_map: SimMap) -> SimMap:
@@ -104,12 +106,17 @@ def _play(batch: JaxBatch, ticks: int = 40) -> tuple[np.ndarray[Any, Any], np.nd
 
 def test_a_player_sees_the_suppression_and_hits_of_a_teammate_in_its_sight() -> None:
     batch = _batch(suppression=True, rounds=16)
+    # The target shoots back. A shooter that it kills first fires nothing.
+    health = np.asarray(batch.state["health"]).copy()
+    health[:, [T, S]] = TOUGH
+    batch.state["health"] = health
     level, hit = _play(batch)
     assert np.all(level[:, W, T] > 0.0)
     assert np.all(level[:, W, T] <= 100.0)
     # The shooter misses as a person does, so not every round has a hit.
-    health, alive = np.asarray(batch.state["health"])[:, T], np.asarray(batch.state["alive"])[:, T]
-    wounded, whole = alive & (health < 100.0), alive & (health == 100.0)
+    health = np.asarray(batch.state["health"])[:, T]
+    assert np.asarray(batch.state["alive"])[:, [T, S]].all()
+    wounded, whole = health < TOUGH, health == TOUGH
     assert wounded.sum() >= 2
     assert np.all(hit[wounded, W, T] >= 0.0)
     assert np.all(np.isnan(hit[whole, W, T]))
