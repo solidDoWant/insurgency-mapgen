@@ -264,6 +264,9 @@ class ExplosiveTables:
     # The throw matrix and the landing table of a prone thrower; None (tables made by hand): nobody throws prone.
     throw_prone: npt.NDArray[np.uint8] | None = None
     landing_prone: LandingTable | None = None
+    # The area index of each target column of the landing tables; None: every area has a column. Nobody throws at an
+    # area without one.
+    targets: npt.NDArray[np.int64] | None = None
 
     def blast_reaches(self, radius: float, source_index: int, target_index: int) -> bool:
         """Whether a blast of `radius` (one of `radii`) in the area at `source_index` reaches `target_index`."""
@@ -275,9 +278,25 @@ class ExplosiveTables:
         return bool(self.throw[source_index, target_index >> 3] & (0x80 >> (target_index & 7)))
 
 
-def build_tables(sim: SimMap, mesh: CollisionMesh, values: Mapping[str, object] | None = None) -> ExplosiveTables:
+def _throw_matrix(landing: LandingTable, targets: npt.NDArray[np.int64] | None) -> npt.NDArray[np.uint8]:
+    """The packed throw matrix (area x area) of a landing table: a throw of every grenade lands."""
+    reaches = landing.grenades().all(axis=-1)
+    if targets is not None:
+        whole = np.zeros((len(reaches), len(reaches)), np.bool_)
+        whole[:, targets] = reaches
+        reaches = whole
+    return np.packbits(reaches, axis=1)
+
+
+def build_tables(
+    sim: SimMap,
+    mesh: CollisionMesh,
+    values: Mapping[str, object] | None = None,
+    targets: npt.NDArray[np.int64] | None = None,
+) -> ExplosiveTables:
     """The tables of `sim`: one blast matrix for each radius of the stock facts and each full fire radius, and the
-    throw matrix, and the landing table of the players' throws, flown against `mesh`."""
+    throw matrix, and the landing table of the players' throws, flown against `mesh`. With `targets` (area indexes)
+    players throw only at these areas, so the landing tables of a whole map stay small."""
     from mapgen.sim import grenadetable  # noqa: PLC0415 - the throw environment imports this module
 
     document = theater_values.load() if values is None else values
@@ -285,17 +304,18 @@ def build_tables(sim: SimMap, mesh: CollisionMesh, values: Mapping[str, object] 
     # The landing table flies every kind at the stock gravity: one matrix serves all of them.
     thrown_gravity(explosive_facts(document))
     centers = [a.center for a in sim.areas]
-    landing = grenadetable.build(centers, mesh, eye_heights=[eye_height(a) for a in sim.areas])
-    prone = grenadetable.build(centers, mesh, prone=True)
+    landing = grenadetable.build(centers, mesh, eye_heights=[eye_height(a) for a in sim.areas], targets=targets)
+    prone = grenadetable.build(centers, mesh, prone=True, targets=targets)
     return ExplosiveTables(
         sim.nav_sha256,
         radii,
         throw_speed(document).value,
         tuple(blast_exposure(sim, r) for r in radii),
-        np.packbits(landing.grenades().all(axis=-1), axis=1),
+        _throw_matrix(landing, targets),
         landing,
-        np.packbits(prone.grenades().all(axis=-1), axis=1),
+        _throw_matrix(prone, targets),
         prone,
+        targets,
     )
 
 

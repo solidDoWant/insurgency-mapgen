@@ -84,26 +84,34 @@ class LandingTable(NamedTuple):
 
 
 def build(
-    centers: npt.ArrayLike, mesh: CollisionMesh, prone: bool = False, eye_heights: npt.ArrayLike | None = None
+    centers: npt.ArrayLike,
+    mesh: CollisionMesh,
+    prone: bool = False,
+    eye_heights: npt.ArrayLike | None = None,
+    targets: npt.ArrayLike | None = None,
 ) -> LandingTable:
     """The landing table of the areas with these centres (N x 3) on `mesh`, for a standing or a prone thrower.
-    `eye_heights` (N) is how high a standing thrower's eye is in each area (`EYE_HEIGHT` by default)."""
+    `eye_heights` (N) is how high a standing thrower's eye is in each area (`EYE_HEIGHT` by default). With `targets`
+    (T area indexes) the table has only these target columns, in this order: a whole map has too many areas for a
+    table of every pair."""
     floors = np.asarray(centers, np.float64).reshape(-1, 3)
     count = len(floors)
     kinds = len(ENTITIES)
     eyes = floors.copy()
     eyes[:, 2] += PRONE_EYE_HEIGHT if prone else EYE_HEIGHT if eye_heights is None else np.asarray(eye_heights)
-    goals = floors + np.array([0.0, 0.0, LAND_HEIGHT])
-    here, there = (a.ravel() for a in np.meshgrid(np.arange(count), np.arange(count), indexing="ij"))
+    aimed = floors if targets is None else floors[np.asarray(targets, np.int64).reshape(-1)]
+    goals = aimed + np.array([0.0, 0.0, LAND_HEIGHT])
+    shape = (count, len(goals), kinds)
+    here, there = (a.ravel() for a in np.meshgrid(np.arange(count), np.arange(len(goals)), indexing="ij"))
     meshes = {0: mesh}
 
-    valid = np.zeros((count, count, kinds), np.bool_)
-    geometry = np.full((count, count, kinds), -1, np.int8)
-    landing = np.zeros((count, count, kinds, 3))
-    flight = np.zeros((count, count, kinds))
-    cook = np.zeros((count, count, kinds))
-    air = np.zeros((count, count, kinds))
-    fuse = np.broadcast_to(np.asarray(ALL_FUSES, np.float64), (count, count, kinds)).copy()
+    valid = np.zeros(shape, np.bool_)
+    geometry = np.full(shape, -1, np.int8)
+    landing = np.zeros((*shape, 3))
+    flight = np.zeros(shape)
+    cook = np.zeros(shape)
+    air = np.zeros(shape)
+    fuse = np.broadcast_to(np.asarray(ALL_FUSES, np.float64), shape).copy()
 
     # The geometry depends on the kind only through its gravity and its speed: find it once per pair and arc.
     by_arc: dict[tuple[float, float], npt.NDArray[np.int64]] = {}

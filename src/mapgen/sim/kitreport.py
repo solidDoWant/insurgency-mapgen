@@ -17,12 +17,15 @@ from typing import Any, Final
 
 import numpy as np
 
+from mapgen.sim.explosive_use import FIRE_KINDS
 from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
 from mapgen.sim.level0loadout import ARMOUR_CLASSES
 from mapgen.sim.policy import ENGAGEMENT_CLASSES
 
-KIT_REPORT_WIDTH: Final = len(EXPLOSIVE_KINDS) + len(ENGAGEMENT_CLASSES) + len(ARMOUR_CLASSES)
-_COUNTS: Final = len(EXPLOSIVE_KINDS)
+# The kinds a report counts, in the order of the explosives hook's counts with fire on.
+REPORTED_KINDS: Final = (*EXPLOSIVE_KINDS, *FIRE_KINDS)
+KIT_REPORT_WIDTH: Final = len(REPORTED_KINDS) + len(ENGAGEMENT_CLASSES) + len(ARMOUR_CLASSES)
+_COUNTS: Final = len(REPORTED_KINDS)
 _CLASS_AT: Final = _COUNTS
 _ARMOUR_AT: Final = _COUNTS + len(ENGAGEMENT_CLASSES)
 # The stream of the loss draws, apart from the other seeded streams of the level-2 environment and its exam.
@@ -34,13 +37,14 @@ ALLIES: Final = "allies"
 
 
 def kit_stats(counts: Any, engagement: Sequence[int], armour: Any) -> np.ndarray[Any, Any]:
-    """R x P x `KIT_REPORT_WIDTH` float32: the kit stats of each bot. `counts` is R x P x len(KINDS) explosives held;
+    """R x P x `KIT_REPORT_WIDTH` float32: the kit stats of each bot. `counts` is R x P x K explosives held
+    (the first K of `REPORTED_KINDS`; the others are 0);
     `engagement` is one index per bot into `ENGAGEMENT_CLASSES`; `armour` is one index per bot, or R x P for a class
     that changes each round, into `ARMOUR_CLASSES`."""
     held = np.asarray(counts)
     rounds, players = held.shape[:2]
     stats = np.zeros((rounds, players, KIT_REPORT_WIDTH), np.float32)
-    stats[..., :_COUNTS] = held
+    stats[..., : held.shape[-1]] = held
     bots = np.arange(players)
     stats[:, bots, _CLASS_AT + np.asarray(engagement, np.int64)] = 1.0
     worn = np.broadcast_to(np.asarray(armour, np.int64), (rounds, players))
@@ -49,7 +53,7 @@ def kit_stats(counts: Any, engagement: Sequence[int], armour: Any) -> np.ndarray
 
 
 def reported_counts(stats: Any) -> np.ndarray[Any, Any]:
-    """The explosive counts of kit stats, R x P x len(KINDS)."""
+    """The explosive counts of kit stats, R x P x len(REPORTED_KINDS)."""
     return np.asarray(stats)[..., :_COUNTS]
 
 
@@ -176,4 +180,4 @@ class KitReports:
             self.views[name] = _Reader(int(info["cursors"][name]), delivered, sent_at)
 
 
-__all__ = ["ALLIES", "COMMANDER", "KIT_REPORT_WIDTH", "KitReports", "kit_events", "kit_stats", "reported_counts"]
+__all__ = ["ALLIES", "COMMANDER", "KIT_REPORT_WIDTH", "REPORTED_KINDS", "KitReports", "kit_events", "kit_stats", "reported_counts"]

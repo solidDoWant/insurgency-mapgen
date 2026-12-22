@@ -201,8 +201,22 @@ class JaxExplosives(ExplosiveSettings):
         prone = self.tables.landing_prone
         lying = standing._replace(valid=np.zeros_like(standing.valid)) if prone is None else prone
 
+        targets = self.tables.targets
+        areas = len(batch.geometry.ids)
+        if targets is None:
+            column_of = np.arange(areas)
+        else:
+            # An area with no column of its own reads one more column, where no throw is possible.
+            column_of = np.full(areas, len(targets))
+            column_of[targets] = np.arange(len(targets))
+
         def both(read: Any, dtype: Any) -> Any:
-            return jnp.asarray(np.stack([batch.padded(read(t), 0, (0, 1)) for t in (standing, lying)]), dtype)
+            tables = [np.asarray(read(t)) for t in (standing, lying)]
+            if targets is not None:
+                tables = [np.pad(t, [(0, 0), (0, 1), *[(0, 0)] * (t.ndim - 2)]) for t in tables]
+            return jnp.asarray(np.stack([batch.padded(t, 0, (0, 1)) for t in tables]), dtype)
+
+        self._land_target = jnp.asarray(batch.padded(column_of, 0 if targets is None else len(targets), (0,)), jnp.int32)
 
         def press(t: Any) -> Any:
             return press_seconds(np.arange(len(ENTITIES)), np.zeros(len(ENTITIES), np.int64), t.cook)
@@ -244,7 +258,7 @@ class JaxExplosives(ExplosiveSettings):
         goes off on the way there."""
         thrower, kind = own["command_agent"], own["command_kind"]
         where = core["area_index"][thrower]
-        entry = (lying[thrower], where, jnp.maximum(own["command_target"], 0), self._land_kind[kind])
+        entry = (lying[thrower], where, self._land_target[jnp.maximum(own["command_target"], 0)], self._land_kind[kind])
         again = leaves & self._land_valid[entry]
         still = self._land_air[entry]
         # On a low arc the time in the air goes with the distance of the point aimed at. A high arc keeps its time.
@@ -456,11 +470,19 @@ class JaxExplosives(ExplosiveSettings):
         self._penetration = jnp.asarray(self.penetration, f)
         self._line_reach = self.line_reach()
         self._centers = jnp.asarray(batch.padded(g.centers, 0, (0,)), f)
-        self._blast = jnp.asarray(batch.padded(self.blast_matrices(n), False, (1, 2)))
+        # With a hull field its walls stop a blast (`_shares`), and the area matrices of a whole map are not built.
+        self._blast = (
+            jnp.asarray(batch.padded(self.blast_matrices(n), False, (1, 2))) if batch._hull_grid is None else None
+        )
         throw = np.unpackbits(self.tables.throw, axis=1, count=n).astype(bool)
         lying = np.zeros_like(throw)
         if self.tables.throw_prone is not None:
             lying = np.unpackbits(self.tables.throw_prone, axis=1, count=n).astype(bool)
+        self._throw_target = jnp.arange(batch.size(n))
+        if self.policy_throws and self.tables.targets is not None:
+            # Only the columns of the landing table: nobody throws at another area.
+            throw, lying = (np.pad(t[:, self.tables.targets], [(0, 0), (0, 1)]) for t in (throw, lying))
+            self._throw_target = self._land_target
         self._throw = jnp.asarray(np.stack([batch.padded(t, False, (0, 1)) for t in (throw, lying)]))
         packed = batch.sim_map.ray_visibility
         assert packed is not None
@@ -556,7 +578,8 @@ class JaxExplosives(ExplosiveSettings):
         # The caches of the stages, which only the attackers' explosives and fires damage.
         objectives = [stage.objective for stage in batch.sim_map.stages]
         caches = [o if o is not None and o.kind == "cache" else None for o in objectives]
-        self.has_cache = any(caches)
+        # Smoke and flash do nothing to a cache: with only these on, a stage has no explosive that destroys one.
+        self.has_cache = any(caches) and (self.features.frag or self.features.launcher or self.features.fire)
         if self.has_cache:
             self._is_cache = jnp.asarray([o is not None for o in caches])
             self._cache_at = jnp.asarray([(0.0, 0.0, 0.0) if o is None else o.position for o in caches], f)
@@ -967,13 +990,14 @@ class JaxExplosives(ExplosiveSettings):
             usable = usable & self._enabled[kind] & alive[agent] & (count[agent, kind] > 0)
             thrown = kind != LAUNCHER
             # A charge has its own, shorter reach: the landing table alone knows it.
-            used = usable & jnp.where(thrown & (kind != C4), self._throw[lying[agent], area[agent], target], True)
+            reached = self._throw[lying[agent], area[agent], self._throw_target[target]]
+            used = usable & jnp.where(thrown & (kind != C4), reached, True)
             # A throw is level 0's: its flight, cook and fuse come from the landing table, for a player and for a
             # scripted command alike.
             players = self.policy_throws
             if players:
                 column = self._land_kind[jnp.minimum(kind, self._land_kind.shape[0] - 1)]
-                entry = (lying[agent], area[agent], target, column)
+                entry = (lying[agent], area[agent], self._land_target[target], column)
                 used = used & jnp.where(thrown, self._land_valid[entry], True)
             if timing and local is not None and release is not None and drop_tick is not None:
                 assert drop_at is not None

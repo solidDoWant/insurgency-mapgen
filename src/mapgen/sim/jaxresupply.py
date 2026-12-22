@@ -20,7 +20,7 @@ checkpoint cfg sets `mp_player_resupply_coop_delay_base` 15, `mp_player_resupply
 
 from __future__ import annotations
 
-from collections.abc import Hashable
+from collections.abc import Hashable, Sequence
 from typing import TYPE_CHECKING, Any, Final
 
 import jax.numpy as jnp
@@ -61,34 +61,53 @@ def in_own_spawn_zone(zone: Any, side: Any, core: State) -> Any:
 
 
 class JaxResupply:
-    """The resupply hook: `delay` seconds between two refreshes of one agent."""
+    """The resupply hook: `delay` seconds between two refreshes of one agent. With `when_missing` an agent asks for
+    one only while it misses health or an explosive of its kit, as a player presses the resupply key: a refresh makes
+    its gun rack again, so an agent that waits in its zone with a full kit is left alone. It then goes after the
+    explosives hook. `who` says for each agent whether it can resupply (default: all)."""
 
-    def __init__(self, delay: float = RESUPPLY_DELAY) -> None:
+    def __init__(
+        self, delay: float = RESUPPLY_DELAY, *, when_missing: bool = False, who: Sequence[bool] | None = None
+    ) -> None:
         if not delay > 0:
             raise ValueError(f"the resupply delay must be positive, not {delay}")
         self.delay = delay
+        self.when_missing = when_missing
+        self.who = who
 
     def trace_key(self) -> Hashable:
-        # The zones and the delay are loop inputs.
-        return ()
+        # The zones, the delay and who resupplies are loop inputs.
+        return (self.when_missing,)
 
     def setup(self, batch: JaxBatch) -> State:
         self._zone, self._side = spawn_zone_table(batch)
         self._delay_ticks = jnp.asarray(max(1, round(self.delay / TICK)), jnp.int32)
         rounds, agents = batch.alive.shape
+        self._who = jnp.ones(agents, bool) if self.who is None else jnp.asarray(self.who, bool)
         batch.state["resupplied"] = np.zeros((rounds, agents), dtype=bool)
         batch.state["in_spawn_zone"] = np.zeros((rounds, agents), dtype=bool)
-        return {"next_tick": np.zeros((rounds, agents), dtype=np.int32)}
+        # Each round reads its own row of the full kits.
+        full = {"full": np.array(batch.state["explosive_count"])} if self.when_missing else {}
+        return {"next_tick": np.zeros((rounds, agents), dtype=np.int32), **full}
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
         inside = in_own_spawn_zone(self._zone, self._side, core)
         live = core["alive"] & ~core["round_over"]
-        now = live & inside & (tick >= own["next_tick"])
+        now = live & self._who & inside & (tick >= own["next_tick"])
+        if self.when_missing:
+            held, full = core["explosive_count"], own["full"]
+            if "kit_explosives" in core:
+                # A drawn kit: every life has its own.
+                full = core["kit_explosives"][:, : held.shape[-1]]
+            missing = (held < full).any(axis=-1)
+            if "health" in core:
+                missing = missing | (core["health"] < FULL_HEALTH)
+            now = now & missing
         next_tick = jnp.where(now, tick + self._delay_ticks, own["next_tick"])
         core = {**core, "resupplied": now, "in_spawn_zone": inside}
         if "health" in core:
             core["health"] = jnp.where(now, jnp.asarray(FULL_HEALTH, core["health"].dtype), core["health"])
-        return core, {"next_tick": next_tick}
+        return core, {**own, "next_tick": next_tick}
 
 
 __all__ = ["RESUPPLY_DELAY", "JaxResupply", "in_own_spawn_zone", "spawn_zone_table"]

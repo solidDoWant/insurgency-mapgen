@@ -29,9 +29,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.jaxscripted import AttackTables
-from mapgen.sim.kitreport import KIT_REPORT_WIDTH
+from mapgen.sim.kitreport import KIT_REPORT_WIDTH, REPORTED_KINDS
 from mapgen.sim.level2env import (
     KNOB_NAMES,
     KNOB_RANGES,
@@ -50,9 +49,11 @@ SLOTS: Final = 8  # candidate areas: the objective's own areas, so 0 is "none" a
 ROUTES: Final = 8
 DELAY_STEP: Final = 1.0  # seconds per start-delay class
 DELAYS: Final = 8
-# None, or one of the kinds the commander can order: the first three of `KINDS` (frag, smoke, launcher). The
-# commander orders no flashbang, so the head keeps its size.
-UTILITIES: Final = 1 + KINDS.index("launcher") + 1
+# The area head has one class more: the place where the side gets new kits (`AttackTables.resupply`).
+RESUPPLY_SLOT: Final = SLOTS + 1
+# None, or a kind the commander can order. An order of a kind that the stage has off or the bot does not carry is
+# masked off when it is given (`Level2Env.set_orders`).
+UTILITIES: Final = 1 + len(REPORTED_KINDS)
 SYNCS: Final = GROUPS + 1
 # The heads in their column order, with the size of each: the one source of the action layout. Encode, decode, the
 # network and the metrics all take a head's column by its name from these.
@@ -62,7 +63,7 @@ WATCHES: Final = 1 + GROUPS + SLOTS
 # network and the metrics all take a head's column by its name from these.
 HEADS: Final = (
     ("group", GROUPS),
-    ("area", SLOTS + 1),
+    ("area", RESUPPLY_SLOT + 1),
     ("route", ROUTES + 1),
     ("goal_kind", GOAL_KINDS),
     ("urgency", len(URGENCIES)),
@@ -91,22 +92,29 @@ ENEMY_TOKEN: Final = 8
 
 
 def token_width(*, kit_stats: bool) -> int:
-    """The width of a token: the base fields, the kit block with `kit_stats`, the two one-hot statuses and the kit
-    report."""
-    return TOKEN + (KIT_WIDTH if kit_stats else 0) + GOAL_STATUSES + UTILITY_STATUSES + KIT_REPORT_WIDTH
+    """The width of a token: the base fields, the kit block with `kit_stats`, the two one-hot statuses, the kit
+    report and the kinds the bot threw since."""
+    return TOKEN + (KIT_WIDTH if kit_stats else 0) + GOAL_STATUSES + UTILITY_STATUSES + KIT_REPORT_WIDTH + len(REPORTED_KINDS)
 
 
-CONTEXT: Final = 6 + len(KNOB_NAMES) + len(SETTING_NAMES)
+CONTEXT: Final = 7 + len(KNOB_NAMES) + len(SETTING_NAMES)
 # The units that one unit of a place input stands for.
 PLACE_SCALE: Final = 4096.0
 _NEG: Final = -1e9
 
 
 class Masks(NamedTuple):
-    """Which classes exist: area slots (R x SLOTS + 1) and routes (R x ROUTES + 1)."""
+    """Which classes exist: area slots (R x SLOTS + 1) and routes (R x ROUTES + 1), and whether the side has a
+    place to resupply (R; None: it has)."""
 
     area: Any
     route: Any
+    resupply: Any = None
+
+    def area_head(self) -> Any:
+        """The classes of the area head: R x RESUPPLY_SLOT + 1."""
+        here = jnp.ones(self.area.shape[0], bool) if self.resupply is None else self.resupply
+        return jnp.concatenate([self.area, here[:, None]], axis=1)
 
 
 class Inputs(NamedTuple):
@@ -142,7 +150,9 @@ class Net(nn.Module):
         logits = []
         for name, size in HEADS:
             out = nn.Dense(size, name=f"head_{name}")(x)
-            if name in ("area", "utility_area"):
+            if name == "area":
+                out = jnp.where(masks.area_head()[:, None, :], out, _NEG)
+            elif name == "utility_area":
                 out = jnp.where(masks.area[:, None, :], out, _NEG)
             elif name == "route":
                 out = jnp.where(masks.route[:, None, :], out, _NEG)
@@ -203,6 +213,8 @@ def features(obs: CommanderObs, limit: float) -> Inputs:
         parts.append(jax.nn.one_hot(obs.utility_status, UTILITY_STATUSES, dtype=jnp.float32))
     if obs.kit_report is not None:
         parts.append(obs.kit_report.astype(jnp.float32))
+    if obs.thrown is not None:
+        parts.append(((obs.thrown[..., None] >> jnp.arange(len(REPORTED_KINDS))) & 1).astype(jnp.float32))
     tokens = jnp.concatenate(parts, axis=-1)
     context = jnp.concatenate(
         [
@@ -212,6 +224,7 @@ def features(obs: CommanderObs, limit: float) -> Inputs:
             obs.objective_progress[:, None],
             obs.counterattack[:, None].astype(jnp.float32),
             obs.side[:, None].astype(jnp.float32),
+            obs.takes_cache[:, None].astype(jnp.float32),
             obs.knobs / _KNOB_SCALES,
             obs.settings / _SETTING_SCALES,
         ],
@@ -220,8 +233,15 @@ def features(obs: CommanderObs, limit: float) -> Inputs:
     return Inputs(tokens, context, _enemy_tokens(obs))
 
 
-def masks_of(tables: AttackTables, stage: Any) -> Masks:
-    """The area slots and routes that exist at each round's objective."""
+def _resupply_area(tables: AttackTables, stage: Any, side: Any) -> Any:
+    """R: where the commanded side (`CommanderObs.side`) resupplies in each round's stage; -1 for nowhere."""
+    if tables.resupply is None:
+        return jnp.full(jnp.shape(stage), -1, jnp.int32)
+    return tables.resupply[stage, jnp.asarray(side, jnp.int32)]
+
+
+def masks_of(tables: AttackTables, stage: Any, side: Any = 0) -> Masks:
+    """The area slots and routes that exist at each round's objective for a commander of `side`."""
     count = tables.zone_counts[stage]
     slots = jnp.arange(SLOTS + 1)[None, :]
     area = (slots == 0) | (slots - 1 < count[:, None])
@@ -232,7 +252,7 @@ def masks_of(tables: AttackTables, stage: Any) -> Masks:
         .set((lengths > 0)[:, :ROUTES])
     )
     route = jnp.concatenate([jnp.ones((lengths.shape[0], 1), bool), padded], axis=1)
-    return Masks(area, route)
+    return Masks(area, route, _resupply_area(tables, stage, side) >= 0)
 
 
 def watch_mask(masks: Masks) -> Any:
@@ -249,12 +269,13 @@ def _slot_of(tables: AttackTables, stage: Any, area: Any) -> Any:
     return jnp.where(hit.any(-1), jnp.argmax(hit, axis=-1) + 1, 0)
 
 
-def encode_orders(orders: Orders, tables: AttackTables, stage: Any) -> Any:
+def encode_orders(orders: Orders, tables: AttackTables, stage: Any, side: Any = 0) -> Any:
     """Orders as class indices (R x P x heads, in the order of `HEADS`); anything outside the vocabulary maps
     to its nearest class."""
+    slot, back = _slot_of(tables, stage, orders.area), _resupply_area(tables, stage, side)[:, None]
     cols = {
         "group": jnp.clip(orders.group, 0, GROUPS - 1),
-        "area": _slot_of(tables, stage, orders.area),
+        "area": jnp.where((slot == 0) & (orders.area == back) & (back >= 0), RESUPPLY_SLOT, slot),
         "route": jnp.clip(orders.route + 1, 0, ROUTES),
         "delay": jnp.clip(jnp.round(orders.start_delay / DELAY_STEP), 0, DELAYS - 1),
         "sync": jnp.clip(orders.sync_with + 1, 0, SYNCS - 1),
@@ -273,8 +294,9 @@ def encode_orders(orders: Orders, tables: AttackTables, stage: Any) -> Any:
     return jnp.stack([cols[name].astype(jnp.int32) for name in HEAD_NAMES], axis=-1)
 
 
-def decode_orders(actions: Any, tables: AttackTables, stage: Any) -> Orders:
-    """The orders of class indices."""
+def decode_orders(actions: Any, tables: AttackTables, stage: Any, side: Any = 0) -> Orders:
+    """The orders of class indices, for a commander of `side`."""
+    back = _resupply_area(tables, stage, side)[:, None]
     zone = tables.zone[stage][:, None, :]
 
     def area_of(slot: Any) -> Any:
@@ -290,7 +312,7 @@ def decode_orders(actions: Any, tables: AttackTables, stage: Any) -> Orders:
 
     shared = (
         head("group").astype(jnp.int32),
-        area_of(head("area")),
+        jnp.where(head("area") == RESUPPLY_SLOT, back, area_of(jnp.where(head("area") <= SLOTS, head("area"), 0))),
         (head("route") - 1).astype(jnp.int32),
     )
     tail = (

@@ -51,8 +51,8 @@ from mapgen.sim import kit_values, weapon_stats
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
 from mapgen.sim.doors import DoorFeatures
-from mapgen.sim.explosive_use import KINDS
-from mapgen.sim.explosives import ExplosiveTables
+from mapgen.sim.explosive_use import FRAG, KINDS, LAUNCHER, PENDING, ExplosiveFeatures, FIRE, GONE_OFF, INCENDIARY
+from mapgen.sim.explosives import ExplosiveTables, build_tables
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, JaxTeam
@@ -65,6 +65,7 @@ from mapgen.sim.jaxlayered import (
 )
 from mapgen.sim.jaxmotor import SLACK, scripted_command
 from mapgen.sim.jaxprotection import JaxSpawnProtection
+from mapgen.sim.jaxresupply import JaxResupply
 from mapgen.sim.jaxscripted import (
     AttackTables,
     attack_tables,
@@ -85,7 +86,7 @@ from mapgen.sim.jaxskills import (
     skills,
 )
 from mapgen.sim.jaxstock import SettingsChoice, stock_defenders, stock_params, stock_state, stock_tables
-from mapgen.sim.kitreport import COMMANDER, KitReports, kit_stats, reported_counts
+from mapgen.sim.kitreport import COMMANDER, REPORTED_KINDS, KitReports, kit_stats, reported_counts
 from mapgen.sim.kits import SECURITY_VEST, attacker_weapons, defender_weapons, insurgent_vest, kit_guns
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD
 from mapgen.sim.level0hook import (
@@ -130,12 +131,19 @@ from mapgen.sim.walks import WalkGraph, walk_graph
 from mapgen.sim.weapon_stats import KIT_WIDTH
 
 # What each agent carries in a stage with explosives: the one fixed kit.
-DEFAULT_KIT: Final = (("frag", 1), ("smoke", 1), ("launcher", 1))
+# A kind that the stage has off is left out.
+DEFAULT_KIT: Final = (("frag", 1), ("smoke", 1), ("launcher", 1), ("fire", 1))
+# The kinds that destroy a cache, in the order the scripted commander uses them, and the nearest it throws them from:
+# half the blast radius of a frag, so the thrower and the bots with it live.
+CACHE_KINDS: Final = (LAUNCHER, FRAG, INCENDIARY, FIRE)
+NEAREST_CACHE_THROW: Final = 375.0
 
 # The level-2 stages of the curriculum. Each turns on only what it teaches.
 # Doors and glass as level 1 has them: no route goes through a pane or a door that no player opens, and a door that a
 # player opens costs its measured time.
 _DOORS: Final = DoorFeatures(doors=True, glass_blocks=True)
+# Only the attackers' explosives and fires destroy a cache, so every stage with one plays them.
+_EXPLOSIVES: Final = ExplosiveFeatures(frag=True, smoke=True, launcher=True, fire=True)
 LEVEL2_STAGES: Final = (
     CurriculumStage(
         "level2-many-v-many-respawns",
@@ -151,11 +159,20 @@ LEVEL2_STAGES: Final = (
     ),
     CurriculumStage(
         "level2-caches",
-        Features(respawns=True, counterattacks=False, objectives="cache", drops=True, doors=_DOORS),
+        Features(
+            respawns=True,
+            counterattacks=False,
+            objectives="cache",
+            drops=True,
+            doors=_DOORS,
+            explosives=_EXPLOSIVES,
+        ),
     ),
     CurriculumStage(
         "level2-counterattacks",
-        Features(respawns=True, counterattacks=True, objectives="all", drops=True, doors=_DOORS),
+        Features(
+            respawns=True, counterattacks=True, objectives="all", drops=True, doors=_DOORS, explosives=_EXPLOSIVES
+        ),
     ),
 )
 
@@ -651,6 +668,11 @@ class CommanderObs(NamedTuple):
     # R x P x `kitreport.KIT_REPORT_WIDTH`: each bot's last delivered `kit` report (`mapgen.sim.kitreport`), zeros
     # before the first; None without the level contract.
     kit_report: Any = None
+    # R x P: the kinds (bit k: `kitreport.REPORTED_KINDS` k) each bot called out as thrown for an order since it last
+    # had its full kit, delayed and lost like `alive`. The `kit` report does not tell a spent item.
+    thrown: Any = None
+    # R: whether the objective is a cache; the commander knows the map.
+    takes_cache: Any = None
     # The known-enemy tokens of the level contract (`sightings.known_enemies`), R x `KNOWN_ENEMY_SLOTS` (position
     # R x slots x 3), newest delivered sighting first: whether the slot holds one, the index of the reporting bot,
     # where it saw the enemy and the seconds since. None when the config's `contract` is off.
@@ -689,6 +711,7 @@ class CommanderChannels(NamedTuple):
     goal_status: Any = None
     utility_status: Any = None
     kit_report: Any = None
+    thrown: Any = None
     # The delivered sighting events as tokens (the `CommanderObs` fields of the same names); None without the level
     # contract.
     known_enemy: Any = None
@@ -703,6 +726,7 @@ class CommanderMap(NamedTuple):
     time: Any
     side: Any
     settings: Any
+    takes_cache: Any
 
 
 class CommanderKnowledge(NamedTuple):
@@ -739,6 +763,8 @@ def observe(knowledge: CommanderKnowledge) -> CommanderObs:
         goal_status=team.goal_status,
         utility_status=team.utility_status,
         kit_report=team.kit_report,
+        thrown=team.thrown,
+        takes_cache=known.takes_cache,
         known_enemy=team.known_enemy,
         known_enemy_reporter=team.known_enemy_reporter,
         known_enemy_position=team.known_enemy_position,
@@ -800,11 +826,41 @@ def _scripted_orders(tables: AttackTables, obs: CommanderObs, params: ScriptedPa
             jnp.full(players, -1, jnp.int32),
         )
 
-    def policy(obs: CommanderObs) -> Orders:
-        players = obs.alive.shape[1]
-        return jax.vmap(lambda k, s, kn: one(k, s, kn, players))(obs.key, obs.stage, obs.knobs)
+    players = obs.alive.shape[1]
+    orders = jax.vmap(lambda k, s, kn: one(k, s, kn, players))(obs.key, obs.stage, obs.knobs)
+    return orders if tables.cache_reach is None else _with_cache_throws(tables, obs, orders)
 
-    return policy(obs)
+
+def _with_cache_throws(tables: AttackTables, obs: CommanderObs, orders: Orders) -> Orders:
+    """`orders` with the scripted way to destroy a cache. A bot that has the cache in reach of an explosive it carries
+    stops there and throws it, the kinds in the order of `CACHE_KINDS`, one at a time. When no living bot carries one
+    any more, all go back for a new kit."""
+    held = obs.kit_report[..., : len(REPORTED_KINDS)] > 0
+    held = held & ~((obs.thrown[..., None] >> jnp.arange(len(REPORTED_KINDS))) & 1).astype(bool)
+    row = jnp.clip(jnp.searchsorted(tables.area_ids, obs.area), 0, tables.area_ids.shape[0] - 1)
+    reach = tables.cache_reach[obs.stage[:, None], row] & (tables.area_ids[row] == obs.area)[..., None]
+    kinds = jnp.asarray(CACHE_KINDS)
+    can = (held & reach)[..., kinds] & obs.alive[..., None]
+    cache = obs.takes_cache[:, None]
+    waits = cache & (obs.utility_status == UTILITY_STATUS_PENDING)
+    throws = cache & can.any(axis=-1) & ~waits
+    left = (held[..., kinds].any(axis=-1) & obs.alive).any(axis=-1, keepdims=True)
+    # Before the first report a bot is not known to hold nothing.
+    told = (obs.kit_report != 0).any(axis=-1).any(axis=-1, keepdims=True)
+    back = tables.resupply[obs.stage, 0][:, None]
+    empty = cache & told & ~left & ~waits & (back >= 0)
+    stops = throws | waits
+    area = jnp.where(stops, obs.area, jnp.where(empty, back, orders.area))
+    goal = jnp.where(stops, GOAL_HOLD, jnp.where(empty, GOAL_MOVE, orders.goal_kind))
+    kind = kinds[jnp.argmax(can, axis=-1)]
+    return orders._replace(
+        area=area.astype(jnp.int32),
+        goal_kind=goal.astype(jnp.int32),
+        route=jnp.where(stops | empty, -1, orders.route).astype(jnp.int32),
+        start_delay=jnp.where(stops, 0.0, orders.start_delay),
+        utility=jnp.where(throws, kind + 1, orders.utility).astype(jnp.int32),
+        utility_area=jnp.where(throws, tables.zone[obs.stage, 0][:, None], orders.utility_area).astype(jnp.int32),
+    )
 
 
 def scripted_commander(
@@ -816,7 +872,8 @@ def scripted_commander(
 
     Bots go in groups of `params.group_size` by player index (at most `max_groups` groups, from the knobs),
     each group on one route picked by the `spread` rule among the first `routes_considered`, leaving
-    `spacing_seconds` apart. Each order is "take X" with urgency 1 and no watch."""
+    `spacing_seconds` apart. Each order is "take X" with urgency 1 and no watch. A cache it destroys with explosives
+    (`_with_cache_throws`) when `tables` are those of an environment that plays them."""
     tables = tables or attack_tables(sim_map, RouteBook(params))
     return lambda obs: _scripted_orders(tables, obs, params)
 
@@ -864,14 +921,15 @@ class RoundState:
 STATE_MAGIC: Final = b"L2RS2\n"
 
 # What a commander's bots report (each R x P, position R x P x 3): alive, sees an enemy, nav area, position, and the
-# goal status and the utility status of the level contract.
-REPORT_FIELDS: Final = ("alive", "sees", "area", "position", "goal_status", "utility_status")
+# goal status and the utility status of the level contract, and the kinds it threw for an order (`CommanderObs.thrown`).
+REPORT_FIELDS: Final = ("alive", "sees", "area", "position", "goal_status", "utility_status", "thrown")
 # The arrays of `REPORT_FIELDS`.
 Report = tuple[np.ndarray[Any, Any], ...]
 # What a side keeps under the level contract to work out its bots' statuses (each R x P): whether the goal has no
 # nav path, the utility order's status, kind, area and the tick it arrived, and (R x P x A) the area where each bot
-# last saw each agent alive, -1 for one it never saw or saw die.
-STATUS_FIELDS: Final = ("blocked", "utility_status", "utility_kind", "utility_area", "utility_since", "known_area")
+# last saw each agent alive, -1 for one it never saw or saw die; and the kinds each bot threw for an order since the tick
+# it last had its full kit, and that tick.
+STATUS_FIELDS: Final = ("blocked", "utility_status", "utility_kind", "utility_area", "utility_since", "known_area", "thrown", "full_since")
 
 
 def _no_status(shape: tuple[int, int], agents: int) -> dict[str, np.ndarray[Any, Any]]:
@@ -883,6 +941,8 @@ def _no_status(shape: tuple[int, int], agents: int) -> dict[str, np.ndarray[Any,
         "utility_kind": np.full(shape, UTILITY_NONE, np.int32),
         "utility_area": np.full(shape, -1, np.int32),
         "utility_since": np.zeros(shape, np.int64),
+        "thrown": np.zeros(shape, np.int32),
+        "full_since": np.zeros(shape, np.int64),
     }
 
 
@@ -918,6 +978,8 @@ class _MapTables:
     tables: AttackTables
     walk: WalkGraph
     walk_seconds: dict[int, np.ndarray[Any, Any]]
+    # The throw and blast tables, built when a stage with explosives first asks for them.
+    explosives: ExplosiveTables | None = None
 
 
 MAP_CACHE_SIZE = 32
@@ -942,6 +1004,55 @@ def _map_tables(sim_map: SimMap, config: Level2Config) -> _MapTables:
             _MAP_TABLES.clear()
         _MAP_TABLES[key] = found
     return found
+
+
+def _map_explosives(shared: _MapTables) -> ExplosiveTables:
+    """The explosive tables of a whole map. Bots throw at the areas a utility order can name (`AttackTables.zone`):
+    a table of every pair of areas would take gigabytes."""
+    if shared.explosives is None:
+        sim = shared.played
+        if sim.bsp_path is None:
+            raise Level2EnvError("a stage with explosives on needs the explosive tables of the map, or a map with a BSP")
+        index = {a.id: i for i, a in enumerate(sim.areas)}
+        zones = np.unique(np.asarray(shared.tables.zone))
+        targets = np.asarray([index[int(a)] for a in zones if a >= 0], np.int64)
+        shared.explosives = build_tables(sim, sim.collision_mesh(), targets=targets)
+    return shared.explosives
+
+
+def _resupply_areas(sim: SimMap) -> np.ndarray[Any, Any]:
+    """`AttackTables.resupply`."""
+    centers = {a.id: np.asarray(a.center) for a in sim.areas}
+    out = np.full((len(sim.stages), 2), -1, np.int32)
+    for s, stage in enumerate(sim.stages):
+        for k, zone in enumerate((stage.attacker_spawn, stage.defender_spawn)):
+            areas = [a for a in zone.nav_areas if a in centers] if zone is not None else []
+            if areas:
+                goal = centers[areas[0]] if stage.objective is None else np.asarray(stage.objective.position)
+                out[s, k] = min(areas, key=lambda a: (float(np.linalg.norm(centers[a] - goal)), a))
+    return out
+
+
+def _cache_reach(sim: SimMap, tables: ExplosiveTables, on: Sequence[bool]) -> np.ndarray[Any, Any]:
+    """`AttackTables.cache_reach`, the areas in ascending id order: a thrown kind reaches the cache's area by the throw
+    table, a launcher round when the areas see each other. Nobody throws from nearer than `NEAREST_CACHE_THROW`."""
+    count = len(sim.areas)
+    order = np.argsort([a.id for a in sim.areas], kind="stable")
+    index = {a.id: i for i, a in enumerate(sim.areas)}
+    centers = np.asarray([a.center for a in sim.areas], np.float64)
+    assert sim.ray_visibility is not None
+    sees = np.unpackbits(np.asarray(sim.ray_visibility), axis=1, count=count).astype(bool)
+    throws = np.unpackbits(np.asarray(tables.throw), axis=1, count=count).astype(bool)
+    out = np.zeros((len(sim.stages), count, len(REPORTED_KINDS)), bool)
+    for s, stage in enumerate(sim.stages):
+        if stage.objective is None or stage.objective.kind != "cache":
+            continue
+        at = index[stage.objective_areas[0]]
+        far = np.linalg.norm(centers - np.asarray(stage.objective.position), axis=1) >= NEAREST_CACHE_THROW
+        for kind in CACHE_KINDS:
+            if kind < len(on) and on[kind]:
+                out[s, :, kind] = (sees if kind == LAUNCHER else throws)[:, at] & far
+    return out[:, order]
 
 
 @on_sim_device
@@ -987,9 +1098,23 @@ class Level2Env:
             AgentSpec(self.defend_team, ((d_areas[i % len(d_areas)],),)) for i in range(config.defenders)
         ]
         self.rules = JaxCheckpointRules(self.sim_map, self.settings)
-        self.tables = shared.tables
         self.explosives = replace(features.explosives, flash=features.flash)
-        self._throws = self._throws_need(explosive_tables)
+        self._throws = any(self.explosives.enabled())
+        self.tables = shared.tables
+        # The areas a grenade can be thrown at; None: every area.
+        self._throw_areas: np.ndarray[Any, Any] | None = None
+        if self._throws:
+            explosive_tables = _map_explosives(shared) if explosive_tables is None else explosive_tables
+            if explosive_tables.targets is not None:
+                self._throw_areas = np.asarray([self.sim_map.areas[int(i)].id for i in explosive_tables.targets])
+            self.tables = shared.tables._replace(
+                resupply=jnp.asarray(_resupply_areas(self.sim_map)),
+                cache_reach=jnp.asarray(_cache_reach(self.sim_map, explosive_tables, self.explosives.enabled())),
+                area_ids=jnp.asarray(sorted(a.id for a in self.sim_map.areas), jnp.int32),
+            )
+        self._is_cache = np.asarray(
+            [st.objective is not None and st.objective.kind == "cache" for st in self.sim_map.stages]
+        )
         self.policies = self._policies(len(agents))
         # Each bot plays a gun of its own (the attackers' slot weapons, the defenders' by their share of kills) with
         # that gun's cycle, magazine and reloads; a shot can hit a teammate.
@@ -1024,7 +1149,7 @@ class Level2Env:
             time_limit=self.rules.time_limit if config.time_limit is None else config.time_limit,
             hooks=(
                 self._motor(hull_field),
-                *self._explosive_hooks(explosive_tables, len(agents)),
+                *self._explosive_hooks(explosive_tables, [a.team for a in agents]),
                 engage,
                 self.rules,
                 JaxSpawnProtection(self.settings),
@@ -1089,7 +1214,7 @@ class Level2Env:
             area = batch_area[:, side.players].astype(np.int32)
             position = np.asarray(state["positions"])[:, side.players]
             self._update_known(side)
-            status = (self._goal_status(side), self._utility_status(side))
+            status = (self._goal_status(side), self._utility_status(side), self._thrown(side))
             report: Report = (alive.copy(), sees.copy(), area.copy(), position.copy(), *status)
             side.snapshots.append((self.time, report))
             if side.sightings is not None:
@@ -1103,13 +1228,6 @@ class Level2Env:
             while len(side.snapshots) > 2 and side.snapshots[1][0] <= horizon:
                 side.snapshots.pop(0)
         self._send_kit_reports()
-
-    def _throws_need(self, explosive_tables: Any) -> bool:
-        """Whether this stage plays explosives; they need the explosive tables of the map."""
-        throws = any(self.explosives.enabled())
-        if throws and explosive_tables is None:
-            raise Level2EnvError("a stage with explosives on needs the explosive tables of the map")
-        return throws
 
     def _start_kit_reports(self) -> None:
         """Each commanded side's `kit` reports, and each bot's engagement and armour class
@@ -1137,6 +1255,10 @@ class Level2Env:
         else:
             counts = np.zeros((rounds, len(self.weapons), len(KINDS)), np.int32)
         for side in self._sides.values():
+            full = (spawned | resupplied)[:, side.players]
+            st = side.status
+            st["thrown"] = np.where(full, 0, st["thrown"]).astype(np.int32)
+            st["full_since"] = np.where(full, self.batch.tick, st["full_since"]).astype(np.int64)
             if side.kit_reports is None:
                 continue
             p = side.players
@@ -1207,6 +1329,20 @@ class Level2Env:
         st["utility_status"] = np.where(pending & late, UTILITY_STATUS_FAILED, st["utility_status"]).astype(np.int32)
         return st["utility_status"].copy()
 
+    def _thrown(self, side: _SideState) -> np.ndarray[Any, Any]:
+        """R x P: `CommanderObs.thrown` now. A bot calls out the item of its last utility order when it throws it."""
+        st = side.status
+        if self._throws:
+            own = self.batch.hook_state[1]
+            slots = np.asarray(own["command_state"]).shape[1] - len(self.batch.team) + side.players
+            state = np.asarray(own["command_state"])[:, slots]
+            kind = np.asarray(own["command_kind"])[:, slots]
+            left = (state == PENDING) | (state == GONE_OFF)
+            since = np.maximum(st["utility_since"], st["full_since"])
+            now = left & (np.asarray(own["command_tick"])[:, slots] >= since) & (kind == st["utility_kind"] - 1)
+            st["thrown"] = np.where(now, st["thrown"] | (1 << np.maximum(kind, 0)), st["thrown"]).astype(np.int32)
+        return st["thrown"].copy()
+
     def _reports(self, side: Side = "attack") -> Report:
         """The commander's picture of its bots (R x P each): losses, sightings, nav area and position, as they were
         `report_delay` seconds ago, where each report is lost with the chance `report_drop` (the commander
@@ -1234,20 +1370,23 @@ class Level2Env:
         )
         return mine.reported
 
-    def _explosive_hooks(self, tables: ExplosiveTables | None, agents: int) -> tuple[JaxExplosives, ...]:
-        """The explosives hook, with the fixed kit for every agent; none when no kind is on."""
+    def _explosive_hooks(self, tables: ExplosiveTables | None, teams: Sequence[int]) -> tuple[Any, ...]:
+        """The explosives hook, with the fixed kit for every agent, and the resupply of what it used; none when no
+        kind is on."""
         if not self._throws or tables is None:
             return ()
-        kit = dict(self.config.kit)
+        kit = {kind: count for kind, count in self.config.kit if kind in self.explosives.kinds()}
         return (
             JaxExplosives(
                 tables,
-                [kit] * agents,
+                [kit] * len(teams),
                 features=self.explosives,
                 policy_throws=True,
                 launcher_spread=INTERIM_LAUNCHER_SPREAD if self.explosives.launcher else None,
                 game_settings=self.settings,
             ),
+            # The game's bots never ask for a resupply: only the bots of a commander, who stand for players, do.
+            JaxResupply(when_missing=True, who=[t == self.attack_team or self._defenders_commanded for t in teams]),
         )
 
     def _motor(self, hull_field: HullField | None) -> Level0Hook:
@@ -1283,7 +1422,8 @@ class Level2Env:
         attack = self.tables
         defend = defend_tables(sim, config.scripted)
         # A bot walks only to an area that is named here: every area an order can name, and where a leave of it goes.
-        zones = np.unique(np.asarray(attack.zone))
+        spawns = np.zeros(0, np.int32) if attack.resupply is None else np.asarray(attack.resupply).ravel()
+        zones = np.unique(np.concatenate([np.asarray(attack.zone).ravel(), spawns]))
         orderable = area_centers(sim)
         outside = np.asarray(_outside(orderable, jnp.asarray(zones[zones >= 0], jnp.int32)))
         named = np.concatenate(
@@ -1357,7 +1497,7 @@ class Level2Env:
         stage = np.asarray(state["stage"], np.int32)
         skill = np.asarray(self.episode.skill, np.float32)
         alive, sees, area, position, *statuses = self._reports(side)
-        goal_status, utility_status = (jnp.asarray(s) for s in statuses) if statuses else (None, None)
+        goal_status, utility_status, thrown = (jnp.asarray(s) for s in statuses)
         queue, tokens = self._sides[side].sightings, None
         if queue is not None:
             # Under the level contract the sighting events replace the latch: a bot sees an enemy when one of its
@@ -1393,6 +1533,7 @@ class Level2Env:
                     goal_status=goal_status,
                     utility_status=utility_status,
                     kit_report=jnp.asarray(self._kit_view(side)),
+                    thrown=thrown,
                     **_token_fields(tokens),
                 ),
                 map=CommanderMap(
@@ -1401,6 +1542,7 @@ class Level2Env:
                     settings=jnp.broadcast_to(
                         jnp.asarray(self.episode.settings_vector(), jnp.float32), (rounds, len(SETTING_NAMES))
                     ),
+                    takes_cache=jnp.asarray(self._is_cache[stage]),
                 ),
                 key=keys,
             )
@@ -1540,17 +1682,20 @@ class Level2Env:
         side: Side = "attack",
     ) -> np.ndarray[Any, Any]:
         """R x P: whether each bot's utility order stands. It stands when the stage has that kind of
-        explosive on, the bot still carries one and the order names an area of the map. With the level contract,
+        explosive on, the bot still carries one and the order names an area of the map (for a grenade, one that the
+        throw tables have a column for). With the level contract,
         "carries one" is what the bot's last delivered `kit` report says, never its true count."""
         allowed = np.zeros(np.shape(utility), dtype=bool)
         if not self._throws:
             return allowed
         on = np.asarray(self.explosives.enabled())
-        kind = np.clip(utility.astype(np.int64) - 1, 0, len(KINDS) - 1)
+        kind = np.clip(utility.astype(np.int64) - 1, 0, len(on) - 1)
         carried = reported_counts(self._kit_view(side))
         held = np.take_along_axis(carried, kind[..., None], axis=2)[..., 0] > 0
         known = np.isin(area, np.asarray(sorted(self._area_index)))
-        stands: np.ndarray[Any, Any] = (utility > UTILITY_NONE) & (utility <= len(KINDS)) & on[kind] & held & known
+        if self._throw_areas is not None:
+            known = known & ((kind == LAUNCHER) | np.isin(area, self._throw_areas))
+        stands: np.ndarray[Any, Any] = (utility > UTILITY_NONE) & (utility <= len(on)) & on[kind] & held & known
         return stands
 
     def _walk_to(self, goal: int) -> np.ndarray[Any, Any]:
