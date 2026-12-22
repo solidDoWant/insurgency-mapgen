@@ -17,7 +17,7 @@ from mapgen.sim.level0env import (
     TARGET,
     Level0Config,
     reset,
-    reset_counted,
+    reset_setups,
     rollout,
     scripted_policy,
     setup_totals,
@@ -28,6 +28,11 @@ from mapgen.sim.ranges import bucket_of
 from mapgen.sim.regions import Region
 
 TOLERANCE = 0.08
+
+
+# Each set of shares, batch, number of areas and sight rule compiles its own draw (about 6 s), so the tests share them.
+SHARES = {"close": 0.5, "mid": 0.3, "long": 0.2}
+LONG = {"close": 0.0, "mid": 0.0, "long": 1.0}
 
 
 def _line(count: int, spacing: float) -> Region:
@@ -53,45 +58,45 @@ def _buckets(state: object) -> list[str | None]:
 
 
 def test_each_bucket_gets_its_share_of_the_targets() -> None:
-    shares = {"close": 0.5, "mid": 0.3, "long": 0.2}
-    state, _ = reset(jax.random.key(1), _config(shares, _line(40, 100.0)))
+    state, _ = reset(jax.random.key(1), _config(SHARES, _line(40, 100.0)))
     found = _buckets(state)
-    for name, share in shares.items():
+    for name, share in SHARES.items():
         assert abs(found.count(name) / len(found) - share) < TOLERANCE, (name, found.count(name))
 
 
 def test_a_share_of_zero_leaves_a_bucket_empty() -> None:
-    state, _ = reset(jax.random.key(2), _config({"close": 0.0, "mid": 0.0, "long": 1.0}, _line(40, 100.0), 200))
+    state, _ = reset(jax.random.key(2), _config(LONG, _line(60, 100.0), 512))
     assert set(_buckets(state)) == {"long"}
 
 
 def test_a_map_without_the_bucket_falls_back_and_counts_it() -> None:
-    config = _config({"close": 0.0, "mid": 0.0, "long": 1.0}, _line(3, 100.0), 64)
-    state, _, setups = reset_counted(jax.random.key(3), config)
+    config = _config(LONG, _line(3, 100.0), 64)
+    state, _ = reset(jax.random.key(3), config)
+    setups = reset_setups(jax.random.key(3), config)
     assert int(np.sum(setups.range_fallbacks)) == 64
     assert set(_buckets(state)) == {"close"}
 
 
 def test_a_map_with_every_bucket_has_no_fallbacks() -> None:
-    config = _config({"close": 0.3, "mid": 0.3, "long": 0.4}, _line(40, 100.0), 64)
-    assert int(np.sum(reset_counted(jax.random.key(3), config)[2].range_fallbacks)) == 0
+    setups = reset_setups(jax.random.key(3), _config(SHARES, _line(40, 100.0)))
+    assert int(np.sum(setups.range_fallbacks)) == 0
 
 
 def test_the_sight_rule_keeps_the_bucket_of_each_episode() -> None:
     config = Level0Config(
         batch=300,
         episode_seconds=1.0,
-        range_shares={"close": 0.0, "mid": 0.0, "long": 1.0},
+        range_shares=LONG,
         terrain_shares={},
         min_sight_share=0.5,
         fixed_maps=(_line(40, 100.0),),
     )
-    state, _, _ = reset_counted(jax.random.key(4), config)
+    state, _ = reset(jax.random.key(4), config)
     assert set(_buckets(state)) == {"long"}
 
 
 def test_the_scripted_policy_plays_the_same_buckets_as_the_reset() -> None:
-    config = _config({"close": 0.5, "mid": 0.3, "long": 0.2}, _line(40, 100.0), 100)
+    config = _config(SHARES, _line(40, 100.0))
     played = rollout(jax.random.key(5), config, scripted_policy)
     _, obs = reset(jax.random.split(jax.random.key(5))[0], config)
     first = played.observations
@@ -105,7 +110,7 @@ def test_the_scripted_policy_plays_the_same_buckets_as_the_reset() -> None:
 
 
 def test_the_same_seed_gives_the_same_bytes() -> None:
-    config = _config({"close": 0.5, "mid": 0.3, "long": 0.2}, _line(40, 100.0), 64)
+    config = _config(SHARES, _line(40, 100.0))
     a = reset(jax.random.key(6), config)[0]
     b = reset(jax.random.key(6), config)[0]
     assert _bytes(a) == _bytes(b)
@@ -123,20 +128,20 @@ def test_no_target_starts_within_the_minimum_separation_in_any_branch() -> None:
         state, _ = reset(jax.random.key(4), _config(shares, _line(60, 20.0), 512))
         assert _start_gaps(state).min() >= MIN_START_SEPARATION, shares
     # The vertical rule and a bucket the map lacks (the fallback) hold the same rule.
-    state, _ = reset(jax.random.key(5), _config({"close": 0.0, "mid": 0.0, "long": 1.0}, _line(60, 20.0), 512))
+    state, _ = reset(jax.random.key(5), _config(LONG, _line(60, 20.0), 512))
     assert _start_gaps(state).min() >= MIN_START_SEPARATION
 
 
 def test_a_map_with_no_area_far_enough_redraws_and_counts_it() -> None:
     config = _config({"close": 1.0, "mid": 0.0, "long": 0.0}, _line(3, 20.0), 32)
-    _, _, setups = reset_counted(jax.random.key(6), config)
+    setups = reset_setups(jax.random.key(6), config)
     assert int(np.sum(setups.separation_redraws)) == 32 * SETUP_ATTEMPTS
     assert int(np.sum(setups.unmet)) == 32
 
 
 def test_fallbacks_are_counted_for_each_bucket() -> None:
-    config = _config({"close": 0.0, "mid": 0.0, "long": 1.0}, _line(3, 100.0), 64)
-    totals = setup_totals(reset_counted(jax.random.key(3), config)[2])
+    config = _config(LONG, _line(3, 100.0), 64)
+    totals = setup_totals(reset_setups(jax.random.key(3), config))
     assert totals["range_episodes_drawn_long"] == 64
     assert totals["range_fallbacks_long"] == 64
     assert totals["range_fallbacks_close"] == 0
