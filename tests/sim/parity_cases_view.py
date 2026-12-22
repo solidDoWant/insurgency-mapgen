@@ -13,7 +13,7 @@ import numpy as np
 
 from mapgen.sim import level0hook, level1env
 from mapgen.sim.jaxbatch import device_tree
-from mapgen.sim.level0hook import DEFAULT_KNOBS
+from mapgen.sim.settings import DEFAULT_KNOBS
 from tests.sim import parity_world as world
 from tests.sim.parity_world import Point
 from tests.sim.test_hull_clip import SPACING
