@@ -7,6 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.hullfield import (
     UNKNOWN_MATERIAL,
     HullField,
@@ -190,6 +191,27 @@ def test_a_field_cut_from_tile_hits_keeps_the_materials() -> None:
     assert built.materials is not None
     assert np.array_equal(cut.materials, built.materials)
     assert int(_walls(cut).material[0]) == WOOD
+
+
+def test_faces_the_hull_falls_through_leave_the_other_faces_their_own_codes() -> None:
+    # The box in the middle of the face list has no hull collision, so the faces after it move up when it goes.
+    falls_through = (40.0, -100.0, 0.0, 48.0, 100.0, 128.0)
+    mesh = _boxes(GROUND, falls_through, NEAR)
+    mesh = CollisionMesh(mesh.vertices, mesh.faces, no_floor_faces=np.repeat([False, True, False], 12))
+    triangles = mesh_triangles(mesh, honour_no_hull=True, materials=np.repeat([EARTH, BRICK, WOOD], 12))
+
+    found = _walls(build_field(triangles, BOX, SPAN))
+
+    assert int(found.held) == 1
+    assert int(found.material[0]) == WOOD
+
+
+@pytest.mark.parametrize(("first", "second"), [(WOOD, BRICK), (BRICK, WOOD)])
+def test_two_tops_at_one_height_give_the_code_of_the_first_face(first: int, second: int) -> None:
+    found = _walls(_build((NEAR, first), (NEAR, second)))
+
+    assert int(found.held) == 1
+    assert int(found.material[0]) == first
 
 
 def test_low_cover_added_to_the_triangles_is_of_unknown_material() -> None:
