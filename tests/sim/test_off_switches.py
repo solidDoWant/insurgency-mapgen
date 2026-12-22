@@ -17,7 +17,7 @@ import pytest
 from mapgen.sim.curriculum_run import environments
 from mapgen.sim.explosive_use import ExplosiveFeatures
 from mapgen.sim.features import ClimbFeatures, CurriculumStage, DoorFeatures, Features
-from mapgen.sim.level1run import settings_of
+from mapgen.sim.level1run import settings_of, stage_mappings
 from mapgen.sim.level2stage import LEVEL2, Level2Environment
 from mapgen.sim.settings import Concealment, Darkness, Glare, PositionNoise
 from mapgen.sim.trainer import read_config
@@ -166,7 +166,7 @@ def _final(level: str, folder: Path) -> dict[str, bool]:
         ]
         return {name: all(s[name] for s in stages) for name in stages[0]}
     if level == "level1":
-        return _settings(settings_of(read_config(TRAINER / "level1.yaml").level1)[0])
+        return _settings(settings_of(stage_mappings(read_config(TRAINER / "level1.yaml").level1)[-1])[0])
     maps = {"level2_train_maps": ("a.bsp",), "level2_holdout_maps": ("b.bsp",)}
     config = read_config(TRAINER / "level2.yaml").model_copy(update=maps)
     return _settings(Level2Environment(config, folder, len(LEVEL2) - 1).env)

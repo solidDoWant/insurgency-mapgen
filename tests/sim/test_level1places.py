@@ -20,7 +20,7 @@ from mapgen.sim.level1progress import play_round_set, progress_under_fire
 from mapgen.sim.level1route import GOAL, SAFE_HEIGHT, play_case, route_choice
 from mapgen.sim.level1trainer import default_net, initial_params, policy_factory
 from mapgen.sim.settings import ROUND_SERVER
-from tests.sim.test_final_configs import TRAINER, read_config, settings_of
+from tests.sim.test_final_configs import TRAINER, read_config, settings_of, stage_mappings
 from tests.sim.test_level1trainer import LEVEL1, _sim, _tables
 
 pytestmark = pytest.mark.xdist_group("level1trainer")
@@ -36,7 +36,9 @@ CONFIG = replace(
 )
 # Every field of the observation that has a row per player is on here. Only its first observation is read: a played
 # round of it costs 4 GB of compiled programs. `test_config_traces.py` runs the whole exam with it, without compiling.
-FINAL = replace(settings_of(read_config(TRAINER / "level1.yaml").level1)[0], rounds=2, episode_seconds=2.0)
+FINAL = replace(
+    settings_of(stage_mappings(read_config(TRAINER / "level1.yaml").level1)[-1])[0], rounds=2, episode_seconds=2.0
+)
 
 
 def _tables_for(_map: Any) -> Any:

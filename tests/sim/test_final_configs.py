@@ -10,8 +10,10 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import explosives
-from mapgen.sim.level1run import settings_of
+from mapgen.sim import explosives, level1run
+from mapgen.sim.curriculum import LEVEL1
+from mapgen.sim.curriculum_run import environments
+from mapgen.sim.level1run import settings_of, stage_mappings
 from mapgen.sim.level1trainer import Level1TrainConfig, train
 from mapgen.sim.level2pin import Level2PinError
 from mapgen.sim.level2stage import LEVEL2, Level2Environment
@@ -25,9 +27,43 @@ BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_c
 MESH = CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int))
 
 
+class _MapsAskedFor(Exception):
+    """The start got as far as it can without maps."""
+
+
+@pytest.mark.parametrize("name", sorted(p.name for p in TRAINER.glob("*.yaml") if p.name != "sweep_space.yaml"))
+def test_a_shipped_configuration_starts(name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every check that a run makes before it reads its maps lets the file through."""
+    config = read_config(TRAINER / name)
+    if config.curriculum != "level1":
+        maps = {"level2_train_maps": ("a.bsp",), "level2_holdout_maps": ("b.bsp",)}
+        assert environments(config.model_copy(update=maps if config.curriculum == "level2" else {}), tmp_path)
+        return
+
+    def no_maps(*_: object) -> None:
+        raise _MapsAskedFor
+
+    monkeypatch.setattr(level1run, "training_sources", no_maps)
+    with pytest.raises(_MapsAskedFor):
+        level1run.train_level1(tmp_path / "run", config=TRAINER / name)
+    for stage in stage_mappings(config.level1):
+        _, trainer = settings_of(stage)
+        assert trainer.critic_warmup_iterations < trainer.iterations
+
+
+def test_the_level1_run_goes_through_the_curriculum_and_fills_every_player_row() -> None:
+    level1 = read_config(TRAINER / "level1.yaml").level1
+    configs = [settings_of(m)[0] for m in stage_mappings(level1)]
+    # `read_config` has checked that each stage can take over the network of the one before it.
+    assert [c.stage for c in configs] == [d.stage for d in LEVEL1]
+    team, enemies = configs[-1].team_sizes()
+    assert team - 1 >= configs[-1].player_slots > 0
+    assert enemies >= configs[-1].player_slots
+
+
 def test_the_level1_run_trains_with_every_switch_on() -> None:
     """One PPO step of the last stage, over the scripted level 0."""
-    level1, _ = settings_of(read_config(TRAINER / "level1.yaml").level1)
+    level1, _ = settings_of(stage_mappings(read_config(TRAINER / "level1.yaml").level1)[-1])
     noise = level1.position_noise
     assert noise is not None
     assert None not in (noise.concealment, level1.low_light, noise.glare, level1.health_noise)

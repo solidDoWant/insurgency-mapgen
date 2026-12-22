@@ -1,13 +1,16 @@
-# The level-1 run with every rule of the game that is built: its last stage. Copy this file into an empty run folder as
-# `config.yaml`, and add `region_files` (or `corpus`) and `level1.level0`, the level-0 checkpoint
-# (docs/admin/level1-training.md). Without `level1.level0` the scripted level 0 plays under it.
+# The level-1 run: its four stages in one chain, each from the network of the one before it. The last stage plays every rule
+# of the game that is built, and so do its exams. Copy this file into an empty run folder as `config.yaml`, and add
+# `region_files` (or `corpus`) and `level1.level0`, the level-0 checkpoint (docs/admin/level1-training.md). Without
+# `level1.level0` the scripted level 0 plays under it.
 #
-# The exams of the run play these switches too. An earlier stage of the curriculum may leave rules out; to train one, set
-# `stage` and take out what the stage does not have (`fire_rows` needs the fire of the last stage).
+# The keys above `stages` hold for every stage. What changes an input of the network (`player_slots`, `heads`, the rows
+# and the noise) must stay there: a stage takes over the network only when its inputs are the same. A rule that an
+# earlier stage does not have, such as fire, leaves its rows empty there.
 curriculum: level1
 region_count: 64
 level1:
-  stage: level1-4-many-v-many-fire
+  # The network reads its 8 nearest known teammates and the 8 enemies seen last, in every stage and at every team size.
+  player_slots: 8
   area_rows: 6
   kit_stats: true
   # Every life of a bot has a kit drawn from the live theater (`drawn_kits`, on in a combat run), with the armour in it. A
@@ -31,6 +34,22 @@ level1:
   fire_rows: true
   # The scoreboard and the kill feed.
   team_counts: true
-  iterations: 2000
   episodes_per_iteration: 16
   checkpoint_every: 50
+  # The iterations of each stage and the team sizes of the two middle stages are chosen, not measured.
+  stages:
+    - stage: level1-1-one-v-one
+      iterations: 1000
+    - stage: level1-2-many-v-many
+      learners: 3
+      opponents_count: 3
+      iterations: 1000
+    - stage: level1-3-many-v-many-respawns
+      learners: 6
+      opponents_count: 6
+      iterations: 1000
+    # Nine a side fill all 8 rows of teammates and of enemies. A row that is empty in the whole training never learns.
+    - stage: level1-4-many-v-many-fire
+      learners: 9
+      opponents_count: 9
+      iterations: 2000
