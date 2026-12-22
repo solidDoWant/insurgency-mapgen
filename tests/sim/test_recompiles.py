@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import jax.numpy as jnp
 import numpy as np
 
@@ -9,6 +11,7 @@ from mapgen.sim.jaxcache import drain_compiles
 from mapgen.sim.jaxscripted import AttackTables
 from mapgen.sim.level2env import KNOB_NAMES, SETTING_NAMES, CommanderObs, scripted_commander
 from mapgen.sim.level2stage import scripted_defend_commander
+from mapgen.sim.routes import DEFAULT_PARAMS
 from mapgen.sim.screen import load_sim_map
 from tests.sim.test_level2stage import FIXTURE
 
@@ -47,13 +50,16 @@ def test_each_scripted_commander_compiles_once_for_tables_of_one_shape() -> None
     sim = load_sim_map(FIXTURE / "fixture_checkpoint.bsp")
     obs = _obs()
     obs = obs._replace(key=jnp.asarray(np.zeros((2, 2), np.uint32)))
-    commanders = [lambda t: scripted_commander(sim, tables=t), scripted_defend_commander]
-    for make in commanders:
-        make(_tables(2))(obs)
-        drain_compiles()
-        make(_tables(2))(obs)
-        make(_tables(2)._replace(zone=jnp.ones((2, 2), jnp.int32)))(obs)
-        assert drain_compiles() == {}, make
+    scripted_commander(sim, tables=_tables(2))(obs)
+    drain_compiles()
+    scripted_commander(sim, tables=_tables(2))(obs)
+    scripted_commander(sim, tables=_tables(2)._replace(zone=jnp.ones((2, 2), jnp.int32)))(obs)
+    assert drain_compiles() == {}
+    scripted_defend_commander(sim)(obs)
+    drain_compiles()
+    scripted_defend_commander(sim)(obs)
+    scripted_defend_commander(sim, replace(DEFAULT_PARAMS, rotate_seconds=10.0))(obs)
+    assert drain_compiles() == {}
 
 
 def test_a_level0_reset_draws_the_same_episodes_and_compiles_once_per_configuration() -> None:

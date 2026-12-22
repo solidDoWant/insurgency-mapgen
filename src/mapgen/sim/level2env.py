@@ -82,7 +82,7 @@ from mapgen.sim.jaxskills import (
     skill_state,
     skills,
 )
-from mapgen.sim.jaxstock import stock_defenders, stock_params, stock_state, stock_tables
+from mapgen.sim.jaxstock import STOCK_VALUES, StockValues, stock_defenders, stock_state, stock_tables
 from mapgen.sim.kitreport import COMMANDER, KitReports, kit_stats, reported_counts
 from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD
@@ -286,9 +286,10 @@ class Level2Config:
     # (and `opponent_commanded` off) the defenders are the scripted layered policy.
     learner: Side = "attack"
     opponent_commanded: bool = False
-    # The uncommanded defenders are the stock-defender policy at its calibration values, not the layered
-    # scripted defenders. Only for an attack learner against defenders no commander leads.
+    # The uncommanded defenders are the stock-defender policy at `stock_values`, not the layered scripted defenders.
+    # Only for an attack learner against defenders no commander leads.
     stock_defenders: bool = False
+    stock_values: StockValues = STOCK_VALUES
     # The commander also sees the recent fire its bots perceived, per area (`CommanderObs.recent_fire`). Off
     # leaves the observation and every output as they were.
     recent_fire: bool = False
@@ -1292,7 +1293,7 @@ class Level2Env:
             layered_defenders(defend, looks), defend_init, layered_params(config.scripted, SkillParams())
         )
         if self.config.stock_defenders:
-            scripted = JaxTeam(stock_defenders(stock_tables(sim)), stock_state, stock_params())
+            scripted = JaxTeam(stock_defenders(stock_tables(sim)), stock_state, self.config.stock_values.params())
         teams = {self.attack_team: commanded, self.defend_team: commanded if self._defenders_commanded else scripted}
         return JaxPolicies(
             sim, teams, sorted({int(a) for a in named if a >= 0}), fire_perception=True, recent_fire=config.recent_fire

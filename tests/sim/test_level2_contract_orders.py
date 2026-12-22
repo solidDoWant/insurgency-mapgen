@@ -185,7 +185,7 @@ def test_the_contract_warm_start_attack_is_take_with_urgency_one_and_no_watch() 
 def test_the_contract_warm_start_defence_holds_with_urgency_half_and_takes_back_in_a_counterattack() -> None:
     env = Level2Env(_sim(), CONFIG, 4)
     obs = env.observation()
-    defend = scripted_defend_commander(env.tables)
+    defend = scripted_defend_commander(env.sim_map)
     held = defend(obs)
     assert (np.asarray(held.goal_kind) == GOAL_HOLD).all()
     assert (np.asarray(held.urgency) == 0.5).all()

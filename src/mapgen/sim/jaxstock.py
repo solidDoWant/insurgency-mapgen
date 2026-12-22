@@ -34,7 +34,7 @@ import functools
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any, Final, NamedTuple
 
 import jax
@@ -80,11 +80,28 @@ class StockParams(NamedTuple):
     calm_seconds: Any
 
 
+@dataclass(frozen=True)
+class StockValues:
+    """The numbers of the stock defenders that training and the exams play. They are placeholders: no fit of them to the
+    game is kept, so a win against them says nothing about the game's own bots yet."""
+
+    hold_scale: float = 1000.0
+    hold_seconds: float = 30.0
+    hunt_chance: float = 0.3
+    calm_seconds: float = DEFAULT_PARAMS.calm_seconds
+
+    def params(self) -> StockParams:
+        return stock_params(self.hold_scale, self.hold_seconds, self.hunt_chance, self.calm_seconds)
+
+
+STOCK_VALUES: Final = StockValues()
+
+
 def stock_params(
-    hold_scale: float = 1000.0,
-    hold_seconds: float = 30.0,
-    hunt_chance: float = 0.3,
-    calm_seconds: float = DEFAULT_PARAMS.calm_seconds,
+    hold_scale: float = STOCK_VALUES.hold_scale,
+    hold_seconds: float = STOCK_VALUES.hold_seconds,
+    hunt_chance: float = STOCK_VALUES.hunt_chance,
+    calm_seconds: float = STOCK_VALUES.calm_seconds,
 ) -> StockParams:
     """The pytree form of the stock-defender parameters."""
     return StockParams(
