@@ -5,12 +5,15 @@ from __future__ import annotations
 import itertools
 from typing import Any
 
+import numpy as np
 import pytest
 
+from mapgen.sim import grenadeenv
 from mapgen.sim.explosives import throw_speed
 from mapgen.sim.grenade_reaction import measure
 from mapgen.sim.movement import RUN_SPEED
 from mapgen_trace.v2 import HumanTrace, parse_v2
+from tests.sim.test_degenerate_policies import _blast_points, _throws
 
 RATE = 16
 THROWER = "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"
@@ -101,3 +104,17 @@ def test_a_person_already_running_away_at_the_landing_is_not_reacting() -> None:
     result = measure([_trace([_walker(VICTIM, 2, 200.0, leaves_at=0.0)])])
     assert result["reaction_seconds"] == {"n": 0}
     assert result["unanswered"] == 0
+
+
+def test_a_target_leaves_a_grenade_after_the_reaction_time_of_people(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The median time after which people move off a grenade near them, in 752 recorded rounds.
+    people = 1.02
+    episode, config = _throws()
+    action = grenadeenv.aimed(episode, 11)
+    with monkeypatch.context() as never:
+        never.setattr(grenadeenv, "REACTION_SECONDS", 1e9)
+        blast = _blast_points(episode, action, config)
+    # A target on the blast point: its distance from the blast is only what it ran.
+    ran = grenadeenv.throw(episode._replace(target=blast), action, config)
+    assert np.any(ran.dwell > people)
+    np.testing.assert_allclose(ran.error, RUN_SPEED * np.maximum(ran.dwell - people, 0.0), rtol=1e-6, atol=1e-3)
