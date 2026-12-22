@@ -25,6 +25,7 @@ from mapgen.sim import (
 from mapgen.sim.jaxmotor import NO_PRIMITIVE
 from mapgen.sim.level0env import KNOBS, TARGET, Observation, level0_input
 from mapgen.sim.movementstage import MovementEnvironment
+from mapgen.sim.skillstage import SkillEnvironment
 from mapgen.sim.trainer import features, positional_bits, read_config, to_intent
 
 GATE_CONFIG = Path(__file__).parents[2] / "trainer" / "config.yaml"
@@ -240,6 +241,8 @@ def test_every_stage_of_the_gate_run_is_judged_against_such_a_reference(
         played: list[Any] = []
         if isinstance(env, MovementEnvironment):
             played.append(env.trainer._teacher)
+        elif isinstance(env, SkillEnvironment):
+            played.append(env.skill.reference)
         else:
             throws = isinstance(env, grenadestage.GrenadeEnvironment)
             score, nothing = ("_table", ({"return": np.zeros(2)}, {})) if throws else ("_score", {})

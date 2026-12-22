@@ -19,7 +19,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import aimexam, curriculum_run, grenadeenv, level0env, movementexam, positionalexam
+from mapgen.sim import aimexam, curriculum_run, grenadeenv, level0env, movementexam, positionalexam, skillexam
 from mapgen.sim.curriculum import (
     CURRICULUM,
     FALL_HEALTH_CASES,
@@ -33,6 +33,7 @@ from mapgen.sim.jaxmotor import NO_PRIMITIVE
 from mapgen.sim.level0env import Observation
 from mapgen.sim.level2stage import LEVEL2
 from mapgen.sim.regions import Region
+from mapgen.sim.skillstage import SkillEnvironment
 from mapgen.sim.trainer import TrainConfig, read_config
 from tests.sim.level0_shared import quick_compiles
 from tests.sim.test_grenadeexam import FLOOR, WALL, _config
@@ -128,7 +129,9 @@ def _movement_maps() -> tuple[Region, ...]:
     beside = _line("beside a drop", [0.0] * 5)
     beside.centers[2][2] = 250.0
     beside = replace(beside, edge_kinds={**beside.edge_kinds, (2, 3): "drop"})
-    return (*_maps(), _line("damaging drop", [-250.0] * 5, "drop"), beside)
+    # Few episodes are left for flat ground when each other kind takes its share, so more maps than one have it.
+    level = (_line(f"level {i}", [0.0] * 5) for i in range(6))
+    return (*_maps(), _line("damaging drop", [-250.0] * 5, "drop"), beside, *level)
 
 
 def _shooting_maps() -> tuple[Any, ...]:
@@ -140,15 +143,37 @@ def _shooting_maps() -> tuple[Any, ...]:
 
 
 def _some_bots_fall(play: Any) -> Any:
-    """`play` with falls that no player here has on level ground: half of the bots, each losing its own health."""
+    """`play` with falls that no player here has on level ground: every bot loses a health of its own."""
     rng = np.random.default_rng(0)
 
     def played(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
-        falls = [(fell, float(fell * rng.uniform(1.0, 90.0))) for fell in rng.random(1000) < 0.5]
-        episodes = play(*args, **kwargs)
-        return [{**e, "fell": bool(f), "fall_lost": lost} for e, (f, lost) in zip(episodes, falls, strict=False)]
+        return [{**e, "fell": True, "fall_lost": float(rng.uniform(1.0, 90.0))} for e in play(*args, **kwargs)]
 
     return played
+
+
+def _some_games_have_falls(numbers: Any) -> Any:
+    """The numbers of a walking exam with falls that no player here has on level ground."""
+    rng = np.random.default_rng(0)
+
+    def played(*args: Any) -> dict[str, Any]:
+        found = numbers(*args)
+        size = found["fall_health"].size
+        return {**found, "fall_health": rng.uniform(1.0, 90.0, size) * (rng.random(size) < 0.5)}
+
+    return played
+
+
+def _turns_by_height(obs: Observation, reference: Any) -> Any:
+    """Turns as `reference` onto three in four points above it, one in four below it and no level one."""
+    intents = reference(obs, KEY)
+    assert obs.order is not None
+    rise = obs.order.aim_point[:, 2] - obs.position[:, 2]
+    way = jnp.linalg.norm(obs.order.aim_point[:, :2] - obs.position[:, :2], axis=-1)
+    level = jnp.abs(rise) <= jnp.tan(jnp.radians(skillexam.LEVEL_SLOPE)) * way
+    fourth = jnp.arange(rise.shape[0]) % 4 == 0
+    obeys = ~level & ((rise > 0.0) ^ fourth)
+    return intents._replace(view_change=jnp.where(obeys[:, None], intents.view_change, 0.0))
 
 
 def _exams(name: str, folder: Path, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
@@ -168,15 +193,33 @@ def _exams(name: str, folder: Path, monkeypatch: pytest.MonkeyPatch) -> list[dic
 
     def exam(player: Player) -> dict[str, Any]:
         monkeypatch.setattr(env.trainer, "_intent", lambda _params, obs: player(obs))
+        if isinstance(env, SkillEnvironment):
+            # Its games are compiled for the player they are given.
+            monkeypatch.setattr(env, "_act", lambda _params, obs: player(obs))
         with quick_compiles():
             return dict(env.exam(state))
 
+    if isinstance(env, SkillEnvironment):
+        maps = _movement_maps() if env.trainer.config.stage == "movement" else _shooting_maps()
+        env.train_config = replace(env.train_config, fixed_maps=maps)
+        good = exam(lambda obs: env.skill.reference(obs, KEY))
+        if env.skill.name == "turn":
+            return [good, exam(lambda obs: _turns_by_height(obs, env.skill.reference))]
+        exams = [good, exam(_careless)]
+        if env.trainer.config.stage != "movement":
+            return exams
+        monkeypatch.setitem(skillexam._NUMBERS, env.skill.name, _some_games_have_falls(skillexam._move))
+        return [*exams, exam(_careless)]
     if "movement" not in name:
         env.train_config = replace(env.train_config, fixed_maps=_shooting_maps())
         return [exam(_ordered), exam(_careless)]
-    maps, sit = _movement_maps(), movementexam.sit
+    maps, sit = _movement_maps(), movementexam.sit_episodes
     env.trainer.env = replace(env.trainer.env, fixed_maps=maps)
-    monkeypatch.setattr(movementexam, "sit", lambda *args, **kwargs: sit(*args, maps=maps, **kwargs))
+    monkeypatch.setattr(
+        movementexam,
+        "sit_episodes",
+        lambda policy, config, seed, _maps=None, **kwargs: sit(policy, config, seed, maps, **kwargs),
+    )
     exams = [exam(_ordered), exam(_careless)]
     monkeypatch.setattr(movementexam, "play", _some_bots_fall(movementexam.play))
     return [*exams, exam(_ordered)]

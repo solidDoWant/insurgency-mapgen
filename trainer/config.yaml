@@ -5,7 +5,8 @@
 # RTX 4090 that is 14.8 iterations per second, so the movement stage's PPO part takes about 6 minutes of device
 # time. The trainer prints its own rate to standard error.
 #
-# The run goes through the sub-stages that have an environment: movement (ppo_iterations steps at most),
+# The run goes through the sub-stages that have an environment: the walking and ladder skills (skill_iterations steps
+# at most each), movement (ppo_iterations), the turn, static-fire and track skills (skill_iterations each),
 # then aim (aim_iterations steps at most), then move-and-shoot (shoot_iterations), positional (positional_iterations) and grenades (grenade_iterations). A stage must pass its exam to hand over to the next; it stops before
 # the first sub-stage with no environment yet, and the same command continues from there later.
 seed: 1
@@ -21,12 +22,16 @@ weapon_draw: true
 senses: true
 # Bots fall and lose health. With `orders` the network does not read its health: level 0 under level 1 has none.
 falling: true
+# The ladder skill is a stage of its own, on ladder micro-maps: the stock maps have no ladder. The network reads the
+# next link of its order.
+ladder_training: true
 # A mix of rifle and launcher episodes in the aim and move-and-shoot stages (docs/dev/sim-trainer.md). Off here: it
 # changes the network input, and level 1 cannot pin a network with the launcher input yet. To train it, uncomment:
 # launcher_mix: [weapon_m203_he+underbarrel_m203_he, weapon_rpg7]
 # launcher_share: 0.25
 ppo_iterations: 5000
 # The stage caps are safety limits: a stage normally ends when its held-out exam stops improving.
+skill_iterations: 5000
 aim_iterations: 10000
 shoot_iterations: 10000
 positional_iterations: 10000

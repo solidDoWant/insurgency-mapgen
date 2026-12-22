@@ -1,12 +1,12 @@
 """`mapgen sim train` for a config that names a curriculum: the level-0 sub-stages in order, in one run folder.
 
-The stage environments that exist are looked up by stage name: movement (`mapgen.sim.movementstage`), aim
-(`mapgen.sim.aimstage`), move-and-shoot (`mapgen.sim.shootstage`), positional (`mapgen.sim.positionalstage`) and
-grenades (`mapgen.sim.grenadestage`). The run
-stops before the first stage with no environment and says so; the same command continues from there once the
-environment exists. Every environment gets the whole config, so its `corpus` (or region files) reaches all of them.
-The stage caps come from the config: movement takes `ppo_iterations` steps at most, aim takes
-`aim_iterations`, grenades take `grenade_iterations` and move-and-shoot takes `shoot_iterations`.
+The stage environments that exist are looked up by stage name: the skills (`mapgen.sim.skillstage`), movement
+(`mapgen.sim.movementstage`), aim (`mapgen.sim.aimstage`), move-and-shoot (`mapgen.sim.shootstage`), positional
+(`mapgen.sim.positionalstage`) and grenades (`mapgen.sim.grenadestage`). The run stops before the first stage with no
+environment and says so; the same command continues from there once the environment exists. Every environment gets the
+whole config, so its `corpus` (or region files) reaches all of them. The stage caps come from the config: a skill
+takes `skill_iterations` steps at most, movement `ppo_iterations`, aim takes `aim_iterations`, grenades take
+`grenade_iterations` and move-and-shoot takes `shoot_iterations`.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from mapgen.sim.curriculum import (
     CURRICULUM,
     LEVEL0_AIM,
     LEVEL0_GRENADES,
+    LEVEL0_LADDERS,
     LEVEL0_MOVE_AND_SHOOT,
     LEVEL0_MOVEMENT,
     LEVEL0_POSITIONAL,
@@ -39,6 +40,8 @@ from mapgen.sim.level2stage import LEVEL2, Level2Environment
 from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.positionalstage import PositionalEnvironment
 from mapgen.sim.shootstage import MoveAndShootEnvironment
+from mapgen.sim.skillsources import LEVEL0_SOURCES
+from mapgen.sim.skillstage import SkillEnvironment
 from mapgen.sim.trainer import TrainConfig, TrainerError, prepare_run, read_config, write_run_info
 
 PID_NAME = "train.pid"
@@ -49,6 +52,7 @@ def stages_for(config: TrainConfig) -> tuple[StageDeclaration, ...]:
     if config.curriculum == "level2":
         return tuple(replace(s, step_cap=config.level2_iterations) for s in LEVEL2)
     caps = {
+        **dict.fromkeys(skill_stages(), config.skill_iterations),
         LEVEL0_MOVEMENT.name: config.steps,
         LEVEL0_AIM.name: config.aim_iterations,
         LEVEL0_GRENADES.name: config.grenade_iterations,
@@ -59,8 +63,15 @@ def stages_for(config: TrainConfig) -> tuple[StageDeclaration, ...]:
         LEVEL0_MOVEMENT.name: movement_stage(config.ladder_training, config.falling),
         LEVEL0_MOVE_AND_SHOOT.name: move_and_shoot_stage(config.orders),
     }
-    stages = (by_config.get(s.name, s) for s in CURRICULUM)
+    # Without ladder training the network does not read its next link, so there is no ladder to learn.
+    skipped = set() if config.ladder_training else {LEVEL0_LADDERS.name}
+    stages = (by_config.get(s.name, s) for s in CURRICULUM if s.name not in skipped)
     return tuple(replace(s, step_cap=caps.get(s.name, s.step_cap)) for s in stages)
+
+
+def skill_stages() -> dict[str, str]:
+    """The curriculum stage of each skill that has one, and the skill's name."""
+    return {s.stage: s.name for s in LEVEL0_SOURCES if s.kind == "skill" and s.stage is not None}
 
 
 # The flat terrain kind is the smallest share of the movement hold-out (about 7% on the stock maps), and a rate rule
@@ -93,6 +104,7 @@ def environments(config: TrainConfig, run_dir: Path) -> dict[str, StageEnvironme
     if config.region_cache is None:  # one folder under the runs' parent folder, shared by every run there
         config = config.model_copy(update={"region_cache": str(shared_region_cache(run_dir))})
     return {
+        **{stage: SkillEnvironment(config, name) for stage, name in skill_stages().items()},
         LEVEL0_MOVEMENT.name: MovementEnvironment(config, run_dir),
         LEVEL0_AIM.name: AimEnvironment(config),
         LEVEL0_GRENADES.name: GrenadeEnvironment(config),

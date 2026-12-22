@@ -1,7 +1,7 @@
 """The level-0 skill stages: one thing to learn each, played on the level-0 environment.
 
-A `Skill` says how its episodes are placed, which order they give and which outcomes they pay; `draw` places a batch
-of them and `play` runs a policy on it and gives each episode's exam numbers.
+A `Skill` says how its episodes are placed, which order they give, which outcomes they pay and which scripted bot its
+exam compares the learner with. `draw` places a batch of them. `mapgen.sim.skillstage` trains and examines them.
 """
 
 from __future__ import annotations
@@ -13,10 +13,11 @@ from typing import Any, Final
 import jax
 import jax.numpy as jnp
 
-from mapgen.sim import bullet_damage, level0env
-from mapgen.sim.curriculum import MOVEMENT_REWARD
+from mapgen.sim import bullet_damage, level0env, level0reference
+from mapgen.sim.curriculum import LEVEL0_LADDERS, LEVEL0_WALK, MOVEMENT_REWARD, TRACK_RANGES, WALK_KINDS
 from mapgen.sim.jaxmotor import look_at
-from mapgen.sim.level0env import LEARNER, TARGET, Level0Config, Level0State, Observation
+from mapgen.sim.level0env import LEARNER, TARGET, Level0Config, Level0State, Observation, Policy
+from mapgen.sim.level0exam import exam_config
 from mapgen.sim.micromaps import LADDER_SIZES
 
 # How far to the side of the target the bot of an easy episode looks at the start (degrees).
@@ -94,6 +95,12 @@ class Skill:
     seconds: float
     easy_share: float = 0.5
     config: Mapping[str, Any] = field(default_factory=dict)
+    # What the training stage and its exam change beyond `config`, which the learnability probe leaves out.
+    stage_config: Mapping[str, Any] = field(default_factory=dict)
+    # The scripted bot the exam compares the learner with, a policy of `mapgen.sim.level0reference`.
+    reference: Policy = level0reference.walks
+    # The exam plays this many times the configured exam episodes (a skill examined by terrain kind needs more).
+    exam_batches: int = 1
     setup: Callable[[Level0State, jax.Array], Level0State] | None = None
     valid: Callable[[Level0State], jax.Array] | None = None
 
@@ -109,6 +116,17 @@ class Skill:
             **self.config,
         )
 
+    def stage_environment(self, base: Level0Config) -> Level0Config:
+        """`environment` as the skill's training stage plays it. `base` holds the run's maps and switches; the
+        skill's own small maps are for a run without regions."""
+        return replace(self.environment(base), **self.stage_config)
+
+    def exam_environment(self, training: Level0Config, episodes: int, *, holdout: bool) -> Level0Config:
+        """The configuration of the skill's exam from `training` (`stage_environment`): no easy episode, and on the
+        hold-out maps when `holdout`."""
+        config = exam_config(training, "mixed", episodes * self.exam_batches)
+        return replace(config, easy_share=0.0, holdout=holdout)
+
 
 SKILLS: Final[dict[str, Skill]] = {
     s.name: s
@@ -120,6 +138,12 @@ SKILLS: Final[dict[str, Skill]] = {
             measure=reached,
             seconds=4.0,
             config={"with_target": False, "end_at_goal": True},
+            stage_config={
+                "stage": LEVEL0_WALK.stage,
+                "follow_up_share": 0.25,
+                "terrain_shares": dict.fromkeys(WALK_KINDS, 1.0 / len(WALK_KINDS)),
+            },
+            exam_batches=len(WALK_KINDS),
         ),
         Skill(
             name="ladders",
@@ -134,6 +158,7 @@ SKILLS: Final[dict[str, Skill]] = {
                 "map_sizes": {"ladder": LADDER_SIZES},
                 "terrain_shares": {"ladder": 1.0},
             },
+            stage_config={"stage": LEVEL0_LADDERS.stage},
         ),
         Skill(
             name="turn",
@@ -141,6 +166,7 @@ SKILLS: Final[dict[str, Skill]] = {
             rewards={"on_point": 1.0, "time": 0.2},
             measure=reached,
             seconds=level0env.TURN_SECONDS,
+            reference=level0reference.walks_and_shoots,
             config={"with_target": False, "end_at_goal": True},
         ),
         Skill(
@@ -152,16 +178,19 @@ SKILLS: Final[dict[str, Skill]] = {
             config={"guns": "full", "target_health": True, "end_at_goal": False},
             setup=_still_target,
             valid=_seen_at_start,
+            reference=level0reference.walks_and_shoots,
         ),
         Skill(
             name="track",
             order_stage="track",
+            stage_config={"range_shares": dict.fromkeys(TRACK_RANGES, 1.0 / len(TRACK_RANGES))},
             rewards={"hit": 1.0},
             measure=followed,
             seconds=3.0,
             config={"guns": "full", "target_health": True, "end_at_goal": False},
             setup=_facing,
             valid=_seen_at_start,
+            reference=level0reference.walks_and_shoots,
         ),
     )
 }

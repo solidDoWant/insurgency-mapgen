@@ -24,9 +24,14 @@ from typing import Final, Literal
 from mapgen.sim.curriculum import (
     LEVEL0_AIM,
     LEVEL0_GRENADES,
+    LEVEL0_LADDERS,
     LEVEL0_MOVE_AND_SHOOT,
     LEVEL0_MOVEMENT,
     LEVEL0_POSITIONAL,
+    LEVEL0_STATIC_FIRE,
+    LEVEL0_TRACK,
+    LEVEL0_TURN,
+    LEVEL0_WALK,
     OUTCOME_TERMS,
 )
 
@@ -64,13 +69,12 @@ _MOVE: Final = ("goal", "time", "fall")
 _DAMAGE: Final = ("hit",)
 
 LEVEL0_SOURCES: Final[tuple[SkillSource, ...]] = (
-    SkillSource("walk", "skill", "movement", _MOVE, None),
-    SkillSource("ladders", "skill", "movement", _MOVE, None),
+    SkillSource("walk", "skill", "movement", _MOVE, LEVEL0_WALK.name),
+    SkillSource("ladders", "skill", "movement", _MOVE, LEVEL0_LADDERS.name),
     SkillSource("movement", "aggregate", "movement", _MOVE, LEVEL0_MOVEMENT.name, ("walk", "ladders")),
-    # Its outcome (the view on the ordered point, paid once) has no reward term yet.
-    SkillSource("turn", "skill", "aim", (), None),
-    SkillSource("static-fire", "skill", "aim", _DAMAGE, None),
-    SkillSource("track", "skill", "aim", _DAMAGE, None),
+    SkillSource("turn", "skill", "aim", ("on_point", "time"), LEVEL0_TURN.name),
+    SkillSource("static-fire", "skill", "aim", (*_DAMAGE, "against_order"), LEVEL0_STATIC_FIRE.name),
+    SkillSource("track", "skill", "aim", _DAMAGE, LEVEL0_TRACK.name),
     SkillSource("aim", "aggregate", "aim", _DAMAGE, LEVEL0_AIM.name, ("turn", "static-fire", "track")),
     SkillSource(
         "move-and-shoot",
@@ -113,7 +117,12 @@ def rehearsed_sources(
 
 # The source each PPO stage of `trainer.stage_start` trains, by the stage's short name.
 TRAINER_STAGE_SOURCES: Final = {
+    "walk": "walk",
+    "ladders": "ladders",
     "movement": "movement",
+    "turn": "turn",
+    "static-fire": "static-fire",
+    "track": "track",
     "aim": "aim",
     "shoot": "move-and-shoot",
     "positional": "positional",
