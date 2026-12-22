@@ -3015,7 +3015,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         lowering["kick_ahead"] = level0recoil.kick_before_shot(_recoil_table_of(state), state.recoil)
     if before.bipod_stance is not None and applied.bipod is not None:
         # Only a weapon with a bipod takes the order: going prone deploys with no test of the surface.
-        applied = applied._replace(bipod=applied.bipod & _recoil_table_of(state).has_bipod)
+        applied = applied._replace(bipod=applied.bipod & _recoil_table_of(state).has_bipod.astype(jnp.bool_))
     if before.bipod_stance is not None:
         lowering["bipod_surface"] = _bipod_surface(state, before, applied.prone)
         lowering["bipod_seconds"] = _recoil_table_of(state).bipod_seconds
