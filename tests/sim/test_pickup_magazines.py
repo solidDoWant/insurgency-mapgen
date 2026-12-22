@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim.guns import Gun, stat_row, takes_magazines_of
-from mapgen.sim.jaxdrops import drop_on_death, no_items, pickup_taking
+from mapgen.sim.jaxdrops import drop_on_death, no_items, pickup_taking, plain_rules
 from mapgen.sim.jaxguns import gun_state, gun_tables
 
 GOLDEN = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text(encoding="utf-8"))
@@ -29,7 +29,7 @@ def _spares_after(picked: Gun, carried: Gun) -> tuple[Any, Any]:
     items, g, held = drop_on_death(no_items(), g, jnp.zeros(2, jnp.int32), at, dead)
     _, g, _, _ = pickup_taking(
         items, g, held, at, eyes=at + jnp.asarray([0.0, 0.0, 64.0]), views=view, alive=alive, want=alive,
-        draw=tables.draw, fits=tables.fits,
+        draw=tables.draw, rules=plain_rules(len(guns), 2, tables.fits),
     )  # fmt: skip
     assert int(g["kit"][1]) == 0
     return before, np.asarray(g["mags"])[1]

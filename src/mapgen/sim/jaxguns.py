@@ -351,6 +351,46 @@ def switch_guns(
     }
 
 
+def gun_list(catalogue: GunTables, rows: Any, *, racking: bool) -> dict[str, Any]:
+    """The list of the guns that each agent carries (`rows`: ... x G catalogue rows, -1 for an empty place), every gun
+    full, and the gun in hand: the first one of the list. The kit gives the order: the slots in the engine's order, so
+    a kit with no primary starts with its first secondary in hand.
+
+    ``list_kit`` holds the row of each gun, also of the one in hand. The other ``list_`` fields are the ammunition of
+    the guns that are put away; those of the gun in hand are ``clip``, ``mags``, ``estimate`` and ``racked``, and its
+    place is ``hand``."""
+    rows = jnp.asarray(rows, jnp.int32)
+    t = agent_tables(catalogue, jnp.maximum(rows, 0))
+    return {
+        "list_kit": rows,
+        "list_clip": t.start_rounds,
+        "list_mags": t.start_mags,
+        "list_estimate": t.start_rounds.astype(jnp.float32),
+        "list_racked": jnp.full(rows.shape, not racking),
+        "hand": jnp.argmax(rows >= 0, axis=-1).astype(jnp.int32),
+    }
+
+
+def _at(values: Any, place: Any) -> Any:
+    """The entry `place` (A) of each agent's list `values` (A x G x ...)."""
+    return jax.vmap(lambda row, k: row[k])(values, place)
+
+
+def _put(values: Any, place: Any, new: Any, who: Any) -> Any:
+    """`values` (A x G x ...) with `new` (A x ...) at the entry `place` of the agents in `who`."""
+    return jax.vmap(lambda row, k, v, on: row.at[k].set(jnp.where(on, v, row[k])))(values, place, new, who)
+
+
+_STOWED: Final = ("clip", "mags", "estimate", "racked")
+
+
+def put_away(g: dict[str, Any], who: Any) -> dict[str, Any]:
+    """The gun state with the gun in hand of the agents in `who` written back to its place in the list.
+    A gun put away has had its first draw, so it racks no more."""
+    held = {**g, "racked": g["racked"] | who} if "racked" in g else g
+    return {**g, **{f"list_{n}": _put(g[f"list_{n}"], g["hand"], held[n], who) for n in _STOWED if n in g}}
+
+
 def _take_magazine(t: GunTables, g: dict[str, Any], done: Any) -> dict[str, Any]:
     """Finish the magazine reloads in `done`: the chosen magazine goes in, the old one to the end of the list."""
     mags, clip = g["mags"], g["clip"]
@@ -679,10 +719,12 @@ __all__ = [
     "agent_tables",
     "capacity",
     "cone_closeness",
+    "gun_list",
     "gun_state",
     "gun_tables",
     "gun_tick",
     "magazines_carried",
+    "put_away",
     "racking_now",
     "restock_secondary",
     "spare_loads",
