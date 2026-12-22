@@ -24,7 +24,7 @@ from mapgen.sim.curriculum import (
     ExamRule,
     StageDeclaration,
 )
-from mapgen.sim.grenadeenv import Action, Episode, scripted_policy
+from mapgen.sim.grenadeenv import GRENADES, OVER, Action, Episode, scripted_policy
 from mapgen.sim.jaxmotor import NO_PRIMITIVE
 from mapgen.sim.level0env import Observation
 from mapgen.sim.regions import Region
@@ -110,7 +110,16 @@ def _unsteady_thrower() -> grenadeenv.Policy:
     def thrower(ep: Episode, seed: int) -> Action:
         action = scripted_policy(ep, seed)
         cook = np.where(np.arange(len(action.cook)) % 2, action.cook, 0.0)
-        return action._replace(yaw=action.yaw + rng.normal(0.0, 1.0, action.yaw.shape), cook=cook)
+        # The reference throws a flash over cover on the high arc, whose burst is never near the target. A lower arc
+        # over this wall bursts near it, so half of these throws take one.
+        low = (ep.grenade == GRENADES.index("flash")) & (ep.geometry == OVER) & (rng.random(action.yaw.shape) < 0.5)
+        far = np.asarray(ep.distance) > 800.0
+        return Action(
+            np.where(low, 0.0, action.yaw + rng.normal(0.0, 1.0, action.yaw.shape)),
+            np.where(low, np.where(far, 0.61, 0.73), action.pitch),
+            np.where(low, ~far, action.underhand),
+            np.where(low, 0.0, cook),
+        )
 
     return thrower
 

@@ -21,7 +21,7 @@ from mapgen.sim.regions import Region, RegionSource
 from mapgen.sim.trainer import TrainConfig
 from tests.sim.test_regions import _line
 
-# A flash over cover goes off in the air, so no thrower succeeds and only its distance gates.
+# The scripted thrower's flash over cover goes off high in the air and never succeeds, so only its distance gates.
 THROW_RULES = {f"{n}_{k}" for n in ("success", "error") for k in curriculum.THROW_KINDS} - {"success_flash_over"}
 FRAG, SMOKE, FLASH = (grenadeenv.GRENADES.index(kind) for kind in ("frag", "smoke", "flash"))
 
@@ -324,6 +324,18 @@ def test_a_flash_thrown_over_cover_goes_off_in_the_air_and_still_blinds() -> Non
     rules = {r.metric for r in curriculum.LEVEL0_GRENADES.rules}
     assert "error_flash_over" in rules
     assert "success_flash_over" not in rules
+
+
+@pytest.mark.parametrize(("here", "pitch", "underhand"), [(0, 0.61, False), (1, 0.73, True)])
+def test_a_flash_on_a_lower_arc_over_cover_goes_off_near_the_target_and_succeeds(
+    here: int, pitch: float, underhand: bool
+) -> None:
+    config = _config(FLOOR, WALL)
+    ep = _episode(config, OVER, here, 2, FLASH)
+    high = grenadeenv.throw(ep, grenadestage.reference_thrower(ep, 0), config)
+    lower = grenadeenv.throw(ep, _action(pitch, underhand=underhand), config)
+    assert bool(lower.success[0])
+    assert float(lower.reward[0]) > float(high.reward[0]) + 0.1
 
 
 def test_a_flash_throw_succeeds_when_it_blinds_the_target() -> None:

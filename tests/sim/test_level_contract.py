@@ -157,10 +157,12 @@ def test_a_utility_order_reaches_level_one_and_is_thrown_and_reported_done() -> 
     env.set_orders(_hold_with_utility(env, _throwable(env, reach=True)))
     env.tick()
     assert (_utility_status(env) == UTILITY_STATUS_PENDING).all()
+    # The press takes the smoke. It counts here and not at the end: the throwers stand in their spawn zone, where a
+    # resupply may give it back.
+    assert (np.asarray(env.batch.hook_state[1]["count"])[:, :3, smokes] == before - 1).all()
     for _ in range(round(UTILITY_DEADLINE / TICK)):
         env.tick()
     assert (_utility_status(env) == UTILITY_STATUS_DONE).all()
-    assert (np.asarray(env.batch.hook_state[1]["count"])[:, :3, smokes] == before - 1).all()
 
 
 def test_a_utility_order_with_no_item_held_fails() -> None:
