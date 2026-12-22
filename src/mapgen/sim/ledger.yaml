@@ -464,7 +464,7 @@ rows:
     value: "0.05 s. The view of people is 0.20 to 0.24 s behind a crossing enemy, and the server takes 0.18 to 0.19 s of that back when it checks a hit. The rest is 0.02 s (95% range over map runs 0.00 to 0.04) by a line and 0.05 s (0.04 to 0.07) by the median."
     implemented_at: [mapgen.sim.settings.Level0Knobs]
     engine_check: tests/sim/test_measured_human_limits.py::test_a_bot_aims_as_far_behind_a_crossing_target_as_people_do
-    parity_case: unguarded
+    parity_case: tracking_lag
     used_by: [level0, level1]
     owner: "#50: measured from the recorded rounds, as the owner chose (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   # Sight, visibility and sound.
@@ -686,7 +686,7 @@ rows:
     value: "Other players get the `.Single` sound at 94 dB (measured in the engine for five guns), and `.SingleSilenced` at 90 dB with a silencer (sound scripts). The server sends a shot to every player, so the range is where the gain of the client (static read of its engine library, default settings) falls to 0.01: 8090 and 7195 units. The 0.01 is a choice: it is the level at which the client itself fades a sound out. A wall between the ear and the shooter takes 2.7 dB (7485 and 6610 units). It is played where the exact eye line (without the sight grid: the area table) is blocked. In the client glass also counts as a wall for sound, and in the simulator only what blocks sight does. Two guns have a level of their own, silenced or not (`guns.QUIET_SHOT_DB`): the asval at 60 dB (measured, 1800 units) and the `weapon_mp5a4` with `weapon_mod_mp5sd6`, which names the same sound (theater). No TUG 3.9 silencer sets a spread, recoil or damage key. Stock bots hear a silenced shot inside `bot_hearing_silenced_weapon_sound_reduction` (default 0.35) of the class radius (static read of `CINSNextBotManager::OnWeaponFired`), played in `mapgen.sim.jaxstock` (row `stock_bot.hearing`). The level 0 weapon draw holds no silencers, because level 0 has no hearing."
     implemented_at: [mapgen.sim.fireperception.shot_level]
     engine_check: tests/sim/test_batch_fire_perception.py::test_a_silenced_shot_is_not_heard_where_a_loud_one_is
-    parity_case: unguarded
+    parity_case: silencer
     used_by: [level1, level2]
     owner: "#4506"
   - id: sound.footsteps
@@ -971,7 +971,7 @@ rows:
     value: "ends of `SETTING_RANGES` are model choices, except where a stock server value is cited. Reinforcement waves and the chance of a counterattack have no range: the engine sets them (`round.no_waves`, `round.counterattack`)"
     implemented_at: [mapgen.sim.settings.SETTING_RANGES]
     engine_check: none
-    parity_case: unguarded
+    parity_case: settings_drawn
     used_by: [level1, level2]
     owner: "#50: signed as a model choice"
   # Latency and perception.
@@ -1054,7 +1054,7 @@ rows:
     value: "The last 4 impacts of the last 5 s, each with its age, kind and place, never the shooter. An impact is seen inside a view of 90 degrees, when walls, the eye line and smoke leave the line to it open. `position_noise` gives the error of the place and the time. At levels 1 and 2 a round still lands on its target, also when it misses."
     implemented_at: [mapgen.sim.fireperception.observe_fire]
     engine_check: none
-    parity_case: unguarded
+    parity_case: seen_impacts
     used_by: [level1, level2]
     owner: "#4272: where a missed round ends"
   - id: perception.tracers
@@ -1716,7 +1716,7 @@ rows:
     value: "skill knob `w42.armour_misread` (the chance at 2,000 units, default 0.5). 0 up to 300 units, then a straight line to 2,000. A recorded round has no sign of what a player thinks an enemy wears."
     implemented_at: [mapgen.sim.level0loadout.misread_shift]
     engine_check: none
-    parity_case: unguarded
+    parity_case: armour_misread
     used_by: [level0, level1]
     switch: {level0: armour_seen, level1: armour_classes}
     owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
@@ -2354,7 +2354,7 @@ rows:
     value: "static read of `CINSWeapon::CanBipod` with the theater `bipod_height` 10, `bipod_length` 26, sway fractions 0.25 (radius) and 0.5 (speed) and the weapon's `RecoilBipodFracByWeight`. A move, a stance change or a switch to the second gun folds it. A prone bot cannot move while it fires. With the bipod down the view stops 45 degrees each way from the yaw of the deploy, and at 20 degrees up and 35 down (`bipod_yaw_limit`, `bipod_pitch_min`, `bipod_pitch_max`; a static read of the client library). Only the client keeps these limits, so the game would let a puppet turn past them. The top of the ledge is between 20 units under the crouched and 14 under the standing eye: the trace down is a box with half a side of 4 units, played along the middle line. The eye goes to 14 units above the ledge in at most 0.25 s (`CINSWeapon::ToggleBipod`); hits and speeds still go by the stance. When the bipod comes up, the eye goes back at the speed of standing up, which is not read. The upgrades `underbarrel_bipod` (18 guns) and `underbarrel_bipodbar` work as a built-in bipod with the times of their own gun. Not modelled: view pitch and surface normal in the test, the reload animations of a deployed gun (at most 0.4 s from the played ones). The gun fires no round while the bipod goes down or comes up: `CINSWeapon::ToggleBipod` sets the next attack to the end of the animation (m249 1.34 s both ways, rpk 1.50 and 1.94, mg42 1.98 and 1.59, from the view models). Measured for the m249, prone: the first round leaves 1.34 s after the bipod starts down, and 1.34 s after the player gets up from it. The rate of fire with the bipod down is the same. The sway fraction is a function only: no round reads sway. `level1` plays it through a level 0: its bipod head gives the order, open only with a bipod weapon in hand, and level 0 trains with it in a quarter of the episodes of a stage that fires. While the order stands, a bot that is not prone stays where its bipod is down or can go down (`level0order.held_by_bipod`), because a step folds it."
     implemented_at: [mapgen.sim.bipod.deploy]
     engine_check: tests/sim/test_bipod.py::test_a_bot_ordered_at_a_ledge_deploys_and_sways_less_only_at_the_right_height
-    parity_case: unguarded
+    parity_case: bipod
     used_by: [level0, level1]
     owner: "#4027"
   - id: resupply.ammo_caches

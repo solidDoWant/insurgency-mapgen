@@ -362,6 +362,7 @@
   "tests/sim/test_orderbridge.py": 6.78,
   "tests/sim/test_parity_guard.py": 167.96,
   "tests/sim/test_parity_moves.py": 277.63,
+  "tests/sim/test_parity_cases_perception.py": 150.0,
   "tests/sim/test_parity_puppets.py": 127.15,
   "tests/sim/test_parity_sight.py": 180.77,
   "tests/sim/test_pellets.py": 122.27,
