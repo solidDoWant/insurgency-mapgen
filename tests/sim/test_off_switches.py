@@ -102,7 +102,6 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
             "stage.features.aimed_zoom",
         ),
         "the trainer and the exam set it for each game": ("opponent_commanded", "stock_defenders"),
-        "open: the C4 and the IED": ("stage.features.explosives.c4",),
         "open: the slide": ("stage.features.slide",),
     },
 }
