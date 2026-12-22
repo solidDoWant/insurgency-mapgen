@@ -167,12 +167,21 @@ def test_the_blasts_of_the_other_team_are_no_friendly_damage() -> None:
     assert _play(_scene(landed_ago=2), LEARNER_TEAM, 3)["friendly_damage"] == 0.0
 
 
-@pytest.mark.parametrize("kind", [SMOKE, FIRE, INCENDIARY])
-def test_smoke_and_fire_throws_are_no_blast_throws(kind: int) -> None:
-    report = _play(_scene(landed_ago=2, kind=kind), OPPONENT_TEAM, 3)
+def test_a_smoke_throw_is_no_blast_throw() -> None:
+    report = _play(_scene(landed_ago=2, kind=SMOKE), OPPONENT_TEAM, 3)
     assert report["throws"] == 0
     assert report["friendly_damage"] == 0.0
     assert report["friendly_damage_per_throw"] is None
+
+
+@pytest.mark.parametrize("kind", [FIRE, INCENDIARY])
+def test_a_fire_throw_is_a_blast_throw_by_the_hit_it_does_as_it_goes_off(kind: int) -> None:
+    env = _scene(landed_ago=2, kind=kind)
+    report = _play(env, OPPONENT_TEAM, 3)
+    assert report["throws"] == env.config.rounds
+    # Opponent 3 stands on it. The fire that burns after the hit is no friendly damage.
+    assert report["friendly_damage"] is not None
+    assert 0.0 < report["friendly_damage"] <= _lost(env, 3) + 1e-2
 
 
 def _burn_scene(
