@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from tests.sim.handover_sequence import HandOver
+from tests.sim.handover_sequence import HandOver, part
 
 
 class TestMovementStages(HandOver):
-    NAMES = ("walk", "ladders", "movement")
+    NAMES = part("movement")

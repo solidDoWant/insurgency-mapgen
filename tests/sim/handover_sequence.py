@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import gc
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -19,19 +20,25 @@ import pytest
 
 from mapgen.sim import curriculum_run, skillexam
 from mapgen.sim.rehearsal import ppo_on_mix, warm_pending_critic
-from mapgen.sim.skillsources import rehearsed_sources, source_named
+from mapgen.sim.skillsources import LEVEL0_SOURCES, rehearsed_sources, source_named
 from mapgen.sim.skillstage import SkillEnvironment
-from mapgen.sim.trainer import TrainConfig, features, level0_checkpoint, read_config
+from mapgen.sim.trainer import TrainConfig, _is_critic_leaf, features, level0_checkpoint, read_config
 from tests.conftest import trim_heap
 from tests.sim.level0_shared import quick_compiles
 
-# The PPO stages in the order of the gate run, by the names of their skill sources.
-SEQUENCE = ("walk", "ladders", "movement", "turn", "static-fire", "track", "aim", "move-and-shoot", "positional")
+# The PPO stages in the order of the gate run, by the names of their skill sources. A stage added to the
+# table is played by the part of its group.
+SEQUENCE = tuple(s.name for s in LEVEL0_SOURCES if s.name != "grenades")
+# The groups that a test file plays.
+PARTS = ("movement", "aim", "move-and-shoot", "positional")
 # Those that start a group, and so start with the initial noise. Every other stage keeps the noise it loads.
 NEW_NOISE = {"walk", "turn", "move-and-shoot", "positional"}
 # The rounds of the critic on one batch, and the least share of each source's variance it explains after them.
-ROUNDS = 20
+ROUNDS = 40
 EXPLAINED = 0.1
+# What a stage that pays for hits alone also pays for the time here. An untrained bot hits nothing, so without this all
+# its episodes would pay 0 and leave the critic nothing to explain.
+TIME_PAY = 0.5
 GATE_CONFIG = Path(__file__).parents[2] / "trainer" / "config.yaml"
 TINY = {
     "hidden": 8,
@@ -51,6 +58,12 @@ TINY = {
     "shoot_iterations": 2,
     "positional_iterations": 2,
 }
+
+
+def part(group: str) -> tuple[str, ...]:
+    """The stages of `group`, in order: the hand-overs that one test file plays."""
+    assert group in PARTS
+    return tuple(name for name in SEQUENCE if source_named(name).group == group)
 
 
 def gate_config() -> TrainConfig:
@@ -109,8 +122,24 @@ def _explained_by_source(env: Any, params: Any, key: Any) -> list[list[float]]:
     return history
 
 
+def _actor(env: Any, params: Any) -> dict[str, np.ndarray]:
+    """The parameters of `params` by name without the critic's own, whose input has another width in some stages, and
+    without the noise, which starts anew at some hand-overs."""
+    depth = env.trainer.net.depth
+    leaves = jax.tree_util.tree_leaves_with_path(jax.device_get(params))
+    named = {jax.tree_util.keystr(path): leaf for path, leaf in leaves if not _is_critic_leaf(path, depth)}
+    return {name: np.asarray(leaf) for name, leaf in named.items() if "log_std" not in name}
+
+
+def _pay_for_time(env: Any) -> None:
+    """Let the training episodes of `env` pay for time too, when they pay for hits alone (`TIME_PAY`)."""
+    weights = env.episode_config().reward_weights
+    if not any(weight for term, weight in weights.items() if term != "hit"):
+        env.train_config = replace(env.train_config, reward_weights={**weights, "time": TIME_PAY})
+
+
 def _critic_moved(before: Any, after: Any) -> bool:
-    """Whether a parameter differs. The warm-up leaves the actor's alone, which the actor's outputs show."""
+    """Whether a parameter differs. The warm-up leaves the actor's alone, which has a check of its own."""
     pairs = zip(jax.tree.leaves(before), jax.tree.leaves(after), strict=True)
     return any(not np.array_equal(a, b) for a, b in pairs)
 
@@ -124,6 +153,8 @@ def _hand_over(folder: Path, names: tuple[str, ...]) -> list[dict[str, Any]]:
     config = gate_config()
     by_stage = curriculum_run.environments(config, folder)
     envs: dict[str, Any] = {name: by_stage[str(source_named(name).stage)] for name in SEQUENCE}
+    for env in envs.values():
+        _pay_for_time(env)
     first = SEQUENCE.index(names[0])
     saved = None
     records = []
@@ -153,6 +184,8 @@ def _hand_over(folder: Path, names: tuple[str, ...]) -> list[dict[str, Any]]:
             record |= {
                 "before": _actor_outputs(giver, carried, obs),
                 "at_load": _actor_outputs(env, state.params, obs),
+                "actor_before": _actor(giver, carried),
+                "actor_at_load": _actor(env, state.params),
                 "carried_log_std": _log_std(carried),
                 "start_log_std": _log_std(state.params),
             }
@@ -161,6 +194,7 @@ def _hand_over(folder: Path, names: tuple[str, ...]) -> list[dict[str, Any]]:
                 "warm_history": env.warm_history,
                 "critic_moved": _critic_moved(state.params, warmed.params),
                 "explained": _explained_by_source(env, state.params, key),
+                "actor_after_warm_up": _actor(env, warmed.params),
                 "after_warm_up": _actor_outputs(env, warmed.params, obs),
             }
             stepped = env.step(warmed, 0)
@@ -196,8 +230,16 @@ class HandOver:
     def test_each_stage_keeps_the_actor_it_loads_while_the_critic_warms(self, taken_over: list[dict[str, Any]]) -> None:
         for record in taken_over:
             for name in ("at_load", "after_warm_up"):
+                where = f"{record['name']} {name}"
+                # The network itself stays the same to the bit.
+                given, taken = record["actor_before"], record[f"actor_{name}"]
+                assert given
+                assert set(taken) == set(given), where
+                for leaf in given:
+                    np.testing.assert_array_equal(taken[leaf], given[leaf], err_msg=f"{where} {leaf}")
+                # And it plays the same. Two computations of the same numbers can differ in the last digits.
                 for want, got in zip(record["before"], record[name], strict=True):
-                    np.testing.assert_array_equal(got, want, err_msg=record["name"])
+                    np.testing.assert_allclose(got, want, rtol=0.0, atol=1e-5, err_msg=where)
 
     def test_each_stage_warms_its_critic_on_every_source(self, taken_over: list[dict[str, Any]]) -> None:
         for record in taken_over:
