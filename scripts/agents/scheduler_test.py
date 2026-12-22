@@ -28,6 +28,10 @@ sys.dont_write_bytecode = True  # no __pycache__ in the checkout
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import scheduler as s  # noqa: E402
 
+# A poll must never call the real build service: a test that needs one sets a stand-in.
+os.environ.pop("MAPGEN_BUILD_URL", None)
+os.environ.pop("MAPGEN_BUILD_TOKEN", None)
+
 CFG = s.deep_merge(s.DEFAULT_CONFIG, {})
 # The pr-reviewer stage is off by default; these tests cover its routing.
 REVIEWED = s.deep_merge(CFG, {"reviews": True})

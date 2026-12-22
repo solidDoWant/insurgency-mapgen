@@ -1160,6 +1160,71 @@ def test_an_engine_check_is_stored_started_and_serves_its_results_but_not_the_ma
     asyncio.run(go())
 
 
+def test_a_gate_timeout_is_recorded_on_its_engine_check_and_listed_until_the_build_is_pruned(tmp_path: Path) -> None:
+    record = {"pull_request": 4075, "commit": "ab" * 20}
+
+    async def go() -> None:
+        async with gateway(tmp_path) as (http, client):
+            resp = await http.get("/gate-timeouts", headers=AUTH)
+            assert (resp.status, (await resp.json())["builds"]) == (200, [])
+            ids = []
+            for _ in range(3):
+                sent = await http.post("/engine-checks", data=make_tar(engine_check_files()), headers=AUTH)
+                ids.append((await sent.json())["build_id"])
+                await finished(http, client, ids[-1])
+            for build_id in (ids[1], ids[0]):
+                resp = await http.post(f"/builds/{build_id}/gate-timeout", json=record, headers=AUTH)
+                assert resp.status == 200, await resp.text()
+            resp = await http.get("/gate-timeouts", headers=AUTH)
+            assert (await resp.json())["builds"] == [{"build_id": b, **record} for b in sorted(ids[:2])]
+            assert (await http.get("/gate-timeouts")).status == 401
+            prune_builds(tmp_path, datetime.now(UTC) + timedelta(days=15))
+            resp = await http.get("/gate-timeouts", headers=AUTH)
+            assert (await resp.json())["builds"] == []
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"",
+        b"[]",
+        b'{"pull_request": 1}',
+        b'{"pull_request": 0, "commit": "%s"}' % (b"a" * 40),
+        b'{"pull_request": "1", "commit": "%s"}' % (b"a" * 40),
+        b'{"pull_request": 1, "commit": "%s"}' % (b"a" * 39),
+        b'{"pull_request": 1, "commit": "%s"}' % (b"a" * 41),
+        b'{"pull_request": 1, "commit": "%s\\n"}' % (b"a" * 40),
+        b'{"pull_request": 1, "commit": "--upload-pack=x"}',
+        b'{"pull_request": 1, "commit": "%s", "x": 1}' % (b"a" * 40),
+    ],
+)
+def test_a_gate_timeout_that_names_no_pull_request_and_commit_is_refused(tmp_path: Path, body: bytes) -> None:
+    async def go() -> None:
+        async with gateway(tmp_path) as (http, _client):
+            sent = await http.post("/engine-checks", data=make_tar(engine_check_files()), headers=AUTH)
+            build_id = (await sent.json())["build_id"]
+            resp = await http.post(f"/builds/{build_id}/gate-timeout", data=body, headers=AUTH)
+            assert resp.status == 400, await resp.text()
+            assert (await (await http.get("/gate-timeouts", headers=AUTH)).json())["builds"] == []
+
+    asyncio.run(go())
+
+
+def test_a_gate_timeout_is_refused_for_a_build_that_is_no_engine_check(tmp_path: Path) -> None:
+    record = {"pull_request": 1, "commit": "a" * 40}
+
+    async def go() -> None:
+        async with gateway(tmp_path) as (http, _client):
+            sent = await http.post("/builds", data=make_tar(good_files()), headers=AUTH)
+            for build_id in ((await sent.json())["build_id"], f"build-{ULID()}"):
+                resp = await http.post(f"/builds/{build_id}/gate-timeout", json=record, headers=AUTH)
+                assert resp.status == 404
+
+    asyncio.run(go())
+
+
 def test_an_engine_check_with_a_failed_run_fails_and_names_the_run(tmp_path: Path) -> None:
     async def go() -> None:
         async with gateway(tmp_path) as (http, client):

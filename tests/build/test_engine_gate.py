@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml  # type: ignore[import-untyped]
 
 from mapgen.build import engine_gate
 from mapgen.build.engine_check import AIM_RANGE_DISTANCES, AIM_RANGE_SEED, aim_range_document, draw_aim_offsets
@@ -20,7 +21,7 @@ from mapgen.build.engine_gate import EXIT_QUEUED, QUEUED_MARK, is_renovate, main
 from mapgen.build.gateway import UploadError, read_engine_check_upload
 from mapgen.build.plugin_source import source_sha256
 from mapgen.build.puppet_level0 import AimErrors
-from mapgen.build.remote import BuildQueuedError, Gateway, RemoteBuildError
+from mapgen.build.remote import BuildQueuedError, Gateway, RemoteBuildError, TransientGatewayError
 
 REPO = Path(__file__).resolve().parents[2]
 BUILD = "build-" + "0" * 26
@@ -570,3 +571,92 @@ def test_a_check_with_a_cache_run_fails_on_a_missing_cache_value(tmp_path: Path)
     passed, said = _cache_gate(tmp_path, ["measure-1", "cache-attacker"])
     assert not passed
     assert "FAIL cache_health: missing (expected 200.0, got None)" in said
+
+
+COMMIT = "ab" * 20
+
+
+class _Recording(_Waiting):
+    """A running build on a service that takes timeout records, after the given errors."""
+
+    def __init__(self, *errors: Exception) -> None:
+        super().__init__("running")
+        self.errors = list(errors)
+        self.records: list[tuple[str, dict[str, Any]]] = []
+
+    def json(self, path: str, data: bytes | None = None) -> dict[str, Any]:
+        if not path.endswith("/gate-timeout"):
+            return super().json(path, data)
+        if self.errors:
+            raise self.errors.pop(0)
+        assert data is not None
+        self.records.append((path, json.loads(data)))
+        return {}
+
+
+def _timed_out_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, service: _Recording, *args: str) -> int:
+    _wait_ends(monkeypatch, service)
+    monkeypatch.setattr(engine_gate, "RECORD_WAIT_SECONDS", 0.0)
+    return main(["--repo", str(_repo(tmp_path)), "--out", str(tmp_path / "out"), *args])
+
+
+def test_a_timeout_is_recorded_on_the_service_with_the_pull_request_and_the_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _Recording(TransientGatewayError("HTTP 503"), TransientGatewayError("HTTP 503"))
+    assert _timed_out_main(tmp_path, monkeypatch, service, "--pull-request", "4075", "--commit", COMMIT) == 0
+    assert service.records == [(f"/builds/{BUILD}/gate-timeout", {"pull_request": 4075, "commit": COMMIT})]
+
+
+@pytest.mark.parametrize("error", [RemoteBuildError("HTTP 404"), TransientGatewayError("HTTP 503")])
+def test_a_timeout_that_cannot_be_recorded_stays_neutral_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], error: Exception
+) -> None:
+    service = _Recording(*[error] * engine_gate.RECORD_TRIES)
+    assert _timed_out_main(tmp_path, monkeypatch, service, "--pull-request", "4075", "--commit", COMMIT) == 0
+    assert service.records == []
+    assert f"a late failure of {BUILD} is not reported: {error}" in capsys.readouterr().out
+
+
+def test_the_stage_gives_the_gate_the_pull_request_and_the_commit_it_checked_out() -> None:
+    run = yaml.safe_load((REPO / ".tekton" / "engine-check.yaml").read_text())
+    params = {p["name"]: p["value"] for p in run["spec"]["params"]}
+    assert (params["pull_request_number"], params["revision"]) == ("{{ pull_request_number }}", "{{ revision }}")
+    task = next(t for t in run["spec"]["pipelineSpec"]["tasks"] if t["name"] == "engine-check")
+    passed = {p["name"]: p["value"] for p in task["params"]}
+    step = task["taskSpec"]["steps"][0]
+    env = {e["name"]: e["value"] for e in step["env"]}
+    for name, param in (("PULL_REQUEST", "pull_request_number"), ("REVISION", "revision")):
+        assert env[name] == passed[param] == f"$(params.{param})"
+    assert '--pull-request "$PULL_REQUEST" --commit "$REVISION"' in step["script"]
+
+
+@pytest.mark.parametrize(("state", "apex"), [("succeeded", 49.75), ("succeeded", 40.0), ("failed", 49.75)])
+def test_a_finished_build_is_judged_again_without_sending_a_new_one(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    state: str,
+    apex: float,
+) -> None:
+    service = Service(state, **_files(apex), **{"engine-aim.log": "not needed"})
+    _wait_ends(monkeypatch, service)
+    args = ["--repo", str(_repo(tmp_path)), "--out", str(tmp_path / "out"), "--read-build", BUILD]
+    assert main(args) == (0 if (state, apex) == ("succeeded", 49.75) else 1)
+    assert service.sent == []
+    assert not (tmp_path / "out" / "engine-aim.log").exists()
+    out = capsys.readouterr().out
+    assert ("FAIL jump_apex: mismatch (expected 49.75, got 40.0)" in out) == (apex == 40.0)
+    assert ("FAIL: the check failed" in out) == (state == "failed")
+
+
+def test_a_build_that_still_runs_has_no_verdict(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _wait_ends(monkeypatch, _Waiting("running"))
+    args = ["--repo", str(_repo(tmp_path)), "--out", str(tmp_path / "out"), "--read-build", BUILD]
+    assert main(args) == engine_gate.EXIT_UNFINISHED == 4
+
+
+def test_a_build_id_that_is_not_one_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _wait_ends(monkeypatch, _Waiting("running"))
+    args = ["--repo", str(_repo(tmp_path)), "--out", str(tmp_path / "out"), "--read-build", "../healthz"]
+    assert main(args) == 2

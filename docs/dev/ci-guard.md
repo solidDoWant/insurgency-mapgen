@@ -50,6 +50,21 @@ The guard keeps its state in `.pm/scheduler/state.json` under `master_guard`: th
 
 To see what the guard will do without a change on GitHub, start the scheduler with `--master-guard-dry-run`, or set `master_guard.dry_run` to `true` in `.pm/scheduler.json`. The guard then prints each action and writes nothing. Set `master_guard.enabled` to `false` to turn the guard off.
 
+# Engine checks that fail late
+
+The engine check stage of a pull request waits 7 minutes for its build. If the build still runs then, the stage passes, and it records the build on the build service ([engine-check.md](engine-check.md#a-check-that-ends-after-the-wait)). The scheduler reads these records every 5 minutes (`scripts/agents/late_checks.py`) and judges each build that is finished.
+
+- If the check passed, the scheduler reports nothing.
+- If the check failed, the scheduler files one `bug` issue with the title `ci: engine check failed after its gate stopped waiting`. If that issue is open, it adds a comment instead. The text names the build id, the pull request, the commit and each value that failed.
+- If the build still runs, the scheduler reads it again later.
+- If the scheduler cannot judge a check in 5 tries, it reports the build in the same issue with the last error. A person must then read the build.
+
+The scheduler only reports. It does not revert the merge, and it reports a failure also when the pull request is still open.
+
+To judge a build, the scheduler makes a temporary checkout of the commit that was tested. There it runs the gate of that commit (`python -m mapgen.build.engine_gate --read-build BUILD`). So the golden values and the comparison code are the ones of the pull request, not the ones of `master`. This runs code of the pull request on the VM. For this reason, the scheduler does it only for the authors in `pr_authors` of its configuration. It reports a check of another author without a verdict.
+
+The scheduler needs `MAPGEN_BUILD_URL` and `MAPGEN_BUILD_TOKEN` in its environment. Without them it reads nothing and writes that to its log. The state is in `.pm/scheduler/state.json` under `late_checks`: the builds that are done, and the number of failed tries. So a restart does not report a build twice. Each decision is one `late_checks` line in the scheduler log. Set `late_checks.enabled` to `false` in `.pm/scheduler.json` to turn this off. The dry run only logs.
+
 # Slow stages on master
 
 The scheduler also watches how long each CI stage takes on master (`scripts/agents/stage_watch.py`). CI does not fail a stage for time alone. The watcher only reports. It never blocks, reverts, re-runs or labels a PR.

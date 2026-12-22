@@ -7,7 +7,9 @@ build service (``POST /engine-checks``), waits for the check, downloads its resu
 with the golden values of the branch (``mapgen.build.golden``). With ``--theater`` (a report of
 ``mapgen theater-records``) it also compares the measured fire cycles and magazine capacities with it
 (``mapgen.build.theater_compare``). When the wait ends on a build that is still running, the gate exits 0
-and says so (see ``TIMEOUT_MARK``).
+and says so (see ``TIMEOUT_MARK``). It also records the build, the pull request and the commit on the
+service (``--pull-request``, ``--commit``). The agents' scheduler reads that record and runs this module
+again with ``--read-build`` on a checkout of the commit, which judges the finished build the same way.
 The gate fails when the comparison
 fails, when the check failed, or when the service did not run the branch's plugin.
 
@@ -23,6 +25,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import re
 import sys
 import tarfile
 import time
@@ -32,10 +35,13 @@ from pathlib import Path
 from mapgen.build import golden, theater_compare
 from mapgen.build import plugin_source as ps
 from mapgen.build.remote import (
+    FINAL_STATES,
     BuildQueuedError,
     BuildUnfinishedError,
     Gateway,
     RemoteBuildError,
+    RemoteResult,
+    TransientGatewayError,
     remote_build,
     service_from_environment,
 )
@@ -60,6 +66,8 @@ POLL_SECONDS = 10.0
 # that starts with QUEUED_MARK, instead of sending the pull request to its worker.
 EXIT_QUEUED = 3
 QUEUED_MARK = "INFRA: build queued"
+# With --read-build: the build has no result yet, so there is nothing to judge.
+EXIT_UNFINISHED = 4
 # When the wait ends on a build that has left the queue but not finished, the gate exits 0 and prints
 # this line first: Pipelines-as-Code reports a Pipeline's result as success or failure only, so the
 # line in the stage's text is how the timeout stays visible. A build that ends failed still fails.
@@ -70,6 +78,11 @@ SUMMARY_FILE = "summary.json"
 MEASURE_FILE = "measure.json"
 AIM_FILE = "aim.json"
 AIM_RANGE_FILE = "aim_range.json"
+# The files of a build that the gate judges it by.
+RESULT_FILES = (SUMMARY_FILE, MEASURE_FILE, AIM_FILE, AIM_RANGE_FILE)
+# How often the gate tries to record a timeout while the service has a connection problem.
+RECORD_TRIES = 3
+RECORD_WAIT_SECONDS = 5.0
 
 
 def is_renovate(sender: str) -> bool:
@@ -188,7 +201,6 @@ def run_gate(
     say: Callable[[str], None] = print,
 ) -> bool:
     """Run the check of the branch in ``repo`` on the service and say why it fails; True when it passes."""
-    expected_hash = ps.source_sha256(plugin_files(repo))
     result = remote_build(
         gateway,
         pack_check(repo, theater_name),
@@ -200,6 +212,47 @@ def run_gate(
         clock=clock,
         sleep=time.sleep if sleep is None else sleep,
     )
+    return judge(gateway, repo, out, result, theater=theater, say=say)
+
+
+def read_build(
+    gateway: Gateway, build_id: str, repo: Path, out: Path, *, say: Callable[[str], None] = print
+) -> bool | None:
+    """Judge a build that was sent earlier from the commit in ``repo``; None while it is not finished."""
+    if not re.fullmatch(r"build-[0-9A-Z]{26}", build_id):
+        raise RemoteBuildError(f"not a build id: {build_id!r}")
+    status = gateway.json(f"/builds/{build_id}")
+    state = str(status.get("state"))
+    if state not in FINAL_STATES:
+        say(f"{build_id} is still {state}")
+        return None
+    out.mkdir(parents=True, exist_ok=True)
+    listed = status.get("files")
+    files = [name for name in RESULT_FILES if isinstance(listed, list) and name in listed]
+    for name in files:
+        gateway.download(f"/builds/{build_id}/{name}", out / name)
+    failure, tag = status.get("failure"), status.get("builder_tag")
+    result = RemoteResult(
+        build_id,
+        state,
+        failure if isinstance(failure, str) else None,
+        [out / name for name in files],
+        tag if isinstance(tag, str) else None,
+    )
+    return judge(gateway, repo, out, result, say=say)
+
+
+def judge(
+    gateway: Gateway,
+    repo: Path,
+    out: Path,
+    result: RemoteResult,
+    *,
+    theater: Path | None = None,
+    say: Callable[[str], None] = print,
+) -> bool:
+    """Compare the downloaded files of a finished check with the branch in ``repo`` and say why it fails."""
+    expected_hash = ps.source_sha256(plugin_files(repo))
     say(f"engine check {result.build_id}: {result.state} on builder {result.builder_tag}")
     say(f"result files: {gateway.url}/builds/{result.build_id}")
     summary = _load(out / SUMMARY_FILE) or {}
@@ -262,6 +315,26 @@ def run_gate(
     return passed
 
 
+def record_timeout(
+    gateway: Gateway, build_id: str, pull_request: int, commit: str, sleep: Callable[[float], None] = time.sleep
+) -> None:
+    """Record on the service that nobody read this build, so that a late failure is still reported.
+
+    An error is printed and changes nothing else: the stage stays neutral, because the branch is not at fault.
+    """
+    for attempt in range(1, RECORD_TRIES + 1):
+        try:
+            gateway.record_gate_timeout(build_id, pull_request, commit)
+        except RemoteBuildError as error:
+            if isinstance(error, TransientGatewayError) and attempt < RECORD_TRIES:
+                sleep(RECORD_WAIT_SECONDS)
+                continue
+            print(f"could not record the timeout, so a late failure of {build_id} is not reported: {error}")
+            return
+        print(f"recorded {build_id} for pull request {pull_request}: a late failure is reported on master")
+        return
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run the engine check of this branch on the build service.")
     parser.add_argument("--repo", type=Path, default=Path(), help="the checkout of the branch")
@@ -274,12 +347,20 @@ def main(argv: list[str] | None = None) -> int:
         help="play the check with this theater of the server (scripts/theaters/NAME.theater) instead of the stock one",
     )
     parser.add_argument("--sender", default="", help="the login that sent the pull request")
+    parser.add_argument("--pull-request", type=int, help="the pull request that the check is for")
+    parser.add_argument("--commit", help="the commit in --repo; with --pull-request, a timeout is recorded")
+    parser.add_argument(
+        "--read-build", metavar="BUILD", help="judge this build, which an earlier run sent, and send nothing"
+    )
     args = parser.parse_args(argv)
     if is_renovate(args.sender):
         print(f"engine check skipped: the pull request is from {args.sender}")
         return 0
     try:
         url, token = service_from_environment()
+        if args.read_build is not None:
+            passed = read_build(Gateway(url, token), args.read_build, args.repo, args.out)
+            return EXIT_UNFINISHED if passed is None else 0 if passed else 1
         return (
             0
             if run_gate(Gateway(url, token), args.repo, args.out, theater=args.theater, theater_name=args.theater_name)
@@ -298,6 +379,8 @@ def main(argv: list[str] | None = None) -> int:
             f"{TIMEOUT_MARK}: {exc.build_id} still {exc.state} after {exc.waited:.0f} s (neutral): "
             "the check was not read, so this run proves nothing either way"
         )
+        if args.pull_request is not None and args.commit:
+            record_timeout(Gateway(url, token), exc.build_id, args.pull_request, args.commit)
         return 0
     except (RemoteBuildError, OSError, ValueError, KeyError) as exc:
         print(f"FAIL: {exc}", file=sys.stderr)

@@ -14,6 +14,8 @@ volume, starts ``BuildMap`` and serves what the build produced.
   (``mapgen.build.engine_check``) and returns the new build id. Its ``measure.json`` and
   ``aim.json`` are served like any artifact.
 - ``GET /builds/<id>``: the build's state and summary.
+- ``POST /builds/<id>/gate-timeout``: record that the pull request gate stopped waiting for this engine check.
+- ``GET /gate-timeouts``: those records of every stored build.
 - ``GET /builds/<id>/<file>``: one artifact.
 - ``GET /healthz``: 200 when Temporal answers, with the gateway's builder image tag; the only call
   without a token.
@@ -131,6 +133,9 @@ ENGINE_CHECK_ARTIFACT_NAMES = (
     "summary.json",
 )
 REQUEST_FILE = "request.json"
+# Written into the build's folder when the pull request gate stopped waiting for the build, so its result can
+# still be read later. It goes with the folder when the build is pruned.
+GATE_TIMEOUT_FILE = "gate_timeout.json"
 
 _CLIENT: web.AppKey[Client] = web.AppKey("client", Client)
 _ROOT: web.AppKey[Path] = web.AppKey("root", Path)
@@ -417,6 +422,15 @@ class EngineCheckOptions(pydantic.BaseModel):
 # The worker refuses keys outside this list, so the model and the list must not drift apart.
 if frozenset(EngineCheckOptions.model_fields) != ENGINE_CHECK_OPTION_KEYS:
     raise RuntimeError("EngineCheckOptions fields differ from ENGINE_CHECK_OPTION_KEYS")
+
+
+class GateTimeout(pydantic.BaseModel):
+    """The JSON body of ``POST /builds/<id>/gate-timeout``: what the gate was testing."""
+
+    model_config = pydantic.ConfigDict(extra="forbid", strict=True)
+
+    pull_request: int = pydantic.Field(ge=1, le=10**9)
+    commit: str = pydantic.Field(pattern=r"^[0-9a-f]{40}$")
 
 
 class UploadError(ValueError):
@@ -966,6 +980,38 @@ async def _get_build(request: web.Request) -> web.Response:
     )
 
 
+async def _post_gate_timeout(request: web.Request) -> web.Response:
+    """Record that the gate of a pull request stopped waiting for this engine check, whatever its state is now."""
+    build_id, folder = _build_folder(request)
+    stored = _stored_request(folder)
+    if stored is None or stored[1] != "engine_check":
+        return _error(404, "no such engine check")
+    try:
+        record = GateTimeout.model_validate_json(await request.read())
+    except pydantic.ValidationError as exc:
+        return _error(400, f"gate timeout: {exc.errors()[0]['loc']}: {exc.errors()[0]['msg']}")
+    (folder / GATE_TIMEOUT_FILE).write_text(json.dumps(record.model_dump(), indent=2, sort_keys=True) + "\n")
+    return _json({"build_id": build_id, **record.model_dump()})
+
+
+def gate_timeouts(root: Path) -> list[dict[str, Any]]:
+    """The gate-timeout record of every build in ``root`` that has a readable one, by build id."""
+    found: list[dict[str, Any]] = []
+    for path in sorted(root.glob(f"build-*/{GATE_TIMEOUT_FILE}")):
+        if not BUILD_ID.fullmatch(path.parent.name) or path.is_symlink():
+            continue
+        try:
+            record = GateTimeout.model_validate_json(path.read_bytes())
+        except (OSError, pydantic.ValidationError):
+            continue
+        found.append({"build_id": path.parent.name, **record.model_dump()})
+    return found
+
+
+async def _get_gate_timeouts(request: web.Request) -> web.Response:
+    return _json({"builds": await asyncio.to_thread(gate_timeouts, request.app[_ROOT])})
+
+
 async def _get_artifact(request: web.Request) -> web.StreamResponse:
     _, folder = _build_folder(request)
     name = request.match_info["name"]
@@ -1017,6 +1063,8 @@ def create_app(
     app.router.add_post("/engine-checks", _post_engine_check)
     app.router.add_get("/builds/{build_id}", _get_build)
     app.router.add_post("/builds/{build_id}/cancel", _cancel_build)
+    app.router.add_post("/builds/{build_id}/gate-timeout", _post_gate_timeout)
+    app.router.add_get("/gate-timeouts", _get_gate_timeouts)
     app.router.add_get("/builds/{build_id}/{name}", _get_artifact)
     return app
 

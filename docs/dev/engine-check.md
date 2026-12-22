@@ -178,10 +178,11 @@ The check runs on the build service, not on the CI VMs. It takes about 5 minutes
 
 The gate exits with one of these codes:
 
-- 0: the check passed. It is also 0 when the wait ended on a build that had left the queue but was not finished (it is still `running`). The gate then prints `gate timeout: BUILD ID still running after N s (neutral)` and does not read the results, so that run proves nothing either way. Pipelines-as-Code can report a Pipeline only as a success or a failure, so the stage passes and this line is the record. A slow worker start does not send the pull request back to its worker. A build that finishes `failed` still exits 1.
+- 0: the check passed. It is also 0 when the wait ended on a build that had left the queue but was not finished (it is still `running`). The gate then prints `gate timeout: BUILD ID still running after N s (neutral)` and does not read the results, so that run proves nothing either way. It also records the build on the service (see [A check that ends after the wait](#a-check-that-ends-after-the-wait)). Pipelines-as-Code can report a Pipeline only as a success or a failure, so the stage passes and this line is the record. A slow worker start does not send the pull request back to its worker. A build that finishes `failed` still exits 1.
 - 1: the check failed, the service did not run the plugin of the branch, or a golden value failed.
 - 2: the gate could not use the service (no token, no answer, a refused request).
 - 3: the build stayed in the queue for the whole wait (7 minutes). The gate cancels the build and prints `INFRA: build queued: BUILD ID waited N s for a worker`. This is a busy service, not a problem in the branch. The scheduler re-runs the stage on this line once for one commit. If the second run also stays in the queue, the scheduler files or updates one `bug` issue and sends the pull request to its worker ([`ci-guard.md`](ci-guard.md)).
+- 4: only with `--read-build`: the build is not finished.
 
 The stage fails in these cases:
 
@@ -194,6 +195,18 @@ The log shows the seconds after submit at each state change (queue time is the t
 The log also gives the build id and the URL of its files. Download `report.json` and the run logs from there with the token (see [build-gateway.md](build-gateway.md)). The last log line gives the time of the stage.
 
 The stage tests the plugin source, the fixture and the golden values of the branch. It does not test a change to the Python code of the build worker, for example `engine_check.py`, `measure.py` or `aim.py`, or to the builder image. The service always runs the deployed worker. Such a change shows in the check only after its merge and deploy.
+
+### A check that ends after the wait
+
+When the wait ends on a build that still runs, the gate sends the pull request and the commit to the build service (`POST /builds/BUILD/gate-timeout`, see [build-gateway.md](build-gateway.md#record-a-gate-timeout)). The scheduler of the agents reads that record. When the build ends and the check failed, the scheduler reports the failure in an issue ([ci-guard.md](ci-guard.md#engine-checks-that-fail-late)). If the gate cannot send the record, it prints `could not record the timeout` with the error, and the stage still passes. A late failure of that build is then not reported.
+
+To judge a finished build by hand, check out the commit that was tested. Then run the gate in that checkout, with the variables of the build service set:
+
+```text
+PYTHONPATH=src python -m mapgen.build.engine_gate --read-build BUILD --out DIRECTORY
+```
+
+The gate sends no new check. It downloads the results of `BUILD` into `DIRECTORY`, prints the same lines as the stage and uses the same exit codes.
 
 ## Where the time goes
 
