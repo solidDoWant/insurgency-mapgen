@@ -313,6 +313,7 @@ SCRIPT_TESTS += scripts/agents/scheduler_test.py
 SCRIPT_TESTS += scripts/agents/speed-report_test.py
 SCRIPT_TESTS += scripts/agents/wait-ci_test.sh
 SCRIPT_TESTS += scripts/agents/wait-deploy_test.sh
+SCRIPT_TESTS += scripts/agents/wait-for_test.sh
 SCRIPT_TESTS += scripts/check-game-files_test.py
 SCRIPT_TESTS += scripts/check-images_test.py
 SCRIPT_TESTS += scripts/check-tracking-ids_test.py
