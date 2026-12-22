@@ -28,7 +28,7 @@ pass its own `opening_seconds`.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, NamedTuple
 
@@ -121,8 +121,22 @@ def gates_of(sim: SimMap, low: npt.ArrayLike, high: npt.ArrayLike) -> DoorGates 
     a, b = np.asarray(low, np.float64), np.asarray(high, np.float64)
     ours = [d for d in sim.doors if d.closed and player_can_open(d)]
     doors = [d for d in ours if (np.asarray(d.mins) <= b).all() and (np.asarray(d.maxs) >= a).all()]
-    if not doors:
+    return _gates(doors) if doors else None
+
+
+def all_gates(sims: Sequence[SimMap]) -> DoorGates | None:
+    """The gates of each of several maps (map first), padded to the most of one map with doors that nobody touches; None
+    when no map has one."""
+    doors = [[d for d in sim.doors if d.closed and player_can_open(d)] for sim in sims]
+    width = max(map(len, doors), default=0)
+    if width == 0:
         return None
+    nowhere = SimDoor(-1, "door", (np.inf,) * 3, (-np.inf,) * 3, "touch", False, True, ())  # ty: ignore[invalid-argument-type]
+    rows = [_gates([*row, *[nowhere] * (width - len(row))]) for row in doors]
+    return DoorGates(*(np.stack(leaves) for leaves in zip(*rows, strict=True)))
+
+
+def _gates(doors: Sequence[SimDoor]) -> DoorGates:
     times = [times_of(d) for d in doors]
     return DoorGates(
         np.array([d.mins for d in doors], np.float32),

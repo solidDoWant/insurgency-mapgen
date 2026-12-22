@@ -16,7 +16,7 @@ import numpy as np
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import hullfield, hullroutes, lowcover
 from mapgen.sim.curriculum import TERRAIN_KINDS
-from mapgen.sim.doors import gates_of
+from mapgen.sim.doors import DoorGates, all_gates, gates_of
 from mapgen.sim.micromaps import MicroMap
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import LINK_SAMPLES, SIGHT_GRID, Region, RegionSource, floor_at
@@ -244,16 +244,21 @@ def _hull_arrays(
     honour_no_hull: bool = False,
     min_cells: tuple[int, int] | None = None,
     low_cover: bool = False,
+    *,
+    through_doors: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """For each map, its hull field padded to the largest (floors -inf past its end), its corner, and whether
     it has one: a region whose source has a collision mesh does, a micro-map does not. Then its sight field, padded
-    with open space to the same cells and to a multiple of `SIGHT_WORDS` words, and that field's origin."""
+    with open space to the same cells and to a multiple of `SIGHT_WORDS` words, and that field's origin. With
+    `through_doors` the fields are those without the doors that a player opens (`HullField.passage`)."""
     fields = [
         region_hull_field(m, None if sources is None else sources[m.map_name], honour_no_hull, low_cover)
         if isinstance(m, Region)
         else None
         for m in maps
     ]
+    if through_doors:
+        fields = [f if f is None or f.passage is None else f.passage for f in fields]
     nx = max([f.floors.shape[0] for f in fields if f is not None], default=1)
     ny = max([f.floors.shape[1] for f in fields if f is not None], default=1)
     if min_cells is not None:
@@ -276,6 +281,20 @@ def _hull_arrays(
             free[i, : f.free.shape[0], : f.free.shape[1]] = f.free
             origin[i], has[i] = f.origin, True
     return floors, free, origin, has, solid, sight_origin
+
+
+def _map_gates(maps: tuple[MicroMap | Region, ...], sources: Mapping[str, RegionSource] | None) -> DoorGates | None:
+    """The doors that a player opens on each map, in a table as wide as the most of any source, so that two stages with
+    the same sources have the same tables whatever regions they play."""
+    if not sources:
+        return None
+    names = list(sources)
+    # The last row has no door: it is that of the micro-maps.
+    gates = all_gates([*(sources[n].sim for n in names), replace(sources[names[0]].sim, doors=())])
+    if gates is None:
+        return None
+    rows = np.asarray([names.index(m.map_name) if isinstance(m, Region) else len(names) for m in maps])
+    return DoorGates(*(leaf[rows] for leaf in gates))
 
 
 # The nav links a standing hull passes on each region's field, by region name, its areas and a digest of the field
@@ -417,6 +436,17 @@ class MapTables(NamedTuple):
     # M x A x D x 2 x 3: the foot and the far end of each ladder link (`ladder_ends`), NaN off ladders. Without
     # `Level0Config.ladder_training` it is `NO_LADDER_ENDS`, so every table stays an array.
     ladder_ends: Any
+    # The way through the doors that a player opens; None when no map of the sources has such a door.
+    passage: Any = None
+
+
+class Passage(NamedTuple):
+    """The way through the doors that a player opens, of M maps: the packed hull fields without those doors, which the
+    bots walk on, and the doors that hold them until they are open (`mapgen.sim.doors.walk_through`)."""
+
+    heights: Any  # M x X x Y x L x 2
+    origin: Any  # M x 3
+    gates: Any  # `doors.DoorGates`, each with a leading M
 
 
 # The ladder table of maps built without ladder training: one unused value, never read (the climb is gated on
@@ -440,6 +470,8 @@ def map_tables(config: Level0Config) -> MapTables:
         config.min_hull_cells,
         config.ladder_training,
         config.low_cover,
+        # The digest of a source has no doors, and the door tables are as wide as the most of any source.
+        tuple(source.sim.doors for source in (config.region_sources or {}).values()),
     )
     kept = _TABLES.get(cache_key)
     if kept is not None:
@@ -450,6 +482,19 @@ def map_tables(config: Level0Config) -> MapTables:
             maps, config.region_sources, config.honour_no_hull, config.min_hull_cells, config.low_cover
         )
         hull_heights, hull_origin = hullfield.pack_fields(*hulls[:3])
+        gates = _map_gates(maps, config.region_sources)
+        passage = None
+        if gates is not None:
+            # A route goes through a door that a player opens, so its links are judged without those doors.
+            hulls = _hull_arrays(
+                maps,
+                config.region_sources,
+                config.honour_no_hull,
+                config.min_hull_cells,
+                config.low_cover,
+                through_doors=True,
+            )
+            passage = Passage(*hullfield.pack_fields(*hulls[:3]), gates)
         routes = route_links(maps, arrays[1], hulls, ladders=config.ladder_training, low_cover=config.low_cover)
         # A route starts on a drawn terrain kind only along a link it may take.
         terrain = np.where(routes >= 0, arrays[7], -1).astype(arrays[7].dtype)
@@ -475,9 +520,10 @@ def map_tables(config: Level0Config) -> MapTables:
             edge_table=table,
             edge_counts=count_of,
             ladder_ends=ladder_ends(maps, *shape) if config.ladder_training else NO_LADDER_ENDS,
+            passage=passage,
         )
         # Only the device copy is kept: the host arrays are dropped when this returns.
-        tables = MapTables._make(None if a is None else jax.device_put(np.asarray(a)) for a in host)
+        tables = jax.tree.map(lambda a: jax.device_put(np.asarray(a)), host)
     _TABLES[cache_key] = tables
     return tables
 

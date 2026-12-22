@@ -549,7 +549,7 @@ rows:
   - id: door.blocks
     rule: A closed `func_door` and `prop_door_rotating` block players. A Starts-Open `func_door` stands moved along `movedir` by its size.
     source: measured
-    value: "found in the game (build `build-01M9EZNBFRP056K3G124SAVE1M`). A door that opens on touch does not open for a player who only comes near. At levels 1 and 2 a bot that walks into a closed door opens it, waits in front of it and walks through (`walk_through`). A door that is locked, or that no player opens, stays a wall. At level 0 the collision mesh keeps every door closed, and the routes avoid them. A door hides what is behind it at every level, also while it stands open. The curriculum door rules of the level-1 and level-2 stages also change the map: they block sight, remove the links of a door that no player opens, and add the opening time to the others."
+    value: "found in the game (build `build-01M9EZNBFRP056K3G124SAVE1M`). A door that opens on touch does not open for a player who only comes near. At every level a bot that walks into a closed door opens it, waits in front of it and walks through (`walk_through`). A door that is locked, or that no player opens, stays a wall. Level 0 has no doors on open-ground maps. A door hides what is behind it at every level, also while it stands open. The curriculum door rules of the level-1 and level-2 stages also change the map: they block sight, remove the links of a door that no player opens, and add the opening time to the others."
     implemented_at: [mapgen.sim.doors.walk_through, mapgen.geometry.collision.DOOR_BRUSH_ENTITIES, mapgen.sim.doors.apply_doors]
     engine_check: tests/sim/test_door_walk.py::test_a_door_opens_for_a_player_who_walks_into_it_and_not_for_one_who_comes_near
     parity_case: unguarded
@@ -567,9 +567,9 @@ rows:
   - id: door.bullets
     rule: A bullet goes through a closed door.
     source: measured
-    value: "all 10 shots at each of the four measured doors hit the target behind it. The field that bullets and hulls use (`HullField.passage`) leaves out the doors that a player opens. A door that is locked or that a script opens stays in it."
-    implemented_at: [mapgen.sim.level0tables.region_hull_field]
-    engine_check: tests/sim/test_door_walk.py::test_a_bullet_meets_no_wall_at_a_closed_door
+    value: "all 10 shots at each of the four measured doors hit the target behind it. No level plays it yet: no level traces a bullet through a wall, and a closed door hides the target behind it, so no bot shoots at it. The field for such a bullet is ready (`HullField.passage`, and `Passage` at level 0): it leaves out the doors that a player opens."
+    implemented_at: []
+    engine_check: none
     parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#4314"

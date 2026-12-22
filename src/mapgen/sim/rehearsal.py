@@ -219,8 +219,16 @@ _JOINED: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
 
 def _per_map(states: Sequence[Level0State], name: str) -> bool:
     """Whether the table `name` has one entry per map: the ladder ends are a one-value placeholder without ladder
-    training, the same in every part."""
+    training, the same in every part. Without a door that a player opens there is no way through doors."""
+    if name == "passage":
+        return any(s.passage is not None for s in states)
     return name != "ladder_ends" or any(jnp.ndim(s.ladder_ends) > 1 for s in states)
+
+
+def _rows(table: Any) -> tuple[Any, ...]:
+    """The structure of a map table and the shape of each of its arrays beyond the maps."""
+    leaves, structure = jax.tree.flatten(table)
+    return structure, *(tuple(jnp.shape(leaf))[1:] for leaf in leaves)
 
 
 def _shared_maps(states: Sequence[Level0State]) -> tuple[dict[str, Any], list[int]]:
@@ -243,14 +251,17 @@ def _shared_maps(states: Sequence[Level0State]) -> tuple[dict[str, Any], list[in
     if len(sets) == 1:
         return first, offsets
     for name in fields:
-        if len({tuple(jnp.shape(getattr(s, name)))[1:] for s in sets}) != 1:
+        if len({_rows(getattr(s, name)) for s in sets}) != 1:
             raise ValueError(f"the stages' map tables do not stack (the shapes of {name} differ beyond the maps)")
     inputs = tuple(getattr(s, n) for s in sets for n in fields)
-    traced = any(isinstance(leaf, jax.core.Tracer) for leaf in inputs)
+    traced = any(isinstance(leaf, jax.core.Tracer) for leaf in jax.tree.leaves(inputs))
     kept = _JOINED[0][0] if _JOINED else ()
     if not traced and len(kept) == len(inputs) and all(a is b for a, b in zip(kept, inputs, strict=True)):
         return _JOINED[0][1], offsets
-    joined = {**first, **{n: jnp.concatenate([getattr(s, n) for s in sets]) for n in fields}}
+    joined = {
+        **first,
+        **{n: jax.tree.map(lambda *t: jnp.concatenate(t), *(getattr(s, n) for s in sets)) for n in fields},
+    }
     if not traced:
         _JOINED[:] = [(inputs, joined)]
     return joined, offsets
