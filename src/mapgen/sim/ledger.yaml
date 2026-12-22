@@ -260,7 +260,7 @@ rows:
     engine_check: tests/sim/test_engine_value_checks.py::test_a_slide_covers_the_measured_distance_in_the_measured_seconds
     parity_case: slide_distance
     used_by: [level0, level1]
-    switch: {level0: stage.features.slide}
+    switch: {level0: stage.features.slide, level1: stage.features.slide}
     owner: "#50"
   - id: stance.slide.start
     rule: A slide starts only 1.2 s after the order to sprint, on the ground, and not uphill.
@@ -270,7 +270,7 @@ rows:
     engine_check: tests/sim/test_engine_value_checks.py::test_a_sprint_slides_from_the_measured_ticks_on
     parity_case: slide_distance
     used_by: [level0, level1]
-    switch: {level0: stage.features.slide}
+    switch: {level0: stage.features.slide, level1: stage.features.slide}
     owner: "#50"
   - id: fall.damage.speed
     rule: A player that lands faster than the safe speed loses health in proportion. The fatal speed takes all of it.
@@ -345,7 +345,7 @@ rows:
     engine_check: tests/sim/test_ladder_heading.py::test_a_view_at_the_mount_angle_limit_mounts_and_one_past_it_does_not
     parity_case: ladder_not_looked_at_height
     used_by: [movement, level0, level1]
-    switch: {level0: ladder_training}
+    switch: {level0: ladder_training, level1: stage.features.climbs.ladders}
     owner: "#50"
   - id: ladder.eye_height
     rule: "The eye of a player on a ladder is 69 units above the feet for the whole climb, also when the player presses crouch."
