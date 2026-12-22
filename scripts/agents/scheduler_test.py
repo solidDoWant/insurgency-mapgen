@@ -1044,6 +1044,44 @@ class SelectTest(unittest.TestCase):
         self.assertEqual(self.files_queue(issues, {})[0], ["worker:1"])
         self.assertEqual(self.files_queue(issues[1:], {})[0], ["worker:2"])
 
+    def test_a_critical_issue_that_waits_for_a_reservation_reserves_its_locks_too(self):
+        issues = [
+            issue(1, labels=["severity:critical", "files:a", "files:b"]),
+            issue(2, labels=["severity:critical", "files:b", "files:c"]),
+            issue(3, labels=["files:c"]),
+        ]
+        chosen, status = self.files_queue(issues, {"files:a": "#9"})
+        self.assertEqual(chosen, [])
+        self.assertEqual(status["worker:2"], "lock files:b reserved for worker:1")
+        self.assertEqual(status["worker:3"], "lock files:c reserved for worker:2")
+
+    def test_a_job_that_the_lock_holder_waits_for_ignores_the_reservation(self):
+        def queue(blocked_by):
+            return self.files_queue(
+                [
+                    issue(1, labels=["severity:critical", "files:a", "files:b"]),
+                    issue(2, labels=["files:b"]),
+                    issue(9, status="status:blocked", labels=["files:a"], blocked_by=blocked_by),
+                ],
+                {"files:a": "#9"},
+            )[0]
+
+        self.assertEqual(queue([]), [])
+        self.assertEqual(queue([(2, "OPEN")]), ["worker:2"])
+
+    def test_a_waiting_critical_lane_issue_reserves_nothing(self):
+        issues = [
+            issue(1, labels=["lane:l0", "severity:critical", "files:a", "files:b"]),
+            issue(2, labels=["lane:l0", "files:b"]),
+        ]
+        cfg = s.deep_merge(CFG, {"lane_max_slots": 2})
+        chosen, _ = s.select_jobs(plan_for(snap(issues), cfg=cfg), {"running": {}}, cfg, 5, {"files:a": "#9"}, NOW)
+        self.assertEqual([j.key for j in chosen], ["worker:2"])
+
+    def test_the_reason_does_not_call_planned_work_high(self):
+        sn = snap([issue(100, labels=["epic"], status=None, sub_issues=1), issue(4, parent=100)])
+        self.assertIn("planned or high", plan_for(sn).jobs[0].reason)
+
     def test_the_holder_of_a_lock_keeps_it_when_a_critical_issue_waits(self):
         issues = [issue(1, labels=["severity:critical", "files:a"]), issue(2, labels=["files:a"])]
         self.assertEqual(self.files_queue(issues, {"files:a": "#2"})[0], ["worker:2"])

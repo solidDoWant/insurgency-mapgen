@@ -17,8 +17,9 @@ code, and keeps up to `slots` independent `claude -p` processes running:
      that has merged, an in-progress issue with no PR, a draft PR sent back
      for more work: outside the new-work cap) and planner-queued
      special jobs (bug-hunter, security-auditor, release-manager)
-  5. ready issues: status:todo, not blocked, current phase first, critical
-     path first, most downstream work first
+  5. ready issues: status:todo, not blocked, current phase first, then
+     severity:critical, the critical path, and the rest, most downstream work
+     first in each; the locks of a critical issue that waits are reserved
 
 Each issue keeps a worktree (.claude/worktrees/issue-N) and the worker's last
 session. A later job for the
@@ -921,6 +922,7 @@ class Job:
     special_id: str | None = None
     continuation: bool = False  # counts against max_continuation_slots
     top: bool = False  # its issue has `top_label`: its locks are reserved while it waits for one
+    blocks: frozenset = frozenset()  # open issues that wait for this one, directly or not
     lane: bool = False  # belongs to a lane issue: sorts last, counts against lane_max_slots
     hold: str = ""  # why a lane job cannot launch (sched-status), else ""
 
@@ -963,7 +965,7 @@ def is_critical(issue: Issue, snap: Snapshot, cfg: dict) -> bool:
 
 
 def dependents(snap: Snapshot) -> dict:
-    """Number of open issues transitively blocked by each open issue."""
+    """The open issues transitively blocked by each open issue."""
     blocks: dict = {}
     for issue in snap.issues.values():
         for blocker in issue.open_blockers():
@@ -981,7 +983,7 @@ def dependents(snap: Snapshot) -> dict:
         memo[n] = out
         return out
 
-    return {n: len(reach(n, {n})) for n in snap.issues}
+    return {n: frozenset(reach(n, {n})) for n in snap.issues}
 
 
 def issue_locks(issue: Issue, cfg: dict) -> tuple:
@@ -1055,7 +1057,7 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
         p = issue_phase(issue, snap)
         phase_tier = 0 if p == phase else (1 if p is None or (phase and p < phase) else 2)
         severity = 0 if cfg["top_label"] in issue.labels else 1 if is_critical(issue, snap, cfg) else 2
-        return (phase_tier, severity, -deps.get(n, 0), n)
+        return (phase_tier, severity, -len(deps.get(n, ())), n)
 
     keys = set()
 
@@ -1443,7 +1445,7 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
             plan.skipped.append((target, "outside the current phase (later_phase_work off)"))
             continue
         tier_note = ["master-red", "current phase", "no/earlier milestone", "later-phase filler"][issue_sort(n)[0] + 1]
-        crit = ("critical", "high", "other")[issue_sort(n)[1]]
+        crit = ("critical", "planned or high", "other")[issue_sort(n)[1]]
         trigger = f"Implement issue #{n}: {issue.title}"
         if todo_draft and handed_back not in ("question", "blocked"):
             trigger = (f"Issue #{n} is status:todo with your draft PR #{issues_with_pr[n][0]}: it was sent back for "
@@ -1460,9 +1462,10 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
         sent_back = bool(todo_draft)
         add(Job(key, "issue-worker", 4 if sent_back or red(issue) else 5, issue_sort(n),
                 f"sent back: rework of PR #{draft}" if sent_back
-                else f"ready ({tier_note}, {crit}, unblocks {deps.get(n, 0)})",
+                else f"ready ({tier_note}, {crit}, unblocks {len(deps.get(n, ()))})",
                 trigger, n, draft, claims, issue_locks(issue, cfg),
-                top=cfg["top_label"] in issue.labels and cfg["lane_label"] not in issue.labels))
+                top=cfg["top_label"] in issue.labels and cfg["lane_label"] not in issue.labels,
+                blocks=deps.get(n, frozenset())))
 
     # A running planner may still be changing the issues its trigger names (filing sub-issues, moving the
     # status). A worker launched now would act on a stale snapshot, so it waits for the next tick after the
@@ -1571,7 +1574,7 @@ def select_jobs(plan: Plan, state: dict, cfg: dict, free: int, locks_held: dict,
     spare = 0 if cfg.get("planner", {}).get("reserved_slot", True) else 1
     other_ready = False
     chosen, queue = [], []
-    reserved: dict = {}
+    reserved: dict = {}  # lock -> (key of the waiting top job, holders of the locks it waits for)
     for job in plan.jobs:
         status = "ready"
         backoff = parse_iso((state.get("failures", {}).get(job.key) or {}).get("next_allowed"))
@@ -1584,14 +1587,19 @@ def select_jobs(plan: Plan, state: dict, cfg: dict, free: int, locks_held: dict,
         else:
             # The lock holder itself may proceed (e.g. review its own PR).
             busy = [name for name in job.locks if name in locks and locks[name] not in (f"#{job.issue}", job.key)]
-            waits = [name for name in job.locks if reserved.get(name, job.key) != job.key and name not in locks]
+            # A holder can itself wait for this job's issue. Then the job must run, or the lock never comes free.
+            frees = {f"#{n}" for n in job.blocks}
+            waits = [
+                name for name in job.locks if name in reserved and name not in locks and not frees & reserved[name][1]
+            ]
+            if job.top and (busy or waits):
+                holders = {locks[name] for name in busy}.union(*(reserved[name][1] for name in waits))
+                for name in job.locks:
+                    reserved.setdefault(name, (job.key, holders))
             if busy:
                 status = f"lock {busy[0]} held by {locks[busy[0]]}"
-                if job.top:
-                    for name in job.locks:
-                        reserved.setdefault(name, job.key)
             elif waits:
-                status = f"lock {waits[0]} reserved for {reserved[waits[0]]}"
+                status = f"lock {waits[0]} reserved for {reserved[waits[0]][0]}"
             elif job.tier == 5 and new_work >= new_cap:
                 status = f"new-work cap ({new_cap} slots)"
             elif job.continuation and conts >= cont_cap:
