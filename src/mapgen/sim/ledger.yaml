@@ -584,7 +584,7 @@ rows:
     value: "The cone is 90 degrees wide in an attack and 150 degrees at rest, to both sides of the view that level 0 turns. Height does not count. Source: the cvars `bot_vis_fov_attack_base` and `bot_vis_fov_idle_base` in the game library. The game has factors for easy (0.95), hard (1.05) and impossible (1.1). Our servers set difficulty 1, which is taken to be normal: it has no factor. In the game the narrow cone holds while `CINSWeapon::IsAttacking` is true: from a shot until a time that the weapon keeps, taken to be that of its next possible shot (static read; the name of that field is not confirmed). Here it holds in the tick after a shot, so a slow gun gets the wide cone back sooner than in the game. A bot that no motor drives looks to all sides. Level 0 plays no cone: its target comes from the order. A scripted bot starts a life with its view to the side of its living enemies (a choice of the model: a spawn point faces the map). Where it turns with nobody in sight is row `sight.turns`."
     implemented_at: [mapgen.sim.jaxbatch.JaxBatch._sight]
     engine_check: tests/sim/test_view_cone.py::test_the_cones_are_the_ones_read_from_the_game
-    parity_case: unguarded
+    parity_case: view_cone
     used_by: [level1, level2]
     owner: "#4205"
   - id: sight.turns
@@ -593,7 +593,7 @@ rows:
     value: "Static read of the game's server library, not measured. A hit by an enemy turns the bot to the attacker for 1 s (`CINSBotTacticalMonitor::OnInjured`). An enemy's shot it hears turns it to the shooter for 0.75 s, if no wall is between and its own last shot is over 5 s ago (`CINSBotTacticalMonitor::OnWeaponFired`). An enemy that left its view less than 3 s ago, is within 256 units and behind no wall, it follows (`CINSNextBot::UpdateLookingAroundForEnemies`; the game aims beside the enemy by a drawn error, here there is none). Choices: a hit turns the bot at any distance and also in a fight (in the game a far attacker behind a wall doesn't turn a bot that fights), our bots hear a shot as far as a player does (`gunshot_range`), and for the rest of 10 s they keep looking to where they last saw an enemy (`VIEW_MEMORY`). For the scripted bots that a motor drives. The game's own bots have the rule in their policy. A learned bot turns by its own orders. An enemy's steps turn it for 1 s (`CINSBotTacticalMonitor::OnHeardFootsteps`), if no wall is between, its own last shot is over 5 s ago and nothing else holds its look. Steps are tested every 0.5 s and reach 800 units times the walker's speed over 320, at most 800, and one bot is told of each walker. The stock bots play the same code (`stepperception.told_steps`). Not played: a turn to a shout or to a round that passes close, for which no rule of the game's bots was read."
     implemented_at: [mapgen.sim.jaxbatch.JaxBatch._turns]
     engine_check: none
-    parity_case: unguarded
+    parity_case: scripted_turn
     used_by: [level0, level1, level2]
     owner: "#4205"
   - id: sight.glare
@@ -1992,7 +1992,7 @@ rows:
     value: "A sphere around the blast, gone at the end of its life. Rocket: 90 units, 4 s, over the last 3.5 s down to 22.5. Frag and 40 mm grenade: 135 units, 5 s, over the last 4 s down to 33.75. C4 and IED: 270 units, 4 s, over the last 3 s down to 67.5. Molotov and incendiary: 135 units, 25 s, over the last 3 s down to 90. Static read of the list of sight blockers (`CVisibilityBlockers`). Between two standing players with the blast on the floor halfway, a rocket hides for 1.6 s here. In the game a stock bot saw again 1.70 to 1.97 s after an AT4 (8 tries), and it never lost sight with the blast 200 units beside the line (4 tries). The game moves the radius only every 0.25 s. A frag hides for 3.6 s here. In the game the bot saw again after a median of 3.79 s (8 tries): 6 of them 0.06 to 0.28 s later than this rule, 2 of them 0.63 and 1.11 s later. The other rows are a prediction, not measured: on the same line a C4 hides for 4 s. How deep a person sees into this dust is not measured, so our bots use the value of smoke. A round holds at least 8 dust clouds at once, and a new one takes the place of the oldest. In play wherever the smoke switch is on."
     implemented_at: [mapgen.sim.explosive_use.dust_of]
     engine_check: tests/sim/test_dust.py::test_an_at4_hides_a_standing_target_for_as_long_as_in_the_game
-    parity_case: unguarded
+    parity_case: sight_through_dust
     used_by: [level1, level2]
     owner: "#4345"
   - id: perception.smoke_concealment

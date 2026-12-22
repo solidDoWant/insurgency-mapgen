@@ -21,7 +21,7 @@ from mapgen.geometry.collision import BrushPlanes, CollisionMesh
 from mapgen.sim import explosives, foliage, hullfield, level0env, level0guns, level0weapons
 from mapgen.sim import sight as sightrule
 from mapgen.sim.curriculum import LEVEL1
-from mapgen.sim.explosive_use import DEFAULT_SMOKE_LIFE_TICKS
+from mapgen.sim.explosive_use import DEFAULT_SMOKE_LIFE_TICKS, DUST_ROWS, dust_of, ticks
 from mapgen.sim.guns import Gun
 from mapgen.sim.hullfield import PAD, HullField, mesh_triangles
 from mapgen.sim.jaxguns import gun_state, gun_tables
@@ -1536,6 +1536,10 @@ OBSCURED_VIEWER: Point = (240.0, 0.0, 0.0)
 OBSCURED_TARGET: Point = (240.0, 300.0, 0.0)
 SMOKE_CENTRE: Point = (240.0, 150.0, 64.0)
 SMOKE_RADIUS = 60.0
+# The dust of a frag beside the line, `DUST_AGE` seconds after it went off: wide enough to reach the line, which a smoke
+# cloud at the same place and age is not.
+DUST_CENTRE: Point = (150.0, 150.0, 64.0)
+DUST_AGE = 2.0
 # Darkness in which nobody sees a target.
 BLACK = Darkness(full_light=300.0, miss_dark=1.0)
 DENSE_SMOKE = Concealment(miss_per_depth=10.0)
@@ -1635,7 +1639,7 @@ def _obscured_batch(batch: Any, kind: str) -> float:
 
     rounds, agents = np.asarray(batch.state["alive"]).shape
     extra: dict[str, Any] = {}
-    if kind in ("smoke", "stock_smoke"):
+    if kind in ("smoke", "stock_smoke", "stock_dust"):
         if kind == "smoke":
             batch._noise = PositionNoise(concealment=DENSE_SMOKE)
         else:
@@ -1643,6 +1647,11 @@ def _obscured_batch(batch: Any, kind: str) -> float:
         batch.smoke_radius, batch.smoke_life_ticks = SMOKE_RADIUS, DEFAULT_SMOKE_LIFE_TICKS
         extra["smoke_center"] = np.broadcast_to(np.asarray(SMOKE_CENTRE, np.float32), (rounds, 1, 3)).copy()
         extra["smoke_until"] = np.full((rounds, 1), OBSCURANT_TICK + DEFAULT_SMOKE_LIFE_TICKS // 2, np.int32)
+        if kind == "stock_dust":
+            row = dust_of("frag", "")
+            left = ticks(DUST_ROWS[row].seconds - DUST_AGE)
+            extra["smoke_center"][:, 0], extra["smoke_until"][:] = DUST_CENTRE, OBSCURANT_TICK + left
+            extra["dust"] = np.full((rounds, 1), row, np.int32)
     elif kind in PLANT_KINDS:
         batch._veils = _veils(kind)
         batch._noise = PositionNoise(concealment=DENSE_PLANT)

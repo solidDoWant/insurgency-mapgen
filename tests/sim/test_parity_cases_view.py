@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
+from mapgen.sim import explosive_use, jaxbatch
+from mapgen.sim.explosive_use import DUST_ROWS
 from tests.sim import parity_cases_view
 from tests.sim import test_parity_guard as guard
 
@@ -11,3 +14,25 @@ from tests.sim import test_parity_guard as guard
 @pytest.mark.parametrize(("rule", "level"), guard.cases(parity_cases_view.RULES))
 def test_a_level_plays_the_rule_as_the_lowest_level_does(rule: str, level: str) -> None:
     guard.check(rule, level)
+
+
+def test_the_turning_case_catches_a_level_whose_bots_do_not_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    whole = parity_cases_view.scripted_turn("level2")
+    # Every reason to turn plays in the scene, and a silent enemy and a shot in a fight turn nobody.
+    assert (np.asarray(whole) > 0).tolist() == [True, False, True, False, True]
+    monkeypatch.setattr(jaxbatch.JaxBatch, "_turns", lambda *_: {})
+    # The compiled steps of the batches before play the rule.
+    monkeypatch.setattr(jaxbatch, "_steps", type(jaxbatch._steps)())
+    assert not np.array_equal(parity_cases_view.scripted_turn("level2"), whole)
+
+
+def test_the_dust_case_catches_a_level_that_plays_no_dust(monkeypatch: pytest.MonkeyPatch) -> None:
+    whole = parity_cases_view.through_dust("level2")
+    monkeypatch.setattr(explosive_use, "DUST_ROWS", tuple(row._replace(radius=0.0, end=0.0) for row in DUST_ROWS))
+    assert parity_cases_view.through_dust("level2") != whole
+
+
+def test_the_cone_case_catches_a_level_with_another_cone(monkeypatch: pytest.MonkeyPatch) -> None:
+    whole = parity_cases_view.view_cone("level2")
+    monkeypatch.setattr(jaxbatch, "ATTACK_CONE", jaxbatch.ATTACK_CONE + 10.0)
+    assert parity_cases_view.view_cone("level2") != whole
