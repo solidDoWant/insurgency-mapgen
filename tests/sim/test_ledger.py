@@ -48,6 +48,36 @@ def test_a_level_that_imports_a_rule_it_cannot_play_is_left_out_by_name() -> Non
     assert {i for i, _ in ledger.IMPORTED_NOT_PLAYED} <= {r["id"] for r in ledger.load()}
 
 
+def test_a_row_names_code_that_the_simulator_uses() -> None:
+    assert sorted(ledger.not_played(ledger.load())) == sorted(ledger.WRITTEN_NOT_PLAYED)
+
+
+def test_a_row_that_names_unused_code_is_found() -> None:
+    assert ledger.not_played([_row(implemented_at=["mapgen.sim.jaxsuppression.sway_degrees"])]) == ["x"]
+    assert ledger.not_played([_row(implemented_at=["mapgen.sim.fogsight.see_chance"])]) == []
+
+
+def test_a_measured_no_effect_names_its_control() -> None:
+    assert ledger.without_control(ledger.load()) == []
+
+
+@pytest.mark.parametrize(
+    ("change", "found"),
+    [
+        ({"source": "measured", "value": "a grip has no effect"}, True),
+        ({"source": "measured", "value": "a grip changes no kick. Static read: it should."}, True),
+        ({"source": "engine", "value": "the kick does not change"}, True),
+        ({"source": "engine", "value": "Static read: a laser changes no shot"}, False),
+        ({"source": "measured", "value": "no effect. Control: the log names the grip in each burst"}, False),
+        ({"source": "measured", "value": "no effect. Control: "}, True),
+        ({"source": "measured", "value": "the kick is 0.8"}, False),
+        ({"source": "theater", "value": "no effect"}, False),
+    ],
+)
+def test_a_no_effect_without_a_control_is_found(change: dict[str, Any], found: bool) -> None:
+    assert ledger.without_control([_row(**change)]) == (["x"] if found else [])
+
+
 def test_every_quoted_check_is_named_by_a_row() -> None:
     assert ledger.stale_quotes(ledger.load()) == []
 

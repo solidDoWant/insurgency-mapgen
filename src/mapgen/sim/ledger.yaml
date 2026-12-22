@@ -576,7 +576,7 @@ rows:
     rule: A character makes sounds through the chat wheel and other triggers (callouts, reload and grenade shouts), and others hear them like other sounds.
     source: engine
     value: "Static read of the sound scripts: the close voice is the TALKING level (60 dB), heard inside 500 units, by enemies too (the scripts have no team filter). A reload shout repeats after 30 s, a grenade shout after 7 s. Past 1000 units the game plays a radio version. Whether enemies hear it is not decided, so it is not modelled (unresolved). Only reload and grenade shouts are played. Off by default. A level-1 run turns it on with `voice_lines` and `live_grenades` in its `level1:` mapping."
-    implemented_at: [mapgen.sim.voiceperception.CLOSE_VOICE_RANGE]
+    implemented_at: [mapgen.sim.voiceperception.VOICE_DB]
     engine_check: none
     parity_case: none
     used_by: [level1]
@@ -948,7 +948,7 @@ rows:
     rule: "A trigger pull starts a burst of rounds one cycle apart, then a wait before the next burst. The wait replaces the cycle after the last round."
     source: engine
     value: "2 extra rounds and 0.1 s delay by default. The cycle and the delay are rounded up to whole game ticks. Measured: the rounds and their interval (m16a4 and mp5: 3 rounds, 5 ticks apart), and the delay of the m16a4 (15 ticks for 0.22 s). Only level 0 fires bursts. Burst against single-shot impact spread is not measured."
-    implemented_at: [mapgen.sim.jaxguns._burst_trigger, mapgen.sim.level0guns.observe_burst]
+    implemented_at: [mapgen.sim.jaxguns._burst_trigger]
     engine_check: tests/sim/test_fire_interval.py::test_a_burst_has_the_rounds_and_the_interval_that_the_engine_gives
     parity_case: burst_fire
     used_by: [level0, level1, level2]
@@ -1001,7 +1001,7 @@ rows:
   - id: w8.recoil_aim_punch
     rule: "Part of the vertical kick becomes an aim punch that decays over time. If the engine counts the shooter as a bot (`CBasePlayer::IsBot`), the next bullets follow it. That is so for stock bots, never for puppets or people."
     source: engine
-    value: "Read: `CINSWeapon::FindMuzzle` adds the punch to the eye angles for a bot. For everyone else it takes the muzzle angles of the user command. Measured on #3585: rounds 1 to 10 of a burst that a puppet holds are no wider than single shots. A learner stands for a puppet: 0 at levels 0 and 1. The code for stock bots (`follows_punch`, the engagement's `aim_punch`) is off, because they have no recoil yet. With recoil, they also need `bot_recoil_multiplier` on the pitch of the view kick."
+    value: "Read: `CINSWeapon::FindMuzzle` adds the punch to the eye angles for a bot. For everyone else it takes the muzzle angles of the user command. Measured on #3585: rounds 1 to 10 of a burst that a puppet holds are no wider than single shots. Control: the log shows the punch grow over the rounds of a burst, and the impacts do not follow it. A learner stands for a puppet: 0 at levels 0 and 1. The code for stock bots (`follows_punch`, the engagement's `aim_punch`) is off, because they have no recoil yet. With recoil, they also need `bot_recoil_multiplier` on the pitch of the view kick."
     implemented_at: [mapgen.sim.level0recoil.bullets_off]
     engine_check: tests/sim/test_level0_recoil.py::test_a_held_burst_is_as_wide_as_the_engine_measured
     parity_case: recoil_aim_punch
@@ -1245,7 +1245,7 @@ rows:
     rule: "A round's damage is the weapon's damage curve at the distance times the factor of the hit group. Level 0 rounds it."
     source: theater
     value: "the TUG theater's damage curves and hit-group factors, and the TUG hit shapes, at every level. A drawn weapon of level 0 reads them from `weapon_stats.json`. The rest reads `theater_values.json`, and the ammo of a pistol from `weapon_stats.json`."
-    implemented_at: [mapgen.sim.bullet_hits.round_damage]
+    implemented_at: [mapgen.sim.bullet_hits.jax_round_damage]
     engine_check: none
     parity_case: shot_damage_off_chest
     used_by: [level0, level1, level2]
@@ -1335,7 +1335,7 @@ rows:
     rule: "Each drawn weapon's damage curve and continuous values scale by a factor between 0.9 and 1.1. This is training noise, not a game rule."
     source: model_choice
     value: "uniform 0.9 to 1.1."
-    implemented_at: [mapgen.sim.level0draw.apply_factors]
+    implemented_at: [mapgen.sim.level0weapons.perturbed_raw]
     engine_check: none
     parity_case: none
     used_by: [level0]
@@ -1693,13 +1693,13 @@ rows:
     owner: "#4351, #4361"
   - id: w66.weapon_draw_and_vector
     rule: "Each level 0 episode draws a weapon and an armour class, and the network sees the gun as a stat vector."
-    source: placeholder
-    value: "110 weapons from the TUG theater. The times of every firearm are measured or read from its view model. Single-shot launchers and melee weapons still take times of another weapon (stand-in). Production feeds theater values, so a vector column that only a measurement fills is a gap. The magazine column holds what the gun plays (row `w11.magazines`). The ammo draw leaves out shotguns and bolt rifles."
+    source: model_choice
+    value: "110 weapons from the TUG theater. The times of every weapon are measured or read from its own view model; the AT4 and the LAW hold one round and have no reload. Production feeds theater values, so a vector column that only a measurement fills is a gap. The magazine column holds what the gun plays (row `w11.magazines`). The ammo draw leaves out shotguns and bolt rifles."
     implemented_at: [mapgen.sim.level0draw.draw]
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#4024, #3703"
+    owner: "#50: signed as the owner's decision to train across weapons (https://github.com/solidDoWant/insurgency-mapgen/issues/3163#issuecomment-7789462122)"
   - id: gun.sights_up
     rule: "Sights up is an action: it takes time to raise, slows movement and changes spread and recoil."
     source: not_modelled
@@ -1729,8 +1729,8 @@ rows:
     owner: "#4036, #50: signed as later"
   - id: armour.blasts
     rule: "Armour can change damage from a blast."
-    source: measured
-    value: "no effect. The game does multiply blast damage by the `explosive_damage_frac` of each worn gear, but no gear of the theater sets that key, so it is 1. A theater that sets it would need the rule. The round of a level 0 launcher ignores armour too, in the hit and in the learner's input."
+    source: engine
+    value: "no effect: a static read of the server library, not measured. The game does multiply blast damage by the `explosive_damage_frac` of each worn gear, but no gear of the theater sets that key, so it is 1. A theater that sets it would need the rule. The round of a level 0 launcher ignores armour too, in the hit and in the learner's input."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: tests/sim/test_blast_suppression.py::test_an_armoured_and_an_unarmoured_agent_take_the_same_blast_damage
     parity_case: unguarded
@@ -1738,8 +1738,8 @@ rows:
     owner: "#4034"
   - id: gun.melee
     rule: "A player can attack with a knife or a bayonet."
-    source: theater
-    value: "Knife range 75, damage 60 (chest, no armour), one swing each 2 s (`meleeweaponidletime`, not measured as the swing time in game). The hit test is the engine's: an 8 unit box swept from the eye along the view to the range (static read of `server_srv.so`), against a standing player's hull. The damage from behind (200), the bayonet of a firearm and a change between gun and knife in one episode are not modelled. Only level 0 with `weapon` set to a knife and `guns` aim or full plays it. Level 0 refuses a knife with `guns` off."
+    source: engine
+    value: "Knife range 75, damage 60 (chest, no armour), one swing each 56 ticks (0.875 s), measured with the kabar: the next one starts when the swing's animation ends, and the three view models have the same length. A swing hits with 80 units between the feet and not with 82 (view on the chest, two tries each); the simulator reaches 81. From behind it does 260: measured with the two views 0 and 45 degrees apart, and 60 at 90 degrees and more. The angles between come from the library (`CINSPlayer::IsBehindAndFacingTarget`: the target looks away, the attacker looks within 60 degrees of it, and both look roughly the same way). The swing sweeps an 8 unit box from the eye along the view and meets the hit boxes (static read). Not measured: how far to the side it hits; the simulator takes the box and a player's hull. The damage comes 12 to 15 ticks after the start of the swing in the game and at once in the simulator. Not modelled: the bayonet of a firearm and a change between gun and knife in one episode. Only level 0 with `weapon` set to a knife and `guns` aim or full plays it. Level 0 refuses a knife with `guns` off."
     implemented_at: [mapgen.sim.jaxmotor.melee_hits]
     engine_check: tests/sim/test_melee.py::test_the_motor_hits_up_to_the_reach_and_not_past_it
     parity_case: none

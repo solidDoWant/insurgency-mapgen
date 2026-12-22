@@ -597,12 +597,33 @@ MELEE_BOX_HALF: Final = 4.0
 _HULL_HALF_HEIGHT: Final = 36.0
 
 
+# How far past the weapon's range the feet of a target may be for a swing to hit, units. Measured with the kabar (range
+# 75) and the view on the chest: hits at 75 and 80, none at 82. The game's swing meets the hit boxes, not the hull.
+MELEE_PAST_RANGE: Final = 6.0
+
+
+def is_behind(at: Any, yaw: Any, target_at: Any, target_yaw: Any) -> jax.Array:
+    """Whether a swing of a player at `at` that looks along `yaw` counts as from behind its target
+    (`CINSPlayer::IsBehindAndFacingTarget`): the target looks away, the player looks within 60 degrees of it, and the
+    two look roughly the same way."""
+    way = (jnp.asarray(target_at) - jnp.asarray(at))[:2]
+    way = way / jnp.maximum(jnp.linalg.norm(way), 1e-6)
+
+    def ahead(degrees: Any) -> jax.Array:
+        turn = jnp.radians(degrees)
+        return jnp.stack([jnp.cos(turn), jnp.sin(turn)])
+
+    mine, theirs = ahead(yaw), ahead(target_yaw)
+    result: jax.Array = (way @ theirs > 0.0) & (way @ mine > 0.5) & (theirs @ mine > -0.3)
+    return result
+
+
 def melee_hits(yaw_offset: Any, pitch_offset: Any, distance: Any, reach: Any) -> jax.Array:
     """Whether a swing whose view is `yaw_offset` and `pitch_offset` degrees off a target `distance`
-    away touches it: the swept box meets the target's hull, so the range is `reach` plus both half widths, and the
-    cone is the angle those widths subtend at `distance`."""
+    away touches it: the target is within `reach` plus the measured `MELEE_PAST_RANGE`, and the cone is the angle
+    that the half widths of the swept box and of the target's hull subtend at `distance`."""
     width = BODY_RADIUS + MELEE_BOX_HALF
-    in_range = distance <= reach + width
+    in_range = distance <= reach + MELEE_PAST_RANGE
     across = jnp.abs(yaw_offset) <= jnp.degrees(jnp.arctan2(width, distance))
     up = jnp.abs(pitch_offset) <= jnp.degrees(jnp.arctan2(_HULL_HALF_HEIGHT + MELEE_BOX_HALF, distance))
     result: jax.Array = in_range & across & up
@@ -1400,6 +1421,7 @@ __all__ = [
     "hit_box_offset",
     "holds_forward",
     "idle_intents",
+    "is_behind",
     "lagged_point",
     "lean_head_offset",
     "lean_shot_offset",

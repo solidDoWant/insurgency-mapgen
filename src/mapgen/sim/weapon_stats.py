@@ -93,7 +93,12 @@ CLASSES: Final = (
     MELEE_CLASS,
 )
 # The keys kept for a melee weapon only: a firearm's ``melee`` block (a bayonet) is not played.
-_MELEE_KEYS: Final = ("melee/meleerange", "melee/meleedamage", "melee/meleeweaponidletime")
+_MELEE_KEYS: Final = (
+    "melee/meleerange",
+    "melee/meleedamage",
+    "melee/meleedamagebehindbonus",
+    "melee/meleeweaponidletime",
+)
 # Chest damage is sampled at these distances (units) against each armour class; head damage at HEAD_RANGES
 # without armour, because armour does not cover the head.
 DAMAGE_RANGES: Final = (10, 500, 1000, 2000, 4000, 8000)

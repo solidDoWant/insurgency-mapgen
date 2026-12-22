@@ -2486,7 +2486,7 @@
       "lo": 0.0
     },
     "fire_cycle": {
-      "hi": 2.0,
+      "hi": 1.7677,
       "kind": "log1p",
       "lo": 0.04
     },
@@ -9356,6 +9356,7 @@
       "type": "melee",
       "values": {
         "melee/meleedamage": 40.0,
+        "melee/meleedamagebehindbonus": 150.0,
         "melee/meleerange": 75.0,
         "melee/meleeweaponidletime": 2.0
       }
@@ -10112,6 +10113,7 @@
       "type": "melee",
       "values": {
         "melee/meleedamage": 60.0,
+        "melee/meleedamagebehindbonus": 200.0,
         "melee/meleerange": 75.0,
         "melee/meleeweaponidletime": 2.0
       }
@@ -10267,6 +10269,7 @@
       "type": "melee",
       "values": {
         "melee/meleedamage": 60.0,
+        "melee/meleedamagebehindbonus": 200.0,
         "melee/meleerange": 75.0,
         "melee/meleeweaponidletime": 2.0
       }

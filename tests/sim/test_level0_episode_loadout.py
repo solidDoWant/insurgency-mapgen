@@ -381,6 +381,9 @@ AIM_PLAYED = (
     }
     | {
         "recoil_additive_factor",
+        "recoil_crouch_at_200",
+        "recoil_crouch_at_400",
+        "recoil_crouch_at_640",
         "recoil_rest_rate",
         "recoil_rest_per_shot",
         "recoil_rest_delay",

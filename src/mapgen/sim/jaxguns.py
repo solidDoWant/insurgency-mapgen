@@ -215,7 +215,9 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         flashlight=jnp.asarray([g.flashlight for g in guns]),
         laser=jnp.asarray([g.laser for g in guns]),
         length=floats("length"),
-        melee=jnp.asarray([(g.melee_range or 0.0, g.melee_damage or 0.0) for g in guns], jnp.float32)
+        melee=jnp.asarray(
+            [(g.melee_range or 0.0, g.melee_damage or 0.0, g.melee_behind or 0.0) for g in guns], jnp.float32
+        )
         if any(g.melee_range is not None for g in guns)
         else None,
     )

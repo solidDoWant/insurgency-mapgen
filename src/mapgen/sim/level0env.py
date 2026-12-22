@@ -96,6 +96,7 @@ from mapgen.sim.jaxmotor import (
     hit_box_offset,
     hit_model,
     idle_intents,
+    is_behind,
     lagged_point,
     look_at,
     motor_state,
@@ -2122,10 +2123,14 @@ def _gun_table(state: Level0State) -> Any:
 
 
 def _melee_of(state: Level0State) -> Any:
-    """The reach and damage of the learner's melee weapon (2); None when its gun table holds only firearms."""
+    """The reach and damage of the learner's melee weapon (2); None when its gun table holds only firearms. A swing
+    from behind the target has the bonus of the weapon in its damage."""
     if state.gun is None or _gun_table(state).melee is None:
         return None
-    return _gun_table(state).melee[state.gun["kit"][0]]
+    reach, damage, bonus = _gun_table(state).melee[state.gun["kit"][0]]
+    at, yaw = state.motors.position, state.motors.yaw
+    behind = is_behind(at[LEARNER], yaw[LEARNER], at[TARGET], yaw[TARGET])
+    return jnp.stack([reach, damage + jnp.where(behind, bonus, 0.0)])
 
 
 def _recoil_table_of(state: Level0State) -> Any:

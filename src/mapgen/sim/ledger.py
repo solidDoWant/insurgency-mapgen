@@ -73,12 +73,18 @@ IMPORTED_NOT_PLAYED: Final[dict[tuple[str, str], str]] = {
     ("w56.cache_by_explosive", "level1"): "every level 1 map has one stage, and its objective is None",
 }
 
+# A rule whose code is written and that no level plays yet, with the reason. Nothing in `src` reads its
+# `implemented_at`, so its engine check proves the code and not what a bot meets.
+WRITTEN_NOT_PLAYED: Final[dict[str, str]] = {
+    "w58.suppression_sway": "no round reads the sway",
+    "w61.pickup_rule": "no level presses use",
+}
+
 # A rule played in two places is allowed only here, each with the issue that removes the copy.
 KNOWN_DUPLICATES: Final[dict[str, str]] = {
     "door.blocks": "#4314",
     "ladder.mount_dismount": "#3865",
     "w2.fire_modes": "#3927",
-    "w3.burst_fire": "#3927",
     "w5.spread_cone": "#3928",
     "w12.ammo_count_noise": "#3927",
     "w14.reload_start": "#3927",
@@ -345,6 +351,43 @@ def problems(rows: list[dict[str, Any]], root: Path) -> list[str]:
             found.append(f"{rid}: parity_case {case!r} is not a case of the parity guard")
         if len(row["implemented_at"]) > 1 and rid not in KNOWN_DUPLICATES:
             found.append(f"{rid}: implemented in {len(row['implemented_at'])} places and not in KNOWN_DUPLICATES")
+    return found
+
+
+@functools.cache
+def _names_read() -> frozenset[str]:
+    """Each name that the code under `src` reads, as a bare name or as an attribute."""
+    found: set[str] = set()
+    for path in (ROOT / "src").rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Attribute):
+                found.add(node.attr)
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                found.add(node.id)
+    return frozenset(found)
+
+
+def not_played(rows: list[dict[str, Any]]) -> list[str]:
+    """The rows that name code which nothing in `src` reads: the simulator cannot play it from there."""
+    return [r["id"] for r in rows if any(p.rpartition(".")[2] not in _names_read() for p in r["implemented_at"])]
+
+
+_NO_EFFECT = re.compile(
+    r"\bno (?:effect|wider|difference)\b|\bchanges? (?:no|nothing)\b|\b(?:does|do|did) not change\b", re.IGNORECASE
+)
+_CONTROL = re.compile(r"\bControl: *\w")
+
+
+def without_control(rows: list[dict[str, Any]]) -> list[str]:
+    """The rows that say that something has no effect in the game and name no control: what shows that the condition was
+    on in the measured run. A row that rests on a static read says so instead."""
+    found = []
+    for row in rows:
+        value = str(row["value"])
+        read = row["source"] == "engine" and "static read" in value.lower()
+        claims = row["source"] in {"engine", "measured"} and _NO_EFFECT.search(f"{row['rule']} {value}")
+        if claims and not read and not _CONTROL.search(value):
+            found.append(row["id"])
     return found
 
 
