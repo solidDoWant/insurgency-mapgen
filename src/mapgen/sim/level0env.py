@@ -71,6 +71,7 @@ from mapgen.sim import (
     level0recoil,
     level0weapons,
     rays,
+    roundfield,
     sightfield,
     target_styles,
     viewpunch,
@@ -923,6 +924,7 @@ class Level0State(NamedTuple):
     round_heights: Any
     round_origin: Any
     round_materials: Any
+    round_clear: Any  # whether the episode's map has glass that no round breaks
     hull_origin: Any  # 2 or 3: the corner of the episode's map's field, and the base height of a packed one
     # M x X x Y x W: what stops a view on each map (`mapgen.sim.sightfield`), 32 boxes of a column per word (shared)
     sight_solid: Any
@@ -2970,8 +2972,8 @@ _NO_PIERCE: Final = {"penetrationpower/0": 1e-3}
 
 @functools.cache
 def _wall_costs() -> Any:
-    """`bullet_pierce.wall_costs`, read once."""
-    return bullet_pierce.wall_costs().astype(np.float32)
+    """The costs of `bullet_pierce.wall_costs` on a shut line and on an open one (`roundfield.costs`), read once."""
+    return tuple(c.astype(np.float32) for c in roundfield.costs(bullet_pierce.wall_costs()))
 
 
 def _pierce_rows(weapons: Sequence[str], upgrades: Sequence[Sequence[str]] | None = None, blasts: int = 0) -> Any:
@@ -2989,37 +2991,25 @@ def _sees_along(start: Any, end: Any, map_id: Any, origin: Any, solid: Any) -> j
     return sight_clear((solid, origin, map_id), start, end)
 
 
-# The power that a unit of a free material takes in `_walls_along`, far below that of any other.
-_TRACE: Final = 1e-6
-
-
-def _walls_along(start: Any, end: Any, map_id: Any, origin: Any, field: tuple[Any, Any]) -> jax.Array:
-    """The power that the walls from `start` to `end`, a line that sight does not pass, take from a round
-    (`bullet_pierce.wall_use`). Where the field has no solid on it, the round stops: the wall that sight meets is a
-    sheet with no thickness, or stands over a drop."""
+def _walls_along(start: Any, end: Any, where: tuple[Any, Any], shut: Any, field: tuple[Any, Any]) -> jax.Array:
+    """The power that the solids from `start` to `end` take from a round (`bullet_pierce.line_use`). `where` is the map
+    and its corner."""
     heights, materials = field
-    used = bullet_pierce.wall_use(
-        (heights, None, origin, map_id),
-        start,
-        end,
-        materials=materials,
-        # A free material (a grate) takes a trace, so that it is not read as no solid at all.
-        costs=np.maximum(_wall_costs(), _TRACE),
-        longest=bullet_pierce.longest_way(),
-    )
-    return jnp.where(used <= 0.0, jnp.inf, jnp.where(used <= _TRACE * bullet_pierce.longest_way(), 0.0, used))
+    map_id, origin = where
+    grid = (heights, None, origin, map_id)
+    return bullet_pierce.line_use(grid, start, end, materials=materials, costs=_wall_costs(), shut=shut)
 
 
-# Few shooters fire in a step, and few of those at a target behind a wall. Only these read the fields.
+# Few shooters fire in a step, and few of those at a target behind a wall or on a map with glass that no round breaks.
+# Only these read the fields.
 _OPEN_LINE: Final = for_some(_sees_along, True)
 _WALL_USE: Final = for_some(_walls_along, 0.0)
 
 
 def _through(state: Level0State, model: Any) -> dict[str, Any]:
     """The `through` argument of `motor_step` for a shooter whose hit model is `model` (None without one): the walls
-    on the way of its rounds. A line that is open in the sight field meets none, so what sight passes (a player clip, a
-    fence, glass) takes nothing. A shut line costs what `_walls_along` finds. Empty where no map has
-    a field."""
+    on the way of its rounds. On a line that is open in the sight field only glass that no round breaks takes some.
+    Empty where no map has a field."""
     if state.round_materials is None:
         return {}
     field = (state.round_heights, state.round_materials)
@@ -3030,7 +3020,8 @@ def _through(state: Level0State, model: Any) -> dict[str, Any]:
         line = (start, end, state.map_id)
         fires = fires & state.has_target & state.has_hull
         shut = ~_OPEN_LINE(fires, (*line, state.sight_origin), state.sight_solid)
-        used = _WALL_USE(shut, (*line, state.round_origin), field)
+        clear = fires & (False if state.round_clear is None else state.round_clear)
+        used = _WALL_USE(shut | clear, (start, end, (state.map_id, state.round_origin), shut), field)
         if model is None or model.pierce is None:
             factor = (used <= 0.0).astype(jnp.float32)
         else:
@@ -4677,6 +4668,7 @@ def _draw(
         round_heights=t.round_heights,
         round_origin=None if t.round_origin is None else t.round_origin[map_id],
         round_materials=t.round_materials,
+        round_clear=None if t.round_clear is None else t.round_clear[map_id],
         hull_origin=hull_origin[map_id],
         sight_solid=t.sight_solid,
         sight_origin=t.sight_origin[map_id],

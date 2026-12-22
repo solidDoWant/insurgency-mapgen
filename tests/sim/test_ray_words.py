@@ -13,6 +13,7 @@ stands, which is the same for all solids."""
 from __future__ import annotations
 
 import ast
+import copy
 import functools
 from collections.abc import Callable
 from functools import partial
@@ -26,7 +27,18 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import bipod, explosives, hullfield, jaxdrops, launcher_flight, level0env, rays, sightfield
+from mapgen.sim import (
+    bipod,
+    bullet_pierce,
+    explosives,
+    hullfield,
+    jaxdrops,
+    launcher_flight,
+    level0env,
+    rays,
+    roundfield,
+    sightfield,
+)
 from mapgen.sim.hullfield import HullField, build_field, mesh_triangles
 from mapgen.sim.jaxbatch import JaxBatch
 from mapgen.sim.jaxmotor import motor_state
@@ -41,7 +53,7 @@ ROOT: Final = Path(__file__).parents[2]
 PASSES: Final[dict[str, frozenset[str]]] = {
     "view": frozenset({"pane", "grate"}),
     "walk": frozenset(),
-    # A pane costs a round damage, so it is on the round's way.
+    # A pane costs a round damage, so it is on the round's way. This is glass that no round breaks (`_fixed_glass`).
     "bullet": frozenset({"grate"}),
     "blast": frozenset({"grate"}),
     # What makes a sound quieter in the client: solids and windows.
@@ -59,8 +71,8 @@ WATCHED: Final = frozenset({
     "grid_of",
     "_sight_grid", "_blast_grid", "blast_grid_of",
     "_solid_grid", "solid_grid_of", "solid_at", "line_clear", "lines_clear", "eye_line_clear", "sight_clear",
-    "sight_solid", "hull_sight", "hull_sights", "blast_lines", "walls_on_line", "link_passable", "rays.cast",
-    "JaxExplosives._sight", "hand_reaches",
+    "sight_solid", "hull_sight", "hull_sights", "blast_lines", "walls_on_line", "line_use", "link_passable",
+    "rays.cast", "JaxExplosives._sight", "hand_reaches",
 })  # fmt: skip
 # These two files hold the answers, not the questions.
 ANSWERS: Final = frozenset({"geometry/collision.py", "sim/sightfield.py"})
@@ -109,6 +121,7 @@ READERS: Final[dict[str, str]] = {
     "sim/inferlearned.py _Level0.__init__ rays.cast": "walk",
     "sim/jaxbatch.py JaxBatch.__init__ ray_visibility": HANDS_ON,
     "sim/jaxbatch.py JaxBatch._lines_of_sight _sight_grid": "view",
+    "sim/jaxbatch.py JaxBatch._solids_read line_use": "bullet",
     "sim/jaxbatch.py JaxBatch.shot_lines _sight_grid": "bullet",
     "sim/jaxbatch.py JaxBatch._tables _vis": HANDS_ON,
     "sim/jaxbatch.py JaxBatch._tables blast_grid_of": HANDS_ON,
@@ -145,6 +158,7 @@ READERS: Final[dict[str, str]] = {
     "sim/level0env.py _play_step sight_clear": "view",
     "sim/level0env.py _play_step sight_solid": HANDS_ON,
     "sim/level0env.py _sees_along sight_clear": "bullet",
+    "sim/level0env.py _walls_along line_use": "bullet",
     "sim/level0env.py _sweep rays.cast": "walk",
     "sim/level0env.py _through.passed sight_solid": HANDS_ON,
     "sim/level0env.py _wall_ahead sight_clear": "thing",
@@ -191,14 +205,11 @@ WAITS: Final[dict[str, str]] = {
     "sim/bipod.py can_deploy.clear_ahead line_clear": "gear",
     "sim/bipod.py can_deploy.rests line_clear": "gear",
     "sim/cacheattack.py cache_reach ray_visibility": "level2",
-    "sim/jaxbatch.py JaxBatch.shot_lines _sight_grid": "l12combat",
     # The area table, which only a world without a hull field reads.
     "sim/jaxexplosives.py JaxExplosives._shift JaxExplosives._sight": "blast",
     "sim/jaxexplosives.py JaxExplosives.setup JaxExplosives._sight": "blast",
-    "sim/level0env.py _sees_along sight_clear": "l0combat, l12combat",
     "sim/level0env.py _wall_ahead sight_clear": "gear",
     "sim/level0hook.py Level0Hook._wall_ahead.ahead line_clear": "gear",
-    "walls_on_line": "l0combat, l12combat",
 }
 
 
@@ -257,7 +268,11 @@ def _mesh(barrier: str, top: float = 200.0) -> CollisionMesh:
         return _box_mesh([floor] if barrier == "open" else [floor, across])
     both = _box_mesh([floor, across])
     marked = np.arange(len(both.faces)) >= len(_box_mesh([floor]).faces)
-    marks: Any = {"glass_faces": marked, "pane_faces": marked} if barrier == "pane" else {"grate_faces": marked}
+    marks: Any = {
+        "pane": {"glass_faces": marked, "pane_faces": marked},
+        "fixed_glass": {"glass_faces": marked},
+        "grate": {"grate_faces": marked},
+    }[barrier]
     return CollisionMesh(both.vertices, both.faces, **marks)
 
 
@@ -345,8 +360,30 @@ def _ring(barrier: str) -> bool:
     return float(ahead[0]) * rays.RANGE > RIGHT - LEFT
 
 
+def _fixed_glass(play: Callable[[str], Any]) -> Callable[[str], Any]:
+    """The play for a round, whose pane is glass that no round breaks: a pane that breaks costs it nothing."""
+    return lambda barrier: play("fixed_glass" if barrier == "pane" else barrier)
+
+
+def _round_solids(barrier: str) -> tuple[Any, Any]:
+    """The field that a round reads, of the mesh with a material on each face, and its codes."""
+    mesh = copy.copy(_mesh(barrier))
+    mesh.face_materials = np.full(len(mesh.faces), ord("C"), np.uint8)
+    box = np.array([-250.0, -250.0, 450.0, 450.0])
+    solids = roundfield.round_field(roundfield.round_triangles(mesh), box, (-40.0, 300.0))
+    return tuple(jnp.asarray(x) for x in (solids.floors, solids.free, solids.origin)), jnp.asarray(solids.materials)
+
+
 def _round(barrier: str) -> bool:
-    return int(hullfield.walls_on_line(_hull(barrier), None, *_points(60.0)).held) == 0
+    return int(hullfield.walls_on_line(_round_solids(barrier)[0], None, *_points(60.0)).held) == 0
+
+
+def _round_unhurt(barrier: str) -> bool:
+    """The whole answer of a level: whether a round arrives with all its power. Sight is asked first."""
+    grid, codes = _round_solids(barrier)
+    shut = ~jnp.asarray(_sight_line(barrier))
+    costs = roundfield.costs(np.ones(256))
+    return float(bullet_pierce.line_use(grid, *_points(60.0), materials=codes, costs=costs, shut=shut)) == 0.0
 
 
 def _pickup(barrier: str) -> bool:
@@ -414,7 +451,12 @@ PLAYS: Final[dict[str, Callable[[str], Any]]] = {
     "sim/launcher_flight.py _open_share solid_at": _rocket,
     "sim/flashlines.py flash_shares blast_lines": _flash,
     "sim/flashlines.py flash_shares.around.sees blast_lines": _flash,
-    "walls_on_line": _round,
+    "walls_on_line": _fixed_glass(_round),
+    "line_use": _fixed_glass(_round_unhurt),
+    **dict.fromkeys(
+        ("sim/level0env.py _sees_along sight_clear", "sim/jaxbatch.py JaxBatch.shot_lines _sight_grid"),
+        _fixed_glass(_round_unhurt),
+    ),
     "link_passable": _walk,
     "hull_sight": lambda b: hullfield.hull_sight(_hull(b), *_points(60.0)),
     "rays.cast": _ring,

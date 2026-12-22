@@ -104,6 +104,10 @@ def wall_costs(values: Mapping[str, object] | None = None, theater: str = "tug")
     return costs
 
 
+# The power that a unit of a free material takes in `line_use`, far below that of any other.
+_TRACE: Final = 1e-6
+
+
 def longest_way(values: Mapping[str, object] | None = None, theater: str = "tug") -> float:
     """The longest way through one wall that a round can go (``damage/max_penetration_distance``), in units."""
     player = _cells(theater_values.load() if values is None else values, "player", "player_settings", theater)
@@ -184,17 +188,20 @@ def _crossed_cells(start: Any, delta: Any, corner: Any, cells: int) -> tuple[Any
     border = corner_b + jnp.minimum(enters, leaves) * CELL + CELL / 2
     turn = (border - start_b) / jnp.where(jnp.abs(delta_b) < 1e-6, 1e-6, delta_b)
     turn = jnp.where(enters == leaves, last, jnp.clip(turn, first, last))
-    across = jnp.concatenate([enters, leaves])
+    first, last = jnp.concatenate([first, turn]), jnp.concatenate([turn, last])
+    # The cell of each part is that of its middle: a line on the edge of two cells rounds to either at its ends.
+    across = jnp.round((start_b + delta_b * (first + last) / 2 - corner_b) / CELL)
     number = jnp.concatenate([number, number])
     cell = jnp.stack([jnp.where(flip, across, number), jnp.where(flip, number, across)], axis=1).astype(jnp.int32)
-    return cell, jnp.concatenate([first, turn]), jnp.concatenate([turn, last])
+    return cell, first, last
 
 
 def solid_on_line(grid: tuple[Any, ...], materials: Any, start: Any, end: Any, weights: Any) -> tuple[Any, Any]:
     """How far (units) the line from `start` to `end` (points, 3) goes through solid of the field `grid`, and the sum
     over its solid parts of their length times the weight of their material code (`weights`, 256). `grid` and
     `materials` are those of `walls_on_line`, which gives the walls one by one at many times the cost. A touch of a
-    solid (`_GRAZE`) counts for nothing, and neither does a material of weight 0."""
+    solid (`_GRAZE`) counts for nothing, and neither does a material of weight 0. A solid of a field for rounds
+    (`mapgen.sim.roundfield`) counts by the share of its cell that it fills."""
     floors, free, origin = grid[:3]
     nx, ny = _extent(floors)
     delta = end - start
@@ -206,6 +213,10 @@ def solid_on_line(grid: tuple[Any, ...], materials: Any, start: Any, end: Any, w
     f, room = _heights(floors, free, at, origin)
     has = jnp.isfinite(f)
     codes = jnp.zeros(f.shape, jnp.uint8) if materials is None else materials[at]
+    share = jnp.ones((len(first), f.shape[1] + 1), jnp.float32)
+    if codes.dtype == jnp.uint16:
+        share = share.at[:, :-1].set((codes >> 8) / 255.0)
+        codes = (codes & 255).astype(jnp.uint8)
     # The solid spans of a cell, lowest first: under each floor, and above the last one (of unknown material).
     edge = jnp.full((len(first), 1), jnp.inf)
     low = jnp.concatenate([-edge, jnp.where(has, f + room, jnp.inf)], axis=1)
@@ -219,7 +230,7 @@ def solid_on_line(grid: tuple[Any, ...], materials: Any, start: Any, end: Any, w
     # A cell with no floor at all is not read as a wall, as in `hull_sight`.
     long = jnp.where((long > _GRAZE) & (jnp.any(has, axis=1) & inside)[:, None], long, 0.0)
     weight = jnp.asarray(weights, jnp.float32)[codes]
-    long = jnp.where(weight > 0.0, long, 0.0)
+    long = jnp.where(weight > 0.0, long * share, 0.0)
     return jnp.sum(long), jnp.sum(jnp.where(long > 0.0, long * weight, 0.0))
 
 
@@ -229,6 +240,20 @@ def wall_use(grid: tuple[Any, ...], start: Any, end: Any, *, materials: Any, cos
     `wall_hits`. Solid of more than `longest` units in all counts as one wall that is too thick."""
     solid, use = solid_on_line(grid, materials, start, end, costs)
     return jnp.where(solid > longest, jnp.inf, use)
+
+
+def line_use(
+    grid: tuple[Any, ...], start: Any, end: Any, *, materials: Any, costs: tuple[Any, ...], shut: Any
+) -> jax.Array:
+    """The power that a round loses from `start` to `end`, a line that sight does not pass (`shut`) or does. `costs` are
+    those of `mapgen.sim.roundfield.costs` for the two. A shut line with no solid of the field on it stops the round:
+    the wall that sight meets is a sheet with no thickness, or stands over a drop."""
+    closed, clear = costs
+    longest = longest_way()
+    # On a shut line a free material (a grate) takes a trace, so that it is not read as no solid at all.
+    costs_here = jnp.where(shut, jnp.maximum(closed, _TRACE), clear)
+    used = wall_use(grid, start, end, materials=materials, costs=costs_here, longest=longest)
+    return jnp.where(used <= _TRACE * longest, jnp.where(shut & (used <= 0.0), jnp.inf, 0.0), used)
 
 
 def factor_after(used: Any, away: Any, curves: tuple[Any, ...]) -> jax.Array:
@@ -246,6 +271,7 @@ __all__ = [
     "ammo_pierce_table",
     "chain_factors",
     "factor_after",
+    "line_use",
     "longest_way",
     "pierce_table",
     "solid_on_line",

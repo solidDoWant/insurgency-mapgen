@@ -220,6 +220,29 @@ def _shot_far(level: str) -> float:
     return _shot_at(level, "sec_light_armor", 0.0, 3000.0)
 
 
+WALL_FACTOR = {
+    "level0": world.wall_factor_level0,
+    "level1": world.wall_factor_level1,
+    "level2": world.wall_factor_level2,
+}
+
+
+def _shot_through_sheet(level: str) -> float:
+    """The same share behind an upright sheet of terrain, which has no thickness of its own: it never lets a round
+    through unhurt."""
+    kept = WALL_FACTOR[level](world.walled_yard(0.0))
+    assert kept < 0.5
+    return kept
+
+
+def _shot_through(level: str, *, glass: bool = False) -> float:
+    """The share of its damage that a rifle's round keeps behind a wall 4 units thick, half a cell of the hull field. It
+    is neither all nor nothing."""
+    kept = WALL_FACTOR[level](world.walled_yard(4.0, glass=glass))
+    assert 0.0 < kept < 1.0
+    return kept
+
+
 def _shot_off_chest(level: str) -> float:
     """The health a round 1 degree off the chest takes from a target in light armour: it lands on another hit group."""
     return _shot(level, "sec_light_armor", 1.0)
@@ -630,6 +653,9 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "shot_damage_no_armour": (_shot_bare, 0.01),
     "shot_damage_with_armour": (_shot_armoured, 0.01),
     "shot_damage_far": (_shot_far, 0.01),
+    "shot_damage_through_wall": (_shot_through, 0.001),
+    "shot_damage_through_glass": (functools.partial(_shot_through, glass=True), 0.001),
+    "shot_damage_through_terrain_sheet": (_shot_through_sheet, 0.0),
     "hit_off_aim": (_hit_two_degrees_off, 0.0),
     "shot_damage_off_chest": (_shot_off_chest, 0.01),
     "shot_damage_from_the_side": (_shot_from_the_side, 0.01),

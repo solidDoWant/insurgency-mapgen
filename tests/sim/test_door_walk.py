@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 import tests.sim.parity_world as world
-from mapgen.sim import hullfield, hullroutes, level0tables
+from mapgen.sim import bullet_pierce, hullfield, hullroutes, level0tables, roundfield
 from mapgen.sim.doors import DOOR_TIMES, DoorGates, gates_of, walk_through
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.level0env import Level0Config
@@ -189,17 +189,22 @@ def test_a_door_opens_for_a_player_who_walks_into_it_and_not_for_one_who_comes_n
     assert np.isneginf(_push(DOOR, TOUCH, -np.inf, 10.0, live=False)[1])
 
 
-def test_a_bullet_meets_no_wall_at_a_closed_door() -> None:
+def test_a_bullet_pays_the_thickness_of_a_closed_door() -> None:
+    # Bullets passed the measured doors, and behind one of them a rifle's bullet did a tenth of its damage.
     assert all(
         GOLDEN[f"door_shot.{name}.bullets_pass"] == "yes" for name in ("door_sliding_touch", "door_rotating_use")
     )
-    field = _field(DOOR)
-    assert field.passage is not None
     line = jnp.array([START[0], ROW, 60.0]), jnp.array([GOAL[0], ROW, 60.0])
-    walls = [
-        int(hullfield.walls_on_line((f.floors, f.free, f.origin), None, *line).held) for f in (field, field.passage)
-    ]
-    assert walls == [1, 0]
+
+    def solid(field: hullfield.HullField) -> float:
+        rounds = roundfield.solids_of(field)
+        grid = jnp.asarray(rounds.floors), jnp.asarray(rounds.free), jnp.asarray(rounds.origin)
+        return float(bullet_pierce.solid_on_line(grid, jnp.asarray(rounds.materials), *line, jnp.ones(256))[0])
+
+    thin = replace(DOOR, mins=(WALL - 2.0, *DOOR.mins[1:]), maxs=(WALL + 2.0, *DOOR.maxs[1:]))
+    assert solid(_field()) == 0.0
+    assert solid(_field(DOOR)) == pytest.approx(16.0, abs=0.1)
+    assert solid(_field(thin)) == pytest.approx(4.0, abs=0.1)
 
 
 @pytest.mark.parametrize("step", [(17.0, 0.0, 0.0), (-17.0, 0.0, 0.0), (14.0, 9.0, 0.0)])

@@ -15,7 +15,7 @@ import numpy as np
 import numpy.typing as npt
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import hullfield, hullroutes, lowcover, water
+from mapgen.sim import hullfield, hullroutes, lowcover, roundfield, water
 from mapgen.sim.curriculum import TERRAIN_KINDS
 from mapgen.sim.doors import DoorGates, all_gates, gates_of
 from mapgen.sim.micromaps import MicroMap
@@ -169,7 +169,12 @@ def _field_with_doors(
 ) -> hullfield.HullField:
     """The field of `triangles` (those of `mesh` and of `cover`) over `box`. Where a door of `sim` that a player opens
     reaches into it, it also holds the door's times and the field without the doors, which a hull moves against."""
-    built = hullfield.build_field(triangles, box, span)
+    solids = roundfield.round_triangles(mesh)
+    if cover is not None:
+        solids = lowcover.with_cover(solids, cover)
+    built = roundfield.with_rounds(
+        hullfield.build_field(triangles, box, span), roundfield.round_field(solids, box, span)
+    )
     gates = gates_of(sim, (*box[:2], span[0]), (*box[2:], span[1]))
     if gates is None:
         return built
@@ -293,12 +298,13 @@ def _map_gates(maps: tuple[MicroMap | Region, ...], sources: Mapping[str, Region
 
 def _round_arrays(
     maps: tuple[MicroMap | Region, ...], config: Level0Config, shape: tuple[int, ...]
-) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
-    """The fields that a round meets, padded to `shape` (that of the floors of `_hull_arrays`): the hull fields without
-    the doors that a player opens (`HullField.passage`). The packed heights, the corners (`hullfield.pack_fields`), and
-    the material code of each solid, unknown where the mesh has none. None when no map has a field."""
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
+    """The fields that a round meets (`roundfield.solids_of`), padded to `shape` (that of the floors of `_hull_arrays`):
+    the packed heights, the corners (`hullfield.pack_fields`), the entry of each solid (`roundfield.pack`), of unknown
+    material where the mesh has none, and whether a map has a solid that sight passes. None when no map has a field."""
     floors, free = np.full(shape, -np.inf, np.float32), np.zeros(shape, np.float32)
-    origin, materials = np.zeros((len(maps), 2), np.float32), np.full(shape, hullfield.UNKNOWN_MATERIAL, np.uint8)
+    origin, clear = np.zeros((len(maps), 2), np.float32), np.zeros(len(maps), np.bool_)
+    materials = np.full(shape, roundfield.pack(hullfield.UNKNOWN_MATERIAL, 1.0), np.uint16)
     found = False
     for i, m in enumerate(maps):
         if not isinstance(m, Region) or config.region_sources is None:
@@ -307,12 +313,14 @@ def _round_arrays(
         if field is None:
             continue
         found = True
-        field = field if field.passage is None else field.passage
+        field = roundfield.solids_of(field)
         x, y = field.floors.shape[:2]
         floors[i, :x, :y], free[i, :x, :y], origin[i] = field.floors, field.free, field.origin
         if field.materials is not None:
-            materials[i, :x, :y] = field.materials
-    return (*hullfield.pack_fields(floors, free, origin), materials) if found else None
+            whole = field.materials.dtype == np.uint8
+            materials[i, :x, :y] = roundfield.pack(field.materials, 1.0) if whole else field.materials
+            clear[i] = roundfield.has_clear(field)
+    return (*hullfield.pack_fields(floors, free, origin), materials, clear) if found else None
 
 
 # The nav links a standing hull passes on each region's field, by region name, its areas and a digest of the field
@@ -447,11 +455,13 @@ class MapTables(NamedTuple):
     hull_origin: Any  # M x 3
     sight_solid: Any  # M x X x Y x W: what stops a view (`mapgen.sim.sightfield`)
     sight_origin: Any  # M x 4
-    # The fields that a round meets, which go without the doors that a player opens: the heights, the corners and
-    # (M x X x Y x L) the material code of each solid (`HullField.materials`). All None without any field.
+    # The fields that a round meets (`mapgen.sim.roundfield`), every door closed: the heights, the corners, (M x X x Y x
+    # L) the material code and the share of each solid, and (M) whether the map has glass that no round breaks. All None
+    # without any field.
     round_heights: Any
     round_origin: Any
     round_materials: Any
+    round_clear: Any
     has_hull: Any  # M
     routes: Any  # M x A x D: `links` with only the links a route may take (`route_links`)
     edge_table: Any  # the links of each terrain kind (`_edge_table`)
@@ -545,6 +555,7 @@ def map_tables(config: Level0Config) -> MapTables:
             round_heights=None if rounds is None else rounds[0],
             round_origin=None if rounds is None else rounds[1],
             round_materials=None if rounds is None else rounds[2],
+            round_clear=None if rounds is None else rounds[3],
             has_hull=hulls[3],
             routes=routes,
             edge_table=table,
@@ -557,7 +568,7 @@ def map_tables(config: Level0Config) -> MapTables:
         # Only the device copy is kept: the host arrays are dropped when this returns.
         tables = jax.tree.map(lambda a: jax.device_put(np.asarray(a)), host)
         if rounds is not None and all(map(np.array_equal, rounds[:2], (hull_heights, hull_origin))):
-            # No door on these maps: one copy serves both.
+            # No thin wall and no door on these maps: one copy serves both.
             tables = tables._replace(round_heights=tables.hull_heights, round_origin=tables.hull_origin)
     _TABLES[cache_key] = tables
     return tables
