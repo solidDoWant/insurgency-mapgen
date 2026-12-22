@@ -172,10 +172,9 @@ _GEAR_KEYS: Final = (
     "extra_ammo/secondary",
     *(f"damagehitgroups/hitgroup_{g}" for g in HIT_GROUPS),
 )
-# The gear whose ``extra_ammo`` a played gun carries (`gun`): the lightest vest of the security kits, which is the
-# least spare ammo a kit can wear. The engine gives each weapon of a kit the counts of the gear it wears, so the
-# level-0 episode, which equips no gear on its shooter, plays the default kit's.
-KIT_GEAR: Final = "sec_chest_rig"
+# The vest of a played gun's owner (`gun`), whose ``extra_ammo`` adds to its spares: the vest of the live server's
+# security kits. The level-0 episode equips no gear on its shooter.
+KIT_GEAR: Final = kits.SECURITY_VEST
 _PLAYER_KEYS: Final = tuple(f"damage/damagehitgroups/hitgroup_{g}" for g in BULLET_HIT_GROUPS)
 # What each fitted upgrade multiplies, with 1 when it does not set the key: `Configured.rates`. The engine reads
 # ``recoil_lateral_frac`` for the vertical kick and ``recoil_vertical_frac`` for the lateral one
@@ -681,22 +680,7 @@ def gun(doc: Mapping[str, Any], configured: Configured) -> Gun:
         laser=LASER in configured.abilities,
         length=configured.length,
     )
-    return _with_gear_ammo(doc, configured, played)
-
-
-def _with_gear_ammo(doc: Mapping[str, Any], configured: Configured, played: Gun) -> Gun:
-    """`played` with the ``extra_ammo`` of `KIT_GEAR` for the weapon's slot added to its spares, as the engine's
-    kit hand-out does (found by static analysis of the server library): a magazine weapon gets that many more
-    magazines; a weapon whose ammo is loose rounds (round by round) gets that many tubes of rounds, a tube being
-    its magazine capacity. A theater without the gear, or without a count for the slot, changes nothing."""
-    slots = doc[SLOTS_KEY]
-    if KIT_GEAR not in slots["gear"]:
-        return played
-    extra = weapon_slots.extra_ammo(slots, [KIT_GEAR], configured.weapon)
-    if not extra or played.spares is None:
-        return played
-    count = int(extra) * (max(played.magazine or 1, 1) if played.round_by_round else 1)
-    return replace(played, spares=played.spares + count)
+    return kits.with_vest(played, weapon, KIT_GEAR, doc[SLOTS_KEY])
 
 
 def _reloads(played: Gun) -> tuple[float, float]:

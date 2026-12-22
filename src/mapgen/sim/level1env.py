@@ -100,7 +100,7 @@ from mapgen.sim.jaxskills import (
     skills,
 )
 from mapgen.sim.kitreport import ALLIES, KitReports, kit_stats
-from mapgen.sim.kits import attacker_weapons, kit_guns, secondary_guns, secondary_of
+from mapgen.sim.kits import SECURITY_VEST, attacker_weapons, kit_guns, secondary_guns, secondary_of
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD, area_grid, area_under
 from mapgen.sim.level0env import MIN_START_SEPARATION
 from mapgen.sim.level0hook import (
@@ -1332,7 +1332,9 @@ class Level1Env:
             hooks.append(self._explosives)
         weapons = attacker_weapons(len(agents))
         self._weapons = weapons
-        guns = kit_guns(weapons) if config.combat else None
+        # Both sides carry the security kits' guns, so they wear the security vest.
+        vests = [SECURITY_VEST] * len(weapons)
+        guns = kit_guns(weapons, vests=vests) if config.combat else None
         # The stage tables turn drops on for the respawn stage; only the contract plays them.
         drops = features.drops and config.contract
         if drops and guns is None:
@@ -1367,7 +1369,7 @@ class Level1Env:
             reactions=reactions,
             guns=guns,
             level0_guns=guns is not None,
-            secondaries=secondary_guns(weapons) if config.secondary_gun else None,
+            secondaries=secondary_guns(weapons, vests) if config.secondary_gun else None,
             health_noise=config.health_noise,
             bullet_weapons=weapons if config.combat else None,
             secondary_weapons=seconds,

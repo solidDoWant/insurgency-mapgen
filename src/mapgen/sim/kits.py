@@ -22,9 +22,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from typing import Final
+from typing import Any, Final
 
-from mapgen.sim import guns, kit_values, theater_values
+from mapgen.sim import guns, kit_values, theater_values, weapon_slots
 from mapgen.sim.guns import Gun
 
 # The puppets' weapons by slot, the same in every baseline run.
@@ -65,6 +65,14 @@ STAND_INS: Final[Mapping[str, str]] = {
     "weapon_m1a1": "weapon_ump45",
     "weapon_mp40": "weapon_ump45",
 }
+# The vests of the live server's kits, from the classes' buy orders. Each security class but the medic, whose own vest
+# holds as much, can wear the tactical carrier. The insurgent machine gunner, sharpshooter and submachine gunner buy the
+# chest rig and the other armed classes the chest carrier.
+SECURITY_VEST: Final = "sec_tactical_carrier"
+INSURGENT_VEST: Final = "ins_chest_carrier"
+INSURGENT_RIG: Final = "ins_chest_rig"
+_RIG_CLASSES: Final = frozenset({"lmg", "smg", "sniper_rifle"})
+
 _RELOAD_FIELDS: Final = ("chamber", "tactical", "empty")
 _ROUND_FIELDS: Final = ("first_round", "per_round", "chamber_time", "interrupt", "finish")
 
@@ -151,13 +159,35 @@ def holster_stand_ins(
     }
 
 
+def insurgent_vest(weapon: str) -> str:
+    """The vest of the insurgent class that carries a weapon of the class of `weapon`."""
+    return INSURGENT_RIG if guns.weapon_class(weapon) in _RIG_CLASSES else INSURGENT_VEST
+
+
+def with_vest(gun: Gun, weapon: str, vest: str | None, slots: Mapping[str, Any] | None = None) -> Gun:
+    """`gun` with the spares that a kit gives it: the weapon's own, plus the ``extra_ammo`` of the worn `vest` for the
+    weapon's slot, up to the carry limit of its ammunition (static read of ``CPlayerWeaponPurchase::GiveWeapon``). The
+    extra count is in magazines, and in tubes for a gun with loose rounds. `slots` is the slot table to read
+    (`mapgen.sim.weapon_slots`); a vest that is not in it adds nothing."""
+    slots = weapon_slots.load() if slots is None else slots
+    if vest is None or gun.spares is None or vest not in slots["gear"]:
+        return gun
+    extra = weapon_slots.extra_ammo(slots, [vest], weapon) * (max(gun.magazine or 1, 1) if gun.round_by_round else 1)
+    if not extra:
+        return gun
+    limit = guns.carry_limit(weapon)
+    spares = gun.spares + extra
+    return replace(gun, spares=spares if limit is None else min(spares, max(limit, gun.spares)))
+
+
 def kit_guns(
     weapons: Sequence[str],
     table: Mapping[str, Gun] | None = None,
     sources: Mapping[str, str] = STAND_INS,
+    vests: Sequence[str | None] | None = None,
 ) -> list[Gun]:
     """One `Gun` per weapon name: the table's row, with a stand-in's (`sources`) reload times and rack time where
-    its own are missing, field by field."""
+    its own are missing, field by field. `vests` is the vest each weapon's owner wears (`with_vest`)."""
     table = guns.GUNS if table is None else table
     swaps = stand_ins(weapons, table, sources)
     racks = rack_stand_ins(weapons, table, sources)
@@ -178,16 +208,20 @@ def kit_guns(
         if weapon in holsters:
             gun = replace(gun, holster=table[holsters[weapon]].holster)
         rows.append(gun)
+    if vests is not None:
+        rows = [with_vest(gun, weapon, vest) for gun, weapon, vest in zip(rows, weapons, vests, strict=True)]
     return rows
 
 
-def secondary_guns(weapons: Sequence[str]) -> list[Gun | None]:
+def secondary_guns(weapons: Sequence[str], vests: Sequence[str | None] | None = None) -> list[Gun | None]:
     """The secondary gun of each primary in `weapons` (`secondary_of`): the pistol's theater row with the stand-in's
-    reload, rack and draw times; ``None`` where the class kit has no secondary."""
+    reload, rack and draw times, and the spares of the owner's vest (`vests`, one per primary); ``None`` where the class
+    kit has no secondary."""
     names = [secondary_of(w) for w in weapons]
     table = {name: guns.stat_row(name) for name in sorted({n for n in names if n is not None})}
     rows = dict(zip(table, kit_guns(list(table), {**guns.GUNS, **table}), strict=True))
-    return [None if name is None else rows[name] for name in names]
+    worn = [None] * len(names) if vests is None else vests
+    return [None if name is None else with_vest(rows[name], name, vest) for name, vest in zip(names, worn, strict=True)]
 
 
 def missing_racks(weapons: Sequence[str], table: Mapping[str, Gun] | None = None) -> list[str]:
@@ -247,10 +281,14 @@ __all__ = [
     "ATTACKER_KITS",
     "DEFENDER_KILLS",
     "DEFENDER_SPLIT",
+    "INSURGENT_RIG",
+    "INSURGENT_VEST",
+    "SECURITY_VEST",
     "STAND_INS",
     "attacker_weapons",
     "defender_weapons",
     "holster_stand_ins",
+    "insurgent_vest",
     "kit_guns",
     "kit_primaries",
     "missing_racks",
@@ -259,4 +297,5 @@ __all__ = [
     "secondary_guns",
     "spares_differences",
     "stand_ins",
+    "with_vest",
 ]

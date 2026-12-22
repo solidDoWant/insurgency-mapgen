@@ -85,7 +85,7 @@ from mapgen.sim.jaxskills import (
 )
 from mapgen.sim.jaxstock import STOCK_VALUES, StockValues, stock_defenders, stock_state, stock_tables
 from mapgen.sim.kitreport import COMMANDER, KitReports, kit_stats, reported_counts
-from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns
+from mapgen.sim.kits import SECURITY_VEST, attacker_weapons, defender_weapons, insurgent_vest, kit_guns
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD
 from mapgen.sim.level0hook import ORDER_LATENCY, Level0Hook, latency_steps
 from mapgen.sim.level0loadout import ARMOUR_CLASSES, ARMOUR_ITEMS
@@ -169,6 +169,11 @@ Side = Literal["attack", "defend"]
 SIDES: Final[tuple[Side, ...]] = ("attack", "defend")
 # The most groups a commander forms; the per-group credit has this many columns.
 MAX_GROUPS: Final = 8
+
+
+def _vests(weapons: Sequence[str], attackers: int) -> list[str]:
+    """The vest each bot wears: the first `attackers` play security, the others are insurgents."""
+    return [SECURITY_VEST if k < attackers else insurgent_vest(w) for k, w in enumerate(weapons)]
 
 
 class Level2EnvError(ValueError):
@@ -986,7 +991,7 @@ class Level2Env:
         # Each bot plays a gun of its own (the attackers' slot weapons, the defenders' by their share of kills) with
         # that gun's cycle, magazine and reloads; a shot can hit a teammate.
         self.weapons = [*attacker_weapons(config.attackers), *defender_weapons(config.defenders)]
-        guns = kit_guns(self.weapons)
+        guns = kit_guns(self.weapons, vests=_vests(self.weapons, config.attackers))
         self._kits = (
             weapon_stats.played_kit_vectors(weapon_stats.load(), self.weapons, guns, bullet_damage=True)
             if config.kit_stats
