@@ -7,9 +7,9 @@ of the entity lists of the 13 stock maps:
   whatever its health (`CBreakableSurface::TraceAttack` and `OnTakeDamage` call `Die`). `Die` makes it not solid.
 - **Breakable** (`func_breakable`): it loses the damage times a factor of the cause (`FACTORS`) and breaks at 0. One
   with health 0 takes no damage at all, and neither does one that only a trigger breaks or one of unbreakable glass.
-- A wall that only a trigger breaks (`func_breakable` with spawnflag 1) takes no damage. On three stock maps the output of
-  an objective sends it `Break` when the attackers take that objective: 8 walls (buhriz 1, revolt 5, sinjar 2). It is
-  gone from then on (`Fact.falls`, `fallen_at`).
+- A wall that only a trigger breaks (`func_breakable` with spawnflag 1) takes no damage. On three stock maps the output
+  of an objective sends it `Break` when the attackers take that objective: 8 walls (buhriz 1, revolt 5, sinjar 2). It
+  is gone from then on (`Fact.falls`, `fallen_at`).
 - A running player breaks nothing: no breakable of the stock maps has the flag for it.
 - A broken one stays broken until the round is reset, which makes every entity new (`CINSRules::CleanUpMap`).
 
