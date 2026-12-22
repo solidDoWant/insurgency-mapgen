@@ -183,7 +183,8 @@ def test_the_scripted_commander_destroys_the_cache_with_charges_alone() -> None:
     # Every area of the fixture is in the blast, so the bots do not wait here until they are out of it.
     next(hook for hook in env.batch.hooks if isinstance(hook, JaxExplosives)).charge_hold = False
     env.play(scripted_commander(env.sim_map, tables=env.tables), seconds=60.0)
-    assert _won(env)
+    rules = env.batch.hook_state[env.batch.hooks.index(env.rules)]
+    assert _won(env), (int(rules["outcome"][0]), _health(env), np.asarray(env.batch.alive)[0].tolist(), env.time)
 
 
 def test_a_bot_that_laid_a_charge_goes_away_and_throws_nothing_more() -> None:
