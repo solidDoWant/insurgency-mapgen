@@ -1,10 +1,12 @@
 # shellcheck shell=bash
-# A queue in front of N run slots, for scripts to source. run-capped.sh uses it.
+# A queue in front of N run slots, for scripts to source. run-capped.sh and
+# pytest-remote-inner.sh use it.
 #
-#   run_queue_enter DIR SLOTS NAME WHAT
+#   run_queue_enter DIR SLOTS NAME WHAT [DELAY]
 #
 # returns once this process holds a slot, and keeps it until the process ends. NAME prefixes the messages and
-# WHAT describes the run. Runs start in the order in which they came.
+# WHAT describes the run. Runs start in the order in which they came; a run with a DELAY queues as if it had
+# come DELAY seconds later, so runs without one may pass it, but only those that come within that time.
 #
 # With RUN_QUEUE_WAITS=FILE it adds `PID START` to FILE when it begins to wait and `PID START END` when it has a
 # slot (seconds since 1970), so that a caller with a time limit can leave the wait out (scheduler.py does).
@@ -32,6 +34,7 @@ _run_queue_turn() {
 	local ticket running=0
 	for ticket in "$1"/wait-*; do
 		[[ $ticket == "$2" ]] && break
+		[[ -e $ticket ]] || continue
 		_run_queue_stale "$ticket" || return 1
 	done
 	for ticket in "$1"/run-*; do
@@ -42,10 +45,10 @@ _run_queue_turn() {
 }
 
 run_queue_enter() {
-	local dir=$1 slots=$2 name=$3 what=$4 lock ticket key ahead other shown="" said=0 turn came
+	local dir=$1 slots=$2 name=$3 what=$4 delay=${5:-0} lock ticket key ahead other shown="" said=0 turn came
 	exec {lock}>"$dir/lock" || return 1
 	flock "$lock"
-	key=$(date +%s%N)
+	key=$(($(date +%s%N) + delay * 1000000000))
 	came=$(date +%s)
 	[[ -z ${RUN_QUEUE_WAITS:-} ]] || echo "$$ $came" >>"$RUN_QUEUE_WAITS"
 	ticket=$dir/wait-$key.$$
@@ -77,4 +80,15 @@ run_queue_enter() {
 	done
 	[[ -z ${RUN_QUEUE_WAITS:-} ]] || echo "$$ $came $(date +%s)" >>"$RUN_QUEUE_WAITS"
 	exec {lock}>&-
+}
+
+# Succeeds when a run that came now would start at once.
+run_queue_free() { # DIR SLOTS
+	local lock free=1
+	[[ -d $1 ]] || return 0
+	exec {lock}>"$1/lock"
+	flock "$lock"
+	_run_queue_turn "$1" none "$2" || free=
+	exec {lock}>&-
+	[[ -n $free ]]
 }
