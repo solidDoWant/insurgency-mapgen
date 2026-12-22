@@ -87,7 +87,7 @@ A master push run whose report shows `SidecarOOM` counts as a failure, even when
 
 # Master's simulator tests on the test runner
 
-The test runner can run all of master's simulator tests. It has more CPUs and memory than a CI pod. The run is off by default. To turn it on, set `master_sim.enabled` to `true` in `.pm/scheduler.json`. The push run keeps its `sim` stages, and the guard does not read the new result yet.
+The test runner can run all of master's simulator tests. It has more CPUs and memory than a CI pod. The run is off by default. To turn it on, set `master_sim.enabled` to `true` in `.pm/scheduler.json`. The push run keeps its `sim` stages.
 
 - `scripts/agents/master-sim-run.py` runs on the test runner. It runs the simulator test files of one commit, one pytest process per file. It writes the result to `~/.cache/master-sim/results/<commit>.json` there. The rules are at the top of the script.
 - `scripts/agents/master-sim.py` runs on the agents' machine. The scheduler starts it about once a minute. When no run goes on, it starts one on master's newest commit. A newer merge never stops a run. It posts the result as the commit status `master-sim`, because the test runner has no GitHub token.
@@ -101,7 +101,19 @@ The status has four states:
 
 Only the newest commit gets a run, so many commits have no status. The result of a newer commit covers them.
 
-`.pm/master-sim/results/` has a copy of each result, with every failed test. In a red one, `merges` lists the merges since the last green result. The scheduler log has a `master_sim` line for each step that did something. To see what the next step will do, run `python3 scripts/agents/master-sim.py --dry-run`.
+`.pm/master-sim/results/` has a copy of each result, with every failed test. In a red one, `new` lists the newly failed files and `culprit` the merge that broke them. The scheduler log has a `master_sim` line for each step that did something. To see what the next step will do, run `python3 scripts/agents/master-sim.py --dry-run`.
+
+## Which merge broke a test
+
+A red result can cover several merges. The step then searches the one that broke the newly failed files:
+
+1. It takes the newest older result in which these files passed. A file that was red before is left out, so an old failure never blames a new merge.
+2. It runs up to 3 of the files on a commit half way, and goes on in the half with the change. No other run starts meanwhile.
+3. If a commit gives no result after 3 attempts, the search ends without an answer.
+
+To let a second guard use these results, set `master_sim.guard` to `true` (`scripts/agents/master_sim_guard.py`). It reverts the merge that the search found. If that merge changed nothing the test depends on, it files a flaky-test issue instead. Without an answer of the search it reverts nothing. The two guards never have more than one revert open. After a revert that did not help, only this guard stops. While the push run also judges its `sim` stages, leave the switch off: both guards can act on the same failure.
+
+## By hand
 
 To run some files of a commit by hand, make a clean checkout of the commit on the test runner and start this there. It refuses to start beside another run:
 

@@ -769,6 +769,14 @@ class MasterGuard:
                 break
         return False
 
+    def judge_revert(self, commits: list[str], merge_sha: str) -> dict:
+        """The verdict of the run that shows whether the revert merged as `merge_sha` worked."""
+        verdict = classify(self.gh.commit_check_runs(merge_sha))
+        if verdict["kind"] == "cancelled":
+            # No newer run on the revert's commit will come; every newer master commit contains the revert.
+            verdict = self.first_finished_after(commits, merge_sha) or verdict
+        return verdict
+
     def follow_revert(self, commits: list[str]) -> None:
         """Waits for the revert PR to merge and for master's run on it; stops on a failed one."""
         revert = self.state["revert"]
@@ -781,10 +789,7 @@ class MasterGuard:
             if state != "MERGED" or not merge_sha:
                 return
             revert["merge_sha"] = merge_sha
-        verdict = classify(self.gh.commit_check_runs(revert["merge_sha"]))
-        if verdict["kind"] == "cancelled":
-            # No newer run on the revert's commit will come; every newer master commit contains the revert.
-            verdict = self.first_finished_after(commits, revert["merge_sha"]) or verdict
+        verdict = self.judge_revert(commits, revert["merge_sha"])
         if verdict["kind"] in ("pending", "cancelled", "infra", "slow"):
             if verdict["kind"] == "infra":
                 self.retry(

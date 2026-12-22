@@ -5131,6 +5131,70 @@ class SchedulerMasterGuardTest(unittest.TestCase):
             self.sched.guard_master()
             self.assertEqual(read, ["new", "old"])  # not again before SIM_SCAN_S
 
+    def test_the_simulator_guard_steps_only_when_switched_on_and_never_beside_an_open_revert(self):
+        stepped = []
+
+        class Guard:
+            name = "push"
+
+            def __init__(self, _gh, state, *_, **__):
+                self.state = state
+
+            def step(self):
+                stepped.append(self.name)
+                handled = self.state.setdefault("handled", {})
+                handled[self.name] = "reverted"
+                handled[self.name + " failed"] = "revert-failed"
+                handled[self.name + " flaky"] = "not-tied"
+                handled[self.name + " infra"] = "infra-bug"
+
+        class SimGuard(Guard):
+            name = "sim"
+
+            def __init__(self, _gh, _folder, _repo, state, *_, **__):
+                self.state = state
+
+        self.sched.once = True
+        with (
+            mock.patch.object(s.master_guard, "MasterGuard", Guard),
+            mock.patch.object(s.master_sim_guard, "SimGuard", SimGuard),
+        ):
+            self.sched.guard_master()
+            self.sched.cfg["master_sim"] = {**self.sched.cfg["master_sim"], "guard": True}
+            self.sched.guard_master()
+            self.assertEqual(stepped, ["push", "push", "sim"])
+            self.sched.guard_master()
+            for name, mine, other in (("master_guard", "push", "sim"), ("master_guard_sim", "sim", "push")):
+                shared = {mine, f"{mine} failed", f"{mine} flaky", f"{mine} infra", other, f"{other} failed"}
+                self.assertEqual(set(self.sched.state[name]["handled"]), shared)
+            for owner, expected in (("master_guard", ["push"]), ("master_guard_sim", ["sim"])):
+                stepped.clear()
+                self.sched.state[owner]["revert"] = {"pr": 5}
+                self.sched.guard_master()
+                self.assertEqual(stepped, expected)
+                self.sched.state[owner]["revert"] = None
+
+    def test_the_simulator_guard_reads_the_results_of_the_step_that_starts_the_runs(self):
+        results = self.sched.pm / "master-sim" / "results"
+        results.mkdir(parents=True)
+        (results / "abc.json").write_text('{"commit": "abc", "state": "success", "files": {}}')
+        found = []
+        self.sched.once = True
+        self.sched.cfg["master_sim"] = {**self.sched.cfg["master_sim"], "guard": True}
+        with (
+            mock.patch.object(s.master_guard.MasterGuard, "step"),
+            mock.patch.object(s.master_sim_guard.SimGuard, "step", lambda guard: found.append(guard._result("abc"))),
+        ):
+            self.sched.guard_master()
+        self.assertEqual([r["commit"] for r in found], ["abc"])
+
+    def test_the_resume_file_restarts_the_simulator_guard_too(self):
+        (self.repo / ".pm").mkdir(exist_ok=True)
+        (self.repo / ".pm" / "GUARD_RESUME").touch()
+        self.sched.state["master_guard_sim"] = {"stopped": {"revert_pr": 5, "run": "r1"}}
+        self.sched.resume_guard()
+        self.assertNotIn("stopped", self.sched.state["master_guard_sim"])
+
     def test_a_stopped_guard_stays_stopped_without_the_resume_file(self):
         stopped = {"revert_pr": 5, "run": "r1"}
         self.sched.state["master_guard"] = {"stopped": stopped}

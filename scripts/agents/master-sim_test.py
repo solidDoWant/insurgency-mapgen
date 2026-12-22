@@ -14,7 +14,7 @@ SPEC = importlib.util.spec_from_file_location("master_sim", Path(__file__).with_
 ms = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ms)
 
-A, B, C, D = ("a" * 40, "b" * 40, "c" * 40, "d" * 40)
+A, B, C, D, E, F = (x * 40 for x in "abcdef")
 
 
 def result(sha, state="success", total=None, **files):
@@ -34,7 +34,8 @@ class Steps(unittest.TestCase):
         self.line = [A]  # master's commits, newest first
         self.unit, self.results = "inactive", []  # on the runner, newest first
         self.reachable, self.now = True, 1_000_000.0
-        self.posted, self.started, self.pushed = [], [], []
+        self.posted, self.started, self.pushed, self.absent = [], [], [], []
+        self.said = []
         self.by_hand, self.fails = False, ""  # `fails`: the command that fails
 
     def fake(self, command, timeout=60):
@@ -44,6 +45,8 @@ class Steps(unittest.TestCase):
             return done
         if command[:2] == ["git", "rev-list"]:
             done.stdout = "\n".join(self.line)
+        elif command[:3] == ["git", "cat-file", "-e"]:
+            done.returncode = 1 if tuple(command[3].split(":")) in self.absent else 0
         elif command[:2] == ["gh", "api"]:
             fields = dict(x.split("=", 1) for x in command if "=" in x)
             self.assertEqual(fields["context"], "master-sim")
@@ -56,7 +59,8 @@ class Steps(unittest.TestCase):
             done.stdout = f"unit {self.unit}\n{busy}" + "".join(json.dumps(r, indent=1) + "\n" for r in self.results)
         elif command[0] == "ssh":
             self.assertIn("--unit=master-sim ", command[-1])
-            self.started.append(next(s for s in (A, B, C, D) if s in command[-1])[0])
+            self.ran = command[-1].rsplit("master-sim-run.py ", 1)[1].rstrip("'").split()
+            self.started.append(self.ran[0][0])
             self.unit = "active"
         else:
             self.assertIn("push", command)
@@ -64,7 +68,7 @@ class Steps(unittest.TestCase):
         return done
 
     def step(self, **options):
-        tick = ms.Tick(self.folder, "u@runner", run=self.fake, clock=lambda: self.now, say=lambda text: None, **options)
+        tick = ms.Tick(self.folder, "u@runner", run=self.fake, clock=lambda: self.now, say=self.said.append, **options)
         try:
             tick()
         finally:
@@ -104,7 +108,124 @@ class Steps(unittest.TestCase):
         self.step()
         self.assertEqual(self.posted[-1], ("c", "failure", f"1 failed in 2 merges since {A[:8]}: test_x.py::test_one"))
         copy = json.loads((self.folder / "results" / f"{C}.json").read_text())
-        self.assertEqual((copy["last_green"], copy["merges"]), (A, [C, B]))
+        self.assertEqual((copy["base"], copy["merges"], copy["new"]), (A, [C, B], ["tests/sim/test_x.py"]))
+
+    def search(self, broken_by, files=("x",), absent=()):
+        """Master is A to E, A was green and E is red. Runs the search; returns what ran, and the copy of E's result."""
+        everything = [E, D, C, B, A]
+        names = [f"tests/sim/test_{f}.py" for f in files]
+        self.line, self.absent = [A], absent
+        self.results = [result(A, **{f: "passed" for f in files}, y="passed")]
+        self.step()
+        self.line = everything
+        self.results.insert(0, result(E, "failure", **{f: failed(f"{n}::t") for f, n in zip(files, names)}, y="passed"))
+        ran = []
+        for _ in range(6):
+            self.started.clear()
+            self.step()
+            if not self.started:
+                break
+            sha = next(c for c in everything if c[0] == self.started[0])
+            ran.append((sha[0], self.ran[1:]))
+            bad = everything.index(sha) <= everything.index(broken_by)
+            outcomes = {f: failed(f"{n}::t") if bad else "passed" for f, n in zip(files, names) if n in self.ran}
+            self.results.insert(0, {**result(sha, "failure" if bad else "success", **outcomes), "partial": True})
+            self.unit = "inactive"
+        return ran, json.loads((self.folder / "results" / f"{E}.json").read_text())
+
+    def test_the_merge_that_broke_a_file_is_searched_before_the_next_run(self):
+        for broken_by, tried in ((E, "cd"), (D, "cd"), (C, "cb"), (B, "cb")):
+            with self.subTest(broken_by[0]):
+                self.setUp()
+                ran, copy = self.search(broken_by)
+                self.assertEqual("".join(sha for sha, _ in ran), tried)
+                self.assertEqual(copy["culprit"], broken_by)
+                self.assertEqual({p[0] for p in self.posted}, {"a", "e"})
+                self.line = [F, *self.line]
+                self.step()
+                self.assertEqual(self.started, ["f"])
+
+    def test_the_search_runs_only_the_failed_files_that_exist(self):
+        ran, copy = self.search(
+            B,
+            files=("w", "x"),
+            absent=[(C, "tests/sim/test_w.py"), (B, "tests/sim/test_x.py"), (B, "tests/sim/test_w.py")],
+        )
+        self.assertEqual(ran, [("c", ["tests/sim/test_x.py"])])
+        self.assertEqual(copy["culprit"], C)
+
+    def test_the_search_runs_the_three_shortest_files_and_is_silent_when_it_is_done(self):
+        self.line = [A]
+        names = "vwxyz"
+        self.results = [result(A, **dict.fromkeys(names, "passed"))]
+        self.step()
+        self.line = [C, B, A]
+        files = {n: {**failed(n), "seconds": 50 - i} for i, n in enumerate(names)}
+        self.results.insert(0, result(C, "failure", **files))
+        self.step()
+        self.assertEqual(self.ran, [B, *(f"tests/sim/test_{n}.py" for n in "zyx")])
+        self.unit = "inactive"
+        self.results.insert(0, {**result(B, **dict.fromkeys("xyz", "passed")), "partial": True})
+        self.step()
+        self.said.clear()
+        self.step()
+        self.assertEqual((self.said, self.started), ([], ["b"]))
+
+    def test_a_run_of_some_files_never_replaces_a_full_result(self):
+        self.results = [result(A, x="passed", y="passed")]
+        self.step()
+        self.results.insert(0, {**result(A, "failure", x=failed("x")), "partial": True})
+        self.step()
+        self.assertEqual(json.loads((self.folder / "results" / f"{A}.json").read_text())["state"], "success")
+
+    def test_only_the_newest_failures_are_searched_and_any_kind_of_pass_is_a_base(self):
+        for state in ("passed", "proved", "flaky"):
+            with self.subTest(state):
+                self.setUp()
+                self.line = [A]
+                self.results = [result(A, x="passed", y="passed")]
+                self.step()
+                self.line = [B, A]
+                self.results.insert(0, result(B, "failure", x=failed("x"), y=state))
+                self.step()
+                self.line = [C, B, A]
+                self.results.insert(0, result(C, "failure", x=failed("x"), y=failed("y")))
+                self.step()
+                copy = json.loads((self.folder / "results" / f"{C}.json").read_text())
+                self.assertEqual((copy["new"], copy["base"]), (["tests/sim/test_y.py"], B))
+
+    def test_an_old_failure_is_not_blamed_on_a_new_merge(self):
+        self.line = [A]
+        self.results = [result(A, "failure", x=failed("x"), y="passed")]
+        self.step()
+        self.assertEqual(self.started, [])
+        self.assertEqual(self.posted[-1][2], "1 failed: x")
+        self.line = [B, A]
+        self.results.insert(0, result(B, "failure", x=failed("x"), y=failed("y")))
+        self.step()
+        copy = json.loads((self.folder / "results" / f"{B}.json").read_text())
+        self.assertEqual((copy["new"], copy["culprit"]), (["tests/sim/test_y.py"], B))
+        self.line = [C, B, A]
+        self.results.insert(0, result(C, "failure", x=failed("x"), y="passed"))
+        self.step()
+        copy = json.loads((self.folder / "results" / f"{C}.json").read_text())
+        self.assertEqual((copy["new"], copy["base"], copy.get("culprit")), ([], None, None))
+
+    def test_a_search_without_results_ends(self):
+        self.line = [A]
+        self.results = [result(A, x="passed")]
+        self.step()
+        self.line = [C, B, A]
+        self.results.insert(0, result(C, "failure", x=failed("x")))
+        for _ in range(ms.ATTEMPTS + 2):
+            self.step()
+            self.unit = "inactive"
+        self.assertEqual(self.started, ["b"] * ms.ATTEMPTS)
+        copy = json.loads((self.folder / "results" / f"{C}.json").read_text())
+        self.assertIsNone(copy.get("culprit"))
+        self.line.insert(0, D)
+        self.step()
+        self.assertEqual(self.started[-1], "d")
 
     def test_a_run_that_vanished_starts_again_and_then_is_an_error(self):
         for _ in range(ms.ATTEMPTS + 2):
@@ -232,6 +353,15 @@ class Steps(unittest.TestCase):
         self.now += 60
         self.step()
         self.assertEqual(self.posted[-1][1], "pending")
+
+    def test_a_red_status_stays_when_the_runner_goes_down(self):
+        self.results = [result(A, "failure", x=failed("test_x.py::t"))]
+        self.step()
+        self.reachable = False
+        self.step()
+        self.now += ms.DOWN_SECONDS
+        self.step()
+        self.assertEqual([p[1] for p in self.posted], ["failure"])
 
     def test_a_dry_run_changes_nothing(self):
         self.results = [result(B, x="passed")]

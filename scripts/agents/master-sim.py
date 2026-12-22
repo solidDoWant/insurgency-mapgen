@@ -5,9 +5,12 @@ The scheduler starts it about once a minute (`master_sim` in its config). Each c
 
 1. It reads the state of the runner over ssh: whether a run goes on, and the newest results that master-sim-run.py wrote.
 2. It posts the commit status `master-sim` for each master commit whose result changed: `pending` at the start,
-   `failure` as soon as a file failed twice, and the end result. A red status names the merges since the last green one.
+   `failure` as soon as a file failed twice, and the end result. A red status counts the merges that can have broken it.
 3. When no run goes on and master's newest commit has no result, it starts a run on it, as a systemd unit of the runner's
    user. The unit's fixed name allows one run at a time, and a newer merge never stops a run.
+
+A red result covers all merges since the last result in which the failed files passed. Before the next run, the failed files run on commits in between,
+half way each time, until it is known which merge broke them (`culprit` in the copy of the result).
 
 The run and its results stay on the runner, so a restart of this machine or of the scheduler loses nothing. This machine
 keeps a copy of each result (with every failing test) in .pm/master-sim/results/COMMIT.json, for the master guard.
@@ -37,8 +40,9 @@ UNIT = "master-sim"
 ATTEMPTS = 3
 DOWN_SECONDS = 600
 RESULTS_READ = 5
-HISTORY = 200  # commits searched for the last green one
+HISTORY = 200  # commits searched for a result in which a failed file passed
 KEEP_RESULTS = 200
+SEARCH_FILES = 3  # failed files that the search for the culprit runs, the shortest ones
 SSH = [
     "ssh",
     "-n",
@@ -70,7 +74,7 @@ cd "$tree"
 git checkout -q -f --detach {sha}
 git clean -q -f -d
 systemd-run --user -q --collect --unit={unit} --working-directory="$tree" {limits} \\
-  bash -lc 'exec nix develop -c python3 scripts/agents/master-sim-run.py {sha}'"""
+  bash -lc 'exec nix develop -c python3 scripts/agents/master-sim-run.py {what}'"""
 
 
 class Unreachable(Exception):
@@ -193,12 +197,24 @@ class Tick:
         self.state["posted"][sha] = [state, description]
 
     def add_range(self, result, line):
-        """Notes the merges since the last green result: one of them broke what failed."""
-        below = line[line.index(result["commit"]) :]
-        green = next((c for c in below[1:] if (r := self.stored(c)) and status_of(r)[0] == "success"), None)
-        result["last_green"] = green
-        result["merges"] = below[: below.index(green)] if green else below[:1]
-        return f" in {len(result['merges'])} merges since {green[:8]}" if green else ""
+        """Notes which merges can have broken the newest failures: `base` is the newest older result in which these
+        files (`new`) did not fail, and `merges` are the commits after it. A file that was red before is not among
+        them, so an old failure never blames a new merge."""
+        below = line[line.index(result["commit"]) + 1 :]
+        bases = {}
+        for name in by_state(result, "failed"):
+            for i, sha in enumerate(below):
+                older = self.full(sha)
+                if older and older["files"].get(name, {}).get("state") in ("passed", "proved", "flaky"):
+                    bases[name] = i
+                    break
+        if not bases:
+            result.update(base=None, new=[], merges=[])
+            return ""
+        nearest = min(bases.values())
+        merges = [result["commit"], *below[:nearest]]
+        result.update(base=below[nearest], new=sorted(f for f, i in bases.items() if i == nearest), merges=merges)
+        return f" in {len(merges)} merges since {result['base'][:8]}"
 
     def __call__(self):
         line = self.git("rev-list", "--first-parent", f"--max-count={HISTORY}", "origin/master")
@@ -211,7 +227,9 @@ class Tick:
         except Unreachable as error:
             since = self.state.setdefault("down_since", self.clock())
             self.say(f"master-sim: the runner does not answer: {error}")
-            if self.clock() - since >= DOWN_SECONDS:
+            known = self.full(head)
+            red = known and status_of(known)[0] == "failure"
+            if self.clock() - since >= DOWN_SECONDS and not red:
                 when = datetime.datetime.fromtimestamp(since, datetime.UTC).strftime("%Y-%m-%d %H:%M UTC")
                 self.post(head, "error", f"test runner down: no answer since {when}")
             return
@@ -221,26 +239,74 @@ class Tick:
         finished = False
         for result in reversed(read_documents(rest)):  # oldest first
             sha = result["commit"]
-            if result.get("partial") or sha not in line:
+            if sha not in line:
+                continue
+            if result.get("partial"):
+                # Never over a full result: a search only runs commits without one.
+                if not self.full(sha):
+                    self.keep(result)
                 continue
             state, _ = status_of(result)
-            before = self.stored(sha)
+            before = self.full(sha)
             if before and status_of(before)[0] == "failure" and state not in ("failure", "success"):
                 continue  # a run that was started again: the failure stays until it has a verdict of its own
             since = self.add_range(result, line) if state == "failure" else ""
-            if not self.dry_run:
-                (self.results / f"{sha}.json").write_text(json.dumps(result, indent=1, sort_keys=True))
+            if before and before.get("searched"):
+                result.update({k: before[k] for k in ("searched", "culprit") if k in before})
+            self.keep(result)
             if result["state"] == "running" and not active and state != "failure":
                 continue  # it stopped before its end; the start below decides
             self.post(sha, *status_of(result, since))
             finished = finished or (sha == head and result["state"] in ("success", "failure"))
-        if active or finished:
+        if active or self.search(line) or finished:
             return
         self.start(head)
 
-    def start(self, sha):
-        attempts = self.state["started"].get(sha, 0)
+    def full(self, sha):
         result = self.stored(sha)
+        return None if not result or result.get("partial") else result
+
+    def search(self, line):
+        """Starts one run of the search for the merge that broke the newest result. True when it started one."""
+        red = next((r for sha in line if (r := self.full(sha)) and r["state"] in ("success", "failure")), None)
+        if not red or red["state"] != "failure" or red.get("searched") or not red.get("base"):
+            return False
+        files = sorted(red["new"], key=lambda f: (red["files"][f].get("seconds", 0), f))[:SEARCH_FILES]
+        red["searched"] = True
+        bad, good = 0, len(red["merges"])  # places in `merges`, newest first; `good` starts at the base
+        while good - bad > 1:
+            middle = (bad + good) // 2
+            sha = red["merges"][middle]
+            present = [f for f in files if self.run(["git", "cat-file", "-e", f"{sha}:{f}"]).returncode == 0]
+            result = self.stored(sha)
+            tried = self.state["started"].get(sha, 0)
+            if not present:
+                good = middle  # the merge that added the files is above it
+            elif result and set(present) <= set(result["files"]) and not by_state(result, "no-result"):
+                if any(result["files"][f]["state"] == "failed" for f in present):
+                    bad = middle
+                else:
+                    good = middle
+            elif tried >= ATTEMPTS:
+                self.say(f"master-sim: no result for {sha[:10]}, so nothing shows which merge broke {', '.join(files)}")
+                self.keep(red)
+                return False
+            else:
+                self.start(sha, present)
+                return True
+        red["culprit"] = red["merges"][bad]
+        self.say(f"master-sim: {', '.join(files)}: broken by {red['culprit'][:10]}")
+        self.keep(red)
+        return False
+
+    def keep(self, result):
+        if not self.dry_run:
+            (self.results / f"{result['commit']}.json").write_text(json.dumps(result, indent=1, sort_keys=True))
+
+    def start(self, sha, files=()):
+        """Starts a run of all files, or of the given ones for the search."""
+        attempts = self.state["started"].get(sha, 0)
+        result = self.full(sha)
         red = result and status_of(result)[0] == "failure"  # it stopped after a file had failed: that stays posted
         if attempts >= ATTEMPTS:
             if red:
@@ -248,7 +314,7 @@ class Tick:
             state, text = status_of(result) if result and result["state"] == "error" else ("error", "")
             self.post(sha, state, text or f"the run ended {attempts} times without a result")
             return
-        self.say(f"master-sim: starting {sha[:10]} (attempt {attempts + 1})")
+        self.say(f"master-sim: starting {sha[:10]} {' '.join(files)} (attempt {attempts + 1})")
         if self.dry_run:
             return
         pushed = self.run(
@@ -268,12 +334,12 @@ class Tick:
         if pushed.returncode != 0:
             raise RuntimeError(f"the runner did not take the commit: {pushed.stderr.strip()[-300:]}")
         limits = " ".join(f"-p {x}" for x in LIMITS)
-        started = self.ssh(START.format(sha=sha, unit=UNIT, limits=limits), 120)
+        started = self.ssh(START.format(sha=sha, unit=UNIT, limits=limits, what=" ".join([sha, *files])), 120)
         self.state["started"].pop(sha, None)
         self.state["started"][sha] = attempts + 1
         if started.returncode != 0:
             raise RuntimeError(f"the run did not start: {started.stderr.strip()[-300:]}")
-        if not red:
+        if not red and not files:
             self.post(sha, "pending", "running on the test runner")
 
 

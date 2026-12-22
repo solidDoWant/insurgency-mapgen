@@ -73,6 +73,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import master_guard  # noqa: E402
 import master_push_runs  # noqa: E402
+import master_sim_guard  # noqa: E402
 import stage_watch  # noqa: E402
 
 try:
@@ -210,7 +211,9 @@ DEFAULT_CONFIG = {
     # Reports slow master stages in one ci-health issue (stage_watch.py, docs/dev/ci-guard.md). It only reports.
     "stage_watch": {"enabled": True, "every_s": 600, "commits": 100, "fetch_per_step": 30},
     # Master's simulator tests on the test runner (master-sim.py, docs/dev/ci-guard.md). Off until the operator turns it on.
-    "master_sim": {"enabled": False, "every_s": 60},
+    # With `guard`, the master guard also judges its results. Turn that on when the push run has no `sim` stages any
+    # more: until then the push run's own results are judged, and both together could revert two merges for one failure.
+    "master_sim": {"enabled": False, "every_s": 60, "guard": False},
     # A worker that handed back `wait-pr` on its own PR after a failed check is not started again for the same
     # failure (same head, same failed check runs) until this many seconds pass.
     "wait_own_pr_s": 1800,
@@ -3077,11 +3080,21 @@ class Scheduler:
         port = GuardPort(self.github, self.open_revert_pr, self.test_inputs)
         state = self.state.setdefault("master_guard", {})
         push = master_push_runs.PushRuns(port)
-        guard = master_guard.MasterGuard(push, state, cfg, log, dry_run=dry)
-        try:
-            guard.step()
-        except Exception as err:  # noqa: BLE001 - GitHub or git hiccup: the next poll tries again
-            self.event("github_error", op="master_guard", error=str(err)[:500])
+        guards = [master_guard.MasterGuard(push, state, cfg, log, dry_run=dry)]
+        if self.cfg["master_sim"]["guard"]:
+            sim, results = self.state.setdefault("master_guard_sim", {}), self.pm / "master-sim" / "results"
+            guards.append(master_sim_guard.SimGuard(port, results, self.cfg["repo"], sim, cfg, log, dry_run=dry))
+        for guard in guards:
+            others = [other.state for other in guards if other is not guard]
+            for other in others:  # a merge that one of them reverted is done for both
+                done = {sha: how for sha, how in other.get("handled", {}).items() if how in ("reverted", "revert-failed")}
+                guard.state.setdefault("handled", {}).update(done)
+            if any(other.get("revert") for other in others):
+                continue  # one revert at a time
+            try:
+                guard.step()
+            except Exception as err:  # noqa: BLE001 - GitHub or git hiccup: the next poll tries again
+                self.event("github_error", op="master_guard", error=str(err)[:500])
         # The guard stops reading at the newest green run, and reads nothing while it is stopped. So look further back too.
         if not dry and time.time() - state.get("sim_scan", 0) >= SIM_SCAN_S:
             state["sim_scan"] = time.time()
@@ -3152,7 +3165,8 @@ class Scheduler:
         if not flag.exists():
             return
         guard_state = self.state.setdefault("master_guard", {})
-        was_stopped = guard_state.pop("stopped", None) is not None
+        stops = [g.pop("stopped", None) for g in (guard_state, self.state.get("master_guard_sim", {}))]
+        was_stopped = any(stop is not None for stop in stops)
         self.save_state()
         flag.unlink(missing_ok=True)
         line = "guard resumed by .pm/GUARD_RESUME" if was_stopped else "guard not stopped; removed .pm/GUARD_RESUME"
