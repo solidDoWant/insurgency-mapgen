@@ -92,6 +92,8 @@ failed_file=$(mktemp)
 rm -f "$failed_file"
 times_file=$(mktemp)
 rm -f "$times_file"
+cache_file=$(mktemp)
+export MAPGEN_RESULT_CACHE_FILE=$cache_file
 waited_file=$(mktemp)
 MEMORY_GATE_WAITED_FILE=$waited_file MAPGEN_STAGE_LABEL=$label MAPGEN_FAILED_TESTS_FILE=$failed_file MAPGEN_TEST_TIMES_FILE=$times_file "$(dirname "$0")/memory-gate.sh" "$label" "$@"
 status=$?
@@ -119,6 +121,11 @@ fi
 if [ -n "${STAGE_TABLE_FILE:-}" ]; then
 	printf '%s\n' "$table_line" >>"$STAGE_TABLE_FILE" 2>/dev/null || true
 fi
+# "0 of N" in run after run means that the result cache is dead (tests/ci/result_cache.py).
+if [ -s "$cache_file" ]; then
+	printf '::: result cache of %s: %s test files skipped\n' "$label" "$(cat "$cache_file")"
+fi
+rm -f "$cache_file"
 if [ "$cpu_s" != - ]; then
 	printf '::: cpu of %s: %s s of %s s wall\n' "$label" "$cpu_s" "$((SECONDS - wall_start))"
 fi

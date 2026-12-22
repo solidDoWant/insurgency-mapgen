@@ -111,3 +111,22 @@ def test_the_command_balances_a_checkout(tmp_path: Path) -> None:
     assert json.loads((tmp_path / "tests/ci/file_seconds.json").read_text()) == seconds
     assert {sum(seconds[f] for f in group) for group in sg.shard(tmp_path)} == {490.0}
     assert (tmp_path / "scripts/ci/memory-gate.sh").read_text().count("echo 1600 ;;") == sg.GROUPS
+
+
+@pytest.mark.parametrize(
+    ("lines", "text"),
+    [
+        (
+            ["result cache: 0 of 250 test files already passed", "result cache: 0 of 9 test files already passed"],
+            "WARN",
+        ),
+        ([], "WARN"),
+        (["result cache: 0 of 0 test files already passed"], "WARN"),
+        (
+            ["result cache: 0 of 250 test files already passed", "result cache: 9 of 50 test files already passed"],
+            "result",
+        ),
+    ],
+)
+def test_a_result_cache_without_a_hit_gives_a_warning(lines: list[str], text: str) -> None:
+    assert rt.hit_rate(lines).startswith(text)

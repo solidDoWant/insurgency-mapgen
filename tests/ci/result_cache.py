@@ -1,9 +1,11 @@
 """A cache of passing test files, keyed on everything a test file can depend on.
 
-The key of a test file is a hash of the files in its import closure (the graph of
-`tests/ci/stage_closure.py`), the data files whose name that closure's source mentions, and the lock
-file. The test of the script test list also has every script test in its key. A test file whose key
-already passed cannot give a different result, so a run skips it.
+The key of a test file is a hash of the files it pulls in (the graph of `tests/ci/stage_closure.py`: imports, files
+loaded by path, modules named in a string), the data files those name (`select_tests.named_data`), and the files that
+set up every test (SETUP_FILES). The selector of a run follows the same graph. A test file whose key already passed
+cannot give a different result, so a run skips it. The test files that look at the whole repository
+(`select_tests.ALWAYS`) have no such list of inputs: they always run, and no key of theirs is saved. A key also holds
+the day: the selector uses the same graph, so without it no run would ever find what the graph misses.
 `master` saves the keys of the files that passed; a pull request run and `master` skip a file whose
 key is saved. The saved keys live in a folder of the golden cache.
 
@@ -20,22 +22,23 @@ Usage:
   python3 -m tests.ci.result_cache inputs ROOT FILE... print, as JSON, the files each test file's key
                                                        covers in the checkout at ROOT
 
-`filter` prints the hit rate on stderr.
+`filter` prints the hit rate on stderr, and writes it to MAPGEN_RESULT_CACHE_FILE for the end of the stage's log.
 """
 
 import functools
 import hashlib
 import json
 import os
-import re
-import subprocess
 import sys
+import time
 from pathlib import Path
 
 from tests.ci import select_tests as st
 from tests.ci import stage_closure as sc
 
-LOCK_FILE = "uv.lock"
+# The packages, the pytest settings and the tools of the image.
+SETUP_FILES = ("uv.lock", "pyproject.toml", "flake.nix", "flake.lock")
+DAY_SECONDS = 24 * 3600
 # This test compares the script tests on disk with the Makefile's list and reads their sources. Its imports and the
 # names in it don't show that.
 SCRIPT_TESTS_READER = "tests/ci/test_script_tests.py"
@@ -45,29 +48,8 @@ SCRIPT_TESTS_READER = "tests/ci/test_script_tests.py"
 def _forward() -> dict[str, frozenset[str]]:
     return {
         str(p.relative_to(sc.ROOT)): frozenset(str(d.relative_to(sc.ROOT)) for d in sc.dependencies(p))
-        for p in st._graph_files()
+        for p in st.nodes()
     }
-
-
-@functools.cache
-def _data_files() -> tuple[str, ...]:
-    out = subprocess.run(["git", "ls-files"], cwd=sc.ROOT, check=True, capture_output=True, text=True).stdout
-    return tuple(
-        f for f in sorted(out.splitlines()) if not f.endswith(".py") and f != LOCK_FILE and (sc.ROOT / f).is_file()
-    )
-
-
-@functools.cache
-def _named_data(file: str) -> frozenset[str]:
-    """The data files a Python file names: by file name, or a fixture folder name in quotes."""
-    text = (sc.ROOT / file).read_text()
-    found = set()
-    for data in _data_files():
-        path = Path(data)
-        folder = path.parts[2] if path.parts[:2] == ("tests", "fixtures") and len(path.parts) > 3 else ""
-        if st.names_data_file(text, data) or (folder and re.search(rf"[\"']{re.escape(folder)}[\"']", text)):
-            found.add(data)
-    return frozenset(found)
 
 
 @functools.cache
@@ -88,17 +70,19 @@ def inputs(test_file: str) -> set[str]:
             todo.extend(forward.get(file, ()))
     files = set(seen)
     for file in seen:
-        files |= _named_data(file)
+        files |= st.named_data(file)
     if test_file == SCRIPT_TESTS_READER:
         files |= set(st.script_test_files())
-    files.add(LOCK_FILE)
+    files |= {f for f in SETUP_FILES if (sc.ROOT / f).is_file()}
     return files
 
 
 def key(test_file: str) -> str:
     """The cache key of one test file."""
     files = inputs(test_file)
-    digest = hashlib.sha256()
+    # Each file has its own time of the day, so the keys do not all expire at once.
+    offset = int(hashlib.sha256(test_file.encode()).hexdigest(), 16) % DAY_SECONDS
+    digest = hashlib.sha256(f"{(int(time.time()) + offset) // DAY_SECONDS}\n".encode())
     for file in sorted(files):
         digest.update(f"{file}\0{_digest(file)}\n".encode())
     return digest.hexdigest()
@@ -126,13 +110,13 @@ def _expand(entries: list[str]) -> list[str]:
 
 def filter_passed(directory: Path, entries: list[str]) -> tuple[list[str], int]:
     """The entries to run, and how many test files were skipped. A folder entry is expanded."""
-    run = [f for f in _expand(entries) if not (directory / key(f)).exists()]
+    run = [f for f in _expand(entries) if st.always_runs(f) or not (directory / key(f)).exists()]
     return run, len(_expand(entries)) - len(run)
 
 
 def record(directory: Path, entries: list[str]) -> None:
     directory.mkdir(parents=True, exist_ok=True)
-    for file in _expand(entries):
+    for file in (f for f in _expand(entries) if not st.always_runs(f)):
         (directory / key(file)).write_text(file + "\n")
 
 
@@ -152,8 +136,10 @@ def main(argv: list[str]) -> int:
         print("\n".join(unit_tests()))
     elif command == "filter" and len(argv) >= 2:
         run, hits = filter_passed(Path(argv[1]), argv[2:])
-        total = hits + len(run)
+        total = hits + sum(not st.always_runs(f) for f in run)
         print(f"result cache: {hits} of {total} test files already passed with the same inputs", file=sys.stderr)
+        if summary := os.environ.get("MAPGEN_RESULT_CACHE_FILE"):
+            Path(summary).write_text(f"{hits} of {total}\n")
         if run:
             print("\n".join(run))
     elif command == "workers":
