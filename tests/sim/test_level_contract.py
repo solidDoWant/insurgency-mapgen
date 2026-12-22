@@ -26,6 +26,7 @@ from mapgen.sim.ordercontract import (
     GOAL_STATUS_NONE,
     GOAL_TAKE,
     UTILITY_DEADLINE,
+    UTILITY_NAMES,
     UTILITY_STATUS_DONE,
     UTILITY_STATUS_FAILED,
     UTILITY_STATUS_NONE,
@@ -148,7 +149,7 @@ def test_a_utility_order_reaches_level_one_and_is_thrown_and_reported_done() -> 
     row = _level1_env()
     area, _ = _bot(row)
     row.set_order(GoalOrder("hold", area, 0.5, utility_kind="smoke", utility_area=area))
-    assert np.asarray(row.observation().utility_kind)[0, 0].tolist() == [0, 1, 0, 0]
+    assert np.asarray(row.observation().utility_kind)[0, 0].tolist() == [name == "smoke" for name in UTILITY_NAMES[1:]]
 
     env = _env(_explosive_config((("frag", 1), ("smoke", 1))))
     smokes = KINDS.index("smoke")
