@@ -33,6 +33,7 @@ def _env(**config: Any) -> Level2Env:
 
 
 def _row(knobs: Level0Knobs, name: str) -> Any:
+    """Equal to an array when every value of it is the knob."""
     return pytest.approx(getattr(knobs, name))
 
 
@@ -51,8 +52,8 @@ def test_bots_of_different_skill_differ_in_every_knob_in_both_teams() -> None:
     for name in KNOB_NAMES:
         values = _motor(env, name)
         assert np.ptp(values[:, 0::2]) == 0.0, name
-        assert (values[:, 0::2] == _row(knobs_at(0.0), name)).all(), name
-        assert (values[:, 1::2] == _row(knobs_at(1.0), name)).all(), name
+        assert values[:, 0::2] == _row(knobs_at(0.0), name), name
+        assert values[:, 1::2] == _row(knobs_at(1.0), name), name
     # The commander sees the skill that its bots play with.
     assert (seen == np.arange(seen.shape[1]) % 2).all()
 
@@ -61,5 +62,5 @@ def test_the_games_own_bots_keep_their_settings() -> None:
     env = _env(learner="attack", stock_defenders=True)
     for name in KNOB_NAMES:
         values = _motor(env, name)
-        assert (values[:, CONFIG.attackers :] == _row(DEFAULT_KNOBS, name)).all(), name
-        assert (values[:, 0] == _row(knobs_at(0.0), name)).all(), name
+        assert values[:, CONFIG.attackers :] == _row(DEFAULT_KNOBS, name), name
+        assert values[:, 0] == _row(knobs_at(0.0), name), name
