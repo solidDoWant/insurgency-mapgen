@@ -41,12 +41,13 @@ def _room(
     same_slot: bool = False,
     values: FireValues = SMALL,
     kind: str = "fire",
+    water: tuple[Any, ...] = (),
 ) -> Any:
     """Agent 0 throws a molotov at area 6 from area 1; agent n stands in area `areas[n]` (agent 1 is in the fire's
     centre by default). The areas named in `places` are moved to those (x, y) or
     (x, y, z); the others keep their place."""
     count = max([1, *areas, *prone]) + 1
-    sim = corridor_map()
+    sim = replace(corridor_map(), water=water)
     if places:
         moved = []
         for a in sim.areas:

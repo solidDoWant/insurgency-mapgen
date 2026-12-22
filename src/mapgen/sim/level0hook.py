@@ -45,7 +45,7 @@ import numpy as np
 from jax.core import Tracer
 
 from mapgen.model.navgraph import JUMP_HEIGHT, STEP_HEIGHT
-from mapgen.sim import bipod, kit_values, level0recoil, viewpunch, weightmotion
+from mapgen.sim import bipod, kit_values, level0recoil, viewpunch, water, weightmotion
 from mapgen.sim import rays as ray_ring
 from mapgen.sim.constants import TICK
 from mapgen.sim.doors import walk_through
@@ -717,8 +717,7 @@ class Level0Hook:
         batch.state["view"] = np.full((*batch.alive.shape, 2), np.nan, np.float32)
         # The pitch this tick's bullets and blasts set each agent's view punch to (`mapgen.sim.viewpunch`; NaN: none),
         # which the engagement and the explosives write and the learners' next step takes.
-        batch.state["bullet_punch"] = np.full(batch.alive.shape, np.nan, np.float32)
-        batch.state["blast_punch"] = np.full(batch.alive.shape, np.nan, np.float32)
+        batch.state.update({k: np.full(batch.alive.shape, np.nan, np.float32) for k in ("bullet_punch", "blast_punch")})
         # The way each bot's body faces (degrees), which picks the shape a bullet meets; NaN for a bot no motor drives.
         batch.state["body_yaw"] = np.full(batch.alive.shape, np.nan, np.float32)
         # The stance level 0 carries out, which the bullets read for the learners.
@@ -764,6 +763,8 @@ class Level0Hook:
         )
         one_queue = order_queue(idle, math.ceil(self.latency))
         self._ladders = _ladder_tables(batch)
+        # On the device, so it is an input of the tick like the ladder tables.
+        self._water = jnp.asarray(water.batch_table(batch.sim_map.water))
         # What a respawned bot starts from again: a fresh motor (at its new place), carry and order queue.
         # On the device, so they are inputs of the tick and not constants of its trace.
         learned = self._learners
@@ -957,7 +958,7 @@ class Level0Hook:
         intents = held_by_bipod(intents, motors.bipod_stance, surface)
         has_walk = has_walk & (intents.move_to >= 0)
         step = jax.vmap(
-            lambda m, i, w, h, k, a, c, s, f, b, g: motor_step(
+            lambda m, i, w, h, k, a, c, s, f, b, g, d: motor_step(
                 m,
                 i,
                 now,
@@ -973,6 +974,7 @@ class Level0Hook:
                 body_fits=f,
                 bipod_seconds=b,
                 grounded=g,
+                water=d,
             )
         )
         climbs = mine["climb_link"] >= 0
@@ -988,6 +990,7 @@ class Level0Hook:
             self._body_fits(motors),
             self._bipod_seconds(core),
             climbs | (mine["fall_speed"] <= 0.0),
+            water.depth(jnp, self._water, positions[p]),
         )
         if intents.view_change is None or count == p.shape[0]:
             moved = step(*bots)

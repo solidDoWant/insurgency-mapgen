@@ -36,6 +36,8 @@ A player in a crouch-only nav area (attribute `CROUCH`) is crouched. Its eye is 
 
 A map with an `env_fog_controller` gives sight a chance (`mapgen.sim.fogsight`). This is a rule of this project: the game's own bots refuse a target only where the fog hides 95% of it, and our maps never reach that within their range. The master fog is the first controller of `SimMap.fog_controllers`. A controller whose end is not past its start has no effect, and a map without a controller has no fog rule at all (its rounds play the same bytes as before). For a pair that the ray test lets see, at distance `d` between the eyes: the chance to see is 1 up to the fog `start`, then falls in a straight line to `1 - max_density` just before the fog `end`, and is 0 from `end` on. Each pair has one draw from the round's own key. It holds for 2 seconds (`mapgen.sim.sight.LOOK_SECONDS`) and also decides about smoke, foliage, darkness and glare, so a target in light fog does not blink. A missed target is not seen, not remembered and not shot at. Fog volumes and rain are not used. A policy sees only `Observation.fog_present` (`docs/dev/sim-policy.md`).
 
+A map with water holds the box of each water brush (`SimMap.water`). Water slows a player by its depth over the feet, puts a burning player out, and drowns a molotov or an incendiary grenade (`mapgen.sim.water`). The ledger rows `move.water`, `move.drowning` and `explosives.fire_out` give the numbers.
+
 ## Extension points
 
 After the movement and the sight of each tick, the batch calls each of its `hooks` with the batch and the sight matrix (rounds by agents by agents). The engagement model and the checkpoint rules plug in here.

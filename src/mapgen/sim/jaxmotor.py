@@ -81,6 +81,7 @@ from mapgen.sim.movement import (
 )
 from mapgen.sim.policy import STANCES, TeamObservations, TeamOrders
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
+from mapgen.sim.water import SLOW_DEPTH, slowed
 
 jaxcache.configure()
 
@@ -1107,6 +1108,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     through: Callable[[MotorState, Any, Any], Any] | None = None,
     foe: Any = None,
     grounded: Any = True,
+    water: Any = None,
 ) -> MotorState:
     """Move and turn one bot for the step that ends at `now + dt`.
 
@@ -1157,6 +1159,9 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
 
     `bipod_seconds` (2) is how long the bipod takes to go down and to come up: the gun fires no round until then.
 
+    `water` is how deep the bot stands in water, in units over its feet (None: out of it). Water slows it, and in water
+    of `SLOW_DEPTH` or more it cannot go prone (`mapgen.sim.water`).
+
     With a `hits` model, the state's `landing` holds the hit group and damage of the round of the step.
 
     `agents` (A x 3) and `present` (A) give every agent's position and whether it can be aimed at;
@@ -1177,6 +1182,10 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     since = jnp.where(same_primitive, state.primitive_since, now)
     origin = jnp.where(same_primitive, state.origin, pos)
     prone = jnp.bool_(False) if intent.prone is None else jnp.asarray(intent.prone, jnp.bool_)
+    if water is not None:
+        # Nobody goes prone in deep water; a bot that already lies stays down.
+        lies = jnp.bool_(False) if state.stance is None else state.stance == _PRONE
+        prone = prone & ((jnp.asarray(water) < SLOW_DEPTH) | lies)
     ordered_stance = jnp.where(prone, _PRONE, jnp.where(intent.crouch, _CROUCH, 0))
     stance_until, stance_from, stance_held = state.stance_until, state.stance_from, jnp.bool_(False)
     prone_ready_at, change_left, goes_down = state.prone_ready_at, 0.0, jnp.bool_(False)
@@ -1217,6 +1226,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         speed = jnp.where(stance_held, jnp.minimum(asked, change_limit), speed)
     # The attack button ends a sprint, and keeps one from starting.
     speed = jnp.where(intent.fire & ~jnp.asarray(sprint_shoot, jnp.bool_), jnp.minimum(speed, RUN_SPEED), speed)
+    if water is not None:
+        speed = slowed(jnp, speed, water, intent.crouch, prone)
     # A primitive runs at the run speed at most: a sprint lowers the weapon a peek needs.
     primitive_speed = jnp.minimum(speed, RUN_SPEED)
     # Movement: a primitive replaces the walk.

@@ -44,7 +44,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import deafness, turning, viewpunch
+from mapgen.sim import deafness, turning, viewpunch, water
 from mapgen.sim.agentspec import SimCoreError
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import (
@@ -522,6 +522,7 @@ class JaxExplosives(ExplosiveSettings):
             # Which agents are prone. No simulator stance sets it yet (the gaits and the level-1 stance head have no
             # prone), so a host that models the stance writes it here; the burn reads it every tick.
             batch.state["prone"] = np.zeros((rounds, agents), dtype=bool)
+        self._water = jnp.asarray(water.batch_table(batch.sim_map.water), f)
         if self.features.flash:
             batch.state["view_yaw"] = np.zeros((rounds, agents), dtype=np.float32)
             # No position yet: the first tick keeps the yaw.
@@ -691,7 +692,8 @@ class JaxExplosives(ExplosiveSettings):
         tick: Any,
         hurtable: Any,
     ) -> tuple[Any, Any, Any]:
-        """One tick of the players' burn: the flames already lit deal damage, a prone or dead player's go out, a
+        """One tick of the players' burn: the flames already lit deal damage, those of a player who is
+        prone, dead or in water go out, a
         burning player sets the others near it alight once a second (not one that others cannot hurt: `hurtable`), and
         the fire's hits (`ignited`) add a flame.
         Returns the health, the alive flags and the flames' end ticks."""
@@ -701,6 +703,8 @@ class JaxExplosives(ExplosiveSettings):
         hurt = live & alive & (flames > 0)
         health = jnp.where(hurt, jnp.maximum(health - FLAME_DAMAGE * flames * due, 0.0), health)
         alive = alive & ~(hurt & (health <= 0.0))
+        # Water puts a player out as going prone does, and keeps new flames off.
+        prone = prone | (water.depth(jnp, self._water, positions) >= water.OUT_DEPTH)
         until = jnp.where((prone | ~alive)[:, None], -1, until)
         burning = alive & ((until > tick).sum(axis=-1) > 0)
         spread_every = round(SPREAD_SECONDS * 1000)
@@ -1052,7 +1056,9 @@ class JaxExplosives(ExplosiveSettings):
             off = live & (state[i] == PENDING) & (blast_tick[i] == tick)
             state = state.at[i].set(jnp.where(off, GONE_OFF, state[i]))
             centre = spots[i]
-            blasts = off if goes_off else off & blasting(jnp, kind, self._radius)
+            # A grenade that burns does nothing in water.
+            drowned = ((kind == FIRE) | (kind == INCENDIARY)) & (water.depth(jnp, self._water, centre) > 0.0)
+            blasts = off if goes_off else off & blasting(jnp, kind, self._radius) & ~drowned
             if charges and not goes_off:
                 lands_now = off & (kind == C4)
                 assert land_release is not None
@@ -1110,7 +1116,7 @@ class JaxExplosives(ExplosiveSettings):
                 hurt, damaged, nearest, hits = self._burn(
                     fire,
                     i,
-                    off & burns,
+                    off & burns & ~drowned,
                     centre,
                     kind,
                     sources[i],
