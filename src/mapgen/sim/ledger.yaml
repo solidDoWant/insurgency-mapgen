@@ -512,7 +512,7 @@ rows:
     used_by: [level2]
     owner: "#4313"
   - id: round.capture_respawn
-    rule: When a point is taken and the round goes on, the dead of both teams respawn at the next spawns. After a counterattack they respawn when it ends.
+    rule: When a point is taken and the round goes on, the dead of both teams respawn at the next spawns. If a counterattack starts, they respawn at its end.
     source: engine
     value: "`CINSRules_Checkpoint::OnPointChangeTeam`, then `Advance` (server library sha256 5d7fa541). The last capture respawns nobody."
     implemented_at: [mapgen.sim.jaxbatch.JaxCheckpointRules]
