@@ -159,9 +159,11 @@ class Gun:
     ammo: str = ""  # the theater's ammunition type: two guns of one type share their magazines (`takes_magazines_of`)
     burst_only: bool = False
     no_interrupt: bool = False
-    # A melee weapon (else None): the reach of a swing from the eye in units, and the health it takes.
+    # A melee weapon (else None): the reach of a swing from the eye in units, the health it takes, and what a swing from
+    # behind adds to that.
     melee_range: float | None = None
     melee_damage: float | None = None
+    melee_behind: float | None = None
     # The weapon has a semi-automatic mode (one round per press), and semi is its only mode.
     has_semi: bool = False
     semi_only: bool = False
@@ -701,6 +703,15 @@ ENGINE_BURSTS: Final = 2
 ENGINE_BURST_DELAY: Final = 0.1
 
 
+# The times of every melee weapon (kabar, gurkha, defib), from the sequences of its view model (26, 19 and 13 frame
+# steps at 30 a second). The next swing starts when the swing's sequence ends (`CINSWeaponMeleeBase::StartSwing`): a
+# run of the game gave one swing of the kabar each 56 ticks. The theater's `MeleeWeaponIdleTime` only starts the idle
+# animation.
+MELEE_SWING_SECONDS: Final = 56 / 64
+MELEE_DRAW_SECONDS: Final = 19 / 30
+MELEE_HOLSTER_SECONDS: Final = 13 / 30
+
+
 def table_row(
     doc: Mapping[str, Any], weapon: str, timing_table: Mapping[str, Mapping[str, float | None]] | None = None
 ) -> Gun:
@@ -713,9 +724,11 @@ def table_row(
     timing_table = _TIMINGS if timing_table is None else timing_table
     values = doc["weapons"][weapon]["values"]
     if doc["weapons"][weapon].get("class") == MELEE_CLASS:
-        # A knife has no ammunition and no reload: one swing each cycle, the cycle being the theater's idle time.
+        # A knife has no ammunition and no reload: one swing each `MELEE_SWING_SECONDS`.
         return Gun(
-            cycle=float(values["melee/meleeweaponidletime"]),
+            cycle=MELEE_SWING_SECONDS,
+            draw=MELEE_DRAW_SECONDS,
+            holster=MELEE_HOLSTER_SECONDS,
             magazine=1,
             spares=0,
             chamber=False,
@@ -723,6 +736,7 @@ def table_row(
             empty=0.0,
             melee_range=float(values["melee/meleerange"]),
             melee_damage=float(values["melee/meleedamage"]),
+            melee_behind=float(values["melee/meleedamagebehindbonus"]),
         )
     rpm = float(values.get("rounds_per_minute", 0.0))
     entry = doc["weapons"][weapon]

@@ -14,16 +14,20 @@ from mapgen.sim import kit_values, level0env, theater_reads
 from mapgen.sim import weapon_stats as ws
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.constants import TICK
-from mapgen.sim.jaxmotor import idle_intents, motor_state, motor_step
+from mapgen.sim.jaxmotor import idle_intents, is_behind, motor_state, motor_step
 from mapgen.sim.settings import DEFAULT_KNOBS
 
 KNIVES = ("weapon_gurkha", "weapon_kabar")
-# The theater's melee range is 75. The swept box adds the half widths of the box (4) and of a player's hull (16).
-REACH = 95.0
-# Steps in which the bot turns to the target before it attacks, then the steps of the attack (fewer than the knife's
-# 2 s cycle lasts).
+# Measured in the game with the kabar and the view on the chest, units between the feet: hits at 75 and 80, none at 82,
+# 85, 90 and 95.
+REACH, TOO_FAR = 80.0, 82.0
+# Measured in the game with the kabar and the attack held: one swing each 56 ticks. The view models of all three melee
+# weapons have a swing of 26 frame steps at 30 a second, and the game takes the next swing when it ends.
+SWING_SECONDS = 56 / 64
+# Steps of 0.1 s in which the bot turns to the target before it attacks, then the steps of the attack (fewer than one
+# swing lasts).
 AIM_STEPS = 10
-STEPS = 15
+STEPS = 8
 
 
 @pytest.mark.parametrize("knife", KNIVES)
@@ -31,10 +35,11 @@ def test_the_stat_table_and_vector_hold_the_knifes_own_stats(knife: str) -> None
     doc = ws.load()
     read = theater_reads.load()["weapons"][knife]["melee"]
     played = ws.gun(doc, ws.configure(doc, knife))
-    assert (played.melee_range, played.melee_damage, played.cycle) == (
+    assert (played.melee_range, played.melee_damage, played.melee_behind, played.cycle) == (
         read["MeleeRange"]["value"],
         read["MeleeDamage"]["value"],
-        read["MeleeWeaponIdleTime"]["value"],
+        read["MeleeDamageBehindBonus"]["value"],
+        SWING_SECONDS,
     )
     vector = dict(zip(ws.LAYOUT, ws.vector(doc, knife).tolist(), strict=True))
     rifle = dict(zip(ws.LAYOUT, ws.vector(doc, "weapon_m4a1").tolist(), strict=True))
@@ -82,7 +87,7 @@ def _swing(distance: float, yaw: float = 0.0) -> tuple[bool, float]:
 
 def test_the_motor_hits_up_to_the_reach_and_not_past_it() -> None:
     assert _swing(REACH) == (True, 60.0)
-    assert _swing(REACH + 1.0) == (False, 0.0)
+    assert _swing(TOO_FAR) == (False, 0.0)
 
 
 def test_the_motor_misses_outside_the_cone_of_the_swept_box() -> None:
@@ -91,9 +96,9 @@ def test_the_motor_misses_outside_the_cone_of_the_swept_box() -> None:
     assert not _swing(80.0, yaw=14.1)[0]
 
 
-def _level0_attack(distance: float, steps: int = STEPS) -> tuple[float, int]:
+def _level0_attack(distance: float, steps: int = STEPS, *, turned: float = 180.0) -> tuple[float, int]:
     """The target's health lost and the swings made by a level-0 knife bot that attacks a target put `distance`
-    ahead of it, over `steps` steps."""
+    ahead of it, over `steps` steps. The target looks `turned` degrees off the bot's own view (180: at the bot)."""
     config = level0env.Level0Config(
         batch=1, episode_seconds=6.0, map_seeds=1, weapon="weapon_kabar", guns="full", target_health=True
     )
@@ -106,7 +111,7 @@ def _level0_attack(distance: float, steps: int = STEPS) -> tuple[float, int]:
     target = learner + distance * way
     heading = jnp.degrees(jnp.arctan2(way[:, 1], way[:, 0]))
     motors = motors._replace(
-        yaw=jnp.broadcast_to(heading[:, None], motors.yaw.shape),
+        yaw=jnp.stack([heading, heading + turned], axis=1),
         pitch=jnp.zeros_like(motors.pitch),
         reaction_time=jnp.zeros_like(motors.reaction_time),
         aim_spread=jnp.zeros_like(motors.aim_spread),
@@ -118,7 +123,10 @@ def _level0_attack(distance: float, steps: int = STEPS) -> tuple[float, int]:
     for step in range(AIM_STEPS + steps):
         # The target stays put: it would otherwise walk its route out of the test's distance.
         state = state._replace(
-            motors=state.motors._replace(position=state.motors.position.at[:, level0env.TARGET].set(target))
+            motors=state.motors._replace(
+                position=state.motors.position.at[:, level0env.TARGET].set(target),
+                yaw=state.motors.yaw.at[:, level0env.TARGET].set(heading + turned),
+            )
         )
         state = level0env.step(state, aim._replace(fire=jnp.full(1, step >= AIM_STEPS))).state
         swings += int(state.motors.fired[0, level0env.LEARNER])
@@ -129,12 +137,12 @@ def _level0_attack(distance: float, steps: int = STEPS) -> tuple[float, int]:
 
 
 def test_a_level0_knife_bot_hurts_a_target_in_reach_once_each_cycle_and_no_other() -> None:
-    # The attack lasts less than the knife's 2 s cycle, so one swing lands.
+    # The attack is shorter than one swing, so one swing lands.
     lost, swings = _level0_attack(50.0)
     assert (lost, swings) == (60.0, 1)
     assert _level0_attack(200.0)[0] == 0.0
     # Past the cycle the knife swings again: it has no ammunition to run out of.
-    assert _level0_attack(50.0, steps=STEPS + 15)[1] == 2
+    assert _level0_attack(50.0, steps=2 * STEPS)[1] == 2
 
 
 @pytest.mark.parametrize(
@@ -172,3 +180,31 @@ def test_a_level0_knife_bot_weighs_what_the_default_primary_carries(monkeypatch:
     np.testing.assert_allclose(knife[0], default[0], rtol=1e-6)
     np.testing.assert_allclose(knife[1], default[1], rtol=1e-6)
     np.testing.assert_allclose(knife[1], 0.5, rtol=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("turned", "damage"), [(0.0, 260.0), (45.0, 260.0), (95.0, 60.0), (135.0, 60.0), (180.0, 60.0)]
+)
+def test_a_swing_from_behind_does_the_damage_measured_in_the_game(turned: float, damage: float) -> None:
+    # Measured with the kabar, no armour, at these angles between the two views (95 stands for the measured 90, which
+    # is the edge of the rule).
+    assert _level0_attack(50.0, turned=turned)[0] == damage
+
+
+@pytest.mark.parametrize(
+    ("yaw", "target_yaw", "behind"),
+    [
+        (0.0, 0.0, True),
+        (59.0, 0.0, True),
+        (61.0, 0.0, False),
+        (0.0, 89.0, True),
+        (0.0, 91.0, False),
+        # Both look within their limits of the line between them, but too far from each other.
+        (-50.0, 50.0, True),
+        (-50.0, 60.0, False),
+        (0.0, 180.0, False),
+    ],
+)
+def test_a_swing_is_from_behind_inside_the_angles_of_the_game(yaw: float, target_yaw: float, behind: bool) -> None:
+    here, there = jnp.zeros(3), jnp.array([50.0, 0.0, 0.0])
+    assert bool(is_behind(here, jnp.float32(yaw), there, jnp.float32(target_yaw))) is behind
