@@ -7,7 +7,7 @@ from pathlib import Path
 
 from mapgen.cli import main
 from mapgen.sim import calibration_inputs as ci
-from mapgen.sim.calibrate import SCHEMA_VERSION, played_rules_block
+from mapgen.sim.calibrate import PARAMETERS, SCHEMA_VERSION, played_rules_block
 
 
 def _summary(tag: str = "tag-a", theater: str = "t1") -> dict[str, object]:
@@ -109,7 +109,7 @@ def test_generate_warns_that_the_thresholds_calibration_is_stale(tmp_path: Path,
     from mapgen.cli import _sim_choice  # noqa: PLC0415
     from mapgen.sim.screen import SIM_VERSION, parameters_sha256  # noqa: PLC0415
 
-    vector = [0.0] * 6
+    vector = [0.0] * len(PARAMETERS)
     stale = {**ci.current_simulator_inputs(), "simulator_model_version": "0" * 64}
     document = {
         "schema": {"name": "sim-thresholds", "version": 1},
