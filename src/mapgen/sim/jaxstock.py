@@ -852,8 +852,8 @@ def _stand_flashed(
     obs: TeamObservations, facts: StockFacts, state: StockState, orders: TeamOrders, new: StockState
 ) -> tuple[TeamOrders, StockState]:
     """The orders and the state with the bots that a flash stops: the game suspends all that they do. Such a bot stands
-    where it is in the stance it has, does not aim, fire, reload or throw, and begins no callout. It goes on seeing and
-    hearing, keeps its task, and aims anew afterwards, with the wait before the first shot."""
+    where it is in the stance it has, does not aim, turn, fire, reload or throw, and begins no callout. It goes on
+    seeing and hearing, keeps its task, and aims anew afterwards, with the wait before the first shot."""
     if facts.flashed is None:
         return orders, new
     off = facts.flashed & obs.alive & obs.active
@@ -869,6 +869,7 @@ def _stand_flashed(
         reload=held(orders.reload, False),
         throw_kind=held(orders.throw_kind, -1),
         throw_area=held(orders.throw_area, -1),
+        look=None if orders.look is None else jnp.where(off[:, None], 0.0, orders.look),
     )
     task = ("mode", "area", "stage", "leave_at", "called", "counter_since", "look_after")
     new = new._replace(

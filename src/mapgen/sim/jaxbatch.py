@@ -4106,7 +4106,9 @@ class JaxPolicies:
             f"{_STOCK}shot_target": jnp.where(fired, core["fired_at"], own[f"{_STOCK}shot_target"]),
         }
 
-    def _stock_facts(self, batch: JaxBatch, core: State, own: State, mates: Any, team: int, tick: Any) -> StockFacts | None:
+    def _stock_facts(  # noqa: PLR0917 - the pieces of one tick
+        self, batch: JaxBatch, core: State, own: State, mates: Any, team: int, tick: Any
+    ) -> StockFacts | None:
         """What the engine tells the bots of `team`; None for a team of ours."""
         if team not in self._stock_teams:
             return None

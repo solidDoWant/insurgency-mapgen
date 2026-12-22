@@ -347,6 +347,19 @@ def test_a_flash_stops_a_bot_and_it_aims_anew_afterwards() -> None:
     assert not bool(after.fire[0]), "it waits before its first shot again"
 
 
+def test_a_flashed_bot_does_not_turn_to_who_hit_it() -> None:
+    def turns(flashed: tuple[int, ...]) -> bool:
+        bots = _Bots(_hold_map())
+        bots.call(QUIET, attacker=5, open_line=True)
+        hit = bots.call(
+            QUIET + 0.1, attacker=5, fires_at=1, health=(60.0, 100.0, 100.0), open_line=True, flashed=flashed
+        )
+        return bool(hit.look[0, 0] > 0.0)
+
+    assert turns(())
+    assert not turns((0,))
+
+
 def test_the_stock_bots_play_at_the_normal_difficulty_everywhere() -> None:
     reads = json.loads((Path(__file__).parents[1] / "fixtures" / "perception_reads.json").read_text())["values"]
     server = next(r["expected"] for r in reads if r["name"] == "owner_server_bot_difficulty")
