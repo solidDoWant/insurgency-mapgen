@@ -1,4 +1,4 @@
-"""The level-0 return rule compares with the scripted controller, and a rate rule needs enough episodes."""
+"""The level-0 rules compare with the scripted controller, and a rate rule needs enough episodes."""
 
 from __future__ import annotations
 
@@ -10,7 +10,9 @@ from mapgen.sim.curriculum import (
     LEVEL0,
     LEVEL0_AIM,
     LEVEL0_MOVEMENT,
+    LEVEL0_STATIC_FIRE,
     MIN_RATE_EPISODES,
+    ExamRule,
     movement_stage,
 )
 from mapgen.sim.trainer import TrainConfig
@@ -23,24 +25,49 @@ def _exam(policy: float, scripted: float, extra: dict[str, float] | None = None)
     }
 
 
-@pytest.mark.parametrize("stage", LEVEL0, ids=lambda s: s.name)
-def test_return_rule_fails_a_learner_between_the_warm_start_and_the_scripted_bot(stage: Any) -> None:
-    rule = next(r for r in stage.rules if r.metric == "return")
-    by_key = {m.key: m for m in stage.metrics}
-    warm = _exam(-59.2, -23.2)
-    exam = _exam(-43.8, -23.2)
-    achieved, _ = rule.assess(by_key, exam, warm)
-    assert achieved is not None
-    assert achieved < 0
+# Every rule that passes or fails a stage by a comparison with the scripted controller.
+COMPARED = [(s, r) for s in LEVEL0 for r in s.rules if r.reference == "scripted" and r.gate and not r.unused]
+EACH_RULE = pytest.mark.parametrize(("stage", "rule"), COMPARED, ids=[f"{s.name}/{r.metric}" for s, r in COMPARED])
 
 
-@pytest.mark.parametrize("stage", LEVEL0, ids=lambda s: s.name)
-def test_return_rule_passes_a_learner_as_good_as_the_scripted_bot(stage: Any) -> None:
-    rule = next(r for r in stage.rules if r.metric == "return")
-    by_key = {m.key: m for m in stage.metrics}
-    achieved, _ = rule.assess(by_key, _exam(-20.0, -23.2), _exam(-59.2, -23.2))
-    assert achieved is not None
-    assert achieved >= 0
+def _comparison(stage: Any, rule: ExamRule, short: float) -> dict[str, Any]:
+    """An exam with enough episodes in which the learner is `short` steps worse than the scripted bot in `rule`. A step
+    is far more than the smallest difference that matters."""
+    share = "rate" in rule.metric or rule.metric.startswith("success")
+    good, step = (0.5, 0.2) if share else (100.0, 10.0 * max(rule.resolution_of(), 1.0))
+    worse = -1.0 if next(m for m in stage.metrics if m.key == rule.metric).better == "higher" else 1.0
+    counts = {} if rule.count_key is None else {rule.count_key: 10_000.0}
+    policy = {rule.metric: good + worse * step * short, **counts}
+    return {rule.split: {"policy": policy, "scripted": {rule.metric: good}}}
+
+
+def _verdict(stage: Any, rule: ExamRule, exam: dict[str, Any], warm: dict[str, Any]) -> dict[str, Any]:
+    return next(
+        r
+        for r in stage.rule_results(exam, warm)
+        if (r["metric"], r["split"]) == (rule.metric, rule.split) and r["gate"]
+    )
+
+
+def test_every_level0_stage_is_judged_against_the_scripted_bot() -> None:
+    assert {s.name for s, _ in COMPARED} == {s.name for s in LEVEL0}
+
+
+@EACH_RULE
+def test_a_rule_fails_a_learner_between_the_warm_start_and_the_scripted_bot(stage: Any, rule: ExamRule) -> None:
+    verdict = _verdict(stage, rule, _comparison(stage, rule, 1.0), _comparison(stage, rule, 2.0))
+    assert verdict["status"] == "measured"
+    assert verdict["achieved"] < 0
+    assert not verdict["ok"]
+
+
+@EACH_RULE
+@pytest.mark.parametrize("short", [0.0, -1.0], ids=["as good", "better"])
+def test_a_rule_passes_a_learner_as_good_as_the_scripted_bot(stage: Any, rule: ExamRule, short: float) -> None:
+    verdict = _verdict(stage, rule, _comparison(stage, rule, short), _comparison(stage, rule, 2.0))
+    assert verdict["status"] == "measured"
+    assert verdict["achieved"] >= 0
+    assert verdict["ok"]
 
 
 def test_rate_rule_with_fewer_episodes_than_the_minimum_is_reported_as_too_few() -> None:
@@ -71,23 +98,24 @@ def test_the_default_exam_size_meets_the_rate_minimum() -> None:
 
 
 def test_aim_kind_rule_is_not_judged_on_too_few_episodes() -> None:
-    rule = next(r for r in LEVEL0_AIM.rules if r.metric == "hit_rate_in_sight_static")
-    assert not rule.measured(_exam(0, 0, {"hit_rate_in_sight_static": 1.0, "episodes_static": 7.0}))
+    rule = next(r for r in LEVEL0_AIM.rules if r.metric == "health_removed_static")
+    assert rule.count_key == "episodes_static"
+    assert not rule.measured(_exam(0, 0, {"health_removed_static": 100.0, "episodes_static": 7.0}))
 
 
 def test_a_tie_band_widens_with_the_binomial_interval() -> None:
-    rule = next(r for r in LEVEL0_AIM.rules if r.metric == "hit_rate_in_sight_static")
-    by_key = {m.key: m for m in LEVEL0_AIM.metrics}
+    rule = next(r for r in LEVEL0_STATIC_FIRE.rules if r.metric == "kill_rate_close")
+    by_key = {m.key: m for m in LEVEL0_STATIC_FIRE.metrics}
     exam = {
         "holdout": {
-            "policy": {"hit_rate_in_sight_static": 0.80, "episodes_static": 100.0},
-            "scripted": {"hit_rate_in_sight_static": 0.85},
+            "policy": {"kill_rate_close": 0.80, "episodes_close": 100.0},
+            "scripted": {"kill_rate_close": 0.85},
             "spread": {},
         }
     }
     # 0.05 short: inside two standard errors at n = 100 (0.04 each), a tie.
     assert rule.assess(by_key, exam, None) == (0.0, True)
-    exam["holdout"]["policy"]["hit_rate_in_sight_static"] = 0.60
+    exam["holdout"]["policy"]["kill_rate_close"] = 0.60
     achieved, tie = rule.assess(by_key, exam, None)
     assert not tie
     assert achieved is not None
@@ -107,17 +135,13 @@ def test_process_rules_are_diagnostics_and_never_gate_a_stage() -> None:
 
 
 def test_a_stage_passes_with_a_bad_path_error_when_the_outcomes_hold() -> None:
-    exam = {
-        "training": {"policy": {"return": 0.0}, "scripted": {"return": -5.0}},
-        "holdout": {
-            "policy": {"path_error": 99.0, "hit_rate_in_sight": 0.9, "episodes": 64.0},
-            "scripted": {"path_error": 1.0, "hit_rate_in_sight": 0.5},
-        },
-    }
     stage = next(s for s in LEVEL0 if s.name == "level0-3-move-and-shoot")
-    results = {r["metric"]: r for r in stage.rule_results(exam, None)}
-    assert results["path_error"]["ok"] is False
-    assert results["path_error"]["gate"] is False
+    exam: dict[str, Any] = {split: {"policy": {}, "scripted": {}} for split in ("training", "holdout")}
+    for rule in (r for s, r in COMPARED if s is stage):
+        for who, values in _comparison(stage, rule, 0.0)[rule.split].items():
+            exam[rule.split][who] |= values
+    exam["holdout"]["policy"]["path_error"] = 99.0
+    exam["holdout"]["scripted"]["path_error"] = 1.0
     margin = stage.margin(exam, None)
     assert margin is not None
     assert margin >= 0
