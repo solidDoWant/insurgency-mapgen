@@ -132,6 +132,7 @@ RULE_SOURCES: Final = {
         "weapon_timings.json",
     ],
     "explosives": [
+        "directhit",
         "explosive_use",
         "explosives",
         "fire",

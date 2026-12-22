@@ -52,7 +52,8 @@ def _level0_throw(kind: int = FRAG) -> tuple[Any, float, float]:
 
 def test_a_players_throw_goes_off_at_level_zeros_landing_point_and_time() -> None:
     point, seconds, _ = _level0_throw()
-    batch = _batch(_team(kind=FRAG, area=TARGET + 1), counts=[{"frag": 1}, {}])
+    # The enemy stands 100 units behind the target: one on the target would be hit by the grenade itself.
+    batch = _batch(_team(kind=FRAG, area=TARGET + 1), counts=[{"frag": 1}, {}], defender=TARGET + 2)
     alive = _alive_after(batch, 80)
     died = next(i for i, row in enumerate(alive) if not row[1])
     assert died == round(seconds / TICK)
