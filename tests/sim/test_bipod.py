@@ -39,9 +39,10 @@ DT = 0.1
 FOLDED = -1
 
 
-def _ledge(top: float) -> tuple[Any, ...]:
-    """A wall with its top at `top`, from 16 to 40 units ahead of a bot at the origin that looks along x."""
-    return _grid(_field((16.0, -100.0, 0.0, 40.0, 100.0, top)))
+def _ledge(top: float, side: float = 100.0) -> tuple[Any, ...]:
+    """A wall with its top at `top`, from 16 to 40 units ahead of a bot at the origin that looks along x, and `side`
+    units long to its left and to its right."""
+    return _grid(_field((16.0, -side, 0.0, 40.0, side, top)))
 
 
 def _grid(field: HullField) -> tuple[Any, ...]:
@@ -98,7 +99,7 @@ def _by_lines(grid: Any, feet: Any) -> tuple[Any, Any]:
 
 @pytest.mark.parametrize("top", [22.0, 37.0, 50.0])
 def test_the_search_for_the_ledge_reads_few_points_and_finds_what_whole_lines_find(top: float) -> None:
-    solid, origin = _ledge(top)
+    solid, origin = _ledge(top, side=300.0)
     rises = jnp.arange(-14.0, 14.0, 0.7)
     # In the middle, and across the rim of the field on both sides: outside it nothing is solid.
     ends = np.asarray(origin)[1] + np.array([0.0, solid.shape[1] - 1.0]) * CELL
