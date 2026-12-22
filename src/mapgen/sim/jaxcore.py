@@ -30,6 +30,7 @@ import numpy as np
 from mapgen.sim import jaxcache
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.areageometry import _Geometry
+from mapgen.sim.checkpoint import capture_speed
 from mapgen.sim.constants import TICK
 from mapgen.sim.map import crouch_only
 from mapgen.sim.movement import GAIT_SPEEDS
@@ -239,13 +240,14 @@ class JaxSimulator:
         in_zone = self.zone[s.stage][s.area] & s.alive
         attackers = (in_zone & self.team_attacks).sum()
         defenders = (in_zone & ~self.team_attacks).sum()
-        n = jnp.minimum(attackers, cfg.speedup_max)
-        capture_time = cfg.capture_time / (1 + cfg.speedup_rate * jnp.maximum(n - 1, 0))
         cache_step = jnp.where(attackers > 0, TICK / cfg.cache_destroy_time, -s.capture)
-        zone_step = jnp.where(attackers == 0, -s.capture, jnp.where(defenders == 0, TICK / capture_time, 0.0))
+        rules = (cfg.speedup_rate, cfg.speedup_max, cfg.counterattack_capture_speedup)
+        zone_step = capture_speed(attackers, defenders, True, rules) * TICK / cfg.capture_time
         taking = live & self.has_objective[s.stage]
-        capture = jnp.where(taking, s.capture + jnp.where(self.is_cache[s.stage], cache_step, zone_step), s.capture)
-        taken = taking & (capture >= _EPS_DONE)
+        cache = self.is_cache[s.stage]
+        moved = jnp.clip(s.capture + jnp.where(cache, cache_step, zone_step), 0.0, 1.0)
+        capture = jnp.where(taking, moved, s.capture)
+        taken = taking & (capture >= _EPS_DONE) & (cache | ((attackers > 0) & (defenders == 0)))
         last = s.stage == self.stages - 1
         stage_done = jnp.where(taken, s.stage_done.at[s.stage].set(tick), s.stage_done)
         win = taken & last

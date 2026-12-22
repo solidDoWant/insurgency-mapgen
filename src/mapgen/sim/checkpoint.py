@@ -15,34 +15,40 @@ counts the attackers.
 
 Round clock. As in the game, the clock resets at each capture: each objective
 gets a full `round_time`. A capture that starts a counterattack sets the clock
-to the counterattack's delay and duration plus `counterattack_clock_extra`, so
+to the counterattack's duration plus `counterattack_clock_extra`, so
 the counterattack ends first; then the next objective gets a full clock again.
 The batch's own time limit (`round_limit`) only caps the longest round the
 clock allows.
 
-Capture zone. Attackers alive in the zone's nav areas capture it. With n of
-them the capture takes `capture_time / (1 + speedup_rate * (min(n, speedup_max) - 1))`
-seconds. A living defender in the zone blocks the capture (the progress holds).
-With no attacker in the zone the progress holds (the server sets `mp_cp_deteriorate_time` to 0).
+Capture zone. The team with more living players in the zone's nav areas moves
+the progress, at `capture_speed` times 1 / `capture_time` a second: the attackers
+towards a capture, the defenders back towards zero. With equal numbers, or with
+nobody in the zone, the progress holds (the server sets `mp_cp_deteriorate_time`
+to 0). The capture completes only when no defender is in the zone: with one there,
+full progress waits until the last defender leaves or dies.
 
 Cache. An attacker alive in the cache's nav areas destroys it after
 `cache_destroy_time` seconds there; the time restarts when none is there.
 Defenders do not stop it.
 
-Counterattack. When enabled, a capture of a zone starts a counterattack with
-probability 1 if `counterattack_always` is set, else `counterattack_chance`
-(drawn from the round's generator). After the delay, the defenders capture the
-zone back: living defenders in it, with no attacker there, capture
-`counterattack_capture_speedup` times faster. If that finishes before the
-duration ends, the defenders win. Otherwise the counterattack ends and the
-stage advances. The last stage uses the finale delay and duration. A cache
-stage has no counterattack. With counterattacks off, a stage advances at once.
+Counterattack. When enabled, a capture of a zone may start a counterattack: always with
+`counterattack_always`, else with the chance of `counterattack_odds` (or
+`counterattack_chance`, a map's own value). It starts at the capture and lasts
+`counterattack_duration` seconds. The defenders can take the zone back from its first
+second, by the rule of the capture zone with the teams the other way round; if they do, they win.
+A wave of dead defenders respawns `counterattack_delay` seconds after the capture. On the last
+stage there are two, `counterattack_delay_finale` and `counterattack_wave_finale` seconds later. A wave
+has `wave_share` of the team, and never more than its dead. The counterattack ends early when
+no defender is alive, every wave is out and `COUNTERATTACK_EARLY_END` seconds have passed since the last one.
+When it ends and the attackers hold the zone, the stage advances (on the last stage the attackers win).
+A cache stage has no counterattack. With counterattacks off, a stage advances at once.
 
 Respawns. The mode has no reinforcement waves. When a stage is taken and the
 round goes on, every dead agent of both teams respawns in the spawn zones of
 the next stage; living agents stay where they are. If the capture starts a
 counterattack, this happens when the counterattack ends and the attackers still
-hold the zone. The last capture ends the round, so nobody respawns. An attack
+hold the zone. The capture of the last stage ends the round, so nobody respawns; if it
+starts a counterattack, the dead attackers respawn at once. An attack
 team that has died out loses at once, also in the tick in which a counterattack
 would have ended.
 With `bm2_respawn`, the defenders appear instead at the spawn points
@@ -71,8 +77,8 @@ reinforcement countdown runs: `reinforce_time` seconds, then
 below that line, the pool gains a quarter of its size (integer division) and
 every dead defender gets one more life and a respawn. A capture and the end of
 a counterattack fill the pool again and restart the countdown at
-`reinforce_time`. With `counterattack_infinite_pool` the pool is unbounded while the
-game's counterattack flag is set, from the capture through the delay and the counterattack (the plugin's
+`reinforce_time`. A counterattack has no waves then, and ends early only with an empty pool.
+With `counterattack_infinite_pool` the pool is unbounded during a counterattack (the plugin's
 `sm_respawn_counterattack_type 2`): each death then refills the pool to its size plus one, and the respawn
 takes one life off as usual. Not modelled: the plugin's random 0 to 1 s added to each
 delay, its limit of one bot respawn each second, and its countdown hints.
@@ -81,7 +87,9 @@ delay, its limit of one bot respawn each second, and its countdown hints.
 from __future__ import annotations
 
 import math
-from typing import Final
+from typing import Any, Final
+
+import jax.numpy as jnp
 
 from mapgen.model.nav import Vec3
 from mapgen.sim.agentspec import SimCoreError
@@ -94,24 +102,48 @@ SCHEMA_VERSION: Final = 1
 OUTCOMES: Final = ("time_limit", "attackers_win", "defenders_win")
 
 
-def capture_seconds(attackers: int, settings: GameSettings = ROUND_SERVER, counterattack: bool = False) -> float:
-    """Seconds a capture takes with this many capturers (the game's rule from its capture cvars)."""
-    if attackers < 1:
-        return math.inf
-    n = min(attackers, settings.speedup_max)
-    seconds = settings.capture_time / (1 + settings.speedup_rate * (n - 1))
-    return seconds / settings.counterattack_capture_speedup if counterattack else seconds
+# Seconds after the last wave of a counterattack from which it ends when no defender is alive.
+COUNTERATTACK_EARLY_END: Final = 10.0
+# The chance of a counterattack: a whole number from 1 to this many times the attackers (rounded down) is drawn, and
+# the counterattack starts when it is not above the attackers alive. An attacker on their own has an even chance.
+COUNTERATTACK_DRAW: Final = 1.25
+COUNTERATTACK_ALONE: Final = 0.5
+# The share of the defenders in a wave of a counterattack: the first with no attacker alive, plus the second
+# times the share of the attackers alive.
+WAVE_SHARE: Final = (0.45, 0.55)
+
+
+def capture_speed(capturing: Any, holding: Any, attackers_capture: bool, cvars: tuple[Any, Any, Any]) -> Any:
+    """How fast the progress of a zone moves, as a multiple of one player's capture (negative: back towards zero).
+
+    `cvars` are `speedup_rate` (`rate`), `speedup_max` (`most`) and `counterattack_capture_speedup` (`clear_speedup`).
+    `capturing` and `holding` count the living players in the zone of the team that captures it and of the other one.
+    The larger team moves it, faster by `rate` for each player it has more than one ahead (`most` at most). Each enemy
+    in the zone slows a capturing team by `rate` (`most` enemies count). The defenders are `clear_speedup` times faster
+    when no attacker is in the zone, whether they push a capture back or retake the zone in a counterattack."""
+    rate, most, clear_speedup = cvars
+    ahead = jnp.abs(capturing - holding)
+    speed = 1 + rate * jnp.clip(ahead - 1, 0, most)
+    forward = jnp.maximum(speed - rate * jnp.minimum(holding, most), 0.0)
+    back = speed
+    if attackers_capture:
+        back = back * jnp.where(capturing == 0, clear_speedup, 1.0)
+    else:
+        forward = forward * jnp.where(holding == 0, clear_speedup, 1.0)
+    return jnp.where(capturing > holding, forward, jnp.where(holding > capturing, -back, 0.0))
+
+
+def counterattack_odds(alive: int, attackers: int) -> float:
+    """The chance that a capture with `alive` of `attackers` attackers alive starts a counterattack."""
+    if attackers == 1:
+        return COUNTERATTACK_ALONE
+    return 0.0 if alive < 2 else min(1.0, alive / math.floor(COUNTERATTACK_DRAW * attackers))
 
 
 def counterattack_clock(settings: GameSettings, finale: bool) -> float:
     """Seconds on the round clock from a capture that starts a counterattack."""
-    if finale:
-        return (
-            settings.counterattack_delay_finale
-            + settings.counterattack_duration_finale
-            + settings.counterattack_clock_extra
-        )
-    return settings.counterattack_delay + settings.counterattack_duration + settings.counterattack_clock_extra
+    duration = settings.counterattack_duration_finale if finale else settings.counterattack_duration
+    return duration + settings.counterattack_clock_extra
 
 
 def round_limit(settings: GameSettings, stages: int) -> float:

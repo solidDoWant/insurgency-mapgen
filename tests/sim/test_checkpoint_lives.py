@@ -146,12 +146,12 @@ def test_a_capture_refills_the_spent_pool_and_restarts_the_countdown(backend: st
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_the_end_of_a_held_counterattack_refills_the_spent_pool(backend: str) -> None:
-    # Capture at 30 s; the counterattack waits 12 s and lasts 65 s, so the attacker holds the zone until 107 s.
+    # Capture at 30 s; the counterattack lasts 65 s, so the attacker holds the zone until 95 s.
     # The pool, filled at the capture, is spent during the counterattack.
     settings = _lives(lives_per_player=2, reinforce_time=100.0, counterattack_disable=False, counterattack_always=True)
-    _, before = _run(settings, (50.0, 52.0), 106.0, backend, attack_at=3)
+    _, before = _run(settings, (50.0, 92.0), 94.0, backend, attack_at=3)
     assert before["defenders_pool"][0] == 0
-    _, after = _run(settings, (50.0, 52.0), 108.0, backend, attack_at=3)
+    _, after = _run(settings, (50.0, 92.0), 96.0, backend, attack_at=3)
     assert after["defenders_pool"][0] == 2
     assert after["defenders_countdown"][0] == pytest.approx(99.0, abs=0.15)
 
@@ -213,7 +213,7 @@ def _counter(**changes: Any) -> GameSettings:
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_an_infinite_counterattack_pool_respawns_every_death_and_keeps_the_pool(backend: str) -> None:
-    # Capture at 30 s, the counterattack runs from 42 s to 107 s. Three deaths in it would empty a pool of 2.
+    # Capture at 30 s, the counterattack runs until 95 s. Three deaths in it would empty a pool of 2.
     kills = (50.0, 52.0, 54.0)
     batch, state = _run(_counter(counterattack_infinite_pool=True), kills, 55.5, backend, attack_at=3)
     assert batch.alive[0, VICTIM]
@@ -232,7 +232,7 @@ def test_the_infinite_pool_ends_with_the_counterattack(backend: str) -> None:
     assert not before["defenders_pool_infinite"][0]
     _, waiting = _run(settings, (), 31.0, backend, attack_at=3)
     assert waiting["defenders_pool_infinite"][0]
-    _, after = _run(settings, (), 108.0, backend, attack_at=3)
+    _, after = _run(settings, (), 96.0, backend, attack_at=3)
     assert not after["defenders_pool_infinite"][0]
     # Outside a counterattack the pool is spent as usual.
     batch, state = _run(settings, (2.0, 4.0, 6.0), 8.0, backend)
@@ -241,8 +241,8 @@ def test_the_infinite_pool_ends_with_the_counterattack(backend: str) -> None:
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_a_death_in_the_counterattack_delay_refills_a_pool_spent_after_the_capture(backend: str) -> None:
-    # Capture at 30 s, the delay lasts to 42 s. The pool of 2 is spent by the respawns at 32 s and 34 s; the death
+def test_a_death_early_in_a_counterattack_refills_a_pool_spent_after_the_capture(backend: str) -> None:
+    # Capture at 30 s. The pool of 2 is spent by the respawns at 32 s and 34 s; the death
     # at 36 s finds it empty, refills it to 3, and the respawn at 37 s takes one life off.
     kills = (31.0, 33.0, 36.0)
     batch, state = _run(_counter(counterattack_infinite_pool=True), kills, 38.0, backend, attack_at=3)

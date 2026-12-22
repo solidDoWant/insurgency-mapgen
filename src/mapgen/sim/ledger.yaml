@@ -539,23 +539,23 @@ rows:
     used_by: [level2]
     owner: "#50: signed as a model choice"
   - id: round.counterattack
-    rule: A counterattack gives the defenders a clock after the point is taken, with its own capture speed.
-    source: model_choice
-    value: "clock from `counterattack_clock`, capture speedup in `counterattack_capture_speedup`"
-    implemented_at: [mapgen.sim.checkpoint.counterattack_clock]
-    engine_check: none
-    parity_case: none
-    used_by: [level2]
-    owner: "#50: signed as a model choice"
+    rule: A captured zone may start a counterattack. The defenders can take the zone back until its time is over, and their dead come back in waves.
+    source: engine
+    value: "`ShouldStartCounterWave`, `CounterWaveStarted` and `Think` of the checkpoint mode (server library sha256 5d7fa541, static read). It lasts 65 s from the capture, 120 s on the last point. One wave at 12 s, on the last point two at 20 s and 80 s, each of the team times 0.45 + 0.55 x the share of the attackers alive, rounded down, at most the dead. The rounding is not read. It ends early 10 s after the last wave if no defender is alive. Start: a whole number from 1 to 1.25 x attackers (rounded down) is not above the attackers alive, never with one of several alive, 50% with a single attacker. `counterattack_always` and `counterattack_disable` replace the draw. The clock of the round shows 10 s more than the duration. Level 1 runs the same rules, but its stages have nothing to capture."
+    implemented_at: [mapgen.sim.checkpoint.counterattack_odds, mapgen.sim.jaxbatch.JaxCheckpointRules]
+    engine_check: tests/sim/test_checkpoint.py::test_the_last_counterattack_has_two_waves_and_ends_early_after_both
+    parity_case: unguarded
+    used_by: [level1, level2]
+    owner: "#4311"
   - id: round.capture_progress
-    rule: A point is captured by the attackers on it, at a speed that rises with their number.
-    source: measured
-    value: "progress holds with no attacker in the zone (mp_cp_deteriorate_time 0). The cache timer restarts."
-    implemented_at: [mapgen.sim.checkpoint.capture_seconds]
-    engine_check: none
-    parity_case: none
-    used_by: [level2]
-    owner: "#3925"
+    rule: The team with more living players in a capture zone moves its progress. A capture completes only with no defender in the zone.
+    source: engine
+    value: "`CTrigger_CaptureZone::ZoneThink` and `AdjustCaptureSpeed` of the checkpoint mode (server library sha256 5d7fa541, static read). With d players more: 1 + 0.25 x min(d - 1, 5), where 1 is a capture in 30 s. A capturing team loses 0.25 for each enemy in the zone, down to 0. The defenders are twice as fast with no attacker in the zone, which is the least certain part. Equal numbers or an empty zone hold the progress (mp_cp_deteriorate_time 0). The cache timer restarts. Level 1 runs the same rules, but its stages have nothing to capture."
+    implemented_at: [mapgen.sim.checkpoint.capture_speed]
+    engine_check: tests/sim/test_checkpoint.py::test_the_larger_team_moves_the_progress_of_a_zone
+    parity_case: unguarded
+    used_by: [level1, level2]
+    owner: "#4309"
   - id: round.clock_and_end
     rule: The round clock starts again at each objective. If the clock runs out, the round ends. If no attacker is alive, the attackers lose. Dead defenders do not end the round.
     source: engine
@@ -575,7 +575,7 @@ rows:
     used_by: [level1, level2]
     owner: "#4313"
   - id: round.capture_respawn
-    rule: When a point is taken and the round goes on, the dead of both teams respawn at the next spawns. If a counterattack starts, they respawn at its end.
+    rule: When a point is taken and the round goes on, the dead of both teams respawn at the next spawns. If a counterattack starts, they respawn at its end. At the last point the attackers respawn at its start.
     source: engine
     value: "`CINSRules_Checkpoint::OnPointChangeTeam`, then `Advance` (server library sha256 5d7fa541). The last capture respawns nobody. Level 1 runs the same rules, but its stages have nothing to capture."
     implemented_at: [mapgen.sim.jaxbatch.JaxCheckpointRules]
@@ -613,7 +613,7 @@ rows:
   - id: settings.ranges
     rule: Each game setting has a low, a centre and a high value, and the ends of the range are not all tied to a source.
     source: model_choice
-    value: "ends of `SETTING_RANGES` are model choices, except where a stock server value is cited. Reinforcement waves have no range: checkpoint has none (`round.no_waves`)"
+    value: "ends of `SETTING_RANGES` are model choices, except where a stock server value is cited. Reinforcement waves and the chance of a counterattack have no range: the engine sets them (`round.no_waves`, `round.counterattack`)"
     implemented_at: [mapgen.sim.settings.SETTING_RANGES]
     engine_check: none
     parity_case: unguarded
