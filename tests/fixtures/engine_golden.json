@@ -6518,6 +6518,26 @@
         "0x2319ba"
       ],
       "note": "CINSRules::RadiusDamage calls CINSPlayer::IncrementSuppressionServer (0x2319ba) for each living player in the blast with line of sight to the centre; the suppression is an engine rule, not a theater one."
+    },
+    {
+      "name": "voice.heard_by",
+      "expected": "own team",
+      "source": "server_library",
+      "offsets": [
+        "0x6943d5",
+        "0x6943f2"
+      ],
+      "note": "CINSPlayer::CanHearChatFrom (0x6942c0), which CVoiceGameMgrHelper::CanPlayerHearPlayer (0x272b00) asks first: during a round only OnSameTeam lets a voice through while sv_alltalk is 0. So the enemy distances of the mp_voice settings count only with sv_alltalk on."
+    },
+    {
+      "name": "voice.fades_with_distance_without_3d_voip",
+      "expected": "no",
+      "source": "server_library",
+      "offsets": [
+        "0x272cd8",
+        "0x272f82"
+      ],
+      "note": "CVoiceGameMgrHelper::CanPlayerHearPlayer (0x272b00): with mp_voice_use_3d_voip 0, as the owner's server sets it, the volume is 1 at every distance and behind walls. With 1 (the game's default) a friend is heard to 1300 units."
     }
   ],
   "static_sources": {

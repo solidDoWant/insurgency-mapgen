@@ -90,7 +90,7 @@ rows:
     source: engine
     value: "It hurries while the end of its path is more than 1400 units away in a straight line (`CINSBotActionCheckpoint::ShouldHurry`). A bot that investigates also hurries with more than 1440 units of path left; the simulator plays 1400 in a straight line for both. A bot that retakes the point hurries beyond 1500, and one that chases an enemy beyond 2600 units of path (the simulator: in a straight line). A retreat always hurries, but no simulated bot retreats. All of this is a static read of the server library. A bot that sees an enemy does not sprint. The attackers of a calibration play puppets, not stock bots."
     implemented_at: [mapgen.sim.jaxstock.HURRY_OVER]
-    engine_check: none
+    engine_check: tests/sim/test_jax_stock.py::test_a_stock_bot_sprints_until_its_goal_is_1400_units_away_and_runs_the_rest
     parity_case: none
     used_by: [level2]
     owner: "#4381"
@@ -220,6 +220,24 @@ rows:
     parity_case: none
     used_by: [level0]
     owner: "#50"
+  - id: stance.lean.moving
+    rule: "A player that moves leans less far. The lean goes to the moving offset of its stance and side, and back to the full lean when the player stops."
+    source: engine
+    value: "static read of `CINSPlayer::HandleLeaning` and `UTIL_IsMoving`: moving means 1 unit per second or more along a map axis. Sideways offset still and moving, from the TUG theater: standing 14 to 8 left and 27 to 12 right, crouched 11 to 5 left and 25 to 8 right. The drop of the head shrinks by the same share. A run of the game gave the same offsets, still, walking and strafing."
+    implemented_at: [mapgen.sim.jaxmotor.next_lean]
+    engine_check: tests/sim/test_lean.py::test_a_walking_bot_leans_to_the_moving_offset_of_the_theater_and_all_the_way_once_it_stops
+    parity_case: none
+    used_by: [level0]
+    owner: "#50"
+  - id: stance.lean.refused
+    rule: "No lean in a sprint, on a ladder, during a slide or any change of stance, with a deployed bipod, or toward a wall that is too near. The player goes back upright at the lean speed."
+    source: engine
+    value: "static read of `CINSPlayer::CanLean`, `CINSWeapon::AllowPlayerLean` and `CINSPlayer::HandleLeaning`. The wall test (`mapgen.sim.leaning`) sweeps a box of 24 units from the eye to the eye of the full lean and refuses the lean when less than 0.8 of the way is free. Measured, standing: no lean with a wall 22 units to the left or 32 to the right, 0.86 of a lean at 24 and 0.89 at 36, a full one from 26 and 39. A band of 3 to 5 units with a part of a lean is smaller than the 8 unit cells of the hull field, so the simulator asks for the whole way and gives no lean there. A change between standing and crouched takes 0.20 s down and 0.175 s up in the library (`UTIL_StanceTransitionTime`). The simulator refuses the lean until the eye arrives, which takes the measured 14 and 13 ticks. Measured with the key held: the lean falls from full to 0.29 on the way down and to 0.35 on the way up, and comes back when the eye has arrived. A slide gives no lean until it ends (measured, 4 of 4). The refusal in a sprint is measured: no lean at 288 units a second with the lean key held, and the full lean at a walk in the same run. Not played: the refusal in the air (measured: a lean goes back in a jump, and none starts before the feet touch the ground)."
+    implemented_at: [mapgen.sim.jaxmotor.motor_step]
+    engine_check: tests/sim/test_leaning.py::test_a_change_between_standing_and_crouched_refuses_the_lean
+    parity_case: lean_waits_for_crouch
+    used_by: [level0, level1]
+    owner: "#50"
   - id: stance.slide
     rule: A sprint followed by crouch slides a measured distance and cannot fire.
     source: measured
@@ -330,10 +348,10 @@ rows:
     owner: "#50"
   - id: view.turn_limit
     rule: The view turns at most a cap times a theater fraction per second, by state (sprint, lean, crawl).
-    source: model_choice
-    value: "cap 580 degrees/s, the measured limit of people (row `view.turn_rate.human`), times the theater fraction (sprint 0.85, lean 0.95, crawl 0.5). The game has no cap of its own for a mouse. With the human turn limit off (`MAPGEN_HUMAN_LIMITS=off` or `aim`) the cap is the placeholder 180."
+    source: theater
+    value: "cap 580 degrees/s, the measured limit of people (row `view.turn_rate.human`), times the theater fraction (sprint 0.85, lean 0.95, crawl 0.5: `turning/frac_turn_sprint`, `frac_turn_lean`, `frac_turn_crawl`). The game has no cap of its own for a mouse. With the human turn limit off (`MAPGEN_HUMAN_LIMITS=off` or `aim`) the cap is the placeholder 180."
     implemented_at: [mapgen.sim.jaxmotor.view_limit]
-    engine_check: none
+    engine_check: tests/sim/test_view_change.py::test_the_view_turns_at_the_theaters_fraction_of_the_cap
     parity_case: none
     used_by: [level0]
     owner: "#50: an operator decision under the owner's approval of #2995: the base is the measured human rate, and 180 applies only with the limit off (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7818165736)"
@@ -611,9 +629,9 @@ rows:
   - id: sound.voice_lines
     rule: A character makes sounds through the chat wheel and other triggers (callouts, reload and grenade shouts), and others hear them like other sounds.
     source: engine
-    value: "Static read of the sound scripts: the close voice is the TALKING level (60 dB), heard inside 500 units, by enemies too (the scripts have no team filter). A reload shout repeats after 30 s, a grenade shout after 7 s. Past 1000 units the game plays a radio version. Whether enemies hear it is not decided, so it is not modelled (unresolved). Only reload and grenade shouts are played. Off by default. A level-1 run turns it on with `voice_lines` and `live_grenades` in its `level1:` mapping."
+    value: "Static read of the sound scripts: the close voice is the TALKING level (60 dB), heard inside 1000 units (`CPASAttenuationFilter::Filter` drops a player farther than 2000 / attenuation), by enemies too (the scripts have no team filter). A reload shout repeats after 30 s, a grenade shout after 7 s. Past 1000 units the game plays a radio version. Whether enemies hear it is not decided, so it is not modelled (unresolved). Only reload and grenade shouts are played. Off by default. A level-1 run turns it on with `voice_lines` and `live_grenades` in its `level1:` mapping."
     implemented_at: [mapgen.sim.voiceperception.VOICE_DB]
-    engine_check: none
+    engine_check: tests/sim/test_voice_lines.py::test_a_voice_carries_as_far_as_the_engines_sound_filter_lets_a_60_db_sound
     parity_case: none
     used_by: [level1]
     owner: "#4032"
@@ -722,7 +740,7 @@ rows:
     source: engine
     value: "a brush whose contents are grate and neither solid nor opaque: 241 on 11 of the 13 stock maps. The stock bots' sight ray (`CINSBotVision::IsLineOfSightClear`, static read) passes them, and people see through them. The bullet trace (`TraceBullet`, static read) has no grate bit, so a round never touches a grate and loses nothing, as in the simulator. No brush of grate contents was measured in the game. A solid brush with a grate texture stops sight and costs a round as glass does; the simulator keeps it solid for sight. Not played: a blast passes a grate in the game and stops at it in the simulator."
     implemented_at: [mapgen.geometry.collision.brush_planes]
-    engine_check: none
+    engine_check: tests/geometry/test_collision.py::test_sight_passes_glass_and_a_fence_and_a_walk_does_not
     parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#4280"
@@ -900,11 +918,11 @@ rows:
     used_by: [level0, level1, level2]
     owner: "#4055"
   - id: sound.callout_ranges
-    rule: "A teammate's callout carries by voice or by radio, and an enemy can hear a voice."
+    rule: "A teammate's callout by voice reaches the whole team at any distance, and no enemy hears it."
     source: engine
-    value: "Game defaults: a friendly voice carries 1,300 units (full volume to 100), at 0.8 volume with no line of sight. Radio carries 6,000 units. An enemy hears 550 units, at 0.1 volume with no line of sight. The TUG server sets `mp_voice_use_3d_voip` to 0 and `mp_voice_max_distance` to 10,240, so there a voice does not fade with range. That bots relay by radio at 1,500 units is an operator report, not a read. None of this is played yet. The row `perception.callout_habits` holds how often and how late a sighting is called out."
-    implemented_at: [mapgen.sim.skillknobs.TeamSkills]
-    engine_check: none
+    value: "Static read of `CVoiceGameMgrHelper::CanPlayerHearPlayer` and `CINSPlayer::CanHearChatFrom`: during a round only the own team hears a voice (`sv_alltalk` 0, the default), and with `mp_voice_use_3d_voip` 0, as the TUG server sets it, at full volume at every distance and behind walls. The game's default is 1: then a friend is heard to 1,300 units (6,000 by squad radio). The 550 units for an enemy count only with `sv_alltalk` on. The value of `sv_alltalk` on the TUG server was not looked up. The spoken commands of the characters are sounds, not voice (row `sound.voice_lines`), and an enemy hears those. The row `perception.callout_habits` holds how often and how late a sighting is called out."
+    implemented_at: [mapgen.sim.level1mates.MatePlaces]
+    engine_check: tests/sim/test_level1_mates.py::test_a_callout_reaches_the_whole_team_at_any_distance_as_a_voice_does_on_our_server
     parity_case: none
     used_by: [level1]
     owner: "#4055"
@@ -1066,7 +1084,7 @@ rows:
     source: theater
     value: "theater `Recoil*FracByWeight` curves: base, move, stand, crouch, prone and max, always played at the weight of the weapon's class kit. The engine reads the lean part from the base curve. The new stance counts at once (the engine blends the two curves during the change). The learner has no sights and no stamina, so those parts are 1 (the bipod is row `gun.bipod`)."
     implemented_at: [mapgen.sim.level0recoil.recoil_scale]
-    engine_check: none
+    engine_check: tests/sim/test_level0_recoil.py::test_a_round_of_the_m4a1_kicks_by_the_curves_of_the_theater
     parity_case: recoil_prone
     used_by: [level0, level1]
     owner: "#3928"
@@ -1309,7 +1327,7 @@ rows:
     source: theater
     value: "the `bulletcount` of the TUG ammo at every level: 25 for 4 buckshot, 10 for 00 buckshot. A pellet that misses the target can land on another player. The pellets are those of the gun in hand, also after a switch or a pickup. There is no other rule for the players near the target. `tests/sim/test_level_bullets.py` fires a shell through the whole tick of levels 1 and 2. At level 0 the gun of the target fires its pellets too."
     implemented_at: [mapgen.sim.level0recoil.pellets_off, mapgen.sim.jaxbullets.BulletHits]
-    engine_check: none
+    engine_check: tests/sim/test_pellets.py::test_an_episode_fires_the_pellets_of_its_drawn_weapon
     parity_case: shotgun_pellets
     used_by: [level0, level1, level2]
     owner: "#4266"
@@ -1838,16 +1856,16 @@ rows:
   - id: w57.suppression
     rule: "A round that passes close to a head raises its suppression, which holds and then decays."
     source: measured
-    value: "within 64 units of the head segment. Hold 1.1093 s and decay measured. Increment and resistance from the theater. Explosions, flashbangs and passing rockets also add suppression in the game, and the simulator does not."
+    value: "within 64 units of the head segment. Hold 1.1093 s and decay measured. Increment and resistance from the theater. Blasts and flashbangs: `w57.suppression_from_blasts`."
     implemented_at: [mapgen.sim.jaxsuppression.Suppression]
     engine_check: tests/sim/test_suppression.py::test_the_level_holds_then_falls_at_the_measured_rate
     parity_case: none
     used_by: [level1]
     owner: "#3921"
   - id: w57.suppression_from_blasts
-    rule: "Explosions, flashbangs and passing rockets raise suppression. Suppression changes bot aim."
+    rule: "Explosions, flashbangs and passing rockets raise suppression."
     source: measured
-    value: "a blast raises the suppression of each player it reaches by 100, with a hold time of 0. The theater's resistance does not apply (static read, `suppression.blast.*` in `static_reads`). A flashbang adds 100 times one minus distance over 1500 units, times 1 in front, 0.7 beside and 0.4 behind the player. The hit of a fire adds none. A blast or flash suppresses each player that its line reaches. A passing rocket adds none beyond its blast."
+    value: "a blast raises the suppression of each player it reaches by 100, with a hold time of 0. The theater's resistance does not apply (static read, `suppression.blast.*` in `static_reads`). A flashbang adds 100 times one minus distance over 1500 units, times 1 in front, 0.7 beside and 0.4 behind the player. The hit of a fire adds none. A blast or flash suppresses each player that its line reaches. A passing rocket adds none beyond its blast. The aim of a stock bot does not get wider: at level 100 its median angle is 3.53 degrees at 500 units and 3.57 at 1000, and in the control at level 0 it is 3.72 and 3.40 (20 tries each)."
     implemented_at: [mapgen.sim.jaxsuppression.step]
     engine_check: tests/sim/test_blast_suppression.py::test_a_blast_has_no_hold_so_the_level_falls_at_once
     parity_case: none
@@ -2018,7 +2036,7 @@ rows:
   - id: gun.melee
     rule: "A player can attack with a knife or a bayonet."
     source: engine
-    value: "Knife range 75, damage 60 (chest, no armour), one swing each 56 ticks (0.875 s), measured with the kabar: the next one starts when the swing's animation ends, and the three view models have the same length. A swing hits with 80 units between the feet and not with 82 (view on the chest, two tries each); the simulator reaches 81. From behind it does 260: measured with the two views 0 and 45 degrees apart, and 60 at 90 degrees and more. The angles between come from the library (`CINSPlayer::IsBehindAndFacingTarget`: the target looks away, the attacker looks within 60 degrees of it, and both look roughly the same way). The swing sweeps an 8 unit box from the eye along the view and meets the hit boxes (static read). Not measured: how far to the side it hits; the simulator takes the box and a player's hull. The damage comes 12 to 15 ticks after the start of the swing in the game and at once in the simulator. Not modelled: the bayonet of a firearm and a change between gun and knife in one episode. Only level 0 with `weapon` set to a knife and `guns` aim or full plays it. Level 0 refuses a knife with `guns` off."
+    value: "Knife range 75, damage 60 (chest, no armour), one swing each 56 ticks (0.875 s), measured with the kabar: the next one starts when the swing's animation ends, and the three view models have the same length. A swing hits with 80 units between the feet and not with 82 (view on the chest, two tries each); the simulator reaches 81. From behind it does 260: measured with the two views 0 and 45 degrees apart, and 60 at 90 degrees and more. The angles between come from the library (`CINSPlayer::IsBehindAndFacingTarget`: the target looks away, the attacker looks within 60 degrees of it, and both look roughly the same way). The swing sweeps an 8 unit box from 45 degrees on one side of the view to 45 on the other (static read of `CINSWeaponMeleeBase::DoSwing` and the swing directions of the theater). Measured at 60 units: it hits with the view 0 to 30 degrees beside the target, one try for each 5 degrees; the angle at which it misses is not measured. The simulator adds the widths of the box and of a player's hull. The damage comes 12 to 15 ticks after the start of the swing in the game and at once in the simulator. Not modelled: the bayonet of a firearm and a change between gun and knife in one episode. Only level 0 with `weapon` set to a knife and `guns` aim or full plays it. Level 0 refuses a knife with `guns` off."
     implemented_at: [mapgen.sim.jaxmotor.melee_hits]
     engine_check: tests/sim/test_melee.py::test_the_motor_hits_up_to_the_reach_and_not_past_it
     parity_case: none

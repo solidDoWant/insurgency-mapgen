@@ -60,6 +60,7 @@ from mapgen.sim import (
     jaxguns,
     kit_values,
     ladders,
+    leaning,
     level0draw,
     level0guns,
     level0io,
@@ -2657,6 +2658,16 @@ def _body_fits(state: Level0State, motor: MotorState) -> Any:
     return ~state.has_hull | hullfield.body_fits(grid, motor.position)
 
 
+def _lean_room(state: Level0State, motor: MotorState, intent: IntentArrays) -> dict[str, Any]:
+    """The `lean_blocked` argument of `motor_step`: whether a wall beside the bot leaves no room for the lean that
+    `intent` asks for. Empty without leaning."""
+    if motor.lean is None or intent.lean is None:
+        return {}
+    grid = (state.hull_heights, None, state.hull_origin, state.map_id)
+    blocked = leaning.blocked(grid, motor, eye_height(motor), intent.lean, intent.crouch)
+    return {"lean_blocked": state.has_hull & blocked}
+
+
 def _wall_ahead(state: Level0State, motor: MotorState) -> jax.Array:
     """Whether a wall of the sight field is within the weapon's reach of the bot's eye along its view."""
     yaw, pitch = jnp.radians(motor.yaw), jnp.radians(motor.pitch)
@@ -3119,6 +3130,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         water=water.depth(jnp, state.water[state.map_id], agents[LEARNER]),
         **lowering,
         **_through(state, model),
+        **_lean_room(state, before, applied),
         foe=target.position,
     )
     walk = learner.walk

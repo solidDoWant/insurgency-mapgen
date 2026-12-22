@@ -171,6 +171,7 @@ def _level0_start() -> tuple[Any, Any]:
         target_health=True,
         weapon_draw=True,
         lean=True,
+        crouch=True,
         region_sources={"parity_coop": world.yard(sees=True)},
         region_count=1,
         held_out=(),

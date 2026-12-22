@@ -7,6 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.sim import theater_values
 from mapgen.sim.jaxmotor import (
     IntentArrays,
     MotorState,
@@ -82,6 +83,32 @@ def test_view_limit_is_the_theater_limit_of_the_state(stance: int, moving: bool,
     limit = view_limit(jnp.int32(stance), jnp.bool_(moving), jnp.bool_(sprinting), jnp.float32(10_000.0), 1.0)
     expected = turn_limit(state)
     assert np.allclose(np.asarray(limit), [expected.yaw, expected.pitch])
+
+
+@pytest.mark.parametrize(
+    ("key", "stance", "moving", "sprinting", "lean", "fraction"),
+    [
+        ("turning/frac_turn_sprint", 0, True, True, 0.0, 0.85),
+        ("turning/frac_turn_crawl", 2, True, False, 0.0, 0.5),
+        ("turning/frac_turn_lean", 0, False, False, 1.0, 0.95),
+        ("turning/frac_turn_lean", 1, False, False, -0.5, 0.95),
+        (None, 0, False, False, 0.0, 1.0),
+    ],
+)
+def test_the_view_turns_at_the_theaters_fraction_of_the_cap(
+    key: str | None, stance: int, moving: bool, *, sprinting: bool, lean: float, fraction: float
+) -> None:
+    if key is not None:
+        assert theater_values.stock_value(theater_values.load(), "player", "player_settings", key) == fraction
+    limit = view_limit(jnp.int32(stance), jnp.bool_(moving), jnp.bool_(sprinting), 1e4, 1.0, lean=jnp.float32(lean))
+    assert np.allclose(np.asarray(limit), turn_limit("stand").yaw * fraction)
+
+
+def test_a_leaning_bot_turns_slower_in_the_motor() -> None:
+    upright = motor_state((0.0, 0.0, 0.0), knobs=Level0Knobs(turn_rate=1e4))._replace(lean=jnp.float32(0.0))
+    asked = _intent(change=(1e3 * DT, 0.0))
+    turned = [float(_step(state, asked, 0).yaw) for state in (upright, upright._replace(lean=jnp.float32(1.0)))]
+    assert turned[1] == pytest.approx(turned[0] * 0.95, rel=1e-5)
 
 
 def test_a_crawling_bot_turns_slower_than_a_still_prone_bot() -> None:

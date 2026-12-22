@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -89,6 +91,18 @@ def test_out_of_sight_the_last_known_place_stays_until_the_next_callout() -> Non
     assert (mates.tick[:, 0, 1] == 5).all()
     assert (mates.error[:, 0, 1] == NO_MAP.mark_noise).all()
     # A callout reaches the teammates only, never the other team or the teller.
+    assert np.array_equal(mates.tick[0] >= 0, (TEAM[:, None] == TEAM[None]) & ~np.eye(5, dtype=bool))
+
+
+def test_a_callout_reaches_the_whole_team_at_any_distance_as_a_voice_does_on_our_server() -> None:
+    golden = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text())
+    reads = {read["name"]: read["expected"] for read in golden["static_reads"]}
+    assert reads["voice.heard_by"] == "own team"
+    assert reads["voice.fades_with_distance_without_3d_voip"] == "no"
+    mates = _places(NO_MAP)
+    world = _world(8)
+    world["positions"][..., 1] *= 200.0  # 20,000 units from one player to the next: past the 6,000 of a radio
+    mates.update(8, **world, callout=_callout(5))
     assert np.array_equal(mates.tick[0] >= 0, (TEAM[:, None] == TEAM[None]) & ~np.eye(5, dtype=bool))
 
 

@@ -88,10 +88,10 @@ jaxcache.configure()
 _CROUCH = STANCES.index("crouch")
 _PRONE = STANCES.index("prone")
 # The turn limit of each state, yaw and pitch in degrees per second, from the theater (`mapgen.sim.turning`):
-# one row for each stance of `STANCES`, then sprinting (standing) and crawling (prone and moving).
-_TURN_STATES = (*STANCES, "sprint", "crawl")
+# one row for each stance of `STANCES`, then sprinting (standing), crawling (prone and moving) and leaning.
+_TURN_STATES = (*STANCES, "sprint", "crawl", "lean")
 TURN_LIMITS = tuple((lim.yaw, lim.pitch) for lim in (turning.turn_limit(state) for state in _TURN_STATES))
-_SPRINT_ROW, _CRAWL_ROW = len(STANCES), len(STANCES) + 1
+_SPRINT_ROW, _CRAWL_ROW, _LEAN_ROW = len(STANCES), len(STANCES) + 1, len(STANCES) + 2
 # The view of a prone player that lies still: how far it turns from the body each way, over how much of that the turn
 # slows down (degrees), and the share of a turn that is left at the end.
 _PRONE_LIMIT = turning.prone_limit()
@@ -165,6 +165,12 @@ def _measured_lean_ticks() -> int:
 LEAN_TICKS: Final = _measured_lean_ticks()
 LEAN_SPEED: Final = ENGINE_TICKS_PER_SECOND / LEAN_TICKS
 LEAN_LEFT, LEAN_NONE, LEAN_RIGHT = -1, 0, 1
+# How far a player that moves can lean, as a share of the full lean, by stance (standing, crouched): the theater's
+# `lean_left_moving_offset_stance` over `lean_left_offset_stance`, and the same for the right side. The game counts a
+# player as moving from `LEAN_MOVING_SPEED` along either map axis (`UTIL_IsMoving`).
+LEAN_MOVING_LEFT: Final = (8.0 / 14.0, 5.0 / 11.0)
+LEAN_MOVING_RIGHT: Final = (12.0 / 27.0, 8.0 / 25.0)
+LEAN_MOVING_SPEED: Final = 1.0
 # The eye above the origin standing and crouched (`mapgen.sim.map.EYE_HEIGHT` and `mapgen.model.exposure.
 # CROUCH_EYE_HEIGHT`).
 STAND_EYE_HEIGHT: Final = EYE_HEIGHT
@@ -672,16 +678,26 @@ def _beside(off: Any, yaw: Any, distance: Any) -> jax.Array:
     return jnp.stack([-jnp.sin(side) * left, jnp.cos(side) * left, up])
 
 
+# How far to each side of the view a knife sweeps, degrees: the theater's swings go from east to west, and
+# `CINSWeaponMeleeBase::DoSwing` plays that as 45 degrees on one side to 45 on the other. Measured: hits at 30 degrees.
+MELEE_HALF_ARC: Final = 45.0
+
+
 def melee_hits(yaw_offset: Any, pitch_offset: Any, distance: Any, reach: Any) -> jax.Array:
     """Whether a swing whose view is `yaw_offset` and `pitch_offset` degrees off a target `distance`
-    away touches it: the target is within `reach` plus the measured `MELEE_PAST_RANGE`, and the cone is the angle
-    that the half widths of the swept box and of the target's hull subtend at `distance`."""
+    away touches it: the target is within `reach` plus the measured `MELEE_PAST_RANGE`, and within the arc
+    of the swing. The half widths of the swept box and of the target's hull widen the arc by the angle they subtend at
+    `distance`."""
     width = BODY_RADIUS + MELEE_BOX_HALF
     in_range = distance <= reach + MELEE_PAST_RANGE
-    across = jnp.abs(yaw_offset) <= jnp.degrees(jnp.arctan2(width, distance))
+    across = jnp.abs(yaw_offset) <= MELEE_HALF_ARC + jnp.degrees(jnp.arctan2(width, distance))
     up = jnp.abs(pitch_offset) <= jnp.degrees(jnp.arctan2(_HULL_HALF_HEIGHT + MELEE_BOX_HALF, distance))
     result: jax.Array = in_range & across & up
     return result
+
+
+# How near the eye is to a stance's height, units, when the change to that stance is over.
+EYE_ARRIVED: Final = 0.01
 
 
 def next_eye(eye: Any, crouched: Any, dt: Any, prone: Any = False, remaining: Any = 0.0) -> jax.Array:
@@ -744,9 +760,14 @@ def to_world(yaw: Any, offset: Any) -> jax.Array:
     return result
 
 
-def next_lean(lean: Any, asked: Any, dt: Any) -> jax.Array:
-    """The lean after a step of `dt` seconds toward `asked` (-1, 0 or 1; None for 0) at `LEAN_SPEED`."""
+def next_lean(lean: Any, asked: Any, dt: Any, *, crouched: Any = False, moving: Any = False) -> jax.Array:
+    """The lean after a step of `dt` seconds toward `asked` (-1, 0 or 1; None for 0) at `LEAN_SPEED`. A bot that is
+    `moving` leans only a share of the way."""
     goal = jnp.float32(0.0) if asked is None else jnp.asarray(asked, jnp.float32)
+    stance = jnp.where(crouched, 1, 0)
+    left = jnp.asarray(LEAN_MOVING_LEFT, jnp.float32)[stance]
+    right = jnp.asarray(LEAN_MOVING_RIGHT, jnp.float32)[stance]
+    goal = jnp.where(moving, goal * jnp.where(goal < 0, left, right), goal)
     step = LEAN_SPEED * dt
     result: jax.Array = jnp.clip(lean + jnp.clip(goal - lean, -step, step), -1.0, 1.0).astype(jnp.float32)
     return result
@@ -1042,11 +1063,16 @@ def aim_error(draws: Any, scale: Any, radians: bool = False) -> Any:
     return jnp.clip(error, -cap, cap)
 
 
-def view_limit(stance: Any, moving: Any, sprinting: Any, turn_rate: Any, dt: float) -> jax.Array:
+def view_limit(
+    stance: Any, moving: Any, sprinting: Any, turn_rate: Any, dt: float, *, lean: jax.Array | None = None
+) -> jax.Array:
     """The most the view may turn in one tick of `dt` seconds, yaw and pitch in degrees: the smaller of the
     `turn_rate` knob and the theater's turn limit for the bot's state. `stance` indexes `STANCES`; a prone bot
-    that `moving` crawls, and a standing bot that is `sprinting` sprints."""
+    that `moving` crawls, and a standing bot that is `sprinting` sprints. `lean` is how far the bot leans: not 0 is the
+    lean of the theater, in any stance but prone."""
     row = jnp.where((stance == _PRONE) & moving, _CRAWL_ROW, jnp.where((stance == 0) & sprinting, _SPRINT_ROW, stance))
+    if lean is not None:
+        row = jnp.where((stance != _PRONE) & ~jnp.asarray(sprinting) & (lean != 0.0), _LEAN_ROW, row)
     theater = jnp.asarray(TURN_LIMITS, jnp.float32)[row]
     result: jax.Array = jnp.minimum(turn_rate, theater) * dt
     return result
@@ -1105,6 +1131,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     melee: Any = None,
     kick_ahead: Any = None,
     body_fits: Any = None,
+    lean_blocked: Any = False,
     through: Callable[[MotorState, Any, Any], Any] | None = None,
     foe: Any = None,
     grounded: Any = True,
@@ -1120,6 +1147,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
 
     `kick_ahead` (2) is the yaw and pitch by which the kick of the last round still turns the view between the bot's own
     turn and this step's round (`mapgen.sim.level0recoil.kick_before_shot`).
+
+    `lean_blocked` says that a wall beside the bot leaves no room for the lean it asks for (`mapgen.sim.leaning`).
 
     With `melee` (2: a melee weapon's reach and damage) the shot is a swing: the box test of `melee_hits` replaces
     the bullet and hit-box tests (`hits` and `turns` are not read), and `landing` holds the chest group and the
@@ -1286,6 +1315,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
             ~intent.crouch & ~prone & (speed > SPRINT_ABOVE) & (reach > SPRINT_ABOVE * dt),
             state.turn_rate,
             dt,
+            lean=state.lean,
         )
         view_yaw = _wrap(
             state.yaw + jnp.clip(jnp.asarray(intent.view_change, jnp.float32)[0], -turn_limit[0], turn_limit[0])
@@ -1417,7 +1447,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     track_points = jnp.roll(state.track_points, 1, axis=0).at[0].set(target)
     turning = (kind != AIM_NONE) & (now >= aim_since + state.reaction_time - SLACK)
     # Every aimer, scripted or learned, turns within the same human limit for its state.
-    limit = view_limit(ordered_stance, step_length > 0.0, sprinting, state.turn_rate, dt)
+    limit = view_limit(ordered_stance, step_length > 0.0, sprinting, state.turn_rate, dt, lean=state.lean)
     if turns is None:
         turns = RoundTurns((jnp.zeros(2, jnp.float32) if state.punch is None else state.punch)[None], (0,), (0,))
     if kick_ahead is not None:
@@ -1448,7 +1478,19 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     lean, lean_offsets = None, None
     if state.lean is not None:
         # Prone has no lean: a prone bot is upright at once and a lean asked for does nothing.
-        lean = jnp.where(prone, 0.0, next_lean(state.lean, intent.lean, dt)).astype(jnp.float32)
+        moving = jnp.any(jnp.abs(new - state.position)[:2] >= LEAN_MOVING_SPEED * dt)
+        # The game takes no lean in these states: the player goes back upright, at the lean speed.
+        refused = sprinting | sliding | stance_held
+        refused = refused | jnp.asarray(climbing, jnp.bool_) | jnp.asarray(lean_blocked, jnp.bool_)
+        if bipod_stance is not None:
+            refused = refused | (bipod_stance >= 0)
+        if state.eye is not None:
+            # A stance change runs until the eye arrives.
+            goal_eye = jnp.where(intent.crouch | sliding, CROUCH_EYE_HEIGHT, STAND_EYE_HEIGHT)
+            refused = refused | (jnp.abs(state.eye - goal_eye) > EYE_ARRIVED)
+        asked = jnp.where(refused, LEAN_NONE, LEAN_NONE if intent.lean is None else intent.lean)
+        lean = next_lean(state.lean, asked, dt, crouched=intent.crouch, moving=moving)
+        lean = jnp.where(prone, 0.0, lean).astype(jnp.float32)
         lean_offsets = jnp.concatenate(
             [lean_shot_offset(lean, intent.crouch), lean_head_offset(lean, intent.crouch)[None]]
         ).astype(jnp.float32)
