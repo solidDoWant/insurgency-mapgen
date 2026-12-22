@@ -238,6 +238,8 @@ _DONE: Final = 1 - 1e-4
 CACHE_HEALTH: Final = 200.0
 # Folded into the tick key of the checkpoint rules (plus the side) to draw who takes which spawn point.
 _SPAWN_STREAM: Final = 0x5A
+# Lines from eyes to things on the floor that are cast in one call (`JaxBatch.eyes_to_floor`).
+FLOOR_LINES: Final = 2048
 _CAPTURING, _COUNTER = 0, 1
 
 State = dict[str, Any]
@@ -1189,7 +1191,7 @@ class JaxBatch:
                 jnp.asarray(self.padded(np.asarray(bounds, np.float32), 0.0, (0,))),
             )
         self._sight_grid = None if hull_field is None else grid_of(hull_field)
-        self._floor_lines: Callable[[State, Any], Any] | None = None
+        self._floor_lines: Callable[[Any, Any], Any] | None = None
         self._solid_grid = None if hull_field is None else solid_grid_of(hull_field)
         # What stops a blast (`mapgen.sim.jaxexplosives`).
         self._hull_grid = None
@@ -1494,7 +1496,8 @@ class JaxBatch:
         """The smoke clouds, fires, fog and flash blindness of this round at `tick`, for `mapgen.sim.sight`."""
         smoke = None
         if self.smoke_radius is not None:
-            smoke = Smoke(s["smoke_center"], s["smoke_until"], self.smoke_radius, self.smoke_life_ticks)
+            clouds = s["smoke_center"], s["smoke_until"]
+            smoke = Smoke(*clouds, self.smoke_radius, self.smoke_life_ticks, s.get("dust"))
         fire = None
         if self.fire_sight is not None and "fire_start" in s:
             fires = s["fire_start"].size
@@ -1756,27 +1759,37 @@ class JaxBatch:
             clear = clear | (viewers[:, None] == areas[None, :])  # nothing of an area hides one part from another
         return clear
 
-    def eyes_to_floor(self, points: Any) -> np.ndarray[Any, Any] | None:
+    def eyes_to_floor(self, points: Any, wanted: Any = None, *, above: float = RISE) -> np.ndarray[Any, Any] | None:
         """R x A x C: no wall is between the eyes of each agent and each small thing that lies at `points` (R x C x 3)
-        in the current state; None without the sight grid. The line ends over the floor and a cell before the thing, so
-        neither what it lies on nor what it leans on hides it."""
+        in the current state; None without the sight grid. The line ends `above` the floor and a cell before the thing,
+        so neither what it lies on nor what it leans on hides it. Only the lines of `wanted` (R x A x C, None for all)
+        are cast, the others are False."""
         grid = self._sight_grid
         if grid is None:
             return None
+        ends = np.asarray(points, np.float32) + np.asarray([0.0, 0.0, above], np.float32)
+        shape = (*np.shape(self.state["alive"]), ends.shape[1])
+        rounds, agents, things = np.nonzero(np.ones(shape, bool) if wanted is None else np.broadcast_to(wanted, shape))
+        clear = np.zeros(shape, bool)
+        if not len(rounds):
+            return clear
         if self._floor_lines is None:
 
-            def lines(s: State, ends: Any) -> Any:
-                eyes = self._eyes(s)[:, None]
-                ends = ends + jnp.asarray([0.0, 0.0, RISE], jnp.float32)
+            def lines(eyes: Any, ends: Any) -> Any:
                 gap = eyes - ends
                 short = jnp.minimum(SIGHT_CELL / jnp.maximum(jnp.linalg.norm(gap, axis=-1, keepdims=True), 1.0), 1.0)
-                clear = jax.vmap(jax.vmap(lambda eye, end: eye_line_clear(grid, eye, end)))
-                return clear(jnp.broadcast_to(eyes, gap.shape), ends + gap * short)
+                return jax.vmap(lambda eye, end: eye_line_clear(grid, eye, end))(eyes, ends + gap * short)
 
-            self._floor_lines = jax.jit(jax.vmap(lines))
-        names = ("positions", "alive", "eye_z", "eye_offset", "crouched", "prone")
-        eyes = {name: self.state[name] for name in names if name in self.state}
-        return np.asarray(self._floor_lines(eyes, jnp.asarray(points, jnp.float32)))
+            self._floor_lines = jax.jit(lines)
+        eyes, ends = self.eyes()[rounds, agents], ends[rounds, things]
+        found = []
+        # Blocks of one size, so the lines are compiled once however many there are.
+        for first in range(0, len(eyes), FLOOR_LINES):
+            block = [part[first : first + FLOOR_LINES] for part in (eyes, ends)]
+            count = len(block[0])
+            found.append(np.asarray(self._floor_lines(*(np.resize(part, (FLOOR_LINES, 3)) for part in block)))[:count])
+        clear[rounds, agents, things] = np.concatenate(found)
+        return clear
 
     def _sight(self, s: State, tick: Any) -> tuple[State, Any]:
         # A bot is in an attack while its gun fires (the shots of the last tick), and its cone is narrower then.
@@ -1784,6 +1797,8 @@ class JaxBatch:
         s = {**s, "view_cone": jnp.where(attacks, jnp.float32(ATTACK_CONE), jnp.float32(IDLE_CONE))}
         s["own_shot_tick"] = jnp.where(s["alive"], jnp.where(attacks, tick, s["own_shot_tick"]), -1).astype(jnp.int32)
         line, sight = self._lines_of_sight(s, tick)
+        if "pair_sight" in s:
+            s["pair_sight"] = sight
         sight = sight & self._enemies
         enemy_tick = jnp.where(sight.any(axis=1), tick, s["enemy_tick"])
         s["enemy_tick"] = jnp.where(s["alive"], enemy_tick, -1).astype(jnp.int32)
@@ -4629,6 +4644,7 @@ class JaxPolicies:
             smoke_radius=smoke_radius,
             smoke_life=smoke_life,
             smoke_density=cover.smoke_density,
+            dust=core.get("dust"),
             tick=tick,
         )
         depth = depth_through(jnp, core["positions"][players] + eye, core["positions"] + eye, **volumes)

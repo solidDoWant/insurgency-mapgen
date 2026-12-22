@@ -49,6 +49,7 @@ from mapgen.sim.agentspec import SimCoreError
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import (
     C4,
+    DUST_ROWS,
     EYE_HEIGHT,
     FIRE,
     FLASH,
@@ -423,6 +424,7 @@ class JaxExplosives(ExplosiveSettings):
             self.smoke_radius,
             # The sight compiles the life in (`JaxBatch.smoke_life_ticks`), so two lives never share a loop.
             self.smoke_seconds,
+            self.dust,
             self.policy_throws,
             self.charge_hold,
             self.view_turns,
@@ -736,8 +738,13 @@ class JaxExplosives(ExplosiveSettings):
             table.update(self._timing_columns(table["command_tick"].shape))
         if self.features.smoke:
             clouds = max(width, SMOKE_PLACES) if self.policy_throws else width
-            batch.state["smoke_center"] = np.zeros((rounds, clouds, 3), dtype=np.float32)
-            batch.state["smoke_until"] = np.full((rounds, clouds), -1, dtype=np.int32)
+            # The smoke clouds have the first places, the dust of explosions the others.
+            self._dust_first, places = clouds, clouds + max(clouds, int(self.features.c4))
+            batch.state["smoke_center"] = np.zeros((rounds, places, 3), dtype=np.float32)
+            batch.state["smoke_until"] = np.full((rounds, places), -1, dtype=np.int32)
+            batch.state["dust"] = np.zeros((rounds, places), dtype=np.int32)
+            self._dust = jnp.asarray(self.dust, jnp.int32)
+            self._dust_ticks = jnp.asarray([ticks(DUST_ROWS[row].seconds) for row in self.dust], jnp.int32)
             batch.smoke_radius = self.smoke_radius
             batch.smoke_life_ticks = ticks(self.smoke_seconds)
         if self.features.fire:
@@ -1086,6 +1093,7 @@ class JaxExplosives(ExplosiveSettings):
         if cache_lost is not None:
             cache_lost = jnp.zeros_like(cache_lost)
         smoke_center, smoke_until = core.get("smoke_center"), core.get("smoke_until")
+        dust = core.get("dust")
         fire = {k: core.get(k) for k in ("fire_center", "fire_area", "fire_kind", "fire_start", "fire_next")}
         kills = own["blast_kills"]
         ignited = jnp.zeros(alive.shape, jnp.int32)
@@ -1328,7 +1336,17 @@ class JaxExplosives(ExplosiveSettings):
             (
                 (targets, count, state, blast_tick, hands_free_at, local, release, drop_tick, drop_at, drop_area),
                 (land_point, land_release, land_air, press_at, land_row),
-                (launch_point, launch_origin, launch_armed, launch_speed, smoke_center, smoke_until, charge, fire),
+                (
+                    launch_point,
+                    launch_origin,
+                    launch_armed,
+                    launch_speed,
+                    smoke_center,
+                    smoke_until,
+                    dust,
+                    charge,
+                    fire,
+                ),
                 (health, alive, damage, victims, kills, ignited, blast_from, blast_hit_tick, blast_rise),
                 (punch, deaf, blind, stopped),
             ) = loop
@@ -1544,13 +1562,30 @@ class JaxExplosives(ExplosiveSettings):
             if smoke_center is not None and smoke_until is not None:
                 smokes = off & (kind == SMOKE)
                 # A free place, or that of the oldest cloud.
-                at = jnp.argmin(smoke_until)
+                at = jnp.argmin(smoke_until[: self._dust_first])
                 smoke_center = smoke_center.at[at].set(jnp.where(smokes, centre, smoke_center[at]))
                 smoke_until = smoke_until.at[at].set(jnp.where(smokes, tick + self._smoke_ticks + 1, smoke_until[at]))
+                assert dust is not None
+                # A charge raises its dust when it goes off, not when it lands.
+                dusty = off & (self._dust[kind] > 0) & (goes_off | (kind != C4))
+                j = self._dust_first + jnp.argmin(smoke_until[self._dust_first :])
+                smoke_center = smoke_center.at[j].set(jnp.where(dusty, centre, smoke_center[j]))
+                smoke_until = smoke_until.at[j].set(jnp.where(dusty, tick + self._dust_ticks[kind] + 1, smoke_until[j]))
+                dust = dust.at[j].set(jnp.where(dusty, self._dust[kind], dust[j]))
             return (
                 (targets, count, state, blast_tick, hands_free_at, local, release, drop_tick, drop_at, drop_area),
                 (land_point, land_release, land_air, press_at, land_row),
-                (launch_point, launch_origin, launch_armed, launch_speed, smoke_center, smoke_until, charge, fire),
+                (
+                    launch_point,
+                    launch_origin,
+                    launch_armed,
+                    launch_speed,
+                    smoke_center,
+                    smoke_until,
+                    dust,
+                    charge,
+                    fire,
+                ),
                 (health, alive, damage, victims, kills, ignited, blast_from, blast_hit_tick, blast_rise),
                 (punch, deaf, blind, stopped),
             )
@@ -1578,7 +1613,7 @@ class JaxExplosives(ExplosiveSettings):
         begin = (
             (targets, count, state, blast_tick, hands_free_at, local, release, drop_tick, drop_at, drop_area),
             (land_point, land_release, land_air, press_at, land_row),
-            (launch_point, launch_origin, launch_armed, launch_speed, smoke_center, smoke_until, charge, fire),
+            (launch_point, launch_origin, launch_armed, launch_speed, smoke_center, smoke_until, dust, charge, fire),
             (health, alive, damage, victims, kills, ignited, blast_from, blast_hit_tick, blast_rise),
             (punch, deaf, blind, stopped),
         )
@@ -1586,7 +1621,7 @@ class JaxExplosives(ExplosiveSettings):
         (
             (targets, count, state, blast_tick, hands_free_at, local, release, drop_tick, drop_at, drop_area),
             (land_point, land_release, land_air, press_at, land_row),
-            (launch_point, launch_origin, launch_armed, launch_speed, smoke_center, smoke_until, charge, fire),
+            (launch_point, launch_origin, launch_armed, launch_speed, smoke_center, smoke_until, dust, charge, fire),
             (health, alive, damage, victims, kills, ignited, blast_from, blast_hit_tick, blast_rise),
             (punch, deaf, blind, stopped),
         ) = jax.lax.while_loop(lambda at: at[0] < slots, turn, (following(-1, begin), begin))[1]
@@ -1660,7 +1695,7 @@ class JaxExplosives(ExplosiveSettings):
         else:
             own_launch = {}
         if smoke_center is not None and smoke_until is not None:
-            core["smoke_center"], core["smoke_until"] = smoke_center, smoke_until
+            core["smoke_center"], core["smoke_until"], core["dust"] = smoke_center, smoke_until, dust
         own = {
             **own,
             "command_target": targets,

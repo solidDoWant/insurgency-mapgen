@@ -18,6 +18,7 @@ from mapgen.sim.hullfield import (
     hull_sight,
     mesh_triangles,
     pack_fields,
+    sight_triangles,
     tile_hits,
     walls_on_line,
 )
@@ -203,6 +204,17 @@ def test_faces_the_hull_falls_through_leave_the_other_faces_their_own_codes() ->
 
     found = _walls(build_field(triangles, BOX, SPAN))
 
+    assert int(found.held) == 1
+    assert int(found.material[0]) == WOOD
+
+
+def test_a_round_passes_through_player_clip_in_the_field_of_the_sight_faces() -> None:
+    mesh = _boxes(GROUND, NEAR, FAR)
+    mesh = CollisionMesh(mesh.vertices, mesh.faces, clip_faces=np.repeat([False, True, False], 12))
+    triangles = mesh_triangles(mesh, materials=np.repeat([EARTH, BRICK, WOOD], 12))
+
+    assert int(_walls(build_field(triangles, BOX, SPAN)).held) == 2
+    found = _walls(build_field(sight_triangles(triangles), BOX, SPAN))
     assert int(found.held) == 1
     assert int(found.material[0]) == WOOD
 

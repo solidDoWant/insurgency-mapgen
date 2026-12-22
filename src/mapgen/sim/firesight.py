@@ -28,6 +28,9 @@ FLAME_HEIGHT: Final = 72.0
 RING_FRACTIONS: Final = (0.5, 1.0)
 RING_POINTS: Final = 6
 FLAME_POINTS: Final = 1 + len(RING_FRACTIONS) * RING_POINTS
+# The heights over the floor at which a fire shows at each flame point: the middle of the flames and just under their
+# top. A fire is seen as soon as its upper part shows over a wall.
+FLAME_ENDS: Final = (FLAME_HEIGHT / 2, FLAME_HEIGHT - 6.0)
 
 
 def flame_offsets() -> np.ndarray[Any, Any]:

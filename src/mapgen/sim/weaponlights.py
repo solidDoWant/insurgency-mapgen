@@ -101,8 +101,7 @@ def beam_light(eyes: Any, yaw: Any, pitch: Any, *, sight: Any, lit: Any) -> Any:
     ahead = (line * beam[:, None, :]).sum(axis=-1)
     itself = jnp.eye(eyes.shape[0], dtype=bool)
     falls = lit[:, None] & sight & ~itself
-    fade = jnp.clip((CONE_REACH - away) / (CONE_REACH * (1.0 - CONE_FADE)), 0.0, 1.0)
-    cone = jnp.minimum(CONE_FULL / away, 1.0) * fade * (ahead >= jnp.cos(jnp.radians(CONE_HALF_ANGLE)) * away)
+    cone = _own_cone(away, ahead)
     beside = jnp.sqrt(jnp.maximum(away**2 - ahead**2, 0.0))
     meets = falls & (beside <= BODY_HALF_WIDTH) & (ahead > 0.0)
     end = jnp.minimum(jnp.where(meets, ahead, OTHERS_REACH).min(axis=1), OTHERS_REACH)
@@ -111,6 +110,22 @@ def beam_light(eyes: Any, yaw: Any, pitch: Any, *, sight: Any, lit: Any) -> Any:
     own, others = jnp.where(falls, cone, 0.0), jnp.where(falls, ball, 0.0)
     # For each viewer, the balls of all users but itself.
     return jnp.maximum(own, jnp.where(itself[:, :, None], 0.0, others[None, :, :]).max(axis=1))
+
+
+def own_beam_light(eyes: Any, yaw: Any, pitch: Any, *, lit: Any, points: Any) -> Any:
+    """... x A x C: the light that the flashlight of each agent throws on each of the `points` (... x C x 3) in its own
+    picture, as a share of the full-light level. A wall between them is not looked for: behind one the agent does not
+    see the point."""
+    line = points[..., None, :, :] - eyes[..., None, :]
+    away = jnp.maximum(jnp.sqrt((line * line).sum(axis=-1)), 1e-6)
+    ahead = (line * _beam(yaw, pitch)[..., None, :]).sum(axis=-1)
+    return jnp.where(lit[..., None], _own_cone(away, ahead), 0.0)
+
+
+def _own_cone(away: Any, ahead: Any) -> Any:
+    """The light of the user's own cone at a point `away` from its eye, `ahead` of it along the beam."""
+    fade = jnp.clip((CONE_REACH - away) / (CONE_REACH * (1.0 - CONE_FADE)), 0.0, 1.0)
+    return jnp.minimum(CONE_FULL / away, 1.0) * fade * (ahead >= jnp.cos(jnp.radians(CONE_HALF_ANGLE)) * away)
 
 
 def dark_share(level: Any, full_light: float, shows: Any, night_vision: Any, xp: Any = jnp) -> Any:

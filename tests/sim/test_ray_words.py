@@ -182,8 +182,8 @@ READERS: Final[dict[str, str]] = {
     # The game sweeps the body of the leaning player, so what a player cannot walk through stops the lean.
     "sim/leaning.py blocked hull_sight": "walk",
     "sim/level1cache.py cache_sites ray_visibility": "view",
-    "sim/level1env.py Level1Env._feed_items _vis": HANDS_ON,
-    "sim/level1env.py Level1Env._feed_items items_in_sight": "view",
+    "sim/level1env.py Level1Env._sees_points _vis": HANDS_ON,
+    "sim/level1env.py Level1Env._sees_points items_in_sight": "view",
     "sim/level1env.py Level1Env._grenade_tables JaxExplosives._sight": "view",
     "sim/lighting.py area_lighting visible_many": "view",
     "sim/lowcover.py covered_sight grid_sees": "view",
