@@ -16,6 +16,7 @@ from mapgen.sim.explosive_use import FRAG, KINDS, LAUNCHER, SMOKE, ExplosiveFeat
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.level2env import (
+    KNOB_RANGES,
     LEVEL2_STAGES,
     UTILITY_NONE,
     Level2Config,
@@ -44,7 +45,9 @@ def _tables() -> ExplosiveTables:
 
 def _config(on: ExplosiveFeatures, kit: tuple[tuple[str, int], ...] = (("frag", 1), ("smoke", 1))) -> Level2Config:
     stage = CurriculumStage("test", replace(BASE, explosives=on))
-    return Level2Config(stage=stage, attackers=3, defenders=3, rounds=2, kit=kit)
+    # A utility order is judged by the `kit` reports, so none is late or lost here.
+    ranges = {**KNOB_RANGES, "report_delay": (0.0, 0.0), "report_drop": (0.0, 0.0)}
+    return Level2Config(stage=stage, attackers=3, defenders=3, rounds=2, kit=kit, knob_ranges=ranges)
 
 
 def _env(on: ExplosiveFeatures, kit: tuple[tuple[str, int], ...] = (("frag", 1), ("smoke", 1))) -> Level2Env:
