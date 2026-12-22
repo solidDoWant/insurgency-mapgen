@@ -4003,7 +4003,11 @@ class JaxEngagement:
         if self.suppression:
             core = {**core, "wounded": health < core["health"]}
         died = core["alive"] & (health <= 0.0)
-        return {**core, "health": health, "shots_fired": hits.fired}, died, hits.dealt > 0.0, hits
+        # Nobody sees or hears the shot of a player that died before it.
+        silent = (hits.fired == 0) & (guns["shots"] > 0)
+        nothing = {"fired_at": -1, "shot_tracer": False}
+        shown = {name: jnp.where(silent, none, core[name]) for name, none in nothing.items() if name in core}
+        return {**core, **shown, "health": health, "shots_fired": hits.fired}, died, hits.dealt > 0.0, hits
 
     def _inside_teammate(self, core: State) -> Any:
         """A x A: the teammates whose hull overlaps the shooter's. In the game two players never overlap, so a round

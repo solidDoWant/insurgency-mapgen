@@ -94,6 +94,8 @@ def test_the_engagement_orders_the_rounds_by_the_times_of_its_guns() -> None:
         "health": jnp.full(2, 5.0, jnp.float32),
         "alive": jnp.ones(2, jnp.bool_),
         "round_over": jnp.zeros((), jnp.bool_),
+        "fired_at": jnp.asarray([1, 0], jnp.int32),
+        "shot_tracer": jnp.ones(2, jnp.bool_),
     }
     after, died, reached, hits = engagement._bullet_hits(
         core,
@@ -108,5 +110,8 @@ def test_the_engagement_orders_the_rounds_by_the_times_of_its_guns() -> None:
     )
     assert np.asarray(died).tolist() == [True, False]
     assert np.asarray(after["shots_fired"]).tolist() == [0, 1]
+    # Nobody hears the shot that never left, or sees its tracer.
+    assert np.asarray(after["fired_at"]).tolist() == [-1, 0]
+    assert np.asarray(after["shot_tracer"]).tolist() == [False, True]
     assert np.asarray(reached).tolist() == [[False, False], [True, False]]
     assert np.asarray(hits.killer).tolist() == [1, -1]
