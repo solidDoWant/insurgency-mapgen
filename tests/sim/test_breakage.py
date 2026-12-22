@@ -1,0 +1,327 @@
+"""Windows and boards break: what breaks them, where the way is open after that, and that they are whole again in the
+next round. Expected values are those of the game's server library and of the engine check in
+docs/design/game-mechanics.md."""
+
+from __future__ import annotations
+
+import functools
+import json
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+import tests.sim.parity_world as world
+from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import breakage, hullfield, jumping, roundfield
+from mapgen.sim.breakage import Breakables, Fact
+from mapgen.sim.constants import TICK
+from mapgen.sim.hullfield import HullField
+from mapgen.sim.jaxbatch import JaxBatch
+from mapgen.sim.level0tables import map_world
+from mapgen.sim.map import SimDoor
+from mapgen.sim.sightfield import blast_grid_of, grid_of
+from tests.sim.test_door_walk import GOAL, ROW, START, WALL
+from tests.sim.test_parity_guard import cases, check
+
+WINDOW, BOARD = world.WINDOW, replace(world.WINDOW, glass=False)
+STAND = 75.0
+GOLDEN = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text(encoding="utf-8"))
+_source, _field = world.window_yard, world.window_field
+
+
+def _table(door: SimDoor = WINDOW) -> Breakables:
+    table = breakage.breakables_in(_field(door))
+    assert table is not None
+    grid = _field(door).floors.shape[:2]
+    stacked = breakage.stacked([table], (grid[0], grid[1]), breakage.table_size([_source(door).sim]))
+    assert stacked is not None
+    return jax.tree.map(jnp.asarray, stacked)
+
+
+def _packed(field: HullField) -> tuple[Any, Any]:
+    heights, corner = hullfield.pack_fields(field.floors[None], field.free[None], field.origin[None])
+    return jnp.asarray(heights), jnp.asarray(corner[0])
+
+
+def _after(cause: str, damage: float, door: SimDoor, health: float | None) -> bool:
+    """Whether a breakable of `health` is broken after `damage` of `cause`."""
+    row = _table(door)
+    row = row._replace(health=row.health.at[0, 0].set(jnp.inf if health is None else health))
+    taken = breakage.hurt(row, 0, jnp.zeros(row.health.shape[1]), jnp.full(row.health.shape[1], damage), cause)
+    return bool(breakage.broken(row, 0, taken)[0])
+
+
+@pytest.mark.parametrize(
+    ("cause", "damage", "health", "breaks"),
+    [
+        # The engine check: a crate of health 50 stands after one m4a1 round (98) and goes at the second.
+        ("bullet", 98.0, 50.0, False),
+        ("bullet", 196.0, 50.0, True),
+        ("blast", 50.0, 50.0, True),
+        ("blast", 49.0, 50.0, False),
+        # A thrown grenade does 10 x 1.5.
+        ("club", breakage.GRENADE_DAMAGE, 15.0, True),
+        ("club", breakage.GRENADE_DAMAGE, 16.0, False),
+        ("bullet", 1e6, None, False),
+    ],
+)
+def test_a_breakable_goes_when_its_health_is_used_up(
+    cause: str, damage: float, health: float | None, breaks: bool
+) -> None:
+    assert _after(cause, damage, BOARD, health) is breaks
+
+
+@pytest.mark.parametrize(("name", "door"), [("breakable_crate", BOARD), ("breakable_window", WINDOW)])
+@pytest.mark.parametrize(("measured", "cause", "hits"), [("bullet", "bullet", None), ("explosive", "blast", 1.0)])
+def test_the_crate_and_the_window_of_the_game_break_at_the_measured_damage(
+    name: str, door: SimDoor, measured: str, cause: str, hits: float | None
+) -> None:
+    """The damage that broke each, and one hit less, which did not: one m4a1 round, or 1 point of a blast."""
+    golden = {row["name"]: row.get("expected") for row in GOLDEN["values"] if row["name"].startswith("breakable.")}
+    health, damage = (golden[f"breakable.{name}.{measured}.{k}"] for k in ("health", "damage"))
+    # The crate took two rounds, and the window one.
+    hit = hits or damage / {"breakable_crate": 2, "breakable_window": 1}[name]
+    assert _after(cause, damage, door, health)
+    assert not _after(cause, damage - hit, door, health)
+
+
+@pytest.mark.parametrize("cause", sorted(breakage.FACTORS))
+def test_the_first_hit_opens_a_window_of_any_health(cause: str) -> None:
+    assert _after(cause, 1.0, WINDOW, 500.0)
+    assert not _after(cause, 0.0, WINDOW, 500.0)
+
+
+def test_a_broken_window_leaves_the_field_of_the_wall_without_it() -> None:
+    """The moves near a broken window are those on the yard that never had one, and near a whole one they are not."""
+    table, empty = _table(), _packed(_field())
+    whole = _packed(_field(WINDOW))
+    rng = np.random.default_rng(7)
+    starts = np.stack([rng.uniform(WALL - 60, WALL + 60, 400), rng.uniform(ROW - 60, ROW + 60, 400), np.zeros(400)], 1)
+    ends = starts + np.concatenate([rng.uniform(-28, 28, (400, 2)), np.zeros((400, 1))], axis=1)
+
+    def ended(field: tuple[Any, Any], start: Any, end: Any) -> Any:
+        return hullfield.hull_move_substeps((field[0], None, field[1], 0), start, end, STAND)
+
+    def opened(gone: Any, start: Any, end: Any) -> Any:
+        return breakage.move(table, 0, gone, whole, start, end, STAND, ended(whole, start, end))
+
+    a, b = jnp.asarray(starts, jnp.float32), jnp.asarray(ends, jnp.float32)
+    without = jax.vmap(lambda s, e: ended(empty, s, e))(a, b)
+    closed = jax.vmap(lambda s, e: ended(whole, s, e))(a, b)
+    count = table.health.shape[1]
+    through = jax.vmap(lambda s, e: opened(jnp.arange(count) == 0, s, e))(a, b)
+    assert np.allclose(through, without, atol=1e-3)
+    assert not np.allclose(closed, without, atol=1e-3)
+    assert np.array_equal(jax.vmap(lambda s, e: opened(jnp.zeros(count, bool), s, e))(a, b), closed)
+
+
+def test_a_bot_in_the_air_flies_through_a_broken_window_as_if_it_were_never_there() -> None:
+    table, empty, whole = _table(), _packed(_field()), _packed(_field(WINDOW))
+    rng = np.random.default_rng(8)
+    n = 300
+    low, high = [WALL - 60, ROW - 60, 0.0], [WALL + 60, ROW + 60, 30.0]
+    starts = rng.uniform(low, high, (n, 3))
+    ends = starts + np.concatenate([rng.uniform(-28, 28, (n, 2)), np.zeros((n, 1))], axis=1)
+    count = table.health.shape[1]
+    # Rising after a jump, and falling.
+    ways = (
+        jnp.asarray(starts, jnp.float32),
+        jnp.asarray(ends, jnp.float32),
+        jnp.asarray(rng.uniform(-200, 200, n), jnp.float32),
+        jnp.zeros(n, bool),
+        jnp.full(n, STAND),
+        jnp.full(n, TICK),
+        jnp.full(n, -jnp.inf),
+    )
+
+    def flown(field: tuple[Any, Any], gone: Any = None) -> Any:
+        def one(*way: Any) -> Any:
+            flight = jumping.fly((field[0], None, field[1], 0), *way[:-1], head=way[-1])
+            return flight if gone is None else breakage.fly(table, 0, gone, field, way, flight)
+
+        return jax.vmap(one)(*ways)
+
+    without, closed = flown(empty), flown(whole)
+    for new, old in zip(flown(whole, jnp.arange(count) == 0), without, strict=True):
+        assert np.allclose(new, old, atol=1e-3)
+    assert not np.allclose(closed.position, without.position, atol=1e-3)
+    for new, old in zip(flown(whole, jnp.zeros(count, bool)), closed, strict=True):
+        assert np.array_equal(new, old)
+
+
+def test_a_line_meets_the_window_that_it_crosses_and_no_other() -> None:
+    table = _table()
+    start, end = jnp.array([WALL - 100.0, ROW, 50.0]), jnp.array([WALL + 100.0, ROW, 50.0])
+    way, enter = breakage.on_line(table, 0, start, end)
+    assert float(way[0]) == pytest.approx(2.0, abs=0.05)
+    assert float(enter[0]) == pytest.approx(99.0, abs=0.05)
+    assert float(way[1:].sum()) == 0.0
+    over = jnp.array([0.0, 0.0, 100.0])
+    assert float(breakage.on_line(table, 0, start + over, end + over)[0].sum()) == 0.0
+
+
+@pytest.mark.parametrize("door", [WINDOW, BOARD])
+def test_a_round_breaks_what_is_on_its_line_and_nothing_behind_a_wall(door: SimDoor) -> None:
+    table, view = _table(door), _field(door).sight
+    assert view is not None
+    sight = (jnp.asarray(view.solid)[None], jnp.asarray(view.origin))
+    intact = jnp.zeros(table.health.shape[1])
+    start = jnp.array([WALL - 100.0, ROW, 50.0])
+
+    def hit(yaw: float, reach: float, taken: Any = intact, fires: bool = True) -> bool:
+        ahead = jnp.array([np.cos(np.radians(yaw)), np.sin(np.radians(yaw)), 0.0], jnp.float32)
+        return bool(breakage.shot(table, 0, taken, jnp.bool_(fires), start, ahead, reach, sight)[0])
+
+    assert hit(0.0, 500.0)
+    assert not hit(0.0, 500.0, fires=False)
+    assert not hit(180.0, 500.0)
+    # A swing of a knife does not reach it, and what is broken is not there.
+    assert not hit(0.0, 60.0)
+    assert not hit(0.0, 500.0, taken=intact.at[0].set(jnp.inf))
+    # The wall beside the doorway hides it.
+    beside = jnp.array([WALL - 60.0, ROW + 100.0, 50.0])
+    ahead = jnp.array([1.0, -0.9, 0.0]) / np.hypot(1.0, 0.9)
+    assert not bool(breakage.shot(table, 0, intact, jnp.bool_(True), beside, ahead, 500.0, sight)[0])
+
+
+def test_a_blast_breaks_a_window_and_stops_at_it() -> None:
+    """The damage falls in a line to the radius (as for a player) and is 0 for a window that a wall hides. The blast
+    that breaks a window does not reach the place behind it, and the next one does."""
+    table, field = _table(), _field(WINDOW)
+    assert field.sight is not None
+    grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+    view = (jnp.asarray(field.sight.solid), jnp.asarray(field.sight.origin))
+    intact = jnp.zeros(table.health.shape[1])
+
+    def lost(x: float, y: float, taken: Any = intact, goes: bool = True) -> float:
+        at = jnp.array([x, y, 56.0])
+        found = breakage.blasted(table, taken, jnp.bool_(goes), at, 400.0, 100.0, 400.0, (grid, view))
+        assert float(found[1:].sum()) == 0.0
+        return float(found[0])
+
+    assert lost(WALL - 101.0, ROW) == pytest.approx(100.0 * (1.0 - 100.0 / 400.0), abs=0.5)
+    assert lost(WALL - 101.0, ROW, goes=False) == 0.0
+    assert lost(WALL - 101.0, ROW, taken=intact.at[0].set(jnp.inf)) == 0.0
+    # From far along the wall the line to the middle of the window runs through the wall. In the open it would lose 25.
+    assert lost(WALL - 11.0, ROW + 300.0) == 0.0
+    start = jnp.array([WALL - 101.0, ROW, 56.0])
+    ends = jnp.array([[WALL + 50.0, ROW, 56.0], [WALL - 150.0, ROW, 56.0]])
+    assert breakage.crossed(table, 0, intact, start, ends)[0].tolist() == [True, False]
+    broken = intact.at[0].set(jnp.inf)
+    assert not np.asarray(breakage.crossed(table, 0, broken, start, ends)).any()
+
+
+def test_a_window_makes_a_sound_behind_it_quieter_until_it_breaks() -> None:
+    field, table = _field(WINDOW), _table()
+    ear, sound = jnp.array([[WALL - 60.0, ROW, 60.0]]), jnp.array([[WALL + 60.0, ROW, 60.0]])
+    batch: Any = SimpleNamespace(
+        _eyes=lambda _: ear,
+        _sight_grid=grid_of(field),
+        _blast_grid=blast_grid_of(field, panes=False),
+        _breaking=table,
+    )
+    batch.no_wall = functools.partial(JaxBatch.no_wall, batch)
+
+    def muffled(taken: float) -> bool:
+        state = {"area_index": jnp.zeros(1, int), "breaking_taken": jnp.full(table.health.shape[1], taken)}
+        return bool(JaxBatch.muffled(batch, state, sound, None)[0, 0])
+
+    assert muffled(0.0)
+    assert not muffled(np.inf)
+
+
+@pytest.mark.parametrize("level", [1, 2])
+def test_the_rounds_of_a_bot_break_the_window_between_it_and_its_target(
+    level: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(world, "field_of", lambda _: _field(WINDOW))
+    source = _source(WINDOW)
+    env = world.level1_env(source, START) if level == 1 else world.level2_env(source, START, GOAL)
+    core = {name: jnp.asarray(leaf[0]) for name, leaf in env.batch.state.items()}
+    assert core["breaking_taken"].tolist() == [0.0] * len(core["breaking_taken"])
+    behind = jnp.asarray([START, GOAL], jnp.float32)
+    core = {**core, "positions": behind, "eye_z": behind[:, 2]}
+    reach = jnp.full(2, 5000.0)
+
+    def broken(targets: list[int], reach: Any = reach) -> bool:
+        return bool(env.batch.broken(env.batch._shots_break(core, jnp.asarray(targets), reach))[0])
+
+    assert broken([1, -1])
+    assert broken([-1, 0])
+    assert not broken([-1, -1])
+    assert not broken([1, -1], jnp.full(2, 50.0))
+
+
+@pytest.mark.parametrize("level", world.LEVELS)
+def test_a_bot_walks_through_a_broken_window_and_not_through_a_whole_one(level: str) -> None:
+    assert world.window_walk(level, broken=False) < WALL
+    assert world.window_walk(level, broken=True) > WALL + 24.0
+
+
+@pytest.mark.parametrize(("rule", "level"), cases(("window_walk",)))
+def test_a_level_gives_the_outcome_level_0_gives_for_the_same_situation(rule: str, level: str) -> None:
+    check(rule, level)
+
+
+def test_an_exported_map_without_its_file_plays_with_whole_windows_and_says_so_once(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    source = _source(WINDOW)
+    assert source.mesh is not None
+    for _ in range(2):
+        # A mesh of its own: the facts are kept by mesh.
+        mesh = CollisionMesh(
+            source.mesh.vertices,
+            source.mesh.faces,
+            glass_faces=source.mesh.glass_faces,
+            pane_faces=source.mesh.pane_faces,
+        )
+        read = breakage.with_exported_facts(source.sim, mesh, tmp_path, "yard")
+        assert read.pane_faces.any()
+        field = map_world(source.sim, read).hull_field
+        assert field is not None
+        assert breakage.breakables_in(field) is None
+    assert caplog.text.count("nothing on this map breaks") == 1
+
+
+def _of_health(health: float | None) -> HullField:
+    """The field of the yard with a window of `health` (None: nothing breaks it)."""
+    source = _source(WINDOW)
+    assert source.mesh is not None
+    marks = {"glass_faces": source.mesh.glass_faces, "pane_faces": source.mesh.pane_faces}
+    mesh = CollisionMesh(source.mesh.vertices, source.mesh.faces, **marks)
+    mesh = breakage.with_facts(source.sim, mesh, {WINDOW.entity: Fact(health, True)})
+    field = map_world(source.sim, mesh).hull_field
+    assert field is not None
+    return field
+
+
+def test_the_field_for_rounds_and_the_breakables_agree_on_which_glass_breaks() -> None:
+    breaks, never = _of_health(5.0), _of_health(None)
+    # Glass that never breaks takes power from every round. A pane that breaks is in the table of breakables instead.
+    assert breakage.breakables_in(breaks) is not None
+    assert breakage.breakables_in(never) is None
+    for field, clear in ((breaks, False), (never, True)):
+        rounds = roundfield.solids_of(field)
+        assert rounds is not field, "the field for rounds is lost"
+        assert roundfield.has_clear(rounds) is clear
+
+
+def test_the_file_of_a_map_belongs_to_one_mesh(tmp_path: Path) -> None:
+    mesh, out = tmp_path / "a.simmesh.npz", tmp_path / f"a{breakage.SUFFIX}"
+    mesh.write_bytes(b"one")
+    facts = {4: Fact(5.0, True), 9: Fact(None, False)}
+    breakage.write_facts(facts, mesh, out)
+    assert breakage.read_facts(out, mesh) == facts
+    assert json.loads(out.read_text())["mesh_sha256"] == breakage.mesh_digest(mesh)
+    mesh.write_bytes(b"two")
+    with pytest.raises(breakage.BreakageError):
+        breakage.read_facts(out, mesh)
+    with pytest.raises(breakage.BreakageError):
+        breakage.read_facts(tmp_path / "none", mesh)

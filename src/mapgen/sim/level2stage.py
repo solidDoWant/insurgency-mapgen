@@ -42,7 +42,7 @@ import numpy as np
 import optax
 from flax import serialization
 
-from mapgen.sim import fingerprint, level2exam, startup
+from mapgen.sim import breakage, fingerprint, level2exam, startup
 from mapgen.sim.curriculum import ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.inferbench import LEVEL_RATES, TICK_RATE
@@ -217,8 +217,13 @@ def _load(maps: tuple[str, ...], exported: Path | None = None) -> dict[str, SimM
         read = {name: (sim, sim.collision_mesh(player_clip=True)) for name, sim in built.items()}
         linked = with_checked_links(read, sim_cache_dir())
         read = {name: (linked[name], mesh) for name, (_, mesh) in read.items()}
+        facts = {Path(p).stem: breakage.facts_of_bsp(Path(p)) for p in maps}
+        read = {name: (sim, breakage.with_facts(sim, mesh, facts[name])) for name, (sim, mesh) in read.items()}
     else:
         read = load_exported_maps(exported, maps)
+        read = {
+            name: (sim, breakage.with_exported_facts(sim, mesh, exported, name)) for name, (sim, mesh) in read.items()
+        }
     worlds: dict[str, SimMap] = {}
     for name, (sim, mesh) in read.items():
         with startup.step("hull_field", name):

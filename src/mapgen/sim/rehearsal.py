@@ -219,9 +219,10 @@ _JOINED: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
 
 def _per_map(states: Sequence[Level0State], name: str) -> bool:
     """Whether the table `name` has one entry per map: the ladder ends are a one-value placeholder without ladder
-    training, the same in every part. Without a door that a player opens there is no way through doors."""
-    if name == "passage":
-        return any(s.passage is not None for s in states)
+    training, the same in every part. Without a door that a player opens there is no way through doors, and without a
+    breakable nothing breaks."""
+    if name in {"passage", "breaking"}:
+        return any(getattr(s, name) is not None for s in states)
     return name != "ladder_ends" or any(jnp.ndim(s.ladder_ends) > 1 for s in states)
 
 

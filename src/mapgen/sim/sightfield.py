@@ -67,12 +67,13 @@ class SightField:
     """`solid` (nx x ny x words, 32-bit): bit b of word w is the box number 32 w + b from the bottom.
     `origin` (4): the x and y of the middle of cell (0, 0), the height of the bottom, and the side of a cell. `glass`
     and `grate` hold the boxes of the glass and of the fences and grates in the same form, which `solid` leaves out:
-    None when there is none."""
+    None when there is none. `fixed_glass` holds the part of the glass that never breaks (`mapgen.sim.breakage`)."""
 
     solid: npt.NDArray[np.uint32]
     origin: npt.NDArray[np.float32]
     glass: npt.NDArray[np.uint32] | None = None
     grate: npt.NDArray[np.uint32] | None = None
+    fixed_glass: npt.NDArray[np.uint32] | None = None
 
 
 def build_sight_field(
@@ -82,12 +83,26 @@ def build_sight_field(
     solid, origin = _solid_boxes(hullfield.sight_triangles(triangles), _plates(triangles.mesh, None), box, z_span, cell)
 
     def apart(mark: str) -> npt.NDArray[np.uint32] | None:
-        part = _marked_triangles(triangles, getattr(triangles.mesh, mark), box, z_span)
+        part = _marked_triangles(triangles, _marked(triangles.mesh, mark), box, z_span)
         return None if part is None else _solid_boxes(part, _plates(triangles.mesh, mark), box, z_span, cell)[0]
 
     if triangles.mesh is None:
         return SightField(solid, origin)
-    return SightField(solid, origin, apart("glass_faces"), apart("grate_faces"))
+    glass = apart("glass_faces")
+    fixed = apart(FIXED_GLASS) if triangles.mesh.pane_faces.any() else glass
+    return SightField(solid, origin, glass, apart("grate_faces"), fixed)
+
+
+# The glass that no round breaks, among the masks of a mesh.
+FIXED_GLASS: Final = "fixed_glass"
+
+
+def _marked(mesh: CollisionMesh | None, mark: str) -> npt.NDArray[np.bool_]:
+    """The faces of `mesh` with `mark`: the name of one of its masks, or `FIXED_GLASS`."""
+    if mesh is None:
+        return np.zeros(0, np.bool_)
+    faces = mesh.glass_faces & ~mesh.pane_faces if mark == FIXED_GLASS else getattr(mesh, mark)
+    return np.asarray(faces, np.bool_)
 
 
 def _marked_triangles(
@@ -161,13 +176,13 @@ _PLATES: weakref.WeakKeyDictionary[CollisionMesh, dict[str | None, list[_Plate]]
 
 
 def _plates(mesh: CollisionMesh | None, mark: str | None) -> list[_Plate]:
-    """The convex solids of the faces of `mesh` that carry `mark` (the name of one of its masks), or with None of those
-    that stop a view. Found once for each mesh, because many fields are built over one."""
+    """The convex solids of the faces of `mesh` that carry `mark` (the name of one of its masks, or `FIXED_GLASS`), or
+    with None of those that stop a view. Found once for each mesh, because many fields are built over one."""
     if mesh is None:
         return []
     known = _PLATES.setdefault(mesh, {})
     if mark not in known:
-        faces = ~(mesh.clip_faces | mesh.see_through_faces | mesh.sheet_faces) if mark is None else getattr(mesh, mark)
+        faces = ~(mesh.clip_faces | mesh.see_through_faces | mesh.sheet_faces) if mark is None else _marked(mesh, mark)
         known[mark] = [plate for solid in _convex_solids(mesh, faces) if (plate := _plate(solid)) is not None]
     return known[mark]
 
@@ -394,11 +409,12 @@ def grid_of(field: HullField) -> tuple[jax.Array, jax.Array]:
     return jnp.asarray(field.sight.solid), jnp.asarray(field.sight.origin)
 
 
-def blast_grid_of(field: HullField) -> tuple[jax.Array, jax.Array]:
-    """`grid_of` with the glass as solid: what stops a blast."""
+def blast_grid_of(field: HullField, *, panes: bool = True) -> tuple[jax.Array, jax.Array]:
+    """`grid_of` with the glass as solid: what stops a blast. Without `panes` the glass that breaks is left out, for a
+    reader that knows which of it is whole (`mapgen.sim.breakage`)."""
     solid, origin = grid_of(field)
     assert field.sight is not None
-    glass = field.sight.glass
+    glass = field.sight.glass if panes else field.sight.fixed_glass
     return solid if glass is None else solid | jnp.asarray(glass), origin
 
 

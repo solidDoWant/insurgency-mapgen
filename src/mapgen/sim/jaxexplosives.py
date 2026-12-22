@@ -44,7 +44,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import deafness, directhit, turning, viewpunch, water
+from mapgen.sim import breakage, deafness, directhit, turning, viewpunch, water
 from mapgen.sim.agentspec import SimCoreError
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import (
@@ -252,6 +252,7 @@ class JaxExplosives(ExplosiveSettings):
         column = {**{k: names.index(k) for k in names}, "fire": names.index("molotov"), "launcher": 0}
         self._land_kind = jnp.asarray([column[k] for k in self.kinds], jnp.int32)
         rows = np.asarray([column[k] for k in self.kinds])
+        self._fall = jnp.asarray(np.asarray(GRAVITIES)[rows.astype(np.int64)], jnp.float32)
         self._throw_speeds = jnp.asarray(np.stack([throw_speeds(rows, prone) for prone in (False, True)]), jnp.float32)
 
     def _shift(self, batch: JaxBatch, point: Any, area: Any, shift: Any) -> tuple[Any, Any]:
@@ -431,10 +432,15 @@ class JaxExplosives(ExplosiveSettings):
                 clear = self._blast[kinds[i], sources[i]][area]
             else:
                 clear = blast_lines(grid, batch._blast_grid, start, ends, self._line_reach)
+            shut = jnp.zeros(clear.shape, jnp.bool_)
+            if batch._breaking is not None:
+                # The field holds only the glass that never breaks. What breaks stops a blast as long as it is whole.
+                shut, whole = breakage.crossed(batch._breaking, 0, core["breaking_taken"], start, ends)
+                clear = clear & ~whole
             behind = players_on_line(start, ends, feet, heights, solid)
             near = jnp.linalg.norm(ends - start, axis=-1) <= self._penetration[kinds[i]]
             share = jnp.where(clear & ~behind, 1.0, 1.0 - BODY_SHARE)
-            share = jnp.where(hurts & (clear | near), share, 0.0)
+            share = jnp.where(hurts & (clear | near) & ~shut, share, 0.0)
             return left.at[i].set(False), shares.at[i].set(share.astype(shares.dtype))
 
         def flash(loop: tuple[Any, Any]) -> tuple[Any, Any]:
@@ -457,6 +463,38 @@ class JaxExplosives(ExplosiveSettings):
         if self.features.flash:
             shares = jax.lax.while_loop(lambda loop: loop[0].any(), flash, (flashes, shares))[1]
         return shares
+
+    def _breaks(  # noqa: PLR0917
+        self, batch: JaxBatch, core: State, own: State, blasts: Any, spots: Any, kinds: Any, thrown: Any, tick: Any
+    ) -> Any:
+        """D: the damage that the breakables of the map have taken after this tick's `blasts` (N) at `spots`, and after
+        the grenades in the air (`thrown`, N) flew on. A grenade does its damage to all that it touches on its arc from
+        the hand to its first contact with the ground."""
+        table, taken = batch._breaking, core["breaking_taken"]
+        assert table is not None
+        lost = jnp.zeros(taken.shape, jnp.float32)
+        if batch._hull_grid is not None:
+            field = (batch._hull_grid, batch._blast_grid)
+            starts, radius = spots + self._rise[kinds], self._radius[kinds]
+            lost = jax.vmap(
+                lambda goes, at, r, d: breakage.blasted(table, taken, goes, at, r, d, self._line_reach, field)
+            )(blasts, starts, radius, self._damage[kinds]).sum(axis=0)
+        after = breakage.hurt(table, 0, taken, lost, "blast")
+        if not self.policy_throws:
+            return after
+        since = (tick - own["land_release"]).astype(jnp.float32) * TICK
+        air, hand, point = own["land_air"], own["land_from"], own["land_point"]
+        flies = thrown & (since >= 0.0) & (since < air)
+
+        def at(seconds: Any) -> Any:
+            left = jnp.clip(seconds, 0.0, air)
+            up = 0.5 * self._fall[kinds] * left * (air - left)
+            straight = hand + (point - hand) * (left / jnp.maximum(air, TICK))[:, None]
+            return straight.at[:, 2].add(up)
+
+        met = jax.vmap(lambda a, b: breakage.on_line(table, 0, a, b)[0] > 0.0)(at(since), at(since + TICK))
+        hits = (met & flies[:, None]).sum(axis=0)
+        return breakage.hurt(table, 0, after, hits * breakage.GRENADE_DAMAGE, "club")
 
     def _cache_points(self, start: Any, half_width: float = 0.0) -> Any:
         """S x 3: the point of the cache of each stage that an explosion at `start` is measured to: its middle, or
@@ -1094,6 +1132,16 @@ class JaxExplosives(ExplosiveSettings):
                     shares[slots:, caches],
                     CACHE_FIRE_HALF_WIDTH,
                 )
+        if batch._breaking is not None:
+            burning = (kinds == FLASH) | (kinds == FIRE) | (kinds == INCENDIARY)
+            breaks = bursts & ~burning
+            if launcher:
+                breaks = breaks & ((kinds != LAUNCHER) | launch_armed)
+            flying = live & (state == PENDING) & (kinds != LAUNCHER)
+            if local is not None:
+                flying = flying & ~local
+            throws = {**own, "land_from": land_from, "land_point": land_point, "land_air": land_air}
+            core = {**core, "breaking_taken": self._breaks(batch, core, throws, breaks, spots, kinds, flying, tick)}
         if cache_lost is not None:
             hurting = bursts & (kinds != FLASH) & (kinds != FIRE) & (kinds != INCENDIARY) & self._attacks[throwers]
             if launcher:

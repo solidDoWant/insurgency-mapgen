@@ -51,6 +51,7 @@ from mapgen.model.navgraph import JUMP_HEIGHT, LADDER_SPEED
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import (
     bipod,
+    breakage,
     bullet_damage,
     bullet_pierce,
     drowning,
@@ -1035,6 +1036,10 @@ class Level0State(NamedTuple):
     miss_dark: Any = None
     look_key: Any = None
     doors_open: Any = None
+    # What breaks on each map (`breakage.Breakables`, shared) and D: the damage that each breakable of the episode's
+    # map has taken; None when nothing on the maps breaks.
+    breaking: Any = None
+    breaking_taken: Any = None
     fall_lost: Any = None
     # The skill knobs `w42.armour_misread` (with `armour_seen`) and `damage.bot_scale` (with `falling`), one per
     # episode (`mapgen.sim.skillknobs`).
@@ -1113,6 +1118,7 @@ SHARED_FIELDS: Final = (
     "ladder_ends",
     "launcher_arming",
     "passage",
+    "breaking",
     "water",
     "dark",
 )
@@ -2708,7 +2714,12 @@ def _body_fits(state: Level0State, motor: MotorState) -> Any:
     if motor.stance is None:
         return None
     grid = (state.hull_heights, None, state.hull_origin, state.map_id)
-    return ~state.has_hull | hullfield.body_fits(grid, motor.position)
+    fits: Any = hullfield.body_fits(grid, motor.position)
+    if state.breaking is not None:
+        gone = breakage.broken(state.breaking, state.map_id, state.breaking_taken)
+        field = (state.hull_heights, state.hull_origin)
+        fits = breakage.stances(state.breaking, state.map_id, gone, field, motor.position, fits)
+    return ~state.has_hull | fits
 
 
 def _lean_room(state: Level0State, motor: MotorState, intent: IntentArrays) -> dict[str, Any]:
@@ -3265,6 +3276,32 @@ def _body_stances(motion: _Motion) -> list[jax.Array]:
     return [body_stance(motion.learner, motion.applied.crouch), body_stance(motion.target, motion.crouch)]
 
 
+def _broken(state: Level0State) -> jax.Array:
+    """Batch x D: which breakables of each episode's map are broken."""
+    gone: jax.Array = jax.vmap(lambda m, taken: breakage.broken(state.breaking, m, taken))(
+        state.map_id, state.breaking_taken
+    )
+    return gone
+
+
+def _through_broken(  # noqa: PLR0917
+    state: Level0State, field: tuple[Any, Any], starts: Any, ends: Any, heights: Any, whole: Any
+) -> jax.Array:
+    """Where the bots (rows of batch x bots) end their moves on the ground, with what broke out of their way
+    (`breakage.move`). `field` is the packed field and the origin of each episode's map, `whole` where they end when
+    everything is whole."""
+    if state.breaking is None:
+        return jnp.asarray(whole)
+    bots = len(starts) // len(state.map_id)
+
+    def one(m: Any, gone: Any, corner: Any, start: Any, end: Any, height: Any, whole: Any) -> Any:  # noqa: PLR0917
+        return breakage.move(state.breaking, m, gone, (field[0], corner), start, end, height, whole)
+
+    per_bot = (jnp.repeat(a, bots, axis=0) for a in (state.map_id, _broken(state), field[1]))
+    moved: jax.Array = jax.vmap(one)(*per_bot, starts, ends, heights, whole)
+    return moved
+
+
 def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> tuple[jax.Array, jax.Array]:
     """Where the bots of every episode (batch x 2 x 3: learner, target) end the step: `grounded` for each, with
     the hull's split move run only for the bots a wall blocked (`hullfield.hull_moves`), and the learner and the
@@ -3293,7 +3330,9 @@ def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> 
             ends.reshape(-1, 3),
             heights,
             jnp.repeat(state.has_hull & ~_over(state), bots),
-        ).reshape(batch, bots, 3)
+        )
+        ways = (starts.reshape(-1, 3), ends.reshape(-1, 3))
+        hull = _through_broken(state, (heights_table, origin), *ways, heights, hull).reshape(batch, bots, 3)
 
         def with_nav() -> jax.Array:
             # `on_ground` builds an area x link array for every bot; all episodes at once that is batch x bots x
@@ -3315,7 +3354,6 @@ def _ground_batch(state: Level0State, motion: _Motion, targets: bool = True) -> 
         if state.motors.airborne_jump is not None:
             # A bot in the air flies: no step up, and walls and roofs at the height of its feet.
             flies = _in_air(state, motion)[:, :bots].reshape(-1)
-            ways = (starts.reshape(-1, 3), ends.reshape(-1, 3))
             air = jax.lax.cond(jnp.any(flies), lambda: _flight(state, motion, *ways, bots), lambda: _no_flight(ways[0]))
             place = jnp.concatenate([air.position[:, :2], air.floor[:, None]], axis=1)
             hull = jnp.where(flies[:, None], place, hull.reshape(-1, 3)).reshape(batch, bots, 3)
@@ -3645,7 +3683,7 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
     shot, head = leaned_points(learner)
     area = area_of(state, shot)
     visible = state.visible[state.map_id, area, area_of(state, target.position)]
-    gun = state.gun
+    gun, aimed = state.gun, learner
     # A lowered weapon fires no round: the gun reads the same ready time as the motor (None without the switch).
     ready_at = learner.weapon_ready_at
     shots: Any = None
@@ -3823,6 +3861,7 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
         else exposed & (state.target_gun_table.cutoff[enemy.gun["kit"][0]] > 0.0),
         picked=None if state.picked is None else state.picked | _picks_up(state, learner, applied.use, time),
         disobeyed=disobeyed,
+        breaking_taken=_after_shots(state, aimed, target, applied.fire if shots is None else shots, enemy),
         view_punch=None
         if state.view_punch is None
         else viewpunch.step(
@@ -3883,6 +3922,35 @@ def _jump_punch(motion: _Motion) -> dict[str, Any]:
         return {}
     takes_off = after & ~motion.before.airborne_jump
     return {"jumped": after, "added": jnp.where(takes_off, jnp.asarray(jumping.TAKE_OFF_PUNCH, jnp.float32), 0.0)}
+
+
+def _after_shots(state: Level0State, learner: MotorState, target: MotorState, shots: Any, enemy: Any) -> Any:
+    """The damage that the breakables of the map have taken after the rounds of the step (None where nothing breaks):
+    those on the view of a bot that fires, up to the first wall. `learner` and `target` are the bots before the kick of
+    these rounds; what the rounds leave off the view by their spread is left out."""
+    if state.breaking is None:
+        return None
+    table, m = state.breaking, state.map_id
+
+    def met(taken: Any, shooter: MotorState, fires: Any, reach: Any, cause: str) -> Any:
+        yaw, pitch = jnp.radians(shooter.yaw), jnp.radians(shooter.pitch)
+        ahead = jnp.stack([jnp.cos(pitch) * jnp.cos(yaw), jnp.cos(pitch) * jnp.sin(yaw), jnp.sin(pitch)])
+        start = leaned_points(shooter)[0] + jnp.array([0.0, 0.0, 1.0]) * eye_height(shooter)
+        fires = fires & state.has_hull & ~_over(state)
+        sight = (state.sight_solid, state.sight_origin)
+        hit = breakage.shot(table, m, taken, fires, start, ahead, jnp.minimum(reach, breakage.FAR), sight)
+        return breakage.hurt(table, m, taken, jnp.where(hit, breakage.ONE_ROUND, 0.0), cause)
+
+    melee = _melee_of(state)
+    reach = breakage.FAR if state.gun is None else _gun_table(state).cutoff[state.gun["kit"][0]]
+    if melee is not None:
+        # The reach of a firearm in a table with melee weapons is 0. One hit of either breaks everything.
+        reach = jnp.where(melee[0] > 0.0, melee[0], reach)
+    taken = met(state.breaking_taken, learner, shots > 0, reach, "bullet")
+    if enemy is not None:
+        reach = state.target_gun_table.cutoff[enemy.gun["kit"][0]]
+        taken = met(taken, target, enemy.shots > 0, reach, "bullet")
+    return taken
 
 
 def _at_doors(state: Level0State, motion: _Motion) -> tuple[_Motion, jax.Array]:
@@ -3947,9 +4015,8 @@ def _flight(  # noqa: PLR0917
     def one(m: Any, origin: Any, start: Any, end: Any, speed: Any, up: Any, height: Any, dt: Any, head: Any) -> Any:  # noqa: PLR0917
         return jumping.fly((heights_table, None, origin, m), start, end, speed, up, height, dt, head=head)
 
-    result: jumping.Flight = jax.vmap(one)(
-        jnp.repeat(state.map_id, bots),
-        jnp.repeat(origin, bots, axis=0),
+    maps, corners = jnp.repeat(state.map_id, bots), jnp.repeat(origin, bots, axis=0)
+    flights = (
         starts,
         ends,
         state.fall_speed[:, :bots].reshape(-1),
@@ -3958,7 +4025,16 @@ def _flight(  # noqa: PLR0917
         jnp.repeat(state.dt, bots),
         jnp.full(starts.shape[0], -jnp.inf, jnp.float32) if head is None else head,
     )
-    return result
+    result: jumping.Flight = jax.vmap(one)(maps, corners, *flights)
+    if state.breaking is None:
+        return result
+    gone = jnp.repeat(_broken(state), bots, axis=0)
+
+    def through(m: Any, gone: Any, corner: Any, way: Any, whole: Any) -> jumping.Flight:
+        return breakage.fly(state.breaking, m, gone, (heights_table, corner), way, whole)
+
+    opened: jumping.Flight = jax.vmap(through)(maps, gone, corners, flights, result)
+    return opened
 
 
 def _after_flight(
@@ -4191,6 +4267,7 @@ TABLE_FIELDS: Final = {
     "round_materials": "round_materials",
     "ladder_ends": "ladder_ends",
     "passage": "passage",
+    "breaking": "breaking",
     "water": "water",
     "dark": "dark",
 }
@@ -4710,6 +4787,8 @@ def _draw(
         doors_open=None
         if t.passage is None
         else jnp.full((batch, t.passage.gates.opens.shape[1]), -jnp.inf, jnp.float32),
+        breaking=t.breaking,
+        breaking_taken=None if t.breaking is None else jnp.zeros((batch, t.breaking.health.shape[1]), jnp.float32),
         fall_lost=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
         under_water=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
         view_punch=viewpunch.initial((batch,)) if config.falling else None,
