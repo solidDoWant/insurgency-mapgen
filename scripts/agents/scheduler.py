@@ -51,6 +51,7 @@ Python 3 standard library only: it runs from the dev shell.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import datetime as dt
 import fnmatch
@@ -66,11 +67,13 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import urllib.request
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import late_checks  # noqa: E402
 import master_guard  # noqa: E402
 import master_push_runs  # noqa: E402
 import master_sim_guard  # noqa: E402
@@ -214,6 +217,9 @@ DEFAULT_CONFIG = {
     # With `guard`, the master guard also judges its results. Turn that on when the push run has no `sim` stages any
     # more: until then the push run's own results are judged, and both together could revert two merges for one failure.
     "master_sim": {"enabled": False, "every_s": 60, "guard": False},
+    # Reports an engine check that failed after its pull request gate stopped waiting (late_checks.py,
+    # docs/dev/ci-guard.md). It needs MAPGEN_BUILD_URL and MAPGEN_BUILD_TOKEN.
+    "late_checks": {"enabled": True, "every_s": 300},
     # A worker that handed back `wait-pr` on its own PR after a failed check is not started again for the same
     # failure (same head, same failed check runs) until this many seconds pass.
     "wait_own_pr_s": 1800,
@@ -784,6 +790,10 @@ class GitHub:
                               "body": c.get("body") or ""})
         return sorted(found, key=lambda c: (c["created_at"], c["number"]))
 
+    def pr_author(self, number: int) -> str:
+        return self._gh("pr", "view", str(number), "--repo", self.cfg["repo"], "--json", "author", "--jq",
+                        ".author.login").strip()
+
     # Writes -------------------------------------------------------------
 
     def _write(self, what: str, *args: str) -> None:
@@ -923,6 +933,38 @@ class GuardPort:
 
     def __getattr__(self, name):
         return getattr(self._github, name)
+
+
+class LateChecksPort:
+    """What late_checks needs: the build service's records, the gate of a tested commit, and GitHub."""
+
+    def __init__(self, sched: "Scheduler", url: str, token: str):
+        self.sched, self.url, self.token = sched, url.rstrip("/"), token
+        self.file_or_update_issue = sched.github.file_or_update_issue
+
+    def gate_timeouts(self) -> list[dict]:
+        request = urllib.request.Request(f"{self.url}/gate-timeouts",
+                                         headers={"Authorization": f"Bearer {self.token}"})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.loads(response.read(10 * 1024 * 1024))["builds"]
+
+    def trusted_pr(self, pr: int) -> bool:
+        return self.sched.github.pr_author(pr) in self.sched.cfg["pr_authors"]
+
+    def judge(self, build_id: str, commit: str) -> tuple[bool | None, str]:
+        """Runs the gate of the tested commit on its own checkout: its golden values and its comparison are
+        what the pull request was tested with, and master's can differ. The gate gets no GitHub credentials."""
+        env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": "src", "PYTHONDONTWRITEBYTECODE": "1",
+               "MAPGEN_BUILD_URL": self.url, "MAPGEN_BUILD_TOKEN": self.token}
+        with self.sched.checkout(commit, "late-check") as path, tempfile.TemporaryDirectory() as out:
+            proc = subprocess.run([sys.executable, "-m", "mapgen.build.engine_gate", "--read-build", build_id,
+                                   "--out", out], cwd=path, env=env, capture_output=True, text=True, timeout=300)
+        # The exit codes of mapgen.build.engine_gate: passed, failed, not finished.
+        verdicts = {0: True, 1: False, 4: None}
+        # Python itself exits 1 on a crash, and a crash is no verdict.
+        if proc.returncode not in verdicts or (proc.returncode == 1 and "FAIL" not in proc.stdout):
+            raise RuntimeError(f"the gate at {commit[:10]}: rc={proc.returncode}: {proc.stderr.strip()[-500:]}")
+        return verdicts[proc.returncode], proc.stdout
 
 
 # --------------------------------------------------------------------------
@@ -3177,6 +3219,28 @@ class Scheduler:
                 [sys.executable, str(MASTER_SIM_SCRIPT), "--folder", str(self.pm / "master-sim")],
                 cwd=self.repo, stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
 
+    def read_late_checks(self) -> None:
+        """Reports an engine check that failed after its gate stopped waiting (late_checks.py)."""
+        cfg = self.cfg["late_checks"]
+        if not cfg["enabled"] or not (self.once or self.dry_run or self.due("late_checks", cfg["every_s"])):
+            return
+        url, token = os.environ.get("MAPGEN_BUILD_URL"), os.environ.get("MAPGEN_BUILD_TOKEN")
+        if not url or not token:
+            self.event("late_checks", line="no action: MAPGEN_BUILD_URL or MAPGEN_BUILD_TOKEN is not set")
+            return
+
+        def log(kind: str, **fields) -> None:
+            self.event(kind, **fields)
+            if self.dry_run:
+                self.say(f"{kind}: {fields['line']}")
+
+        try:
+            late_checks.LateChecks(LateChecksPort(self, url, token), self.state.setdefault("late_checks", {}), log,
+                                   dry_run=self.dry_run).step()
+        except Exception as err:  # noqa: BLE001 - service or GitHub hiccup: the next poll tries again
+            self.event("github_error", op="late_checks", error=str(err)[:500])
+        self.save_state()  # a restart must not report a build twice
+
     def resume_guard(self) -> None:
         """Restarts a stopped master guard when the operator creates `.pm/GUARD_RESUME`. The state is edited in
         memory, because a hand edit of the state file is overwritten by the next save."""
@@ -3210,17 +3274,25 @@ class Scheduler:
         """The files each test file can depend on at commit `sha`: the import closure, the data files it names
         and the lock file (the test-result cache's inputs, tests/ci/result_cache.py). A test file the commit does
         not hold is left out. The checkout is the commit's; the code that reads it is the scheduler's own."""
-        path = self.repo / ".claude" / "worktrees" / f"closure-{sha[:10]}"
-        if self.git("cat-file", "-e", f"{sha}^{{commit}}", check=False).returncode != 0:
-            self.git("fetch", "-q", "origin")
-        self.git("worktree", "remove", "--force", str(path), check=False)
-        self.git("worktree", "add", "--detach", str(path), sha)
-        try:
+        with self.checkout(sha, "closure") as path:
             proc = subprocess.run([sys.executable, "-m", "tests.ci.result_cache", "inputs", str(path), *tests],
                                   cwd=SCRIPT.parents[2], capture_output=True, text=True, timeout=300)
             if proc.returncode != 0:
                 raise RuntimeError(f"test inputs at {sha[:10]}: rc={proc.returncode}: {proc.stderr.strip()[-500:]}")
             return json.loads(proc.stdout)
+
+    @contextlib.contextmanager
+    def checkout(self, sha: str, name: str):
+        """A temporary worktree of commit `sha`. A commit that no branch holds (the head of a merged PR) is
+        fetched by its own name."""
+        path = self.repo / ".claude" / "worktrees" / f"{name}-{sha[:10]}"
+        for refs in ((), (sha,)):
+            if self.git("cat-file", "-e", f"{sha}^{{commit}}", check=False).returncode != 0:
+                self.git("fetch", "-q", "origin", *refs)
+        self.git("worktree", "remove", "--force", str(path), check=False)
+        self.git("worktree", "add", "--detach", str(path), sha)
+        try:
+            yield path
         finally:
             self.git("worktree", "remove", "--force", str(path), check=False)
 
@@ -3448,6 +3520,7 @@ class Scheduler:
             self.guard_master()
             self.watch_stages(snap)
             self.step_master_sim()
+            self.read_late_checks()
 
         # CI re-runs need no slot.
         if not blocked_by:

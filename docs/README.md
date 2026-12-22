@@ -77,7 +77,7 @@ docs/dev/
   sim-confirm.md          Replaying top strategies in the engine and comparing them with the simulator.
   human-trace.md          The anonymised human-trace format and how the simulator reads it.
   build-worker.md          The build worker: its activities, retries and how it starts.
-  ci-guard.md              The automatic revert of a red master and the retry of infrastructure failures.
+  ci-guard.md              The automatic revert of a red master, the retry of infrastructure failures and the report of late engine check failures.
   ci-fast-lane.md          The short CI run of a pull request, and the cache of test results.
 
 docs/acceptance/

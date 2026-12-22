@@ -99,6 +99,18 @@ When Temporal no longer knows a build, the gateway reads the build's `summary.js
 
 `POST /builds/<build id>/cancel` (empty body, same token) stops a build that no worker has started. It returns 200. The build then reads as `failed` with the failure `infrastructure`. A build that is already running or finished is left alone: the answer is 409. An unknown build gets 404. The engine-check stage uses this when its build stays queued, so it does not hold a place in the queue.
 
+## Record a gate timeout
+
+`POST /builds/<build id>/gate-timeout` records that the engine check stage of a pull request stopped waiting for this engine check. The body is JSON: `{"pull_request": 4075, "commit": "<40 hex digits>"}`. The gateway writes it to `gate_timeout.json` in the build's folder, and a second record replaces the first. The build itself does not change. The gateway returns 200, 400 for another body, and 404 for a build that is unknown or is not an engine check.
+
+`GET /gate-timeouts` returns the records of all builds that the service still keeps, in the order of their build ids:
+
+```json
+{"builds": [{"build_id": "build-01M8QH25AYPCQ46S894VSE64K7", "commit": "<40 hex digits>", "pull_request": 4075}], "schema_version": 1}
+```
+
+The scheduler of the agents reads this list to report a check that failed late ([ci-guard.md](ci-guard.md#engine-checks-that-fail-late)).
+
 ## Download a file
 
 `GET /builds/<build id>/<file>` returns one file. The gateway serves only these names, and only as regular files directly in the build's folder: `<map>.bsp`, `<map>.nav`, `<map>.lin`, `compile.log`, `server.log`, `console-linux.log`, `console.log`, `server-logs.log` (and the same four with `-2` and `-3` before `.log`), `telemetry-1.jsonl` to `telemetry-3.jsonl` and `summary.json`. For a baseline, it serves only those four server files and `summary.json`, because the map and its nav are game files. For an engine check, it serves `compile.log`, `plugin-compile.log`, `measure.json`, `aim.json`, `summary.json`, and for each run (`measure-1`, `measure-2`, `aim` and `fire-control`) `engine-<run>.log` and `engine-<run>-console.txt`. Any other name, a link or a path gets 404.

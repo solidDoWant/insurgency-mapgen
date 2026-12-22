@@ -36,6 +36,8 @@ spec:
         type: string
       - name: sender
         type: string
+      - name: pull_request_number
+        type: string
     workspaces:
       - name: source
     tasks:
@@ -66,12 +68,20 @@ spec:
         params:
           - name: sender
             value: $(params.sender)
+          - name: revision
+            value: $(params.revision)
+          - name: pull_request_number
+            value: $(params.pull_request_number)
         workspaces:
           - name: source
             workspace: source
         taskSpec:
           params:
             - name: sender
+              type: string
+            - name: revision
+              type: string
+            - name: pull_request_number
               type: string
           workspaces:
             - name: source
@@ -89,6 +99,12 @@ spec:
               env:
                 - name: SENDER
                   value: $(params.sender)
+                # A build that is still running when the wait ends is recorded with these two, so the
+                # scheduler can report a late failure (docs/dev/ci-guard.md).
+                - name: REVISION
+                  value: $(params.revision)
+                - name: PULL_REQUEST
+                  value: $(params.pull_request_number)
                 - name: PYTHONPATH
                   value: src
                 - name: PYTHONDONTWRITEBYTECODE
@@ -101,7 +117,8 @@ spec:
                 set -eu
                 start=$(date +%s)
                 status=0
-                python3 -m mapgen.build.engine_gate --out /tmp/engine-check --sender "$SENDER" || status=$?
+                python3 -m mapgen.build.engine_gate --out /tmp/engine-check --sender "$SENDER" \
+                  --pull-request "$PULL_REQUEST" --commit "$REVISION" || status=$?
                 echo "engine check stage: $(( $(date +%s) - start )) s, exit $status"
                 printf '%s' "$status" > "$(results.exit-code.path)"
       # Starts no pod when the gate passed.
@@ -134,6 +151,8 @@ spec:
       value: "{{ revision }}"
     - name: sender
       value: "{{ sender }}"
+    - name: pull_request_number
+      value: "{{ pull_request_number }}"
   timeouts:
     pipeline: 20m
   workspaces:
