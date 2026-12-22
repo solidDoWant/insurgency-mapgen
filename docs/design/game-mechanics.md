@@ -3172,7 +3172,8 @@ What the files decide:
 - **Night variants:** the corpus has no map with a night name or variant. All 13 are the `_coop` Checkpoint maps.
 - **The map script key:** only `verticality_coop` sets `nightlighting`, and it sets it to `0` (off). The other 12 do not set it. No map script turns it on.
 - **Sun and sky light:** every map has one `light_environment` with a sun brightness of 200 to 700 and a visible sky ambient. No map is set to a night sun value. A low value (`buhriz_coop`, `revolt_coop`, `sinjar_coop` have a sky ambient of 80 to 85) is the nearest sign of a dim map, but it does not decide the question.
-- **Night-vision issue:** the goggles are gated by the theater condition `?nightmap`. No map script key that sets it is known. So no map is **known** to issue them. The `?nightmap` flag may come from `nightlighting` or from the engine.
+- **What the key does (static read, not measured):** `CMapDatabase::LoadMapDatabase` reads `nightlighting`, `CINSRules::LoadMapData` copies it to the rules, and `CINSNextBotManager::OnMapLoaded` takes from it whether bots use light at all. Without it a stock bot never switches a flashlight or laser on. With it, a patrolling bot switches the light on for 3 s in an area with a mean light below 0.35, for 5 s when it sees an enemy, and for 5 s when it hears steps in an area with a mean light below 0.5. A sprint switches it off. The ledger row `bot.switches_light` holds the rule.
+- **Night-vision issue:** the insurgent goggles are gated by the theater condition `?nightmap`. No map script key that sets it is known. So no map is **known** to issue them. The `?nightmap` flag may come from `nightlighting` or from the engine.
 - The `grid_dark` key in the `overview.txt` files is a map-overview drawing option, not a lighting setting. It is not evidence of a dark map.
 
 From the operator (game files and the live main server):
@@ -3181,7 +3182,7 @@ From the operator (game files and the live main server):
 - The owner's live rotation (`mapcycle.txt`, 135 entries) has 3 night checkpoint maps: `district_night_coop`, `market_night_coop` and `dusty_nights_coop`.
 - `mp_flashlight` is 0 on the live main server.
 
-Facts the corpus does not decide, for the operator: which maps look dark in game; whether a map is a night map and gets the goggles; what `?nightmap` tests; whether `nightlighting` `1` is what turns it on; whether `mp_flashlight` 0 turns off weapon flashlights; and the range, colour and blinding effect of a flashlight beam and a laser.
+Facts the corpus does not decide, for the operator: which maps look dark in game; whether a map is a night map and gets the goggles; what `?nightmap` tests; whether `nightlighting` `1` is what turns `?nightmap` on; whether `mp_flashlight` 0 turns off weapon flashlights; and the range, colour and blinding effect of a flashlight beam and a laser.
 
 ## Fog and rain
 
