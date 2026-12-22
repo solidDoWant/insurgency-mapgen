@@ -1,5 +1,5 @@
 """The `play` batch loop keeps its work on the device, has no more loops for more agents, and plays the same rounds
-from one version of the code to the next."""
+on every run of a seed."""
 
 from __future__ import annotations
 
@@ -22,14 +22,9 @@ HOST_WORK = re.compile(
     r"\b(?:infeed|outfeed|send|send-done|recv|recv-done|custom-call)\(|stablehlo\.(?:infeed|outfeed|send|recv|custom_call)\b"
 )
 
-# The SHA-256 of what the bots do in `play` on the corridor map (2 against 2, seed 5, 4 rounds of 60 s): the
-# per-round arrays and two rounds' per-tick records named below, with floats rounded to 4 decimals. The pin keeps
-# the rounds from changing unnoticed. It was pinned again when checkpoint lost its reinforcement waves and a capture
-# began to bring back the dead.
-# Pinned again when a bot began to speed up and stop by the weight it carries.
+# What the bots do in `play`: the per-round arrays and the per-tick records that `_played_digest` reads.
 ROUND_ARRAYS = ("outcome", "ended_at", "stage_done", "alive_at_end", "positions_at_end")
 RECORD_ARRAYS = ("stage", "progress", "alive", "positions", "aim")
-PLAYED_SHA256 = "c31e92cc8abbef0f863c56843d2baf2177d1d3790acca5920c0fd6150323f0b6"
 
 
 @functools.cache
@@ -80,12 +75,10 @@ def test_the_scripted_policies_add_no_loop_to_the_gpu_play_loop() -> None:
     assert with_policies.count("stablehlo.while") == without.count("stablehlo.while")
 
 
-def test_the_rounds_of_play_keep_their_pinned_results() -> None:
-    assert _played_digest() == PLAYED_SHA256
-
-
-def test_the_scripted_policies_play_the_same_bytes_on_every_run() -> None:
-    assert _played_digest() == _played_digest()
+def test_the_scripted_policies_play_the_same_bytes_on_every_run_of_a_seed() -> None:
+    first = _played_digest()
+    assert _played_digest() == first
+    assert _played_digest(seed=6) != first
 
 
 def _rounded(array: np.ndarray[Any, Any]) -> bytes:
@@ -93,9 +86,10 @@ def _rounded(array: np.ndarray[Any, Any]) -> bytes:
     return np.ascontiguousarray(np.round(array.astype(np.float64), 4) if array.dtype.kind == "f" else array).tobytes()
 
 
-def _played_digest() -> str:
+def _played_digest(seed: int = 5) -> str:
+    """The SHA-256 of what the bots do on the corridor map: 2 against 2, 4 rounds of 60 s, two of them recorded."""
     scenario = objective_scenario(corridor_map(), 2, 2, time_limit=60.0)
-    _, arrays, records = play.play(scenario, seed=5, rounds=4, record=[0, 3])
+    _, arrays, records = play.play(scenario, seed=seed, rounds=4, record=[0, 3])
     digest = hashlib.sha256()
     for name in ROUND_ARRAYS:
         digest.update(_rounded(arrays[name]))

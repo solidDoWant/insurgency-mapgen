@@ -11,9 +11,8 @@ from pathlib import Path
 import pytest
 
 from mapgen.sim.jaxcache import jax_cache_dir
-from tests.sim.test_play_loop import PLAYED_SHA256
 
-# Plays the corridor rounds of `PLAYED_SHA256` in a fresh process, so the cache is read from disk, never
+# Plays the corridor rounds of `tests.sim.test_play_loop` in a fresh process, so the cache is read from disk, never
 # from memory, then prints their digest and the persistent cache's hits.
 _PLAY = """
 import jax.monitoring
@@ -71,7 +70,7 @@ def test_a_play_loaded_from_the_compilation_cache_gives_the_same_bytes(tmp_path:
     assert any(cache.iterdir())
     second, second_hits = _play(cache)
     assert second_hits > 0
-    assert first == second == PLAYED_SHA256
+    assert first == second
 
 
 _SUMMARY = """

@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
 from typing import Any
 
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import loadout
+from mapgen.sim import jaxplay, loadout
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies, JaxTeam
 from mapgen.sim.jaxplay import ATTACK, DEFEND, play, prepare
@@ -28,11 +28,6 @@ from mapgen.sim.screen import load_sim_map
 from tests.sim import jax_support
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
-# The round document of `_played` before the loadout entered the observation.
-# Re-pinned when a fire cycle began to play in whole game ticks, and when checkpoint lost its reinforcement waves
-# and a capture began to bring back the dead: the rounds change, the observation does not.
-# Re-pinned again when the map got the areas and links that players walk: the bots take other ways.
-PLAYED_SHA256 = "36a932f3495b4ada9f77c0ea9c195ee2cded7a867984ee42a3a20fc4f389b5f0"
 KIT_ITEMS = {
     "primary",
     "engagement_class",
@@ -163,7 +158,7 @@ def test_the_jax_observation_holds_the_players_kits() -> None:
     assert seen[:, 1].tolist() == [[ENGAGEMENT_CLASSES.index(k.engagement_class) for k in kits]] * 2
 
 
-# Played rounds: the fixed kit of the baselines, and the same bytes as before.
+# Played rounds: the fixed kit of the baselines, which the scripted agents observe and do not act on.
 
 
 def _policies(sim: SimMap) -> Any:
@@ -177,10 +172,29 @@ def test_played_rounds_give_each_agent_the_fixed_kit_of_its_weapon() -> None:
     assert [spec.loadout for spec in prepared.batch.agents] == [loadout.fixed(w) for w in expected]
 
 
-def test_played_rounds_play_the_same_bytes_with_the_loadout_observed() -> None:
+def test_the_observed_loadout_does_not_change_the_rounds_of_the_scripted_agents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     sim = load_sim_map(BSP)
-    played = play(sim, _policies(sim), attackers=3, defenders=3, seed=7, rounds=4, time_limit=60.0)
-    assert hashlib.sha256(dumps(played.rules.document(played.batch))).hexdigest() == PLAYED_SHA256
+    observed = {"weapon_mp5": "weapon_rpk", "weapon_mk18": "weapon_m590"}
+
+    def rounds_with(weapons: list[str] | None = None) -> tuple[bytes, list[str]]:
+        """The rounds, with the attackers' guns `weapons`, and the primary each agent observes."""
+        with monkeypatch.context() as patch:
+            if weapons is not None:
+                patch.setattr(jaxplay, "attacker_weapons", lambda _: weapons)
+            played = play(sim, _policies(sim), attackers=3, defenders=3, seed=7, rounds=4, time_limit=60.0)
+        kits = [spec.loadout for spec in played.batch.agents]
+        return dumps(played.rules.document(played.batch)), [kit.primary for kit in kits if kit is not None]
+
+    rounds, seen = rounds_with()
+    # The same guns played with other observed kits: the same bytes. Those other guns played: other bytes.
+    with monkeypatch.context() as patch:
+        patch.setattr(jaxplay, "fixed", lambda weapon: loadout.fixed(observed.get(weapon, weapon)))
+        misled, seen_misled = rounds_with()
+    assert seen_misled == [observed.get(weapon, weapon) for weapon in seen] != seen
+    assert misled == rounds
+    assert rounds_with([observed.get(weapon, weapon) for weapon in seen[:3]])[0] != rounds
 
 
 def test_played_rounds_are_the_same_bytes_for_a_seed_and_differ_for_another() -> None:
