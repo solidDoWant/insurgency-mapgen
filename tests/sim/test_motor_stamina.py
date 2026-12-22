@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import jax
@@ -25,6 +27,9 @@ from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
 from tests.sim.test_level1_heads import _env, _obs
 
 DT = 0.1
+GOLDEN = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text(encoding="utf-8"))[
+    "values"
+]
 FAR = [1000000.0, 0.0, 0.0]
 _STEP: Any = jax.jit(motor_step, static_argnames=("dt",))
 
@@ -111,8 +116,9 @@ def test_the_attack_button_ends_a_sprint_and_keeps_one_from_starting() -> None:
     assert speeds == pytest.approx([SPRINT_SPEED] * 10, rel=1e-3)
     states, speeds = _run(sprint[-1], 10, shoot, start=10)
     assert speeds == pytest.approx([RUN_SPEED] * 10, rel=1e-3)
-    # The first round leaves 13 ticks after the button (measured: the m4a1, sprint released or still held).
-    assert ([bool(s.fired) for s in states].index(True) + 1) * DT == pytest.approx(13 / 64, abs=DT / 2)
+    # The first round leaves the measured ticks after the button (the m4a1, sprint released or still held).
+    ticks = next(v for v in GOLDEN if v["name"] == "sprint_fire.weapon_m4a1.first_round_ticks")["expected"]
+    assert ([bool(s.fired) for s in states].index(True) + 1) * DT == pytest.approx(ticks / 64, abs=DT / 2)
 
 
 @pytest.mark.parametrize("path", ["bullet", "pellets", "melee"])

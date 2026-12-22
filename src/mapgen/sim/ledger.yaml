@@ -2029,7 +2029,7 @@ rows:
     source: engine
     value: "Read from the server library: `CINSWeapon::CreateRecoil` multiplies the vertical kick by the `recoil_lateral_frac` of every fitted upgrade and the lateral kick by the `recoil_vertical_frac`; `GetSpreadMod` multiplies the spread by the `spread_frac`. TUG 3.9: foregrip 0.70 and 0.85, folding foregrip 0.60 and 0.75, heavy barrel 0.80 and 0.70, recoil stock 0.80 and 0.50 (vertical, lateral). Chokes 0.85, 0.70 and 0.55 of the spread. Measured on the m590 (160 shells per kind): `shotgun_choke_full` narrows the pellet spread to 0.545. Measured for the recoil on the m4a1 (12 bursts of 10 rounds per kind, the part seen in its slot at every round), as the ratio to the bare gun: climb 0.72 with the foregrip, 0.83 with the recoil stock and 0.80 with the heavy barrel, each +- 0.02. The sideways fraction over the climb fraction, taken round by round, is 1.24, 0.63 and 0.85 for the rule's 1.21, 0.63 and 0.88 (the bare gun reads 1.04 for 1), so the sideways fractions are 0.89, 0.52 and 0.68. The heavy barrel does the same on the m249 and the ump45. The folding foregrip is read only. The sway and free-aim keys are client only (row `w6.client_sway`)."
     implemented_at: [mapgen.sim.weapon_stats.fitted_values]
-    engine_check: tests/sim/test_attachments.py::test_a_drawn_gun_kicks_and_spreads_by_the_fractions_of_its_attachment
+    engine_check: tests/sim/test_engine_gun_checks.py::test_the_view_kicks_as_far_as_measured_with_each_part_and_stance
     parity_case: none
     used_by: [level0]
     owner: "#4506"
@@ -2038,7 +2038,7 @@ rows:
     source: engine
     value: "Static read: the rates of all fitted upgrades multiply, and the sequence length is divided by the product. The reload rate also acts on round-by-round loads. The bolt rate acts on the cocking step only. A sling also speeds up the other gun of a switch. The five guns of row `w18.weapon_switch` with a measured draw have a sling of their own. If the measured guns wore it is not known; the simulator takes them as bare. The measured draws are 1.5 to 1.9 times shorter than the models', which the sling rates (1.4 and 1.5) do not explain. TUG 3.9: quick reload 1.5, speed reload 2.0, slings 1.5, fast pump 1.4, fast bolt 1.6. Measured in game: quick reload keeps the partial magazine and speed reload drops it. Measured in game too: a tactical sling on an m4a1 divides the holster and the draw of both the rifle and the m9 by 1.5, within one tick (35 to 23, 46 to 31, 29 to 19 and 30 to 20 ticks of 1/64 s). On the m590 the fast pump and `shotgun_choke_full`, which has the same bolt rate, both cut the time between shots from 58 to 46 ticks; the rule gives 45.7."
     implemented_at: [mapgen.sim.guns.with_rates]
-    engine_check: tests/sim/test_attachments.py::test_a_fast_action_shortens_only_the_cocking_step
+    engine_check: tests/sim/test_engine_gun_checks.py::test_a_sling_shortens_each_half_of_a_switch_to_the_measured_ticks
     parity_case: none
     used_by: [level0]
     owner: "#4506"

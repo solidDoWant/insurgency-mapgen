@@ -50,12 +50,12 @@ def test_every_gun_has_a_holster_time_from_its_model() -> None:
 
 def test_a_switch_from_a_rifle_to_a_pistol_takes_the_rifles_holster_plus_the_pistols_draw() -> None:
     rifle, pistol = _row("weapon_m4a1"), _row("weapon_m9")
-    assert _switch(rifle, pistol) == pytest.approx(0.5588 + 0.4999, abs=1e-4)
+    assert _switch(rifle, pistol) == pytest.approx(0.5588 + 0.4687, abs=1e-4)
 
 
 def test_the_rpk_switch_is_longer_than_the_m4a1_switch() -> None:
     pistol = _row("weapon_m9")
-    assert _switch(_row("weapon_rpk"), pistol) == pytest.approx(0.6875 + 0.4999, abs=1e-4)
+    assert _switch(_row("weapon_rpk"), pistol) == pytest.approx(0.6875 + 0.4687, abs=1e-4)
     assert _switch(_row("weapon_rpk"), pistol) > _switch(_row("weapon_m4a1"), pistol)
 
 
@@ -75,7 +75,7 @@ def test_a_weapon_without_a_holster_takes_its_stand_in_holster() -> None:
 @pytest.mark.parametrize(
     ("weapon", "magazine", "reload", "dry", "draw"),
     # `dry`, the reload with an empty chamber, is the model's: the measured runs left a round in the chamber.
-    [("weapon_m9", 15, 1.968, 1.9687, 0.4999), ("weapon_makarov", 8, 2.140, 2.5156, 0.4687)],
+    [("weapon_m9", 15, 1.968, 1.9687, 0.4687), ("weapon_makarov", 8, 2.140, 2.5156, 0.4687)],
 )
 def test_the_pistols_play_with_their_own_timings(
     weapon: str, magazine: int, reload: float, dry: float, draw: float

@@ -72,7 +72,7 @@ def test_no_shot_fires_until_the_holster_and_draw_times_have_passed() -> None:
     ("primary", "pistol", "seconds"),
     [
         # Measured in the game: the holster of the first gun plus the draw of the second.
-        ("weapon_m4a1", "weapon_m9", 0.5588 + 0.4999),
+        ("weapon_m4a1", "weapon_m9", 0.5588 + 0.4687),
         ("weapon_rpk", "weapon_makarov", 0.6875 + 0.4687),
     ],
 )
