@@ -114,6 +114,8 @@ class DoorGates(NamedTuple):
 # A standing player's box: half its width, and its height.
 _HALF_WIDTH: float = 16.0
 _HEIGHT: float = 72.0
+# A player that a door stops stands this far from it, so that rounding never puts them into the doorway.
+_DOOR_GAP: float = 0.1
 
 
 def gates_of(sim: SimMap, low: npt.ArrayLike, high: npt.ArrayLike) -> DoorGates | None:
@@ -146,11 +148,29 @@ def _gates(doors: Sequence[SimDoor]) -> DoorGates:
     )
 
 
-def _in_doorway(gates: DoorGates, feet: Any) -> Any:
-    """P x D: whether a player that stands at `feet` (P x 3) overlaps the box of each door."""
+def _doorways(gates: DoorGates) -> tuple[Any, Any]:
+    """The corners (D x 3) of the space in which the feet of a player that overlaps the box of each door are."""
     reach = jnp.array([_HALF_WIDTH, _HALF_WIDTH, 0.0], jnp.float32)
     top = jnp.array([_HALF_WIDTH, _HALF_WIDTH, _HEIGHT], jnp.float32)
-    return ((feet[:, None] + top > gates.low) & (feet[:, None] - reach < gates.high)).all(axis=-1)
+    return gates.low - top, gates.high + reach
+
+
+def _in_doorway(gates: DoorGates, feet: Any) -> Any:
+    """P x D: whether a player that stands at `feet` (P x 3) overlaps the box of each door."""
+    low, high = _doorways(gates)
+    return ((feet[:, None] > low) & (feet[:, None] < high)).all(axis=-1)
+
+
+def _up_to_door(gates: DoorGates, start: Any, target: Any, stops: Any) -> Any:
+    """Where a player that walks from `start` to `target` (P x 3) touches the first door that `stops` it (P x D)."""
+    low, high = _doorways(gates)
+    way = (target - start)[:, None]
+    face = jnp.where(way > 0.0, low, high) - start[:, None]
+    # On an axis without a move the player is already beside the door.
+    share = jnp.where(way == 0.0, 0.0, face / jnp.where(way == 0.0, 1.0, way)).max(axis=-1)
+    share = jnp.where(stops, share, 1.0).min(axis=-1)
+    gap = _DOOR_GAP / jnp.maximum(jnp.linalg.norm(target - start, axis=-1), _DOOR_GAP)
+    return start + (target - start) * jnp.clip(share - gap, 0.0, 1.0)[:, None]
 
 
 def walk_through(  # noqa: PLR0917 - one tick of the doors
@@ -158,15 +178,15 @@ def walk_through(  # noqa: PLR0917 - one tick of the doors
 ) -> tuple[Any, Any]:
     """Where bots that walk from `start` to `target` (P x 3) may go at `now`, and the new `open_from` (D: the time from
     which each door stands open, -inf for one that nobody touched). A bot that walks into a closed door opens it and
-    waits in front of it until it is open. An open door closes by itself, but not on a bot that stands in it."""
+    waits against it until it is open. An open door closes by itself, but not on a bot that stands in it."""
     there = _in_doorway(gates, target) & live[:, None]
     used = there.any(axis=0)
     shut = now >= open_from + gates.stays
     is_open = (now >= open_from) & ~shut
     open_from = jnp.where(used & shut, now + gates.opens, open_from)
     open_from = jnp.where(used & is_open, jnp.maximum(open_from, now - gates.stays / 2), open_from)
-    stopped = (there & ~_in_doorway(gates, start) & ~is_open).any(axis=-1)
-    return jnp.where(stopped[:, None], start, target), open_from
+    stops = there & ~_in_doorway(gates, start) & ~is_open
+    return jnp.where(stops.any(axis=-1)[:, None], _up_to_door(gates, start, target, stops), target), open_from
 
 
 def apply_doors(sim: SimMap, features: DoorFeatures) -> SimMap:

@@ -16,6 +16,8 @@ import pytest
 import tests.sim.parity_world as world
 from mapgen.sim import hullfield, hullroutes, level0tables
 from mapgen.sim.doors import DOOR_TIMES, gates_of, walk_through
+from mapgen.sim import hullfield, hullroutes
+from mapgen.sim.doors import DOOR_TIMES, DoorGates, gates_of, walk_through
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.level0tables import map_world, region_hull_field
@@ -200,3 +202,18 @@ def test_a_bullet_meets_no_wall_at_a_closed_door() -> None:
         int(hullfield.walls_on_line((f.floors, f.free, f.origin), None, *line).held) for f in (field, field.passage)
     ]
     assert walls == [1, 0]
+
+
+@pytest.mark.parametrize("step", [(17.0, 0.0, 0.0), (-17.0, 0.0, 0.0), (14.0, 9.0, 0.0)])
+def test_a_bot_waits_against_the_closed_door(step: tuple[float, float, float]) -> None:
+    gates = DoorGates(*(jnp.asarray([v], jnp.float32) for v in ([100.0, 0.0, 0.0], [108.0, 64.0, 96.0], 1.2, 3.6)))
+    way = jnp.asarray([step], jnp.float32)
+    # A step of 17 units from 10 units in front of the face, where the half width of a player ends.
+    at = jnp.asarray([[74.0 if step[0] > 0 else 134.0, 32.0, 0.0]], jnp.float32)
+    open_from = jnp.full(1, -jnp.inf, jnp.float32)
+    places = []
+    for tick in range(4):
+        at, open_from = walk_through(gates, open_from, at, at + way, jnp.array([True]), jnp.float32(0.1 * tick))
+        places.append(float(at[0, 0]))
+    assert places == pytest.approx([84.0 if step[0] > 0 else 124.0] * 4, abs=0.4)
+    assert float(open_from[0]) == pytest.approx(1.2)
