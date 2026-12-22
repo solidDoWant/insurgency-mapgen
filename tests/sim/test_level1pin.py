@@ -61,6 +61,15 @@ def test_a_checkpoint_that_matches_the_code_is_kept_without_exams_and_recorded(t
     assert json.loads((tmp_path / "run.json").read_text())["level0"]["sha256"] == spec.sha256
 
 
+def test_a_checkpoint_that_reads_its_own_armour_and_weight_matches_the_code(tmp_path: Path) -> None:
+    config = CONFIG.model_copy(update={"target_fires": True, "own_armour": True, "own_weight": True})
+    pinned = pin_level0(_checkpoint(tmp_path, config=config), examiner=_no_exams)
+    assert pinned.record["check"] == "ok"
+    assert (pinned.switches.own_armour, pinned.switches.own_weight) == (True, True)
+    plain = fingerprint.level0_fingerprint(CONFIG)["layout"]["observation"]["features"]
+    assert pinned.record["fingerprint"]["layout"]["observation"]["features"] == plain + 4
+
+
 def test_a_layout_difference_refuses_naming_the_field(tmp_path: Path) -> None:
     spec = _checkpoint(tmp_path, lambda d: d["layout"]["action_heads"].update(move=99))
     with pytest.raises(Level0PinError, match=r"action_heads.*retrain"):

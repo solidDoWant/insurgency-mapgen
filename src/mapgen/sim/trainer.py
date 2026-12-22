@@ -80,7 +80,6 @@ from mapgen.sim import (
     fingerprint,
     level0env,
     level0io,
-    level0loadout,
     level0orderinput,
     level0reference,
     level0tables,
@@ -180,25 +179,24 @@ LOADOUT_FEATURES: Final = level0io.OWN_WEAPON_FEATURES
 # when the target is not in sight).
 ARMOUR_FEATURES: Final = len(weapon_stats.ARMOUR_LAYOUT)
 # The extra inputs of `TrainConfig.own_armour`: the one-hot of the armour class the bot wears itself.
-OWN_ARMOUR_FEATURES: Final = len(level0loadout.ARMOUR_CLASSES)
+OWN_ARMOUR_FEATURES: Final = level0io.OWN_ARMOUR_FEATURES
 # The extra input of `TrainConfig.own_weight`: the carried weight over the heaviest kit.
-OWN_WEIGHT_FEATURES: Final = 1
+OWN_WEIGHT_FEATURES: Final = level0io.OWN_WEIGHT_FEATURES
 # The extra input of `TrainConfig.urgency`: the episode's urgency in [0, 1].
 URGENCY_FEATURES: Final = 1
 # The inputs of `ladder_training`: the route's next link is a ladder, its horizontal direction and its way (up or down).
 LADDER_FEATURES: Final = 4
 # The inputs of `orders`: the episode's order (`mapgen.sim.level0orderinput.order_features`).
 ORDER_FEATURES: Final = level0orderinput.ORDER_FEATURES
-# The switches whose inputs level 1 cannot give level 0, so a run with `orders` refuses them: `own_armour` and
-# `own_weight`. `armour_seen` is not refused: level 0 reads the target's armour class off the target's model itself,
-# only while the target is in sight (`level0loadout.glance`). `urgency` is refused on its own.
+# A run with `orders` refuses only `urgency`, which stops at level 1. The bot knows its own kit, so level 1 gives its
+# armour class and weight (`own_armour`, `own_weight`; `level0hook.Level0Hook`). With `armour_seen` level 0 reads the
+# target's armour class off the target's model itself, only while the target is in sight (`level0loadout.glance`).
 # `episode_loadout` and `weapon_draw` are not refused: their input is the bot's own weapon's stat vector, which
 # the bot knows (`level0io.Level0Input.own_weapon`). `senses` and
 # `falling` are not refused: with `orders` the input is level 0's own one, which holds none of their inputs (the sense
 # inputs, the bot's health), so they change only what the environment does (a fall still costs health).
 # `ladder_training` is not refused: level 1's order has a route, so level 0 reads its next link
 # (`level0io.next_link_input`).
-ORDER_REFUSED_SWITCHES: Final = ("own_armour", "own_weight")
 # The inputs of `ladder_training` with `orders`: the order's next link (`level0io.NEXT_LINK_FEATURES`).
 NEXT_LINK_FEATURES: Final = level0io.NEXT_LINK_FEATURES
 # The inputs of `orders`: the route point after the order's move point (`level0io.LOOKAHEAD_FEATURES`).
@@ -243,8 +241,8 @@ def feature_count(
     input when `urgency` and the next link's inputs when `ladders` and the order's inputs when `orders` and the
     launcher's when `launcher`. With `orders` the input is level 0's own one
     (`level0io.level0_features`: the bot's own state, the launcher's inputs when on, the own
-    weapon's stat vector when `episode_loadout`, the armour read when `armour_seen`, the next link when
-    `ladders`, the lookahead, and the order) and the
+    weapon's stat vector when `episode_loadout`, the armour read when `armour_seen`, its own armour class and weight
+    when `own_armour` and `own_weight`, the next link when `ladders`, the lookahead, and the order) and the
     other switches add nothing."""
     if orders:
         return (
@@ -252,6 +250,8 @@ def feature_count(
             + (LAUNCHER_FEATURES if launcher else 0)
             + (LOADOUT_FEATURES if episode_loadout else 0)
             + (ARMOUR_FEATURES if armour_seen else 0)
+            + (OWN_ARMOUR_FEATURES if own_armour else 0)
+            + (OWN_WEIGHT_FEATURES if own_weight else 0)
             + (NEXT_LINK_FEATURES if ladders else 0)
             + LOOKAHEAD_FEATURES
             + ORDER_FEATURES
@@ -531,11 +531,11 @@ class TrainConfig(BaseModel):
     armour_seen: bool = False
     # Give the bot an armour class of its own for each episode (`Level0Config.own_armour`): with `target_fires` the
     # target's rounds take the class's hit-group damage factor; the input grows by `OWN_ARMOUR_FEATURES`, the
-    # class one-hot. Refused with `orders` (`ORDER_REFUSED_SWITCHES`). Off by default.
+    # class one-hot. Off by default.
     own_armour: bool = False
     # The bot's carried weight (the kit weight of its weapon) sets its acceleration, deceleration and friction
     # (`Level0Config.own_weight`); the input grows by `OWN_WEIGHT_FEATURES`, the weight over the maximum.
-    # Refused with `orders` (`ORDER_REFUSED_SWITCHES`). Off by default.
+    # Off by default.
     own_weight: bool = False
     # With `episode_loadout` and a gun: each episode plays a weapon drawn from the pool of `mapgen.sim.level0draw`,
     # perturbed (`Level0Config.weapon_draw`), and the bot reads that gun's stat vector. Off by default.
@@ -700,7 +700,8 @@ class TrainConfig(BaseModel):
             raise ValueError("adapt_draw_shares needs weapon_draw")
         if self.orders:
             self._check_orders()
-        if self.own_armour and not self.target_fires:
+        # A curriculum turns the target's fire on in the stages that play it; every stage reads the same inputs.
+        if self.own_armour and not self.target_fires and self.curriculum != "level0":
             raise ValueError("own_armour needs target_fires: the armour only scales the target's rounds")
         if self.curriculum == "level0" and not self.fixed_weapon:
             missing = [k for k in ("episode_loadout", "weapon_draw") if not getattr(self, k)]
@@ -745,14 +746,9 @@ class TrainConfig(BaseModel):
         return self
 
     def _check_orders(self) -> None:
-        """Refuse what a run with `orders` cannot have: urgency and the switches level 1 cannot feed."""
+        """Refuse what a run with `orders` cannot have: urgency."""
         if self.urgency:
             raise ValueError("orders and urgency cannot both be on: urgency stops at level 1, the order has no urgency")
-        if named := [k for k in ORDER_REFUSED_SWITCHES if getattr(self, k)]:
-            raise ValueError(
-                f"orders is on and {named} read what level 1 cannot give level 0 (the bot's own armour and weight); "
-                "turn them off"
-            )
 
     @property
     def steps(self) -> int:
@@ -1395,6 +1391,8 @@ def level0_net(c: TrainConfig) -> Level0Net:
             + (NEXT_LINK_FEATURES if c.ladder_training else 0)
             + (LOADOUT_FEATURES if c.episode_loadout else 0)
             + (ARMOUR_FEATURES if c.armour_seen else 0)
+            + (OWN_ARMOUR_FEATURES if c.own_armour else 0)
+            + (OWN_WEIGHT_FEATURES if c.own_weight else 0)
             if c.orders
             else (SENSE_FEATURES if c.senses else 0)
             + (WEAPON_FEATURES if c.weapon_lowering else 0)

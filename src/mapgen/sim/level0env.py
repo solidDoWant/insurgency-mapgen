@@ -868,6 +868,8 @@ def level0_input(obs: Observation) -> level0io.Level0Input:
         launcher_switching=obs.launcher_switching,
         own_weapon=obs.own_weapon,
         armour_seen=obs.armour_seen,
+        own_armour=obs.own_armour,
+        own_weight=obs.own_weight,
         next_link=obs.next_link,
         lookahead=obs.lookahead,
         prone=obs.prone,
@@ -2430,21 +2432,24 @@ def _drawn_mixed_gun_fields(config: Level0Config, key: jax.Array, drawn: Any) ->
     }
 
 
-def _weight_fields(config: Level0Config, batch: int) -> dict[str, Any]:
+def _weight_fields(config: Level0Config, batch: int, drawn: Any = None) -> dict[str, Any]:
     """The learner's motion curves (`Level0Config.weight_motion`) and weight input (`own_weight`) at its kit's
-    weight."""
+    weight: that of the learner's weapon in `drawn` (`_draws`), else of the configured one."""
     if not (config.weight_motion or config.own_weight):
         return {}
     # A knife is carried besides the kit: its bot weighs what the default primary's class carries.
     carried = level0guns.DEFAULT_WEAPON if config.plays_melee else config.weapon
-    weight = kit_values.weapon_kit_weight(kit_values.load(), carried)
+    weights = [kit_values.weapon_kit_weight(kit_values.load(), carried)]
+    row = jnp.zeros(batch, jnp.int32)
+    if drawn is not None:
+        (row, _), _ = drawn
+        weights = level0weapons.catalogue_weights()
     fields: dict[str, Any] = {}
     if config.weight_motion:
-        curves = jnp.asarray(weightmotion.curves_at(weight), jnp.float32)
-        fields["weight_motion"] = jnp.broadcast_to(curves, (batch, len(curves)))
+        fields["weight_motion"] = jnp.asarray([weightmotion.curves_at(w) for w in weights], jnp.float32)[row]
         fields["walk"] = weightmotion.at_rest(RUN_SPEED, batch)
     if config.own_weight:
-        fields["weight_input"] = jnp.broadcast_to(weightmotion.weight_input(weight), (batch,))
+        fields["weight_input"] = jnp.asarray([w / weightmotion.MAX_WEIGHT for w in weights], jnp.float32)[row]
     return fields
 
 
@@ -4689,7 +4694,7 @@ def _draw(
             if config.own_armour
             else {}
         ),
-        **_weight_fields(config, batch),
+        **_weight_fields(config, batch, drawn),
         **_climb_fields(config, t),
         urgency=_episode_urgency(config, key, batch, fixed_urgency),
         bot_collision=jnp.ones(batch, jnp.bool_) if config.bot_collision else None,

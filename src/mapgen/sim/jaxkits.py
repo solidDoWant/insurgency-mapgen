@@ -4,9 +4,9 @@
 engagement and level 0. At the start of each new life it takes the bot's kit of that life from the table and publishes
 it in the core state: ``kit_row`` (A, the row of the kit table), ``kit_guns`` (A x `MAX_GUNS` rows of the gun
 catalogue, -1 for none), ``kit_explosives`` (A x the explosive kinds), ``kit_armour`` (A x hit groups, the damage
-factors), ``kit_motion`` (A x 3, `mapgen.sim.weightmotion.curves_at` the weight of the kit), ``night_vision_gear`` (A)
-and ``kit_capacity`` (A x the weapon slots, what its gear lets it hold). A bot keeps its kit until its next life:
-between two lives the values do not change.
+factors), ``kit_motion`` (A x 3, `mapgen.sim.weightmotion.curves_at` the weight of the kit), ``kit_weight`` (A, that
+weight), ``night_vision_gear`` (A) and ``kit_capacity`` (A x the weapon slots, what its gear lets it hold). A bot
+keeps its kit until its next life: between two lives the values do not change.
 """
 
 from __future__ import annotations
@@ -42,6 +42,8 @@ class JaxKits:
         batch.state["kit_armour"] = np.array(t.armour[first], np.float32)
         motion = np.asarray([weightmotion.curves_at(float(w)) for w in t.weights], np.float32)
         batch.state["kit_motion"] = motion[first]
+        self._weight = jnp.asarray(t.weights, jnp.float32)
+        batch.state["kit_weight"] = np.array(t.weights[first], np.float32)
         batch.state["night_vision_gear"] = np.array(t.night_vision[first], bool)
         self._motion, self._night_vision = jnp.asarray(motion), jnp.asarray(t.night_vision)
         batch.state["kit_capacity"] = np.array(t.capacity[first], np.int32)
@@ -62,6 +64,7 @@ class JaxKits:
             "kit_explosives": self._explosives[row],
             "kit_armour": self._armour[row],
             "kit_motion": self._motion[row],
+            "kit_weight": self._weight[row],
             "night_vision_gear": self._night_vision[row],
             "kit_capacity": self._capacity[row],
         }

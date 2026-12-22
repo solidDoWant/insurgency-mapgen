@@ -110,3 +110,5 @@ def test_own_armour_without_target_fires_is_refused() -> None:
     with pytest.raises(ValueError, match="own_armour needs target_fires"):
         TrainConfig(own_armour=True)
     assert TrainConfig(falling=True, target_fires=True, own_armour=True).own_armour
+    # In a curriculum the stages say whose target fires, not the run.
+    assert TrainConfig(curriculum="level0", fixed_weapon=True, own_armour=True).own_armour

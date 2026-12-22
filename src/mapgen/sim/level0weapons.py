@@ -28,7 +28,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import armour as armour_values
-from mapgen.sim import bullet_damage, level0draw, level0recoil, weapon_stats
+from mapgen.sim import bullet_damage, kit_values, level0draw, level0recoil, weapon_stats
 from mapgen.sim.guns import whole_ticks
 from mapgen.sim.jaxguns import GunTables, gun_tables
 
@@ -83,6 +83,13 @@ def catalogue_upgrades() -> tuple[tuple[str, ...], ...]:
 def catalogue_index(weapon: str) -> int:
     """The row of `weapon` in the catalogue; raises ValueError for a weapon it does not hold."""
     return catalogue_weapons().index(weapon)
+
+
+@cache
+def catalogue_weights() -> tuple[float, ...]:
+    """The weight that a player with the weapon of each catalogue row carries."""
+    kit = kit_values.load()
+    return tuple(kit_values.carried_weight(kit, weapon) for weapon in catalogue_weapons())
 
 
 def _curve(doc: dict[str, Any], weapon: str) -> tuple[list[tuple[float, float]], list[float]]:

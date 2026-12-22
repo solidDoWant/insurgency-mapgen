@@ -48,6 +48,8 @@ from jax.core import Tracer
 from mapgen.model.navgraph import JUMP_HEIGHT, STEP_HEIGHT
 from mapgen.sim import bipod, kit_values, leaning, level0recoil, viewpunch, water, weightmotion
 from mapgen.sim import rays as ray_ring
+from mapgen.sim.armour import group_factor
+from mapgen.sim.bullet_damage import HIT_GROUPS
 from mapgen.sim.constants import TICK
 from mapgen.sim.doors import walk_through
 from mapgen.sim.explosive_use import VIEW_MEMORY, positions_to, remembered_view_point
@@ -103,6 +105,7 @@ from mapgen.sim.level0env import (
 from mapgen.sim.level0guns import ROUNDS_PER_STEP
 from mapgen.sim.level0io import (
     ACTION,
+    OWN_ARMOUR_FEATURES,
     SIGHTINGS,
     Level0Input,
     action_intents,
@@ -541,6 +544,8 @@ def learner_input(
     draw_seconds: Any,
     picked_kind: Any = None,
     own_weapon: Any = None,
+    own_armour: Any = None,
+    own_weight: Any = None,
 ) -> Level0Input:
     """The `Level0Input` of a batch of learners from their motors (place, view, stance, sprint time and weapon
     raise), their velocity, their ray rings, the time `now` and their gun. The stance is `level0env.is_crouched`, the
@@ -568,6 +573,8 @@ def learner_input(
         draw_seconds=jnp.where(draw > 0, draw, jnp.float32(DRAW_SECONDS)),
         picked_kind=picked_kind,
         own_weapon=own_weapon,
+        own_armour=own_armour,
+        own_weight=own_weight,
         bipod_down=None if motors.bipod_stance is None else motors.bipod_stance >= 0,
         sights=motors.sights,
         lookahead=lookahead_input(motors.position, motors.position, jnp.zeros(batch, jnp.bool_)),
@@ -645,7 +652,8 @@ class Level0Switches(NamedTuple):
     (`ladder_training`: the network reads the next link of the order's route, `level0io.next_link_input`).
     `loadout_guns` is the gun mode (`off`, `aim`, `full`) of a network trained with `episode_loadout`, which reads its
     own weapon's stat vector (`level0loadout.weapon_vectors`, with the bursts columns when `loadout_bursts`); None when
-    it reads none."""
+    it reads none. `own_armour` and `own_weight`: the network reads the armour class it wears and the weight it
+    carries."""
 
     lean: bool = False
     crouch: bool = True
@@ -654,6 +662,8 @@ class Level0Switches(NamedTuple):
     ladders: bool = False
     loadout_guns: str | None = None
     loadout_bursts: bool = False
+    own_armour: bool = False
+    own_weight: bool = False
 
 
 def _with_weight(curves: Any, motors: MotorState) -> MotorState:
@@ -710,6 +720,18 @@ def gun_recoils(catalogue: Sequence[str | DrawnGun]) -> level0recoil.RecoilTable
     return jax.tree.map(lambda *leaves: jnp.asarray(np.stack(leaves)), *(_recoil_of(gun) for gun in catalogue))
 
 
+def armour_class_of(factors: Any) -> jax.Array:
+    """The one-hot (bots x `level0loadout.ARMOUR_CLASSES`) of the armour each bot wears, from its damage factor for each
+    hit group (bots x `bullet_damage.HIT_GROUPS`): the class with the nearest factors."""
+    from mapgen.sim import level0loadout  # noqa: PLC0415
+
+    classes = jnp.asarray(
+        [[group_factor(item, g) for g in HIT_GROUPS] for item in level0loadout.ARMOUR_ITEMS], jnp.float32
+    )
+    nearest = jnp.abs(factors[:, None] - classes[None]).sum(axis=-1).argmin(axis=-1)
+    return jax.nn.one_hot(nearest, len(classes), dtype=jnp.float32)
+
+
 class Level0Hook:
     """A JAX hook that wraps `policies` and plays `level0` (a frozen level 0: `(carry, input, order) -> (intents,
     carry)`) for the players of `team` through the motor, and the scripted level 0 for the players of
@@ -749,6 +771,14 @@ class Level0Hook:
         self.pickups = pickups
         self.gun_catalogue = tuple(gun_catalogue)
         self.gun_vectors: Any = None
+        # What a bot with the kit of each gun carries (`weightmotion.weight_input`), when level 0 reads its own weight.
+        self.gun_weights: Any = None
+        if switches is not None and switches.own_weight:
+            if not gun_catalogue:
+                raise ValueError("level 0 reads its own weight, so it needs the gun catalogue")
+            kit = kit_values.load()
+            carried = [kit_values.carried_weight(kit, w if isinstance(w, str) else w.weapon) for w in gun_catalogue]
+            self.gun_weights = jnp.asarray(carried, jnp.float32) / weightmotion.MAX_WEIGHT
         # The recoil of each gun (`mapgen.sim.level0recoil`): a learner fires the rounds of the gun in its hand, and the
         # engagement's count of them kicks its view, as in level 0's own environment. A learner stands for a puppet, so
         # its aim punch turns no bullet and the engagement's `aim_punch` stays 0.
@@ -773,6 +803,26 @@ class Level0Hook:
         carried = [w if isinstance(w, str) else w.weapon for w in named]
         carried += [DEFAULT_WEAPON] * (players - len(carried))
         return jnp.asarray([weightmotion.curves_at(kit_values.carried_weight(kit, w)) for w in carried], jnp.float32)
+
+    def _own_armour(self, core: State) -> Any:
+        """The one-hot of the armour class each learner wears in this life (`armour_class_of`), read off the factors
+        that scale the rounds it takes: those of its drawn kit, else of its class. The first class (none) where no
+        bot wears armour. None when level 0 does not read it."""
+        if not self.switches.own_armour:
+            return None
+        worn = core.get("kit_armour", core.get("worn_armour"))
+        if worn is None:
+            return jnp.zeros((self._learners, OWN_ARMOUR_FEATURES), jnp.float32).at[:, 0].set(1.0)
+        return armour_class_of(worn[self._players[: self._learners]])
+
+    def _own_weight(self, core: State) -> Any:
+        """The weight each learner carries over the heaviest: that of its drawn kit in this life, else of the kit of its
+        own gun. None when level 0 does not read it."""
+        if self.gun_weights is None:
+            return None
+        learners = self._players[: self._learners]
+        held = core["kit_weight"] / weightmotion.MAX_WEIGHT if "kit_weight" in core else self.gun_weights
+        return held[learners][:, None]
 
     def setup(self, batch: JaxBatch) -> State:  # noqa: PLR0915
         own = self.policies.setup(batch)
@@ -1038,6 +1088,8 @@ class Level0Hook:
                 draw_seconds=measured,
                 picked_kind=core["picked_kind"][learners] if "picked_kind" in core else None,
                 own_weapon=None if self.gun_vectors is None else self.gun_vectors[self._guns_in_hand(core)],
+                own_armour=self._own_armour(core),
+                own_weight=self._own_weight(core),
             )
             inputs = inputs._replace(view=jnp.stack([seen_yaw, seen_pitch], axis=-1))
             inputs = self._route_inputs(inputs, batch, positions[learners], orders)
