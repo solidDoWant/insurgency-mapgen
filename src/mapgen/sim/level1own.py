@@ -42,6 +42,7 @@ class OwnLevel0(NamedTuple):
 
     own_speed: Any
     own_crouch: Any
+    own_prone: Any
     stance_changing: Any
     weapon_lowered: Any
     raise_in: Any
@@ -63,11 +64,11 @@ LEVEL0_OWN_FIELDS: Final = OwnLevel0._fields[:-2]
 
 
 def read_level0(
-    learners: dict[str, Any], *, crouched: Any, fresh: Any, now: float, reload_left: Any, in_play: Any
+    learners: dict[str, Any], *, crouched: Any, prone: Any, fresh: Any, now: float, reload_left: Any, in_play: Any
 ) -> OwnLevel0:
     """What the bots know of their own level-0 state at `now` from the level 0 that plays them: `learners` is
-    `mapgen.sim.level0hook.Level0Hook.learners_now`, `crouched` (R x L) is the batch's. A bot that has come back to
-    life since the last tick (`fresh`, R x L) has a fresh body: nothing under way."""
+    `mapgen.sim.level0hook.Level0Hook.learners_now`, `crouched` and `prone` (R x L) are the batch's. A bot that has
+    come back to life since the last tick (`fresh`, R x L) has a fresh body: nothing under way."""
     motor, carry = learners["motor"], learners["carry"]
     zero = np.zeros(fresh.shape, np.float32)
 
@@ -91,7 +92,9 @@ def read_level0(
         own_speed=jnp.asarray(
             np.where(fresh, 0.0, np.linalg.norm(learners["velocity"][..., :2], axis=-1) / RUN_SPEED).astype(np.float32)
         ),
-        own_crouch=jnp.asarray(np.asarray(crouched, bool)),
+        # The batch's mark is about the height of the eye, so it is set for a prone bot too.
+        own_crouch=jnp.asarray(np.asarray(crouched, bool) & ~np.asarray(prone, bool)),
+        own_prone=jnp.asarray(np.asarray(prone, bool)),
         stance_changing=jnp.asarray(changing > 1e-6),
         weapon_lowered=jnp.asarray(raise_in > 1e-6),
         raise_in=jnp.asarray(raise_in),
@@ -186,6 +189,7 @@ class OwnTrack:
         return OwnLevel0(
             own_speed=jnp.asarray(self.speed / RUN_SPEED),
             own_crouch=jnp.asarray(self.crouch),
+            own_prone=jnp.asarray(zero > 0),  # only a level 0 carries out a prone order
             stance_changing=jnp.asarray(changing),
             weapon_lowered=jnp.asarray(raise_in > 0),
             raise_in=jnp.asarray(raise_in),

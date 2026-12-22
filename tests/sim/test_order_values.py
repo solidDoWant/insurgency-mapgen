@@ -48,8 +48,6 @@ ONE_SIDED: Final[dict[tuple[str, Any, str], str]] = {
     ("throw_kind", KINDS.index("launcher"), HEADS): "#50",
     # The grenade stage does not throw the charge.
     ("throw_kind", KINDS.index("c4"), HEADS): "#3916",
-    # No head orders a crawl.
-    ("prone", True, TRAINING): "#3933",
     # Level 1 orders the weapon's own mode instead, which is this one for each gun that has it.
     ("fire_mode", FIRE_AUTO, TRAINING): "#3937",
 }
@@ -141,6 +139,7 @@ def _open_observation() -> Any:
         own_lights=np.ones((*one, len(OWN_FIELDS)), np.float32),
         own_charge=np.ones(one, np.bool_),
         charge_reach=np.ones((*one, ROWS + 1), np.bool_),
+        can_prone=np.ones(one, np.bool_),
     )
 
 

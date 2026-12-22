@@ -33,6 +33,7 @@ HOST_ONLY = {
     "goal_area",
     "area_ids",
     "area_offset",
+    "cache_area",
     "gun_place",
     "skill_intent",
     "skill_aim_slot",
@@ -82,6 +83,8 @@ def _others(value: Any) -> list[Any]:
 
 def test_every_field_that_the_bot_knows_reaches_the_network_or_a_mask() -> None:
     obs = _full().observation()
+    # A bot reads the place of a weapon cache only while one stands.
+    obs = obs._replace(cache_stands=jnp.ones_like(obs.cache_stands))
     before = _read(obs)
     unread = set()
     for name in Observation._fields:

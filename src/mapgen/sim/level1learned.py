@@ -294,6 +294,7 @@ def flat_input(obs: Observation) -> Any:  # noqa: PLR0912, PLR0915
         parts += [
             own(obs.own_speed),
             own(obs.own_crouch),
+            own(obs.own_prone),
             own(obs.stance_changing),
             own(obs.weapon_lowered),
             own(jnp.minimum(jnp.asarray(obs.raise_in, f), STATE_SECONDS) / STATE_SECONDS),

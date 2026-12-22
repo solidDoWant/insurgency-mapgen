@@ -20,7 +20,7 @@ from mapgen.sim import level0env, weightmotion
 from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.hullfield import GRAVITY, PAD, HullField, build_field
-from mapgen.sim.jaxbatch import step_traces
+from mapgen.sim.jaxbatch import round_keys, step_traces
 from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.jaxmotor import (
     CROUCH_EYE_HEIGHT,
@@ -221,7 +221,7 @@ def test_a_write_to_the_callers_params_changes_neither_a_frozen_level0_nor_what_
 def test_an_order_reaches_the_motor_after_the_latency_on_average(latency: float) -> None:
     bots, steps = 4000, latency_steps(latency, 0.1)
     most = math.ceil(steps)
-    early = jnp.asarray(waits_less(1, (bots,), steps))
+    early = jnp.asarray(waits_less(round_keys(1, 0, 1), bots, steps)[0])
     queue: Any = jnp.zeros((bots, most), jnp.int32) if most else ()
     waited = np.full(bots, np.inf)
     for step in range(most + 1):
@@ -230,6 +230,13 @@ def test_an_order_reaches_the_motor_after_the_latency_on_average(latency: float)
         assert (np.asarray(out) == np.maximum(step + 1 - most + np.asarray(early), 0)).all()
         waited = np.where((np.asarray(out) > 0) & np.isinf(waited), step * 0.1, waited)
     assert waited.mean() == pytest.approx(latency, abs=0.003)
+
+
+def test_a_round_delays_its_orders_the_same_in_every_batch() -> None:
+    whole = waits_less(round_keys(1, 0, 40), 6, 0.6)
+    parts = [waits_less(round_keys(1, first, 8), 6, 0.6) for first in range(0, 40, 8)]
+    assert np.array_equal(whole, np.concatenate(parts))
+    assert not np.array_equal(whole[:8], whole[8:16])
 
 
 def test_an_order_takes_effect_after_the_queued_steps() -> None:
@@ -985,7 +992,7 @@ def _hook_part(env: Level1Env, name: str) -> Any:
 def test_an_order_first_moves_the_learner_after_the_order_latency(latency: float) -> None:
     moved, env = _first_moves(latency)
     steps = latency_steps(latency, 0.1)
-    early = waits_less(env.batch.seed, (moved.shape[0], len(env.batch.team)), steps)[:, : moved.shape[1]]
+    early = waits_less(env.batch.keys, len(env.batch.team), steps)[:, : moved.shape[1]]
     assert np.array_equal(moved, math.ceil(steps) - early)
     if latency == 0.0625:
         assert set(moved.ravel().tolist()) == {0, 1}

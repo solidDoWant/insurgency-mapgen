@@ -424,12 +424,14 @@ def latency_steps(latency: float, step: float) -> float:
     return float(round(steps)) if abs(steps - round(steps)) <= 1e-6 * max(steps, 1.0) else steps
 
 
-def waits_less(seed: int, shape: tuple[int, ...], steps: float) -> np.ndarray[Any, Any]:
-    """Which bots of `shape` wait one step less than `steps` rounded up, so that the mean over the bots is `steps`.
-    Drawn once for each bot and round: with one delay for all its orders, no order overtakes or skips another."""
+def waits_less(keys: np.ndarray[Any, np.dtype[np.uint32]], players: int, steps: float) -> np.ndarray[Any, Any]:
+    """Which bots wait one step less than `steps` rounded up (R x `players`), so that the mean over the bots is `steps`.
+    Drawn once for each bot and round: with one delay for all its orders, no order overtakes or skips another. The draw
+    of a round reads only its own key (`keys`, R x 2, `mapgen.sim.jaxbatch.round_keys`), so a round plays the same in
+    every batch."""
     share = math.ceil(steps) - steps
-    draws = np.random.default_rng(np.random.SeedSequence([seed, LATENCY_STREAM])).random(shape)
-    return np.asarray(draws < share)
+    streams = [np.random.SeedSequence([*(int(k) for k in key), LATENCY_STREAM]) for key in keys]
+    return np.stack([np.random.default_rng(stream).random(players) < share for stream in streams])
 
 
 def order_queue(order: Order, steps: int) -> Any:
@@ -577,8 +579,8 @@ def _order_of(intents: IntentArrays, pickup: tuple[Any, Any, Any] | None = None)
     `pickup` (the bot's `has_pickup`, `pickup_point` and `pickup_kind` leaves) gives one. With `pickup` given the
     order carries a `pickup_kind` leaf (-1 with no pickup); without, it has none. The order always carries a
     `move_next` leaf (-1 when level 1 names no area after `move_to`), a `switch_to` leaf (-1 when level 1 asks
-    for no other gun), a `bipod` and a `detonate` leaf (false when level 1 asks none), and a `fire_mode` leaf (the
-    weapon's own when level 1 names none)."""
+    for no other gun), a `bipod`, a `detonate` and a `prone` leaf (false when level 1 asks none), and a `fire_mode`
+    leaf (the weapon's own when level 1 names none)."""
     has, point, kind = pickup if pickup is not None else (jnp.bool_(False), jnp.zeros(3, jnp.float32), None)
     after = jnp.int32(-1) if intents.move_next is None else jnp.asarray(intents.move_next, jnp.int32)
     switch = (
@@ -596,10 +598,21 @@ def _order_of(intents: IntentArrays, pickup: tuple[Any, Any, Any] | None = None)
         if intents.detonate is None
         else jnp.asarray(intents.detonate, jnp.bool_)
     )
+    lies = (
+        jnp.zeros(jnp.shape(intents.fire), jnp.bool_)
+        if intents.prone is None
+        else jnp.asarray(intents.prone, jnp.bool_)
+    )
     mode = jnp.int32(FIRE_WEAPON) if intents.fire_mode is None else jnp.asarray(intents.fire_mode, jnp.int32)
     order = order_from_intents(
         intents._replace(
-            urgency=None, move_next=after, switch_to=switch, bipod=bipod_down, fire_mode=mode, detonate=detonate
+            urgency=None,
+            move_next=after,
+            switch_to=switch,
+            bipod=bipod_down,
+            fire_mode=mode,
+            detonate=detonate,
+            prone=lies,
         ),
         primitive_hold=jnp.where(
             intents.primitive == NO_PRIMITIVE,
@@ -855,7 +868,7 @@ class Level0Hook:
             "queue": _stack(one_queue, rounds, learned),
             # The scripted bots' intents on their way: they wait the learners' order latency too.
             "script_queue": _stack(self._script_queue(), rounds, len(players) - learned),
-            "early": waits_less(batch.seed, (rounds, len(players)), self.latency),
+            "early": waits_less(batch.keys, len(players), self.latency),
             "velocity": np.zeros((rounds, len(players), 3), np.float32),
             # The scripted bots' stuck guards (`mapgen.sim.stuckguard`).
             "guard": jax.tree.map(np.asarray, guard_state(rounds, len(players) - learned)),
