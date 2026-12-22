@@ -47,7 +47,7 @@ from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.league import INITIAL_POLICY_NAME as INITIAL_NAME
 from mapgen.sim.league import League, LeagueConfig
 from mapgen.sim.level1areanet import AreaNet, head_on
-from mapgen.sim.level1cache import attacks_cache, cache_round
+from mapgen.sim.level1cache import attacks_cache, cache_round, is_cache_stage
 from mapgen.sim.level1concentration import Concentration
 from mapgen.sim.level1env import (
     LEARNER_TEAM,
@@ -68,6 +68,7 @@ from mapgen.sim.level1exam import (
     give_orders,
     group_inputs,
     live_arguments,
+    opponent_policy,
     scripted_benchmark,
     skill_knobs,
     task_done,
@@ -208,6 +209,9 @@ class Level1TrainConfig:
     # The share of the setups that have another goal than a cache in which the bots have a place for a new kit, and some
     # start with little ammunition (`mapgen.sim.level1supply`), in a combat run with the contract on. A model choice.
     supply_share: float = 0.1
+    # The share of the setups of a stage with a cache in every round where nobody guards it, so that a policy learns to
+    # destroy a cache before it learns to do so under fire. A model choice.
+    unguarded_share: float = 0.25
     rewards: Rewards = field(default_factory=Rewards)
     league: LeagueConfig = field(default_factory=LeagueConfig)
 
@@ -226,6 +230,8 @@ class Level1TrainConfig:
             raise Level1InputError("critic_warmup_iterations, _patience and _min_gain must be above 0")
         if not 0.0 <= self.supply_share <= 1.0:
             raise Level1InputError("supply_share must be in [0, 1]")
+        if not 0.0 <= self.unguarded_share <= 1.0:
+            raise Level1InputError("unguarded_share must be in [0, 1]")
 
 
 class Step(NamedTuple):
@@ -499,9 +505,9 @@ def play_recorded(  # noqa: PLR0917
     give_orders(env, tasks, seed)
     seat = OPPONENT_TEAM if swapped else LEARNER_TEAM
     if swapped:
-        enemy, own = other(env, tasks[0]), learner(env, tasks[1])
+        enemy, own = opponent_policy(env, tasks[0], other), learner(env, tasks[1])
     else:
-        own, enemy = learner(env, tasks[0]), other(env, tasks[1])
+        own, enemy = learner(env, tasks[0]), opponent_policy(env, tasks[1], other)
     outcome = Outcome(env, *tasks)
     reward: list[np.ndarray[Any, Any]] = []
     live: list[np.ndarray[Any, Any]] = []
@@ -1103,8 +1109,8 @@ def initial_params(  # noqa: PLR0917
     """The weights a run starts from, and the league's reference member: `net`'s initialization under `seed`, with the
     input shapes read from the first observation of the first region. Deterministic in its arguments."""
     sim_map, tasks, gseed = group_inputs(regions, level1, 0, seed + 1)
-    config = replace(level1, opponents="goals")
-    env = Level1Env(sim_map, config, gseed, explosive_tables=tables_for(sim_map), **live_arguments(level0, sim_map))
+    round_map, config = cache_round(sim_map, replace(level1, opponents="goals"), tasks)
+    env = Level1Env(round_map, config, gseed, explosive_tables=tables_for(sim_map), **live_arguments(level0, sim_map))
     give_orders(env, tasks, gseed)
     obs = env.observation(LEARNER_TEAM)
     return net.init(
@@ -1317,6 +1323,7 @@ def train(
             play_pairs=trainer.play_pairs if pool is not None else None,
             cache_share=config.cache_share if level1.heads and level1.stage.features.explosives.frag else 0.0,
             supply_share=config.supply_share if level1.combat and level1.contract else 0.0,
+            unguarded_share=config.unguarded_share if is_cache_stage(level1) else 0.0,
         )
     finally:
         if pool is not None:

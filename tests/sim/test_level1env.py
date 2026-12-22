@@ -93,7 +93,12 @@ def _run(index: int, seed: int = 3) -> bytes:
     return b"".join(np.asarray(leaf).tobytes() for leaf in (*obs, env.batch.positions))
 
 
-@pytest.mark.parametrize("index", range(len(LEVEL1)))
+# The stages whose goals are areas. The one with a weapon cache plays only a map that has one
+# (`mapgen.sim.level1cache.cache_round`).
+AREA_STAGES = [i for i, s in enumerate(LEVEL1) if s.stage.features.objectives == "none"]
+
+
+@pytest.mark.parametrize("index", AREA_STAGES)
 def test_a_short_run_of_each_stage_gives_the_same_bytes_twice(index: int) -> None:
     assert _run(index) == _run(index)
 

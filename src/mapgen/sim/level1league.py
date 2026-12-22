@@ -111,16 +111,21 @@ def _draw_pairs(  # noqa: PLR0917
     settings: GameSettings,
     cache_share: float = 0.0,
     supply_share: float = 0.0,
+    unguarded_share: float = 0.0,
 ) -> list[Pair]:
     pairs: list[Pair] = []
     for k in range(episodes_per_iteration // 2):
         # The setup is the pair's: the episode number counts pairs.
         episode = iteration * (episodes_per_iteration // 2) + k
-        sim_map, tasks, group_seed = group_inputs(regions, config, episode, seed, cache_share, supply_share)
+        sim_map, tasks, group_seed = group_inputs(
+            regions, config, episode, seed, cache_share, supply_share, unguarded_share=unguarded_share
+        )
         learners, opponents = config.team_sizes()
         knobs = (*skill_knobs("mid", learners, group_seed), *skill_knobs("mid", opponents, group_seed + 1))
         region = next(i for i, r in enumerate(regions) if r is sim_map)
-        pairs.append(Pair(episode, league.opponent(episode), region, tasks, Level1Episode(knobs, settings), group_seed))
+        # Nobody plays against an attack on an unguarded cache, so it says nothing about a member of the league.
+        opponent = league.opponent(episode) if tasks[1].guarded else SELF_PLAY
+        pairs.append(Pair(episode, opponent, region, tasks, Level1Episode(knobs, settings), group_seed))
     return pairs
 
 
@@ -166,6 +171,7 @@ def run_league_training(  # noqa: PLR0917
     play_pairs: PlayPairs | None = None,
     cache_share: float = 0.0,
     supply_share: float = 0.0,
+    unguarded_share: float = 0.0,
 ) -> list[EpisodeResult]:
     """Play the training episodes of `iterations` iterations against the league; write `exams/league.json`.
 
@@ -184,7 +190,8 @@ def run_league_training(  # noqa: PLR0917
     The setups and opponents of an iteration are drawn before any game is played (the league changes only between
     iterations). With `play_pairs` the iteration's games are played by that function, in one call, and `play` is not
     used; the results are the serial ones. `cache_share` is the share of the setups whose goal is a weapon cache
-    and `supply_share` that of the others that have a supply place (`level1exam.group_inputs`)."""
+    and `supply_share` that of the others that have a supply place. `unguarded_share` is the share of the cache games of
+    a stage with a cache in which nobody guards it (`level1exam.group_inputs`)."""
     if iterations < 1 or episodes_per_iteration < 1 or checkpoint_every < 1:
         raise LeagueError("iterations, episodes_per_iteration and checkpoint_every must each be at least 1")
     if episodes_per_iteration % 2:
@@ -203,7 +210,16 @@ def run_league_training(  # noqa: PLR0917
         points: dict[str, float] = {}
         games: dict[str, int] = {}
         pairs = _draw_pairs(
-            league, regions, config, iteration, episodes_per_iteration, seed, settings, cache_share, supply_share
+            league,
+            regions,
+            config,
+            iteration,
+            episodes_per_iteration,
+            seed,
+            settings,
+            cache_share,
+            supply_share,
+            unguarded_share,
         )
         if play_pairs is not None:
             played = play_pairs(iteration, params, pairs)

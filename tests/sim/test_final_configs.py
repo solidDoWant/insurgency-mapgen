@@ -14,7 +14,7 @@ import pytest
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives, level1run
-from mapgen.sim.curriculum import LEVEL1
+from mapgen.sim.curriculum import LEVEL1, LEVEL1_CACHE
 from mapgen.sim.curriculum_run import environments
 from mapgen.sim.level1run import settings_of, stage_mappings
 from mapgen.sim.level1trainer import Level1TrainConfig, train
@@ -58,7 +58,8 @@ def test_the_level1_run_goes_through_the_curriculum_and_fills_every_player_row()
     level1 = read_config(TRAINER / "level1.yaml").level1
     configs = [settings_of(m)[0] for m in stage_mappings(level1)]
     # `read_config` has checked that each stage can take over the network of the one before it.
-    assert [c.stage for c in configs] == [d.stage for d in LEVEL1]
+    # The stage that is all about a weapon cache is no part of the chain: its end is not the policy that level 2 leads.
+    assert [c.stage for c in configs] == [d.stage for d in LEVEL1 if d is not LEVEL1_CACHE]
     team, enemies = configs[-1].team_sizes()
     assert team - 1 >= configs[-1].player_slots > 0
     assert enemies >= configs[-1].player_slots
@@ -119,7 +120,8 @@ def test_the_bots_of_every_level1_and_level2_stage_raise_their_sights(tmp_path: 
     maps = {"level2_train_maps": ("a.bsp",), "level2_holdout_maps": ("b.bsp",)}
     config = read_config(TRAINER / "level2.yaml").model_copy(update=maps)
     level2 = [Level2Environment(config, tmp_path, index).env for index in range(len(LEVEL2))]
-    assert [c.sights for c in (*level1, *level2)] == [True] * (len(LEVEL1) + len(LEVEL2))
+    assert len(level1) == sum(d is not LEVEL1_CACHE for d in LEVEL1)
+    assert [c.sights for c in (*level1, *level2)] == [True] * (len(level1) + len(LEVEL2))
 
 
 @pytest.mark.parametrize("level2", [{"kit_stats": "yes"}, {"kit_stats": 1}, {"kit_stat": True}])

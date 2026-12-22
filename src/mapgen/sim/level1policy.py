@@ -23,13 +23,22 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.cacheattack import CachePlan, cache_plan, cache_reach, resupply_areas
 from mapgen.sim.jaxskills import FALL_BACK, FOLLOW_ROUTE, HOLD_ANGLE, MOVE_TO
 from mapgen.sim.kitreport import REPORTED_KINDS
-from mapgen.sim.level1env import ROUTE_WIDTH, SCRIPTED_URGENCY, Action, Level1Env, Level1EnvError, Observation
+from mapgen.sim.level1env import (
+    ROUTE_WIDTH,
+    SCRIPTED_URGENCY,
+    Action,
+    Level1Env,
+    Level1EnvError,
+    Observation,
+    no_action,
+)
 from mapgen.sim.level1heads import orders_from_choices, scripted_choices
 from mapgen.sim.level1order import GOALS
 from mapgen.sim.ordercontract import GOAL_HOLD, GOAL_LEAVE, GOAL_MOVE, GOAL_NAMES, GOAL_TAKE
@@ -42,6 +51,22 @@ _SKILL_OF_GOAL = {GOAL_MOVE: MOVE_TO, GOAL_TAKE: FOLLOW_ROUTE, GOAL_HOLD: HOLD_A
 THROW_WAIT = 7.0
 
 Level1Policy = Callable[[Observation], Action]
+
+
+class IdleLevel1Policy:
+    """Every bot stands where it is and does nothing. Its orders are active, so the scripted skills do not shoot for it:
+    the config needs `Level1Config.heads`."""
+
+    def __init__(self, env: Level1Env) -> None:
+        if not env.config.heads:
+            raise Level1EnvError("a bot that does nothing needs Level1Config.heads: only an order holds its fire")
+        self._urgency = env.config.urgency
+
+    def __call__(self, obs: Observation) -> Action:
+        shape = np.asarray(obs.alive).shape
+        idle = no_action(shape[1], self._urgency, heads=True)
+        idle = idle._replace(orders=idle.orders._replace(active=jnp.ones(shape[1], jnp.bool_)))
+        return jax.tree.map(lambda x: jnp.broadcast_to(x, (*shape, *x.shape[1:])), idle)
 
 
 def middle_area(env: Level1Env) -> int:

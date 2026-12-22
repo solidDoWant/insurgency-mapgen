@@ -33,7 +33,9 @@ The pass rules (`pass_rules` lists them with the numbers; none depends on a name
    urgency 1 makes more progress than urgency 0, and urgency 1 does not refuse the goal;
 9. with the contract switch on, the three rules of the route-choice cell (`mapgen.sim.level1route`): the bot takes a
    drop that costs no health, walks round a drop that costs health unless its order names the drop, and takes the
-   drop when ordered.
+   drop when ordered;
+10. in a stage with a weapon cache, the three rules of the cache cell (`mapgen.sim.level1cacheexam`): the policy
+   destroys an unguarded and a guarded cache at least as often as the benchmark, and keeps its own at least as often.
 
 Every seed is fixed, so the same policies give the same bytes.
 """
@@ -63,7 +65,7 @@ from mapgen.sim.hullfield import HullField
 from mapgen.sim.inferbench import DEFAULT_BUDGET_MS
 from mapgen.sim.kit_draw import EXAM_BUDGETS
 from mapgen.sim.level1blast import NOT_MEASURED, BlastTally
-from mapgen.sim.level1cache import attacks_cache, cache_round, cache_sites
+from mapgen.sim.level1cache import area_rounds, attacks_cache, cache_round, cache_sites, is_cache_stage, with_sites
 from mapgen.sim.level1concentration import NOT_APPLICABLE, Concentration
 from mapgen.sim.level1env import (
     KNOB_NAMES,
@@ -79,14 +81,14 @@ from mapgen.sim.level1env import (
 )
 from mapgen.sim.level1observations import Counts, Recorder, count_round, observations
 from mapgen.sim.level1order import URGENCY_STREAM, GoalOrder
-from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
+from mapgen.sim.level1policy import IdleLevel1Policy, Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.map import SimMap
 from mapgen.sim.settings import SETTING_RANGES, GameSettings, Level0Knobs
 from mapgen.sim.sight import require_walls
 from mapgen.workerpool import worker_pool
 
 SCHEMA_NAME: Final = "level1_exam"
-SCHEMA_VERSION: Final = 10
+SCHEMA_VERSION: Final = 11
 RESULTS_NAME: Final = "level1_exam.json"
 EXAM_SEED: Final = 20261
 INITIAL_POLICY_NAME: Final = "initial_policy"
@@ -124,6 +126,8 @@ KITS_KEY: Final = "kits"
 STOCK_KEY: Final = "stock_bots"
 # The supply points of every other game of the exam: what checkpoint gives a player.
 EXAM_BUDGET: Final = max(EXAM_BUDGETS)
+# The report key of the attack on a weapon cache (`mapgen.sim.level1cacheexam`), present only in a stage with one.
+CACHE_KEY: Final = "weapon_cache"
 # The knob ends that are the worst and the best of the training range.
 _WORST: Final = {"reaction_time": 1, "aim_spread": 1, "tracking_lag": 1, "turn_rate": 0}
 
@@ -152,6 +156,8 @@ class Task:
     cache: bool = False
     # The area lies in the zone where the first side gets new kits (`mapgen.sim.level1supply`).
     supply: bool = False
+    # Off: the bots that `hold` the cache stand still and do nothing, unless they are the learner's.
+    guarded: bool = True
 
 
 def task_order(task: Task, seed: int, side: int) -> GoalOrder:
@@ -381,7 +387,14 @@ def play_setup(  # noqa: PLR0917
     goals change sides.
 
     Scoring one round under both goal orders is valid only because the scripted benchmark ignores `task.kind`
-    and reads only `task.area`. If the benchmark ever reads the goal, simulate the setup once per goal order."""
+    and reads only `task.area`. On a weapon cache it reads the goal (one side attacks), so that setup is simulated once
+    per goal order."""
+    if tasks[0].cache:
+        first, second = (
+            _simulate(sim_map, config, policy, policy, goals, episode, seed, tables, None, False)
+            for goals in (tasks, (tasks[1], tasks[0]))
+        )
+        return first.scores()[0], second.scores()[0]
     outcome = _simulate(sim_map, config, policy, policy, tasks, episode, seed, tables, None, False)
     return outcome.scores(tasks)[0], outcome.scores((tasks[1], tasks[0]))[0]
 
@@ -408,6 +421,12 @@ def live_arguments(level0: LiveLevel0 | None, sim_map: SimMap) -> dict[str, Any]
     field = level0.hull_field_for(sim_map)
     require_walls(sim_map, field)
     return {"level0": level0.plug, "hull_field": field, "rays": level0.rays}
+
+
+def opponent_policy(env: Level1Env, task: Task, other: PolicyFactory) -> Level1Policy:
+    """The policy of the learner's opponent: `other`, or one that does nothing where the task leaves the cache
+    unguarded."""
+    return other(env, task) if task.guarded else IdleLevel1Policy(env)
 
 
 def _simulate(  # noqa: PLR0917
@@ -444,8 +463,10 @@ def _simulate(  # noqa: PLR0917
         **live_arguments(level0, sim_map),
     )
     give_orders(env, tasks, seed)
-    first, second = (other, learner) if swapped else (learner, other)
-    own, enemy = first(env, tasks[0]), second(env, tasks[1])
+    if swapped:
+        own, enemy = opponent_policy(env, tasks[0], other), learner(env, tasks[1])
+    else:
+        own, enemy = learner(env, tasks[0]), opponent_policy(env, tasks[1], other)
     outcome = Outcome(env, *tasks)
     if blasts is not None:
         env.blast_watch = blasts.watch(env, OPPONENT_TEAM if swapped else LEARNER_TEAM)
@@ -481,12 +502,21 @@ def group_inputs(  # noqa: PLR0917
     seed: int,
     cache_share: float = 0.0,
     supply_share: float = 0.0,
+    *,
+    unguarded_share: float = 0.0,
 ) -> tuple[SimMap, tuple[Task, Task], int]:
     """The region, the goals of the two teams and the seed of the game `group`. With the chance `cache_share` the goal
     is a weapon cache in a place that an attacker can throw at (`cache_sites`), if the region has one; the draws of the
     other games stay the same. The first team attacks it: training plays each game with the learner on either side.
     With the chance `supply_share` a game with another goal has a supply place in the goal's area instead: the first
-    team must move there and the other one keeps it out (`mapgen.sim.level1supply`)."""
+    team must move there and the other one keeps it out (`mapgen.sim.level1supply`).
+
+    In a stage with a cache every game is about one, in the regions that have a place for it. With the chance
+    `unguarded_share` nobody defends it (`Task.guarded`)."""
+    if is_cache_stage(config):
+        cache_share, regions = 1.0, with_sites(regions)
+        if not regions:
+            raise ExamError("the stage plays a weapon cache, and no region has a place that one can be thrown at from")
     sim_map = regions[group % len(regions)]
     rng = np.random.default_rng(np.random.SeedSequence([seed, 3, group]))
     area = int(rng.choice(sorted(a.id for a in sim_map.areas)))
@@ -497,7 +527,8 @@ def group_inputs(  # noqa: PLR0917
     draw = np.random.default_rng(np.random.SeedSequence([seed, CACHE_STREAM, group]))
     if draw.uniform() < cache_share and (sites := cache_sites(sim_map)):
         site = int(draw.choice(sites))
-        tasks = (Task("take", site, urgency, cache=True), Task("hold", site, urgency, cache=True))
+        guarded = draw.uniform() >= unguarded_share
+        tasks = (Task("take", site, urgency, cache=True), Task("hold", site, urgency, cache=True, guarded=guarded))
     elif np.random.default_rng(np.random.SeedSequence([seed, SUPPLY_STREAM, group])).uniform() < supply_share:
         tasks = (Task("move", area, urgency, supply=True), Task("hold", area, urgency, supply=True))
     return sim_map, tasks, game_seed
@@ -791,7 +822,7 @@ def setup_balance(
     """
     rounds = config.rounds
     groups = len(GOALS) * max(1, math.ceil(games / (rounds * len(GOALS))))
-    ordered = sorted(regions, key=lambda m: m.map_name)
+    ordered = sorted(with_sites(regions) if is_cache_stage(config) else regions, key=lambda m: m.map_name)
     total = groups * len(ordered)
     ticker = startup.Ticker("setup balance groups played")
     results: Iterator[tuple[str, dict[str, float]]]
@@ -816,6 +847,7 @@ def setup_balance(
         balance[region.map_name] = {
             pair: {**{k: v / sum(cell.values()) for k, v in cell.items()}, "rounds": sum(cell.values()) / 2}
             for pair, cell in counts.items()
+            if sum(cell.values())  # a stage with a cache plays only `take vs hold`
         }
     return balance
 
@@ -1016,6 +1048,8 @@ def pass_rules(report: Mapping[str, Any], budget_ms: float) -> dict[str, bool]:
             for k, v in sweep["points"].items()
         ),
         "within_inference_budget": report["inference"]["p99_ms"] < budget_ms,
+        # In a stage with a weapon cache: the rules of its cell (`mapgen.sim.level1cacheexam`).
+        **report.get(CACHE_KEY, {}).get("rules", {}),
         # With the contract switch: the rules of the "progress under fire" cell (`mapgen.sim.level1progress`).
         **report.get(PROGRESS_KEY, {}).get("rules", {}),
         # With the contract switch: the rules of the route-choice cell (`mapgen.sim.level1route`).
@@ -1167,11 +1201,11 @@ def run(
                 tables_for=tables_for,
                 level0=level0,
             )
-        progress = route = utility = pickups = None
-        if config.contract:
-            from mapgen.sim.level1progress import progress_under_fire  # noqa: PLC0415 (it imports this module)
+        cache = None
+        if is_cache_stage(config):
+            from mapgen.sim.level1cacheexam import cache_attack  # noqa: PLC0415 (it imports this module)
 
-            progress = progress_under_fire(
+            cache = cache_attack(
                 policy,
                 regions,
                 config,
@@ -1180,19 +1214,36 @@ def run(
                 seed=seed,
                 benchmark=benchmark,
                 tables_for=tables_for,
+                level0=level0,
+            )
+        progress = route = utility = pickups = None
+        if config.contract:
+            # The goals of these cells are areas, in every stage.
+            areas = area_rounds(config)
+            from mapgen.sim.level1progress import progress_under_fire  # noqa: PLC0415 (it imports this module)
+
+            progress = progress_under_fire(
+                policy,
+                regions,
+                areas,
+                settings=centre,
+                games=episodes,
+                seed=seed,
+                benchmark=benchmark,
+                tables_for=tables_for,
             )
             from mapgen.sim.level1route import route_choice  # noqa: PLC0415 (it imports this module)
 
-            route = route_choice(policy, config, settings=centre, games=episodes, seed=seed)
+            route = route_choice(policy, areas, settings=centre, games=episodes, seed=seed)
             from mapgen.sim.level1utility import utility_orders  # noqa: PLC0415 (it imports this module)
 
             utility = utility_orders(
-                policy, regions, config, settings=centre, games=episodes, seed=seed, tables_for=tables_for
+                policy, regions, areas, settings=centre, games=episodes, seed=seed, tables_for=tables_for
             )
             from mapgen.sim.level1pickup import repeated_pickups  # noqa: PLC0415 (it imports this module)
 
             pickups = repeated_pickups(
-                policy, regions, config, settings=centre, games=episodes, seed=seed, tables_for=tables_for
+                policy, regions, areas, settings=centre, games=episodes, seed=seed, tables_for=tables_for
             )
     except Level1EnvError as error:
         raise ExamError(str(error)) from error
@@ -1230,6 +1281,7 @@ def run(
         "elo": {k: round(v, 3) for k, v in sorted(ratings.items())},
         "inference": {"p99_ms": inference_p99_ms, "budget_ms": budget_ms},
         **({KITS_KEY: kits} if kits is not None else {}),
+        **({CACHE_KEY: cache} if cache is not None else {}),
         **({PROGRESS_KEY: progress} if progress is not None else {}),
         **({ROUTE_KEY: route} if route is not None else {}),
         # With the contract switch, information only: no pass rule reads it (`mapgen.sim.level1utility`).

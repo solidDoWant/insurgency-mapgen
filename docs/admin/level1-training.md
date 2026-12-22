@@ -39,6 +39,7 @@ These keys have these meanings:
 - `position_noise`, `health_noise`, `voice_lines` and `team_skills` under `level1:` set how well the bots see, hear and are told. By default, the bots see exact enemy positions and hear no voice lines. They hear about half of their teammates' calls that an enemy is in sight, each 0 to 3 s late. The [developer page](../dev/sim-trainer.md#running-it-from-a-config) lists the values. For example, `health_noise: null` turns off the flash that a player sees when it is hit.
 - `level1.cache_share` is the share of the training setups whose goal is a weapon cache instead of an area (default 0.25). It works only with `heads: true` and a stage with frags; without them every goal is an area. The value 0 turns these rounds off.
 - `level1.supply_share` is the share of the other training setups in which each side has a place for a new kit (default 0.1). It works only with `combat` and `contract` on. The value 0 turns these rounds off.
+- `level1.unguarded_share` is the share of the setups of the stage `level1-5-weapon-cache` where nobody guards the cache while the learner attacks it (default 0.25). In that stage every setup has a cache, and `cache_share` does nothing. The stage needs `heads: true`, and at least one region where an attacker can throw at a cache from a distance.
 - `league.pool_size` is the number of past checkpoints that the league keeps on the GPU.
 
 ## No warm start

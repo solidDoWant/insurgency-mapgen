@@ -133,6 +133,8 @@ def setup_inputs(
     count, modulo the goal orders, so each region plays every goal order in turn. The area, the urgency and the seed
     are those of `level1exam.group_inputs`."""
     sim_map, tasks, game_seed = group_inputs(regions, config, group, seed)
+    if tasks[0].cache:
+        return sim_map, tasks, game_seed
     first, second = GOALS[(group // len(regions)) % len(GOALS)]
     return sim_map, (replace(tasks[0], kind=first), replace(tasks[1], kind=second)), game_seed
 
