@@ -275,7 +275,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 ## Measured, not checked
 
-11 rows come from the engine or a measurement and have no engine check:
+10 rows come from the engine or a measurement and have no engine check:
 
 - `sight.plants`
 - `sight.view_brushes`
