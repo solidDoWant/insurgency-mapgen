@@ -17,7 +17,7 @@ from typing import Final
 from mapgen.hashing import code_only
 
 # Walking, running, jumping, crouching, stairs and slopes.
-MOVEMENT_VERSION: Final = 43
+MOVEMENT_VERSION: Final = 44
 # The gun's fire rate, magazine, reload and ammunition rules.
 GUN_VERSION: Final = 51
 # Recoil, aim punch (and whose bullets follow it) and weapon spread.
@@ -40,6 +40,7 @@ MODEL_SOURCES: Final = {
         "jaxmotor.py",
         "movement.py",
         "stamina.py",
+        "water.py",
         "kinematics.py",
         "../../../tests/fixtures/engine_golden.json",
     ),

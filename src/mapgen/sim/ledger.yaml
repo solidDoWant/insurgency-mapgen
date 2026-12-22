@@ -709,14 +709,23 @@ rows:
     used_by: [level0]
     owner: "#50: signed as later, with the map features"
   - id: move.water
-    rule: "Deep water slows a player, and a player under water runs out of air."
+    rule: "Water slows a player by its depth over the feet, and keeps them from going prone."
     source: not_modelled
-    value: "no water. The server library was not read for it. Weather and water are planned on #3964."
+    value: "the motors play no water yet. A map file holds the water, and the walk times between areas take the slower speed (`mapgen.sim.water`: 0.72 of a run from 12 units over the feet, a walk from 42)."
     implemented_at: []
     engine_check: none
     parity_case: none
     used_by: [level0]
     owner: "#4505: the owner wants it played (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
+  - id: move.drowning
+    rule: "A player with the eyes under water cannot fire, and drowns when the air runs out."
+    source: not_modelled
+    value: "no drowning. Static read: after 12 s with the eyes under water without a break a player loses 2 health a second, and up to 5 later. On the 13 checkpoint maps a standing player's eyes are under water in 2 nav areas, both on heights. A crouched player's are in 46 areas of buhriz, heights and market. Nobody has a reason to crouch there for 12 s."
+    implemented_at: []
+    engine_check: none
+    parity_case: not_modelled
+    used_by: [level0]
+    owner: "#4505: left out for the reason in the value. This is an agent's decision of 2026-12-22, not the owner's"
   # Death, objectives and round flow.
   - id: round.cache_destroy
     rule: An attacker must stay at a cache for a fixed time to destroy it. With no attacker there, the time restarts.

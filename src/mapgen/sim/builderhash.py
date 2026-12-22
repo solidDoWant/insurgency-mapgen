@@ -46,6 +46,7 @@ BUILDER_MODULES: Final = (
     "mapgen.sim.map",
     "mapgen.sim.movement",
     "mapgen.sim.reach",
+    "mapgen.sim.water",
 )
 
 
@@ -60,7 +61,7 @@ def builder_hash(text: Callable[[str], bytes] = module_text) -> str:
     digest = hashlib.sha256()
     for name in BUILDER_MODULES:
         digest.update(f"{name}\n{hashlib.sha256(code_only(text(name))).hexdigest()}\n".encode())
-    digest.update(repr((movement.RUN_SPEED, movement.CROUCH_RUN_SPEED)).encode())
+    digest.update(repr((movement.RUN_SPEED, movement.CROUCH_RUN_SPEED, movement.WALK_SPEED)).encode())
     return digest.hexdigest()
 
 
