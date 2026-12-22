@@ -749,8 +749,8 @@ rows:
   - id: collision.clip
     rule: A `func_clip_vphysics` lets players and bullets through. A player clip blocks players and lets bullets through.
     source: measured
-    value: "found in the game. Player clip stops the hull at every level and never a view. Terrain flagged \"no hull collision\" (9088 faces on tell, 32 on embassy, none on the other 11 stock maps) stops a view and never the hull. At every level a round passes player clip and loses nothing, and such terrain stops or weakens it like a wall one cell (8 units) thick. The clip mark of the mesh also covers moving floors such as lifts, so a round passes those too: nobody measured that in the game. No measurement of a round against such terrain either."
-    implemented_at: [mapgen.sim.hullfield.mesh_triangles, mapgen.sim.roundfield.round_triangles]
+    value: "found in the game. Player clip stops the hull at every level and never a view. Terrain flagged \"no hull collision\" (9088 faces on tell, 32 on embassy, none on the other 11 stock maps) stops a view and never the hull. At every level a round passes player clip and loses nothing (`mapgen.sim.roundfield.round_triangles`), and such terrain stops or weakens it like a wall one cell (8 units) thick. The clip mark of the mesh also covers moving floors such as lifts, so a round passes those too: nobody measured that in the game. No measurement of a round against such terrain either."
+    implemented_at: [mapgen.sim.hullfield.mesh_triangles]
     engine_check: none
     parity_case: unguarded
     used_by: [level0, level1, level2]
