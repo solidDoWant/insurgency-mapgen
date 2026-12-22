@@ -82,6 +82,7 @@ from mapgen.sim import (
     deafness,
     drowning,
     fireperception,
+    foliage,
     jaxcache,
     jaxsuppression,
     level0recoil,
@@ -201,6 +202,7 @@ from mapgen.sim.sight import (
     ATTACK_CONE,
     IDLE_CONE,
     LOW_LIGHT_SEED,
+    PLANT_SEED,
     POINT_SEED,
     Fire,
     Flash,
@@ -215,6 +217,7 @@ from mapgen.sim.sight import (
     held_draws,
     in_cone,
     pair_sight,
+    plant_chance,
     smoke_hides,
 )
 from mapgen.sim.sightfield import CELL as SIGHT_CELL
@@ -1191,6 +1194,8 @@ class JaxBatch:
                 jnp.asarray(self.padded(np.asarray(bounds, np.float32), 0.0, (0,))),
             )
         self._sight_grid = None if hull_field is None else grid_of(hull_field)
+        # The plants and view brushes of the map (`mapgen.sim.foliage`).
+        self._veils = foliage.veils_of(hull_field)
         self._floor_lines: Callable[[Any, Any], Any] | None = None
         self._solid_grid = None if hull_field is None else solid_grid_of(hull_field)
         # What stops a blast (`mapgen.sim.jaxexplosives`).
@@ -1516,7 +1521,7 @@ class JaxBatch:
         """How the agents of this round see: their draws' key, who is a stock bot, and what darkness, glare and cover
         hide from the others."""
         noise, dark = self._noise, self.low_light
-        viewers = Viewers(key=s["sight_key"], stock=self._stock_viewers)
+        viewers = Viewers(key=s["sight_key"], stock=self._stock_viewers, veils=self._veils)
         glare = None if noise is None else noise.glare
         if noise is not None and noise.concealment is not None:
             still = jnp.where(s["holding"], 1.0, noise.concealment.moving_scale)
@@ -1661,12 +1666,12 @@ class JaxBatch:
 
     def point_sight(self, s: State, points: Any, areas: Any, tick: Any) -> Any:
         """A x S: the agents that see each of `points` (S x 3, in the areas `areas`) this tick, by the walls, the eye
-        line and the smoke that decide which players they see."""
+        line, the smoke and the plants that decide which players they see."""
         return self.through_smoke(s, points, self.no_wall(s, points, areas), tick)
 
     def through_smoke(self, s: State, points: Any, clear: Any, tick: Any) -> Any:
-        """A x S: `clear` (no wall is between each agent and each of `points`) for the living agents whom no smoke keeps
-        from seeing the point."""
+        """A x S: `clear` (no wall is between each agent and each of `points`) for the living agents whom neither smoke
+        nor a plant keeps from seeing the point."""
         smoke = self._obscurants(s, tick).smoke
         if smoke is not None:
             # Smoke is a solid ball to a stock bot, and our bots see into it by depth, as with players.
@@ -1676,6 +1681,12 @@ class JaxBatch:
             look = held_draws(viewers.key, POINT_SEED, clear.shape, tick)
             partly = look < cover_chance(eyes, points, tick, smoke, cover=viewers.cover)
             clear = clear & jnp.where(self._stock_viewers[:, None], ~solid, partly)
+        if self._veils is not None:
+            eyes, viewers = self._eyes(s), self._viewers(s)
+            depth = foliage.depth_in(self._veils, eyes, points)
+            veiled = foliage.hides_from_stock(self._veils, s["positions"], eyes, points, depth)
+            seen = held_draws(viewers.key, PLANT_SEED, clear.shape, tick) < plant_chance(depth, viewers.cover)
+            clear = clear & jnp.where(self._stock_viewers[:, None], ~veiled, seen)
         return clear & s["alive"][:, None]
 
     def _nothing_broken(self, rounds: int) -> State:

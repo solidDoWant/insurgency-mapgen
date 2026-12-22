@@ -17,8 +17,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import explosives, hullfield, level0env, level0guns, level0weapons, roundfield
+from mapgen.geometry.collision import BrushPlanes, CollisionMesh
+from mapgen.sim import explosives, foliage, hullfield, level0env, level0guns, level0weapons, roundfield
 from mapgen.sim import sight as sightrule
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import DEFAULT_SMOKE_LIFE_TICKS
@@ -1529,9 +1529,25 @@ BLACK = Darkness(full_light=300.0, miss_dark=1.0)
 DENSE_SMOKE = Concealment(miss_per_depth=10.0)
 FIRE_CENTRE: Point = (240.0, 150.0, 0.0)
 FIRE_RADIUS = 50.0
+# A plant and a view brush across the same open line, more than 250 units from the target.
+PLANT_RADIUS = 40.0
+VIEW_BRUSH = (np.concatenate([np.eye(3), -np.eye(3)]), np.array([280.0, 170.0, 100.0, -200.0, -130.0, 0.0]))
+DENSE_PLANT = Concealment(miss_per_depth=10.0)
 FOG = (100.0, 200.0, 1.0)  # start, end and density: nothing hidden before 100 units, everything from 200
 NEAR_TARGET: Point = (240.0, 80.0, 0.0)
 OBSCURANT_TICK = 1
+# The kinds that come from `mapgen.sim.foliage`: a plant for our bots and for the game's own, and a view brush.
+PLANT_KINDS = ("plant", "stock_plant", "stock_view_brush")
+
+
+def _veils(kind: str) -> foliage.Veils | None:
+    """The plant or the view brush of an obscurant case, as a world's sight field holds it."""
+    if kind == "stock_view_brush":
+        found = foliage.foliage_of(brushes=[BrushPlanes(*VIEW_BRUSH, np.ones(6, np.bool_))])
+    else:
+        found = foliage.foliage_of([[*SMOKE_CENTRE, PLANT_RADIUS, 1.0]])
+    veils = foliage.cut(found, (-1e4, -1e4, 1e4, 1e4))
+    return None if veils is None else foliage.Veils(*(jnp.asarray(x) for x in veils))
 
 
 def _obscured_pairs(kind: str) -> tuple[tuple[Point, Point], ...]:
@@ -1560,6 +1576,10 @@ def _obscurants(kind: str, xp: Any = jnp) -> sightrule.Obscurants:
         # stock bot the cloud is solid.
         viewers = sightrule.Viewers(stock=True) if kind == "stock_smoke" else sightrule.Viewers(cover=DENSE_SMOKE)
         return sightrule.Obscurants(smoke=smoke, viewers=viewers)
+    if kind in PLANT_KINDS:
+        return sightrule.Obscurants(
+            viewers=sightrule.Viewers(stock=kind != "plant", cover=DENSE_PLANT, veils=_veils(kind))
+        )
     if kind == "fire":
         fire = sightrule.Fire(
             xp.asarray([FIRE_CENTRE], xp.float32),
@@ -1611,6 +1631,10 @@ def _obscured_batch(batch: Any, kind: str) -> float:
         batch.smoke_radius, batch.smoke_life_ticks = SMOKE_RADIUS, DEFAULT_SMOKE_LIFE_TICKS
         extra["smoke_center"] = np.broadcast_to(np.asarray(SMOKE_CENTRE, np.float32), (rounds, 1, 3)).copy()
         extra["smoke_until"] = np.full((rounds, 1), OBSCURANT_TICK + DEFAULT_SMOKE_LIFE_TICKS // 2, np.int32)
+    elif kind in PLANT_KINDS:
+        batch._veils = _veils(kind)
+        batch._noise = PositionNoise(concealment=DENSE_PLANT)
+        batch._stock_viewers = jnp.full(agents, kind != "plant")
     elif kind == "fire":
         # One fire kind that is at its full radius from the tick it starts and burns for a long time.
         table = (np.array([1000], np.int32), *(np.array([v], np.float32) for v in (1e-6, FIRE_RADIUS, FIRE_RADIUS)))
