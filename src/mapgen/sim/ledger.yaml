@@ -734,7 +734,7 @@ rows:
     engine_check: tests/sim/test_footsteps.py::test_the_steps_have_the_volumes_and_pauses_of_the_game
     parity_case: unguarded
     used_by: [level1, level2]
-    switch: {level1: footsteps}
+    switch: {level1: footsteps, level2: recent_fire}
     owner: "#4727"
   - id: sound.voice_lines
     rule: A character makes sounds through the chat wheel and other triggers (callouts, reload and grenade shouts), and others hear them like other sounds.
