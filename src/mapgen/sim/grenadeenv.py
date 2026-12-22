@@ -418,14 +418,20 @@ def _reset(seed: int, config: Level0Config, geometries: npt.NDArray[np.integer[A
         if len(matches) == 0:
             raise GrenadeEnvError(f"no pair of areas on the maps has the geometry {GEOMETRIES[geometry]}")
         # Each episode takes its own candidates first; one with none takes the matches of the batch in turn.
-        for slot, row in enumerate(wanted):
-            own = matches[rows[matches] == row]
-            # A pair found for a grenade that flies differently says nothing about this one.
-            alike = (gravity[rows[matches]] == gravity[row]) & (speed[rows[matches]] == speed[row])
-            shared = matches[alike]
+        asked = rows[matches]
+        owners, first = np.unique(asked, return_index=True)
+        own = np.full(count, -1, np.int64)
+        own[owners] = matches[first]
+        chosen[wanted] = own[wanted]
+        left = np.flatnonzero(own[wanted] < 0)
+        # A pair found for a grenade that flies differently says nothing about this one.
+        flies = np.stack([gravity, speed], axis=1)
+        for way in np.unique(flies[wanted[left]], axis=0):
+            shared = matches[(flies[asked] == way).all(axis=1)]
             if len(shared) == 0:
                 raise GrenadeEnvError(f"no pair of areas on the maps has the geometry {GEOMETRIES[geometry]}")
-            chosen[row] = own[0] if len(own) else shared[slot % len(shared)]
+            slots = left[(flies[wanted[left]] == way).all(axis=1)]
+            chosen[wanted[slots]] = shared[slots % len(shared)]
     return Episode(
         grenade=kinds.astype(np.int64),
         geometry=geometries.astype(np.int64),
