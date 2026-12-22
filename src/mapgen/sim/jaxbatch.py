@@ -1895,6 +1895,7 @@ class JaxBatch:
             self._fog,
             self._noise,
             self.low_light,
+            self._clear_solids,
             tuple(np.asarray(self._stock_viewers).tolist()),
             tuple(statics),
             recorded,
@@ -4627,7 +4628,9 @@ class JaxPolicies:
         fire = self._perceive_fire(batch, core, own, sight=sight, key=key, tick=tick) if self.fire_perception else {}
         mates = self._watch_mates(batch, core, own, tick=tick) if self._mates_under_fire else {}
         shots = self._stock_shots(core, own, tick) if self._stock_teams else {}
-        own = {**own, **fire, **mates, **shots}
+        # The sight is for this tick alone: kept, it would change the shape of the state after the first tick.
+        hits = {name: value for name, value in mates.items() if name != "sight"}
+        own = {**own, **fire, **hits, **shots}
         if self._lights:
             core = {**core, **self._shine(batch, core, own, sight=sight, tick=tick)}
         area_fire = self._summarise_fire(batch, core, own, tick=tick) if self.recent_fire else {}
