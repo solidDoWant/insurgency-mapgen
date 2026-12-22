@@ -289,20 +289,54 @@ def test_how_the_bot_aims_and_where_it_walks_is_shown_and_never_judged_in_the_ai
     assert {r.metric for r in LEVEL0_AIM.rules}.isdisjoint(SHOWN_ONLY)
 
 
-def test_the_health_removed_is_a_rule_of_the_aim_stage_within_the_noise_of_the_exam() -> None:
-    def verdict(health: float) -> bool:
-        policy = {"health_removed_moving": health, "episodes_moving": 100.0}
-        scripted = {"health_removed_moving": 70.0, "episodes_moving": 100.0}
-        exam = {s: {"policy": policy, "scripted": scripted, "spread": {"health_removed_moving": 5.0}} for s in SPLITS}
-        results = LEVEL0_AIM.rule_results(exam, {s: {"policy": {}} for s in SPLITS})
-        result = next(r for r in results if r["metric"] == "health_removed_moving")
-        assert result["gate"] is True
-        assert result["status"] == "measured"
-        return bool(result["ok"])
+# What decides whether the aim stage passes: the health removed from each kind of target and at each range, the time an
+# ordered reload takes, and the return in training. Each is compared with the scripted bot.
+AIM_GATES = (
+    *(f"health_removed_{group}" for group in (*aimexam.KINDS, "close", "mid", "long")),
+    "reload_seconds",
+    "return",
+)
 
+
+def _aim_stage_passes(**learner: float) -> bool:
+    """Whether the aim stage passes a bot that does as well as the scripted one, but for the numbers in `learner`."""
+    scripted = {**dict.fromkeys(AIM_GATES, 70.0), "health_removed": 70.0}
+    counts = {f"episodes_{group}": 100.0 for group in (*aimexam.KINDS, "close", "mid", "long", "reload")}
+    exam = {
+        split: {
+            "policy": {**scripted, **counts, **learner},
+            "scripted": scripted,
+            "spread": {"health_removed_moving": 5.0},
+        }
+        for split in SPLITS
+    }
+    # It started from a bot that removed less health, so it has learned something.
+    return LEVEL0_AIM.passes(exam, {split: {"policy": {**scripted, "health_removed": 30.0}} for split in SPLITS})
+
+
+def test_the_rules_that_gate_the_aim_stage() -> None:
+    assert sorted(r.metric for r in LEVEL0_AIM.rules if r.gate) == sorted(AIM_GATES)
+    assert all(r.reference == "scripted" for r in LEVEL0_AIM.rules)
+    assert _aim_stage_passes()
+
+
+@pytest.mark.parametrize("metric", AIM_GATES)
+def test_a_bot_that_fails_one_rule_of_the_aim_stage_fails_its_exam(metric: str) -> None:
+    worse = 80.0 if metric == "reload_seconds" else 60.0
+    assert not _aim_stage_passes(**{metric: worse})
+
+
+def test_a_bot_that_aims_well_and_never_hits_fails_the_aim_stage() -> None:
+    aims_well = {"fire_on_target": 1.0, "path_error": 0.0, **{f"reach_rate_{r}": 1.0 for r in ("close", "mid", "long")}}
+    removes_nothing = {m: 0.0 for m in ("health_removed", *AIM_GATES) if m.startswith("health_removed")}
+    assert _aim_stage_passes(**aims_well)
+    assert not _aim_stage_passes(**aims_well, **removes_nothing)
+
+
+def test_a_shortfall_inside_the_noise_of_the_exam_passes_the_aim_stage() -> None:
     # Exactly the exam's spread below the scripted bot passes, and one point more fails.
-    assert verdict(65.0)
-    assert not verdict(64.0)
+    assert _aim_stage_passes(health_removed_moving=65.0)
+    assert not _aim_stage_passes(health_removed_moving=64.0)
 
 
 def _shots_trace(
