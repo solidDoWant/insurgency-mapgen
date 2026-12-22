@@ -4409,6 +4409,13 @@ _MATES = "teammates."
 _AREA_FIRE = "area_fire."
 # How often a team's bots were sent to an area without a row in the walk table, in `JaxPolicies`'s own state.
 IGNORED_GOALS: Final = "ignored_goals"
+# The same for the rounds that passed close to its players and for the enemy steps they heard.
+_AREA_PASS = "area_pass."
+_AREA_STEP = "area_step."
+# What an enemy whose steps were heard adds to its area, once per this many seconds, where a shot adds 1: fire matters
+# more. Both are choices.
+_STEP_AMOUNT = 0.2
+_STEP_WINDOW = 1.0
 
 
 class JaxPolicies:
@@ -4729,7 +4736,9 @@ class JaxPolicies:
         if not self.recent_fire:
             return {}
         empty = np.asarray(fireperception.empty_area_fire(len(batch.geometry.ids)))
-        return {f"{_AREA_FIRE}{team}": np.broadcast_to(empty, (rounds, *empty.shape)).copy() for team in self._players}
+        kinds = [_AREA_FIRE, _AREA_PASS] + ([_AREA_STEP] if self.footsteps else [])
+        names = [f"{kind}{team}" for kind in kinds for team in self._players]
+        return {name: np.broadcast_to(empty, (rounds, *empty.shape)).copy() for name in names}
 
     def _mates_state(self, batch: JaxBatch, rounds: int) -> State:
         """Each team's empty buffers of seen teammate hits; none where teammates under fire are not observed."""
@@ -5104,7 +5113,9 @@ class JaxPolicies:
             yaw = stand_in_yaw(jnp, own[f"{_FIRE}view_yaw"], own[f"{_FIRE}view_from"], positions, sight)
         yaw = driven_yaw(jnp, core.get("view"), yaw)
         fired, line = core["fired_at"] >= 0, core["shot_tracer"]
-        shots = fireperception.shots_of(fired, positions, core["shot_end"], core["shot_db"], line)
+        aimed = positions[jnp.maximum(core["fired_at"], 0)] - positions
+        past = positions + LONGEST_SHOT * aimed / jnp.maximum(jnp.linalg.norm(aimed, axis=-1, keepdims=True), 1.0)
+        shots = fireperception.shots_of(fired, positions, core["shot_end"], core["shot_db"], line, past=past)
         ends = core["shot_end"]
         end = fireperception.nearest_area(ends, batch._centers)
         seen_from = batch.point_sight(core, shots.impact, end, tick)
@@ -5313,7 +5324,9 @@ class JaxPolicies:
     def _summarise_fire(self, batch: JaxBatch, core: State, own: State, *, tick: Any) -> State:
         """Each team's recent fire per area after this tick, from the fire its players perceived this tick: the
         nearest heard shot (at its noisy bearing and distance from the player), the nearest seen fire (at its
-        position) and each seen teammate hit (at the teammate). Nothing reaches it that no player perceived."""
+        position) and each seen teammate hit (at the teammate). Nothing reaches it that no player perceived.
+        Apart from it, the rounds that passed close (at the player, because the sound has no distance) and the heard
+        steps of enemies (once a second, at their noisy place)."""
         centers = jnp.asarray(batch.geometry.centers, jnp.float32)
         now = jnp.asarray(tick, jnp.float32) * jnp.float32(TICK)
         out: State = {}
@@ -5326,10 +5339,13 @@ class JaxPolicies:
             heard = at + buffers["heard_distance"][:, 0, None] * jnp.stack(
                 [jnp.cos(yaw), jnp.sin(yaw), jnp.zeros_like(yaw)], axis=-1
             )
-            fresh_seen = buffers["seen_fire_time"][:, 0] == now
+            new = buffers["seen_fire_time"] == now
+            passed = buffers["seen_fire_kind"] == fireperception.NEAR_MISS
+            seen = jnp.argmax(new & ~passed, axis=1)  # the first one that is no passing round
+            seen_at = jnp.take_along_axis(buffers["seen_fire_position"], seen[:, None, None], axis=1)[:, 0]
             areas = [
                 jnp.where(fresh_heard, fireperception.nearest_area(heard, centers), -1),
-                jnp.where(fresh_seen, fireperception.nearest_area(buffers["seen_fire_position"][:, 0], centers), -1),
+                jnp.where((new & ~passed).any(axis=1), fireperception.nearest_area(seen_at, centers), -1),
             ]
             if self._mates_under_fire:
                 # One entry for each teammate that a player saw take a hit this tick.
@@ -5337,6 +5353,26 @@ class JaxPolicies:
                 areas.append(jnp.where(struck, core["area_index"][p], -1))
             name = f"{_AREA_FIRE}{team}"
             out[name] = fireperception.observe_area_fire(own[name], dt=jnp.float32(TICK), areas=jnp.concatenate(areas))
+            name = f"{_AREA_PASS}{team}"
+            listeners = jnp.where((new & passed).any(axis=1), core["area_index"][p], -1)
+            out[name] = fireperception.observe_area_fire(own[name], dt=jnp.float32(TICK), areas=listeners)
+            if self.footsteps:
+                name = f"{_AREA_STEP}{team}"
+                steps = stepperception.StepBuffers(
+                    *(own[f"{_STEPS}{n}.{team}"] for n in stepperception.StepBuffers._fields)
+                )
+                mates = jnp.zeros(core["alive"].shape[0], jnp.bool_).at[p].set(True)
+                # Once per `_STEP_WINDOW`: the search over all areas of a map is too dear for every tick.
+                areas = jax.lax.cond(
+                    tick % round(_STEP_WINDOW / TICK) == 0,
+                    lambda b=steps, at=at, mates=mates: fireperception.nearest_area(
+                        stepperception.heard_places(b, at, now=now, window=_STEP_WINDOW, skip=mates), centers
+                    ),
+                    lambda count=mates.shape[0]: jnp.full(count, -1, jnp.int32),
+                )
+                out[name] = fireperception.observe_area_fire(
+                    own[name], dt=jnp.float32(TICK), areas=areas, adds=_STEP_AMOUNT
+                )
         return out
 
     def _watch_mates(self, batch: JaxBatch, core: State, own: State, *, tick: Any) -> State:

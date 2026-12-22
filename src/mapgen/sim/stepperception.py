@@ -23,6 +23,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim.bullet_hits import interp
 from mapgen.sim.constants import TICK
 from mapgen.sim.fireperception import (
     BEARING_NOISE,
@@ -117,7 +118,9 @@ def step_range(share: Any) -> Any:
         gains = np.asarray(gunshot_gain(STEP_DB, _DISTANCES), np.float64)
     # `interp` wants rising values: the gain falls with the distance. Nearly a line in the logarithms.
     needed = jnp.log(STEP_GAIN / jnp.maximum(share, 1e-6))
-    found = jnp.interp(needed, jnp.asarray(np.log(gains[::-1]), jnp.float32), jnp.asarray(np.log(_DISTANCES[::-1])))
+    rising, ranges = np.log(gains[::-1]), np.log(_DISTANCES[::-1])
+    # Without the search loop of `jnp.interp`, which the GPU pays for in every tick.
+    found = jax.vmap(lambda x: interp(x, rising, ranges))(jnp.ravel(needed)).reshape(jnp.shape(needed))
     return jnp.where(needed > np.log(gains[0]), 0.0, jnp.exp(found))
 
 
@@ -185,6 +188,17 @@ def told_steps(away_squared: Any, speed: Any, *, due: Any, listens: Any, foes: A
     return steps & (jnp.cumsum(steps, axis=0) == 1)
 
 
+def heard_places(buffers: StepBuffers, positions: Any, *, now: Any, window: float, skip: Any) -> Any:
+    """A x 3: where the team last heard each agent step in the last `window` seconds, as its nearest listener places it;
+    NaN for an agent that nobody heard and for those in `skip` (A). `positions` (P x 3) is where the listeners are."""
+    fresh = (now - buffers.time < window - TICK / 2) & ~skip[None, :]
+    nearest = jnp.argmin(jnp.where(fresh, buffers.distance, jnp.inf), axis=0)
+    walker = jnp.arange(skip.shape[0])
+    yaw, away = jnp.radians(buffers.yaw[nearest, walker]), buffers.distance[nearest, walker]
+    place = positions[nearest] + away[:, None] * jnp.stack([jnp.cos(yaw), jnp.sin(yaw), jnp.zeros_like(yaw)], axis=-1)
+    return jnp.where(fresh.any(axis=0)[:, None], place, jnp.nan)
+
+
 class StepRows(NamedTuple):
     """The steps P players heard, newest first (R x P x `SLOTS`)."""
 
@@ -233,6 +247,7 @@ __all__ = [
     "StepRows",
     "empty_buffers",
     "hear_steps",
+    "heard_places",
     "jump_volume",
     "played_range",
     "rows",

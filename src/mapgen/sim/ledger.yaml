@@ -710,12 +710,12 @@ rows:
     owner: "#4279"
   - id: sound.bullet_passes
     rule: A player hears a round that passes close by.
-    source: not_modelled
-    value: "No bot gets this sound as an input. A round that passes within 64 units of a head does raise its suppression (row `w57.suppression`), and heard fire gives the direction of the shot. A stock bot out of combat hears a round that passes within 100 units (static read)."
-    implemented_at: []
+    source: theater
+    value: "A round that passes within 200 units of the head is heard, from anywhere in front of the muzzle, at most every 0.1 s (`bullet_whiz` of the TUG theater; the rule is a static read of the client library, `FX_TracerSound`). The sound comes from the start of the round, so it tells where the shooter is. A bot gets it as a `near_miss` row of the seen fire, also when it looks away: the bearing of the shooter and no distance, and only the newest one. **A choice, not measured:** the bearing is off by 30 degrees (standard deviation), as for a shot at the edge of its range. **Simplified:** the round flies from the shooter to where it ended, a player or a wall. A round that hit nothing counts as flying straight at its target. Its start is measured at the feet and its end at a wall at eye height, so its height can be off by the height of the eyes. The game plays a sharper crack when the shooter is within 1,400 units; the bot is not told which one it heard. The level-2 commander gets these rounds per nav area, where the bot stands. A stock bot out of combat hears a round that passes within 100 units (static read), which is not played."
+    implemented_at: [mapgen.sim.fireperception.passing_rounds]
     engine_check: none
-    parity_case: none
-    used_by: [level1]
+    parity_case: round_passes
+    used_by: [level1, level2]
     owner: "#4377: the stock bots"
   - id: sound.silencer
     rule: "Each gun has the sound level of its own shot. A gun with a silencer is heard less far than a loud one. The silencer changes no number of the bullet."
@@ -729,12 +729,12 @@ rows:
   - id: sound.footsteps
     rule: "A player hears the steps of others, louder the faster they go. The walk gait makes no sound."
     source: engine
-    value: "Static read of the server library (`CINSPlayer::UpdateStepSound`, `PlayFootstepSound`, `AdjustFootstepVolume`). The volume is the speed over the sprint speed, so 1 in a sprint, 0.59 in a run and 0.38 in a crouched run. A step below 0.1 makes no sound, and neither do the walk gait (standing or crouched), a player who lies and one who crouches with the sights up. The pause between steps goes from 0.74 s at the lowest speed to 0.34 s in a sprint, along the game's spline through `sv_footstep_low_time_sound` 0.9, `_run_time_sound` 0.74 and `_sprint_time_sound` 0.34. A step has 90 dB and a ladder step 75 dB (sound scripts). The running game sent the step of a runner on concrete at volume 0.59 and 90 dB, and gives all 17 surfaces the same volume. The range comes from the client's gain rule, as for a shot (row `sound.gunshot_range`), and a wall takes the same 2.7 dB. **A choice, not measured:** a step is heard down to a gain of 0.1 (`STEP_GAIN`, to be measured in #4792). A shot is heard down to 0.01, but how much quieter the recording of a step is than that of a shot was not known. A bot gets the last step of up to four players, enemies before teammates, with the noise of heard fire, and never whose step it is. **Not played:** The recordings of the surfaces differ and here they sound alike, a heavy load does not make a step quieter, the noise of play hides no step, and the ground makes no difference to a jump. The running game sent a take-off at volume 0.07 and a landing at 0.08, both 75 dB, on concrete: they are heard to about 135 and 155 units by the rule above (`jump_volume`). A choice: a landing after any drop sounds like one after a jump. The game's own bots hear steps by another rule (row `stock_bot.hearing`). `Level1Config.footsteps` turns it on, and `trainer/level1.yaml` does. Only level 1 hears steps, jumps and landings, so there is no second level for a parity case: level 0 has no hearing, and level 2 does not have them switched on."
+    value: "Static read of the server library (`CINSPlayer::UpdateStepSound`, `PlayFootstepSound`, `AdjustFootstepVolume`). The volume is the speed over the sprint speed, so 1 in a sprint, 0.59 in a run and 0.38 in a crouched run. A step below 0.1 makes no sound, and neither do the walk gait (standing or crouched), a player who lies and one who crouches with the sights up. The pause between steps goes from 0.74 s at the lowest speed to 0.34 s in a sprint, along the game's spline through `sv_footstep_low_time_sound` 0.9, `_run_time_sound` 0.74 and `_sprint_time_sound` 0.34. A step has 90 dB and a ladder step 75 dB (sound scripts). The running game sent the step of a runner on concrete at volume 0.59 and 90 dB, and gives all 17 surfaces the same volume. The range comes from the client's gain rule, as for a shot (row `sound.gunshot_range`), and a wall takes the same 2.7 dB. **A choice, not measured:** a step is heard down to a gain of 0.1 (`STEP_GAIN`, to be measured in #4792). A shot is heard down to 0.01, but how much quieter the recording of a step is than that of a shot was not known. A bot gets the last step of up to four players, enemies before teammates, with the noise of heard fire, and never whose step it is. **Not played:** The recordings of the surfaces differ and here they sound alike, a heavy load does not make a step quieter, the noise of play hides no step, and the ground makes no difference to a jump. The running game sent a take-off at volume 0.07 and a landing at 0.08, both 75 dB, on concrete: they are heard to about 135 and 155 units by the rule above (`jump_volume`). A choice: a landing after any drop sounds like one after a jump. The game's own bots hear steps by another rule (row `stock_bot.hearing`). `Level1Config.footsteps` turns it on, and `trainer/level1.yaml` does. The level-2 commander gets, per nav area, the enemies whose steps its bots heard, once a second and 0.2 for each, where a shot counts 1 (choices). Levels 1 and 2 hear them by the same function; the parity case plays the steps, not the jumps. Level 0 has no hearing."
     implemented_at: [mapgen.sim.stepperception.hear_steps]
     engine_check: tests/sim/test_footsteps.py::test_the_steps_have_the_volumes_and_pauses_of_the_game
-    parity_case: none
-    used_by: [level1]
-    switch: {level1: footsteps}
+    parity_case: step_heard
+    used_by: [level1, level2]
+    switch: {level1: footsteps, level2: recent_fire}
     owner: "#4727"
   - id: sound.voice_lines
     rule: A character makes sounds through the chat wheel and other triggers (callouts, reload and grenade shouts), and others hear them like other sounds.

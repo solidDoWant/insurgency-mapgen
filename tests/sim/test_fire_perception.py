@@ -20,7 +20,8 @@ from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 THEATER = theater_reads.load()
 
 # Agents: 0 is the hidden shooter, 1 faces the doorway, 2 is out of range, 3 stands near 1.
-POSITIONS = np.array([[0, 0, 0], [600, 100, 0], [9000, 0, 0], [700, -100, 0]], np.float32)
+# No round passes 1 or 3 within `PASS_DISTANCE`.
+POSITIONS = np.array([[0, 0, 0], [600, 250, 0], [9000, 0, 0], [700, -250, 0]], np.float32)
 DOORWAY = np.array([1000.0, 0.0, 0.0], np.float32)
 
 
@@ -72,7 +73,7 @@ def test_a_round_that_ends_in_the_own_body_is_not_seen_and_one_beside_it_is() ->
     for offset, seen in ((0.0, False), (30.0, True)):
         spot = jnp.asarray(POSITIONS[1] + np.array([offset, 0.0, 0.0], np.float32))
         after = _observe(_shots()._replace(impact=jnp.stack([spot, spot])))
-        assert bool(~jnp.isnan(after.seen_fire_time[0, 0])) is seen
+        assert bool((after.seen_fire_kind[0] == fp.IMPACT).any()) is seen
 
 
 def test_hearing_range_follows_the_sound_level() -> None:
@@ -98,9 +99,9 @@ def test_a_gunshot_is_heard_as_far_as_the_client_plays_it() -> None:
 def test_a_bot_facing_the_doorway_hears_and_sees_the_hidden_shooter_fire_there() -> None:
     b = _observe(_shots())
     assert float(b.heard_time[0, 0]) == 1.0
-    # The shooter is due west of the bot at (600, 100): about 170 degrees, give or take the noise.
-    assert abs(abs(float(b.heard_yaw[0, 0])) - 170.5) < 60
-    assert abs(float(b.heard_distance[0, 0]) - 608.3) < 608.3 * 0.5
+    # The shooter is west of the bot at (600, 250): about 157 degrees, give or take the noise.
+    assert abs(abs(float(b.heard_yaw[0, 0])) - 157.4) < 60
+    assert abs(float(b.heard_distance[0, 0]) - 650.0) < 650.0 * 0.5
     assert float(b.seen_fire_time[0, 0]) == 1.0
     assert int(b.seen_fire_kind[0, 0]) == fp.IMPACT
     assert np.asarray(b.seen_fire_position[0, 0]).tolist() == DOORWAY.tolist()
@@ -127,7 +128,7 @@ def test_an_impact_behind_cover_is_not_seen() -> None:
 def test_a_silenced_shot_is_heard_over_a_shorter_range() -> None:
     # 7700 units away: inside the unsilenced range (8090), outside the silenced one (7195).
     moved = POSITIONS.copy()
-    moved[0] = [-7100, 100, 0]
+    moved[0] = [-7100, 250, 0]
 
     def heard(db: float) -> bool:
         shots = _shots(db=db)._replace(origin=jnp.array([moved[0], moved[0]]))
@@ -316,3 +317,64 @@ def test_the_fields_fit_the_team_observation_and_default_to_none() -> None:
 def test_the_same_inputs_give_the_same_bytes() -> None:
     a, b = _observe(_shots(), seed=7), _observe(_shots(), seed=7)
     assert all(np.asarray(x).tobytes() == np.asarray(y).tobytes() for x, y in zip(a, b, strict=True))
+
+
+def _passes(beside: float, *, ahead: float = 600.0, now: float = 1.0, seed: int = 0, **kw: Any) -> fp.FireBuffers:
+    """What agent 1 keeps of a round from the origin along +x, when it stands `beside` its path, `ahead` of the muzzle.
+    It looks away, so it sees no impact."""
+    spots = POSITIONS.copy()
+    spots[1] = (ahead, beside, 0)
+    shots = _shots()._replace(origin=jnp.zeros((2, 3)))
+    return fp.observe_fire(
+        kw.pop("buffers", None) or fp.empty_buffers(1),
+        shots,
+        now=now,
+        players=jnp.array([1]),
+        positions=jnp.asarray(spots),
+        yaw=jnp.array([180.0]),
+        alive=jnp.ones(1, bool),
+        impact_visible=jnp.zeros((1, 2), bool),
+        origin_visible=jnp.zeros((1, 2), bool),
+        key=jax.random.PRNGKey(seed),
+        **kw,
+    )
+
+
+def test_a_round_that_hit_nothing_still_passes_on_its_way() -> None:
+    nowhere = jnp.full((2, 3), jnp.nan)
+    past = jnp.asarray([[8000.0, 0.0, 0.0]] * 2)
+    at, alive = jnp.asarray([[600.0, 250.0, 0.0], [600.0, 150.0, 0.0]]), jnp.ones(1, bool)
+    shots = _shots()._replace(origin=jnp.zeros((2, 3)), shooter=jnp.array([0, 0]), impact=nowhere)
+    for given, heard in ((None, False), (past, True)):
+        passes = fp.passing_rounds(shots._replace(past=given), players=jnp.array([1]), positions=at, alive=alive)
+        assert bool(passes.any()) is heard
+
+
+def test_a_round_that_passes_within_200_units_is_heard_and_one_farther_off_or_behind_is_not() -> None:
+    for beside, ahead, heard in ((199.0, 600.0, True), (201.0, 600.0, False), (50.0, -10.0, False)):
+        after = _passes(beside, ahead=ahead)
+        assert (int(after.seen_fire_kind[0, 0]) == fp.NEAR_MISS) is heard
+    assert int(_passes(50.0, hearing=jnp.zeros(1)).seen_fire_kind[0, 0]) == -1  # deaf
+
+
+def test_a_passing_round_gives_a_rough_bearing_of_the_shooter_and_no_distance() -> None:
+    bearings = []
+    for seed in range(200):
+        way = np.asarray(_passes(0.0, seed=seed).seen_fire_position)[0, 0] - np.array([600.0, 0.0, 0.0])
+        assert np.linalg.norm(way) == pytest.approx(200.0, abs=0.01)
+        bearings.append((np.degrees(np.arctan2(way[1], way[0])) - 180.0 + 180.0) % 360.0 - 180.0)
+    assert abs(np.mean(bearings)) < 7.0
+    assert np.std(bearings) == pytest.approx(30.0, rel=0.2)
+
+
+def test_a_burst_past_the_head_keeps_one_row_and_leaves_the_impacts() -> None:
+    first = _passes(50.0)
+    impact = first._replace(
+        seen_fire_time=first.seen_fire_time.at[0, 1].set(0.9),
+        seen_fire_kind=first.seen_fire_kind.at[0, 1].set(fp.IMPACT),
+    )
+    again = _passes(50.0, now=1.1, buffers=impact)
+    assert np.asarray(again.seen_fire_kind)[0].tolist() == [fp.NEAR_MISS, fp.IMPACT, -1, -1]
+    assert np.asarray(again.seen_fire_time)[0, :2] == pytest.approx([1.1, 0.9])
+    # A second round within 0.1 s makes no new sound.
+    assert float(_passes(50.0, now=1.05, buffers=impact).seen_fire_time[0, 0]) == pytest.approx(1.0)
