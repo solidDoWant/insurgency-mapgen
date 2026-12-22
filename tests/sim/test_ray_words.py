@@ -142,6 +142,8 @@ READERS: Final[dict[str, str]] = {
     "sim/jaxdrops.py play_tick hand_reaches": "thing",
     "sim/jaxdrops.py play_tick items_in_sight": "thing",
     "sim/jaxdrops.py play_tick sees_area": HANDS_ON,
+    # Whether a bot of the server sees the grenade that lies there and runs from it.
+    "sim/jaxexplosives.py JaxExplosives._dangers JaxExplosives._sight": "view",
     "sim/jaxexplosives.py JaxExplosives._shares.cast _blast_grid": HANDS_ON,
     "sim/jaxexplosives.py JaxExplosives._shares.cast blast_lines": "blast",
     "sim/jaxexplosives.py JaxExplosives._shares.flash _sight_grid": HANDS_ON,
@@ -257,6 +259,7 @@ BROKEN_BOARD: Final[dict[str, str]] = {
     "sim/jaxdrops.py finds_own hand_reaches": SMALL,
     "sim/jaxdrops.py play_tick hand_reaches": SMALL,
     "sim/jaxdrops.py play_tick items_in_sight": AREAS,
+    "sim/jaxexplosives.py JaxExplosives._dangers JaxExplosives._sight": AREAS,
     "sim/jaxexplosives.py JaxExplosives._shares.cast blast_lines": OPEN,
     "sim/jaxexplosives.py JaxExplosives._shift JaxExplosives._sight": AREAS,
     "sim/jaxexplosives.py JaxExplosives._shift blast_lines": "closed: a grenade bounces off it, see the ledger row",
