@@ -65,12 +65,13 @@ def _warm(state: MotorState, steps: int, **kwargs: Any) -> tuple[MotorState, flo
     return state, now
 
 
-def test_a_sprinting_bot_cannot_fire() -> None:
-    state, now = _warm(_bot(True), 30, move=True)
-    assert not any(bool(_step(state, now, move=True).fired) for _ in range(1))
-    # The same sprint with the switch off does fire, so the test above is about the lowering.
-    free, now = _warm(_bot(False), 30, move=True)
-    assert bool(_step(free, now, move=True).fired)
+@pytest.mark.parametrize("lowering", [True, False])
+def test_a_sprinting_bot_cannot_fire_with_or_without_the_lowering_switch(lowering: bool) -> None:
+    state, now = _warm(_bot(lowering), 30, move=True)
+    assert not bool(_step(state, now, move=True).fired)
+    # The same bot fires when it stands, so the sprint is what stops the round.
+    stands, now = _warm(_bot(lowering), 30, move=False)
+    assert bool(_step(stands, now, move=False).fired)
 
 
 def test_a_sprint_that_the_weapon_can_fire_in_does_not_lower_it() -> None:
