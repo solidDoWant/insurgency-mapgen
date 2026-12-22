@@ -125,6 +125,36 @@ FAMILIES: Final[tuple[Family, ...]] = (
         ", {kind} targets only",
     ),
     Family(
+        "carried_out_rate",
+        "Orders carried out",
+        "Share of the ordered peeks and pie corners that were carried out: the watch point in sight for the ordered"
+        " hold, and after a peek the bot back in cover{scope}",
+        "higher",
+        ", {kind} orders only",
+    ),
+    Family(
+        "health_removed",
+        "Health removed",
+        "Mean health (of 100) that the bot's rounds took from its target in an exam episode with an order to"
+        " fire{scope}",
+        "higher",
+        ", {kind} episodes only",
+    ),
+    Family(
+        "health_lost",
+        "Health lost",
+        "Mean health (of 100) that the target's rounds took from the bot in an exam episode{scope}",
+        "lower",
+        ", {kind} episodes only",
+    ),
+    Family(
+        "fired_against_order_rate",
+        "Hold-fire orders broken",
+        "Share of the exam episodes with an order not to fire in which the bot fired against it{scope}",
+        "lower",
+        ", {kind} episodes only",
+    ),
+    Family(
         "time_to_first_hit",
         "Time to first hit",
         "Mean seconds from the start of an exam episode to the first hit ordered (the whole episode when none){scope}",
@@ -184,14 +214,6 @@ FAMILIES: Final[tuple[Family, ...]] = (
         "Degrees the view is ahead of the moving target, mean over the steps where it moved"
         " (observed only: bullets are hitscan){scope}",
         "higher",
-    ),
-    Family(
-        "sight_after_hold_over_limit",
-        "Peeks over the sight limit after the hold",
-        "Share of ordered peeks that failed or left the bot in the target's sight longer than the limit"
-        " after the hold{scope}",
-        "lower",
-        ", {kind} gait only",
     ),
     Family(
         "exposed_seconds",

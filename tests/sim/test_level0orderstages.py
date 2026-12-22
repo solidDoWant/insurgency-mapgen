@@ -65,7 +65,8 @@ def test_a_positional_reset_orders_the_scenario_it_placed(kind: str) -> None:
         np.testing.assert_allclose(order.primitive_point, obs.waypoint, atol=1e-3)
     else:
         assert bool(np.all(order.primitive == PEEK))
-        np.testing.assert_allclose(order.primitive_point, level0env.peek_line_point(obs), atol=1e-3)
+        # The point that level 1 gives a peek. The side above is a side of the line to it.
+        np.testing.assert_allclose(order.primitive_point, order.aim_point, atol=1e-3)
 
 
 def test_an_aim_reset_orders_the_target_area_where_the_exam_placed_it() -> None:
@@ -109,7 +110,7 @@ def test_a_run_with_orders_refuses_a_starting_checkpoint_without_them(tmp_path: 
     fingerprint.write_sidecar(checkpoint, fingerprint.level0_fingerprint(config.model_copy(update={"orders": False})))
     trainer = CurriculumTrainer(tmp_path / "run", {LEVEL0_MOVEMENT.name: env})
     with pytest.raises(CurriculumError, match="order interface"):
-        trainer.run(checkpoint=checkpoint)
+        trainer.run(start=LEVEL0_MOVEMENT.name, checkpoint=checkpoint)
 
 
 def test_orders_and_urgency_cannot_both_be_on() -> None:
@@ -123,5 +124,5 @@ def test_the_fingerprint_names_orders_only_when_they_are_on() -> None:
 
 
 def test_every_sampler_stage_has_an_order_width() -> None:
-    assert oi.STAGES == ("movement", "aim", "move-and-shoot", "positional")
+    assert oi.STAGES == ("movement", "turn", "static-fire", "track", "aim", "move-and-shoot", "positional")
     assert Level0Config().orders is False

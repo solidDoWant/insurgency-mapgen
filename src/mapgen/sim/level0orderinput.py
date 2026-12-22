@@ -187,7 +187,6 @@ class Placed(NamedTuple):
     waypoint: Any  # 3: the route's next point (the opening of a positional scenario)
     aim_point: Any  # 3
     throw_area: Any
-    line_point: Any  # 3: the point that gives a peek its direction
     corner: Any  # the scenario is a pie corner (else a peek)
     side: Any  # +1 or -1: the side the exam placed the pie corner or peek on
     can_load: Any  # the gun has room for a round and a spare to load
@@ -280,8 +279,9 @@ def _move_and_shoot(key: Any, p: Placed) -> Order:
 
 
 def _positional(key: Any, p: Placed) -> Order:
-    """The scenario's primitive: a pie corner around the opening or a peek along its line, on the scenario's side with a
-    drawn hold, a move to the opening, aimed at the target's area; fire on a fair draw."""
+    """The scenario's primitive: a pie corner around the opening or a peek beside the line to the target's area (the
+    point level 1 gives a peek), on the scenario's side with a drawn hold, a move to the opening, aimed at the target's
+    area; fire on a fair draw."""
     k_hold, k_fire = jax.random.split(jax.random.fold_in(key, 2))
     holds = jnp.asarray(PRIMITIVE_HOLDS, jnp.float32)
     order = _firing(key, _gait(key, _blank(p.position, key)))
@@ -289,7 +289,7 @@ def _positional(key: Any, p: Placed) -> Order:
         has_move_point=jnp.bool_(True),
         move_point=p.waypoint,
         primitive=jnp.where(p.corner, PIE_CORNER, PEEK).astype(jnp.int32),
-        primitive_point=jnp.where(p.corner, p.waypoint, p.line_point),
+        primitive_point=jnp.where(p.corner, p.waypoint, p.aim_point),
         primitive_side=jnp.where(p.side >= 0, 1, -1).astype(jnp.int32),
         primitive_hold=holds[jax.random.randint(k_hold, (), 0, len(PRIMITIVE_HOLDS))],
         aim_at=jnp.int32(1),

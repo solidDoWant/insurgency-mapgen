@@ -38,7 +38,6 @@ GOAL = np.asarray([300.0, 40.0, 0.0], np.float32)
 BIPOD = 1  # the last column
 AIM = np.asarray([-200.0, 90.0, 10.0], np.float32)
 WAYPOINT = np.asarray([50.0, 60.0, 0.0], np.float32)
-LINE = np.asarray([450.0, 60.0, 0.0], np.float32)
 
 
 def _placed(batch: int, *, corner: bool = False, can_load: bool = True, by_round: bool = False) -> oi.Placed:
@@ -51,7 +50,6 @@ def _placed(batch: int, *, corner: bool = False, can_load: bool = True, by_round
         waypoint=rows(WAYPOINT),
         aim_point=rows(AIM),
         throw_area=jnp.full(batch, 3, jnp.int32),
-        line_point=rows(LINE),
         corner=jnp.full(batch, corner),
         side=jnp.where(jnp.arange(batch) % 2 == 0, 1.0, -1.0),
         can_load=jnp.full(batch, can_load),
@@ -175,7 +173,7 @@ def test_a_pie_corner_scenario_orders_a_pie_around_the_opening() -> None:
 def test_a_peek_scenario_orders_a_peek_along_its_line_on_the_scenarios_side() -> None:
     order = _sample("positional")
     assert bool(np.all(order.primitive == PEEK))
-    np.testing.assert_array_equal(order.primitive_point, np.tile(LINE, (64, 1)))
+    np.testing.assert_array_equal(order.primitive_point, np.tile(AIM, (64, 1)))
     np.testing.assert_array_equal(order.primitive_side, np.where(np.arange(64) % 2 == 0, 1, -1))
     np.testing.assert_array_equal(order.aim_point, np.tile(AIM, (64, 1)))
     assert set(np.asarray(order.primitive_hold).tolist()) == {float(np.float32(h)) for h in oi.PRIMITIVE_HOLDS}

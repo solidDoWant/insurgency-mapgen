@@ -15,6 +15,7 @@ import pytest
 
 from mapgen.sim import (
     curriculum_run,
+    episodetable,
     grenadeenv,
     grenadestage,
     level0io,
@@ -25,6 +26,7 @@ from mapgen.sim import (
 from mapgen.sim.jaxmotor import NO_PRIMITIVE
 from mapgen.sim.level0env import KNOBS, TARGET, Observation, level0_input
 from mapgen.sim.movementstage import MovementEnvironment
+from mapgen.sim.positionalstage import PositionalEnvironment
 from mapgen.sim.skillstage import SkillEnvironment
 from mapgen.sim.trainer import features, positional_bits, read_config, to_intent
 
@@ -53,7 +55,6 @@ def _observation() -> Observation:
         waypoint=position + number(3, scale=100.0),
         aim_point=position + number(3, scale=300.0),
         throw_area=jnp.zeros(BATCH, jnp.int32),
-        line_point=position + number(3, scale=300.0),
         corner=flag(),
         side=jnp.where(flag(), 1.0, -1.0),
         can_load=flag(),
@@ -245,7 +246,9 @@ def test_every_stage_of_the_gate_run_is_judged_against_such_a_reference(
             played.append(env.skill.reference)
         else:
             throws = isinstance(env, grenadestage.GrenadeEnvironment)
-            score, nothing = ("_table", ({"return": np.zeros(2)}, {})) if throws else ("_score", {})
+            # The positional stage keeps the numbers of each episode beside its scores.
+            scores = {episodetable.TABLE: ({}, {})} if isinstance(env, PositionalEnvironment) else {}
+            score, nothing = ("_table", ({"return": np.zeros(2)}, {})) if throws else ("_score", scores)
             monkeypatch.setattr(env, score, lambda policy, *_, p=played, n=nothing: p.append(policy) or n)
             env.exam(env.start(None))
         # The learner's own player is no function of a module: it is made for the exam.

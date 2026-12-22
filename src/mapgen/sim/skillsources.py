@@ -33,6 +33,7 @@ from mapgen.sim.curriculum import (
     LEVEL0_TURN,
     LEVEL0_WALK,
     OUTCOME_TERMS,
+    STAGE_REWARD_TERMS,
 )
 
 SourceKind = Literal["skill", "aggregate", "single"]
@@ -84,7 +85,9 @@ LEVEL0_SOURCES: Final[tuple[SkillSource, ...]] = (
         LEVEL0_MOVE_AND_SHOOT.name,
         ("movement", "aim"),
     ),
-    SkillSource("positional", "single", "positional", ("hit", "taken"), LEVEL0_POSITIONAL.name),
+    SkillSource(
+        "positional", "single", "positional", STAGE_REWARD_TERMS[LEVEL0_POSITIONAL.name], LEVEL0_POSITIONAL.name
+    ),
     # The share of the blast's damage that reaches the target: the grenade stage's damage outcome.
     SkillSource("grenades", "single", "grenades", _DAMAGE, LEVEL0_GRENADES.name),
 )

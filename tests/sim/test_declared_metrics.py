@@ -38,6 +38,7 @@ from mapgen.sim.trainer import TrainConfig, read_config
 from tests.sim.level0_shared import quick_compiles
 from tests.sim.test_grenadeexam import FLOOR, WALL, _config
 from tests.sim.test_movementexam import _line, _maps
+from tests.sim.test_positionalexam import _training
 
 pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
 
@@ -142,6 +143,11 @@ def _shooting_maps() -> tuple[Any, ...]:
     return (*own, stairs, replace(screened, visible=np.eye(len(screened.centers), dtype=np.bool_)))
 
 
+def _maps_with_cover() -> tuple[Any, ...]:
+    """Maps with walls: a peek or a corner is carried out only from a place that the target does not see."""
+    return _training().maps()
+
+
 def _some_bots_fall(play: Any) -> Any:
     """`play` with falls that no player here has on level ground: every bot loses a health of its own."""
     rng = np.random.default_rng(0)
@@ -178,7 +184,9 @@ def _turns_by_height(obs: Observation, reference: Any) -> Any:
 
 def _exams(name: str, folder: Path, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """The exam of the stage `name` with each player in the learner's place, the good one first."""
-    env: Any = curriculum_run.environments(SETTINGS, folder)[name]
+    # An ordered peek needs more time than the other stages' setups: the way out, the shortest hold and the way back.
+    seconds = {"episode_seconds": 6.0} if "positional" in name else {}
+    env: Any = curriculum_run.environments(SETTINGS.model_copy(update=seconds), folder)[name]
     if "grenades" in name:
         # The throws need a collision mesh, and no step is compiled. A fresh network's throws all miss.
         env.train_config = replace(_config(FLOOR, WALL), batch=TINY["rollout_episodes"])
@@ -211,7 +219,8 @@ def _exams(name: str, folder: Path, monkeypatch: pytest.MonkeyPatch) -> list[dic
         monkeypatch.setitem(skillexam._NUMBERS, env.skill.name, _some_games_have_falls(skillexam._move))
         return [*exams, exam(_careless)]
     if "movement" not in name:
-        env.train_config = replace(env.train_config, fixed_maps=_shooting_maps())
+        maps = _maps_with_cover() if "positional" in name else _shooting_maps()
+        env.train_config = replace(env.train_config, fixed_maps=maps)
         return [exam(_ordered), exam(_careless)]
     maps, sit = _movement_maps(), movementexam.sit_episodes
     env.trainer.env = replace(env.trainer.env, fixed_maps=maps)

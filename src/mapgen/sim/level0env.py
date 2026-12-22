@@ -100,6 +100,7 @@ from mapgen.sim.jaxmotor import (
     idle_intents,
     is_behind,
     lagged_point,
+    limit_speed,
     look_at,
     motor_state,
     motor_step,
@@ -114,6 +115,7 @@ from mapgen.sim.level0tables import (
 from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.map import LADDER_REACH
 from mapgen.sim.micromaps import JITTER, LADDER_SIZES, SPACING, MicroMap, micro_maps, split
+from mapgen.sim.motorconstants import PEEK_OFFSET
 from mapgen.sim.movement import WALK_SPEED
 from mapgen.sim.ranges import RANGE_BUCKETS, RANGE_NAMES, fire_asked
 from mapgen.sim.regions import MAX_AREAS, RADIUS, SIGHT_GRID, Region, RegionSource, sample_regions
@@ -241,6 +243,7 @@ REWARD_TERMS: Final = (
     "taken",
     "on_point",
     "against_order",
+    "carried_out",
 )
 # An episode is playable when the target is in sight from the scripted route for at least this share of the steps.
 MIN_SIGHT_SHARE: Final = 0.3
@@ -1036,6 +1039,10 @@ class Level0State(NamedTuple):
     easy: Any = None
     turns: Any = None
     disobeyed: Any = None
+    # With `orders` (else None): the seconds the watch point of a peek or a pie corner has been in sight without a break
+    # (`_carries_out`), and whether the bot has carried the order out.
+    watched: Any = None
+    carried_out: Any = None
 
 
 # The fields of `Level0State` that hold one table per map, shared by every episode of the batch: an episode reads
@@ -1125,6 +1132,8 @@ class StepInfo(NamedTuple):
     # With `target_fires` (else None): the health the target's rounds took from the learner this step (at most what
     # it had left; 0 once the episode is over).
     taken: Any = None
+    # With `orders` (else None): the bot has carried out its peek or pie corner by the end of the step (`_carries_out`).
+    carried_out: Any = None
     # With a launcher mix (else None): the episode's weapon (0: the rifle, k: row k - 1 of the mix) and the distance
     # from the learner's shot start to the target now, which the launcher exam diagnostics bucket by range.
     launcher_kind: Any = None
@@ -2787,7 +2796,7 @@ def _step_one(  # noqa: PLR0917 - the pieces of one step
         for name in _NOTHING_WHEN_OVER
         if (value := getattr(info, name)) is not None
     }
-    info = info._replace(**nothing, reached=new.reached, goal_done=ended, running=~over)
+    info = info._replace(**nothing, reached=new.reached, goal_done=ended, running=~over, carried_out=new.carried_out)
     if info.killed is not None:
         # The frozen health says if the target died.
         info = info._replace(killed=new.target_health <= 0.0)
@@ -3403,6 +3412,25 @@ def _unfired(gun: dict[str, Any], rounds: Any, unlimited: Any) -> dict[str, Any]
     }
 
 
+def passive_target(state: Level0State, armed: Level0State) -> Level0State:
+    """`state`, whose target never fires, with the target gun fields of `armed`, so that the two stack in one batch
+    (`mapgen.sim.rehearsal`). The gun it gets reaches no distance, and a target with such a gun neither turns to the bot
+    nor fires (`_target_round`)."""
+    count = state.step.shape[0]
+
+    def rows(field: Any) -> Any:
+        return jax.tree.map(lambda a: jnp.broadcast_to(a[:1], (count, *a.shape[1:])), field)
+
+    table = rows(armed.target_gun_table)
+    return state._replace(
+        target_gun=rows(armed.target_gun),
+        target_recoil_table=rows(armed.target_recoil_table),
+        target_gun_table=table._replace(cutoff=jnp.zeros_like(table.cutoff)),
+        target_hit_model=armed.target_hit_model,
+        target_sees=jnp.zeros(count, jnp.bool_),
+    )
+
+
 def _target_round(state: Level0State, target: MotorState, key: jax.Array, exposed: Any, distance: Any) -> Any:
     """The target's gun after this step and the rounds it fires (None without `target_fires`). A round that lands takes
     its damage."""
@@ -3422,6 +3450,36 @@ def _target_round(state: Level0State, target: MotorState, key: jax.Array, expose
     group = jnp.atleast_2d(target.landing)[:, 0]
     # The game scales the damage of a bot after it has punched the view.
     return _TargetRounds(gun, shots, takes * state.bot_scale, viewpunch.hit_pitch(group, takes))
+
+
+# The slack on the time in sight of a peek: one level-0 step on the way out and one on the way back.
+WATCH_SLACK: Final = 0.1
+
+
+def peek_seconds(speed: Any, crouch: Any) -> Any:
+    """The seconds a peek takes from cover to the end of its sidestep (`PEEK_OFFSET` units) at an ordered speed and
+    stance: a primitive goes at the run speed at most."""
+    return PEEK_OFFSET / jnp.maximum(jnp.minimum(limit_speed(speed, crouch), RUN_SPEED), 1.0)
+
+
+def _carries_out(state: Level0State, clear: Any) -> tuple[Any, Any]:
+    """The seconds the watch point has now been in sight without a break, and whether the bot carries out its order in
+    this step. `clear` is whether an eye at the watch point and the bot's eye see each other. The watch point is the
+    target's place: the target of a peek or a pie corner stands there and never moves.
+
+    - A peek is carried out in the step the bot is back in cover, when it had the watch point in sight for the whole
+      ordered hold, and for no longer than the hold and the way out and back take.
+    - A pie corner ends at the opening and has no way back: it is carried out once the watch point has been in sight for
+      the ordered hold.
+
+    It grades what came of the order, not the keys: a bot that walks out and back in time carries out a peek too."""
+    order = state.order
+    watched = jnp.where(clear, state.watched + state.dt, 0.0)
+    held = order.primitive_hold - state.dt / 2.0
+    longest = order.primitive_hold + 2.0 * (peek_seconds(order.speed, order.crouch) + WATCH_SLACK)
+    peek = (order.primitive == PEEK) & ~clear & (state.watched >= held) & (state.watched <= longest)
+    pie = (order.primitive == PIE_CORNER) & (watched >= held)
+    return watched, peek | pie
 
 
 def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
@@ -3535,7 +3593,8 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
         near = jnp.where(state.turns, view_on_point(learner, state.order.aim_point), near)
     reached_now = near & ~state.reached
     by_area = seen_from(state, area_of(state, target.position), head)
-    exposed = state.has_target & jnp.where(state.has_hull, target_clear, by_area)
+    clear = jnp.where(state.has_hull, target_clear, by_area)
+    exposed = state.has_target & clear
     enemy = _target_round(state, target, key, exposed, jnp.linalg.norm(learner.position - target.position))
     taken: Any = None
     struck = jnp.float32(jnp.nan)
@@ -3555,6 +3614,7 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
     paid = hit.astype(jnp.float32) if target_health is None else removed / bullet_damage.FULL_HEALTH
     rounds = (applied.fire if shots is None else shots).astype(jnp.float32)
     against, disobeyed = jnp.bool_(False), None
+    watched = carried_out = None
     if state.order is not None:
         # A hit against an order not to fire is no outcome of the order. The first round fired against it is.
         allowed = jnp.asarray(resolved_order(state)[0].fire)
@@ -3562,6 +3622,8 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
         against = ~allowed & (rounds > 0)
         disobeyed = state.disobeyed | against
         against = against & ~state.disobeyed
+        watched, does_now = _carries_out(state, clear)
+        carried_out = state.carried_out | does_now
     reached_turn = jnp.bool_(False) if state.turns is None else state.turns
     reward = (
         _path_reward(state, path_error, reached_now)
@@ -3578,6 +3640,7 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
     )
     if state.order is not None:
         reward = reward - state.weights[12] * against.astype(jnp.float32)
+        reward = reward + state.weights[13] * (carried_out & ~state.carried_out).astype(jnp.float32)
     if taken is not None:
         reward = reward - state.weights[10] * taken / hullfield.FALL_FULL_HEALTH
     if shots is not None:
@@ -3620,7 +3683,10 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
         target_health=target_health,
         has_target=has_target,
         target_gun=None if enemy is None else enemy.gun,
-        target_sees=None if taken is None else exposed,
+        # A gun that reaches no distance is a passive target's (`passive_target`).
+        target_sees=None
+        if taken is None or enemy is None
+        else exposed & (state.target_gun_table.cutoff[enemy.gun["kit"][0]] > 0.0),
         picked=None if state.picked is None else state.picked | _picks_up(state, learner, applied.use, time),
         disobeyed=disobeyed,
         view_punch=None
@@ -3632,6 +3698,8 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
             side=jax.random.uniform(jax.random.fold_in(key, 13), minval=-1.0, maxval=1.0),
             struck=struck,
         ),
+        watched=watched,
+        carried_out=carried_out,
     )
     new = _remember(new, seen)
     return (
@@ -3664,6 +3732,7 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
             reload_asked=None if gun is None or state.order is None else resolved_order(state)[0].reload,
             reload_running=None if gun is None else gun["kind"][0] != 0,
             taken=taken,
+            carried_out=carried_out,
             launcher_kind=state.launcher_kind,
             launcher_range=None if state.launcher_kind is None else jnp.linalg.norm(shot - target.position),
             fall_health=fall_health,
@@ -4427,10 +4496,10 @@ def _placed(state: Level0State, config: Level0Config) -> level0orderinput.Placed
     position = state.motors.position[:, LEARNER]
     batch = position.shape[0]
     if obs is None:
-        waypoint, line_point = state.goal, state.goal
+        waypoint = state.goal
         corner, side = jnp.zeros(batch, jnp.bool_), jnp.ones(batch, jnp.float32)
     else:
-        waypoint, line_point = obs.waypoint, peek_line_point(obs)
+        waypoint = obs.waypoint
         corner, side = state.placed_corner, state.placed_side  # drawn by the scenario setup
     if state.gun is None:
         loadable, by_round = jnp.zeros(batch, jnp.bool_), jnp.zeros(batch, jnp.bool_)
@@ -4450,7 +4519,6 @@ def _placed(state: Level0State, config: Level0Config) -> level0orderinput.Placed
         waypoint=waypoint,
         aim_point=centers[jnp.arange(batch), area],
         throw_area=area,
-        line_point=line_point,
         corner=corner,
         side=side,
         can_load=loadable,
@@ -4470,6 +4538,8 @@ def _with_placed_defaults(state: Level0State, config: Level0Config, key: jax.Arr
         easy=easy_episodes(state, config, key),
         turns=jnp.zeros(config.batch, jnp.bool_),
         disobeyed=jnp.zeros(config.batch, jnp.bool_),
+        watched=jnp.zeros(config.batch, jnp.float32),
+        carried_out=jnp.zeros(config.batch, jnp.bool_),
     )
 
 
