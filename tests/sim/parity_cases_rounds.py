@@ -16,6 +16,7 @@ from mapgen.sim.explosive_use import FIRE, ExplosiveFeatures
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.jaxbatch import JaxCheckpointRules
 from mapgen.sim.level1env import Level0Plug, Level1Config, Level1Env, Level1Episode
+from mapgen.sim.regions import RegionSource
 from mapgen.sim.settings import GameSettings, Level0Knobs
 from mapgen.sim.spawnplaces import PLAYER_WIDTH
 from tests.sim import parity_squads as squads
@@ -35,7 +36,15 @@ SERVER: Final = GameSettings(counterattack_disable=True)
 def env_of(level: str) -> Any:
     """Two rounds of `level`'s world with two bots on each side, fire and a sprinkler. Nobody walks or shoots."""
     source = world.yard(sees=True)
+    # A world reads the sprinklers when it is made. Afterwards the yard of the other cases has none again.
     sprinklers._LEARNED[source.sim.map_name] = np.asarray([SPRINKLER], np.float32)
+    try:
+        return _env_of(level, source)
+    finally:
+        del sprinklers._LEARNED[source.sim.map_name]
+
+
+def _env_of(level: str, source: RegionSource) -> Any:
     switches = ExplosiveFeatures(fire=True)
     if level == "level2":
         features = Features(respawns=True, counterattacks=False, objectives="capture", stages=1, explosives=switches)

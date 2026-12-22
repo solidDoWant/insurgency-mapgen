@@ -71,8 +71,9 @@ def learn(folder: Path, names: Sequence[str]) -> None:
 
 def of_map(name: str, low: Any = None, high: Any = None) -> np.ndarray[Any, Any]:
     """The sprinklers of a map as a table (S x 4) padded with places that nothing reaches: all, or those that reach into
-    the rectangle from `low` to `high` (x and y)."""
-    rows = _LEARNED.get(name, np.zeros((0, 4), np.float32))
+    the rectangle from `low` to `high` (x and y). `name` may be that of a region of the map, `MAP@ANCHOR`
+    (`regions.Region.name`), as level 1 plays."""
+    rows = _LEARNED.get(name.partition("@")[0], np.zeros((0, 4), np.float32))
     if low is not None and high is not None:
         rows = rows[((rows[:, :2] >= np.asarray(low) - REACH) & (rows[:, :2] <= np.asarray(high) + REACH)).all(axis=1)]
     size = LEAST_PLACES

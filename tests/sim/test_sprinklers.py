@@ -17,10 +17,12 @@ from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import ExplosiveCommand
 from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.regionmap import region_sim_map
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.support import new_batch
 from tests.sim.test_explosive_use import _tables
 from tests.sim.test_fire import FIRE_ON, NO_SPREAD, VALUES
+from tests.sim.test_region_map import _region, _source
 
 # The grenade hits once when it goes off, as in the game, and that starts the sprinkler.
 LONG = replace(VALUES, lifetime=15.0, burst_damage=3.0, burst_radius=240.0)
@@ -58,6 +60,23 @@ def test_a_fire_under_a_sprinkler_goes_out_three_seconds_after_it_starts(monkeyp
     for other in (None, (OVER[0] + 113.0, *OVER[1:]), (*OVER[:2], 400.0, 200.0)):
         first, last = _burning(other, monkeypatch)
         assert last - first + 1 == 60
+
+
+def test_a_region_of_a_map_has_the_sprinklers_over_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Level 1 plays a region, which has a name of its own. Areas 13 to 17 reach from x 1260 to 1740."""
+    over, far = (1500.0, 0.0, 180.0, 0.0), (1000.0, 0.0, 180.0, 0.0)
+    source = _source()
+    monkeypatch.setattr(sprinklers, "_LEARNED", {source.map_name: np.asarray([over, far], np.float32)})
+    cut = region_sim_map(source, _region((13, 14, 15, 16, 17)))
+    assert cut.map_name != source.map_name
+    command = ExplosiveCommand(0, 1, 0, "fire", 14)
+    hook = JaxExplosives(
+        _tables(cut), [{"fire": 1}, {}], [command], features=FIRE_ON, fire_values=LONG, launcher_spread=NO_SPREAD
+    )
+    agents = [AgentSpec(ATTACK, ((13,),)), AgentSpec(DEFEND, ((17,),))]
+    new_batch("jax", cut, agents, seed=1, rounds=1, time_limit=60.0, hooks=(hook,), ends_on_arrival=False)
+    found = np.asarray(hook._sprinklers)
+    np.testing.assert_array_equal(found[np.isfinite(found).all(axis=1)], [over])
 
 
 def test_the_second_hit_that_is_not_fire_breaks_a_sprinkler() -> None:
