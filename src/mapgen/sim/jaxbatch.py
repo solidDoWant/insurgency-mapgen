@@ -1001,10 +1001,10 @@ class JaxBatch:
         self.state = DeviceState(self._jit_place(self.state))
 
     def _hook_states(self) -> list[State]:
-        """What each hook keeps from tick to tick. A hook may first change who starts the round (`before_setups`), so
-        that no other hook takes a player for alive that never comes."""
+        """What each hook keeps from tick to tick. The checkpoint rules first take out the defenders that a round plays
+        without, so that no other hook takes one of them for alive."""
         for hook in self.hooks:
-            if hasattr(hook, "before_setups"):
+            if isinstance(hook, JaxCheckpointRules):
                 hook.before_setups(self)
         return [h.setup(self) if isinstance(h, JaxHook) else {} for h in self.hooks]
 
