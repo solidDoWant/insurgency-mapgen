@@ -193,13 +193,15 @@ def test_an_environment_builds_throw_tables_for_the_areas_that_an_order_can_name
 @pytest.mark.parametrize("commanded", [False, True])
 def test_only_the_bots_of_a_commander_resupply_and_only_when_they_miss_something(commanded: bool) -> None:
     config = Level2Config(
-        stage=CACHE_STAGE, attackers=1, defenders=1, rounds=1, learner="attack", opponent_commanded=commanded
+        stage=CACHE_STAGE, attackers=1, defenders=1, rounds=2, learner="attack", opponent_commanded=commanded
     )
     env = Level2Env(_sim(), config, 4, explosive_tables=_tables())
+    # Nobody asks with an enemy in sight, so each bot is alone in one of the two rounds.
+    env.batch.state["alive"] = np.eye(2, dtype=bool)
     own = env.batch.hook_state[1]
     own["count"] = np.zeros_like(own["count"])
     # The explosives hook tells the resupply of the same tick.
     env.tick()
-    assert np.asarray(env.batch.state["resupplied"])[0].tolist() == [True, commanded]
+    assert np.asarray(env.batch.state["resupplied"]).tolist() == [[True, False], [False, commanded]]
     env.tick()
     assert not np.asarray(env.batch.state["resupplied"]).any()
