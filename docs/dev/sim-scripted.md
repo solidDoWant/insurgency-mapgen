@@ -28,7 +28,7 @@ The new levels are in four modules. The default policies above do not use them, 
   - `turn_rate` (degrees per second): the fastest turn of the view. The default is 360, the default of the puppet plugin.
 
   All the defaults are interim values. Calibration will fit them on the puppet baselines. A `Scenario` takes the knobs of each agent in `level0`. Their reaction times go to the engagement model, and `mapgen sim play` writes them in its summary.
-- `mapgen.sim.team_skills.SkillBrain` is level 1: goals `FollowRoute` (move to the objective by a route), `MoveTo`, `ClearRoom`, `HoldAngle` and `FallBack` in, intents out. It needs only observations, so a recorded stream gives the same intents in the simulator and in the puppet brain.
+- `mapgen.sim.team_skills.SkillBrain` is level 1: goals `FollowRoute` (move to the objective by a route), `MoveTo`, `ClearRoom`, `HoldAngle` and `FallBack` in, intents out. On a route, a move or a fall back, a bot shoots at the enemy it sees and keeps walking. It needs only observations, so a recorded stream gives the same intents in the simulator and in the puppet brain.
 - `mapgen.sim.skill_params.SkillParams` lists the skill parameters with their bounds (`BOUNDS`). Evolution changes these and nothing else.
 - `mapgen.sim.limits` holds the human-likeness limits. Skill parameters cannot change them: the game speeds, the default reaction time (`MIN_REACTION`), the default aim error, the delay before a teammate knows a sighting (`SHARE_DELAY`) and the timing noise of decisions (`DECISION_NOISE`). Sight comes only from the observation, which the simulator builds from visibility.
 

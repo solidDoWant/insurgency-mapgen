@@ -12,7 +12,8 @@ alike; it needs only observations, so a recorded stream gives the same intents i
 Clear a room: walk through the room's areas, stopping `room_pause` seconds at each to pie the corner
 toward the next one. Hold an angle: stand at the area looking at the point and peek every `peek_period`
 seconds; crouch when an enemy is near. Fall back: run to the area. A bot whose goal names a fall-back
-area runs there when its health is below `fall_back_health`. Every skill but fall back and move engages a known enemy.
+area runs there when its health is below `fall_back_health`. Every skill engages a known enemy; on a route, a move
+or a fall back the bot shoots at the enemy it sees and keeps walking.
 """
 
 from __future__ import annotations
@@ -144,10 +145,9 @@ class SkillBrain:
         if isinstance(goal, ClearRoom | HoldAngle) and goal.fall_back is not None and o.health < p.fall_back_health:
             goal = FallBack(goal.fall_back)
         if isinstance(goal, FallBack):
-            engaged = self._engage(o, bot)
-            return Intent(move_to=goal.area, speed=speed, aim_at=engaged.aim_at if engaged else None)
+            return self._on_the_way(o, bot, goal.area, speed)
         if isinstance(goal, MoveTo):
-            return Intent(move_to=goal.area, speed=speed)
+            return self._on_the_way(o, bot, goal.area, speed)
         if isinstance(goal, FollowRoute):
             return self._route(o, bot, goal, speed)
         if isinstance(goal, ClearRoom):
@@ -159,9 +159,12 @@ class SkillBrain:
             return Intent(move_to=o.nav_area)
         while bot.pointer < len(goal.waypoints) - 1 and o.nav_area == goal.waypoints[bot.pointer]:
             bot.pointer += 1
+        return self._on_the_way(o, bot, goal.waypoints[bot.pointer], speed)
+
+    def _on_the_way(self, o: Observation, bot: _Bot, to: int, speed: float) -> Intent:
         engaged = self._engage(o, bot)
         aim = engaged.aim_at if engaged else None
-        return Intent(move_to=goal.waypoints[bot.pointer], speed=speed, aim_at=aim, fire=bool(engaged and engaged.fire))
+        return Intent(move_to=to, speed=speed, aim_at=aim, fire=bool(engaged and engaged.fire))
 
     def _clear(self, o: Observation, bot: _Bot, goal: ClearRoom, speed: float) -> Intent:
         engaged = self._engage(o, bot)

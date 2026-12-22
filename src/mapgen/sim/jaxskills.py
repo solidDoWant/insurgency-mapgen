@@ -200,6 +200,11 @@ def skills(  # noqa: PLR0915
         )
 
     engage = engaged(jnp.zeros(players, jnp.bool_))
+
+    def on_the_way(to: Any) -> IntentArrays:
+        # A bot that walks shoots at the enemy it sees and keeps walking.
+        return _intent(base, move_to=to, speed=speed, aim_at=engage.aim_at, fire=engage.fire & (engage.aim_at >= 0))
+
     kind = goals.kind
     width = goals.waypoints.shape[1]
     # Follow a route: wait for the departure, then walk the waypoints, engaging on the way.
@@ -219,14 +224,7 @@ def skills(  # noqa: PLR0915
     route = _pick(
         waiting,
         _intent(base, move_to=here),
-        _intent(
-            base,
-            move_to=route_to,
-            speed=speed,
-            aim_at=engage.aim_at,
-            fire=engage.fire & (engage.aim_at >= 0),
-            move_next=route_next,
-        ),
+        on_the_way(route_to)._replace(move_next=route_next),
     )
     # Clear a room: engage, else stop at each area to pie the corner toward the next one.
     last_area = jnp.maximum(goals.count - 1, 0)
@@ -305,29 +303,21 @@ def skills(  # noqa: PLR0915
     hold_peek = jnp.where(has_target | ~on_post, st.next_peek, next_peek)
     hold_pause = jnp.where(has_target | ~on_post, pause_until, hold_pause)
     # The other goals.
-    move = _intent(base, move_to=goals.area, speed=speed)
-    fall_back = _intent(base, move_to=goals.area, speed=speed, aim_at=engage.aim_at)
     decided = _pick(
-        kind == MOVE_TO,
-        move,
+        (kind == MOVE_TO) | (kind == FALL_BACK),
+        on_the_way(goals.area),
         _pick(
             kind == FOLLOW_ROUTE,
             route,
             _pick(
                 kind == HOLD_ANGLE,
                 held,
-                _pick(kind == FALL_BACK, fall_back, _pick(kind == CLEAR_ROOM, clear, _pick(has_target, engage, base))),
+                _pick(kind == CLEAR_ROOM, clear, _pick(has_target, engage, base)),
             ),
         ),
     )
     # What each goal changes of the bot's own state.
-    engages = (
-        (kind == NO_GOAL)
-        | (kind == FALL_BACK)
-        | (kind == HOLD_ANGLE)
-        | (kind == CLEAR_ROOM)
-        | ((kind == FOLLOW_ROUTE) & ~waiting)
-    )
+    engages = (kind != FOLLOW_ROUTE) | ~waiting
     decided_first = jnp.where(engages, engage_first, st.first_seen)
     decided_pointer = jnp.where(
         kind == FOLLOW_ROUTE, route_pointer, jnp.where(kind == CLEAR_ROOM, clear_pointer, pointer)

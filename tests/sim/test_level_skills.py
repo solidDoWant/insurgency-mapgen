@@ -18,7 +18,7 @@ from mapgen.sim.lookat import look_at
 from mapgen.sim.motorconstants import CORNER_RADIUS, PEEK_OFFSET
 from mapgen.sim.policy import Contact, Observation, Vec3, read_observations, write_observations
 from mapgen.sim.skill_params import BOUNDS, SkillParams
-from mapgen.sim.team_skills import ClearRoom, HoldAngle, SkillBrain, SkillGoal
+from mapgen.sim.team_skills import ClearRoom, FallBack, HoldAngle, SkillBrain, SkillGoal
 from tests.sim.test_scripted import two_route_map
 
 DT = 1 / 16
@@ -131,6 +131,18 @@ def test_a_bot_fires_no_sooner_than_the_reaction_time_whatever_its_parameter() -
             first_fire = t
     assert first_fire is not None
     assert first_fire >= appears + MIN_REACTION - 1e-9
+
+
+@pytest.mark.parametrize("goal", [MoveTo(8), FallBack(8)], ids=["move", "fall_back"])
+def test_a_walking_bot_shoots_at_the_enemy_it_sees_and_keeps_walking(goal: SkillGoal) -> None:
+    b = brain()
+    enemy = (Contact(9, (100.0, 0.0, 0.0)),)
+    steps = [b.act([obs(1, k * 0.1, 1, enemies=enemy)], {1: goal})[0] for k in range(10)]
+    assert not steps[0].fire  # not before the reaction time
+    assert steps[-1].fire
+    assert steps[-1].aim_at == 9
+    assert {i.move_to for i in steps} == {8}
+    assert not b.act([obs(1, 5.0, 1)], {1: goal})[0].fire
 
 
 def test_a_skill_never_asks_for_more_than_the_game_speed() -> None:

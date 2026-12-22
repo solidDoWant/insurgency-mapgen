@@ -28,6 +28,7 @@ from mapgen.sim.jaxmotor import (
     motor_step,
 )
 from mapgen.sim.jaxskills import (
+    FALL_BACK,
     FOLLOW_ROUTE,
     HOLD_ANGLE,
     MOVE_TO,
@@ -183,6 +184,17 @@ def test_a_jax_bot_fires_no_sooner_than_the_reaction_time_whatever_its_parameter
     fired = [round(k * 0.1, 6) for k, (i, _) in enumerate(played) if bool(i.fire[0])]
     assert fired
     assert fired[0] >= appears + MIN_REACTION - 1e-3
+
+
+@pytest.mark.parametrize("kind", [MOVE_TO, FALL_BACK], ids=["move", "fall_back"])
+def test_a_walking_jax_bot_shoots_at_the_enemy_it_sees_and_keeps_walking(kind: int) -> None:
+    played = [i for i, _ in _play_skills(kind, SkillParams(), 10, 0.0)]
+    assert not bool(played[0].fire[0])  # not before the reaction time
+    assert bool(played[-1].fire[0])
+    assert int(played[-1].aim_at[0]) == 9
+    assert {int(i.move_to[0]) for i in played} == {1}
+    # Player 1 sees nothing and shoots at nothing.
+    assert not any(bool(i.fire[1]) for i in played)
 
 
 def test_a_jax_skill_never_asks_for_more_than_the_game_speed() -> None:
