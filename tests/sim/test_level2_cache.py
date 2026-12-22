@@ -177,8 +177,10 @@ def test_the_network_can_order_the_way_back_for_a_new_kit_and_a_fire_grenade() -
 def test_a_throw_table_of_some_targets_holds_the_columns_of_the_whole_table() -> None:
     centers = [a.center for a in _sim().areas]
     whole, some = grenadetable.build(centers, NO_MESH), grenadetable.build(centers, NO_MESH, targets=[4, 0])
-    for name, full, part in zip(whole._fields, whole, some, strict=True):
-        np.testing.assert_array_equal(np.asarray(full)[:, [4, 0]], part, err_msg=name)
+    # A map without panes has no throws through them, so that list is empty in both.
+    assert len(whole.through.here) == len(some.through.here) == 0
+    for name in (n for n in whole._fields if n != "through"):
+        np.testing.assert_array_equal(getattr(whole, name)[:, [4, 0]], getattr(some, name), err_msg=name)
 
 
 def test_an_environment_builds_throw_tables_for_the_areas_that_an_order_can_name() -> None:
