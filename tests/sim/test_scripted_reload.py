@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -38,6 +39,26 @@ def test_a_scripted_bot_reloads_a_dry_gun_and_a_low_one_with_no_enemy_in_sight(
     assert scripted_reload(obs).tolist() == [reloads]
     obs.reloading = jnp.asarray([True])
     assert scripted_reload(obs).tolist() == [False]
+
+
+def test_a_stock_bot_with_nobody_in_sight_reloads_at_the_games_number_of_rounds() -> None:
+    golden = json.loads((BSP.parents[1] / "engine_golden.json").read_text())
+    last = next(r["expected"] for r in golden["static_reads"] if r["name"] == "stock_bot.reload.rounds")
+
+    def reloads(rounds: int, size: int, sees: bool = False) -> bool:
+        obs: Any = SimpleNamespace(
+            ammo_estimate=jnp.asarray([float(rounds)]),
+            magazine_size=jnp.asarray([size]),
+            reloading=jnp.asarray([False]),
+            enemies=jnp.asarray([[sees]]),
+        )
+        return bool(scripted_reload(obs, share=0.0)[0])
+
+    assert reloads(last, 30)
+    assert not reloads(last + 1, 30)
+    assert not reloads(last, 30, sees=True)
+    # A launcher with its one round is full.
+    assert not reloads(1, 1)
 
 
 def _rounds_from_empty(env: Any, seconds: float, commander: Any = None) -> tuple[list[int], list[int]]:

@@ -881,7 +881,7 @@ rows:
 =======
     rule: "An agent starts a reload by asking for it. In the game, a player with an empty magazine presses reload. Nothing reloads by itself."
     source: model_choice
-    value: "A learner reloads on its order only. The scripted bots of levels 1 and 2 order a reload when they believe the gun dry, and at half a magazine or less with no enemy in sight (`scripted_reload`; the half is our choice). Scripted play outside the levels (`jaxplay`) still reloads by itself."
+    value: "A learner reloads on its order only. The scripted bots of levels 1 and 2 order a reload when they believe the gun dry, and at half a magazine or less with no enemy in sight (`scripted_reload`; the half is our choice). The simulated stock bots do so with one round or none, as in the game (`CINSNextBot::ShouldReload`, static read). Scripted play outside the levels (`jaxplay`) still reloads by itself."
     implemented_at: [mapgen.sim.level0guns.tick, mapgen.sim.jaxbatch.JaxBatch]
 >>>>>>> 542ddbe7 (fix(sim): scripted bots of levels 1 and 2 order their reloads)
     engine_check: none

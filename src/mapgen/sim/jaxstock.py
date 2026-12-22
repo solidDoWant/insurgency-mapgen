@@ -394,7 +394,7 @@ def _stock_defend(
         stance=jnp.where(holds & seen, _CROUCH, 0).astype(jnp.int32),
         aim_agent=target,
         fire=seen,
-        reload=scripted_reload(obs),
+        reload=scripted_reload(obs, share=0.0),
     )
     new = StockState(
         mode.astype(jnp.int32),
