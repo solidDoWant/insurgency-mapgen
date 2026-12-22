@@ -19,7 +19,7 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import explosives, jaxdrops
 from mapgen.sim.bullet_damage import HIT_GROUPS
-from mapgen.sim.explosive_use import C4, FIRE, FRAG, GONE_OFF, LAUNCHER, ExplosiveFeatures
+from mapgen.sim.explosive_use import C4, FIRE, FRAG, GONE_OFF, INCENDIARY, LAUNCHER, ExplosiveFeatures
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.grenadeenv import RELEASE
 from mapgen.sim.jaxexplosives import NO_CHARGE, JaxExplosives
@@ -247,8 +247,9 @@ def _set_up(env: Any) -> None:
     scenes, rows = list(SCENES.values()), np.arange(len(SCENES))
     own, guns = _hook(env), world._held_guns(env)
     count = np.asarray(own["count"]).copy()
-    # A scripted opponent of level 1 throws its molotov when it likes, and the fire would burn the others.
-    count[:, :, FIRE] = 0
+    # A scripted opponent of level 1 throws its molotov when it likes, and the fire would burn the others. Level 1 also
+    # gives every bot an AN-M14 for it, which no bot of level 2 has here.
+    count[:, :, [FIRE, INCENDIARY]] = 0
     count[rows, THROWER, [max(t.kind, 0) for t in scenes]] = [t.carries for t in scenes]
     own["count"] = count
     clip, health = np.zeros_like(np.asarray(guns["gun_clip"])), np.asarray(env.batch.state["health"]).copy()
