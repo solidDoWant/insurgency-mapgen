@@ -30,6 +30,9 @@ from mapgen.sim.bullet_damage import _cells, _points, curve_damage, hit
 _MATERIAL: Final = "damage/bulletpenetrationpower/"
 _DEFAULT_COST: Final = "damage/default_penetration_power"
 _MAX_DISTANCE: Final = "damage/max_penetration_distance"
+# The material that the running game gives every brush face and displacement: the default surface property, whatever
+# the texture's file says (measured: see "What a wall needs" in the page). A static prop has its model's own.
+BRUSH_MATERIAL: Final = "char_tex_concrete"
 # The engine halves the cost of these two materials.
 HALVED: Final = frozenset({"char_tex_wood", "char_tex_metal"})
 HALF: Final = 0.5

@@ -67,28 +67,33 @@ def test_metal_pays_half_its_cost_as_wood_does() -> None:
     assert run(Surface("CHAR_TEX_METAL", 10, 6)).stopped_at == 0
 
 
-# Health lost by a teammate of the shooter with no armour, hit in the chest, 200 units away, 10 bullets a row,
-# all alike. Measured in the engine by the operator's wall run on the TUG theater, which left bullet_ff_through_walls
-# as the server had it (0 is the default): the measured thickness of the wood wall, 26 units from the eye (0: no
-# wall), and the health lost.
-MEASURED_TEAMMATE_LOSS = [(0.0, 244), (4.06, 0), (12.08, 0)]
+# Health lost by a target with no armour, hit in the chest, 200 units away, 10 bullets a row, all alike. Measured in the
+# engine by the operator's wall run on the TUG theater (docs/dev/bullet-penetration.md): the weapon, the measured
+# thickness of the brush wall, 26 units from the eye (0: no wall), and the health lost. Its texture is a wood floor.
+MEASURED_LOSS = [
+    ("weapon_ak74", 0.0, 244),
+    ("weapon_ak74", 4.06, 0),
+    ("weapon_ak74", 12.08, 0),
+    ("weapon_fal", 0.0, 478),
+    ("weapon_fal", 4.06, 48),
+    ("weapon_fal", 12.08, 48),
+]
 
 
-@pytest.mark.parametrize(("thickness", "lost"), MEASURED_TEAMMATE_LOSS)
-def test_a_teammate_behind_a_wall_loses_what_the_engine_measured(thickness: float, lost: int) -> None:
-    walls = [Surface("CHAR_TEX_WOOD", 26, thickness)] if thickness else []
-    assert wp.health_lost_behind(tv.load(), WEAPON, "chest", 200, walls, teammate=True) == lost
+def _behind(weapon: str, thickness: float, material: str, *, teammate: bool = False) -> int:
+    walls = [Surface(material, 26, thickness)] if thickness else []
+    return wp.health_lost_behind(tv.load(), weapon, "chest", 200, walls, teammate=teammate)
 
 
-@pytest.mark.parametrize(
-    ("thickness", "lost"),
-    [
-        # 81.24 at 200 units, times 3 for the chest: 243.7. The use 4.06 * 15 = 60.9 leaves 0.6955 of it.
-        (4.06, 170),
-        # The use 12.08 * 15 = 181.2 is above the 5.45 power.
-        (12.08, 0),
-    ],
-)
-def test_an_opponent_behind_a_wood_wall_loses_the_damage_the_round_has_left(thickness: float, lost: int) -> None:
-    walls = [Surface("CHAR_TEX_WOOD", 26, thickness)]
-    assert wp.health_lost_behind(tv.load(), WEAPON, "chest", 200, walls) == lost
+@pytest.mark.parametrize(("weapon", "thickness", "lost"), MEASURED_LOSS)
+def test_a_target_behind_a_brush_wall_loses_what_the_engine_measured(weapon: str, thickness: float, lost: int) -> None:
+    assert _behind(weapon, thickness, wp.BRUSH_MATERIAL) == lost
+
+
+def test_the_measured_losses_are_not_those_of_the_wood_that_the_texture_names() -> None:
+    assert [_behind(w, t, "char_tex_wood") for w, t, _ in MEASURED_LOSS] == [244, 170, 0, 478, 333, 84]
+
+
+def test_a_teammate_behind_a_wall_loses_nothing_while_the_server_variable_is_off() -> None:
+    assert _behind("weapon_fal", 4.06, wp.BRUSH_MATERIAL, teammate=True) == 0
+    assert _behind("weapon_fal", 0.0, wp.BRUSH_MATERIAL, teammate=True) == 478

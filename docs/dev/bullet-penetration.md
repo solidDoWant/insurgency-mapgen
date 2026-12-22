@@ -2,7 +2,7 @@
 
 This page states how the game server lets a bullet go through a body or a wall, and the numbers that rule uses. The simulator plays the rule for bodies only. Level 1 plays it with `combat` on. A bullet then hits every living player of the other team on its line, nearest first (`mapgen.sim.bullet_pierce`, `mapgen.sim.jaxbullets.BulletHits`). A body costs 35, the TUG 3.9 value. Its thickness is 16 units, which I assumed. The operator run below measures both. Level 0 has one opposing body, so a bullet has nothing behind it. `mapgen.sim.wall_penetration` plays the wall part for a list of surfaces. Level 0 and level 1 do not call it yet. So a wall still stops every bullet. I read the rule from the dedicated server library by static analysis. The file is (`server/insurgency/bin/server_srv.so`, sha256 `5d7fa541…d67b483`), the same file as the engine defaults in `theater_values.json`. All offsets below are in that file. The theater values are in the table of `docs/design/game-mechanics.md`.
 
-The wall part has no proof from an engine run yet. The first run fired 5.45 at a teammate behind a wood wall, and no bullet hurt the teammate. The rule for teammates below explains this result. A new run must show that this explanation is right. See "One case for each rule".
+The engine confirms the wall part. Two rounds of very different power, fired through walls of two thicknesses, lost exactly what the rule gives (see "One case for each rule"). The walls cost 50 a unit, not the cost of wood: the game gives every brush face the default material, whatever its texture says (see "What a wall needs").
 
 ## The rule
 
@@ -63,13 +63,16 @@ The `PenetrationDamage` curve is the same in every ammo of the TUG theater: 1 at
 
 What these give, for a round at the near distance and an unarmoured, uncovered path:
 
-- A 5.45 round (power 150) goes through at most 10 units of wood (15 per unit) or 3 units of concrete (50 per unit). A wood wall of 4 units has a use of 60. The round comes out with `P` = 60. It does 0.7 of its damage, because the curve falls from 1 at 0 to 0.5 at 100.
-- A 7.62x51 round (power 1100) goes through 22 units of concrete.
+- A 5.45 round (power 150) goes through at most 3 units of a brush wall (50 per unit), whatever its texture shows. So it goes through almost no wall of a map.
+- A 7.62x51 round (power 1100) goes through 22 units of a brush wall. Its `P` is above 200 after 4 units, so it does 0.1 of its damage behind every wall from 4 to 22 units.
+- A prop of real wood costs 15 per unit. A 5.45 round goes through at most 10 units of it. After 4 units it has `P` = 60, and it does 0.7 of its damage, because the curve falls from 1 at 0 to 0.5 at 100.
 - The armour loss and the armour requirement are 0, so a plate changes nothing for the power left. The plate only changes the damage through its hit group factors.
 
 ## What a wall needs
 
 The rule needs two inputs for a wall. One is the **material** of the surface (`CHAR_TEX_*`). The other is the **thickness** between the entry and the exit point. The levels test walls on the hull field (`mapgen.sim.hullfield`), a grid of 8-unit cells made from the collision mesh. The field can keep a material code for the solid under each floor. The code comes from the face that makes that floor, which is the top of the solid. Code 0 means unknown. The collision mesh (`mapgen.geometry.collision`) holds a code for each triangle. No level puts these codes into a field yet.
+
+**Measured:** in the running game, every brush face and every displacement has the default surface property, whatever the `$surfaceprop` of its material file says. A trace at 447 points of the engine check's fixture map (`build-01MAENP8024WQKP7VA1GTYW3S7`) read index 0 each time: on walls, wood floors, glass, a metal grate, sand and a displacement. Index 0 is `default`. Its game material is `C`, so its cost is that of `CHAR_TEX_CONCRETE`: 50 a unit, not halved (`wall_penetration.BRUSH_MATERIAL`). The measured losses behind the walls below fit this cost and no other. The material file of those walls does say wood, so the file does not decide.
 
 For a brush face or a displacement, the material comes from the `$surfaceprop` of the face's material file. For a static prop, it comes from the surface property of the model. The `gamematerial` of that surface property gives the `CHAR_TEX_*` code (`mapgen.geometry.materials`). A material file without `$surfaceprop` gives "unknown", as does a file that cannot be read. The mesh build reads the game files and stores only the codes. `mapgen sim export-regions --game-dir` turns this on.
 
@@ -83,16 +86,22 @@ For a brush face or a displacement, the material comes from the `$surfaceprop` o
 
 Each case shoots one round and reads the health lost (`engine-check.md` describes the test setup).
 
-1. **Wall use.** Fire 5.45 at a 4 unit thick wood wall from 10 units. Expect the round to come out with 0.7 of the damage that it does with no wall. A 12 unit wood wall (use 180, more than the 150 left) must stop the round. The engine check measures this case with `"damage_walls": true` (see "Damage through a wall" in [`engine-check.md`](engine-check.md)). The eye of its shooter is 26 units from the wall, because a player is 32 units wide. The power is 149.9 there, so the expected results are the same.
+1. **Wall use.** Done. Fire 5.45 and 7.62x51 at a 4 unit and a 12 unit thick wall. The engine check measures this case with `"damage_walls": true` (see "Damage through a wall" in [`engine-check.md`](engine-check.md)). The eye of its shooter is 26 units from the wall, because a player is 32 units wide.
 
-   The first run was the build `build-01MADWCN45Q5JM7374TY187F35`. It fired `weapon_ak74` at the chest from 200 units, 10 bullets for each wall. The loss was 244 with no wall, 0 behind 4.06 units and 0 behind 12.08 units. The target was a teammate, and the plugin did not set `bullet_ff_through_walls`. The run did not log the variable, and its default is 0. With that value, a teammate loses nothing behind any wall, so this run says nothing about the use. The damage tries now set the variable to 1. `tests/sim/test_wall_penetration.py` compares the rule with the three measured rows.
+   **Measured** (`build-01MAECHQ837FYF5MW060MG1X2K`, `bullet_ff_through_walls` at 1, chest, 200 units, 10 bullets for each row, all alike). The health lost for each bullet, and what the rule gives for two materials of the wall:
 
-   A new run must fire `545x39` and 7.62x51. The table gives the expected loss for each bullet, at the measured thickness. If the loss behind 4 units is different, the material of the wall is not `CHAR_TEX_WOOD` or the rule is wrong.
+   | Weapon | Wall | Measured | Rule at 50 a unit (the default material) | Rule at 15 a unit (wood) |
+   |---|---|---|---|---|
+   | `weapon_ak74` (`545x39`) | none | 244 | 244 | 244 |
+   | `weapon_ak74` | 4.06 units | 0 | 0 | 170 |
+   | `weapon_ak74` | 12.08 units | 0 | 0 | 0 |
+   | `weapon_fal` (`762x51_box_20rnd`) | none | 478 | 478 | 478 |
+   | `weapon_fal` | 4.06 units | 48 | 48 | 333 |
+   | `weapon_fal` | 12.08 units | 48 | 48 | 84 |
 
-   | Weapon | No wall | 4.06 units | 12.08 units |
-   |---|---|---|---|
-   | `weapon_ak74` (`545x39`) | 244 | 170 | 0 |
-   | `weapon_fal` (`762x51_box_20rnd`) | 478 | 333 | 84 |
+   So the rule is right, and the walls are not of wood for the game. The 0.1 is the end of the `PenetrationDamage` curve: both walls use more than 200. The 5.45 round stops in the 4 unit wall, because the use of 203 is above its power of 150. `tests/sim/test_wall_penetration.py` compares the rule with these six rows.
+
+   An earlier run (`build-01MADWCN45Q5JM7374TY187F35`) left `bullet_ff_through_walls` at its default, 0. Its target was a teammate, who loses nothing behind any wall then. That run says nothing about the use.
 
 2. **Body.** Two unarmoured players in a line, one 7.62x51 round. Both players must be opponents of the shooter, or `bullet_ff_through_walls` must be 1. Expect both to be hit, the second with the `PenetrationDamage` factor read at the use of the first body (thickness times 35). With 5.45 (power 150, body cost 35), a first body thicker than 4.28 units must stop the round before the second.
 3. **Armour.** A target with heavy armour behind one with none: same result as case 2 plus the hit group factor of the armour, because the loss is 0.
@@ -100,5 +109,5 @@ Each case shoots one round and reads the health lost (`engine-check.md` describe
 ## What is not read
 
 - The `penetration_power_required` key and the other armour offsets are read from `gearDefinition_t::Clear()` and the order of the key names. The key name for offset `0x4cc` is the one that follows `penetration_power_loss` in the string table.
-- The material code of `maps/floor/ir_floor_wood_dm`, the material of the fixture walls. Its material file is not on the development VM.
+- Why the game gives every brush face the default material. The trace reads the index of the surface property, not its name. It read no static prop, and it ran on the game server of the engine check, not on the servers that people play on.
 - The stock theater's player block values: the committed theater report of the stock theater is older than these keys. The table shows `not read` for them. An operator run gives the stock values.
