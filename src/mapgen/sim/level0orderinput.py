@@ -267,12 +267,16 @@ def sample_orders(stage: str, keys: Any, placed: Placed) -> Order:
     return jax.vmap(lambda k, p: _resolved(sampler(k, p), p))(keys, placed)
 
 
-def grenade_order(kind: Any, origin: Any, target: Any) -> Order:
+def grenade_order(kind: Any, origin: Any, target: Any, speed: Any = WALK_SPEED) -> Order:
     """The order of one throw of the grenade stage: standing at `origin`, a throw of `kind` (an index into
-    `explosive_use.KINDS`) to `target`. The stage does not read the area, so it is left unset."""
+    `explosive_use.KINDS`) to `target`. The stage does not read the area, so it is left unset. `speed` is the speed
+    level 1 asks besides: its orders always name one, also for a bot that only throws."""
     order = _blank(origin, None)
     return order._replace(
-        throw_kind=jnp.asarray(kind, jnp.int32), has_aim_point=jnp.bool_(True), aim_point=jnp.asarray(target)
+        throw_kind=jnp.asarray(kind, jnp.int32),
+        has_aim_point=jnp.bool_(True),
+        aim_point=jnp.asarray(target),
+        speed=jnp.asarray(speed, jnp.float32),
     )
 
 
