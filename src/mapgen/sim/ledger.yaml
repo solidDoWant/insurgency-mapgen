@@ -740,10 +740,10 @@ rows:
   - id: w17.racking
     rule: "A gun waits its rack time before its first shot after a spawn, a respawn or a resupply. A switch to an unracked gun waits it too."
     source: measured
-    value: "measured rack times. Level 0 with the weapon draw (on in the trainer settings) plays it. Levels 1 and 2 never pass `racking`."
+    value: "measured rack times. Level 0 with the weapon draw (on in the trainer settings) plays it. Levels 1 and 2 turn it on whenever they have guns."
     implemented_at: [mapgen.sim.jaxguns.racking_now, mapgen.sim.level0weapons.rack_seconds]
     engine_check: tests/sim/test_jax_racking.py::test_the_rack_times_of_the_golden_weapons_are_their_measured_ready_times_after_a_give_and_a_resupply
-    parity_case: unguarded
+    parity_case: spawn_rack_wait
     used_by: [level0, level1, level2]
     owner: "#3927"
   - id: w18.weapon_switch

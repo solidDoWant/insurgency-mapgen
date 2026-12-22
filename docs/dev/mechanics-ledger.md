@@ -89,7 +89,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 | `w14.reload_start` | An agent starts a reload by asking for it. In the game, a player with an empty magazine presses reload. Nothing reloads by itself. | model_choice | level 0: only the learner's own empty reload. Scripted teams in the batch (so level 2): own empty and own idle tactical reloads. The three settings disagree with each other and with the game. | `mapgen.sim.level0guns.tick`, `mapgen.sim.jaxbatch.JaxBatch` | none | reload_start | `level0`, `level1`, `level2` | #3927 |
 | `w15.round_by_round_reload` | A tube or bolt gun loads a first round, then one round per interval, then a chamber time. A fire press ends the load after an interrupt time. | measured | measured in the game for the shotguns and bolt rifles. Unmeasured ones are left out of the level 0 draw. | `mapgen.sim.jaxguns.gun_tick` | tests/sim/test_engine_value_checks.py::test_a_round_by_round_gun_loads_its_rounds_at_the_measured_times | round_by_round_reload | `level0`, `level1`, `level2` | #3921 |
 | `w16.reload_cancel` | A weapon switch, a throw or a pickup stops a reload. A throw loads no rounds. | model_choice | 35 rows of the level 0 order table. The measurement source of each row is not checked. | `mapgen.sim.level0order.ROW_RULES` | none | none | `level0` | #50: signed as a model choice |
-| `w17.racking` | A gun waits its rack time before its first shot after a spawn, a respawn or a resupply. A switch to an unracked gun waits it too. | measured | measured rack times. Level 0 with the weapon draw (on in the trainer settings) plays it. Levels 1 and 2 never pass `racking`. | `mapgen.sim.jaxguns.racking_now`, `mapgen.sim.level0weapons.rack_seconds` | tests/sim/test_jax_racking.py::test_the_rack_times_of_the_golden_weapons_are_their_measured_ready_times_after_a_give_and_a_resupply | unguarded | `level0`, `level1`, `level2` | #3927 |
+| `w17.racking` | A gun waits its rack time before its first shot after a spawn, a respawn or a resupply. A switch to an unracked gun waits it too. | measured | measured rack times. Level 0 with the weapon draw (on in the trainer settings) plays it. Levels 1 and 2 turn it on whenever they have guns. | `mapgen.sim.jaxguns.racking_now`, `mapgen.sim.level0weapons.rack_seconds` | tests/sim/test_jax_racking.py::test_the_rack_times_of_the_golden_weapons_are_their_measured_ready_times_after_a_give_and_a_resupply | spawn_rack_wait | `level0`, `level1`, `level2` | #3927 |
 | `w18.weapon_switch` | A weapon switch waits the holster time of the old gun and the draw time of the new one, and stops a reload. | placeholder | measured draw and holster tables. A weapon with none takes `DRAW_SECONDS` 0.7187 s, the m4a1 draw, as a stand-in. | `mapgen.sim.jaxguns.switch_guns` | none | unguarded | `level0`, `level1` | #4024, #3703 |
 | `w19.draw_after_throw` | After a throw the gun can fire again only once it is drawn. | derived | each gun's own draw time: the length of its model's draw sequence, or the measured value where the model does not settle it. `DRAW_SECONDS` 0.7187 s serves until the engagement publishes the times, at the first tick. | `mapgen.sim.level0hook.learner_input` | none | none | `level0` | #4024, #3703 |
 | `w20.reload_in_sprint` | A reload pressed in a sprint is dropped and the sprint goes on, unless the game setting allows reload in a sprint. | engine | `allow_reload_sprint` is off, the engine default. No stock theater has the key. The module docstring says TUG allows it. This is unverified. | `mapgen.sim.level0order.RELOAD_SPRINT_SPEED` | none | none | `level0` | #3921 |
@@ -186,12 +186,11 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 ## Shared rules with no parity case
 
-20 rules that more than one level plays have no guard case:
+19 rules that more than one level plays have no guard case:
 
 - `collision.glass`
 - `settings.ranges`
 - `w5.spread_cone`
-- `w17.racking`
 - `w18.weapon_switch`
 - `w30.kill_rate`
 - `w32.aim_error`
