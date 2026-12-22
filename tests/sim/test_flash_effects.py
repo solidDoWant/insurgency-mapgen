@@ -23,7 +23,10 @@ NO_WALL = CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int))
 BLIND_WINDOW = (20, 36)
 AFTER_FADE = (150, 195)
 ROUNDS = 16
-KILL_TICKS = 100
+# The deaths are counted from the blast on, over the first half of the blindness: its strength is at least a half there.
+# A shooter then sees with a chance of at most a half and hits by that share again, so a twelfth of the deaths is
+# expected of a flash that fades from its full strength.
+FIRE_ROUNDS, BLAST, HALF_BLIND, FADED = 64, 19, 59, 99
 
 pytestmark = pytest.mark.parametrize("backend", BACKENDS)
 
@@ -39,13 +42,16 @@ def _weak_shooters(backend: str) -> Any:
     return JaxEngagement(["rifle", "rifle"], rate_scales=[0.05, 0.05])
 
 
-def _play_alive(backend: str, *, flash: bool, fire: bool, ticks: int) -> tuple[np.ndarray[Any, Any], bytes, int]:
+def _play_alive(
+    backend: str, *, flash: bool, fire: bool, ticks: int, rounds: int = ROUNDS
+) -> tuple[np.ndarray[Any, Any], bytes, list[int]]:
+    """`_play`, and how many agents are alive after each tick."""
     sim = corridor_map()
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((3,),))]
     tables = explosives.build_tables(sim, NO_WALL)
     # With flashbangs off the throw does nothing: the flashbang stays in the thrower's hand.
     features = ExplosiveFeatures(flash=flash, frag=True)
-    commands = [ExplosiveCommand(r, 1, 0, "flash", 2) for r in range(ROUNDS)]
+    commands = [ExplosiveCommand(r, 1, 0, "flash", 2) for r in range(rounds)]
     cls: Any = JaxExplosives
     counts = [{"flash": 1, "frag": 1}] * 2
     hook = cls(tables, counts, commands, features=features)
@@ -54,12 +60,13 @@ def _play_alive(backend: str, *, flash: bool, fire: bool, ticks: int) -> tuple[n
     if fire:
         hooks.append(_weak_shooters(backend))
     batch = new_batch(
-        backend, sim, agents, seed=3, rounds=ROUNDS, time_limit=30.0, hooks=tuple(hooks), ends_on_arrival=False
+        backend, sim, agents, seed=3, rounds=rounds, time_limit=30.0, hooks=tuple(hooks), ends_on_arrival=False
     )
+    alive = []
     for _ in range(ticks):
         batch.step()
-    alive = np.asarray(batch.state["alive"])
-    return np.asarray(seen), dumps(batch.document()), int(alive.sum())
+        alive.append(int(np.asarray(batch.state["alive"]).sum()))
+    return np.asarray(seen), dumps(batch.document()), alive
 
 
 def _window(seen: np.ndarray[Any, Any], bounds: tuple[int, int]) -> int:
@@ -76,12 +83,16 @@ def test_a_blinded_agent_detects_enemies_less_and_recovers_after_the_fade(backen
 
 
 def test_a_blinded_agent_hits_less_and_recovers_after_the_fade(backend: str) -> None:
-    # A shooter that hits less leaves more agents alive.
-    def deaths(flash: bool) -> int:
-        return 2 * ROUNDS - _play_alive(backend, flash=flash, fire=True, ticks=KILL_TICKS)[2]
+    def alive(flash: bool) -> list[int]:
+        return _play_alive(backend, flash=flash, fire=True, ticks=200, rounds=FIRE_ROUNDS)[2]
 
-    assert deaths(False) > 0
-    assert deaths(True) < 0.5 * deaths(False)
+    def share_killed(living: list[int]) -> float:
+        return 1.0 - living[HALF_BLIND] / living[BLAST]
+
+    plain, flashed = alive(False), alive(True)
+    assert plain[BLAST] - plain[HALF_BLIND] >= 10  # enough deaths to compare
+    assert share_killed(flashed) < 0.5 * share_killed(plain)
+    assert flashed[FADED] > flashed[-1]  # the shooters hit again after the fade
 
 
 def test_a_flash_round_with_fire_plays_the_same_bytes_twice(backend: str) -> None:
