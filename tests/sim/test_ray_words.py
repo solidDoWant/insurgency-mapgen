@@ -98,6 +98,7 @@ READERS: Final[dict[str, str]] = {
     "sim/bipod.py deploy.clear_ahead line_clear": "bipod",
     "sim/bipod.py deploy.clear_down line_clear": "bipod",
     "sim/cacheattack.py cache_reach ray_visibility": "thing",
+    "sim/cacheattack.py shelter_areas ray_visibility": "thing",
     "sim/climbs.py apply_climbs ray_visibility": HANDS_ON,
     "sim/doors.py apply_doors ray_visibility": HANDS_ON,
     "sim/evolve.py with_rays ray_visibility": HANDS_ON,
@@ -217,6 +218,7 @@ WAITS: Final[dict[str, str]] = {
     "sim/bipod.py deploy.clear_ahead line_clear": "gear",
     "sim/bipod.py deploy.clear_down line_clear": "gear",
     "sim/cacheattack.py cache_reach ray_visibility": "level2",
+    "sim/cacheattack.py shelter_areas ray_visibility": "level2",
     # The area table, which only a world without a hull field reads.
     "sim/jaxexplosives.py JaxExplosives._shift JaxExplosives._sight": "blast",
     "sim/jaxexplosives.py JaxExplosives.setup JaxExplosives._sight": "blast",

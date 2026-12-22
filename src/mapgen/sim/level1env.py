@@ -622,7 +622,7 @@ class HeadOrders(NamedTuple):
     throw_kind: Any  # an index into `mapgen.sim.explosive_use.KINDS` or -1
     throw_area: Any  # a nav area id or -1
     active: Any  # true: these orders replace the skills' intents; false: the skills' intents stay
-    # true: only the throw replaces the skills' throw intent (a one-shot throw order of the scripted stand-in)
+    # true: only the throw and the trigger replace those of the skills (one-shot orders of the scripted stand-in)
     throw_only: Any
     # With the pickup head (`Level1Config.contract`, else None): the known-item slot named (-1 for none), whether
     # there is a pickup, and the world point where the bot last saw the item (3). The host keeps them: they never
@@ -1461,7 +1461,7 @@ def _with_orders(intents: IntentArrays, o: HeadOrders) -> IntentArrays:
         throw_area=pick_throw(o.throw_area, intents.throw_area),
         switch_to=None if o.switch_to is None else jnp.where(o.active, o.switch_to, -1),
         bipod=intents.bipod if o.bipod is None else o.active & o.bipod,
-        detonate=intents.detonate if o.detonate is None else o.active & o.detonate,
+        detonate=intents.detonate if o.detonate is None else (o.active | o.throw_only) & o.detonate,
         plant=intents.plant if o.plant is None else o.active & o.plant,
         take_back=intents.take_back if o.take_back is None else o.active & o.take_back,
         fire_mode=intents.fire_mode

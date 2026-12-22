@@ -49,11 +49,11 @@ from scipy.sparse.csgraph import dijkstra
 
 from mapgen.sim import breakage, kit_draw, kit_table, kit_values, level1guns, weapon_stats
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.cacheattack import cache_needs, cache_plan, cache_reach, resupply_areas
+from mapgen.sim.cacheattack import cache_needs, cache_plan, cache_reach, resupply_areas, shelter_areas
 from mapgen.sim.climbs import ClimbFeatures
 from mapgen.sim.constants import TICK
 from mapgen.sim.doors import DoorFeatures
-from mapgen.sim.explosive_use import GONE_OFF, KINDS, LAUNCHER, PENDING, ExplosiveFeatures
+from mapgen.sim.explosive_use import C4, GONE_OFF, KINDS, LAUNCHER, PENDING, ExplosiveFeatures
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.guns import Gun
@@ -151,7 +151,7 @@ from mapgen.sim.weapon_stats import KIT_WIDTH
 
 # What each agent carries in a stage with explosives: the one fixed kit.
 # A kind that the stage has off is left out.
-DEFAULT_KIT: Final = (("frag", 1), ("smoke", 1), ("launcher", 1), ("fire", 1), ("flash", 1))
+DEFAULT_KIT: Final = (("frag", 1), ("smoke", 1), ("launcher", 1), ("fire", 1), ("flash", 1), ("c4", 1))
 
 # The level-2 stages of the curriculum. Each turns on only what it teaches.
 # Doors and glass as level 1 has them: no route goes through a pane or a door that no player opens, and a door that a
@@ -160,7 +160,7 @@ _DOORS: Final = DoorFeatures(doors=True, glass_blocks=True)
 # The ladders and the low surfaces that the nav mesh leaves out, as level 1 has them.
 _CLIMBS: Final = ClimbFeatures(ladders=True, surfaces=True)
 # Only the attackers' explosives and fires destroy a cache, so every stage with one plays them.
-_EXPLOSIVES: Final = ExplosiveFeatures(frag=True, smoke=True, launcher=True, fire=True, fuse_timing=True)
+_EXPLOSIVES: Final = ExplosiveFeatures(frag=True, smoke=True, launcher=True, fire=True, fuse_timing=True, c4=True)
 _TAUGHT: Final = (
     CurriculumStage(
         "level2-many-v-many-respawns",
@@ -952,11 +952,14 @@ def _with_cache_throws(tables: AttackTables, obs: CommanderObs, orders: Orders) 
     reach = tables.cache_reach[obs.stage[:, None], row] & (tables.area_ids[row] == obs.area)[..., None]
     # Before the first report no bot is known to hold nothing.
     told = (obs.kit_report != 0).any(axis=-1).any(axis=-1, keepdims=True)
-    plan = cache_plan(held, reach, obs.alive, obs.utility_status == UTILITY_STATUS_PENDING, told)
+    laid = ((obs.thrown >> C4) & 1).astype(bool)
+    plan = cache_plan(held, reach, obs.alive, obs.utility_status == UTILITY_STATUS_PENDING, told, laid=laid)
     cache = obs.takes_cache[:, None]
     throws, stops = cache & plan.throws, cache & plan.stops
     back = tables.resupply[obs.stage, 0][:, None]
-    empty = cache & plan.goes_back & (back >= 0)
+    away = tables.shelter[obs.stage][:, None]
+    back = jnp.where(plan.leaves, away, back)
+    empty = cache & (plan.goes_back | plan.leaves) & (back >= 0)
     area = jnp.where(stops, obs.area, jnp.where(empty, back, orders.area))
     goal = jnp.where(stops, GOAL_HOLD, jnp.where(empty, GOAL_MOVE, orders.goal_kind))
     return orders._replace(
@@ -1354,6 +1357,7 @@ class Level2Env:
                 self._throw_areas = np.asarray([self.sim_map.areas[int(i)].id for i in explosive_tables.targets])
             self.tables = shared.tables._replace(
                 resupply=jnp.asarray(resupply_areas(self.sim_map)),
+                shelter=jnp.asarray(shelter_areas(self.sim_map)),
                 cache_reach=jnp.asarray(cache_reach(self.sim_map, explosive_tables, self.explosives.enabled())),
                 area_ids=jnp.asarray(sorted(a.id for a in self.sim_map.areas), jnp.int32),
             )
@@ -1713,8 +1717,8 @@ class Level2Env:
         attack = self.tables
         defend = defend_tables(sim, config.scripted)
         # A bot walks only to an area that is named here: every area an order can name, and where a leave of it goes.
-        spawns = np.zeros(0, np.int32) if attack.resupply is None else np.asarray(attack.resupply).ravel()
-        zones = np.unique(np.concatenate([np.asarray(attack.zone).ravel(), spawns]))
+        places = [np.asarray(t).ravel() for t in (attack.zone, attack.resupply, attack.shelter) if t is not None]
+        zones: np.ndarray[Any, Any] = np.unique(np.concatenate(places))
         orderable = area_centers(sim)
         outside = np.asarray(_outside(orderable, jnp.asarray(zones[zones >= 0], jnp.int32)))
         named = np.concatenate(

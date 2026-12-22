@@ -134,6 +134,8 @@ class AttackTables(NamedTuple):
     # The nav area where a bot of each side gets a new kit (S x 2, attackers first; -1: none): of its spawn zone, the
     # area nearest the objective. None: nobody resupplies.
     resupply: Any = None
+    # The nav area where an attacker goes from the charge it laid at the cache (S; -1: none). None: no explosives.
+    shelter: Any = None
     # The kinds (`kitreport.REPORTED_KINDS`) that take the cache of a stage from an area: S x A x K, and the ids of the
     # A areas in ascending order. None: the stages play no explosives.
     cache_reach: Any = None
