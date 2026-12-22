@@ -30,7 +30,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
+from typing import Any, NamedTuple
 
+import jax.numpy as jnp
 import numpy as np
 import numpy.typing as npt
 
@@ -67,6 +69,15 @@ def measured_opening_seconds() -> dict[str, float]:
     return {mode: times.crossing for mode, times in DOOR_TIMES.items()}
 
 
+# A door that swings and opens on touch: slower than the sliding one. Only `rotating` tells it from that one.
+ROTATING_TOUCH: DoorTimes = DoorTimes(open=1.48, pass_through=1.21, close_after=3.91)
+
+
+def times_of(door: SimDoor) -> DoorTimes:
+    """The measured times of a door that a player opens."""
+    return ROTATING_TOUCH if door.rotating and door.opening_mode == "touch" else DOOR_TIMES[door.opening_mode]
+
+
 class DoorRulesError(ValueError):
     """The door features miss a value the map needs."""
 
@@ -90,6 +101,60 @@ def player_can_open(door: SimDoor) -> bool:
     return door.kind == "door" and not door.locked and door.opening_mode in PLAYER_MODES
 
 
+class DoorGates(NamedTuple):
+    """The D closed doors that a player opens, for the bots that walk through them: each one's box, the seconds from the
+    first touch until it is open, and the seconds that it then stays open."""
+
+    low: Any  # D x 3
+    high: Any  # D x 3
+    opens: Any  # D
+    stays: Any  # D
+
+
+# A standing player's box: half its width, and its height.
+_HALF_WIDTH: float = 16.0
+_HEIGHT: float = 72.0
+
+
+def gates_of(sim: SimMap, low: npt.ArrayLike, high: npt.ArrayLike) -> DoorGates | None:
+    """The gates of the map's doors that reach into the box from `low` to `high`; None when there is none."""
+    a, b = np.asarray(low, np.float64), np.asarray(high, np.float64)
+    ours = [d for d in sim.doors if d.closed and player_can_open(d)]
+    doors = [d for d in ours if (np.asarray(d.mins) <= b).all() and (np.asarray(d.maxs) >= a).all()]
+    if not doors:
+        return None
+    times = [times_of(d) for d in doors]
+    return DoorGates(
+        np.array([d.mins for d in doors], np.float32),
+        np.array([d.maxs for d in doors], np.float32),
+        np.array([t.open for t in times], np.float32),
+        np.array([t.close_after for t in times], np.float32),
+    )
+
+
+def _in_doorway(gates: DoorGates, feet: Any) -> Any:
+    """P x D: whether a player that stands at `feet` (P x 3) overlaps the box of each door."""
+    reach = jnp.array([_HALF_WIDTH, _HALF_WIDTH, 0.0], jnp.float32)
+    top = jnp.array([_HALF_WIDTH, _HALF_WIDTH, _HEIGHT], jnp.float32)
+    return ((feet[:, None] + top > gates.low) & (feet[:, None] - reach < gates.high)).all(axis=-1)
+
+
+def walk_through(  # noqa: PLR0917 - one tick of the doors
+    gates: DoorGates, open_from: Any, start: Any, target: Any, live: Any, now: Any
+) -> tuple[Any, Any]:
+    """Where bots that walk from `start` to `target` (P x 3) may go at `now`, and the new `open_from` (D: the time from
+    which each door stands open, -inf for one that nobody touched). A bot that walks into a closed door opens it and
+    waits in front of it until it is open. An open door closes by itself, but not on a bot that stands in it."""
+    there = _in_doorway(gates, target) & live[:, None]
+    used = there.any(axis=0)
+    shut = now >= open_from + gates.stays
+    is_open = (now >= open_from) & ~shut
+    open_from = jnp.where(used & shut, now + gates.opens, open_from)
+    open_from = jnp.where(used & is_open, jnp.maximum(open_from, now - gates.stays / 2), open_from)
+    stopped = (there & ~_in_doorway(gates, start) & ~is_open).any(axis=-1)
+    return jnp.where(stopped[:, None], start, target), open_from
+
+
 def apply_doors(sim: SimMap, features: DoorFeatures) -> SimMap:
     """The map with the effects of its closed doors and, with `glass_blocks`, its intact glass."""
     blocking = [d for d in sim.doors if _blocks(d, features)]
@@ -103,6 +168,8 @@ def apply_doors(sim: SimMap, features: DoorFeatures) -> SimMap:
             removed.update(pairs)
             continue
         seconds = features.opening_seconds.get(door.opening_mode)
+        if features.opening_seconds == measured_opening_seconds():
+            seconds = times_of(door).crossing
         if seconds is None:
             raise DoorRulesError(f"no opening time for door mode {door.opening_mode!r}")
         for pair in pairs:
