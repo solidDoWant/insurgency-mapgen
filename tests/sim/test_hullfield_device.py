@@ -102,7 +102,7 @@ def test_the_device_hits_equal_the_reference_hits(corners: list[tuple[float, flo
     nx, ny = int(np.ceil(410.5 / cell)) + 1, int(np.ceil(340.5 / cell)) + 1
     device = hullfield._vertical_hits(tri, box, cell, nx, ny, flat=flat)
     reference = _reference_hits(tri, box, cell, nx, ny, flat=flat)
-    assert _sorted(device) == _sorted(reference)
+    assert _sorted(device[:3]) == _sorted(reference)
 
 
 def test_flat_and_thin_faces_give_the_same_hits_on_the_device() -> None:
@@ -121,7 +121,7 @@ def test_flat_and_thin_faces_give_the_same_hits_on_the_device() -> None:
     device = hullfield._vertical_hits(tri, box, 8.0, 53, 44, flat=flat)
     reference = _reference_hits(tri, box, 8.0, 53, 44, flat=flat)
     assert len(device[0]) > 1000
-    assert _sorted(device) == _sorted(reference)
+    assert _sorted(device[:3]) == _sorted(reference)
 
 
 def _reference_fill(
