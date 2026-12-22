@@ -3987,14 +3987,16 @@ class JaxEngagement:
 
     def _off_line(self, core: State, target: Any) -> Any:
         """A x A: how far each agent is off the line of fire of each shooter (its view, else the line to its `target`),
-        in degrees past the agent's half width; inf for the shooter itself."""
+        in degrees past the agent's half width; 180 for one behind the shooter, inf for the shooter itself."""
         way = core["positions"][None, :, :] - core.get("shot_from", core["positions"])[:, None, :]
-        flat = jnp.hypot(way[..., 0], way[..., 1])
-        line = self._shot_line(core, target)
-        yaw = jnp.degrees(jnp.arctan2(way[..., 1], way[..., 0])) - line[:, :1]
-        pitch = jnp.degrees(jnp.arctan2(way[..., 2], flat)) - line[:, 1:]
-        off = jnp.hypot((yaw + 180.0) % 360.0 - 180.0, pitch) - jnp.degrees(jnp.arctan2(BODY_RADIUS, flat))
-        return jnp.where(jnp.eye(flat.shape[0], dtype=jnp.bool_), jnp.inf, off)
+        yaw, pitch = jnp.radians(self._shot_line(core, target)).T
+        level = jnp.cos(pitch)
+        line = jnp.stack([level * jnp.cos(yaw), level * jnp.sin(yaw), jnp.sin(pitch)], axis=-1)[:, None]
+        along = jnp.sum(way * line, axis=-1)
+        # The one root of a whole matrix in the loop: the distance from the line.
+        beside = jnp.sqrt(jnp.sum(jnp.cross(way, line) ** 2, axis=-1))
+        off = jnp.where(along > 0.0, jnp.degrees(jnp.arctan2(beside - BODY_RADIUS, along)), 180.0)
+        return jnp.where(jnp.eye(off.shape[0], dtype=jnp.bool_), jnp.inf, off)
 
     def _stray(
         self,
