@@ -46,7 +46,7 @@ import numpy as np
 from mapgen.analyze.output import dumps
 from mapgen.sim import level0env, ranges
 from mapgen.sim.curriculum import AIM_KINDS, LEVEL0_AIM, STAGE_REWARD_TERMS
-from mapgen.sim.episodetable import Table, by_range, outcomes
+from mapgen.sim.episodetable import Table, by_range, outcomes, with_better
 from mapgen.sim.jaxguns import BODY_RADIUS
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import (
@@ -121,14 +121,12 @@ def stop_and_aim_policy(obs: Observation, key: jax.Array) -> IntentArrays:
     return base._replace(has_move_point=~stop, fire=base.fire & seen & (error <= cone))
 
 
-def hit_rate_benchmark(stopping: dict[str, Any], walking: dict[str, Any]) -> dict[str, Any]:
-    """The scores of the stop-and-aim benchmark, with each hit rate in sight (`hit_rate_in_sight*`) raised to the
-    walk-and-fire controller's when that is higher. The benchmark stops only within its slack, so the scripted
-    walker (which holds the trigger and never stops to aim) can hit more; a bar below it would be
-    no bar. Reach and the other rules keep the stop-and-aim scores."""
-    return {
-        k: max(v, walking[k]) if k.startswith("hit_rate_in_sight") and k in walking else v for k, v in stopping.items()
-    }
+def benchmark(stopping: dict[str, Any], walking: dict[str, Any]) -> dict[str, Any]:
+    """The bar of the aim exam: the stop-and-aim benchmark, and for the health removed the better of it and the
+    walk-and-fire controller, for each target kind and range (`episodetable.with_better`). The benchmark stops only
+    within its slack, so the walker (which holds the trigger and never stops to aim) can remove more; a bar below it
+    would be no bar. The other numbers keep the stop-and-aim scores."""
+    return with_better(stopping, walking, "health_removed")
 
 
 def aim_config(training: Level0Config) -> Level0Config:
@@ -728,6 +726,7 @@ __all__ = [
     "SCHEMA_VERSION",
     "ViewTrace",
     "aim_config",
+    "benchmark",
     "fire_on_target",
     "lead_angle",
     "rollout_with_views",

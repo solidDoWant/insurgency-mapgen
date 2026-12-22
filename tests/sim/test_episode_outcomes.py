@@ -9,7 +9,7 @@ import jax
 import numpy as np
 import pytest
 
-from mapgen.sim import episodetable, level0env
+from mapgen.sim import aimexam, episodetable, level0env
 from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVE_AND_SHOOT, OUTCOME_TERMS, STAGE_REWARD_TERMS
 from mapgen.sim.level0env import LEARNER, Level0Config
 
@@ -70,6 +70,37 @@ def test_a_split_reports_the_two_bots_their_paired_error_and_no_table() -> None:
     # The learner is 10 behind in each episode, however much the episodes differ from each other.
     assert split["se"]["health_removed"] == 0.0
     assert split["spread"]["health_removed"] == pytest.approx(2.0)
+
+
+def test_the_bar_of_the_aim_exam_is_the_better_of_its_two_references() -> None:
+    """A learner that removes less health from moving targets than the bot that walks and fires fails, although it beats
+    the one that stops to aim. At static targets the stopping bot sets the bar."""
+    moving = np.arange(400) < 200
+
+    def bot(at_static: float, at_moving: float, *, noise: float = 0.0) -> dict[str, Any]:
+        removed = np.where(moving, at_moving, at_static) + noise * np.where(np.arange(400) % 2, 1.0, -1.0)
+        # The same episodes by range: half of each kind is close.
+        groups = {"static": ~moving, "moving": moving, "close": np.arange(400) % 4 < 2}
+        return episodetable.with_table({"hit_rate": 0.5}, ({"health_removed": removed}, groups))
+
+    def verdicts(learner: dict[str, Any]) -> dict[str, bool]:
+        reference = aimexam.benchmark(bot(50.0, 40.0), bot(30.0, 60.0, noise=8.0))
+        split = episodetable.split_entry(learner, reference, learner)
+        assert split["scripted"]["health_removed_static"] == 50.0
+        assert split["scripted"]["health_removed_moving"] == 60.0
+        assert split["scripted"]["health_removed_close"] == 45.0
+        # Each error is paired with the bot that sets the bar: only the walking one is uneven here.
+        assert split["se"]["health_removed_static"] == 0.0
+        assert split["se"]["health_removed_moving"] == pytest.approx(8.0 / 200**0.5, rel=0.01)
+        assert not {episodetable.TABLE, episodetable.BARS} & set(split["scripted"])
+        rules = LEVEL0_AIM.rule_results({"training": split, "holdout": split}, None)
+        return {
+            r["metric"]: r["ok"] for r in rules if r["metric"] in {"health_removed_static", "health_removed_moving"}
+        }
+
+    assert verdicts(bot(50.0, 45.0)) == {"health_removed_static": True, "health_removed_moving": False}
+    assert verdicts(bot(45.0, 60.0)) == {"health_removed_static": False, "health_removed_moving": True}
+    assert verdicts(bot(50.0, 60.0)) == {"health_removed_static": True, "health_removed_moving": True}
 
 
 # The outcome that pays for each number an aggregate is judged on. A reload that ends late costs the hits it delays.
