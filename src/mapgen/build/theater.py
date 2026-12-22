@@ -356,6 +356,7 @@ GEAR_FIELDS: Final = (
     *(f"extra_ammo/{slot}/*" for slot in WEAPON_SLOTS),
     "gear_weight",
     "gear_cost",
+    "explosive_damage_frac",
     "penetration_power_loss",
     "penetration_power_required",
     "damagehitgroups/*",

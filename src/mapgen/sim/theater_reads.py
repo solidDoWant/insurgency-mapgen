@@ -18,7 +18,7 @@ from mapgen.analyze.output import dumps
 from mapgen.build import theater as theater_files
 from mapgen.build.theater import Node
 
-SCHEMA_VERSION: Final = 2
+SCHEMA_VERSION: Final = 3
 READS_FILE: Final = Path(__file__).with_name("theater_reads.json")
 
 _BIPOD_KEYS: Final = ("bipod_length", "bipod_height", "bipod_yaw_limit", "bipod_pitch_min", "bipod_pitch_max")
@@ -140,14 +140,16 @@ def document(theater: theater_files.Theater) -> dict[str, Any]:
             allowed = up.child("allowed_weapons")
             assert allowed is not None
             bipods[up.name] = {"allowed": sorted(c.value or "" for c in allowed.children)}
-    gear = {
-        d.name: cell
-        for d in theater_files.resolve_imports(root.child("player_gear") or Node("", None, [], "", ()))
-        if (cell := _cell(d.child("gear_weight"))) is not None
-    }
+    worn = theater_files.resolve_imports(root.child("player_gear") or Node("", None, [], "", ()))
+
+    def gear(key: str) -> dict[str, Any]:
+        return dict(sorted((d.name, cell) for d in worn if (cell := _cell(d.child(key))) is not None))
+
     return {
         "schema_version": SCHEMA_VERSION,
-        "gear_weights": dict(sorted(gear.items())),
+        "gear_weights": gear("gear_weight"),
+        # What each worn item multiplies blast damage by. An item without the key is not here; its factor is 1.
+        "gear_blast_factors": gear("explosive_damage_frac"),
         "upgrade_weights": dict(sorted(upgrade_weights.items())),
         "theater": Path(theater.entry).name,
         "theater_sha256": theater.merged_sha256(),

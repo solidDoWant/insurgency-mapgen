@@ -81,6 +81,7 @@
       }
     }
   },
+  "gear_blast_factors": {},
   "gear_weights": {
     "ins_chest_carrier": {
       "source": "theater_tug_39_default_gear.theater:player_gear/ins_chest_carrier/gear_weight",
@@ -1532,7 +1533,7 @@
       "value": 60.0
     }
   },
-  "schema_version": 2,
+  "schema_version": 3,
   "theater": "theater_tug_39_default_checkpoint.theater",
   "theater_sha256": "8efa98ed7b13f625fdaf24c269e76014daf57865d3cf7920fe8d49efbe53fb4b",
   "upgrade_weights": {
