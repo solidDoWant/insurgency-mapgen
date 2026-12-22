@@ -241,6 +241,17 @@ def _shot_bare(level: str) -> float:
     return _shot(level, "none", world.SHOT_YAW_DEGREES)
 
 
+def _shot_behind(level: str) -> float:
+    """The health a round takes from a target in no armour straight ahead. The same target behind the shooter, or just
+    behind its shoulder, loses nothing."""
+    for yaw in (91.0, 180.0):
+        behind = _shot(level, "none", yaw)
+        assert behind == 0.0, f"{level}: a round takes {behind} health from a player {yaw} degrees off the shot"
+    ahead = _shot(level, "none", 0.0)
+    assert ahead > 0.0, f"{level}: the round misses the target straight ahead"
+    return ahead
+
+
 def _shot_armoured(level: str) -> float:
     """The health a round on the chest takes from a target in light armour."""
     return _shot(level, "sec_light_armor", 0.0)
@@ -786,6 +797,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "shot_damage_through_pane": (_shot_through_pane, 0.001),
     "shot_damage_through_terrain_sheet": (_shot_through_sheet, 0.0),
     "hit_off_aim": (_hit_two_degrees_off, 0.0),
+    "shot_behind": (_shot_behind, 0.01),
     "shot_damage_off_chest": (_shot_off_chest, 0.01),
     "shot_damage_from_the_side": (_shot_from_the_side, 0.01),
     "shot_kills_from_full_health": (_shot_kills_from_full_health, 0.01),
