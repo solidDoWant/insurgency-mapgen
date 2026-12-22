@@ -5,7 +5,8 @@
 #  - It waits for one of a few run slots, so that parallel runs fit the machine.
 #  - It runs pytest in a memory-capped scope of the user's systemd, and stops
 #    that scope when its own input ends (the caller is gone).
-#  - It removes worktrees that no run has used for three days.
+#  - It removes worktrees in which no run started for 24 hours and none waits or
+#    runs, and entries of the JAX compile cache written over three days ago.
 set -uo pipefail
 
 slots=${PYTEST_REMOTE_SLOTS:-4}
@@ -17,6 +18,9 @@ export JAX_COMPILATION_CACHE_DIR=$HOME/.cache/jax-tests
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 
 touch .
+# Held until this script ends, so that no other run removes the worktree.
+exec {in_use}<.
+flock -s "$in_use"
 unit=mapgen-pytest-$$
 # The watcher keeps the caller's input as fd 3; bash gives a background job
 # /dev/null as its input otherwise.
@@ -49,8 +53,9 @@ while [[ -z $slot ]]; do
 	wait $!
 done
 
-find "$HOME/wt" -mindepth 1 -maxdepth 1 -type d -mtime +3 -print0 2>/dev/null |
-	while IFS= read -r -d '' old; do git worktree remove --force "$old" 2>/dev/null; done
+find "$HOME/wt" -mindepth 1 -maxdepth 1 -type d -mmin +1440 -print0 2>/dev/null |
+	while IFS= read -r -d '' old; do flock -n "$old" git worktree remove --force "$old" 2>/dev/null; done
+find "$JAX_COMPILATION_CACHE_DIR" -type f -mmin +4320 -delete 2>/dev/null
 
 # A few single tests run in one process: starting the workers costs more than
 # they save. loadgroup keeps an xdist_group's tests in one worker.
@@ -72,5 +77,5 @@ echo "pytest-remote: running on the test runner." >&2
 RUN_CAPPED_NAME=pytest-remote RUN_CAPPED_CAP=$cap RUN_CAPPED_BUDGET="the runner's memory" RUN_CAPPED_ENVFILE=$envfile \
 	systemd-run --user --scope -q --expand-environment=no --unit="$unit" \
 	-p "MemoryMax=$cap" -p MemorySwapMax=0 -p OOMPolicy=continue -- \
-	bash scripts/agents/run-capped-inner.sh nix develop -c uv run --locked pytest "${parallel[@]}" "$@" &
+	bash scripts/agents/run-capped-inner.sh nix develop -c uv run --locked pytest "${parallel[@]}" "$@" {in_use}<&- &
 wait $!

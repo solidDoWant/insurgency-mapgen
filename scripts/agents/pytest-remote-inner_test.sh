@@ -76,11 +76,19 @@ for args in "-rs tests/sim" "-x -q tests/sim" "--capture fd tests/sim" "-k slow 
 	workers || fail "$args: runs in one process"
 done
 
-# Only worktrees that no run used for three days go.
-mkdir "$HOME/wt/old" "$HOME/wt/recent"
-touch -d '5 days ago' "$HOME/wt/old" "$tree"
-run tests/sim
-[[ ! -e $HOME/wt/old && -e $HOME/wt/recent && -e $tree ]] || fail "the wrong worktrees were removed"
+# Only worktrees that no run used for a day go, and never one with a run in it.
+mkdir "$HOME/wt/old" "$HOME/wt/recent" "$HOME/wt/busy"
+mkdir -p "$HOME/.cache/jax-tests"
+touch "$HOME/.cache/jax-tests/new"
+touch -d '4 days ago' "$HOME/.cache/jax-tests/old"
+touch -d '25 hours ago' "$HOME/wt/old" "$HOME/wt/busy" "$tree"
+touch -d '23 hours ago' "$HOME/wt/recent"
+exec 8<"$HOME/wt/busy"
+flock -s 8
+run tests/sim 8<&-
+[[ ! -e $HOME/wt/old && -e $HOME/wt/recent && -e $HOME/wt/busy && -e $tree ]] || fail "the wrong worktrees were removed"
+exec 8<&-
+[[ ! -e $HOME/.cache/jax-tests/old && -e $HOME/.cache/jax-tests/new ]] || fail "the wrong cache entries were removed"
 
 # With every slot taken a run waits, and starts once one is free.
 exec 8>"$HOME/.cache/mapgen-test-slots/1"
@@ -102,6 +110,7 @@ FAKE_HANG=1 ./scripts/agents/pytest-remote-inner.sh tests/sim >"$work/out" 2>&1 
 pid=$!
 exec 7>"$work/input"
 for _ in $(seq 100); do [[ -s $work/uv.pid ]] && break; sleep 0.05; done
+! flock -n "$tree" true || fail "a running run does not hold its worktree"
 running=$(cat "$work/uv.pid")
 exec 7>&-
 for _ in $(seq 100); do kill -0 "$running" 2>/dev/null || break; sleep 0.05; done

@@ -51,9 +51,10 @@ ssh=(ssh -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o Serve
 export GIT_SSH_COMMAND="${ssh[*]}"
 git push -q --no-verify --force "$host:mapgen" "HEAD:refs/heads/wt/$name" ||
 	local_instead "the runner does not take the commit"
-"${ssh[@]}" -n "$host" "cd mapgen && { [ -d ../wt/$name ] || git worktree add -q --detach ../wt/$name wt/$name; } && cd ../wt/$name && git checkout -q -f --detach wt/$name" ||
+"${ssh[@]}" -n "$host" "cd mapgen && { [ -d ../wt/$name ] || git worktree add -q --detach ../wt/$name wt/$name; } && cd ../wt/$name && git checkout -q -f --detach wt/$name && touch ." ||
 	local_instead "the runner cannot check out the commit"
-rsync -a --delete --exclude=/.git --exclude=/.venv --exclude=/.claude/worktrees --filter=':- .gitignore' \
+# -O keeps the time that `touch` set: the runner removes worktrees with an old one.
+rsync -a -O --delete --exclude=/.git --exclude=/.venv --exclude=/.claude/worktrees --filter=':- .gitignore' \
 	-e "${ssh[*]}" ./ "$host:wt/$name/" ||
 	local_instead "copying the worktree to the runner failed"
 
