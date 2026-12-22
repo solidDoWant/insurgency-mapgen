@@ -69,4 +69,5 @@ def test_no_kernel_of_the_trainers_ray_cast_gets_heavier() -> None:
     # found fastest. Casts that made fewer, heavier kernels were slower on the GPU.
     full = hlocount.trainer_ray_casts()["full"]
     assert full["heaviest_bytes"] <= 25_892
-    assert full["heaviest_flops"] <= 70_368
+    # One more for each of the 32 rays: a hull needs `hullfield.CLEARANCE` under a roof, as in the game.
+    assert full["heaviest_flops"] <= 70_368 + 32
