@@ -2,10 +2,13 @@
 # The part of pytest-remote.sh that runs on the test runner, in the copied
 # worktree. Usage: pytest-remote-inner.sh [pytest arguments...]
 #
-#  - It waits for one of a few run slots, so that parallel runs fit the machine (4
-#    runs keep its CPUs over 90% busy). A run of one test file or test goes first:
-#    most take under a minute. Any other run queues as if it had come 10 minutes
-#    later, so short runs pass it only for that long.
+#  - It waits until enough of the 14 CPUs are free. A run in one process takes 1, a
+#    run of one test file 2 and any other run 3 (measured: 1.2, 1.9 and 2.2 to 3.2).
+#    When some of its workers have ended, a run takes only as many as are left: many
+#    long runs end with one worker in one long test.
+#  - A run of one test file or test goes first: most take under a minute. Any other
+#    run queues as if it had come 10 minutes later, so short runs pass it only for
+#    that long.
 #  - It appends a line per run to ~/.cache/mapgen-test-runs.tsv: end time, seconds in
 #    the queue, seconds of the run, exit status, worktree, hash of the files, arguments.
 #  - It runs pytest in a memory-capped scope of the user's systemd, and stops
@@ -14,13 +17,42 @@
 #    runs, and entries of the JAX compile cache written over three days ago.
 set -uo pipefail
 
-slots=${PYTEST_REMOTE_SLOTS:-4}
+cpus=${PYTEST_REMOTE_CPUS:-14}
 workers=${PYTEST_REMOTE_WORKERS:-3}
 cap=${PYTEST_REMOTE_MEMORY_MAX:-16G}
 queue=$HOME/.cache/mapgen-test-queue
 mkdir -p "$queue"
 # shellcheck source=scripts/agents/run-queue.sh
 source "$(dirname "$0")/run-queue.sh"
+scopes=${PYTEST_REMOTE_SCOPES:-/sys/fs/cgroup/user.slice/user-$UID.slice/user@$UID.service/app.slice}
+old_slots=$HOME/.cache/mapgen-test-slots
+
+# The CPUs of a run: the cost in its ticket (3 from an older copy of this script), or fewer once it has fewer xdist
+# workers. Before the workers start and in a run without them, it finds none. A worker that has ended is not listed.
+run_queue_cost() {
+	local pid part count=0
+	read -r REPLY _ <"$1"
+	[[ $REPLY =~ ^[0-9]+$ ]] || REPLY=3
+	while read -r pid; do
+		mapfile -d '' -t part <"/proc/$pid/cmdline"
+		[[ ${part[*]} != *"exec(eval(sys.stdin.readline"* ]] || count=$((count + 1))
+	done <"$scopes/mapgen-pytest-${1##*.}.scope/cgroup.procs"
+	((count == 0 || count >= REPLY)) || REPLY=$count
+} 2>/dev/null
+
+# Worktrees from before the queue lock one of 4 slot files instead; each such run counts as 3 CPUs. No run starts
+# when the memory for its workers (up to 2.5 GB each) and a reserve of 8 GB are not free.
+run_queue_outside() {
+	local slot key available
+	while read -r key available _; do
+		[[ $key != MemAvailable: ]] || break
+	done <"${PYTEST_REMOTE_MEMINFO:-/proc/meminfo}"
+	((available >= (8 + 3 * $1) * 1024 * 1024)) || return 1
+	REPLY=0
+	for slot in "$old_slots"/*; do
+		[[ ! -e $slot ]] || flock -n "$slot" true || REPLY=$((REPLY + 3))
+	done
+}
 export JAX_COMPILATION_CACHE_DIR=$HOME/.cache/jax-tests
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 
@@ -52,17 +84,6 @@ cp "$(git rev-parse --git-path index)" "$index" 2>/dev/null
 tree=$(GIT_INDEX_FILE=$index git -c core.fsmonitor=false add -A 2>/dev/null && GIT_INDEX_FILE=$index git write-tree 2>/dev/null)
 rm -f "$index"
 
-targets=0
-delay=0
-for arg in "$@"; do
-	[[ $arg == tests/sim* || $arg == ./tests/sim* ]] && targets=$((targets + 1))
-	[[ $arg != *.py && $arg != *::* && $arg == *tests/sim* ]] && delay=600
-done
-((targets > 1)) && delay=600
-came=$SECONDS
-run_queue_enter "$queue" "$slots" pytest-remote "$*" "$delay" || exit 1
-started=$SECONDS
-
 # A few single tests run in one process: starting the workers costs more than
 # they save. loadgroup keeps an xdist_group's tests in one worker.
 parallel=(-p no:xdist)
@@ -77,6 +98,19 @@ for arg in "$@"; do
 	[[ $arg =~ ^-[vqxlh]*s || $arg == --capture=no || $arg == --capture=tee-sys ]] && parallel=(-p no:xdist)
 	previous=$arg
 done
+
+targets=0
+delay=0
+for arg in "$@"; do
+	[[ $arg == tests/sim* || $arg == ./tests/sim* ]] && targets=$((targets + 1))
+	[[ $arg != *.py && $arg != *::* && $arg == *tests/sim* ]] && delay=600
+done
+((targets > 1)) && delay=600
+cost=1
+[[ ${parallel[*]} != "-n "* ]] || cost=$((delay == 0 ? 2 : workers))
+came=$SECONDS
+run_queue_enter "$queue" "$cpus" pytest-remote "$*" "$delay" "$cost" || exit 1
+started=$SECONDS
 
 envfile=$(mktemp)
 echo "pytest-remote: running on the test runner." >&2
