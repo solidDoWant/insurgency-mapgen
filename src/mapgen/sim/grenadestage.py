@@ -38,6 +38,7 @@ from mapgen.sim.examcache import ScriptedReference, stage_context
 from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
 from mapgen.sim.grenadeenv import GEOMETRIES, GRENADES, Action, Episode, scripted_policy
 from mapgen.sim.level0env import Level0Config
+from mapgen.sim.movement import RUN_SPEED, WALK_SPEED
 from mapgen.sim.trainer import (
     ORDER_FEATURES,
     TrainConfig,
@@ -58,9 +59,13 @@ FUSE_SCALE = 4.0
 
 def throw_orders(ep: Episode) -> Any:
     """The order of each throw of `ep` (a batch): standing at the hand, a throw of the episode's kind to its aim
-    point."""
+    point. Half of the throws come with a walk and half with a run, by whether the whole distance is odd, so the
+    same throw always has the same order."""
     kinds = np.asarray([EXPLOSIVE_KINDS.index(name) for name in GRENADES])[np.asarray(ep.grenade)]
-    return jax.vmap(level0orderinput.grenade_order)(jnp.asarray(kinds), jnp.asarray(ep.origin), jnp.asarray(ep.target))
+    runs = np.floor(np.asarray(ep.distance)) % 2 == 1
+    return jax.vmap(level0orderinput.grenade_order)(
+        jnp.asarray(kinds), jnp.asarray(ep.origin), jnp.asarray(ep.target), jnp.where(runs, RUN_SPEED, WALK_SPEED)
+    )
 
 
 def features(ep: Episode, orders: bool = False) -> np.ndarray:

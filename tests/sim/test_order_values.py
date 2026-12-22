@@ -1,0 +1,197 @@
+"""Every order that level 1 can give, level 0 has practised, and the other way round.
+
+A network that gets an input value it never saw in training does something nobody chose, and practice for an order that
+nobody gives is lost. So one table holds, for each field of the order, the values that some choice of the level-1 heads
+gives and the values that the level-0 stages draw. A value on one side only fails, unless `ONE_SIDED` names it with the
+issue that settles it; an entry that is settled fails too, so the list stays true."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from functools import cache
+from types import SimpleNamespace
+from typing import Any, Final
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.sim import level0hook, level0orderinput, level1env, level1heads
+from mapgen.sim.areafeatures import FEATURES
+from mapgen.sim.explosive_use import KINDS
+from mapgen.sim.grenadeenv import GRENADES, Episode
+from mapgen.sim.grenadestage import throw_orders
+from mapgen.sim.jaxmotor import (
+    FIRE_AUTO,
+    FIRE_BURST,
+    FIRE_SEMI,
+    FIRE_WEAPON,
+    NO_PRIMITIVE,
+    STRAFE_SHOOT,
+    idle_intents,
+)
+from mapgen.sim.level0order import Order
+from mapgen.sim.level0orderinput import PRIMITIVE_HOLDS, Placed, sample_orders, speed_class
+
+Values = dict[str, set[Any]]
+HEADS, TRAINING = "level 1 only", "level 0 only"
+SPRINT: Final = 3  # as `level0orderinput.speed_class` counts
+# (field, value, the side that has it): the issue that settles it.
+ONE_SIDED: Final[dict[tuple[str, Any, str], str]] = {
+    # The network's features do not hold it: level 0 passes the swap on to the gun.
+    ("weapon_switch", True, HEADS): "#3932",
+    ("speed", SPRINT, HEADS): "#3934",
+    ("primitive", STRAFE_SHOOT, HEADS): "#4409",
+    # The grenade stage throws frag and smoke only. The launcher is off in every level-1 stage.
+    ("throw_kind", KINDS.index("flash"), HEADS): "#3949",
+    ("throw_kind", KINDS.index("launcher"), HEADS): "#3949",
+    # The hold that level 1 picks does not reach level 0, which then reads a hold of 0.
+    ("primitive_hold", 0.0, HEADS): "#3936",
+    **{("primitive_hold", hold, TRAINING): "#3936" for hold in PRIMITIVE_HOLDS},
+    # No head picks the fire mode.
+    **{("fire_mode", mode, TRAINING): "#3937" for mode in (FIRE_AUTO, FIRE_SEMI, FIRE_BURST)},
+}
+# What both sides miss: no head orders it and no stage practises it. (field, value): the issue.
+NEITHER: Final = {("bipod", True): "#3937", ("prone", True): "#3933", ("has_pickup", True): "#3957"}
+SLOTS, ROWS = level1heads.SLOTS, 16
+
+
+def _values(orders: Order) -> Values:
+    """The values of each order field that a head could choose, over a batch of orders. A field that is None is at its
+    default. The side and the hold count only while a primitive is asked."""
+    size = np.asarray(orders.fire).shape[0]
+
+    def column(name: str, default: Any) -> np.ndarray[Any, Any]:
+        leaf = getattr(orders, name)
+        return np.broadcast_to(np.asarray(default if leaf is None else leaf), (size,))
+
+    primitive = column("primitive", NO_PRIMITIVE)
+    on = primitive != NO_PRIMITIVE
+    target, point = column("aim_at", -1) >= 0, column("has_aim_point", False)
+    aim = np.where(target & point, "target and point", np.where(target, "target", np.where(point, "point", "none")))
+    return {
+        "speed": set(np.asarray(speed_class(orders.speed)).tolist()),
+        "aim": set(aim.tolist()),
+        "primitive": set(primitive.tolist()),
+        "primitive_side": set(column("primitive_side", 1)[on].tolist()),
+        "primitive_hold": {round(float(h), 3) for h in column("primitive_hold", 0.0)[on]},
+        "throw_kind": set(column("throw_kind", -1).tolist()),
+        "fire_mode": set(column("fire_mode", FIRE_WEAPON).tolist()),
+        **{
+            name: {bool(v) for v in column(name, False)}
+            for name in ("crouch", "fire", "reload", "slide", "has_pickup", "weapon_switch", "prone", "bipod")
+        },
+    }
+
+
+def _open_observation() -> Any:
+    """What one bot sees when every head has every choice it can ever have: enemies in each slot, one of them out of
+    sight, all grenades, stamina, a half-empty magazine and items on the ground."""
+    one = (1, 1)
+    features = np.zeros((*one, ROWS, len(FEATURES)), np.float32)
+    features[..., FEATURES.index("rel_x")] = np.arange(ROWS) * 4.0
+    features[..., FEATURES.index("throw_reach")] = 1.0
+    enemies = np.zeros((*one, SLOTS, 3), np.float32)
+    enemies[..., 0] = np.arange(1, SLOTS + 1) * 512.0
+    there = np.ones((*one, SLOTS), np.bool_)
+    items = level1heads.ITEM_SLOTS
+    return SimpleNamespace(
+        alive=np.ones(one, np.bool_),
+        position=np.zeros((*one, 3), np.float32),
+        area_features=features,
+        area_offset=np.zeros((*one, 3), np.float32),
+        area_ids=np.arange(1, ROWS + 1)[None, None],
+        area_mask=np.ones((*one, ROWS), np.bool_),
+        goal_area=np.full(one, 2),
+        enemy_position=enemies,
+        enemy_known=there,
+        enemy_in_sight=there & (np.arange(SLOTS) > 0),
+        explosives_held=np.ones((*one, 4), np.int32),
+        ammo=np.full(one, 5),
+        magazine_capacity=np.full(one, 30),
+        magazines=np.full(one, 3),
+        stamina=np.ones(one, np.float32),
+        round_in_play=None,
+        in_weapon_lower_zone=None,
+        has_secondary=np.ones(one, np.bool_),
+        item_known=np.ones((*one, items), np.bool_),
+        item_not_found=None,
+        item_position=np.zeros((*one, items, 3), np.float32),
+    )
+
+
+@cache
+def _given() -> Values:
+    """The values that a choice of the heads gives in the order that level 0 reads. Each head goes through all its
+    possible choices while the others walk, stand, aim at the enemy in slot 1 and, for the side and the hold, peek."""
+    obs = _open_observation()
+    masks = {**level1heads.head_masks(obs), "primitive": np.ones((1, 1, level1heads.PRIMITIVES), np.bool_)}
+    compiled: Any = level1heads.orders_from_choices
+    found: Values = defaultdict(set)
+    for primitive in range(level1heads.PRIMITIVES):
+        base = dict.fromkeys(level1heads.HEAD_NAMES, 0) | {"aim": 2, "primitive": primitive}
+        for head in level1heads.HEAD_NAMES if primitive in {0, level1heads.PRIMITIVES - 1} else ("primitive_hold",):
+            for choice in np.flatnonzero(np.asarray(masks[head])[0, 0]).tolist():
+                picked = {name: np.full((1, 1), value) for name, value in (base | {head: choice}).items()}
+                heads = compiled.__wrapped__(obs, level1heads.Choices(**picked), np.zeros((1, 1), np.int32))
+                row = jax.tree.map(lambda leaf: jnp.asarray(leaf)[0], heads)
+                # The environment turns the slot aimed at into the agent that stands there.
+                intents = level1env._with_orders(idle_intents(1), row._replace(aim_agent=row.aim_slot))
+                order = level0hook._order_of(intents, (row.has_pickup, row.pickup_point, jnp.zeros(1, jnp.int32)))
+                for field, values in _values(order).items():
+                    found[field] |= values
+    return dict(found)
+
+
+@cache
+def _practised() -> Values:
+    """The values that the level-0 stages draw: the orders of each stage's sampler, the reload that the environment
+    adds step by step (`level0env.practice_reload`) and the throws of the grenade stage."""
+    n = 512
+    point = jnp.ones((n, 3), jnp.float32)
+    corner = jnp.arange(n) % 2 == 0
+    side = jnp.where(jnp.arange(n) % 4 < 2, 1.0, -1.0)
+    no = jnp.zeros(n, jnp.bool_)
+    placed = Placed(point, 2 * point, point, 3 * point, jnp.ones(n, jnp.int32), point, corner, side, ~no, no)
+    keys = jax.random.split(jax.random.key(0), n)
+    found: Values = {"reload": {True}}
+    batches = [sample_orders(stage, keys, placed) for stage in level0orderinput.STAGES]
+    count = 4 * len(GRENADES)
+    spot = np.ones((count, 3), np.float32)
+    zero = np.zeros(count)
+    throws = Episode(np.arange(count) % len(GRENADES), zero, zero, spot, spot, zero, np.arange(count) // 2, zero)
+    for orders in (*batches, throw_orders(throws)):
+        for field, values in _values(orders).items():
+            found[field] = found.get(field, set()) | values
+    return found
+
+
+def _one_sided(given: Values, practised: Values) -> set[tuple[str, Any, str]]:
+    return {
+        (field, value, side)
+        for field in given.keys() | practised.keys()
+        for side, mine, other in ((HEADS, given, practised), (TRAINING, practised, given))
+        for value in mine.get(field, set()) - other.get(field, set())
+    }
+
+
+def test_level_1_gives_the_order_values_that_level_0_practises() -> None:
+    assert _one_sided(_given(), _practised()) == set(ONE_SIDED)
+
+
+def test_what_neither_side_has_is_named() -> None:
+    given, practised = _given(), _practised()
+    for field, value in NEITHER:
+        assert value not in given[field] | practised[field], f"{field} has {value} now: take it off the list"
+    switches = {field for field, values in given.items() if values <= {False} and practised[field] <= {False}}
+    assert switches - {"slide"} == {field for field, _ in NEITHER}  # the network slides by itself
+
+
+def test_a_value_on_one_side_only_is_found() -> None:
+    given, practised = _given(), _practised()
+    for field, values in practised.items():
+        for value in values & given[field]:
+            cut = {**practised, field: values - {value}}
+            assert _one_sided(given, cut) - _one_sided(given, practised) == {(field, value, HEADS)}
+            cut = {**given, field: given[field] - {value}}
+            assert _one_sided(cut, practised) - _one_sided(given, practised) == {(field, value, TRAINING)}
