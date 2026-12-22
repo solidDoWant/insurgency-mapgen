@@ -268,12 +268,12 @@ The action is factored into heads. Each head is a categorical choice. A mask rem
 | Move | stop, follow the goal's path, one of the 8 nearby areas | areas not connected |
 | Speed | walk, run, sprint | sprint, with no stamina left (and always, until the environment reports stamina) |
 | Stance | stand, crouch | |
-| Aim | none, one of the 4 enemy slots (the last known position if not seen), the goal point, the move direction | empty slots |
+| Aim | none, one of the 4 enemy slots (the last known position if not seen), the goal point, the move direction, the weapon cache of the stage | empty slots, no standing cache |
 | Fire | no, yes | round not in play; a `func_weapon_lower` zone (defined, never set until the simulator has such zones); and, as a pair mask with the heads chosen in order, a sprint chosen (`allow_sprint_shoot` is 0) |
 | Primitive | none, pie a corner, peek, each to the left or the right, at the aim point. There is no strafe-and-shoot order: level 0 chooses its own path at every step, so it can sidestep without one | no aim point |
 | Primitive hold | 0.4, 1, 2, 4 seconds (part of the "same primitive" test, so a repeated order does not reset it) | no primitive |
 | Reload | no, yes | gun full, or no magazine with rounds. Under the stock theaters (no `allow_reload_sprint` key) a reload pressed in a sprint is dropped and the sprint goes on, so a reload under a sprint is masked there; with `allow_reload_sprint 1` (TUG) it runs, at 216 units per second at most. |
-| Throw | none, frag, smoke, flash, each at an enemy slot's area or a nearby area. With `Level1Config.contract` on, it also carries out the utility order of level 2. | none held, throw table refuses, or switch off. With the contract on, there is no reserve mask. |
+| Throw | none, frag, smoke, flash, each at an enemy slot's area, a nearby area or the weapon cache of the stage. With `Level1Config.contract` on, it also carries out the utility order of level 2. | none held, throw table refuses, or switch off. With the contract on, there is no reserve mask. |
 | Fire mode (contract switch) | the weapon's own, semi, burst. Level 1 picks it, because it is an order field that level 0 reads and trains with; level 0 has no output for it. Fully automatic is no choice: a gun that has it fires so in its own mode | a mode the gun does not have, or has as its only one; everything but the weapon's own without a plugged level 0 |
 | Bipod (contract switch) | fold it, or put it down and keep it down. While the order stands, the bot stays where the bipod is down or can go down | no bipod weapon in hand, or no plugged level 0 |
 | Pickup (contract switch, reserved) | none, or one of the 4 known-item slots | empty slots |
@@ -318,7 +318,7 @@ With `Level1Config.team_critic` on, the value head may read `Observation.team_tr
 
 There is no warm start. The first stage starts from the initialized network, and each later stage starts from the result of the stage before it. The scripted level-1 policy is a benchmark of the exams and the opponent of some training rounds, not a teacher. The run refuses the configuration keys of the old warm start by name. The training keeps an entropy floor on the throw head, so that the head does not settle on "none".
 
-The throw head also holds the launcher shot, as its last kind after frag, smoke and flash. A launcher choice names a target (an enemy slot or a nearby area) and is a shot at that area, not a throw: it flies with the launcher's own spread and drop, so it needs no throw table. It is open only when the bot holds a round and the target exists and is known. Range, cover and the worth of a scarce round with a slow reload are not masked: the policy learns them from damage and kills, and nothing pays for the choice itself. The head has no launcher choices open when the stage's `launcher` switch is off, because no kit then holds a round.
+The throw head also holds the launcher shot, as its last kind after frag, smoke and flash. A launcher choice names a target (an enemy slot, a nearby area or the weapon cache) and is a shot at that area, not a throw: it flies with the launcher's own spread and drop, so it needs no throw table. It is open only when the bot holds a round and the target exists and is known. Range, cover and the worth of a scarce round with a slow reload are not masked: the policy learns them from damage and kills, and nothing pays for the choice itself. The head has no launcher choices open when the stage's `launcher` switch is off, because no kit then holds a round.
 
 ## Exams
 

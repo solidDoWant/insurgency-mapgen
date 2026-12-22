@@ -178,6 +178,11 @@ LEVEL1: Final[dict[str, Source]] = {
     "pickup_status": OWN,
     "conflict_flag": OWN,
     "conflict_rows": OWN,
+    # The weapon cache: the map gives its place, and the HUD marks it and shows when it is lost.
+    "cache_position": K,
+    "cache_area": K,
+    "cache_reach": K,
+    "cache_stands": T,
     "round_in_play": K,  # the game state every player sees (the round clock and the freeze time)
     "in_weapon_lower_zone": K,  # the map's `func_weapon_lower` zones, which a player knows by the map
     # The scoreboard (own team, live) and the kill feed (enemy team, `CHANNELS.kill_feed_delay` late).

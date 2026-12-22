@@ -98,12 +98,12 @@ def test_head_sizes_match_the_design_table() -> None:
     assert HEAD_SIZES == {
         "speed": 3,
         "stance": 2,
-        "aim": 7,
+        "aim": 8,
         "fire": 2,
         "primitive": 5,
         "primitive_hold": 4,
         "reload": 2,
-        "throw": 1 + 4 * 12,
+        "throw": 1 + 4 * 13,
         "urgency": 3,
         "pickup": 5,
         "switch": 2,
@@ -120,7 +120,7 @@ def test_the_aim_mask_removes_exactly_the_empty_enemy_slots(known: list[bool]) -
     obs = _obs()
     enemy_known = jnp.broadcast_to(jnp.asarray(known), np.asarray(obs.enemy_known).shape)
     mask = np.asarray(head_masks(obs._replace(enemy_known=enemy_known))["aim"])
-    expected = [True, *known, *([False] * (SLOTS - len(known))), True, True]
+    expected = [True, *known, *([False] * (SLOTS - len(known))), True, True, False]  # no cache in this stage
     assert mask.shape[-1] == len(expected)
     assert (mask == np.asarray(expected)).all()
 
@@ -177,7 +177,7 @@ def test_the_throw_mask_needs_a_held_kind_and_a_target_the_table_reaches() -> No
 
 
 def test_the_throw_head_has_a_choice_for_each_kind_and_target() -> None:
-    assert HEAD_SIZES["throw"] == 1 + 4 * (SLOTS + NEARBY)
+    assert HEAD_SIZES["throw"] == 1 + 4 * (SLOTS + NEARBY + 1)  # the enemy slots, the nearby areas, the cache
 
 
 def test_a_launcher_shot_needs_a_round_and_a_target_but_no_throw_table() -> None:

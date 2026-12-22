@@ -86,6 +86,7 @@ from mapgen.sim.fireperception import BEARING_NOISE, DISTANCE_NOISE, SEEN_KINDS,
 from mapgen.sim.healthbit import health_bit
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import (
+    CACHE_HEALTH,
     JaxBatch,
     JaxCheckpointRules,
     JaxEngagement,
@@ -95,7 +96,7 @@ from mapgen.sim.jaxbatch import (
     round_keys,
 )
 from mapgen.sim.jaxdrops import FREE, ITEM, ItemTables, items_in_sight
-from mapgen.sim.jaxexplosives import NO_CHARGE, JaxExplosives
+from mapgen.sim.jaxexplosives import CACHE_HEIGHT, NO_CHARGE, JaxExplosives
 from mapgen.sim.jaxguns import agent_tables, capacity, spare_loads
 from mapgen.sim.jaxmotor import FIRE_WEAPON, PEEK_HOLD, IntentArrays, command, idle_intents, scripted_command
 from mapgen.sim.jaxsightmemory import NEVER, JaxSightMemory
@@ -572,7 +573,7 @@ class Observation(NamedTuple):
 
     time: Any  # R: game seconds
     time_left: Any  # R: game seconds until the round's time limit, never below 0
-    # R: the objective of the stage. A level-1 goal is an area, so no stage has a cache or a point yet: both stay
+    # R: the objective of the stage. A level-1 goal is an area, so neither field is played: both stay
     # 0, so a checkpoint keeps its shape when the level-2 objectives fill them (0 is "no objective").
     objective_status: Any
     capture_progress: Any
@@ -652,6 +653,13 @@ class Observation(NamedTuple):
     # With `Level1Config.heads` (else None): see `OwnState` (`explosives_held`, `magazine_capacity`, `area_offset`) and
     # `Knowledge` (`skill_intent`, `skill_aim_slot`, host only).
     explosives_held: Any = None
+    # The weapon cache of the stage: its middle relative to the bot (R x L x 3), its nav area (R, -1 without a cache),
+    # whether a throw from the bot's area reaches that area (R x L), and whether it stands (R). The HUD marks the
+    # objective and shows when it is lost. It does not show the health, so that is not here.
+    cache_position: Any = None
+    cache_area: Any = None
+    cache_reach: Any = None
+    cache_stands: Any = None
     magazine_capacity: Any = None
     area_offset: Any = None
     has_secondary: Any = None
@@ -944,6 +952,18 @@ class Memory(NamedTuple):
     item_not_found: Any = None
 
 
+class CacheHealth:
+    """The hook that keeps the health of the first stage's weapon cache (R) in a stage without the checkpoint rules."""
+
+    def setup(self, batch: JaxBatch) -> dict[str, Any]:
+        return {"left": np.full(batch.alive.shape[0], CACHE_HEALTH, np.float32)}
+
+    def tick(
+        self, batch: JaxBatch, core: dict[str, Any], own: dict[str, Any], *, sight: Any, key: Any, tick: Any
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        return core, {"left": jnp.maximum(own["left"] - core["cache_lost"][0], 0.0)}
+
+
 class TeamChannels(NamedTuple):
     """What each learner hears from its team and reads from the HUD."""
 
@@ -969,6 +989,7 @@ class TeamChannels(NamedTuple):
     ally_known: Any = None
     ally_report_age: Any = None
     ally_next_waypoint: Any = None
+    cache_stands: Any = None  # with `Level1Config.heads` (else None): see `Observation`
 
 
 class MapKnowledge(NamedTuple):
@@ -982,6 +1003,10 @@ class MapKnowledge(NamedTuple):
     # With `Level1Config.level0_state` (else None): the round is in play, and the bot stands in a weapon-lower zone.
     round_in_play: Any = None
     in_weapon_lower_zone: Any = None
+    # With `Level1Config.heads` (else None): the weapon cache, see `Observation`.
+    cache_position: Any = None
+    cache_area: Any = None
+    cache_reach: Any = None
 
 
 class Knowledge(NamedTuple):
@@ -1068,6 +1093,10 @@ def observe(knowledge: Knowledge) -> Observation:
         skill_aim_slot=knowledge.skill_aim_slot,
         team_truth=knowledge.team_truth,
         **{n: getattr(own, n) for n in LEVEL0_OWN_FIELDS},
+        cache_position=known.cache_position,
+        cache_area=known.cache_area,
+        cache_reach=known.cache_reach,
+        cache_stands=team.cache_stands,
         round_in_play=known.round_in_play,
         in_weapon_lower_zone=known.in_weapon_lower_zone,
         area_features=memory.area_features,
@@ -1552,6 +1581,12 @@ class Level1Env:
                 raise Level1EnvError("respawn_lives needs a stage with respawns")
             self.rules = None
         self._hints = EnemyHints(config.rounds, self.learners) if config.respawn_lives and config.team_counts else None
+        objective = self.sim_map.stages[0].objective if self.sim_map.stages else None
+        self._cache = objective if objective is not None and objective.kind == "cache" else None
+        # Only explosives damage it. The hook reads the loss of the tick, so it comes after the explosives.
+        self._cache_health = CacheHealth() if self._cache is not None and throws else None
+        if self._cache_health is not None:
+            hooks.append(self._cache_health)
         self.batch = JaxBatch(
             self.sim_map,
             agents,
@@ -1878,6 +1913,7 @@ class Level1Env:
                 **(self._count_reading(team, alive, opponents) if self.config.team_counts else {}),
                 **(self._grenade_callouts(players, ally) if self.config.live_grenades else {}),
                 **{n: reserved[n] for n in TEAM_RESERVED if n in reserved},
+                **({"cache_stands": jnp.asarray(self.cache_stands())} if self.config.heads else {}),
             ),
             map=MapKnowledge(
                 time=jnp.full(rounds, self.time, jnp.float32),
@@ -1886,11 +1922,41 @@ class Level1Env:
                 ally_mask=to_device(ally),
                 area_mask=rows["area_mask"],
                 **mapped,
+                **(self._cache_reading(players, position) if self.config.heads else {}),
             ),
             area_ids=rows["area_ids"],
             team_truth=self._team_truth(players, opponents) if self.config.team_critic else None,
             **(self._skill_reading(team, remembered["order"]) if self.config.heads else {}),
         )
+
+    def cache_stands(self) -> np.ndarray[Any, Any]:
+        """R: the stage has a weapon cache and it is not destroyed."""
+        rounds = self.config.rounds
+        if self._cache is None:
+            return np.zeros(rounds, bool)
+        if self._cache_health is None:
+            return np.ones(rounds, bool)
+        return np.asarray(self.batch.hook_state[self.batch.hooks.index(self._cache_health)]["left"]) > 0.0
+
+    def _cache_reading(self, players: np.ndarray[Any, Any], position: np.ndarray[Any, Any]) -> dict[str, Any]:
+        """Where the cache is for each of `players`, and whether a throw from its area reaches it. The HUD marks the
+        objective for every player from the start of the stage."""
+        shape = position.shape[:2]
+        if self._cache is None:
+            return {
+                "cache_position": jnp.zeros((*shape, 3), jnp.float32),
+                "cache_area": jnp.full(shape[0], -1, jnp.int32),
+                "cache_reach": jnp.zeros(shape, jnp.bool_),
+            }
+        area = self._cache.nav_areas[0]
+        middle = np.asarray(self._cache.position, np.float32) + np.asarray((0.0, 0.0, CACHE_HEIGHT), np.float32)
+        bot_areas = self.batch.area_ids[:, players]
+        reaches = {int(a): area in self._throw_reach(int(a)) for a in np.unique(bot_areas)}
+        return {
+            "cache_position": to_device((middle - position).astype(np.float32)),
+            "cache_area": jnp.full(shape[0], area, jnp.int32),
+            "cache_reach": to_device(np.vectorize(reaches.__getitem__, otypes=[bool])(bot_areas)),
+        }
 
     def _team_truth(self, players: np.ndarray[Any, Any], opponents: np.ndarray[Any, Any]) -> TeamTruth:
         """The true alive, health and position of `players` followed by the `opponents`."""
