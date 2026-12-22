@@ -37,6 +37,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import numpy.typing as npt
+from scipy.sparse import coo_array
+from scipy.sparse.csgraph import connected_components
 
 from mapgen.geometry.collision import CollisionMesh
 
@@ -130,11 +132,33 @@ class MeshTriangles:
     mesh: CollisionMesh | None = None
     clip: bool = True
     sight: MeshTriangles | None = None
+    # How narrow the flat side that each triangle is part of is, seen from above (`_side_widths`); None: not known.
+    width: npt.NDArray[np.float64] | None = None
 
 
 def sight_triangles(triangles: MeshTriangles) -> MeshTriangles:
     """The faces that stop a view: `triangles.sight`, or `triangles` when its mesh is not known."""
     return triangles if triangles.sight is None else triangles.sight
+
+
+def _side_widths(faces: npt.NDArray[np.int64], tri: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    """The smaller extent along x and y of the side of a solid that each triangle is part of: the level triangles that
+    share an edge. Each solid has its own corners, so the side of a solid beside it is another side."""
+    lo, hi = tri.min(axis=1), tri.max(axis=1)
+    level = np.flatnonzero(lo[:, 2] == hi[:, 2])
+    ends = np.sort(faces[level][:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), axis=1)
+    owner = np.repeat(np.arange(len(level)), 3)
+    order = np.lexsort((ends[:, 1], ends[:, 0]))
+    ends, owner = ends[order], owner[order]
+    meet = np.flatnonzero((ends[1:] == ends[:-1]).all(axis=1))
+    links = coo_array((np.ones(len(meet)), (owner[meet], owner[meet + 1])), shape=(len(level), len(level)))
+    count, side = connected_components(links, directed=False)
+    low, high = np.full((count, 2), np.inf), np.full((count, 2), -np.inf)
+    np.minimum.at(low, side, lo[level, :2])
+    np.maximum.at(high, side, hi[level, :2])
+    widths = (hi - lo)[:, :2].min(axis=1)
+    widths[level] = (high - low).min(axis=1)[side]
+    return widths
 
 
 def mesh_triangles(mesh: CollisionMesh, *, materials: npt.ArrayLike | None = None) -> MeshTriangles:
@@ -147,11 +171,12 @@ def mesh_triangles(mesh: CollisionMesh, *, materials: npt.ArrayLike | None = Non
         raise ValueError("materials needs one code per face")
 
     def taken(keep: npt.NDArray[np.bool_], **more: Any) -> MeshTriangles:
-        tri = np.asarray(mesh.vertices, np.float64)[np.asarray(mesh.faces)[keep]]
+        faces = np.asarray(mesh.faces, np.int64)[keep]
+        tri = np.asarray(mesh.vertices, np.float64)[faces]
         sheets = np.asarray(mesh.sheet_faces, np.bool_)[keep]
-        return MeshTriangles(
-            tri, tri.min(axis=1), tri.max(axis=1), sheets, None if codes is None else codes[keep], mesh, **more
-        )
+        known = None if codes is None else codes[keep]
+        width = _side_widths(faces, tri)
+        return MeshTriangles(tri, tri.min(axis=1), tri.max(axis=1), sheets, known, mesh, width=width, **more)
 
     sight = taken(~np.asarray(mesh.clip_faces | mesh.see_through_faces, np.bool_), clip=False)
     keep = ~np.asarray(mesh.no_floor_faces, np.bool_)
@@ -304,6 +329,15 @@ def _joined_walls(walls: SheetWalls) -> SheetWalls:
     return SheetWalls(rays[at], low[at], np.maximum.reduceat(high, at), triangle[at])
 
 
+def _may_widen(
+    triangles: MeshTriangles, ids: npt.NDArray[np.int64], nz: npt.NDArray[np.float64], cell: float
+) -> npt.NDArray[np.bool_]:
+    """Which of the triangles `ids` count as a cell wide when they are thinner: flat ones, unless the rest of their side
+    is wider. Widened, such a triangle would reach over the other half of its own side, which then counts twice."""
+    flat = np.abs(nz) > _FLAT_NZ
+    return flat if triangles.width is None else flat & (triangles.width[ids] < cell)
+
+
 def _grid(box: npt.NDArray[np.float64], cell: float) -> tuple[npt.NDArray[np.float64], int, int]:
     corner = np.floor(np.asarray(box[:2], np.float64)) - 0.5
     return corner, int(np.ceil((box[2] - corner[0]) / cell)) + 1, int(np.ceil((box[3] - corner[1]) / cell)) + 1
@@ -333,7 +367,7 @@ def tile_hits_many(
         upright = _is_wall(tri, nz)
         ids, tri, nz = ids[~upright], tri[~upright], nz[~upright]
         prepared.append((box, corner, nx, ny, ids, nz))
-        items.append((tri, grid_box, nx, ny, np.abs(nz) > _FLAT_NZ))
+        items.append((tri, grid_box, nx, ny, _may_widen(triangles, ids, nz, cell)))
     out = []
     for (box, corner, nx, ny, ids, nz), (rays, faces, heights, inner) in zip(
         prepared, _vertical_hits_many(items, cell), strict=True
@@ -584,6 +618,7 @@ def field_hits_many(
             & (hi[:, 2] >= z_span[0])
             & (lo[:, 2] <= z_span[1])
         )
+        ids = np.flatnonzero(keep)
         tri = tri[keep]
         sheet = triangles.sheet[keep]
         material = None if triangles.material is None else triangles.material[keep]
@@ -601,13 +636,13 @@ def field_hits_many(
         # A wall a fraction of a degree off vertical is still crossed by a line through its edge or its thin
         # shadow, and that lone crossing would count as entering a solid and hide every floor below it.
         upright = _is_wall(tri, nz)
-        tri, sheet, nz = tri[~upright], sheet[~upright], nz[~upright]
+        ids, tri, sheet, nz = ids[~upright], tri[~upright], sheet[~upright], nz[~upright]
         material = None if material is None else material[~upright]
         if len(tri) == 0:
             out[k] = _no_hits(triangles, origin, nx, ny)
             continue
         crossing, walkable = _faces(sheet, nz)
-        items.append((tri, grid_box, nx, ny, np.abs(nz) > _FLAT_NZ))
+        items.append((tri, grid_box, nx, ny, _may_widen(triangles, ids, nz, cell)))
         pending.append((k, origin, nx, ny, crossing, walkable, material))
     for (k, origin, nx, ny, crossing, walkable, material), (rays, faces, heights, inner) in zip(
         pending, _vertical_hits_many(items, cell), strict=True
@@ -699,40 +734,21 @@ def _vertical_hits(
     return _vertical_hits_many([(tri, box, nx, ny, flat)], cell)[0]
 
 
-def _met_with_widened_half(
-    hits: _Hits, tri: npt.NDArray[np.float64], thin: npt.NDArray[np.bool_]
-) -> npt.NDArray[np.int64]:
-    """The hits (their places in `hits`) of a face that meet the other half of the same side as well, because that half
-    is `thin` and was widened over them: two hits at one height, of triangles `tri` that share an edge."""
-    cells, owners, heights, _ = hits
-    some = np.flatnonzero(np.isin(cells, cells[thin[owners]]))
-    rounded = np.round(heights[some], 3)
-    order = np.lexsort((owners[some], rounded, cells[some]))
-    some, rounded = some[order], rounded[order]
-    level = (cells[some][1:] == cells[some][:-1]) & (rounded[1:] == rounded[:-1])
-    a, b = some[:-1][level], some[1:][level]
-    same = (tri[owners[a]][:, :, None] == tri[owners[b]][:, None, :]).all(axis=-1)
-    halves = same.any(axis=2).sum(axis=1) == _EDGE_CORNERS
-    return np.concatenate([a[halves], b[halves]])
-
-
 def _split_hits(
     cells: npt.NDArray[np.int64],
     owners: npt.NDArray[np.int64],
     heights: npt.NDArray[np.float64],
     inner: npt.NDArray[np.bool_],
-    items: Sequence[tuple[npt.NDArray[np.float64], npt.NDArray[np.bool_]]],
+    tris: Sequence[npt.NDArray[np.float64]],
 ) -> list[_Hits]:
-    """The hits of each item, whose triangles (`items`: them, and which are thin) come in the order the hits number
-    them, with the triangles numbered within their item. A hit that a widened half of its side repeats is not inner."""
-    ends = np.cumsum([len(tri) for tri, _ in items])
+    """The hits of each item, whose triangles are `tris` in the order the hits number them, with the
+    triangles numbered within their item."""
+    ends = np.cumsum([len(t) for t in tris])
     which = np.searchsorted(ends, owners, side="right")
     out: list[_Hits] = []
-    for k, (tri, thin) in enumerate(items):
+    for k in range(len(tris)):
         take = np.flatnonzero(which == k)
-        hits = (cells[take], owners[take] - (ends[k] - len(tri)), heights[take], inner[take])
-        hits[3][_met_with_widened_half(hits, tri, thin)] = False
-        out.append(hits)
+        out.append((cells[take], owners[take] - (ends[k] - len(tris[k])), heights[take], inner[take]))
     return out
 
 
@@ -845,13 +861,8 @@ def _vertical_hits_many(
             (np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float64), np.zeros(0, np.bool_))
             for _ in items
         ]
-    thin = np.split(thin_face, np.cumsum([len(item) for item in tris])[:-1])
     return _split_hits(
-        np.concatenate(cells),
-        np.concatenate(owners),
-        np.concatenate(heights),
-        np.concatenate(inner),
-        list(zip(tris, thin, strict=True)),
+        np.concatenate(cells), np.concatenate(owners), np.concatenate(heights), np.concatenate(inner), tris
     )
 
 
@@ -878,8 +889,6 @@ def _padded_rows(count: int) -> int:
 _HEIGHT_DIGITS: Final = 6
 # A hit this near an edge of its triangle (as a share of the triangle) is on the edge.
 _EDGE: Final = 1e-6
-# The corners that two halves of one side share.
-_EDGE_CORNERS: Final = 2
 
 
 @functools.partial(jax.jit, static_argnames=("cell", "points"))
