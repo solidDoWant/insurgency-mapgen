@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from pathlib import Path
 from typing import Any
 
 import jax
@@ -11,7 +12,7 @@ import pytest
 
 from mapgen.sim import episodetable, level0env, level0weapons, skillexam
 from mapgen.sim.curriculum import LEVEL0, OUTCOME_TERMS, WALK_KINDS
-from mapgen.sim.curriculum_run import stages_for
+from mapgen.sim.curriculum_run import environments, stages_for
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.level0skills import SKILLS
 from mapgen.sim.movementexam import terrain_kinds
@@ -48,6 +49,18 @@ def test_the_ladder_stage_needs_ladder_training() -> None:
     assert set(skills) <= set(with_ladders)
     without = [s.name for s in stages_for(config) if s.level == LEVEL0[0].level]
     assert without == [n for n in with_ladders if n != "level0-ladders"]
+
+
+def test_a_run_without_orders_has_no_skill_stages(tmp_path: Path) -> None:
+    """A skill plays with orders, whatever the run says, so the network of a run without them cannot read its input."""
+    ordered = TrainConfig(curriculum="level0", fixed_weapon=True, **TINY)
+    config = ordered.model_copy(update={"orders": False})
+    skills = {s.stage for s in LEVEL0_SOURCES if s.kind == "skill"}
+    played = [s.name for s in stages_for(config) if s.level == LEVEL0[0].level]
+    assert played == [s.name for s in LEVEL0 if s.name not in skills]
+    with_orders = stages_for(ordered.model_copy(update={"ladder_training": True}))
+    assert skills <= {s.name for s in with_orders}
+    assert not skills & set(environments(config, tmp_path))
 
 
 def test_the_walking_stage_draws_each_terrain_kind_in_an_equal_share() -> None:

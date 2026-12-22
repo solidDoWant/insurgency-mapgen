@@ -16,8 +16,10 @@ from mapgen.cli import main
 from mapgen.report import live
 from mapgen.sim import curriculum_run, fingerprint
 from mapgen.sim.curriculum import (
+    LEVEL0,
     LEVEL0_AIM,
     LEVEL0_GRENADES,
+    LEVEL0_LADDERS,
     LEVEL0_MOVE_AND_SHOOT,
     LEVEL0_MOVEMENT,
     LEVEL0_POSITIONAL,
@@ -214,10 +216,16 @@ def test_the_command_runs_the_curriculum_config(tmp_path_factory: pytest.TempPat
 def test_a_level0_run_with_orders_trains_every_stage_on_the_order_input(tmp_path: Path) -> None:
     folder = tmp_path / "orders"
     folder.mkdir()
-    (folder / "source.yaml").write_text(CONFIG + "orders: true\nsenses: true\nfalling: true\n", encoding="utf-8")
+    (folder / "source.yaml").write_text(
+        CONFIG + "orders: true\nsenses: true\nfalling: true\nskill_iterations: 2\n", encoding="utf-8"
+    )
     run = train_curriculum(folder, config=folder / "source.yaml")
-    assert len(run.results) == 5
-    for step in (3, 10, 14, 18, 22):
+    stages = json.loads((folder / "stages.json").read_text())["stages"]
+    # Every stage but the ladders, which need `ladder_training`.
+    assert set(stages) == {s.name for s in LEVEL0} - {LEVEL0_LADDERS.name}
+    assert len(run.results) == len(stages)
+    for info in stages.values():
+        step = max(info["checkpoints"])
         sidecar = json.loads((folder / "checkpoints" / f"step-{step:08d}.fingerprint.json").read_text())
         assert sidecar["layout"]["order_interface"] == fingerprint.ORDER_INTERFACE_VERSION
         assert sidecar["layout"]["observation"]["orders"] is True
