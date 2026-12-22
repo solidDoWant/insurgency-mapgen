@@ -43,6 +43,7 @@ from mapgen.sim.policy import TeamObservations
 from mapgen.sim.screen import load_sim_map
 from mapgen.sim.settings import ROUND_SERVER
 from mapgen.sim.skill_params import SkillParams
+from tests.sim.support import on_motor
 
 # One worker runs the module, so the plays its tests cache are made once.
 pytestmark = pytest.mark.xdist_group("jax_layered")
@@ -251,7 +252,9 @@ def _play(rounds: int, first_round: int = 0) -> tuple[JaxBatch, JaxCheckpointRul
     ]
     rules = JaxCheckpointRules(sim, ROUND_SERVER)
     hooks = (
-        layered_policies(sim, attackers=attackers, defenders=defenders, agents=len(agents)),
+        on_motor(
+            layered_policies(sim, attackers=attackers, defenders=defenders, agents=len(agents)), (attackers, defenders)
+        ),
         JaxEngagement(["rifle"] * len(agents)),
         rules,
     )

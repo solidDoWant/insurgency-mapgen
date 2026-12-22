@@ -610,10 +610,10 @@ def test_a_failed_map_leaves_the_files_of_the_maps_that_finished_and_a_second_ca
 
 def _read_yard(map_path: Path, mesh_path: Path) -> tuple[SimMap, CollisionMesh]:
     from mapgen.sim.map import read_sim_map  # noqa: PLC0415
-    from mapgen.sim.regions import _read_mesh  # noqa: PLC0415
+    from mapgen.sim.regions import read_mesh  # noqa: PLC0415
 
     (map_path.parent / f"{map_path.name}.read").write_text("read", encoding="utf-8")
-    return read_sim_map(map_path), _read_mesh(mesh_path)
+    return read_sim_map(map_path), read_mesh(mesh_path)
 
 
 def test_workers_that_read_their_own_map_give_the_links_of_maps_passed_to_them(tmp_path: Path) -> None:

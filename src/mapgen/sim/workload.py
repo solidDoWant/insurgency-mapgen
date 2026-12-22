@@ -18,7 +18,7 @@ refuses settings that turn them on.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 import networkx as nx
 import numpy as np
@@ -30,6 +30,9 @@ from mapgen.sim.engagement import DEFAULT_PARAMS
 from mapgen.sim.map import SimMap
 from mapgen.sim.sanity import RoundFlags
 from mapgen.sim.settings import ROUND_SERVER, EngagementParams, GameSettings, Level0Knobs
+
+if TYPE_CHECKING:
+    from mapgen.sim.hullfield import HullField  # only for the type: the renderer reads records without JAX
 
 # The speed workload: 6 v 6 for a full round.
 DEFAULT_AGENTS: Final = 6
@@ -52,6 +55,9 @@ class Scenario:
     # Per agent: the level-0 skill knobs. Empty gives every agent the defaults, with the engagement model's
     # reaction time.
     level0: tuple[Level0Knobs, ...] = ()
+    # The hull field of the map's collision mesh, which the bots of `mapgen.sim.play` move against and fall in.
+    # Without one they move over the nav areas and never fall.
+    hull_field: HullField | None = None
 
     def __post_init__(self) -> None:
         if self.settings.counterattack_disable is False or self.settings.bm2_respawn:

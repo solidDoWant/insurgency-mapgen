@@ -9,7 +9,8 @@ from typing import Any
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement
+from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies
+from mapgen.sim.level0hook import Level0Hook
 from mapgen.sim.map import SimMap
 from mapgen.sim.settings import GameSettings
 
@@ -46,3 +47,8 @@ def checkpoint_rules(backend: str, sim: SimMap, settings: GameSettings) -> Any:
 def engagement(backend: str, weapons: Sequence[str]) -> Any:
     assert backend == "jax"
     return JaxEngagement(weapons)
+
+
+def on_motor(policies: JaxPolicies, teams: Sequence[int]) -> Level0Hook:
+    """`policies` with every bot of `teams` moved by the motor under the scripted level 0, at no order latency."""
+    return Level0Hook(policies, teams[0], None, (), scripted_teams=tuple(teams), latency=0)
