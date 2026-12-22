@@ -138,7 +138,7 @@ def test_sample_points_of_a_zone_far_larger_than_its_area_stay_inside_the_area()
     data = _spec()
     data["stages"][0]["attackers"]["zone"] = _zone(0, -528, 100_000_000, 100_000_000)
     spec = Spec.model_validate(data)
-    area = next(a for a in spec.areas if a.id == spec.stages[0].attackers.area)  # type: ignore[union-attr]
+    area = next(a for a in spec.areas if a.id == spec.stages[0].attackers.area)  # ty: ignore[missing-union-attribute]
     points = zone_points(spec, Zone(stage=spec.stages[0].id, role="attackers"))
     assert points
     assert all(area.min[i] <= p[i] <= area.box.max[i] for p in points for i in range(2))

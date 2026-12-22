@@ -177,7 +177,7 @@ def test_a_run_config_that_disagrees_with_the_checkpoint_about_a_switch_is_refus
     tmp_path: Path, disagrees: dict[str, bool]
 ) -> None:
     spec = _checkpoint(tmp_path, 1.0, False)
-    run_config = spec.path.parent.parent / "config.yaml"  # type: ignore[union-attr]
+    run_config = spec.path.parent.parent / "config.yaml"  # ty: ignore[missing-union-attribute]
     run_config.write_text(json.dumps(CONFIG.model_copy(update=disagrees).model_dump(mode="json")))
     with pytest.raises(Level0PinError, match=r"other shapes|config\.yaml sets"):
         pinned_plug(pin_level0(spec))
@@ -185,7 +185,7 @@ def test_a_run_config_that_disagrees_with_the_checkpoint_about_a_switch_is_refus
 
 def test_a_pinned_checkpoint_whose_run_config_builds_another_network_is_refused(tmp_path: Path) -> None:
     spec = _checkpoint(tmp_path, 1.0, False)
-    run_config = spec.path.parent.parent / "config.yaml"  # type: ignore[union-attr]
+    run_config = spec.path.parent.parent / "config.yaml"  # ty: ignore[missing-union-attribute]
     run_config.write_text(json.dumps(CONFIG.model_copy(update={"hidden": 16}).model_dump(mode="json")))
     with pytest.raises(Level0PinError, match="other shapes"):
         pinned_plug(pin_level0(spec))

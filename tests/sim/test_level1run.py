@@ -427,10 +427,10 @@ def test_the_lives_and_team_count_settings_of_the_level1_mapping_reach_the_envir
 def _small_exam(monkeypatch: pytest.MonkeyPatch) -> None:
     """The real exam with fewer games, so a test finishes."""
     real = level1exam.run
-    monkeypatch.setattr(level1exam, "run", lambda *a, **k: real(*a, **{**k, "episodes": 2, "elo_games": 2}))
+    monkeypatch.setattr(level1exam, "run", lambda *a, **k: real(*a, **{**k, "episodes": 2, "elo_games": 2}))  # ty: ignore[invalid-argument-type]
     # The one fixture map is a training map; the exam plays its regions as hold-out ones.
     sampler = regions_module.sample_regions
-    monkeypatch.setattr(regions_module, "sample_regions", lambda *a, **k: sampler(*a, **{**k, "holdout": False}))
+    monkeypatch.setattr(regions_module, "sample_regions", lambda *a, **k: sampler(*a, **{**k, "holdout": False}))  # ty: ignore[invalid-argument-type]
 
 
 def _trained_run(folder: Path) -> Path:
@@ -499,7 +499,7 @@ def test_the_exam_plays_the_run_s_pinned_level0_checkpoint(tmp_path: Path) -> No
     (run / "run.json").write_text(json.dumps({"level0": {"path": str(spec.path), "sha256": spec.sha256}}))
     live = level2pin._live_level0(run, [], [])
     assert serialization.to_bytes(live.plug.params) == serialization.to_bytes(
-        serialization.msgpack_restore(spec.path.read_bytes())["params"]  # type: ignore[union-attr]
+        serialization.msgpack_restore(spec.path.read_bytes())["params"]  # ty: ignore[missing-union-attribute]
     )
     (run / "run.json").write_text(json.dumps({"level0": {"path": str(spec.path), "sha256": "0" * 64}}))
     with pytest.raises(TrainerError, match="sha256"):

@@ -246,7 +246,7 @@ def test_the_slide_lines_of_the_fixture_log_read_into_the_slide_section() -> Non
     (row,) = rows
     assert (row["tries"], row["slid"], row["distance"], row["seconds"]) == (2, 1, 120.5, 0.55)
     assert row["speeds"] == [288.0, 310.0, 260.0, 200.0, 150.0, 110.0]
-    assert doc["slide_thresholds"]["sprint"] == {"shortest_slid": 2.0, "longest_failed": 0.5}  # type: ignore[index]
+    assert doc["slide_thresholds"]["sprint"] == {"shortest_slid": 2.0, "longest_failed": 0.5}  # ty: ignore[not-subscriptable]
 
 
 def test_a_ground_where_no_try_slides_is_a_golden_value() -> None:

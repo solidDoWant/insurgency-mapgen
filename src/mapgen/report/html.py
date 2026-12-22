@@ -72,7 +72,7 @@ def _row(
         "percentile": "",
     }
     if metric is not None:
-        row.update(min=_number(metric["min"]), median=_number(metric["median"]), max=_number(metric["max"]))  # type: ignore[arg-type]
+        row.update(min=_number(metric["min"]), median=_number(metric["median"]), max=_number(metric["max"]))  # ty: ignore[invalid-argument-type]
         rank = percentile(ranges, name, value, "stage" if stage is not None else "map")
         if rank is not None:
             row["percentile"] = f"{rank:.0f}"
@@ -138,7 +138,7 @@ def render_report(
         targets=None if targets is None else [_target_row(t) for t in targets],
         findings=None if findings is None else [_finding_row(f) for f in findings],
         problems=[{"stage": label, "text": text} for label, text in stage_problems(documents)],
-        corpus_size=len(ranges["maps"]),  # type: ignore[arg-type]
+        corpus_size=len(ranges["maps"]),  # ty: ignore[invalid-argument-type]
         stage_label=STAGE_LABEL,
         index_file=INDEX_FILE,
     )

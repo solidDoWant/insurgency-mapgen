@@ -48,7 +48,7 @@ stages:
   # scripts/ci/uv-sync.sh, which gives each venv its own uv lock file (with one
   # shared lock file the stages' syncs queued for 22 to 31 s) and runs the installs one at a
   # time, so a cold cache is filled once instead of by every stage at once (38 to 54 s);
-  # flake.nix sets copy mode for the agents' VM, where it must stay.
+  # flake.nix leaves the mode unset, so uv hard-links from its cache in the agents' dev shell.
   #
   # Memory: on a push run every test stage starts at once in one pod, under the dind sidecar's
   # 8 GiB limit (was 12 GiB), and the memory gate (scripts/ci/memory-gate.sh) queues the stages whose
@@ -60,15 +60,12 @@ stages:
   # runs few tests per stage (the fast lane); its `run-pull-request` lines use 1 worker per split stage and a stage budget of 3584 MiB (MEMORY_STAGE_BUDGET_MIB), so one file that does not fit the 4 GiB pod fails with its name.
   # There each split stage plans the measured peaks of the files it runs (tests/ci/file_peaks.py), and `unit`, `lint` and `docs` start at once with their plans counted (MEMORY_GATE_NOWAIT).
   lint:
-    # ruff, mypy --strict, shellcheck, image references, tracking IDs.
-    # mypy's cache sits beside uv's cache, so the golden cache of the last good
-    # master run carries it and mypy only rechecks what changed. The stage prints how big and how old
-    # that cache is (scripts/ci/mypy-cache-state.py): a cache a day of commits old rechecks most files.
-    # A push run plans its memory in the memory gate (mypy peaks at about 1.1 GiB), so the stages beside it stay
+    # ruff, ty, shellcheck, image references, tracking IDs.
+    # A push run plans its memory in the memory gate (ty peaks at about 0.65 GiB), so the stages beside it stay
     # within the push pod. A pull request starts it at once beside `unit` (MEMORY_GATE_NOWAIT), and the gate counts
     # its plan, so the split stages wait for the memory it holds.
-    run: ./scripts/ci/mypy-cache-state.py "$(uv cache dir)/mypy"; UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-lint MYPY_CACHE_DIR="$(uv cache dir)/mypy" ./scripts/ci/memory-gate.sh lint make lint
-    run-pull-request: ./scripts/ci/mypy-cache-state.py "$(uv cache dir)/mypy"; MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_GATE_NOWAIT=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-lint MYPY_CACHE_DIR="$(uv cache dir)/mypy" ./scripts/ci/memory-gate.sh lint make lint
+    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-lint ./scripts/ci/memory-gate.sh lint make lint
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_GATE_NOWAIT=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-lint ./scripts/ci/memory-gate.sh lint make lint
   unit:
     # pytest without the corpus tests and without the JAX simulator tests (the `sim` stage) and the solver property tests (the `solve` stage). One test may run 900 s (make test-py,
     # which names the test when it fails) and the stage 1800 s: hang guards, not gates; a normal run

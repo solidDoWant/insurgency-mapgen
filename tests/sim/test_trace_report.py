@@ -95,13 +95,13 @@ def test_a_broken_trace_is_skipped_and_named(tmp_path: Path) -> None:
     folder = folder_with(tmp_path)
     (folder / "bad.trace.json").write_text("{}")
     result = write_report(folder, {}, tmp_path / "out")
-    assert len(result["skipped"]) == 1  # type: ignore[arg-type]
-    assert result["skipped"][0].startswith("bad.trace.json")  # type: ignore[index]
+    assert len(result["skipped"]) == 1  # ty: ignore[invalid-argument-type]
+    assert result["skipped"][0].startswith("bad.trace.json")  # ty: ignore[not-subscriptable]
 
 
 def test_a_compared_folder_is_a_group_and_its_occupancy_overlap_is_reported(tmp_path: Path) -> None:
     result = write_report(folder_with(tmp_path), {"sim": folder_with(tmp_path, "sim")}, tmp_path / "out")
-    entry = result["maps"]["fixture_checkpoint"]  # type: ignore[index]
+    entry = result["maps"]["fixture_checkpoint"]  # ty: ignore[not-subscriptable]
     assert set(entry["groups"]) == {"bots", "human", "sim"}
     assert entry["groups"]["sim"]["players"] == 3
     assert 0.0 < entry["occupancy_overlap_with_human"]["sim"] <= 1.0
@@ -138,7 +138,7 @@ def human_stats(doc: dict[str, Any], tmp_path: Path, label: str = "round") -> di
     (folder / "r.trace.json").write_text(json.dumps(doc))
     result = write_report(folder, {}, tmp_path / f"{label}-out")
     assert result["skipped"] == []
-    return result["maps"]["fixture_checkpoint"]["groups"]["human"]["metrics"]  # type: ignore[no-any-return,index]
+    return result["maps"]["fixture_checkpoint"]["groups"]["human"]["metrics"]  # ty: ignore[not-subscriptable]
 
 
 def fixture_document() -> dict[str, Any]:
@@ -183,10 +183,10 @@ def test_a_death_in_the_zone_then_a_respawn_inside_it_starts_a_new_interval(tmp_
 def test_a_slow_sampled_group_weighs_each_player_by_seconds_not_samples(tmp_path: Path) -> None:
     folder = folder_with(tmp_path)
     result = write_report(folder, {"mixed": folder}, tmp_path / "out")
-    hold = result["maps"]["fixture_checkpoint"]["groups"]["mixed"]["metrics"]["hold_share"]  # type: ignore[index]
+    hold = result["maps"]["fixture_checkpoint"]["groups"]["mixed"]["metrics"]["hold_share"]  # ty: ignore[not-subscriptable]
     # 16 Hz players: 193 and 81 samples; the 8 Hz bot: 69 samples. Only the standing player holds.
     assert hold["value"] == pytest.approx((81 / 16) / (193 / 16 + 69 / 8 + 81 / 16), abs=1e-6)
-    occupancy = result["maps"]["fixture_checkpoint"]["groups"]["mixed"]["occupancy"]  # type: ignore[index]
+    occupancy = result["maps"]["fixture_checkpoint"]["groups"]["mixed"]["occupancy"]  # ty: ignore[not-subscriptable]
     assert sum(c for _, _, c in occupancy) == pytest.approx(193 / 16 + 69 / 8 + 81 / 16, abs=1e-3)
 
 

@@ -46,7 +46,7 @@ def _episodes(policy: object, kind: int) -> tuple[np.ndarray, np.ndarray, np.nda
     reached = np.zeros(config.batch, bool)
     fell = np.zeros(config.batch, bool)
     for key in jax.random.split(k_policy, config.steps):
-        result = level0env.step(state, policy(obs, key))  # type: ignore[operator]
+        result = level0env.step(state, policy(obs, key))  # ty: ignore[not-callable]
         state, obs = result.state, result.observation
         total += np.asarray(result.reward)
         reached |= np.asarray(result.info.reached)

@@ -80,7 +80,7 @@ def test_an_aimed_fov_outside_the_view_is_refused() -> None:
 def test_the_committed_values_hold_the_stock_weapons() -> None:
     values = load()
     weapons = values["weapons"]
-    assert weapons["weapon_m4a1"]["value"] == -25  # type: ignore[index]
+    assert weapons["weapon_m4a1"]["value"] == -25  # ty: ignore[not-subscriptable]
     assert zoom_factor("weapon_m4a1") > 1.5
 
 

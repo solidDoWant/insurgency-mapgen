@@ -45,28 +45,28 @@ def test_a_layout_change_means_retrain_naming_the_field(field: str) -> None:
 
 def test_a_layout_field_added_or_removed_means_retrain() -> None:
     current = copy.deepcopy(base())
-    current["layout"]["extra"] = 1  # type: ignore[index]
+    current["layout"]["extra"] = 1  # ty: ignore[invalid-assignment]
     assert compare(base(), current) == Verdict("retrain", ("extra",))
     assert compare(current, base()) == Verdict("retrain", ("extra",))
 
 
 def test_a_model_change_means_reexamine_listing_the_models_sorted() -> None:
     current = copy.deepcopy(base())
-    current["models"]["movement"] = 2  # type: ignore[index]
-    current["models"]["aim_model"] = {"aim_spread": 0.6}  # type: ignore[index]
+    current["models"]["movement"] = 2  # ty: ignore[invalid-assignment]
+    current["models"]["aim_model"] = {"aim_spread": 0.6}  # ty: ignore[invalid-assignment]
     assert compare(base(), current) == Verdict("reexamine", ("aim_model", "movement"))
 
 
 def test_layout_change_wins_over_a_model_change() -> None:
     current = copy.deepcopy(base())
-    current["layout"]["rays"] = "changed"  # type: ignore[index]
-    current["models"]["gun"] = 2  # type: ignore[index]
+    current["layout"]["rays"] = "changed"  # ty: ignore[invalid-assignment]
+    current["models"]["gun"] = 2  # ty: ignore[invalid-assignment]
     assert compare(base(), current) == Verdict("retrain", ("rays",))
 
 
 def test_a_model_added_since_the_checkpoint_means_reexamine() -> None:
     current = copy.deepcopy(base())
-    current["models"]["ladders"] = 1  # type: ignore[index]
+    current["models"]["ladders"] = 1  # ty: ignore[invalid-assignment]
     assert compare(base(), current) == Verdict("reexamine", ("ladders",))
 
 

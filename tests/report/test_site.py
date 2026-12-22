@@ -378,7 +378,7 @@ def test_unmeasured_drop_rules_read_not_measured_even_from_an_old_curriculum_fil
     folder = tmp_path / "run"
     folder.mkdir()
     old = curriculum_json(CURRICULUM)
-    for stage in old["stages"]:  # type: ignore[attr-defined]
+    for stage in old["stages"]:  # ty: ignore[not-iterable]
         for rule in stage["rules"]:
             rule.pop("count_key", None)
     (folder / "curriculum.json").write_text(json.dumps(old), encoding="utf-8")

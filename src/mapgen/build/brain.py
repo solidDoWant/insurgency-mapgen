@@ -460,7 +460,7 @@ class PuppetBrain:
     def _door_map(self) -> list[DoorMapEntry]:
         """The doors and windows that have no `hammerid`, for the plugin to find by lump index and origin."""
         return [
-            DoorMapEntry(d.entity, tuple(float(c) for c in np.mean([d.mins, d.maxs], axis=0)))  # type: ignore[arg-type]
+            DoorMapEntry(d.entity, tuple(float(c) for c in np.mean([d.mins, d.maxs], axis=0)))  # ty: ignore[invalid-argument-type]
             for d in self.sim_map.doors
             if d.hammerid is None
         ]
@@ -566,7 +566,7 @@ class PuppetBrain:
                 return next_waypoint(graph, step, step)
             except (nx.NetworkXNoPath, nx.NodeNotFound):
                 if o.objective is None or o.nav_area not in graph:
-                    return self._graph.nodes[o.nav_area]["position"]  # type: ignore[no-any-return]
+                    return self._graph.nodes[o.nav_area]["position"]
                 # No walk to the goal on this stage's graph: walk along it toward the objective instead.
                 closest = closest_reachable_area(graph, o.nav_area, o.objective.position)
                 step = next_area(graph, o.nav_area, closest, avoided)

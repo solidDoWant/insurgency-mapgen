@@ -89,13 +89,13 @@ def test_each_map_of_a_grouped_loop_plays_the_rounds_it_plays_alone(fixture_maps
         assert _bytes(grouped[m.name]) == _bytes(alone), m.name
     assert len({_bytes(grouped[m.name]) for m in fixture_maps}) >= 2
     # The corridors share a loop, so fewer loops play than maps, and every map is played once.
-    played = [name for p in programs for name in p["maps"]]  # type: ignore[attr-defined]
+    played = [name for p in programs for name in p["maps"]]  # ty: ignore[not-iterable]
     assert sorted(played) == sorted(m.name for m in fixture_maps)
     assert len(programs) < len(fixture_maps)
     shared = {tuple(cast(list[str], p["maps"])) for p in programs}
     assert ("corridor", "wide_corridor") in shared
     for p in programs:
-        for areas, padded in (s["areas"] for s in p["shapes"].values()):  # type: ignore[attr-defined]
+        for areas, padded in (s["areas"] for s in p["shapes"].values()):  # ty: ignore[missing-attribute]
             assert padded == next_power_of_two(areas)
 
 

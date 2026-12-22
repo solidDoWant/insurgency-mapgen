@@ -43,7 +43,7 @@ def _valued(params: Any) -> Any:
 
 
 def _explained_variance(tmp_path: Path, monkeypatch: object, context: bool) -> float:
-    monkeypatch.setattr(  # type: ignore[attr-defined]
+    monkeypatch.setattr(  # ty: ignore[missing-attribute]
         movementstage,
         "Trainer",
         lambda run_dir, c: REAL_TRAINER(run_dir, c.model_copy(update={"critic_context": context})),
@@ -72,8 +72,8 @@ def test_the_actor_ignores_the_critic_inputs_and_the_value_reads_them() -> None:
     width = plain_width(config)
     x = jax.random.normal(jax.random.key(3), (4, width + CRITIC_CONTEXT_FEATURES))
     other = x.at[:, width:].add(1.0)
-    mean, logits, _, value = net.apply(params, x)  # type: ignore[misc]
-    mean2, logits2, _, value2 = net.apply(params, other)  # type: ignore[misc]
+    mean, logits, _, value = net.apply(params, x)  # ty: ignore[invalid-assignment]
+    mean2, logits2, _, value2 = net.apply(params, other)  # ty: ignore[invalid-assignment]
     assert jnp.array_equal(mean, mean2)
     assert jnp.array_equal(logits, logits2)
     assert not jnp.allclose(value, value2)
@@ -90,7 +90,7 @@ def test_the_time_left_is_the_share_of_each_episodes_own_step_limit() -> None:
         steps=jnp.asarray([10, 20, 20]), step=jnp.asarray([5, 5, 25]), goal=jnp.zeros((3, 3), jnp.float32)
     )
     obs = SimpleNamespace(position=jnp.zeros((3, 3), jnp.float32))
-    left = critic_context(state, obs)[:, 0]  # type: ignore[arg-type]
+    left = critic_context(state, obs)[:, 0]  # ty: ignore[invalid-argument-type]
     assert np.allclose(np.asarray(left), [0.5, 0.75, 0.0])
 
 

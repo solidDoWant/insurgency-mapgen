@@ -151,7 +151,7 @@ def _tables(document: Mapping[str, Any]) -> dict[str, pa.Table]:
     samples: dict[str, list[Any]] = {field.name: [] for field in SAMPLES}
     players: dict[str, list[Any]] = {field.name: [] for field in PLAYERS}
     for player in document["players"]:
-        lives = player["lives"] or [None]
+        lives: list[Any] = player["lives"] or [None]
         for index, life in enumerate(lives):
             row: dict[str, Any] = {"player": player["id"], "bot": player["bot"], "team": player["team"]}
             if life is not None:

@@ -148,15 +148,15 @@ def kit(template: str, doc: Mapping[str, object] | None = None) -> Loadout:
     assert isinstance(ammo, Mapping)
     row = weapons[primary]
     cycle = GUNS[primary].cycle
-    explosives = tuple(str(e) for e in cls["explosives"])  # type: ignore[attr-defined]
+    explosives = tuple(str(e) for e in cls["explosives"])  # ty: ignore[not-iterable]
     count = 0
     for name in explosives:
         kind = weapons[name].get("ammo_clip/ammo_type") if name in weapons else None
         carry = _value(ammo.get(str(kind["value"]), {}).get("carry")) if kind else None
         count += int(carry.value) if carry is not None and isinstance(carry.value, int | float) else 0
     buy = cls["buy_order"]
-    upgrades = [str(e["name"]) for e in buy if e["kind"] == "weapon_upgrade"]  # type: ignore[attr-defined]
-    gear = [str(e["name"]) for e in buy if e["kind"] == "gear"]  # type: ignore[attr-defined]
+    upgrades = [str(e["name"]) for e in buy if e["kind"] == "weapon_upgrade"]  # ty: ignore[not-iterable]
+    gear = [str(e["name"]) for e in buy if e["kind"] == "gear"]  # ty: ignore[not-iterable]
     magazine = GUNS[primary].magazine
     return Loadout(
         template=template,

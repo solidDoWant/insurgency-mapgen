@@ -62,7 +62,7 @@ def test_a_weapon_without_a_holster_takes_its_stand_in_holster() -> None:
     assert _row("weapon_m16a4").holster == 0.5588
     assert _row("weapon_aks74u").holster == 0.5588
     assert kits.holster_stand_ins(["weapon_m16a4", "weapon_m4a1"]) == {"weapon_m16a4": "weapon_m4a1"}
-    assert kits.report_block()["holsters"]["weapon_m16a4"] == {"from": "weapon_m4a1", "status": "stand-in"}  # type: ignore[index]
+    assert kits.report_block()["holsters"]["weapon_m16a4"] == {"from": "weapon_m4a1", "status": "stand-in"}  # ty: ignore[not-subscriptable]
 
 
 @pytest.mark.parametrize(

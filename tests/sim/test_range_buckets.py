@@ -48,7 +48,7 @@ def _bytes(tree: object) -> bytes:
 
 
 def _buckets(state: object) -> list[str | None]:
-    position = np.asarray(state.motors.position)  # type: ignore[attr-defined]
+    position = np.asarray(state.motors.position)  # ty: ignore[missing-attribute]
     return [bucket_of(float(d)) for d in np.linalg.norm(position[:, TARGET] - position[:, LEARNER], axis=-1)]
 
 
@@ -112,7 +112,7 @@ def test_the_same_seed_gives_the_same_bytes() -> None:
 
 
 def _start_gaps(state: object) -> np.ndarray:
-    position = np.asarray(state.motors.position)  # type: ignore[attr-defined]
+    position = np.asarray(state.motors.position)  # ty: ignore[missing-attribute]
     gaps: np.ndarray = np.linalg.norm(position[:, TARGET] - position[:, LEARNER], axis=-1)
     return gaps
 

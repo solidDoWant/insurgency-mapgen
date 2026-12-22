@@ -39,7 +39,7 @@ def jax_cache_dir() -> Path:
 
 def configure() -> None:
     """Point JAX's persistent compilation cache at `jax_cache_dir()`."""
-    jax.config.update("jax_compilation_cache_dir", str(jax_cache_dir()))  # type: ignore[no-untyped-call]
+    jax.config.update("jax_compilation_cache_dir", str(jax_cache_dir()))
 
 
 _HIT_EVENT: Final = "/jax/compilation_cache/cache_hits"

@@ -355,7 +355,7 @@ class MemoryGate(unittest.TestCase):
         self.assertIn("expected 3968 MiB", self.plan_of("sim-4", ""))
 
     def test_a_pull_request_plans_lint_and_docs_though_docs_has_no_master_plan(self) -> None:
-        self.assertIn("expected 1024 MiB", self.plan_of("lint", "pull-request"))
+        self.assertIn("expected 832 MiB", self.plan_of("lint", "pull-request"))
         self.assertIn("expected 384 MiB", self.plan_of("docs", "pull-request"))
 
     def test_a_nowait_stage_starts_beside_a_full_pod_and_counts_against_the_budget(self) -> None:
@@ -383,7 +383,7 @@ class MemoryGate(unittest.TestCase):
         self.assertLess(events.index("end lint"), events.index("start small"))
 
     def test_a_push_run_plans_lint_and_perf(self) -> None:
-        self.assertIn("expected 1152 MiB", self.plan_of("lint", ""))
+        self.assertIn("expected 768 MiB", self.plan_of("lint", ""))
         self.assertIn("expected 1664 MiB", self.plan_of("perf", ""))
 
     def test_the_default_budget_is_80_percent_of_the_8_gib_push_pod(self) -> None:

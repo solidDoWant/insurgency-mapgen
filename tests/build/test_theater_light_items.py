@@ -84,5 +84,5 @@ def test_the_stock_theater_report_lists_flashlights_lasers_and_night_vision(corp
     vpk = next(corpus_dir.rglob("insurgency_misc_dir.vpk"), None)
     if vpk is None:
         pytest.skip("the corpus holds no insurgency_misc_dir.vpk")
-    kinds = {i["kind"] for i in th.report(th.load_path(vpk))["light_items"]}  # type: ignore[attr-defined]
+    kinds = {i["kind"] for i in th.report(th.load_path(vpk))["light_items"]}  # ty: ignore[not-iterable]
     assert kinds == {"flashlight", "laser", "night_vision"}

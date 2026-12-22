@@ -40,7 +40,7 @@ from __future__ import annotations
 import functools
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Any, Final, Literal, NamedTuple
+from typing import Any, Final, Literal, NamedTuple, cast
 
 import jax
 import jax.numpy as jnp
@@ -1276,6 +1276,7 @@ class Level1Env:
                     field=hull_field,
                 )
             ]
+            hooks = cast("list[Any]", hooks)
         self._explosives: JaxExplosives | None = None
         self._flame_memory: dict[int, tuple[Any, Any]] = {}
         if config.fire_rows and not features.explosives.fire:
@@ -2068,7 +2069,7 @@ class Level1Env:
         hides it with the chance `1 - smoked_fire_seen_chance(range)`. One draw of the tick's seeded key covers
         every round, eye and fire."""
         now = smoke_radii(np, until, peak=radius, tick=tick, life=life)  # R x K
-        up = (tick < until)[:, None, :] & ~(
+        up = (until > tick)[:, None, :] & ~(
             ((centers[:, None] - where[:, :, None]) ** 2).sum(-1) <= now[:, None, :] ** 2
         )
         start = eyes[:, :, None, None, :]  # R x A x 1 x 1 x 3
@@ -2882,7 +2883,7 @@ class Level1Env:
         graph = self._nav_graph
         area = self.batch.area_ids[:, self._team_players(team)]
         self._held[team] = [
-            [hold_order(grid[r][i], int(a), self.time, graph) for i, a in enumerate(row)] for r, row in enumerate(area)
+            [hold_order(grid[r][i], int(a), self.time, graph) for i, a in enumerate(area[r])] for r in range(len(area))
         ]
         self._utility.pop(team, None)
         kind = np.asarray(

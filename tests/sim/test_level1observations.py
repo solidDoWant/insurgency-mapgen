@@ -18,9 +18,9 @@ def _rec(
     *,
     goal: str = "hold",
     area: int = 7,
-    sight: list[tuple[int, int, int, int]] = (),  # type: ignore[assignment]
-    fired: list[int] = (),  # type: ignore[assignment]
-    reloads: list[int] = (),  # type: ignore[assignment]
+    sight: list[tuple[int, int, int, int]] = (),  # ty: ignore[invalid-parameter-default]
+    fired: list[int] = (),  # ty: ignore[invalid-parameter-default]
+    reloads: list[int] = (),  # ty: ignore[invalid-parameter-default]
     areas: dict[tuple[int, int], int] | None = None,
     dead: dict[int, int] | None = None,
     damage: np.ndarray[Any, Any] | None = None,

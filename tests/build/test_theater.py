@@ -436,7 +436,7 @@ def test_a_gear_item_gives_its_hit_group_factors_and_a_gear_item_without_them_li
         "damagehitgroups/*",
     ]
     document = th.report(th.load(reader({"t.theater": GEAR}), "t.theater"))
-    assert document["fields"]["player_gear"] == list(th.GEAR_FIELDS)  # type: ignore[index]
+    assert document["fields"]["player_gear"] == list(th.GEAR_FIELDS)  # ty: ignore[not-subscriptable]
     assert "never_in_the_report" not in th.report_json(th.load(reader({"t.theater": GEAR}), "t.theater"))
 
 

@@ -65,12 +65,12 @@ def test_a_level0_reset_draws_the_same_episodes_and_compiles_once_per_configurat
     config = aimstage.AimEnvironment(
         TrainConfig(hidden=8, rollout_episodes=8, exam_episodes=8, episode_seconds=1.0, ppo_iterations=2)
     ).train_config
-    jax.clear_caches()  # type: ignore[no-untyped-call]
+    jax.clear_caches()
     key = jax.random.key(1)
     drain_compiles()
     level0env.reset(key, config)
     # The draw is one program, not the few hundred small ones that an eager draw compiles on its first call.
-    assert drain_compiles().get("compiles", 0) < 40  # type: ignore[operator]
+    assert drain_compiles().get("compiles", 0) < 40  # ty: ignore[unsupported-operator]
     state, _ = level0env.reset(jax.random.key(2), config)
     assert drain_compiles() == {}
     eager, _, _ = level0env.reset_counted(jax.random.key(2), config)

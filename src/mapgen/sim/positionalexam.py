@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any, Final
 
 import jax
+import jax.core
 import jax.numpy as jnp
 import numpy as np
 
@@ -262,7 +263,7 @@ def with_kinds(state: Level0State, kinds: jax.Array, key: jax.Array) -> Level0St
     start = start_of(n_center, b_center, corner, side)
     held_target = jnp.broadcast_to(b_center[:, None, :], state.target_route.shape)
     at_opening = jnp.broadcast_to(n_center[:, None, :], state.route.shape)
-    changes: dict[str, Any] = {}
+    changes: dict[str, Any] = {"route_arc": jnp.zeros_like(state.route_arc)}
     if state.urgency is not None:
         # The route kinds start at one area and run to another's centre, the target held in a third.
         is_route = kinds >= len(KINDS)
@@ -289,7 +290,7 @@ def with_kinds(state: Level0State, kinds: jax.Array, key: jax.Array) -> Level0St
                 jnp.asarray(state.centers)[state.map_id], state.area_count, at_opening
             ),
             progress=jnp.zeros_like(state.progress),
-            **{"route_arc": jnp.zeros_like(state.route_arc), **changes},
+            **changes,
         )
     )
 

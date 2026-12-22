@@ -26,8 +26,6 @@ PYTEST_WORKERS ?= 4
 # On the agents' VM (where `systemd-run` exists) the local corpus run goes
 # through the memory-capped wrapper; elsewhere it is plain pytest.
 CAPPED_PYTEST := $(if $(shell command -v systemd-run 2>/dev/null),./scripts/agents/pytest-capped.sh,$(UV_RUN) pytest)
-# mypy holds up to 1.7 GiB. On the agents' VM it counts toward the shared memory cap, and one runs at a time.
-CAPPED_MYPY := $(if $(shell command -v systemd-run 2>/dev/null),flock /tmp/mapgen-mypy.lock ./scripts/agents/run-capped.sh )$(UV_RUN) mypy
 
 # The phase whose checklist `make scoreboard` scores (docs/acceptance/phase-$(PHASE).md).
 PHASE ?= 1
@@ -65,12 +63,17 @@ fmt: ## Format Python code and sort imports (ruff).
 	ruff format
 	ruff check --select I --fix
 
+# Threads of ty: it takes one per core by default, and the agents' VM and the CI pod share their cores. Two check the
+# project in about 3 s.
+TY_THREADS ?= 2
+
 .PHONY: lint
-lint: ## Run every linter and check (ruff lint and format, mypy --strict, shellcheck, image references, tracking IDs), then fail if any failed.
+lint: export TY_MAX_PARALLELISM := $(TY_THREADS)
+lint: ## Run every linter and check (ruff lint and format, ty, shellcheck, image references, tracking IDs), then fail if any failed.
 	@failed=""; \
 	./scripts/ci/timed.sh ruff-check ruff check || failed="$$failed ruff-check"; \
 	./scripts/ci/timed.sh ruff-format ruff format --check || failed="$$failed ruff-format"; \
-	./scripts/ci/timed.sh mypy $(CAPPED_MYPY) || failed="$$failed mypy"; \
+	./scripts/ci/timed.sh ty $(UV_RUN) python scripts/ty.py check || failed="$$failed ty"; \
 	./scripts/ci/timed.sh shellcheck shellcheck $(SHELL_SCRIPTS) || failed="$$failed shellcheck"; \
 	./scripts/ci/timed.sh check-images ./scripts/check-images.py || failed="$$failed images"; \
 	./scripts/ci/timed.sh check-tracking-ids ./scripts/check-tracking-ids.py || failed="$$failed tracking-ids"; \
@@ -319,12 +322,12 @@ SCRIPT_TESTS += scripts/ci/harbor-trust_test.py
 SCRIPT_TESTS += scripts/ci/image-superseded_test.py
 SCRIPT_TESTS += scripts/ci/master-lane_test.py
 SCRIPT_TESTS += scripts/ci/memory-gate_test.py
-SCRIPT_TESTS += scripts/ci/mypy-cache-state_test.py
 SCRIPT_TESTS += scripts/ci/prepare_test.py
 SCRIPT_TESTS += scripts/ci/run-superseded_test.py
 SCRIPT_TESTS += scripts/ci/stage-memory_test.py
 SCRIPT_TESTS += scripts/ci/test-guard_test.py
 SCRIPT_TESTS += scripts/scoreboard_test.py
+SCRIPT_TESTS += scripts/ty_test.py
 
 .PHONY: test-scripts
 test-scripts: ## Run the tests of the agent, CI and check scripts (the three slow ones in parallel). Prints the time of each; a file that runs past SCRIPT_TEST_TIMEOUT seconds (default 300) fails.
@@ -384,4 +387,4 @@ update-dependencies: ## Update the Nix flake inputs and every Python dependency 
 
 .PHONY: clean
 clean: ## Remove build output and caches (keeps .venv).
-	rm -rf build .mypy_cache .pytest_cache .ruff_cache
+	rm -rf build .pytest_cache .ruff_cache

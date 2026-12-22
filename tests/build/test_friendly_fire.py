@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict
 
-from mapgen.build.playtest import round_result
+from mapgen.build.playtest import RoundResult, round_result
 
 STAMP = "L 05/01/2026 - 12:00:00: "
 
@@ -28,7 +28,7 @@ def pos(uid: int, team: int) -> str:
     return f"{STAMP}mapgen_telemetry pos uid={uid} team={team} x=1 y=2 z=3 t=1.00"
 
 
-def result(lines: list[str]):  # type: ignore[no-untyped-def]
+def result(lines: list[str]) -> RoundResult:
     return round_result(lines, lines, wall_minutes=1.0, end_reason="time")
 
 

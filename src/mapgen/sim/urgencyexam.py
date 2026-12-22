@@ -14,7 +14,7 @@ nothing is added.
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from dataclasses import replace
 from typing import Any, Final
 
@@ -39,7 +39,7 @@ def switched_on(env: Any) -> bool:
 
 
 @contextlib.contextmanager
-def at_urgency(env: Any, urgency: float) -> Iterator[None]:
+def at_urgency(env: Any, urgency: float) -> Generator[None]:
     """Run the body with every exam episode of `env` at `urgency`, and with scripted scores cached per urgency."""
     trainer = env.trainer
     saved = (trainer.exam_urgency, trainer.env, trainer._scripted, getattr(env, "train_config", None))

@@ -41,7 +41,7 @@ def test_ranges_hold_min_quartiles_median_max_and_holders() -> None:
 
 def test_only_numbers_become_metrics_and_nested_ones_are_found() -> None:
     ranges = compute_ranges(corpus({"a": 1, "b": 2}))
-    names = [m["name"] for m in ranges["metrics"]]  # type: ignore[attr-defined]
+    names = [m["name"] for m in ranges["metrics"]]  # ty: ignore[not-iterable]
     assert names == ["geo.length", "geo.nested.depth"]
 
 

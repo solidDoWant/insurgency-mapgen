@@ -276,7 +276,7 @@ def test_the_two_splits_share_one_compiled_draw_that_draws_each_splits_own_maps(
     shared = drawn(exam)
     assert len(level0env._RESETS) == 1
     (program,) = level0env._RESETS.values()
-    assert program._cache_size() == 1  # type: ignore[attr-defined]
+    assert program._cache_size() == 1  # ty: ignore[missing-attribute]
     # The program built for the exam split alone, as a key that holds the flag gave it.
     level0env._RESETS.clear()
     alone = drawn(exam)
@@ -289,6 +289,6 @@ def test_the_two_splits_share_one_compiled_draw_that_draws_each_splits_own_maps(
     # A split with another number of maps, or another value the program computes with, gets its own program.
     level0env._RESETS.clear()
     drawn(train)
-    drawn(replace(exam, fixed_maps=exam.fixed_maps[:2]))  # type: ignore[index]
+    drawn(replace(exam, fixed_maps=exam.fixed_maps[:2]))  # ty: ignore[not-subscriptable]
     drawn(replace(train, turn_rate=1.0))
     assert len(level0env._RESETS) == 3

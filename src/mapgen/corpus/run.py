@@ -69,7 +69,7 @@ def _render_map(
     """Writes the plan views and the report of one map; returns the seconds for each."""
     start = time.perf_counter()
     documents = load_documents(analyzed, map_name)
-    objectives = next(document for document in documents if document["schema"]["name"] == "objectives")  # type: ignore[index]
+    objectives = next(document for document in documents if document["schema"]["name"] == "objectives")  # ty: ignore[not-subscriptable]
     results = objectives["results"]
     assert isinstance(results, dict)
     mesh = load_nav(corpus / map_name / f"{map_name}.nav")

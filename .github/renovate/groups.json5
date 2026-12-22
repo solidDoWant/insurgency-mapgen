@@ -10,7 +10,7 @@
       group: { commitMessageTopic: "{{{groupName}}} group" },
     },
     {
-      description: "Python development tools (pytest, hypothesis, mypy): one PR, majors included",
+      description: "Python development tools (pytest, hypothesis, ty): one PR, majors included",
       groupName: "python dev tools",
       matchManagers: ["pep621"],
       matchDepTypes: ["dependency-groups"],

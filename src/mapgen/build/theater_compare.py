@@ -243,7 +243,7 @@ def compare(theater: Mapping[str, object], measure: Mapping[str, object]) -> dic
             str(row.get("ammo", "")),
             str(row.get("armour", "")),
             str(row.get("hitgroup", "")),
-            float(row.get("distance", 0.0)),  # type: ignore[arg-type]
+            float(row.get("distance", 0.0)),  # ty: ignore[invalid-argument-type]
         )
     )
     return {"schema_version": SCHEMA_VERSION, "pass": all(r["result"] != "mismatch" for r in rows), "rows": rows}

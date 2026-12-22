@@ -12,7 +12,7 @@ DECLARED = [(decl.stage.name, m) for decl in (*curriculum.CURRICULUM, *level2sta
 
 @pytest.mark.parametrize(("stage", "metric"), DECLARED, ids=[f"{s}/{m.key}" for s, m in DECLARED])
 def test_every_exam_metric_has_a_label_a_description_and_the_declared_direction(stage: str, metric: object) -> None:
-    key, better = metric.key, metric.better  # type: ignore[attr-defined]
+    key, better = metric.key, metric.better  # ty: ignore[missing-attribute]
     found = help_for(key)
     assert found is not None, key
     assert found.label
@@ -23,9 +23,9 @@ def test_every_exam_metric_has_a_label_a_description_and_the_declared_direction(
 
 
 def test_the_per_terrain_variants_share_one_family() -> None:
-    families = {help_for(f"reach_rate_{kind}").family for kind in ("flat", "slope", "stairs", "drop")}  # type: ignore[union-attr]
+    families = {help_for(f"reach_rate_{kind}").family for kind in ("flat", "slope", "stairs", "drop")}  # ty: ignore[missing-union-attribute]
     assert families == {"reach_rate"}
-    assert help_for("reach_rate_flat").description == (  # type: ignore[union-attr]
+    assert help_for("reach_rate_flat").description == (  # ty: ignore[missing-union-attribute]
         "Share of exam episodes where the bot reached its goal, flat regions only"
     )
 

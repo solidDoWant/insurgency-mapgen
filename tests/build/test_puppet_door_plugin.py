@@ -44,7 +44,7 @@ def test_the_door_lines_of_the_plugin_read_as_door_lines() -> None:
     doors = read_puppet_lines(lines)[2]
     assert doors.total == 2
     assert doors.modes == dict.fromkeys(PLAYER_MODES, 1)
-    assert {re.search(r"(hammerid|bsp)=", line).group(1) for line in lines} == {"hammerid", "bsp"}  # type: ignore[union-attr]
+    assert {re.search(r"(hammerid|bsp)=", line).group(1) for line in lines} == {"hammerid", "bsp"}  # ty: ignore[missing-union-attribute]
 
 
 def test_the_plugin_names_the_opening_modes_of_the_inventory() -> None:

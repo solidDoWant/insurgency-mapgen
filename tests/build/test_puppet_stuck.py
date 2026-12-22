@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import asdict
 
 from mapgen.build.models import PuppetDoors, PuppetStuckEpisode
@@ -38,7 +39,7 @@ def killed(uid: int) -> str:
     )
 
 
-def second_by_second(uid: int, seconds: int, x_of_t, move: str = "point") -> list[str]:  # type: ignore[no-untyped-def]
+def second_by_second(uid: int, seconds: int, x_of_t: Callable[[int], float], move: str = "point") -> list[str]:
     lines: list[str] = []
     for t in range(seconds + 1):
         lines.append(inp(uid, t, move))

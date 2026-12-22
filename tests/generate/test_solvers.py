@@ -165,7 +165,7 @@ def test_capture_zone_in_a_yard_grows_to_the_wall_and_the_cover_around_it() -> N
     # Area plaza spans x 800..1312, y 0..512; crate_plaza ends at x 1104 and the zone sits at the right edge.
     find(data["stages"], "stage_plaza")["objective"]["zone"] = {"min": [1248, 160, 0], "size": [64, 64, 128]}
     fixed, changes = solve(spec_of(data))
-    zone = next(s for s in fixed.stages if s.id == "stage_plaza").objective.zone  # type: ignore[union-attr]
+    zone = next(s for s in fixed.stages if s.id == "stage_plaza").objective.zone  # ty: ignore[missing-union-attribute]
     assert zone is not None
     assert zone.min[0] == 1104  # the crate's east face stops it
     assert zone.max[0] == 1312 - 8  # 8 units inside the east wall
@@ -181,7 +181,7 @@ def test_capture_zone_in_a_room_fills_it_8_units_inside_the_walls() -> None:
     data["stages"][0]["defenders"]["area"] = "hall_north"
     data["stages"][0]["defenders"]["zone"] = {"min": [528, 256, 0], "size": [256, 256, 128]}
     fixed, _ = solve(spec_of(data))
-    zone = fixed.stages[0].objective.zone  # type: ignore[union-attr]
+    zone = fixed.stages[0].objective.zone  # ty: ignore[missing-union-attribute]
     assert zone is not None
     assert (zone.min[:2], zone.max[:2]) == ((808, 536), (1304, 776))
 
@@ -308,7 +308,7 @@ def test_a_raised_capture_zone_drops_to_the_floor() -> None:
     data = base()
     find(data["stages"], "stage_plaza")["objective"]["zone"] = {"min": [1056, 160, 64], "size": [192, 192, 64]}
     fixed, changes = solve(spec_of(data))
-    zone = next(s for s in fixed.stages if s.id == "stage_plaza").objective.zone  # type: ignore[union-attr]
+    zone = next(s for s in fixed.stages if s.id == "stage_plaza").objective.zone  # ty: ignore[missing-union-attribute]
     assert zone is not None
     assert (zone.min[2], zone.size[2]) == (0, 64)
     # growing the zone to the walls lets it see the attackers, which the sight-line step then fixes

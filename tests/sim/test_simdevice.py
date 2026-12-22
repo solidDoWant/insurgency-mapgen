@@ -77,5 +77,5 @@ def test_override_leaves_the_jax_default(monkeypatch: pytest.MonkeyPatch, entere
 def test_level_envs_are_wrapped(env: type, monkeypatch: pytest.MonkeyPatch, entered: list[Any]) -> None:
     monkeypatch.delenv(DEVICE_ENV, raising=False)
     # `step` is the call that dominates a team exam; it must enter the CPU device context.
-    assert env.step.__wrapped__ is not None  # type: ignore[attr-defined]
-    assert env.__init__.__wrapped__ is not None  # type: ignore[misc]
+    assert env.step.__wrapped__ is not None  # ty: ignore[missing-attribute]
+    assert env.__init__.__wrapped__ is not None  # ty: ignore[missing-attribute]

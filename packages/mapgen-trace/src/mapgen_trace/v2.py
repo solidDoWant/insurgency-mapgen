@@ -569,7 +569,7 @@ def _event(raw: object, where: str, end: float, ctx: _Context) -> Event:
         values.setdefault("dropped", False)
         if "dir" not in values and not values["dropped"]:
             raise TraceError(f"{where}.dir: missing (only a dropped throw may leave it out)")
-    return Event(number(event["t"], where + ".t", 0.0, end), kind, **values)  # type: ignore[arg-type]
+    return Event(number(event["t"], where + ".t", 0.0, end), kind, **values)  # ty: ignore[invalid-argument-type]
 
 
 def parse_v2(top: Mapping[str, object]) -> HumanTrace:

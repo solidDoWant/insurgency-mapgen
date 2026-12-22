@@ -249,7 +249,7 @@ def write_video(frames: Iterator[Image.Image], path: Path) -> int:
     count = 0
     with imageio.get_writer(str(path), fps=FPS, codec="libx264", macro_block_size=2) as writer:
         for frame in (first, *frames):
-            writer.append_data(np.asarray(frame.crop(box)))  # type: ignore[attr-defined]
+            writer.append_data(np.asarray(frame.crop(box)))  # ty: ignore[missing-attribute]
             count += 1
     return count
 

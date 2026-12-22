@@ -26,7 +26,7 @@ def damage(**changes: str) -> str:
 
 
 def rows(*lines: str) -> list[dict[str, object]]:
-    return read_measurements(list(lines), {})["damage"]  # type: ignore[return-value]
+    return read_measurements(list(lines), {})["damage"]  # ty: ignore[invalid-explicit-return]
 
 
 def test_a_row_gives_the_median_loss_of_its_tries() -> None:
@@ -190,7 +190,7 @@ def wall_shot(**changes: str) -> str:
 
 
 def wall_rows(*lines: str) -> list[dict[str, object]]:
-    return read_measurements(list(lines), {})["damage_walls"]  # type: ignore[return-value]
+    return read_measurements(list(lines), {})["damage_walls"]  # ty: ignore[invalid-explicit-return]
 
 
 STOPPED = {"traced": "none", "result": "miss", "pellets": "0", "lost": "0"}

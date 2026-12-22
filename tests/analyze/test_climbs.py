@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import replace
+from typing import Any
 
 import numpy as np
 import trimesh
@@ -150,7 +152,7 @@ def test_small_hurt_volume_does_not_drop_a_large_top() -> None:
     assert reachable_surfaces(roof, NAV, [((100.0, 0.0, 30.0), (480.0, 80.0, 60.0))]) == []
 
 
-def _outside_x(limit: float):  # type: ignore[no-untyped-def]
+def _outside_x(limit: float) -> Callable[[Any], Any]:
     return lambda pts: np.asarray(pts)[:, 0] > limit
 
 

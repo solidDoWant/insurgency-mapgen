@@ -67,7 +67,7 @@ def test_a_map_metric_is_not_checked_against_the_stage_range() -> None:
 
 def test_the_committed_ranges_are_used_by_default() -> None:
     committed = corpus_ranges.committed()["metrics"]
-    entry = committed["map"]["sightlines.long_lane_count"]  # type: ignore[index]
+    entry = committed["map"]["sightlines.long_lane_count"]  # ty: ignore[not-subscriptable]
     docs = [{"schema": {"name": "sightlines"}, "results": {"long_lane_count": entry["max"] + 1}}]
     (finding,) = plan_findings(docs)
     assert str(int(entry["max"])) in finding.message

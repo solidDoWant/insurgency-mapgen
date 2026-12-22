@@ -58,7 +58,7 @@ NAMES = ("a_coop", "b_coop", "c_coop", "d_coop", "e_coop", "f_coop")
 HELD = frozenset({"b_coop", "e_coop"})
 
 
-def _signature(regions: tuple) -> list[tuple]:  # type: ignore[type-arg]
+def _signature(regions: tuple[Any, ...]) -> list[tuple[Any, ...]]:
     return [(r.name, r.area_ids, r.centers.tobytes(), r.visible.tobytes()) for r in regions]
 
 
@@ -170,7 +170,7 @@ def test_the_exam_targets_stand_on_other_floors_of_held_out_regions() -> None:
     assert (np.abs(learner - target) >= 48.0).all()
 
 
-def _fresh(tmp_path: Path, **kwargs: object) -> tuple[tuple, int]:  # type: ignore[type-arg]
+def _fresh(tmp_path: Path, **kwargs: object) -> tuple[tuple[Any, ...], int]:
     """Sample as a new process would: nothing in memory, the sources built again, the folder kept."""
     regions_module.clear_memory()
     before = regions_module.builds

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import statistics
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -57,7 +58,7 @@ def _lines() -> list[str]:
 
 def test_reader_gives_per_distance_per_axis_deviations_and_counts() -> None:
     document = _read(_lines())
-    groups = {(g["weapon"], g["distance"]): g for g in document["groups"]}  # type: ignore[attr-defined]
+    groups = {(g["weapon"], g["distance"]): g for g in document["groups"]}  # ty: ignore[not-iterable]
     group = groups[("weapon_m4a1", 500.0)]
     assert group["shots"] == 4
     yaws = [d[0] for d in DRAWS]
@@ -76,7 +77,7 @@ def test_residual_follows_the_aim_the_engine_added_beyond_the_drawn_offset() -> 
         _line("w", 500.0, (d, 0.0), (0.0, 0.0)).replace("drawn=" + f"{d:.4f},0.0000", "drawn=0.0000,0.0000")
         for d in (1.0, -1.0)
     ]
-    group = _read(lines)["groups"][0]  # type: ignore[index]
+    group = _read(lines)["groups"][0]  # ty: ignore[not-subscriptable]
     assert group["yaw"]["residual_std"] == pytest.approx(1.0, abs=1e-3)
 
 
@@ -92,7 +93,7 @@ def test_residual_follows_the_aim_the_engine_added_beyond_the_drawn_offset() -> 
         lambda s: s.replace(" t=1.25", " t=1.25 stance=stand"),
     ],
 )
-def test_a_malformed_line_stops_the_read_and_names_the_line(mutate) -> None:  # type: ignore[no-untyped-def]
+def test_a_malformed_line_stops_the_read_and_names_the_line(mutate: Callable[[str], str]) -> None:
     good = _line("w", 500.0, (1.0, 1.0), (0.0, 0.0))
     with pytest.raises(AimRangeError, match="line 4"):
         _read([good, mutate(good)])
@@ -111,7 +112,7 @@ def test_a_malformed_line_stops_the_read_and_names_the_line(mutate) -> None:  # 
         lambda s: s.replace("sights=0", "sights=2"),
     ],
 )
-def test_a_malformed_mode_line_stops_the_read_and_names_the_line(mutate) -> None:  # type: ignore[no-untyped-def]
+def test_a_malformed_mode_line_stops_the_read_and_names_the_line(mutate: Callable[[str], str]) -> None:
     good = _line("w", 500.0, (1.0, 1.0), (0.0, 0.0))
     with pytest.raises(AimRangeError, match="line 3"):
         _read([good, mutate(good)])
@@ -160,10 +161,10 @@ def test_delay_ticks_give_the_range_between_trigger_press_and_strike_for_each_di
         _tick(3000, 1),
         _tick(3000, 5),
     ]
-    groups = {g["distance"]: g for g in _read(lines)["groups"]}  # type: ignore[attr-defined]
+    groups = {g["distance"]: g for g in _read(lines)["groups"]}  # ty: ignore[not-iterable]
     assert groups[250.0]["delay_ticks"] == {"min": 1, "max": 2}
     assert groups[3000.0]["delay_ticks"] == {"min": 1, "max": 5}
-    assert "delay_ticks" not in _read([_line("w", 250.0, (0.0, 0.0), (0.0, 0.0))])["groups"][0]  # type: ignore[index]
+    assert "delay_ticks" not in _read([_line("w", 250.0, (0.0, 0.0), (0.0, 0.0))])["groups"][0]  # ty: ignore[not-subscriptable]
 
 
 @pytest.mark.parametrize(
@@ -204,8 +205,8 @@ def test_groups_split_by_stance_speed_band_and_sights() -> None:
     ]
     still = groups[("w", 500.0, "stand", 0.0, False)]
     assert still["speed_band"] == {"min": 0.0, "max": 25.0}
-    assert still["yaw"]["measured_std"] == pytest.approx(1.0, abs=1e-3)  # type: ignore[index]
-    assert groups[("w", 500.0, "prone", 175.0, True)]["yaw"]["measured_std"] == pytest.approx(2.0, abs=1e-3)  # type: ignore[index]
+    assert still["yaw"]["measured_std"] == pytest.approx(1.0, abs=1e-3)  # ty: ignore[not-subscriptable]
+    assert groups[("w", 500.0, "prone", 175.0, True)]["yaw"]["measured_std"] == pytest.approx(2.0, abs=1e-3)  # ty: ignore[not-subscriptable]
 
 
 def _level(level: str) -> str:
@@ -256,7 +257,7 @@ def test_every_group_of_a_weapon_and_distance_carries_its_delay() -> None:
         _tick(250, 3),
     ]
     groups = _read(lines)["groups"]
-    assert [g["delay_ticks"] for g in groups] == [{"min": 1, "max": 3}] * 2  # type: ignore[attr-defined]
+    assert [g["delay_ticks"] for g in groups] == [{"min": 1, "max": 3}] * 2  # ty: ignore[not-iterable]
 
 
 def _moving_line(
@@ -288,7 +289,7 @@ def test_the_measured_angle_runs_from_one_step_past_the_strike_eye() -> None:
         _moving_line(250.0, d, fire_y=side, strike_y=2.0 * side, from_y=3.0 * side)
         for d, side in zip(DRAWS, (1.0, -1.0, 1.0, -1.0), strict=True)
     ]
-    groups: list[dict[str, Any]] = _read(shots)["groups"]  # type: ignore[assignment]
+    groups: list[dict[str, Any]] = _read(shots)["groups"]  # ty: ignore[invalid-assignment]
     (group,) = groups
     assert group["yaw"]["residual_std"] == 0.0
     assert group["pitch"]["residual_std"] == 0.0
@@ -304,7 +305,7 @@ def test_a_line_without_the_fire_eye_takes_the_angle_from_the_strike_eye() -> No
         )
         for d, side in zip(DRAWS, (1.0, -1.0, 1.0, -1.0), strict=True)
     ]
-    groups: list[dict[str, Any]] = _read(shots)["groups"]  # type: ignore[assignment]
+    groups: list[dict[str, Any]] = _read(shots)["groups"]  # ty: ignore[invalid-assignment]
     (group,) = groups
     # One unit off at 250 units is about 0.23 degrees, alternating in sign.
     assert group["yaw"]["residual_std"] == pytest.approx(math.degrees(1.0 / 250.0), abs=0.002)

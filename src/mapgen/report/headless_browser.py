@@ -12,7 +12,7 @@ import os
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import IO, Any
@@ -181,7 +181,7 @@ class Browser:
         self._events.clear()
 
     @contextmanager
-    def open(self, url: str, width: int, height: int, timezone: str | None = None) -> Iterator[Page]:
+    def open(self, url: str, width: int, height: int, timezone: str | None = None) -> Generator[Page]:
         """Open `url` in a window of this size, wait for its load event and scripts, and yield the page."""
         target = self.call("Target.createTarget", {"url": "about:blank"})["targetId"]
         session = self.call("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
@@ -211,7 +211,7 @@ class Browser:
 
 
 @contextmanager
-def launch(binary: str) -> Iterator[Browser]:
+def launch(binary: str) -> Generator[Browser]:
     """Start the browser with a throwaway profile; stop it on exit."""
     with tempfile.TemporaryDirectory() as profile:
         browser = Browser(binary, profile)

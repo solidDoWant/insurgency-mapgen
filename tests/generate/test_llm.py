@@ -152,7 +152,7 @@ def test_claude_passes_the_prompt_as_data_not_shell(fake_claude: Path, monkeypat
     ClaudeCodeLLM().complete(prompt)
     (call,) = _calls(fake_claude)
     assert call["stdin"] == prompt
-    assert prompt not in call["argv"]  # type: ignore[operator]
+    assert prompt not in call["argv"]  # ty: ignore[unsupported-operator]
 
 
 def test_claude_version_is_reported(fake_claude: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -278,7 +278,7 @@ def test_api_backend_reports_text_tokens_and_cost() -> None:
     assert response.total_cost_usd == pytest.approx(0.057)
     request = client.requests[0]
     assert request["model"] == MODEL
-    content = request["messages"][0]["content"]  # type: ignore[index]
+    content = request["messages"][0]["content"]  # ty: ignore[not-subscriptable]
     assert content[0]["text"] == "hello"
     assert content[0]["cache_control"] == {"type": "ephemeral"}
 

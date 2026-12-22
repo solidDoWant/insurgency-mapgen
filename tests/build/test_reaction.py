@@ -1,6 +1,9 @@
 """The bot reaction-time measure, on telemetry and a wall built in code."""
 
 import json
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -27,7 +30,12 @@ def puppet(t: float) -> Sample:
     return Sample(uid=1, team=2, x=1000.0, y=0.0, z=0.0, t=t, yaw=0.0)
 
 
-def run(samples: list[Sample], mesh: CollisionMesh = OPEN, fires=(), deaths=()):  # type: ignore[no-untyped-def]
+def run(
+    samples: list[Sample],
+    mesh: CollisionMesh = OPEN,
+    fires: Sequence[PlayerEvent] = (),
+    deaths: Sequence[PlayerEvent] = (),
+) -> dict[str, Any]:
     return reaction.measure(samples, list(fires), list(deaths), mesh)
 
 
@@ -99,5 +107,5 @@ def test_a_move_after_the_puppet_died_is_not_a_reaction() -> None:
     assert found["censored"] is True
 
 
-def test_command_prints_one_round_per_log(tmp_path, capsys: pytest.CaptureFixture[str]) -> None:  # type: ignore[no-untyped-def]
+def test_command_prints_one_round_per_log(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["bot-reaction", "--bsp", str(tmp_path / "missing.bsp"), str(tmp_path / "x.log")]) == 1

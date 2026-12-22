@@ -194,7 +194,7 @@ def test_prone_changes_read_as_rows_with_their_end_eye_heights() -> None:
         line % ("fixture_measure", 7, "weapon_m4a1", "prone", "stand", 40, 24.0, 64.0, 1),
         line % ("fixture_measure", 7, "weapon_m4a1", "prone", "stand", 300, 24.0, 50.0, 0),
     ]
-    rows = {(r["from"], r["to"]): r for r in read_measurements(lines, CLASSES)["stance_ticks"]}  # type: ignore[attr-defined]
+    rows = {(r["from"], r["to"]): r for r in read_measurements(lines, CLASSES)["stance_ticks"]}  # ty: ignore[not-iterable]
     assert sorted(rows) == [("crouch", "prone"), ("prone", "stand"), ("stand", "prone")]
     assert rows[("stand", "prone")]["ticks"] == 32
     assert rows[("stand", "prone")]["z_end"] == 24.0

@@ -191,10 +191,10 @@ def test_updates_of_different_rollout_lengths_compile_once() -> None:
     trainer.state = trainer.optimizer.init(trainer.params)
     trainer.pending = [first]
     trainer.update()
-    compiled = _update._cache_size()  # type: ignore[attr-defined]
+    compiled = _update._cache_size()  # ty: ignore[missing-attribute]
     trainer.pending = [_synthetic_batch(9)]
     trainer.update()
-    assert _update._cache_size() == compiled  # type: ignore[attr-defined]
+    assert _update._cache_size() == compiled  # ty: ignore[missing-attribute]
 
 
 def test_the_losses_and_the_updated_weights_are_finite(runs: tuple[Path, Path]) -> None:

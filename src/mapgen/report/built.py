@@ -140,7 +140,7 @@ def check_targets(
     A stage target `<analyzer>.<path>` reads the stage metric `<analyzer>.stages.<path>`."""
     by_map = map_metrics(documents)
     by_stage = {(name, label): value for name, label, value in stage_metrics(documents)}
-    known = {(m["name"], m["scope"]): m for m in ranges["metrics"]}  # type: ignore[attr-defined]
+    known = {(m["name"], m["scope"]): m for m in ranges["metrics"]}  # ty: ignore[not-iterable]
     rows = []
     for target in targets:
         if target.stage is None:
@@ -180,8 +180,8 @@ def collect_findings(
     stuck: Sequence[Point] = (),
 ) -> list[FoundProblem]:
     """Analyzer problems (placed at their stage's objective) and stuck clusters, each with the elements around."""
-    objectives = next((d["results"] for d in documents if d["schema"]["name"] == "objectives"), {})  # type: ignore[index]
-    positions = _objective_positions(objectives)  # type: ignore[arg-type]
+    objectives = next((d["results"] for d in documents if d["schema"]["name"] == "objectives"), {})  # ty: ignore[not-subscriptable]
+    positions = _objective_positions(objectives)  # ty: ignore[invalid-argument-type]
     found = []
     for label, text in stage_problems(documents):
         where = positions.get(label)

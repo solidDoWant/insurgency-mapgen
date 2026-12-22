@@ -12,12 +12,13 @@ import re
 import shutil
 import threading
 from collections.abc import Iterator
+from contextlib import AbstractContextManager
 from pathlib import Path
 
 import pytest
 
 from mapgen.report import site
-from mapgen.report.headless_browser import Browser, find_browser, launch
+from mapgen.report.headless_browser import Browser, Page, find_browser, launch
 from mapgen.report.site_charts import HLine, Series, line_chart
 from mapgen.sim.curriculum import CURRICULUM, TERRAIN_KINDS, curriculum_json
 from tests.report.test_stage_verdicts import NAME, STAGE, _tie_exam
@@ -559,7 +560,7 @@ def test_the_aim_page_marks_a_range_bucket_whose_draws_fell_back(browser: Browse
         assert "3 of 3 fell back" in page.text("td.fell-back")
 
 
-def _open_chart(browser: Browser, tmp_path: Path, built_site: Path, chart: str):  # type: ignore[no-untyped-def]
+def _open_chart(browser: Browser, tmp_path: Path, built_site: Path, chart: str) -> AbstractContextManager[Page]:
     shutil.copy(built_site / "site.css", tmp_path / "site.css")
     shutil.copy(built_site / "site.js", tmp_path / "site.js")
     (tmp_path / "chart.html").write_text(

@@ -13,7 +13,7 @@ import ctypes
 import os
 import signal
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from concurrent.futures import ProcessPoolExecutor
 from typing import Any
 
@@ -21,7 +21,7 @@ _PR_SET_PDEATHSIG = 1
 
 
 @contextlib.contextmanager
-def kill_workers_on_failure(pool: ProcessPoolExecutor) -> Iterator[ProcessPoolExecutor]:
+def kill_workers_on_failure(pool: ProcessPoolExecutor) -> Generator[ProcessPoolExecutor]:
     """`pool`, as a context manager whose workers are killed if the block raises."""
     with pool:
         try:

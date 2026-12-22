@@ -41,7 +41,7 @@ def measure(samples: Sequence[Sample]) -> dict[str, Any]:
         seen = rows[-1].t - first.t
         if moved is not None:
             delay: float | None = round(moved.t - first.t, 2)
-            state = "idle" if delay is not None and delay > IDLE_SECONDS else "moving"
+            state = "idle" if delay > IDLE_SECONDS else "moving"
         else:
             delay = None
             state = "idle" if seen > IDLE_SECONDS else "unknown"

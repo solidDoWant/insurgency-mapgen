@@ -67,9 +67,9 @@ def test_a_set_key_gives_its_value_and_an_unset_one_is_written_as_unset() -> Non
         "state": "unset",
         "key": "weapons/weapon_m4a1/rounds_per_minute",
     }
-    assert cell(document, "explosives", "grenade_m67", "cookable", "stock")["state"] == "unset"  # type: ignore[index]
-    assert cell(document, "player", "player_settings", "speed/speed_run", "stock")["value"] == 170  # type: ignore[index]
-    assert cell(document, "player", "player_settings", "health", "stock")["state"] == "unset"  # type: ignore[index]
+    assert cell(document, "explosives", "grenade_m67", "cookable", "stock")["state"] == "unset"  # ty: ignore[not-subscriptable]
+    assert cell(document, "player", "player_settings", "speed/speed_run", "stock")["value"] == 170  # ty: ignore[not-subscriptable]
+    assert cell(document, "player", "player_settings", "health", "stock")["state"] == "unset"  # ty: ignore[not-subscriptable]
 
 
 def test_a_weapons_ammo_keys_come_from_the_ammo_type_it_names() -> None:
@@ -80,7 +80,7 @@ def test_a_weapons_ammo_keys_come_from_the_ammo_type_it_names() -> None:
         "key": "ammo/rifle_mag/carry",
         "file": "f.theater",
     }
-    assert cell(document, "weapon_ammo", "weapon_m4a1", "magsize", "stock")["state"] == "unset"  # type: ignore[index]
+    assert cell(document, "weapon_ammo", "weapon_m4a1", "magsize", "stock")["state"] == "unset"  # ty: ignore[not-subscriptable]
 
 
 def test_a_missing_definition_is_absent_and_a_key_the_report_does_not_read_is_not_read() -> None:
@@ -91,7 +91,7 @@ def test_a_missing_definition_is_absent_and_a_key_the_report_does_not_read_is_no
     assert cell(document, "player", "player_settings", "speed/speed_run", "stock") == {"state": "not_read"}
     assert cell(document, "weapons", "weapon_m4a1", "ballistics/spread", "stock") == {"state": "not_read"}
     assert cell(document, "weapons", "weapon_m4a1", "ballistics/bulletcount", "stock") == {"state": "not_read"}
-    assert cell(document, "weapons", "weapon_m4a1", "rounds_per_minute", "stock")["state"] == "set"  # type: ignore[index]
+    assert cell(document, "weapons", "weapon_m4a1", "rounds_per_minute", "stock")["state"] == "set"  # ty: ignore[not-subscriptable]
 
 
 def test_the_document_holds_every_key_of_the_key_list_once_sorted_and_with_its_schema_version() -> None:
@@ -237,7 +237,7 @@ def test_an_unset_key_carries_the_engine_default_and_a_set_key_does_not() -> Non
 def test_an_unset_key_with_no_known_default_is_written_as_unknown_with_a_reason() -> None:
     document = tv.document(report(2), report(2))
     magsize = cell(document, "weapon_ammo", "weapon_m4a1", "magsize", "stock")
-    assert magsize["state"] == "unset"  # type: ignore[index]
+    assert magsize["state"] == "unset"  # ty: ignore[not-subscriptable]
     rows = document["rows"]
     assert isinstance(rows, list)
     row = next(
@@ -312,11 +312,11 @@ def test_the_measured_weapons_fire_at_the_stock_theater_rate(weapon: str, rpm: i
 def test_a_wildcard_key_gives_one_row_for_each_key_either_theater_holds() -> None:
     stock, tug = report(2), report(2)
     for rep, names in ((stock, ("hitgroup_head",)), (tug, ("hitgroup_head", "hitgroup_leg"))):
-        rep["fields"]["ammo"].append("damagehitgroups/*")  # type: ignore[index]
-        rep["records"]["ammo"][0]["values"].update(  # type: ignore[index]
+        rep["fields"]["ammo"].append("damagehitgroups/*")  # ty: ignore[not-subscriptable]
+        rep["records"]["ammo"][0]["values"].update(  # ty: ignore[not-subscriptable]
             {f"damagehitgroups/{n}": value(1) for n in names}
         )
-    stock["records"]["weapons"][0]["values"]["ammo_clip/ammo_type"] = value("rifle_mag")  # type: ignore[index]
+    stock["records"]["weapons"][0]["values"]["ammo_clip/ammo_type"] = value("rifle_mag")  # ty: ignore[not-subscriptable]
     rows = tv.document(stock, tug)["rows"]
     assert isinstance(rows, list)
     groups = {(r["key"], r["stock"]["state"], r["tug"]["state"]) for r in rows if "hitgroups" in r["key"]}
@@ -326,8 +326,8 @@ def test_a_wildcard_key_gives_one_row_for_each_key_either_theater_holds() -> Non
 
 def test_a_gear_item_gives_one_row_for_each_armour_hit_group_either_theater_holds() -> None:
     stock, tug = report(2), report(2)
-    stock["fields"]["player_gear"] = ["gear_weight", "penetration_power_loss", "damagehitgroups/*"]  # type: ignore[index]
-    stock["records"]["player_gear"] = [  # type: ignore[index]
+    stock["fields"]["player_gear"] = ["gear_weight", "penetration_power_loss", "damagehitgroups/*"]  # ty: ignore[invalid-assignment]
+    stock["records"]["player_gear"] = [  # ty: ignore[invalid-assignment]
         {
             "name": "sec_heavy_armor",
             "values": {"damagehitgroups/hitgroup_chest": value(0.1)},

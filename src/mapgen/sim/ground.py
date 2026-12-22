@@ -77,9 +77,7 @@ def snap_to_ground(sim: SimMap, mesh: CollisionMesh) -> tuple[SimMap, GroundRepo
         if shift != 0.0 or any(corner_z[k] != area.corners[k][2] for k in range(4)):
             moved.append(area.id)
         corners = tuple((c[0], c[1], float(z)) for c, z in zip(area.corners, corner_z, strict=True))
-        new_areas.append(
-            replace(area, center=(area.center[0], area.center[1], centre_z), corners=corners)  # type: ignore[arg-type]
-        )
+        new_areas.append(replace(area, center=(area.center[0], area.center[1], centre_z), corners=corners))
     dropped = {a.id for a, gone in zip(areas, floating, strict=True) if gone}
     edges = tuple(e for e in sim.edges if e.source not in dropped and e.target not in dropped)
     report = GroundReport(tuple(sorted(moved)), tuple(sorted(dropped)))

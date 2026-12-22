@@ -3,7 +3,7 @@
 import contextlib
 import json
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Any
 
@@ -64,7 +64,7 @@ def test_a_fused_trace_holds_only_the_fused_training_calls(
     traced: list[str] = []
 
     @contextlib.contextmanager
-    def trace(folder: str, **_: Any) -> Iterator[None]:
+    def trace(folder: str, **_: Any) -> Generator[None]:
         tracing[0] = True
         yield
         tracing[0] = False

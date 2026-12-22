@@ -85,7 +85,7 @@ def test_the_export_fails_when_more_than_half_of_the_ladder_edges_cannot_be_clim
     assert half["ladder_defects"] == {"edges": 2, "ladder_edges": 4, "foot_off_floor": 0, "too_short": 2}
     assert not any("cannot be climbed" in r for r in failures(half))
     over = _check(1, 2)
-    assert over["ladder_defects"]["edges"] == 4  # type: ignore[index]
+    assert over["ladder_defects"]["edges"] == 4  # ty: ignore[not-subscriptable]
     assert any("4 of 6 ladder edges cannot be climbed" in r for r in failures(over))
     assert export_check.VERSION == 3
     assert not any("cannot be climbed" in r for r in failures(_check(3, 0)))

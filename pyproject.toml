@@ -42,13 +42,13 @@ mapgen = "mapgen.cli:main"
 dev = [
     "filelock>=4.3.2",
     "hypothesis>=6.120",
-    "mypy>=1.15",
     "pathspec>=1.1.1",
     "pyarrow-stubs>=20.0.0.20260819",
     "pytest>=8.3",
     "pytest-timeout>=2.4.0",
     "pytest-xdist>=3.8.0",
     "scipy-stubs>=1.18.1.1",
+    "ty>=1.5.0",
     "types-networkx>=3.6.1.20261126",
 ]
 
@@ -85,7 +85,13 @@ extend-exclude = [
 ]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PL", "PT", "C4", "PTH"]
+select = [
+    "E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PL", "PT", "C4", "PTH",
+    # `ty` accepts a function without annotations and does not check the calls of it.
+    "ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ANN205", "ANN206",
+    # `ty` obeys a bare `# type: ignore`, which hides every finding on its line.
+    "PGH003",
+]
 ignore = [
     # Magic-number and argument-count rules fight geometry and analyzer code.
     "PLR0913", "PLR2004",
@@ -94,9 +100,9 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 # The agent, CI and check scripts are standard-library tools with unittest
 # tests (they run before .venv exists); the product's stricter style rules
-# don't apply to them. Pyflakes, pycodestyle and import order still do.
-"scripts/**" = ["E501", "B", "UP", "SIM", "RUF", "PL", "PT", "C4", "PTH", "E731"]
-".tekton/images/generate.py" = ["PTH", "C4"]
+# don't apply to them, and `ty` does not check them. Pyflakes, pycodestyle and import order still do.
+"scripts/**" = ["ANN", "E501", "B", "UP", "SIM", "RUF", "PL", "PT", "C4", "PTH", "E731"]
+".tekton/images/generate.py" = ["ANN", "PTH", "C4"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["mapgen", "mapgen_trace"]
@@ -111,15 +117,103 @@ exclude = [
     ".tekton/images/generate.py",
 ]
 
-[tool.mypy]
-strict = true
-python_version = "3.12"
-files = ["src", "packages/mapgen-trace/src", "tests"]
+[tool.ty.environment]
+python-version = "3.12"
 
-# rcon (the Source RCON client) and boto3 ship no type information.
-[[tool.mypy.overrides]]
-module = ["ot", "ot.*", "optax", "optax.*", "rlax", "rlax.*", "rcon", "rcon.*", "boto3", "boto3.*", "botocore", "botocore.*"]
-ignore_missing_imports = true
+[tool.ty.src]
+include = ["src", "packages/mapgen-trace/src", "tests"]
+
+[tool.ty.rules]
+# Checks that `ty` leaves off or only warns about, and that a clean project keeps.
+missing-type-argument = "error"
+dynamic-function-decorator-return = "error"
+blanket-ignore-comment = "error"
+# Also finds a comparison of two types that are never equal.
+redundant-condition-strict = "error"
+
+[[tool.ty.overrides]]
+# These tests pass `**options` or `**fields` (a `dict[str, object]`) to config models, and `ty` checks each value
+# against each field. Take a file off the list when its calls are typed; new test files are checked in full.
+include = [
+    "tests/analyze/test_objective_profile.py",
+    "tests/build/test_build_activities.py",
+    "tests/build/test_build_workflow.py",
+    "tests/build/test_engine_gate.py",
+    "tests/build/test_gateway.py",
+    "tests/build/test_golden.py",
+    "tests/build/test_puppet_brain.py",
+    "tests/build/test_remote.py",
+    "tests/ci/test_compile_budget.py",
+    "tests/corpus/test_corpus_low_cover.py",
+    "tests/fixtures/src/build_compile_faults.py",
+    "tests/fixtures/src/light_room_nav.py",
+    "tests/generate/test_gate.py",
+    "tests/generate/test_loop.py",
+    "tests/geometry/test_outside_world.py",
+    "tests/model/test_nav.py",
+    "tests/model/test_objectives.py",
+    "tests/sim/test_bipod.py",
+    "tests/sim/test_calibrate.py",
+    "tests/sim/test_calibrate_loss_terms.py",
+    "tests/sim/test_class_choice.py",
+    "tests/sim/test_draw_shares.py",
+    "tests/sim/test_exam_episodes_floor.py",
+    "tests/sim/test_exposure_sight.py",
+    "tests/sim/test_features.py",
+    "tests/sim/test_hullfield.py",
+    "tests/sim/test_inferbench.py",
+    "tests/sim/test_ladder_corner_cut.py",
+    "tests/sim/test_ladder_observation.py",
+    "tests/sim/test_league.py",
+    "tests/sim/test_level0_damage_exams.py",
+    "tests/sim/test_level0_lookahead.py",
+    "tests/sim/test_level0_order_next_link.py",
+    "tests/sim/test_level0_order_time.py",
+    "tests/sim/test_level0_unseen_target.py",
+    "tests/sim/test_level0_urgency.py",
+    "tests/sim/test_level1_combat.py",
+    "tests/sim/test_level1_stages.py",
+    "tests/sim/test_level1_time_price.py",
+    "tests/sim/test_level1pin.py",
+    "tests/sim/test_level1progress.py",
+    "tests/sim/test_level1utility.py",
+    "tests/sim/test_level2env.py",
+    "tests/sim/test_level2pin.py",
+    "tests/sim/test_low_cover.py",
+    "tests/sim/test_map.py",
+    "tests/sim/test_micromap_ladders.py",
+    "tests/sim/test_motor_prone.py",
+    "tests/sim/test_motor_stamina.py",
+    "tests/sim/test_movementexam.py",
+    "tests/sim/test_movementexam_orders.py",
+    "tests/sim/test_movementexam_slide.py",
+    "tests/sim/test_observation_knowledge.py",
+    "tests/sim/test_outcome_only_rewards.py",
+    "tests/sim/test_policy.py",
+    "tests/sim/test_rate_tie_band.py",
+    "tests/sim/test_region_export.py",
+    "tests/sim/test_region_floors.py",
+    "tests/sim/test_regions.py",
+    "tests/sim/test_reload_order_exam.py",
+    "tests/sim/test_ring_encoder.py",
+    "tests/sim/test_skillsources.py",
+    "tests/sim/test_stage_rank.py",
+    "tests/sim/test_target_styles.py",
+    "tests/sim/test_trainer.py",
+    "tests/sim/test_trainer_falling.py",
+    "tests/sim/test_urgency_exams.py",
+    "tests/sim/test_weapon_exams.py",
+    "tests/spec/test_rays.py",
+    "tests/spec/test_ring.py",
+    "tests/test_shared_helpers.py",
+]
+rules = { invalid-argument-type = "ignore" }
+
+[[tool.ty.overrides]]
+# The source of a simulator model: any byte that changes needs a new model version, so its two findings
+# (`float` of a theater value typed `object`) are off here and not beside the lines.
+include = ["src/mapgen/sim/armour.py"]
+rules = { invalid-argument-type = "ignore" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

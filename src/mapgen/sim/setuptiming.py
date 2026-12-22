@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -37,7 +37,7 @@ def record(part: str, seconds: float, map_name: str | None = None, **extra: Any)
 
 
 @contextmanager
-def written_to(path: Path, **fields: Any) -> Iterator[None]:
+def written_to(path: Path, **fields: Any) -> Generator[None]:
     """Append each record made in the block to `path` at once, as a JSON line with `fields` added."""
     _SINKS.append((path, fields))
     try:
@@ -52,7 +52,7 @@ def writing() -> bool:
 
 
 @contextmanager
-def timed(part: str, map_name: str | None = None) -> Iterator[None]:
+def timed(part: str, map_name: str | None = None) -> Generator[None]:
     """Record the time of the block as `part`."""
     began = time.monotonic()
     try:

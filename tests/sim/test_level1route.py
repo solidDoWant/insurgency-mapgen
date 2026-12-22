@@ -59,7 +59,7 @@ def _always_walks(env: Level1Env, task: Task) -> Level1Policy:
 
 
 def _cell(policy: object) -> dict[str, object]:
-    return route_choice(policy, CONFIG, settings=ROUND_SERVER, games=64, seed=5)  # type: ignore[arg-type]
+    return route_choice(policy, CONFIG, settings=ROUND_SERVER, games=64, seed=5)  # ty: ignore[invalid-argument-type]
 
 
 def test_the_two_ledges_cost_what_the_engine_says() -> None:
@@ -77,12 +77,12 @@ def test_a_careful_policy_passes_every_rule_and_reports_the_ways_and_the_health_
         "damaging_drop_is_avoided": True,
         "ordered_drop_is_taken": True,
     }
-    assert cases["safe_drop"]["drop_share"] == 1.0  # type: ignore[index]
-    assert cases["safe_drop"]["fall_health_lost"] == 0.0  # type: ignore[index]
-    assert cases["damaging_drop"]["detour_share"] == 1.0  # type: ignore[index]
-    assert cases["damaging_drop"]["fall_health_lost"] == 0.0  # type: ignore[index]
-    assert cases["ordered_drop"]["drop_share"] == 1.0  # type: ignore[index]
-    assert cases["ordered_drop"]["fall_health_lost"] == pytest.approx(  # type: ignore[index]
+    assert cases["safe_drop"]["drop_share"] == 1.0  # ty: ignore[not-subscriptable]
+    assert cases["safe_drop"]["fall_health_lost"] == 0.0  # ty: ignore[not-subscriptable]
+    assert cases["damaging_drop"]["detour_share"] == 1.0  # ty: ignore[not-subscriptable]
+    assert cases["damaging_drop"]["fall_health_lost"] == 0.0  # ty: ignore[not-subscriptable]
+    assert cases["ordered_drop"]["drop_share"] == 1.0  # ty: ignore[not-subscriptable]
+    assert cases["ordered_drop"]["fall_health_lost"] == pytest.approx(  # ty: ignore[not-subscriptable]
         float(drop_damage(DAMAGING_HEIGHT)), abs=1e-3
     )
 
@@ -94,7 +94,7 @@ def test_a_policy_that_always_takes_the_damaging_drop_fails_the_avoid_rule_only(
         "damaging_drop_is_avoided": False,
         "ordered_drop_is_taken": True,
     }
-    assert cell["cases"]["damaging_drop"]["fall_health_lost"] > 0.0  # type: ignore[index]
+    assert cell["cases"]["damaging_drop"]["fall_health_lost"] > 0.0  # ty: ignore[not-subscriptable]
 
 
 def test_a_policy_that_never_takes_a_drop_fails_the_safe_and_the_ordered_rules() -> None:

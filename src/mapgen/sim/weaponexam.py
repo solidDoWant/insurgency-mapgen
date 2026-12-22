@@ -21,7 +21,7 @@ score, the benchmark's score and the verdict.
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from dataclasses import replace
 from typing import Any, Final
 
@@ -40,7 +40,7 @@ def switched_on(env: Any) -> bool:
 
 
 @contextlib.contextmanager
-def _at(env: Any, cache: str, name: str, **changes: str) -> Iterator[None]:
+def _at(env: Any, cache: str, name: str, **changes: str) -> Generator[None]:
     """Run the body with every exam episode of `env` set by `changes` (fields of the stage's `Level0Config`), and with
     scripted scores cached in `env.<cache>` under `name`."""
     trainer = env.trainer

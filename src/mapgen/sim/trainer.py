@@ -255,7 +255,6 @@ def feature_count(
         + (OWN_WEIGHT_FEATURES if own_weight else 0)
         + (URGENCY_FEATURES if urgency else 0)
         + (LADDER_FEATURES if ladders else 0)
-        + (ORDER_FEATURES if orders else 0)
         + (LAUNCHER_FEATURES if launcher else 0)
         + (HEALTH_FEATURES if health else 0)
     )
@@ -301,7 +300,7 @@ def release_compiled_memory() -> None:
     """Drops every compiled program and returns the allocator's free pages to the system. What is needed again is
     compiled again (same results); call it where a stage of work ends and the next compiles other programs."""
     gc.collect()
-    jax.clear_caches()  # type: ignore[no-untyped-call]
+    jax.clear_caches()
     trim_heap()
 
 
@@ -914,7 +913,7 @@ def teacher_actions(state: level0env.Level0State, obs: Observation, intents: Int
         # The labels are as wide as `extra_choices`. The teacher never slides or leans, and keeps the
         # launcher as it is: the switch label is 1 while it stays out (and with no launcher), or what the teacher
         # asks for.
-        out = jnp.ones(move.shape[:-1], jnp.bool_) if obs.launcher_out is None else jnp.asarray(obs.launcher_out)
+        out = jnp.asarray(obs.launcher_out)
         asked = out if intents.switch is None else jnp.asarray(intents.switch)
         columns.append(jnp.zeros((*move.shape[:-1], LEAN_CHOICES), jnp.float32))
         columns.append(asked.astype(jnp.float32)[..., None])
@@ -1562,7 +1561,7 @@ class Trainer:
         if self.net.critic_inputs and x.shape[-1] == plain_width(self.config):
             # Acting has no goal or limit to give: the value is not read there.
             x = jnp.concatenate([x, jnp.zeros((*x.shape[:-1], self.net.critic_inputs), x.dtype)], axis=-1)
-        mean, logits, log_std, values = self.net.apply(params, x)  # type: ignore[misc]
+        mean, logits, log_std, values = self.net.apply(params, x)  # ty: ignore[invalid-assignment]
         value = jnp.zeros(values.shape[:-1], values.dtype) if weights is None else jnp.sum(values * weights, axis=-1)
         move_floor, view_floor = self.config.min_log_std, self.config.min_log_std_view
         if move_floor is not None or view_floor is not None:

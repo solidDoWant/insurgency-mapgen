@@ -35,14 +35,14 @@ The corpus is `/workspace/corpus` (`MAPGEN_CORPUS` overrides it): read-only, nev
 ## Tech Stack
 
 - **Python 3.12**, one package `mapgen` under `src/`, console script `mapgen`, plus the light trace reader `mapgen-trace` (`packages/mapgen-trace`, a uv workspace member that needs only pyarrow; `mapgen` depends on it). Runtime libraries: srctools (BSP, VMF, KeyValues, VPK), numpy, networkx; trimesh, Pillow and jinja2 are added (`uv add`) by the first issue that needs them.
-- **uv** manages `.venv` from `pyproject.toml` and `uv.lock`. **ruff** (lint and format), **mypy --strict**, **pytest** with **hypothesis**.
+- **uv** manages `.venv` from `pyproject.toml` and `uv.lock`. **ruff** (lint and format), **ty** (types; `make lint` runs it through `scripts/ty.py`; accept one finding with `# ty: ignore[<rule>]`, never `# type: ignore`), **pytest** with **hypothesis**.
 - **Nix flake** dev shell (Python, uv, ruff, shellcheck, jq, lychee). CI is Tekton (Pipelines-as-Code) on the shared Pipelines of infra-mk3's `container images/ci-tools`: `ci.yaml` says what the stages are, and `.tekton/` only points at the Pipelines. `images/` holds the operator's `compile` and `client` images, built by `.tekton/images/`.
 
 ## Commands
 
 `make help` lists every target; keep it and this list current:
 
-- `make fmt` / `make lint`: format; run ruff, mypy, shellcheck, the image-reference and tracking-ID checks, reporting all failures before exiting non-zero.
+- `make fmt` / `make lint`: format; run ruff, ty, shellcheck, the image-reference and tracking-ID checks, reporting all failures before exiting non-zero.
 - `make test`: unit and property tests (corpus tests excluded), plus the tests of the agent and CI scripts.
 - `make test-paused-models`: the model and training tests that CI leaves out while the simulator comes first (`tests/paused_model_tests.txt`, which says why). Run them, and fix or drop each, before the model work resumes.
 - `make corpus-check [MAPS="ministry_coop market_coop"]`: corpus tests on the VM (run it as `MAPGEN_LIVE_TESTS=1 make corpus-check`; `corpus` and `service` tests skip without that variable, and agents never set it for `service` tests); they skip with a message when the corpus is missing. CI never runs them.

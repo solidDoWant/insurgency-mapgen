@@ -25,7 +25,7 @@ def _with_bots(monkeypatch: pytest.MonkeyPatch, bots: int) -> None:
     real = ec.plan
 
     def plan(*args: object, **kwargs: object) -> list[list[ec.EngineRun]]:
-        lanes = real(*args, **kwargs)  # type: ignore[arg-type]
+        lanes = real(*args, **kwargs)  # ty: ignore[invalid-argument-type]
         return [[dataclasses.replace(r, bots=bots if r.name == ec.LIGHT_RUN else 0) for r in lane] for lane in lanes]
 
     monkeypatch.setattr(ec, "plan", plan)
@@ -38,7 +38,7 @@ def _nav(folder: Path, vmf: bytes) -> None:
 
 def _run(acts: object) -> object:
     request = EngineCheckInput(build_id=BUILD, map_name=MAP, weapons=WEAPONS)
-    return asyncio.run(ActivityEnvironment().run(acts.engine_check, request))  # type: ignore[attr-defined]
+    return asyncio.run(ActivityEnvironment().run(acts.engine_check, request))  # ty: ignore[missing-attribute]
 
 
 def test_a_run_with_bots_adds_them_after_the_log_and_timescale_commands() -> None:

@@ -24,12 +24,12 @@ import math
 import multiprocessing
 import os
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 from itertools import pairwise
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, cast
 
 import jax
 import jax.numpy as jnp
@@ -243,7 +243,7 @@ def _walk_stacked(  # noqa: PLR0917
 
     def one(origin: jax.Array, field: jax.Array, start: jax.Array, end: jax.Array) -> jax.Array:
         grid = (floors, free, origin, field)
-        return hullfield.link_passable(grid, start, end, hullfield.STANCE_HEIGHTS[0], strides)  # type: ignore[arg-type]
+        return hullfield.link_passable(grid, start, end, hullfield.STANCE_HEIGHTS[0], strides)
 
     result: jax.Array = jax.vmap(one)(origins, fields, starts, ends)
     return result
@@ -716,7 +716,8 @@ def blocked_links(sim: SimMap, mesh: CollisionMesh, *, honour_no_hull: bool = Fa
     starts = centers[[index[a] for a, _ in pairs]]
     ends = centers[[index[b] for _, b in pairs]]
     tiles: dict[tuple[int, int, int, int], list[int]] = {}
-    for k, (x, y, z) in enumerate(starts):
+    for k, start in enumerate(starts):
+        x, y, z = cast(Any, start)
         # By the height of both ends: a field over a tall span keeps only its top floors in each cell, so a
         # link up a high stair must not share a field with the floors far above or below it.
         key = (math.floor(x / TILE), math.floor(y / TILE), math.floor(z / BAND), math.floor(ends[k][2] / BAND))
@@ -923,7 +924,7 @@ def _blocked_links_and_clear(
     try:
         return blocked_links(sim, mesh, honour_no_hull=honour_no_hull)
     finally:
-        jax.clear_caches()  # type: ignore[no-untyped-call]
+        jax.clear_caches()
 
 
 def _cgroup_number(path: Path) -> int | None:
@@ -1027,7 +1028,7 @@ def device_bytes() -> int | None:
 @contextlib.contextmanager
 def _worker_environment(
     device: int | None = None, worker_bytes: int = _DEVICE_WORKER_BYTES, ray_threads: int | None = None
-) -> Iterator[None]:
+) -> Generator[None]:
     """The environment the pool's workers start with. Each worker is single-threaded and the pool is sized to the
     physical cores: workers that each run several compute or BLAS threads fight over the cores and run several
     times slower than one alone. With `device` (the accelerator's memory, bytes), the workers build on the
@@ -1075,7 +1076,7 @@ def is_device_out_of_memory(error: BaseException) -> bool:
 
 
 @contextlib.contextmanager
-def _no_preallocation() -> Iterator[None]:
+def _no_preallocation() -> Generator[None]:
     """JAX allocates on demand while the block runs, if it has not started its backend yet."""
     saved = os.environ.get("XLA_PYTHON_CLIENT_PREALLOCATE")
     os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"

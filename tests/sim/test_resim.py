@@ -2,7 +2,9 @@
 
 import json
 import shutil
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -36,7 +38,7 @@ def _copy(run_dir: Path, tmp_path: Path) -> Path:
     return target
 
 
-def _edit(path: Path, change) -> None:  # type: ignore[no-untyped-def]
+def _edit(path: Path, change: Callable[[dict[str, Any]], object]) -> None:
     record = json.loads(path.read_text(encoding="utf-8"))
     change(record)
     path.write_text(json.dumps(record), encoding="utf-8")
@@ -74,7 +76,7 @@ def test_a_changed_action_is_reported_as_drift(run_dir: Path, tmp_path: Path) ->
     folder = _copy(run_dir, tmp_path)
     far = episode_record.encode([1.5, 1.5, 0.0], [0.0, 0.0], False)
 
-    def tamper(record: dict) -> None:  # type: ignore[type-arg]
+    def tamper(record: dict[str, Any]) -> None:
         for tick in record["actions"]:
             tick[0] = far
 
@@ -87,7 +89,7 @@ def test_a_changed_action_is_reported_as_drift(run_dir: Path, tmp_path: Path) ->
 def test_a_changed_keyframe_is_reported_as_drift(run_dir: Path, tmp_path: Path) -> None:
     folder = _copy(run_dir, tmp_path)
 
-    def tamper(record: dict) -> None:  # type: ignore[type-arg]
+    def tamper(record: dict[str, Any]) -> None:
         record["keyframes"][1]["positions"][0][0] += 50.0
 
     _edit(resim.light_path(folder, 10, 0), tamper)

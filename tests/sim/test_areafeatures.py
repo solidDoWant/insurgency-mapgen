@@ -108,8 +108,8 @@ def test_the_view_feature_columns_hold_no_area_id() -> None:
 
 
 def _row(view: object, area: int, name: str) -> float:
-    ids = list(view.ids)  # type: ignore[attr-defined]
-    return float(view.features[ids.index(area), _column(name)])  # type: ignore[attr-defined]
+    ids = list(view.ids)  # ty: ignore[missing-attribute]
+    return float(view.features[ids.index(area), _column(name)])  # ty: ignore[missing-attribute]
 
 
 def test_without_a_situation_the_dynamic_columns_are_zero() -> None:

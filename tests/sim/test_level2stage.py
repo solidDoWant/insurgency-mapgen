@@ -104,7 +104,7 @@ def test_the_level2_environment_has_no_cloning_step(attribute: str) -> None:
 
 def test_the_removed_warm_start_floor_is_refused_by_name() -> None:
     with pytest.raises(ValueError, match=r"level2_warm_start_floor.*warm start was removed"):
-        TrainConfig(curriculum="level2", level2_warm_start_floor=0.9)  # type: ignore[call-arg]
+        TrainConfig(curriculum="level2", level2_warm_start_floor=0.9)  # ty: ignore[unknown-argument]
 
 
 def test_a_hold_out_map_is_never_a_training_map(tmp_path: Path) -> None:

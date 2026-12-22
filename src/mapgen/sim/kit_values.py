@@ -142,7 +142,7 @@ def document(report: Mapping[str, object]) -> dict[str, object]:
             weight = _values_of(sections[str(entry["kind"])].get(str(entry["name"]))).get(weight_key)
             if isinstance(weight, Mapping):
                 item_weights[str(entry["name"])] = _entry(weight)
-        team = template["values"]["team"]  # type: ignore[index]
+        team = template["values"]["team"]  # ty: ignore[not-subscriptable]
         parts = _split(entries)
         classes[name] = {
             "team": team["value"],
@@ -151,14 +151,14 @@ def document(report: Mapping[str, object]) -> dict[str, object]:
             **parts,
             "buy_order": entries,
         }
-        for weapon in [parts["primary"], *parts["explosives"]]:  # type: ignore[misc]
+        for weapon in [parts["primary"], *parts["explosives"]]:  # ty: ignore[not-iterable]
             record = weapons.get(str(weapon))
             if record is None:
                 raise KitValuesError(f"the theater has no weapon {weapon}")
             row = _values(record)
             used_weapons[str(weapon)] = row
             ammo_type = row.get("ammo_clip/ammo_type")
-            if isinstance(ammo_type, dict) and weapon in parts["explosives"]:  # type: ignore[operator]
+            if isinstance(ammo_type, dict) and weapon in parts["explosives"]:  # ty: ignore[unsupported-operator]
                 carry = _values_of(ammo.get(str(ammo_type["value"]))).get("carry")
                 if isinstance(carry, Mapping):
                     used_ammo[str(ammo_type["value"])] = {"carry": _entry(carry)}
@@ -194,7 +194,7 @@ def weapon_kit_weight(values: Mapping[str, object], weapon: str) -> float:
     classes = values.get("classes")
     names = sorted(classes) if isinstance(classes, Mapping) else []
     for name in names:
-        if classes[name]["primary"] == weapon:  # type: ignore[index]
+        if classes[name]["primary"] == weapon:  # ty: ignore[not-subscriptable]
             return kit_weight(values, name)
     raise KitValuesError(f"no stock class carries {weapon!r}")
 

@@ -1068,7 +1068,7 @@ STRIDE: Final = CELL / 2
 
 
 def link_passable(
-    grid: tuple[Any, Any, Any],
+    grid: tuple[Any, ...],
     start: Any,
     end: Any,
     height: Any,

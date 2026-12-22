@@ -412,7 +412,7 @@ def _json_bytes(document: Any) -> bytes:
 
 
 class _Handler(BaseHTTPRequestHandler):
-    server: LiveServer
+    server: LiveServer  # ty: ignore[incompatible-mutable-override]
 
     def log_message(self, format: str, *args: Any) -> None:
         pass

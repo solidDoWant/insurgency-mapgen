@@ -67,7 +67,7 @@ The scheduler (`scripts/agents/scheduler.py`) launches you as a top-level headle
 
 ## Rules
 
-- **Shared types and config.** When another open PR touches the same dataclass, config model or config key as yours, rebase onto it once it merges, or say in your PR body which PR yours must follow. Two PRs that each added the same field merged cleanly in git and failed mypy.
+- **Shared types and config.** When another open PR touches the same dataclass, config model or config key as yours, rebase onto it once it merges, or say in your PR body which PR yours must follow. Two PRs that each added the same field merged cleanly in git and failed the type check.
 
 - **Never edit `CHANGELOG.md`.** Put the changelog line in the PR description under a `## Changelog` heading. The release manager writes `CHANGELOG.md` from those at release time. Many PRs editing the same section make every merge conflict with every other open PR.
 - **The design is fixed.** `SPEC.md` decides behaviour. If a case isn't decided there, or the spec seems wrong, don't invent a rule or patch around it: post the case on the issue as a short question (situation, the options) and hand back `HANDOFF: question`. SPEC.md's open questions (the long-lane threshold, the travel-time model) are settled from the corpus distribution as SPEC.md says: report the numbers and let the planner log the value.

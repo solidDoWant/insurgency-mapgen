@@ -519,7 +519,7 @@ def document(stock: Mapping[str, object], tug: Mapping[str, object]) -> dict[str
                 row: dict[str, object] = {"section": key_set.section, "definition": definition, "key": key}
                 for name, report in reports.items():
                     row[name] = report.cell(key_set, definition, key)
-                if any(row[name]["state"] == "unset" for name in reports):  # type: ignore[index]
+                if any(row[name]["state"] == "unset" for name in reports):  # ty: ignore[not-subscriptable]
                     row["engine_default"] = engine_default(key_set.section, key)
                 rows.append(row)
     rows.sort(key=lambda r: (str(r["section"]), str(r["definition"]), str(r["key"])))

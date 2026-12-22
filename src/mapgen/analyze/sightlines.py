@@ -64,7 +64,7 @@ def find_lanes(
             hits = segments_cross_polyline(starts, ends, np.array(approach["polyline"], dtype=np.float64))
             for k in np.flatnonzero(hits).tolist():
                 crossings[k].append((int(stage["stage"]), index))
-    lanes = []
+    lanes: list[dict[str, Any]] = []
     for k, pair in enumerate(long_pairs):
         if not crossings[k]:
             continue
@@ -78,7 +78,7 @@ def find_lanes(
                 "crosses": [{"stage": s, "approach": i} for s, i in sorted(crossings[k])],
             }
         )
-    lanes.sort(key=lambda lane: (-float(lane["length"]), lane["start"], lane["end"]))  # type: ignore[arg-type]
+    lanes.sort(key=lambda lane: (-float(lane["length"]), lane["start"], lane["end"]))
     return len(lanes), lanes[:MAX_LANES]
 
 

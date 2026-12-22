@@ -66,10 +66,10 @@ def test_sight_analyzer_inputs_list_the_physics_models_read_or_that_there_are_no
     analyzer = registered()[name]
     without = analyze(analyzer, corpus_with_crates(tmp_path / "without", models=False), MAP)
     with_props = analyze(analyzer, corpus_with_crates(tmp_path / "with", models=True), MAP)
-    assert {"models": "none"} in without["inputs"]  # type: ignore[operator]
+    assert {"models": "none"} in without["inputs"]  # ty: ignore[unsupported-operator]
     assert phy_entries(without) == []
     assert phy_entries(with_props) == [{"file": "models/props/crate.phy", "sha256": hashlib.sha256(CRATE).hexdigest()}]
-    assert {"models": "none"} not in with_props["inputs"]  # type: ignore[operator]
+    assert {"models": "none"} not in with_props["inputs"]  # ty: ignore[unsupported-operator]
 
 
 def test_a_changed_physics_model_changes_the_inputs(tmp_path: Path) -> None:

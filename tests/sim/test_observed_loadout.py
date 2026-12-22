@@ -74,7 +74,7 @@ def test_the_observation_holds_every_item_of_the_agents_kit() -> None:
     assert kit.effective_range is not None
     assert held["effective_range"] == kit.effective_range.value
     assert kit.spread is not None
-    assert held["spread"] == list(kit.spread.value)  # type: ignore[call-overload]
+    assert held["spread"] == list(kit.spread.value)  # ty: ignore[invalid-argument-type]
     recoil = {entry["key"]: entry["values"] for entry in held["recoil"]}
     assert recoil
     assert len(recoil) == len(kit.recoil)
@@ -96,7 +96,7 @@ def test_an_observation_with_a_loadout_reads_back_to_the_same_bytes() -> None:
     read = read_observations(written)
     assert read[0][0].loadout is not None
     assert read[0][1].loadout is None
-    assert read[0][0].loadout.recoil == steps[0][0].loadout.recoil  # type: ignore[union-attr]
+    assert read[0][0].loadout.recoil == steps[0][0].loadout.recoil  # ty: ignore[missing-union-attribute]
     assert write_observations(read) == written
 
 

@@ -84,11 +84,11 @@ def test_a_kit_without_armour_or_explosives_says_none() -> None:
 
 def test_every_kit_value_carries_its_file_and_key() -> None:
     doc = kit_values.load()
-    for cls in doc["classes"].values():  # type: ignore[attr-defined]
+    for cls in doc["classes"].values():  # ty: ignore[missing-attribute]
         for entry in cls["buy_order"]:
             assert entry["file"]
             assert entry["key"].startswith("theater/player_templates/")
-    for row in doc["weapons"].values():  # type: ignore[attr-defined]
+    for row in doc["weapons"].values():  # ty: ignore[missing-attribute]
         for entry in row.values():
             assert entry["file"].endswith(".theater")
             assert entry["key"].startswith("theater/weapons/")

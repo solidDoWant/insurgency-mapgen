@@ -29,7 +29,7 @@ import secrets
 import shutil
 import tempfile
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import IO, Any
@@ -166,7 +166,7 @@ def stamp_start[F: Callable[..., Awaitable[Any]]](func: F) -> F:
             result.started_epoch = started_epoch()
         return result
 
-    return wrapper  # type: ignore[return-value]
+    return wrapper  # ty: ignore[invalid-explicit-return]
 
 
 def map_result(result: CompileResult | PlaytestResult) -> ApplicationError:
@@ -240,7 +240,7 @@ def _restore_gamedata(root: Path, sourcemod_home: Path, names: list[str]) -> Non
 
 
 @contextlib.asynccontextmanager
-async def heartbeating() -> AsyncIterator[None]:
+async def heartbeating() -> AsyncGenerator[None]:
     """Heartbeat while the body waits on a process."""
 
     async def beat() -> None:
@@ -931,7 +931,7 @@ class BuildActivities:
                         done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
                         for task in tasks:
                             if task in done and task.exception() is not None:
-                                raise task.exception()  # type: ignore[misc]
+                                raise task.exception()  # ty: ignore[invalid-raise]
                         # Round 1 ran the objective check; when it failed, the other rounds are cancelled below.
                         if tasks[0] in done and outcomes[0].status == "objective_check_failed":
                             break
