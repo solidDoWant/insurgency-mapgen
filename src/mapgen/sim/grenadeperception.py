@@ -276,7 +276,7 @@ def round_events(
     """The state of every launcher command (R x C; `origin` and `stop` R x C x 3) at `tick`.
 
     A round is in flight from its firing tick until it stops, at a point on the line from the muzzle to where it
-    stops (the same on both cores, which keep only these two points). Its aim point is never kept, so nothing
+    stops (the batch keeps only these two points). Its aim point is never kept, so nothing
     here can show it. The firing is heard from the firing tick, at the muzzle, and the impact from the stop tick,
     at the stop point; a dud (`armed` false) is heard at `DUD_DB` and its round is seen lying there for
     `dud_seen_seconds`; an armed impact is seen for `impact_seen_seconds` (both from the launcher table, by

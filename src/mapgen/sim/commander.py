@@ -158,7 +158,8 @@ class DefendCommander:
             target = self.sim_map.stages[stage].objective
             assert target is not None
             return Order("counterattack", MoveTo(target.nav_areas[0]))
-        if o.player not in self._hold or o.time >= self._next_move[o.player]:
+        # A hold position of the stage before is no hold of this one: the bot picks again at once.
+        if self._hold.get(o.player) not in holds or o.time >= self._next_move[o.player]:
             self._hold[o.player] = holds[int(self.rng.integers(len(holds)))]
             self._next_move[o.player] = o.time + self.params.rotate_seconds * (0.5 + float(self.rng.random()))
         return Order("hold", HoldArea(self._hold[o.player]))
@@ -300,7 +301,8 @@ class BatchDefendCommander:
             if objective is not None:
                 area[counter] = objective.nav_areas[0]
             holding = here & ~counter
-            pick = holding & ((self.hold < 0) | (now >= self.next_move))
+            # A hold position of the stage before is no hold of this one: the bot picks again at once.
+            pick = holding & (~np.isin(self.hold, holds) | (now >= self.next_move))
             for r, i in zip(*np.nonzero(pick), strict=True):
                 rng = self.rngs[r]
                 self.hold[r, i] = holds[int(rng.integers(len(holds)))]

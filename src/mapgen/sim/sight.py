@@ -22,7 +22,7 @@ and silhouettes are tested from each player's standing eye over where it stands,
 between the players' feet.
 
 What stays elsewhere by design: the grenade and explosive tables (`mapgen.sim.jaxexplosives`,
-`mapgen.sim.explosive_use`) and the NumPy core decide where a grenade lands, not who sees whom.
+`mapgen.sim.explosive_use`) decide where a grenade lands, not who sees whom.
 """
 
 from __future__ import annotations

@@ -16,6 +16,7 @@ import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.commander import DefendCommander, HoldArea
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement
 from mapgen.sim.jaxplay import ATTACK as JAX_ATTACK
 from mapgen.sim.jaxplay import DEFEND as JAX_DEFEND
@@ -32,7 +33,7 @@ from mapgen.sim.jaxscripted import (
     scripted_policies,
 )
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
-from mapgen.sim.policy import STANCES, TeamStep, team_observations
+from mapgen.sim.policy import STANCES, ObjectiveState, TeamStep, team_observations
 from mapgen.sim.routes import RouteBook
 from mapgen.sim.scripted import (
     BatchAttackers,
@@ -41,7 +42,7 @@ from mapgen.sim.scripted import (
     stage_routes,
 )
 from tests.sim.support import with_rays_like_nav
-from tests.sim.test_policy_levels import MAPS, PARAMS, SETTINGS, SIDE
+from tests.sim.test_policy_levels import MAPS, PARAMS, SETTINGS, SIDE, _observation
 from tests.sim.test_scripted import ATTACK, DEFEND, two_route_map
 
 # Waits that end between two decision steps: on a step, float64 and float32 times can round either way.
@@ -177,6 +178,34 @@ def test_defenders_hold_within_the_radius_and_pick_and_rotate_at_the_python_rate
     for h in holds:
         _same_rate(commands.move_area == h, moves == h)
     _same_rate(python.commander.next_move, np.asarray(state.next_move))
+
+
+def test_a_defender_leaves_the_last_stages_hold_as_soon_as_the_stage_changes() -> None:
+    base = two_route_map()
+    stage = base.stages[0]
+    assert stage.objective is not None
+    # A second stage whose objective is the attackers' end of the map: no hold position is shared.
+    second = replace(stage, index=1, objective=replace(stage.objective, position=(50.0, 100.0, 0.0), nav_areas=(1,)))
+    sim = replace(base, stages=(stage, second))
+    params = ScriptedParams(hold_radius=50.0, rotate_seconds=25.0)
+    first = _step(0.0, DEFENDERS, 8, 8)
+    # One decision step later, far inside the rotation time.
+    later = replace(_step(0.1, DEFENDERS, 8, 8), objective_index=np.ones(ROUNDS, dtype=np.int64))
+
+    fn = scripted_defenders(defend_tables(sim, params))
+    orders, state = _call(fn, _batched(defend_state(2)), params, first, 0)
+    assert set(np.unique(np.asarray(orders.move_area)).tolist()) == {8}
+    orders, _ = _call(fn, state, params, later, 1)
+    assert set(np.unique(np.asarray(orders.move_area)).tolist()) == {1}
+
+    batch = BatchDefenders(sim, _seeds(), params)
+    assert set(np.unique(batch.act_batch(first).move_area).tolist()) == {8}
+    assert set(np.unique(batch.act_batch(later).move_area).tolist()) == {1}
+
+    commander = DefendCommander(sim, params, np.random.default_rng(1))
+    assert commander.order(_observation(6, 0.0, 8)).goal == HoldArea(8)
+    moved = replace(_observation(6, 0.1, 8), objective=ObjectiveState(1, (50.0, 100.0, 0.0), 0.0, False))
+    assert commander.order(moved).goal == HoldArea(1)
 
 
 def zone_pair_map() -> SimMap:

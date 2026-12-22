@@ -66,7 +66,7 @@ docs/dev/
   engine-check.md          The engine check: the golden values, the report and how to change a value.
   sim-core.md              The simulator core: rounds, movement, sight and the result JSON.
   sim-dashboard.md         The static training dashboard page written from a run folder.
-  sim-bench.md             The speed benchmark of the simulator and its JAX port.
+  sim-bench.md             The speed benchmark of the simulator.
   sim-rules.md             The engagement model, the checkpoint rules and the game settings they read.
   sim-scripted.md          The scripted attacker and defender policies and the driver that runs them.
   sim-trainer.md           The trainer: run folder, resume and exam files of `mapgen sim train`.
