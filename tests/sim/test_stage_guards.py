@@ -14,7 +14,18 @@ import pytest
 
 from mapgen.sim import grenadestage
 from mapgen.sim.curriculum_run import environments
-from mapgen.sim.level2policy import CONTEXT, ENEMY_TOKEN, HEAD_SIZES, TOKEN, Inputs, Masks, Net, log_prob, ppo_loss
+from mapgen.sim.level2policy import (
+    CONTEXT,
+    ENEMY_TOKEN,
+    HEAD_SIZES,
+    SOUND_TOKEN,
+    TOKEN,
+    Inputs,
+    Masks,
+    Net,
+    log_prob,
+    ppo_loss,
+)
 from mapgen.sim.level2stage import LEVEL2
 from mapgen.sim.trainer import TrainConfig
 from tests.sim.test_grenadeexam import FLOOR, WALL, _config
@@ -31,15 +42,17 @@ def _batch(rows: int = 6, players: int = 2) -> tuple[Net, Any, dict[str, Any]]:
     tokens = jax.random.normal(key, (rows, players, TOKEN))
     context = jnp.zeros((rows, CONTEXT))
     enemies = jax.random.normal(key, (rows, 4, ENEMY_TOKEN))
+    sounds = jax.random.normal(key, (rows, 4, SOUND_TOKEN))
     alive = jnp.ones((rows, players), bool)
     masks = Masks(jnp.ones((rows, HEAD_SIZES[1]), bool), jnp.ones((rows, HEAD_SIZES[2]), bool))
-    params = net.init(key, Inputs(tokens, context, enemies), alive, masks)
-    logits, value = net.apply(params, Inputs(tokens, context, enemies), alive, masks)
+    params = net.init(key, Inputs(tokens, context, enemies, sounds), alive, masks)
+    logits, value = net.apply(params, Inputs(tokens, context, enemies, sounds), alive, masks)
     actions = jnp.stack([jnp.argmax(h, axis=-1) for h in logits], axis=-1)
     batch = {
         "tokens": tokens,
         "context": context,
         "enemies": enemies,
+        "sounds": sounds,
         "alive": alive,
         "mask_area": masks.area,
         "mask_route": masks.route,

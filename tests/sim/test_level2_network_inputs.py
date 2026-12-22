@@ -13,6 +13,7 @@ import pytest
 
 from mapgen.sim.level2env import LEVEL2_STAGES, CommanderObs, Level2Env
 from mapgen.sim.level2policy import HOST_FIELDS, Masks, Net, features, masks_of
+from mapgen.sim.soundreport import SOUND_KINDS
 from tests.sim.test_level2_sightings import CONFIG, SEED, _sim
 
 FIELDS = tuple(name for name in CommanderObs._fields if name not in HOST_FIELDS)
@@ -35,6 +36,8 @@ def _obs() -> CommanderObs:
         known_enemy=slot[None],
         known_enemy_position=jnp.where(slot[None, :, None], 500.0, 0.0),
         known_enemy_age=jnp.where(slot[None], 3.0, 0.0),
+        sound_place=jnp.where(slot[None, :, None], 800.0, 0.0),
+        sound_amount=jnp.where(slot[None, :, None], 2.0, 0.0) * jnp.ones(len(SOUND_KINDS)),
     )
 
 
@@ -73,6 +76,14 @@ def test_the_network_answers_to_a_reported_enemy_place_and_not_to_an_empty_slot(
     moved = obs._replace(known_enemy_position=obs.known_enemy_position.at[0, 0].add(1000.0))
     assert not np.allclose(_value(moved), _value(obs), atol=1e-6)
     empty = obs._replace(known_enemy_position=obs.known_enemy_position.at[0, 1].add(1000.0))
+    np.testing.assert_array_equal(_value(empty), _value(obs))
+
+
+def test_the_network_answers_to_a_place_with_fire_and_not_to_an_empty_slot() -> None:
+    obs = _obs()
+    moved = obs._replace(sound_place=obs.sound_place.at[0, 0].add(1000.0))
+    assert not np.allclose(_value(moved), _value(obs), atol=1e-6)
+    empty = obs._replace(sound_place=obs.sound_place.at[0, 1].add(1000.0))
     np.testing.assert_array_equal(_value(empty), _value(obs))
 
 

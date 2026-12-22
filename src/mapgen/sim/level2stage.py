@@ -66,6 +66,7 @@ from mapgen.sim.level2pin import environment_of
 from mapgen.sim.level2policy import (
     CONTEXT,
     ENEMY_TOKEN,
+    SOUND_TOKEN,
     Inputs,
     Masks,
     Net,
@@ -85,6 +86,7 @@ from mapgen.sim.reach import stages_without_route
 from mapgen.sim.routes import DEFAULT_PARAMS, ScriptedParams
 from mapgen.sim.sight import require_walls
 from mapgen.sim.sightings import KNOWN_ENEMY_SLOTS
+from mapgen.sim.soundreport import SOUND_SLOTS
 from mapgen.sim.trainer import TrainConfig, TrainerError
 
 DISCOUNT_PER_SECOND: Final = 0.995
@@ -131,6 +133,7 @@ class _Rollout:
     tokens: Any
     context: Any
     enemies: Any
+    sounds: Any
     alive: Any
     mask_area: Any
     mask_route: Any
@@ -416,14 +419,15 @@ def _play(
     if not count:
         # A saved round that was over before the learner's first decision: it has outcomes and no rows.
         outcomes = {"return": 0.0, "objectives": float(done.mean()), "win_rate": won}
-        return _Rollout(*[np.zeros(0)] * 13, outcomes)
-    stack = [np.stack([np.asarray(c[k]) for c in recorder.calls]) for k in range(8)]
-    tokens, context, enemies, mask_area, mask_route, actions, logp, value = stack
+        return _Rollout(*[np.zeros(0)] * 14, outcomes)
+    stack = [np.stack([np.asarray(c[k]) for c in recorder.calls]) for k in range(9)]
+    tokens, context, enemies, sounds, mask_area, mask_route, actions, logp, value = stack
     blend = np.stack(team)
     return _Rollout(
         tokens,
         context,
         enemies,
+        sounds,
         np.stack([np.asarray(a) for a in recorder.alive]),
         mask_area,
         mask_route,
@@ -504,6 +508,7 @@ class Level2Environment:
                 jnp.zeros((1, 2, token_width(kit_stats=self.env.kit_stats))),
                 jnp.zeros((1, CONTEXT)),
                 jnp.zeros((1, KNOWN_ENEMY_SLOTS, ENEMY_TOKEN)),
+                jnp.zeros((1, SOUND_SLOTS, SOUND_TOKEN)),
             ),
             jnp.ones((1, 2), bool),
             masks,
@@ -638,6 +643,7 @@ class Level2Environment:
             "tokens": roll.tokens.reshape(rows, *roll.tokens.shape[2:]),
             "context": roll.context.reshape(rows, -1),
             "enemies": roll.enemies.reshape(rows, *roll.enemies.shape[2:]),
+            "sounds": roll.sounds.reshape(rows, *roll.sounds.shape[2:]),
             "alive": roll.alive.reshape(rows, -1),
             "mask_area": roll.mask_area.reshape(rows, -1),
             "mask_route": roll.mask_route.reshape(rows, -1),
