@@ -107,7 +107,11 @@ def test_the_simulator_and_the_input_see_the_same_perturbed_stats() -> None:
         assert slots == (min(1, loose) if bool(table.by_round[0]) else expected["spare_magazines"])
         assert float(table.empty[0]) == pytest.approx(expected["reload_empty"], rel=1e-5)
         assert float(table.tactical[0]) == pytest.approx(expected["reload_tactical"], rel=1e-5)
-        assert int(state.gun["clip"][i, 0]) <= expected["magazine"]
+        # A shotgun that loads round by round starts with a round in the chamber above its full tube.
+        weapon = level0weapons.catalogue_weapons()[index]
+        above = bool(table.by_round[0]) and weapon_stats.load()["weapons"][weapon]["class"] == "shotgun"
+        assert int(table.start_rounds[0]) == expected["magazine"] + above
+        assert int(state.gun["clip"][i, 0]) <= expected["magazine"] + above
         assert float(recoil.spread) == pytest.approx(expected["spread"], rel=1e-5)
         assert float(recoil.vertical[1]) == pytest.approx(expected["recoil_vertical_hi"], rel=1e-5)
         assert float(recoil.rest_rate) == pytest.approx(expected["recoil_rest_rate"], rel=1e-5)
