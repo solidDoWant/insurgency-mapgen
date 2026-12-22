@@ -5,12 +5,15 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from mapgen.sim import level2env
 from mapgen.sim.constants import TICK
 from mapgen.sim.jaxbatch import JaxEngagement
+from mapgen.sim.kits import kit_guns
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env, scripted_commander
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from tests.sim.support import with_rays_like_nav
@@ -83,3 +86,24 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_in_the_light(
     # Only the stock bot's bullets climb.
     assert punch[0] == 0.0
     assert punch[1] > 2.0
+
+
+def test_the_aim_of_a_stock_bot_climbs_with_the_gun_in_its_hand() -> None:
+    def climb(guns: tuple[str, str], row: int) -> float:
+        """The aim punch of a bot with these two guns after one round of the gun of catalogue row `row`."""
+        first, second = guns
+        engagement = JaxEngagement(
+            ["rifle"],
+            guns=kit_guns([first]),
+            bullet_weapons=[first],
+            secondaries=kit_guns([second]),
+            secondary_weapons=[second],
+            aim_punch=[True],
+        )
+        own = {name: value[0] for name, value in engagement._punch_state(1, 1).items()}
+        core = {"alive": jnp.ones(1, bool), "shots_fired": jnp.ones(1, jnp.int32), "gun_row": jnp.asarray([row])}
+        return float(engagement._punch(core, own, {}, jax.random.key(0))["aim_punch"][0])
+
+    smg, machine_gun = (climb(("weapon_mp5", "weapon_rpk"), row) for row in (0, 1))
+    assert smg != pytest.approx(machine_gun, rel=0.05)
+    assert climb(("weapon_rpk", "weapon_mp5"), 0) == pytest.approx(machine_gun)

@@ -39,7 +39,7 @@ def _duel(secondaries: list[Gun | None] | None, *, racked: bool = True, primary:
     )
     batch.state["switch_weapon"] = np.zeros((1, 2), bool)
     if racked and secondaries is not None:
-        batch.hook_state[0]["gun_stash_racked"][:] = True
+        batch.hook_state[0]["gun_list_racked"][..., 1] = True
     return batch
 
 
@@ -125,11 +125,11 @@ def test_each_gun_keeps_its_ammunition_across_switches() -> None:
     states = _run(batch, SWITCH_TICK)
     rifle_clip = int(states[-1]["clip"][0])
     assert rifle_clip < 30
-    assert states[-1]["stash_clip"][0] == 10
+    assert states[-1]["list_clip"][0, 1] == 10
     after = _run(batch, 1, switch_at=0)[0]
-    assert after["stash_clip"][0] == rifle_clip
+    assert after["list_clip"][0, 0] == rifle_clip
     assert after["clip"][0] == 10
-    assert after["stash_mags"][0].tolist()[:3] == [30, 30, 30]
+    assert after["list_mags"][0, 0].tolist()[:3] == [30, 30, 30]
 
 
 def test_a_reload_under_way_stops_at_the_switch_and_the_gun_keeps_its_rounds() -> None:
@@ -142,7 +142,7 @@ def test_a_reload_under_way_stops_at_the_switch_and_the_gun_keeps_its_rounds() -
     states += _run(batch, SWITCH_TICK + 1, switch_at=SWITCH_TICK - 1)
     assert states[SWITCH_TICK - 1]["kind"][0] == 2  # an empty reload under way
     assert states[SWITCH_TICK + 1]["kind"][0] == 0
-    assert states[SWITCH_TICK + 1]["stash_clip"][0] == 0
+    assert states[SWITCH_TICK + 1]["list_clip"][0, 0] == 0
 
 
 def test_an_agent_without_a_secondary_cannot_switch() -> None:
@@ -160,8 +160,8 @@ def test_a_respawn_gives_the_primary_in_hand_and_a_full_secondary() -> None:
     batch.state["respawns"][0, 0] += 1
     state = _run(batch, 1, switch_at=-1)[0]
     assert state["kit"][0] == 0
-    assert state["stash_kit"][0] == 2
-    assert state["stash_clip"][0] == 10
+    assert state["list_kit"][0].tolist() == [0, 2, -1]
+    assert state["list_clip"][0, 1] == 10
 
 
 def test_a_gun_not_yet_racked_takes_its_rack_time_when_drawn() -> None:

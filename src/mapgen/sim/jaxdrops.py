@@ -110,16 +110,19 @@ class CarryRules(NamedTuple):
 
     slot: Any  # C: the slot of each gun (`GUN_SLOTS`), -1 for an empty hand
     fits: Any  # C x C: whether the spares carried for the second gun load into the first (`GunTables.fits`)
+    chamber: Any  # C: the clip of the gun counts a round in its chamber (`GunTables.chamber`)
     capacity: Any  # A x 2: the guns that each slot of an agent holds, by its gear; it can be 0 or less
     explosives: Any  # A: the kinds of explosives that an agent can hold
     keeps: Any  # A: the agent drops nothing when it dies
 
 
-def plain_rules(guns: int, agents: int, fits: Any = None) -> CarryRules:
-    """Every gun is a primary, and each slot holds one gun. Without `fits` no two guns share their magazines."""
+def plain_rules(guns: int, agents: int, fits: Any = None, chamber: Any = None) -> CarryRules:
+    """Every gun is a primary, and each slot holds one gun. Without `fits` no two guns share their magazines, and
+    without `chamber` no gun holds a round in its chamber."""
     return CarryRules(
         slot=jnp.full(guns, PRIMARY, jnp.int32),
         fits=jnp.eye(guns, dtype=bool) if fits is None else fits,
+        chamber=jnp.zeros(guns, bool) if chamber is None else chamber,
         capacity=jnp.ones((agents, len(GUN_SLOTS)), jnp.int32),
         explosives=jnp.full(agents, NO_LIMIT, jnp.int32),
         keeps=jnp.zeros(agents, bool),
@@ -205,7 +208,9 @@ def drop_on_death(
     places = rows.shape[1]
     leaves = (died if rules is None else died & ~rules.keeps)[:, None]
     primary = rows >= 0 if rules is None else (rows >= 0) & (rules.slot[jnp.maximum(rows, 0)] == PRIMARY)
-    guns = leaves & primary & (clips > 0)
+    # The game counts the magazine alone, and `clip` the round in the chamber too.
+    chambered = 0 if rules is None else rules.chamber[jnp.maximum(rows, 0)].astype(jnp.int32)
+    guns = leaves & primary & (clips > chambered)
     # One block of rows for each agent, its guns first.
     at = jnp.repeat(positions, places + kinds, axis=0).reshape(agents, places + kinds, 3)
     kind = jnp.broadcast_to(jnp.arange(kinds, dtype=jnp.int32), held.shape)

@@ -26,6 +26,9 @@ from mapgen.sim.level1env import Level1Env
 from mapgen.sim.settings import ROUND_SERVER
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.test_kit_reports import _env as level2_env
+from tests.sim.test_kit_table import NOTHING, RIFLE, SHOTGUN
+from tests.sim.test_kit_table import _batch as kit_batch
+from tests.sim.test_kit_table import _table as kit_table
 from tests.sim.test_level1_combat import MANY
 from tests.sim.test_level1_combat import _env as level1_env
 
@@ -162,6 +165,10 @@ def _level2() -> JaxBatch:
     return batch
 
 
+def _kits() -> JaxBatch:
+    return kit_batch(kit_table([[NOTHING, NOTHING], [RIFLE, SHOTGUN]]))
+
+
 # What a loop may close over without a word in the key, each with the reason.
 ALLOWED: dict[str, str] = {
     "BulletHits.pair_shooter": "follows from the pellet slots",
@@ -173,6 +180,7 @@ ALLOWED: dict[str, str] = {
     "JaxBatch.smoke_life_ticks": "the explosives set it from a value of their key",
     "JaxBatch.smoke_radius": "the explosives set it from a value of their key",
     "JaxEngagement.count_rounds": "the counts are entries of the state, whose names are in the key",
+    "JaxExplosives.kinds": "follows from the features, which are in the key",
     "JaxPolicies._lights": "the lights are entries of the state, whose names are in the key",
     "JaxPolicies._tree": "the state of the policy functions, which are in the key",
     "JaxPolicies.teams": "the teams of the policy functions, which are in the key",
@@ -182,6 +190,6 @@ ALLOWED: dict[str, str] = {
 }
 
 
-@pytest.mark.parametrize("build", [_all_hooks, _level1, _level2])
+@pytest.mark.parametrize("build", [_all_hooks, _kits, _level1, _level2])
 def test_all_that_a_loop_closes_over_is_an_input_or_in_its_key(build: Callable[[], JaxBatch]) -> None:
     assert sorted(_closed_over(build()) - ALLOWED.keys()) == []

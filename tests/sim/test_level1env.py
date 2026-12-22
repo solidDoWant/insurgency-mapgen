@@ -230,7 +230,7 @@ def test_a_bot_with_a_class_kit_secondary_can_switch_to_it_in_the_level_one_env(
     target = max(a.id for a in env.sim_map.areas)
     before = _gun_state(env)
     # Every learner and opponent carries a second gun.
-    assert (before["stash_kit"] >= 0).all()
+    assert ((before["list_kit"] >= 0).sum(axis=-1) == 2).all()
     rounds = env.config.rounds
     orders = jax.tree.map(lambda x: jnp.broadcast_to(x, (rounds, *x.shape)), no_action(env.learners, heads=True).orders)
     asked = np.zeros((rounds, env.learners), bool)
@@ -242,12 +242,12 @@ def test_a_bot_with_a_class_kit_secondary_can_switch_to_it_in_the_level_one_env(
     )
     after = _gun_state(env)
     first = np.flatnonzero(env.batch.team == LEARNER_TEAM)[0]
-    assert (after["kit"][:, first] == before["stash_kit"][:, first]).all()
-    assert (after["stash_kit"][:, first] == before["kit"][:, first]).all()
+    assert (after["kit"][:, first] == before["list_kit"][:, first, 1]).all()
+    assert (after["list_kit"][:, first, 0] == before["kit"][:, first]).all()
 
 
 def test_the_second_gun_is_off_by_default_and_needs_combat() -> None:
-    assert all("gun_stash_kit" not in s for s in _env(1).batch.hook_state)
+    assert all("gun_list_kit" not in s for s in _env(1).batch.hook_state)
     with pytest.raises(Level1EnvError, match="second gun"):
         _config(1, secondary_gun=True, combat=False)
 
@@ -257,4 +257,4 @@ def test_a_second_gun_without_theater_damage_rows_is_refused_by_name(monkeypatch
     with pytest.raises(Level1EnvError, match="penetration rows of weapon_m9"):
         _env(1, secondary_gun=True)
     stand_in_secondary(monkeypatch)
-    assert any("gun_stash_kit" in s for s in _env(1, secondary_gun=True).batch.hook_state)
+    assert any("gun_list_kit" in s for s in _env(1, secondary_gun=True).batch.hook_state)

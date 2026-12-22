@@ -283,17 +283,17 @@ def test_the_shared_engagement_reloads_the_real_guns_with_the_chambered_round() 
 def test_a_shotgun_has_its_chambered_round_at_the_start_after_a_respawn_and_as_the_second_gun() -> None:
     batch = _batch(["weapon_m590", "weapon_m4a1"], "weapon_toz")
     assert _own(batch)["clip"].tolist() == [9, 30]
-    assert _own(batch)["stash_clip"].tolist() == [7, 7]
+    assert _own(batch)["list_clip"][:, 1].tolist() == [7, 7]
     own = batch.hook_state[0]
     own["gun_clip"][0] = own["gun_estimate"][0] = 1
-    own["gun_stash_clip"][0] = 1
+    own["gun_list_clip"][0, :, 1] = 1
     batch.state["respawns"][0] += 1  # died and came back since the last tick
     batch.step()
     after = _own(batch)
     assert after["clip"].tolist() == [9, 30]
     assert after["estimate"].tolist() == [9.0, 30.0]
-    assert after["stash_clip"].tolist() == [7, 7]
-    assert after["stash_estimate"].tolist() == [7.0, 7.0]
+    assert after["list_clip"][:, 1].tolist() == [7, 7]
+    assert after["list_estimate"][:, 1].tolist() == [7.0, 7.0]
 
 
 def test_the_level_0_environment_plays_the_measured_reload() -> None:

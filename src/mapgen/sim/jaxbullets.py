@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, Final
 
 import jax
@@ -37,13 +38,23 @@ DEFAULT_AIM: Final = "chest"
 MAX_BODIES: Final = 4
 
 
+@dataclass(frozen=True)
+class BulletRows:
+    """What the rounds of each gun of a catalogue do, one row for each gun."""
+
+    damage: bullet_hits.DamageTable
+    pierce: bullet_pierce.PierceTable
+    suppression: tuple[float, ...]
+
+
 class BulletHits:
     """Device tables for one batch: the hit-group map of `theater` and the damage of each agent's weapon.
 
     `weapons` names each agent's weapon (``weapon_m4a1``); `cycles` is each agent's gun cycle (seconds),
     which bounds the rounds of one tick. `aim_spread` is the aim error knob (degrees), one per agent.
     `spare_weapons` and `spare_cycles` name more guns the agents can hold (a second gun): their damage rows come
-    after the agents' own, and `tick` takes the row each shooter's gun in hand has (``weapon_rows``)."""
+    after the agents' own, and `tick` takes the row each shooter's gun in hand has (``weapon_rows``). `rows` gives
+    the values of a whole gun catalogue instead (drawn kits); then every `tick` needs ``weapon_rows``."""
 
     def __init__(
         self,
@@ -56,6 +67,7 @@ class BulletHits:
         spare_weapons: Sequence[str] = (),
         spare_cycles: Sequence[float] = (),
         pellet_slots: Sequence[int] | None = None,
+        rows: BulletRows | None = None,
     ) -> None:
         if len(spare_weapons) != len(spare_cycles):
             raise ValueError("each spare weapon needs its cycle")
@@ -68,10 +80,10 @@ class BulletHits:
         self.pellet_slots = tuple(slots)
         self.pair_pellet = np.concatenate([np.arange(n) for n in slots]) if slots else np.zeros(0, np.int64)
         self.first_pair = np.cumsum([0, *slots[:-1]]).astype(np.int64)
-        rows = [*weapons, *spare_weapons]
-        self.weapons = tuple(rows)  # the weapon of each damage row
+        names = [*weapons, *spare_weapons]
+        self.weapons = tuple(names)  # the weapon of each damage row; the guns of `rows` have no name here
         hit_map = bullet_hits.committed_map(theater)
-        table = bullet_hits.damage_table(rows, theater)
+        table = bullet_hits.damage_table(names, theater) if rows is None else rows.damage
         f = jnp.float32
         self.cells = jnp.asarray(hit_map.cells)
         self.left, self.bottom, self.step = hit_map.left, hit_map.bottom, hit_map.step
@@ -93,10 +105,10 @@ class BulletHits:
         # The suppression switch: the eye of each stance is the middle of its head group, as the hit map has it.
         self.suppression: jaxsuppression.Suppression | None = None
         if suppression:
-            self.suppression = jaxsuppression.Suppression(rows, theater)
+            self.suppression = jaxsuppression.Suppression(names, theater, None if rows is None else rows.suppression)
             self.eyes = jnp.asarray([hit_map.middle(stance, "head") for stance in bullet_hits.STANCES], f)
         # A round goes on through the bodies it hits (`mapgen.sim.bullet_pierce`).
-        pierce = bullet_pierce.pierce_table(rows, theater)
+        pierce = bullet_pierce.pierce_table(names, theater) if rows is None else rows.pierce
         self.pierce = {k: jnp.asarray(getattr(pierce, k), f) for k in ("power_x", "power_y", "scale_x", "scale_y")}
         spreads = [AIM_ERROR_DEG] * len(weapons) if aim_spread is None else list(aim_spread)
         self.aim_spread = jnp.asarray(spreads, f)
@@ -446,4 +458,4 @@ def _punch_of(agents: int, victim: Any, group: Any, damage: Any) -> Any:
     return jnp.where(most >= 0.0, most, jnp.nan)
 
 
-__all__ = ["DEFAULT_AIM", "STREAM", "BulletHits"]
+__all__ = ["DEFAULT_AIM", "STREAM", "BulletHits", "BulletRows"]

@@ -53,11 +53,16 @@ def _micro_map(*, wall: bool) -> SimMap:
     )
 
 
-def _batch(*, wall: bool = False, time_limit: float = 40.0) -> JaxBatch:
+def _batch(*, wall: bool = False, time_limit: float = 40.0, spawn_drops: bool = False) -> JaxBatch:
     """Agent 0 (a rifle) at the centre of area 1 and agent 1 (a pistol) at the centre of area 2; nobody shoots."""
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((2,),))]
     engagement = JaxEngagement(
-        ["rifle", "rifle"], reactions=[0.1, 0.1], rate_scales=[0.0, 0.0], guns=[RIFLE, PISTOL], drops=True
+        ["rifle", "rifle"],
+        reactions=[0.1, 0.1],
+        rate_scales=[0.0, 0.0],
+        guns=[RIFLE, PISTOL],
+        drops=True,
+        spawn_drops=spawn_drops,
     )
     batch = JaxBatch(
         _micro_map(wall=wall),
@@ -115,6 +120,17 @@ def test_a_dead_bots_gun_lies_at_its_death_position() -> None:
     assert int(items["gun"][guns[0]]) == 1
     assert loaded > 0
     assert int(items["rounds"][guns[0]]) == loaded
+
+
+@pytest.mark.parametrize("spawn_drops", [False, True])
+def test_an_attacker_that_dies_in_its_own_spawn_zone_leaves_its_gun_only_when_the_zones_do_not_count(
+    spawn_drops: bool,
+) -> None:
+    batch = _batch(spawn_drops=spawn_drops)
+    # Area 1 is the attackers' spawn zone.
+    batch.state["alive"][0, 0] = False
+    batch.step()
+    assert (_items(batch)["kind"] == FIREARM).any() == spawn_drops
 
 
 def test_a_bot_that_aims_at_the_gun_and_presses_use_ends_up_holding_it() -> None:

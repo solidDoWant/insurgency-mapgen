@@ -1359,6 +1359,10 @@ class Level1Env:
         self.episode = episode or sample_episode(config, seed, len(agents))
         # Every bot moves through the motor: the learners under their level 0 when one is plugged in, every other
         # bot under the scripted level 0 along the walk its policy chose.
+        weapons = attacker_weapons(len(agents))
+        self._weapons = weapons
+        seconds = [secondary_of(w) for w in weapons] if config.secondary_gun else None
+        _check_secondary_damage(seconds)
         self._level0_hook: Level0Hook | None = None
         if level0 is not None:
             self._level0_hook = Level0Hook(
@@ -1374,7 +1378,7 @@ class Level1Env:
                 switches=level0.switches,
                 slides=features.slide,
                 pickups=config.contract,
-                own_weapons=attacker_weapons(self.learners),
+                gun_catalogue=[*weapons, *(w for w in seconds or () if w is not None)],
             )
             hooks: list[Any] = [self._level0_hook]
         else:
@@ -1424,8 +1428,6 @@ class Level1Env:
                 spawn_areas=not features.respawns,
             )
             hooks.append(self._explosives)
-        weapons = attacker_weapons(len(agents))
-        self._weapons = weapons
         # Both sides carry the security kits' guns, so they wear the security vest.
         vests = [SECURITY_VEST] * len(weapons)
         guns = kit_guns(weapons, vests=vests) if config.combat else None
@@ -1457,8 +1459,6 @@ class Level1Env:
         )
         reactions = [k.reaction_time for k in self.episode.knobs[: self.learners]]
         reactions += [k.reaction_time for k in self.episode.knobs[self.learners : len(agents)]]
-        seconds = [secondary_of(w) for w in weapons] if config.secondary_gun else None
-        _check_secondary_damage(seconds)
         self._engagement = JaxEngagement(
             ["rifle"] * len(agents),
             reactions=reactions,
@@ -1471,6 +1471,8 @@ class Level1Env:
             team_kill_credit=config.combat,
             count_rounds=level0 is not None,
             drops=drops,
+            # The respawn stage makes every area a spawn zone, only to say where the bots may appear.
+            spawn_drops=features.respawns,
             armour_rounds=None if self.armour_class is None else np.asarray(ARMOUR_FACTORS)[self.armour_class],
         )
         hooks.append(self._engagement)
@@ -3454,7 +3456,7 @@ class Level1Env:
         if not self.config.secondary_gun:
             return np.zeros((self.config.rounds, len(players)), bool)
         gun = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
-        return np.asarray(gun["gun_stash_kit"])[:, players] >= 0
+        return (np.asarray(gun["gun_list_kit"])[:, players] >= 0).sum(axis=-1) > 1
 
     def gun_choices(self, team: int = LEARNER_TEAM) -> dict[str, Any]:
         """The `gun_modes`, `has_bipod` and `own_bipod_down` of `OwnState` for the players of `team`. Only a level 0
@@ -3474,9 +3476,7 @@ class Level1Env:
             modes[..., 2] = ((np.asarray(tables.burst_rounds) > 0) & ~np.asarray(tables.burst_only))[kit]
             stance = hook.learners_now(self.batch.hook_state[0])["motor"].bipod_stance
             if stance is not None and hook.recoil_tables is not None:
-                held = np.broadcast_to(np.asarray(hook.recoil_tables.has_bipod), shape)
-                if "secondary_active" in self.batch.state:
-                    held = held & ~np.asarray(self.batch.state["secondary_active"])[:, players]
+                held = np.asarray(hook.recoil_tables.has_bipod)[kit]
                 down = np.asarray(stance) >= 0
         return {
             "gun_modes": to_device(modes),

@@ -170,11 +170,16 @@ def with_vest(gun: Gun, weapon: str, vest: str | None, slots: Mapping[str, Any] 
     extra count is in magazines, and in tubes for a gun with loose rounds. `slots` is the slot table to read
     (`mapgen.sim.weapon_slots`); a vest that is not in it adds nothing."""
     slots = weapon_slots.load() if slots is None else slots
-    if vest is None or gun.spares is None or vest not in slots["gear"]:
+    if vest is None or vest not in slots["gear"]:
         return gun
-    extra = weapon_slots.extra_ammo(slots, [vest], weapon) * (max(gun.magazine or 1, 1) if gun.round_by_round else 1)
-    if not extra:
+    return with_extra(gun, weapon, weapon_slots.extra_ammo(slots, [vest], weapon))
+
+
+def with_extra(gun: Gun, weapon: str, count: int) -> Gun:
+    """`gun` with `count` more magazines, or tubes for a gun with loose rounds, up to the carry limit of `weapon`."""
+    if gun.spares is None or not count:
         return gun
+    extra = count * (max(gun.magazine or 1, 1) if gun.round_by_round else 1)
     limit = guns.carry_limit(weapon)
     spares = gun.spares + extra
     return replace(gun, spares=spares if limit is None else min(spares, max(limit, gun.spares)))
@@ -297,5 +302,6 @@ __all__ = [
     "secondary_guns",
     "spares_differences",
     "stand_ins",
+    "with_extra",
     "with_vest",
 ]
