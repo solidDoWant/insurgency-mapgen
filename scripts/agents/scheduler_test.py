@@ -2073,6 +2073,33 @@ class SchedulerTest(unittest.TestCase):
                     signal.signal(sig, handler)
             self.assertTrue(self.sched.prechecks_stopped)
 
+    def run_once(self, precheck):
+        self.sched.precheck_failures = precheck
+        self.sched.poll = lambda: self.end_workers(1)
+        old = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)}
+        try:
+            return self.sched.run(once=True)
+        finally:
+            for sig, handler in old.items():
+                signal.signal(sig, handler)
+
+    def test_once_waits_for_the_precheck_it_started(self):
+        self.assertEqual(self.run_once(lambda run: time.sleep(0.5) or []), 0)
+        self.assertEqual(self.sched.state["running"], {})
+        self.assertEqual(self.sched.state["sessions"]["worker:0"]["handoff"]["state"], "pr-ready")
+
+    def test_a_signal_ends_the_wait_of_once(self):
+        go = threading.Event()
+        self.addCleanup(go.set)
+
+        def precheck(run):
+            os.kill(os.getpid(), signal.SIGTERM)
+            go.wait(20)
+            return []
+
+        self.assertEqual(self.run_once(precheck), 128 + signal.SIGTERM)
+        self.assertIn("j0", self.sched.state["running"])
+
     def make_worktree(self, recipe):
         wt = Path(self.tmp.name) / "wt"
         wt.mkdir()

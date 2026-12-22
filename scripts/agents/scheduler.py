@@ -3397,7 +3397,7 @@ class Scheduler:
                     while self.prechecks and not self.dry_run and not stop["flag"]:
                         time.sleep(0.2)
                         self.reap()
-                    return 0
+                    return 128 + stop["flag"] if stop["flag"] else 0
                 if (self.pm / "STOP").exists() and not self.state["running"]:
                     self.event("stop")
                     return 0
