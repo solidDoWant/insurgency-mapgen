@@ -344,16 +344,10 @@ The rule's switch is off in the final configuration of the level (`SWITCHED_OFF`
 - `c4.times`, level2: open: no stage plays the C4 and the IED yet
 - `c4.trigger`, level1: open: no stage plays the C4 and the IED yet
 - `c4.trigger`, level2: open: no stage plays the C4 and the IED yet
-- `ladder.mount_dismount`, level2: open: the level-2 maps are loaded without their ladders
-- `move.jump`, level0: open: the exam of the jump and the jumps of levels 1 and 2
-- `stance.lean.moving`, level0: open: a level-0 stage turns it on
-- `stance.lean.offset`, level0: open: a level-0 stage turns it on
-- `stance.lean.refused`, level0: open: a level-0 stage turns it on
-- `stance.lean.time`, level0: open: a level-0 stage turns it on
+- `move.jump`, level0: open: `stages` turns the jump on with the stage and the exam of the jump
 - `stance.slide`, level0: open: a level-0 stage turns it on
 - `w23.launcher_switch`, level0: open: rockets and grenade launchers
 - `w24.aimed_zoom`, level1: decided: it zooms with every sight, and only magnified optics zoom
-- `w47.armed_grenade_at_death`, level2: open: the time of the fuse at level 2
 - `w55.launcher_level0`, level0: open: rockets and grenade launchers
 
 ## Where the guard disagrees
