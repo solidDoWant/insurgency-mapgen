@@ -87,7 +87,6 @@ from mapgen.sim.jaxmotor import (
     STAND_EYE_HEIGHT,
     IntentArrays,
     MotorState,
-    aimed_body_yaw,
     body_stance,
     body_yaw,
     clamp_view,
@@ -1339,12 +1338,6 @@ class Level0Hook:
         shot, head = jax.vmap(leaned_points)(moved)
         head_from = positions.at[p].set(head)
         view = core["view"].at[p].set(jnp.stack([moved.yaw, moved.pitch], axis=-1))
-        # A learner turns its own view, so its body is where it looks, unless it is prone.
-        # A new life has no body direction from the old one.
-        faced = jnp.where(core["respawned"][p], jnp.nan, core["body_yaw"][p])
-        faces = jnp.where(
-            jnp.arange(p.shape[0]) < count, aimed_body_yaw(moved), jax.vmap(body_yaw)(moved, motors, faced)
-        )
         core = {
             **self._land(core, landed, live),
             "positions": positions.at[p].set(climbed),
@@ -1353,7 +1346,7 @@ class Level0Hook:
             "fire_hold": hold,
             "view": view,
             "kick_ahead": ahead,
-            "body_yaw": core["body_yaw"].at[p].set(faces),
+            "body_yaw": core["body_yaw"].at[p].set(body_yaw(moved)),
             "shot_error": core["shot_error"].at[p].set(self._shot_error(moved, intents, count)),
             "crouched": core["crouched"].at[p].set(crouched & live),
             "prone": core["prone"].at[p].set((body == STANCES.index("prone")) & live),

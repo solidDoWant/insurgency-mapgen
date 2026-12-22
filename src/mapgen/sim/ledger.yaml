@@ -52,7 +52,7 @@ rows:
   - id: move.speed.side_back
     rule: A step to the side or backward is slower than a step forward, by a fraction of the speed.
     source: measured
-    value: "Side 0.60 and back 0.65 in every stance. The move is cut to the stance top speed first. If the part along the view points back, it is scaled by 0.65. The part across the view is scaled by 0.6. Run: 170 forward, 102 side, 110.5 back. Only a bot with an aim target or a view change gets the fractions. A scripted bot that looks at an enemy gets them at every level. A scripted walker with no view owner keeps full speed, so the simulator differs from the game for it. Peek, pie corner and strafe moves get no fractions."
+    value: "Side 0.60 and back 0.65 in every stance. The move is cut to the stance top speed first. If the part along the view points back, it is scaled by 0.65. The part across the view is scaled by 0.6. Run: 170 forward, 102 side, 110.5 back. Only a bot with an aim target or a view change gets the fractions. A scripted bot that looks at an enemy gets them at every level. A scripted walker with nothing to aim at turns its view toward its way (row `view.along_way`) and keeps full speed while it turns, so the simulator differs from the game for those ticks. Peek, pie corner and strafe moves get no fractions."
     implemented_at: [mapgen.sim.jaxmotor.view_relative_step]
     engine_check: tests/sim/test_motor_side_back_speed.py::test_straight_forward_side_and_back_walk_at_the_measured_speeds
     parity_case: side_walk_distance
@@ -578,10 +578,19 @@ rows:
     parity_case: none
     used_by: [level1]
     owner: "#50: signed as a model choice"
+  - id: view.along_way
+    rule: A scripted bot that walks with no enemy and no remembered point to look at looks level along its way. It keeps its view while it stands.
+    source: engine
+    value: "Source: `CINSPathFollower::Update` in the server library calls `CINSBotLocomotion::FaceTowards` in every update with a point further along the path, at the lowest priority, so any other thing to look at comes first. The simulator turns toward the point the bot walks to, within the turn limit of its state, without a reaction time (a choice: the game picks a point a set distance along the path). Nearer than 8 units to the point the bot keeps its view (`LOOK_AHEAD_MIN`, a choice). A bot whose view a network or an order turns has no such rule."
+    implemented_at: [mapgen.sim.jaxmotor.motor_step]
+    engine_check: none
+    parity_case: walkers_view
+    used_by: [level0, level1, level2]
+    owner: "#4205"
   - id: sight.enemy_fov
     rule: A bot sees another player only inside its view cone. The cone is narrower while its gun fires.
     source: engine
-    value: "The cone is 90 degrees wide in an attack and 150 degrees at rest, to both sides of the view that level 0 turns. Height does not count. Source: the cvars `bot_vis_fov_attack_base` and `bot_vis_fov_idle_base` in the game library. The game has factors for easy (0.95), hard (1.05) and impossible (1.1). Our servers set difficulty 1, which is taken to be normal: it has no factor. In the game the narrow cone holds while `CINSWeapon::IsAttacking` is true: from a shot until a time that the weapon keeps, taken to be that of its next possible shot (static read; the name of that field is not confirmed). Here it holds in the tick after a shot, so a slow gun gets the wide cone back sooner than in the game. A bot that no motor drives looks to all sides. Level 0 plays no cone: its target comes from the order. A scripted bot starts a life with its view to the side of its living enemies (a choice of the model: a spawn point faces the map). Where it turns with nobody in sight is row `sight.turns`."
+    value: "The cone is 90 degrees wide in an attack and 150 degrees at rest, to both sides of the view that level 0 turns. Height does not count. Source: the cvars `bot_vis_fov_attack_base` and `bot_vis_fov_idle_base` in the game library. The game has factors for easy (0.95), hard (1.05) and impossible (1.1). Our servers set difficulty 1, which is taken to be normal: it has no factor. In the game the narrow cone holds while `CINSWeapon::IsAttacking` is true: from a shot until a time that the weapon keeps, taken to be that of its next possible shot (static read; the name of that field is not confirmed). Here it holds in the tick after a shot, so a slow gun gets the wide cone back sooner than in the game. A bot that no motor drives looks to all sides. Level 0 plays no cone: its target comes from the order. A scripted bot starts a life with its view to the side of its living enemies (a choice of the model: a spawn point faces the map). Where it turns with nobody in sight is row `sight.turns`, and after that it looks along its way (row `view.along_way`)."
     implemented_at: [mapgen.sim.jaxbatch.JaxBatch._sight]
     engine_check: tests/sim/test_view_cone.py::test_the_cones_are_the_ones_read_from_the_game
     parity_case: view_cone
@@ -1379,7 +1388,7 @@ rows:
   - id: w27.hit_silhouette
     rule: "View, aim error and spread must land on a cell of the target's hit-group silhouette for a hit, also where no damage is asked for. The same cell sets the damage. A shooter within 45 degrees of the front or the back of the target's body meets the measured front view. Any other shooter meets the side view."
     source: measured
-    value: "The map is measured shot by shot on the player model, for each stance. Level 0 and levels 1 and 2 (same disc spread and pellets). Every round of a step lands, not one for each step. No shooter that stands for a puppet has an aim punch on its bullets (row `w8.recoil_aim_punch`). The bullets of a simulated stock bot follow it. The left and the right side share one map. The body faces the view, or the way a prone bot lies. The view of a scripted bot without an aim does not turn along its path. So from the second step without an aim, its body faces its way while it walks, and stays as it is while it stands."
+    value: "The map is measured shot by shot on the player model, for each stance. Level 0 and levels 1 and 2 (same disc spread and pellets). Every round of a step lands, not one for each step. No shooter that stands for a puppet has an aim punch on its bullets (row `w8.recoil_aim_punch`). The bullets of a simulated stock bot follow it. The left and the right side share one map. The body faces the view, or the way a prone bot lies. A scripted bot that walks without an aim turns its view, and so its body, along its way (row `view.along_way`)."
     implemented_at: [mapgen.sim.bullet_hits.seen_view, mapgen.sim.jaxmotor.landing_damage, mapgen.sim.jaxbullets.BulletHits]
     engine_check: tests/sim/test_bullet_hits.py::test_a_round_at_the_leg_of_a_prone_target_seen_from_its_side_takes_what_the_engine_measured
     parity_case: shot_damage_from_the_side

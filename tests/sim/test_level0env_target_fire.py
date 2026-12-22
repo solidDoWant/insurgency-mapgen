@@ -145,32 +145,31 @@ def test_each_bots_rounds_land_on_the_side_the_other_shows() -> None:
         seen.clear()
         motion = level0env._motor_phase(one, action)
         level0env._met(one, motion, motion.learner, motion.target)
-        return *seen["facing"], motion.learner.yaw
+        return *seen["facing"], motion.learner.yaw, motion.target.yaw
 
     land_rounds = level0env.land_rounds
-    yaws, body = np.linspace(-170.0, 170.0, BATCH, dtype=np.float32), np.linspace(10.0, 170.0, BATCH, dtype=np.float32)
-    # Half of the targets have made no step yet.
-    body[::2] = np.nan
-    motors = state.motors._replace(yaw=state.motors.yaw.at[:, LEARNER].set(yaws).at[:, TARGET].set(5.0))
-    # The targets stand and aim at nothing.
+    yaws = np.linspace(-170.0, 170.0, BATCH, dtype=np.float32)
+    theirs = np.linspace(10.0, 170.0, BATCH, dtype=np.float32)
+    motors = state.motors._replace(yaw=state.motors.yaw.at[:, LEARNER].set(yaws).at[:, TARGET].set(theirs))
+    # The targets stand and aim at nothing, so they keep their views.
     here = motors.position[:, TARGET][:, None]
     state = state._replace(
         motors=motors,
-        target_body=jnp.asarray(body),
         target_route=jnp.broadcast_to(here, state.target_route.shape),
         target_sees=jnp.zeros(BATCH, bool),
     )
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(level0env, "land_rounds", spy)
         play = jax.vmap(facings, in_axes=(level0env.EPISODE_AXES, 0))
-        target, learner, looks = play(state, idle_intents(BATCH))
-    # The learner's body is where the motor leaves its view. The target's stays as it was, at first where it looks.
+        target, learner, looks, target_looks = play(state, idle_intents(BATCH))
+    # The body of each is where the motor leaves its view.
     np.testing.assert_array_equal(np.asarray(learner), np.asarray(looks))
     np.testing.assert_allclose(np.cos(np.radians(np.asarray(looks) - yaws)), 1.0, atol=1e-5)
-    np.testing.assert_allclose(np.asarray(target), np.where(np.isnan(body), 5.0, body))
+    np.testing.assert_array_equal(np.asarray(target), np.asarray(target_looks))
+    np.testing.assert_allclose(np.cos(np.radians(np.asarray(target_looks) - theirs)), 1.0, atol=1e-5)
 
 
-def test_a_target_that_loses_the_learner_keeps_its_body_where_it_looks() -> None:
+def test_a_target_that_loses_the_learner_looks_along_its_way_or_keeps_its_view() -> None:
     state, _ = level0env.reset(jax.random.key(3), replace(CONFIG, target_health=True))
     # No target sees the learner any more. Half of them aimed at it until now, and half of them stand.
     aimed, stands = np.arange(BATCH) % 2 == 1, np.arange(BATCH) % 4 < 2
@@ -186,17 +185,15 @@ def test_a_target_that_loses_the_learner_keeps_its_body_where_it_looks() -> None
         target_route=jnp.asarray(route),
         target_next=jnp.ones_like(state.target_next),
         target_styles=jnp.zeros_like(state.target_styles),
-        target_body=jnp.full(BATCH, 45.0),
         target_sees=jnp.zeros(BATCH, bool),
     )
     after = level0env.step(state, idle_intents(BATCH)).state
     stood = (np.asarray(after.motors.position)[:, TARGET, :2] == here[:, :2]).all(axis=1)
-    assert (stood & ~aimed).any()
-    assert (~stood & ~aimed).any()
-    assert (stood & aimed).any()
-    assert (~stood & aimed).any()
-    way = np.asarray(after.motors.heading)[:, TARGET]
-    path = np.degrees(np.arctan2(way[:, 1], way[:, 0]))
-    np.testing.assert_allclose(
-        np.asarray(after.target_body), np.where(aimed, 90.0, np.where(stood, 45.0, path)), atol=1e-3
-    )
+    for aims in (aimed, ~aimed):
+        assert (stood & aims).any()
+        assert (~stood & aims).any()
+    yaw = np.asarray(after.motors.yaw)[:, TARGET]
+    np.testing.assert_allclose(yaw[stood], 90.0, atol=1e-3)
+    # Their way is the x axis, so they turn down from 90 degrees.
+    assert (yaw[~stood] < 89.0).all()
+    assert (yaw[~stood] > -1.0).all()

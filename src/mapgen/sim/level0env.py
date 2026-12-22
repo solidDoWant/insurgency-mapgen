@@ -97,7 +97,6 @@ from mapgen.sim.jaxmotor import (
     STAND_EYE_HEIGHT,
     IntentArrays,
     MotorState,
-    aimed_body_yaw,
     body_stance,
     body_yaw,
     clamp_view,
@@ -953,7 +952,6 @@ class Level0State(NamedTuple):
     sight_origin: Any  # 4: the corner, the bottom and the cell size of the episode's map's sight field
     has_hull: Any  # the episode's map has a field: the hull moves against the mesh, else on the nav ground
     has_target: Any  # the episode has a target (else it is parked, unseen and unhittable)
-    target_body: Any  # the yaw (degrees) the target's body faces (`jaxmotor.body_yaw`), NaN before the first step
     ray_dist: Any  # N: the ring's last values (`mapgen.sim.rays`), N = 0 without a ring
     ray_floor: Any  # N
     ray_low: Any  # N
@@ -3173,15 +3171,14 @@ def _met(state: Level0State, motion: _Motion, learner: MotorState, target: Motor
     before that, towards the place that they knew."""
     model = _episode_hits(state)
     if model is not None:
-        before = jax.tree.map(lambda a: a[TARGET], state.motors)
-        model = model._replace(facing=body_yaw(target, before, state.target_body))
+        model = model._replace(facing=body_yaw(target))
     met, landing = land_rounds(
         learner, learner.landing, target.position, model, _melee_of(state), **_through(state, model)
     )
     learner = learner._replace(fired=learner.fired & met, landing=landing)
     theirs = None
     if state.target_gun is not None:
-        theirs = _target_hits(state, body_stance(learner, motion.applied.crouch), aimed_body_yaw(learner))
+        theirs = _target_hits(state, body_stance(learner, motion.applied.crouch), body_yaw(learner))
     met, landing = land_rounds(target, target.landing, learner.position, theirs, **_through(state, theirs))
     return learner, target._replace(fired=target.fired & met, landing=landing)
 
@@ -4014,7 +4011,6 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
         loadout_weapon=state.loadout_weapon if state.guns_ammo is None else state.guns_vectors[gun["kit"][0]],
         target_health=target_health,
         has_target=has_target,
-        target_body=body_yaw(target, jax.tree.map(lambda a: a[TARGET], state.motors), state.target_body),
         target_gun=None if enemy is None else enemy.gun,
         # A gun that reaches no distance is a passive target's (`passive_target`).
         target_sees=None
@@ -4936,7 +4932,6 @@ def _draw(
         sight_origin=t.sight_origin[map_id],
         has_hull=has_hull[map_id],
         has_target=jnp.full(batch, config.with_target, jnp.bool_),
-        target_body=jnp.full(batch, jnp.nan, jnp.float32),
         ray_dist=jnp.zeros((batch, config.rays), jnp.float32),
         ray_floor=jnp.zeros((batch, config.rays), jnp.float32),
         ray_low=jnp.zeros((batch, config.rays), jnp.float32),

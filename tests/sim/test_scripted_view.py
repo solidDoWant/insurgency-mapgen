@@ -61,8 +61,10 @@ def test_a_scripted_bot_with_nobody_in_sight_turns_to_where_it_last_saw_an_enemy
     alive[:, team == LEARNER_TEAM] = False
     x, y, z = (float(v) for v in np.asarray(batch.state["positions"])[0, bot])
     for _ in range(20):
-        # Nobody is left to see. The bot saw an enemy behind its back.
+        # Nobody is left to see. The bot saw an enemy behind its back, and has no enemy of the first step to turn to.
         batch.state["alive"] = alive.copy()
+        for name in ("turn_until", "turn_enemy"):
+            batch.state[name] = np.full_like(np.asarray(batch.state[name]), -1)
         _forget(env)
         _look(env, bot, enemy, (x, y + 500.0, z), tick=batch.tick)
         batch.step()

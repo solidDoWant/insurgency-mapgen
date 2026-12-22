@@ -377,7 +377,7 @@ def test_a_prone_bot_that_lies_still_turns_its_view_only_near_its_body() -> None
         # The way back is not slowed.
         assert float(turn(end, side * -4.0, 1, 400).yaw) == pytest.approx(float(end.yaw) - side * 4.0, abs=1e-3)
         # The body stays where it lies, so a shooter sees another side of it.
-        assert float(jaxmotor.aimed_body_yaw(end)) == pytest.approx(30.0)
+        assert float(jaxmotor.body_yaw(end)) == pytest.approx(30.0)
     # A crawl turns the body with the view, so nothing holds the view.
     ask = {"has_move_point": jnp.bool_(True), "move_point": jnp.asarray(FAR, jnp.float32)}
     crawling = turn(lying, 2.0, 60, 200, **ask)
