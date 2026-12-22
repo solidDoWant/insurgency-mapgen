@@ -18,6 +18,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim.jaxbatch import peek
+
 # The kinds of sound, by column. The hook state of a kind is `area_KIND.TEAM`; a kind without one has no amount.
 SOUND_KINDS: Final = ("fire", "pass", "step")
 # The areas a commander hears of at once.
@@ -62,7 +64,7 @@ def team_sounds(hook: Mapping[str, Any], team: int, centers: Any) -> AllAreas:
     """What the bots of `team` hear now, copied from the hook state of `JaxPolicies`. It picks no areas yet: that takes
     much longer than the copy, and a commander asks for one tick of each decision only."""
     names = [f"area_{kind}.{team}" for kind in SOUND_KINDS]
-    return AllAreas(tuple(np.array(hook[n], np.float32) if n in hook else None for n in names), centers)
+    return AllAreas(tuple(np.array(peek(hook, n), np.float32) if n in hook else None for n in names), centers)
 
 
 @dataclass

@@ -132,7 +132,7 @@ from mapgen.sim.settings import EXAM_LOW_LIGHT, LOW_LIGHT, ROUND_SERVER, Darknes
 from mapgen.sim.sightings import KnownEnemies, SightingQueue
 from mapgen.sim.simdevice import on_sim_device
 from mapgen.sim.skill_params import SkillParams
-from mapgen.sim.soundreport import SoundReports, Sounds, team_sounds
+from mapgen.sim.soundreport import SOUND_KINDS, SoundReports, Sounds, team_sounds
 from mapgen.sim.spawnplaces import spawning
 from mapgen.sim.throwcache import saved_tables
 from mapgen.sim.utilityorder import ordered_item_went_off
@@ -1247,6 +1247,9 @@ class Level2Env:
             self._engage: ("kills", *(("gun_list_kit",) if self.kits is not None else ())),
             self.batch.hooks.index(self.rules): ("outcome",),
         }
+        if self.config.recent_fire:
+            heard = [side.team for side in self._sides.values() if side.commanded]
+            hooks[0] += tuple(f"area_{kind}.{team}" for team in heard for kind in SOUND_KINDS)
         hooks |= {i: EXPLOSIVES_READ for i, h in enumerate(self.batch.hooks) if isinstance(h, JaxExplosives)}
         self.batch.read_each_tick(CORE_READ, hooks)
 
