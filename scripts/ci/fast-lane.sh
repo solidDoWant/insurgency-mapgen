@@ -4,7 +4,7 @@
 # passed with the same inputs (scripts/ci/cached-tests.sh), and a split stage (sim,
 # sim-2 to sim-15, sim-slow to sim-slow-3, sim-pipeline, solve) runs only its test files that changed or import a changed
 # file, or is skipped when none does; the `scripts` stage runs only the test files select_tests.script_tests
-# picks, each as its own program under the system Python as on master, or is skipped. `master` runs
+# picks, with scripts/ci/run-script-tests.sh as on master, or is skipped. `master` runs
 # every stage; no label gives a pull request a full run.
 #
 # A split stage's COMMAND is the memory gate around `make test-selected-py`; it starts, and waits for
@@ -40,11 +40,8 @@ if [ "$stage" = scripts ]; then
   fi
   echo "fast-lane: $stage runs only the test files that reach the changed files:"
   echo "$selected"
-  status=0
-  for test in $selected; do
-    "./$test" || status=1
-  done
-  exit "$status"
+  # shellcheck disable=SC2086  # one argument per file
+  exec ./scripts/ci/run-script-tests.sh $selected
 fi
 
 if [ "$stage" != unit ]; then
