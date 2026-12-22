@@ -1794,8 +1794,8 @@ class Level0Hook:
         living bot blocks the living bots of the other teams. Also the floor each bot falls against. With a hull
         field a bot that `falls` (falling at `fall_speed`) is tested at the height of its fall, as in level 0's
         own environment (`hullfield.players_fall`); without one nobody falls (`hullfield.players_move`). A bot
-        that `flies` goes where its flight takes it; `up` are the bots that jump in this tick. `gone` are the breakables that are
-        broken (`JaxBatch.broken`); one of them still stops a bot in the air."""
+        that `flies` goes where its flight takes it; `up` are the bots that jump in this tick. `gone` are the
+        breakables that are broken (`JaxBatch.broken`); one of them still stops a bot in the air."""
         height = jnp.asarray(STANCE_HEIGHTS, jnp.float32)[stance]
         players = (start[None], target[None], height[None], self._teams[None], live[None])
 
