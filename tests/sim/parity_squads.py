@@ -288,6 +288,8 @@ def _throws(params: Any, asked: Asked, own: Any, order: Any) -> tuple[Any, Any]:
         crouch=jnp.bool_(False),
         move_to=jnp.int32(-1),
         has_move_point=jnp.bool_(False),
+        # Its view stays where it is: the item of a pickup order lies on it.
+        aim_at=jnp.int32(-1),
     ), asked
 
 
