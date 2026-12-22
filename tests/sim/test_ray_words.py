@@ -236,8 +236,8 @@ OPEN: Final = "open"
 AREAS: Final = "closed: the table of the areas knows no board"
 SMALL: Final = "closed: named in the ledger row collision.breakable"
 BROKEN_BOARD: Final[dict[str, str]] = {
-    "sim/bipod.py deploy.clear_ahead line_clear": SMALL,
-    "sim/bipod.py deploy.clear_down line_clear": SMALL,
+    "sim/bipod.py deploy.clear_ahead solid_at": SMALL,
+    "sim/bipod.py deploy.under solid_at": SMALL,
     "sim/breakage.py _blasted blast_lines": "closed: what a broken board hid from a blast breaks at the next one",
     "sim/breakage.py _past_boards lines_clear": OPEN,
     "sim/breakage.py _struck_by line_clear": "closed: a window behind a broken board breaks once somebody is beside it",
