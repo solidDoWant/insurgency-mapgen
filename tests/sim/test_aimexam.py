@@ -37,7 +37,7 @@ pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
 
 def _training(**changes: object) -> Level0Config:
     config = Level0Config(batch=8, episode_seconds=3.0, region_sources=_sources(*NAMES), region_count=6)
-    return replace(config, held_out=tuple(HELD), **changes)  # type: ignore[arg-type]
+    return replace(config, held_out=tuple(HELD), **changes)
 
 
 def _height_blind(obs: Observation, key: jax.Array) -> IntentArrays:
@@ -156,8 +156,8 @@ def test_the_smoke_run_gives_the_same_checkpoint_and_exam_for_a_seed() -> None:
     first, second = run(), run()
     assert first == second
     exam = first[1]
-    assert {f"hit_rate_{k}" for k in aimexam.KINDS} <= set(exam["holdout"]["policy"])  # type: ignore[index]
-    assert "spread" in exam["training"]  # type: ignore[operator]
+    assert {f"hit_rate_{k}" for k in aimexam.KINDS} <= set(exam["holdout"]["policy"])  # ty: ignore[not-subscriptable]
+    assert "spread" in exam["training"]  # ty: ignore[unsupported-operator]
 
 
 def test_the_recorded_replay_names_the_map_each_episode_was_played_on(tmp_path: Path) -> None:
@@ -282,9 +282,9 @@ SPLITS = ("training", "holdout")
 
 def test_the_lead_is_an_observation_and_the_shots_on_target_are_a_rule_within_noise_of_the_scripted_share() -> None:
     document = LEVEL0_AIM.as_json()
-    assert "lead" in [m["key"] for m in document["metrics"]]  # type: ignore[attr-defined]
-    assert [r for r in document["rules"] if r["metric"] == "lead"] == []  # type: ignore[attr-defined]
-    rule = next(r for r in document["rules"] if r["metric"] == "fire_on_target")  # type: ignore[attr-defined]
+    assert "lead" in [m["key"] for m in document["metrics"]]  # ty: ignore[not-iterable]
+    assert [r for r in document["rules"] if r["metric"] == "lead"] == []  # ty: ignore[not-iterable]
+    rule = next(r for r in document["rules"] if r["metric"] == "fire_on_target")  # ty: ignore[not-iterable]
     assert rule["gate"] is False  # a diagnostic: it is shown with a verdict and never gates the stage
     assert rule["count_key"] == "fire_attempts"
     # The stage also judges the path error against the scripted controller's: it ties here.
@@ -455,8 +455,8 @@ def test_the_exam_reports_the_path_error_and_fails_a_policy_that_leaves_the_rout
 
 def test_the_aim_stage_judges_the_path_error_against_the_scripted_controller() -> None:
     document = LEVEL0_AIM.as_json()
-    assert "path_error" in [m["key"] for m in document["metrics"]]  # type: ignore[attr-defined]
-    rule = next(r for r in document["rules"] if r["metric"] == "path_error")  # type: ignore[attr-defined]
+    assert "path_error" in [m["key"] for m in document["metrics"]]  # ty: ignore[not-iterable]
+    rule = next(r for r in document["rules"] if r["metric"] == "path_error")  # ty: ignore[not-iterable]
     assert rule["gate"] is False  # a process diagnostic: shown, never gating
 
 
@@ -539,7 +539,7 @@ def _scripted_hit_rate(*, measured_aim: bool, monkeypatch: pytest.MonkeyPatch) -
     """The scripted aim's hit rate over the aim exam's kinds at the measured aim angle, with the measured aim
     model on or off. Both runs draw the same seeds and the same angle knob."""
     monkeypatch.setattr("mapgen.sim.settings.HUMAN_AIM", measured_aim)
-    jax.clear_caches()  # type: ignore[no-untyped-call]
+    jax.clear_caches()
     config = aimexam.aim_config(exam_config(Level0Config(batch=64), "mid", 64))
     knobs = {**config.knob_ranges, "aim_spread": (2.63, 2.63)}
     config = replace(config, knob_ranges=knobs, range_shares={})
@@ -586,9 +586,9 @@ def test_new_params_of_a_bound_policy_reuse_the_compiled_rollout() -> None:
         return base._replace(fire=base.fire & (params > 0))
 
     aimexam.rollout(jax.random.key(1), config, aimexam.BoundPolicy(act, jnp.float32(1.0)), kinds)
-    size = aimexam._scan_views._cache_size()  # type: ignore[attr-defined]
+    size = aimexam._scan_views._cache_size()  # ty: ignore[missing-attribute]
     fired = aimexam.rollout(jax.random.key(1), config, aimexam.BoundPolicy(act, jnp.float32(1.0)), kinds)
     silent = aimexam.rollout(jax.random.key(1), config, aimexam.BoundPolicy(act, jnp.float32(-1.0)), kinds)
-    assert aimexam._scan_views._cache_size() == size  # type: ignore[attr-defined]
+    assert aimexam._scan_views._cache_size() == size  # ty: ignore[missing-attribute]
     assert np.asarray(fired.actions.fire).any()
     assert not np.asarray(silent.actions.fire).any()

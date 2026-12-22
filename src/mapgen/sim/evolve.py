@@ -27,7 +27,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import Final
+from typing import Final, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -131,7 +131,7 @@ def decode(side: int, vector: Genes) -> tuple[ScriptedParams, SkillParams]:
     level2 = {n: values[n] for n in LEVEL2[side]}
     if "group_size" in level2:
         level2["group_size"] = round(level2["group_size"])
-    return ScriptedParams(**level2), SkillParams(**skill_values).clamped()  # type: ignore[arg-type]
+    return ScriptedParams(**level2), SkillParams(**skill_values).clamped()  # ty: ignore[invalid-argument-type]
 
 
 def style(side: int, vector: Genes) -> tuple[str, str, str]:
@@ -301,10 +301,11 @@ def evolve(
             )
             population[side] = np.array(result.population)
             fitness = -np.array(result.population_energies)
-            for vector, value in zip(population[side], fitness, strict=True):
+            for row, value in zip(population[side], fitness, strict=True):
+                vector = cast(Vector, row)
                 key = cell_key(side, vector)
                 held = archive[side].get(key)
-                if held is None or float(value) > float(held["fitness"]):  # type: ignore[arg-type]
+                if held is None or float(value) > float(held["fitness"]):  # ty: ignore[invalid-argument-type]
                     archive[side][key] = _entry(generation, side, vector, float(value))
             best = int(np.argmax(fitness))
             champion = population[side][best]

@@ -89,7 +89,7 @@ def _training(mesh: CollisionMesh | None = None, **changes: object) -> Level0Con
         region_count=4,
         held_out=HELD,
     )
-    return replace(config, **changes)  # type: ignore[arg-type]
+    return replace(config, **changes)
 
 
 def _walker(obs: Observation, key: jax.Array) -> IntentArrays:
@@ -229,11 +229,11 @@ def test_a_scenario_reset_draws_the_same_episodes_and_compiles_once_per_configur
 
     config = positionalexam.positional_config(_training(batch=16, holdout=True))
     kinds = jnp.zeros(16, jnp.int32)
-    jax.clear_caches()  # type: ignore[no-untyped-call]
+    jax.clear_caches()
     drain_compiles()
     positionalexam.reset_kinds(jax.random.key(1), config, kinds)
     # One program, not the few hundred small ones that an eager draw compiles on its first call.
-    assert drain_compiles().get("compiles", 0) < 40  # type: ignore[operator]
+    assert drain_compiles().get("compiles", 0) < 40  # ty: ignore[unsupported-operator]
     state, obs = positionalexam.reset_kinds(jax.random.key(2), config, kinds)
     assert drain_compiles() == {}
     with jax.disable_jit():

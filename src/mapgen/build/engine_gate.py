@@ -231,7 +231,7 @@ def run_gate(
         cache_ran=golden.cache_ran(summary),
     )
     (out / REPORT_FILE).write_text(golden.to_json(report), encoding="utf-8")
-    for row in report["values"]:  # type: ignore[attr-defined]
+    for row in report["values"]:  # ty: ignore[not-iterable]
         mark = "FAIL" if row["result"] in golden.FAILING else "    "
         say(f"{mark} {row['name']}: {row['result']} (expected {row['expected']}, got {row['actual']})")
     verdict = report.get("aim_range")

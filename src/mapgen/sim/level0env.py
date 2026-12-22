@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple
 
 import jax
+import jax.core
 import jax.numpy as jnp
 import numpy as np
 
@@ -989,7 +990,7 @@ def episode_leaves(fn: Callable[..., Any], *states: Level0State) -> Level0State:
     """`fn` applied to each per-episode leaf of `states` (as `jax.tree.map`); the shared tables are taken from the
     first state unchanged."""
     shared = {name: getattr(states[0], name) for name in SHARED_FIELDS}
-    stripped = [s._replace(**dict.fromkeys(SHARED_FIELDS)) for s in states]  # type: ignore[arg-type]
+    stripped = [s._replace(**dict.fromkeys(SHARED_FIELDS)) for s in states]  # ty: ignore[invalid-argument-type]
     result: Level0State = jax.tree.map(fn, *stripped)._replace(**shared)
     return result
 
@@ -4335,7 +4336,7 @@ def _scan_steps(
         return (result.state, result.observation), (obs, action, result.reward, result.info)
 
     _, out = jax.lax.scan(body, (state, obs), keys)
-    return out  # type: ignore[no-any-return]
+    return out
 
 
 # The ground speed (units per second) from which a step counts as a run: halfway between the walk and the run speed.

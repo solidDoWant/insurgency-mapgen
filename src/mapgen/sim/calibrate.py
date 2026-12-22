@@ -38,7 +38,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -271,7 +271,7 @@ def progress(message: str) -> None:
 
 
 @contextmanager
-def phase(message: str) -> Iterator[None]:
+def phase(message: str) -> Generator[None]:
     """Run a block and report the time it took."""
     began = time.monotonic()
     yield
@@ -999,7 +999,8 @@ def km_median(records: Sequence[RoundRecord]) -> float | None:
     censored = [r.censored_seconds for r in records if r.censored_seconds is not None]
     if not taken:
         return None
-    survival = ecdf(CensoredData(uncensored=taken, right=censored)).sf
+    sample = cast("CensoredData[np.float64]", CensoredData(uncensored=taken, right=censored))
+    survival = ecdf(sample).sf
     for t, p in zip(survival.quantiles, survival.probabilities, strict=True):
         if p <= 0.5:
             return float(t)
@@ -1121,7 +1122,7 @@ def loss_rows(
             )
     total = sum(float(r["term"]) for r in rows if isinstance(r["term"], float))
     for r in rows:
-        r["share"] = None if r["term"] is None else (float(r["term"]) / total if total > 0 else 0.0)  # type: ignore[arg-type]
+        r["share"] = None if r["term"] is None else (float(r["term"]) / total if total > 0 else 0.0)  # ty: ignore[invalid-argument-type]
     return rows
 
 
@@ -1268,7 +1269,7 @@ def fit_loss(
 
     def release_all() -> None:
         clear_loop_cache()
-        jax.clear_caches()  # type: ignore[no-untyped-call]
+        jax.clear_caches()
 
     def serially(vectors: npt.NDArray[np.float64]) -> list[npt.NDArray[np.float64]]:
         parts = []
@@ -1601,6 +1602,11 @@ def _fit_workers(concurrency: int | None, maps: int, measure: Callable[[], tuple
     return workers
 
 
+def _rows_of(vectors: npt.NDArray[np.float64]) -> list[npt.NDArray[np.float64]]:
+    """The rows of a candidates x parameters array."""
+    return [cast("npt.NDArray[np.float64]", row) for row in vectors]
+
+
 def _score_map(
     m: MapInput,
     vectors: npt.NDArray[np.float64],
@@ -1626,11 +1632,11 @@ def _score_map(
         free = budget()
         size = min(chunk, len(vectors)) if chunk is not None else batch_size(free, estimate, len(vectors), previous)
         previous = size
-        batch = list(vectors[first : first + size])
+        batch = _rows_of(vectors[first : first + size])
         # A short last batch is filled up to the batch size with the population's first candidates, so it
         # reuses the loop the full batches compiled; their records are dropped. Copies of its own last
         # candidate would not do: a batch whose candidates are all equal compiles a loop of its own.
-        padded = batch + list(vectors[: size - len(batch)])
+        padded = batch + _rows_of(vectors[: size - len(batch)])
         prepared = _prepare_many(m, padded, rounds=rounds, seed=seed)
         planned = 0 if chunk is not None else loop_bytes([p.batch for p in prepared])
         before = _memory_now_and_peak()[0]
@@ -1716,11 +1722,11 @@ def _compile_fit_ahead(
         return
     done.append(True)
     if chunk is None:
-        _compile_loops([(m, list(vectors[:1])) for m in fit_maps], rounds=rounds, seed=seed, budget=budget)
+        _compile_loops([(m, _rows_of(vectors[:1])) for m in fit_maps], rounds=rounds, seed=seed, budget=budget)
     jobs = []
     for m in fit_maps:
         size = chunk if chunk is not None else max(1, budget() // estimate(m, vectors))
-        jobs.append((m, list(vectors[: min(size, len(vectors))])))
+        jobs.append((m, _rows_of(vectors[: min(size, len(vectors))])))
     _compile_loops(jobs, rounds=rounds, seed=seed, budget=budget)
 
 

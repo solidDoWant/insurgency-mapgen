@@ -67,7 +67,7 @@ def _whole_run(root: Path) -> tuple[Path, CurriculumRun, int]:
         played.append(original(*args, **kwargs))
         return played[-1]
 
-    curriculum_run.train_curriculum = train
+    curriculum_run.train_curriculum = train  # ty: ignore[invalid-assignment]
     try:
         code = main(["sim", "train", "--config", str(folder / "source.yaml"), "--run-dir", str(folder)])
     finally:
@@ -92,11 +92,11 @@ def _resumed_run(root: Path) -> tuple[Path, CurriculumRun, list[bytes | None]]:
         starts.append(checkpoint)
         return original(self, checkpoint)
 
-    MovementEnvironment.start = start  # type: ignore[method-assign]
+    MovementEnvironment.start = start
     try:
         train_curriculum(folder, config=folder / "source.yaml")
     finally:
-        MovementEnvironment.start = original  # type: ignore[method-assign]
+        MovementEnvironment.start = original
     return folder, stopped, starts
 
 

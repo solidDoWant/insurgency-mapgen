@@ -75,7 +75,7 @@ def test_the_ray_matrix_is_the_same_on_any_number_of_threads(monkeypatch: pytest
             ),
             None,
         )
-        for i, (x, y) in enumerate(rng.uniform(-300, 700, (30, 2)))
+        for i, (x, y) in enumerate(rng.uniform(-300, 700, (30, 2)).tolist())
     )
     sim = SimMap("m", None, areas, (), np.zeros((30, 4), np.uint8), ())
     mesh = _wall()

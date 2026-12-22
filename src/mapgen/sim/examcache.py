@@ -122,7 +122,7 @@ class ScriptedReference:
     def _from_memo(
         split: str, compute: Callable[..., dict[str, Any]], args: tuple[Any, ...], context: tuple[Any, ...] | None
     ) -> dict[str, Any]:
-        name = f"{compute.__module__}.{compute.__qualname__}"
+        name = f"{compute.__module__}.{compute.__qualname__}"  # ty: ignore[missing-attribute]
         key = None if context is None else context_digest(name, split, args, context)
         if key is None:
             return compute(*args)

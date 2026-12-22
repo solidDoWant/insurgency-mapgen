@@ -486,7 +486,7 @@ def run(
     played: list[Game | None]
     with progress:
         if pooled:
-            played = _play_pooled(jobs, workers, shipped, progress)  # type: ignore[arg-type]
+            played = _play_pooled(jobs, workers, shipped, progress)
         else:
             played = [None] * len(jobs)
             for number, (index, swapped, episode, group_seed, tasks, window) in enumerate(jobs):

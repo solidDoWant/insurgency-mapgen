@@ -190,7 +190,7 @@ def test_stage_states_and_step_stay_right_across_a_resume(folder: Path, base_url
     # The trainer stops, resumes from step 20 and trims the lines after it, then trains on.
     (folder / "metrics.jsonl").write_text(_row(10) + _row(20), encoding="utf-8")
     assert _json(base_url + "/api/progress")["step"] == 20
-    stages["stages"][FIRST] = {"state": "passed", "best_checkpoint": 20}
+    stages["stages"] = {FIRST: {"state": "passed", "best_checkpoint": 20}}
     (folder / "stages.json").write_text(json.dumps(stages), encoding="utf-8")
     with (folder / "metrics.jsonl").open("a", encoding="utf-8") as handle:
         handle.write(_row(25))

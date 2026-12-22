@@ -312,7 +312,8 @@ def read_items(bsp_path: Path) -> list[dict[str, Any]]:
     for i, ent in wanted:
         kv = dict(ent.items())
         origin = _vec(kv.get("origin")) or [0.0, 0.0, 0.0]
-        bounds: Bounds = ((origin[0], origin[1], origin[2]),) * 2
+        corner = (origin[0], origin[1], origin[2])
+        bounds: Bounds = (corner, corner)
         if models[i].startswith("*"):
             bmodel = bsp.bmodels.get(ent)
             if bmodel is not None:

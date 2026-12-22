@@ -67,7 +67,7 @@ def test_tries_of_one_weapon_and_kind_that_disagree_on_the_clip_after_the_reload
         read_measurements(lines, CLASSES)
     # The two kinds of one weapon may end with different clips: the chambered round.
     lines[1] = f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=empty seconds=2.5 clip_after=30 full=1" + TIMES
-    assert [row["clip_after"] for row in read_measurements(lines, CLASSES)["reload"]] == [30, 31]  # type: ignore[attr-defined]
+    assert [row["clip_after"] for row in read_measurements(lines, CLASSES)["reload"]] == [30, 31]  # ty: ignore[not-iterable]
 
 
 def test_document_names_the_map_and_schema_version() -> None:
@@ -592,7 +592,7 @@ def test_a_part_used_magazine_reload_keeps_its_time_but_gives_no_clip_after() ->
         f"{PREFIX} reload map=m uid=2 weapon=weapon_rifle_a kind=empty seconds=2.8 clip_after=30 full=1" + TIMES
     )
     entries = read_measurements(lines, CLASSES)["reload"]
-    assert [(e["clip_after"], e["tries"]) for e in entries] == [(30, 3)]
+    assert [(e["clip_after"], e["tries"]) for e in entries] == [(30, 3)]  # ty: ignore[not-iterable]
 
 
 @pytest.mark.parametrize("full", ["2", "-1", "yes"])
@@ -693,7 +693,7 @@ def test_a_reload_whose_lists_do_not_fit_one_swap_gives_no_rule() -> None:
     lines = [magazines_line("weapon_rifle_a", 17, 30, "29_30_28", "29_28_30")]
     doc = read_measurements(lines, CLASSES)
     assert doc["next_magazine"] == {"rule": None, "reason": "mixed", "tries": 1}
-    assert doc["magazines"][0]["loaded"] == [None]  # type: ignore[index]
+    assert doc["magazines"][0]["loaded"] == [None]  # ty: ignore[not-subscriptable]
 
 
 def test_magazines_give_each_weapon_its_lists_the_clip_at_the_press_and_the_chambered_round() -> None:
@@ -738,22 +738,22 @@ def test_a_tactical_reload_keeps_a_chambered_round_when_the_clip_ends_above_the_
     clip_afters: tuple[int, int], chambered: str
 ) -> None:
     lines = [magazines_line("weapon_rifle_a", 17, clip, "29_30_28", "17_29_28") for clip in clip_afters]
-    assert read_measurements(lines, CLASSES)["magazines"][0]["chambered_round"] == chambered  # type: ignore[index]
+    assert read_measurements(lines, CLASSES)["magazines"][0]["chambered_round"] == chambered  # ty: ignore[not-subscriptable]
 
 
 def test_a_reload_with_no_known_loaded_magazine_has_no_chambered_round() -> None:
     lines = [magazines_line("weapon_rifle_a", 17, 30, "29_30_28", "1_2_3")]
-    assert read_measurements(lines, CLASSES)["magazines"][0]["chambered_round"] is None  # type: ignore[index]
+    assert read_measurements(lines, CLASSES)["magazines"][0]["chambered_round"] is None  # ty: ignore[not-subscriptable]
 
 
 def test_a_reload_that_never_entered_a_reload_has_no_start() -> None:
     lines = [magazines_line("weapon_rifle_a", 17, 30, "29_30_28", "17_29_28", start="-1")]
-    assert read_measurements(lines, CLASSES)["magazines"][0]["start_seconds"] is None  # type: ignore[index]
+    assert read_measurements(lines, CLASSES)["magazines"][0]["start_seconds"] is None  # ty: ignore[not-subscriptable]
 
 
 def test_an_empty_inventory_reads_as_an_empty_list() -> None:
     lines = [magazines_line("weapon_rifle_a", 17, 17, "none", "none")]
-    row = read_measurements(lines, CLASSES)["magazines"][0]  # type: ignore[index]
+    row = read_measurements(lines, CLASSES)["magazines"][0]  # ty: ignore[not-subscriptable]
     assert (row["before"], row["after"], row["loaded"]) == ([[]], [[]], [None])
 
 

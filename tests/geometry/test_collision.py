@@ -42,7 +42,7 @@ def srctools_box(
             top_flags if is_top else SurfFlags.NONE,
             TexData("tools/test", Vec(), 64, 64),
         )
-        sides.append(BrushSide(Plane(Vec(*normal), float(dist)), info, -1, bevel_top and is_top))
+        sides.append(BrushSide(Plane(Vec(*normal), float(dist)), info, -1, bevel_top and is_top))  # ty: ignore[not-iterable]
     return Brush(contents, sides)
 
 

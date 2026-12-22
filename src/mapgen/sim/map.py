@@ -664,11 +664,12 @@ def _entries(surface: Mapping[str, Any]) -> list[tuple[int, float]]:
         raw = [{"nav_area": surface.get("nav_area"), "height": surface.get("height")}]
     found = []
     for entry in raw:
-        if not isinstance(entry, Mapping) or not isinstance(entry.get("nav_area"), int):
+        nav_area = entry.get("nav_area") if isinstance(entry, Mapping) else None
+        if not isinstance(entry, Mapping) or not isinstance(nav_area, int):
             continue
         height = _finite([entry.get("height")], 1)
         if height is not None:
-            found.append((entry["nav_area"], height[0]))
+            found.append((nav_area, height[0]))
     return found
 
 

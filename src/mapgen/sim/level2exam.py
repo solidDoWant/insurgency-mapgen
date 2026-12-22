@@ -144,7 +144,7 @@ def cells(config: Level2Config) -> dict[str, tuple[str, str, GameSettings]]:
             out[f"sweep/{name}/{end}"] = ("strong", "mid", replace(centre, **{name: kind(value)}))
     for name in SETTING_SWITCHES:
         for state in (False, True):
-            out[f"sweep/{name}/{'on' if state else 'off'}"] = ("strong", "mid", replace(centre, **{name: state}))  # type: ignore[arg-type]
+            out[f"sweep/{name}/{'on' if state else 'off'}"] = ("strong", "mid", replace(centre, **{name: state}))
     return out
 
 
@@ -204,7 +204,7 @@ def _start_worker(context: dict[str, Any]) -> None:
 def _commander(who: str, sim_name: str, cache: bool) -> CommanderPolicy:
     sim = _WORKER["maps"][sim_name]
     if not cache:
-        return _WORKER["builders"][who](sim)  # type: ignore[no-any-return]
+        return _WORKER["builders"][who](sim)
     built: dict[tuple[str, str], CommanderPolicy] = _WORKER["built"]
     if (who, sim_name) not in built:
         built[who, sim_name] = _WORKER["builders"][who](sim)
@@ -324,7 +324,7 @@ def _results(
 
 def _given(policy: Any, _sim: SimMap) -> CommanderPolicy:
     """The one policy of a call that gives a policy, not a builder (it pickles only when the policy does)."""
-    return policy  # type: ignore[no-any-return]
+    return policy
 
 
 def _success(results: dict[str, dict[str, float]], name: str) -> float:

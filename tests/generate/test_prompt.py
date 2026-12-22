@@ -91,7 +91,7 @@ def test_corpus_ranges_hold_only_numbers_metric_keys_and_map_names() -> None:
             assert isinstance(value, int | float), f"{path}: {value!r}"
             assert not isinstance(value, bool), f"{path}: {value!r}"
     # Object keys below the scopes are metric keys or statistic names, never free text.
-    for scope, scoped in ranges["metrics"].items():  # type: ignore[attr-defined]
+    for scope, scoped in ranges["metrics"].items():  # ty: ignore[missing-attribute]
         assert scope in ("map", "stage")
         for key, stats in scoped.items():
             assert key in keys
@@ -107,7 +107,7 @@ def test_prompts_include_the_spec_schema_and_corpus_ranges_from_code() -> None:
     for key in _metric_keys():
         assert f"`{key}`" in director
         assert f"`{key}`" in builder
-    for name in ranges["maps"]:  # type: ignore[attr-defined]
+    for name in ranges["maps"]:  # ty: ignore[not-iterable]
         assert name in director
 
 

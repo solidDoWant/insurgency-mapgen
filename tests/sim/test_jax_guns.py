@@ -67,7 +67,7 @@ def test_a_bolt_action_rifle_never_fires_two_shots_closer_than_its_cycle() -> No
     times = _shot_times(states, 0)
     assert len(times) >= 5
     assert all(s["shots"][0] <= 1 for s in states)
-    assert min(np.diff(times)) >= BOLT.cycle - 1e-4  # type: ignore[operator]
+    assert min(np.diff(times)) >= BOLT.cycle - 1e-4  # ty: ignore[unsupported-operator]
 
 
 def test_in_a_short_range_duel_the_shotgun_shots_are_spaced_by_its_cycle() -> None:
@@ -75,8 +75,8 @@ def test_in_a_short_range_duel_the_shotgun_shots_are_spaced_by_its_cycle() -> No
     pump = _shot_times(states, 0)
     gaps = np.diff(pump[:8])  # one full tube, before the first reload
     assert len(gaps) == 7
-    assert np.all(gaps >= PUMP.cycle - 1e-4)  # type: ignore[operator]
-    assert np.all(gaps < PUMP.cycle + TICK)  # type: ignore[operator]
+    assert np.all(gaps >= PUMP.cycle - 1e-4)  # ty: ignore[unsupported-operator]
+    assert np.all(gaps < PUMP.cycle + TICK)  # ty: ignore[unsupported-operator]
     rifle_rounds = sum(int(s["shots"][1]) for s in states[:10])
     assert rifle_rounds > sum(int(s["shots"][0]) for s in states[:10])
 
@@ -88,9 +88,9 @@ def test_an_empty_gun_fires_nothing_while_it_reloads_and_takes_a_magazine_withou
     back = next(i for i in range(empty_at, len(states)) if states[i]["clip"][0] > 0)
     # No round during the empty reload time, which starts at the end of the tick that emptied the gun.
     assert all(states[i]["shots"][0] == 0 for i in range(empty_at + 1, back))
-    assert (back - empty_at) * TICK >= RIFLE.empty - 1e-4  # type: ignore[operator]
+    assert (back - empty_at) * TICK >= RIFLE.empty - 1e-4  # ty: ignore[unsupported-operator]
     first = next(i for i in range(back, len(states)) if states[i]["shots"][0] > 0)
-    assert states[first]["shot_at"][0] >= (empty_at + 1) * TICK + RIFLE.empty - 1e-4  # type: ignore[operator]
+    assert states[first]["shot_at"][0] >= (empty_at + 1) * TICK + RIFLE.empty - 1e-4  # ty: ignore[unsupported-operator]
     # The refill came from the list: one full magazine left it, the emptied one went to its end.
     assert int(states[back]["clip"][0]) + int(states[back]["shots"][0]) == RIFLE.magazine
     assert sorted(states[back]["mags"][0].tolist()) == [0, 30, 30]
@@ -113,7 +113,7 @@ def test_a_tactical_reload_on_a_closed_bolt_gun_keeps_the_old_magazine_and_the_c
     states = _steps(batch, 40)
     assert states[0]["kind"][0] == 1  # tactical
     done = next(i for i, s in enumerate(states) if s["kind"][0] == 0)
-    assert done * TICK >= RIFLE.tactical - 1e-4  # type: ignore[operator]
+    assert done * TICK >= RIFLE.tactical - 1e-4  # ty: ignore[unsupported-operator]
     assert states[done]["clip"][0] == 31
     assert sorted(states[done]["mags"][0].tolist()) == [11, 30, 30]
     assert states[done]["mags"][0][-1] == 11  # the old magazine goes to the end of the list
@@ -190,7 +190,7 @@ def test_a_shooter_in_a_magazine_reload_fires_nothing_until_it_ends_even_with_ro
     own["gun_clip"][0, 0], own["gun_kind"][0, 0], own["gun_reload"][0, 0] = 12, 1, RIFLE.tactical
     states = _steps(batch, 40)
     first = next(i for i, s in enumerate(states) if s["shots"][0] > 0)
-    assert states[first]["shot_at"][0] >= RIFLE.tactical - 1e-4  # type: ignore[operator]
+    assert states[first]["shot_at"][0] >= RIFLE.tactical - 1e-4  # ty: ignore[unsupported-operator]
     assert states[first]["clip"][0] + states[first]["shots"][0] == 31
 
 
@@ -229,8 +229,8 @@ def test_reload_upgrades_scale_the_magazine_reload_times_by_the_theater_speed() 
     base = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.843, empty=2.843)
     quick = with_upgrade(base, "perk_quick_reload")
     speed = with_upgrade(base, "weapon_mod_speed_reload")
-    assert abs(quick.tactical - 1.890) < 0.01  # type: ignore[operator]
-    assert abs(speed.tactical - 1.421) < 0.01  # type: ignore[operator]
+    assert abs(quick.tactical - 1.890) < 0.01  # ty: ignore[unsupported-operator]
+    assert abs(speed.tactical - 1.421) < 0.01  # ty: ignore[unsupported-operator]
     assert [base.drop_partial, quick.drop_partial, speed.drop_partial] == [False, False, True]
 
 

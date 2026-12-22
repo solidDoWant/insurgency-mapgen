@@ -22,7 +22,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from mapgen.analyze.output import dumps
 from mapgen.atomic import write_bytes_atomic
@@ -201,7 +201,8 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             else columns(config.guns, False)
         )
     if throw_head:
-        layout["action_heads"]["throw"] = {"outputs": grenadestage.ACTIONS, "features": grenadestage.THROW_FEATURES}
+        heads = cast("dict[str, Any]", layout["action_heads"])
+        heads["throw"] = {"outputs": grenadestage.ACTIONS, "features": grenadestage.THROW_FEATURES}
     if params is not None:
         layout["input_width"] = level0_input_width(params)
         if throw_head:
@@ -316,7 +317,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
     }
     if config.contract:
         # Present only with the switch on, so a layout without it keeps its bytes.
-        observation: dict[str, Any] = layout["observation"]  # type: ignore[assignment]
+        observation: dict[str, Any] = layout["observation"]
         observation["contract"] = level1contract.FIELDS_LAYOUT
         observation["area_features"] = [*areafeatures.FEATURES, *level1contract.AREA_COLUMNS]
         observation["order"] = level1order.LAYOUT

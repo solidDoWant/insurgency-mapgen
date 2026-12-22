@@ -58,8 +58,8 @@ def test_a_chart_draws_only_the_marks_of_its_own_metric_and_stage(pages: dict[st
     seen = 0
     for name, page in pages.items():
         for figure in re.findall(r'<figure class="chart"[^>]*data-regress="[^"]*".*?</figcaption>', page, re.S):
-            marks = json.loads(html.unescape(re.search(r'data-regress="([^"]*)"', figure).group(1)))  # type: ignore[union-attr]
-            caption = re.search(r"<figcaption>(.*?)</figcaption>", figure).group(1)  # type: ignore[union-attr]
+            marks = json.loads(html.unescape(re.search(r'data-regress="([^"]*)"', figure).group(1)))  # ty: ignore[missing-union-attribute]
+            caption = re.search(r"<figcaption>(.*?)</figcaption>", figure).group(1)  # ty: ignore[missing-union-attribute]
             label = html.unescape(caption).split(" is ")[0].split(":")[0]
             for mark in marks:
                 seen += 1

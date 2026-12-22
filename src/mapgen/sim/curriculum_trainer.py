@@ -68,11 +68,11 @@ import re
 import sys
 import threading
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Final, Protocol, runtime_checkable
+from typing import Any, Final, Protocol, cast, runtime_checkable
 
 from mapgen.analyze.output import dumps
 from mapgen.atomic import write_bytes_atomic
@@ -252,25 +252,25 @@ def _seed_of(env: StageEnvironment, index: int) -> int | None:
 
 
 @contextmanager
-def _exam_seed(env: StageEnvironment, seed: int | None) -> Iterator[None]:
+def _exam_seed(env: StageEnvironment, seed: int | None) -> Generator[None]:
     """Play the exam with `seed` (from `_seed_of`) and put the configured config back after."""
     config = getattr(env, "config", None)
     if config is None or seed is None or seed == config.exam_seed:
         yield
         return
     try:
-        env.config = config.model_copy(update={"exam_seed": seed})  # type: ignore[attr-defined]
+        env.config = config.model_copy(update={"exam_seed": seed})  # ty: ignore[missing-attribute]
     except AttributeError:  # an environment that does not take a new config plays with its own seed
         yield
         return
     try:
         yield
     finally:
-        env.config = config  # type: ignore[attr-defined]
+        env.config = config  # ty: ignore[missing-attribute]
 
 
 @contextmanager
-def _timed(parts: dict[str, float], name: str) -> Iterator[None]:
+def _timed(parts: dict[str, float], name: str) -> Generator[None]:
     """Add the seconds the block takes to `parts[name]`."""
     began = time.monotonic()
     try:
@@ -772,7 +772,7 @@ class CurriculumTrainer:
             if self.log_every is not None and self.memory_every:
                 ahead.append(self.memory_every - local % self.memory_every)
             count = max(1, min(ahead))
-            state = env.steps(state, step, count)
+            state = cast(Any, env).steps(state, step, count)
         else:
             count, state = 1, env.step(state, step)
         if self._after_checkpoint:
@@ -840,7 +840,7 @@ class CurriculumTrainer:
             drawn = {finished[n] for n in rehearsed_sources(current.name, finished, self.skill_sources)}
             earlier = [(n, e) for n, e in earlier if n in drawn]
         setter(self.rehearsal_share, [e for _, e in earlier])
-        counts = env.episode_counts(env.episode_config().batch) if earlier else []  # type: ignore[attr-defined]
+        counts = env.episode_counts(env.episode_config().batch) if earlier else []  # ty: ignore[missing-attribute]
         entry.pop("rehearsal", None)
         if counts:
             entry["rehearsal"] = {
@@ -918,19 +918,12 @@ class CurriculumTrainer:
         self._log_setup(decl, step, time.monotonic() - began)
         # Setup and cloning are not training: the rate window starts here.
         self._samples, self._since = 0, time.monotonic()
-        after_checkpoint = False
         first_step = True
         while True:
-            advanced = time.monotonic()
             state, count = self._advance(decl, env, state, step, local)
             if first_step:
                 self._log_after_first_step(decl, step + count)
                 first_step = False
-            if after_checkpoint:
-                self._log_timing(
-                    decl, step + count, "after_checkpoint", seconds=time.monotonic() - advanced, steps=count
-                )
-                after_checkpoint = False
             step += count
             local += count
             capped = self._at_cap(decl, entry, local)
@@ -1147,7 +1140,7 @@ class CurriculumTrainer:
                     # The writer thread takes the jobs one after the other; training never waits for it. The
                     # stage's end flushes the queue and raises a write error.
                     trainer.background_writes = True
-                env.record(state, step, self.run_dir)
+                cast(Any, env).record(state, step, self.run_dir)
         if self.log_every is not None:
             self._log(decl, env, step, local, exam, rate=rate)
         return exam

@@ -2,6 +2,7 @@
 
 import dataclasses
 import json
+from pathlib import Path
 
 import pytest
 
@@ -45,7 +46,7 @@ def test_comparison_json_is_the_same_on_every_run() -> None:
     assert json.loads(navcompare.compare_json(rich_mesh(), rich_mesh()))["schema_version"] == navcompare.SCHEMA_VERSION
 
 
-def test_command_prints_the_comparison(tmp_path, capsys: pytest.CaptureFixture[str]) -> None:  # type: ignore[no-untyped-def]
+def test_command_prints_the_comparison(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     ours, stock = tmp_path / "a.nav", tmp_path / "b.nav"
     ours.write_bytes(write_nav(mesh([area(1, 0.0)])))
     stock.write_bytes(write_nav(rich_mesh()))
@@ -99,7 +100,7 @@ def test_no_samples_give_no_fraction() -> None:
     assert idle.measure([])["idle_fraction"] is None
 
 
-def test_command_reads_position_lines_from_a_log(tmp_path, capsys: pytest.CaptureFixture[str]) -> None:  # type: ignore[no-untyped-def]
+def test_command_reads_position_lines_from_a_log(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     log = tmp_path / "round.log"
     log.write_text(
         "\n".join(
@@ -125,7 +126,7 @@ def test_hiding_spots_are_counted_within_the_radius_of_each_point() -> None:
     assert "hiding_spots_near_points" not in navcompare.compare(ours, rich_mesh())["ours"]
 
 
-def test_command_counts_hiding_spots_around_points(tmp_path, capsys: pytest.CaptureFixture[str]) -> None:  # type: ignore[no-untyped-def]
+def test_command_counts_hiding_spots_around_points(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     ours, stock = tmp_path / "a.nav", tmp_path / "b.nav"
     ours.write_bytes(write_nav(mesh([area(1, 0.0)])))
     stock.write_bytes(write_nav(rich_mesh()))

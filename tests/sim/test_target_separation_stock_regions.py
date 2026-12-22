@@ -18,7 +18,7 @@ from mapgen.sim.level0env import (
     Level0Config,
     reset_counted,
 )
-from mapgen.sim.regions import Region, load_exported_sources, region_around
+from mapgen.sim.regions import Region, RegionSource, load_exported_sources, region_around
 
 pytestmark = pytest.mark.corpus
 
@@ -28,7 +28,7 @@ GAP_BATCH = 4096
 
 
 @pytest.fixture(scope="module")
-def sources() -> dict:  # type: ignore[type-arg]
+def sources() -> dict[str, RegionSource]:
     folder = Path(os.environ.get(REGIONS_ENV, DEFAULT_REGIONS))
     if not folder.is_dir():
         pytest.skip(f"no exported regions at {folder}")
@@ -36,12 +36,12 @@ def sources() -> dict:  # type: ignore[type-arg]
 
 
 def _gaps(state: object) -> np.ndarray:
-    position = np.asarray(state.motors.position)  # type: ignore[attr-defined]
+    position = np.asarray(state.motors.position)  # ty: ignore[missing-attribute]
     gaps: np.ndarray = np.linalg.norm(position[:, TARGET, :2] - position[:, LEARNER, :2], axis=-1)
     return gaps
 
 
-def test_no_stock_region_episode_starts_the_bots_closer_than_the_minimum(sources: dict) -> None:  # type: ignore[type-arg]
+def test_no_stock_region_episode_starts_the_bots_closer_than_the_minimum(sources: dict[str, RegionSource]) -> None:
     config = Level0Config(batch=GAP_BATCH, episode_seconds=1.0, region_sources=sources, region_count=64)
     regions = [r for r in config.maps() if isinstance(r, Region)]
     state, _, setups = reset_counted(jax.random.key(11), config)
@@ -60,7 +60,7 @@ def test_no_stock_region_episode_starts_the_bots_closer_than_the_minimum(sources
         print(f"separation_redraws {name}: {count} of {total} setups ({count / max(total, 1):.4f})")
 
 
-def test_the_target_never_starts_near_the_reported_tell_area(sources: dict) -> None:  # type: ignore[type-arg]
+def test_the_target_never_starts_near_the_reported_tell_area(sources: dict[str, RegionSource]) -> None:
     # The area at [1350, -2300, -77.9] of tell_coop, where the bots once started together.
     area = 3320
     region = region_around(sources["tell_coop"], area)

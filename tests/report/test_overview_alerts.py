@@ -36,7 +36,7 @@ def _run(values: list[float], **kw: Any) -> tuple[Any, dict[str, Any]]:
         pass
 
     r = R()
-    r.exams = exams  # type: ignore[attr-defined]
+    r.exams = exams  # ty: ignore[missing-attribute]
     return r, decl
 
 
@@ -116,10 +116,10 @@ def test_a_rate_drop_inside_the_binomial_error_of_its_episode_count_is_no_alert(
 
     run = R()
     values = [0.5, 0.8, 0.65, 0.65, 0.65]  # a 0.15 drop: two standard errors are 0.2 over 16 episodes, 0.08 over 100
-    run.exams = [exam(250 * (i + 1), v, 16) for i, v in enumerate(values)]  # type: ignore[attr-defined]
-    assert site.stage_alert(run, decl) is None  # type: ignore[arg-type]
-    run.exams = [exam(250 * (i + 1), v, 100) for i, v in enumerate(values)]  # type: ignore[attr-defined]
-    assert site.stage_alert(run, decl) is not None  # type: ignore[arg-type]
+    run.exams = [exam(250 * (i + 1), v, 16) for i, v in enumerate(values)]  # ty: ignore[missing-attribute]
+    assert site.stage_alert(run, decl) is None  # ty: ignore[invalid-argument-type]
+    run.exams = [exam(250 * (i + 1), v, 100) for i, v in enumerate(values)]  # ty: ignore[missing-attribute]
+    assert site.stage_alert(run, decl) is not None  # ty: ignore[invalid-argument-type]
 
 
 def _overview_run(tmp_path: Path, rows: list[dict[str, Any]], state: str = "training") -> Any:

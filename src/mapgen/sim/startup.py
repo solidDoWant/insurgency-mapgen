@@ -6,7 +6,7 @@ from __future__ import annotations
 import os
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 
 from mapgen.memory import memory_budget
@@ -14,7 +14,7 @@ from mapgen.sim import setuptiming
 
 
 @contextmanager
-def step(name: str, detail: str = "") -> Iterator[None]:
+def step(name: str, detail: str = "") -> Generator[None]:
     """Print `startup: <name> ...` now and `startup: <name> done in <seconds>s` at the end of the block (the line
     ends `failed` when the block raises)."""
     label = f"{name} ({detail})" if detail else name

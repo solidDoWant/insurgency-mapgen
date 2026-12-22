@@ -77,17 +77,17 @@ def test_the_reload_timing_rule_fails_a_policy_that_is_worse_than_the_scripted_v
         for side in both.values():
             for cell in side.values():
                 cell.update({"path_error": 0.0, "return": 0.0})
-        return shootexam._rules(both)["bad_reload_seconds"]  # type: ignore[no-any-return]
+        return shootexam._rules(both)["bad_reload_seconds"]
 
     assert all(rule(1.0, 1.0).values())
     assert not any(rule(1.1, 1.0).values())
 
 
 def test_the_stage_reports_the_reload_timing_rule_against_the_scripted_controller() -> None:
-    rule = next(r for r in LEVEL0_MOVE_AND_SHOOT.as_json()["rules"] if r["metric"] == "bad_reload_seconds")  # type: ignore[attr-defined]
+    rule = next(r for r in LEVEL0_MOVE_AND_SHOOT.as_json()["rules"] if r["metric"] == "bad_reload_seconds")  # ty: ignore[not-iterable]
     assert rule["reference"] == "scripted"
     assert rule["gate"] is False  # a process diagnostic: shown, never gating
-    assert "bad_reload_seconds" not in [r["metric"] for r in LEVEL0_AIM.as_json()["rules"]]  # type: ignore[attr-defined]
+    assert "bad_reload_seconds" not in [r["metric"] for r in LEVEL0_AIM.as_json()["rules"]]  # ty: ignore[not-iterable]
 
 
 def test_the_shots_the_aim_exam_counts_are_rounds_actually_fired() -> None:

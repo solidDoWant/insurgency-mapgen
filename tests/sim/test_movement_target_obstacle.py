@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +41,7 @@ def _config(collision: bool = True) -> Level0Config:
     return movementexam.exam_config(training, (_line(),), 8, holdout=False)
 
 
-def _target_at(ahead: float, sideways: float = 0.0):  # type: ignore[no-untyped-def]
+def _target_at(ahead: float, sideways: float = 0.0) -> Callable[[Level0State], Level0State]:
     """A state change that stands the target still, `ahead` units along the route and `sideways` off it."""
 
     def arrange(state: Level0State) -> Level0State:

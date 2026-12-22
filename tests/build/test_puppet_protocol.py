@@ -131,7 +131,7 @@ def test_the_brain_finds_each_observation_s_area_from_its_position() -> None:
 )
 def test_a_malformed_request_is_refused(change: object, message: str) -> None:
     document = json.loads(_lines("requests.jsonl")[0])
-    change(document)  # type: ignore[operator]
+    change(document)  # ty: ignore[not-callable]
 
     with pytest.raises(PolicyFormatError, match=message):
         read_request(json.dumps(document).encode(), lambda position: 0)
@@ -205,7 +205,7 @@ def test_a_written_answer_is_byte_identical_across_runs() -> None:
 )
 def test_an_answer_the_plugin_would_refuse_does_not_parse(change: object, message: str) -> None:
     document = json.loads(_lines("responses.jsonl")[0])
-    change(document["commands"][0])  # type: ignore[operator]
+    change(document["commands"][0])  # ty: ignore[not-callable]
 
     with pytest.raises(PolicyFormatError, match=message):
         read_response(json.dumps(document).encode())
@@ -312,7 +312,7 @@ def test_the_brain_s_intent_encoder_and_the_plugin_s_parser_agree() -> None:
 )
 def test_an_intent_the_plugin_would_refuse_does_not_parse(change: object, message: str) -> None:
     document = json.loads(_lines("intent_responses.jsonl")[0])
-    change(document["commands"][0]["intent"])  # type: ignore[operator]
+    change(document["commands"][0]["intent"])  # ty: ignore[not-callable]
 
     with pytest.raises(PolicyFormatError, match=message):
         read_response(json.dumps(document).encode())
@@ -568,7 +568,7 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
     ]
     assert document["reload_round"] == [{"weapon": "weapon_m590", "class": "shotgun", "seconds": 0.55, "tries": 1}]
     assert document["next_magazine"] == {"rule": "fullest", "reason": None, "tries": 1}
-    assert document["magazines"][0]["chambered_round"] == "yes"  # type: ignore[index]
+    assert document["magazines"][0]["chambered_round"] == "yes"  # ty: ignore[not-subscriptable]
     assert document["round_by_round"] == [
         {
             "weapon": "weapon_m590",
@@ -580,14 +580,14 @@ def test_the_plugin_s_measurement_lines_parse_with_the_measurement_reader() -> N
             "interrupt": {"tries": 1, "stopped": 1, "seconds": 0.6},
         }
     ]
-    (fired,) = [row for row in document["slide"] if row["variant"] == "fire"]  # type: ignore[attr-defined]
+    (fired,) = [row for row in document["slide"] if row["variant"] == "fire"]  # ty: ignore[not-iterable]
     assert (fired["distance"], fired["speeds"], fired["fires"], fired["aims"]) == (
         120.5,
         [288.0, 300.0, 240.0, 180.0, 120.0],
         "yes",
         "yes",
     )
-    assert document["slide_thresholds"]["gap"] == {"shortest_slid": None, "longest_failed": 2.25}  # type: ignore[index]
+    assert document["slide_thresholds"]["gap"] == {"shortest_slid": None, "longest_failed": 2.25}  # ty: ignore[not-subscriptable]
     assert document["rack_extra"] == [
         {
             "weapon": "weapon_m4a1",
@@ -934,7 +934,7 @@ def test_the_aim_range_line_logs_the_eye_read_at_the_trigger_press() -> None:
             f"L 12/05/2026 - 10:00:00: {fire.group(1) % (0.0, 0.0, 64.0)}",
         ]
     )
-    groups: list[dict[str, object]] = document["groups"]  # type: ignore[assignment]
+    groups: list[dict[str, object]] = document["groups"]  # ty: ignore[invalid-assignment]
     (group,) = groups
     assert group["shots"] == 1
 
@@ -2018,7 +2018,7 @@ def test_the_slide_state_is_bit_0x40_of_the_player_flags() -> None:
         "m_iPlayerFlags_0x40",
     )
     document = read_measurements([line], {"weapon_m4a1": "rifle"})
-    assert [row["state"] for row in document["slide"]] == ["m_iPlayerFlags_0x40"]  # type: ignore[attr-defined]
+    assert [row["state"] for row in document["slide"]] == ["m_iPlayerFlags_0x40"]  # ty: ignore[not-iterable]
 
 
 def test_a_rack_try_gets_its_weapon_only_when_it_acts_so_the_draw_is_timed() -> None:
@@ -2289,7 +2289,7 @@ def test_an_aim_range_try_holds_its_suppression_level_and_logs_it_before_the_mod
             f"L 12/05/2026 - 10:00:00: {logged}",
         ]
     )
-    groups: list[dict[str, object]] = document["groups"]  # type: ignore[assignment]
+    groups: list[dict[str, object]] = document["groups"]  # ty: ignore[invalid-assignment]
     (group,) = groups
     assert group["suppression_level"] == 50.0
 

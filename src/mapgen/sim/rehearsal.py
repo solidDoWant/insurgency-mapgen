@@ -24,11 +24,12 @@ so an episode only ever reads its own stage's maps.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import Any, Protocol
 
 import jax
+import jax.core
 import jax.numpy as jnp
 
 from mapgen.sim import level0env, level0tables
@@ -111,7 +112,8 @@ def rollout_parts(
 class _PPOTrainer(Protocol):
     config: Any
 
-    def _ppo_step(self, *args: Any, **kwargs: Any) -> Any: ...
+    @property
+    def _ppo_step(self) -> Callable[..., Any]: ...
 
 
 def ppo_on_mix(

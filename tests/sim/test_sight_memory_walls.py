@@ -9,7 +9,17 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim.level0env import EPISODE_AXES, Level0Config, _in_sight, _observe, _remember, area_of, reset, seen_from
+from mapgen.sim.level0env import (
+    EPISODE_AXES,
+    Level0Config,
+    Level0State,
+    _in_sight,
+    _observe,
+    _remember,
+    area_of,
+    reset,
+    seen_from,
+)
 from mapgen.sim.regions import RegionSource
 from mapgen.sim.trainer import features
 from tests.sim.test_hull_clip import _box_mesh
@@ -26,7 +36,7 @@ def _yard() -> RegionSource:
     return RegionSource(nav, _box_mesh([ground, WALL]))
 
 
-def _placed(learner: list[float], target: list[float]):  # type: ignore[no-untyped-def]
+def _placed(learner: list[float], target: list[float]) -> Level0State:
     config = replace(
         Level0Config(batch=1, episode_seconds=3.0), region_sources={"wall_coop": _yard()}, region_count=1, held_out=()
     )
@@ -62,7 +72,7 @@ def test_a_target_in_the_open_is_remembered_and_one_behind_a_wall_is_not() -> No
     assert not np.isfinite(np.asarray(hidden.seen_times)[0, 0])
 
 
-def _hidden_observation(live: list[float]):  # type: ignore[no-untyped-def]
+def _hidden_observation(live: list[float]) -> Any:
     """What the policy reads once the target, seen in the open, has gone to `live` and the learner behind the wall."""
     remember = jax.vmap(_remember, in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES)
     state = remember(_placed([-40.0, 30.0, 0.0], [90.0, 30.0, 0.0]))

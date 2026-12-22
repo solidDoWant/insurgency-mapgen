@@ -63,11 +63,12 @@ import itertools
 import math
 import threading
 import time
-from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Hashable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Literal, Protocol, cast, runtime_checkable
 
 import jax
+import jax.core
 import jax.numpy as jnp
 import networkx as nx
 import numpy as np
@@ -324,7 +325,7 @@ def _holds_state(value: Any) -> bool:
 
 
 @contextlib.contextmanager
-def _bound(owners: Sequence[object], inputs: Sequence[Mapping[str, Any]]) -> Iterator[None]:
+def _bound(owners: Sequence[object], inputs: Sequence[Mapping[str, Any]]) -> Generator[None]:
     """Set the attributes of `owners` to `inputs` (the traced arrays) while a loop is traced."""
     saved = [{name: getattr(owner, name) for name in values} for owner, values in zip(owners, inputs, strict=True)]
     try:
@@ -445,7 +446,7 @@ class DeviceState(dict[str, Any]):
     def _names(self) -> list[str]:
         return list(dict.__iter__(self))
 
-    def get(self, name: str, default: Any = None) -> Any:
+    def get(self, name: str, default: Any = None) -> Any:  # ty: ignore[incompatible-method-override]
         if name not in self:
             return default
         return self[name]
@@ -764,7 +765,8 @@ class JaxBatch:
         centers = {a.id: np.asarray(a.center, np.float64) for a in self.sim_map.areas}
         starts = [np.stack([centers[route[0]] for route in routes]) for routes in options]
         result = chosen.copy()
-        for r, key in enumerate(self.keys):
+        for r in range(len(self.keys)):
+            key = self.keys[r]
             rng = np.random.default_rng(np.random.SeedSequence([int(key[0]), int(key[1]), 5]))
             placed: list[Any] = []
             # A random order, so no team is the one that gives way.
@@ -1551,7 +1553,7 @@ class JaxBatch:
 
 
 @contextlib.contextmanager
-def _logged_compile(batch: JaxBatch) -> Iterator[None]:
+def _logged_compile(batch: JaxBatch) -> Generator[None]:
     """Log `compiling <map>` before the block and `compiled <map> in Ns` after it, through the batch's
     `compile_log`."""
     log = batch.compile_log

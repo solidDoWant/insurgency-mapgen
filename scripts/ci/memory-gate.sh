@@ -48,8 +48,9 @@ shift
 # The runs: the last five master runs of each stage up to push-2sgvx (2026-12-16 22:22Z), from 2026-12-15 on.
 # `sim-7` and `sim-5` plan their peak measured in one local process with the test-memory release of tests/conftest.py
 # (1,770 and 2,170 MiB; the master runs before it peaked at 4,166 and 3,787 MiB) plus 256 MiB for the xdist
-# controller and page cache; the next master runs replace them. `lint` (mypy) and `perf` plan the 1.1 and 1.6 GiB
-# their stages showed in the run tables of the same runs. `sim-12` to `sim-15` have no master run yet; their files came
+# controller and page cache; the next master runs replace them. `perf` plans the 1.6 GiB its stage showed
+# in the run tables of the same runs. `lint` plans the 710 MiB of one local `make lint` (nearly all of it ty with two
+# threads); the next master runs replace it. `sim-12` to `sim-15` have no master run yet; their files came
 # from all the shards, so they plan the highest shard peak (`sim-4`). A master run measured `sim-5`, `sim-12`,
 # `sim-13`, `sim-slow` and `sim-slow-3` at 2,111, 2,459, 1,829, 1,947 and 1,808 MiB; those five plan that peak rounded up to 64 MiB
 # (the old plans of 2,432 to 3,968 MiB kept stages waiting for up to an hour), and `sim-14` and `sim-15`, still unmeasured, plan the `sim-12` peak.
@@ -78,7 +79,7 @@ expected_mib() {
 	sim-slow-3) echo 1856 ;;
 	unit) echo 2496 ;;
 	solve) echo 576 ;;
-	lint) echo 1152 ;;
+	lint) echo 768 ;;
 	perf) echo 1664 ;;
 	*) echo 0 ;;
 	esac
@@ -90,8 +91,8 @@ expected_mib() {
 # files moved between them (measured on a slow node: wall minus queued seconds, then summed); a master run replaces them.
 # `sim` and `sim-2` to `sim-15` are sharded from the file times (tests/ci/sim_groups.py), so each holds 1260 s, the bound the shards
 # plan under (each plans about 935 s, the 45 s fixed cost included, which leaves about 25% for new files); tests/ci/test_sim_groups.py bounds the plan and this value.
-# `sim-pipeline` holds the summed times of its files in tests/ci/file_seconds.json. `lint` and `perf` hold about the
-# times of their push runs (116 to 436 s and 164 to 221 s).
+# `sim-pipeline` holds the summed times of its files in tests/ci/file_seconds.json. `perf` holds about the
+# time of its push runs (164 to 221 s). `lint` holds an estimate for a loaded pod: `make lint` takes 7 s on a free machine.
 expected_seconds() {
 	case $1 in
 	sim-5) echo 1260 ;;
@@ -115,7 +116,7 @@ expected_seconds() {
 	sim-slow) echo 1320 ;;
 	unit) echo 135 ;;
 	solve) echo 75 ;;
-	lint) echo 300 ;;
+	lint) echo 60 ;;
 	perf) echo 250 ;;
 	*) echo 0 ;;
 	esac
@@ -132,13 +133,14 @@ expected_seconds() {
 # `sim-3` and `sim-slow-2` had one run, `sim-10` three, `sim-pipeline` and `sim-slow-3` four. `unit` plans the 2,460 MiB
 # the gate sampled for the `unit` stage alone in a run whose selection reached sim-adjacent unit tests, plus 10%; its
 # stage-table line is not used, since it includes the stages that started beside it. The runs: the
-# `insurgency-mapgen-pull-request-` runs from 2026-12-14 04:26Z to 10:05Z. `lint` and `docs` plan the highest
-# `stage-lint=` and `stage-docs=` sample of the stage-memory lines in the 146 pull request runs from 2026-12-15 12:00Z
-# to 2026-12-17 06:35Z (928 and 298 MiB), plus 10%, rounded up to 64 MiB; they start at once (MEMORY_GATE_NOWAIT).
+# `insurgency-mapgen-pull-request-` runs from 2026-12-14 04:26Z to 10:05Z. `docs` plans the highest
+# `stage-docs=` sample of the stage-memory lines in the 146 pull request runs from 2026-12-15 12:00Z
+# to 2026-12-17 06:35Z (298 MiB), and `lint` the 710 MiB of one local `make lint`, each plus 10%, rounded up to 64 MiB;
+# they start at once (MEMORY_GATE_NOWAIT).
 # docs/dev/ci-fast-lane.md says how to refresh this table.
 pull_request_mib() {
 	case $1 in
-	lint) echo 1024 ;;
+	lint) echo 832 ;;
 	docs) echo 384 ;;
 	sim) echo 3161 ;;
 	sim-4) echo 2823 ;;

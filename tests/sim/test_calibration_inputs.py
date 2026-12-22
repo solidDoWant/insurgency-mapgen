@@ -66,7 +66,7 @@ def test_changed_simulator_hash_is_named(tmp_path: Path) -> None:
 def test_status_exits_non_zero_and_names_a_changed_theater_hash(tmp_path: Path, capsys: object) -> None:
     report = _report(tmp_path / "r.json", _engine(tmp_path / "old", theater="t1"))
     code = main(["sim", "calibrate", str(_engine(tmp_path / "new", theater="t2")), "--status", str(report)])
-    out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    out = json.loads(capsys.readouterr().out)  # ty: ignore[missing-attribute]
     assert code == 1
     assert out["stale"] is True
     assert [c["input"] for c in out["changed"]] == ["baselines.market_coop.build-1.theater_merged_sha256"]
@@ -75,14 +75,14 @@ def test_status_exits_non_zero_and_names_a_changed_theater_hash(tmp_path: Path, 
 def test_status_exits_zero_when_nothing_changed(tmp_path: Path, capsys: object) -> None:
     engine = _engine(tmp_path / "e")
     code = main(["sim", "calibrate", str(engine), "--status", str(_report(tmp_path / "r.json", engine))])
-    out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    out = json.loads(capsys.readouterr().out)  # ty: ignore[missing-attribute]
     assert (code, out["stale"], out["changed"]) == (0, False, [])
 
 
 def test_status_names_a_changed_simulator_hash(tmp_path: Path, capsys: object) -> None:
     report = _report(tmp_path / "r.json", _engine(tmp_path / "e"), simulator="f" * 64)
     assert main(["sim", "calibrate", "--status", str(report)]) == 1
-    out = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    out = json.loads(capsys.readouterr().out)  # ty: ignore[missing-attribute]
     assert [c["input"] for c in out["changed"]] == ["simulator_model_version"]
 
 
@@ -126,7 +126,7 @@ def test_generate_warns_that_the_thresholds_calibration_is_stale(tmp_path: Path,
     mode, screen = _sim_choice(argparse.Namespace(sim=True, sim_shadow=False, sim_thresholds=path))
     assert mode == "screen"
     assert screen is not None
-    assert "simulator_model_version" in capsys.readouterr().err  # type: ignore[attr-defined]
+    assert "simulator_model_version" in capsys.readouterr().err  # ty: ignore[missing-attribute]
 
 
 def _two_maps(root: Path, changed: dict[str, str] | None = None) -> Path:
@@ -167,7 +167,7 @@ def test_refit_with_a_changed_baseline_lists_the_map_and_fits_nothing(tmp_path: 
     new = _two_maps(tmp_path / "new", {"alpha": "t9"})
     out = tmp_path / "calibration.json"
     code = main(["sim", "calibrate", str(new), "--refit", str(report), "--out", str(out)])
-    document = json.loads(capsys.readouterr().out)  # type: ignore[attr-defined]
+    document = json.loads(capsys.readouterr().out)  # ty: ignore[missing-attribute]
     assert code == 1
     assert document == {"schema": ci.REFIT_SCHEMA, "refit": False, "rebaseline": ["alpha"]}
     assert not out.exists()

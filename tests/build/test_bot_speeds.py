@@ -46,7 +46,7 @@ def test_summary_separates_still_from_moving() -> None:
     assert summary["pairs"] == 4
     assert summary["still_share"] == 0.5
     assert summary["moving_pairs"] == 2
-    assert summary["moving_quantiles"]["p50"] == 70.0  # type: ignore[index]
+    assert summary["moving_quantiles"]["p50"] == 70.0  # ty: ignore[not-subscriptable]
 
 
 def test_measure_is_byte_identical_and_versioned(tmp_path: Path) -> None:

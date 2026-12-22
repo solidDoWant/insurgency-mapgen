@@ -182,7 +182,7 @@ class BulletHits:
         for k in range(self.rounds):
             aim_yaw = aim_error(draws[k, 0], sigma, radians=True) + offset[:, 0]
             aim_pitch = aim_error(draws[k, 1], sigma_pitch, radians=True) + offset[:, 1]
-            round_fired = k < shots
+            round_fired = shots > k
             if blind is not None:
                 round_fired = round_fired & ~misses[k]
             taken, hit = self._bullets_of_round(

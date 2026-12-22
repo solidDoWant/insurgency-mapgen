@@ -32,7 +32,7 @@ def counting_registry(calls: "count[int]", version: int = 1) -> Registry:
     @registry.register("derived", version=1, description="Uses base.", inputs=["overview"], uses=["base"])
     def derived(files: MapFiles) -> Mapping[str, object]:
         next(calls)
-        return {"double": 2 * int(files.output("base")["size"])}  # type: ignore[call-overload]
+        return {"double": 2 * int(files.output("base")["size"])}  # ty: ignore[invalid-argument-type]
 
     return registry
 
@@ -147,7 +147,7 @@ def test_editing_an_analyzer_source_changes_its_key(tmp_path: Path) -> None:
         source.write_text(SOURCE % tag, encoding="utf-8")
         registry = Registry()
         module = load_module(source)
-        module.build(registry, tag)  # type: ignore[attr-defined]
+        module.build(registry, tag)  # ty: ignore[missing-attribute]
         keys.append(code_key(registry["tagged"], registry))
     del sys.modules[source.stem]
 

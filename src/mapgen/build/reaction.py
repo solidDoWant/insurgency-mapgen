@@ -105,8 +105,6 @@ def _reaction(
     best: tuple[float, str] | None = None
     times = [p.t for p in puppet_rows]
     for row in rows[sight + 1 :]:
-        if best is not None and row.t >= best[0]:
-            break
         if math.dist((row.x, row.y, row.z), (seen.x, seen.y, seen.z)) >= MOVE_DISTANCE:
             best = (row.t, "move")
             break

@@ -59,7 +59,7 @@ def test_a_failed_init_is_not_retried(fake: FakeNvml) -> None:
         fake.inits += 1
         raise RuntimeError("no driver")
 
-    fake.nvmlInit = broken
+    fake.nvmlInit = broken  # ty: ignore[invalid-assignment]
     assert nvml.read_gpu(0) is None
     assert nvml.read_gpu(0) is None
     assert fake.inits == 1

@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from mapgen.build.remote import RemoteBuildError
-from mapgen.generate.gate import git_commit, run_gate, streak_length
+from mapgen.generate.gate import GateResult, git_commit, run_gate, streak_length
 from mapgen.generate.llm import LLMError, LLMResponse
 from mapgen.generate.loop import BuildOutcome, RecordedBuilds
 from tests.generate.test_loop import BUILDER, COMPILE_ERROR, DIRECTOR, PASS, brief
@@ -44,7 +44,7 @@ def tagged(tag: str) -> BuildOutcome:
     return BuildOutcome({**PASS.summary, "builder_tag": tag}, PASS.validation)
 
 
-def gate(out: Path, llm: Script | Router, builds: Sequence[BuildOutcome], **options: object):  # type: ignore[no-untyped-def]
+def gate(out: Path, llm: Script | Router, builds: Sequence[BuildOutcome], **options: object) -> GateResult:
     options.setdefault("commit", "abc")
     options.setdefault("clock", lambda: 100.0)
     options.setdefault("brief_for", lambda seed: brief().model_copy(update={"seed": seed}))

@@ -155,7 +155,7 @@ def play_screen(
     def job(first: int, count: int) -> list[dict[str, object]]:
         return [{"rounds": _play(sim, vector, mesh, seed, (first, count))}]
 
-    played: list[Any] = play_split(job, rounds=rounds, processes=1)[0]["rounds"]  # type: ignore[assignment]
+    played: list[Any] = play_split(job, rounds=rounds, processes=1)[0]["rounds"]  # ty: ignore[invalid-assignment]
     found = RoundFlags(
         np.array([item["flags"] for item in played], dtype=bool).reshape(len(played), len(FLAGS)),
         np.array([item["idle_ticks"] for item in played], dtype=np.int64),

@@ -347,7 +347,7 @@ def build_report(collected: Collected) -> dict[str, object]:
         if HUMAN in groups:
             human = groups[HUMAN]["occupancy"]
             entry["occupancy_overlap_with_human"] = {
-                g: overlap(human, data["occupancy"])  # type: ignore[arg-type]
+                g: overlap(human, data["occupancy"])  # ty: ignore[invalid-argument-type]
                 for g, data in groups.items()
                 if g != HUMAN
             }

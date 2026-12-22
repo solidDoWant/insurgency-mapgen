@@ -191,7 +191,8 @@ STAGES = _stages()  # the policies only: no environment is built here
 def _pinned_spread(config: Level0Config, factor: float) -> Level0Config:
     """`config` with the aim spread knob at `factor` times its range's top, so the scripted aim hits less often."""
     ranges = dict(config.knob_ranges)
-    ranges["aim_spread"] = (ranges["aim_spread"][1] * factor,) * 2
+    spread = ranges["aim_spread"][1] * factor
+    ranges["aim_spread"] = (spread, spread)
     return replace(config, knob_ranges=ranges)
 
 
@@ -424,7 +425,7 @@ def _gate_config(**fields: Any) -> TrainConfig:
     from mapgen.sim.trainer import read_yaml_mapping  # noqa: PLC0415 - only these tests read the file
 
     return TrainConfig(
-        **{**read_yaml_mapping(CONFIG_YAML), "hidden": 8, "rollout_episodes": 4, "exam_rewards": True, **fields}
+        **{**read_yaml_mapping(CONFIG_YAML), "hidden": 8, "rollout_episodes": 4, "exam_rewards": True, **fields}  # ty: ignore[invalid-argument-type]
     )
 
 

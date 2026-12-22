@@ -165,7 +165,7 @@ def test_stages_advance_and_waves_respawn_at_the_new_spawn(backend: str) -> None
     settings = replace(ROUND_SERVER, wave_dpr_attackers=0.5)
     batch, rules = _play(_map(), _agents(2, 1), settings, hooks=(_kill_at(40.0, 0),), limit=45.0, backend=backend)
     result = _outcome(batch, rules)
-    assert result["stages_done"][0] == pytest.approx(24.0, abs=TICK)  # type: ignore[index]
+    assert result["stages_done"][0] == pytest.approx(24.0, abs=TICK)  # ty: ignore[not-subscriptable]
     assert result["stage"] == 1
     assert batch.alive[0, 0]
     assert batch.area_ids[0, 0] == 2
@@ -184,7 +184,7 @@ def test_attacker_waves_stop_when_the_configured_count_is_used(backend: str) -> 
     settings = replace(ROUND_SERVER, wave_dpr_attackers=0.5, wave_count_attackers=1)
     hooks = (_kill_at(1.0, 0), _kill_at(2.0, 0))
     batch, rules = _play(_map(), _agents(2, 1, attack_at=2), settings, hooks=hooks, limit=3.0, backend=backend)
-    assert len(_outcome(batch, rules)["waves"]) == 1  # type: ignore[arg-type]
+    assert len(_outcome(batch, rules)["waves"]) == 1  # ty: ignore[invalid-argument-type]
     assert not batch.alive[0, 0]
 
 
@@ -228,25 +228,25 @@ def test_the_last_stage_uses_the_finale_ratio() -> None:
     batch, rules = _play(
         _map(("capture_zone",)), _agents(2, 1, attack_at=2), settings, hooks=(_kill_at(1.0, 0),), limit=3.0
     )
-    assert len(_outcome(batch, rules)["waves"]) == 1  # type: ignore[arg-type]
+    assert len(_outcome(batch, rules)["waves"]) == 1  # ty: ignore[invalid-argument-type]
 
 
 def test_defender_waves_are_limited_for_each_stage() -> None:
     settings = replace(ROUND_SERVER, wave_dpr_defenders=0.5, wave_count_defenders_per_obj=1)
     hooks = (_kill_at(1.0, 1), _kill_at(2.0, 1))
     batch, rules = _play(_map(), _agents(1, 2, attack_at=1), settings, hooks=hooks, limit=3.0)
-    assert [w["team"] for w in _outcome(batch, rules)["waves"]] == ["defenders"]  # type: ignore[attr-defined]
+    assert [w["team"] for w in _outcome(batch, rules)["waves"]] == ["defenders"]  # ty: ignore[not-iterable]
 
 
 def test_a_capture_adds_the_configured_waves() -> None:
     settings = replace(ROUND_SERVER, wave_dpr_attackers=0.5, wave_count_attackers=0, wave_capture_increment=1)
     hooks = (_kill_at(35.0, 0),)
     batch, rules = _play(_map(), _agents(2, 1), settings, hooks=hooks, limit=36.0)
-    assert len(_outcome(batch, rules)["waves"]) == 1  # type: ignore[arg-type]
+    assert len(_outcome(batch, rules)["waves"]) == 1  # ty: ignore[invalid-argument-type]
 
 
 def _counter(**changes: object) -> GameSettings:
-    return replace(ROUND_SERVER, counterattack_disable=False, counterattack_always=True, **changes)  # type: ignore[arg-type]
+    return replace(ROUND_SERVER, counterattack_disable=False, counterattack_always=True, **changes)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -254,7 +254,7 @@ def test_counterattacks_are_off_in_the_default_profile(backend: str) -> None:
     batch, rules = _play(_map(), _agents(1, 1), limit=40.0, backend=backend)
     result = _outcome(batch, rules)
     assert result["stage"] == 1
-    assert result["stages_done"][0] == pytest.approx(30.0, abs=TICK)  # type: ignore[index]
+    assert result["stages_done"][0] == pytest.approx(30.0, abs=TICK)  # ty: ignore[not-subscriptable]
 
 
 def test_a_held_zone_ends_the_counterattack_after_its_duration_and_the_stage_advances() -> None:
@@ -264,7 +264,7 @@ def test_a_held_zone_ends_the_counterattack_after_its_duration_and_the_stage_adv
     assert _outcome(batch, rules)["stage"] == 0
     batch, rules = _play(_map(), _agents(1, 1), settings, limit=200.0)
     result = _outcome(batch, rules)
-    assert result["stages_done"][0] == pytest.approx(30.0, abs=TICK)  # type: ignore[index]
+    assert result["stages_done"][0] == pytest.approx(30.0, abs=TICK)  # ty: ignore[not-subscriptable]
     assert result["stage"] == 1
     # Stage 1 is the last: its capture needs the attacker to walk there; the stage moved on at 30 + 12 + 20.
     assert result["ended_at"] == pytest.approx(200.0, abs=TICK)
@@ -341,7 +341,7 @@ def test_a_capture_just_before_the_clock_runs_out_gives_the_next_objective_a_ful
     settings = replace(ROUND_SERVER, round_time=31.0)
     batch, rules = _play(_map(), _agents(1, 1), settings, limit=200.0, backend=backend)
     result = _outcome(batch, rules)
-    assert result["stages_done"][0] == pytest.approx(30.0, abs=TICK)  # type: ignore[index]
+    assert result["stages_done"][0] == pytest.approx(30.0, abs=TICK)  # ty: ignore[not-subscriptable]
     assert result["outcome"] == "time_limit"
     assert result["ended_at"] == pytest.approx(30.0 + 31.0, abs=TICK)
 

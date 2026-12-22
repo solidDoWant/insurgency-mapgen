@@ -56,7 +56,7 @@ def _param_count(params: Any) -> int:
 def _block(value: Any) -> None:
     import jax  # noqa: PLC0415
 
-    jax.block_until_ready(value)  # type: ignore[no-untyped-call]
+    jax.block_until_ready(value)
 
 
 def _stats(samples: list[float]) -> dict[str, float]:
@@ -420,7 +420,7 @@ def _host_profile(call: Any) -> dict[str, Any]:
     for _ in range(PROFILE_CALLS):
         _block(call())
     profiler.disable()
-    stats = pstats.Stats(profiler).stats  # type: ignore[attr-defined]
+    stats = pstats.Stats(profiler).stats  # ty: ignore[missing-attribute]
     rows = sorted(
         ((f"{key[0].rsplit('/', 1)[-1]}:{key[2]}", entry[2]) for key, entry in stats.items()),
         key=lambda row: (-row[1], row[0]),

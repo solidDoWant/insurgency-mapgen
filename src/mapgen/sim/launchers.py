@@ -421,7 +421,7 @@ def _row(
         "kind": "underbarrel" if attached else "separate",
         "slot": weapon.leaf("weapon_slot"),
         "upgrade": _lower(upgrade.name) if upgrade is not None else None,
-        "hosts": _allowed(upgrade) if attached and upgrade is not None else [],
+        "hosts": _allowed(upgrade) if attached else [],
         "allowed_on": _allowed(upgrade) if upgrade is not None and not attached else [],
     }
     projectile = _numbers(entity, PROJECTILE_KEYS)

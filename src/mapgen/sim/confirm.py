@@ -282,7 +282,7 @@ def read_report(path: Path) -> dict[str, Any]:
     schema = document.get("schema") if isinstance(document, dict) else None
     if not isinstance(schema, dict) or schema.get("name") != REPORT_SCHEMA or schema.get("version") != SCHEMA_VERSION:
         raise ConfirmError(f"{path}: not a {REPORT_SCHEMA} version {SCHEMA_VERSION} report")
-    return document  # type: ignore[no-any-return]
+    return document
 
 
 def calibration_input(reports: Sequence[dict[str, Any]]) -> dict[str, Any]:

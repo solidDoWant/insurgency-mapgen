@@ -59,7 +59,7 @@ def pin_cpu() -> None:
     os.environ["OMP_NUM_THREADS"] = str(THREADS)
     import jax  # noqa: PLC0415
 
-    jax.config.update("jax_platforms", "cpu")  # type: ignore[no-untyped-call]
+    jax.config.update("jax_platforms", "cpu")
 
 
 def _percentile(samples: list[float], q: float) -> float:
@@ -73,11 +73,11 @@ def _time(call: Any, repetitions: int) -> list[float]:
     import jax  # noqa: PLC0415
 
     for _ in range(WARMUP):
-        jax.block_until_ready(call())  # type: ignore[no-untyped-call]
+        jax.block_until_ready(call())
     samples = []
     for _ in range(repetitions):
         start = time.perf_counter()
-        jax.block_until_ready(call())  # type: ignore[no-untyped-call]
+        jax.block_until_ready(call())
         samples.append((time.perf_counter() - start) * 1000.0)
     return samples
 

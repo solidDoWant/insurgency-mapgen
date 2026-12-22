@@ -22,7 +22,7 @@ def _leaves(played: object) -> list[np.ndarray]:
 
 
 def test_scanned_rollout_matches_the_step_by_step_loop() -> None:
-    def unscanned(obs, key):  # type: ignore[no-untyped-def]
+    def unscanned(obs: Any, key: Any) -> Any:
         return scripted_policy(obs, key)  # a new function: not in the scan set, so it takes the loop
 
     scanned = _leaves(rollout(jax.random.key(3), CONFIG, scripted_policy))

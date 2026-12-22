@@ -479,7 +479,7 @@ def test_fit_batches_are_sized_from_the_measured_memory_after_the_first(
     sizes: list[int] = []
     real = calibrate_module._play_records
 
-    def play(prepared):  # type: ignore[no-untyped-def]
+    def play(prepared: Any) -> Any:
         n = len(prepared)
         sizes.append(n)
         monkeypatch.setattr(calibrate_module, "peak_bytes", lambda: measured_each * n)

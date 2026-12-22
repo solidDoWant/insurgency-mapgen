@@ -56,8 +56,8 @@ def _metric_name(key: str) -> str:
 
 @pytest.mark.parametrize("decl", STAGES, ids=lambda d: d.name)
 def test_every_outcome_rule_of_a_level0_stage_has_a_reward_term(decl: object) -> None:
-    weights = stage_reward_weights(TrainConfig(exam_rewards=True), decl.name)  # type: ignore[attr-defined]
-    for rule in decl.rules:  # type: ignore[attr-defined]
+    weights = stage_reward_weights(TrainConfig(exam_rewards=True), decl.name)  # ty: ignore[missing-attribute]
+    for rule in decl.rules:  # ty: ignore[missing-attribute]
         terms = RULE_TERMS[_metric_name(rule.metric)] if rule.metric not in EXEMPT else ()
         # A rule on how the bot played (the route, firing, reloads, exposure) has no reward term by design.
         if not rule.gate or not set(terms) <= set(OUTCOME_TERMS) or not terms:
@@ -67,7 +67,7 @@ def test_every_outcome_rule_of_a_level0_stage_has_a_reward_term(decl: object) ->
 
 def _trainer(folder: Path, **update: object) -> Trainer:
     folder.mkdir()
-    return Trainer(folder, TrainConfig(hidden=8, rollout_episodes=4, exam_rewards=True, **update))  # type: ignore[arg-type]
+    return Trainer(folder, TrainConfig(hidden=8, rollout_episodes=4, exam_rewards=True, **update))  # ty: ignore[invalid-argument-type]
 
 
 def test_the_aim_stage_trains_with_hits_goal_and_time_and_charges_no_round(tmp_path: Path) -> None:
@@ -97,7 +97,7 @@ def test_with_exam_rewards_off_the_shooting_stages_train_on_hits_alone(decl: obj
         LEVEL0_MOVE_AND_SHOOT.name: {"path_error": 0.0, "hit": 1.0},
         LEVEL0_POSITIONAL.name: {"path_error": 0.0, "hit": 1.0},
     }
-    assert stage_reward_weights(TrainConfig(), decl.name) == earlier[decl.name]  # type: ignore[attr-defined]
+    assert stage_reward_weights(TrainConfig(), decl.name) == earlier[decl.name]  # ty: ignore[missing-attribute]
 
 
 SMALL = Level0Config(batch=8, episode_seconds=1.0, map_seeds=2)
@@ -128,12 +128,12 @@ def _missed_in_sight(played: Any) -> float:
 
 def test_each_shot_with_no_target_in_sight_costs_the_shot_weight() -> None:
     config = replace(SMALL, with_target=False, reward_weights={"path_error": 0.0, "hit": 0.0, "shot": 0.5})
-    played = rollout(jax.random.key(3), config, _always_fire)  # type: ignore[arg-type]
+    played = rollout(jax.random.key(3), config, _always_fire)  # ty: ignore[invalid-argument-type]
     total, expected, in_sight = _shot_cost(played, 0.5)
     assert expected < 0
     assert in_sight == 0.0
     assert np.isclose(total, expected, rtol=1e-5)
-    quiet = rollout(jax.random.key(3), config, _never_fire)  # type: ignore[arg-type]
+    quiet = rollout(jax.random.key(3), config, _never_fire)  # ty: ignore[invalid-argument-type]
     assert float(np.asarray(quiet.rewards).sum()) == 0.0
 
 
@@ -142,7 +142,7 @@ def test_a_shot_that_hits_costs_nothing_and_a_miss_in_sight_costs_the_shot_weigh
     config = replace(
         SMALL, episode_seconds=3.0, target_health=True, reward_weights={"path_error": 0.0, "hit": 0.0, "shot": 0.5}
     )
-    played = rollout(jax.random.key(3), config, _always_fire)  # type: ignore[arg-type]
+    played = rollout(jax.random.key(3), config, _always_fire)  # ty: ignore[invalid-argument-type]
     total, expected, in_sight = _shot_cost(played, 0.5)
     assert in_sight > 0
     assert _missed_in_sight(played) > 0  # a miss in sight is charged
@@ -152,7 +152,7 @@ def test_a_shot_that_hits_costs_nothing_and_a_miss_in_sight_costs_the_shot_weigh
 
 def test_each_round_of_the_gun_with_no_target_in_sight_costs_the_shot_weight() -> None:
     config = replace(SMALL, guns="full", with_target=False, reward_weights={"path_error": 0.0, "hit": 0.0, "shot": 0.5})
-    played = rollout(jax.random.key(3), config, _always_fire)  # type: ignore[arg-type]
+    played = rollout(jax.random.key(3), config, _always_fire)  # ty: ignore[invalid-argument-type]
     total, expected, in_sight = _shot_cost(played, 0.5)
     assert expected < 0
     assert in_sight == 0.0
@@ -168,7 +168,7 @@ def test_a_round_of_the_gun_that_hits_costs_nothing_and_a_miss_in_sight_costs_th
         target_health=True,
         reward_weights={"path_error": 0.0, "hit": 0.0, "shot": 0.5},
     )
-    played = rollout(jax.random.key(5), config, _always_fire)  # type: ignore[arg-type]
+    played = rollout(jax.random.key(5), config, _always_fire)  # ty: ignore[invalid-argument-type]
     total, expected, in_sight = _shot_cost(played, 0.5)
     assert in_sight > 0
     assert _missed_in_sight(played) > 0  # a miss in sight is charged
@@ -190,7 +190,7 @@ def test_each_badly_timed_gun_step_costs_the_bad_reload_weight() -> None:
         min_sight_share=MIN_SIGHT_SHARE,
         reward_weights={"path_error": 0.0, "hit": 0.0, "bad_reload": 0.5},
     )
-    played = rollout(jax.random.key(4), config, _always_reload)  # type: ignore[arg-type]
+    played = rollout(jax.random.key(4), config, _always_reload)  # ty: ignore[invalid-argument-type]
     bad = float(np.asarray(played.info.bad_reload, np.float32).sum())
     assert bad > 0
     # Every reload here begins with a clip that is more than a quarter full, so each step of it in sight is needless
@@ -240,7 +240,7 @@ def test_the_trainer_scores_the_time_measures_with_the_step_length_of_its_env(tm
 
 def test_exposure_costs_the_weight_for_each_second_in_sight() -> None:
     config = replace(SMALL, reward_weights={"path_error": 0.0, "hit": 0.0, "exposed": 0.5})
-    played = rollout(jax.random.key(3), config, _never_fire)  # type: ignore[arg-type]
+    played = rollout(jax.random.key(3), config, _never_fire)  # ty: ignore[invalid-argument-type]
     steps = float(np.asarray(played.info.exposed, np.float32).sum())
     assert steps > 0
     assert float(np.asarray(played.rewards).sum()) == pytest.approx(-0.5 * steps * config.dt, rel=1e-5)
@@ -250,7 +250,7 @@ def test_a_missed_round_costs_the_same_blind_as_in_sight() -> None:
     config = replace(
         SMALL, guns="aim", with_target=False, reward_weights={"path_error": 0.0, "hit": 0.0, "miss_extra": 0.25}
     )
-    played = rollout(jax.random.key(3), config, _always_fire)  # type: ignore[arg-type]
+    played = rollout(jax.random.key(3), config, _always_fire)  # ty: ignore[invalid-argument-type]
     fired = float(np.asarray(played.info.fired).sum())
     assert fired > 0
     assert np.isclose(float(np.asarray(played.rewards).sum()), -0.25 * fired, rtol=1e-5)

@@ -71,7 +71,7 @@ def test_cycle_off_by_more_than_one_tick_fails_and_names_both_values() -> None:
 
 def test_cycle_exactly_one_tick_off_passes() -> None:
     report = compare(_theater({"weapon_m4a1": (960, 30)}), _measure(cycles={"weapon_m4a1": 0.0625 + TICK_SECONDS}))
-    rows = [r for r in report["rows"] if r["weapon"] == "weapon_m4a1" and r["quantity"] == "fire_cycle_seconds"]  # type: ignore[attr-defined]
+    rows = [r for r in report["rows"] if r["weapon"] == "weapon_m4a1" and r["quantity"] == "fire_cycle_seconds"]  # ty: ignore[not-iterable]
     assert rows[0]["result"] == "ok"
 
 
@@ -84,8 +84,8 @@ def test_capacity_off_by_one_fails_and_names_both_values() -> None:
 
 def test_a_weapon_missing_from_the_theater_is_not_compared() -> None:
     theater = _theater()
-    theater["records"]["weapons"] = theater["records"]["weapons"][:1]  # type: ignore[index]
-    assert len(compare(theater, _measure())["rows"]) == 2  # type: ignore[arg-type]
+    theater["records"]["weapons"] = theater["records"]["weapons"][:1]  # ty: ignore[invalid-assignment]
+    assert len(compare(theater, _measure())["rows"]) == 2  # ty: ignore[invalid-argument-type]
 
 
 def test_output_is_identical_across_runs(tmp_path: Path) -> None:

@@ -100,7 +100,7 @@ def test_with_the_switch_off_a_lean_intent_changes_nothing() -> None:
 def test_with_the_switch_off_the_network_and_its_actions_are_as_without_lean() -> None:
     net = trainer.Level0Net(hidden=8)
     params = net.init(jax.random.key(0), jnp.zeros((1, 4), jnp.float32))
-    _, logits, _, _ = net.apply(params, jnp.zeros((1, 4), jnp.float32))  # type: ignore[misc]
+    _, logits, _, _ = net.apply(params, jnp.zeros((1, 4), jnp.float32))  # ty: ignore[invalid-assignment]
     assert logits.shape[-1] == trainer.CHOICES
     _, obs = reset(jax.random.key(0), SMALL)
     assert trainer.to_intent(obs, jnp.ones((8, trainer.ACTION + 1), jnp.float32)).lean is None
@@ -109,7 +109,7 @@ def test_with_the_switch_off_the_network_and_its_actions_are_as_without_lean() -
 def test_with_the_switch_on_the_network_chooses_a_lean_left_or_right() -> None:
     net = trainer.Level0Net(hidden=8, extra_choices=trainer.LEAN_CHOICES)
     params = net.init(jax.random.key(0), jnp.zeros((1, 4), jnp.float32))
-    _, logits, _, _ = net.apply(params, jnp.zeros((1, 4), jnp.float32))  # type: ignore[misc]
+    _, logits, _, _ = net.apply(params, jnp.zeros((1, 4), jnp.float32))  # ty: ignore[invalid-assignment]
     assert logits.shape[-1] == trainer.CHOICES + 3
     _, obs = reset(jax.random.key(0), replace(SMALL, batch=4))
     choices = jnp.asarray([[0, 0], [1, 0], [0, 1], [1, 1]], jnp.float32)

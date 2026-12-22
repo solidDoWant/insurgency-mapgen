@@ -100,7 +100,7 @@ def new_brief(seed: int) -> Brief:
         raise BriefError(f"seed must be from {MIN_SEED} to {MAX_SEED}, got {seed}")
     index = (seed - 1) % 12
     stages = MIN_STAGES + index % 3
-    size: Size = SIZES[(index // 3) % 2]  # type: ignore[assignment]
+    size: Size = SIZES[(index // 3) % 2]
     has_cache = (index // 6) % 2 == 1
     objectives: list[ObjectiveKind] = ["capture"] * stages
     if has_cache:

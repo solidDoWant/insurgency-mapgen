@@ -97,7 +97,7 @@ def _synthetic_games(  # noqa: PLR0917
 def _synthetic(strength: float, warm: float = 0.0) -> bytes:
     # The monkeypatch fixture is per test; apply the stand-in by hand for the cached run.
     original = level1exam.play_group
-    level1exam.play_group = _synthetic_games
+    level1exam.play_group = _synthetic_games  # ty: ignore[invalid-assignment]
     try:
         return _run(_Strength(strength), _Strength(warm), _Strength(0.0), 120, 60)
     finally:

@@ -33,7 +33,7 @@ def _open() -> Any | None:
     if _STATE["failed"]:
         return None
     try:
-        import pynvml  # type: ignore[import-untyped]  # noqa: PLC0415
+        import pynvml  # noqa: PLC0415
 
         pynvml.nvmlInit()
     except Exception:  # no library, no driver or a failed init all mean no figure

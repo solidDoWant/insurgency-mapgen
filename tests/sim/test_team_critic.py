@@ -53,8 +53,8 @@ def test_the_policy_scores_and_heads_ignore_the_critic_input() -> None:
     areas, mask, flat, critic = _inputs()
     net = AreaNet(critic_width=WIDTH, urgency=True)
     params = net.init(jax.random.PRNGKey(0), areas, mask, flat, critic)
-    scores, value, urgency = net.apply(params, areas, mask, flat, critic)  # type: ignore[misc]
-    other_scores, other_value, other_urgency = net.apply(  # type: ignore[misc]
+    scores, value, urgency = net.apply(params, areas, mask, flat, critic)  # ty: ignore[invalid-assignment]
+    other_scores, other_value, other_urgency = net.apply(  # ty: ignore[invalid-assignment]
         params, areas, mask, flat, critic * -3.0 + 1.0
     )
     np.testing.assert_array_equal(np.asarray(scores), np.asarray(other_scores))

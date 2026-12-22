@@ -17,7 +17,7 @@ import gc
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +28,7 @@ from mapgen.sim.trainer import TrainConfig, Trainer, device_usage
 
 
 @contextlib.contextmanager
-def _phase(name: str) -> Iterator[None]:
+def _phase(name: str) -> Generator[None]:
     """Log the start and the seconds of one setup or timing phase to standard error."""
     print(f"train-profile: {name} ...", file=sys.stderr, flush=True)
     began = time.perf_counter()
@@ -41,10 +41,10 @@ def _phase(name: str) -> Iterator[None]:
 
 def _seconds(run: Callable[[], Any], repeat: int) -> float:
     """The mean wall time of `run` over `repeat` calls, after one call that compiles it."""
-    jax.block_until_ready(run())  # type: ignore[no-untyped-call]
+    jax.block_until_ready(run())
     began = time.perf_counter()
     for _ in range(repeat):
-        jax.block_until_ready(run())  # type: ignore[no-untyped-call]
+        jax.block_until_ready(run())
     return (time.perf_counter() - began) / repeat
 
 
@@ -108,7 +108,7 @@ def profile(config: TrainConfig, steps: int, *, one_call_per_step: bool = False)
     base = jax.random.key(config.seed + 1)
     with _phase("compile step"):
         state, _, _ = trainer.train_steps(trainer._initial(), base, 2)  # two iterations: the first compiles the call
-        jax.block_until_ready(state.params)  # type: ignore[no-untyped-call]
+        jax.block_until_ready(state.params)
 
     def eager() -> Any:
         s = state
@@ -185,14 +185,14 @@ def trace_fused(config: TrainConfig, steps: int, folder: Path) -> dict[str, Any]
     base = jax.random.key(config.seed + 1)
     state, _, _ = trainer.train_steps(trainer._initial(), base, 2)  # two iterations: the first compiles the call
     state, _, _ = trainer.train_steps(state, base, steps)  # compiles the call the trace times
-    jax.block_until_ready(state.params)  # type: ignore[no-untyped-call]
+    jax.block_until_ready(state.params)
     options = jax.profiler.ProfileOptions()
     options.python_tracer_level = 0
     options.host_tracer_level = 1
     began = time.perf_counter()
     with jax.profiler.trace(str(folder), create_perfetto_trace=True, profiler_options=options):
         state, _, _ = trainer.train_steps(state, base, steps)
-        jax.block_until_ready(state.params)  # type: ignore[no-untyped-call]
+        jax.block_until_ready(state.params)
     seconds = time.perf_counter() - began
     return {
         "rollout_episodes": config.rollout_episodes,

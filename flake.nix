@@ -74,13 +74,14 @@
         devShells.default = requireGitSource (pkgs.mkShell {
           packages = [
             python
-            # Python dependencies (runtime and dev: pytest, hypothesis, mypy)
+            # Python dependencies (runtime and dev: pytest, hypothesis, ty)
             # come from uv into .venv, pinned by uv.lock, never from Nix.
             # `make` runs every tool through `uv run`.
             pkgs.uv
             # ruff is a native binary: PyPI's manylinux build needs a glibc
             # loader at /lib64, which neither the CI image nor NixOS has.
-            # flake.lock pins it instead of uv.lock.
+            # flake.lock pins it instead of uv.lock. (ty has the same build but
+            # stays in uv.lock: scripts/ty.py starts it with Python's loader.)
             pkgs.ruff
             pkgs.gnumake
             # git pinned by flake.lock, so local runs and CI use one version.

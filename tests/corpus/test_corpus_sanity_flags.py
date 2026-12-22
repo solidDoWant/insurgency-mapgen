@@ -28,8 +28,8 @@ def _flags(corpus_dir: Path) -> dict[str, object]:
 def test_the_flags_on_a_stock_map_are_consistent_and_repeatable(corpus_dir: Path) -> None:
     """Holds for any policy: shares are in [0, 1], `suspect` follows the share rule, runs repeat."""
     flags = _flags(corpus_dir)
-    shares = [flags[name]["share"] for name in FLAGS]  # type: ignore[index]
+    shares = [flags[name]["share"] for name in FLAGS]  # ty: ignore[not-subscriptable]
     assert all(0.0 <= share <= 1.0 for share in shares)
-    assert 0.0 <= flags["idle_share"] <= 1.0  # type: ignore[operator]
+    assert 0.0 <= flags["idle_share"] <= 1.0  # ty: ignore[unsupported-operator]
     assert flags["suspect"] == any(share > 0.02 for share in shares)
     assert json.dumps(flags, sort_keys=True) == json.dumps(_flags(corpus_dir), sort_keys=True)

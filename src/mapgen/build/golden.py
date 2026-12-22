@@ -386,7 +386,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"golden: {exc}", file=sys.stderr)
         return 2
     args.out.write_text(to_json(report), encoding="utf-8")
-    for row in report["values"]:  # type: ignore[attr-defined]
+    for row in report["values"]:  # ty: ignore[not-iterable]
         if row["result"] in FAILING:
             print(f"golden: {row['name']}: {row['result']} (expected {row['expected']}, got {row['actual']})")
     return 0 if report["pass"] else 1

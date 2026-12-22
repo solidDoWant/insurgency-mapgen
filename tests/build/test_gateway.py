@@ -13,7 +13,7 @@ import os
 import resource
 import tarfile
 import threading
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -189,7 +189,7 @@ def activities(root: Path, compile_status: str) -> list[Callable[..., Any]]:
 @asynccontextmanager
 async def gateway(
     root: Path, compile_status: str = "ok", worker: bool = True
-) -> AsyncIterator[tuple[TestClient[Any, Any], Client]]:
+) -> AsyncGenerator[tuple[TestClient[Any, Any], Client]]:
     env = await start_test_server()
     async with env:
         app = create_app(env.client, TOKEN, root)

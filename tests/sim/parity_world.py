@@ -269,7 +269,7 @@ def level2_env(source: RegionSource, start: Point, goal: Point, side: str = "att
     attack, defend = (origin, other) if side == "attack" else (other, origin)
 
     def centre(area: int) -> Point:
-        return tuple(float(x) for x in nav.areas[area].center)  # type: ignore[return-value]
+        return tuple(float(x) for x in nav.areas[area].center)  # ty: ignore[invalid-explicit-return]
 
     stage = SimStage(
         0,
@@ -279,7 +279,7 @@ def level2_env(source: RegionSource, start: Point, goal: Point, side: str = "att
     )
     env = Level2Env(
         replace(nav, attacking_team=2, stages=(stage,)),
-        Level2Config(stage=ONE, attackers=1, defenders=1, rounds=1, learner=side),  # type: ignore[arg-type]
+        Level2Config(stage=ONE, attackers=1, defenders=1, rounds=1, learner=side),  # ty: ignore[invalid-argument-type]
         3,
         hull_field=field_of(source),
     )
@@ -298,7 +298,7 @@ def level2_env(source: RegionSource, start: Point, goal: Point, side: str = "att
             one(UTILITY_NONE, jnp.int32),
             one(-1, jnp.int32),
         ),
-        side=side,  # type: ignore[arg-type]
+        side=side,  # ty: ignore[invalid-argument-type]
     )
     return env
 

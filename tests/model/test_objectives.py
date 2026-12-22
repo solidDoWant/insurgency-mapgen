@@ -11,7 +11,7 @@ from mapgen.analyze.output import dumps
 from mapgen.model.bsp_entities import CheckpointEntities, CheckpointEntity, Volume, assign_spawn_points
 from mapgen.model.mapscript import parse_map_script
 from mapgen.model.nav import VISIBLE_AREA_DTYPE, NavArea, NavMesh
-from mapgen.model.objectives import build_objective_graph
+from mapgen.model.objectives import ObjectiveGraph, build_objective_graph
 
 FIXTURES = Path(__file__).parents[1] / "fixtures"
 
@@ -136,7 +136,7 @@ def two_stage_entities() -> list[CheckpointEntity]:
     ]
 
 
-def graph_of(entities: list[CheckpointEntity], script: str = SCRIPT, mesh: NavMesh = MESH):  # type: ignore[no-untyped-def]
+def graph_of(entities: list[CheckpointEntity], script: str = SCRIPT, mesh: NavMesh = MESH) -> ObjectiveGraph:
     model = CheckpointEntities("test_map", tuple(assign_spawn_points(entities)))
     return build_objective_graph(model, parse_map_script(script, "test_map"), mesh)
 

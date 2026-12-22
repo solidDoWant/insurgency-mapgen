@@ -729,7 +729,7 @@ class SweepServer(ThreadingHTTPServer):
 
 
 class _SweepHandler(SimpleHTTPRequestHandler):
-    server: SweepServer
+    server: SweepServer  # ty: ignore[incompatible-mutable-override]
 
     def __init__(self, request: Any, client_address: Any, server: SweepServer) -> None:
         super().__init__(request, client_address, server, directory=str(server.current))

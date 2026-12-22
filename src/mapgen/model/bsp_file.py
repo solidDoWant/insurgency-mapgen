@@ -120,4 +120,4 @@ def _parse_output(prop: Keyvalues) -> Output:
 
 
 # srctools reads outputs while it loads the entity lump, so the change must be in place before `BSP(path)`.
-Output.parse = staticmethod(_parse_output)  # type: ignore[method-assign]
+Output.parse = staticmethod(_parse_output)  # ty: ignore[invalid-assignment]

@@ -76,7 +76,7 @@ def _box_faces(lo: Point, hi: Point) -> list[Face]:
                 key = [0, 0, 0]
                 key[axis], key[u], key[v] = bit, a, b
                 keys.append(tuple(key))
-            faces.append([corners[key] for key in keys])  # type: ignore[misc]
+            faces.append([corners[key] for key in keys])  # ty: ignore[invalid-argument-type]
     return faces
 
 
@@ -153,8 +153,8 @@ def _samples(face: Face, normal: tuple[float, float, float], air: _Air) -> list[
                 points.append((point[0], point[1], point[2]))
         return points
     steps = [(i + 0.5) / 8 for i in range(8)]
-    return [
-        tuple(face[0][k] + s * (face[1][k] - face[0][k]) + t * (face[2][k] - face[0][k]) for k in range(3))  # type: ignore[misc]
+    return [  # ty: ignore[invalid-explicit-return]
+        tuple(face[0][k] + s * (face[1][k] - face[0][k]) + t * (face[2][k] - face[0][k]) for k in range(3))
         for s in steps
         for t in steps
         if len(face) == 4 or s + t < 1

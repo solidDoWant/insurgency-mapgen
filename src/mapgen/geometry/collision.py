@@ -685,7 +685,7 @@ def place_prop(prop: StaticProp, points: NDArray[np.float64]) -> NDArray[np.floa
     # Older static prop lumps store one uniform scale, newer ones one per axis.
     scale = prop.scaling
     factors = (
-        np.full(3, scale, dtype=np.float64) if isinstance(scale, float) else np.array(tuple(scale), dtype=np.float64)
+        np.array(tuple(scale), dtype=np.float64) if isinstance(scale, Vec) else np.full(3, scale, dtype=np.float64)
     )
     placed: NDArray[np.float64] = (points * factors) @ _rotation(Matrix.from_angle(prop.angles)) + np.array(
         tuple(prop.origin), dtype=np.float64

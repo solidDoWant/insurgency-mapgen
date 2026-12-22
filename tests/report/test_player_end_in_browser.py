@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from mapgen.report import site
-from mapgen.report.headless_browser import Browser, find_browser, launch
+from mapgen.report.headless_browser import Browser, Page, find_browser, launch
 from tests.report.test_player import FIXTURE, TICKS, _set_end, _write_steps
 
 pytestmark = pytest.mark.browser
@@ -36,7 +36,7 @@ def player_page(tmp_path: Path) -> Path:
     return out / "player.html"
 
 
-def _play_fast(page, past_end: bool) -> None:  # type: ignore[no-untyped-def]
+def _play_fast(page: Page, past_end: bool) -> None:
     page.evaluate(f"document.getElementById('past-end').checked = {json.dumps(past_end)}")
     page.evaluate("document.getElementById('speed').value = '4'")
     page.click("#play")

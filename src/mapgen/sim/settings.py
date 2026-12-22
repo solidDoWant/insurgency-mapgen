@@ -524,7 +524,7 @@ def setting_points(name: str) -> tuple[float, float, float]:
 def sweep_settings(name: str, base: GameSettings = ROUND_SERVER) -> tuple[GameSettings, GameSettings, GameSettings]:
     """`base` with one numeric setting at its low end, its centre and its high end."""
     kind = _field_types()[name] if name in SETTING_RANGES else float
-    return tuple(replace(base, **{name: kind(v)}) for v in setting_points(name))  # type: ignore[return-value]
+    return tuple(replace(base, **{name: kind(v)}) for v in setting_points(name))  # ty: ignore[invalid-explicit-return]
 
 
 def sample_settings(seed: int, base: GameSettings = ROUND_SERVER) -> GameSettings:
@@ -540,4 +540,4 @@ def sample_settings(seed: int, base: GameSettings = ROUND_SERVER) -> GameSetting
         values[name] = rng.randint(int(r.low), int(r.high)) if kinds[name] is int else rng.uniform(r.low, r.high)
     for name in SETTING_SWITCHES:
         values[name] = rng.random() < 0.5
-    return replace(base, **values)  # type: ignore[arg-type]
+    return replace(base, **values)

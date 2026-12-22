@@ -77,12 +77,12 @@ def test_inferred_links_survive_the_map_document_and_the_output_is_stable() -> N
     again = with_inferred_walk_links(_map(_area(1, 0), _area(2, 100)), _mesh())
     document = sim_map_document(sim)
     assert document == sim_map_document(again)
-    assert [e.get("inferred") for e in document["edges"]] == [True, True]  # type: ignore[attr-defined]
+    assert [e.get("inferred") for e in document["edges"]] == [True, True]  # ty: ignore[not-iterable]
 
 
 def test_a_map_without_inferred_links_writes_no_inferred_field() -> None:
     sim = _map(_area(1, 0), _area(2, 100), edges=(SimEdge(1, 2, 100.0, 1.0, "walk"),))
-    assert "inferred" not in sim_map_document(sim)["edges"][0]  # type: ignore[index]
+    assert "inferred" not in sim_map_document(sim)["edges"][0]  # ty: ignore[not-subscriptable]
 
 
 def test_inference_is_off_unless_the_environment_asks(monkeypatch: pytest.MonkeyPatch) -> None:

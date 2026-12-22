@@ -807,7 +807,7 @@ def _report(arguments: argparse.Namespace, registry: Registry) -> int:
 def _index(arguments: argparse.Namespace, registry: Registry) -> int:
     try:
         ranges = _read_ranges(arguments.ranges)
-        documents = {name: load_documents(arguments.analyzed, name) for name in ranges["maps"]}  # type: ignore[attr-defined]
+        documents = {name: load_documents(arguments.analyzed, name) for name in ranges["maps"]}  # ty: ignore[not-iterable]
         page = render_index(documents, ranges, _descriptions(registry))
         target = arguments.out / INDEX_FILE
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -2791,7 +2791,7 @@ def _trace_report(arguments: argparse.Namespace) -> int:
     except OSError as error:
         print(f"mapgen: {error}", file=sys.stderr)
         return 1
-    print(f"{len(report['maps'])} maps written to {arguments.out}")  # type: ignore[arg-type]
+    print(f"{len(report['maps'])} maps written to {arguments.out}")  # ty: ignore[invalid-argument-type]
     return 0
 
 

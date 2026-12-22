@@ -32,7 +32,7 @@ def test_the_environment_refuses_a_tactic_weight_only_with_orders(term: str) -> 
 @pytest.mark.parametrize("exam_rewards", [False, True])
 @pytest.mark.parametrize("decl", STAGES, ids=lambda d: d.name)
 def test_no_stage_reward_names_a_tactic_with_orders(decl: object, exam_rewards: bool) -> None:
-    name = decl.name  # type: ignore[attr-defined]
+    name = decl.name  # ty: ignore[missing-attribute]
     weights = stage_reward_weights(TrainConfig(orders=True, exam_rewards=exam_rewards), name)
     assert not set(weights) & set(TACTIC_TERMS)
 
@@ -47,12 +47,12 @@ def test_the_positional_stage_trains_on_hits_alone(orders: bool) -> None:
 def test_time_in_the_targets_sight_costs_nothing_with_orders_and_is_still_reported() -> None:
     quiet = {"path_error": 0.0, "hit": 0.0}
     charged = replace(SMALL, reward_weights={**quiet, "exposed": 0.5})
-    played = rollout(jax.random.key(3), charged, _never_fire)  # type: ignore[arg-type]
+    played = rollout(jax.random.key(3), charged, _never_fire)  # ty: ignore[invalid-argument-type]
     steps = float(np.asarray(played.info.exposed, np.float32).sum())
     assert steps > 0
     assert float(np.asarray(played.rewards).sum()) == pytest.approx(-0.5 * steps * charged.dt, rel=1e-5)
     free = replace(SMALL, orders=True, reward_weights=quiet)
-    played = rollout(jax.random.key(3), free, _never_fire)  # type: ignore[arg-type]
+    played = rollout(jax.random.key(3), free, _never_fire)  # ty: ignore[invalid-argument-type]
     assert float(np.asarray(played.info.exposed, np.float32).sum()) > 0
     assert float(np.asarray(played.rewards).sum()) == 0.0
 

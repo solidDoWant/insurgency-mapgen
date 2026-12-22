@@ -19,9 +19,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
-from typing import Any, Final
+from typing import Any, Final, cast
 
 import numpy as np
+from numpy.typing import NDArray
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.explosives import ExplosiveTables, build_tables
@@ -113,7 +114,8 @@ def ledge_field(height: float) -> HullField:
     top = height * np.interp(turned, (0.0, 90.0, 180.0, 225.0), (1.0, 2 / 3, 1 / 3, 0.0))
     top = np.where(y0 < 0.0, height, top)
     boxes = np.stack([x0, y0, np.full_like(x0, -BLOCK_DEPTH), x0 + CELL, y0 + CELL, top], axis=-1).reshape(-1, 6)
-    mesh = mesh_with_cover(CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64)), boxes)
+    empty = CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64))
+    mesh = mesh_with_cover(empty, cast("NDArray[np.float64]", boxes))
     box = np.array([-PAD, -SIDE - PAD, side + PAD, side + PAD])
     return build_field(mesh, box, (-BLOCK_DEPTH - PAD, height + PAD * 4))
 

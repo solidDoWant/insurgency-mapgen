@@ -12,6 +12,7 @@ import time
 from collections.abc import Awaitable, Callable
 
 from aiohttp import web
+from aiohttp.typedefs import Middleware
 from temporalio.common import MetricMeter
 from temporalio.runtime import PrometheusConfig, Runtime, TelemetryConfig
 
@@ -32,7 +33,7 @@ def metrics_runtime(bind_address: str = METRICS_BIND) -> Runtime:
     return Runtime(telemetry=TelemetryConfig(metrics=PrometheusConfig(bind_address=bind_address)))
 
 
-def request_metrics(meter: MetricMeter) -> web.middleware:  # type: ignore[valid-type]
+def request_metrics(meter: MetricMeter) -> Middleware:
     """An aiohttp middleware that counts requests and times them by route and status."""
     requests = meter.create_counter("mapgen_gateway_requests", "Gateway requests by route and status")
     seconds = meter.create_histogram_float(

@@ -50,15 +50,15 @@ def route_stages(graph: nx.DiGraph[int], stages: Sequence[Mapping[str, object]])
     out = []
     for stage in stages:
         objective = stage["objective"]
-        targets = objective["nav_areas"] if objective else []  # type: ignore[index]
+        targets = objective["nav_areas"] if objective else []  # ty: ignore[not-subscriptable]
         entry: dict[str, object] = {"stage": stage["stage"]}
         problems: list[str] = []
         for team in ("attacker", "defender"):
             zone = stage[f"{team}_spawn"]
-            route = shortest_route(graph, zone["nav_areas"] if zone else [], targets)  # type: ignore[index]
+            route = shortest_route(graph, zone["nav_areas"] if zone else [], targets)  # ty: ignore[not-subscriptable]
             entry[team] = route
             if route is None and zone and targets:
-                problems.append(f"{team} spawn {zone['name']} cannot reach the objective on the nav")  # type: ignore[index]
+                problems.append(f"{team} spawn {zone['name']} cannot reach the objective on the nav")  # ty: ignore[not-subscriptable]
         attacker, defender = entry["attacker"], entry["defender"]
         assert attacker is None or isinstance(attacker, dict)
         assert defender is None or isinstance(defender, dict)

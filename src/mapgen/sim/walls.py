@@ -51,7 +51,7 @@ def wall_slices(mesh: CollisionMesh, region: Region) -> list[dict[str, Any]]:
     near = trimesh.Trimesh(vertices, faces, process=False, validate=False)
     slices = []
     for z in eye_levels(region.centers):
-        found = trimesh.intersections.mesh_plane(near, [0.0, 0.0, 1.0], [0.0, 0.0, z], return_faces=False)  # type: ignore[no-untyped-call]
+        found = trimesh.intersections.mesh_plane(near, [0.0, 0.0, 1.0], [0.0, 0.0, z], return_faces=False)
         segments = np.round(np.asarray(found, np.float64).reshape(-1, 2, 3)[:, :, :2].reshape(-1, 4), 1)
         keep = np.all((segments[:, :2] >= lo) & (segments[:, :2] <= hi), axis=1)
         keep |= np.all((segments[:, 2:] >= lo) & (segments[:, 2:] <= hi), axis=1)

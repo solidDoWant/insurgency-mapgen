@@ -764,7 +764,7 @@ def test_a_stage_hands_over_without_the_programs_it_compiled(tmp_path: Path) -> 
         tmp_path, {"one": one, "two": two}, stages=(_stage("one"), _stage("two", "one")), checkpoint_every=EVERY
     ).run()
     assert one.cached_at_start == [0]
-    assert program._cache_size() == 0  # type: ignore[attr-defined]
+    assert program._cache_size() == 0  # ty: ignore[missing-attribute]
     assert two.cached_at_start == [0]
 
 
@@ -1516,7 +1516,7 @@ def test_a_stop_requested_between_checkpoints_saves_a_checkpoint_at_the_next_ste
     assert "stop requested at step 3; stopping after this iteration" in capsys.readouterr().err
     resumed = Synthetic([0.5, 0.9, 0.9, 0.9])
     CurriculumTrainer(tmp_path, {"one": resumed}, stages=(_stage("one"),), checkpoint_every=EVERY).run()
-    assert json.loads(resumed.starts[0])["steps"] == 3  # type: ignore[arg-type]
+    assert json.loads(resumed.starts[0])["steps"] == 3  # ty: ignore[invalid-argument-type]
 
 
 def _gate_history(reach: list[float], time_flat: list[float]) -> list[dict[str, Any]]:

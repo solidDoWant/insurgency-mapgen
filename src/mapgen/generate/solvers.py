@@ -89,7 +89,7 @@ class _Edit:
         for key in ("areas", "openings", "ramps", "cover", "stages"):
             for item in self.data[key]:
                 if item["id"] == ident:
-                    return item  # type: ignore[no-any-return]
+                    return item
         return None
 
     def set(self, ident: str, container: Any, key: str | int, path: str, value: Any) -> None:

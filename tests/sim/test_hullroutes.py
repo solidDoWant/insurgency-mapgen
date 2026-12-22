@@ -318,7 +318,7 @@ def _flat_grid(nx: int, ny: int, wall_column: int) -> tuple[np.ndarray, np.ndarr
 
 
 def test_walks_compile_for_few_shapes_however_many_fields_and_batches_there_are() -> None:
-    hullroutes._walk_links.clear_cache()  # type: ignore[attr-defined]
+    hullroutes._walk_links.clear_cache()  # ty: ignore[missing-attribute]
     rng = np.random.default_rng(3)
     calls = 0
     for nx, ny in [(40, 60), (55, 61), (90, 130), (101, 77), (150, 200), (33, 250)]:
@@ -336,14 +336,14 @@ def test_walks_compile_for_few_shapes_however_many_fields_and_batches_there_are(
             assert (walked == expected).all()
             calls += 1
     # The unpadded reference calls above compile per shape; count only the padded ones.
-    hullroutes._walk_links.clear_cache()  # type: ignore[attr-defined]
+    hullroutes._walk_links.clear_cache()  # ty: ignore[missing-attribute]
     for nx, ny in [(40, 60), (55, 61), (90, 130), (101, 77), (150, 200), (33, 250)]:
         for count in (1, 2, 3, 5, 9, 17):
             starts = np.zeros((count, 3), np.float32)
             starts[:, :2] = 100.0
             hullroutes._walked(_flat_grid(nx, ny, 3), starts, starts + 8.0, 16)
     assert calls == 36
-    compiled = hullroutes._walk_links._cache_size()  # type: ignore[attr-defined]
+    compiled = hullroutes._walk_links._cache_size()  # ty: ignore[missing-attribute]
     assert compiled <= 1
 
 
@@ -656,7 +656,7 @@ def test_a_one_process_build_keeps_no_compiled_field_programs_after_each_map(tmp
     sources = {"yard_coop": (yard.sim, yard.mesh), "court_coop": (court.sim, court.mesh)}
     hullroutes.with_hull_links_many(sources, tmp_path, processes=1)
     for program in (hullfield._scan_layers,):
-        assert program._cache_size() == 0  # type: ignore[attr-defined]
+        assert program._cache_size() == 0  # ty: ignore[missing-attribute]
 
 
 def test_each_map_in_the_pool_gets_a_fresh_worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -850,7 +850,7 @@ def _walled_pair(*doors: SimDoor) -> tuple[SimMap, CollisionMesh]:
 
 def _door_box(kind: str, **changes: object) -> SimDoor:
     door = SimDoor(1, kind, (76.0, -200.0, 0.0), (84.0, 200.0, 120.0), "touch", False, True, ((0, 1),))
-    return replace(door, **changes)  # type: ignore[arg-type]
+    return replace(door, **changes)
 
 
 def test_a_door_a_player_opens_or_a_breakable_is_no_wall_to_the_hull_walk() -> None:
@@ -1007,13 +1007,13 @@ def test_a_walk_padded_to_a_power_of_two_gives_the_result_of_the_walk_of_its_own
 
 
 def test_walks_of_different_lengths_in_one_power_of_two_share_one_walk_program() -> None:
-    hullroutes._walk_links.clear_cache()  # type: ignore[attr-defined]
+    hullroutes._walk_links.clear_cache()  # ty: ignore[missing-attribute]
     grid = _flat_grid(60, 60, wall_column=59)
     for length in (150.0, 170.0, 190.0, 210.0, 230.0, 250.0):
         centers = np.array([[100.0, 100.0, 0.0], [100.0 + length, 100.0, 0.0]], np.float32)
         passed = hullroutes.passable_links(grid, centers, [(0, 1), (1, 0)])
         assert passed.tolist() == [True, True]
-    assert hullroutes._walk_links._cache_size() == 1  # type: ignore[attr-defined]
+    assert hullroutes._walk_links._cache_size() == 1  # ty: ignore[missing-attribute]
 
 
 def test_the_planned_memory_of_a_build_grows_with_the_mesh_and_covers_the_measured_peaks() -> None:

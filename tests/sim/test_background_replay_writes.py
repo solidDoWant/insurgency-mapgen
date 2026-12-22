@@ -201,7 +201,7 @@ def test_finished_writes_are_dropped_from_the_queue(tmp_path: Path) -> None:
     trainer.background_writes = True
     for _ in range(4):
         trainer._run_or_queue(lambda: None)
-        trainer._writer.submit(lambda: None).result()  # type: ignore[union-attr]
+        trainer._writer.submit(lambda: None).result()  # ty: ignore[missing-union-attribute]
     trainer._put(tmp_path / "a.json", {})
     assert len(trainer._pending) == 1
     trainer.flush_writes()
@@ -215,7 +215,7 @@ def test_a_failed_write_survives_the_pruning_and_raises_at_the_flush(tmp_path: P
         raise RuntimeError("stop here")
 
     trainer._run_or_queue(fail)
-    trainer._writer.submit(lambda: None).result()  # type: ignore[union-attr]
+    trainer._writer.submit(lambda: None).result()  # ty: ignore[missing-union-attribute]
     trainer._run_or_queue(lambda: None)
     with pytest.raises(RuntimeError, match="stop here"):
         trainer.flush_writes()

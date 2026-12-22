@@ -168,7 +168,7 @@ def document(theater: theater_files.Theater) -> dict[str, Any]:
 
 
 def load() -> dict[str, Any]:
-    return json.loads(READS_FILE.read_text())  # type: ignore[no-any-return]
+    return json.loads(READS_FILE.read_text())
 
 
 def main(argv: list[str]) -> int:
