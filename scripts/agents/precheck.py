@@ -1,26 +1,34 @@
 #!/usr/bin/env python3
 """The checks a worker runs before it hands a PR back, one pass or fail line each.
 
-    make precheck [BODY=<file>]
+    make precheck [BODY=<file>] [ONLY=<names>] [FRESH=1]
 
-1. `tests/sim/test_model_versions.py` (model versions and source hashes);
-2. `ruff check` and `ruff format --check` on the changed Python files;
-3. the changed and new test files, except those in `tests/paused_model_tests.txt` (CI leaves them out too; each is
-   printed as paused and skipped);
-4. the `tests/ci` consistency tests, except `test_select_tests.py` (it takes minutes), when the branch changes
-   `ci.yaml`, `Makefile`, `.tekton/` or `scripts/ci/`, or adds a file under `tests/`;
-5. when the branch changes a file under `src/mapgen/sim/`, the open PR's body has a `## Timings` section with a
-   measured, labelled time. With no PR yet the body comes from `BODY=<file>` (the body the worker will pass to
-   `gh pr create`); with neither, the check fails. It is skipped only when the PR cannot be read;
-6. the body of the open PR (or the `BODY=` file), when there is one: a body that says `Refs #N` with no closing keyword, lists
-   nothing under `## Not done` and has no operator step would leave its issue open with no reason.
+The fast checks come first. When one fails, all of them still report, and the tests do not start:
 
-7. when the branch changes a human-facing Markdown page (`scripts/docs/human_pages.sh`), the docs style report
-   (`scripts/docs/style_report.sh origin/master`, the check CI's `docs` stage runs): no page may gain violations.
+- `body`: when the branch changes a file under `src/mapgen/sim/`, the open PR's body has a `## Timings` section with a
+  measured, labelled time. With no PR yet the body comes from `BODY=<file>` (the body the worker will pass to
+  `gh pr create`); with neither, the check fails. It is skipped only when the PR cannot be read. Also, a body that says
+  `Refs #N` with no closing keyword, lists nothing under `## Not done` and has no operator step fails: it would leave
+  its issue open with no reason;
+- `docs`: when the branch changes a human-facing Markdown page (`scripts/docs/human_pages.sh`), the docs style report
+  (`scripts/docs/style_report.sh origin/master`, the check CI's `docs` stage runs): no page may gain violations;
+- `ruff`: `ruff check` and `ruff format --check` on the changed Python files;
+- `ledger`: when the branch changes `src/mapgen/sim/ledger.yaml`, each `not_modelled` row has an owner issue that is open
+  on GitHub, or cites a decision (`python -m mapgen.sim.ledger --owners`). CI cannot check this: closing an issue would
+  turn `master` red.
 
-8. when the branch changes `src/mapgen/sim/ledger.yaml`, each `not_modelled` row has an owner issue that is open on GitHub,
-   or cites a decision (`python -m mapgen.sim.ledger --owners`). CI cannot check this: closing an issue would turn
-   `master` red.
+Then the tests:
+
+- `models`: `tests/sim/test_model_versions.py` (model versions and source hashes);
+- `tests`: the changed and new test files, except those in `tests/paused_model_tests.txt` (CI leaves them out too; each
+  is printed as paused and skipped);
+- `ci`: the `tests/ci` consistency tests, except `test_select_tests.py` (it takes minutes), when the branch changes
+  `ci.yaml`, `Makefile`, `.tekton/` or `scripts/ci/`, or adds a file under `tests/`.
+
+`ONLY=body,ruff` runs the named checks alone, and `ONLY=fast` the fast ones; that is no full precheck.
+
+A test file that already passed with the same inputs counts as passed and does not run again
+(`tests/ci/passed_store.py`, which says what the inputs are). `FRESH=1` runs every test file.
 
 A new `tests/sim/test_*.py` file needs no group: `tests/ci/sim_groups.py` shards every simulator file over the `sim` stages.
 
@@ -32,13 +40,17 @@ import argparse
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tests.ci import sim_groups  # noqa: E402  (the one reader of tests/paused_model_tests.txt)
+from tests.ci import (  # noqa: E402
+    passed_store,
+    sim_groups,  # the one reader of tests/paused_model_tests.txt
+)
 
 SIM_SOURCE = "src/mapgen/sim/"
 LEDGER = "src/mapgen/sim/ledger.yaml"
@@ -225,76 +237,143 @@ def split_paused(tests: list[str], paused: frozenset[str]) -> tuple[list[str], l
     return [t for t in tests if t not in paused], [t for t in tests if t in paused]
 
 
+Result = tuple[str, bool, str]  # (what was checked, whether it passed, detail)
+FAST_CHECKS = ("body", "docs", "ruff", "ledger")
+TEST_CHECKS = ("models", "tests", "ci")
+MODEL_VERSIONS_TEST = "tests/sim/test_model_versions.py"
+SLOW_CI_TEST = "tests/ci/test_select_tests.py"
+
+
+def selected_checks(only: str | None) -> tuple[str, ...]:
+    """The checks to run, in order, for the value of `ONLY=`: all of them without one."""
+    names = {name.strip() for name in (only or "").split(",")} - {""}
+    if not names:
+        return FAST_CHECKS + TEST_CHECKS
+    unknown = names - {"fast", *FAST_CHECKS, *TEST_CHECKS}
+    if unknown:
+        raise ValueError(
+            f"unknown check {', '.join(sorted(unknown))}: use fast, {', '.join(FAST_CHECKS + TEST_CHECKS)}"
+        )
+    if "fast" in names:
+        names |= set(FAST_CHECKS)
+    return tuple(name for name in FAST_CHECKS + TEST_CHECKS if name in names)
+
+
+def body_results(changed: list[str], body: str | None, reason: str) -> list[Result]:
+    title = "PR body has a measured `## Timings` section"
+    if any(f.startswith(SIM_SOURCE) for f in changed):
+        timings = (title, *timings_result(body, reason))
+    else:
+        timings = (title, True, "skipped: no src/mapgen/sim file changed")
+    orphans = orphaning_refs(body) if body else []
+    detail = "" if body else reason
+    if orphans:
+        detail = (
+            f"says `Refs #{', #'.join(orphans)}` but lists nothing under `## Not done` and has no operator "
+            "step: use `Fixes #N`, or list the undone step under `## Not done`"
+        )
+    return [timings, ("PR body closes or explains its issue", not orphans, detail)]
+
+
+def ruff_result(changed: list[str]) -> Result:
+    title = "ruff check and format on changed files"
+    py = [f for f in changed if f.endswith(".py")]
+    if not py:
+        return title, True, "no Python files changed"
+    ok1, out1 = run(["uv", "run", "--locked", "ruff", "check", "--force-exclude", *py])
+    ok2, out2 = run(["uv", "run", "--locked", "ruff", "format", "--check", "--force-exclude", *py])
+    return title, ok1 and ok2, "" if ok1 and ok2 else (out1 + "\n" + out2)[-600:]
+
+
+def run_tests(title: str, files: list[str], store: passed_store.PassedStore) -> Result:
+    """Run the test files with no recorded pass, and record those that pass now."""
+    passed = [f for f in files if store.has_passed(f)]
+    todo = [f for f in files if f not in passed]
+    detail = f"already passed with the same inputs: {', '.join(passed)}" if passed else ""
+    if not todo:
+        return title, True, detail
+    # -v prints a line per test, which tells a file that passed in full from one with skipped tests.
+    code, out = run_code(["./scripts/agents/pytest-capped.sh", *todo, "-v"])
+    if not pytest_run_ok(code):
+        store.forget(todo)
+        return title, False, out[-600:]
+    if code == 0:
+        store.record(sorted(passed_store.files_that_passed(out) & set(todo)))
+    return title, True, detail
+
+
+def ci_test_files() -> list[str]:
+    files = sorted(str(p.relative_to(ROOT)) for p in (ROOT / "tests" / "ci").rglob("*.py"))
+    return [f for f in files if re.search(r"/(test_[^/]*|[^/]*_test)\.py$", f) and f != SLOW_CI_TEST]
+
+
+def show(results: list[Result]) -> bool:
+    """Print the results at once, so that a long test run does not hold back the fast ones; True when all passed."""
+    for name, ok, detail in results:
+        print(f"{'PASS' if ok else 'FAIL'}: {name}" + (f" - {detail}" if detail else ""), flush=True)
+    return all(ok for _, ok, _ in results)
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--body", help="PR body file to check when the branch has no open PR yet")
-    body_file = parser.parse_args(argv).body or None
+    parser.add_argument("--only", help="comma-separated checks to run alone, or `fast`")
+    parser.add_argument("--fresh", action="store_true", help="run the test files that already passed as well")
+    options = parser.parse_args(argv)
+    try:
+        checks = selected_checks(options.only)
+    except ValueError as error:
+        parser.error(str(error))
     changed, added = changed_files()
-    py = [f for f in changed if f.endswith(".py")]
-    tests, paused_tests = split_paused([f for f in changed if is_test(f)], sim_groups.paused(ROOT))
-    results: list[tuple[str, bool, str]] = []
 
-    ok, out = run(["./scripts/agents/pytest-capped.sh", "tests/sim/test_model_versions.py", "-q"])
-    results.append(("model versions and hashes (run `make model-hashes`)", ok, "" if ok else out[-600:]))
+    fast: dict[str, Callable[[], list[Result]]] = {
+        "body": lambda: body_results(changed, *pr_body(options.body or None)),
+        "docs": lambda: [
+            ("docs style report (`./scripts/docs/style_report.sh origin/master`)", *docs_style_check(changed))
+        ],
+        "ruff": lambda: [ruff_result(changed)],
+        "ledger": lambda: [("owners of the ledger's not_modelled rows", *ledger_owners_check(changed))],
+    }
+    ok = all([show(fast[name]()) for name in checks if name in fast])
+    tests = [name for name in checks if name in TEST_CHECKS]
+    if tests and not ok:
+        print(f"NOT RUN: {', '.join(tests)} (fix the FAIL lines above first)", flush=True)
+    elif tests:
+        ok = show_tests(tests, changed, added, fresh=options.fresh)
+    if len(checks) < len(FAST_CHECKS + TEST_CHECKS):
+        print(f"Only {', '.join(checks)}: this is not the full precheck.", flush=True)
+    return 0 if ok else 1
 
-    if py:
-        ok1, out1 = run(["uv", "run", "--locked", "ruff", "check", "--force-exclude", *py])
-        ok2, out2 = run(["uv", "run", "--locked", "ruff", "format", "--check", "--force-exclude", *py])
-        results.append(
-            ("ruff check and format on changed files", ok1 and ok2, "" if ok1 and ok2 else (out1 + "\n" + out2)[-600:])
+
+def show_tests(checks: list[str], changed: list[str], added: list[str], *, fresh: bool) -> bool:
+    """Run the named test checks and print their results; True when all passed."""
+    files, paused_tests = split_paused([f for f in changed if is_test(f)], sim_groups.paused(ROOT))
+    models = [MODEL_VERSIONS_TEST] if "models" in checks else []
+    if "tests" not in checks:
+        files, paused_tests = [], []
+    files = [f for f in files if f not in models]
+    ci = ci_test_files() if "ci" in checks and needs_ci_tests(changed, added) else []
+    ci = [f for f in ci if f not in files]  # a changed one runs with the changed test files
+    store = passed_store.PassedStore(passed_store.store_directory(), [*models, *files, *ci], fresh=fresh)
+    if store.note:
+        print(store.note, flush=True)
+
+    ok = True
+    if models:
+        ok &= show([run_tests("model versions and hashes (run `make model-hashes`)", models, store)])
+    if "tests" in checks:
+        title = f"changed test files ({len(files)})"
+        ok &= show([run_tests(title, files, store) if files else ("changed test files", True, "none to run")])
+        ok &= show(
+            [
+                (f"changed test file {name}", True, "skipped: paused in tests/paused_model_tests.txt, CI leaves it out")
+                for name in paused_tests
+            ]
         )
-    else:
-        results.append(("ruff check and format on changed files", True, "no Python files changed"))
-
-    if tests:
-        code, out = run_code(["./scripts/agents/pytest-capped.sh", *tests, "-q"])
-        ok = pytest_run_ok(code)
-        results.append((f"changed test files ({len(tests)})", ok, "" if ok else out[-600:]))
-    else:
-        results.append(("changed test files", True, "none to run"))
-    for name in paused_tests:
-        results.append(
-            (f"changed test file {name}", True, "skipped: paused in tests/paused_model_tests.txt, CI leaves it out")
-        )
-
-    if needs_ci_tests(changed, added):
-        ok, out = run(
-            ["./scripts/agents/pytest-capped.sh", "tests/ci", "--ignore", "tests/ci/test_select_tests.py", "-q"]
-        )
-        results.append(("tests/ci consistency tests", ok, "" if ok else out[-600:]))
-    else:
-        results.append(("tests/ci consistency tests", True, "no CI config change and no new test file"))
-
-    if any(f.startswith(SIM_SOURCE) for f in changed):
-        ok, detail = timings_result(*pr_body(body_file))
-        results.append(("PR body has a measured `## Timings` section", ok, detail))
-    else:
-        results.append(("PR body has a measured `## Timings` section", True, "skipped: no src/mapgen/sim file changed"))
-
-    ok, detail = docs_style_check(changed)
-    results.append(("docs style report (`./scripts/docs/style_report.sh origin/master`)", ok, detail))
-
-    ok, detail = ledger_owners_check(changed)
-    results.append(("owners of the ledger's not_modelled rows", ok, detail))
-
-    refs_body, refs_reason = pr_body(body_file)
-    orphans = orphaning_refs(refs_body) if refs_body else []
-    results.append(
-        (
-            "PR body closes or explains its issue",
-            not orphans,
-            (
-                f"says `Refs #{', #'.join(orphans)}` but lists nothing under `## Not done` and has no operator "
-                "step: use `Fixes #N`, or list the undone step under `## Not done`"
-                if orphans
-                else ("" if refs_body else refs_reason)
-            ),
-        )
-    )
-
-    for name, ok, detail in results:
-        print(f"{'PASS' if ok else 'FAIL'}: {name}" + (f" - {detail}" if detail else ""))
-    return 0 if all(ok for _, ok, _ in results) else 1
+    if "ci" in checks:
+        title = "tests/ci consistency tests"
+        ok &= show([run_tests(title, ci, store) if ci else (title, True, "no CI config change and no new test file")])
+    return ok
 
 
 if __name__ == "__main__":

@@ -51,8 +51,8 @@ sync: ## Create or update .venv from uv.lock (every target below does this on de
 	uv sync --locked
 
 .PHONY: precheck
-precheck: ## Checks a worker runs before handing back a PR: sim test groups, model hashes, ruff, changed tests.
-	./scripts/agents/precheck.py $(if $(BODY),--body $(BODY))
+precheck: ## Checks a worker runs before handing back a PR: PR body, docs style, ruff, then model hashes and changed tests (ONLY=fast, ONLY=<names>, FRESH=1).
+	./scripts/agents/precheck.py $(if $(BODY),--body $(BODY)) $(if $(ONLY),--only $(ONLY)) $(if $(FRESH),--fresh)
 
 .PHONY: model-hashes
 model-hashes: ## Rewrite tests/sim/model_source_hashes.json from the current model versions and sources.
