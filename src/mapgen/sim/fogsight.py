@@ -1,7 +1,8 @@
 """How fog cuts sight in the simulator.
 
-This is a rule of this project, not a copy of a game rule: the game's own bots ignore fog. The owner asked that
-bots lose sight of targets in fog, so the chance to see a target falls with the fog the line of sight crosses.
+This is a rule of this project, not a copy of a game rule: the game's own bots refuse a target only where the fog
+hides 95% of it, which our maps never reach within the 5,000 units that such a bot sees. The owner asked that bots
+lose sight of targets in fog, so the chance to see a target falls with the fog the line of sight crosses.
 
 The fog is the map's first `env_fog_controller` (the master). Its fog is nothing up to `start` and rises in a
 straight line to `max_density` at `end`, as the client draws it. A target at distance `d` is seen with the chance

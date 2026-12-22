@@ -402,9 +402,9 @@ rows:
     used_by: [sight, level0, level1, level2]
     owner: "#4292"
   - id: sight.fog
-    rule: The chance to see a target falls with the fog on the line of sight, and a target at the fog end is never seen. The game's own bots ignore fog.
+    rule: The chance to see a target falls with the fog on the line of sight, and a target at the fog end is never seen.
     source: model_choice
-    value: "chance 1 - max_density * ramp(distance) from the master `env_fog_controller`, 0 from its end. A map without a fog controller has no fog rule."
+    value: "chance 1 - max_density * ramp(distance) from the master `env_fog_controller`, 0 from its end. A map without a fog controller has no fog rule. Stock bots check fog too: both of their sight functions refuse a target whose `GetFogObscuredRatio` is 0.95 or more (static read). On the maps of our table that never happens within their range of 5,000 units, so no stock bot has a fog rule here."
     implemented_at: [mapgen.sim.fogsight.see_chance]
     engine_check: none
     parity_case: sight_fog_at_range
@@ -447,9 +447,9 @@ rows:
     used_by: [level1]
     owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
   - id: sight.enemy_memory
-    rule: A bot remembers where it last saw an enemy for a limited time, then forgets it.
+    rule: A bot remembers where it last saw an enemy with the age of that sighting. The commander of level 2 forgets it after a time.
     source: model_choice
-    value: "30 s"
+    value: "Level 2 forgets a sighting after 30 s. Level 1 keeps the last one of each enemy for the whole round, with its age as an input, also after that enemy died and came back."
     implemented_at: [mapgen.sim.sightings.KNOWN_ENEMY_MAX_AGE]
     engine_check: none
     parity_case: none
@@ -527,6 +527,33 @@ rows:
     parity_case: none
     used_by: [level1]
     owner: "#50: signed as a model choice"
+  - id: sound.gunshot_range
+    rule: A player hears a shot inside a range that depends on the sound level of the gun.
+    source: engine
+    value: "The server sends a shot to every player, so the client decides. The range is where the gain of the client (static read of its engine library, default settings) falls to 0.01, the level at which the client itself fades a sound out: 8,090 units for a loud gun (94 dB) and 7,195 for a silenced one (90 dB). To take 0.01 as the end of hearing is a choice. A wall between takes 2.7 dB more, which is not played."
+    implemented_at: [mapgen.sim.fireperception.gunshot_range]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    owner: "#4278"
+  - id: sound.bullet_passes
+    rule: A player hears a round that passes close by.
+    source: not_modelled
+    value: "No bot gets this sound as an input. A round that passes within 64 units of a head does raise its suppression (row `w57.suppression`), and heard fire gives the direction of the shot. A stock bot out of combat hears a round that passes within 100 units (static read)."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    owner: "#4376: the stock bots"
+  - id: sound.stock_bots_hear
+    rule: A stock bot out of combat hears an enemy shot inside a range of the weapon class, and may go to look.
+    source: not_modelled
+    value: "Static read. A silencer cuts the range to 0.35 of it (0.65 on our server). It goes to look with a chance of 90% when the shooter is in its view cone, 75% with a clear line outside the cone, and 67% without a line within 1,000 units. It also hears a grenade within 3,000 units and the death of a teammate within 100 (200 on our server). The simulated stock bots hear nothing."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: [level2]
+    owner: "#4376"
   - id: sound.silencer
     rule: "A shot of a gun with a silencer is heard less far than a loud one. The silencer changes no number of the bullet."
     source: engine
@@ -539,7 +566,7 @@ rows:
   - id: sound.footsteps
     rule: A bot does not hear footsteps.
     source: not_modelled
-    value: "no footstep sound"
+    value: "no footstep sound at any level. In the sound scripts a footstep has 90 dB and a ladder step 75 dB."
     implemented_at: []
     engine_check: none
     parity_case: none
