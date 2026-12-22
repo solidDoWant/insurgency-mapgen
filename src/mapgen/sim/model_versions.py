@@ -138,6 +138,7 @@ RULE_SOURCES: Final = {
     # What a bot sees, hears and is told.
     "perception": [
         "concealment",
+        "deafness",
         "enemyevents",
         "fireperception",
         "firesight",

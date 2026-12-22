@@ -158,9 +158,13 @@ class SoundLog:
         self._bearing = np.zeros((rounds, agents, SLOTS), np.float64)
         self._distance = np.zeros((rounds, agents, SLOTS), np.float64)
 
-    def hear(self, sounds: Sounds, *, tick: int, positions: Any, alive: Any) -> np.ndarray[Any, np.dtype[np.bool_]]:
+    def hear(
+        self, sounds: Sounds, *, tick: int, positions: Any, alive: Any, hearing: Any = None
+    ) -> np.ndarray[Any, np.dtype[np.bool_]]:
         """Give the agents alive (R x A) and in range at `tick`, from their `positions` (R x A x 3), the sounds made
-        in it. Returns who heard which (R x A x S). A second call for the same tick replaces the first."""
+        in it. `hearing` (R x A, or None for 1) is the share of a sound's range at which each agent hears it
+        (`mapgen.sim.deafness`). Returns who heard which (R x A x S). A second call for the same tick replaces the
+        first."""
         made = np.asarray(sounds.made)
         rounds, agents = alive.shape
         self._tick = np.where(self._tick == tick, _NEVER, self._tick)
@@ -169,9 +173,11 @@ class SoundLog:
         gap = sounds.where[:, None, :, :] - positions[:, :, None, :]
         distance = np.linalg.norm(gap, axis=-1)
         reach = np.asarray(hearing_range(np.asarray(sounds.level_db, np.float32)), np.float64)[:, None, :]
+        if hearing is not None:
+            reach = reach * np.asarray(hearing, np.float64)[:, :, None]
         own = sounds.maker[:, None, :] == np.arange(agents)[None, :, None]
-        heard = made[:, None, :] & alive[:, :, None] & (distance <= reach) & ~own
-        far = np.clip(distance / reach, 0.0, 1.0)
+        heard = made[:, None, :] & alive[:, :, None] & (distance <= reach) & (reach > 0.0) & ~own
+        far = np.clip(distance / np.maximum(reach, 1.0), 0.0, 1.0)
         z = landing_noise(self._key, tick, rounds, agents)[:, :, None, :]
         bearing_sd = BEARING_NOISE[0] + (BEARING_NOISE[1] - BEARING_NOISE[0]) * far
         distance_sd = DISTANCE_NOISE[0] + (DISTANCE_NOISE[1] - DISTANCE_NOISE[0]) * far

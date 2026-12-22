@@ -138,6 +138,7 @@ def flat_input(obs: Observation) -> Any:  # noqa: PLR0912, PLR0915
             own(jnp.asarray(obs.grenade_heard_distance, f) / UNITS),
             own(obs.grenade_heard_known),
             own(obs.ally_saw_grenade),
+            own(obs.own_deaf),
         ]
     if obs.own_alive_count is not None:
         # Only with the team-count switch on, so the input keeps its width with it off.
