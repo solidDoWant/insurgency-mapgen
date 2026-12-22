@@ -24,6 +24,7 @@ from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.grenadeenv import RELEASE
 from mapgen.sim.jaxexplosives import NO_CHARGE, JaxExplosives
 from mapgen.sim.jaxguns import TACTICAL
+from mapgen.sim.jaxlayered import layered_defenders
 from mapgen.sim.jaxsuppression import HOLD_SECONDS
 from mapgen.sim.level0hook import PICKUP_HAS, PICKUP_KIND, PICKUP_POINT
 from mapgen.sim.level1env import Level0Plug, Level1Config, Level1Env, Level1Episode
@@ -437,6 +438,18 @@ def level1() -> dict[str, Played]:
         env.step()
 
     return _play(env, step)
+
+
+def standing_defenders(tables: Any, looks: Any) -> Any:
+    """Level 2's scripted defenders, but they stand, as the passive enemies of level 1 do. A defender that sees an enemy
+    crouches, and the eyes of a crouched player are nearer to a blast on the ground."""
+    policy = layered_defenders(tables, looks)
+
+    def standing(*args: Any) -> tuple[Any, Any]:
+        orders, state = policy(*args)
+        return orders._replace(stance=jnp.zeros_like(orders.stance)), state
+
+    return standing
 
 
 @functools.cache

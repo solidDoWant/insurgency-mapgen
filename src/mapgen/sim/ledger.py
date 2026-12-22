@@ -58,7 +58,6 @@ OPEN_CASES: Final = frozenset(
         "w39.bullet_friendly_fire",
         "w55.launcher_order",
         "w55.launcher_rounds",
-        "w56.cache_blast",
         "w56.cache_by_explosive",
         "w64.resupply",
     }
