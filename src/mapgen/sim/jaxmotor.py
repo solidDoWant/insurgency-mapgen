@@ -36,10 +36,13 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import jaxcache, settings, stamina, turning, weightmotion
@@ -568,12 +571,23 @@ def pellet_sum(each: Any, mask: Any) -> jax.Array:
     return jnp.stack([group, jnp.sum(jnp.where(mask, each[:, 1], 0.0))]).astype(jnp.float32)
 
 
-def _any_pellet_on_target(box: Any, bullets: Any, pellet_punch: Any, hits: HitModel | None) -> Any:
-    """Whether a bullet of the round is inside the hit box: `box` of the (yaw, pitch) turn of one bullet, over
-    every fired pellet when the model has pellets, else the one bullet."""
-    if pellet_punch is None or hits is None or hits.pellet_mask is None:
-        return box(bullets)
-    return jnp.any(hits.pellet_mask & jax.vmap(box)(pellet_punch))
+@partial(jax.tree_util.register_dataclass, data_fields=["turn"], meta_fields=["round", "pellet"])
+@dataclass(frozen=True)
+class RoundTurns:
+    """The pellets that a gun may fire in one step: one entry for each pellet of each round (S)."""
+
+    turn: Any  # S x 2: the yaw and pitch, in degrees, that the pellet leaves off the view
+    round: tuple[int, ...]  # S: which round of the step it belongs to, from 0
+    pellet: tuple[int, ...]  # S: its number in that round, from 0
+
+
+def _pellets_fired(turns: RoundTurns, hits: HitModel | None) -> jax.Array:
+    """Which pellets each round of the step fires (R x S): all of its entries in `turns` that the weapon of `hits` has
+    pellets for (one without pellets)."""
+    rounds = np.arange(max(turns.round) + 1)[:, None] == np.asarray(turns.round)
+    if hits is None or hits.pellet_mask is None:
+        return jnp.asarray(rounds & (np.asarray(turns.pellet) == 0))
+    return jnp.asarray(rounds) & hits.pellet_mask[np.asarray(turns.pellet)]
 
 
 # Half the side of the box the engine sweeps along the view for a melee swing, from the eye to the weapon's reach:
@@ -940,7 +954,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     sprint_shoot: Any = False,
     hits: HitModel | None = None,
     peek_hold: Any = None,
-    pellet_punch: Any = None,
+    turns: RoundTurns | None = None,
     climbing: Any = False,
     bipod_surface: Any = False,
     melee: Any = None,
@@ -949,15 +963,17 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
 ) -> MotorState:
     """Move and turn one bot for the step that ends at `now + dt`.
 
-    With `pellet_punch` (P x 2: the yaw and pitch turn of each pellet slot of a `hits` model with pellets) the round
-    is P pellets, each leaving by its own turn; `hits.pellet_mask` says which slots the weapon fires. The round
-    is on target when any fired pellet is, and its damage is the sum of the pellets' damage.
+    With `turns` (the pellets of each round that the gun may fire in the step) the new state's `fired` and `landing`
+    have a row for each of those R rounds: the caller knows how many of them the gun fired. `hits.pellet_mask` says
+    which pellets the weapon fires (a model without pellets: the first). A round is on target when any fired pellet
+    is, and its damage is the sum of the pellets' damage. Without `turns` the step has one round of one bullet, turned
+    by the state's `punch`.
 
     `kick_ahead` (2) is the yaw and pitch by which the kick of the last round still turns the view between the bot's own
     turn and this step's round (`mapgen.sim.level0recoil.kick_before_shot`).
 
     With `melee` (2: a melee weapon's reach and damage) the shot is a swing: the box test of `melee_hits` replaces
-    the bullet and hit-box tests (`hits` and `pellet_punch` are not read), and `landing` holds the chest group and the
+    the bullet and hit-box tests (`hits` and `turns` are not read), and `landing` holds the chest group and the
     damage.
 
     `body_fits` (one bool for each of `STANCES`) says whether the bot's body fits where it is in each stance
@@ -1171,6 +1187,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     # No weapon fires in a sprint, a prone change or a crawl, with or without the weapon-lowering switch.
     banned = (sprinting & ~jnp.asarray(sprint_shoot, jnp.bool_)) | stance_held | crawls
     heading = jnp.where(~sliding & (step_length > 0.0), (new - pos)[:2] / jnp.maximum(step_length, 1e-9), state.heading)
+    one_round = turns is None
     # Aim: the target, by agent, then point, then a peek or strafe's point.
     agent_ok = (intent.aim_at >= 0) & present[jnp.maximum(intent.aim_at, 0)]
     point_aim = intent.has_aim_point
@@ -1194,10 +1211,11 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     turning = (kind != AIM_NONE) & (now >= aim_since + state.reaction_time - SLACK)
     # Every aimer, scripted or learned, turns within the same human limit for its state.
     limit = view_limit(ordered_stance, step_length > 0.0, sprinting, state.turn_rate, dt)
-    bullets = jnp.zeros(2, jnp.float32) if state.punch is None else state.punch
+    if turns is None:
+        turns = RoundTurns((jnp.zeros(2, jnp.float32) if state.punch is None else state.punch)[None], (0,), (0,))
     if kick_ahead is not None:
-        bullets = bullets + kick_ahead
-        pellet_punch = None if pellet_punch is None else pellet_punch + kick_ahead
+        turns = replace(turns, turn=turns.turn + kick_ahead)
+    pellets_fired = _pellets_fired(turns, hits)
     if intent.view_change is None:
         yaw_l, pitch_l = look_at(new, lagged_point(track_times, track_points, now - state.tracking_lag))
         yaw_t, pitch_t = look_at(new, target)
@@ -1205,12 +1223,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         dpitch = jnp.clip(pitch_l + error[1] - state.pitch, -limit[1], limit[1])
         yaw = jnp.where(turning, state.yaw + dyaw, state.yaw)
         pitch = jnp.where(turning, state.pitch + dpitch, state.pitch)
-        on_target = turning & _any_pellet_on_target(
-            lambda b: hit_box_offset(_wrap(yaw_t - yaw - b[0]), pitch_t - pitch - b[1], distance) <= 1.0,
-            bullets,
-            pellet_punch,
-            hits,
-        )
+        off = jnp.stack([_wrap(yaw_t - yaw), pitch_t - pitch])
         # A pie-corner with nothing to aim at looks along the way.
         path_yaw, _ = look_at(pos, new)
         moved = jnp.any(new != pos)
@@ -1225,42 +1238,36 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         reacting = (kind != AIM_NONE) & ~turning
         change = jnp.where(reacting, 0.0, change)
         yaw, pitch = clamp_view(state.yaw + change[0], state.pitch + change[1])
-        on_target = turning & _any_pellet_on_target(
-            lambda b: (
-                hit_box_offset(_wrap(yaw_t - (yaw + error[0] + b[0])), pitch_t - (pitch + error[1] + b[1]), distance)
-                <= 1.0
-            ),
-            bullets,
-            pellet_punch,
-            hits,
-        )
+        off = jnp.stack([_wrap(yaw_t - (yaw + error[0])), pitch_t - (pitch + error[1])])
+    # Each pellet is on target inside the hit box, and a round is when any pellet that it fires is.
+    in_box = hit_box_offset(_wrap(off[0] - turns.turn[:, 0]), off[1] - turns.turn[:, 1], distance) <= 1.0
+    on_target = turning & jnp.any(in_box & pellets_fired, axis=1)
     landing = None
     if melee is not None:
         from mapgen.sim import bullet_damage  # noqa: PLC0415
 
         shot_error = error if intent.view_change is not None else jnp.zeros(2, jnp.float32)
         touched = melee_hits(_wrap(yaw + shot_error[0] - yaw_t), pitch + shot_error[1] - pitch_t, distance, melee[0])
-        on_target = turning & touched
+        on_target = (turning & touched)[None]
         swinging = intent.fire & ~sliding & ~banned & ~jnp.asarray(climbing, jnp.bool_) & (kind != AIM_NONE)
         chest = jnp.float32(bullet_damage.HIT_GROUPS.index("chest"))
-        landed = jnp.stack([jnp.where(touched, chest, -1.0), jnp.where(touched, melee[1], 0.0)])
+        landed = jnp.stack([jnp.where(touched, chest, -1.0), jnp.where(touched, melee[1], 0.0)])[None]
         landing = jnp.where(swinging, landed, jnp.array([float(-1), 0.0])).astype(jnp.float32)
     elif hits is not None:
         # Where the round lands, relative to the aim point: the view, the target's aim error and the bullets' turn.
         shot_error = error if intent.view_change is not None else jnp.zeros(2, jnp.float32)
-        if pellet_punch is None or hits.pellet_mask is None:
-            yaw_off = _wrap(yaw + shot_error[0] + bullets[0] - yaw_t)
-            pitch_off = pitch + shot_error[1] + bullets[1] - pitch_t
-            landed = landing_damage(hits, yaw_off, pitch_off, distance, yaw_t)
-        else:
-            yaw_off = _wrap(yaw + shot_error[0] + pellet_punch[:, 0] - yaw_t)
-            pitch_off = pitch + shot_error[1] + pellet_punch[:, 1] - pitch_t
-            each = jax.vmap(lambda y, p: landing_damage(hits, y, p, distance, yaw_t))(yaw_off, pitch_off)
-            landed = pellet_sum(each, hits.pellet_mask)
+        yaw_off = _wrap(yaw + shot_error[0] + turns.turn[:, 0] - yaw_t)
+        pitch_off = pitch + shot_error[1] + turns.turn[:, 1] - pitch_t
+        each = jax.vmap(lambda y, p: landing_damage(hits, y, p, distance, yaw_t))(yaw_off, pitch_off)
+        landed = jax.vmap(pellet_sum, in_axes=(None, 0))(each, pellets_fired)
         # With a hit model, a round hits when it lands on a silhouette cell, the same shape that pays the damage.
-        on_target = turning & (landed[0] >= 0)
+        on_target = turning & (landed[:, 0] >= 0)
         shooting = intent.fire & ~sliding & ~banned & ~jnp.asarray(climbing, jnp.bool_) & (kind != AIM_NONE)
         landing = jnp.where(shooting, landed, jnp.array([float(-1), 0.0]))
+    if one_round:
+        # No axis of rounds.
+        on_target = on_target[0]
+        landing = None if landing is None else landing[0]
     lean, lean_offsets = None, None
     if state.lean is not None:
         # Prone has no lean: a prone bot is upright at once and a lean asked for does nothing.
@@ -1386,6 +1393,7 @@ __all__ = [
     "WALL_CHECK_SECONDS",
     "IntentArrays",
     "MotorState",
+    "RoundTurns",
     "body_stance",
     "command",
     "gait_limit",

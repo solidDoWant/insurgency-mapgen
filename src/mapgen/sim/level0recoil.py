@@ -59,6 +59,7 @@ import numpy as np
 
 from mapgen.sim import kit_values, theater_reads
 from mapgen.sim.guns import GUNS, TICK_RATE, spread_angles, whole_ticks
+from mapgen.sim.jaxmotor import RoundTurns
 
 # The turn that a kick gives the view over the 0.1 s it lasts at 64 ticks a second: a full kick, and a kick that the
 # next round (6 ticks later) replaces.
@@ -99,6 +100,8 @@ PUNCH_LIMIT: Final = 89.0
 MAX_SHOTS: Final = 4
 # Seconds since a round that never left.
 LONG_AGO: Final = 1e6
+# Added to a later round's number to make its key: above every pellet's number, whose keys come from the same one.
+_LATER_ROUNDS: Final = 1000
 # The speed, in units a second, at and above which the movement curve applies in full.
 MOVE_FULL_SPEED: Final = 180.0
 # The engine's lean amount: clamp01((|lean| - LEAN_DEAD) * LEAN_GAIN), so a lean below 1% counts as upright.
@@ -361,6 +364,60 @@ def pellets_off(  # noqa: PLR0917
     return _punched(offsets, st, follows_punch)
 
 
+def rounds_off(  # noqa: PLR0917
+    table: RecoilTable, st: RecoilState, key: Any, crouched: Any, speed: Any, rounds: int, pellets: int
+) -> RoundTurns:
+    """The turns off the view of the first `rounds` rounds that a gun fires in one step, each with draws of its own:
+    `pellets_off` of `key` for the first round, and one bullet for each later one. No gun that fires pellets is quick
+    enough for a second round in a step."""
+    first = pellets_off(table, st, key, crouched, speed, pellets)
+    keys = [jax.random.fold_in(key, _LATER_ROUNDS + j) for j in range(1, rounds)]
+    later = [bullets_off(table, st, k, crouched, speed) for k in keys]
+    return RoundTurns(
+        jnp.concatenate([first, *(turn[None] for turn in later)]),
+        (*[0] * pellets, *range(1, rounds)),
+        (*range(pellets), *[0] * (rounds - 1)),
+    )
+
+
+def _kick_scale(table: RecoilTable, *, crouched: Any, prone: Any, speed: Any, lean: Any, deployed: Any) -> Any:
+    """What the shooter's stance, movement and bipod multiply a kick by (None: nothing does)."""
+    factor = None if deployed is None else jnp.where(deployed, table.bipod, 1.0)
+    if table.by_weight is None:
+        return factor
+    return recoil_scale(table.by_weight, crouched, speed, lean, 1.0 if factor is None else factor, prone=prone)
+
+
+def _round_kick(table: RecoilTable, key: Any, number: int, scale: Any) -> tuple[Any, Any, Any]:
+    """The view kick (yaw and pitch) of round `number` of a step whose draws come from `key`, with its vertical kick and
+    the share of it that goes to the aim punch."""
+    k_v, k_l, k_a = jax.random.split(jax.random.fold_in(key, number), 3)
+    vertical = jax.random.uniform(k_v, (), minval=table.vertical[0], maxval=table.vertical[1])
+    lateral = jax.random.uniform(k_l, (), minval=table.lateral[0], maxval=table.lateral[1])
+    if scale is not None:
+        vertical, lateral = vertical * scale, lateral * scale
+    punch = jnp.clip(jax.random.uniform(k_a, (), minval=table.aim_punch[0], maxval=table.aim_punch[1]), 0.0, 1.0)
+    return jnp.stack([-(1.0 - punch) * lateral, (1.0 - punch) * vertical]), vertical, punch
+
+
+def kick_between(
+    table: RecoilTable,
+    key: Any,
+    rounds: int,
+    *,
+    crouched: Any = False,
+    prone: Any = False,
+    speed: Any = 0.0,
+    lean: Any = 0.0,
+    deployed: Any = None,
+) -> Any:
+    """`rounds` x 2: how far the kicks of the rounds before it in the same step have turned the view when each round
+    leaves (nothing for the first). `key` is that of `after_shots`, so these are the kicks that it applies."""
+    scale = _kick_scale(table, crouched=crouched, prone=prone, speed=speed, lean=lean, deployed=deployed)
+    kicks = [_round_kick(table, key, j, scale)[0] for j in range(rounds - 1)]
+    return jnp.cumsum(jnp.stack([jnp.zeros(2, jnp.float32), *kicks]), axis=0) * replaced_turn(table.cycle)
+
+
 def after_shots(
     table: RecoilTable,
     st: RecoilState,
@@ -382,10 +439,7 @@ def after_shots(
     `crouched`, `prone`, `speed` (units a second) and `lean` are the shooter's in that step; they count only with
     `table.by_weight`. `deployed` is whether the shooter's bipod is down (None: it has none)."""
     pitch, count = st.pitch, st.shots
-    factor = None if deployed is None else jnp.where(deployed, table.bipod, 1.0)
-    scale = factor
-    if table.by_weight is not None:
-        scale = recoil_scale(table.by_weight, crouched, speed, lean, 1.0 if factor is None else factor, prone=prone)
+    scale = _kick_scale(table, crouched=crouched, prone=prone, speed=speed, lean=lean, deployed=deployed)
     shots = jnp.minimum(shots, MAX_SHOTS)
     fresh = shots > 0
     # What is left of the earlier round's kick plays until the first round of this step replaces it.
@@ -394,18 +448,12 @@ def after_shots(
     played = jnp.where(fresh, jnp.maximum(dt - first - (shots - 1) * table.cycle, 0.0), until)
     last = st.kick
     for j in range(MAX_SHOTS):
-        k_v, k_l, k_a = jax.random.split(jax.random.fold_in(key, j), 3)
-        vertical = jax.random.uniform(k_v, (), minval=table.vertical[0], maxval=table.vertical[1])
-        lateral = jax.random.uniform(k_l, (), minval=table.lateral[0], maxval=table.lateral[1])
-        if scale is not None:
-            vertical, lateral = vertical * scale, lateral * scale
-        punch = jnp.clip(jax.random.uniform(k_a, (), minval=table.aim_punch[0], maxval=table.aim_punch[1]), 0.0, 1.0)
+        kick, vertical, punch = _round_kick(table, key, j, scale)
         carried = table.additive_factor * pitch
         carried = jnp.where(table.additive_max > 0.0, jnp.minimum(carried, table.additive_max), carried)
         fired = j < shots
         pitch = jnp.where(fired, jnp.clip(carried + vertical * punch, -PUNCH_LIMIT, PUNCH_LIMIT), pitch)
         turn = jnp.where(j < shots - 1, replaced_turn(table.cycle), turn_after(played))
-        kick = jnp.stack([-(1.0 - punch) * lateral, (1.0 - punch) * vertical])
         turned = turned + jnp.where(fired, turn, 0.0) * kick
         last = jnp.where(fired, kick, last)
         count = count + fired.astype(jnp.int32)
@@ -435,9 +483,11 @@ __all__ = [
     "has_bipod",
     "initial",
     "kick_before_shot",
+    "kick_between",
     "pellets_off",
     "recoil_scale",
     "replaced_turn",
+    "rounds_off",
     "settled",
     "spread_factor",
     "spread_offset",
