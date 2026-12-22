@@ -99,7 +99,7 @@ from mapgen.sim.jaxbatch import (
     round_keys,
 )
 from mapgen.sim.jaxdrops import FREE, ITEM, ItemTables, items_in_sight
-from mapgen.sim.jaxexplosives import CACHE_MIDDLE, NO_CHARGE, JaxExplosives
+from mapgen.sim.jaxexplosives import CACHE_MIDDLE, LYING, NO_CHARGE, JaxExplosives
 from mapgen.sim.jaxguns import agent_tables, capacity, spare_loads
 from mapgen.sim.jaxkits import JaxKits
 from mapgen.sim.jaxmotor import FIRE_WEAPON, PEEK_HOLD, IntentArrays, command, idle_intents, scripted_command
@@ -333,6 +333,9 @@ class Level1Config:
     # teammates' "grenade!" callouts (`mapgen.sim.grenadeperception`). Needs a stage with explosives. Off: the
     # fields are None and nothing changes.
     live_grenades: bool = False
+    # With charges on (`ExplosiveFeatures.c4`): a bot told to set its charge off waits while the blast would reach it. A
+    # rule of this training, not of the game, where a player can blow themselves up.
+    charge_hold: bool = True
     # The voice-lines switch: a player who reloads or throws a grenade shouts it, and the players inside its range
     # hear it as one more heard sound in the `grenade_heard_*` rows (`mapgen.sim.voiceperception`). Needs
     # `live_grenades`. Off: nothing changes.
@@ -571,6 +574,9 @@ class HeadOrders(NamedTuple):
     # true: deploy the bipod, and keep it down (`mapgen.sim.bipod`); false folds it. Only a bot with a bipod weapon
     # at a surface of the right height deploys.
     bipod: Any = None
+    # true: set off the bot's own lying charge (`mapgen.sim.jaxexplosives`). While the blast would
+    # reach the bot, `Level1Config.charge_hold` keeps the trigger back.
+    detonate: Any = None
     # The fire mode asked (`mapgen.sim.jaxmotor.FIRE_WEAPON`, `FIRE_SEMI` or `FIRE_BURST`).
     fire_mode: Any = None
     # true: the flashlight or laser of the gun is on; the night vision goggles are on. The host writes them into the
@@ -600,6 +606,7 @@ def no_orders(players: int) -> HeadOrders:
         jnp.zeros(players, jnp.bool_),
         switch_to=jnp.full(players, -1, jnp.int32),
         bipod=jnp.zeros(players, jnp.bool_),
+        detonate=jnp.zeros(players, jnp.bool_),
         fire_mode=jnp.full(players, FIRE_WEAPON, jnp.int32),
     )
 
@@ -731,6 +738,9 @@ class Observation(NamedTuple):
     has_bipod: Any = None
     own_bipod_down: Any = None
     own_lights: Any = None
+    own_charge: Any = None
+    own_charge_position: Any = None
+    charge_reach: Any = None
     skill_intent: Any = None
     skill_aim_slot: Any = None
     # With `Level1Config.team_critic` (else None), for the host only: the true `TeamTruth` of the learners' team and
@@ -935,6 +945,13 @@ class OwnState(NamedTuple):
     gun_rows: Any = None  # with `Level1Config.sees_guns`, else None
     gun_mask: Any = None
     gun_place: Any = None
+    # With `Level1Config.heads` and charges on (`ExplosiveFeatures.c4`, else None): `own_charge` R x L, the bot has a
+    # charge lying that it can still set off; `own_charge_position` R x L x 3, where it lies relative to the bot (0
+    # without one); `charge_reach` R x L x (rows + 1), whether a charge thrown from here reaches the area of
+    # each row and, last, the weapon cache of the stage.
+    own_charge: Any = None
+    own_charge_position: Any = None
+    charge_reach: Any = None
     own_armour: Any = None  # with `Level1Config.armour_classes`, else None
     own_protected: Any = None
     own_suppression: Any = None
@@ -1178,6 +1195,9 @@ def observe(knowledge: Knowledge) -> Observation:
         has_bipod=own.has_bipod,
         own_bipod_down=own.own_bipod_down,
         own_lights=own.own_lights,
+        own_charge=own.own_charge,
+        own_charge_position=own.own_charge_position,
+        charge_reach=own.charge_reach,
         skill_intent=knowledge.skill_intent,
         skill_aim_slot=knowledge.skill_aim_slot,
         team_truth=knowledge.team_truth,
@@ -1339,6 +1359,7 @@ def _with_orders(intents: IntentArrays, o: HeadOrders) -> IntentArrays:
         throw_area=pick_throw(o.throw_area, intents.throw_area),
         switch_to=None if o.switch_to is None else jnp.where(o.active, o.switch_to, -1),
         bipod=intents.bipod if o.bipod is None else o.active & o.bipod,
+        detonate=intents.detonate if o.detonate is None else o.active & o.detonate,
         fire_mode=intents.fire_mode
         if o.fire_mode is None
         else pick(o.fire_mode, FIRE_WEAPON if intents.fire_mode is None else intents.fire_mode),
@@ -1354,6 +1375,7 @@ def carry_out_throw(intents: IntentArrays, kind: Any, area: Any, asked: Any) -> 
         throw_area=area.astype(jnp.int32),
         throw_only=asked,
         bipod=None,
+        detonate=None,
         fire_mode=None,
         primitive_hold=None,
     )
@@ -1389,6 +1411,7 @@ def _learners(
             move_to=jnp.full_like(intents.move_to, -1),
             reload=jnp.zeros_like(intents.reload),
             switch_to=None if intents.switch_to is None else jnp.full_like(intents.switch_to, -1),
+            detonate=None if intents.detonate is None else jnp.zeros_like(intents.detonate),
             throw_kind=jnp.full_like(intents.throw_kind, -1),
             throw_area=jnp.full_like(intents.throw_area, -1),
         )
@@ -1615,6 +1638,7 @@ class Level1Env:
                 fire_commands,
                 features=self.explosives,
                 policy_throws=True,
+                charge_hold=config.charge_hold,
                 record_victims=True,
                 record_damage=record_blast_damage,
                 view_turns=config.position_noise is not None,
@@ -1862,13 +1886,17 @@ class Level1Env:
             action = no_action(players, self.config.urgency, self.config.heads)
             order = idle_skill_intents(players) if level0 is None else None
             if order is not None and self.config.heads:
-                # The heads' orders carry a weapon switch, a bipod order, a fire mode and a hold
+                # The heads' orders carry a weapon switch, a bipod order, a trigger, a fire mode and a hold
                 # (`_with_orders`): the held intents do from the start.
                 off = jnp.zeros(players, jnp.bool_)
                 hold = jnp.full(players, PEEK_HOLD, jnp.float32)
                 mode = jnp.full(players, FIRE_WEAPON, jnp.int32)
                 order = order._replace(
-                    switch_to=jnp.full(players, -1, jnp.int32), bipod=off, primitive_hold=hold, fire_mode=mode
+                    switch_to=jnp.full(players, -1, jnp.int32),
+                    bipod=off,
+                    detonate=off,
+                    primitive_hold=hold,
+                    fire_mode=mode,
                 )
             return LearnerState(GoalState(*action), skill_state(players, agents, ROUTE_WIDTH), order)
 
@@ -1995,6 +2023,8 @@ class Level1Env:
             }
             if self.config.contract:
                 heads.update(self.gun_choices(team))
+            if self.explosives.c4:
+                heads.update(self.charge_choices(team, np.asarray(rows["area_ids"])))
         mapped: dict[str, Any] = {}
         if self.config.heads and team == LEARNER_TEAM:
             # The fire mask reads the round in play, so it is there with the heads on.
@@ -3392,10 +3422,12 @@ class Level1Env:
 
     def _resolve_slots(self, orders: HeadOrders, team: int) -> HeadOrders:
         """`orders` with `aim_agent` the agent in each `aim_slot`, as the enemy slots of the learners stand now, and
-        a bipod order (no bot's where it gives none) and a fire mode (the weapon's own), which the batch's state
-        always holds."""
+        a bipod order and a trigger (no bot's where it gives none) and a fire mode (the weapon's own), which the
+        batch's state always holds."""
         if orders.bipod is None:
             orders = orders._replace(bipod=np.zeros(np.shape(orders.fire), bool))
+        if orders.detonate is None:
+            orders = orders._replace(detonate=np.zeros(np.shape(orders.fire), bool))
         if orders.fire_mode is None:
             orders = orders._replace(fire_mode=np.full(np.shape(orders.fire), FIRE_WEAPON, np.int32))
         players = self._team_players(team)
@@ -3777,6 +3809,30 @@ class Level1Env:
         light = np.array([a.light for a in self.batch.sim_map.areas], np.float32)
         dark = self.config.low_light or Darkness()
         return weaponlights.own_fields(self.batch.state, light, dark.full_light)
+
+    def charge_choices(self, team: int, area_ids: np.ndarray[Any, Any]) -> dict[str, Any]:
+        """The `own_charge`, `own_charge_position` and `charge_reach` of `OwnState` for the players of `team`,
+        whose area rows are `area_ids` (R x L x rows, -1 for none)."""
+        players = self._team_players(team)
+        hook, own = self._grenade_hook()
+        state = self.batch.state
+        lies = np.asarray(own["charge_state"])[:, players] == LYING
+        gap = np.asarray(own["charge_at"])[:, players] - np.asarray(state["positions"])[:, players]
+        # `[lying, from, to]`: the reach of a standing and of a prone thrower.
+        reach = np.asarray(hook.charge_reach)
+        prone = np.asarray(state["prone"]).astype(np.int64) if "prone" in state else 0 * np.asarray(state["area_index"])
+        lookup = np.asarray(hook.area_index)
+        # Behind the area rows: the weapon cache of the stage.
+        cache = -1 if self._cache is None else self._cache.nav_areas[0]
+        area_ids = np.concatenate([area_ids, np.full((*area_ids.shape[:2], 1), cache, area_ids.dtype)], axis=-1)
+        targets = lookup[np.clip(area_ids, 0, lookup.shape[0] - 1)]
+        known = (area_ids >= 0) & (area_ids < lookup.shape[0]) & (targets >= 0)
+        here = np.asarray(state["area_index"])[:, players]
+        return {
+            "own_charge": to_device(lies),
+            "own_charge_position": to_device(np.where(lies[..., None], gap, 0.0).astype(np.float32)),
+            "charge_reach": to_device(reach[prone[:, players][..., None], here[..., None], targets] & known),
+        }
 
     def step(
         self, action: Action | None = None, opponent_action: Action | None = None, report: int = LEARNER_TEAM

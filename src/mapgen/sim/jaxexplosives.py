@@ -161,6 +161,7 @@ class JaxExplosives(ExplosiveSettings):
         self,
         *args: Any,
         policy_throws: bool = False,
+        charge_hold: bool = False,
         view_turns: bool = False,
         record_victims: bool = False,
         record_damage: bool = False,
@@ -182,12 +183,23 @@ class JaxExplosives(ExplosiveSettings):
         # stage only says where bots may appear: no agent is then in a spawn area.
         self.spawn_areas = spawn_areas
         self.policy_throws = policy_throws
+        self.charge_hold = charge_hold
         if self.features.c4 and not policy_throws:
             raise ValueError("a charge flies by the landing table, so it needs policy throws")
         # With `view_turns`, the view the flash uses turns at the level-0 motor's standing turn limit toward the
         # nearest enemy in sight, else where an enemy was last seen or fire was heard (`VIEW_MEMORY` seconds), else
         # the move; the sight memory hook must publish the view (`JaxSightMemory(publish_view=True)`).
         self.view_turns = view_turns
+
+    @property
+    def charge_reach(self) -> Any:
+        """2 x areas x areas: whether a standing, then a prone player in an area can throw a charge at an area."""
+        return self._land_valid[..., self._land_kind[C4]]
+
+    @property
+    def area_index(self) -> Any:
+        """The row of each nav area id, -1 for an id that is none."""
+        return self._area_index
 
     @property
     def charge_slot(self) -> int:
@@ -312,6 +324,7 @@ class JaxExplosives(ExplosiveSettings):
             # The sight compiles the life in (`JaxBatch.smoke_life_ticks`), so two lives never share a loop.
             self.smoke_seconds,
             self.policy_throws,
+            self.charge_hold,
             self.view_turns,
             self.record_victims,
             self.record_damage,
@@ -329,7 +342,7 @@ class JaxExplosives(ExplosiveSettings):
         fires = [v.radius for v in self.fire_values.values()]
         return max(*radii, *fires, FLASH_RADIUS if self.features.flash else 0.0, 1.0)
 
-    def _trigger(self, core: State, own: State, lost: Any, tick: Any) -> tuple[State, Any]:
+    def _trigger(self, batch: JaxBatch, core: State, own: State, lost: Any, tick: Any) -> tuple[State, Any]:
         """The players' charges before this tick's blasts: those of the dead are gone, a trigger that is asked for is
         taken in hand, and the first charge whose fuse ends goes into the slot of the charges. Returns the hook state
         and which players press the trigger for a new charge (their hands are then busy until the press)."""
@@ -341,6 +354,13 @@ class JaxExplosives(ExplosiveSettings):
         asked = core.get("detonate_request")
         live = ~core["round_over"]
         pulls = jnp.zeros_like(lost) if asked is None else live & asked & core["alive"] & (state == LYING)
+        if self.charge_hold:
+            # The trigger waits while the blast would reach its owner. Who is asked casts the line, and nobody else.
+            at, mine = own["charge_at"], jnp.arange(lost.shape[0])
+            kinds = jnp.full(lost.shape, C4)
+            reached = self._shares(batch, pulls, at, kinds, own["charge_area"], core, {})[mine, mine] > 0.0
+            near = jnp.linalg.norm(batch._eyes(core) - at - self._rise[C4], axis=-1) < self._radius[C4]
+            pulls = pulls & ~(reached & near)
         # Until the trigger is ready after the throw the player still has it in hand; later the gun is in hand again.
         press = jnp.where(tick < when, when, tick + self._trigger_draw)
         state, when = jnp.where(pulls, SET_OFF, state), jnp.where(pulls, press + fuse, when)
@@ -498,6 +518,7 @@ class JaxExplosives(ExplosiveSettings):
             table["charge_tick"] = np.zeros((rounds, agents), dtype=np.int32)
             table["charge_at"] = np.zeros((rounds, agents, 3), dtype=np.float32)
             table["charge_area"] = np.zeros((rounds, agents), dtype=np.int32)
+            batch.state["detonate_request"] = np.zeros((rounds, agents), dtype=bool)
             self._trigger_draw, self._trigger_ready = ticks(TRIGGER_DRAW), ticks(TRIGGER_READY)
             self._hit_fuse = ticks(HIT_FUSE)
         f = jnp.float32
@@ -842,7 +863,7 @@ class JaxExplosives(ExplosiveSettings):
         charges = self.features.c4
         charge: State = {}
         if charges:
-            own, pulls = self._trigger(core, own, lost, tick)
+            own, pulls = self._trigger(batch, core, own, lost, tick)
             state, blast_tick = own["command_state"], own["blast_tick"]
             charge = {k: own[k] for k in ("charge_state", "charge_tick", "charge_at", "charge_area")}
         live = ~core["round_over"]

@@ -310,6 +310,9 @@ class IntentArrays(NamedTuple):
     # The bot holds the aim button, which raises the sights (`mapgen.sim.sights`); `None` (no leaves): no sights in
     # play, the same compiled code as before.
     sights: Any = None
+    # The bot asks to set off its lying charge (`mapgen.sim.jaxexplosives`); `None` (no leaves): no ask, the same
+    # compiled code as before.
+    detonate: Any = None
 
 
 def idle_intents(players: int) -> IntentArrays:
@@ -348,14 +351,15 @@ def allowed_throws(intents: IntentArrays, counts: Any) -> IntentArrays:
 
 def command(intents: IntentArrays, *, requests: bool = False) -> TeamOrders:
     """Level 0's command for a team's intents: the move, stance, aim and fire pass through. With `requests`
-    the reload, throw and weapon-switch intents pass through too, which marks the team as one that asks for its reloads;
-    without it they stay `None` and the guns reload on their own."""
+    the reload, throw, detonate and weapon-switch intents pass through too, which marks the team as one that asks for
+    its reloads; without it they stay `None` and the guns reload on their own."""
     extra = (
         {
             "reload": intents.reload,
             "throw_kind": intents.throw_kind,
             "throw_area": intents.throw_area,
             "switch_to": intents.switch_to,
+            "detonate": intents.detonate,
         }
         if requests
         else {}

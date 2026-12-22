@@ -110,6 +110,8 @@ class Order(NamedTuple):
     # The bot raises its sights (`mapgen.sim.sights`); None (no leaf): no sights in play. The motor applies it; level
     # 0's network has no output for it.
     sights: Any = None
+    # The bot sets off its lying charge; None (no leaf): no. Level 0 passes it on: it has no output for it.
+    detonate: Any = None
 
 
 class OrderContext(NamedTuple):
@@ -240,6 +242,7 @@ def order_from_intents(
         prone=intents.prone,
         bipod=intents.bipod,
         sights=intents.sights,
+        detonate=intents.detonate,
     )
 
 
@@ -317,6 +320,7 @@ def to_intents(order: Order) -> IntentArrays:
         bipod=order.bipod,
         sights=order.sights,
         use=jnp.asarray(order.has_pickup, jnp.bool_),
+        detonate=order.detonate,
     )
 
 

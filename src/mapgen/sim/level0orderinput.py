@@ -35,6 +35,9 @@ TURN_SLOPE: Final = (30.0, 5.0)
 TURN_SIDE: Final = (180.0, 20.0)
 # The share of the static-target episodes whose order says not to fire.
 HOLD_FIRE_SHARE: Final = 0.25
+# The share of the episodes of a stage that fires whose order also sets off a charge. The network only learns that the
+# rest of the order stands: level 0 passes the trigger on.
+TRIGGER_SHARE: Final = 0.1
 # The seconds a primitive may hold its spot (the hold head's choices).
 PRIMITIVE_HOLDS: Final = (0.4, 1.0, 2.0, 4.0)
 HOLD_SCALE: Final = max(PRIMITIVE_HOLDS)
@@ -50,7 +53,7 @@ THROW_CHOICES: Final = len(THROW_KINDS) + len(FIRE_KINDS)
 # has an aim point and its offset (4), fire, the primitive one-hot (4), has a primitive point and its offset (4), its
 # side and hold (2), reload, the throw kind one-hot with none first, has a throw point and its offset (4), has a pickup
 # and its offset (4) and its state one-hot (4), the fire mode one-hot with the weapon's own first (`FIRE_MODES`), the
-# bipod and the sights.
+# bipod, the sights and the trigger of a charge.
 ORDER_FEATURES: Final = (
     4
     + (1 + len(SPEEDS))
@@ -66,7 +69,7 @@ ORDER_FEATURES: Final = (
     + 4
     + PICKUP_STATES
     + FIRE_MODES
-    + 2
+    + 3
 )
 
 
@@ -133,7 +136,7 @@ def order_features(order: Order, position: Any, throw_point: Any = None) -> Any:
         ),
         *(
             jnp.asarray(jnp.zeros_like(order.fire) if asked is None else asked, jnp.float32)[..., None]
-            for asked in (order.bipod, order.sights)
+            for asked in (order.bipod, order.sights, order.detonate)
         ),
     ]
     return jnp.concatenate(parts, axis=-1).astype(jnp.float32)
@@ -182,6 +185,7 @@ def _blank(position: Any, key: Any) -> Order:
         throw_area=jnp.int32(-1),
         slide=jnp.bool_(False),
         prone=jnp.bool_(False),
+        detonate=jnp.bool_(False),
         primitive_hold=jnp.float32(0.0),
         has_pickup=jnp.bool_(False),
         pickup_point=zero,
@@ -236,7 +240,8 @@ def _firing(key: Any, order: Order) -> Order:
     """`order` with a fire mode drawn fairly among the weapon's own and the three modes: the motor fires in the
     weapon's own mode when the weapon lacks the one asked."""
     mode = jax.random.randint(jax.random.fold_in(key, 3), (), FIRE_WEAPON, FIRE_MODES - 1)
-    return order._replace(fire_mode=mode.astype(jnp.int32))
+    trigger = jax.random.bernoulli(jax.random.fold_in(key, 7), TRIGGER_SHARE)
+    return order._replace(fire_mode=mode.astype(jnp.int32), detonate=trigger)
 
 
 def _to_goal(key: Any, p: Placed) -> Order:

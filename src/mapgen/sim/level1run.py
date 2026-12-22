@@ -155,6 +155,7 @@ ENVIRONMENT_KEYS: Final = frozenset(
         "heads",
         "level0_state",
         "live_grenades",
+        "charge_hold",
         "fire_rows",
         "footsteps",
         "kit_stats",

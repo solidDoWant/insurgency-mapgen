@@ -50,7 +50,8 @@ SIDECAR_SUFFIX: Final = ".fingerprint.json"
 # corner keeps the move point that it goes round, an aim order walks to the next area of its route, and a throw goes to
 # the order's area, not to its aim point.
 # 20: the input holds the sights: ordered, and how far up.
-ORDER_INTERFACE_VERSION: Final = 20
+# 21: the input says whether the order sets off a charge.
+ORDER_INTERFACE_VERSION: Final = 21
 # The way level 0's environment casts the ray ring; a checkpoint with a ring of another version reads other values.
 RAY_CAST_VERSION: Final = 2
 
@@ -270,6 +271,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
         "bipod": config.heads and config.contract,
         "siderail": config.heads and config.contract,
         "night_vision": config.heads and config.contract,
+        "detonate": config.heads and config.contract,
     }
     heads = {name: size for name, size in level1heads.HEAD_SIZES.items() if on.get(name, config.heads)}
     layout = {

@@ -18,6 +18,7 @@ from mapgen.sim.areafeatures import FEATURES
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.jaxbatch import JaxEngagement
+from mapgen.sim.jaxexplosives import LYING, SET_OFF
 from mapgen.sim.jaxguns import agent_tables, switch_seconds
 from mapgen.sim.jaxmotor import FIRE_BURST, NO_PRIMITIVE, PEEK, IntentArrays, idle_intents
 from mapgen.sim.kits import kit_guns
@@ -35,6 +36,7 @@ from mapgen.sim.level1heads import (
     AIM_GOAL,
     AIM_MOVE,
     AIM_NONE,
+    CHARGE_KIND_INDEX,
     CHOICE_ORDER,
     HEAD_SIZES,
     HOLD_SECONDS,
@@ -45,6 +47,8 @@ from mapgen.sim.level1heads import (
     RUN,
     SLOTS,
     SPRINT,
+    THROW_CACHE,
+    THROW_KINDS,
     THROW_TARGETS,
     Choices,
     choose,
@@ -106,7 +110,7 @@ def test_head_sizes_match_the_design_table() -> None:
         "primitive": 5,
         "primitive_hold": 4,
         "reload": 2,
-        "throw": 1 + 4 * 13,
+        "throw": 1 + 5 * 13,
         "urgency": 3,
         "pickup": 5,
         "switch": 1 + level1guns.ROWS,
@@ -114,6 +118,7 @@ def test_head_sizes_match_the_design_table() -> None:
         "bipod": 2,
         "siderail": 2,
         "night_vision": 2,
+        "detonate": 2,
     }
 
 
@@ -162,7 +167,7 @@ def test_the_reload_mask_removes_a_full_gun_and_a_missing_magazine(
 def test_the_throw_mask_needs_a_held_kind_and_a_target_the_table_reaches() -> None:
     obs = _obs()
     shape = np.asarray(obs.alive).shape
-    kinds = np.zeros((*shape, 4), np.int32)
+    kinds = np.zeros((*shape, len(KINDS)), np.int32)
     none = np.asarray(head_masks(obs._replace(explosives_held=jnp.asarray(kinds)))["throw"])
     assert none[..., 0].all()
     assert not none[..., 1:].any()
@@ -173,32 +178,33 @@ def test_the_throw_mask_needs_a_held_kind_and_a_target_the_table_reaches() -> No
     features[..., 2, col] = 1.0  # only row 2 is reached
     known = jnp.zeros(np.asarray(obs.enemy_known).shape, jnp.bool_)
     held = obs._replace(explosives_held=jnp.asarray(kinds), area_features=jnp.asarray(features), enemy_known=known)
-    mask = np.asarray(head_masks(held)["throw"])[..., 1:].reshape(*shape, 4, THROW_TARGETS)
-    allowed = np.zeros((*shape, 4, THROW_TARGETS), bool)
+    mask = np.asarray(head_masks(held)["throw"])[..., 1:].reshape(*shape, len(THROW_KINDS), THROW_TARGETS)
+    allowed = np.zeros((*shape, len(THROW_KINDS), THROW_TARGETS), bool)
     allowed[..., 1, SLOTS + 2] = True  # smoke at the nearby row 2
     assert (mask == allowed).all()
 
 
 def test_the_throw_head_has_a_choice_for_each_kind_and_target() -> None:
-    assert HEAD_SIZES["throw"] == 1 + 4 * (SLOTS + NEARBY + 1)  # the enemy slots, the nearby areas, the cache
+    # The enemy slots, the nearby areas and the cache.
+    assert HEAD_SIZES["throw"] == 1 + len(THROW_KINDS) * (SLOTS + NEARBY + 1)
 
 
 def test_a_launcher_shot_needs_a_round_and_a_target_but_no_throw_table() -> None:
     obs = _obs()
     shape = np.asarray(obs.alive).shape
-    held = np.zeros((*shape, 4), np.int32)
+    held = np.zeros((*shape, len(KINDS)), np.int32)
     held[..., KINDS.index("launcher")] = 1
     features = np.asarray(obs.area_features).copy()
     features[..., FEATURES.index("throw_reach")] = 0.0  # no hand throw reaches anywhere
     known = jnp.zeros(np.asarray(obs.enemy_known).shape, jnp.bool_)
     probe = obs._replace(explosives_held=jnp.asarray(held), area_features=jnp.asarray(features), enemy_known=known)
-    mask = np.asarray(head_masks(probe)["throw"])[..., 1:].reshape(*shape, 4, THROW_TARGETS)
+    mask = np.asarray(head_masks(probe)["throw"])[..., 1:].reshape(*shape, len(THROW_KINDS), THROW_TARGETS)
     shot = mask[..., LAUNCHER_KIND_INDEX, :]
     assert not mask[..., :LAUNCHER_KIND_INDEX, :].any()
     assert shot[..., SLOTS:].any(axis=-1).all()  # the nearby rows that exist
     assert not shot[..., :SLOTS].any()  # an enemy slot nobody holds
     known_all = probe._replace(enemy_known=jnp.ones(np.asarray(obs.enemy_known).shape, jnp.bool_))
-    mask = np.asarray(head_masks(known_all)["throw"])[..., 1:].reshape(*shape, 4, THROW_TARGETS)
+    mask = np.asarray(head_masks(known_all)["throw"])[..., 1:].reshape(*shape, len(THROW_KINDS), THROW_TARGETS)
     assert mask[..., LAUNCHER_KIND_INDEX, :SLOTS].any(axis=-1).all()  # an enemy slot that is known
     none = held * 0
     assert not np.asarray(head_masks(probe._replace(explosives_held=jnp.asarray(none)))["throw"])[..., 1:].any()
@@ -325,7 +331,7 @@ def test_the_net_has_a_head_for_each_choice_and_none_with_the_switch_off() -> No
     assert "pickup" not in plain_out[2]
     assert "switch" not in plain_out[2]
     assert "fire_mode" not in plain_out[2]
-    assert not {"bipod", "siderail", "night_vision"} & set(plain_out[2])
+    assert not {"bipod", "siderail", "night_vision", "detonate"} & set(plain_out[2])
 
 
 def test_the_learned_policy_sends_orders_that_the_environment_takes() -> None:
@@ -670,3 +676,59 @@ def test_an_order_of_level_1_switches_the_light_and_the_goggles_until_the_next_o
     assert on(siderail=1, night_vision=1) == (True, True, 1.0, 1.0)
     assert on(siderail=1) == (True, False, 1.0, 0.0)
     assert on() == (False, False, 0.0, 0.0)
+
+
+def test_a_charge_is_thrown_where_its_own_reach_goes_and_set_off_only_while_it_lies() -> None:
+    obs = _first_observation()
+    shape = np.asarray(obs.alive).shape
+    features = np.array(obs.area_features)
+    features[..., FEATURES.index("throw_reach")] = 0.0  # no grenade gets anywhere
+    held = np.ones(np.asarray(obs.explosives_held).shape, np.int32)
+    obs = obs._replace(area_features=jnp.asarray(features), explosives_held=jnp.asarray(held))
+    first = 1 + CHARGE_KIND_INDEX * THROW_TARGETS
+    nearby = slice(first + SLOTS, first + SLOTS + NEARBY)
+    reach = np.zeros((*shape, ROWS + 1), bool)  # the last column is the weapon cache
+    reach[..., 1] = reach[..., -1] = True
+    masks = head_masks(
+        obs._replace(
+            charge_reach=jnp.asarray(reach),
+            cache_stands=jnp.ones(shape[0], jnp.bool_),
+            own_charge=jnp.asarray([[True, False]] * shape[0]),
+        )
+    )
+    assert np.flatnonzero(np.asarray(masks["throw"])[0, 0, nearby]).tolist() == [1]
+    assert np.asarray(masks["throw"])[..., first + THROW_CACHE].all()
+    assert np.asarray(masks["detonate"])[0].tolist() == [[True, True], [True, False]]
+    without = head_masks(obs)
+    assert not np.asarray(without["throw"])[..., first:].any()
+    assert not np.asarray(without["detonate"])[..., 1].any()
+    orders = orders_from_choices(obs, _choices(shape, detonate=1, throw=nearby.start + 1), jnp.zeros(shape, jnp.int32))
+    assert np.asarray(orders.detonate).all()
+    assert (np.asarray(orders.throw_kind) == KINDS.index("c4")).all()
+
+
+def _with_charges(own_hold: bool) -> Level1Env:
+    config = _config(0, heads=True, area_rows=ROWS, charge_hold=own_hold)
+    on = replace(config.stage.features.explosives, c4=True)
+    config = replace(config, stage=replace(config.stage, features=replace(config.stage.features, explosives=on)))
+    return Level1Env(_region_map(), config, 3, explosive_tables=_tables())
+
+
+@pytest.mark.parametrize("hold", [True, False])
+def test_an_order_of_level_1_sets_its_charge_off_and_the_training_holds_it_near_the_bot(hold: bool) -> None:
+    env = _with_charges(hold)
+    env.play(None, seconds=0.5)
+    learner = int(env._players[0])
+    own = env.batch.hook_state[env.batch.hooks.index(env._explosives)]
+    spot = np.asarray(env.batch.positions)[:, learner] + np.asarray([300.0, 0.0, 0.0])
+    own["charge_state"][:, learner] = LYING
+    own["charge_at"][:, learner] = spot
+    own["charge_area"][:, learner] = np.asarray(env.batch.state["area_index"])[:, learner]
+    obs = env.observation()
+    assert np.asarray(obs.own_charge)[:, 0].all()
+    np.testing.assert_allclose(np.asarray(obs.own_charge_position)[:, 0], [[300.0, 0.0, 0.0]] * 2, atol=1e-3)
+    choices = scripted_choices(obs)._replace(detonate=jnp.ones(np.asarray(obs.alive).shape, jnp.int32))
+    action = ScriptedLevel1Policy(env)(obs)
+    env.step(action._replace(orders=orders_from_choices(obs, choices, jnp.asarray(action.area))))
+    after = np.asarray(env.batch.hook_state[env.batch.hooks.index(env._explosives)]["charge_state"])[:, learner]
+    assert (after == (LYING if hold else SET_OFF)).all()

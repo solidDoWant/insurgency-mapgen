@@ -35,7 +35,7 @@ SMALL = Level0Config(batch=16, episode_seconds=1.0, map_seeds=2, orders=True)
 
 
 GOAL = np.asarray([300.0, 40.0, 0.0], np.float32)
-BIPOD = 2  # the last columns: the bipod and the sights
+BIPOD = 3  # the last columns: the bipod, the sights and the trigger of a charge
 AIM = np.asarray([-200.0, 90.0, 10.0], np.float32)
 WAYPOINT = np.asarray([50.0, 60.0, 0.0], np.float32)
 

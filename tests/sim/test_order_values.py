@@ -46,6 +46,8 @@ ONE_SIDED: Final[dict[tuple[str, Any, str], str]] = {
     ("switch_to", True, HEADS): "#3932",
     # Open: no level-0 stage practises an ordered launcher round yet. It is a shot, not a throw of the grenade stage.
     ("throw_kind", KINDS.index("launcher"), HEADS): "#50",
+    # The grenade stage does not throw the charge.
+    ("throw_kind", KINDS.index("c4"), HEADS): "#3916",
     # No head orders a crawl.
     ("prone", True, TRAINING): "#3933",
     # Level 1 orders the weapon's own mode instead, which is this one for each gun that has it.
@@ -88,7 +90,7 @@ def _values(orders: Order) -> Values:
         "fire_mode": set(column("fire_mode", FIRE_WEAPON).tolist()),
         **{
             name: {bool(v) for v in column(name, False)}
-            for name in ("crouch", "fire", "reload", "slide", "has_pickup", "prone", "bipod")
+            for name in ("crouch", "fire", "reload", "slide", "has_pickup", "prone", "bipod", "detonate")
         },
         "switch_to": {bool(place >= 0) for place in column("switch_to", -1)},
     }
@@ -116,7 +118,7 @@ def _open_observation() -> Any:
         enemy_position=enemies,
         enemy_known=there,
         enemy_in_sight=there & (np.arange(SLOTS) > 0),
-        explosives_held=np.ones((*one, 4), np.int32),
+        explosives_held=np.ones((*one, len(KINDS)), np.int32),
         ammo=np.full(one, 5),
         magazine_capacity=np.full(one, 30),
         magazines=np.full(one, 3),
@@ -137,6 +139,8 @@ def _open_observation() -> Any:
         has_bipod=np.ones(one, np.bool_),
         own_bipod_down=np.zeros(one, np.bool_),
         own_lights=np.ones((*one, len(OWN_FIELDS)), np.float32),
+        own_charge=np.ones(one, np.bool_),
+        charge_reach=np.ones((*one, ROWS + 1), np.bool_),
     )
 
 

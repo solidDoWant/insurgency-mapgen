@@ -156,6 +156,9 @@ LEVEL1: Final[dict[str, Source]] = {
     "has_bipod": OWN,
     "own_bipod_down": OWN,
     "own_lights": OWN,
+    "own_charge": OWN,
+    "own_charge_position": OWN,
+    "charge_reach": OWN,
     "skill_intent": H,  # a cloning label: agent ids and world points
     "skill_aim_slot": H,
     "team_truth": H,  # the training critic's true team state: the value head reads it, no policy head does
