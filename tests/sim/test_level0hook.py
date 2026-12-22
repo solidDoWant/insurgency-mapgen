@@ -331,7 +331,7 @@ def _env_of(plug: Level0Plug | None, seed: int = 3, stage: int = 1, **config: An
     lean_and_crouch = plug is not None and plug.switches == LEAN_AND_CROUCH
     return Level1Env(
         _region_map(),
-        dataclasses.replace(_config(stage), **{"opponents": "shooting", **config}),
+        _config(stage, **{"opponents": "shooting", **config}),
         seed,
         explosive_tables=_tables(),
         level0=plug,
@@ -339,8 +339,8 @@ def _env_of(plug: Level0Plug | None, seed: int = 3, stage: int = 1, **config: An
     )
 
 
-def _play(plug: Level0Plug | None, ticks: int = 10, seed: int = 3, **config: Any) -> Level1Env:
-    env = _env_of(plug, seed, **config)
+def _play(plug: Level0Plug | None, ticks: int = 10, seed: int = 3) -> Level1Env:
+    env = _env_of(plug, seed)
     for _ in range(ticks):
         env.step(no_action_batch(env))
     return env
@@ -937,10 +937,10 @@ def test_a_learner_whose_weapon_meets_a_wall_fires_no_rounds_with_weapon_lowerin
     # that, the floor is the wall the weapon meets and the weapon lowers.
     reach = Level0Switches(weapon_lowering=True, weapon_reach=300.0)
     # `_rounds_fired` reads the ammunition left, so a learner that fired no round still has what it started with.
-    start = _rounds_fired(_play(_plug("looks down", reach), ticks=0, opponents="passive"))
-    # Nobody shoots at them, and it is long enough for every learner's gun to draw, rack and fire its first rounds.
-    lowered = _rounds_fired(_play(_plug("looks down", reach), ticks=30, opponents="passive"))
-    raised = _rounds_fired(_play(_plug("looks down"), ticks=30, opponents="passive"))
+    start = _rounds_fired(_play(_plug("looks down", reach), ticks=0))
+    # Long enough for every learner's gun to draw, rack and fire its first rounds.
+    lowered = _rounds_fired(_play(_plug("looks down", reach), ticks=30))
+    raised = _rounds_fired(_play(_plug("looks down"), ticks=30))
     assert (raised < start).all(), (start, raised)
     assert (lowered == start).all(), (start, lowered)
 
@@ -950,7 +950,7 @@ def test_a_long_attachment_meets_the_wall_sooner_than_the_bare_gun() -> None:
 
     # The same view as above, about 200 units from the floor: the bare gun has no reach, 300 units of upgrades do.
     switches = Level0Switches(weapon_lowering=True)
-    bare, long = (_env_of(_plug("looks down", switches), opponents="passive") for _ in range(2))
+    bare, long = _env_of(_plug("looks down", switches)), _env_of(_plug("looks down", switches))
     start = _rounds_fired(bare)
     engagement = next(h for h in long.batch.hooks if isinstance(h, JaxEngagement))
     assert engagement._guns is not None
