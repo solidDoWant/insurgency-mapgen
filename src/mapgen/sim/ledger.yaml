@@ -313,12 +313,12 @@ rows:
   - id: view.turn_limit
     rule: The view turns at most a cap times a theater fraction per second, by state (sprint, lean, crawl).
     source: model_choice
-    value: "cap 580 degrees/s, the measured limit of people (row `view.turn_rate.human`), times the theater fraction (sprint 0.85, lean 0.95, crawl 0.5). The game has no cap of its own for a mouse. The cap of before (180) was a placeholder."
+    value: "cap 580 degrees/s, the measured limit of people (row `view.turn_rate.human`), times the theater fraction (sprint 0.85, lean 0.95, crawl 0.5). The game has no cap of its own for a mouse. With the human turn limit off (`MAPGEN_HUMAN_LIMITS=off` or `aim`) the cap is the placeholder 180."
     implemented_at: [mapgen.sim.jaxmotor.view_limit]
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#50: signed as a model choice, the cap is now the measured one (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
+    owner: "#50: an operator decision under the owner's approval of #2995: the base is the measured human rate, and 180 applies only with the limit off (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7818165736)"
   - id: move.mantle
     rule: The game has no mantle or vault. A jump clears a ledge of at most 48 units.
     source: not_modelled
@@ -340,7 +340,7 @@ rows:
   - id: view.turn_rate.human
     rule: People turn the view no faster than a cap on each axis. The cap is the 99th percentile of the faster view axis.
     source: human_trace
-    value: "580 degrees/s. The 99th percentile of 24.1 million samples of 724 rounds is 579 (95% range 569 to 588; the two halves give 569 and 592). The 90th percentile is 105. It is the default; `MAPGEN_HUMAN_LIMITS=off` plays 360."
+    value: "580 degrees/s. The 99th percentile of 24.1 million samples of 724 rounds is 579 (95% range over map runs 569 to 588; the two halves give 569 and 592). The 90th percentile is 105. It is the default; `MAPGEN_HUMAN_LIMITS=off` plays 360."
     implemented_at: [mapgen.sim.settings.MEASURED_TURN_RATE]
     engine_check: tests/sim/test_measured_human_limits.py::test_a_bot_turns_as_fast_as_people_do_at_most
     parity_case: none
@@ -349,7 +349,7 @@ rows:
   - id: aim.error.human
     rule: The aim error of a shot is an angle plus a small offset in units at the target. It has a heavy tail and is cut off at 30 degrees.
     source: human_trace
-    value: "Sideways: angle 1.42 degrees, offset 16.3 units. Vertical: angle 0.57 times that, offset 11 units. The draw is Student-t with 3.25 degrees of freedom. It is fitted to the first rounds of bursts at enemies in sight in 724 rounds, and is within 14% of the p50 and p90 from 100 to 2,000 units. The two halves of the rounds give 1.41 and 1.45 degrees. The knob `aim_spread` scales the whole error. It is the default; `MAPGEN_HUMAN_LIMITS=off` plays the rule of before."
+    value: "Sideways: angle 1.42 degrees, offset 16.3 units. Vertical: angle 0.57 times that, offset 11 units. The draw is Student-t with 3.25 degrees of freedom. It is fitted to the first rounds of bursts at enemies in sight in 724 rounds, and is within 14% of the p50 and p90 from 100 to 2,000 units. The two halves of the map runs give 1.41 and 1.45 degrees. The ranges are over map runs, not over people: a trace has no stable id for a person. The knob `aim_spread` scales the whole error. It is the default; `MAPGEN_HUMAN_LIMITS=off` plays the rule of before."
     implemented_at: [mapgen.sim.limits.aim_spread_at]
     engine_check: tests/sim/test_measured_human_limits.py::test_a_bot_misses_by_what_the_first_rounds_of_people_miss
     parity_case: none
@@ -367,7 +367,7 @@ rows:
   - id: aim.tracking_lag
     rule: A bot aims at where a moving target was a short time ago.
     source: human_trace
-    value: "0.05 s. The view of people is 0.20 to 0.24 s behind a crossing enemy, and the server takes 0.18 to 0.19 s of that back when it checks a hit. The rest is 0.02 s (95% range 0.00 to 0.04) by a line and 0.05 s (0.04 to 0.07) by the median."
+    value: "0.05 s. The view of people is 0.20 to 0.24 s behind a crossing enemy, and the server takes 0.18 to 0.19 s of that back when it checks a hit. The rest is 0.02 s (95% range over map runs 0.00 to 0.04) by a line and 0.05 s (0.04 to 0.07) by the median."
     implemented_at: [mapgen.sim.settings.Level0Knobs]
     engine_check: tests/sim/test_measured_human_limits.py::test_a_bot_aims_as_far_behind_a_crossing_target_as_people_do
     parity_case: unguarded
