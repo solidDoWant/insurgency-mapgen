@@ -1476,7 +1476,7 @@ class JaxBatch:
         feet = jnp.concatenate([s["positions"][:, :2], s["eye_z"][:, None]], axis=-1)
         eyes = self._eyes(s)
         line = pair_sight(self._sight_table, self._sight_grid, area, s["positions"], eyes)
-        line = line & living & ~s["round_over"]
+        line = (line | self._past_boards(s, eyes, eyes, self._sight_grid)) & living & ~s["round_over"]
         seen = line & clear_of(feet, s["positions"], tick, self._obscurants(s, tick), eyes)
         if "view" in s:
             seen = seen & in_cone(s["view"][:, 0], s["view_cone"], eyes)
@@ -1663,6 +1663,11 @@ class JaxBatch:
             return {}
         return {"breaking_taken": np.zeros((rounds, self._breaking.health.shape[1]), dtype=np.float32)}
 
+    @property
+    def breaking(self) -> breakage.Breakables | None:
+        """What breaks on the map (`mapgen.sim.breakage`), None when nothing does."""
+        return self._breaking
+
     def broken(self, s: State) -> Any:
         """D: which breakables of the map are broken in the round; None when nothing on it breaks."""
         return None if self._breaking is None else breakage.broken(self._breaking, 0, s["breaking_taken"])
@@ -1684,6 +1689,18 @@ class JaxBatch:
         lost = hit.sum(axis=0) * breakage.ONE_ROUND
         return {**s, "breaking_taken": breakage.hurt(table, 0, taken, lost, "bullet")}
 
+    def _past_boards(self, s: State, eyes: Any, points: Any, grid: Any) -> Any:
+        """A x S: the line from each of `eyes` to each of `points` is open in the field `grid` because
+        a board on it broke (`breakage.past_boards`)."""
+        if self._breaking is None or grid is None:
+            return jnp.zeros((), jnp.bool_)
+        table, taken = self._breaking, s["breaking_taken"]
+
+        def past(eye: Any, point: Any) -> Any:
+            return breakage.past_boards(table, 0, taken, eye, point, grid)
+
+        return jax.vmap(lambda eye: jax.vmap(lambda point: past(eye, point))(points))(eyes)
+
     def muffled(self, s: State, points: Any, areas: Any) -> Any:
         """A x S: a wall or a pane is between the eyes of each agent and each of `points`, which makes a sound from
         there quieter. A fence or a grate does not."""
@@ -1697,6 +1714,7 @@ class JaxBatch:
         grid = self._blast_grid if glass else self._sight_grid
         if grid is not None:
             clear = jax.vmap(lambda eye: jax.vmap(lambda point: eye_line_clear(grid, eye, point))(points))(eyes)
+            clear |= self._past_boards(s, eyes, points, grid)
             if glass and self._breaking is not None:
                 # The grid holds only the glass that never breaks. The rest counts as long as it is whole.
                 table, taken = self._breaking, s["breaking_taken"]

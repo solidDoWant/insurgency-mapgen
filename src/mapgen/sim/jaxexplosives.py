@@ -114,6 +114,7 @@ from mapgen.sim.jaxprotection import unshielded
 from mapgen.sim.jaxresupply import friendly_factor, in_own_spawn_zone, spawn_zone_table
 from mapgen.sim.jaxsuppression import BLAST_RISE as SUPPRESSION_RISE
 from mapgen.sim.launcher_flight import area_grid, area_under, flight_times
+from mapgen.sim.sightfield import RISE
 
 # The random stream of the launcher aim and spread draws (`jax.random.fold_in` of the tick's key).
 LAUNCH_STREAM = 23
@@ -436,7 +437,12 @@ class JaxExplosives(ExplosiveSettings):
             if batch._breaking is not None:
                 # The field holds only the glass that never breaks. What breaks stops a blast as long as it is whole.
                 shut, whole = breakage.crossed(batch._breaking, 0, core["breaking_taken"], start, ends)
-                clear = clear & ~whole
+                # A line past a broken board is read a box higher, as `blast_lines` does, for the floor under the blast.
+                up, taken = jnp.asarray([0.0, 0.0, RISE]), core["breaking_taken"]
+                past = jax.vmap(
+                    lambda end: breakage.past_boards(batch._breaking, 0, taken, start + up, end, batch._blast_grid)
+                )
+                clear = (clear | past(ends)) & ~whole
             behind = players_on_line(start, ends, feet, heights, solid)
             near = jnp.linalg.norm(ends - start, axis=-1) <= self._penetration[kinds[i]]
             share = jnp.where(clear & ~behind, 1.0, 1.0 - BODY_SHARE)
@@ -1067,6 +1073,9 @@ class JaxExplosives(ExplosiveSettings):
                 apart = jnp.where(enemy, jnp.linalg.norm(positions - positions[shooter], axis=-1), jnp.inf)
                 aim_at = jnp.where(aim_at < 0, area[jnp.argmin(apart)], aim_at)
 
+            table = batch.breaking
+            passed = None if table is None else breakage.opened(table, 0, core["breaking_taken"])
+
             def shot() -> Any:
                 return self.launch(
                     jnp,
@@ -1079,6 +1088,7 @@ class JaxExplosives(ExplosiveSettings):
                     self._flight,
                     jax.random.uniform(jax.random.fold_in(stream, 2), (self.wobbles(), 2), minval=-1.0, maxval=1.0),
                     batch._solid_grid,
+                    passed,
                 )
 
             # A loop of at most one pass: a tick in which nobody fires a launcher works out no flight.

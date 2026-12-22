@@ -24,6 +24,7 @@ grid every place is open."""
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 import weakref
 from dataclasses import dataclass
 from typing import Any, Final
@@ -376,10 +377,12 @@ def _filled(
     return out
 
 
-def lines_clear(grid: tuple[Any, ...], eye: Any, ends: Any) -> jax.Array:
+def lines_clear(
+    grid: tuple[Any, ...], eye: Any, ends: Any, passed: Callable[[Any], Any] | None = None
+) -> jax.Array:
     """Whether the straight line from `eye` to each of `ends` (points, k x 3) that share one ground position stays in
     open space of the field `grid`: its `solid` and `origin`, or those of several maps (map first) and the map's
-    index."""
+    index. `passed` says which points (..., 3) are open whatever the field holds there."""
     solid, origin = grid[:2]
     if len(grid) == 3:
         origin = origin[grid[2]] if origin.ndim == 2 else origin
@@ -398,7 +401,10 @@ def lines_clear(grid: tuple[Any, ...], eye: Any, ends: Any) -> jax.Array:
     level = jnp.clip(level, 0, words * _WORD - 1)
     cell = (i, j, level // _WORD) if len(grid) == 2 else (grid[2], i, j, level // _WORD)
     hit = (solid[cell] >> (level % _WORD).astype(jnp.uint32)) & 1
-    clear: jax.Array = ~jnp.any((hit == 1) & inside, axis=-1)
+    stops = (hit == 1) & inside
+    if passed is not None:
+        stops &= ~passed(jnp.concatenate([jnp.broadcast_to(ground, (*z.shape, 2)), z[..., None]], axis=-1))
+    clear: jax.Array = ~jnp.any(stops, axis=-1)
     return clear
 
 

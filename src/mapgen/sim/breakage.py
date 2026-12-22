@@ -40,7 +40,7 @@ from mapgen.sim import hullfield, jumping
 from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH, LAYERS, HullField, MeshTriangles
 from mapgen.sim.map import SimDoor, SimMap
 from mapgen.sim.roundfield import FieldWithRounds
-from mapgen.sim.sightfield import line_clear
+from mapgen.sim.sightfield import RISE, line_clear, lines_clear
 from mapgen.sim.somerows import for_some
 
 if TYPE_CHECKING:
@@ -53,6 +53,10 @@ logger = logging.getLogger(__name__)
 # of the m4a1 (98 damage) and breaks at the second. `func_breakdmg_explosive` is 1.25, but the same breakable broke at
 # 50 points of blast damage and not at 40, so the measured 1 is played.
 FACTORS: Final[Mapping[str, float]] = {"bullet": 0.5, "club": 1.5, "blast": 1.0}
+# How loud the breaking of a window is: level (dB) and volume of the sound script `Glass.Break`. A `func_breakable` of
+# glass plays `Breakable.Glass`, whose volume is 0. What a board plays is not known, so it makes no sound here.
+BREAK_DB: Final = 75.0
+BREAK_VOLUME: Final = 0.7
 # The damage that a thrown grenade does to what it touches (`ResolveFlyCollisionCustom`), and its cause.
 GRENADE_DAMAGE: Final = 10.0
 # The least damage of any round of the weapon table, taken for each round that meets a breakable: it breaks all of them.
@@ -75,6 +79,7 @@ _THIN: Final = 0.5
 # A stacked table is padded to multiples of these, so that the maps of two draws share the compiled step.
 _BREAKABLES: Final = 32
 _COLUMNS: Final = 1024
+_BOARDS: Final = 4
 # The most breakables whose changed columns share a cell.
 _SHEETS: Final = 4
 # How far (units) a moving hull reaches below its feet and above its head: a step.
@@ -115,6 +120,8 @@ class Breakables(NamedTuple):
     owner: Any  # C
     floors: Any  # C x LAYERS
     free: Any  # C x LAYERS
+    # B: the rows of those that hide what is behind them while they are whole (-1: none).
+    boards: Any
 
 
 # The facts of the meshes read in this process, by entity index.
@@ -378,6 +385,7 @@ def breakables_of(  # noqa: PLR0915
         owner=np.concatenate(owner or [np.zeros(1, np.int32)]),
         floors=np.concatenate(floors or [nothing]),
         free=np.concatenate(free or [nothing]),
+        boards=np.flatnonzero(~np.array(glass, np.bool_)).astype(np.int32),
     )
 
 
@@ -388,7 +396,7 @@ def of_field(field: HullField | None) -> Breakables | None:
         return None
     walked = field if field is None or field.passage is None else field.passage
     assert walked is not None
-    size = (-(-len(table.health) // _BREAKABLES) * _BREAKABLES, -(-len(table.owner) // _COLUMNS) * _COLUMNS)
+    size = _padded(len(table.health), len(table.owner), len(table.boards))
     nx, ny = walked.floors.shape[:2]
     return stacked([table], (nx, ny), size)
 
@@ -409,6 +417,7 @@ def _nothing() -> Breakables:
         owner=np.zeros(0, np.int32),
         floors=np.zeros((0, LAYERS), np.float32),
         free=np.zeros((0, LAYERS), np.float32),
+        boards=np.zeros(0, np.int32),
     )
 
 
@@ -418,21 +427,39 @@ def _same(a: npt.NDArray[np.float32], b: npt.NDArray[np.float32]) -> npt.NDArray
 
 
 # What fills each leaf past a map's own rows. A box from inf to -inf touches nothing.
-_FILL: Final[Mapping[str, float]] = {"low": np.inf, "high": -np.inf, "health": np.inf, "rows": -1, "centre": np.inf}
+_FILL: Final[Mapping[str, float]] = {
+    "low": np.inf,
+    "high": -np.inf,
+    "health": np.inf,
+    "rows": -1,
+    "centre": np.inf,
+    "boards": -1,
+}
 
 
-def table_size(sims: Sequence[SimMap]) -> tuple[int, int]:
-    """The breakables and the changed columns that a stacked table has room for: what no part of any of `sims` exceeds.
-    Two stages on the same maps so have tables of one shape. (0, 0) where nothing breaks."""
-    most, columns = 0, 0
+def _padded(most: int, columns: int, boards: int) -> tuple[int, int, int]:
+    return (
+        -(-most // _BREAKABLES) * _BREAKABLES,
+        -(-columns // _COLUMNS) * _COLUMNS,
+        -(-boards // _BOARDS) * _BOARDS,
+    )
+
+
+def table_size(sims: Sequence[SimMap]) -> tuple[int, int, int]:
+    """The breakables, the changed columns and the boards that a stacked table has room for: what no part of any of
+    `sims` exceeds. Two stages on the same maps so have tables of one shape. Zeros where nothing breaks."""
+    most, columns, boards = 0, 0, 0
     for sim in sims:
         size = np.array([np.subtract(d.maxs, d.mins)[:2] for d in sim.doors if d.kind != "door"]).reshape(-1, 2)
         most = max(most, len(size))
         columns = max(columns, int(np.prod(np.ceil((size + 2 * _SLACK) / CELL) + 3, axis=1).sum()))
-    return -(-most // _BREAKABLES) * _BREAKABLES, -(-columns // _COLUMNS) * _COLUMNS
+        boards = max(boards, sum(d.kind != "door" and not d.glass for d in sim.doors))
+    return _padded(most, columns, boards)
 
 
-def stacked(tables: Sequence[Breakables | None], cells: tuple[int, int], size: tuple[int, int]) -> Breakables | None:
+def stacked(
+    tables: Sequence[Breakables | None], cells: tuple[int, int], size: tuple[int, int, int]
+) -> Breakables | None:
     """The breakables of several maps in one table (map first), each padded to `size` (`table_size`) and the grid to
     `cells`; None for a size of 0."""
     if size[0] == 0:
@@ -443,6 +470,8 @@ def stacked(tables: Sequence[Breakables | None], cells: tuple[int, int], size: t
         parts = [np.asarray(getattr(t, name)) for t in some]
         if name == "rows":
             shape: tuple[int, ...] = (*cells, _SHEETS)
+        elif name == "boards":
+            shape = (size[2],)
         else:
             shape = (size[1] if name in {"owner", "floors", "free"} else size[0], *parts[0].shape[1:])
         whole = np.full((len(tables), *shape), _FILL.get(name, 0), parts[0].dtype)
@@ -483,6 +512,57 @@ def on_line(table: Breakables, m: Any, start: Any, end: Any) -> tuple[Any, Any]:
     enter, leave = jnp.maximum(enter, 0.0), jnp.minimum(leave, 1.0)
     way = jnp.where(misses | (leave <= enter), 0.0, (leave - enter) * size)
     return way, enter * size
+
+
+# A board fills the cells of the sight field that it touches, so it can stand this far (units) out of its own box:
+# through it, along it, and up.
+_FILLS: Final = (CELL, CELL / 2, RISE / 2)
+
+
+def opened(table: Breakables, m: Any, taken: Any) -> Callable[[Any], Any]:
+    """Which points (..., 3) lie where something that is broken on map `m` stood in the sight field."""
+    all_of = table.axes[m], table.half[m], table.centre[m], broken(table, m, taken)
+    return lambda points: _in_boards(all_of, points)
+
+
+def _boards_of(table: Breakables, m: Any, taken: Any) -> tuple[Any, Any, Any, Any]:
+    """The boards (B) of map `m`: the axes, the half size and the middle of each, and whether it is broken."""
+    row = jnp.maximum(table.boards[m], 0)
+    gone = (table.boards[m] >= 0) & broken(table, m, taken)[row]
+    return table.axes[m][row], table.half[m][row], table.centre[m][row], gone
+
+
+def _in_boards(boards: tuple[Any, Any, Any, Any], points: Any) -> Any:
+    """Which of `points` (..., 3) lie where the broken ones of `boards` stood in the sight field."""
+    axes, half, centre, gone = boards
+    away = jnp.abs(jnp.einsum("bij,...bj->...bi", axes, points[..., None, :] - jnp.where(gone[:, None], centre, 0.0)))
+    return ((away <= half + jnp.asarray(_FILLS)) & gone[:, None]).all(axis=-1).any(axis=-1)
+
+
+def _past_boards(m: Any, taken: Any, start: Any, end: Any, origin: Any, shared: Any) -> Any:
+    table, solid = shared
+    boards = _boards_of(table, m, taken)
+    grid = (solid, origin) if solid.ndim == 3 else (solid, origin, m)
+    return lines_clear(grid, start, end[None], passed=lambda points: _in_boards(boards, points))[0]
+
+
+# Few lines go through a broken board, and only these are read a second time.
+_PAST: Final = for_some(_past_boards, False)
+
+
+def past_boards(  # noqa: PLR0917
+    table: Breakables | None, m: Any, taken: Any, start: Any, end: Any, field: tuple[Any, Any], needed: Any = True
+) -> Any:
+    """Whether the line from `start` to `end` goes through a broken board of map `m` and meets nothing else that is
+    solid in `field`: the sight field of all maps (or of the one map) and the origin of this one. The field holds the
+    boards as if they were whole, so such a line is open although the field says that it is not."""
+    if table is None or table.boards.shape[-1] == 0:
+        return jnp.zeros((), jnp.bool_)
+    axes, half, centre, gone = _boards_of(table, m, taken)
+    health = jnp.where(gone, 0.0, jnp.inf)
+    few = table._replace(axes=axes[None], half=half[None], centre=centre[None], health=health[None])
+    through = (on_line(few, 0, start, end)[0] > 0.0).any()
+    return _PAST(needed & through, (m, taken, start, end, field[1]), (table, field[0]))
 
 
 # The most whole breakables that the rounds of one shooter break in a step. The nearest go first.
@@ -700,6 +780,8 @@ def breakables_in(field: HullField | None) -> Breakables | None:
 
 __all__ = [
     "BLASTED",
+    "BREAK_DB",
+    "BREAK_VOLUME",
     "FACTORS",
     "FAR",
     "GRENADE_DAMAGE",
@@ -729,6 +811,8 @@ __all__ = [
     "of_field",
     "on_line",
     "open_patch",
+    "opened",
+    "past_boards",
     "read_facts",
     "shot",
     "stacked",
@@ -736,5 +820,7 @@ __all__ = [
     "struck",
     "table_size",
     "with_breakables",
+    "with_exported_facts",
+    "with_facts",
     "write_facts",
 ]

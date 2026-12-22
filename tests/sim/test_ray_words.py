@@ -155,7 +155,9 @@ READERS: Final[dict[str, str]] = {
     "sim/breakage.py _blasted blast_lines": "blast",
     # Whether a wall hides a breakable from the shooter. The panes on the way are taken from the table of breakables.
     "sim/breakage.py _struck_by line_clear": "view",
+    "sim/breakage.py _past_boards lines_clear": "view",
     "sim/jaxbatch.py JaxBatch._shots_break _sight_grid": HANDS_ON,
+    "sim/level0env.py _past_boards sight_solid": HANDS_ON,
     "sim/jaxexplosives.py JaxExplosives._breaks _blast_grid": HANDS_ON,
     "sim/level0env.py _after_shots.met sight_solid": HANDS_ON,
     "sim/level0env.py _bipod_surface sight_solid": HANDS_ON,

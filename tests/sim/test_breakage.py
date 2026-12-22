@@ -18,14 +18,15 @@ import pytest
 
 import tests.sim.parity_world as world
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import breakage, hullfield, jumping, roundfield
+from mapgen.sim import breakage, grenadeperception, hullfield, jumping, launcher_flight, roundfield
 from mapgen.sim.breakage import Breakables, Fact
 from mapgen.sim.constants import TICK
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import JaxBatch
 from mapgen.sim.level0tables import map_world
+from mapgen.sim.level1env import Level1Env
 from mapgen.sim.map import SimDoor
-from mapgen.sim.sightfield import blast_grid_of, grid_of
+from mapgen.sim.sightfield import blast_grid_of, grid_of, solid_grid_of
 from tests.sim.test_door_walk import GOAL, ROW, START, WALL
 from tests.sim.test_parity_guard import cases, check
 
@@ -264,9 +265,70 @@ def test_a_bot_walks_through_a_broken_window_and_not_through_a_whole_one(level: 
     assert world.window_walk(level, broken=True) > WALL + 24.0
 
 
-@pytest.mark.parametrize(("rule", "level"), cases(("window_walk",)))
+@pytest.mark.parametrize("level", world.LEVELS)
+def test_a_broken_board_no_longer_hides_who_is_behind_it(level: str) -> None:
+    # The first pair has the board between them, the second the wall beside it.
+    assert world.board_sight(level, broken=False) == 0.0
+    assert world.board_sight(level, broken=True) == 1.0
+
+
+@pytest.mark.parametrize(("rule", "level"), cases(("window_walk", "sight_board")))
 def test_a_level_gives_the_outcome_level_0_gives_for_the_same_situation(rule: str, level: str) -> None:
     check(rule, level)
+
+
+def test_a_rocket_flies_through_a_broken_window_and_not_through_a_whole_one() -> None:
+    table, rects = _table(), np.array([[0.0, 0.0, 400.0, 400.0]], np.float32)
+
+    def stops_at(taken: float) -> float:
+        _, point, *_ = launcher_flight.fly(
+            jnp,
+            jnp.array([WALL - 100.0, ROW, 60.0]),
+            jnp.array([1.0, 0.0, 0.0]),
+            jnp.array([1000.0, 0.0, 1000.0, 0.0, 0.0, 0.0, 0.0]),
+            0,
+            jnp.asarray(rects),
+            jnp.zeros((1, 4)),
+            jnp.ones((1, 1), bool),
+            jnp.asarray(launcher_flight.flight_times(), jnp.float32),
+            jax.tree.map(jnp.asarray, launcher_flight.area_grid(rects)),
+            solid=solid_grid_of(_field(WINDOW)),
+            passed=breakage.opened(table, 0, jnp.full(table.health.shape[1], taken)),
+        )
+        return float(point[0])
+
+    assert WALL - 24.0 < stops_at(0.0) <= WALL
+    assert stops_at(np.inf) > WALL + 48.0
+
+
+def test_a_window_that_breaks_is_heard_once_by_everybody_near_it() -> None:
+    table = _table()
+    whole = np.zeros((1, table.health.shape[1]), np.float32)
+    broken = whole.copy()
+    broken[0, 0] = np.inf
+    # Only the state of the breakables is read.
+    env = SimpleNamespace(batch=SimpleNamespace(state={"breaking_taken": whole}), _broken=None)
+    read = functools.partial(Level1Env._breaking_sounds, env, table)
+    assert not read().made.any()
+    env.batch.state["breaking_taken"] = broken
+    sounds = read()
+    assert np.flatnonzero(sounds.made[0]).tolist() == [0]
+    assert not read().made.any(), "it breaks once"
+    # Volume 0.70 at 75 dB by the client's gain rule, down to the gain at which a footstep is last heard.
+    assert sounds.reach[0, 0] == pytest.approx(975.0, abs=15.0)
+    # One bot is 900 units from the window and one is 1100. The bot nearest to it broke it and hears it too.
+    window = np.asarray(table.centre[0, 0])
+    places = window + np.array([[[10.0, 0.0, 0.0], [900.0, 0.0, 0.0], [1100.0, 0.0, 0.0]]])
+    log = grenadeperception.SoundLog(1, 3, jax.random.PRNGKey(0))
+    heard = log.hear(sounds, tick=1, positions=places, alive=np.ones((1, 3), bool))
+    assert heard[0, :, 0].tolist() == [True, True, False]
+
+
+def test_the_breaking_of_a_board_makes_no_sound_that_is_known() -> None:
+    table = _table(BOARD)
+    state = {"breaking_taken": np.full((1, table.health.shape[1]), np.inf, np.float32)}
+    env = SimpleNamespace(batch=SimpleNamespace(state=state), _broken=None)
+    assert not Level1Env._breaking_sounds(env, table).made.any()
 
 
 def test_an_exported_map_without_its_file_plays_with_whole_windows_and_says_so_once(

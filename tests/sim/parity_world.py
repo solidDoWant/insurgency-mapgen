@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import functools
 import itertools
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any, NamedTuple
 
@@ -1147,13 +1148,13 @@ def window_field(*doors: SimDoor) -> HullField:
     return built
 
 
-def window_walk(level: str, *, broken: bool, steps: int = 60) -> float:
-    """The furthest x that a bot of `level` reaches when it walks at a window in the only doorway of a wall."""
+@contextmanager
+def _breakables(*, broken: bool) -> Iterator[None]:
+    """The worlds built inside start with all that breaks broken, or with all of it whole."""
     from unittest import mock  # noqa: PLC0415
 
-    source, taken = window_yard(WINDOW), np.float32(np.inf if broken else 0.0)
-    start, goal = (SPACING, _WINDOW_ROW, 0.0), (4.0 * SPACING, _WINDOW_ROW, 0.0)
-    real_reset, real1, real2 = level0env.reset, level1_env, level2_env
+    taken = np.float32(np.inf if broken else 0.0)
+    real_reset = level0env.reset
 
     def reset(*args: Any, **more: Any) -> Any:
         state, obs = real_reset(*args, **more)
@@ -1168,12 +1169,38 @@ def window_walk(level: str, *, broken: bool, steps: int = 60) -> float:
 
         return made
 
+    names = {name: with_damage(globals()[name]) for name in ("level1_env", "level2_env", "_level1_sight_env")}
+    with mock.patch.object(level0env, "reset", reset), mock.patch.dict(globals(), names):
+        yield
+
+
+def window_walk(level: str, *, broken: bool, steps: int = 60) -> float:
+    """The furthest x that a bot of `level` reaches when it walks at a window in the only doorway of a wall."""
+    source = window_yard(WINDOW)
+    start, goal = (SPACING, _WINDOW_ROW, 0.0), (4.0 * SPACING, _WINDOW_ROW, 0.0)
     # Level 0 cuts its own field from the source.
     _fields[id(source)] = (source, window_field(WINDOW))
-    names = {"level1_env": with_damage(real1), "level2_env": with_damage(real2)}
-    with mock.patch.object(level0env, "reset", reset), mock.patch.dict(globals(), names):
+    with _breakables(broken=broken):
         run = {"level0": run_level0, "level1": run_level1, "level2": run_level2}[level]
         return float(run(source, start, goal, steps).positions[:, 0].max())
+
+
+# A board where the window of `window_yard` is, and two pairs of bots: one with the board between them, one with the
+# wall beside it.
+BOARD = replace(WINDOW, glass=False)
+BOARD_PAIRS: tuple[tuple[Point, Point], ...] = (
+    ((_WINDOW_WALL - 48.0, _WINDOW_ROW, 0.0), (_WINDOW_WALL + 48.0, _WINDOW_ROW, 0.0)),
+    ((_WINDOW_WALL - 48.0, _WINDOW_ROW + 80.0, 0.0), (_WINDOW_WALL + 48.0, _WINDOW_ROW + 80.0, 0.0)),
+)
+
+
+def board_sight(level: str, *, broken: bool) -> float:
+    """The sight code of `BOARD_PAIRS` at `level`."""
+    source = window_yard(BOARD)
+    _fields[id(source)] = (source, window_field(BOARD))
+    with _breakables(broken=broken):
+        see = {"level0": sight_level0, "level1": sight_level1, "level2": sight_level2}[level]
+        return see(source, BOARD_PAIRS)
 
 
 # Two bots 60 units apart in one area, in the open.

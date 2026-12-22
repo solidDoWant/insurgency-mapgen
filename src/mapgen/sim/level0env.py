@@ -1789,6 +1789,15 @@ def peek_line_point(obs: Observation) -> jax.Array:
     return point
 
 
+def _past_boards(state: Level0State, start: Any, end: Any, needed: Any = True) -> jax.Array:
+    """Whether a line is open because a board on it broke (`breakage.past_boards`)."""
+    field = (state.sight_solid, state.sight_origin)
+    past: jax.Array = breakage.past_boards(
+        state.breaking, state.map_id, state.breaking_taken, start, end, field, needed
+    )
+    return past
+
+
 def _in_sight(state: Level0State, obscurants: sightrule.Obscurants | None = None, tick: Any = 0) -> jax.Array:
     """Whether the learner's eye sees the target now. A leaning learner looks from where its shots start, and a
     crouched one from its lower eye. Level 0's world has no smoke, fires, fog or flash, so it passes no
@@ -1803,15 +1812,16 @@ def _in_sight(state: Level0State, obscurants: sightrule.Obscurants | None = None
         viewers = sightrule.Viewers(key=state.look_key, miss=jnp.broadcast_to(miss, (2, 2)))
         obscurants, tick = (obscurants or sightrule.Obscurants())._replace(viewers=viewers), state.step
     up = jnp.array([0.0, 0.0, 1.0])
+    eyes = learner + up * eye_height(mine), target + up * EYE_HEIGHT
     seen = sightrule.sees(
         by_area,
         (state.sight_solid, state.sight_origin, state.map_id),
-        learner + up * eye_height(mine),
-        target + up * EYE_HEIGHT,
+        *eyes,
         state.has_hull,
         obscurants,
         feet=jnp.stack([mine.position, target]),
         tick=tick,
+        opened=_past_boards(state, *eyes),
     )
     result: jax.Array = state.has_target & seen
     return result
@@ -1888,7 +1898,9 @@ def _exposure(state: Level0State) -> jax.Array:
     heights = jnp.asarray(EXPOSURE_HEIGHTS, jnp.float32) * hullfield.STANCE_HEIGHTS[0]
     grid = (state.sight_solid, state.sight_origin, state.map_id)
     # The body points stand on one vertical, so their lines cross the same cells: one read serves them all.
-    clear = sightfield.lines_clear(grid, learner + eye, target + jnp.array([0.0, 0.0, 1.0]) * heights[:, None])
+    points = target + jnp.array([0.0, 0.0, 1.0]) * heights[:, None]
+    clear = sightfield.lines_clear(grid, learner + eye, points)
+    clear = clear | jax.vmap(lambda point: _past_boards(state, learner + eye, point))(points)
     share = jnp.where(state.has_hull, clear.mean(), by_area)
     result: jax.Array = jnp.where(state.has_target, share, 0.0).astype(jnp.float32)
     return result
@@ -3039,6 +3051,7 @@ def _through(state: Level0State, model: Any) -> dict[str, Any]:
         line = (start, end, state.map_id)
         fires = fires & state.has_target & state.has_hull
         shut = ~_OPEN_LINE(fires, (*line, state.sight_origin), state.sight_solid)
+        shut &= ~_past_boards(state, start, end, fires)
         clear = fires & (False if state.round_clear is None else state.round_clear)
         used = _WALL_USE(shut | clear, (start, end, (state.map_id, state.round_origin), shut), field)
         if model is None or model.pierce is None:
@@ -3755,6 +3768,9 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
         targets,
         lambda: sight_clear(grid, target.position + up * EYE_HEIGHT, head + up * eye_height(learner)),
         lambda: jnp.zeros((), jnp.bool_),
+    )
+    target_clear |= _past_boards(
+        state, target.position + up * EYE_HEIGHT, head + up * eye_height(learner), state.has_target
     )
     in_sight = state.has_target & jnp.where(state.has_hull, target_clear, visible)
     # Where the map has a field, that field decides what is in the way of a round (`_through`).
