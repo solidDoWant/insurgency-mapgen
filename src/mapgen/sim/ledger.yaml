@@ -342,7 +342,7 @@ rows:
     rule: If no wall, floor or cover is on the line between their eyes, two players see each other. The nav area they stand in does not matter.
     source: model_choice
     value: "The line runs from eye to eye, each at the height of its stance, through the sight field of the collision mesh: 8-unit cells, each a column of 4-unit boxes that are solid or open. Player clip is not in it, and terrain that only the mover walks through is. The line is the same in both directions. A solid taller than the field and an upright terrain wall block it too (`collision.walls`). No table decides. Measured against rays on the exported mesh for standing pairs in 78 random regions of 13 stock maps: it shows 5.8% of the hidden pairs and misses 2.0% of the visible ones."
-    implemented_at: [mapgen.sim.sight.pair_sight, mapgen.sim.sightfield.lines_clear]
+    implemented_at: [mapgen.sim.sightfield.lines_clear]
     engine_check: none
     parity_case: sight_same_area
     used_by: [sight, level0, level1, level2]
@@ -631,7 +631,7 @@ rows:
   - id: round.counterattack
     rule: A captured zone may start a counterattack. The defenders can take the zone back until its time is over, and their dead come back in waves.
     source: engine
-    value: "`ShouldStartCounterWave`, `CounterWaveStarted` and `Think` of the checkpoint mode (server library sha256 5d7fa541, static read). It lasts 65 s from the capture, 120 s on the last point. One wave at 12 s, on the last point two at 20 s and 80 s, each of the team times 0.45 + 0.55 x the share of the attackers alive, rounded down, at most the dead. The rounding is not read. It ends early 10 s after the last wave if no defender is alive. Start: a whole number from 1 to 1.25 x attackers (rounded down) is not above the attackers alive, never with one of several alive, 50% with a single attacker. `counterattack_always` and `counterattack_disable` replace the draw. The clock of the round shows 10 s more than the duration. Level 1 runs the same rules, but its stages have nothing to capture."
+    value: "`ShouldStartCounterWave`, `CounterWaveStarted` and `Think` of the checkpoint mode (server library sha256 5d7fa541, static read). It lasts 65 s from the capture, 120 s on the last point. One wave at 12 s, on the last point two at 20 s and 80 s, each of the team times 0.45 + 0.55 x the share of the attackers alive, rounded down, at most the dead. The rounding is not read. It ends early 10 s after the last wave if no defender is alive. Start: a whole number from 1 to 1.25 x attackers (rounded down) is not above the attackers alive, never with one of several alive, 50% with a single attacker. `counterattack_always` and `counterattack_disable` replace the draw. The clock of the round shows 10 s more than the duration. Level 1 runs the same rules, but its stages have nothing to capture. The `round_rules` step of the engine check played a counterattack that is not on the last point: the wave came after 12.0 s, it ended after 65.1 s with a defender alive and after 22.0 s with none (`round_rules.counter_held`, `round_rules.counter_killed` of `tests/fixtures/engine_golden.json`). The last point, the draw of the start and a zone that is taken back are not measured."
     implemented_at: [mapgen.sim.jaxbatch.JaxCheckpointRules]
     engine_check: tests/sim/test_checkpoint.py::test_the_last_counterattack_has_two_waves_and_ends_early_after_both
     parity_case: unguarded
@@ -640,7 +640,7 @@ rows:
   - id: round.capture_progress
     rule: The team with more living players in a capture zone moves its progress. A capture completes only with no defender in the zone.
     source: engine
-    value: "`CTrigger_CaptureZone::ZoneThink` and `AdjustCaptureSpeed` of the checkpoint mode (server library sha256 5d7fa541, static read). With d players more: 1 + 0.25 x min(d - 1, 5), where 1 is a capture in 30 s. A capturing team loses 0.25 for each enemy in the zone, down to 0. The defenders push a capture back twice as fast, and faster by their number only with no attacker in the zone. The game played the main rows (#4317). Equal numbers or an empty zone hold the progress (mp_cp_deteriorate_time 0). The cache timer restarts. Level 1 runs the same rules, but its stages have nothing to capture."
+    value: "`CTrigger_CaptureZone::ZoneThink` and `AdjustCaptureSpeed` of the checkpoint mode (server library sha256 5d7fa541, static read). With d players more: 1 + 0.25 x min(d - 1, 5), where 1 is a capture in 30 s. A capturing team loses 0.25 for each enemy in the zone, down to 0. The defenders push a capture back twice as fast, and faster by their number only with no attacker in the zone. The `round_rules` step of the engine check played it (`round_rules.*` of `tests/fixtures/engine_golden.json`): 30.1 s for one attacker, 15.1 s for five, 13.5 s for six, no progress at two against two, and a full zone waits for its last defender. One defender empties 15 s of progress in 7.5 s, and two against one attacker are not faster. Equal numbers or an empty zone hold the progress (mp_cp_deteriorate_time 0). The cache timer restarts. Level 1 runs the same rules, but its stages have nothing to capture."
     implemented_at: [mapgen.sim.checkpoint.capture_speed]
     engine_check: tests/sim/test_checkpoint.py::test_the_larger_team_moves_the_progress_of_a_zone
     parity_case: unguarded
@@ -658,7 +658,7 @@ rows:
   - id: round.no_waves
     rule: Checkpoint has no reinforcement waves. A dead player waits for the next capture.
     source: engine
-    value: "`CheckReinforcementWaves` runs in other modes only, so the `mp_wave_*` cvars do nothing (server library sha256 5d7fa541). The waves of `TrainingWaves` are a training switch of level 1."
+    value: "`CheckReinforcementWaves` runs in other modes only, so the `mp_wave_*` cvars do nothing (server library sha256 5d7fa541). The waves of `TrainingWaves` are a training switch of level 1. The `round_rules` step of the engine check saw nobody come back in the 75 s before a capture (`round_rules.respawn.spawns_before_capture` of `tests/fixtures/engine_golden.json`)."
     implemented_at: [mapgen.sim.jaxbatch.JaxCheckpointRules]
     engine_check: tests/sim/test_checkpoint.py::test_the_dead_stay_dead_while_no_point_is_taken
     parity_case: unguarded
@@ -667,7 +667,7 @@ rows:
   - id: round.capture_respawn
     rule: When a point is taken and the round goes on, the dead of both teams respawn at the next spawns. If a counterattack starts, they respawn at its end. At the last point the attackers respawn at its start.
     source: engine
-    value: "`CINSRules_Checkpoint::OnPointChangeTeam`, then `Advance` (server library sha256 5d7fa541). The last capture respawns nobody. Level 1 runs the same rules, but its stages have nothing to capture."
+    value: "`CINSRules_Checkpoint::OnPointChangeTeam`, then `Advance` (server library sha256 5d7fa541). The last capture respawns nobody. Level 1 runs the same rules, but its stages have nothing to capture. The `round_rules` step of the engine check saw the dead of both teams come back in the tick of the capture (`round_rules.respawn.spawns_at_capture` of `tests/fixtures/engine_golden.json`)."
     implemented_at: [mapgen.sim.jaxbatch.JaxCheckpointRules]
     engine_check: tests/sim/test_checkpoint.py::test_a_capture_brings_back_the_dead_of_both_teams_at_the_next_spawns
     parity_case: unguarded
@@ -676,7 +676,7 @@ rows:
   - id: round.capture_heal
     rule: A capture gives each living player of the capturing team half of its missing health.
     source: engine
-    value: "(100 - health) / 2, rounded down to a whole point, in `CINSRules_Checkpoint::OnPointChangeTeam` (server library sha256 5d7fa541). The game skips stock bots, but not our puppets. Level 1 runs the same rules, but its stages have nothing to capture."
+    value: "(100 - health) / 2, rounded down to a whole point, in `CINSRules_Checkpoint::OnPointChangeTeam` (server library sha256 5d7fa541). The game skips stock bots, but not our puppets. Level 1 runs the same rules, but its stages have nothing to capture. The `round_rules` step of the engine check measured 70 health after a capture at 40 (`round_rules.heal.health_after` of `tests/fixtures/engine_golden.json`)."
     implemented_at: [mapgen.sim.jaxbatch.JaxCheckpointRules]
     engine_check: tests/sim/test_checkpoint.py::test_a_capture_gives_living_attackers_half_of_their_missing_health
     parity_case: unguarded
