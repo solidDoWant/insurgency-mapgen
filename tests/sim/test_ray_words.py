@@ -139,7 +139,7 @@ READERS: Final[dict[str, str]] = {
     "sim/map.py cached_sim_map with_ray_visibility": HANDS_ON,
     "sim/map.py write_sim_map ray_visibility": HANDS_ON,
     "sim/play.py _check ray_visibility": HANDS_ON,
-    "sim/reach.py _stage_reach visible_many": "blast",
+    "sim/reach.py _stage_reach open_many": "blast",
     "sim/regionmap.py region_sim_map ray_visibility": HANDS_ON,
     "sim/regions.py RegionSource._cast ray_sees_pairs": "view",
     "sim/regions.py RegionSource._cast ray_visibility": HANDS_ON,
@@ -171,7 +171,6 @@ WAITS: Final[dict[str, str]] = {
     "sim/jaxexplosives.py JaxExplosives.setup JaxExplosives._sight": "blast",
     "sim/level0env.py _wall_ahead sight_clear": "gear",
     "sim/level0hook.py Level0Hook._wall_ahead.ahead line_clear": "gear",
-    "sim/reach.py _stage_reach visible_many": "maps",
     "walls_on_line": "l0combat, l12combat",
 }
 
@@ -323,6 +322,7 @@ def _bipod_rest(barrier: str) -> bool:
 # Each gives whether the thing gets past the barrier.
 PLAYS: Final[dict[str, Callable[[str], Any]]] = {
     "visible_many": lambda b: _mesh(b).visible_many(_segments())[0],
+    "sim/reach.py _stage_reach open_many": lambda b: _mesh(b).open_many(_segments(), "blast")[0],
     "walkable_many": lambda b: _mesh(b).walkable_many(_segments())[0],
     "sim/grenadebounce.py settle.cast first_hits": lambda b: not _mesh(b).first_hits(_segments(), "view").hit[0],
     "ray_sees_pairs": lambda b: _sim(b).ray_sees_pairs(_mesh(b), [(1, 2)])[0],
