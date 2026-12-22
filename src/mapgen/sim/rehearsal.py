@@ -154,11 +154,19 @@ def ppo_on_mix(
     return result
 
 
+def stopped_rising(history: Sequence[float], min_gain: float, patience: int) -> bool:
+    """Whether the best of the last `patience` values is less than `min_gain` above the best one before them. Each
+    iteration plays new episodes, so one value can dip while the critic still learns: a single dip is no stop."""
+    if len(history) <= patience:
+        return False
+    return max(history[-patience:]) - max(history[:-patience]) < min_gain
+
+
 def warm_critic_on_mix(stage: Any, trainer: Any, params: Any, key: jax.Array) -> tuple[Any, list[float]]:
     """`params` with the critic trained alone on rollouts of the actor in `params`, on the batches `stage` draws
     (its own episodes and its rehearsal): the new parameters and the explained variance of each iteration. The
-    actor does not move. It stops when an iteration raises the explained variance by less than
-    `critic_warmup_min_gain`, or after `critic_warmup_iterations`."""
+    actor does not move. It stops when the explained variance has stopped rising (`stopped_rising`), or after
+    `critic_warmup_iterations`."""
     c = trainer.config
     opt_state = trainer.ppo_optimizer.init(params)
     history: list[float] = []
@@ -167,7 +175,7 @@ def warm_critic_on_mix(stage: Any, trainer: Any, params: Any, key: jax.Array) ->
             stage, trainer, params, opt_state, jax.random.fold_in(key, iteration), iteration=0, critic_only=True
         )
         history.append(float(logged["explained_variance"]))
-        if len(history) > 1 and history[-1] - history[-2] < c.critic_warmup_min_gain:
+        if stopped_rising(history, c.critic_warmup_min_gain, c.critic_warmup_patience):
             break
     return params, history
 

@@ -448,10 +448,12 @@ class TrainConfig(BaseModel):
     # actor does not. The movement stage turns it on.
     critic_context: bool = False
     # A stage that starts from another stage's checkpoint first trains the critic alone, on rollouts of the carried
-    # actor, until its explained variance stops rising by `critic_warmup_min_gain` from one iteration to the next (at
-    # most `critic_warmup_iterations`; 0: no warm-up). Only then does the actor update.
+    # actor, until the best explained variance of the last `critic_warmup_patience` iterations is less than
+    # `critic_warmup_min_gain` above the best one before them (at most `critic_warmup_iterations`; 0: no warm-up). Only
+    # then does the actor update.
     critic_warmup_iterations: int = Field(default=30, ge=0)
     critic_warmup_min_gain: float = Field(default=0.01, gt=0)
+    critic_warmup_patience: int = Field(default=5, ge=1)
     # The value head predicts returns times this, so that its loss does not swamp the policy's gradient.
     return_scale: float = Field(default=0.02, gt=0)
     entropy_coef: float = Field(default=0.0, ge=0)
