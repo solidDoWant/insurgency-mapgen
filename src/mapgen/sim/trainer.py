@@ -6,8 +6,8 @@ small and reactive: a Flax MLP reads the current observation only (relative posi
 waypoint, the route's point and the target as seen `tracking_lag` seconds ago, the view angles, the episode
 time, the knobs, the target's velocity relative to the bot and the view's yaw and pitch rates). It gives a
 Gaussian move offset, a Gaussian view change (yaw and pitch for the tick, like a mouse; the motor clips it to
-the turn limit) and Bernoulli choices: fire, peek, pie corner, side, the reserved jump and use. There is no aim choice: the policy
-aims by turning its view (the operator's decision on the level-0 gate). A separate MLP head gives the value.
+the turn limit) and Bernoulli choices: fire, peek, pie corner, side, the reserved jump and use. There is no aim choice:
+the policy aims by turning its view (the operator's decision on the level-0 gate). A separate MLP head gives the value.
 
 Each step is one PPO iteration: a batch of whole episodes played on the device (`lax.scan` over
 `level0env.step`, no host transfer inside), then `ppo_epochs` full-batch updates. The aim, positional and grenade
