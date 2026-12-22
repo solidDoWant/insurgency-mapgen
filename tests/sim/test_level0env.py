@@ -24,6 +24,7 @@ from mapgen.sim.level0env import (
     scores,
     scripted_policy,
     step,
+    walking_policy,
     within_reach,
 )
 from mapgen.sim.limits import MAX_SPEED
@@ -241,15 +242,16 @@ def test_the_observation_reports_speed_ground_exposure_and_the_last_choices() ->
 
 def _route_tracker(obs: Any, key: jax.Array) -> Any:
     """A learner that walks to the point the route has reached by now and never aims for a waypoint, so it does
-    not land within a waypoint's exact radius."""
-    return scripted_policy(obs, key)._replace(move_point=obs.route_point)
+    not land within a waypoint's exact radius. It looks along its walk, so it moves at the full speed the pace
+    point assumes."""
+    return walking_policy(obs, key)._replace(move_point=obs.route_point)
 
 
 def test_a_learner_that_follows_the_route_by_its_pace_point_has_reached_the_goal() -> None:
     config = replace(GOAL_CONFIG, batch=32, episode_seconds=4.0, map_seeds=2)
     played = rollout(jax.random.key(3), config, _route_tracker)
     reached = np.asarray(played.info.reached).any(axis=0)
-    scripted = np.asarray(rollout(jax.random.key(3), config, scripted_policy).info.reached).any(axis=0)
+    scripted = np.asarray(rollout(jax.random.key(3), config, walking_policy).info.reached).any(axis=0)
     assert scripted.mean() > 0.3
     assert reached.mean() >= 0.5 * scripted.mean()
 

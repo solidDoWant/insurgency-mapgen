@@ -153,7 +153,8 @@ def test_a_done_utility_order_pays_utility_done_once_at_its_step() -> None:
     assert not zero.any()
 
 
-CONTRACT = replace(LEVEL1, contract=True, heads=True, rounds=2, episode_seconds=5.0)
+# A thrown frag is cooked to go off as it lands, about 5.4 s after the press on this map: the round must outlast it.
+CONTRACT = replace(LEVEL1, contract=True, heads=True, rounds=2, episode_seconds=6.0)
 
 
 def _report(config: Any = CONTRACT, policy: Any = scripted_benchmark) -> dict[str, Any]:

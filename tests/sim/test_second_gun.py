@@ -122,5 +122,6 @@ def test_a_gun_not_yet_racked_takes_its_rack_time_when_drawn() -> None:
 def test_the_switch_is_refused_with_bullet_damage_and_without_guns() -> None:
     with pytest.raises(ValueError, match="secondary guns need guns"):
         JaxEngagement(["rifle"], secondaries=[PISTOL])
-    with pytest.raises(ValueError, match="secondary guns need guns"):
+    # A second gun may fire bullets, but only when its weapon is named: the name gives its damage rows.
+    with pytest.raises(ValueError, match="need the weapon name of each secondary"):
         JaxEngagement(["rifle"], guns=[RIFLE], secondaries=[PISTOL], bullet_weapons=["weapon_m4a1"])
