@@ -24,7 +24,7 @@ set -eu
 
 venv=${UV_PROJECT_ENVIRONMENT:-.venv}
 if [ "${UV_NO_SYNC:-}" = 1 ] && [ -x "$venv/bin/python" ]; then
-  echo "uv-sync: $venv is the run's environment, built once before the stages and read-only here; nothing to install" >&2
+  echo "uv-sync: $venv is the run's environment, built once before the stages; nothing to install" >&2
   exit 0
 fi
 lock_dir="${venv%/}.uv-tmp"

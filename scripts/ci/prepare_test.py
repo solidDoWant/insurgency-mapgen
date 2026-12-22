@@ -11,7 +11,8 @@ import unittest
 SCRIPT = pathlib.Path(__file__).resolve().parent / "prepare.sh"
 PYTHON = shutil.which("python3") or "/usr/bin/python3"
 
-# `uv sync` makes a venv whose python only logs its calls to compiles.log (FAKE_UV_FAIL=1: it fails); `python3 -m tests.ci.select_tests --plan`
+# `uv sync` makes a venv whose python only logs its calls to compiles.log and exits
+# with FAKE_COMPILE_EXIT (FAKE_UV_FAIL=1: the sync fails); `python3 -m tests.ci.select_tests --plan`
 # writes FAKE_PLAN ("stage=file stage= ...") into the plan folder (FAKE_PLAN_FAIL=1: it fails); `--empty-stages` prints
 # FAKE_EMPTY (the stages whose files are all paused); any other python3 call is the real one.
 FAKE_UV = """\
@@ -20,7 +21,7 @@ case "$1" in
   sync)
     [ -z "$FAKE_UV_FAIL" ] || exit 1
     mkdir -p "$UV_PROJECT_ENVIRONMENT/bin" "$UV_PROJECT_ENVIRONMENT/lib"
-    printf '#!/bin/sh\\necho "$*" >>"%s"\\n' "$FAKE_COMPILES" >"$UV_PROJECT_ENVIRONMENT/bin/python"
+    printf '#!/bin/sh\\necho "$*" >>"%s"\\nexit %s\\n' "$FAKE_COMPILES" "${FAKE_COMPILE_EXIT:-0}" >"$UV_PROJECT_ENVIRONMENT/bin/python"
     chmod +x "$UV_PROJECT_ENVIRONMENT/bin/python" ;;
 esac
 """
@@ -150,6 +151,16 @@ class Prepare(unittest.TestCase):
             self.assertEqual([kept], list(kept.parent.iterdir()))
             self.assertFalse((kept / "left-over").exists())
             self.assertTrue((kept / "compiled").is_file())
+
+    def test_an_environment_whose_compile_was_stopped_is_used_once_and_built_again(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            result, shared = run_in(root, "push", FAKE_COMPILE_EXIT="137")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((shared / "venv.ready").is_file())
+            self.assertIn("did not finish", result.stderr)
+            result, shared = run_in(root, "push")
+            self.assertIn("no kept environment", result.stdout)
 
     def test_a_kept_environment_that_no_longer_syncs_is_dropped(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -5,7 +5,7 @@ SHELL = /usr/bin/env bash -o pipefail
 # fails when uv.lock is out of date with pyproject.toml instead of rewriting it).
 UV_RUN := uv run --locked
 # In CI, the run's prepare command (scripts/ci/prepare.sh) builds one environment for every stage before they
-# start; the stages see it read-only, so they use it as it is and never sync.
+# start; no stage may change it, so they use it as it is and never sync.
 ifneq ($(wildcard $(CI_SHARED_DIR)/venv.ready),)
 export UV_PROJECT_ENVIRONMENT := $(CI_SHARED_DIR)/venv
 export UV_NO_SYNC := 1
