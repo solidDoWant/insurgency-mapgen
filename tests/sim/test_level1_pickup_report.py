@@ -10,9 +10,10 @@ import numpy as np
 
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import EYE_HEIGHT
+from mapgen.sim.guns import GUNS
 from mapgen.sim.jaxdrops import FIREARM, ITEM_CENTRE_HEIGHT, ItemTables
 from mapgen.sim.level0hook import scripted_level0
-from mapgen.sim.level1env import Level0Plug, Level1Config, Level1Env
+from mapgen.sim.level1env import OPPONENT_TEAM, Level0Plug, Level1Config, Level1Env
 from mapgen.sim.level1heads import head_masks
 from tests.sim.test_level0hook import _fixture_field
 from tests.sim.test_level1_pickup_head import CAPACITY, ROWS, _decide
@@ -96,6 +97,24 @@ def test_a_pickup_order_ends_done_when_the_bot_takes_the_ordered_item() -> None:
     assert held[:, 1].all()
     # A done order keeps the slot: the item is still in the bot's memory.
     assert np.asarray(head_masks(env.observation())["pickup"])[:, 0, 1].all()
+
+
+def test_a_level_1_bot_draws_the_gun_it_picked_up_before_the_gun_can_fire() -> None:
+    env = _env()
+    env.step()
+    _lay_item_in_front_of_learner_0(env)
+    learner, opponent = int(env._players[0]), int(np.flatnonzero(env.batch.team == OPPONENT_TEAM)[0])
+    own = env.batch.hook_state[env.batch.hooks.index(env._engagement)]
+    own["item_gun"][:, 0] = opponent
+    assert np.asarray(own["gun_kit"])[:, learner].tolist() == [learner]
+    env.batch.state["use_press"][:, learner] = True
+    env.batch.step()
+    own = env.batch.hook_state[env.batch.hooks.index(env._engagement)]
+    assert np.asarray(own["gun_kit"])[:, learner].tolist() == [opponent]
+    draw = GUNS[env._weapons[opponent]].draw
+    assert draw is not None
+    # The 0.0312 s until the gun is in the inventory, then its draw.
+    np.testing.assert_allclose(np.asarray(own["gun_wait"])[:, learner], 0.0312 + draw, atol=1e-4)
 
 
 def test_a_pickup_order_ends_not_found_two_seconds_after_the_bot_reaches_an_empty_point() -> None:

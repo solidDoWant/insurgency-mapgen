@@ -39,8 +39,9 @@ The rules:
   only. The agent has the rounds loaded in the item and no reserve of the new weapon, and loses the magazines
   of the weapon it dropped. Magazines it carries stay and load only when the picked-up weapon is the same
   weapon (the same catalogue index); a magazine of another weapon with the same ammo type does not load,
-  so those magazines are lost to it. The pickup takes `PICKUP_SECONDS`, during which the gun cannot fire and
-  any reload stops.
+  so those magazines are lost to it. The gun is in the inventory after `PICKUP_SECONDS` and is then drawn: it
+  cannot fire until its own draw time has passed too. Its first owner racked it, so it is not racked again. Any
+  reload stops.
 * A grenade pickup gives one grenade and no swap.
 * Items never leave the world and the world has no limit up to `MIN_ITEM_LIMIT` items: the measurement gives
   only lower bounds (a dropped item stayed more than 120 s, and 20 drops all stayed). The simulator uses the
@@ -80,7 +81,8 @@ NEAR_AIM_RANGE: Final = 74.0
 # turn is not known, so the box is not turned.
 ITEM_HALF_SIZE: Final = (10.0, 4.0, 4.0)
 ITEM_CENTRE_HEIGHT: Final = 2.0
-# Measured: two ticks of the engine, 0.0312 s.
+# Measured: the time from the use press until the item is in the inventory, two ticks of the engine. The draw of a
+# picked-up gun starts after it.
 PICKUP_SECONDS: Final = 0.0312
 # Measured lower bounds on the item limit (all 20 drops stayed) and on the item life (120 s).
 MIN_ITEM_LIMIT: Final = 20
@@ -199,11 +201,12 @@ def pickup_tick(
     views: Any,
     alive: Any,
     want: Any,
+    draw: Any,
     blocked: Any = None,
 ) -> tuple[ItemTables, dict[str, Any], Any]:
     """`pickup_taking` without the kinds taken: the items, the gun state and the grenade counts."""
     items, g, grenades, _ = pickup_taking(
-        items, g, grenades, positions, eyes=eyes, views=views, alive=alive, want=want, blocked=blocked
+        items, g, grenades, positions, eyes=eyes, views=views, alive=alive, want=want, draw=draw, blocked=blocked
     )
     return items, g, grenades
 
@@ -218,12 +221,14 @@ def pickup_taking(
     views: Any,
     alive: Any,
     want: Any,
+    draw: Any,
     blocked: Any = None,
 ) -> tuple[ItemTables, dict[str, Any], Any, Any]:
     """One tick of pickups for the agents in `want` (the pickup intent) that are alive. `eyes` are the eye
     positions and `views` the unit view directions of this tick, after the turn limits, one row per agent; the
-    eye includes the stance height (standing: the 69 units of the measurement). `blocked` (agents x items,
-    optional) marks the items a wall hides from the eye. Returns the items, the gun state, the grenade counts and
+    eye includes the stance height (standing: the 69 units of the measurement). `draw` is the draw time of each gun of
+    the catalogue in seconds (`GunTables.draw`). `blocked` (agents x items, optional) marks the items a wall hides
+    from the eye. Returns the items, the gun state, the grenade counts and
     the kind of the item each agent took (`FIREARM` or `GRENADE`; -1 for none)."""
     flat = grenades.ndim == 1
     if flat:
@@ -265,7 +270,8 @@ def pickup_taking(
             "burst": jnp.where(mine, 0, g["burst"]),
             "kind": jnp.where(mine, NONE, g["kind"]),
             "reload": jnp.where(mine, 0.0, g["reload"]),
-            "wait": jnp.where(mine, PICKUP_SECONDS, g["wait"]),
+            "wait": jnp.where(mine, PICKUP_SECONDS + draw[new_gun], g["wait"]),
+            "racked": g["racked"] | mine,
         }
     return items, g, grenades[:, 0] if flat else grenades, jnp.stack(taken).astype(jnp.int32)
 
@@ -325,15 +331,16 @@ def play_tick(
     live: Any,
     area: Any,
     want: Any,
+    draw: Any,
     sees_area: Any,
 ) -> tuple[dict[str, Any], dict[str, Any], Any, Any, Any]:
     """One tick of drops and pickups for one round, on the item state of `initial_items` (`own`, without the round
     axis). The agents alive last tick and dead now (`alive`) drop at their positions; then the agents in `want` that
     are alive and `live` (the round is played) use, from `eyes` along `view` (A x 2 degrees, after the turn
-    limits). An item is hidden from an eye when the area of the eye does not see the area of the item in
-    `sees_area`, the engine's sight test between areas. Returns the item state, the gun state, the grenade counts
-    after the drops, the grenades each agent picked up (same shape as `grenades`) and the kind of the item each agent
-    took (-1 for none)."""
+    limits). `draw` is the draw time of each gun of the catalogue in seconds. An item is hidden from an eye when the
+    area of the eye does not see the area of the item in `sees_area`, the engine's sight test between areas. Returns
+    the item state, the gun state, the grenade counts after the drops, the grenades each agent picked up (same shape
+    as `grenades`) and the kind of the item each agent took (-1 for none)."""
     items = ItemTables(*(own[ITEM + name] for name in ItemTables._fields))
     died = own[ITEM + "alive"] & ~alive
     start = items
@@ -351,6 +358,7 @@ def play_tick(
         views=directions,
         alive=alive & live,
         want=want & has_view,
+        draw=draw,
         blocked=blocked,
     )
     item_area = _areas_of(items, before, item_area, positions, area)

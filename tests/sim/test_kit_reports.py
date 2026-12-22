@@ -177,6 +177,7 @@ def test_a_grenade_pickup_sends_a_kit_report_and_a_throw_does_not() -> None:
         "kind": jnp.zeros(1, jnp.int32),
         "reload": jnp.zeros(1, jnp.float32),
         "wait": jnp.zeros(1, jnp.float32),
+        "racked": jnp.ones(1, bool),
     }
     held = jnp.zeros((1, len(KINDS)), jnp.int32)
     here = jnp.asarray([[-32.0, 0.0, 0.0]], jnp.float32)
@@ -189,6 +190,7 @@ def test_a_grenade_pickup_sends_a_kit_report_and_a_throw_does_not() -> None:
         views=jnp.asarray([[1.0, 0.0, 0.0]], jnp.float32),
         alive=jnp.ones(1, bool),
         want=jnp.ones(1, bool),
+        draw=jnp.zeros(1, jnp.float32),
     )
     before_stats = kit_stats(np.asarray(held)[None], [RIFLE], [NO_ARMOUR])
     after_stats = kit_stats(np.asarray(after)[None], [RIFLE], [NO_ARMOUR])

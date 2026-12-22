@@ -15,13 +15,15 @@ import numpy as np
 import pytest
 
 from mapgen.sim import guns, jaxdrops, jaxmotor
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import ExplosiveCommand, ExplosiveFeatures
-from mapgen.sim.jaxbatch import JaxBatch
+from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from mapgen.sim.jaxdrops import FIREARM
+from tests.sim.jax_support import ATTACK, DEFEND
 from tests.sim.test_crouch import DT as CROUCH_DT
 from tests.sim.test_crouch import _eye_after
-from tests.sim.test_drops_engine import _aim_and_use, _batch, _held_gun, _items, _kill_agent_1
+from tests.sim.test_drops_engine import _aim_and_use, _batch, _held_gun, _items, _kill_agent_1, _micro_map
 from tests.sim.test_grenade_fuse_timing import _run
 from tests.sim.test_jax_guns import _agent_out_of_sight_with, _steps
 from tests.sim.test_lean import _leaning
@@ -136,9 +138,48 @@ def test_a_firearm_pickup_swaps_the_guns_and_keeps_the_clips() -> None:
     assert int(np.asarray(batch.hook_state[0]["gun_mags"])[0, 0].sum()) == int(VALUES[f"{name}.reserve"])
 
 
-def test_a_pickup_takes_the_measured_time() -> None:
-    seconds = float(VALUES["pickup.weapon_m4a1.weapon_m4a1.seconds"])
-    assert pytest.approx(seconds, abs=0.016) == jaxdrops.PICKUP_SECONDS
+@pytest.mark.parametrize("weapon", ["weapon_m249", "weapon_m40a1", "weapon_m4a1", "weapon_m590", "weapon_ump45"])
+def test_a_picked_up_gun_fires_the_measured_time_after_it_is_drawn_and_is_not_racked_again(weapon: str) -> None:
+    ready = float(VALUES[f"rack.{weapon}.pickup.wait.ready"])
+    # The measurement counts from the draw, which starts once the item is in the inventory.
+    in_inventory = float(VALUES["pickup.weapon_m4a1.weapon_m4a1.seconds"])
+    # Agent 0 holds a gun that racks for longer than the test takes to pick up the gun of agent 1, and has agent 2 in
+    # sight all the time, so its trigger is held. Agents 1 and 2 never fire.
+    held = replace(guns.GUNS["weapon_akm"], rack=30.0)
+    engagement = JaxEngagement(
+        ["rifle"] * 3,
+        reactions=[0.0, 1000.0, 1000.0],
+        rate_scales=[0.0] * 3,
+        guns=[held, guns.GUNS[weapon], held],
+        racking=True,
+        drops=True,
+    )
+    batch = JaxBatch(
+        _micro_map(wall=False),
+        [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((2,),)), AgentSpec(DEFEND, ((3,),))],
+        seed=3,
+        rounds=1,
+        time_limit=40.0,
+        hooks=(engagement,),
+        ends_on_arrival=False,
+    )
+    batch.state["view"] = np.full((1, 3, 2), np.nan, np.float32)
+    batch.step()
+    where = _kill_agent_1(batch)
+    assert np.asarray(batch.state["racking"])[0, 0]
+    _aim_and_use(batch, where)
+    pressed = 3 * TICK
+    own = batch.hook_state[0]
+    assert _held_gun(batch) == 1
+    assert np.asarray(own["gun_racked"])[0, 0]
+    assert not np.asarray(batch.state["racking"])[0, 0]
+    batch.state["use_press"][0, 0] = False
+    for _ in range(round(2.0 / TICK)):
+        batch.step()
+        if np.asarray(batch.hook_state[0]["gun_shots"])[0, 0] > 0:
+            break
+    first_shot = float(np.asarray(batch.hook_state[0]["gun_shot_at"])[0, 0])
+    assert first_shot - pressed - in_inventory == pytest.approx(ready, abs=0.016)
 
 
 def _timed_run(

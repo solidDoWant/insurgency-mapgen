@@ -805,6 +805,7 @@ def pickup_level1(offset: Point) -> float:
         "kind": jnp.zeros(1, jnp.int32),
         "reload": jnp.zeros(1, jnp.float32),
         "wait": jnp.zeros(1, jnp.float32),
+        "racked": jnp.ones(1, bool),
     }
     *_, taken = jaxdrops.play_tick(
         own,
@@ -817,6 +818,7 @@ def pickup_level1(offset: Point) -> float:
         live=jnp.ones(1, bool),
         area=jnp.zeros(1, jnp.int32),
         want=jnp.ones(1, bool),
+        draw=jnp.zeros(1, jnp.float32),
         sees_area=jnp.ones((1, 1), bool),
     )
     return float(np.asarray(taken)[0] == jaxdrops.GRENADE)

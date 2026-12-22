@@ -25,8 +25,10 @@ from mapgen.sim.jaxdrops import (
 )
 from mapgen.sim.jaxguns import gun_state, gun_tables
 
-RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty=3.0)
-OTHER = Gun(cycle=0.1, magazine=100, spares=2, chamber=False, tactical=3.0, empty=4.0)
+RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty=3.0, draw=0.7)
+OTHER = Gun(cycle=0.1, magazine=100, spares=2, chamber=False, tactical=3.0, empty=4.0, draw=0.9)
+# The draw time of each gun of the catalogue: RIFLE is row 0, OTHER row 1.
+DRAWS = jnp.asarray([0.7, 0.9], jnp.float32)
 
 
 def _world(positions: list[tuple[float, float, float]], guns: list[Gun]) -> Any:
@@ -77,31 +79,33 @@ def test_a_pickup_at_the_measured_range_takes_the_gun_with_only_its_loaded_clip(
     items, g, nades, pos = _picker(PICKUP_RANGE, [RIFLE, RIFLE])
     g["mags"] = g["mags"].at[1].set(0)
     items, g, _ = pickup_tick(
-        items, g, nades, pos, **_aim(pos), alive=jnp.asarray([False, True]), want=jnp.asarray([False, True])
+        items, g, nades, pos, **_aim(pos), alive=jnp.asarray([False, True]), want=jnp.asarray([False, True]), draw=DRAWS
     )
     assert int(g["clip"][1]) == 17
     assert int(g["mags"][1].sum()) == 0
-    assert float(g["wait"][1]) == pytest.approx(PICKUP_SECONDS)
+    assert float(g["wait"][1]) == pytest.approx(PICKUP_SECONDS + 0.7)
 
 
 def test_the_held_gun_drops_in_exchange_for_the_picked_up_one() -> None:
     items, g, nades, pos = _picker(10.0, [RIFLE, OTHER])
     g["clip"] = g["clip"].at[1].set(60)
     items, g, _ = pickup_tick(
-        items, g, nades, pos, **_aim(pos), alive=jnp.asarray([False, True]), want=jnp.asarray([False, True])
+        items, g, nades, pos, **_aim(pos), alive=jnp.asarray([False, True]), want=jnp.asarray([False, True]), draw=DRAWS
     )
     kinds = np.asarray(items.kind)
     slot = int(np.argmax(kinds == FIREARM))
     assert int(g["kit"][1]) == 0
     assert int(items.gun[slot]) == 1
     assert int(items.rounds[slot]) == 60
+    # The wait is the draw of the new gun, not of the one put down.
+    assert float(g["wait"][1]) == pytest.approx(PICKUP_SECONDS + 0.7)
 
 
 def test_out_of_range_nothing_is_picked_up() -> None:
     items, g, nades, pos = _picker(96.0, [RIFLE, RIFLE])
     before = int(g["clip"][1])
     items2, g2, _ = pickup_tick(
-        items, g, nades, pos, **_aim(pos), alive=jnp.asarray([False, True]), want=jnp.asarray([False, True])
+        items, g, nades, pos, **_aim(pos), alive=jnp.asarray([False, True]), want=jnp.asarray([False, True]), draw=DRAWS
     )
     assert int(g2["clip"][1]) == before
     assert (np.asarray(items2.kind) == np.asarray(items.kind)).all()
@@ -110,7 +114,14 @@ def test_out_of_range_nothing_is_picked_up() -> None:
 def test_without_the_pickup_intent_nothing_is_picked_up() -> None:
     items, g, nades, pos = _picker(5.0, [RIFLE, RIFLE])
     items2, _, _ = pickup_tick(
-        items, g, nades, pos, **_aim(pos), alive=jnp.asarray([False, True]), want=jnp.asarray([False, False])
+        items,
+        g,
+        nades,
+        pos,
+        **_aim(pos),
+        alive=jnp.asarray([False, True]),
+        want=jnp.asarray([False, False]),
+        draw=DRAWS,
     )
     assert (np.asarray(items2.kind) == np.asarray(items.kind)).all()
 
@@ -119,7 +130,7 @@ def test_carried_magazines_of_the_same_weapon_still_load() -> None:
     items, g, nades, pos = _picker(10.0, [RIFLE, RIFLE])
     carried = np.asarray(g["mags"][1]).copy()
     items, g, _ = pickup_tick(
-        items, g, nades, pos, **_aim(pos), alive=jnp.asarray([False, True]), want=jnp.asarray([False, True])
+        items, g, nades, pos, **_aim(pos), alive=jnp.asarray([False, True]), want=jnp.asarray([False, True]), draw=DRAWS
     )
     assert (np.asarray(g["mags"][1]) == carried).all()
     assert carried.sum() > 0
@@ -129,7 +140,7 @@ def test_carried_magazines_of_another_weapon_do_not_load() -> None:
     items, g, nades, pos = _picker(10.0, [RIFLE, OTHER])
     assert int(g["mags"][1].sum()) > 0
     items, g, _ = pickup_tick(
-        items, g, nades, pos, **_aim(pos), alive=jnp.asarray([False, True]), want=jnp.asarray([False, True])
+        items, g, nades, pos, **_aim(pos), alive=jnp.asarray([False, True]), want=jnp.asarray([False, True]), draw=DRAWS
     )
     assert int(g["mags"][1].sum()) == 0
 
@@ -140,9 +151,10 @@ def test_a_grenade_pickup_adds_one_grenade_and_keeps_the_gun() -> None:
     items = items._replace(kind=jnp.where(items.kind == FIREARM, 0, items.kind))
     clip = int(g["clip"][1])
     items, g, nades = pickup_tick(
-        items, g, nades, pos, **_aim(pos), alive=jnp.asarray([False, True]), want=jnp.asarray([False, True])
+        items, g, nades, pos, **_aim(pos), alive=jnp.asarray([False, True]), want=jnp.asarray([False, True]), draw=DRAWS
     )
     assert int(nades[1]) == 2
+    assert float(g["wait"][1]) == 0.0
     assert int(g["clip"][1]) == clip
     assert int(g["kit"][1]) == 1
     assert int(items.count[int(np.argmax(np.asarray(items.kind) == GRENADE))]) == 1
@@ -218,6 +230,7 @@ def _picks_up(distance: float, view: Any, blocked: bool = False) -> bool:
         views=jnp.stack([view, view]),
         alive=jnp.asarray([False, True]),
         want=jnp.asarray([False, True]),
+        draw=DRAWS,
         blocked=jnp.ones((2, items.kind.shape[0]), bool) if blocked else None,
     )
     return bool(
@@ -275,6 +288,7 @@ def _two_items_on_one_line(first: Any, second: Any, look_at: Any) -> Any:
         views=jnp.stack([view, view]),
         alive=jnp.asarray([False, True]),
         want=jnp.asarray([False, True]),
+        draw=DRAWS,
     )
     return int(items2.kind[0]) == FREE, int(items2.kind[1]) == FREE
 
@@ -312,6 +326,6 @@ def test_a_grenade_pickup_adds_one_grenade_of_the_items_kind() -> None:
     items, g, nades = drop_on_death(no_items(), g, jnp.asarray([[0, 0, 4], [0, 0, 0]]), pos, jnp.asarray([True, False]))
     items = items._replace(kind=jnp.where(items.kind == FIREARM, 0, items.kind))
     _, _, nades = pickup_tick(
-        items, g, nades, pos, **_aim(pos), alive=jnp.asarray([False, True]), want=jnp.asarray([False, True])
+        items, g, nades, pos, **_aim(pos), alive=jnp.asarray([False, True]), want=jnp.asarray([False, True]), draw=DRAWS
     )
     assert np.asarray(nades).tolist() == [[0, 0, 0], [0, 0, 1]]
