@@ -1422,6 +1422,54 @@ def hull_sights(grid: tuple[Any, ...], eye: Any, ends: Any) -> jax.Array:
     return clear
 
 
+def blast_lines(grid: tuple[Any, ...], start: Any, ends: Any, near: Any, reach: float) -> jax.Array:
+    """Whether the line from a blast at `start` to each of `ends` (points, (k, 3)) is open: no wall on it goes in
+    farther than `near` from the start (the blast's penetration radius). A line longer than `reach` is not open.
+
+    The walls are those `hull_sight` reads. A blast lies on the floor, and a cell of the field holds one height for
+    `CELL` units of ground. So the line starts above the floor of its own cell, and a floor blocks it only when it
+    rises more than half a cell above it: a slope is no cover, and all real cover is higher."""
+    floors, free, origin = grid[:3]
+    nx, ny = _extent(floors)
+    samples = math.ceil(reach / CELL) + 1
+
+    def cells(points: jax.Array) -> tuple[Any, Any, Any]:
+        cell = jnp.round((points - origin[:2]) / CELL).astype(jnp.int32)
+        inside = (cell[..., 0] >= 0) & (cell[..., 0] < nx) & (cell[..., 1] >= 0) & (cell[..., 1] < ny)
+        i, j = jnp.clip(cell[..., 0], 0, nx - 1), jnp.clip(cell[..., 1], 0, ny - 1)
+        return (*_heights(floors, free, (i, j) if len(grid) == 3 else (grid[3], i, j), origin), inside)
+
+    own, _, inside = cells(start[None, :2])
+    ground = jnp.max(jnp.where(inside[:, None] & (own <= start[2] + STEP_HEIGHT), own, -jnp.inf))
+    start = start.at[2].set(jnp.maximum(start[2], ground + 1.0))
+    line = ends - start
+    length = jnp.linalg.norm(line, axis=-1)
+    share = (jnp.arange(samples, dtype=jnp.float32) + 1.0) / (samples + 1.0)
+    points = start + line[:, None] * share[None, :, None]
+    f, room, inside = cells(points[..., :2])
+    z = points[..., 2:]
+    open_here = jnp.any((f - CELL / 2 <= z) & (z <= f + room), axis=-1)
+    solid = ~open_here & jnp.any(jnp.isfinite(f), axis=-1) & inside
+    before = jnp.concatenate([jnp.zeros((len(ends), 1), jnp.bool_), solid[:, :-1]], axis=1)
+    enters = solid & ~before & (share[None] * length[:, None] > near)
+    return (length <= reach) & ~jnp.any(enters, axis=1)
+
+
+def players_on_line(start: Any, ends: Any, feet: Any, heights: Any, solid: Any) -> jax.Array:
+    """Whether the line from `start` to each of `ends` (points, (k, 3)) meets the hull of another player than the
+    k-th: players at `feet` ((k, 3)) of `heights` (k), those that count marked in `solid` (k)."""
+    half = jnp.asarray([HULL_HALF_WIDTH, HULL_HALF_WIDTH, 0.0])
+    low, high = feet - half, feet + half + heights[:, None] * jnp.asarray([0.0, 0.0, 1.0])
+    line = ends - start
+    line = jnp.where(jnp.abs(line) < 1e-6, 1e-6, line)[:, None]  # k x 1 x 3
+    one, two = (low - start) / line, (high - start) / line  # k x k x 3
+    enter = jnp.max(jnp.minimum(one, two), axis=-1)
+    leave = jnp.min(jnp.maximum(one, two), axis=-1)
+    meets = (jnp.maximum(enter, 0.0) <= jnp.minimum(leave, 1.0)) & solid[None] & ~jnp.eye(len(feet), dtype=jnp.bool_)
+    result: jax.Array = jnp.any(meets, axis=1)
+    return result
+
+
 class Walls(NamedTuple):
     """The walls on a line, nearest first, in `max_walls` slots. `material` is each wall's code, `entry` the
     distance from the shooter to where the line goes in (inf in an empty slot) and `thickness` the distance from

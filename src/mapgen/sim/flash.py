@@ -1,9 +1,9 @@
-"""The strength of a flashbang on a player: the measured curve of the flash model.
+"""The strength of a flashbang on a player: how strongly and how long it blinds.
 
-The strength at the blast and the duration come from the ``flash.<sight>.<distance>.<angle>.<alpha|duration>``
-rows of ``tests/fixtures/engine_golden.json`` and are interpolated bilinearly in distance and angle. Distances
-outside the measured range keep the nearest row's value up to ``FLASH_RADIUS``; beyond it, and without line of
-sight, the flash is 0.
+The duration is `FLASH_SECONDS` times `1 - distance / FLASH_FADE_DISTANCE`, times the share of the side the player sees
+the flash from: in front, beside or behind (`FACING_ANGLES`). The side also sets the strength. Beyond `FLASH_RADIUS`,
+and without line of sight, the flash is 0. These are static reads of the server library, and every
+``flash.<sight>.<distance>.<angle>.<alpha|duration>`` row of ``tests/fixtures/engine_golden.json`` fits them.
 
 The fade after the blast is an assumption: a straight line from the blast strength to 0 over the duration. The
 static reading of the game found no fade shape.
@@ -11,11 +11,10 @@ static reading of the game found no fade shape.
 
 from __future__ import annotations
 
-import bisect
-import json
-from functools import cache
 from pathlib import Path
 from typing import Any, Final
+
+import numpy as np
 
 # An installed package carries the file next to this module; a source checkout reads the fixture itself.
 _PACKAGED_GOLDEN: Final = Path(__file__).resolve().with_name("engine_golden.json")
@@ -27,66 +26,39 @@ GOLDEN_FILE: Final = (
 
 # Units from the blast beyond which a flashbang does nothing.
 FLASH_RADIUS: Final = 1500.0
+# Seconds a flash at the eye of a player facing it lasts: the theater's 12 s (`DetonateFlashDuration`) over 1.4.
+FLASH_SECONDS: Final = 12.0 / 1.4
+# The distance at which the duration would reach 0.
+FLASH_FADE_DISTANCE: Final = 2.0 * FLASH_RADIUS
+# Degrees off the view where a flash is no longer in front, and where it is behind.
+FACING_ANGLES: Final = (60.0, 120.0)
+# In front, beside and behind: the share of the duration, and the alpha of the game (0 to `MAX_ALPHA`).
+SIDE_SECONDS: Final = (1.0, 0.75, 0.6)
+SIDE_ALPHA: Final = (255.0, 240.0, 180.0)
 
 # The game's largest flash alpha.
 MAX_ALPHA: Final = 255.0
 
-_Grid = tuple[tuple[float, ...], tuple[float, ...], dict[tuple[float, float], float]]
+
+def facing_side(xp: Any, angle: Any) -> Any:
+    """0 for a flash in front of a player, 1 beside it, 2 behind it. `angle` is degrees off its view."""
+    off = xp.abs(angle)
+    return (off >= FACING_ANGLES[0]).astype(xp.int32) + (off > FACING_ANGLES[1]).astype(xp.int32)
 
 
-@cache
-def _grids() -> tuple[_Grid, _Grid]:
-    """The clear-sight alpha grid and duration grid, read from the golden rows."""
-    values = json.loads(GOLDEN_FILE.read_text(encoding="utf-8"))["values"]
-    cells: dict[str, dict[tuple[float, float], float]] = {"alpha": {}, "duration": {}}
-    for row in values:
-        parts = str(row["name"]).split(".")
-        # flash.<sight>.<distance>.<distance decimals>.<angle>.<angle decimals>.<field>
-        if len(parts) != 7 or parts[0] != "flash" or parts[1] != "clear":
-            continue
-        distance = float(f"{parts[2]}.{parts[3]}")
-        angle = float(f"{parts[4]}.{parts[5]}")
-        cells[parts[6]][(distance, angle)] = float(row["expected"])
-    grids = []
-    for field in ("alpha", "duration"):
-        cell = cells[field]
-        if not cell:
-            raise ValueError(f"no flash.clear rows for {field} in {GOLDEN_FILE}")
-        grids.append(
-            (
-                tuple(sorted({d for d, _ in cell})),
-                tuple(sorted({a for _, a in cell})),
-                cell,
-            )
-        )
-    return grids[0], grids[1]
-
-
-def _bracket(axis: tuple[float, ...], x: float) -> tuple[float, float, float]:
-    """The two axis points around ``x`` and the weight of the upper one; ``x`` is clamped to the axis."""
-    if x <= axis[0]:
-        return axis[0], axis[0], 0.0
-    if x >= axis[-1]:
-        return axis[-1], axis[-1], 0.0
-    i = bisect.bisect_right(axis, x)
-    low, high = axis[i - 1], axis[i]
-    return low, high, (x - low) / (high - low)
-
-
-def _bilinear(grid: _Grid, distance: float, angle: float) -> float:
-    distances, angles, cell = grid
-    d0, d1, wd = _bracket(distances, distance)
-    a0, a1, wa = _bracket(angles, angle)
-    near = cell[(d0, a0)] * (1 - wa) + cell[(d0, a1)] * wa
-    far = cell[(d1, a0)] * (1 - wa) + cell[(d1, a1)] * wa
-    return near * (1 - wd) + far * wd
+def flash_peaks(xp: Any, distance: Any, angle: Any, sight: Any) -> tuple[Any, Any]:
+    """The strength at the blast (0 to 1) and the duration in seconds, for arrays of distances, angles (degrees) and
+    sight. `xp` is `numpy` or `jax.numpy`."""
+    side = facing_side(xp, angle)
+    on = sight & (distance <= FLASH_RADIUS)
+    strength = xp.asarray(SIDE_ALPHA, xp.float32)[side] / MAX_ALPHA
+    seconds = FLASH_SECONDS * (1.0 - distance / FLASH_FADE_DISTANCE) * xp.asarray(SIDE_SECONDS, xp.float32)[side]
+    return xp.where(on, strength, 0.0), xp.where(on, seconds, 0.0)
 
 
 def flash_duration(distance: float, angle: float, sight: bool) -> float:
     """Seconds a flash lasts on a player ``distance`` units from the blast, ``angle`` degrees off its view."""
-    if not sight or distance > FLASH_RADIUS:
-        return 0.0
-    return _bilinear(_grids()[1], distance, abs(angle))
+    return float(flash_peaks(np, np.float64(distance), np.float64(angle), np.bool_(sight))[1])
 
 
 def flash_strength(distance: float, angle: float, sight: bool, t: float) -> float:
@@ -95,46 +67,7 @@ def flash_strength(distance: float, angle: float, sight: bool, t: float) -> floa
     ``angle`` is degrees off the player's view (0 faces the blast, 180 faces away); ``sight`` is whether the blast
     sees the player's eye.
     """
-    duration = flash_duration(distance, angle, sight)
-    if duration <= 0.0 or t < 0.0 or t >= duration:
+    peak, seconds = flash_peaks(np, np.float64(distance), np.float64(angle), np.bool_(sight))
+    if seconds <= 0.0 or t < 0.0 or t >= seconds:
         return 0.0
-    alpha = _bilinear(_grids()[0], distance, abs(angle))
-    return alpha / MAX_ALPHA * (1.0 - t / duration)
-
-
-def flash_grids() -> tuple[
-    tuple[float, ...], tuple[float, ...], tuple[tuple[float, ...], ...], tuple[tuple[float, ...], ...]
-]:
-    """The measured distances, the angles, and the alpha / `MAX_ALPHA` and duration grids (distance x angle)."""
-    alpha, duration = _grids()
-    distances, angles = alpha[0], alpha[1]
-    strength = tuple(tuple(alpha[2][(d, a)] / MAX_ALPHA for a in angles) for d in distances)
-    seconds = tuple(tuple(duration[2][(d, a)] for a in angles) for d in distances)
-    return distances, angles, strength, seconds
-
-
-def _axis_weights(xp: Any, axis: Any, x: Any) -> tuple[Any, Any, Any]:
-    """For each value of ``x``: the indices of the axis points around it and the weight of the upper one."""
-    upper = xp.clip(xp.searchsorted(axis, x, side="right"), 1, axis.shape[0] - 1)
-    lower = upper - 1
-    span = xp.maximum(axis[upper] - axis[lower], 1e-9)
-    weight = xp.clip((x - axis[lower]) / span, 0.0, 1.0)
-    return lower, upper, weight
-
-
-def flash_peaks(xp: Any, distance: Any, angle: Any, sight: Any) -> tuple[Any, Any]:
-    """The strength at the blast and the duration in seconds, as `flash_strength` and `flash_duration` give them,
-    for arrays of distances, angles (degrees) and sight. `xp` is `numpy` or `jax.numpy`."""
-    distances, angles, strength, seconds = flash_grids()
-    d_axis = xp.asarray(distances, xp.float32)
-    a_axis = xp.asarray(angles, xp.float32)
-    d0, d1, wd = _axis_weights(xp, d_axis, distance)
-    a0, a1, wa = _axis_weights(xp, a_axis, xp.abs(angle))
-    on = sight & (distance <= FLASH_RADIUS)
-
-    def bilinear(grid: Any) -> Any:
-        near = grid[d0, a0] * (1 - wa) + grid[d0, a1] * wa
-        far = grid[d1, a0] * (1 - wa) + grid[d1, a1] * wa
-        return xp.where(on, near * (1 - wd) + far * wd, 0.0)
-
-    return bilinear(xp.asarray(strength, xp.float32)), bilinear(xp.asarray(seconds, xp.float32))
+    return float(peak * (1.0 - t / seconds))

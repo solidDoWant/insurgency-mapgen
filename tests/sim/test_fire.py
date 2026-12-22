@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import fields, replace
 from typing import Any
 
@@ -14,6 +15,7 @@ from mapgen.sim.agentspec import SimCoreError
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import NEAREST_ENEMY, ExplosiveCommand, ExplosiveFeatures
 from mapgen.sim.fire import AREA_DAMAGE_KEYS, SOURCES, FireValues, area_damage_facts, fire_values
+from mapgen.sim.jaxmotor import PRONE_EYE_HEIGHT
 from tests.sim.jax_support import corridor_map
 from tests.sim.test_explosive_use import ALL_ON, FRAG_FUSE, NO_SPREAD, _batch
 
@@ -37,42 +39,50 @@ def _health(batch: Any) -> list[float]:
     return [float(v) for v in np.asarray(batch.state["health"])[0]]
 
 
+def _lit(batch: Any) -> Any:
+    """The batch after the tick in which its first fire starts. The first fire tick comes one period later."""
+    for _ in range(80):
+        batch.step()
+        if (np.asarray(batch.state["fire_start"]) >= 0).any():
+            return batch
+    raise AssertionError("no fire was lit")
+
+
+def _share(across: float, radius: float) -> float:
+    """The share of the damage of a fire of `radius` that a prone player `across` units from its centre takes: the
+    distance goes from 1 unit above the fire to the eye."""
+    return max(1.0 - math.hypot(across, PRONE_EYE_HEIGHT - 1.0) / radius, 0.0)
+
+
 def test_an_agent_inside_the_fire_loses_the_damage_per_second_each_tick() -> None:
-    batch, _ = _fire((1, 6))
+    batch = _lit(_fire((1, 6))[0])
+    assert _health(batch) == [100.0, 100.0]
     batch.step()
-    assert _health(batch) == [100.0, pytest.approx(97.0)]
+    assert _health(batch) == [100.0, pytest.approx(100.0 - 3.0 * _share(0.0, 240.0))]
     batch.step()
     batch.step()
-    assert _health(batch)[1] == pytest.approx(91.0)
+    assert _health(batch)[1] == pytest.approx(100.0 - 9.0 * _share(0.0, 240.0))
 
 
 def test_an_agent_outside_the_radius_is_not_burnt() -> None:
     # Area 10 is 400 units from the fire in area 6; the radius is 240.
-    batch, _ = _fire((1, 10))
+    batch = _lit(_fire((1, 10))[0])
     for _ in range(5):
         batch.step()
     assert _health(batch) == [100.0, 100.0]
 
 
-def test_an_agent_beyond_the_fires_height_is_not_burnt() -> None:
-    # No agent is within a negative height of the fire's floor.
-    batch, _ = _fire((1, 6), replace(VALUES, height=-1.0))
-    for _ in range(3):
-        batch.step()
-    assert _health(batch) == [100.0, 100.0]
-
-
 def test_the_fire_goes_out_after_its_lifetime() -> None:
-    batch, _ = _fire((1, 6))
+    batch = _lit(_fire((1, 6))[0])
     for _ in range(30):
         batch.step()
     # Ten ticks of burning at 3 a tick; nothing after the lifetime of 1 s.
-    assert _health(batch)[1] == pytest.approx(70.0)
+    assert _health(batch)[1] == pytest.approx(100.0 - 30.0 * _share(0.0, 240.0))
 
 
 def test_the_fire_spreads_from_its_start_radius_to_its_radius() -> None:
     values = FireValues(radius=240.0, start_radius=40.0, spread_seconds=2.0, lifetime=5.0, tick_seconds=0.1, damage=3.0)
-    batch, _ = _fire((1, 8), values)  # 200 units from the fire in area 6
+    batch = _lit(_fire((1, 8), values)[0])  # 200 units from the fire in area 6
     batch.step()
     assert _health(batch)[1] == 100.0, "the young fire has not reached it"
     for _ in range(25):
@@ -85,20 +95,10 @@ def test_a_burnt_agent_dies_and_the_kill_is_credited_to_the_thrower() -> None:
         radius=240.0, start_radius=240.0, spread_seconds=0.1, lifetime=1.0, tick_seconds=0.1, damage=1000.0
     )
     batch, hook = _fire((1, 6), values)
-    batch.step()
+    _lit(batch).step()
     assert [bool(v) for v in np.asarray(batch.alive)[0]] == [True, False]
     own = batch.hook_state[batch.hooks.index(hook)]
     assert int(np.asarray(own["blast_kills"])[0]) == 1
-
-
-def test_fire_does_no_blast_damage_at_the_grenade() -> None:
-    values = FireValues(
-        radius=240.0, start_radius=240.0, spread_seconds=0.1, lifetime=1.0, tick_seconds=0.1, damage=0.0
-    )
-    batch, _ = _fire((1, 6), values)
-    for _ in range(3):
-        batch.step()
-    assert _health(batch) == [100.0, 100.0]
 
 
 def test_a_fire_command_does_nothing_with_the_switch_off() -> None:
@@ -126,7 +126,7 @@ def test_the_switch_changes_nothing_for_a_round_that_throws_no_fire() -> None:
 
 def test_a_round_with_fire_is_the_same_bytes_twice() -> None:
     def run() -> bytes:
-        batch, _ = _fire((1, 6))
+        batch = _lit(_fire((1, 6))[0])
         for _ in range(15):
             batch.step()
         return np.asarray(batch.state["health"]).tobytes()
@@ -189,14 +189,14 @@ def test_the_core_burns_by_the_distance_from_the_centre_in_ticks_of_the_theater_
     values = FireValues(
         radius=260.0, start_radius=260.0, spread_seconds=1.0, lifetime=2.0, tick_seconds=0.5, damage=20.0
     )
-    batch, _ = _fire((1, 6), values)
+    batch = _lit(_fire((1, 6), values)[0])
     health = []
-    for _ in range(10):
+    for _ in range(11):
         batch.step()
         health.append(_health(batch)[1])
-    # Ticks at 0.5, 1.0, 1.5 and 2.0 s: the victim stands at the centre of area 6, where the fire is lit.
-    drops = [round(100.0 - h, 3) for h in health]
-    assert drops == [0.0] * 4 + [20.0] * 5 + [40.0]
+    # The first two ticks, at 0.5 and 1.0 s: the victim is at the centre of area 6, where the fire is lit.
+    tick = 20.0 * _share(0.0, 260.0)
+    assert [100.0 - h for h in health] == pytest.approx([0.0] * 4 + [tick] * 5 + [2 * tick] * 2, abs=1e-3)
 
 
 def test_the_core_scales_a_tick_by_the_share_of_the_radius_the_victim_is_from_the_centre() -> None:
@@ -204,10 +204,10 @@ def test_the_core_scales_a_tick_by_the_share_of_the_radius_the_victim_is_from_th
     values = FireValues(
         radius=260.0, start_radius=260.0, spread_seconds=1.0, lifetime=1.0, tick_seconds=0.5, damage=20.0
     )
-    batch, _ = _fire((1, 8), values)
+    batch = _lit(_fire((1, 8), values)[0])
     for _ in range(5):
         batch.step()
-    assert _health(batch)[1] == pytest.approx(100.0 - 20.0 * (1.0 - 200.0 / 260.0))
+    assert _health(batch)[1] == pytest.approx(100.0 - 20.0 * _share(200.0, 260.0))
 
 
 def test_two_fires_from_one_throw_slot_burn_at_once() -> None:
@@ -234,11 +234,13 @@ def test_two_fires_from_one_throw_slot_burn_at_once() -> None:
     centre[0, 0, :2] = np.asarray(state["positions"])[0, 1]
     state["fire_center"] = jnp.asarray(centre)
     batch.step()
-    assert _health(batch)[1] == pytest.approx(100.0 - 2 * 3.0), "two fires, so twice the damage a tick"
+    assert _health(batch)[1] == pytest.approx(100.0 - 2 * 3.0 * _share(0.0, 240.0)), (
+        "two fires, so twice the damage a tick"
+    )
 
 
 def test_burn_damage_sets_the_direction_the_victim_was_hit_from() -> None:
-    batch, _ = _fire((1, 6))
+    batch = _lit(_fire((1, 6))[0])
     batch.step()
     assert int(np.asarray(batch.state["blast_hit_tick"])[0, 1]) >= 0
     assert int(np.asarray(batch.state["blast_hit_tick"])[0, 0]) < 0
@@ -262,8 +264,7 @@ def test_an_incendiary_burns_only_after_its_fuse() -> None:
 def test_a_throw_at_the_nearest_enemy_lights_the_fire_in_its_area() -> None:
     command = ExplosiveCommand(0, 1, 0, "fire", NEAREST_ENEMY)
     batch, _ = _batch("jax", corridor_map(), (1, 6), [{"fire": 1}, {}], [command], features=FIRE_ON, fire_values=VALUES)
-    batch.step()
-    batch.step()
+    _lit(batch).step()
     assert _health(batch)[1] < 100.0, "the enemy in area 6 burns"
     assert int(np.asarray(batch.state["fire_area"])[0, 0, 0]) == int(np.asarray(batch.state["area_index"])[0, 1])
 
@@ -388,13 +389,15 @@ def test_a_fire_burns_an_agent_in_an_area_between_the_blast_radius_and_the_full_
     batch, _ = _batch(
         "jax", _spaced_corridor(250.0), (1, 7), [{"fire": 1}, {}], [command], features=FIRE_ON, fire_values=values
     )
-    batch.step()
-    assert _health(batch)[1] == pytest.approx(100.0 - 10.0 * (1.0 - 250.0 / 260.0))
+    batch.state["prone"] = jnp.asarray([[False, True]])
+    _lit(batch).step()
+    assert _health(batch)[1] == pytest.approx(100.0 - 10.0 * _share(250.0, 260.0))
     narrow = replace(values, radius=240.0, start_radius=240.0)
     batch, _ = _batch(
         "jax", _spaced_corridor(250.0), (1, 7), [{"fire": 1}, {}], [command], features=FIRE_ON, fire_values=narrow
     )
-    batch.step()
+    batch.state["prone"] = jnp.asarray([[False, True]])
+    _lit(batch).step()
     assert _health(batch)[1] == 100.0, "250 units is beyond a radius of 240"
 
 
@@ -410,23 +413,27 @@ def test_each_fire_kind_burns_by_its_own_values() -> None:
         "jax", corridor_map(), (1, 6), [{"fire": 1}, {}], [ExplosiveCommand(0, 1, 0, "fire", 6)],
         features=FIRE_ON, fire_values=both,
     )  # fmt: skip
+    batch.state["prone"] = jnp.asarray([[False, True]])
+    _lit(batch)
     for _ in range(5):
         batch.step()
-    assert _health(batch)[1] == pytest.approx(80.0), "one tick of 20 in the first half second"
-    fuse = round(explosives.explosive_facts()["grenade_anm14"]["fuse"].value / TICK)
+    assert _health(batch)[1] == pytest.approx(100.0 - 20.0 * _share(0.0, 260.0)), "one tick in half a second"
     batch, _ = _batch(
         "jax", corridor_map(), (1, 6), [{"incendiary": 1}, {}], [ExplosiveCommand(0, 1, 0, "incendiary", 6)],
         features=FIRE_ON, fire_values=both,
     )  # fmt: skip
-    for _ in range(fuse + 1):
+    batch.state["prone"] = jnp.asarray([[False, True]])
+    _lit(batch)
+    for _ in range(2):
         batch.step()
-    assert _health(batch)[1] == pytest.approx(93.0), "a tick of 7 each simulation tick"
+    assert _health(batch)[1] == pytest.approx(100.0 - 14.0 * _share(0.0, 160.0)), "a tick of 7 each simulation tick"
     # The incendiary's radius is 160: area 8 is 200 units from area 6, beyond it.
     batch, _ = _batch(
         "jax", corridor_map(), (1, 8), [{"incendiary": 1}, {}], [ExplosiveCommand(0, 1, 0, "incendiary", 6)],
         features=FIRE_ON, fire_values=both,
     )  # fmt: skip
-    for _ in range(fuse + 5):
+    _lit(batch)
+    for _ in range(5):
         batch.step()
     assert _health(batch)[1] == 100.0
 

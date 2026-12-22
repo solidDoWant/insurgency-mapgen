@@ -10,6 +10,17 @@ A player's throw carries the thrower's own velocity. The landing table is built 
 at the release the hook moves the landing point by the thrower's horizontal velocity times the seconds the grenade is
 in the air. The point stops at a wall, by the rule of the launcher rounds: where no nav area is, or where the area
 under it does not see the area it started over.
+
+Blasts and fire ticks hurt a player by one rule, the engine's (`CINSRules::RadiusDamage`, static read). The distance
+goes from 1 unit above the explosion to the player's eye, at the height of its stance, and the damage falls in a
+straight line with it, to 0 at the radius. One line goes from the explosion to the eye:
+
+- a wall that the line enters farther away than the explosive's penetration radius stops all damage. How much is left
+  behind a nearer wall is not measured: here it is all of it;
+- another player on the line takes a share of the damage off (`BODY_SHARE`).
+
+The walls are those of the batch's hull field, as for sight (`mapgen.sim.hullfield.blast_lines`). A batch without a
+field knows its walls only between areas, so there the blast table of the areas decides.
 """
 
 from __future__ import annotations
@@ -39,6 +50,7 @@ from mapgen.sim.explosive_use import (
     ExplosiveSettings,
     defer_launches,
     flash_blinds,
+    flash_rise,
     remembered_view_point,
     stand_in_yaw,
     ticks,
@@ -53,13 +65,30 @@ from mapgen.sim.fire import (
     SPREAD_SECONDS,
     flame_places,
 )
+from mapgen.sim.flash import FLASH_RADIUS
 from mapgen.sim.grenadeenv import FUSE_START, RELEASE
-from mapgen.sim.jaxmotor import aim_noise, allowed_throws, idle_intents
+from mapgen.sim.hullfield import STANCE_HEIGHTS, blast_lines, players_on_line
+from mapgen.sim.jaxmotor import (
+    CROUCH_EYE_HEIGHT,
+    PRONE_EYE_HEIGHT,
+    STAND_EYE_HEIGHT,
+    aim_noise,
+    allowed_throws,
+    idle_intents,
+)
 from mapgen.sim.jaxresupply import in_own_spawn_zone, spawn_zone_table
+from mapgen.sim.jaxsuppression import BLAST_RISE as SUPPRESSION_RISE
 from mapgen.sim.launcher_flight import area_grid, area_under, flight_times
 
 # The random stream of the launcher aim and spread draws (`jax.random.fold_in` of the tick's key).
 LAUNCH_STREAM = 23
+
+# How high above the explosion the line and the distance to a player start.
+BLAST_RISE = 1.0
+
+# The share of the damage that another player on the line takes off. The game takes the share of the body's mass, or
+# this share for a body without a physics object.
+BODY_SHARE = 0.25
 
 # How many points of a moving thrower's shift are tested for a wall: about 16 units apart for a sprint and a long throw.
 SHIFT_STEPS = 32
@@ -180,7 +209,45 @@ class JaxExplosives(ExplosiveSettings):
             self.record_damage,
             self.launcher_spread,
             self.round,
+            self.line_reach(),
         )
+
+    def line_reach(self) -> float:
+        """The longest line from an explosion to an eye that can matter: the largest radius in play."""
+        radii = [r for r, on in zip(self.radius, self.features.enabled(), strict=True) if on]
+        fires = [v.radius for v in self.fire_values.values()]
+        return max(*radii, *fires, FLASH_RADIUS if self.features.flash else 0.0, 1.0)
+
+    def _shares(  # noqa: PLR0917
+        self, batch: JaxBatch, needed: Any, points: Any, kinds: Any, sources: Any, core: State
+    ) -> Any:
+        """N x A: the share of the damage of each explosion that its line to each living player's eye lets through:
+        1 in the open, 0 behind cover, less behind another player. `needed` marks the explosions of this tick (the
+        others get 0) at `points` (N x 3), of `kinds`, in the areas `sources`. It works on one explosion a pass:
+        most ticks have none, so they cast no line."""
+        eyes, alive = batch._eyes(core), core["alive"]
+        feet = jnp.concatenate([core["positions"][:, :2], core["eye_z"][:, None]], axis=-1)
+        up = eyes[:, 2] - feet[:, 2]
+        crouched = up < (STAND_EYE_HEIGHT + CROUCH_EYE_HEIGHT) / 2
+        prone = up < (CROUCH_EYE_HEIGHT + PRONE_EYE_HEIGHT) / 2
+        stand, crouch, lie = STANCE_HEIGHTS
+        heights = jnp.where(prone, lie, jnp.where(crouched, crouch, stand)).astype(jnp.float32)
+        area, grid = core["area_index"], batch._hull_grid
+
+        def cast(loop: tuple[Any, Any]) -> tuple[Any, Any]:
+            left, shares = loop
+            i = jnp.argmax(left)
+            start = points[i] + jnp.asarray([0.0, 0.0, BLAST_RISE], points.dtype)
+            if grid is None:
+                clear = self._blast[kinds[i], sources[i]][area]
+            else:
+                clear = blast_lines(grid, start, eyes, self._penetration[kinds[i]], self._line_reach)
+            behind = players_on_line(start, eyes, feet, heights, alive)
+            share = jnp.where(clear & alive, jnp.where(behind, 1.0 - BODY_SHARE, 1.0), 0.0)
+            return left.at[i].set(False), shares.at[i].set(share.astype(shares.dtype))
+
+        start = (needed, jnp.zeros((needed.shape[0], alive.shape[0]), jnp.float32))
+        return jax.lax.while_loop(lambda loop: loop[0].any(), cast, start)[1]
 
     def setup(self, batch: JaxBatch) -> State:  # noqa: PLR0915
         rounds, agents = batch.alive.shape
@@ -209,6 +276,9 @@ class JaxExplosives(ExplosiveSettings):
         self._enabled = jnp.asarray(self.features.enabled())
         self._fuse = jnp.asarray([ticks(s) for s in self.fuse], jnp.int32)
         self._damage, self._radius = jnp.asarray(self.damage, f), jnp.asarray(self.radius, f)
+        # A wall nearer than this does not stop the blast (0 for a fire tick, as the fire kinds have it).
+        self._penetration = jnp.asarray(self.penetration, f)
+        self._line_reach = self.line_reach()
         self._centers = jnp.asarray(batch.padded(g.centers, 0, (0,)), f)
         self._blast = jnp.asarray(batch.padded(self.blast_matrices(n), False, (1, 2)))
         throw = np.unpackbits(self.tables.throw, axis=1, count=n).astype(bool)
@@ -254,7 +324,6 @@ class JaxExplosives(ExplosiveSettings):
             self._fire_damage = column(lambda v: v.damage, f)
             # The seconds between ticks in whole milliseconds, so the count of ticks in a simulation tick is exact.
             self._fire_every = column(lambda v: max(round(v.tick_seconds * 1000), 1), jnp.int32)
-            self._fire_height = column(lambda v: v.height, f)
             # The batch's sight reads these: flames block a line, and a burning or backlit player is seen.
             batch.fire_sight = (self._fire_ticks, self._fire_spread, self._fire_start_radius, self._fire_radius)
             # Per command slot (the policy's slots included), a ring of `FIRE_RING` fires: where each burns, the area
@@ -280,12 +349,13 @@ class JaxExplosives(ExplosiveSettings):
         # Where the last blast that struck each agent went off, and its tick (-1 for none): the hit direction.
         batch.state["blast_from"] = np.full((rounds, agents, 3), np.nan, dtype=np.float32)
         batch.state["blast_hit_tick"] = np.full((rounds, agents), -1, dtype=np.int32)
-        # The tick of the last blast (not a burn or a bullet) that struck each agent: the engagement model's
-        # suppression reads it.
+        # The tick of the last blast or flash (not a burn or a bullet) that suppressed each agent, and by how much: the
+        # engagement model's suppression reads it.
         batch.state["blast_strike_tick"] = np.full((rounds, agents), -1, dtype=np.int32)
         # When each agent's hands are free again after its last throw, in seconds: its gun is drawn from then on
         # (`mapgen.sim.jaxguns.gun_tick`).
         batch.state["hands_free_at"] = np.full((rounds, agents), NEVER_THREW, dtype=np.float32)
+        batch.state["blast_rise"] = np.zeros((rounds, agents), dtype=np.float32)
         if self.features.launcher or self.policy_throws:
             # Padded areas get no rectangle (NaN), so nothing is ever over one; the grid holds only real areas.
             grid = area_grid(g.rects)
@@ -360,49 +430,52 @@ class JaxExplosives(ExplosiveSettings):
         centre: Any,
         kind: Any,
         source: Any,
-        live: Any,
+        due: Any,
         tick: Any,
-        positions: Any,
-        area: Any,
+        eyes: Any,
+        shares: Any,
         alive: Any,
         factor: Any,
     ) -> tuple[Any, Any, Any, Any]:
-        """Start the fire of command slot `i` when `starts`, and burn the agents in the fires of that slot this
-        tick (`fire` is updated in place). `factor` scales the damage per agent (`_damage_factor`); a hit that
-        takes no health is no hit, so it sets nobody alight. Returns who is hurt, by how much (the fires of
+        """Burn the agents in the fires of command slot `i` this tick, then start its new fire when `starts` (`fire`
+        is updated in place). `due` is how often each fire of the ring hits this tick (`_fire_due`) and `shares`
+        (ring x A) what reaches each agent (`_shares`). `factor` scales the damage per agent (`_damage_factor`); a
+        hit that takes no health is no hit, so it sets nobody alight. Returns who is hurt, by how much (the fires of
         one slot add up), the centre of the nearest fire that reached each agent, and how many fires hit it."""
+        radius = self._fire_radius_now(fire["fire_kind"][i], tick - fire["fire_start"][i])
+        centres = fire["fire_center"][i]
+        away = jnp.linalg.norm(eyes[:, None] - centres[None] - jnp.asarray([0.0, 0.0, BLAST_RISE]), axis=-1)
+        falloff = jnp.maximum(1.0 - away / jnp.maximum(radius[None], 1.0), 0.0)  # A x ring
+        strength = self._fire_damage[fire["fire_kind"][i]] * due
+        damage = jnp.where(alive[:, None], strength[None] * falloff * shares.T * factor[:, None], 0.0)
         place = fire["fire_next"][i] % FIRE_RING
         for name, value in (("fire_center", centre), ("fire_area", source), ("fire_kind", kind), ("fire_start", tick)):
             fire[name] = fire[name].at[i, place].set(jnp.where(starts, value, fire[name][i, place]))
         fire["fire_next"] = fire["fire_next"].at[i].add(starts.astype(jnp.int32))
-        kinds = fire["fire_kind"][i]
-        since = tick - fire["fire_start"][i]  # per ring place
-        burning = live & (fire["fire_start"][i] >= 0) & (since < self._fire_ticks[kinds])
-        grown = jnp.minimum(since.astype(jnp.float32) * TICK / jnp.maximum(self._fire_spread[kinds], 1e-6), 1.0)
-        start_radius = self._fire_start_radius[kinds]
-        radius = start_radius + (self._fire_radius[kinds] - start_radius) * grown
-        gap = positions[:, None, :] - fire["fire_center"][i][None]  # A x ring x 3
-        across = jnp.linalg.norm(gap[..., :2], axis=-1)
-        near = (across < radius[None]) & (jnp.abs(gap[..., 2]) <= self._fire_height[kinds][None])
-        reach = self._blast[kinds, fire["fire_area"][i]][:, area].T  # A x ring
-        # A fire deals damage every `_fire_every` milliseconds: the ticks that fall in this simulation tick.
-        every = self._fire_every[kinds]
-        due = ((since + 1) * TICK_MS // every - since * TICK_MS // every).astype(jnp.float32)  # per ring place
-        falloff = jnp.maximum(1.0 - across / jnp.maximum(radius[None], 1.0), 0.0)
-        damage = jnp.where(
-            burning[None] & near & reach & alive[:, None],
-            self._fire_damage[kinds][None] * due[None] * falloff * factor[:, None],
-            0.0,
-        )
         hits = damage > 0.0
         # The nearest fire (by distance) among the ones that reached the agent gives the hit direction.
-        across = jnp.where(hits, across, jnp.inf)
+        away = jnp.where(hits, away, jnp.inf)
         return (
             hits.any(axis=-1),
             damage.sum(axis=-1),
-            fire["fire_center"][i][jnp.argmin(across, axis=-1)],
+            centres[jnp.argmin(away, axis=-1)],
             hits.sum(axis=-1),
         )
+
+    def _fire_due(self, start: Any, kinds: Any, tick: Any) -> Any:
+        """How often each fire (first tick `start`, -1 for none) hits in this tick: every `_fire_every` milliseconds of
+        its life, the first time one period after the start."""
+        since = tick - start
+        every = self._fire_every[kinds]
+        due = since * TICK_MS // every - (since - 1) * TICK_MS // every
+        burning = (start >= 0) & (since > 0) & (since <= self._fire_ticks[kinds])
+        return jnp.where(burning, due, 0).astype(jnp.float32)
+
+    def _fire_radius_now(self, kinds: Any, since: Any) -> Any:
+        """The radius of fires of `kinds`, `since` ticks after they started."""
+        grown = jnp.minimum(since.astype(jnp.float32) * TICK / jnp.maximum(self._fire_spread[kinds], 1e-6), 1.0)
+        start = self._fire_start_radius[kinds]
+        return start + (self._fire_radius[kinds] - start) * grown
 
     def _burn_players(  # noqa: PLR0917
         self, until: Any, prone: Any, ignited: Any, health: Any, alive: Any, positions: Any, live: Any, tick: Any
@@ -478,8 +551,9 @@ class JaxExplosives(ExplosiveSettings):
         victims = own.get("command_victims")
         damage = own.get("command_damage")
         blast_from, blast_hit_tick = core["blast_from"], core["blast_hit_tick"]
-        blast_strike_tick = core["blast_strike_tick"]
         hands_free_at = jnp.where(alive, core["hands_free_at"], NEVER_THREW)
+        blast_rise = jnp.zeros(alive.shape, jnp.float32)
+        eyes = batch._eyes(core)
         flash = self.features.flash
         if flash:
             if self.view_turns and "view_memory_tick" in core:
@@ -557,7 +631,36 @@ class JaxExplosives(ExplosiveSettings):
                 area[shooter],
                 self._flight,
             )
-        for i in range(state.shape[0]):
+        # What goes off this tick is known before the loop: nothing goes off in the tick of its own command.
+        kinds, throwers = own["command_kind"], own["command_agent"]
+        slots = state.shape[0]
+        spots = self._centers[targets]
+        if self.policy_throws:
+            assert land_point is not None
+            spots = jnp.where((jnp.arange(slots) >= self._static_slots)[:, None], land_point, spots)
+        if launcher:
+            spots = jnp.where((kinds == LAUNCHER)[:, None], launch_point, spots)
+        sources = targets
+        if local is not None:
+            spots = jnp.where(local[:, None], positions[throwers], spots)
+            sources = jnp.where(local, area[throwers], sources)
+        going = live & (state == PENDING) & (blast_tick == tick)
+        bursts = going & (blasting(jnp, kinds, self._radius) | (kinds == FLASH))
+        if fire["fire_start"] is None:
+            shares = self._shares(batch, bursts, spots, kinds, sources, core)
+        else:
+            flames_at, flames_kind, flames_area = (core[k] for k in ("fire_center", "fire_kind", "fire_area"))
+            fire_due = jnp.where(live, self._fire_due(fire["fire_start"], flames_kind, tick), 0.0)
+            shares = self._shares(
+                batch,
+                jnp.concatenate([bursts, fire_due.reshape(-1) > 0]),
+                jnp.concatenate([spots, flames_at.reshape(-1, 3)]),
+                jnp.concatenate([kinds, flames_kind.reshape(-1)]),
+                jnp.concatenate([sources, flames_area.reshape(-1)]),
+                core,
+            )
+            fire_shares = shares[slots:].reshape(slots, FIRE_RING, -1)
+        for i in range(slots):
             kind, agent, target = own["command_kind"][i], own["command_agent"][i], targets[i]
             due = live & (command_tick[i] == tick) & (state[i] < 0)
             usable = due
@@ -644,39 +747,33 @@ class JaxExplosives(ExplosiveSettings):
                 launch_origin = launch_origin.at[i].set(jnp.where(fires, eye, launch_origin[i]))
                 launch_armed = launch_armed.at[i].set(jnp.where(fires, armed, launch_armed[i]))
                 launch_speed = launch_speed.at[i].set(jnp.where(fires, speed, launch_speed[i]))
-            blast_tick = blast_tick.at[i].set(jnp.where(lands, fuse_at, blast_tick[i]))
+            blast_tick = blast_tick.at[i].set(jnp.where(lands, jnp.maximum(fuse_at, tick + 1), blast_tick[i]))
 
             off = live & (state[i] == PENDING) & (blast_tick[i] == tick)
             state = state.at[i].set(jnp.where(off, GONE_OFF, state[i]))
-            at_holder = off & local[i] if local is not None else jnp.zeros_like(off)
-            aimed_at = self._centers[target]
-            if players:
-                assert land_point is not None
-                aimed_at = jnp.where(thrown, land_point[i], aimed_at)
-            centre = jnp.where(at_holder, positions[agent], aimed_at)
+            centre = spots[i]
             blasts = off & blasting(jnp, kind, self._radius)
             if launcher:
-                rocket = kind == LAUNCHER
-                centre = jnp.where(rocket, launch_point[i], centre)
-                dud = off & rocket & ~launch_armed[i]
+                dud = off & (kind == LAUNCHER) & ~launch_armed[i]
                 blasts = blasts & ~dud
                 off = off & ~dud
                 # A dud does no damage to a player it hits (measured).
                 dud_killed, dud_taken = jnp.zeros_like(alive), jnp.zeros_like(health)
             else:
                 dud_killed, dud_taken = jnp.zeros_like(alive), jnp.zeros_like(health)
-            falloff = jnp.linalg.norm(positions - centre, axis=-1) / jnp.maximum(self._radius[kind], 1.0)
+            away = jnp.linalg.norm(eyes - centre - jnp.asarray([0.0, 0.0, BLAST_RISE]), axis=-1)
+            falloff = away / jnp.maximum(self._radius[kind], 1.0)
             factor = self._damage_factor(agent, in_spawn)
-            strength = jnp.maximum(self._damage[kind] * (1.0 - falloff), 0.0) * factor
-            reach = self._blast[kind, jnp.where(at_holder, area[agent], target)]
-            struck = blasts & reach[area] & alive
+            strength = jnp.maximum(self._damage[kind] * (1.0 - falloff), 0.0) * factor * shares[i]
+            struck = blasts & (shares[i] > 0.0) & (falloff < 1.0) & alive
             if damage is not None:
                 # What the blast took: a death takes only the health the victim had left.
                 damage = damage.at[i].set(jnp.where(struck, jnp.minimum(strength, health), dud_taken))
             health = jnp.where(struck, jnp.maximum(health - strength, 0.0), health)
             blast_from = jnp.where(struck[:, None], centre, blast_from)
             blast_hit_tick = jnp.where(struck, tick, blast_hit_tick)
-            blast_strike_tick = jnp.where(struck, tick, blast_strike_tick)
+            burns = (kind == FIRE) | (kind == INCENDIARY)
+            blast_rise = blast_rise + jnp.where(struck & ~burns, SUPPRESSION_RISE, 0.0)
             killed = struck & (health <= 0.0)
             kills = kills + killed.sum().astype(jnp.int32)
             if victims is not None:
@@ -684,10 +781,21 @@ class JaxExplosives(ExplosiveSettings):
             alive = alive & ~killed
             if fire["fire_start"] is not None:
                 assert fire["fire_center"] is not None
-                starts = off & ((kind == FIRE) | (kind == INCENDIARY))
-                source = jnp.where(at_holder, area[agent], target)
+                # The first hit of a fire grenade is burn damage too, so it sets a player alight.
+                ignited = ignited + (struck & burns & (strength > 0.0))
                 hurt, damaged, nearest, hits = self._burn(
-                    fire, i, starts, centre, kind, source, live, tick, positions, area, alive, factor
+                    fire,
+                    i,
+                    off & burns,
+                    centre,
+                    kind,
+                    sources[i],
+                    fire_due[i],
+                    tick,
+                    eyes,
+                    fire_shares[i],
+                    alive,
+                    factor,
                 )
                 health = jnp.where(hurt, jnp.maximum(health - damaged, 0.0), health)
                 # A burn hurts like a blast does: the hit direction points at the nearest fire that reached the victim.
@@ -703,10 +811,10 @@ class JaxExplosives(ExplosiveSettings):
                 hit = jnp.where(off & (kind == LAUNCHER) & self._attacks[agent], target, hit)
             if flash:
                 flashes = off & (kind == FLASH)
-                source = jnp.where(at_holder, area[agent], target)
-                sees = (self._sight[source][area] | (area == source)) & alive
-                eyes = positions + jnp.asarray([0.0, 0.0, EYE_HEIGHT], jnp.float32)
+                sees = (shares[i] > 0.0) & alive
                 after = flash_blinds(jnp, eyes, yaw, centre, sees, tick=tick, blind=blind)
+                rise = flash_rise(jnp, eyes, yaw, centre, sees)
+                blast_rise = blast_rise + jnp.where(flashes, rise, 0.0)
                 blind = (
                     jnp.where(flashes, after[0], blind[0]),
                     jnp.where(flashes, after[1], blind[1]),
@@ -717,7 +825,7 @@ class JaxExplosives(ExplosiveSettings):
                 smoke_center = smoke_center.at[i].set(jnp.where(smokes, centre, smoke_center[i]))
                 smoke_until = smoke_until.at[i].set(jnp.where(smokes, tick + self._smoke_ticks + 1, smoke_until[i]))
         flames = core.get("flame_until")
-        if flames is not None:
+        if flames is not None and self.features.player_burn:
             health, alive, flames = self._burn_players(
                 flames, core["prone"], ignited, health, alive, positions, live, tick
             )
@@ -725,8 +833,9 @@ class JaxExplosives(ExplosiveSettings):
         if flames is not None:
             core["flame_until"] = flames
         core["blast_from"], core["blast_hit_tick"] = blast_from, blast_hit_tick
-        core["blast_strike_tick"] = blast_strike_tick
         core["hands_free_at"] = hands_free_at
+        core["blast_strike_tick"] = jnp.where(blast_rise > 0.0, tick, core["blast_strike_tick"])
+        core["blast_rise"] = jnp.where(blast_rise > 0.0, blast_rise, core["blast_rise"])
         if flash:
             core["view_yaw"], core["view_from"] = yaw, positions
             core["blind_peak"], core["blind_from"], core["blind_ticks"] = blind
@@ -772,11 +881,12 @@ class JaxExplosives(ExplosiveSettings):
 
 
 def blasting(xp: Any, kind: Any, radius: Any) -> Any:
-    """Which grenade kinds go off as a blast: not smoke, fire or incendiary (fire burns instead), and with a radius.
+    """Which kinds do damage when they go off: not smoke and not a flash, and only with a radius. A fire kind does its
+    first hit so, and then burns.
     `xp` is `numpy` or `jax.numpy`; `radius` is the table of the radius of each kind (a kind past its end has the
     last one's, as a device array reads it)."""
     reach = radius[xp.minimum(kind, radius.shape[0] - 1)]
-    return (kind != SMOKE) & (kind != FIRE) & (kind != INCENDIARY) & (reach > 0)
+    return (kind != SMOKE) & (kind != FLASH) & (reach > 0)
 
 
 __all__ = ["JaxExplosives", "blasting"]

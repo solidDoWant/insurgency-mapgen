@@ -9,7 +9,8 @@ theater text is held. The theater has no smoke duration and no launcher range, s
 
 - blast exposure, one matrix for each blast radius: a blast in area i reaches area j when their centres are at
   most the radius apart and the areas see each other (the map's ray visibility when it holds one, else the nav's
-  visibility). An area always reaches itself. The wall-penetration radius is not used.
+  visibility). An area always reaches itself. Only a world without
+  a hull field reads it: with one, a line goes to each player (`mapgen.sim.jaxexplosives`).
 - throw reachability: a grenade thrown by a player in area i, at the throw speed, lands in area j when a lob that
   reaches the centre of j (the low or the high arc) is within range and clear of the collision mesh. The grenade
   starts `START_FORWARD` units from the eye along the aim. Each arc is cast as `ARC_SEGMENTS` rays, after one ray

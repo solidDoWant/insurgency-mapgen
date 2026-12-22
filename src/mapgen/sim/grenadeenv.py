@@ -93,14 +93,14 @@ class GrenadeEnvError(ValueError):
     """A configuration the throw environment cannot run."""
 
 
-def _facts() -> tuple[tuple[float, ...], float, float, float]:
+def _facts() -> tuple[tuple[float, ...], float, float, float, float]:
     facts = explosive_facts()
     fuses = tuple(facts[entity]["fuse"].value for entity in ENTITIES.values())
     frag = facts[ENTITIES["frag"]]
-    return fuses, frag["radius"].value, frag["damage"].value, throw_speed().value
+    return fuses, frag["radius"].value, frag["damage"].value, frag["penetration_radius"].value, throw_speed().value
 
 
-ALL_FUSES, SCORE_RADIUS, FRAG_DAMAGE, THROW_SPEED = _facts()
+ALL_FUSES, SCORE_RADIUS, FRAG_DAMAGE, FRAG_PENETRATION, THROW_SPEED = _facts()
 # The gravity each of `ENTITIES` falls at.
 GRAVITIES: Final = tuple(fall_gravity(explosive_facts()[entity]) for entity in ENTITIES.values())
 # The fuses of the kinds the stage throws (`GRENADES`).
@@ -109,11 +109,11 @@ FUSES: Final = ALL_FUSES[: len(GRENADES)]
 # fuses, so a theater that gives another explosive no fuse makes it an impact explosive too.
 IMPACT: Final = tuple(fuse <= 0.0 for fuse in ALL_FUSES)
 
-# A throw succeeds when the grenade goes off this near the target point (units): the farthest a frag still deals
-# `FULL_HEALTH`. The blast falls off linearly from its theater damage at the blast to 0 at its theater radius
-# (`grenade_m67` `detonatedamage` 160, `detonatedamageradius` 750; the same falloff as `SCORE_RADIUS`), so a target
-# at `radius * (1 - FULL_HEALTH / damage)` = 281.25 units takes exactly 100 damage. The falloff shape is the
-# simulator's model, not an engine measurement.
+# The farthest a frag still deals `FULL_HEALTH` in the open. The blast falls off linearly from its theater damage to 0
+# at its theater radius (`grenade_m67` `detonatedamage` 160, `detonatedamageradius` 750), the engine's own rule
+# (`CINSRules::RadiusDamage`), so an eye at `radius * (1 - FULL_HEALTH / damage)` = 281.25 units takes exactly 100. A
+# frag throw succeeds when it kills a player who stands at the target (`blast_share`), a smoke throw when it goes off
+# this near the target point.
 SUCCESS_RADIUS: Final = SCORE_RADIUS * (1.0 - FULL_HEALTH / FRAG_DAMAGE)
 
 
@@ -147,7 +147,7 @@ class Outcome(NamedTuple):
     success: Any
     dwell: Any  # seconds on the ground before the blast
     blast_time: Any  # seconds from the release to the blast
-    reward: Any
+    reward: Any  # the share of the blast's damage that reaches the target; a smoke's nearness on the same scale
 
 
 Policy = Callable[[Episode, int], Action]
@@ -443,9 +443,44 @@ def throw(ep: Episode, action: Action, config: Level0Config) -> Outcome:
     dwell = np.maximum(blast_time - flown.air, 0.0)
     # The target moves off a grenade on the ground once it has lain for the reaction time: it runs straight away
     # from it, so the blast reaches the point the target left.
-    error = np.linalg.norm(blast - ep.target, axis=1) + RUN_SPEED * np.maximum(dwell - REACTION_SECONDS, 0.0)
-    damage = np.maximum(1.0 - error / SCORE_RADIUS, 0.0)
-    return Outcome(error, error <= SUCCESS_RADIUS, dwell, blast_time, damage)
+    ran = RUN_SPEED * np.maximum(dwell - REACTION_SECONDS, 0.0)
+    error = np.linalg.norm(blast - ep.target, axis=1) + ran
+    # A smoke does no damage: it scores by where the cloud is.
+    share = np.maximum(1.0 - error / SCORE_RADIUS, 0.0)
+    near = error <= SUCCESS_RADIUS
+    frag = np.asarray(ep.grenade) == GRENADES.index("frag")
+    if frag.any():
+        hurt = blast_share(ep, blast, ran, _meshes(config))
+        share, near = np.where(frag, hurt, share), np.where(frag, hurt * FRAG_DAMAGE >= FULL_HEALTH, near)
+    return Outcome(error, near, dwell, blast_time, share)
+
+
+def blast_share(ep: Episode, blast: Floats, ran: Any, meshes: Mapping[Any, CollisionMesh]) -> Floats:
+    """The share of a frag's damage that a player standing at the target takes from a blast at `blast`, after it ran
+    `ran` units away from it: the rule of `mapgen.sim.jaxexplosives` on the map's own mesh. The distance goes from
+    1 unit above the blast to the eye, and a wall that the line enters past the penetration radius stops it all. The
+    cover is that of the place the target left."""
+    start = blast + np.array([0.0, 0.0, 1.0])
+    eye = np.asarray(ep.target, np.float64) + np.array([0.0, 0.0, EYE_HEIGHT - LAND_HEIGHT])
+    line = eye - start
+    length = np.linalg.norm(line, axis=1)
+    flat = np.linalg.norm(line[:, :2], axis=1) + ran
+    share = np.maximum(1.0 - np.hypot(flat, line[:, 2]) / SCORE_RADIUS, 0.0)
+    # The part of the line that a wall blocks starts past the penetration radius, and past a wall it is inside of there.
+    steps = FRAG_PENETRATION + 4.0 * np.arange(math.ceil((SCORE_RADIUS - FRAG_PENETRATION) / 4.0) + 1)
+    keys = np.asarray(ep.map_id)
+    for key in sorted(set(keys.tolist())):
+        rows = np.flatnonzero((keys == key) & (share > 0.0) & (length > FRAG_PENETRATION))
+        if not len(rows):
+            continue
+        way = line[rows] / length[rows, None]
+        begin = start[rows] + way * FRAG_PENETRATION
+        for i in np.flatnonzero(meshes[key].inside_solid(begin)):
+            along = steps[steps < length[rows[i]]]
+            free = np.flatnonzero(~meshes[key].inside_solid(start[rows[i]] + way[i] * along[:, None]))
+            begin[i] = start[rows[i]] + way[i] * along[free[0]] if len(free) else eye[rows[i]]
+        share[rows] *= meshes[key].visible_many(np.stack([begin, eye[rows]], axis=1))
+    return np.asarray(share)
 
 
 def landing_time(ep: Episode, action: Action) -> Any:
