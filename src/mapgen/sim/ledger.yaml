@@ -1263,7 +1263,7 @@ rows:
     value: "Static read of `CINSPlayer::TraceAttack` and `OnDamagedByExplosion`: 0.1 degrees per damage point for chest and stomach (at most 4), 0.5 for the head (at most 12), 0.2 for a blast (at most 4), nothing for arms and legs. A hit sets the angle, it does not add. The decay is exp(-11 t) (`view_punch_decay`). Only the view that a level 0 reads moves. Its bullets keep its aim, as measured for a puppet on #3585. With several hits in one step the strongest counts (the game keeps the last one). Not played: the roll of a head hit (no input has a roll), and the bullets of a stock bot, which do follow the angle. The first hit of a fire grenade is burn damage, so it does not throw the view."
     implemented_at: [mapgen.sim.viewpunch.hit_pitch]
     engine_check: tests/sim/test_viewpunch.py::test_a_bullet_throws_the_view_up_by_its_damage_and_the_place_it_hits
-    parity_case: unguarded
+    parity_case: hit_kick
     used_by: [level0, level1]
     owner: "#4505"
   - id: w11.magazines

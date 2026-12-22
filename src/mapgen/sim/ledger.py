@@ -56,7 +56,6 @@ OPEN_CASES: Final = frozenset(
         "explosives.direct_hit",
         "explosives.fire_out",
         "kill.credit",
-        "view.hit_kick",
         "w12.ammo_count_noise",
         "w39.bullet_friendly_fire",
         "w55.launcher_order",

@@ -10,14 +10,100 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import fireperception, level0env, level0loadout, level1env, level1glances, level2env
+from mapgen.sim.jaxmotor import idle_intents
 from mapgen.sim.settings import SETTING_RANGES, GameSettings
 from tests.sim import parity_puppets as puppets
 from tests.sim import parity_squads as squads
 from tests.sim import parity_world as world
 from tests.sim.parity_squads import FOE, MATE, THROWER
-from tests.sim.parity_world import SPACING, Point
+from tests.sim.parity_world import FLOOR_START, SPACING, TICK, Point, level1_env, move_to_area, nearest_area, yard
 
 Samples = np.ndarray[Any, Any]
+
+
+# What the learner of a kick case goes through, by step and world: the degrees between the view it sees and its aim, and
+# the health that a round took from it.
+Kicks = tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]
+KICK_TICKS = 40
+# The share of its damage that a round takes in a kick case. The kick of a full round of a rifle is always at its cap,
+# so it does not show how the kick grows with the damage.
+WEAK_ROUND = 0.1
+
+
+def _kicks_seen_level0() -> Kicks:
+    """A standing learner of level 0 that its target shoots."""
+    config = level0env.Level0Config(
+        batch=32, episode_seconds=KICK_TICKS * TICK + 2.0, map_seeds=2, guns="full", falling=True, target_fires=True
+    )
+    state, _ = level0env.reset(jax.random.key(3), config)
+    # A round takes a tenth of its health, so the learner lives through more of them.
+    state = state._replace(bot_scale=jnp.full_like(state.bot_scale, 0.1))
+    model = state.target_hit_model
+    state = state._replace(target_hit_model=model._replace(damages=WEAK_ROUND * model.damages))
+    stepper, seen, lost = jax.jit(level0env.step), [], []
+    for _ in range(KICK_TICKS):
+        result = stepper(state, idle_intents(config.batch))
+        state = result.state
+        seen.append(np.asarray(result.observation.pitch) - np.asarray(state.motors.pitch)[:, 0])
+        lost.append(np.asarray(result.info.taken))
+    hurt = np.asarray(lost)
+    # Not the round that kills: it takes only what is left.
+    return np.asarray(seen), 10.0 * np.where(hurt.cumsum(axis=0) < 99.0, hurt, 0.0)
+
+
+def _reads_view(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
+    """A level 0 that stands and never turns, with the pitch that it sees as its carry."""
+    from mapgen.sim.level0order import to_intents  # noqa: PLC0415
+
+    del params, carry
+    still = to_intents(order)._replace(view_change=jnp.zeros(2, jnp.float32), fire=jnp.bool_(False))
+    return still, own.view[1]
+
+
+def _kicks_seen_level1() -> Kicks:
+    """A standing learner of level 1's world that its opponent shoots."""
+    source, rounds = yard(sees=True), 32
+    env = level1_env(source, FLOOR_START, _reads_view, carry=np.float32(0.0), rounds=rounds, opponents="shooting")
+    bullets = env._engagement._bullets
+    assert bullets is not None
+    bullets.damages = WEAK_ROUND * bullets.damages
+    stay = move_to_area(env, nearest_area(source, FLOOR_START))
+    places = np.asarray(env.batch.state["positions"]).copy()
+    places[:, 1] = (FLOOR_START[0] + 2 * SPACING, 0.0, 0.0)
+    seen, lost = [], []
+    for _ in range(KICK_TICKS):
+        env.batch.state["positions"] = places.copy()
+        env.batch.state["shot_from"] = places.copy()
+        health = np.asarray(env.batch.state["health"]).copy()
+        health[:, 0] = UNHURT
+        env.batch.state["health"] = health
+        env.step(stay)
+        hook, own = env._level0_hook, env.batch.hook_state[0]
+        assert hook is not None
+        net = jax.tree_util.tree_unflatten(hook._tree, [own[n] for n in hook._names])["carry"].net
+        # The view that the bot sees in a step holds the hits of the step before it.
+        seen.append(np.asarray(net)[:, 0] - np.asarray(env.batch.state["view"])[:, 0, 1])
+        lost.append(UNHURT - np.asarray(env.batch.state["health"])[:, 0])
+    return np.asarray(seen)[1:], np.asarray(lost)[:-1]
+
+
+UNHURT = 1000.0
+
+
+def hit_kick(level: str) -> float:
+    """How far a round throws the view of the learner it hits: the degrees for each 10 points of damage of a round in
+    the body, and the share that is left one step later (a hundredth of the result)."""
+    seen, lost = _kicks_seen_level0() if level == "level0" else _kicks_seen_level1()
+    before = np.concatenate([np.zeros_like(seen[:1]), seen[:-1]])
+    # A round that finds the view at rest and does not throw it as far as a round can.
+    fresh = (lost > 0.0) & (before < 0.01) & (seen > 0.01) & (np.abs(seen - 4.0) > 0.01) & (np.abs(seen - 12.0) > 0.01)
+    assert fresh.any(), "no round hits the learner"
+    alone = fresh[:-1] & (lost[1:] == 0.0)
+    assert alone.any(), "a round follows each hit at once"
+    left = np.median((seen[1:] / np.maximum(seen[:-1], 0.01))[alone])
+    # Most rounds hit the body. The median leaves out the head, and the steps in which two rounds hit: they take the
+    # health of both and throw the view as the stronger one does.
+    return float(np.median(10.0 * seen[fresh] / lost[fresh]) + left / 100.0)
 
 
 def _perceived(level: str, field: str, state: dict[str, Any], of: Any) -> np.ndarray[Any, Any]:
@@ -151,11 +237,13 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "armour_misread": (armour_misread, None),
     "tracking_lag": (tracking_lag, 0.005),
     "bipod": (puppets.gunners, None),
+    "hit_kick": (hit_kick, 2e-4),
     "settings_drawn": (settings_drawn, None),
 }
 NO_LEVEL_0: tuple[str, ...] = ("silencer", "seen_impacts", "settings_drawn")
 NO_LEVEL_2: dict[str, str] = {
     "bipod": "its bots get no order to put a bipod down",
     "tracking_lag": "its bots get no order that names an enemy to follow",
+    "hit_kick": "none of its bots reads its own view",
     "armour_misread": "none of its bots reads the armour class of an enemy",
 }
