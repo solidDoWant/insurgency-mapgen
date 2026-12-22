@@ -134,24 +134,30 @@ EDGE, HOLE, BOTTOM = 200.0, 100.0, -200.0
 
 @functools.cache
 def gap_yard(room: float = EDGE) -> RegionSource:
-    """Two floors with a hole between them. The near one is `room` units deep. The enemy stands behind a wall."""
+    """Two floors with a hole between them. The near one is `room` units deep. The enemy stands behind a wall, with a
+    way round it to the far floor."""
 
-    def area(i: int, x0: float, x1: float, y0: float) -> SimArea:
-        corners = ((x0, y0, 0.0), (x1, y0, 0.0), (x1, y0 + 200.0, 0.0), (x0, y0 + 200.0, 0.0))
-        return SimArea(i, ((x0 + x1) / 2, y0 + 100.0, 0.0), 0, corners, None)
+    def area(i: int, x0: float, x1: float, y0: float, y1: float) -> SimArea:
+        corners = ((x0, y0, 0.0), (x1, y0, 0.0), (x1, y1, 0.0), (x0, y1, 0.0))
+        return SimArea(i, ((x0 + x1) / 2, (y0 + y1) / 2, 0.0), 0, corners, None)
 
     far = EDGE + HOLE
-    areas = (area(0, EDGE - room, EDGE, 0.0), area(1, far, far + 200.0, 0.0), area(2, far, far + 200.0, 400.0))
-    edges = tuple(SimEdge(a, b, 250.0, 1.5, "walk") for a, b in ((0, 1), (1, 0), (1, 2), (2, 1)))
+    areas = (
+        area(0, EDGE - room, EDGE, 0.0, 200.0),
+        area(1, far, far + 200.0, 0.0, 200.0),
+        area(2, far + 200.0, far + 400.0, 0.0, 600.0),
+        area(3, far, far + 200.0, 400.0, 600.0),
+    )
+    edges = tuple(SimEdge(a, b, 250.0, 1.5, "walk") for a, b in ((0, 1), (1, 0), (1, 2), (2, 1), (2, 3), (3, 2)))
     boxes = [
         (EDGE - room, 0.0, -300.0, EDGE, 200.0, 0.0),
         (EDGE, 0.0, BOTTOM - 20.0, far, 200.0, BOTTOM),
         (far, 0.0, -300.0, 700.0, 700.0, 0.0),
-        (0.0, 300.0, -300.0, 700.0, 308.0, 200.0),
+        (0.0, 300.0, -300.0, far + 200.0, 308.0, 200.0),
     ]
     mesh = world._box_mesh(boxes)
-    seen = visibility_matrix([0, 1, 2], {a: [a] for a in range(3)})
-    sim = SimMap("gap_yard", None, areas, edges, seen, ())
+    seen = visibility_matrix(list(range(4)), {a: [a] for a in range(4)})
+    sim = SimMap("gap_yard", None, areas, edges, seen, (), ray_visibility=seen)
     return RegionSource(with_jump_links(with_hull_links(sim, mesh), mesh), mesh)
 
 
