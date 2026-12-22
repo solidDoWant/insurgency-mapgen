@@ -192,7 +192,7 @@ DAZZLED = {"position_noise": {**EXACT, "glare": {"range": 1e9, "lit": [3]}}}
 
 # The settings of the file, what to read in play, the reading without them and the reading with them.
 EFFECTS: dict[str, tuple[dict[str, Any], Callable[[Level1Config], Any], Any, Any]] = {
-    "health_noise": ({"health_noise": {}}, _feels_the_flash, False, True),
+    "health_noise": ({"health_noise": None}, _feels_the_flash, True, False),
     "position_noise": ({"position_noise": {"near": 50.0}}, lambda c: _enemy_error(c) > 5.0, False, True),
     "concealment": (SMOKED, functools.partial(_sees_beside, smoke=True), True, False),
     "darkness": (DARK, _sees_beside, True, False),

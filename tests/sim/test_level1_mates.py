@@ -142,6 +142,13 @@ def test_the_map_shows_the_squad_or_the_whole_team(shows: Any) -> None:
     assert (mates.tick[:, 0, SQUAD_SIZE] >= 0).all() == (shows == "team")
 
 
+def test_the_map_shows_the_whole_team_by_default() -> None:
+    """The game's map draws every living teammate; the squad changes only the colour."""
+    mates = _places(TeamSkills(map_period=PERIOD, map_look=LOOK), team=np.full(SQUAD_SIZE + 1, 2))
+    _reads(mates, 200)
+    assert (mates.tick[:, 0, 1:] >= 0).all()
+
+
 def test_the_area_rows_mark_where_the_bot_knows_its_teammates_to_be() -> None:
     env = _env(1, area_rows=6)
     centers = np.asarray([a.center for a in env.sim_map.areas], np.float32)

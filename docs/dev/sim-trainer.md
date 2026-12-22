@@ -619,7 +619,7 @@ The run folder holds `metrics.jsonl` (one line per PPO update, `phase` `ppo`) an
 Four keys of the `level1:` mapping set what a bot perceives (`mapgen.sim.perceptionsettings`):
 
 - `position_noise` (off by default) is a mapping with the fields of `PositionNoise`. Its keys `concealment`, `darkness` and `glare` are mappings with the fields of the class of that name. Each of the three is off until it is set.
-- `health_noise` (off by default) is a mapping with the fields of `HealthNoise`. With it on, a bot reads the hit flash, and a gunfire hit has a direction.
+- `health_noise` (on by default) is a mapping with the fields of `HealthNoise`. With it on, a bot reads the hit flash. `null` turns the flash off. The direction of a hit shows either way.
 - `voice_lines` (`false` by default) is `true` or `false`. It needs `live_grenades: true`.
 - `team_skills` is a mapping with the fields of `TeamSkills`. It is always in play. A field that you do not set keeps its default.
 

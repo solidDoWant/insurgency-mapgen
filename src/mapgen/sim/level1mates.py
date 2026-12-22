@@ -8,7 +8,7 @@ A bot never reads a teammate's raw position. Three channels bring one, and the n
 * **Tactical map**: a player can look up where the living teammates are now, also out of sight. A look takes
   `TeamSkills.map_look` seconds and gives the places at its end. Every `TeamSkills.map_period` seconds a player looks,
   and only while it sees no enemy: an enemy that comes into sight ends the look with nothing read. The map gives no
-  velocity. `TeamSkills.map_shows` says whether it shows the whole team or only the own squad.
+  velocity. It shows the whole team, as in the game (`TeamSkills.map_shows`).
 
 Between two readings the last known place stays, with its age. All arrays are numpy, R rounds x P players (both teams).
 """

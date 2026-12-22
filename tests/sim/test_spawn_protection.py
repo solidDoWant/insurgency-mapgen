@@ -82,7 +82,8 @@ def _hurt(batch: JaxBatch, *, spawned_ago: float, victim: int = SECURITY, fires_
 
 
 def test_a_shot_hurts_only_after_the_thirty_seconds() -> None:
-    assert not _hurt(_batch(), spawned_ago=10.0)
+    # `_hurt` plays 3 s: here to 29 s after the spawn, and from 31 s on.
+    assert not _hurt(_batch(), spawned_ago=26.0)
     assert _hurt(_batch(), spawned_ago=31.0)
 
 
