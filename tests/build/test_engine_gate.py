@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import random
 import re
 import subprocess
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml  # type: ignore[import-untyped]
 
 from mapgen.build import engine_gate
 from mapgen.build.engine_check import AIM_RANGE_DISTANCES, AIM_RANGE_SEED, aim_range_document, draw_aim_offsets
@@ -221,6 +223,32 @@ def test_the_stage_runs_for_every_file_the_gate_sends_or_reads() -> None:
 )
 def test_the_stage_does_not_run_for_other_files(path: str) -> None:
     assert not _triggers(path)
+
+
+def _pipeline_tasks() -> dict[str, dict[str, Any]]:
+    run = yaml.safe_load((REPO / ".tekton" / "engine-check.yaml").read_text())
+    return {task["name"]: task for task in run["spec"]["pipelineSpec"]["tasks"]}
+
+
+@pytest.mark.parametrize("code", [0, 1, 3])
+def test_the_gate_task_saves_the_exit_code_and_does_not_fail_with_it(tmp_path: Path, code: int) -> None:
+    fake = tmp_path / "python3"
+    fake.write_text(f"#!/bin/sh\nexit {code}\n")
+    fake.chmod(0o755)
+    result = tmp_path / "exit-code"
+    script = _pipeline_tasks()["run-gate"]["taskSpec"]["steps"][0]["script"]
+    script = script.replace("$(results.exit-code.path)", str(result))
+    env = os.environ | {"PATH": f"{tmp_path}:{os.environ['PATH']}", "SENDER": "somebody"}
+    assert subprocess.run(["sh", "-c", script], env=env, check=False).returncode == 0
+    assert result.read_text() == str(code)
+
+
+def test_a_gate_that_did_not_pass_fails_the_engine_check_task() -> None:
+    task = _pipeline_tasks()["engine-check"]
+    saved = "$(tasks.run-gate.results.exit-code)"
+    assert task["when"] == [{"input": saved, "operator": "notin", "values": ["0"]}]
+    script = task["taskSpec"]["steps"][0]["script"]
+    assert subprocess.run(["sh", "-c", script], env=os.environ | {"EXIT_CODE": "1"}, check=False).returncode == 1
 
 
 def test_the_gate_imports_only_what_its_stage_triggers_on() -> None:

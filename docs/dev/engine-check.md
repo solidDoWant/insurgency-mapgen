@@ -185,6 +185,8 @@ The stage runs `python -m mapgen.build.engine_gate` in a plain Python image. Onl
 
 The check runs on the build service, not on the CI VMs. It takes about 5 minutes. The stage runs at the same time as the other CI stages, so it adds about that time to a pull request that starts it. The owner's limit is 8 minutes.
 
+The run has three tasks. `clone` gets the branch. `run-gate` runs the gate and saves its exit code, but does not fail with it. If that code is not 0, `engine-check` starts and fails. The log of the gate is in `run-gate`. GitHub shows only which task failed, so this split tells a failed check from a pod that the cluster stopped. If `run-gate` or `clone` fails, the scheduler runs the check again once ([`ci-guard.md`](ci-guard.md), "A deleted pod").
+
 The gate exits with one of these codes:
 
 - 0: the check passed. It is also 0 when the wait ended on a build that had left the queue but was not finished (it is still `running`). The gate then prints `gate timeout: BUILD ID still running after N s (neutral)` and does not read the results, so that run proves nothing either way. Pipelines-as-Code can report a Pipeline only as a success or a failure, so the stage passes and this line is the record. A slow worker start does not send the pull request back to its worker. A build that finishes `failed` still exits 1.
