@@ -4,6 +4,8 @@ Each case also has to notice a level that breaks its rule."""
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from mapgen.sim import kit_table, live_classes
@@ -32,8 +34,8 @@ def other_level_2(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
 
 
 def test_a_level_2_without_the_limit_of_supply_points_is_noticed(other_level_2: pytest.MonkeyPatch) -> None:
-    plan = kit_table.plan
-    other_level_2.setattr(kit_table, "plan", lambda *args, **kw: plan(*args, **{**kw, "budget": 120}))
+    plan: Any = kit_table.plan
+    other_level_2.setattr(kit_table, "plan", lambda *args, **kw: plan(*args, **(kw | {"budget": 120})))
     with pytest.raises(AssertionError, match="level2 deals a kit for"):
         guard.check("kit_supply_points", "level2")
 
