@@ -21,11 +21,20 @@ EXACT = TeamSkills(callout_chance=1.0, callout_delay=0.5, callout_jitter=0.0)
 _APART = 45  # ticks from one scripted sighting to the next: more than the longest delay and the sighting
 
 
-def _called(env: Level1Env, lo: int, hi: int) -> np.ndarray:
-    """Make learner 0's sighting true in the snapshots from `lo` to `hi` ticks ago only; return what learner 1 hears."""
-    now = int(env.batch.tick)
-    for snapshot in env._history:
-        snapshot.sees[:, 0] = lo <= now - snapshot.tick <= hi
+def _called(skills: TeamSkills, after: int) -> np.ndarray:
+    """Make learner 0 see an enemy for one tick only; return what learner 1 hears of it `after` ticks later."""
+    env = _env(MANY, team_skills=skills)
+    seen_at = 10
+    speaker = int(np.flatnonzero(env.batch.team == LEARNER_TEAM)[0])
+
+    def sighted(last_seen: np.ndarray, team: np.ndarray, tick: int) -> np.ndarray:
+        sees = np.zeros(last_seen.shape[:2], bool)
+        sees[:, speaker] = tick == seen_at
+        return sees
+
+    env._sighted = sighted  # type: ignore[method-assign]
+    while int(env.batch.tick) < seen_at + after:
+        env.step(None)
     return np.asarray(env.observation().ally_sees_enemy)[:, 1, 0]
 
 
@@ -85,26 +94,23 @@ def test_every_sighting_is_told_within_three_seconds_when_the_call_is_certain() 
 def test_with_a_certain_call_and_no_jitter_a_sighting_arrives_after_exactly_the_delay() -> None:
     skills = TeamSkills(callout_chance=1.0, callout_delay=1.5, callout_jitter=0.0)
     assert _heard_after(skills, lasting=1) == [[15]] * 48
+    # Still in sight when its first call arrives: the new calls do not replace the ones that arrive now.
+    assert _heard_after(skills, lasting=20) == [list(range(15, 35))] * 48
 
 
 def test_a_sighting_that_is_never_called_out_reaches_nobody() -> None:
-    env = _played(TeamSkills(callout_chance=0.0))
-    delay = round(KNOB_BY_NAME["team.callout_delay"].default / 0.1)
-    assert not _called(env, delay, delay).any()
+    assert not any(_heard_after(TeamSkills(callout_chance=0.0), lasting=10))
 
 
 def test_a_longer_callout_delay_holds_the_sighting_back() -> None:
-    env = _played(replace(EXACT, callout_delay=1.5))
-    assert not _called(env, 5, 5).any()
-    assert _called(env, 15, 15).all()
+    assert _called(EXACT, 5).all()
+    assert not _called(replace(EXACT, callout_delay=1.5), 5).any()
+    assert _called(replace(EXACT, callout_delay=1.5), 15).all()
 
 
 def test_a_callout_jitter_spreads_the_delay_between_rounds() -> None:
-    steady = _played(replace(EXACT, callout_delay=1.5))
-    jittered = _played(replace(EXACT, callout_delay=1.5, callout_jitter=1.5))
-    assert _called(steady, 15, 15).all()
-    got = _called(jittered, 15, 15)
-    assert not got.all()
+    assert _called(replace(EXACT, callout_delay=1.5), 15).all()
+    assert not _called(replace(EXACT, callout_delay=1.5, callout_jitter=1.5), 15).all()
 
 
 def _mark_error(sigma: float) -> float:
