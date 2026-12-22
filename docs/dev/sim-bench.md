@@ -2,13 +2,13 @@
 
 For: developers of the simulator and the operator who runs the GPU half.
 
-`mapgen sim bench` times the JAX simulator on one scenario. The code is `mapgen.sim.bench`, `mapgen.sim.workload` and `mapgen.sim.jaxcore`. The spike said go, so JAX is the default backend. The JAX core is described in [the simulator core](sim-core.md#the-jax-core).
+`mapgen sim bench` times the JAX simulator on one scenario. The code is `mapgen.sim.bench`, `mapgen.sim.workload` and `mapgen.sim.jaxcore`. The JAX core is described in [the simulator core](sim-core.md#the-jax-core).
 
 ## The scenario
 
-The bench plays rounds of one simulator map. Attackers walk to the objective of the active stage by the quickest path and wait there. Defenders stand where they spawn. By default each side has 6 agents with rifles. Each objective gets 900 game seconds: the round clock resets at each capture. Sight is the ray matrix of the map, with no ray refinement. Counterattacks, `bm2_respawn` and the lives respawn mode are not ported, so a scenario refuses settings that turn them on. The JAX port includes movement, sight, the engagement model, captures, caches, stages and waves.
+The bench plays rounds of one simulator map. Attackers walk to the objective of the active stage by the quickest path and wait there. Defenders stand where they spawn. By default each side has 6 agents with rifles. Each objective gets 900 game seconds: the round clock resets at each capture. Sight is the ray matrix of the map, with no ray refinement. Counterattacks, `bm2_respawn` and the lives respawn mode are not in this benchmark core, so a scenario refuses settings that turn them on. The core includes movement, sight, the engagement model, captures, caches, stages and waves.
 
-The JAX port uses 32-bit floats and its own random streams. It agrees with NumPy in distribution (objectives per round, seconds per objective), not byte for byte. The same seed gives the same bytes on the same backend and device. A round depends on the seed and its index only, not on the batch size.
+The core uses 32-bit floats. The same seed gives the same bytes on the same backend and device. A round depends on the seed and its index only, not on the batch size.
 
 ## Commands
 

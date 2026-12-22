@@ -3,7 +3,7 @@
 The simulator map holds every door and every glass or thin breakable of the map
 (`SimMap.doors`), each with its box, its state and the nav connections whose
 centre-to-centre line crosses the box. `apply_doors` turns them into a map the
-simulator plays unchanged: both backends read edges and sight matrices, so the
+simulator plays unchanged: the core reads edges and sight matrices, so the
 per-tick code does not know about doors.
 
 - A closed door blocks sight: the nav and ray matrices lose every area pair

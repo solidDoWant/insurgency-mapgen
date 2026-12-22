@@ -40,7 +40,7 @@ A stage has up to `max_routes` routes from the attackers' spawn areas to the obj
 
 ## Defenders
 
-A defender picks one hold position: a nav area within `hold_radius` of the objective. It walks there. Every `rotate_seconds` (with a random jitter of half to one and a half times) it picks another. When the stage changes, it picks one for the new objective at once. On a `counterattack` event it goes to the objective.
+A defender picks one hold position: a nav area within `hold_radius` of the objective. It walks there. Every `rotate_seconds` (with a random jitter of half to one and a half times) it picks another. When the stage changes, it keeps its position if that is also within `hold_radius` of the new objective. If it is not, the defender picks a new one at once. On a `counterattack` event it goes to the objective.
 
 ## The JAX form
 
