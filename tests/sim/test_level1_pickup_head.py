@@ -163,8 +163,8 @@ def _net_inputs() -> tuple[Any, Any, Any]:
 # level-1 round with combat began to hit by hit group: the health and deaths change, the pickup head does not.
 # Re-pinned again when a bot that owns its view began to walk slower to the side and back: the positions change, the
 # pickup head does not. Re-pinned again when a fire cycle began to play in whole game ticks: the rounds change, the
-# pickup head does not.
-DIGEST_BEFORE_THE_PICKUP_HEAD = "b4a964a2ce1630e032becf30212d25e6dba13f2db6d16389754318de58e872dc"
+# pickup head does not. Re-pinned again when a bot began to speed up by the weight it carries.
+DIGEST_BEFORE_THE_PICKUP_HEAD = "b924bae286158c4ec90e51f3abfc05e030bf47800d95b36d5adf74e1959e57ed"
 
 
 def _hooked_env(contract: bool) -> Level1Env:

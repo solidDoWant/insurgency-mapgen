@@ -67,7 +67,13 @@ from mapgen.sim.motorconstants import (
     STRAFE_SPEED_FACTOR,
     TRACK_HISTORY,
 )
-from mapgen.sim.movement import BACK_MOVE_FRACTION, PRONE_SPEED, SIDE_MOVE_FRACTION
+from mapgen.sim.movement import (
+    BACK_MOVE_FRACTION,
+    CROUCH_WALK_SPEED,
+    PRONE_SPEED,
+    SIDE_MOVE_FRACTION,
+    WALK_SPEED,
+)
 from mapgen.sim.policy import STANCES, TeamOrders
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
 
@@ -366,15 +372,17 @@ class MotorState(NamedTuple):
     # 2: the hit group (an index into `bullet_damage.HIT_GROUPS`, `bullet_hits.MISS` for none) and the health points
     # that the round of the step takes, 0 when no round left; None for a bot without a hit model.
     landing: Any = None
-    # With the weight-motion switch (None without it, so the walk is as before): the bot's ground speed in units a
-    # second, and its (acceleration, deceleration, friction) at the weight it carries (`mapgen.sim.weightmotion`). The
-    # walk then covers the distance that the speed gives over the step, and a bot with no goal coasts to a stop.
-    ground_speed: Any = None
+    # With the weight-motion switch (None without it, so the walk is as before): the bot's velocity and run limit
+    # (`weightmotion.Walk`), and its (acceleration, friction, fall of the run limit) at the weight it carries
+    # (`weightmotion.curves_at`). A bot with no goal then coasts to a stop.
+    walk: Any = None
     motion: Any = None
-    # With prone in play (None without it): the stance last asked (an index into `STANCES`) and the time a change into
-    # or out of prone ends; the bot cannot move before it.
+    # With prone in play (None without it): the stance last asked (an index into `STANCES`), the time a change into or
+    # out of prone ends, and the stance the last change left. During the change the bot's top speed goes from the one
+    # of the old stance to the one of the new.
     stance: Any = None
     stance_until: Any = None
+    stance_from: Any = None
     # With `stance`: the time before which a prone bot cannot leave prone (`PRONE_RISE_WAIT_SECONDS`).
     prone_ready_at: Any = None
     # With a bipod weapon in play (None without it): the stance the bipod was deployed in (an index into `STANCES`),
@@ -625,6 +633,14 @@ def motor_state(position: Any, yaw: Any = 0.0, pitch: Any = 0.0, knobs: Level0Kn
     )
 
 
+def gait_limit(ordered: Any, crouched: Any, prone: Any = False) -> jax.Array:
+    """The game's top speed for a bot that orders the speed `ordered`: the speed of the slowest gait of its stance
+    that reaches it. No order (NaN) means the run gait."""
+    standing = jnp.where(ordered <= WALK_SPEED, WALK_SPEED, jnp.where(ordered > SPRINT_ABOVE, MAX_SPEED, RUN_SPEED))
+    low = jnp.where(ordered <= CROUCH_WALK_SPEED, CROUCH_WALK_SPEED, MAX_CROUCH_SPEED)
+    return jnp.where(prone, PRONE_SPEED, jnp.where(crouched, low, standing))
+
+
 def with_stamina(state: MotorState, weight: float) -> MotorState:
     """`state` with a full stamina bar for a bot that carries `weight`. Its sprint then drains the bar, an empty bar
     ends the sprint, and it fires no round while it sprints."""
@@ -639,23 +655,24 @@ def limit_speed(requested: Any, crouched: Any, prone: Any = False) -> jax.Array:
     return jnp.where(jnp.isnan(requested), default, jnp.minimum(jnp.maximum(requested, 0.0), cap))
 
 
-def view_relative_step(pos: Any, new: Any, yaw: Any) -> jax.Array:
-    """The point a walk from `pos` to `new` reaches when the bot looks along `yaw` (degrees).
-
-    The step has been cut to the stance's top speed already. Its part along the view is kept when it points
-    forward and scaled by `BACK_MOVE_FRACTION` when it points back; its part across the view is scaled by
-    `SIDE_MOVE_FRACTION`. Each axis has its own fraction, so a diagonal bends toward the view's axis. The height
-    of the step stays as it is.
-    """
+def view_fractions(step: Any, yaw: Any) -> jax.Array:
+    """The ground vector `step` (2) of a bot that looks along `yaw` (degrees), with the game's side and back
+    fractions: its part along the view is kept when it points forward and scaled by `BACK_MOVE_FRACTION` when it
+    points back, and its part across the view is scaled by `SIDE_MOVE_FRACTION`. Each axis has its own fraction, so a
+    diagonal bends toward the view's axis."""
     rad = jnp.radians(yaw)
     forward = jnp.stack([jnp.cos(rad), jnp.sin(rad)])
     right = jnp.stack([jnp.sin(rad), -jnp.cos(rad)])
-    step = new[:2] - pos[:2]
     along = jnp.dot(step, forward)
     across = jnp.dot(step, right)
     along = jnp.where(along < 0.0, along * BACK_MOVE_FRACTION, along)
-    scaled = forward * along + right * (across * SIDE_MOVE_FRACTION)
-    return jnp.concatenate([pos[:2] + scaled, new[2:]])
+    return forward * along + right * (across * SIDE_MOVE_FRACTION)
+
+
+def view_relative_step(pos: Any, new: Any, yaw: Any) -> jax.Array:
+    """The point a walk from `pos` to `new` reaches when the bot looks along `yaw` (degrees): the step, which has been
+    cut to the stance's top speed already, with `view_fractions`. The height of the step stays as it is."""
+    return jnp.concatenate([pos[:2] + view_fractions(new[:2] - pos[:2], yaw), new[2:]])
 
 
 def look_at(origin: Any, target: Any) -> tuple[jax.Array, jax.Array]:
@@ -859,7 +876,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     origin = jnp.where(same_primitive, state.origin, pos)
     prone = jnp.bool_(False) if intent.prone is None else jnp.asarray(intent.prone, jnp.bool_)
     ordered_stance = jnp.where(prone, _PRONE, jnp.where(intent.crouch, _CROUCH, 0))
-    stance_until, stance_held = state.stance_until, jnp.bool_(False)
+    stance_until, stance_from, stance_held = state.stance_until, state.stance_from, jnp.bool_(False)
     prone_ready_at, change_left = state.prone_ready_at, 0.0
     if state.stance is not None and prone_ready_at is not None:
         # The game refuses a stand-up or a crouch for a while after going prone.
@@ -870,14 +887,20 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         goes_down = (ordered_stance == _PRONE) & (state.stance != _PRONE)
         prone_ready_at = jnp.where(goes_down, now + wait, prone_ready_at).astype(jnp.float32)
     if state.stance is not None and state.stance_until is not None:
-        # A change into or out of prone holds the bot where it is until it is done.
+        # During a change into or out of prone the top speed moves from the old stance's to the new one's.
         changes = (ordered_stance != state.stance) & ((ordered_stance == _PRONE) | (state.stance == _PRONE))
-        down = jnp.where(state.stance == _CROUCH, PRONE_FROM_CROUCH_SECONDS or 0.0, PRONE_DOWN_SECONDS or 0.0)
+        stance_from = jnp.where(changes, state.stance, state.stance_from).astype(jnp.int32)
+        down = jnp.where(stance_from == _CROUCH, PRONE_FROM_CROUCH_SECONDS or 0.0, PRONE_DOWN_SECONDS or 0.0)
         seconds = jnp.where(ordered_stance == _PRONE, down, PRONE_UP_SECONDS or 0.0)
         stance_until = jnp.where(changes, now + seconds, state.stance_until).astype(jnp.float32)
         stance_held = now < stance_until - SLACK
         change_left = stance_until - now
-    speed = jnp.where(stance_held, 0.0, limit_speed(intent.speed, intent.crouch, prone))
+    speed = limit_speed(intent.speed, intent.crouch, prone)
+    # A bot that goes prone out of a sprint starts from the run speed.
+    before = (jnp.minimum(intent.speed, RUN_SPEED), stance_from == _CROUCH, stance_from == _PRONE)
+    if stance_from is not None:
+        share_left = jnp.where(stance_held, change_left / jnp.maximum(seconds, SLACK), 0.0)
+        speed = speed + (limit_speed(*before) - speed) * share_left
     cap = speed * dt
     asks_sprint: Any = False
     winded: Any = False
@@ -911,21 +934,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         )
         speed = jnp.where(pinned, 0.0, speed)
         cap = speed * dt
-    ground_speed = state.ground_speed
-    if state.motion is not None:
-        # The weight's acceleration and stop: the distance of the step follows the ground speed, and a bot with no goal
-        # coasts along its heading.
-        on_primitive = intent.primitive != NO_PRIMITIVE
-        ground_speed, distance_moved = weightmotion.step(
-            state.ground_speed, jnp.where(has_goal | on_primitive, speed, 0.0), state.motion, dt
-        )
-        cap = distance_moved
-        coasted = pos + jnp.concatenate([state.heading, jnp.zeros(1)]) * distance_moved
-        ground_speed = jnp.where(on_primitive, primitive_speed, ground_speed)
-    else:
-        coasted = pos
-    # A bot that its bipod pins neither walks nor coasts.
-    walked = jnp.where(pinned, pos, jnp.where(has_goal, _toward(pos, goal, cap), coasted))
+    # A bot that its bipod pins does not walk.
+    walked = jnp.where(pinned | ~has_goal, pos, _toward(pos, goal, cap))
     # Only a bot that owns its view (an aim target, or a view change it ordered) walks by the view: the motor does
     # not turn the view of any other bot toward its path, so its view says nothing about where it goes.
     owns_view = (intent.aim_at >= 0) & present[jnp.maximum(intent.aim_at, 0)]
@@ -935,17 +945,65 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         owns_view = jnp.bool_(True)
         # The move is relative to the view after this tick's view change, as in a game command.
         reach = jnp.linalg.norm((walked - pos)[:2])
+        if state.walk is not None:
+            reach = jnp.maximum(reach, jnp.linalg.norm(state.walk.velocity) * dt)
         turn_limit = view_limit(
             ordered_stance,
             reach > 0.0,
-            ~intent.crouch & ~prone & (reach > SPRINT_ABOVE * dt),
+            ~intent.crouch & ~prone & (speed > SPRINT_ABOVE) & (reach > SPRINT_ABOVE * dt),
             state.turn_rate,
             dt,
         )
         view_yaw = _wrap(
             state.yaw + jnp.clip(jnp.asarray(intent.view_change, jnp.float32)[0], -turn_limit[0], turn_limit[0])
         )
-    walked = jnp.where(owns_view, view_relative_step(pos, walked, view_yaw), walked)
+    walk, on_primitive = state.walk, intent.primitive != NO_PRIMITIVE
+    if walk is None:
+        walked = jnp.where(owns_view, view_relative_step(pos, walked, view_yaw), walked)
+    else:
+        # The velocity follows the order by the weight's friction and acceleration.
+        way = jnp.where(has_goal, (goal - pos)[:2], 0.0)
+        left = jnp.linalg.norm(way)
+        going = has_goal & (speed > 0.0)
+        # A bot with no order keeps the limit of its stance: it stops by friction alone.
+        gait = gait_limit(jnp.where(going, speed, jnp.nan), intent.crouch, prone)
+        # The run gait keeps some of a sprint's speed for a while. Every other gait has its own limit at once.
+        runs = ~intent.crouch & ~prone & (gait == RUN_SPEED)
+        start, rate = jnp.where(runs, walk.run_limit, gait), jnp.where(runs, -state.motion[2], 0.0)
+        # A bot that orders the speed of its gait goes at the top speed. A slower order is for that speed.
+        ordered = jnp.where(speed >= gait, jnp.inf, speed)
+        if stance_from is not None:
+            old = gait_limit(jnp.where(going, before[0], jnp.nan), *before[1:])
+            asked = jnp.where(jnp.isnan(intent.speed), jnp.inf, intent.speed)
+            gait = jnp.where(
+                stance_held, gait_limit(jnp.where(going, intent.speed, jnp.nan), intent.crouch, prone), gait
+            )
+            start = jnp.where(stance_held, gait + (old - gait) * share_left, start)
+            rate = jnp.where(stance_held, (gait - old) / jnp.maximum(seconds, SLACK), rate)
+            ordered = jnp.where(stance_held, asked, ordered)
+        top = weightmotion.TopSpeed(start=start, end=gait, rate=rate)
+        velocity, move = weightmotion.step(
+            walk.velocity,
+            way,
+            jnp.where(going, ordered, 0.0),
+            top,
+            state.motion,
+            dt,
+            lambda ahead: jnp.where(owns_view, view_fractions(ahead, view_yaw), ahead),
+        )
+        on_goal = has_goal & (left < weightmotion.ON_GOAL)
+        velocity, move = jnp.where(on_goal, 0.0, velocity), jnp.where(on_goal, way, move)
+        # The height follows the part of the way that the step covers.
+        covered = 1.0 - jnp.linalg.norm(way - move) / jnp.maximum(left, weightmotion.ON_GOAL)
+        rise = (goal[2] - pos[2]) * jnp.where(on_goal, 1.0, jnp.maximum(covered, 0.0))
+        # A point at the other end of a ladder is far over or under the floor: a step changes the height no more than
+        # its length along the line to the point allows, so the bot stays by its floor until the ladder takes it.
+        steep = jnp.abs(goal[2] - pos[2]) / jnp.maximum(jnp.linalg.norm(goal - pos), weightmotion.ON_GOAL)
+        rise = jnp.clip(rise, -cap * steep, cap * steep)
+        height = pos[2] + jnp.where(has_goal, rise, 0.0)
+        walked = jnp.concatenate([pos[:2] + move, height[None]])
+        sprints = going & ~intent.crouch & ~prone & (speed > SPRINT_ABOVE)
+        run_limit = jnp.where(sprints, MAX_SPEED, jnp.maximum(walk.run_limit - state.motion[2] * dt, RUN_SPEED))
     new = jnp.where(intent.primitive != NO_PRIMITIVE, _toward(pos, on_path, primitive_speed * dt), walked)
     # The barrier keeps the walk compiled as it is without a slide, so the positions stay byte-identical.
     new = jax.lax.optimization_barrier(new)  # type: ignore[no-untyped-call]
@@ -969,9 +1027,13 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     if state.bipod_stance is not None:
         # Whatever would carry it (a walk, a primitive, a slide, its weight), a pinned bot stays.
         new = jnp.where(pinned, pos, new)
-        ground_speed = None if ground_speed is None else jnp.where(pinned, 0.0, ground_speed)
+    if walk is not None:
+        # A primitive, a slide and a pinned bot have the velocity of the step they made.
+        carried = jnp.where(on_primitive | sliding | pinned, (new - pos)[:2] / dt, velocity)
+        walk = weightmotion.Walk(carried.astype(jnp.float32), run_limit.astype(jnp.float32))
     step_length = jnp.linalg.norm((new - pos)[:2])
-    sprinting = ~sliding & ~intent.crouch & ~prone & (step_length > SPRINT_ABOVE * dt)
+    # A bot that slows down after a sprint no longer sprints, however fast it still is.
+    sprinting = ~sliding & ~intent.crouch & ~prone & (speed > SPRINT_ABOVE) & (step_length > SPRINT_ABOVE * dt)
     sprint_time = jnp.where(sprinting, state.sprint_time + dt, 0.0)
     left, banned = None, jnp.bool_(False)
     if state.stamina is not None:
@@ -1118,10 +1180,11 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         wall_blocked=wall_blocked,
         wall_check_at=wall_check_at,
         landing=landing,
-        ground_speed=None if ground_speed is None else jnp.asarray(ground_speed, jnp.float32),
+        walk=walk,
         motion=state.motion,
         stance=None if state.stance is None else ordered_stance.astype(jnp.int32),
         stance_until=stance_until,
+        stance_from=stance_from,
         prone_ready_at=prone_ready_at,
         bipod_stance=bipod_stance,
         stamina=left,
@@ -1187,6 +1250,7 @@ __all__ = [
     "IntentArrays",
     "MotorState",
     "command",
+    "gait_limit",
     "hit_box_offset",
     "idle_intents",
     "lagged_point",

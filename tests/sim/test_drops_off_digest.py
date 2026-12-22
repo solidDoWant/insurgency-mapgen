@@ -35,9 +35,11 @@ RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty
 # enemy kit block is wider by those columns, which are zero in this run. Every other value is unchanged.
 # The engine digest was re-pinned when a fire cycle began to play in whole game ticks: the 0.08 s rifle fires every
 # 6 ticks. With `RIFLE` marked `cycle_measured` (not rounded) the run still gives the digest it had before.
+# Both level-1 digests were re-pinned when the motor began to speed bots up and stop them by the weight they carry:
+# the bots move differently, the drops-off rules do not.
 ENGINE_DIGEST = "9f3aef70efa77b5c795544ad4dd059fc6582c0c8454d602b638916bd0e88abb7"
-LEVEL1_DIGEST = "61a1cc682477cc68664407d8e2c992a6d4d3e8946b257509e26bf50aa3adcf80"
-LEVEL1_CONTRACT_DIGEST = "a1adbba1a038583b22004fa6d5ff20c85c92ab64ada32aa248c9791d1aa695c9"
+LEVEL1_DIGEST = "90e7485bd7729bbfc2bf3e8198a74b32f5d6113418da52268cedb5aa5ce27716"
+LEVEL1_CONTRACT_DIGEST = "b7da0d107b47fc1cf6ee5c519708f35f7f3ce439f9e566d4614c963b6eca2bfa"
 
 # The exact callout channel these digests were taken with: every sighting is called out, after one fixed delay.
 EXACT_CALLOUTS = TeamSkills(callout_chance=1.0, callout_delay=CHANNELS.sighting_delay, callout_jitter=0.0)

@@ -57,6 +57,7 @@ def _prone_state() -> MotorState:
         eye=jnp.float32(STAND_EYE_HEIGHT),
         stance=jnp.int32(0),
         stance_until=jnp.float32(NEVER),
+        stance_from=jnp.int32(0),
         prone_ready_at=jnp.float32(NEVER),
     )
 
@@ -119,18 +120,18 @@ def test_cover_too_low_for_a_crouch_hides_a_prone_bot(height: float, seen: bool)
     assert bool(sight_clear(grid, watcher, other)) is seen
 
 
-def test_a_change_into_prone_holds_the_move_for_the_change_time(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_change_into_prone_moves_the_speed_from_the_old_stance_to_the_new(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(jaxmotor, "PRONE_DOWN_SECONDS", 0.5)
     monkeypatch.setattr(jaxmotor, "PRONE_UP_SECONDS", 0.5)
-    prone_speed = _theater("speed/speed_prone")
-    held = _walk(0.4, _prone_state(), prone=jnp.bool_(True))
-    assert float(held.position[0]) == 0.0
-    done = _walk(1.0, _prone_state(), prone=jnp.bool_(True))
-    # Held for 0.5 s of the 1.0 s, then crawling.
-    assert float(done.position[0]) == pytest.approx(prone_speed * 0.5, abs=1.0)
-    # Getting up holds it too.
-    up = _walk(0.4, done._replace(position=jnp.zeros(3, jnp.float32)), start=2.0, prone=jnp.bool_(False))
-    assert float(up.position[0]) == 0.0
+    run, prone = _theater("speed/speed_run"), _theater("speed/speed_prone")
+    down = _walk(0.5, _prone_state(), prone=jnp.bool_(True))
+    # The speed falls in a straight line over the 0.5 s, so the bot covers the mean speed's distance.
+    assert float(down.position[0]) == pytest.approx((run + prone) / 2 * 0.5, abs=1.5)
+    crawled = _walk(0.5, down, start=0.5, prone=jnp.bool_(True))
+    assert float(crawled.position[0] - down.position[0]) == pytest.approx(prone * 0.5, abs=0.5)
+    # Getting up goes the other way.
+    up = _walk(0.5, crawled._replace(position=jnp.zeros(3, jnp.float32)), start=2.0, prone=jnp.bool_(False))
+    assert float(up.position[0]) == pytest.approx((run + prone) / 2 * 0.5, abs=1.5)
 
 
 def test_a_crouch_does_not_hold_the_move(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -154,9 +155,7 @@ def _settle(state: MotorState, ticks: int, start: int = 0, **fields: Any) -> Mot
 
 # The engine's measured ticks of a change into prone, at 64 a second, and the eye it starts from.
 @pytest.mark.parametrize(("stance", "eye", "ticks"), [(0, STAND_EYE_HEIGHT, 30), (1, CROUCH_EYE_HEIGHT, 17)])
-def test_going_prone_holds_the_bot_and_lowers_the_eye_over_the_measured_ticks(
-    stance: int, eye: float, ticks: int
-) -> None:
+def test_going_prone_lowers_the_eye_over_the_measured_ticks(stance: int, eye: float, ticks: int) -> None:
     start = _prone_state()._replace(stance=jnp.int32(stance), eye=jnp.float32(eye))
     move: dict[str, Any] = {
         "has_move_point": jnp.bool_(True),
@@ -167,8 +166,11 @@ def test_going_prone_holds_the_bot_and_lowers_the_eye_over_the_measured_ticks(
     assert float(before.eye) > PRONE_EYE_HEIGHT + 0.5
     after = _settle(before, 1, ticks - 1, **move)
     assert float(after.eye) == pytest.approx(PRONE_EYE_HEIGHT, abs=1e-3)
-    assert float(after.position[0]) == 0.0
-    assert float(_settle(after, 1, ticks, **move).position[0]) > 0.0
+    # From the end of the change on, the bot goes at the crawl speed.
+    crawl = _settle(after, 1, ticks, **move)
+    assert float(crawl.position[0] - after.position[0]) == pytest.approx(_theater("speed/speed_prone") * DT, rel=1e-3)
+    last = float(after.position[0] - before.position[0])
+    assert last > _theater("speed/speed_prone") * DT * 1.01
 
 
 @pytest.mark.parametrize(("stance", "wait"), [(0, 1.35), (1, 0.85)])

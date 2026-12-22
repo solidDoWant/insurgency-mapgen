@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from mapgen.sim import kit_values
+from mapgen.sim import kit_values, theater_reads
 
 
 def _report() -> dict[str, object]:
@@ -64,9 +64,32 @@ def test_a_weapon_takes_the_kit_weight_of_the_first_class_that_carries_it() -> N
         kit_values.weapon_kit_weight(doc, "weapon_m9")
 
 
-def test_the_stock_m4a1_kit_weighs_its_buy_order() -> None:
-    # Demolitions: light armour 64, chest carrier 128, knife 1, M9 64, m4a1 130.
-    assert kit_values.weapon_kit_weight(kit_values.load(), "weapon_m4a1") == 387
+def test_the_committed_kits_carry_the_weights_of_the_checkpoint_theater() -> None:
+    values, reads = kit_values.load(), theater_reads.load()
+    weights = values["item_weights"]
+    assert isinstance(weights, dict)
+    assert {n: w["value"] for n, w in weights.items() if n in reads["gear_weights"]} == {
+        n: reads["gear_weights"][n]["value"] for n in weights if n in reads["gear_weights"]
+    }
+    assert weights["weapon_m4a1"]["value"] == reads["weapons"]["weapon_m4a1"]["weapon_weight"]["value"]
+    # The checkpoint theater gives the m4a1 kit's weapons and gear no weight.
+    assert kit_values.weapon_kit_weight(values, "weapon_m4a1") == 0
+
+
+def test_each_weighted_upgrade_adds_its_weight_to_the_kit() -> None:
+    values = kit_values.load()
+    upgrades = theater_reads.load()["upgrade_weights"]
+    assert len(upgrades) == 3
+    entries = [{"kind": "weapon_upgrade", "name": name} for name in sorted(upgrades)]
+    values["classes"] = {"template_a": {"primary": "weapon_m4a1", "buy_order": entries}}
+    assert kit_values.kit_weight(values, "template_a") == sum(u["value"] for u in upgrades.values()) == 6
+
+
+def test_a_weapon_no_stock_class_carries_weighs_itself() -> None:
+    doc = kit_values.document(_report())
+    assert kit_values.carried_weight(doc, "weapon_rifle") == 130 + 64 + 128
+    assert kit_values.carried_weight(doc, "weapon_m9") == 64
+    assert kit_values.carried_weight(doc, "weapon_unknown") == 0
 
 
 def test_the_primary_and_secondary_of_a_kit_follow_the_slots_of_the_theater() -> None:

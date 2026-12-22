@@ -41,7 +41,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import bipod, level0recoil
+from mapgen.sim import bipod, kit_values, level0recoil, weightmotion
 from mapgen.sim import rays as ray_ring
 from mapgen.sim.constants import TICK
 from mapgen.sim.guns import GUNS
@@ -106,6 +106,7 @@ from mapgen.sim.level0order import (
     to_intents,
 )
 from mapgen.sim.level0orderinput import with_area_move_point
+from mapgen.sim.movement import RUN_SPEED
 from mapgen.sim.policy import STANCES, TeamOrders
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
 from mapgen.sim.stuckguard import guard_state, guard_step, recovery_direction
@@ -459,6 +460,8 @@ def _order_of(intents: IntentArrays, pickup: tuple[Any, Any, Any] | None = None)
 PICKUP_HAS: Final = "pickup.has"
 PICKUP_POINT: Final = "pickup.point"
 PICKUP_KIND: Final = "pickup.kind"
+# The weapon whose kit weight a bot with no named weapon carries: the one level 0 trains with.
+DEFAULT_WEAPON: Final = "weapon_m4a1"
 PICKUP_LEAVES: Final = (PICKUP_HAS, PICKUP_POINT, PICKUP_KIND)
 
 
@@ -478,6 +481,11 @@ class Level0Switches(NamedTuple):
     ladders: bool = False
     loadout_guns: str | None = None
     loadout_bursts: bool = False
+
+
+def _with_weight(curves: Any, motors: MotorState) -> MotorState:
+    """One round's motors, at rest, with each bot's motion curves (`mapgen.sim.weightmotion.curves_at`)."""
+    return motors._replace(walk=weightmotion.at_rest(RUN_SPEED, curves.shape[0]), motion=curves)
 
 
 def own_weapon_vectors(weapons: Sequence[str], guns: str, bursts: bool) -> np.ndarray:
@@ -527,6 +535,7 @@ class Level0Hook:
         own_weapons: Sequence[str] = (),
     ) -> None:
         self.pickups = pickups
+        self.own_weapons = tuple(own_weapons)
         self.own_weapon: Any = None
         # The learners' recoil (`mapgen.sim.level0recoil`): each fires its own weapon's rounds, and the engagement's
         # count of them kicks its view and punches its next rounds up, as in level 0's own environment.
@@ -577,19 +586,27 @@ class Level0Hook:
         switches = self.switches
         # A bot carries a bipod state when a learner's own weapon has a bipod.
         bipods = self.recoil_tables is not None and bool(np.any(np.asarray(self.recoil_tables.has_bipod)))
+        # Each bot speeds up and stops by the weight it carries, as in level 0's own environment.
+        kit = kit_values.load()
+        carried = list(self.own_weapons[: self._learners]) if self.own_weapons else []
+        carried += [DEFAULT_WEAPON] * (len(players) - len(carried))
+        curves = jnp.asarray([weightmotion.curves_at(kit_values.carried_weight(kit, w)) for w in carried], jnp.float32)
         # One round's motors are built bot by bot; every other round has the same ones at its own places.
-        one_round = _with_crouch(
-            _with_lean(
-                _with_weapon_lowering(
-                    jax.tree.map(
-                        lambda *xs: jnp.stack(xs),
-                        *(motor_state(positions[0, i], knobs=k) for i, k in enumerate(knobs)),
+        one_round = _with_weight(
+            curves,
+            _with_crouch(
+                _with_lean(
+                    _with_weapon_lowering(
+                        jax.tree.map(
+                            lambda *xs: jnp.stack(xs),
+                            *(motor_state(positions[0, i], knobs=k) for i, k in enumerate(knobs)),
+                        ),
+                        switches.weapon_lowering,
                     ),
-                    switches.weapon_lowering,
+                    switches.lean,
                 ),
-                switches.lean,
+                switches.crouch,
             ),
-            switches.crouch,
         )
         if bipods:
             one_round = one_round._replace(bipod_stance=jnp.full(len(players), -1, jnp.int32))
@@ -795,7 +812,9 @@ class Level0Hook:
         climbed, fall_speed, landed = self._fall(
             positions[p, 2], floors, climbed, mine, climb_link=climb_link, live=live
         )
-        moved = moved._replace(position=climbed)
+        # A bot that the walls or another bot held back keeps only the speed it made.
+        walk = weightmotion.held_back(moved.walk, positions[p], target, climbed, TICK)
+        moved = moved._replace(position=climbed, walk=walk)
         # A lowered weapon fires no round, as in level 0's own environment.
         lowered = jnp.zeros(p.shape[0], jnp.bool_)
         if moved.weapon_ready_at is not None:

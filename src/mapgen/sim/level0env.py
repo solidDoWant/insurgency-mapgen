@@ -141,6 +141,10 @@ DEFAULT_KNOB_RANGES: Final[Mapping[str, tuple[float, float]]] = {
 # A bot this close to a waypoint, measured along the ground, has reached it: the ground sets the bot's height,
 # which need not equal the height of the area centre the waypoint is at.
 REACHED: Final = 1.0
+# The same for a bot that walks by its weight (`Level0Config.weight_motion`): the distance at which the driving plugin
+# lets go of the keys (`ARRIVE_DISTANCE`). A bot with momentum passes a corner some units off and would circle a
+# smaller radius.
+REACHED_WALKING: Final = 16.0
 # A bot whose hull the mesh stopped this step has reached a waypoint this close: the nav mesh puts some
 # waypoints nearer a wall corner than the hull's half width, so the hull can never come within `REACHED`.
 BLOCKED_REACH: Final = hullfield.CELL
@@ -416,11 +420,12 @@ class Level0Config:
     # damage of every round the target lands on the learner by the theater's hit-group factor. Off: the learner
     # wears none, takes the unscaled damage and the observation holds no armour of its own.
     own_armour: bool = False
-    # The learner's carried weight (the kit weight of `weapon`) sets how it speeds up, slows down and stops
-    # (`mapgen.sim.weightmotion`: the theater's acceleration, deceleration and friction curves of the weight), and
-    # the observation holds the weight (`own_weight`, the weight over the heaviest kit). Off: the learner moves at the
-    # speed it orders at once, stops at once and the observation holds no weight.
-    weight_motion: bool = False
+    # The learner's carried weight (the kit weight of `weapon`) sets how it speeds up, slows down and stops, as in
+    # the game (`mapgen.sim.weightmotion`: the theater's acceleration and friction curves of the weight). Off: the
+    # learner moves at the speed it orders at once and stops at once.
+    weight_motion: bool = True
+    # The observation also holds the carried weight (`own_weight`, the weight over the theater's maximum).
+    own_weight: bool = False
     # With `episode_loadout`, on a stage with a gun (`guns` aim or full) and no launcher (`draws_weapon`): each
     # episode plays a weapon drawn from the pool of `mapgen.sim.level0draw` (its shares; its held-out set is never
     # drawn) in place of `weapon`, with each continuous stat scaled by the episode's factor
@@ -744,7 +749,7 @@ class Observation(NamedTuple):
     # With `Level0Config.own_armour` (else None): the one-hot of the learner's own armour class
     # (`level0loadout.ARMOUR_CLASSES`), constant over the episode.
     own_armour: Any = None
-    # With `Level0Config.weight_motion` (else None): the learner's carried weight over the heaviest kit, constant over
+    # With `Level0Config.own_weight` (else None): the learner's carried weight over the maximum, constant over
     # the episode.
     own_weight: Any = None
     # With `Level0Config.urgency` (else None): the episode's urgency in [0, 1], the weight of time against risk.
@@ -854,10 +859,13 @@ class Level0State(NamedTuple):
     loadout_armour: Any = None
     # With `own_armour` (else None): the armour class the learner wears (an index into `ARMOUR_CLASSES`).
     own_armour_class: Any = None
-    # With `weight_motion` (else None): the learner's (acceleration, deceleration, friction) at its kit weight, and the
-    # weight over the heaviest kit.
+    # With `weight_motion` (else None): the learner's motion curves (`weightmotion.curves_at`) at its kit weight, and
+    # the weight over the heaviest kit.
     weight_motion: Any = None
     weight_input: Any = None
+    # With `weight_motion` (else None): the learner's velocity and run limit at the end of the last step
+    # (`weightmotion.Walk`).
+    walk: Any = None
     # With `episode_loadout`: the stat vector the learner reads of its own weapon (`level0loadout.weapon_vectors`).
     loadout_weapon: Any = None
     # With `weapon_draw` (else None): the learner's drawn gun table and recoil table of one row each (per episode, not
@@ -888,8 +896,8 @@ class Level0State(NamedTuple):
     climb_time: Any = None
     # With `ladder_training` or `orders` (else None): the index of the learner's route (`route_index`) in the area it
     # stands in. The ladder mount, the next-link input, the movement order's move point and the fall rule's waypoint
-    # read the route from there: the learner's waypoint (`progress`) moves on only when it walks within `REACHED` of
-    # an area centre, which its move points do not aim at.
+    # read the route from there: the learner's waypoint (`progress`) moves on only when it walks near the centre of
+    # an area (`waypoint_reached`), which its move points do not aim at.
     route_at: Any = None
     # R: the area each point of `route` lies in, computed when the route is set (the route and the area centres are
     # fixed for the episode), so the fall rule only compares it with the area the learner stands in.
@@ -1299,9 +1307,9 @@ def route_index(centers: jax.Array, count: jax.Array, route: jax.Array, index: j
     """The index of the first point of `route` (the area centres a bot walks, one episode), from `index` on, in the
     area of the bot at `position`; `index` when none of the next `ROUTE_WINDOW` points is. Kept from step to step it
     says where on the route the bot is, also for a bot that does not walk through the area centres (the learner,
-    whose move points never land on them): it passes a waypoint only within `REACHED` of it. Searched from the last
-    index and only up to the end of the route's next area (`_reachable`), a route that turns back through an area it
-    crossed before gives the later visit, and one that loops away and comes back is not skipped."""
+    whose move points never land on them): it passes a waypoint only near it (`waypoint_reached`). Searched from the
+    last index and only up to the end of the route's next area (`_reachable`), a route that turns back through an area
+    it crossed before gives the later visit, and one that loops away and comes back is not skipped."""
     here = _area_of(centers, count, position)
     order, _, areas = _route_window(centers, count, route, index)
     inside = _reachable(order, areas, index) & (areas == here)
@@ -1737,7 +1745,7 @@ class OwnState(NamedTuple):
     weapon: Any = None  # the stat vector of its own weapon (None without `episode_loadout`)
     crouched: Any = None  # its stance is low (None without `orders`)
     armour_class: Any = None  # its own armour class (an index; None without `own_armour`)
-    weight: Any = None  # its carried weight over the heaviest kit (None without `weight_motion`)
+    weight: Any = None  # its carried weight over the maximum (None without `Level0Config.own_weight`)
 
 
 class Perception(NamedTuple):
@@ -2212,16 +2220,21 @@ def _drawn_mixed_gun_fields(config: Level0Config, key: jax.Array, drawn: Any) ->
 
 
 def _weight_fields(config: Level0Config, batch: int) -> dict[str, Any]:
-    """The learner's motion curves and weight input at its kit's weight (`Level0Config.weight_motion`)."""
-    if not config.weight_motion:
+    """The learner's motion curves (`Level0Config.weight_motion`) and weight input (`own_weight`) at its kit's
+    weight."""
+    if not (config.weight_motion or config.own_weight):
         return {}
     # A knife is carried besides the kit: its bot weighs what the default primary's class carries.
     carried = level0guns.DEFAULT_WEAPON if config.plays_melee else config.weapon
     weight = kit_values.weapon_kit_weight(kit_values.load(), carried)
-    return {
-        "weight_motion": jnp.broadcast_to(jnp.asarray(weightmotion.curves_at(weight), jnp.float32), (batch, 3)),
-        "weight_input": jnp.broadcast_to(weightmotion.weight_input(weight), (batch,)),
-    }
+    fields: dict[str, Any] = {}
+    if config.weight_motion:
+        curves = jnp.asarray(weightmotion.curves_at(weight), jnp.float32)
+        fields["weight_motion"] = jnp.broadcast_to(curves, (batch, len(curves)))
+        fields["walk"] = weightmotion.at_rest(RUN_SPEED, batch)
+    if config.own_weight:
+        fields["weight_input"] = jnp.broadcast_to(weightmotion.weight_input(weight), (batch,))
+    return fields
 
 
 def _recoil_table(config: Level0Config, played: Gun) -> level0recoil.RecoilTable:
@@ -2440,11 +2453,12 @@ def _with_crouch(motors: MotorState, crouch: bool) -> MotorState:
     """The bots' motor states with a standing eye state when the crouch switch is on, else unchanged."""
     if not crouch:
         return motors
-    # The stance state lets an order of prone hold the bot for the change time (`jaxmotor.PRONE_DOWN_SECONDS`).
+    # The stance state gives an order of prone its change time (`jaxmotor.PRONE_DOWN_SECONDS`).
     return motors._replace(
         eye=jnp.full(motors.yaw.shape, EYE_HEIGHT, jnp.float32),
         stance=jnp.zeros(motors.yaw.shape, jnp.int32),
         stance_until=jnp.full(motors.yaw.shape, NEVER, jnp.float32),
+        stance_from=jnp.zeros(motors.yaw.shape, jnp.int32),
         prone_ready_at=jnp.full(motors.yaw.shape, NEVER, jnp.float32),
     )
 
@@ -2578,12 +2592,14 @@ def _step_one(
     return new, obs, jnp.where(over, 0.0, reward), done | ended, info
 
 
-def waypoint_reached(state: Level0State, position: jax.Array, wanted: jax.Array, waypoint: jax.Array) -> jax.Array:
+def waypoint_reached(
+    state: Level0State, position: jax.Array, wanted: jax.Array, waypoint: jax.Array, near: float = REACHED
+) -> jax.Array:
     """Whether a bot the mover put at `position` (the motor wanted `wanted`) has reached `waypoint`: within
-    `REACHED` along the ground, or within `BLOCKED_REACH` when its hull was stopped by the mesh."""
+    `near` along the ground, or within `BLOCKED_REACH` when its hull was stopped by the mesh."""
     distance = jnp.linalg.norm((position - waypoint)[:2])
     blocked = state.has_hull & (jnp.linalg.norm((wanted - position)[:2]) > BLOCKED_SLACK)
-    result: jax.Array = (distance <= REACHED) | (blocked & (distance <= BLOCKED_REACH))
+    result: jax.Array = (distance <= near) | (blocked & (distance <= BLOCKED_REACH))
     return result
 
 
@@ -2600,6 +2616,7 @@ class _Motion(NamedTuple):
     target: Any  # the same for the target
     crouch: Any  # whether the target crouches
     style: Any  # the target's movement style
+    walk: Any  # the learner's walk after the motor (None without `weight_motion`)
 
 
 def _target_hits(state: Level0State, learner_crouched: Any) -> Any:
@@ -2647,7 +2664,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
     no_walk = jnp.bool_(False)
     held = _held_back(learner, applied, lag, state.dt)
     if state.weight_motion is not None:
-        held = held._replace(ground_speed=jnp.linalg.norm(state.velocity[:2]), motion=state.weight_motion)
+        held = held._replace(walk=state.walk, motion=state.weight_motion)
     if state.recoil is not None:
         # This step's bullets leave off the view by the aim punch of the earlier rounds and the weapon's spread.
         held = held._replace(
@@ -2692,7 +2709,9 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         climbing=False if state.climb_link is None else state.climb_link[LEARNER] >= 0,
         melee=_melee_of(state),
         **lowering,
-    )._replace(tracking_lag=before.tracking_lag, ground_speed=None, motion=None)
+    )
+    walk = learner.walk
+    learner = learner._replace(tracking_lag=before.tracking_lag, walk=None, motion=None)
     target_hits = None
     if state.target_gun is not None:
         # The target aims at the learner while it had a clear line to it, and holds the trigger: a new sighting is a
@@ -2703,7 +2722,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
     target = motor_step(
         target, target_intent, now, state.dt, agents, present, nowhere, no_walk, k_target, hits=target_hits
     )
-    return _Motion(key, history, applied, lag, before, learner, target, crouch, style)
+    return _Motion(key, history, applied, lag, before, learner, target, crouch, style, walk)
 
 
 # Episodes whose nav ground is read at a time: each holds a points x areas x links table (256 x 256 x 21 x 2 on the
@@ -2997,7 +3016,7 @@ def _target_round(
 def _play_step(  # noqa: PLR0915
     state: Level0State, motion: _Motion, positions: jax.Array, seen: jax.Array, targets: jax.Array
 ) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
-    key, history, applied, lag, before, learner, target, _, style = motion
+    key, history, applied, lag, before, learner, target, _, style, walk = motion
     now = state.time
     # Nothing walks through a wall: the hull moves against the mesh, or onto the nav ground without one.
     learner_wanted, target_wanted = learner.position, target.position
@@ -3006,7 +3025,8 @@ def _play_step(  # noqa: PLR0915
     velocity = (learner.position - before.position) / state.dt
     view_rate = jnp.stack([_wrap(learner.yaw - before.yaw), learner.pitch - before.pitch]) / state.dt
     last = state.route.shape[0] - 1
-    reached = waypoint_reached(state, learner.position, learner_wanted, state.route[state.progress])
+    reach = REACHED if walk is None else REACHED_WALKING
+    reached = waypoint_reached(state, learner.position, learner_wanted, state.route[state.progress], reach)
     progress = jnp.where(reached, jnp.minimum(state.progress + 1, last), state.progress)
     target_reached = waypoint_reached(state, target.position, target_wanted, state.target_route[state.target_next])
     target_next = jnp.where(target_reached, jnp.minimum(state.target_next + 1, last), state.target_next)
@@ -3069,7 +3089,7 @@ def _play_step(  # noqa: PLR0915
     target_health, has_target, removed = _after_hits(state, hit, learner.landing)
     counted = now >= learner.reaction_time
     route_now = _route_point(state.route, state.route_arc, ordered_pace(state) * time)
-    # The learner's waypoint moves on only within `REACHED` of an area centre, which its move points do not aim at.
+    # The learner's waypoint moves on only near an area centre (`waypoint_reached`), which its move points miss.
     # The fall rule's waypoint is the later of it and the route point of the area the learner stands in, so a
     # learner that went down a drop of its route is measured against the area below, as the scripted bot is.
     route_at = None
@@ -3148,6 +3168,9 @@ def _play_step(  # noqa: PLR0915
         leg_start=follow.leg_start,
         leg_distance=follow.leg_distance,
         velocity=velocity,
+        walk=None
+        if walk is None
+        else weightmotion.held_back(walk, before.position, learner_wanted, learner.position, state.dt),
         view_rate=view_rate.astype(jnp.float32),
         gun=gun,
         recoil=recoil if gun is not None else None,

@@ -164,7 +164,8 @@ def test_enemies_overlapping_almost_centre_to_centre_do_not_walk_through_each_ot
 # The digest of the bots' places (rounded to a thousandth of a unit) over 20 steps of the scripted policy, in
 # episodes whose learner walks into its target, taken on the mover before bots blocked each other. The learner looks
 # along its walk, so the side and back speeds change a place by under 0.03 units (rounding of the view angle).
-PLACES_WITHOUT_BOT_COLLISION = "8de36c84ac6b202d5a6010bdd4f859f2f05512c6bb1ce55d3d4bbb6e22d6cb3e"
+# Re-pinned when a bot began to speed up by the weight it carries: the places change, the mover does not.
+PLACES_WITHOUT_BOT_COLLISION = "8561570167be500f6f1ced28a786b98ec94fb078806bbe1346b35011dead8ccf"
 
 
 def test_with_bot_collision_off_a_target_batch_moves_as_before() -> None:

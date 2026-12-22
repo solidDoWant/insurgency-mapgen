@@ -46,7 +46,16 @@ import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.build import theater as theater_files
-from mapgen.sim import bullet_damage, kit_values, kits, level0recoil, theater_values, weapon_slots, weapon_timings
+from mapgen.sim import (
+    bullet_damage,
+    kit_values,
+    kits,
+    level0recoil,
+    theater_reads,
+    theater_values,
+    weapon_slots,
+    weapon_timings,
+)
 from mapgen.sim.aimed_zoom import DEFAULT_FOV, aimed_fov
 from mapgen.sim.bullet_damage import FULL_HEALTH, health_lost, health_lost_cells
 from mapgen.sim.guns import (
@@ -1011,7 +1020,8 @@ def kit_values_from_table(kit: Mapping[str, Any], doc: Mapping[str, Any]) -> dic
     """The kit document `kit` (`mapgen.sim.kit_values`) with the rows of every firearm that the stat table holds
     rebuilt from the table: the keys of `_KIT_TABLE_KEYS` take the table's value (and the table's ammo type), a
     key the table leaves unset is dropped, and each entry names the TUG theater file. Other rows and keys are
-    untouched."""
+    untouched. The item weights are those of the checkpoint theater (`mapgen.sim.theater_reads`): each weapon and
+    gear item of a buy order, and each upgrade that has a weight."""
     theater_file = doc["theater"]["file"]
     out = {**kit, "weapons": dict(kit["weapons"]), "weapon_table_sha256": TABLE_SHA256}
     for weapon in sorted(out["weapons"]):
@@ -1028,6 +1038,26 @@ def kit_values_from_table(kit: Mapping[str, Any], doc: Mapping[str, Any]) -> dic
             if key in _KIT_TABLE_KEYS or key.startswith(_KIT_TABLE_PREFIXES):
                 kept[key] = {"file": theater_file, "key": f"theater/weapons/{weapon}/{key}", "value": _plain(value)}
         out["weapons"][weapon] = {k: kept[k] for k in sorted(kept)}
+    if "classes" in kit:
+        out["item_weights"] = _checkpoint_weights(kit)
+    return out
+
+
+def _checkpoint_weights(kit: Mapping[str, Any]) -> dict[str, Any]:
+    reads = theater_reads.load()
+    cells = dict(reads["upgrade_weights"])
+    for entry in (e for c in kit["classes"].values() for e in c["buy_order"]):
+        name = entry["name"]
+        if entry["kind"] == "gear":
+            cell = reads["gear_weights"].get(name)
+        else:
+            cell = reads["weapons"].get(name, {}).get("weapon_weight") if entry["kind"] == "weapon" else None
+        if cell is not None:
+            cells[name] = cell
+    out = {}
+    for name in sorted(cells):
+        file, _, key = str(cells[name]["source"]).partition(":")
+        out[name] = {"file": file, "key": key, "value": _plain(cells[name]["value"])}
     return out
 
 

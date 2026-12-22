@@ -284,8 +284,9 @@ def _digest(config: Level2Config) -> str:
 
 
 # The digest of the same run before the contract existed, worked out again once every bot moved through the motor,
-# again once every bot fired bullets that hit by hit group, and again once the motor slowed side and back walking.
-SWITCH_OFF_DIGEST = "8ed50e3074aead85eab71eb72b30a31c77b27740ede34f4a7e06e4cccbd0537c"
+# again once every bot fired bullets that hit by hit group, again once the motor slowed side and back walking, and
+# again once every bot sped up and stopped by the weight it carries.
+SWITCH_OFF_DIGEST = "b640248594ff757d914f6f17936bb9d7c57fff8fed4609e016d9ff6ea6dddb74"
 
 
 def test_with_the_contract_off_orders_goals_and_rewards_are_those_from_before_the_contract() -> None:

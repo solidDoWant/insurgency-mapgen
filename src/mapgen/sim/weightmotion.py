@@ -1,24 +1,33 @@
-"""How the carried weight changes a player's acceleration, deceleration and friction.
+"""How a player's velocity follows its orders and the weight it carries, as the game's movement code does it.
 
-The theater's player block gives three curves of the carried weight, read by the game's
-`CINSPlayer::GetAcceleration` and `GetFriction` and by `GetStanceMaxSpeed` (`docs/design/game-mechanics.md`, weight
-row): `AccelerationByWeight`, `DecelerationByWeight` and `FrictionByWeight`. The values below are the ones of the TUG
+The theater's player block gives curves of the carried weight. `CINSPlayer::GetAcceleration` and `GetFriction` read
+`AccelerationByWeight` and `FrictionByWeight` at the kit weight, and `CINSGameMovement` hands them to the Source
+`Accelerate` and `Friction` (`docs/design/game-mechanics.md`, weight row). The values below are the ones of the TUG
 3.9 base player (`theater_tug_39_base_player.theater`, `player_settings/speed/<curve>`), two points each (weight 60 and
-640), linear between them and held past them. The stock theater holds the same numbers in the cases read.
+640), linear between them and held past them.
 
-The engine's use of the curves is not measured. The model is the Source movement rule, integrated over the step:
+The state is a velocity vector on the ground. Each tick of `h` seconds, with acceleration `A` and friction `F`:
 
-* With a wish speed `s` (the speed the bot orders) and a speed `v` below `s`: `dv/dt = A * s - F * v`.
-  So the speed tends to `A * s / F`, which is `s` for a light kit and less for a heavy one.
-* A bot over its wish speed, or with no wish, loses `D` per second (`DecelerationByWeight` is "loss in velocity per
-  second") down to the wish. With no wish the bot coasts the distance it covers while it stops.
+1. A velocity over the present top speed is cut to it (`PlayerMove`). So a slower gait or stance acts at once.
+2. Friction takes `max(speed, STOP_SPEED) * F * h` off the speed.
+3. The wished velocity is the ordered direction, with the side and back fractions, times the ordered speed `s`. While
+   the part of the velocity along it is below `s`, the bot gains up to `A * max(s, ACCELERATE_FLOOR) * h` along it.
+4. The bot moves by the velocity times `h`.
 
-The closed form does not depend on the step length. `docs/design/game-mechanics.md` lists the rule as not measured.
+So a strafe ramps toward the side speed, a bot that turns around must first lose its speed, every kit reaches the walk
+and run speeds, and a heavy kit's sprint stays below the sprint speed, because `A * s < F * s`.
+
+The top speed itself changes over time in two cases. After a sprint the run limit falls from the sprint speed at the
+`DecelerationByWeight` rate (`Walk.run_limit`). In a change into or out of prone the limit goes in a straight line from
+the speed of the old stance to the speed of the new one (`TopSpeed`).
+
+These rules are a static read of the server library. No engine run has measured them.
 """
 
 from __future__ import annotations
 
-from typing import Any, Final
+from collections.abc import Callable
+from typing import Any, Final, NamedTuple
 
 import jax.numpy as jnp
 import numpy as np
@@ -27,8 +36,41 @@ import numpy as np
 ACCELERATION: Final = ((60.0, 4.2), (640.0, 4.1))
 DECELERATION: Final = ((60.0, 300.0), (640.0, 450.0))
 FRICTION: Final = ((60.0, 4.2), (640.0, 5.0))
-# The heaviest stock kit: the weight input is the carried weight over this.
+# `sv_stopspeed`: friction takes at least this speed times the friction each second. The engine's default is 100, but
+# the game sets 75 from the player settings with each theater it loads
+# (`CTheaterPlayerSettings::UpdateMovementConVars`).
+STOP_SPEED: Final = 75.0
+# The wish speed that the engine's `Accelerate` uses at least.
+ACCELERATE_FLOOR: Final = 250.0
+# The theater's maximum weight: the weight input is the carried weight over this.
 MAX_WEIGHT: Final = 640.0
+# The ticks a step is played in: a step of 0.1 s gives ticks of 1/60 s, close to the engine's 1/64 s.
+SUBSTEPS: Final = 6
+
+# A bot this near the point it walks to, in units, stands on it.
+ON_GOAL: Final = 1e-3
+# A step that ends this far, in units, from where the bot asked to go was blocked.
+BLOCKED: Final = 0.05
+
+
+class Walk(NamedTuple):
+    """What a bot's walk carries from one step to the next."""
+
+    velocity: Any  # 2: on the ground, units a second
+    run_limit: Any  # the top speed of a run: over the run speed for a while after a sprint
+
+
+class TopSpeed(NamedTuple):
+    """The top speed over a step: it starts at `start` and goes to `end` by `rate` units a second a second."""
+
+    start: Any
+    end: Any
+    rate: Any
+
+
+def at_rest(run_speed: float, *shape: int) -> Walk:
+    """The walk of bots that stand still and have not sprinted."""
+    return Walk(jnp.zeros((*shape, 2), jnp.float32), jnp.full(shape, run_speed, jnp.float32))
 
 
 def _at(points: tuple[tuple[float, float], ...], weight: float) -> float:
@@ -36,8 +78,8 @@ def _at(points: tuple[tuple[float, float], ...], weight: float) -> float:
 
 
 def curves_at(weight: float) -> tuple[float, float, float]:
-    """(acceleration, deceleration, friction) at the carried `weight`."""
-    return _at(ACCELERATION, weight), _at(DECELERATION, weight), _at(FRICTION, weight)
+    """(acceleration, friction, deceleration of the run limit after a sprint) at the carried `weight`."""
+    return _at(ACCELERATION, weight), _at(FRICTION, weight), _at(DECELERATION, weight)
 
 
 def weight_input(weight: float) -> Any:
@@ -45,25 +87,78 @@ def weight_input(weight: float) -> Any:
     return jnp.float32(weight / MAX_WEIGHT)
 
 
-def step(speed: Any, wish: Any, motion: Any, dt: Any) -> tuple[Any, Any]:
-    """(new speed, distance covered) after `dt` seconds for a bot at `speed` that orders `wish` (0 to stop).
-    `motion` is (acceleration, deceleration, friction)."""
-    accel, decel, friction = motion[0], motion[1], motion[2]
-    # Speeding up toward the wish: the exponential of dv/dt = A*s - F*v. Its limit A*s/F never passes the wish
-    # on these curves (A is at most F), so the speed stays under the wish.
-    top = accel * wish / friction
-    decay = jnp.exp(-friction * dt)
-    up_speed = jnp.minimum(top + (speed - top) * decay, wish)
-    up_dist = top * dt + (speed - top) * (1.0 - decay) / friction
-    below = speed < wish
-    # Slowing at D per second, down to the wish.
-    t_s = jnp.minimum(dt, jnp.maximum(speed - wish, 0.0) / decel)
-    down_speed = speed - decel * t_s
-    down_dist = speed * t_s - decel * t_s**2 / 2 + wish * (dt - t_s)
-    return (
-        jnp.where(below, up_speed, down_speed).astype(jnp.float32),
-        jnp.where(below, up_dist, down_dist).astype(jnp.float32),
-    )
+def _top_at(top: TopSpeed, seconds: Any) -> Any:
+    moved = top.start + top.rate * seconds
+    return jnp.where(top.rate < 0.0, jnp.maximum(moved, top.end), jnp.minimum(moved, top.end))
 
 
-__all__ = ["ACCELERATION", "DECELERATION", "FRICTION", "MAX_WEIGHT", "curves_at", "step", "weight_input"]
+def step(  # noqa: PLR0917
+    velocity: Any,
+    way: Any,
+    ordered: Any,
+    top: TopSpeed,
+    motion: Any,
+    dt: Any,
+    fractions: Callable[[Any], Any] = lambda direction: direction,
+) -> tuple[Any, Any]:
+    """(new velocity, move), both 2, after `dt` seconds.
+
+    `way` (2) leads to the point the bot walks to, 0 for a bot with no order. The bot steers to the point in each tick
+    and does not pass it. It keeps its velocity when it gets there, for the next point of its route, and a bot that
+    starts the step on its point stands still. `ordered` is the speed it orders, cut to the top speed in each tick
+    (infinity asks for the top speed itself). `motion` is (acceleration, friction, ...) of the weight (`curves_at`).
+    `fractions` scales a direction by the side and back fractions of the bot's view."""
+    accel, friction = motion[0], motion[1]
+    h = dt / SUBSTEPS
+    heads = (way**2).sum() > 0.0
+    move = jnp.zeros(2, jnp.float32)
+    for i in range(SUBSTEPS):
+        limit = _top_at(top, i * h)
+        rest = way - move
+        left = jnp.sqrt((rest**2).sum())
+        there = heads & (left < ON_GOAL)
+        ahead = rest / jnp.maximum(left, ON_GOAL)
+        wish = fractions(ahead)
+        share = jnp.sqrt((wish**2).sum())
+        along = wish / jnp.maximum(share, 1e-9)
+
+        speed = jnp.sqrt((velocity**2).sum())
+        cut = jnp.minimum(speed, limit)
+        kept = jnp.maximum(cut - jnp.maximum(cut, STOP_SPEED) * friction * h, 0.0)
+        slowed = velocity * (kept / jnp.maximum(speed, 1e-9))
+        # A bot this near its point asks for no more speed than takes it there in the tick.
+        wished = jnp.minimum(share * jnp.minimum(ordered, limit), left / h)
+        missing = jnp.maximum(wished - (slowed * along).sum(), 0.0)
+        gain = jnp.where(wished > 0.0, accel * jnp.maximum(wished, ACCELERATE_FLOOR) * h, 0.0)
+        velocity = jnp.where(there, velocity, slowed + along * jnp.minimum(gain, missing))
+        gone = (velocity * ahead).sum() * h
+        passed = jnp.where(heads & (gone > left), left / jnp.maximum(gone, 1e-9), 1.0)
+        move = move + jnp.where(there, 0.0, velocity * h * passed)
+    return velocity.astype(jnp.float32), move.astype(jnp.float32)
+
+
+def held_back(walk: Walk, start: Any, wanted: Any, reached: Any, dt: Any) -> Walk:
+    """The walk of bots (... x 3 points) that asked to go from `start` to `wanted` and got to `reached`: where the
+    world stopped or turned the step, the velocity is the one of the step that was made."""
+    made = (reached - start)[..., :2] / dt
+    blocked = jnp.linalg.norm((reached - wanted)[..., :2], axis=-1) > BLOCKED
+    return walk._replace(velocity=jnp.where(blocked[..., None], made, walk.velocity).astype(jnp.float32))
+
+
+__all__ = [
+    "ACCELERATE_FLOOR",
+    "ACCELERATION",
+    "DECELERATION",
+    "FRICTION",
+    "MAX_WEIGHT",
+    "ON_GOAL",
+    "STOP_SPEED",
+    "SUBSTEPS",
+    "TopSpeed",
+    "Walk",
+    "at_rest",
+    "curves_at",
+    "held_back",
+    "step",
+    "weight_input",
+]

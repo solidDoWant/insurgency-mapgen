@@ -263,9 +263,9 @@ def test_the_level0_switch_gives_the_table_the_curves_at_the_kit_weight() -> Non
     off, _ = reset(jax.random.key(3), CONFIG)
     assert off.recoil_table.by_weight is None
     on, _ = reset(jax.random.key(3), replace(CONFIG, recoil_by_weight=True))
-    # The m4a1 is the demolitions class's primary, a kit of 387 (light armour 64, carrier 128, knife 1, M9 64, m4a1
-    # 130): move 1.6 - 0.2 x 327 / 580.
-    assert float(on.recoil_table.by_weight.move) == pytest.approx(1.6 - 0.2 * 327 / 580)
+    # The m4a1 is the demolitions class's primary, a kit that the checkpoint theater gives no weight: move is the
+    # curve's first point.
+    assert float(on.recoil_table.by_weight.move) == pytest.approx(1.6)
     plain, kicked = _hits(None), _hits(on.recoil_table)
     assert plain[1].tobytes() != kicked[1].tobytes()
 
