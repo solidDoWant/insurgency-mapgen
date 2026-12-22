@@ -636,8 +636,8 @@ def test_a_reload_speed_the_simulator_does_not_play_changes_nothing(doc: dict[st
 
 def test_spread_and_recoil_come_from_the_simulator_recoil_table(doc: dict[str, Any]) -> None:
     rifle = _raw(doc, "weapon_testrifle")
-    # The first of the three spread angles, as the simulator reads it.
-    assert rifle["spread"] == pytest.approx(0.2)
+    # The second of the three spread angles, the one to the side, as the simulator reads it.
+    assert rifle["spread"] == pytest.approx(0.3)
     got = [rifle[f"recoil_{n}_{e}"] for n in ("vertical", "lateral", "aim_punch") for e in ("lo", "hi")]
     assert got == pytest.approx([2.0, 4.0, -1.0, 1.5, 0.4, 0.6])
     # The rest rate the theater sets, and the engine's defaults for the rest.
@@ -942,6 +942,7 @@ def test_a_played_kit_block_fills_only_the_columns_the_simulator_plays(damage: b
             lost = bullet_damage.health_lost(theater_values.load(), weapon, "chest", 10, "tug")
             assert host["damage_chest_none_10"] == pytest.approx(lost / 50 - 1, abs=1e-6)
             lost = bullet_damage.health_lost(theater_values.load(), weapon, "head", 4000, "tug")
+            lost = lost if gun.cutoff is None or gun.cutoff >= 4000 else 0
             assert host["damage_head_4000"] == pytest.approx(lost / 50 - 1, abs=1e-6)
             want = _played_scaled(scales["spread"], math.degrees(gun.spread))
             assert host["spread"] == pytest.approx(want, abs=1e-6)

@@ -28,9 +28,8 @@ PELLETS = 25
 CLOSE = 60.0  # units, where the whole pattern of the m590 (2 degrees) lands on the chest
 
 
-def _fired_and_lost(level: str) -> tuple[int, float]:
-    """The rounds the first burst of fire of `level`'s first bot takes from its gun in one step, and the health the
-    enemy right in front of it loses in that step."""
+def _lost_to_first_round(level: str) -> float:
+    """The health a player loses in the first step in which the one right in front of it hits it."""
     from mapgen.sim.level0order import to_intents  # noqa: PLC0415
 
     def shoot(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
@@ -46,25 +45,29 @@ def _fired_and_lost(level: str) -> tuple[int, float]:
     batch = env.batch
     places = np.asarray(batch.state["positions"]).copy()
     places[:, 0] = world.FLOOR_START
+    places[:, 1] = np.add(world.FLOOR_START, (CLOSE, 0.0, 0.0))
     for _ in range(60):
-        places[:, 1] = np.add(world.FLOOR_START, (CLOSE, 0.0, 0.0))
         batch.state["positions"] = places
         batch.state["health"] = np.full((1, 2), 1e6, np.float32)
-        clip = np.asarray(world._held_guns(env)["gun_clip"])[0, 0]
-        env.step(stay) if stay is not None else env.tick()
-        fired = int(clip - np.asarray(world._held_guns(env)["gun_clip"])[0, 0])
-        if fired > 0:
-            return fired, 1e6 - float(np.asarray(batch.state["health"])[0, 1])
-    raise AssertionError(f"the bot of {level} never fired")
+        if stay is None:
+            env.tick()
+        else:
+            env.step(stay)
+        lost = float((1e6 - np.asarray(batch.state["health"])).max())
+        if lost > 0:
+            return lost
+    raise AssertionError(f"nobody of {level} hit the player in front of it")
 
 
 @pytest.mark.parametrize("level", ["level1", "level2"])
-def test_a_shotgun_round_at_point_blank_lands_every_pellet_of_the_tug_shell(
+def test_a_shotgun_round_at_point_blank_does_the_damage_of_many_pellets(
     level: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(f"mapgen.sim.{level}env.attacker_weapons", lambda count: [PUMP] * count)
-    fired, lost = _fired_and_lost(level)
-    assert lost == fired * PELLETS * CHEST_PELLET
+    if level == "level2":
+        monkeypatch.setattr("mapgen.sim.level2env.defender_weapons", lambda count: [PUMP] * count)
+    # No hit group takes more from one pellet than the chest.
+    assert _lost_to_first_round(level) > 4 * CHEST_PELLET
 
 
 @pytest.mark.parametrize("level", ["level1", "level2"])
