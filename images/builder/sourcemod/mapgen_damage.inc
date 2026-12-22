@@ -320,19 +320,32 @@ bool DamageSetTarget(int client, int t)
     }
     DamageFriendlyFireOn(client);
     DamagePlaceTarget();
-    if (g_removeAllGear == null || g_gearInSlot == null)
+    char reason[16];
+    if (!DamageDress(g_damageVictim, g_tryArmour[t], reason, sizeof(reason)))
     {
-        MeasureFail(client, "no_gamedata");
+        MeasureFail(client, reason);
         return false;
     }
-    SDKCall(g_removeAllGear, g_damageVictim);
-    if (!StrEqual(g_tryArmour[t], "none"))
+    return true;
+}
+
+// Takes all gear off `victim` and equips the item `armour`, or nothing for "none". False, with the reason in
+// `reason`, when the plugin lacks the calls or the armour does not hold.
+bool DamageDress(int victim, const char[] armour, char[] reason, int size)
+{
+    if (g_removeAllGear == null || g_gearInSlot == null)
     {
-        DamageGiveGear(g_damageVictim, g_tryArmour[t]);
+        strcopy(reason, size, "no_gamedata");
+        return false;
     }
-    if (DamageWearsGear(g_damageVictim) == StrEqual(g_tryArmour[t], "none"))
+    SDKCall(g_removeAllGear, victim);
+    if (!StrEqual(armour, "none"))
     {
-        MeasureFail(client, "no_armour");
+        DamageGiveGear(victim, armour);
+    }
+    if (DamageWearsGear(victim) == StrEqual(armour, "none"))
+    {
+        strcopy(reason, size, "no_armour");
         return false;
     }
     return true;
