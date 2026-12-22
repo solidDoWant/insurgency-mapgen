@@ -42,10 +42,15 @@ def _sprints_then_crouches(after: float) -> Policy:
     def policy(obs: Observation, key: jax.Array) -> IntentArrays:
         base = scripted_policy(obs, key)
         ahead = obs.waypoint - obs.position
+        # The bot looks along its walk: a sprint goes forward only.
+        turn = (jnp.degrees(jnp.arctan2(ahead[:, 1], ahead[:, 0])) - obs.yaw + 180.0) % 360.0 - 180.0
         ahead = ahead / jnp.maximum(jnp.linalg.norm(ahead, axis=-1, keepdims=True), 1e-6)
         return base._replace(
             move_point=obs.position + 3000.0 * ahead,
             speed=jnp.full_like(obs.time, SPRINT_SPEED),
+            # A held trigger ends a sprint.
+            fire=jnp.zeros_like(base.fire),
+            view_change=jnp.stack([turn, jnp.zeros_like(turn)], axis=-1),
             crouch=obs.time >= after,
             slide=obs.time >= after,
         )
@@ -59,7 +64,8 @@ def _scores(policy: object) -> dict[str, float]:
 
 
 def test_a_sprint_then_crouch_slides_the_measured_distance_in_the_measured_time() -> None:
-    scores = _scores(_sprints_then_crouches(1.7))
+    # The bots turn along their run and speed up from a stand first, then sprint long enough for a slide.
+    scores = _scores(_sprints_then_crouches(2.6))
     assert scores["slide_started"] >= 0.8  # a start near the end of the line has no room to sprint
     assert scores["slide_distance"] == pytest.approx(SLIDE_DISTANCE, rel=0.02)
     assert abs(scores["slide_seconds"] - SLIDE_SECONDS) <= STEP
@@ -86,4 +92,4 @@ def test_slide_scores_that_stray_from_the_measured_slide_do_not_match() -> None:
 
 
 def test_the_slide_scores_are_the_same_for_a_seed() -> None:
-    assert _scores(_sprints_then_crouches(1.7)) == _scores(_sprints_then_crouches(1.7))
+    assert _scores(_sprints_then_crouches(2.6)) == _scores(_sprints_then_crouches(2.6))

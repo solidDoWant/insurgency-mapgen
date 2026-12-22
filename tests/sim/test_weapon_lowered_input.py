@@ -66,8 +66,11 @@ def test_a_sprint_lowers_the_weapon_the_policy_sees_and_it_is_ready_after() -> N
 
     def policy(obs: Any, key: jax.Array) -> Any:
         waits.append(obs.weapon_wait)
-        # No request means the run speed; only a request above it is a sprint.
-        return scripted_policy(obs, key)._replace(speed=jnp.full(obs.time.shape[0], MAX_SPEED, jnp.float32))
+        # No request means the run speed; only a request above it is a sprint. A held trigger ends a sprint.
+        count = obs.time.shape[0]
+        return scripted_policy(obs, key)._replace(
+            speed=jnp.full(count, MAX_SPEED, jnp.float32), fire=jnp.zeros(count, jnp.bool_)
+        )
 
     config = replace(SMALL, episode_seconds=3.0, weapon_lowering=True)
     rollout(jax.random.key(7), config, policy)
