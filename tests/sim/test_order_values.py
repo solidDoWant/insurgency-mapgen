@@ -19,10 +19,11 @@ from typing import Any, Final
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
-from mapgen.sim import level0hook, level0launcher, level0orderinput, level1env, level1guns, level1heads
+from mapgen.sim import level0hook, level0launcher, level0orderinput, level1env, level1guns, level1heads, level1utility
 from mapgen.sim.areafeatures import FEATURES
-from mapgen.sim.explosive_use import FIRE, INCENDIARY, KINDS
+from mapgen.sim.explosive_use import ALL_KINDS, ExplosiveFeatures
 from mapgen.sim.grenadeenv import GRENADES, Episode
 from mapgen.sim.grenadestage import throw_orders
 from mapgen.sim.jaxmotor import (
@@ -43,9 +44,6 @@ SPRINT: Final = 3  # as `level0orderinput.speed_class` counts
 ONE_SIDED: Final[dict[tuple[str, Any, str], str]] = {
     # The network's features do not hold it: level 0 passes the switch on to the gun.
     ("switch_to", True, HEADS): "#3932",
-    # The grenade stage throws both fires, and no level-1 head can order one yet.
-    ("throw_kind", FIRE, TRAINING): "#3916",
-    ("throw_kind", INCENDIARY, TRAINING): "#3916",
     # Level 0 reads both as an aim and a move point (`level0order.with_charge`) and has no input for them. No stage of
     # its own practises one to the end yet.
     ("plant", True, HEADS): "#3916",
@@ -128,7 +126,7 @@ def _open_observation() -> Any:
         enemy_position=enemies,
         enemy_known=there,
         enemy_in_sight=there & (np.arange(SLOTS) > 0),
-        explosives_held=np.ones((*one, len(KINDS)), np.int32),
+        explosives_held=np.ones((*one, len(ALL_KINDS)), np.int32),
         ammo=np.full(one, 5),
         magazine_capacity=np.full(one, 30),
         magazines=np.full(one, 3),
@@ -153,6 +151,8 @@ def _open_observation() -> Any:
         own_charge=np.ones(one, np.bool_),
         own_plant=np.ones(one, np.bool_),
         charge_reach=np.ones((*one, ROWS + 1), np.bool_),
+        molotov_reach=np.ones((*one, ROWS + 1), np.bool_),
+        incendiary_reach=np.ones((*one, ROWS + 1), np.bool_),
         can_prone=np.ones(one, np.bool_),
     )
 
@@ -246,3 +246,13 @@ def test_a_value_on_one_side_only_is_found() -> None:
             assert _one_sided(given, cut) - _one_sided(given, practised) == {(field, value, HEADS)}
             cut = {**given, field: given[field] - {value}}
             assert _one_sided(cut, practised) - _one_sided(given, practised) == {(field, value, TRAINING)}
+
+
+@pytest.mark.parametrize(
+    ("on", "kinds"),
+    [({"frag": True}, {"frag"}), ({"c4": True, "fire": True}, {"c4", "fire", "incendiary"}), ({}, set())],
+)
+def test_the_exam_orders_the_kinds_whose_switch_is_on(on: dict[str, bool], kinds: set[str]) -> None:
+    features: Any = SimpleNamespace(explosives=ExplosiveFeatures(**on), flash=False)
+    config: Any = SimpleNamespace(stage=SimpleNamespace(features=features))
+    assert set(level1utility.stage_kinds(config)) == kinds

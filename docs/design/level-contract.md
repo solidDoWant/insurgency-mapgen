@@ -27,7 +27,7 @@ Level 2 gives one order to each bot.
 | `urgency` | 0, 0.5 or 1 | The urgency head. | The price of time against the bot's own safety (section 5). It is an input and a time price of level 1 only. Level 1 does not pass it to level 0. |
 | `route` | `ROUTE_WIDTH` areas, padded with -1 | The route head: the waypoints of R. With no R, the shortest nav path to X. | Level 1 sees the next 3 waypoints (section 1.2). It is an input, not a rule. |
 | `watch` and `has_watch` | a point (3 values) and a flag | The watch head: none, a group (the centre of the goal area of that group), or an area of the candidate set (its centre). The mask allows only groups with an order and areas of the map. | An input that level 1 may use. There is no default. With "none", `has_watch` is 0 and nothing fills the point. No reward or exam rule reads it. |
-| `utility_kind` and `utility_area` | none, frag, smoke (flash when it exists); nav area Y | The utility head. | A goal-like order row (section 1.3). |
+| `utility_kind` and `utility_area` | none, frag, smoke, launcher, flash, c4, fire (a molotov), incendiary (an AN-M14); nav area Y | The utility head. | A goal-like order row (section 1.3). |
 | `class` | the stats of what the class allows | The class-mix head in the last stage. Before it, `scripted_mix`. | It applies at the next spawn of the bot (section 3.1). |
 | `order_age` | seconds | The time since the order reached level 1. | A value in the goal row. |
 

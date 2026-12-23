@@ -3,8 +3,9 @@
     uv run python scripts/sim/export-foliage.py --corpus CORPUS --out FOLDER [--shapes FILE] [MAP...]
 
 CORPUS holds `MAP/MAP.bsp` and `models/`. Each `MAP.simfoliage.json` names the map file it belongs to by its digest.
-FILE gives the shapes of models that CORPUS lacks, as JSON: `{MODEL: [[[x, y, z], ...], VOLUME, AREA]}`: the
-parts of `mapgen.sim.foliage.Shape`."""
+FILE gives the shapes of models that CORPUS lacks, as JSON:
+`{MODEL: [[[x, y, z], ...], VOLUME, AREA, [X, Y, Z]]}`: the points, volume, area and middle of
+`mapgen.sim.foliage.Shape`."""
 
 from __future__ import annotations
 

@@ -290,7 +290,7 @@ def flat_input(obs: Observation) -> Any:  # noqa: PLR0912, PLR0915
         parts += [own(obs.gun_modes), own(obs.has_bipod), own(obs.own_bipod_down), own(obs.own_lights)]
         parts += [own(obs.has_sights), own(obs.own_sights), own(obs.own_fire_mode)]
     if obs.own_charge is not None:
-        # Only with charges on. `charge_reach` is a mask of the throw head and not an input.
+        # Only with charges on. The reaches are masks of the throw head and no input.
         parts += [own(obs.own_charge), own(jnp.asarray(obs.own_charge_position, f) / UNITS)]
         parts += [own(obs.own_plant), own(jnp.asarray(obs.own_plant_position, f) / UNITS)]
     if obs.own_speed is not None:

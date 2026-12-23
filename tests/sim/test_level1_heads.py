@@ -16,7 +16,8 @@ from hypothesis import strategies as st
 from mapgen.sim import level1guns
 from mapgen.sim.areafeatures import FEATURES
 from mapgen.sim.constants import TICK
-from mapgen.sim.explosive_use import KINDS
+from mapgen.sim.explosive_use import ALL_KINDS, FIRE, INCENDIARY, KINDS, ExplosiveFeatures
+from mapgen.sim.explosives import ExplosiveTables, build_tables
 from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.jaxexplosives import LYING, SET_OFF
 from mapgen.sim.jaxguns import agent_tables, switch_seconds
@@ -73,6 +74,7 @@ from mapgen.sim.level1policy import ScriptedLevel1Policy
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED, WALK_SPEED
 from mapgen.sim.policy import TeamOrders
 from mapgen.sim.weaponlights import OWN_FIELDS
+from tests.sim.test_grenadeexam import _box, _mesh
 from tests.sim.test_level0hook import _fixture_field, _plug
 from tests.sim.test_level1env import (
     _config,
@@ -85,6 +87,12 @@ from tests.sim.test_level1env import (
 )
 
 ROWS = 6
+
+
+def _tables_with_a_floor() -> ExplosiveTables:
+    """A grenade lies where it lands, so its world needs a ground: a flat one, at the height of the lowest area."""
+    low = min(area.center[2] for area in _region_map().areas)
+    return build_tables(_region_map(), _mesh(_box((-9000.0, -9000.0, low - 20.0), (9000.0, 9000.0, low))))
 
 
 def _env(heads: bool = True, **kw: Any) -> Level1Env:
@@ -160,7 +168,7 @@ def test_head_sizes_match_the_design_table() -> None:
         "primitive": 5,
         "primitive_hold": 4,
         "reload": 2,
-        "throw": 1 + 5 * 13,
+        "throw": 1 + 7 * 13,
         "urgency": 3,
         "pickup": 5,
         "switch": 1 + level1guns.ROWS,
@@ -218,7 +226,7 @@ def test_the_reload_mask_removes_a_full_gun_and_a_missing_magazine(
 def test_the_throw_mask_needs_a_held_kind_and_a_target_the_table_reaches() -> None:
     obs = _obs()
     shape = np.asarray(obs.alive).shape
-    kinds = np.zeros((*shape, len(KINDS)), np.int32)
+    kinds = np.zeros((*shape, len(ALL_KINDS)), np.int32)
     none = np.asarray(head_masks(obs._replace(explosives_held=jnp.asarray(kinds)))["throw"])
     assert none[..., 0].all()
     assert not none[..., 1:].any()
@@ -243,7 +251,7 @@ def test_the_throw_head_has_a_choice_for_each_kind_and_target() -> None:
 def test_a_launcher_shot_needs_a_round_and_a_target_but_no_throw_table() -> None:
     obs = _obs()
     shape = np.asarray(obs.alive).shape
-    held = np.zeros((*shape, len(KINDS)), np.int32)
+    held = np.zeros((*shape, len(ALL_KINDS)), np.int32)
     held[..., KINDS.index("launcher")] = 1
     features = np.asarray(obs.area_features).copy()
     features[..., FEATURES.index("throw_reach")] = 0.0  # no hand throw reaches anywhere
@@ -860,3 +868,42 @@ def test_an_order_of_level_1_sets_its_charge_off_and_the_training_holds_it_near_
     env.step(action._replace(orders=orders_from_choices(obs, choices, jnp.asarray(action.area))))
     after = np.asarray(env.batch.hook_state[env.batch.hooks.index(env._explosives)]["charge_state"])[:, learner]
     assert (after == (LYING if hold else SET_OFF)).all()
+
+
+@pytest.mark.parametrize("kind", [FIRE, INCENDIARY])
+def test_a_bot_that_carries_only_a_fire_grenade_can_throw_it_and_it_burns_at_the_chosen_place(kind: int) -> None:
+    config = _config(0, heads=True, area_rows=ROWS, scripted_fire=False, kit=((ALL_KINDS[kind], 1),))
+    on = replace(config.stage.features, explosives=ExplosiveFeatures(fire=True, fuse_timing=True))
+    config = replace(config, stage=replace(config.stage, features=on), episode_seconds=20.0)
+    env = Level1Env(_region_map(), config, 3, explosive_tables=_tables_with_a_floor())
+    env.play(None, seconds=0.5)
+    obs = env.observation()
+    mask = np.asarray(head_masks(obs)["throw"])[..., 1:].reshape(*obs.alive.shape, len(THROW_KINDS), THROW_TARGETS)
+    row = THROW_KINDS.index(kind)
+    assert not np.delete(mask, row, axis=2).any(), "it holds nothing else"
+    assert not np.asarray(head_masks(obs._replace(molotov_reach=None, incendiary_reach=None))["throw"])[..., 1:].any()
+    # The first nearby area within its reach that is not the bot's own.
+    target = SLOTS + 1 + int(np.argmax(mask[0, 0, row, SLOTS + 1 : SLOTS + NEARBY]))
+    assert mask[0, 0, row, target]
+    choices = scripted_choices(obs)
+    code = np.zeros(obs.alive.shape, np.int32)
+    code[0, 0] = 1 + row * THROW_TARGETS + target
+    action = ScriptedLevel1Policy(env)(obs)
+    orders = orders_from_choices(obs, choices._replace(throw=jnp.asarray(code)), jnp.asarray(action.area))
+    area = int(np.asarray(orders.throw_area)[0, 0])
+    assert int(np.asarray(orders.throw_kind)[0, 0]) == kind
+    env.step(action._replace(orders=orders))
+    burnt = False
+    for _ in range(80):
+        env.step()
+        started = np.asarray(env.batch.state["fire_start"])[0] >= 0
+        if started.any():
+            burnt = True
+            break
+    assert burnt, "nothing burns"
+    state = env.batch.state
+    assert (np.asarray(state["fire_kind"])[0][started] == kind).all()
+    center = next(np.asarray(a.center) for a in env.sim_map.areas if a.id == area)
+    gap = np.linalg.norm(np.asarray(state["fire_center"])[0][started][:, :2] - center[:2], axis=-1)
+    assert gap.min() < 150.0
+    assert int(np.asarray(state["explosive_count"])[0, env._players[0], kind]) == 0

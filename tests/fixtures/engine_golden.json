@@ -6955,6 +6955,31 @@
         "0x155d3c"
       ],
       "note": "CINSPlayer::CreateMarker sends the mark to the team within 950 units. Defaults of sv_radial_cooldown, sv_radial_enemy_confirm and sv_radial_marker_duration_attack."
+    },
+    {
+      "name": "stock_bot.sight.plant_hides_from",
+      "expected": 250.0,
+      "source": "server_library",
+      "offsets": [
+        "0x758ee8",
+        "0x758eff",
+        "0x6e4550"
+      ],
+      "note": "CINSBotVision::IsLineOfSightClear: the bit 0x200 is in the mask of the look unless bot_vis_foliage_threshold (default 250) is over the range from the bot to the place it looks at, so at exactly 250 it is in. INSVisionTraceFilterIgnorePlayers::ShouldHitEntity: with that bit the look stops at an entity whose solid mask has it, as a plant's has. No round in the game has shown it."
+    },
+    {
+      "name": "stock_bot.sight.view_brush",
+      "expected": {
+        "contents": 64,
+        "mask_near": 33579073,
+        "mask_far": 33579585
+      },
+      "source": "server_library",
+      "offsets": [
+        "0x758ef2",
+        "0x758ef7"
+      ],
+      "note": "The same function: both masks of the look, nearer than the threshold and from it on, hold the contents bit 0x40. They differ only in the bit 0x200 of the plants. No round in the game has shown it."
     }
   ],
   "static_sources": {

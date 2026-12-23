@@ -25,7 +25,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.areafeatures import FEATURES
-from mapgen.sim.explosive_use import C4
+from mapgen.sim.explosive_use import C4, FIRE, INCENDIARY
 from mapgen.sim.jaxmotor import FIRE_WEAPON, NO_PRIMITIVE, ORDERED_FIRE_MODES, PEEK, PIE_CORNER
 from mapgen.sim.level0order import sights_wanted
 from mapgen.sim.level1env import SCRIPTED_URGENCY, SIGHTS_BY_RULE, URGENCIES, HeadOrders, Observation
@@ -41,10 +41,13 @@ NEARBY: Final = 8  # the nearby areas a throw can name: the first rows of the ar
 # that the choices of the hand throws keep their codes. A launcher choice is a shot, not a throw: it is aimed at the
 # area of the target and flies (`mapgen.sim.launcher_flight`), so it needs no throw table and it is masked only when
 # the bot holds no round or the target is not there.
-# The charge (`c4`) comes after it for the same reason; it has its own reach (`Observation.charge_reach`).
-THROW_KINDS: Final = (0, 1, 3, 2, 4)
+# The charge (`c4`) comes after it for the same reason, and last the two fire kinds, a molotov and an AN-M14
+# (`FIRE_KINDS`). Each of these has its own reach (`Observation.charge_reach`, `molotov_reach`, `incendiary_reach`).
+THROW_KINDS: Final = (0, 1, 3, 2, 4, FIRE, INCENDIARY)
 LAUNCHER_KIND_INDEX: Final = THROW_KINDS.index(2)
 CHARGE_KIND_INDEX: Final = THROW_KINDS.index(C4)
+MOLOTOV_KIND_INDEX: Final = THROW_KINDS.index(FIRE)
+INCENDIARY_KIND_INDEX: Final = THROW_KINDS.index(INCENDIARY)
 THROW_TARGETS: Final = SLOTS + NEARBY + 1  # the last is the weapon cache of the stage
 THROW_CACHE: Final = SLOTS + NEARBY
 # None, then each of these to the left or the right. Level 1 orders no strafe-and-shoot: a learned level 0 has no output
@@ -218,11 +221,16 @@ def _kind_reached(obs: Observation, kind_index: int) -> Any:
     """R x L x THROW_TARGETS: an explosive of `THROW_KINDS[kind_index]` gets from the bot to the area of the target."""
     if kind_index == LAUNCHER_KIND_INDEX:
         return True
-    if kind_index != CHARGE_KIND_INDEX:
+    own = {
+        CHARGE_KIND_INDEX: obs.charge_reach,
+        MOLOTOV_KIND_INDEX: obs.molotov_reach,
+        INCENDIARY_KIND_INDEX: obs.incendiary_reach,
+    }
+    if kind_index not in own:
         return _target_reached(obs)
-    if obs.charge_reach is None:
+    if own[kind_index] is None:
         return False
-    reach = jnp.asarray(obs.charge_reach, jnp.bool_)  # the last column is the weapon cache
+    reach = jnp.asarray(own[kind_index], jnp.bool_)  # the last column is the weapon cache
     return jnp.concatenate([jnp.take_along_axis(reach, _target_rows(obs), axis=-1), reach[..., -1:]], axis=-1)
 
 

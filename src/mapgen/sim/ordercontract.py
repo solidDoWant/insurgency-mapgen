@@ -15,10 +15,12 @@ GOAL_KINDS: Final = 5
 # The name of each goal kind, in `GOAL_*` order.
 GOAL_NAMES: Final = ("none", "move", "take", "hold", "leave")
 # The utility kinds of an order (the explosive it uses on area Y); `UTILITY_NONE` is no utility order. Each kind is
-# 1 + its index in `mapgen.sim.explosive_use.KINDS`, so level 2 writes the number and level 1 reads it unchanged.
+# 1 + its index in `mapgen.sim.explosive_use.ALL_KINDS`, so level 2 writes the number and level 1 reads it unchanged.
 UTILITY_NONE, UTILITY_FRAG, UTILITY_SMOKE, UTILITY_LAUNCHER, UTILITY_FLASH, UTILITY_C4 = range(6)
+# The two fire kinds: a molotov and an AN-M14.
+UTILITY_FIRE, UTILITY_INCENDIARY = UTILITY_C4 + 1, UTILITY_C4 + 2
 # The name of each utility kind, in `UTILITY_*` order.
-UTILITY_NAMES: Final = ("none", "frag", "smoke", "launcher", "flash", "c4")
+UTILITY_NAMES: Final = ("none", "frag", "smoke", "launcher", "flash", "c4", "fire", "incendiary")
 # The urgencies an order can carry: the price of time against the bot's own safety. Take no risk, balance, go fast.
 URGENCIES: Final = (0.0, 0.5, 1.0)
 
@@ -44,8 +46,10 @@ __all__ = [
     "URGENCIES",
     "UTILITY_C4",
     "UTILITY_DEADLINE",
+    "UTILITY_FIRE",
     "UTILITY_FLASH",
     "UTILITY_FRAG",
+    "UTILITY_INCENDIARY",
     "UTILITY_LAUNCHER",
     "UTILITY_NAMES",
     "UTILITY_NONE",

@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import level1env
-from mapgen.sim.explosive_use import KINDS
+from mapgen.sim.explosive_use import ALL_KINDS, KINDS
 from mapgen.sim.jaxexplosives import CACHE_MIDDLE
 from mapgen.sim.level1env import LEARNER_TEAM, Level1Env
 from mapgen.sim.level1heads import (
@@ -52,7 +52,7 @@ def test_the_cache_is_a_target_only_while_it_stands() -> None:
     env = _env()
     obs = env.observation()
     shape = np.asarray(obs.alive).shape
-    held = np.zeros((*shape, len(KINDS)), np.int32)
+    held = np.zeros((*shape, len(ALL_KINDS)), np.int32)
     held[..., [FRAG, THROW_KINDS[LAUNCHER_KIND_INDEX]]] = 1
     obs = obs._replace(explosives_held=jnp.asarray(held))
     rocket = 1 + LAUNCHER_KIND_INDEX * THROW_TARGETS + THROW_CACHE

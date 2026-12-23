@@ -75,14 +75,15 @@ def test_the_order_input_holds_each_field_at_its_offset_scaled() -> None:
         watch_point=filled("watch_point", [-4096, 8192, 2048]),
         has_watch=filled("has_watch", [1]),
         order_age=filled("order_age", [60]),
-        utility_kind=filled("utility_kind", [0, 1, 0, 0, 0]),
+        utility_kind=filled("utility_kind", [0, 1, 0, 0, 0, 0, 0]),
         utility_center=filled("utility_center", [1024, 0, -1024]),
         utility_age=filled("utility_age", [240]),
     )
     row = np.asarray(order_input(obs))[0, 0]
-    expected = [0, 0, 1, 0, 1, -0.5, 0.25, 0.25, *(0.1 * i for i in range(1, 10)), -1, 2, 0.5, 1, 0.5, 0, 1, 0, 0, 0]
+    expected = [0, 0, 1, 0, 1, -0.5, 0.25, 0.25, *(0.1 * i for i in range(1, 10)), -1, 2, 0.5, 1, 0.5]
+    expected += [0, 1, 0, 0, 0, 0, 0]  # the utility kind
     expected += [0.25, 0, -0.25, 1]  # the utility centre, then its age stopped at the cap
-    assert row.shape == (31,)
+    assert row.shape == (33,)
     np.testing.assert_allclose(row, expected, rtol=1e-6, atol=1e-6)
 
 

@@ -584,7 +584,7 @@ rows:
     source: engine
     value: "Static read of `CINSBotVision::IsLineOfSightClear` and `INSVisionTraceFilterIgnorePlayers::ShouldHitEntity`: from `bot_vis_foliage_threshold` on (default 250, from the bot's feet to the place it looks at; at exactly 250 it hides) the look also stops at an `ins_foliage`, nearer it does not. Measured in the game: such an entity has a real collision shape, and a trace with the bots' far mask that accepts only this entity meets it. Not measured: a bot in a round that loses a target behind one. 638 plants stand on 7 of the 13 stock maps, none on the others. They cut this share of the clear lines under 1,500 units between nav areas: heights 16.1%, buhriz 14.8%, tell 8.9%, drycanal 8.7%, verticality 5.7%, sinjar 5.0%, embassy 0.8%. A plant is played as one ball that covers as much from the side as its shape, a wide and flat one as up to four (a choice). On 300,000 lines of each of five maps the balls cut 1% to 8% more lines than the exact shapes. They find 85% to 95% of the lines that the shapes cut, and 9% to 19% of the lines they cut are open in the game, most on tell and drycanal with their thin and flat plants. The shapes of two of the plant models come from rays in the game, because the corpus lacks these models. Our bots look into a plant (`mapgen.sim.sight.plant_chance`) by the values of `sight.concealment`, which were measured through smoke, not through plants. A plant adds no error to a seen position, and does not hide grenades, charges or dropped items. Level 0 plays without plants. They are in a file beside the export (`mapgen.sim.foliage`); a map without that file plays without them and logs a warning."
     implemented_at: [mapgen.sim.foliage.hides_from_stock]
-    engine_check: none
+    engine_check: tests/sim/test_foliage.py::test_a_plant_hides_from_a_stock_bot_from_exactly_the_read_range_on
     parity_case: sight_through_a_plant_of_a_stock_bot
     used_by: [level1, level2]
     owner: "#50: our bots see into cover by depth, as the owner chose for smoke (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)."
@@ -593,7 +593,7 @@ rows:
     source: engine
     value: "Static read of `CINSBotVision::IsLineOfSightClear`: the contents bit 0x40 stops the look at every range. 46 brushes on 3 of the 13 stock maps have it and no contents that the mesh keeps: 19 on heights, 25 on verticality, 2 on tell. They cut this share of the same lines: heights 1.51%, verticality 3.45%, tell 0.03%. Not measured in the game. They are not drawn, so our bots see through them. They are in the same file as the plants."
     implemented_at: [mapgen.sim.foliage.hides_from_stock]
-    engine_check: none
+    engine_check: tests/sim/test_foliage.py::test_a_view_brush_stops_both_looks_of_a_stock_bot_that_were_read
     parity_case: sight_through_a_view_brush_of_a_stock_bot
     used_by: [level1, level2]
     owner: "#50"
