@@ -390,7 +390,7 @@ def keep(own: Mapping[str, Any], ask: Any, record: Mapping[str, Any], second: An
     bot, `second` is the second of the play that they begin, and `key` draws which rows stay when there are more
     decisions than room (a reservoir)."""
     rows = own["commander.pool.budget"].shape[0]
-    names = tuple(record)
+    names = tuple(n for n in record if n != "value")  # a value is kept by the second, below
 
     def one(carry: tuple[Any, ...], bot: Any) -> tuple[Any, None]:
         count, pool = carry
