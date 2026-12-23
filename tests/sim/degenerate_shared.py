@@ -5,7 +5,8 @@ avoids the work: never firing, holding reload, hiding, looking away, standing st
 without a pause, and throwing away or holding a grenade. A run of the gate plays these stages with the same settings,
 so no weight in `trainer/config.yaml` pays a policy that avoids the reward's costs. Every policy plays the stage's own
 training environment at the lowest skill setting (the learner's skill when its training starts). The shooting stages
-pin the aim spread so that the competent policy hits 1% to 3% of its rounds, as a learner does at its warm start. An
+pin the aim spread so that the competent policy hits 1% to 3%, as a learner does at its warm start (`scripted_result`
+says of what). An
 environment is built the first time a test needs it, one compiled rollout per stage serves every policy of it, and
 each policy plays its episodes once, whatever number of tests judge them."""
 
@@ -40,7 +41,8 @@ BATCH = 512
 THROWS = 16
 # The scripted policy must earn at least this much more per episode than any degenerate one (a hit pays 1).
 MARGIN = 0.1
-# A learner at its warm start hits this share of its rounds.
+# A learner at its warm start hits this share: of the rounds it fires in sight in the aim stage (`hit_share`), per step
+# in the others (`scripted_result`).
 HIT_SHARE = (0.01, 0.03)
 
 
@@ -203,7 +205,13 @@ def pinned_spread(config: Level0Config, factor: float) -> Level0Config:
 # The aim spread factor that puts the competent policy's hit share in `HIT_SHARE` in each stage that has one. The
 # aim stage is not in this table: with the target's health off its hit share does not follow the aim spread, so the
 # warm-start aim case below turns health on and pins the spread with `AIM_WARM_START_SPREAD_FACTOR`.
-SPREAD_FACTOR = {"move-and-shoot": 0.5, "positional": 1.0, "positional with guns": 0.5}
+SPREAD_FACTOR = {"move-and-shoot": 0.125, "positional": 1.0, "positional with guns": 0.5}
+
+
+def hit_share(info: Any) -> float:
+    """The hits per round fired in sight (hits per step depend on the rate of fire)."""
+    fired_in_sight = float(np.asarray(info.fired * info.hit_sight).sum())
+    return float(np.asarray(info.hit).sum()) / fired_in_sight
 
 
 CONFIG_YAML = Path(__file__).resolve().parents[2] / "trainer" / "config.yaml"
@@ -247,7 +255,11 @@ def returns(config: Level0Config, stage: Stage, policy: Policy) -> float:
 
 @functools.cache
 def scripted_result(stage: str) -> tuple[float, float]:
-    """The scripted policy's mean return, and its hit rate (nan in a stage where it does not shoot)."""
+    """The scripted policy's mean return, and its hits per step (nan in a stage where it does not shoot).
+
+    Per step and not per round: with an aim spread at which the scripted policy hits at most 3% of the rounds it fires
+    in sight, "never fire" earns as much as it does (positional with guns, within `MARGIN`) or more (move-and-shoot, the
+    paired cases at low skill). With poor aim these stages do not reward firing."""
     config = config_of(stage)
     played = STAGES[stage].play(jax.random.key(7), config, STAGES[stage].scripted)
     if stage not in SPREAD_FACTOR:
