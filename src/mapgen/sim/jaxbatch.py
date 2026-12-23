@@ -5708,7 +5708,8 @@ class JaxPolicies:
         switches = jnp.full(agents, -1, jnp.int32)
         hurries = jnp.full(agents, jnp.inf, jnp.float32)
         route_kinds = jnp.zeros(agents, jnp.int32)
-        view_kicks = core.get("bot_view_kick")
+        view_kick = core.get("bot_view_kick")
+        view_kicks = jnp.zeros(agents, jnp.float32) if view_kick is None else view_kick
         charge_asks = {name: jnp.zeros(agents, jnp.bool_) for name in _CHARGE_ASKS}
         squared = agent_squared_distances(core["positions"])
         seen_mates = (mates["sight"] if mates else batch.teammate_sight(core, tick)) if self._stock_teams else None
@@ -5790,7 +5791,7 @@ class JaxPolicies:
                 for name in ("plant", "take_back")
                 if f"{name}_request" in core
             },
-            **({} if view_kicks is None else {"bot_view_kick": jnp.where(decide, view_kicks, core["bot_view_kick"])}),
+            **({"bot_view_kick": jnp.where(decide, view_kicks, view_kick)} if view_kick is not None else {}),
             **({"hurry_over": jnp.where(decide, hurries, core["hurry_over"])} if "hurry_over" in core else {}),
         }
         if "aim_request" in core:
