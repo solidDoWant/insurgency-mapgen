@@ -614,7 +614,7 @@ def test_the_default_round_time_is_the_round_server_value() -> None:
 
 
 def test_bm2_respawn_puts_defenders_at_spawn_points_near_the_objective() -> None:
-    settings = replace(OWNER_SERVER, counterattack_disable=True)
+    settings = replace(OWNER_SERVER, counterattack_disable=True, bm2_respawn=True)
     waves = TrainingWaves(wave_dpr_defenders=0.5)
     # The stage 0 objective is in area 3; spawn points of any team within 400 units: attacker spawn (area 1, 200 away).
     batch, _ = _play(_map(), _agents(1, 2, attack_at=1), settings, hooks=(_kill_at(1.0, 1),), limit=2.0, waves=waves)
