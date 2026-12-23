@@ -1157,7 +1157,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
+    owner: "#4551"
   - id: w1.fire_cycle
     rule: "A living agent with a round in its clip and no reload under way fires while it holds the trigger. Rounds follow one fire cycle apart, rounded up to a whole game tick of 1/64 s, and several can leave in one 0.1 s tick. Each of them lands on its own, with its own spread and pellets."
     source: engine
