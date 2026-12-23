@@ -98,7 +98,7 @@ from mapgen.sim import (
 )
 from mapgen.sim import glare as glare_module
 from mapgen.sim.agentspec import AgentSpec, SimCoreError, _check_settings, _round_seeds, expand_route
-from mapgen.sim.areageometry import _Geometry, distance_travelled
+from mapgen.sim.areageometry import _Geometry, distance_travelled, jump_edges
 from mapgen.sim.checkpoint import (
     COUNTERATTACK_EARLY_END,
     OUTCOMES,
@@ -1285,6 +1285,7 @@ class JaxBatch:
         self._distance_knots = edges(g.distance_knots.reshape(-1, 6))
         self._crossing = edges(g.crossing, jnp.bool_)
         self._ladder = edges(g.ladder, jnp.bool_)
+        self._jump = edges(jump_edges(sim_map), jnp.bool_)
         self._fall = edges(g.fall)
         self._target = edges(g.target, jnp.int32)
         self._source = edges(g.source, jnp.int32)
@@ -5032,6 +5033,13 @@ class JaxPolicies:
         units = self._walk_units[jnp.where(known, walk, 0), core["area_index"]]
         return jnp.where(known, units.astype(jnp.float32), jnp.nan)
 
+    @staticmethod
+    def _leaps(batch: JaxBatch, core: State) -> Any:
+        """Whether each agent's walk leaves the area it is in with a jump."""
+        walk = core["walk"]
+        edge = batch.next_edge(jnp.maximum(walk, 0), core["area_index"])
+        return (walk >= 0) & (edge >= 0) & batch._jump[jnp.maximum(edge, 0)]
+
     def _stock_facts(  # noqa: PLR0917 - the pieces of one tick
         self, batch: JaxBatch, core: State, own: State, mates: Any, team: int, tick: Any
     ) -> StockFacts | None:
@@ -5066,6 +5074,7 @@ class JaxPolicies:
             halt=jnp.where(core.get("motor_driven", False), -1, here)[players],
             kit_class=core.get("kit_class", never)[players],
             path_left=self._path_left(core)[players],
+            leaps=self._leaps(batch, core)[players],
             gun_suppresses=self._gun_suppresses[core["gun_row"]] if "gun_row" in core else self._gun_suppresses,
             gun_attacks=self._gun_attacks[core["gun_row"]] if "gun_row" in core else self._gun_attacks,
             view=core["view"][players] if "view" in core else None,

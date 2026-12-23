@@ -98,8 +98,8 @@ rows:
   - id: move.stock_hurry
     rule: A stock bot that began to sprint goes on until something else sets its posture. It does not fire while it sprints.
     source: engine
-    value: "It begins while the end of its path is more than 1400 units away in a straight line (`CINSBotActionCheckpoint::ShouldHurry`); a chase has no distance of its own (`CINSBotPursue::ShouldHurry`). A bot that investigates begins with more than 1440 units of path left, never with less than 180. A bot that retakes the point begins at any distance until it sees its hiding spot; the simulator asks whether the two areas see each other. `CINSBotBody::UpdatePosture` asks every 0.5 s (the simulator: at each decision) and sets nothing when the answer is no, so the sprint goes on, also after a death. It ends with an attack, a reload, the crouch at a hiding spot, and the start of a walk to a place to investigate, a spot of the point or a lost enemy. On such a walk `CINSBotLocomotion::AdjustPosture` sets the run again every 228 ticks (3.56 s) unless the bot still asks for the sprint. This time follows from the two timers that `UpdateMovement` and `Approach` share. A guard's walk is no such walk. Not built: a climb or a jump over a gap also ends a sprint, and an excited bot walks crouched to a place to investigate. A retreat always hurries. All of this is a static read of the server library. A bot that sees an enemy does not sprint. The attackers of a calibration play puppets, not stock bots."
-    implemented_at: [mapgen.sim.jaxstock._sprints]
+    value: "It begins while the end of its path is more than 1400 units away in a straight line (`CINSBotActionCheckpoint::ShouldHurry`); a chase has no distance of its own (`CINSBotPursue::ShouldHurry`). A bot that investigates begins with more than 1440 units of path left, never with less than 180. A bot that retakes the point begins at any distance until it sees its hiding spot; the simulator asks whether the two areas see each other. `CINSBotBody::UpdatePosture` asks every 0.5 s (the simulator: at each decision) and sets nothing when the answer is no, so the sprint goes on, also after a death. It ends with an attack, a reload, the crouch at a hiding spot, and the start of a walk to a place to investigate, a spot of the point or a lost enemy. On such a walk `CINSBotLocomotion::AdjustPosture` sets the run again every 228 ticks (3.56 s) unless the bot still asks for the sprint. This time follows from the two timers that `UpdateMovement` and `Approach` share. A guard's walk is no such walk. On the way to a climb or a jump over a gap `CINSPathFollower::Update` sets the run posture as well: the simulator does so in the area that the walk leaves with a jump. For the low postures see `stock_bot.low_posture`. A retreat always hurries. All of this is a static read of the server library. A bot that sees an enemy does not sprint. The attackers of a calibration play puppets, not stock bots."
+    implemented_at: [mapgen.sim.jaxstock._postures]
     engine_check: tests/sim/test_jax_stock.py::test_a_sprint_goes_on_until_something_ends_it
     parity_case: none
     used_by: [level2]
@@ -1748,6 +1748,15 @@ rows:
     parity_case: none
     used_by: [level2]
     owner: "#50: values read from the game library are accepted where the engine runs do not finish (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4377"
+  - id: stock_bot.low_posture
+    rule: "An excited or suppressed stock bot goes crouched or prone to a place that it investigates. One in the light that catches sight of a still enemy in the dark near by goes down."
+    source: engine
+    value: "At each moment when a walk sets the run again (see `move.stock_hurry`), a walk to a place to investigate sets a crouch instead while the whole part of the arousal is over 5 or the bot is suppressed, and prone from 8 on. It stays until something else sets a posture. The walks to the point and to a lost enemy have movement types without this rule. Silhouettes (`CINSBotTacticalMonitor::CheckPosture`, at most every 10 s, only for a bot that stands and does not hurry): from an area with light over 0.70, an enemy within 1,200 units that stands in light under 0.40 and moves at up to 50 units/s is a dark one. The bot goes prone for 5 to 10 s in 41% of the cases, else it crouches for 5 to 8 s, and no attack replaces that posture. For all other silhouettes the priority of the posture is 5. The attack that begins at the same moment sets its own with 7, so these are not played. All of this is a static read of the server library. Not built: the posture of an attack also stays after it in the game; in the simulator the bot stands up."
+    implemented_at: [mapgen.sim.jaxstock._postures]
+    engine_check: tests/sim/test_jax_stock.py::test_the_low_postures_go_by_the_numbers_read_from_the_server_library
+    parity_case: none
+    used_by: [level2]
+    owner: "#4381"
   - id: stock_bot.difficulty
     rule: "The difficulty of the game's bots scales their aim error, attack delay and time to recognise."
     source: engine

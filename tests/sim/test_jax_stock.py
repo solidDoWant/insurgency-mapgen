@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -28,6 +29,7 @@ from mapgen.sim import (
     weapon_stats,
 )
 from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.areageometry import jump_edges
 from mapgen.sim.explosive_use import FRAG, LAUNCHER, SMOKE, body_behind
 from mapgen.sim.fireperception import BOT_ATTACK_RANGES, BOT_SUPPRESSES
 from mapgen.sim.jaxbatch import (
@@ -45,6 +47,9 @@ from mapgen.sim.jaxstock import (
     CALM_PATH,
     CHASE_AFTER,
     COMBAT,
+    DARK_CROUCH,
+    DARK_PRONE,
+    DARK_PRONE_OVER,
     FIT_PARAMETERS,
     FORGET,
     GUARD,
@@ -58,12 +63,19 @@ from mapgen.sim.jaxstock import (
     IDLE,
     IDLE_SLOT,
     LEAVE_GUARD,
+    LIGHT_LOW,
+    LIGHT_MEDIUM,
     LOOK,
+    LOW_OVER,
     POSTURE_AGAIN,
     POSTURES,
+    PRONE_FROM,
     REACH,
     RETAKE,
     RUN_AGAIN,
+    SILHOUETTE_CLOSE,
+    SILHOUETTE_EVERY,
+    STILL_SPEED,
     STOCK_CVARS,
     STOCK_SETTINGS,
     VOICE_SECONDS,
@@ -173,6 +185,7 @@ class _Bots:
         counterattack: bool = False,
         moved: float = 0.0,
         light: float = 1.0,
+        target_light: float | None = None,
         suppression: float | None = None,
         lit_by: tuple[int, ...] = (),
         flashed: tuple[int, ...] = (),
@@ -191,6 +204,7 @@ class _Bots:
         attacks: str | None = None,
         respawned: tuple[int, ...] = (),
         path_left: float | None = None,
+        leaps: bool = False,
     ) -> Any:
         positions = np.zeros((4, 3), np.float32)
         positions[ATTACKER, 0] = CENTRES[attacker] + moved
@@ -213,7 +227,7 @@ class _Bots:
             agent_ahead=jnp.full((3, 4), ahead),
             agent_open=jnp.full((3, 4), open_line),
             sees_teammate=jnp.full((3, 3), mates) & ~jnp.eye(3, dtype=bool),
-            agent_light=jnp.full(4, light),
+            agent_light=jnp.full(4, light).at[ATTACKER].set(light if target_light is None else target_light),
             agent_stance=jnp.asarray([0, *(int(p in crouched) for p in range(3))], jnp.int32),
             agent_body=jnp.full(4, jnp.nan, jnp.float32),
             lit_time=jnp.asarray([time if p in lit_by else -1.0 for p in range(3)], jnp.float32),
@@ -228,6 +242,7 @@ class _Bots:
             view=None if view is None else jnp.tile(jnp.asarray(view, jnp.float32), (3, 1)),
             aim_punch=None if aim_punch is None else jnp.full(3, aim_punch, jnp.float32),
             path_left=None if path_left is None else jnp.full(3, path_left, jnp.float32),
+            leaps=jnp.full(3, leaps),
             gun_attacks=None if attacks is None else jnp.tile(jnp.asarray(BOT_ATTACK_RANGES[attacks]), (4, 1)),
         )
         obs = TeamObservations(
@@ -1764,6 +1779,105 @@ def test_a_walk_to_a_place_to_look_at_sets_the_run_again_and_a_guards_walk_does_
     assert [bool(s) for s in bots.state.sprints] == [False, True, True]
 
 
+def test_a_climb_or_a_jump_over_a_gap_ends_a_sprint() -> None:
+    for mode in (GUARD, LOOK):
+        assert _on_the_way(mode, 1, sprints=True, leaps=True) == (False, False)
+    # Unless the bot still asks for it.
+    assert _on_the_way(LOOK, 1, sprints=True, leaps=True, path_left=HURRY_PATH + 1) == (True, True)
+
+
+def test_the_batch_tells_a_stock_bot_that_its_walk_goes_on_with_a_jump() -> None:
+    sim = _shortcut_map(stock_bots=True)
+    jumps = tuple(replace(e, kind="jump") if (e.source, e.target) == (2, 3) else e for e in sim.edges)
+    links = jump_edges(replace(sim, edges=jumps))
+    edge = np.array([[0, 2, -1, -1]])  # the walk of row 0: from the first area by edge 0, from the second by edge 2
+    assert links.nonzero()[0].tolist() == [2]
+    batch: Any = SimpleNamespace(_jump=jnp.asarray(links), next_edge=lambda walk, area: jnp.asarray(edge)[walk, area])
+    core = {"walk": jnp.asarray([0, 0, 0, -1]), "area_index": jnp.asarray([0, 1, 2, 1])}
+    assert JaxPolicies._leaps(batch, core).tolist() == [False, True, False, False]
+
+
+def _low(mode: int, *, later: bool = True, low: int = 0, arousal: float = 0.0, **facts: Any) -> tuple[int, int]:
+    """The stance of the first bot on its way to area 1, at a moment when a walk sets its posture again (`later`) or
+    before one, and the low posture it keeps."""
+    before, now = _calm_pair()
+    bots = _Bots(_hold_map(zone=(1, 5)), recognise=0.0)
+    bots.call(before)
+    bots.state = bots.state._replace(
+        mode=jnp.full(3, mode, jnp.int32),
+        area=jnp.full(3, 1, jnp.int32),
+        low=jnp.full(3, low, jnp.int8),
+        arousal=jnp.full(3, arousal, jnp.float32),
+    )
+    orders = bots.call(before + RUN_AGAIN if later else now, **facts)
+    return int(orders.stance[0]), int(bots.state.low[0])
+
+
+def test_an_excited_bot_goes_crouched_or_prone_to_a_place_that_it_investigates() -> None:
+    crouch, prone = STANCES.index("crouch"), STANCES.index("prone")
+    # The game takes the whole part of the level.
+    steps = ((LOW_OVER + 0.9, 0), (LOW_OVER + 1.0, crouch), (PRONE_FROM - 0.1, crouch), (PRONE_FROM, prone))
+    for arousal, stance in steps:
+        assert _low(LOOK, arousal=arousal) == (stance, stance)
+        # A guard's walk is no such walk, and nothing changes between two of these moments.
+        assert _low(GUARD, arousal=arousal) == (0, 0)
+        assert _low(LOOK, arousal=arousal, later=False) == (0, 0)
+    assert _low(LOOK, suppression=40.0) == (crouch, crouch)
+    # One that asks for a sprint does so.
+    assert _low(LOOK, arousal=6.0, path_left=HURRY_PATH + 1) == (0, 0)
+
+
+def test_a_low_posture_stays_until_something_else_sets_one() -> None:
+    crouch = STANCES.index("crouch")
+    assert _low(LOOK, low=crouch, later=False) == (crouch, crouch)
+    assert _low(GUARD, low=crouch) == (crouch, crouch)
+    # The bot has calmed down, and its walk sets the run again.
+    assert _low(LOOK, low=crouch) == (0, 0)
+    assert _low(LOOK, low=crouch, later=False, leaps=True) == (0, 0)
+    # An attack on an enemy it recognised takes its own posture.
+    assert _low(LOOK, low=crouch, later=False, attacker=4, seen_by=(0,))[1] == 0
+
+
+def _sights(
+    moved: float = 0.0, start: float = 0.0, sprints: bool = False, asked: float = -np.inf, **sight: Any
+) -> tuple[list[int], list[float]]:
+    """The low posture of each bot, 1000 units or more from an enemy it recognises at once, and for how long."""
+    bots = _Bots(_hold_map(), nav=(2, 2, 2), recognise=0.0)
+    bots.call(QUIET, attacker=3, moved=start)
+    bots.state = bots.state._replace(sprints=jnp.full(3, sprints), silhouette_at=jnp.full(3, asked, jnp.float32))
+    now = QUIET + 0.5
+    orders = bots.call(now, attacker=3, moved=moved, seen_by=(0, 1, 2), **sight)
+    held = np.asarray(bots.state.low_until)
+    low = [int(v) for v in np.where(np.isfinite(held), np.asarray(bots.state.low), 0)]
+    if any(low):
+        assert orders.stance.tolist() == low
+        # No attack replaces it before its time is over.
+        assert bots.call(now + 4.9, attacker=3, seen_by=(0, 1, 2), **sight).stance.tolist() == low
+        assert bots.call(now + 10.1, attacker=3, seen_by=(0, 1, 2), **sight) is not None
+        assert np.isneginf(np.asarray(bots.state.low_until)).all()
+    return low, [float(v) for v in held - now]
+
+
+def test_a_bot_goes_down_for_a_still_enemy_in_the_dark_that_it_sees_from_the_light() -> None:
+    assert CENTRES[3] - CENTRES[2] < SILHOUETTE_CLOSE
+    dark: dict[str, Any] = {"light": LIGHT_MEDIUM + 0.1, "target_light": LIGHT_LOW - 0.1}
+    low, seconds = _sights(**dark)
+    drawn = np.asarray(jaxstock.idle_draw(jnp.asarray(DEFENDERS), jnp.float32(QUIET + 0.5), 1.0)) > DARK_PRONE_OVER
+    assert low == [STANCES.index("prone") if p else STANCES.index("crouch") for p in drawn]
+    for p, s in zip(drawn, seconds, strict=True):
+        least, most = DARK_PRONE if p else DARK_CROUCH
+        assert least - 1e-3 <= s <= most + 1e-3
+    # Every other silhouette, a bot that sprints, and one that asked a moment ago.
+    nothing = [0, 0, 0]
+    assert _sights(light=LIGHT_MEDIUM - 0.1, target_light=LIGHT_LOW - 0.1)[0] == nothing
+    assert _sights(light=1.0, target_light=LIGHT_LOW + 0.1)[0] == nothing
+    assert _sights(moved=0.5 * STILL_SPEED + 5.0, **dark)[0] == nothing
+    beyond = SILHOUETTE_CLOSE - 990.0
+    assert _sights(start=beyond, moved=beyond, **dark)[0] == nothing
+    assert _sights(sprints=True, **dark)[0] == nothing
+    assert _sights(asked=QUIET + SILHOUETTE_EVERY, **dark)[0] == nothing
+
+
 def test_a_bot_that_investigates_begins_to_sprint_by_the_length_of_its_path() -> None:
     for path, sprints in ((HURRY_PATH + 1, True), (HURRY_PATH - 1, False)):
         assert _on_the_way(LOOK, 1, sprints=False, path_left=path) == (sprints, sprints)
@@ -1802,6 +1916,23 @@ def test_the_sprint_goes_by_the_numbers_read_from_the_server_library() -> None:
         "investigate_path": HURRY_PATH,
         "investigate_calm": CALM_PATH,
         "run_again_ticks": RUN_AGAIN * 64,
+    }
+
+
+def test_the_low_postures_go_by_the_numbers_read_from_the_server_library() -> None:
+    golden = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text())
+    (read,) = (r["expected"] for r in golden["static_reads"] if r["name"] == "stock_bot.low_posture")
+    assert read == {
+        "crouch_above_arousal": LOW_OVER,
+        "prone_from_arousal": PRONE_FROM,
+        "silhouette_every": SILHOUETTE_EVERY,
+        "silhouette_close": SILHOUETTE_CLOSE,
+        "light_low": LIGHT_LOW,
+        "light_medium": LIGHT_MEDIUM,
+        "still_speed": STILL_SPEED,
+        "dark_prone_over": DARK_PRONE_OVER,
+        "dark_prone_seconds": list(DARK_PRONE),
+        "dark_crouch_seconds": list(DARK_CROUCH),
     }
 
 
