@@ -55,6 +55,7 @@ from mapgen.sim import (
     firesight,
     habits,
     kit_table,
+    level1areas,
     level1guns,
     level1sight,
     stepperception,
@@ -64,7 +65,7 @@ from mapgen.sim import (
 from mapgen.sim import glare as glare_module
 from mapgen.sim import grenadeperception as grenades
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.areafeatures import FEATURES, Situation, area_features
+from mapgen.sim.areafeatures import FEATURES, AreaFeatures
 from mapgen.sim.armour import HIT_GROUPS, group_factor
 from mapgen.sim.breakage import BREAK_DB, Breakables, break_range
 from mapgen.sim.bullet_damage import FULL_HEALTH
@@ -157,6 +158,7 @@ from mapgen.sim.level1items import FIELDS as ITEM_FIELDS
 from mapgen.sim.level1mates import Callout, MatePlaces
 from mapgen.sim.level1order import FIELDS as ORDER_FIELDS
 from mapgen.sim.level1order import (
+    WAYPOINTS,
     GoalOrder,
     HeldOrder,
     OrderError,
@@ -759,7 +761,7 @@ class Observation(NamedTuple):
     health_age: Any
     # R x L x `Level1Config.area_rows` (x `areafeatures.FEATURES`): the areas each learner reads, nearest by path
     # length first, with the goal area always in. With `Level1Config.contract` and an order held, the goal is the
-    # order's area X and the order's next waypoints join too (`areafeatures.AreaFeatures.view`). `area_ids` turns a
+    # order's area X and the order's next waypoints join too (`level1areas.area_views`). `area_ids` turns a
     # row back into an area for the host and is -1 in an empty row; it is not a policy input.
     area_ids: Any
     area_features: Any
@@ -2012,11 +2014,12 @@ class Level1Env:
             waited=self.episode.settings.preround_time if outer is not None or cache_round else 0.0,
         )
         hooks.append(self._engagement)
-        self._areas = area_features(self.sim_map) if config.area_rows > 0 else None
+        self._areas: AreaFeatures | None = None
+        if config.area_rows > 0:
+            _, self._areas, self._area_tables_of_map = level1areas.map_areas(self.sim_map, config.area_rows, WAYPOINTS)
         self.explosive_tables = explosive_tables
         self._throw_tables = explosive_tables if throws and config.heads else None
-        self._area_order = [int(a.id) for a in self.sim_map.areas]
-        self._area_row = {a: k for k, a in enumerate(self._area_order)}
+        self._area_row = {int(a.id): k for k, a in enumerate(self.sim_map.areas)}
         # With the contract on: each team's held orders, R x L (None: no order yet).
         self._held: dict[int, list[list[HeldOrder | None]]] = {}
         # With the contract on: each team's utility orders (none: no entry), R x L each: kinds (an `explosive_use.KINDS`
@@ -2088,6 +2091,14 @@ class Level1Env:
             low_light_strength=self.episode.low_light,
         )
         self.batch.state[habits.STATE] = np.broadcast_to(self._habits, (config.rounds, *self._habits.shape)).copy()
+        # The row in the area cache of each area as the batch numbers them (-1: none), and the other way round.
+        self._cache_row = np.full(len(self.batch.geometry.ids), NEVER, np.int32)
+        self._cache_number: Any = None
+        if self._areas is not None:
+            self._cache_row = self._cache_rows_of(self.batch.geometry.ids)
+            number = np.zeros(len(self._areas.ids), np.int32)
+            number[self._cache_row[self._cache_row >= 0]] = np.flatnonzero(self._cache_row >= 0)
+            self._cache_number = jnp.asarray(number)
         if "blast_hit_tick" not in self.batch.state:
             # A stage without explosives has the hit marks of gunfire all the same.
             shape = peek(self.batch.state, "alive").shape
@@ -2311,17 +2322,13 @@ class Level1Env:
             return seen
         return seen._replace(player_slots=jnp.zeros((*seen.alive.shape, slots), jnp.bool_))
 
-    def _area_offset(self, rows: dict[str, Any], position: np.ndarray[Any, Any]) -> Any:
+    def _area_offset(self, players: Any, rows: dict[str, Any], position: np.ndarray[Any, Any]) -> Any:
         """R x L x 3: the bot's position minus the centre of its own area, 0 where it has none."""
-        offset = np.zeros(position.shape, np.float32)
-        cache = self._areas
-        if cache is not None and rows["area_ids"].shape[-1] > 0:
-            where = {int(a): k for k, a in enumerate(cache.ids)}
-            own = np.asarray(rows["area_ids"])[..., 0]
-            real = np.asarray(rows["area_mask"])[..., 0]
-            for r, i in zip(*np.nonzero(real & np.isin(own, list(where))), strict=True):
-                offset[r, i] = position[r, i] - cache.centers[where[int(own[r, i])]]
-        return to_device(offset)
+        if self._areas is None or rows["area_ids"].shape[-1] == 0:
+            return to_device(np.zeros(position.shape, np.float32))
+        area = self._cache_row[peek(self.batch.state, "area_index")[:, players]]
+        offset = position - np.asarray(self._areas.centers, np.float32)[area]
+        return to_device(np.where(np.asarray(rows["area_mask"])[..., :1], offset, np.float32(0.0)))
 
     def _skill_reading(self, team: int, order: Any) -> dict[str, Any]:
         """The skills' last intent of each player of `team` and the enemy slot it aims at."""
@@ -2387,7 +2394,7 @@ class Level1Env:
             heads = {
                 "explosives_held": to_device(self._held_input(team)),
                 "magazine_capacity": to_device(self.magazine_capacity(team)),
-                "area_offset": self._area_offset(rows, position),
+                "area_offset": self._area_offset(players, rows, position),
             }
             if self.config.contract:
                 heads.update(self.gun_choices(team))
@@ -2519,15 +2526,11 @@ class Level1Env:
         objective for every player from the start of the stage."""
         middle, area = self._stage_cache()
         has = area[:, None] >= 0
-        bot_areas = self.batch.area_ids[:, players]
-        # What a throw reaches depends on the round too: a window may be gone (`_throw_reach`).
-        rounds = np.arange(len(area))[:, None]
-        asked = np.stack(np.broadcast_arrays(rounds, bot_areas, area[:, None]), axis=-1)
-        reaches = np.zeros(bot_areas.shape, bool)
-        if has.any():
-            each, which = np.unique(asked.reshape(-1, 3), axis=0, return_inverse=True)
-            found = [target >= 0 and int(target) in self._throw_reach(int(at), int(r)) for r, at, target in each]
-            reaches = np.asarray(found)[which].reshape(bot_areas.shape)
+        inside = peek(self.batch.state, "area_index")[:, players]
+        throws, reaches = self._throws_reach(), np.zeros(inside.shape, bool)
+        if throws is not None and has.any():
+            target = np.asarray([self._area_row.get(int(a), 0) for a in area])[:, None, None]
+            reaches = has & np.asarray(level1areas.throw_reaches(throws, inside[..., None], target))[..., 0]
         return {
             "cache_position": to_device(np.where(has[..., None], middle[:, None] - position, 0.0).astype(np.float32)),
             "cache_area": jnp.asarray(area, jnp.int32),
@@ -3390,63 +3393,80 @@ class Level1Env:
     def _area_rows(
         self, players: np.ndarray[Any, Any], alive: np.ndarray[Any, Any], remembered: dict[str, Any]
     ) -> dict[str, Any]:
-        """The area set of each of `players` (`areafeatures`). Enemies count where each learner last saw them, teammates
+        """The area set of each of `players` (`level1areas`). Enemies count where each learner last saw them, teammates
         where it last knew them to be, its own area included;
         the throw and under-fire columns stay empty until their inputs exist."""
         rows, rounds = self.config.area_rows, self.config.rounds
         count = len(players)
-        ids = np.full((rounds, count, rows), -1, np.int32)
-        width = len(FEATURES) + (len(AREA_COLUMNS) if self.config.contract else 0)
-        features = np.zeros((rounds, count, rows, width), np.float32)
-        mask = np.zeros((rounds, count, rows), np.bool_)
-        if self._areas is not None and rows > 0:
-            cache = self._areas
-            standing = peek(self.batch.state, "positions")[:, players]
-            where = standing[:, :, None, :] + np.asarray(remembered["enemy_position"])
-            known = np.asarray(remembered["enemy_known"])
-            area = self.batch.area_ids[:, players]
-            team = self._team_of(players)
-            goal = peek(self.batch.hook_state[0], f"state.{team}.1")
-            known_ids = set(cache.ids)
-            held = self._held.get(team) if self.config.contract else None
-            plans = self._ally_goals(team, players) if self.config.contract else None
-            resupply = self._resupply_zones(team)
-            rows_of = np.ix_(np.arange(rounds), players, players)
-            # The areas of the places each bot knows of its living teammates (the scoreboard shows who lives).
-            mate_known = (self._mates.tick[rows_of] >= 0) & alive[:, None, :]
-            mate_area = np.asarray(self.batch.geometry.ids)[
-                np.asarray(self.batch.areas_under(jnp.asarray(self._mates.place[rows_of])))
-            ]
-            for r in range(rounds):
-                for i in range(count):
-                    if not alive[r, i] or int(area[r, i]) not in known_ids:
-                        continue
-                    seen = {
-                        int(cache.ids[int(np.argmin(((cache.centers - where[r, i, e]) ** 2).sum(axis=1)))])
-                        for e in np.flatnonzero(known[r, i])
-                    }
-                    target = int(goal[r, i]) if int(goal[r, i]) in known_ids else int(area[r, i])
-                    ordered = self._order_waypoints(held[r][i] if held else None, standing[r, i], int(area[r, i]))
-                    situation = Situation(
-                        enemy_last_seen=frozenset(seen),
-                        mates=frozenset(int(a) for a in mate_area[r, i][mate_known[r, i]]),
-                        throw_reach=self._throw_reach(int(area[r, i]), r),
-                    )
-                    if ordered:
-                        # With an order, its goal area X and its next waypoints join the nearest areas.
-                        view = cache.view(int(area[r, i]), ordered[0], rows, situation, waypoints=ordered[1:])
-                    else:
-                        view = cache.view(int(area[r, i]), target, rows, situation)
-                    ids[r, i], features[r, i, :, : len(FEATURES)], mask[r, i] = view.ids, view.features, view.mask
-                    if plans is not None:
-                        mates_goal = {int(g) for j, g in enumerate(plans[r]) if j != i and g >= 0}
-                        features[r, i, :, len(FEATURES) + AREA_COLUMNS.index("ally_goal_here")] = np.isin(
-                            view.ids, list(mates_goal)
-                        )
-                        features[r, i, :, len(FEATURES) + AREA_COLUMNS.index("resupply_zone")] = np.isin(
-                            view.ids, list(resupply[r])
-                        )
-        return {"area_ids": to_device(ids), "area_features": to_device(features), "area_mask": to_device(mask)}
+        if self._areas is None or rows == 0:
+            width = len(FEATURES) + (len(AREA_COLUMNS) if self.config.contract else 0)
+            return {
+                "area_ids": to_device(np.full((rounds, count, rows), -1, np.int32)),
+                "area_features": to_device(np.zeros((rounds, count, rows, width), np.float32)),
+                "area_mask": to_device(np.zeros((rounds, count, rows), np.bool_)),
+            }
+        standing = peek(self.batch.state, "positions")[:, players]
+        inside = peek(self.batch.state, "area_index")[:, players]
+        area = self._cache_row[inside]
+        team = self._team_of(players)
+        goal = self._cache_rows_of(peek(self.batch.hook_state[0], f"state.{team}.1"))
+        ordered = np.full((rounds, count, WAYPOINTS + 1), NEVER, np.int32)
+        held = self._held.get(team) if self.config.contract else None
+        for r, i in np.argwhere(alive & (area >= 0)) if held is not None else ():
+            assert held is not None
+            order = self._order_waypoints(held[r][i], standing[r, i], int(self.batch.geometry.ids[inside[r, i]]))
+            if order:
+                ordered[r, i] = self._cache_rows_of(np.asarray(order))
+        plans = self._ally_goals(team, players) if self.config.contract else np.full((rounds, count), NEVER)
+        zone = np.zeros((rounds, len(self._areas.ids)), bool)
+        if self.config.contract:
+            for r, ids in enumerate(self._resupply_zones(team)):
+                own = self._cache_rows_of(np.asarray(ids, np.int64))
+                zone[r, own[own >= 0]] = True
+        rows_of = np.ix_(np.arange(rounds), players, players)
+        ids, features, mask = level1areas.area_views(
+            self._area_tables_of_map,
+            level1areas.Known(
+                reads=alive & (area >= 0),
+                area=area,
+                goal=np.where(goal >= 0, goal, area),
+                ordered=ordered,
+                has_order=ordered[..., 0] >= 0,
+                position=standing,
+                enemy=remembered["enemy_position"],
+                enemy_known=remembered["enemy_known"],
+                # The areas of the places each bot knows of its living teammates (the scoreboard shows who lives).
+                mate_area=jnp.asarray(self._cache_row)[self.batch.areas_under(jnp.asarray(self._mates.place[rows_of]))],
+                mate_known=(self._mates.tick[rows_of] >= 0) & alive[:, None, :],
+                mate_goal=self._cache_rows_of(plans),
+                zone=zone,
+            ),
+            self._cache_number,
+            self._throws_reach(),
+            rows=rows,
+            contract=self.config.contract,
+        )
+        return {"area_ids": ids, "area_features": features, "area_mask": mask}
+
+    def _cache_rows_of(self, ids: np.ndarray[Any, Any]) -> np.ndarray[Any, np.dtype[np.int32]]:
+        """The rows of the area cache with the area `ids`, -1 for an id that is no area of the map."""
+        assert self._areas is not None
+        order = np.asarray(self._areas.ids)
+        at = np.minimum(np.searchsorted(order, ids), len(order) - 1)
+        return np.asarray(np.where(order[at] == ids, at, NEVER), np.int32)
+
+    def _throws_reach(self) -> tuple[Any, ...] | None:
+        """What `level1areas.throw_reaches` reads: which areas a standing throw reaches (None without throws). A throw
+        through a window that is far from its target counts once the window is gone."""
+        if self._throw_tables is None:
+            return None
+        hook, table, pairs = self._grenade_hook()[0], self.batch._breaking, None
+        if hook.window_throws is not None and table is not None:
+            here, there, panes = hook.window_throws
+            gone = peek(self.batch.state, "breaking_taken") >= np.asarray(table.health[0])
+            clear = (gone[:, None, : panes.shape[1]] | ~panes[None]).all(axis=-1)
+            pairs = (here, there, clear)
+        return hook._throw[0], hook._throw_target, pairs
 
     def _resupply_zones(self, team: int) -> list[tuple[int, ...]]:
         """The areas where a bot of `team` gets a new kit in each round; none in a round without a resupply."""
@@ -3480,28 +3500,6 @@ class Level1Env:
 
         ahead = next_waypoints(held, np.asarray(position, np.float64), bot_area, self._area_centers, path)
         return (held.order.area, *ahead)
-
-    def _throw_reach(self, area: int, r: int = 0) -> frozenset[int]:
-        """The ids of the areas a throw from `area` reaches in round `r`, by the throw table of the map (none without
-        one). A throw through a window that is far from its target counts once the window is gone."""
-        tables = self._throw_tables
-        if tables is None:
-            return frozenset()
-        order = self._area_order
-        if area not in self._area_row:
-            return frozenset()
-        bits = np.unpackbits(np.asarray(tables.throw[self._area_row[area]]), bitorder="big")[: len(order)]
-        reached = np.flatnonzero(bits)
-        windows = self._grenade_hook()[0].window_throws
-        table = self.batch._breaking
-        if windows is not None and table is not None:
-            here, there, panes = windows
-            rows = np.flatnonzero(here == self._area_row[area])
-            if len(rows):
-                gone = peek(self.batch.state, "breaking_taken")[r] >= np.asarray(table.health[0])
-                rows = rows[(gone[: panes.shape[1]] | ~panes[rows]).all(axis=1)]
-                reached = np.concatenate([reached, there[rows]])
-        return frozenset(order[j] for j in reached)
 
     def _team_of(self, players: np.ndarray[Any, Any]) -> int:
         return int(self.batch.team[players[0]])

@@ -19,7 +19,7 @@ from mapgen.sim.level1learned import flat_input, network_input, order_input
 from mapgen.sim.level1order import GoalOrder, shortest_path
 from mapgen.sim.level1trainer import load_params, policy_factory, save_params, train
 from mapgen.sim.settings import ROUND_SERVER
-from tests.sim.test_areafeatures import _map
+from tests.sim.test_areafeatures import _map, view_of
 from tests.sim.test_level1env import _env
 from tests.sim.test_level1trainer import CONFIG, LEVEL1, _sim, _tables
 
@@ -103,19 +103,19 @@ def test_the_area_set_is_the_nearest_areas_then_the_goal_and_the_waypoints() -> 
     cache = area_features(_map())
     # The bot's area, the nearest areas in the rows the goal and the two kept waypoints leave, then the goal and
     # the waypoints in order.
-    view = cache.view(bot_area=70, goal_area=91, rows=6, waypoints=(45, 8, 91))
+    view = view_of(cache, 70, 91, 6, order=(91, 45, 8, 91))
     assert view.ids.tolist() == [70, 12, 33, 91, 45, 8]
     assert view.mask.tolist() == [True] * 6
 
 
 def test_the_area_set_removes_duplicates_and_keeps_at_most_its_rows() -> None:
     cache = area_features(_map())
-    view = cache.view(bot_area=70, goal_area=91, rows=6, waypoints=(12, 91, 91))
+    view = view_of(cache, 70, 91, 6, order=(91, 12, 91, 91))
     assert view.ids.tolist() == [70, 33, 45, 8, 91, 12]
-    tight = cache.view(bot_area=70, goal_area=91, rows=2, waypoints=(45, 8, 91))
+    tight = view_of(cache, 70, 91, 2, order=(91, 45, 8, 91))
     assert tight.ids.tolist() == [70, 91]
     # A waypoint on the bot's own area or off the map takes no row.
-    own = cache.view(bot_area=70, goal_area=91, rows=4, waypoints=(70, 9999, 45))
+    own = view_of(cache, 70, 91, 4, order=(91, 70, 9999, 45))
     assert own.ids.tolist() == [70, 12, 91, 45]
 
 

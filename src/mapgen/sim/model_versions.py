@@ -191,6 +191,7 @@ RULE_SOURCES: Final = {
         "jaxprotection",
         "jaxscripted",
         "jaxstock",
+        "level1areas",
         "level1contract",
         "level1env",
         "level1hints",
