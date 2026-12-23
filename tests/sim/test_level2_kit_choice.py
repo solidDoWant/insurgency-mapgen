@@ -190,7 +190,6 @@ def test_scripted_play_reads_nothing_of_a_gun_that_its_catalogue_row_lacks() -> 
     env = _env(replace(CONFIG, kit_budget=1000))
     shop = env.shop
     assert shop is not None
-    klass = _names()[0]
     gun, fitted = _fitted_gun(env)
     bare, full = _policy(env, gun), _policy(env, gun, *fitted)
 
