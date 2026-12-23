@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import bullet_damage, bullet_hits, bullet_pierce
+from mapgen.sim import bullet_damage, bullet_hits, bullet_pierce, jaxstock
 from mapgen.sim.jaxbullets import BulletHits
 
 pytestmark = pytest.mark.xdist_group("heavy-sim-files")
@@ -209,3 +209,10 @@ def test_the_head_of_the_silhouette_is_at_the_height_of_the_head_bone(stance: st
     # A cell reaches half a step above and below its ray.
     low, high = (shapes.bottom + shapes.step * (row + half) for row, half in ((rows.min(), -0.5), (rows.max(), 0.5)))
     assert low <= height <= high
+
+
+@pytest.mark.parametrize("stance", bullet_hits.STANCES)
+def test_the_bone_a_stock_bot_aims_at_is_as_high_as_the_game_measured(stance: str) -> None:
+    measured = GOLDEN[f"bone_height.{stance}.hitbox_8"]
+    height = jaxstock.BONE[bullet_hits.STANCES.index(stance)][2]
+    assert height == pytest.approx(measured["expected"], abs=measured["tolerance"])
