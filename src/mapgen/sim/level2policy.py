@@ -378,7 +378,8 @@ def masks_of(tables: AttackTables, obs: CommanderObs) -> Masks:
         [choices.features[stage], choices.back[stage, side][:, None], choices.shelter[stage][:, None]], axis=1
     )
     zone = rows_of(tables.zone, stage, -1)[:, None, :]
-    inside = (zone == obs.area[..., None]).any(axis=-1)
+    # An unknown area (-1) is not the padding of the objective's areas.
+    inside = ((zone == obs.area[..., None]) & (zone >= 0)).any(axis=-1)
     here = choice_features(obs.position, choices.objective[stage][:, None, :], ~inside)
     return Masks(area, route, place, features_, obs.area >= 0, here)
 
