@@ -41,10 +41,16 @@ _NONE: Final = -(2**30)
 
 
 def explosive_values(
-    kinds: tuple[str, ...], fuse: tuple[float, ...], radius: tuple[float, ...], damage: tuple[float, ...]
+    kinds: tuple[str, ...],
+    fuse: tuple[float, ...],
+    radius: tuple[float, ...],
+    damage: tuple[float, ...],
+    items: Any = None,
 ) -> np.ndarray[Any, np.dtype[np.float32]]:
-    """`ALL_KINDS` x `VALUES`: the one place where the values of an explosive come from. Today they are those of the
-    kind (`kinds` with their `fuse`, `radius` and `damage`, as the explosives of the stage hold them)."""
+    """(`ALL_KINDS` + the items) x `VALUES`: the one place where the values of an explosive come from. The first rows
+    are those of the kinds (`kinds` with their `fuse`, `radius` and `damage`, as the explosives of the stage hold
+    them). `items` (`jaxexplosives.ItemValues` of the frag items, in the order of `thrown.frag_names`) gives a row for
+    each item after them: a thing with an item reads as its item."""
     out = np.zeros((len(ALL_KINDS), len(VALUES)), np.float32)
     for name, seconds, reach, hurt in zip(kinds, fuse, radius, damage, strict=True):
         smoke, flash, fire = name == "smoke", name == "flash", name in FIRE_KINDS
@@ -60,7 +66,16 @@ def explosive_values(
             float(flash),
             float(fire),
         )
-    return out
+    if items is None:
+        return out
+    contact = np.asarray(items.contact, np.float32)
+    rows = np.zeros((len(contact), len(VALUES)), np.float32)
+    rows[:, VALUES.index("recognised")] = 1.0
+    rows[:, VALUES.index("contact")] = contact
+    rows[:, VALUES.index("fuse")] = np.asarray(items.fuse_ticks) * TICK / _FUSE_SCALE
+    rows[:, VALUES.index("radius")] = np.asarray(items.radius) / _RADIUS_SCALE
+    rows[:, VALUES.index("damage")] = np.asarray(items.damage) / _DAMAGE_SCALE
+    return np.concatenate([out, rows])
 
 
 def setup(rounds: int, agents: int) -> dict[str, Any]:
@@ -71,6 +86,8 @@ def setup(rounds: int, agents: int) -> dict[str, Any]:
         "known.place": jnp.zeros((*rows, 3), jnp.float32),
         "known.area": jnp.zeros(rows, jnp.int32),
         "known.kind": jnp.full(rows, -1, jnp.int32),
+        # The row of the frag item (`thrown.frag_names`); -1 where the thing has only its kind.
+        "known.item": jnp.full(rows, -1, jnp.int32),
         "known.first": jnp.full(rows, _NONE, jnp.int32),
         "known.seen": jnp.full(rows, _NONE, jnp.int32),
         "known.tick": jnp.full((rounds,), _NONE, jnp.int32),
@@ -84,6 +101,7 @@ def _same(where: Any, other: Any) -> Any:
 def present(memory: Mapping[str, Any], lying: Mapping[str, Any]) -> Any:
     """R x A x K: a thing of the row's kind lies at its place now."""
     there = lying["there"][:, None, None, :] & (memory["known.kind"][..., None] == lying["kind"][:, None, None, :])
+    there &= memory["known.item"][..., None] == lying["item"][:, None, None, :]
     return (there & _same(memory["known.place"][:, :, :, None], lying["where"][:, None, None])).any(axis=-1)
 
 
@@ -101,12 +119,12 @@ def take_in(
     memory: Mapping[str, Any], lying: Mapping[str, Any], seen: Any, gone: Any, *, positions: Any, tick: Any
 ) -> dict[str, Any]:
     """The memory after one tick: the rows in `gone` (R x A x K) and those not seen for `FORGET_TICKS` end, then
-    what each agent sees now (`seen`, R x A x C) renews its row or makes one. Things of one kind at one place are
-    one row. With more than `KEPT`, the longest unseen, then the farthest, is forgotten."""
-    where, kind = lying["where"].astype(jnp.float32), lying["kind"]
+    what each agent sees now (`seen`, R x A x C) renews its row or makes one. Things of one kind and item at one place
+    are one row. With more than `KEPT`, the longest unseen, then the farthest, is forgotten."""
+    where, kind, item = lying["where"].astype(jnp.float32), lying["kind"], lying["item"]
     columns = kind.shape[1]
     alike = lying["there"][:, :, None] & lying["there"][:, None, :] & (kind[:, :, None] == kind[:, None, :])
-    alike &= _same(where[:, :, None], where[:, None, :])
+    alike &= (item[:, :, None] == item[:, None, :]) & _same(where[:, :, None], where[:, None, :])
     first_alike = jnp.argmax(alike | jnp.eye(columns, dtype=bool)[None], axis=-1)
     r = jnp.arange(kind.shape[0])[:, None, None]
     a = jnp.arange(seen.shape[1])[None, :, None]
@@ -114,6 +132,7 @@ def take_in(
 
     used = memory["known.used"] & ~gone & (tick - memory["known.seen"] < FORGET_TICKS)
     match = used[..., None] & seen[:, :, None, :] & (memory["known.kind"][..., None] == kind[:, None, None, :])
+    match &= memory["known.item"][..., None] == item[:, None, None, :]
     match &= _same(memory["known.place"][:, :, :, None], where[:, None, None])
     last = jnp.where(match.any(axis=-1), tick, memory["known.seen"])
     fresh = seen & ~match.any(axis=2)
@@ -129,6 +148,7 @@ def take_in(
         "known.place": joined(memory["known.place"], where),
         "known.area": joined(memory["known.area"], lying["area"]),
         "known.kind": joined(memory["known.kind"], kind),
+        "known.item": joined(memory["known.item"], item),
         "known.first": joined(memory["known.first"], now),
         "known.seen": joined(last, now),
     }
@@ -158,6 +178,7 @@ def rows(
     known = memory["known.used"][:, players] & alive[:, players, None]
     where = memory["known.place"][:, players]
     kind = memory["known.kind"][:, players]
+    item = memory["known.item"][:, players]
     first = memory["known.first"][:, players]
     last = memory["known.seen"][:, players]
     in_view = last == memory_tick
@@ -168,6 +189,7 @@ def rows(
         place = jnp.broadcast_to(passing["where"][:, None], (*seen.shape, 3))
         where = jnp.concatenate([where, place.astype(where.dtype)], axis=2)
         kind = jnp.concatenate([kind, jnp.broadcast_to(passing["kind"][:, None], seen.shape)], axis=-1)
+        item = jnp.concatenate([item, jnp.full(seen.shape, -1, jnp.int32)], axis=-1)
         first = jnp.concatenate([first, made], axis=-1)
         last = jnp.concatenate([last, jnp.full(seen.shape, tick, jnp.int32)], axis=-1)
         in_view = jnp.concatenate([in_view, seen], axis=-1)
@@ -192,7 +214,11 @@ def rows(
         "grenade_seen_ago": since(last),
         "grenade_in_view": known & take(in_view),
         "grenade_kind": jnp.where(known, take(kind), -1).astype(jnp.int32),
-        "grenade_values": jnp.where(known[..., None], values[jnp.clip(take(kind), 0)], 0.0).astype(jnp.float32),
+        "grenade_values": jnp.where(
+            known[..., None],
+            values[jnp.where(take(item) >= 0, len(ALL_KINDS) + take(item), jnp.clip(take(kind), 0))],
+            0.0,
+        ).astype(jnp.float32),
     }
 
 
