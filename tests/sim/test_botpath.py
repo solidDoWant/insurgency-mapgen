@@ -21,9 +21,10 @@ SIDE = 14
 
 
 class _Net:
-    """A square net of areas about 100 units apart, each linked to its neighbours, with a few links gone."""
+    """A square net of areas about 100 units apart, each linked to its neighbours, with the share `gone` of the links
+    away."""
 
-    def __init__(self, seed: int) -> None:
+    def __init__(self, seed: int, gone: float = 0.12) -> None:
         rng = np.random.default_rng(seed)
         count = SIDE * SIDE
         at = np.stack(np.divmod(np.arange(count), SIDE), axis=1) * 100.0 + rng.uniform(-35, 35, (count, 2))
@@ -31,7 +32,7 @@ class _Net:
             (a, b)
             for a in range(count)
             for b in (a - 1, a + 1, a - SIDE, a + SIDE)
-            if 0 <= b < count and (a // SIDE == b // SIDE or a % SIDE == b % SIDE) and rng.random() > 0.12
+            if 0 <= b < count and (a // SIDE == b // SIDE or a % SIDE == b % SIDE) and rng.random() > gone
         ]
         self.ids = rng.permutation(5000)[:count].astype(np.int32) + 1
         self.source, self.target = (np.array(c, np.int32) for c in zip(*pairs, strict=True))
@@ -128,13 +129,15 @@ def _search(  # noqa: PLR0917 - the arguments of the search
     return botpath.first_edges(tables, of[0], of[1], start, kind, bot, now, of[2], of[3])
 
 
+# Where a third of the links is gone, as between the walls of a map, the shortest rest often leads back.
+@pytest.mark.parametrize("gone", [0.12, 0.35])
 @pytest.mark.parametrize("kind", [botpath.DEFAULT, botpath.FASTEST])
-def test_the_path_is_the_one_of_the_games_search(kind: int) -> None:
+def test_the_path_is_the_one_of_the_games_search(kind: int, gone: float) -> None:
     # On the route types without a preference the search stops earlier, so it may miss a teammate farther on.
     exact = kind == botpath.DEFAULT
     same, longer, cases = 0, [], 0
     for seed in range(3):
-        net, rng = _Net(seed), np.random.default_rng(100 + seed)
+        net, rng = _Net(seed, gone), np.random.default_rng(100 + seed)
         for _ in range(50):
             start, goal = (int(a) for a in rng.integers(0, SIDE * SIDE, 2))
             if start == goal or not np.isfinite(net.left[goal, start]):
@@ -145,9 +148,34 @@ def test_the_path_is_the_one_of_the_games_search(kind: int) -> None:
             cases += 1
             same += walked == way or cost <= wanted * (1.001 if exact else 1.1)
             longer.append(sum(net.length[e] for e in walked) / net.left[goal, start])
-    print(f"kind {kind}: {same} of {cases} the same, {np.mean(longer):.2f} times the shortest walk")
+    print(f"kind {kind}, {gone} gone: {same} of {cases} the same, {np.mean(longer):.2f} times the shortest walk")
     assert cases > 120
     assert same >= (0.95 if exact else 0.85) * cases
+
+
+def test_a_guard_goes_round_where_the_shortest_rest_leads_back() -> None:
+    # A bot in area 0 of a ring of 12 areas, whose goal is one area to the left. That area is dear and the one to the
+    # right is just dear enough for a way that costs its length alone from there on. The shortest rest from the right
+    # leads back through area 0, which the game's search doesn't enter again: the path goes all the way round.
+    net, count, bot, now = _Net(0), 12, 5, 0.0
+    cost = [1.0 + 50.0 * (1.0 + math.cos(n * bot)) for n in range(1, 2000)]
+    dear = next(n for n, c in enumerate(cost, 1) if c > 95.0)
+    cheap = next(n for n, c in enumerate(cost, 1) if 11.0 < c < 14.0)
+    pairs = [(a, (a + step) % count) for a in range(count) for step in (1, -1)]
+    net.source, net.target = (np.array(c, np.int32) for c in zip(*pairs, strict=True))
+    net.length, net.factor = np.full(len(pairs), 100.0, np.float32), np.ones(len(pairs), np.float32)
+    net.leaving = [np.flatnonzero(net.source == a) for a in range(count)]
+    net.ids = np.array([3000, cheap, *range(3001, 3000 + count - 2), dear], np.int32)
+    net.mates = net.paths = np.zeros(count, np.int64)
+    away = (np.arange(count)[None, :] - np.arange(count)[:, None]) % count
+    net.left = 100.0 * np.minimum(away, count - away)
+    net.onward = np.where(away == 0, -1, 2 * np.arange(count)[None, :] + np.where(away > count / 2, 0, 1))
+    net.tables = botpath.PathTables(
+        *map(jnp.asarray, (np.stack(net.leaving), net.target, net.length, net.factor, net.ids))
+    )
+    wanted, way = net.reference(0, count - 1, botpath.DEFAULT, bot, now)
+    assert len(way) == count - 1
+    assert net.walk(0, count - 1, botpath.DEFAULT, bot, now) == (pytest.approx(wanted), way)
 
 
 def test_a_guard_that_asks_again_every_300_units_walks_much_farther() -> None:
