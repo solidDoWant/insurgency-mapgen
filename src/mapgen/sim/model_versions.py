@@ -168,6 +168,7 @@ RULE_SOURCES: Final = {
         "jaxsightmemory",
         "kitreport",
         "level1glances",
+        "level1device",
         "level1guns",
         "level1mates",
         "level1memory",
