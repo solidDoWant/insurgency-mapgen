@@ -48,6 +48,7 @@ class Worn(NamedTuple):
     guns: Any  # LIST_PLACES catalogue rows, -1 for none
     explosives: Any  # len(ALL_KINDS)
     launcher: Any
+    impact_frags: Any  # how many of its frags are `kit_table.IMPACT_FRAGS`
     armour: Any  # G damage factors
     armour_class: Any
     weight: Any
@@ -83,6 +84,7 @@ class KitTables(NamedTuple):
     class_index: Any  # C: `Worn.klass`
     explosive: Any  # N x len(ALL_KINDS)
     launcher: Any  # N: which of `KIT_LAUNCHERS`
+    impact_frags: Any  # N: 1 for a frag of `kit_table.IMPACT_FRAGS`
     launcher_rank: Any  # N: of two launchers the one with the higher rank counts; 0 for no launcher
     armour_of: Any  # N: 1 and up for the items that have damage factors
     armour: Any  # A x G, float32
@@ -122,6 +124,7 @@ def _empty_table(pool: Any) -> KitTable:
         kit_guns=np.zeros((0, LIST_PLACES), np.int32),
         explosives=np.zeros((0, len(ALL_KINDS)), np.int32),
         launchers=none,
+        impact_frags=none,
         armour=np.zeros((0, len(bullet_damage.HIT_GROUPS)), np.float32),
         weights=np.zeros(0, np.float32),
         night_vision=np.zeros(0, bool),
@@ -353,6 +356,7 @@ def _item_tables(shop: Shop, guns: Sequence[str]) -> dict[str, np.ndarray[Any, A
     explosive = np.zeros((n, len(ALL_KINDS)), np.int32)
     launcher, rank = np.zeros(n, np.int32), np.zeros(n, np.int32)
     night = np.zeros(n, bool)
+    impact = np.zeros(n, np.int32)
     carried, held = np.zeros(n, np.int32), np.zeros(n, np.int32)
     gun_weight = np.asarray(
         [_whole(kit_values.WEAPON_WEIGHT_COUNT * kit_values.weapon_weight(name), name) for name in guns], np.int32
@@ -370,6 +374,7 @@ def _item_tables(shop: Shop, guns: Sequence[str]) -> dict[str, np.ndarray[Any, A
         elif kind == "explosive":
             held[i] = _whole(kit_values.WEAPON_WEIGHT_COUNT * kit_values.weapon_weight(name), name)
             explosive[i, ALL_KINDS.index(KIND_OF[name])] = 1
+            impact[i] = name in kit_table.IMPACT_FRAGS
             if name in KIT_LAUNCHERS:
                 launcher[i] = KIT_LAUNCHERS.index(name)
                 rank[i] = 1 + sorted(shop.names).index(name)
@@ -395,6 +400,7 @@ def _item_tables(shop: Shop, guns: Sequence[str]) -> dict[str, np.ndarray[Any, A
     return {
         "explosive": explosive,
         "launcher": launcher,
+        "impact_frags": impact,
         "launcher_rank": rank,
         "armour_of": armour_of,
         "armour": armour,
@@ -461,6 +467,7 @@ def kit_of(t: KitTables, cart: Cart) -> Worn:
         guns=guns,
         explosives=cart.counts @ t.explosive,
         launcher=jnp.where(rank.max() > 0, t.launcher[rank.argmax()], 0),
+        impact_frags=cart.counts @ t.impact_frags,
         armour=t.armour[plate],
         armour_class=t.armour_class[plate],
         weight=weight.astype(jnp.float32),

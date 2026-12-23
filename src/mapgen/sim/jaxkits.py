@@ -43,6 +43,7 @@ ENTRIES: Final = {
     "guns": "kit_guns",
     "explosives": "kit_explosives",
     "launcher": "kit_launcher",
+    "impact_frags": "kit_impact_frags",
     "armour": "kit_armour",
     "armour_class": "kit_armour_class",
     "weight": "kit_weight",
