@@ -939,8 +939,11 @@ def test_a_scared_bot_raises_its_sights_first_where_the_enemy_is_far_for_its_gun
     )
     late = _first_shot(10.0, "smg") - _first_shot(10.0, "rifle_controlled_fire")
     assert 2 <= late <= 3
-    # A bot that attacks has them up already.
-    assert _first_shot(5.0, "smg") == _first_shot(5.0, "rifle_controlled_fire")
+    # A bot that attacks has them up already. (With this gun it sprints at an enemy this far and fires no round.)
+    bots = _Bots(_hold_map(zone=(5,)))
+    bots.call(QUIET, attacks="smg")
+    _excited(bots, 5.0)
+    assert not any(bool(bots.call(QUIET + 0.1 + i / 10, attacker=4, seen_by=(0,), attacks="smg").hip[0]) for i in range(60))
 
 
 def test_a_scared_bot_has_its_sights_down_until_its_attack_delay_is_over() -> None:
