@@ -3324,6 +3324,7 @@ class JaxEngagement:
         spawn_drops: bool = False,
         game_settings: GameSettings = ROUND_SERVER,
         spawn_areas: bool = True,
+        waited: float = 0.0,
     ) -> None:
         known = {name for name, _ in params.base_rate}
         for weapon in weapons:
@@ -3353,6 +3354,8 @@ class JaxEngagement:
         # zones of the map's stages are the game's (`mapgen.sim.jaxexplosives.JaxExplosives`).
         self.friendly_factors = (game_settings.friendly_fire_damage, game_settings.friendly_fire_damage_spawn_area)
         self.spawn_areas = spawn_areas
+        # Seconds that the agents had their first guns in hand before the rounds start: the game's freeze.
+        self.waited = waited
         # The drawn kits (`mapgen.sim.kit_table`), which the `mapgen.sim.jaxkits.JaxKits` hook before this one deals.
         self.kit_table = kit_table
         if kit_table is not None:
@@ -3635,6 +3638,10 @@ class JaxEngagement:
         assert self._guns is not None
         state = {_GUN + k: v for k, v in gun_state(self.guns, self._guns, rounds).items()}
         state |= self._listed_guns(batch, rounds)
+        if self.waited > 0:
+            # The first draw began at the spawn and goes on through the freeze.
+            wait = np.maximum(state[_GUN + "wait"] - np.float32(self.waited), np.float32(0.0))
+            state[_GUN + "wait"], state[_GUN + "racked"] = wait, wait <= 0
         held = state[_GUN + "kit"]
         batch.state["gun_row"] = np.array(held, np.int32)
         batch.state["kit_used"] = np.zeros(held.shape, bool)

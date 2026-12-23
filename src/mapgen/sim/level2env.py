@@ -1376,6 +1376,7 @@ class Level2Env:
             armour_rounds=None if self.armour_class is None else np.asarray(ARMOUR_FACTORS)[self.armour_class],
             game_settings=self.settings,
             suppression=True,
+            waited=self.settings.preround_time,
         )
         return JaxBatch(
             self.sim_map,

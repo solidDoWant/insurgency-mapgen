@@ -176,3 +176,26 @@ def test_a_round_starts_when_the_wait_before_it_is_over() -> None:
     # The players spawned at the start of the wait, and none of the round's own time has passed.
     assert (np.asarray(protection["spawn_tick"]) == -waited).all()
     assert (np.asarray(clock["deadline"]) == round(env.settings.round_time / TICK)).all()
+
+
+def test_the_guns_are_racked_when_the_wait_before_the_round_is_over() -> None:
+    """The first draw starts at the spawn: `CINSWeapon::DefaultDeploy` does not wait for the end of the freeze."""
+
+    def first_guns(preround: float) -> tuple[Any, Any, Any]:
+        settings = replace(CONFIG.settings, preround_time=preround)
+        env = Level2Env(_sim(), replace(CONFIG, settings=settings), 5)
+        assert env.settings.preround_time == preround
+        own = next(own for own in env.batch.hook_state if "gun_wait" in own)
+        before = np.array(own["gun_wait"])
+        env.tick()
+        return before, np.array(own["gun_racked"]), np.array(env.batch.state["racking"])
+
+    rack, _, waits = first_guns(0.0)
+    assert (rack > 2 * TICK).any()
+    assert waits.any()
+    short = float(rack[rack > 0].min()) / 2
+    np.testing.assert_allclose(first_guns(short)[0], np.maximum(rack - short, 0.0), atol=1e-6)
+    left, racked, waits = first_guns(15.0)
+    assert (left == 0).all()
+    assert racked.all()
+    assert not waits.any()
