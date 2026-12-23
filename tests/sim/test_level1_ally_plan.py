@@ -16,6 +16,7 @@ from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.policy import DECISION_STEP
 from mapgen.sim.skillknobs import TeamSkills
 from mapgen.sim.teamchannels import CHANNELS
+from tests.sim.level1_mind import held
 from tests.sim.test_level1env import _env, _goto, no_action_batch
 
 STEPS_BEFORE_DELIVERY = 4  # 0.4 s of play, less than the share delay
@@ -99,16 +100,18 @@ def test_a_new_order_shows_after_the_delay_and_the_old_plan_stays_until_then() -
 
 def _moved(env: Level1Env, tick: int) -> np.ndarray[Any, Any]:
     """The velocity of each player at `tick`, from its places at that tick and the snapshot before."""
-    at = next(h for h in env._history if h.tick == tick)
-    before = [h for h in env._history if h.tick < tick][-1]
-    return np.asarray((at.positions - before.positions) / ((at.tick - before.tick) * TICK))
+    ticks, places = held(env, "past.tick")[0], held(env, "past.positions")
+    at = int(np.flatnonzero(ticks == tick)[0])
+    before = int(np.argmax(np.where(ticks < tick, ticks, -1)))
+    return np.asarray((places[:, at] - places[:, before]) / ((ticks[at] - ticks[before]) * TICK))
 
 
 def _by_callouts_only() -> Level1Env:
     """Learners that never see each other and never look at the map, so only a callout tells of a teammate."""
     env = _env(1, contract=True, team_skills=TeamSkills(map_period=0.0))
-    watch = env._watch_mates
-    env._watch_mates = lambda tick, sees_enemy, sees_mate: watch(tick, sees_enemy, None)  # type: ignore[method-assign]
+    take_in = env._remember
+    name = "_remember"
+    setattr(env, name, lambda tick, _, grenade: take_in(tick, None, grenade))
     return env
 
 

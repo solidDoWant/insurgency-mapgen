@@ -8,8 +8,8 @@ from typing import Any
 import numpy as np
 
 from mapgen.sim import level1device as dev
-from mapgen.sim.enemyevents import EnemyEvents
 from mapgen.sim.level1env import Level1Env
+from tests.sim.host_trackers import EnemyEvents
 
 GAMES, ROUNDS, AGENTS = 2, 3, 6
 TEAM = np.array([0, 0, 0, 1, 1, 1])

@@ -9,8 +9,10 @@ import numpy as np
 import pytest
 
 from mapgen.sim.constants import TICK
-from mapgen.sim.enemyevents import DEATH, HIT, RELOAD, SHOT, TRACKER_STREAM, EnemyEvents, notice_chance, roughly
+from mapgen.sim.enemyevents import DEATH, HIT, RELOAD, SHOT, TRACKER_STREAM, notice_chance, roughly
 from mapgen.sim.level1env import LEARNER_TEAM, Level1Env
+from tests.sim.host_trackers import EnemyEvents
+from tests.sim.level1_mind import held, put
 from tests.sim.test_level1_combat import _env
 
 # It builds the heavy level-1 combat environment, like test_level1_combat.
@@ -169,8 +171,7 @@ def test_the_environment_gives_the_events_in_the_slots_of_the_enemies_it_remembe
     obs = env.observation()
     assert np.asarray(obs.enemy_event_ago).shape == (*np.asarray(obs.enemy_position).shape[:3], 4)
     assert not np.asarray(obs.enemy_event_known).any()
-    tracker = env._events[LEARNER_TEAM]
-    tracker.at[:, 0, 1, HIT] = int(env.batch.tick)
+    put(env, f"event.{LEARNER_TEAM}.at", int(env.batch.tick), (slice(None), 0, 1, HIT))
     after = env.observation()
     known = np.asarray(after.enemy_event_known)[:, 0, :, HIT]
     assert known.sum() == known.shape[0]  # one slot of learner 0 per round
@@ -219,7 +220,7 @@ def _seen_with_and_without_hidden_changes() -> tuple[Any, Any]:
     # Before the first tick no gun has a count yet.
     for env in (plain, changed):
         env.step(None)
-        env._events[LEARNER_TEAM].at[:, 0, 0, HIT] = 0
+        put(env, f"event.{LEARNER_TEAM}.at", 0, (slice(None), 0, 0, HIT))
     _hides_values(changed)
     for env in (plain, changed):
         for _ in range(45):
@@ -240,9 +241,11 @@ def test_a_leak_of_the_enemys_health_into_the_events_is_found(monkeypatch: pytes
 
     def leaks(self: Level1Env, before: Any) -> Any:
         died = notice(self, before)
-        events = self._events[LEARNER_TEAM]
-        weak = np.asarray(self.batch.state["health"])[:, events.targets] < 10.0
-        events.at[..., RELOAD] = np.where(weak[:, None, :], int(self.batch.tick), events.at[..., RELOAD])
+        enemies = np.asarray(self.batch.team) != LEARNER_TEAM
+        weak = np.asarray(self.batch.state["health"])[:, enemies] < 10.0
+        name = f"event.{LEARNER_TEAM}.at"
+        before_it = held(self, name)[..., RELOAD]
+        put(self, name, np.where(weak[:, None, :], int(self.batch.tick), before_it), (..., RELOAD))
         return died
 
     monkeypatch.setattr(Level1Env, "_notice", leaks)

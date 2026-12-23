@@ -46,6 +46,8 @@ src/mapgen/sim/level1env.py tests/sim/test_level1_ally_report.py
 src/mapgen/sim/level1env.py tests/sim/test_level1_combat.py tests/sim/test_level1games.py
 src/mapgen/sim/level1env.py tests/sim/test_off_switches.py
 src/mapgen/sim/level1env.py tests/sim/test_learned_transfers.py
+src/mapgen/sim/level1memory.py tests/sim/test_level1memory.py
+src/mapgen/sim/level1recall.py tests/sim/test_level1memory.py
 src/mapgen/sim/level1heads.py tests/sim/test_level1_pickup_head.py
 src/mapgen/sim/level1heads.py tests/sim/test_level2pin.py
 src/mapgen/sim/level1run.py tests/sim/test_final_configs.py
