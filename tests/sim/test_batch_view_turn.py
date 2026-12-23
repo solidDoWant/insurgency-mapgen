@@ -47,6 +47,12 @@ def test_the_view_turns_at_most_the_limit_in_one_tick_the_short_way() -> None:
     assert np.isclose(got[2], 3.3)  # agent 2 is 0.93 away the short way round and turns the limit
 
 
+def test_a_view_that_no_tick_gave_yet_looks_at_an_enemy_at_once() -> None:
+    sees = NONE.at[0, 2].set(True)  # due north: pi/2 away from a yaw of 0
+    first = _view(sees, False, jnp.full((3, 3), jnp.nan), 0.3)
+    assert np.allclose(first, [np.pi / 2, 0.0, 0.0])
+
+
 def test_a_heard_shot_newer_than_the_last_sighting_is_where_the_view_looks_inside_the_memory() -> None:
     seen = jnp.array([[1.0, 0.0, 0.0]] * 3, jnp.float32)
     heard = jnp.array([[0.0, 5.0, 0.0]] * 3, jnp.float32)

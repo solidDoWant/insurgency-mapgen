@@ -322,13 +322,14 @@ def turned_view(
 ) -> Any:
     """The view yaw (radians) after one tick of a view that turns at most `max_turn` radians a tick toward where
     the agent would look: the nearest enemy it sees, else `point` (A x 3) when `remembered` (A) says it is
-    inside the agent's memory, else the direction of its last move, else where it looks now."""
+    inside the agent's memory, else the direction of its last move, else where it looks now. Before its first tick an
+    agent has no view to turn from (`last` is NaN), so it looks there at once."""
     moving = stand_in_yaw(xp, yaw, last, positions, xp.zeros_like(sight))
     toward = positions_to(xp, positions, point)
     wanted = xp.where(remembered, toward, moving)
     wanted = xp.where(sight.any(axis=1), stand_in_yaw(xp, wanted, last, positions, sight), wanted)
     delta = (wanted - yaw + xp.pi) % (2 * xp.pi) - xp.pi
-    return yaw + xp.clip(delta, -max_turn, max_turn)
+    return xp.where(xp.isfinite(last[:, 0]), yaw + xp.clip(delta, -max_turn, max_turn), wanted)
 
 
 def remembered_view_point(

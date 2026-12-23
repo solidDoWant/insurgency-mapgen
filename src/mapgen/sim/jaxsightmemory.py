@@ -31,6 +31,9 @@ class JaxSightMemory:
 
     def setup(self, batch: JaxBatch) -> State:
         rounds, count = batch.alive.shape
+        if self.publish_view:
+            batch.state["view_memory_point"] = np.zeros((rounds, count, 3), np.float32)
+            batch.state["view_memory_tick"] = np.full((rounds, count), NEVER, np.int32)
         return {
             "last_position": np.zeros((rounds, count, count, 3), np.float32),
             "last_tick": np.full((rounds, count, count), NEVER, np.int32),
