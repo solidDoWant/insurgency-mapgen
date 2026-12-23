@@ -183,6 +183,7 @@ RULE_SOURCES: Final = {
     # The rules of a round, its orders and the scripted sides.
     "rounds": [
         "areafeatures",
+        "botpath",
         "checkpoint",
         "commander",
         "intent",
