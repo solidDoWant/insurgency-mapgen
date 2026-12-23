@@ -500,7 +500,17 @@ def _play_job(job: tuple[_State, int, int, float]) -> tuple[dict[str, Any] | Non
 
 
 # The arrays of a rollout with an axis of bots, the second one.
-_PER_BOT: Final = ("tokens", "alive", "actions", "logp", "value", "advantage", "target")
+_PER_BOT: Final = (
+    "tokens",
+    "alive",
+    "actions",
+    "logp",
+    "value",
+    "advantage",
+    "target",
+    "mask_here",
+    "mask_here_features",
+)
 
 
 @jax.jit

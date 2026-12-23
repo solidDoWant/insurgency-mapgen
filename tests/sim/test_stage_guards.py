@@ -121,7 +121,7 @@ def test_a_level2_update_starts_from_the_chances_the_rollout_recorded(tmp_path: 
     """With unchanged parameters the loss gives each decision the chance it was drawn with, up to rounding."""
     env: Any = environments(level2_config(tmp_path), tmp_path / "run")[LEVEL2[0].name]
     state = env.start(None)
-    rows, _ = env._rollout(state, 0, 0, 1.0)
+    rows, _ = env._rollouts(state, 0, 1.0)[0]
     assert rows is not None
     inputs = Inputs(rows["tokens"], rows["context"], rows["enemies"], rows["sounds"])
     logits, _ = env.net.apply(
