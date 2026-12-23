@@ -318,6 +318,7 @@ def _lying_world(
 ) -> dict[str, Any]:
     """Everything that lies somewhere, as columns of one kind (`mapgen.sim.level1known`): the thrown grenades that
     have landed (`world`), the launcher duds, the charges and the dropped grenades."""
+
     def plain(where: Any, area: Any, kind: Any, there: Any) -> tuple[Any, ...]:
         return where, area, kind, there, jnp.full(kind.shape, -1, jnp.int32)
 

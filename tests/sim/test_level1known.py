@@ -192,7 +192,7 @@ def test_two_frags_of_one_kind_with_other_theater_entries_are_remembered_differe
     for bot, spot in enumerate(spots):
         _facing(env, bot, spot, area=bot)
     obs = _at(env, now)
-    for bot, spot in enumerate(spots):
+    for bot in range(len(spots)):
         rows = [r for r in _rows(obs, bot) if np.linalg.norm(r["position"]) < 150.0]
         read.append(dict(zip(level1known.VALUES, rows[0]["values"], strict=True)))
     m67, m26a2 = read
