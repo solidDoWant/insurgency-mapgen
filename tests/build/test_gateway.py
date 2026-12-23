@@ -1314,15 +1314,15 @@ def test_plugin_source_without_the_puppet_plugin_is_refused() -> None:
         read_engine_check_upload(make_tar({**engine_check_files(), **source}))
 
 
-def test_an_engine_check_upload_takes_at_most_thirty_two_plugin_files() -> None:
+def test_an_engine_check_upload_takes_at_most_forty_eight_plugin_files() -> None:
     def source(count: int) -> dict[str, bytes]:
         extra = {f"plugin/part_{i}.inc": b"//\n" for i in range(count - 1)}
         return {"plugin/mapgen_puppet.sp": b"//\n", **extra}
 
-    _, _, plugin = read_engine_check_upload(make_tar({**engine_check_files(), **source(32)}))
-    assert len(plugin) == 32
+    _, _, plugin = read_engine_check_upload(make_tar({**engine_check_files(), **source(48)}))
+    assert len(plugin) == 48
     with pytest.raises(UploadError, match="more than"):
-        read_engine_check_upload(make_tar({**engine_check_files(), **source(33)}))
+        read_engine_check_upload(make_tar({**engine_check_files(), **source(49)}))
 
 
 def test_an_engine_check_with_plugin_source_stores_it_and_records_its_hash(tmp_path: Path) -> None:

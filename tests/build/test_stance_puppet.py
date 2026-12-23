@@ -292,13 +292,13 @@ def test_a_failed_stance_try_does_not_write_the_puppet_s_stance() -> None:
     assert 'SetEntProp(client, Prop_Send, "m_iDesiredStance"' not in fail
 
 
-def test_the_golden_file_holds_the_measured_stand_to_prone_ticks() -> None:
+def test_the_golden_file_holds_the_measured_ticks_into_and_out_of_prone() -> None:
     golden = json.loads((ROOT / "tests" / "fixtures" / "engine_golden.json").read_text(encoding="utf-8"))
     entries = {e["name"]: e for e in golden["values"]}
     for weapon in ("weapon_m249", "weapon_m40a1", "weapon_ump45", "weapon_m4a1", "weapon_m590"):
-        row = entries[f"stance_ticks.{weapon}.stand.prone.ticks"]
-        assert (row["expected"], row["status"], row["tolerance"]) == (30, "measured", 0)
-    assert not [n for n in entries if n.endswith(".prone.stand.ticks")]
+        for change, ticks in (("stand.prone", 30), ("prone.stand", 46)):
+            row = entries[f"stance_ticks.{weapon}.{change}.ticks"]
+            assert (row["expected"], row["status"], row["tolerance"]) == (ticks, "measured", 0)
 
 
 def test_the_quiet_timer_of_a_stance_change_starts_at_the_first_change_of_the_eye_height() -> None:
