@@ -738,10 +738,14 @@ class CommandedState(NamedTuple):
 
 
 def _first_order(players: int, throws: bool) -> IntentArrays:
-    """What a learned level 0 has to carry out before the first decision: nothing."""
+    """What a learned level 0 has to carry out before the first decision: nothing. It has every leaf that the orders of
+    `_commanded_attack` have, because a state keeps its leaves."""
     order = idle_skill_intents(players)
-    off = jnp.zeros(players, jnp.bool_)
-    return order._replace(detonate=off, plant=off, take_back=off) if throws else order
+    if not throws:
+        return order
+    none, off = jnp.full(players, -1, jnp.int32), jnp.zeros(players, jnp.bool_)
+    order = carry_out_throw(order, none, none, off)
+    return order._replace(detonate=off, plant=off, take_back=off)
 
 
 def _commanded_attack(

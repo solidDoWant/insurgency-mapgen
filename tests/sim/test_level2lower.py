@@ -79,6 +79,19 @@ def test_a_learned_level_0_moves_the_bots_of_both_commanded_sides(
     assert sides[:, 1].max() < 5.0
 
 
+def test_a_learned_level_0_under_the_scripted_level_1_plays_a_stage_with_explosives(level0: Level0Spec) -> None:
+    # An order of such a stage has more fields than one without throws, and the first one needs them too.
+    no_mesh = CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int))
+    config = replace(CONFIG, stage=CACHE_STAGE, lower=LowerLevels(level0=level0))
+    env = Level2Env(
+        cache_sim(), config, 5, hull_field=_fixture_field(), explosive_tables=build_tables(cache_sim(), no_mesh)
+    )
+    assert any(env.explosives.enabled())
+    env.step(scripted_commander(env.sim_map, tables=env.tables))
+    assert env.batch.tick > 0
+    assert np.isfinite(np.asarray(env.batch.positions)).all()
+
+
 def test_a_level_1_checkpoint_reads_each_order_from_its_start_time(
     level1: Level0Spec, monkeypatch: pytest.MonkeyPatch
 ) -> None:
