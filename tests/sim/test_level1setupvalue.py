@@ -144,7 +144,7 @@ def test_replicates_keep_the_starts_and_change_the_play() -> None:
     b = Level1Env(_sim(), config, 11, episode=episode, explosive_tables=_tables(), play_seed=99)
     assert a.batch.paths == b.batch.paths
     assert not np.array_equal(a.batch.keys, b.batch.keys)
-    assert all(a._events[t].seed != b._events[t].seed for t in a._events)
+    assert a.seed != b.seed  # of the draws of what the players notice
     c = Level1Env(_sim(), config, 12, episode=episode, explosive_tables=_tables())
     assert not np.array_equal(a.batch.keys, c.batch.keys)
 

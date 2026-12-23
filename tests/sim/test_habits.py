@@ -13,7 +13,7 @@ import pytest
 from mapgen.sim import fireperception as fp
 from mapgen.sim import grenadeperception, habits, jaxguns, level1sight, stepperception
 from mapgen.sim.constants import TICK
-from mapgen.sim.enemyevents import RELOAD, EnemyEvents
+from mapgen.sim.enemyevents import RELOAD
 from mapgen.sim.level1env import (
     KNOB_NAMES,
     KNOB_RANGES,
@@ -23,10 +23,10 @@ from mapgen.sim.level1env import (
     knobs_at,
     sample_episode,
 )
-from mapgen.sim.level1glances import EnemyGlances
-from mapgen.sim.level1mates import MatePlaces
 from mapgen.sim.settings import DEFAULT_KNOBS, HABITS, AmmoNoise, Darkness, Level0Knobs, PositionNoise, SettingsError
 from mapgen.sim.skillknobs import TeamSkills
+from tests.sim.host_trackers import EnemyEvents, EnemyGlances, MatePlaces
+from tests.sim.level1_mind import held, put, record
 from tests.sim.test_darkness import _lit, _play
 from tests.sim.test_fire_perception import POSITIONS, _shots
 from tests.sim.test_level1env import _config, _region_map, _tables
@@ -316,21 +316,25 @@ def test_callouts_and_callout_delay_set_who_calls_and_when() -> None:
     env = _env(callouts=(LOW, HIGH), callout_delay=(HIGH, LOW), place_error=(1.0, 2.0))
     skills = env.config.team_skills
     count = env.batch.team.size
-    sees = np.ones((env.config.rounds, count), bool)
+    team = np.asarray(env.batch.team)
+    sees = np.broadcast_to(team[:, None] != team, (env.config.rounds, count, count))
+    alive = np.ones((env.config.rounds, count), bool)
     # A draw between the chances of the two bots, and the middle of the jitter.
     call = np.full((6, env.config.rounds, count), 0.5)
     call[0] = skills.callout_chance
-    env._callouts[:] = -1
-    env._call_out(100, sees, call)
-    due = env._callouts.max(axis=0)
+    put(env, "call.due", -1)
+    put(env, "past.tick", -1)  # a new sighting
+    record(env, 100, call=call, sees=sees, alive=alive)
+    due = held(env, "call.due").max(axis=1)
     assert (due[:, 0::2] == -1).all()
     assert (due[:, 1::2] == 100 + round(skills.callout_delay * LOW / TICK)).all()
     call[0] = 0.0
-    env._callouts[:] = -1
-    env._call_out(100, sees, call)
-    assert (env._callouts.max(axis=0)[:, 0::2] == 100 + round(skills.callout_delay * HIGH / TICK)).all()
+    put(env, "call.due", -1)
+    put(env, "past.tick", -1)  # a new sighting
+    record(env, 100, call=call, sees=sees, alive=alive)
+    assert (held(env, "call.due").max(axis=1)[:, 0::2] == 100 + round(skills.callout_delay * HIGH / TICK)).all()
     # The error of the places it tells is the caller's.
-    size = np.abs(env._called_error).max(axis=(0, -1))
+    size = np.abs(held(env, "call.error")).max(axis=(1, -1))
     assert (size[:, 1::2] == 2.0 * size[:, 0::2]).all()
 
 

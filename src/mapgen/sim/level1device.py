@@ -112,13 +112,17 @@ def update_tracker(
     covered: Any,
     reached: Any,
     draws: Any,
+    factor: Any = 1.0,
 ) -> Tracker:
     """`EnemyEvents.update` for every leading axis at once. `covered` (..., P, E) is bool (all False for none),
-    `reached` (..., A, A) bool (all True for none), `draws` (..., P, E, 3) the tick's uniform draws."""
+    `reached` (..., A, A) bool (all True for none), `draws` (..., P, E, 3) the tick's uniform draws and `factor`
+    (one number or (..., P)) each observer's habit of noticing."""
     own = jnp.take(positions, observers, axis=-2)
     foes = jnp.take(positions, targets, axis=-2)
     distance = jnp.linalg.norm(own[..., :, None, :] - foes[..., None, :, :], axis=-1)
-    chance = notice_chance(distance, covered)
+    factor = jnp.asarray(factor)[..., None]
+    chance = jnp.minimum(notice_chance(distance, covered) * factor, 1.0)
+    shot_chance = jnp.minimum(notice_chance(distance, covered, shot=True) * factor, 1.0)
     fired = (jnp.take(shots, observers, axis=-1) > 0)[..., :, None]
     fired = fired & jnp.take(jnp.take(reached, observers, axis=-2), targets, axis=-1)
     hurt_t = jnp.take(hurt, targets, axis=-1)[..., None, :]
@@ -126,7 +130,7 @@ def update_tracker(
     at = tracker.at
     hit = jnp.where(landed, tick, at[..., HIT])
     theirs = jnp.take(shots, targets, axis=-1)[..., None, :]
-    seen_fire = sight & (theirs > 0) & (draws[..., 2] < notice_chance(distance, covered, shot=True))
+    seen_fire = sight & (theirs > 0) & (draws[..., 2] < shot_chance)
     fresh = (tick - at[..., SHOT]) * TICK > BURST_GAP
     burst = jnp.where(
         seen_fire,

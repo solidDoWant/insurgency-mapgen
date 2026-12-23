@@ -20,6 +20,7 @@ from mapgen.sim.level1learned import UNITS, network_input
 from mapgen.sim.settings import HealthNoise, PositionNoise
 from mapgen.sim.skillknobs import TeamSkills
 from mapgen.sim.teamchannels import CHANNELS
+from tests.sim.level1_mind import put, record
 from tests.sim.test_level1_combat import _forget, _look
 from tests.sim.test_level1env import _region_map, _tables
 from tests.sim.test_live_grenades import _set_state, _stand
@@ -132,17 +133,16 @@ def test_a_teammate_that_came_back_to_life_at_a_callout_has_no_velocity() -> Non
     def velocity(*, back: bool) -> np.ndarray[Any, Any]:
         """What learner 0 reads of learner 1, which moved `step` units in the tick before the callout."""
         env = _env(team_skills=TeamSkills(map_period=0.0))
-        first, last = env._history[-1], env._history[-1]
-        moved = first.positions.copy()
+        places, lives = (np.asarray(env.batch.state[k]).copy() for k in ("positions", "respawns"))
+        moved = places.copy()
         moved[:, 1, 0] += step
         call = round(CHANNELS.position_period / TICK)
-        env._history = [
-            first._replace(tick=call - 1),
-            last._replace(tick=call, positions=moved, respawns=first.respawns + back),
-        ]
-        env._last_call = 0
+        put(env, "past.tick", -1)
+        put(env, "mates.last_call", 0)
+        record(env, call - 1)
+        record(env, call, positions=moved, respawns=lives + back)
         env.batch.tick = call + round(CHANNELS.position_delay / TICK)
-        env._watch_mates(env.batch.tick, np.zeros(first.alive.shape, bool), None)
+        record(env, env.batch.tick, positions=moved, respawns=lives + back)
         return np.asarray(env.observation().ally_velocity)[:, 0, 1]
 
     assert np.allclose(velocity(back=False), (step / TICK, 0.0, 0.0), rtol=1e-3)
@@ -168,7 +168,7 @@ def test_an_enemy_seen_to_die_reads_unlike_one_that_left_sight() -> None:
     _forget(env)
     _look(env, 0, enemy, (10.0, 20.0, 30.0), tick=int(env.batch.tick))
     left = np.asarray(network_input(env.observation()))[:, 0]
-    env._events[LEARNER_TEAM].at[:, 0, 0, DEATH] = int(env.batch.tick)
+    put(env, f"event.{LEARNER_TEAM}.at", int(env.batch.tick), (slice(None), 0, 0, DEATH))
     died = np.asarray(network_input(env.observation()))[:, 0]
     assert not np.array_equal(left, died)
 
