@@ -216,7 +216,7 @@ def armour_misread(level: str) -> Samples:
         read = jax.vmap(lambda key: level0loadout.glance(key, worn, READ_RANGE, True, most))(keys)
     else:
         config = level1env.Level1Config()
-        skills = config.skills
+        skills = config.team_skills
         rules = level1memory.Rules(None, None, skills, None, config.armour_misread, config.weapon_misread)
         memory = level1memory.setup(count, 2, skills=skills, seed=5, step=1, habits=np.ones((2, len(HABITS))))
         places = np.zeros((2, 3), np.float32)
