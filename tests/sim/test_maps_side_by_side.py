@@ -345,7 +345,8 @@ def test_a_line_through_a_joined_hull_grid_is_clear_where_it_is_on_the_map_alone
     for (sim, _), env in zip(_maps(), [_env(k) for k in range(4)], strict=True):
         field = sim.hull_field
         assert field is not None
-        (nx, ny), low = field.floors.shape[:2], np.asarray(field.origin)
+        (nx, ny), floors = field.floors.shape[:2], field.floors[np.isfinite(field.floors)]
+        low = np.append(field.origin, floors.min())
         size = np.array([nx * hullfield.CELL, ny * hullfield.CELL, 150.0])
         ends = jnp.asarray(low + rng.random((2, 400, 3)) * size, jnp.float32)
         own = tuple(jnp.asarray(a) for a in (field.floors, field.free, field.origin))
