@@ -61,6 +61,7 @@ from mapgen.sim import (
     level1held,
     level1hints,
     level1items,
+    level1known,
     level1memory,
     level1own,
     level1recall,
@@ -887,6 +888,8 @@ class Observation(NamedTuple):
     grenade_seen_ago: Any = None
     grenade_in_view: Any = None
     grenade_kind: Any = None
+    # R x L x `level1known.ROWS` x `level1known.VALUES`: what a player knows of that kind; the network reads these.
+    grenade_values: Any = None
     grenade_heard_ago: Any = None
     grenade_heard_bearing: Any = None
     grenade_heard_distance: Any = None
@@ -1124,6 +1127,7 @@ class Perception(NamedTuple):
     grenade_seen_ago: Any = None
     grenade_in_view: Any = None
     grenade_kind: Any = None
+    grenade_values: Any = None
     grenade_heard_ago: Any = None
     grenade_heard_bearing: Any = None
     grenade_heard_distance: Any = None
@@ -1352,6 +1356,7 @@ def observe(knowledge: Knowledge) -> Observation:
         grenade_seen_ago=seen.grenade_seen_ago,
         grenade_in_view=seen.grenade_in_view,
         grenade_kind=seen.grenade_kind,
+        grenade_values=seen.grenade_values,
         grenade_heard_ago=seen.grenade_heard_ago,
         grenade_heard_bearing=seen.grenade_heard_bearing,
         grenade_heard_distance=seen.grenade_heard_distance,
@@ -2766,6 +2771,7 @@ class Level1Env:
             windows,
             jnp.asarray(np.broadcast_to(self._habit("place_error"), (agents,)), jnp.float32),
             jnp.asarray(stays, jnp.int32),
+            jnp.asarray(level1known.explosive_values(hook.kinds, hook.fuse, hook.radius, hook.damage)),
         )
 
     def _hear(self) -> Any:

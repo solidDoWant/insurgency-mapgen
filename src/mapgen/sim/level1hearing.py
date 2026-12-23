@@ -75,6 +75,7 @@ class Tables(NamedTuple):
     windows: tuple[Any, Any, Any] | None  # D x 3 centres, D glass windows, D the damage that breaks each
     place_error: Any  # A, `mapgen.sim.habits`
     memory_ticks: Any  # A: how long a heard sound stays
+    values: Any = None  # `level1known.explosive_values`
 
 
 def setup(rounds: int, agents: int, *, commands: int, windows: int, voice: bool, seed: int) -> dict[str, Any]:
@@ -482,7 +483,13 @@ def reading(
         seen = seen_in(rules, tables, rounds, core=core, who=who, stream=LAUNCHER_LOOK_STREAM, tick=tick)
         passing = {"seen": seen, "where": rounds["where"], "kind": rounds["kind"], "made": rounds["landed_tick"]}
     rows = level1known.rows(
-        memory, players, positions=core["positions"], alive=core["alive"], passing=passing, tick=tick
+        memory,
+        players,
+        positions=core["positions"],
+        alive=core["alive"],
+        passing=passing,
+        values=tables.values,
+        tick=tick,
     )
     made = memory["heard.tick"][:, players]
     known = (made >= tick - tables.memory_ticks[players][None, :, None]) & core["alive"][:, players, None]

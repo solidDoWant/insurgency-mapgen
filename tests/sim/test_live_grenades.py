@@ -10,7 +10,7 @@ import pytest
 
 from mapgen.sim import grenadeperception, level1hearing, level1known, level1sight
 from mapgen.sim.constants import TICK
-from mapgen.sim.explosive_use import ALL_KINDS, C4, EYE_HEIGHT, FLASH, FRAG, GONE_OFF, PENDING
+from mapgen.sim.explosive_use import C4, EYE_HEIGHT, FLASH, FRAG, GONE_OFF, PENDING
 from mapgen.sim.fireperception import RECENT_SECONDS, hearing_range
 from mapgen.sim.hullfield import build_field
 from mapgen.sim.jaxexplosives import LYING, JaxExplosives
@@ -236,7 +236,7 @@ def test_the_fields_are_absent_with_the_switch_off_and_the_input_grows_by_the_ne
     slots, seen = grenadeperception.SLOTS, level1known.ROWS
     learners = np.asarray(on.alive).shape[1]
     # The last column is how deaf the bot is.
-    added = seen * (3 + 4 + 1 + len(ALL_KINDS)) + 4 * slots + learners + 1
+    added = seen * (3 + 4 + 1 + len(level1known.VALUES)) + 4 * slots + learners + 1
     assert flat_input(on).shape[-1] - flat_input(off).shape[-1] == added
 
 

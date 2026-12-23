@@ -223,6 +223,7 @@ LEVEL1: Final[dict[str, Source]] = {
     "grenade_seen_ago": P,
     "grenade_in_view": P,
     "grenade_kind": P,
+    "grenade_values": P,
     "grenade_heard_ago": P,
     "grenade_heard_bearing": P,
     "grenade_heard_distance": P,

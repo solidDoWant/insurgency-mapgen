@@ -15,8 +15,10 @@ from collections.abc import Mapping
 from typing import Any, Final
 
 import jax.numpy as jnp
+import numpy as np
 
 from mapgen.sim.constants import TICK
+from mapgen.sim.explosive_use import ALL_KINDS, FIRE_KINDS
 
 # The rows a bot keeps, and the rows of the observation (the nearest of those kept). A death drops one grenade of each
 # kind carried, so several dead players leave a pile that must not push a live grenade out.
@@ -27,8 +29,38 @@ FORGET_SECONDS: Final = 60.0
 FORGET_TICKS: Final = round(FORGET_SECONDS / TICK)
 # Units within which a thing is at a remembered place. A lying thing does not move.
 SAME_PLACE: Final = 8.0
+# What a model reads of a thing it recognises, in this order: it is recognised at all, it goes off on contact, it is set
+# off by its owner, its fuse, the radius and the damage of its blast (each on a fixed scale), and whether it makes
+# smoke, a flash or fire. A thing that is not recognised reads as all 0.
+VALUES: Final = ("recognised", "contact", "remote", "fuse", "radius", "damage", "smoke", "flash", "fire")
+_FUSE_SCALE: Final = 5.0  # seconds
+_RADIUS_SCALE: Final = 1000.0  # units
+_DAMAGE_SCALE: Final = 500.0
 # The tick before the first update.
 _NONE: Final = -(2**30)
+
+
+def explosive_values(
+    kinds: tuple[str, ...], fuse: tuple[float, ...], radius: tuple[float, ...], damage: tuple[float, ...]
+) -> np.ndarray[Any, np.dtype[np.float32]]:
+    """`ALL_KINDS` x `VALUES`: the one place where the values of an explosive come from. Today they are those of the
+    kind (`kinds` with their `fuse`, `radius` and `damage`, as the explosives of the stage hold them)."""
+    out = np.zeros((len(ALL_KINDS), len(VALUES)), np.float32)
+    for name, seconds, reach, hurt in zip(kinds, fuse, radius, damage, strict=True):
+        smoke, flash, fire = name == "smoke", name == "flash", name in FIRE_KINDS
+        remote = name in ("c4", "bundle")
+        out[ALL_KINDS.index(name)] = (
+            1.0,
+            float(seconds <= 0.0 and not remote),
+            float(remote),
+            seconds / _FUSE_SCALE,
+            reach / _RADIUS_SCALE,
+            hurt / _DAMAGE_SCALE,
+            float(smoke),
+            float(flash),
+            float(fire),
+        )
+    return out
 
 
 def setup(rounds: int, agents: int) -> dict[str, Any]:
@@ -110,7 +142,14 @@ def take_in(
 
 
 def rows(
-    memory: Mapping[str, Any], players: Any, *, positions: Any, alive: Any, passing: Mapping[str, Any] | None, tick: Any
+    memory: Mapping[str, Any],
+    players: Any,
+    *,
+    positions: Any,
+    alive: Any,
+    passing: Mapping[str, Any] | None,
+    values: Any,
+    tick: Any,
 ) -> dict[str, Any]:
     """The `Observation.grenade_*` fields of the rows of `players` (P), the nearest `ROWS`. `passing` are things that
     are only seen, never remembered (a launcher round in flight and its blast): `seen` R x A x T, `where`, `kind` and
@@ -153,6 +192,7 @@ def rows(
         "grenade_seen_ago": since(last),
         "grenade_in_view": known & take(in_view),
         "grenade_kind": jnp.where(known, take(kind), -1).astype(jnp.int32),
+        "grenade_values": jnp.where(known[..., None], values[jnp.clip(take(kind), 0)], 0.0).astype(jnp.float32),
     }
 
 
@@ -162,7 +202,9 @@ __all__ = [
     "KEPT",
     "ROWS",
     "SAME_PLACE",
+    "VALUES",
     "blasted",
+    "explosive_values",
     "present",
     "rows",
     "setup",

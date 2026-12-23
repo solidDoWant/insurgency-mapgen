@@ -165,3 +165,11 @@ def test_a_pile_of_dropped_grenades_does_not_push_a_live_one_out() -> None:
     rows = _rows(_at(env, int(env.batch.tick)))
     assert len(rows) == level1known.ROWS
     assert any(np.allclose(row["position"], [200.0, 0.0, 0.0], atol=1e-3) for row in rows)
+
+
+def test_the_values_of_a_recognised_thing_tell_two_apart_and_an_unrecognised_one_is_all_zero() -> None:
+    names = ("frag", "smoke")
+    light = level1known.explosive_values(names, (4.0, 2.0), (300.0, 0.0), (150.0, 0.0))
+    heavy = level1known.explosive_values(names, (4.0, 2.0), (500.0, 0.0), (150.0, 0.0))
+    assert not np.array_equal(light[FRAG], heavy[FRAG])
+    np.testing.assert_array_equal(light[C4], 0.0)
