@@ -137,7 +137,9 @@ def _lie(env: Level1Env, rng: np.random.Generator) -> None:
 def _stir(env: Level1Env, rng: np.random.Generator) -> None:
     state = env.batch.state
     positions = np.array(state["positions"])
-    positions[..., :2] += rng.choice([0.0, 0.0, 30.0, -30.0], positions[..., :2].shape).astype(positions.dtype)
+    moves = rng.choice([0.0, 0.0, 30.0, -30.0], positions[..., :2].shape)
+    # Not as far along y as along x: a bot that leaves an item at its feet doesn't have it on an exact diagonal.
+    positions[..., :2] += (moves * [1.0, 1.013]).astype(positions.dtype)
     state["positions"] = jnp.asarray(positions)
     shape = positions.shape[:2]
     state["alive"] = jnp.asarray(rng.random(shape) < 0.9)
