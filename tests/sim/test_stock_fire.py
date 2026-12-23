@@ -211,7 +211,7 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
     held = np.zeros((len(STANCES), ROUNDS), dtype=int)
     stance = f"stance.{env.defend_team}"
     punch, first = np.zeros(2), np.ones(ROUNDS, bool)
-    clip = magazine
+    clip, yaw, fastest = magazine, np.asarray(batch.state["view"])[:, 1, 0], 0.0
     for _ in range(round(WATCH / TICK)):
         guns = batch.hook_state[engagement]
         for name in ("gun_clip", "gun_estimate"):
@@ -222,6 +222,8 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
         # Nor does the attacker's spawn protect it.
         batch.state["protected"] = np.zeros_like(np.asarray(batch.state["protected"]))
         batch.step()
+        before, yaw = yaw, np.asarray(batch.state["view"])[:, 1, 0]
+        fastest = max(fastest, np.nanmax(np.abs((yaw - before + 180.0) % 360.0 - 180.0)))
         now = np.asarray(batch.state["health"])[:, 0]
         left = np.asarray(batch.hook_state[engagement]["gun_clip"])[:, 1]
         first &= left <= clip
@@ -242,6 +244,9 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
     rate = sum(part * hits[who].sum() / shots[who].sum() for part, who in parts)
     error = math.hypot(*(part * _two_errors(hits[who], shots[who]) for part, who in parts))
     _agrees_outside_the_known_gap(rate, error, game, golden["tolerance"], KNOWN_GAPS.get((light, distance)))
+    # A head that comes from behind has the full speed of the game's: 23.0 degrees a tick in the same runs.
+    if min(LOOKED_AT[light, distance]) < 0:
+        assert fastest == pytest.approx(23.0, abs=0.1)
     # Only the stock bot's bullets climb.
     assert punch[0] == 0.0
     assert punch[1] > 2.0

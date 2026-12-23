@@ -262,6 +262,10 @@ HEAD_STILL: Final = 100.0
 # the target. A sound, who hit it and the place of a lost enemy it looks at without that lag: with a place, the function
 # sets the point itself.
 HEAD_RENEWS: Final = (0.8, 1.2)
+# The head turns at most this many degrees a second in a fight and out of one, times the factor of its arousal
+# (`CINSBotBody::GetMaxHeadAngularVelocity` at normal difficulty; `mapgen.sim.jaxmotor.bot_head_limit`). In the game's
+# runs it turned 23.0 degrees in each of up to six server ticks in a row: 920 times our servers' 1.6.
+HEAD_SPEED: Final = (920.0, 800.0)
 # A bot that walks looks at the point of its path this many units ahead. A new life starts with the point at the origin
 # of the map (`PlayerBody::Reset`).
 LOOK_AHEAD: Final = 240.0
@@ -320,6 +324,9 @@ class StockSettings(NamedTuple):
     recognise_calm: Any  # the same for `recognise`
     recognise_middle: Any
     recognise_high: Any
+    turn_calm: Any  # the same for how fast it turns its head (`HEAD_SPEED`)
+    turn_middle: Any
+    turn_high: Any
     arousal_combat: Any  # the highest arousal that a fight alone gives ...
     arousal_fire: Any  # ... that its own fire gives
     arousal_suppressed: Any  # ... and that suppression gives
@@ -352,6 +359,9 @@ STOCK_SETTINGS: Final[dict[str, tuple[float, float]]] = {
     "recognise_calm": (1.0, 0.8),
     "recognise_middle": (0.9, 0.85),
     "recognise_high": (1.3, 0.5),
+    "turn_calm": (0.85, 1.05),
+    "turn_middle": (1.0, 1.6),
+    "turn_high": (1.1, 1.6),
     "arousal_combat": (5.0, 10.0),
     "arousal_fire": (5.0, 10.0),
     "arousal_suppressed": (7.0, 12.0),
@@ -383,6 +393,9 @@ STOCK_CVARS: Final[dict[str, str]] = {
     "recognise_calm": "ins_bot_arousal_frac_recognizetime_min",
     "recognise_middle": "ins_bot_arousal_frac_recognizetime_med",
     "recognise_high": "ins_bot_arousal_frac_recognizetime_max",
+    "turn_calm": "ins_bot_arousal_frac_angularvelocity_min",
+    "turn_middle": "ins_bot_arousal_frac_angularvelocity_med",
+    "turn_high": "ins_bot_arousal_frac_angularvelocity_max",
     "arousal_combat": "ins_bot_arousal_combat_max",
     "arousal_fire": "ins_bot_arousal_firing_max",
     "arousal_suppressed": "ins_bot_arousal_suppression_max",
@@ -1740,8 +1753,8 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     area = jnp.where(lost, -1, area)
 
     settled = (guards | holding) & there & (mode == state.mode)
-    # Its head follows a target that it recognised until something else turns it, also while it looks the other way: on
-    # the way from an old point to a new target the enemy leaves its view.
+    # Its head follows a target that it recognised for the time of its look, whether it sees it or not
+    # (`PlayerBody::Upkeep`): on the way from an old point to a new target the enemy leaves its view.
     mine, old = jnp.arange(count), jnp.maximum(state.target, 0)
     follows = live & ~sees & state.aware & (state.target >= 0) & foes[old] & facts.agent_open[mine, old]
     follows &= now - know.last_seen < KEEPS_AIM - _SLACK
@@ -1824,6 +1837,8 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         reload=reload,
         hurry_over=hurry,
         aim_error=error,
+        turn_rate=jnp.where(fights | (now - state.fired_at <= IN_COMBAT), *HEAD_SPEED)
+        * arousal_factor(arousal, settings.turn_calm, settings.turn_middle, settings.turn_high),
         aim_group=jnp.full(count, bullet_hits.CENTRE_LINE, jnp.int32),
         look=jnp.concatenate(
             [(live & ~sees & ~follows & ~suppresses & (now < look.look_until - _SLACK))[:, None], look.look_at], axis=1

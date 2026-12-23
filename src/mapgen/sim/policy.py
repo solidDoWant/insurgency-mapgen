@@ -855,6 +855,9 @@ class TeamOrders(NamedTuple):
     # P x 2: how many degrees (yaw, pitch) the aim is off, where the policy decides that (a stock bot's); `None` leaves
     # it to the motor's own draw.
     aim_error: Any = None
+    # P: how fast the head turns at most, degrees a second (`mapgen.sim.jaxmotor.bot_head_limit`). Only a stock-bot policy
+    # sets it; `None`: as fast as a person's.
+    turn_rate: Any = None
     switch_to: Any = None
     hurry_over: Any = None
     detonate: Any = None

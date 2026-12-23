@@ -6673,6 +6673,20 @@
       "note": "Degrees a second (nb_head_aim_steady_max_rate) above which the head of a bot is not still, and the draw that scales the seconds between two corrections of its speed (bot_aim_aimtracking_base). PlayerBody::AimHeadTowards(CBaseEntity*) (0x7a3d40) sets a new target and leaves the point that the head is on, and the times of the corrections, as they are. The next correction (0x7a5059) sends that point to the target in a straight line, in one tracking time, plus the speed of the target. CINSBotAttack::Update and CINSBotCombat::Update aim at an enemy this way. AimHeadTowards(Vector const&) (0x7a3710) sets the point itself: sounds, the place of a lost enemy, cover and suppressing fire."
     },
     {
+      "name": "stock_bot.head_speed",
+      "expected": {
+        "combat": 920,
+        "calm": 800,
+        "starts": 0.25,
+        "slows": 0.7,
+        "slowest": 0.02,
+        "pitch": 0.5
+      },
+      "source": "server_library",
+      "key": "CINSBotBody::GetMaxHeadAngularVelocity",
+      "note": "Degrees a second that a bot of normal difficulty turns its head at most (0x744c90; defaults of bot_aim_angularvelocity_base and bot_aim_angularvelocity_base_ooc), times its arousal factor ins_bot_arousal_frac_angularvelocity_*. Other factors: difficulty 0, 2 and 3 (bot_aim_angularvelocity_frac_easy, _hard, _impossible), and 10 for a moment for a bot of the players' own team and with a rocket launcher or a grenade. PlayerBody::Upkeep (0x7a48ae to 0x7a49e1): the speed grows from 0 in the first 0.25 s after the bot chose the target; where the cosine of the angle to its goal is over 0.7 it is times the sine of a quarter turn that shrinks to 0.02 of itself at the goal, but not while the bot has its sights up or escorts (CINSBotBody::ShouldEaseAngularVelocity, 0x744b80); the pitch turns half as fast. It then sets the view with SnapEyeAngles, which no turn limit of a player stops, and it asks only whether the target lives, not whether the bot sees it."
+    },
+    {
       "name": "stock_bot.look_ahead",
       "expected": {
         "priority": 0,
@@ -6759,6 +6773,9 @@
         "ins_bot_arousal_frac_recognizetime_min": 1.0,
         "ins_bot_arousal_frac_recognizetime_med": 0.9,
         "ins_bot_arousal_frac_recognizetime_max": 1.3,
+        "ins_bot_arousal_frac_angularvelocity_min": 0.85,
+        "ins_bot_arousal_frac_angularvelocity_med": 1.0,
+        "ins_bot_arousal_frac_angularvelocity_max": 1.1,
         "ins_bot_arousal_combat_max": 5.0,
         "ins_bot_arousal_firing_max": 5.0,
         "ins_bot_arousal_suppression_max": 7.0

@@ -16,7 +16,17 @@ import pytest
 from mapgen.analyze.output import dumps
 from mapgen.build.bot_settings import BOT_SETTINGS
 from mapgen.model.nav import HidingSpotFlag
-from mapgen.sim import bullet_hits, jaxstock, kit_draw, ledger, level0recoil, live_classes, stepperception, weapon_stats
+from mapgen.sim import (
+    bullet_hits,
+    jaxmotor,
+    jaxstock,
+    kit_draw,
+    ledger,
+    level0recoil,
+    live_classes,
+    stepperception,
+    weapon_stats,
+)
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import FRAG, LAUNCHER, SMOKE, body_behind
 from mapgen.sim.fireperception import BOT_ATTACK_RANGES, BOT_SUPPRESSES
@@ -283,6 +293,14 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
         },
         "fire": {"steady": [list(p) for p in j.STEADY], "point_blank": j.POINT_BLANK},
         "head": {"still": j.HEAD_STILL, "renews": list(j.HEAD_RENEWS)},
+        "head_speed": {
+            "combat": j.HEAD_SPEED[0],
+            "calm": j.HEAD_SPEED[1],
+            "starts": jaxmotor.HEAD_STARTS,
+            "slows": jaxmotor.HEAD_SLOWS,
+            "slowest": jaxmotor.HEAD_SLOWEST,
+            "pitch": jaxmotor.HEAD_PITCH,
+        },
         "hearing": {
             "shot_chance": j.SHOT_CHANCE,
             "shot_range": j.SHOT_RANGE,
@@ -1364,6 +1382,38 @@ def test_a_bot_looks_ahead_on_its_way_and_a_new_life_starts_at_the_origin() -> N
     bots.nav[0] = 2
     bots.call(QUIET + 0.4, view=(0.0, 0.0), respawned=(0,))
     np.testing.assert_allclose(bots.state.look_at[0], 0.0)
+
+
+def test_the_head_turns_as_fast_as_the_games_bot() -> None:
+    # A bot of our servers in a fight. The recorded heads turned 10.0, 11.5, 13.0, 14.3, 15.8, 17.2, 18.7, 20.0 and
+    # 21.6 degrees in the ticks before they had their full speed, and then 23.0 in up to six ticks in a row.
+    rate = jaxstock.HEAD_SPEED[0] * STOCK_SETTINGS["turn_high"][1]
+
+    def step(tick: float, off: float, *, sighted: bool = False) -> Any:
+        wanted = jnp.asarray([off - 170.0, 0.0])
+        return jaxmotor.bot_head_limit(rate, tick / 64, jnp.asarray([-170.0, 0.0]), wanted, sighted) / 64
+
+    recorded = [10.0, 11.5, 13.0, 14.3, 15.8, 17.2, 18.7, 20.0, 21.6]
+    np.testing.assert_allclose([step(k, 150.0)[0] for k in range(7, 16)], recorded, atol=0.15)
+    np.testing.assert_allclose(step(16, 150.0), [23.0, 11.5], atol=0.01)
+    np.testing.assert_allclose(step(60, 46.0), [23.0, 11.5], atol=0.01)
+    # Near its goal it slows down, with its sights up it does not.
+    np.testing.assert_allclose(step(60, 0.0)[0], 23.0 * np.sin(np.pi / 2 * 0.02), atol=0.01)
+    assert 2.0 < step(60, 10.0)[0] < 3.0
+    np.testing.assert_allclose(step(60, 10.0, sighted=True), [23.0, 11.5], atol=0.01)
+
+
+def test_the_head_goes_on_to_an_enemy_out_of_sight_until_its_look_ends() -> None:
+    server: dict[str, Any] = {n: pair[1] for n, pair in STOCK_SETTINGS.items()}
+    bots, view = _Bots(_hold_map(), 0, **server), (0.0, 0.0)
+    bots.call(QUIET, view=view)
+    seen = [bots.call(QUIET + i / 10, attacker=3, seen_by=(0,), view=view) for i in range(1, 15)]
+    assert int(seen[-1].aim_agent[0]) >= 0
+    for i in range(15, 25):
+        calls = bots.call(QUIET + i / 10, attacker=3, seen_by=(), view=view, open_line=True)
+        # The last sight was at 1.4 s.
+        assert (int(calls.aim_agent[0]) >= 0) == (i / 10 - 1.4 < jaxstock.KEEPS_AIM - 0.01)
+        assert not bool(calls.fire[0])
 
 
 def test_the_head_does_not_lag_behind_an_enemy_that_moves_on() -> None:

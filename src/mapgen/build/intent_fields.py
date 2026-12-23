@@ -61,6 +61,7 @@ NOT_NEEDED: Final[dict[str, str]] = {
     "urgency": "a weight that level 0 reads as an input; the body does nothing with it",
     "pickup": "level 0 walks to the item and turns the order into `use`",
     "aim_error": "only the simulator's stock bots set it; the brain draws the aim error of a puppet itself",
+    "turn_rate": "only the simulator's stock bots set it; a puppet turns at the speed of a person",
     "move_next": "the area after the next one, which level 0 reads as its lookahead; the motor never reads it",
 }
 

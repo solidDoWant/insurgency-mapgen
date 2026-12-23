@@ -4913,6 +4913,7 @@ class JaxPolicies:
             own[f"aim_group.{team}"] = np.full((rounds, p), -1, dtype=np.int32)
             if team in stock_teams:
                 own[f"aim_error.{team}"] = np.zeros((rounds, p, 2), dtype=np.float32)
+                own[f"turn_rate.{team}"] = np.zeros((rounds, p), dtype=np.float32)
                 own[f"look.{team}"] = np.zeros((rounds, p, 4), dtype=np.float32)
                 own[f"suppress_at.{team}"] = np.full((rounds, p, 3), np.nan, dtype=np.float32)
             own.update({f"{name}.{team}": np.full((rounds, p), -1, dtype=np.int32) for name in _THROW_FIELDS})
