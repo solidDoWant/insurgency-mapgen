@@ -292,7 +292,7 @@ Every bot has skill knobs. They are numbers that training draws for each bot, an
 | `place_error` | 0.5 to 2 | low | The error of the places that a bot sees, hears, remembers and tells. |
 | `poor_light` | 0.4 to 1.6 | low | What darkness and glare take from its sight. |
 | `misread` | 0.4 to 1.6 | low | The chance to read the armour or the weapon of an enemy wrongly. |
-| `fire_memory` | 0.4 to 1.6 | high | How long it remembers heard shots, seen impacts and landings. Below 1 it also keeps fewer of them. |
+| `fire_memory` | 0.4 to 1.6 | high | How long it remembers heard shots, seen impacts, landings and footsteps. Below 1 it also keeps fewer of the shots and impacts. |
 | `callouts` | 0.4 to 1.6 | high | The chance that it calls out or marks an enemy. |
 | `callout_delay` | 0.4 to 1.6 | low | The time until its call reaches the others. |
 | `notice` | 0.4 to 1.6 | high | The chance to notice a hit, a shot or a reload of an enemy. |

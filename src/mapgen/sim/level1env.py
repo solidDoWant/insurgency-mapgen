@@ -919,9 +919,9 @@ class Observation(NamedTuple):
     # (it hears as always) to 1 (it hears nothing). Its ears ring, so it knows (`mapgen.sim.deafness`).
     own_deaf: Any = None
     # With `Level1Config.footsteps` (else None), R x L x `SLOTS`: the last step the learner heard of each of up to
-    # `SLOTS` other players in the last `fireperception.RECENT_SECONDS`, newest first: seconds since, a noisy bearing
-    # (degrees, +x is 0, +y is 90) and a noisy distance, from where the learner stood then. A row never says whose
-    # step it is, a teammate's or an enemy's. Empty rows hold 0.
+    # `SLOTS` other players in the last `fireperception.RECENT_SECONDS` times its habit `fire_memory`, newest first:
+    # seconds since, a noisy bearing (degrees, +x is 0, +y is 90) and a noisy distance, from where the learner stood
+    # then. A row never says whose step it is, a teammate's or an enemy's. Empty rows hold 0.
     step_heard_known: Any = None
     step_heard_ago: Any = None
     step_heard_bearing: Any = None
@@ -3420,7 +3420,9 @@ class Level1Env:
         own = self.batch.hook_state[0]
         buffers = StepBuffers(*(peek(own, f"steps.{name}.{team}") for name in StepBuffers._fields))
         side = np.asarray(self.batch.team)
-        rows = stepperception.rows(buffers, now=float(self.batch.time), mates=side[players][:, None] == side[None, :])
+        mates = side[players][:, None] == side[None, :]
+        memory = self._habit("fire_memory")[players]
+        rows = stepperception.rows(buffers, now=float(self.batch.time), mates=mates, memory=memory)
         return {f"step_heard_{name}": to_device(value) for name, value in rows._asdict().items()}
 
     def _seen_fire(self, team: int, position: np.ndarray[Any, Any]) -> dict[str, Any]:

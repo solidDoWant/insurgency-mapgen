@@ -210,12 +210,13 @@ class StepRows(NamedTuple):
     distance: Any
 
 
-def rows(buffers: StepBuffers, *, now: float, mates: Any) -> StepRows:
+def rows(buffers: StepBuffers, *, now: float, mates: Any, memory: Any = 1.0) -> StepRows:
     """The heard steps the network gets, from buffers with a leading axis of rounds, on the host. One row for each
-    walker heard in the last `RECENT_SECONDS`. With more than `SLOTS`, the nearest enemies go first: a player knows
-    where the teammates are (`mates`, P x A) and listens for the others."""
+    walker heard in the last `RECENT_SECONDS` times `memory` (one number or P: the players' habit `fire_memory`,
+    `mapgen.sim.habits`). With more than `SLOTS`, the nearest enemies go first: a player knows where the teammates are
+    (`mates`, P x A) and listens for the others."""
     time = np.asarray(buffers.time, np.float32)
-    known = np.nan_to_num(now - time, nan=np.inf) <= RECENT_SECONDS
+    known = np.nan_to_num(now - time, nan=np.inf) <= RECENT_SECONDS * np.asarray(memory, np.float32)[..., None]
     away = np.asarray(buffers.distance, np.float32)
     order = np.where(known, away + np.where(mates, 1e6, 0.0), np.inf)
     # Agents beyond the slots of a small team count as walkers nobody hears.
