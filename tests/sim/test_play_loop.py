@@ -44,12 +44,35 @@ def test_the_play_loop_has_the_same_loops_and_ops_for_more_agents() -> None:
     # The motor moves one bot after another, as the engine does (`hullfield.players_move`), so more bots add the ops
     # of their own moves. They add no loop, and a bot that joins many adds no more ops than one that joins few. The
     # GPU's lowering is read, since the CPU's rolls the random draws into loops.
-    texts = [_gpu_loop_text(agents) for agents in (2, 4, 6)]
+    # From 4 agents a side on, the attackers carry a shotgun, so all three play the same rules.
+    texts = [_gpu_loop_text(agents) for agents in (4, 6, 8)]
     loops = [text.count("stablehlo.while") for text in texts]
     assert loops[0] > 0
     assert loops == [loops[0]] * 3
-    ops = [len(re.findall(r"= stablehlo\.", text)) for text in texts]
+    ops = [_ops_of_every_call(text) for text in texts]
     assert ops[2] - ops[1] <= ops[1] - ops[0]
+
+
+def _ops_of_every_call(text: str) -> int:
+    """The ops of the program `text` with each call counted as the function it calls. The lowering shares one function
+    between draws and reductions of one shape, so the written ops also grow where two shapes stop being equal (the
+    number of agents and a fixed number of the program)."""
+    own: dict[str, int] = {}
+    calls: dict[str, list[str]] = {}
+    name = ""
+    for line in text.splitlines():
+        if head := re.match(r"\s*func\.func (?:private |public )?@([\w.$-]+)", line):
+            name = head[1]
+            own[name], calls[name] = 0, []
+        elif name:
+            own[name] += "= stablehlo." in line
+            calls[name] += re.findall(r"\bcall @([\w.$-]+)", line)
+
+    @functools.cache
+    def size(function: str) -> int:
+        return own[function] + sum(size(callee) for callee in calls[function])
+
+    return size("main")
 
 
 def _gpu_loop_text(agents: int) -> str:
@@ -165,7 +188,8 @@ def test_the_scripted_policies_add_no_distance_computation_to_the_compiled_play_
 def test_the_play_loop_takes_no_square_root_of_the_whole_distance_matrix() -> None:
     # The policies and the engagement model only compare the distances between agents, so the loop keeps
     # them squared and takes the root of the one distance each shooter's hit rate needs. The one root of a whole matrix
-    # is how far each agent stands off a shooter's line of fire, for the rounds that stray from it.
+    # is how far each agent is off the way a shooter's rounds leave. These guns have no pellets, so no other rule asks
+    # how far an agent stands off a line.
     scenario = objective_scenario(corridor_map(), 2, 2, time_limit=30.0)
     compiled = play._Play(scenario, seed=5, rounds=2, first_round=0).batch.loop_text()[1]
     roots = re.findall(r"= f32\[([\d,]*)\]\S* sqrt\(", compiled)
