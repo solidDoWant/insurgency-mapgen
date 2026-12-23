@@ -1233,6 +1233,25 @@ def test_a_bot_that_walks_or_sees_an_enemy_does_not_turn_away_from_a_wall() -> N
     assert not _checks(6.0, walled=True, view=(0.0, 0.0), seen_by=(0,))
 
 
+def test_a_bot_that_is_hit_as_it_asks_turns_to_who_hit_it_and_not_away_from_the_wall() -> None:
+    bots = _Bots(_hold_map(zone=(5,)))
+    for n in range(21):
+        bots.call(QUIET + 0.1 * n, attacker=7, walled=True, view=(0.0, 0.0))
+    # It asks 2.1 s after it began to stand, and the attacker at 500 units hits it in that step.
+    hit = bots.call(QUIET + 2.1, attacker=7, walled=True, view=(0.0, 0.0), fires_at=1, health=(60.0, 100.0, 100.0))
+    assert _looks(hit) == 500.0
+
+
+def test_a_bot_with_its_rocket_launcher_up_does_not_turn_away_from_a_wall() -> None:
+    bots = _Bots(_hold_map(zone=(5,)))
+    bots.call(QUIET, walled=True, view=(0.0, 0.0))
+    looked = []
+    for n in range(1, 40):
+        bots.state = bots.state._replace(rocket_busy=jnp.full(3, jnp.inf, jnp.float32))
+        looked.append(_turned_away(bots, bots.call(QUIET + 0.1 * n, walled=True, view=(0.0, 0.0))))
+    assert not any(looked)
+
+
 def test_a_reload_that_begins_looks_for_a_wall_at_once() -> None:
     bots = _Bots(_hold_map(zone=(5,)))
     looked = []
@@ -1254,6 +1273,9 @@ def test_a_wall_close_ahead_of_the_eye_is_found_and_one_farther_away_or_behind_i
     eyes = jnp.asarray([[0.0, 0.0, 64.0], [0.0, 0.0, 64.0], [-44.0, 0.0, 64.0], [0.0, 0.0, 64.0]], jnp.float32)
     views = jnp.asarray([[0.0, 0.0], [180.0, 0.0], [0.0, 0.0], [90.0, 0.0]], jnp.float32)
     assert walled_ahead(grid, eyes, views, VIEW_AHEAD).tolist() == [True, False, False, False]
+    # The ray reaches as far as the game's: a wall 72 units ahead is found, one 80 units ahead is not.
+    far = jnp.asarray([[-32.0, 0.0, 64.0], [-40.0, 0.0, 64.0]], jnp.float32)
+    assert walled_ahead(grid, far, views[jnp.asarray([0, 0])], VIEW_AHEAD).tolist() == [True, False]
     # A batch asks for its players, at their eyes and along their views.
     batch: Any = SimpleNamespace(_sight_grid=grid, _eyes=lambda core: eyes)
     players = jnp.asarray([2, 0])
