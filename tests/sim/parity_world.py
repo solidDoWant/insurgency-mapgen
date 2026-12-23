@@ -713,9 +713,12 @@ class CarriesOutOrders:
 
     def __call__(self, obs: Any) -> Action:
         utility, age = np.asarray(obs.utility_kind), np.asarray(obs.utility_age)
-        if self._policy._last_age is not None:
+        self._policy._rounds = len(age)
+        if self._policy._parts is not None:
             # An order for a throw that came just now is a new one, also when it repeats the last.
-            self._policy._last_age = np.where(age < DECISION_STEP / 2, np.inf, self._policy._last_age)
+            decide, inputs, state = self._policy._parts
+            state = {**state, "thrown": state["thrown"] & (age >= DECISION_STEP / 2)}
+            self._policy._parts = decide, inputs, state
         action = self._policy(obs)
         orders = action.orders
         assert orders is not None
@@ -724,9 +727,10 @@ class CarriesOutOrders:
         asks = jnp.asarray(self._charged)
         orders = orders._replace(active=orders.active | asks, detonate=asks)
         if obs.own_plant is not None:
+            from mapgen.sim.level1policy import _DecideScript  # noqa: PLC0415
+
             # In the area of the order it plants the charge, where a surface is near, as the scripted skills do.
-            aim = np.asarray(obs.position, np.float64) + np.asarray(obs.utility_center, np.float64)
-            area = np.asarray([[self._policy._area_at(point) for point in row] for row in aim])
+            area = np.asarray(_DecideScript._area_at(self._policy._inputs, obs.position + obs.utility_center))
             here = utility[..., UTILITY_KINDS.index("c4")].astype(bool) & (area == np.asarray(obs.area))
             orders = orders._replace(plant=jnp.asarray(here))
         # Without a goal it stays where it is, as under the scripted skills.

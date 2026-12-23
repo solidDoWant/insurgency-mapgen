@@ -8,8 +8,10 @@ import jax
 import numpy as np
 import pytest
 
+from mapgen.sim import level1draws
 from mapgen.sim.constants import TICK
-from mapgen.sim.enemyevents import DEATH, HIT, RELOAD, SHOT, TRACKER_STREAM, notice_chance, roughly
+from mapgen.sim.enemyevents import DEATH, HIT, RELOAD, SHOT, notice_chance, roughly
+from mapgen.sim.level1device import tracker_draws
 from mapgen.sim.level1env import LEARNER_TEAM, Level1Env
 from tests.sim.host_trackers import EnemyEvents
 from tests.sim.level1_mind import held, put
@@ -293,16 +295,11 @@ def test_a_teammates_hit_on_a_tick_the_observer_also_fired_is_not_the_observers_
 
 
 def test_the_trackers_and_the_team_channel_draw_from_different_streams_for_one_seed_and_tick() -> None:
-    def draw(entropy: list[int]) -> Any:
-        return np.random.default_rng(np.random.SeedSequence(entropy)).random(8)
-
-    seed, tick = 5, 7
-    team_channel = draw([seed, 3, LEARNER_TEAM, tick])
-    first, second = draw([seed, TRACKER_STREAM, 0, tick]), draw([seed, TRACKER_STREAM, 1, tick])
-    assert not np.allclose(team_channel, first)
+    seed, tick, shape = 5, 7, (2, 4, 4)
+    first, second = (np.asarray(tracker_draws(seed, team, tick, shape)) for team in (0, 1))
     assert not np.allclose(first, second)
-    a, b = EnemyEvents(2, [0], [1], 5, stream=0), EnemyEvents(2, [0], [1], 5, stream=1)
-    for events in (a, b):
-        for tick in range(40):
-            _tick(events, tick, metres=40.0, shots=_shots(0), hurt=np.ones((2, 2), bool))
-    assert a.at.tobytes() != b.at.tobytes()
+    assert not np.allclose(first[0], first[1])
+    assert not np.allclose(first, np.asarray(tracker_draws(seed, 0, tick + 1, shape)))
+    keys = level1draws.round_keys(seed, shape[0])
+    called = np.asarray(level1draws.call_draws(keys, tick, agents=shape[1]))
+    assert not np.isin(called[:, :2], first).any()

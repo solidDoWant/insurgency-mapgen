@@ -14,6 +14,7 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
+from mapgen.sim import level1draws
 from mapgen.sim.constants import TICK
 from mapgen.sim.enemyevents import (
     BURST_GAP,
@@ -22,15 +23,20 @@ from mapgen.sim.enemyevents import (
     KINDS,
     RELOAD,
     SHOT,
-    TRACKER_STREAM,
     notice_chance,
     roughly,
 )
 from mapgen.sim.level0loadout import ARMOUR_CLASSES, misread_shift
-from mapgen.sim.level1glances import GLANCE_STREAM, WEAPON_STEPS, wrong_guns
-from mapgen.sim.level1mates import LOOK_STREAM, NEVER, SEEN_STREAM, map_shows
+from mapgen.sim.level1device import tracker_draws
+from mapgen.sim.level1glances import WEAPON_STEPS, wrong_guns
+from mapgen.sim.level1mates import LOOK_STREAM, NEVER, map_shows
 from mapgen.sim.settings import PositionNoise
 from mapgen.sim.skillknobs import TeamSkills
+
+
+def record(seed: int, rounds: int, tick: int, call: int, *, agents: int) -> level1draws.Draws:
+    """The draws of the team's memory at `tick`, as the simulator takes them."""
+    return level1draws.record_draws(level1draws.round_keys(seed, rounds), tick, call, agents=agents)
 
 
 class EnemyEvents:
@@ -73,8 +79,7 @@ class EnemyEvents:
         cover = False if covered is None else covered
         chance = np.minimum(notice_chance(distance, cover) * self.notice, 1.0)
         shot_chance = np.minimum(notice_chance(distance, cover, shot=True) * self.notice, 1.0)
-        rng = np.random.default_rng(np.random.SeedSequence([self.seed, TRACKER_STREAM, self.stream, tick]))
-        draws = rng.random((*sight.shape, 3))
+        draws = np.asarray(tracker_draws(self.seed, self.stream, tick, sight.shape))
         fired = (np.asarray(shots)[:, own] > 0)[:, :, None]
         if reached is not None:
             fired = fired & np.asarray(reached)[:, own][:, :, foes]
@@ -143,9 +148,8 @@ class EnemyGlances:
         if not other.any():
             return
         distance = np.linalg.norm(positions[:, :, None] - positions[:, None, :], axis=-1)
-        rng = np.random.default_rng(np.random.SeedSequence([self.seed, GLANCE_STREAM, tick]))
-        # The rounds come first, so a round draws the same in a batch of any size.
-        draws = np.moveaxis(rng.random((*fresh.shape, 4)), -1, 0)
+        rounds, agents = fresh.shape[:2]
+        draws = np.moveaxis(np.asarray(record(self.seed, rounds, tick, 0, agents=agents).glance), -1, 0)
         wrong, which = draws[:2], draws[2:]
         places = 1 + (which[0] * (len(ARMOUR_CLASSES) - 1)).astype(np.int32)
         armour = np.asarray(misread_shift(wrong[0], places, distance, self.armour_most))
@@ -264,8 +268,8 @@ class MatePlaces:
             if self.noise is not None:
                 sd = self.noise.near + self.noise.per_range * np.linalg.norm(gap, axis=-1)
                 sd = sd * self.place_error[None, :, None]
-            rng = np.random.default_rng(np.random.SeedSequence([self.seed, SEEN_STREAM, tick]))
-            place = positions[:, None, :, :] + sd[..., None] * rng.standard_normal((*pair.shape, 3))
+            drawn = np.asarray(record(self.seed, pair.shape[0], tick, 0, agents=pair.shape[1]).seen)
+            place = positions[:, None, :, :] + sd[..., None] * drawn
             moving = np.asarray(velocity, np.float32)[:, None, :, :]
             self._write(self.in_sight, tick, place=place, velocity=moving, error=sd)
 

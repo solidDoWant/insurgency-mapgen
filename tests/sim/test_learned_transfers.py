@@ -14,7 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import explosives, jaxbatch, level1trainer, level2commanders, level2stage
+from mapgen.sim import explosives, jaxbatch, level1loop, level1trainer, level2commanders, level2stage
 from mapgen.sim.hostparts import HOST_PARTS, LEVEL1, LEVEL2, LEVEL2_LEARNED, LEVEL2_SCRIPTED
 from mapgen.sim.level1run import settings_of, stage_mappings
 from mapgen.sim.level1trainer import Level1TrainConfig
@@ -120,8 +120,9 @@ def _level1(_root: Path) -> Seen:
     config = Level1TrainConfig(iterations=1, episodes_per_iteration=2, ppo_epochs=1)
     return _watched(
         lambda: level1trainer.train([sim], small, config, tables_for=lambda _: tables),
-        [(level1trainer, "Outcome"), (level1trainer._Trainer, "update")],
-        [(level1trainer.Outcome, "scores"), (level1trainer._Trainer, "record")],
+        # A play is one call: its rewards, advantages and score are worked out inside.
+        [(level1loop, "run"), (level1trainer._Trainer, "update")],
+        [(level1trainer, "_once_per_play"), (level1trainer._Trainer, "record")],
     )
 
 

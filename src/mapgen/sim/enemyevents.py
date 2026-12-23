@@ -25,9 +25,6 @@ import numpy as np
 
 from mapgen.sim.teamchannels import CHANNELS
 
-# The first entry of the random stream of every tracker's draws; no other stream of the simulator starts with it.
-TRACKER_STREAM: Final = 8
-
 # Event kinds, the last axis of `EnemyEvents.ago`.
 HIT, SHOT, RELOAD, DEATH = 0, 1, 2, 3
 KINDS: Final = 4

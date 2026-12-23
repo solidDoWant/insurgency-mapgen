@@ -20,14 +20,16 @@ It is the warm-start source and the benchmark opponent of a learned policy, and 
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim.cacheattack import CachePlan, cache_plan, cache_reach, goes_on, resupply_areas, shelter_areas
+from mapgen.sim.cacheattack import cache_plan, cache_reach, goes_on, resupply_areas, shelter_areas
 from mapgen.sim.explosive_use import C4
 from mapgen.sim.jaxskills import FALL_BACK, FOLLOW_ROUTE, HOLD_ANGLE, MOVE_TO
 from mapgen.sim.kitreport import REPORTED_KINDS
@@ -54,7 +56,45 @@ THROW_WAIT = 7.0
 Level1Policy = Callable[[Observation], Action]
 
 
-class IdleLevel1Policy:
+@functools.partial(jax.jit, static_argnums=0)
+def _decided(decide: Any, inputs: Any, state: Any, obs: Observation, call: Any) -> tuple[Action, Any, Any]:
+    return decide(inputs, state, obs, call)
+
+
+class CompiledPolicy:
+    """A policy that plays inside a compiled play (`mapgen.sim.level1loop` says what `compiled` gives). Called with one
+    observation after another it plays the same decisions step by step. `row` is what it kept of the last one."""
+
+    row: Any = None
+    _parts: Any = None
+    _bots = -1
+    _calls = 0
+
+    def compiled(self, bots: int) -> tuple[Any, Any, Any]:
+        raise NotImplementedError
+
+    def __call__(self, obs: Observation) -> Action:
+        bots = obs.alive.shape[1]
+        if bots != self._bots:
+            self._parts, self._bots, self._calls = self.compiled(bots), bots, 0
+        decide, inputs, state = self._parts
+        action, state, self.row = _decided(decide, inputs, state, obs, jnp.int32(self._calls))
+        self._parts, self._calls = (decide, inputs, state), self._calls + 1
+        return action
+
+
+@dataclass(frozen=True)
+class _DecideIdle:
+    urgency: bool
+
+    def __call__(self, inputs: Any, state: Any, obs: Observation, call: Any) -> tuple[Action, Any, Any]:
+        shape = obs.alive.shape
+        idle = no_action(shape[1], self.urgency, heads=True)
+        idle = idle._replace(orders=idle.orders._replace(active=jnp.ones(shape[1], jnp.bool_)))
+        return jax.tree.map(lambda x: jnp.broadcast_to(x, (*shape, *x.shape[1:])), idle), state, {}
+
+
+class IdleLevel1Policy(CompiledPolicy):
     """Every bot stands where it is and does nothing. Its orders are active, so the scripted skills do not shoot for it:
     the config needs `Level1Config.heads`."""
 
@@ -63,11 +103,8 @@ class IdleLevel1Policy:
             raise Level1EnvError("a bot that does nothing needs Level1Config.heads: only an order holds its fire")
         self._urgency = env.config.urgency
 
-    def __call__(self, obs: Observation) -> Action:
-        shape = np.asarray(obs.alive).shape
-        idle = no_action(shape[1], self._urgency, heads=True)
-        idle = idle._replace(orders=idle.orders._replace(active=jnp.ones(shape[1], jnp.bool_)))
-        return jax.tree.map(lambda x: jnp.broadcast_to(x, (*shape, *x.shape[1:])), idle)
+    def compiled(self, bots: int) -> tuple[Any, Any, Any]:
+        return _DecideIdle(self._urgency), {}, {}
 
 
 def middle_area(env: Level1Env) -> int:
@@ -78,105 +115,152 @@ def middle_area(env: Level1Env) -> int:
     return int(areas[nearest].id)
 
 
-class CacheAttack:
-    """The scripted attack on the weapon cache of a round, the one of level 2 (`mapgen.sim.cacheattack`): a bot that can
-    throw at the cache from its area stops and throws, and with no explosive left in the team all go back to their
-    spawn zone for new kits."""
+@dataclass(frozen=True)
+class _DecideScript:
+    urgency: bool
+    heads: bool
+    attacks: bool
 
-    def __init__(self, env: Level1Env) -> None:
-        tables = env.explosive_tables
-        stage = env.sim_map.stages[0]
-        if tables is None or stage.objective is None:
-            raise Level1EnvError("an attack on a cache needs a stage with a cache and the explosive tables of the map")
-        self._cache = stage.objective.nav_areas[0]
-        self._home = int(resupply_areas(env.sim_map)[0, 0])
-        self._shelter = int(shelter_areas(env.sim_map)[0])
-        self._reach = cache_reach(env.sim_map, tables, env.explosives.enabled())[0]
-        self._ids = np.asarray(sorted(a.id for a in env.sim_map.areas), np.int64)
-        self._free_at: np.ndarray[Any, Any] | None = None
+    def __call__(self, t: dict[str, Any], state: dict[str, Any], obs: Observation, call: Any) -> tuple[Any, Any, Any]:
+        action, state = self.play(t, state, obs)
+        return action, state, {}
 
-    def play(self, obs: Observation, kind: np.ndarray[Any, Any], area: np.ndarray[Any, Any], orders: Any) -> Any:
-        """`orders` with the throws at the cache; the goals `kind` and `area` of the bots that stop or go back are
-        overwritten in place."""
-        alive, own = np.asarray(obs.alive), np.asarray(obs.area)
-        time = np.asarray(obs.time)[:, None]
-        if self._free_at is None:
-            self._free_at = np.zeros(alive.shape)
-        held = np.zeros((*alive.shape, len(REPORTED_KINDS)), bool)
-        carried = np.asarray(obs.explosives_held) > 0
-        held[..., : carried.shape[-1]] = carried
-        row = np.minimum(np.searchsorted(self._ids, own), len(self._ids) - 1)
-        stands = np.asarray(obs.cache_stands)[:, None]
-        # Every bot knows what the others of its team have left: they start with the same kits and see each other throw.
-        laid = np.zeros_like(alive) if obs.own_charge is None else np.asarray(obs.own_charge)
-        waits = self._free_at > time
-        plan = CachePlan(*map(np.asarray, cache_plan(held, self._reach[row], alive & stands, waits, laid=laid)))
-        throws = plan.throws & stands
-        stops = plan.stops & ~goes_on(held, own, self._cache)
-        plants = held[..., C4] & (own == self._cache) & alive & stands
-        self._free_at = np.where(throws, time + THROW_WAIT, self._free_at)
-        goes = np.where(plan.leaves, self._shelter, np.where(plan.goes_back, self._home, area))
-        area[:] = np.where(stands, np.where(stops, own, goes), area)
-        kind[:] = np.where((stops | plan.goes_back | plan.leaves) & stands, MOVE_TO, kind)
-        return orders._replace(
-            throw_kind=jnp.where(throws, plan.kind, orders.throw_kind),
-            throw_area=jnp.where(throws, self._cache, orders.throw_area),
-            detonate=orders.detonate if obs.own_charge is None else jnp.asarray(laid),
-            plant=orders.plant if obs.own_charge is None else jnp.asarray(plants),
-            throw_only=jnp.where(
-                throws | laid | plants, True, False if orders.throw_only is None else orders.throw_only
-            ),
+    def play(self, t: dict[str, Any], state: dict[str, Any], obs: Observation) -> tuple[Action, dict[str, Any]]:
+        shape = obs.alive.shape
+        target, orders = t["target"], None
+        if self.heads:
+            row = ((obs.area_ids == target) & obs.area_mask).argmax(axis=-1).astype(jnp.int32)
+            orders = orders_from_choices(obs, scripted_choices(obs), row)
+            # Not active: the scripted skills keep playing, so the benchmark is the same with the heads on or off.
+            orders = orders._replace(active=jnp.zeros(shape, bool))
+        kind = jnp.full(shape, MOVE_TO, jnp.int32)
+        area = jnp.full(shape, target, jnp.int32)
+        point = jnp.zeros((*shape, 3), jnp.float32)
+        route = jnp.full((*shape, ROUTE_WIDTH), -1, jnp.int32)
+        if obs.order_kind is not None:
+            kind, area, point, route = self._orders(t, obs, kind, area, point, route)
+            if orders is not None:
+                orders, state = self._throw(t, state, obs, orders)
+        if self.attacks and orders is not None:
+            kind, area, orders, state = self._attack(t, state, obs, kind, area, orders)
+        urgency = jnp.full(shape, SCRIPTED_URGENCY, jnp.float32) if self.urgency else None
+        return Action(kind, area, point, route, urgency, orders), state
+
+    @staticmethod
+    def _area_at(t: dict[str, Any], points: Any) -> Any:
+        """The id of the area whose center is nearest each of `points` (... x 3)."""
+        gap = ((points[..., None, :] - t["centers"]) ** 2).sum(axis=-1)
+        return t["ids"][jnp.argmin(gap, axis=-1)]
+
+    def _orders(  # noqa: PLR0917 - what the standing move holds
+        self, t: dict[str, Any], obs: Any, kind: Any, area: Any, point: Any, route: Any
+    ) -> tuple[Any, Any, Any, Any]:
+        """The standing move of each learner that holds an order."""
+        has = obs.order_kind.any(axis=-1)
+        goal = t["goal_of"][obs.order_kind.argmax(axis=-1)]
+        x = self._area_at(t, obs.position + obs.order_center)
+        rows = jnp.searchsorted(t["ids"], x)
+        kind = jnp.where(has, t["skill_of"][goal], kind)
+        area = jnp.where(has, jnp.where(goal == GOAL_LEAVE, t["outside"][rows], x), area)
+        ids = self._area_at(t, obs.position[..., None, :] + obs.order_waypoints)
+        new = jnp.concatenate([jnp.ones((*has.shape, 1), bool), ids[..., 1:] != ids[..., :-1]], axis=-1)
+        at = jnp.where(new, jnp.cumsum(new, axis=-1) - 1, ROUTE_WIDTH)
+        ahead = jax.vmap(jax.vmap(lambda r, a, i: r.at[a].set(i, mode="drop")))(route, at, ids.astype(jnp.int32))
+        route = jnp.where((has & (goal == GOAL_TAKE))[..., None], ahead, route)
+        watches = has & (goal == GOAL_HOLD) & (obs.has_watch > 0.5)
+        point = jnp.where(watches[..., None], obs.position + obs.watch_point, point)
+        return kind.astype(jnp.int32), area.astype(jnp.int32), point.astype(jnp.float32), route
+
+    def _throw(self, t: dict[str, Any], state: dict[str, Any], obs: Any, orders: Any) -> tuple[Any, dict[str, Any]]:
+        """The one-shot throw of each learner whose utility order has not been thrown yet."""
+        age, has = obs.utility_age, obs.utility_kind.any(axis=-1)
+        thrown = state["thrown"] & (age >= state["age"]) & has
+        fire = has & ~thrown
+        state = {**state, "thrown": thrown | fire, "age": jnp.where(has, age, jnp.inf).astype(jnp.float32)}
+        where = self._area_at(t, obs.position + obs.utility_center)
+        orders = orders._replace(
+            throw_kind=jnp.where(fire, obs.utility_kind.argmax(axis=-1), -1).astype(jnp.int32),
+            throw_area=jnp.where(fire, where, -1).astype(jnp.int32),
+            throw_only=fire,
         )
+        return orders, state
+
+    @staticmethod
+    def _attack(  # noqa: PLR0917 - what the standing move holds
+        t: dict[str, Any], state: dict[str, Any], obs: Any, kind: Any, area: Any, orders: Any
+    ) -> tuple[Any, Any, Any, dict[str, Any]]:
+        """The scripted attack on the weapon cache, the one of level 2 (`mapgen.sim.cacheattack`): a bot that can throw
+        at the cache from its area stops and throws, and with no explosive left in the team all go back to their
+        spawn zone for new kits. Every bot knows what the others of its team have left: they start with the same kits
+        and see each other throw."""
+        alive, own, cache, time = obs.alive, obs.area, t["cache"], obs.time[:, None]
+        carried = obs.explosives_held > 0
+        held = jnp.zeros((*alive.shape, len(REPORTED_KINDS)), bool).at[..., : carried.shape[-1]].set(carried)
+        row = jnp.minimum(jnp.searchsorted(t["ids"], own), t["ids"].shape[0] - 1)
+        stands = obs.cache_stands[:, None]
+        laid = jnp.zeros_like(alive) if obs.own_charge is None else obs.own_charge
+        plan = cache_plan(held, t["reach"][row], alive & stands, state["free_at"] > time, laid=laid)
+        throws = plan.throws & stands
+        stops = plan.stops & ~goes_on(held, own, cache)
+        plants = held[..., C4] & (own == cache) & alive & stands
+        free = jnp.where(throws, time + THROW_WAIT, state["free_at"]).astype(jnp.float32)
+        goes = jnp.where(plan.leaves, t["shelter"], jnp.where(plan.goes_back, t["home"], area))
+        area = jnp.where(stands, jnp.where(stops, own, goes), area).astype(jnp.int32)
+        kind = jnp.where((stops | plan.goes_back | plan.leaves) & stands, MOVE_TO, kind).astype(jnp.int32)
+        once = jnp.zeros_like(alive) if orders.throw_only is None else orders.throw_only
+        orders = orders._replace(
+            throw_kind=jnp.where(throws, plan.kind, orders.throw_kind),
+            throw_area=jnp.where(throws, cache, orders.throw_area),
+            detonate=orders.detonate if obs.own_charge is None else laid,
+            plant=orders.plant if obs.own_charge is None else plants,
+            throw_only=throws | laid | plants | once,
+        )
+        return kind, area, orders, {**state, "free_at": free}
 
 
-class ScriptedLevel1Policy:
+def _attack_tables(env: Level1Env) -> dict[str, Any]:
+    tables, stage = env.explosive_tables, env.sim_map.stages[0]
+    if tables is None or stage.objective is None:
+        raise Level1EnvError("an attack on a cache needs a stage with a cache and the explosive tables of the map")
+    return {
+        "cache": np.int32(stage.objective.nav_areas[0]),
+        "home": np.int32(resupply_areas(env.sim_map)[0, 0]),
+        "shelter": np.int32(shelter_areas(env.sim_map)[0]),
+        "reach": np.asarray(cache_reach(env.sim_map, tables, env.explosives.enabled())[0]),
+    }
+
+
+class ScriptedLevel1Policy(CompiledPolicy):
     """Every learner moves to `target` (default: `middle_area`); the scripted skills do the rest."""
 
     def __init__(self, env: Level1Env, target: int | None = None, *, attacks_cache: bool = False) -> None:
-        ids = {int(a.id) for a in env.sim_map.areas}
-        self.urgency = env.config.urgency
-        self.heads = env.config.heads
+        self._decide = _DecideScript(env.config.urgency, env.config.heads, attacks_cache)
+        self._rounds = env.config.rounds
         areas = sorted(env.sim_map.areas, key=lambda a: a.id)
         self._ids = np.asarray([a.id for a in areas], np.int64)
         self._centers = np.asarray([a.center for a in areas], np.float64)
-        self._thrown: np.ndarray[Any, Any] | None = None
-        self._last_age: np.ndarray[Any, Any] | None = None
         self.target = middle_area(env) if target is None else target
-        if self.target not in ids:
+        if self.target not in self._ids:
             raise Level1EnvError(f"area {self.target} is not in the region")
-        self._attack = CacheAttack(env) if attacks_cache else None
+        skills = [_SKILL_OF_GOAL.get(g, MOVE_TO) for g in range(len(GOAL_NAMES))]
+        self._inputs: dict[str, Any] = {
+            "target": np.int32(self.target),
+            "ids": self._ids.astype(np.int32),
+            "centers": self._centers.astype(np.float32),
+            "goal_of": np.asarray([GOAL_NAMES.index(name) for name in GOALS], np.int32),
+            "skill_of": np.asarray(skills, np.int32),
+            "outside": np.asarray([self._outside(int(x)) for x in self._ids], np.int32),
+            **(_attack_tables(env) if attacks_cache else {}),
+        }
 
-    def __call__(self, obs: Observation) -> Action:
-        rounds, learners = np.asarray(obs.alive).shape
-        orders = None
-        if self.heads:
-            ids = np.asarray(obs.area_ids)
-            row = jnp.asarray(((ids == self.target) & np.asarray(obs.area_mask)).argmax(axis=-1), jnp.int32)
-            # Not active: the scripted skills keep playing, so the benchmark is the same with the heads on or off.
-            orders = orders_from_choices(obs, scripted_choices(obs), row)
-            orders = orders._replace(active=jnp.zeros((rounds, learners), jnp.bool_))
-        kind = np.full((rounds, learners), MOVE_TO, np.int32)
-        area = np.full((rounds, learners), self.target, np.int32)
-        point = np.zeros((rounds, learners, 3), np.float32)
-        route = np.full((rounds, learners, ROUTE_WIDTH), -1, np.int32)
-        if obs.order_kind is not None:
-            self._play_orders(obs, kind, area, point, route)
-            if orders is not None:
-                orders = self._throw_ordered(obs, orders)
-        if self._attack is not None and orders is not None:
-            orders = self._attack.play(obs, kind, area, orders)
-        return Action(
-            jnp.asarray(kind),
-            jnp.asarray(area),
-            jnp.asarray(point),
-            jnp.asarray(route),
-            jnp.full((rounds, learners), SCRIPTED_URGENCY, jnp.float32) if self.urgency else None,
-            orders,
-        )
-
-    def _area_at(self, point: np.ndarray[Any, Any]) -> int:
-        """The id of the area whose center is nearest `point` (an order names its areas by their centers)."""
-        return int(self._ids[int(np.argmin(np.linalg.norm(self._centers - point, axis=1)))])
+    def compiled(self, bots: int) -> tuple[_DecideScript, dict[str, Any], dict[str, Any]]:
+        shape = (self._rounds, bots)
+        state = {
+            "thrown": jnp.zeros(shape, bool),
+            "age": jnp.full(shape, jnp.inf, jnp.float32),
+            "free_at": jnp.zeros(shape, jnp.float32),
+        }
+        return self._decide, self._inputs, state
 
     def _outside(self, x: int) -> int:
         """The area nearest X by centre that is not X (X itself on a one-area map)."""
@@ -185,60 +269,5 @@ class ScriptedLevel1Policy:
         gap[self._ids == x] = np.inf
         return int(self._ids[int(np.argmin(gap))]) if np.isfinite(gap).any() else x
 
-    def _throw_ordered(self, obs: Observation, orders: Any) -> Any:
-        """`orders` with the one-shot throw of each learner whose utility order has not been thrown yet."""
-        utility = np.asarray(obs.utility_kind)
-        age = np.asarray(obs.utility_age)
-        shape = age.shape
-        if self._thrown is None or self._thrown.shape != shape or self._last_age is None:
-            self._thrown = np.zeros(shape, bool)
-            self._last_age = np.full(shape, np.inf)
-        # An age that went back down is a new order: it gets its own throw.
-        self._thrown &= age >= self._last_age
-        has_order = utility.any(axis=-1)
-        self._last_age = np.where(has_order, age, np.inf)
-        self._thrown &= has_order
-        fire = has_order & ~self._thrown
-        self._thrown |= fire
-        here = np.asarray(obs.position, np.float64)
-        centers = np.asarray(obs.utility_center, np.float64)
-        kind = np.full(shape, -1, np.int32)
-        where = np.full(shape, -1, np.int32)
-        for r, i in zip(*np.nonzero(fire), strict=True):
-            kind[r, i] = int(utility[r, i].argmax())  # the one-hot follows `explosive_use.KINDS` (UTILITY_* - 1)
-            where[r, i] = self._area_at(here[r, i] + centers[r, i])
-        return orders._replace(
-            throw_kind=jnp.asarray(kind),
-            throw_area=jnp.asarray(where),
-            throw_only=jnp.asarray(fire),
-        )
 
-    def _play_orders(
-        self,
-        obs: Observation,
-        kind: np.ndarray[Any, Any],
-        area: np.ndarray[Any, Any],
-        point: np.ndarray[Any, Any],
-        route: np.ndarray[Any, Any],
-    ) -> None:
-        """Overwrite the standing move of each learner that holds an order, in place."""
-        goal = np.asarray(obs.order_kind)
-        here = np.asarray(obs.position, np.float64)
-        center = np.asarray(obs.order_center, np.float64)
-        waypoints = np.asarray(obs.order_waypoints, np.float64)
-        watch = np.asarray(obs.watch_point, np.float64)
-        has_watch = np.asarray(obs.has_watch) > 0.5
-        for r, i in zip(*np.nonzero(goal.any(axis=-1)), strict=True):
-            goal_kind = GOAL_NAMES.index(GOALS[int(goal[r, i].argmax())])
-            kind[r, i] = _SKILL_OF_GOAL[goal_kind]
-            x = self._area_at(here[r, i] + center[r, i])
-            area[r, i] = self._outside(x) if goal_kind == GOAL_LEAVE else x
-            if goal_kind == GOAL_TAKE:
-                ids = [self._area_at(here[r, i] + w) for w in waypoints[r, i]]
-                ahead = [a for n, a in enumerate(ids) if n == 0 or a != ids[n - 1]][:ROUTE_WIDTH]
-                route[r, i, : len(ahead)] = ahead
-            elif goal_kind == GOAL_HOLD and has_watch[r, i]:
-                point[r, i] = here[r, i] + watch[r, i]
-
-
-__all__ = ["Level1Policy", "ScriptedLevel1Policy", "middle_area"]
+__all__ = ["CompiledPolicy", "IdleLevel1Policy", "Level1Policy", "ScriptedLevel1Policy", "middle_area"]
